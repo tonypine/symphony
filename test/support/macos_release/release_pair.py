@@ -253,9 +253,9 @@ def main(argv=None):
         with tempfile.TemporaryDirectory(prefix="release-pair-signing.") as scratch:
             with signing.select(Path(scratch) / "signing") as identity:
                 build(out, identity, keys, args.build_n, args.build_n1)
-                if identity.throwaway:
-                    log("the throwaway signing identity is removed now: N accepts N+1 only while its certificate "
-                        f"is trusted, so give {signing.IDENTITY_ENV} a persistent test identity to install it")
+                if identity.trusted:
+                    log("this Mac's codesign refuses a certificate it doesn't trust, and the throwaway one stops being "
+                        f"trusted now: to install N+1 here later, sign the pair with {signing.IDENTITY_ENV}")
     except BuildError as error:
         print(f"release_pair: {error}", file=sys.stderr)
         return 1

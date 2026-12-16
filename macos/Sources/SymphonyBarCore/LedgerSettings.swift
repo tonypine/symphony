@@ -33,7 +33,7 @@ public struct LedgerSettings: Equatable {
     public var briefMaxTokens: Int
 
     /// What Symphony uses when a key is missing or null.
-    public static let defaultMaxBytes = 26_214_400
+    public static let defaultMaxBytes = 52_428_800
     public static let defaultBriefEnabled = true
     public static let defaultBriefMaxTokens = 50_000
 

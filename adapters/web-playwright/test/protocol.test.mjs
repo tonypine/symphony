@@ -7,7 +7,7 @@ import { FIND_LIMIT, PROTOCOL, TOOLS, VARIANTS, toolsOf, answer, gapReason, serv
 
 const capabilities = {
   adapter: "web-playwright",
-  protocol: 3,
+  protocol: 4,
   tools: {
     ui_look: { status: "supported" },
     ui_device: { status: "unsupported", reason: "no device on a desktop browser" },
@@ -42,17 +42,17 @@ test("a declared gap answers gap with its reason and never reaches the driver", 
   const driver = { device: () => assert.fail("the driver was called"), look: async () => ({ looked: true }) };
 
   assert.equal(gapReason(capabilities, "look", { app_report: true }), "no app report on the web");
-  assert.equal(gapReason(capabilities, "look", { crop: { x: 0, y: 0, width: 1, height: 1 } }), null);
+  assert.equal(gapReason(capabilities, "look", { target: "crop", crop: { x: 0, y: 0, width: 1, height: 1 } }), null);
   await assert.rejects(answer({ identity, driver }, { method: "device", params: { appearance: "dark" } }), (error) => {
     assert.equal(error.code, "gap");
     assert.equal(error.detail, "no device on a desktop browser");
     return true;
   });
-  assert.deepEqual(await answer({ identity, driver }, { method: "look", params: {} }), { looked: true });
+  assert.deepEqual(await answer({ identity, driver }, { method: "look", params: { target: "window" } }), { looked: true });
 });
 
 test("hello answers the protocol, the adapter and its capabilities", async () => {
-  assert.deepEqual(await answer({ identity, driver: {} }, { method: "hello", params: { protocol: 3 } }), { protocol: 3, ...identity });
+  assert.deepEqual(await answer({ identity, driver: {} }, { method: "hello", params: { protocol: 4 } }), { protocol: 4, ...identity });
   await assert.rejects(answer({ identity, driver: {} }, { method: "fly", params: {} }), (error) => error.code === "invalid_params");
 });
 
@@ -73,7 +73,7 @@ test("serve answers calls in order, status at once, and closes the driver when i
   output.on("data", (chunk) => lines.push(...chunk.toString().split("\n").filter(Boolean)));
 
   const served = serve({ input, output, identity, driver });
-  input.write('{"jsonrpc":"2.0","id":1,"method":"look","params":{}}\n');
+  input.write('{"jsonrpc":"2.0","id":1,"method":"look","params":{"target":"window"}}\n');
   input.write("not json\n\n");
   input.write('{"jsonrpc":"2.0","id":2,"method":"find","params":{}}\n');
   input.write('{"jsonrpc":"2.0","id":3,"method":"status","params":{}}\n');
@@ -101,7 +101,7 @@ test("a call that never answers holds neither stop nor the end of the session", 
   output.on("data", (chunk) => lines.push(...chunk.toString().split("\n").filter(Boolean)));
 
   const served = serve({ input, output, identity, driver, closeGraceMs: 50 });
-  input.write('{"jsonrpc":"2.0","id":1,"method":"look","params":{}}\n');
+  input.write('{"jsonrpc":"2.0","id":1,"method":"look","params":{"target":"window"}}\n');
   input.write('{"jsonrpc":"2.0","id":2,"method":"stop","params":{}}\n');
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(lines.map((line) => JSON.parse(line)), [{ jsonrpc: "2.0", id: 2, result: { state: "stopped" } }]);
@@ -135,7 +135,7 @@ test("a cancelled request in progress has its signal aborted, and one not yet st
   output.on("data", (chunk) => lines.push(...chunk.toString().split("\n").filter(Boolean)));
 
   const served = serve({ input, output, identity, driver });
-  input.write('{"jsonrpc":"2.0","id":1,"method":"look","params":{}}\n');
+  input.write('{"jsonrpc":"2.0","id":1,"method":"look","params":{"target":"window"}}\n');
   input.write('{"jsonrpc":"2.0","id":2,"method":"find","params":{}}\n');
   input.write('{"jsonrpc":"2.0","id":3,"method":"read","params":{}}\n');
   await new Promise((resolve) => setTimeout(resolve, 10));
@@ -154,7 +154,7 @@ test("a cancelled request in progress has its signal aborted, and one not yet st
 test("each method's tool and each variant's method and param are the schema's", () => {
   const schema = JSON.parse(readFileSync(new URL("../../../priv/ui_driver/protocol.schema.json", import.meta.url), "utf8"));
   assert.deepEqual(TOOLS, Object.fromEntries(Object.entries(schema.methods).map(([method, { tool }]) => [method, tool])));
-  assert.deepEqual(VARIANTS, Object.fromEntries(Object.entries(schema.variants).map(([tool, { method, param }]) => [tool, { method, param }])));
+  assert.deepEqual(VARIANTS, Object.fromEntries(Object.entries(schema.variants).map(([tool, { method, param, value }]) => [tool, value === undefined ? { method, param } : { method, param, value }])));
 });
 
 test("a variant param of null or false asks for no variant, as Symphony reads it; any other value asks for it", () => {
@@ -162,6 +162,8 @@ test("a variant param of null or false asks for no variant, as Symphony reads it
   assert.deepEqual(toolsOf("scroll", { lines: null }), ["ui_scroll"]);
   assert.deepEqual(toolsOf("appearance", { mode: "dark", reduced_motion: true }), ["ui_appearance", "ui_appearance.reduced_motion"]);
   assert.deepEqual(toolsOf("scroll", { to: "bottom", lines: 0 }), ["ui_scroll", "ui_scroll.edge", "ui_scroll.lines"]);
+  assert.deepEqual(toolsOf("look", { target: "window" }), ["ui_look", "ui_look.window"], "a variant with a value is asked for by that value alone");
+  assert.deepEqual(toolsOf("look", { target: "crop", crop: { x: 0, y: 0, width: 1, height: 1 } }), ["ui_look", "ui_look.crop"]);
 });
 
 test("the three adapters carry the same protocol module", () => {

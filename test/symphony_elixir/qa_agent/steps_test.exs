@@ -383,7 +383,6 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       # Launched in the QA target's appearance (the driver's default) and sized to its window.
       assert_received {:tool, _driver, "qa_launch_app", %{}}
-      assert_received {:tool, _driver, "qa_resize_window", %{"pid" => 4242}}
       assert_received {:tool, _driver, "qa_check_app", %{"pid" => 4242, "page" => "launch"}}
       assert_received {:tool, _driver, "qa_quit_app", %{"pid" => 4242}}
     end
@@ -499,11 +498,11 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       assert plan_turn.prompt =~
                "- Step 1: Step 1: open page 1.\n  Setting (from the plan; use it as given): source: live (the live server, `environment: live`); " <>
-                 "page: Home; window: 1440×900; appearance: light"
+                 "page: Home; window: 1440×900 px; appearance: light"
 
       assert plan_turn.prompt =~
                "- Step 2: Step 2: open page 2.\n  Setting (from the plan; use it as given): source: fixture `macos/Tests/Fixtures/director-app` " <>
-                 "(`environment: fixture`, `api_fixtures: macos/Tests/Fixtures/director-app`); page: SHOP-410's page; window: 2560×1440; appearance: dark"
+                 "(`environment: fixture`, `api_fixtures: macos/Tests/Fixtures/director-app`); page: SHOP-410's page; window: 2560×1440 px; appearance: dark"
 
       assert plan_turn.prompt =~ "- Step 3: Step 3: open page 3.\n  Setting: none in the plan; work out where and how to launch, on fixtures."
       # The plan's own prompt tells it to use the facts and never work them out.
@@ -698,7 +697,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
         File.write!(Path.join(fixtures, file), "{}")
       end
 
-      listing = %{"entries" => [%{"id" => "button", "kind" => "component", "variations" => ["button-primary"]}], "widths" => %{"laptop" => 1440}}
+      listing = %{"entries" => [%{"id" => "button", "kind" => "component", "variations" => ["button-primary"]}]}
       Application.put_env(:symphony_elixir, @tools, Map.put(Application.fetch_env!(:symphony_elixir, @tools), "qa_gallery", {:ok, listing}))
       playbook = "Intro.\nQA names: the names.\n- `queue-row-<ticket>`: a row.\nServers the app talks to: stand-ins.\nQA does three things.\nSteps."
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
@@ -709,7 +708,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert plan_turn.prompt =~ "  - director-app/home: api/v1/: home.json, state.json"
       assert plan_turn.prompt =~ "  - facts-rail: blockers.json"
       assert plan_turn.prompt =~ QaPages.listing()
-      assert plan_turn.prompt =~ "(widths: laptop 1440 pt):\n  - button (component): button-primary"
+      assert plan_turn.prompt =~ "gallery lists them:\n  - button (component): button-primary"
       assert plan_turn.prompt =~ "QA names: the names.\n- `queue-row-<ticket>`: a row."
       # The plan is told to use them as given, and never sent to the code or the playbook for them.
       assert plan_turn.prompt =~ "Use them as given"
@@ -1648,20 +1647,17 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       # The launch step's health check, then one launch per session: walk 1, walk 2, walk 3, the design check.
       assert session_launches(calls) == [
                %{},
-               %{"environment" => "live", "appearance" => "light", "page" => "tickets"},
-               %{"environment" => "fixture", "api_fixtures" => "macos/Tests/Fixtures/director-app/running", "appearance" => "dark", "ticket" => "SHOP-410", "page" => "tickets"},
+               %{"environment" => "live", "appearance" => "light", "page" => "tickets", "window" => %{"width" => 1440, "height" => 900}},
+               %{
+                 "environment" => "fixture",
+                 "api_fixtures" => "macos/Tests/Fixtures/director-app/running",
+                 "appearance" => "dark",
+                 "ticket" => "SHOP-410",
+                 "page" => "tickets",
+                 "window" => %{"width" => 2000, "height" => 1200}
+               },
                %{},
                %{}
-             ]
-
-      resizes = for {"qa_resize_window", args} <- calls, do: args
-
-      assert resizes == [
-               %{"pid" => 4242},
-               %{"pid" => 4242, "width" => 1440, "height" => 900},
-               %{"pid" => 4242, "width" => 2000, "height" => 1200},
-               %{"pid" => 4242},
-               %{"pid" => 4242}
              ]
 
       # Every earlier app is quit before a session's launch, so Symphony never reaches the three-app limit.
@@ -1672,10 +1668,10 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       assert turns["walk_1"] =~
                "Symphony started it for this session with `ui_start_app` (start 4242), running now, in this step's setting: on the live server " <>
-                 "(`environment: live`), open on its Tickets page, light appearance, its window at 1440×900 pt."
+                 "(`environment: live`), open on its Tickets page, light appearance, its window at 1440×900 px."
 
-      assert turns["walk_2"] =~ "on the fixture `macos/Tests/Fixtures/director-app/running`, open on SHOP-410's page over Tickets, dark appearance, its window at 2000×1200 pt."
-      assert turns["walk_3"] =~ "The plan gives this step no setting, so Symphony launched it as it launches by default"
+      assert turns["walk_2"] =~ "on the fixture `macos/Tests/Fixtures/director-app/running`, open on SHOP-410's page over Tickets, dark appearance, its window at 2000×1200 px."
+      assert turns["walk_3"] =~ "The plan gives this step no setting, so Symphony opened it at the pass's target"
       assert turns["design_check"] =~ "Symphony started it for this session with `ui_start_app` (start 4242)"
 
       # A session in a setting uses the app as it is; one with no setting relaunches from its brief, as before.
@@ -1683,7 +1679,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       for id <- ["walk_3", "design_check"] do
         assert turns[id] =~ "When your brief's `launch` (in the design check, the briefs' fixtures) names another state"
-        assert turns[id] =~ "stop it with `ui_stop_app` and call `ui_start_app` with those launch settings, then `ui_resize`"
+        assert turns[id] =~ "stop it with `ui_stop_app` and call `ui_start_app` with those launch settings, the window size (`window`) and the appearance named"
         refute turns[id] =~ "do not stop and restart it to reach this setting"
       end
     end
@@ -1693,18 +1689,20 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       [one, two] = walkthrough([1, 2])
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
 
-      playbooks = [%{kind: "macos_app", live: true, prompt: "Intro.", window_size: {1800, 1000}}]
+      playbooks = [%{kind: "macos_app", live: true, prompt: "Intro."}]
+      target = %{window: %{name: "minimum", width: 1440, height: 900}, appearance: "light"}
       steps = [Map.merge(one, %{check_id: "c1", setting: live}), two]
-      assert {:ok, _result} = run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}, playbooks: playbooks})
+      journey = %{source: "the plan", text: "", steps: steps}
+      assert {:ok, _result} = run(ctx, %{journey: journey, playbooks: playbooks, qa_target: target})
 
       turns = Map.new(turns(), &{&1.id, &1.prompt})
       sizes = fn id -> ~r/\d+×\d+/u |> Regex.scan(turns[id]) |> List.flatten() |> Enum.uniq() end
 
       assert sizes.("walk_1") == ["1440×900"]
-      refute turns["walk_1"] =~ "The QA target:"
-      assert turns["walk_1"] =~ "call `ui_app_status` with `page` set to the page's"
-      assert sizes.("walk_2") == ["1800×1000"]
-      assert sizes.("design_check") == ["1800×1000"]
+      refute turns["walk_1"] =~ "The QA target, for every start"
+      assert turns["walk_1"] =~ "call `ui_app_status`: it says"
+      assert turns["walk_2"] =~ "on the default fixtures, at the QA target, light appearance, its window at 1440×900 px (`minimum`). The plan gives this step no setting"
+      assert turns["design_check"] =~ "The QA target, for every start no check names them for: 1440×900 px, in light appearance."
     end
 
     test "a group of steps is launched once, in its first step's setting, and a page Symphony cannot open is said", ctx do
@@ -1720,7 +1718,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       assert session_launches(tool_calls()) == [
                %{},
-               %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark"},
+               %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark", "window" => %{"width" => 1440, "height" => 900}},
                %{}
              ]
 
@@ -1731,7 +1729,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
     test "a stored plan's free-text page opens the ticket it names, and a setting with no page opens the first page (TP-1695)", ctx do
       old = %{source: "fixture", fixture: "running", page: "SHOP-410's page", window: %{width: 1440, height: 900}, appearance: "dark"}
-      bare = Map.delete(old, :page)
+      # A phone's check, with no window to size and no appearance its app declares.
+      bare = Map.drop(old, [:page, :window, :appearance])
       [one, two] = walkthrough([1, 2])
       steps = [Map.merge(one, %{check_id: "c1", setting: old}), Map.merge(two, %{check_id: "c2", setting: bare})]
       File.mkdir_p!(Path.join(ctx.worktree, "macos/Tests/Fixtures/director-app/running"))
@@ -1741,14 +1740,14 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       assert session_launches(tool_calls()) == [
                %{},
-               %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark", "ticket" => "SHOP-410"},
-               %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark"},
+               %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark", "ticket" => "SHOP-410", "window" => %{"width" => 1440, "height" => 900}},
+               %{"environment" => "fixture", "api_fixtures" => "running"},
                %{}
              ]
 
       turns = Map.new(turns(), &{&1.id, &1.prompt})
       assert turns["plan"] =~ "page: SHOP-410's page; window"
-      assert turns["plan"] =~ "page: none named; window"
+      assert turns["plan"] =~ ~r/page: none named$/m
       assert turns["walk_1"] =~ "open on SHOP-410's page, dark appearance"
       assert turns["walk_2"] =~ "on its first page: the setting names no page to open at launch, so navigate there yourself"
     end
@@ -1767,7 +1766,9 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert {:ok, _result} = run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}})
 
       # Neither a page nor a ticket is opened at launch.
-      assert session_launches(tool_calls()) == [%{}, %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark"}, %{}]
+      window = %{"width" => 1440, "height" => 900}
+      in_setting = %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark", "window" => window}
+      assert session_launches(tool_calls()) == [%{}, in_setting, %{}]
 
       turns = Map.new(turns(), &{&1.id, &1.prompt})
       assert turns["plan"] =~ "page: Ticket page; window"

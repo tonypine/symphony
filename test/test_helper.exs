@@ -19,6 +19,7 @@ Code.require_file("support/fake_tailscale.exs", __DIR__)
 Code.require_file("support/fake_adapter.exs", __DIR__)
 Code.require_file("support/ui_adapter_conformance.exs", __DIR__)
 Code.require_file("support/ui_adapter_window_checks.exs", __DIR__)
+Code.require_file("support/ui_tools_exercise.exs", __DIR__)
 
 System.put_env(
   "SYMPHONY_SECRET_KEY_BASE",
@@ -106,8 +107,9 @@ end
 ExUnit.configure(exclude: [:qa_dashboard_e2e | Keyword.get(ExUnit.configuration(), :exclude, [])])
 
 # The UI driver conformance suite runs against a real adapter, only through
-# `mix ui_adapters.conformance <adapter>`, which includes it.
-ExUnit.configure(exclude: [:ui_adapter_conformance | Keyword.get(ExUnit.configuration(), :exclude, [])])
+# `mix ui_adapters.conformance <adapter>`, which includes it,
+# and the exercise of every QA tool on a real app, through `mix ui_adapters.conformance <adapter> --product <product>`.
+ExUnit.configure(exclude: [:ui_adapter_conformance, :ui_tools_exercise | Keyword.get(ExUnit.configuration(), :exclude, [])])
 
 # Tests never reach openrouter.ai: a test that needs the models API stubs this itself.
 offline_models_request = fn _url, _opts -> {:error, :network_disabled_in_tests} end

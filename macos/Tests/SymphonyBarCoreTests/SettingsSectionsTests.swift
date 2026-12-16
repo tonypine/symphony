@@ -37,7 +37,7 @@ final class SettingsSectionsTests: XCTestCase {
         XCTAssertEqual(SettingsSection.agents.blocks, [.agents, .timeouts, .conductor])
         XCTAssertEqual(SettingsSection.tickets.blocks, [.tickets, .boardStates, .dispatch, .dispatchLoops])
         XCTAssertEqual(SettingsSection.connections.blocks, [.gitHubUpdates, .linearWebhooks])
-        XCTAssertEqual(SettingsSection.review.blocks, [.codeReview, .riskRules, .phases, .macAppQA])
+        XCTAssertEqual(SettingsSection.review.blocks, [.codeReview, .riskRules, .phases, .projectServer])
         XCTAssertEqual(SettingsSection.records.blocks, [.ledger, .reports])
         XCTAssertEqual(SettingsSection.notifications.blocks, [.notifications])
         XCTAssertEqual(SettingsSection.updates.blocks, [.updates])

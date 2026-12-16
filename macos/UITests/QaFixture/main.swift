@@ -9,7 +9,7 @@ import AppKit
 //   -QaFixturePad drag     a pad that counts the mouse events it gets (the drag window checks)
 //   -QaFixturePad conformance  the UI adapters' conformance app (ConformancePad, adapters/macos-appium)
 //   --entries              prints the gallery's entries as JSON and exits (GalleryEntries)
-//   --open <c> --variation <s>  the conformance pad, naming the gallery entry it opens
+//   --open <c> --variation <s> --appearance <a>  the conformance pad, naming the gallery entry it opens
 //   --shot <c> --variation <s> --out <folder>  draws the gallery entry with no window and exits
 //
 // Each pad but the conformance one is the fixture the Python test it replaces built, unchanged.
@@ -24,6 +24,7 @@ if CommandLine.arguments.contains("--shot") {
 let app = NSApplication.shared
 let pad: AnyObject?
 let entry = GalleryEntries.opened()
+if let appearance = entry?.appearance { app.appearance = appearance }
 switch entry == nil ? UserDefaults.standard.string(forKey: "QaFixturePad") : "conformance" {
 case "scroll": pad = ScrollPad.start()
 case "key": pad = KeyPad.start()

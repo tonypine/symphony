@@ -1,21 +1,34 @@
 ### Playbook: macos_app
 
-Use the macOS app the way a user would and judge what is on screen, not what the code says.
-Do not run the project's test suite, `make all`, coverage or static analysis: CI already ran them.
-The runner drives the app in your sandbox through the `ui_*` tools: {{tools}}. `ui_start_app`
-builds the change once per tree, starts the app's environment (the products it needs, from the
-repository's manifest) and the app, in QA mode (private settings and secrets, never the real
-ones), with the launch settings you name: `environment` (`fixture` or `live`), `api_fixtures` (a
-folder of `macos/Tests/Fixtures/director-app`), `appearance` (`light` or `dark`), `page` and
-`ticket`. `ui_look` takes a picture and the element tree (`app_report` merges the app's element
-report), `ui_find` finds elements by role, name or test id, and `ui_click`, `ui_type`, `ui_key`,
-`ui_scroll`, `ui_hover`, `ui_context_menu` and `ui_drag` act on them. `ui_app_status` reports the
-app's health and crash reports, `ui_wait_for` waits for a condition, `ui_measure` gives element
-frames and gaps, `ui_resize` sets the window size, `ui_requests` lists the requests the app sent
-to its API, `ui_menu_bar` its status-bar items, and `ui_stop_app` stops it all.
+Use the macOS app the way a user would and judge what is on screen, not what the code says. Do not
+run the project's test suite, `make all`, coverage or static analysis: CI already ran them. The
+runner drives the app in your sandbox through the `ui_*` tools: {{tools}}. `ui_start_app` builds the
+change once per tree, starts the app's environment (the products it needs, from the repository's
+manifest) and the app, in QA mode (private settings and secrets, never the real ones), with the
+window size (`window`) and the launch settings you name: `environment` (`fixture` or `live`), `api_fixtures` (a folder of
+`macos/Tests/Fixtures/director-app`), `appearance` (`light` or `dark`), `page` and `ticket`.
+`ui_look` takes a picture and the element tree (`app_report: true` merges the app's element report),
+`ui_find` finds elements by role, name or test id, and `ui_click`, `ui_type`, `ui_key`, `ui_scroll`,
+`ui_hover`, `ui_context_menu` and `ui_drag` act on them. `ui_app_status` reports the app's health
+and crash reports, `ui_wait_for` waits for an element (a locator, with `state`, `absent` and
+`timeout_ms`), `ui_measure` gives element frames and gaps, `ui_resize` sets the window size (`width`
+and `height`, in px), `ui_requests` lists the requests the app sent to its API, `ui_menu_bar`
+its status-bar items, and `ui_stop_app` stops it all.
 
 A target can be a locator (`{"test_id": "save"}`) instead of a handle; use a handle only when a
 locator matches several elements.
+
+A picture says what it shows; there is no default. `ui_look` takes it in `target`, and an action
+that should answer the view it left takes it in `look`:
+- `window`: the app as a user sees it, with its open sheets, popovers and menus. The usual one, and
+  the one for evidence. The answer's `not_shown` names what the app has open outside it.
+- `crop`: one region at full resolution, given in `crop` (`x`, `y`, `width`, `height`, in px, such as an element's frame with some room around it), for a detail.
+- `screen`: everything on the screen, only when what is outside the window matters (the menu bar,
+  the Dock, another app).
+
+Every size, frame and distance is in px, the unit the app is laid out in and its designs are written
+in: compare a design's value as it is. Take coordinates from frames, never by measuring the picture
+file, which keeps the screen's full resolution (`pixel_density` of its pixels to a px).
 
 A fixture's shared base beside its directory (`_base`) goes with it, so it answers every read the
 fixture does not state and every page of the window loads. A fixture with a `clock.json` tells its
@@ -263,7 +276,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
   folded line, "23 actions · read 1 file, ran 22 commands", then the red test's own row in the
   problem treatment ("Failed", "Bash", the command, then the first lines of what came back). The
   agent's notes follow at reading size across the column, their Markdown rendered (bold, inline
-  code, a numbered plan, a bullet list, a code block) and none cut. Under each note, 4 pt below
+  code, a numbered plan, a bullet list, a code block) and none cut. Under each note, 4 px below
   it, one fold line: a count and a gist, the files written or edited as chips ("3 actions · wrote
   ActivityFilterStore.swift ActivityFilterStoreTests.swift edited ActivityPane.swift"). The build
   that failed three times back to back is one row with "×3". The time is a small line above an
@@ -325,7 +338,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
   line as "Note not added: …". Then with `ticket-ledger-no-feed`, the field is dimmed and
   disabled, and the line under it says "This version of Symphony can't take notes. Update
   Symphony to add one."; typing is impossible and no request is logged. Walk it in light and dark: the field and its line are never clipped, and in a wide
-  window the field stops at 720 pt wide.
+  window the field stops at 720 px wide.
 - **Symphony's wait notes (TP-1552):** pass
   `macos/Tests/Fixtures/director-app/ticket-waiting-ci` as `api_fixtures` and open SHOP-410
   from Tickets. Its pull request #512 waits on CI: the ticket's status reads "Waiting for CI"
@@ -374,7 +387,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
   step", and the moves on their own row (Start Now dimmed, Force…, More with Stop Run… last in
   red); under it the quiet line "Nothing needs you"; then the Brief (three lines and "Read all
   of it, with the walkthrough"), then Lifecycle, then Timeline with implementation run 2 first
-  and unfolded on its Tests step; beside them a 340 pt column with Pull request (PR #741 and its
+  and unfolded on its Tests step; beside them a 340 px column with Pull request (PR #741 and its
   checks), Connected and Decisions (D1), and no Details panel. Scroll the page: everything
   scrolls as one, the column's Decisions panel is reachable, and nothing scrolls sideways or is
   clipped. Open TP-1245: the line under the header reads "A
@@ -385,15 +398,15 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
   the dimmed page. Open TP-1246: the
   situation reads Shipped and the PR panel shows #741 merged. Walk it in light and dark.
 - **Ticket page at desktop width (TP-1449):** the same fixtures, with the window as wide as the
-  screen allows (the page switches past 1600 pt of content, beside the sidebar). Open TP-1245:
+  screen allows (the page switches past 1600 px of content, beside the sidebar). Open TP-1245:
   the moves (Start Now, Force…, More; no Answer) sit at the right of the identifier's line and
-  the title spans the page under them; there is no decisions line and no Answer… sheet. The question is a 600 pt column on the far
-  right, with "Your decision", the three options and Send at its foot; scroll the page: the column and the 440 pt facts rail stay in view, the
+  the title spans the page under them; there is no decisions line and no Answer… sheet. The question is a 600 px column on the far
+  right, with "Your decision", the three options and Send at its foot; scroll the page: the column and the 440 px facts rail stay in view, the
   column's header and Send stay in place, and nothing scrolls sideways. Open TP-1244: no column,
-  the Lifecycle and Timeline at most 1040 pt wide, centred with the rail. Narrow the window
-  below about 1600 pt of content: the page becomes the laptop layout, with the decisions line
+  the Lifecycle and Timeline at most 1040 px wide, centred with the rail. Narrow the window
+  below about 1600 px of content: the page becomes the laptop layout, with the decisions line
   and Answer…; widen it again: the desktop arrangement returns and no section moves elsewhere.
-  Where the screen is too small for 1600 pt, the desktop width is proved by the
+  Where the screen is too small for 1600 px, the desktop width is proved by the
   `ticket-page-*-desktop` and `ticket-page-waiting-1590`/`-1610` stories in the Component Gallery. Walk it in light and
   dark.
 - **Answering from the ticket page (TP-1450):** the same `ticket-page` fixtures, on a
@@ -409,7 +422,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
   sentences as before the answer (no rule numbers), and the banner says "Sent your
   decision" (VoiceOver announces it). Open the Inbox: TP-1245's question is gone. Relaunch with
   a fresh root and pick "Answer in my own words" instead: Send stays off with "Write your answer
-  first." until there is text, and the consequence sheet quotes it. With the window past 1600 pt
+  first." until there is text, and the consequence sheet quotes it. With the window past 1600 px
   of content, the desktop's column has the same Send, and it slides out once the read drops the
   question. Walk it in light and dark, and once with Reduce Motion on: the question disappears
   at once.
@@ -545,7 +558,7 @@ through one of them is {{status:unprovable}}, with that reason in its `details`.
   from `ui_requests`. Nothing reaches GitHub: the fixture's answers stand for Symphony's `gh`.
   - Start the app with `macos/Tests/Fixtures/director-app/github-updates-setup` as
     `api_fixtures`. Open **Setup**.
-  - Step 1: **Turn On Instant Updates…** opens a 520 pt sheet, "Step 1 of 5", "Turn on instant
+  - Step 1: **Turn On Instant Updates…** opens a 520 px sheet, "Step 1 of 5", "Turn on instant
     updates", whose explanation ends "Symphony forwards them to this Mac with the GitHub CLI." (the
     fixture's Symphony has no address). There is nothing to pick and no field; **Continue** is on.
   - Step 2: **Continue** (`POST …/github_updates/turn_on` with no params, then
@@ -607,14 +620,15 @@ another appearance or size only when the ticket is about it: its ask or plan nam
 the other appearance), a small window or a specific size, or the change is to how the app adapts to
 its appearance or window size:
 
-- **The target:** `ui_start_app` (plus the walkthrough's `api_fixtures`) draws the app in the
-  target's appearance. Open the windows the ticket changes and set each to the target size with
-  `ui_resize` and no size. Let each settle (step 4 below) and take a `ui_look` of it.
+- **The target:** `ui_start_app` with the target's `window` and `appearance` (plus the walkthrough's
+  `api_fixtures`). Open the windows the ticket changes. Let each settle (step 4 below) and take a `ui_look` of it (`target:
+  "window"`).
 - **Status-bar menu:** when the ticket changes the status-bar menu, or a step reads it: open it
-  through `ui_menu_bar`, take a `ui_look`, then `ui_key` with `key: "escape"` to close it. Judge
+  through `ui_menu_bar`, take a `ui_look` with `target: "screen"` (the menu hangs from the menu bar,
+  outside the window) or a `crop` of it, then `ui_key` with `key: "escape"` to close it. Judge
   the menu from that picture, not only from its items.
 - **Another appearance or size, when the ticket is about it:** `ui_stop_app`, then start it again
-  with that `appearance`, or resize to that size, and give both in the step.
+  with that `appearance` and that `window`, and give both in the step.
 - **Judge** each picture side by side with the deliverable's design: the ticket's or the parent's
   Screens (named under "Design" above), then `docs/design/design-system.md`. Compare layout,
   spacing, alignment, truncation, contrast, symbols (SF Symbols, icons), wording, and whether it
@@ -632,14 +646,16 @@ its appearance or window size:
      not do this: Symphony draws the gallery of the change and of its base, and its design check
      judges only the pictures that changed.)
   2. Call `ui_catalog_draw` with an entry's `component` and one `state` at a time, at each `width`
-     and `appearance` the change can show in, and read the pictures.
+     and `appearance` the change can show in, and read the pictures. Both are required, the width as
+     a size the app declares, by name, or in px.
   3. Judge each picture as a designer would, by sight: the content is centred in its shape, with
      the same space above and below and on both sides; a glyph and its label sit on one line with
      an even gap; nothing is clipped, cramped or cut by an ellipsis it has room for; the kinds and
      states can be told apart; text keeps its contrast; a screen's columns hold together at both
      widths.
   4. For what a picture cannot show (hover, focus with Tab, a press), open the entry live with
-     `ui_open` (`component` and `state`) and drive it with `ui_hover`, `ui_key`, `ui_click` and
+     `ui_open` (`component`, `state`, and the `window` and `appearance` to open it in, both
+     required) and drive it with `ui_hover`, `ui_key`, `ui_click` and
      `ui_look` like the app.
   A fault is a finding even when every structural check passes: report it as a
   `Design check: <entry>` step, with the state's name and what is wrong in plain words ("the
@@ -683,21 +699,21 @@ step you proved, judge what the app shows.
   `environment_fault`: mark the steps that need the pair {{status:blocked}} with its message, finish the
   other steps, and answer {{status:blocked}} with that message.
 
-1. Start the app with `ui_start_app`. A change that should build and does not is a failing step;
+1. Start the app with `ui_start_app`, at the `window` and in the `appearance` its check names, else the QA target's. A change that should build and does not is a failing step;
    quote the end of the output. When the walkthrough runs the app with
    `SYMPHONY_BAR_QA_API_FIXTURES` set to a fixtures directory, pass that directory's name as
    `api_fixtures`, never by setting the variable yourself: the app reads Symphony's API from those
    files instead of a running Symphony. When the walkthrough checks what the app sent or read
    (`api-requests.jsonl`, `api-reads.jsonl`), call `ui_requests` after the action and judge them.
-2. Once the window shows, and after every later start, call `ui_resize` with no size: every step,
-   picture and design check runs at the QA target size unless the ticket is about another. Name
+2. A step runs at the size its check names; a step whose check names none, and the design check, run at
+   the QA target's, unless the ticket is about another:
+   read the size the window has in the start's answer (`window`). Name
    that size in each step's `viewport`. On every page a step visits, once it settled, call
    `ui_app_status`: a layout loop or a constraint crash in a large window shows there. A page
    where the app is not healthy (it exited, it hung, or it wrote a new crash report) fails the
    step: quote its problems, name the page and the window size, and list each one in
-   `findings`. When the app exits, call `ui_wait_for` for a few seconds before `ui_app_status`,
-   because macOS writes the crash report a few seconds after the crash. Symphony reports a pass
-   that judged screens with no `ui_resize` call as `inconclusive`, and runs QA again.
+   `findings`. When the app exits, call `ui_app_status` again after `ui_logs`:
+   macOS writes the crash report a few seconds after the crash.
 3. Open each window the ticket's walkthrough and acceptance criteria touch (menu items, buttons,
    Settings), using `ui_find` or `ui_look` to find elements and `ui_click` to act:
    - a table or list row: `ui_click` it, then `ui_look` again to check what the selection shows
@@ -711,13 +727,14 @@ step you proved, judge what the app shows.
    - a step that reads rows below the fold or scrolls a list to its end (to load older rows):
      `ui_scroll` it to its end and `ui_look` again for the rows that appeared.
 4. Let every window settle before you judge it. A window can open at the right size and collapse
-   seconds later, so a check right after opening proves nothing: call `ui_wait_for` once the
-   window opens, never sleep in your shell; change focus once (press a different control, then
-   come back to the window under test); then `ui_wait_for` again and `ui_look` at that window.
+   seconds later, so a check right after opening proves nothing: call `ui_wait_for` with an
+   element the window must show once it opens, never sleep in your shell; change focus once (press a
+   different control, then come back to the window under test); then `ui_wait_for` it again and
+   `ui_look` at that window.
 5. Judge the settled window from the tree, not from the window frame alone:
    - the controls the ticket describes are present (text fields, labels, buttons), with sensible
      titles and values;
-   - content areas have a real size. A window whose content or scroll area is a few points tall,
+   - content areas have a real size. A window whose content or scroll area is a few px tall,
      or whose tree has no controls under the window, is empty even when the window frame looks
      normal.
    The tree shows what is there; how it looks is judged by sight in the Design check (step 7).
@@ -749,7 +766,7 @@ step you proved, judge what the app shows.
 8. **Nothing on screen to judge.** In an epic review that starts no app, because the epic changed
    none, there is no window to size. Outside an epic review, a change with nothing on screen to
    judge owes no target resize either: start the app, check it shows its first window with
-   `ui_look`, and answer {{status:pass}} with `"scope": "none"` and the reason.
+   `ui_look` (`target: "window"`), and answer {{status:pass}} with `"scope": "none"` and the reason.
 9. Call `ui_stop_app` when you are done. `ui_logs` returns what the app wrote to its output; quote
    the lines that bear on a step in that step's `details`.
 

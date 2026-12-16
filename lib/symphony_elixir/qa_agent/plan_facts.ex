@@ -7,7 +7,7 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
     worktree and the files each holds, read from the directories themselves: a directory that holds
     only directories (`director-app`) is a set of fixtures, one per child; any other is one fixture;
   - `pages/0`: the pages `qa_launch_app` opens the app on, from `SymphonyElixir.QaPages`;
-  - `gallery/1`: the Component Gallery's entries and widths, as the built app's gallery lists them
+  - `gallery/1`: the Component Gallery's entries, as the built app's gallery lists them
     (`qa_gallery` with no entry).
 
   The element names are the `macos_app` playbook's "QA names" section, which the plan reads with its
@@ -53,15 +53,13 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
   end
 
   @doc """
-  The Component Gallery's entries and widths, from what `qa_gallery` with no entry answered
+  The Component Gallery's entries, from what `qa_gallery` with no entry answered
   (`{:ok, listing}`), or why it could not list them.
   """
   @spec gallery({:ok, map()} | {:error, term()}) :: String.t()
-  def gallery({:ok, %{"entries" => [_ | _] = entries} = listing}) do
-    widths = listing |> Map.get("widths", %{}) |> Enum.sort() |> Enum.map_join(", ", fn {name, width} -> "#{name} #{width} pt" end)
-
+  def gallery({:ok, %{"entries" => [_ | _] = entries}}) do
     cut(
-      "- The Component Gallery's entries, as the built app's gallery lists them (widths: #{widths}):\n" <>
+      "- The Component Gallery's entries, as the built app's gallery lists them:\n" <>
         Enum.map_join(entries, "\n", &entry_line/1),
       @gallery_bytes
     )

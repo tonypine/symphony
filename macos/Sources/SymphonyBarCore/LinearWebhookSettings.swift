@@ -117,7 +117,7 @@ public struct LinearWebhookSettings: Equatable {
         switch secret {
         case .none: return "null"
         case .environment(let name): return "$" + name
-        case .literal(let value): return MacAppQAPlaybook.quoted(value)
+        case .literal(let value): return SettingsYAML.quoted(value)
         }
     }
 
@@ -137,7 +137,7 @@ public struct LinearWebhookSettings: Equatable {
         let key = secretPath.joined(separator: ".")
         let text: String
         do {
-            text = try MacAppQAPlaybook.scalar(raw, key: key)
+            text = try SettingsYAML.scalar(raw, key: key)
         } catch {
             // The playbook's error would quote the value; this one never does.
             throw LinearWebhookSettingsError.unreadableSecret(key: key)

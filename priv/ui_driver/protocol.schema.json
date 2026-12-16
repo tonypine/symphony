@@ -2,12 +2,12 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://symphony.local/ui-driver/protocol/1",
   "title": "Symphony UI driver protocol",
-  "description": "What a UI adapter and the QA tools say to each other. JSON-RPC 2.0, one object per line (UTF-8, ended by a newline) over a byte stream: the adapter process's stdin and stdout, relayed by the host agent. The first call is hello; a protocol outside oldest_protocol to protocol closes the session, the error naming the protocol needed (protocol 1 answered finds of any size; 2 caps them at the find limit, with more; 3 speaks pixels of the adapter's screenshot (units), where 2 spoke screen points, and puts a file into the device's Downloads with upload to downloads, where 2 had put_file). Pictures are PNG files the adapter writes under $UI_EVIDENCE_DIR, named by a path relative to it: no image bytes on the stream. No vendor type, id or error crosses: an adapter's own message rides in an error's data.detail as plain text. The definitions <method>_params and <method>_result describe each method; ui_wait_for, ui_measure, ui_write_workspace_file and ui_keep_file have no method, since Symphony builds them from find and read frames and file reads and writes, so every wait is bounded by Symphony.",
-  "protocol": 3,
-  "oldest_protocol": 3,
+  "description": "What a UI adapter and the QA tools say to each other. JSON-RPC 2.0, one object per line (UTF-8, ended by a newline) over a byte stream: the adapter process's stdin and stdout, relayed by the host agent. The first call is hello; a protocol outside oldest_protocol to protocol closes the session, the error naming the protocol needed (protocol 1 answered finds of any size; 2 caps them at the find limit, with more; 3 speaks pixels of the adapter's screenshot (units), where 2 spoke screen points, and puts a file into the device's Downloads with upload to downloads, where 2 had put_file; 4 speaks the px an app is laid out in, density apart (units), takes a target on every look, screen, window or crop, where 3 always took the whole screen, and answers the frame its picture shows, the file's picture_size and the pixel_density). Pictures are PNG files the adapter writes under $UI_EVIDENCE_DIR, named by a path relative to it: no image bytes on the stream. No vendor type, id or error crosses: an adapter's own message rides in an error's data.detail as plain text. The definitions <method>_params and <method>_result describe each method; ui_wait_for, ui_measure, ui_write_workspace_file and ui_keep_file have no method, since Symphony builds them from find and read frames and file reads and writes, so every wait is bounded by Symphony.",
+  "protocol": 4,
+  "oldest_protocol": 4,
   "handshake": "hello",
   "call_budget_ms": 20000,
-  "units": "Every coordinate, frame, size and distance on the wire (a frame, a point target, look's crop, scroll's x, y and moved, resize's width and height) is in pixels of the adapter's own screenshot: a frame cut out of a look's picture shows its element, whatever unit the platform works in (Mac points times the backing scale, CSS pixels times devicePixelRatio, Android's pixels as they are). catalog_draw's width alone is the catalog's layout width.",
+  "units": "Every coordinate, frame, size and distance on the wire (a frame, a point target, look's crop, scroll's x, y and moved, resize's width and height, catalog_draw's width) is in layout px, the px the app is laid out in, on every platform: a Mac's point, a browser's CSS px, Android's dp. It is counted from the screen's top left corner; on a headless browser, which has no screen, from the page's. Density is a fact of its own, never mixed in: a look's picture keeps the screen's full resolution, its pixel_density says how many of the screen's pixels one px takes each way, and its picture_size is the file's own. Coordinates come from frames, never from measuring the picture file.",
   "call_budget": "Symphony bounds every call at 30 s. A call that loops (an edge scroll, a reveal, a wait for what an action opens) starts no native call once call_budget_ms have passed since it started, and answers what it reached: an edge scroll at_edge false, a reveal timeout. No call sleeps a fixed time between its rounds: each round waits on what it reads.",
   "cancel": { "method": "$/cancel", "description": "A notification (no id, no answer) Symphony sends when it gives up waiting for a request: params {id}, the request's id. The adapter runs no more of that call: a request not yet started is answered timeout without running, and one in progress sends no more of its native calls." },
   "ended": { "method": "$/ended", "description": "A notification (no id, no answer) the host agent that relays an adapter's stdio writes as the stream's last line when the adapter ended on its own, never the adapter: params {status, stderr}, how the adapter's process ended (\"exited with status 1\", \"was killed by signal 9 (killed)\") and the last of what it wrote on its standard error. Symphony says both in the adapter_gone error of the calls the stream's end answers." },
@@ -16,7 +16,7 @@
     "stop": { "tool": "ui_stop_app", "group": "core", "description": "Stop the app and detach." },
     "status": { "tool": "ui_app_status", "group": "core", "description": "The app's health and its crash reports." },
     "open": { "tool": "ui_open", "group": "core", "description": "Open a location (route, URL, deep link, screen), or a catalog entry by component and state." },
-    "look": { "tool": "ui_look", "group": "core", "description": "A picture and the normalized element tree of the current view, or of the subtree under a handle." },
+    "look": { "tool": "ui_look", "group": "core", "description": "A picture of its target (screen, window or crop) and the normalized element tree of the current view, or of the subtree under a handle." },
     "find": { "tool": "ui_find", "group": "core", "description": "The elements matching a role, name, test id or text." },
     "click": { "tool": "ui_click", "group": "core", "description": "A real click on a handle or a point." },
     "type": { "tool": "ui_type", "group": "core", "description": "Real typing, into a handle or the focused element." },
@@ -45,7 +45,9 @@
   },
   "variants": {
     "ui_open.catalog": { "method": "open", "param": "component", "group": "catalog", "description": "open with component and state, on a product with a catalog." },
-    "ui_look.crop": { "method": "look", "param": "crop", "group": "capture", "description": "look with crop: a region at full resolution." },
+    "ui_look.window": { "method": "look", "param": "target", "value": "window", "group": "capture", "description": "look at the app's front window, with what it has open (a sheet, a popover, a menu)." },
+    "ui_look.screen": { "method": "look", "param": "target", "value": "screen", "group": "capture", "description": "look at the whole screen, what is outside the app's window included." },
+    "ui_look.crop": { "method": "look", "param": "target", "value": "crop", "group": "capture", "description": "look at one region (crop) at full resolution." },
     "ui_look.app_report": { "method": "look", "param": "app_report", "group": "app_report", "description": "look with app_report: the app's own element report merged into the tree." },
     "ui_scroll.edge": { "method": "scroll", "param": "to", "group": "scroll", "description": "scroll with to: scroll a scroll area to its top or bottom edge, past what it loads there, answering whether it reached it." },
     "ui_scroll.lines": { "method": "scroll", "param": "lines", "group": "scroll", "description": "scroll with lines: scroll by lines, as a mouse wheel's line steps do." },
@@ -73,7 +75,7 @@
     "state": { "enum": ["enabled", "selected", "focused", "expanded", "checked", "visible"] },
     "frame": {
       "type": "object",
-      "description": "In pixels of the adapter's own screenshot (units).",
+      "description": "In layout px (units).",
       "required": ["x", "y", "width", "height"],
       "additionalProperties": false,
       "properties": {
@@ -112,7 +114,7 @@
     },
     "elements": { "type": "array", "items": { "$ref": "#/definitions/element" } },
     "target": {
-      "description": "A handle, or a point in pixels of the adapter's own screenshot.",
+      "description": "A handle, or a point in layout px (units).",
       "oneOf": [
         { "type": "object", "required": ["handle"], "additionalProperties": false, "properties": { "handle": { "$ref": "#/definitions/handle" } } },
         { "type": "object", "required": ["point"], "additionalProperties": false, "properties": { "point": { "$ref": "#/definitions/point" } } }
@@ -170,7 +172,7 @@
         },
         "catalog": {
           "type": "object",
-          "description": "The catalog this app draws (the manifest's catalog). A gallery lists its entries when its program is run with --entries (JSON: entries[].id and entries[].variations), opens one when the app is launched with launch_arguments, {component} and {state} filled in, and draws one without a window when its program is run with draw_arguments, {component}, {state}, {width}, {appearance} and {out} (the folder its pictures go to) filled in; an argument whose value is not given is left out with the flag before it.",
+          "description": "The catalog this app draws (the manifest's catalog). A gallery lists its entries when its program is run with --entries (JSON: entries[].id and entries[].variations), opens one when the app is launched with launch_arguments, {component}, {state}, {width}, {height} and {appearance} filled in, and draws one without a window when its program is run with draw_arguments, {component}, {state}, {width}, {appearance} and {out} (the folder its pictures go to) filled in; an argument whose value is not given is left out with the flag before it.",
           "required": ["kind", "launch_arguments"],
           "additionalProperties": false,
           "properties": {
@@ -224,7 +226,13 @@
       "type": "object",
       "required": ["target"],
       "additionalProperties": false,
-      "properties": { "target": { "$ref": "#/definitions/app_target" } }
+      "properties": {
+        "target": { "$ref": "#/definitions/app_target" },
+        "window": {
+          "$ref": "#/definitions/resize_params",
+          "description": "The size the app was asked to open at. An adapter that makes the window itself (a browser's page) opens it at this size, so the app never loads at another; any other leaves it to the resize that follows. Left out, the window has the size it opens at by itself: an adapter has no size of its own."
+        }
+      }
     },
     "start_result": { "$ref": "#/definitions/app_status" },
     "stop_params": { "$ref": "#/definitions/no_params" },
@@ -241,9 +249,14 @@
         },
         {
           "type": "object",
-          "required": ["component", "state"],
+          "required": ["component", "state", "appearance"],
           "additionalProperties": false,
-          "properties": { "component": { "type": "string", "minLength": 1 }, "state": { "type": "string", "minLength": 1 } }
+          "properties": {
+            "component": { "type": "string", "minLength": 1 },
+            "state": { "type": "string", "minLength": 1 },
+            "window": { "$ref": "#/definitions/resize_params", "description": "The size the entry's window opens at; left out on a phone, whose app has no window of its own." },
+            "appearance": { "enum": ["light", "dark"] }
+          }
         },
         {
           "type": "object",
@@ -256,8 +269,14 @@
     "open_result": { "$ref": "#/definitions/acknowledgement" },
     "look_params": {
       "type": "object",
+      "required": ["target"],
       "additionalProperties": false,
+      "description": "target is what the picture shows, never assumed. crop, the region, is given with the target crop and only with it. With within, window is the window that holds the element.",
+      "if": { "properties": { "target": { "const": "crop" } } },
+      "then": { "required": ["crop"] },
+      "else": { "not": { "required": ["crop"] } },
       "properties": {
+        "target": { "enum": ["screen", "window", "crop"] },
         "within": { "$ref": "#/definitions/handle" },
         "depth": { "type": "integer", "minimum": 1 },
         "crop": { "$ref": "#/definitions/frame" },
@@ -266,12 +285,29 @@
     },
     "look_result": {
       "type": "object",
-      "required": ["picture", "width", "height", "tree"],
+      "required": ["picture", "picture_size", "pixel_density", "frame", "tree"],
       "additionalProperties": false,
       "properties": {
+        "frame": { "$ref": "#/definitions/frame", "description": "The region of the screen the picture shows." },
+        "not_shown": {
+          "type": "array",
+          "description": "Only for the target window: what the app has open that the picture leaves out, a sheet, popover or menu apart from the window, or another window of the app.",
+          "items": {
+            "type": "object",
+            "required": ["role", "name", "frame"],
+            "additionalProperties": false,
+            "properties": { "role": { "$ref": "#/definitions/role" }, "name": { "type": ["string", "null"] }, "frame": { "$ref": "#/definitions/frame" } }
+          }
+        },
+        "pixel_density": { "type": "number", "exclusiveMinimum": 0, "description": "How many of the screen's pixels one px takes each way: 2 on a Mac's Retina screen." },
         "picture": { "$ref": "#/definitions/relative_path" },
-        "width": { "type": "integer", "minimum": 1 },
-        "height": { "type": "integer", "minimum": 1 },
+        "picture_size": {
+          "type": "object",
+          "description": "The picture file's own size, in the screen's pixels: the frame's times pixel_density.",
+          "required": ["width", "height"],
+          "additionalProperties": false,
+          "properties": { "width": { "type": "integer", "minimum": 1 }, "height": { "type": "integer", "minimum": 1 } }
+        },
         "tree": { "$ref": "#/definitions/element" }
       }
     },
@@ -363,7 +399,7 @@
     "scroll_result": {
       "type": "object",
       "additionalProperties": false,
-      "description": "What the scroll did, when the adapter can tell: how far the content moved (pixels, positive when it moved up as a scroll down moves it), whether an edge scroll reached the edge, the scroll area's frame, and the texts of the first and last rows it shows.",
+      "description": "What the scroll did, when the adapter can tell: how far the content moved (in px, positive when it moved up as a scroll down moves it), whether an edge scroll reached the edge, the scroll area's frame, and the texts of the first and last rows it shows.",
       "properties": {
         "moved": { "$ref": "#/definitions/point" },
         "at_edge": { "type": "boolean" },
@@ -434,8 +470,8 @@
       "required": ["width", "height"],
       "additionalProperties": false,
       "properties": {
-        "width": { "type": "integer", "minimum": 100, "maximum": 10000 },
-        "height": { "type": "integer", "minimum": 100, "maximum": 10000 }
+        "width": { "type": "integer", "minimum": 100, "maximum": 16384 },
+        "height": { "type": "integer", "minimum": 100, "maximum": 16384 }
       }
     },
     "resize_result": {
@@ -488,12 +524,12 @@
     },
     "catalog_draw_params": {
       "type": "object",
-      "required": ["component", "state"],
+      "required": ["component", "state", "width", "appearance"],
       "additionalProperties": false,
       "properties": {
         "component": { "type": "string", "minLength": 1 },
         "state": { "type": "string", "minLength": 1 },
-        "width": { "type": "integer", "minimum": 100, "maximum": 10000, "description": "The width a screen is drawn at, in the catalog's layout units (points), not pixels: it is the layout the design names; left out, the catalog's own." },
+        "width": { "type": "integer", "minimum": 100, "maximum": 16384, "description": "The width of the window a screen is drawn for." },
         "appearance": { "enum": ["light", "dark"] }
       }
     },

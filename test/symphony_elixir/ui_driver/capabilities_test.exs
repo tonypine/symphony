@@ -104,6 +104,6 @@ defmodule SymphonyElixir.UiDriver.CapabilitiesTest do
     assert "ui_look" in Capabilities.core_tools()
     assert Capabilities.group_tools("catalog") == ["ui_catalog_draw", "ui_catalog_list", "ui_open.catalog"]
     assert Capabilities.group_tools("scroll") == ["ui_scroll.edge", "ui_scroll.lines"]
-    assert Capabilities.group_tools("capture") == ["ui_look.crop"]
+    assert Capabilities.group_tools("capture") == ~w(ui_look.crop ui_look.screen ui_look.window)
   end
 end

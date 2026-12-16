@@ -216,10 +216,7 @@ under the form whichever section is shown; a section holding a refused value car
   with no state change, new PR head or decision, Symphony starts no more and puts it on a Blocked hold whose
   reason says why; the Inbox lists it with **Unblock…**, and **Restart…** under ⋯. Save runs `symphony check`
   first and writes only the changed lines.
-- **macOS app QA** sets the `macos_app` QA playbook (`auto_review.playbooks.macos_app`) and the project's own
-  server. **QA target window width** and **height in points** are `window_width` and `window_height` (2560 × 1440),
-  and **QA target appearance** (Light or Dark) is `appearance` (dark): the one window size and appearance QA
-  launches the app in and judges it at. The **Project server** group is the project's own server,
+- **Project server** is the project's own server,
   `verification.dev_server`, described once, run on Symphony's host:
   **Build command** `build_cmd` (none), **Start command** `start_cmd`, **Health check URL** `health_check_url`,
   **Health check timeout** `health_timeout_ms` (30000), **Stop signal** `stop_signal` (TERM, INT, QUIT, HUP or
@@ -1281,23 +1278,25 @@ reached with Tab.
 - **A component** shows every variation together on one board: its kinds and states as one table,
   its sizes side by side, its awkward cases (a very long label, an empty list).
 - **A screen** shows one variation at a time, alone, at its true size. Its variations are listed
-  under it; the `Window` control in the bar draws it as a laptop's window (1440 pt), a desktop's
-  (2560 pt), or one that fills the stage. Nothing is ever scaled, so a size read off the screen is
+  under it; the `Window` control in the bar draws it as the app's smallest window (1440 pt), as
+  wide as the gallery was opened (`--open`), or to fill the stage. Nothing is ever scaled, so a size read off the screen is
   the real one.
 - **A variation is part of the work.** A change that adds a component, a kind, a state or a screen
   state adds its variation in the same pull request (`render` and `renderScreen` in
-  `Gallery/main.swift`, the `*Stories.swift` files). `build/SymphonyGallery --check` fails when a
-  variation belongs to no entry, or a file under `Sources/SymphonyBarUI` is shown by none.
+  `Gallery/main.swift`, the `*Stories.swift` files).
 - **No picture is committed.** One is drawn when somebody needs to look:
 
   ```bash
   build/SymphonyGallery --entries                      # the entries, their variations and files, as JSON
-  build/SymphonyGallery --shot-all --width desktop --appearance dark --out /tmp/all   # every entry, in one run
-  build/SymphonyGallery --shot button --out /tmp/shots # a component's board, light and dark
-  build/SymphonyGallery --shot ticket-page --variation ticket-page-waiting --width desktop --out /tmp/shots
-  build/SymphonyGallery --shot button --appearance dark --out /tmp/shots   # only the dark pictures
-  build/SymphonyGallery --open home --variation home-queue --width laptop --dark
+  build/SymphonyGallery --shot-all --width 2460 --appearance dark --out /tmp/all   # every entry, in one run
+  build/SymphonyGallery --shot button --width 1440 --appearance light --out /tmp/shots # a component's board
+  build/SymphonyGallery --shot ticket-page --variation ticket-page-waiting --width 2460 --appearance dark --out /tmp/shots
+  build/SymphonyGallery --open home --variation home-queue --width 1440 --height 900 --appearance dark
   ```
+
+  A size and an appearance are always named, in points and `light` or `dark`: none has a default.
+  The names sizes go by (`minimum`, `desktop`) are the app's `window_sizes` in
+  `.symphony/manifest.yml`, which QA's `ui_open` and `ui_catalog_draw` take for the gallery too.
 
 - **It is always built from the checkout it is used on.** A person or an implementation run builds
   it with `make build-gallery` (a few seconds after the app's own build); a QA pass gets it from
@@ -1310,8 +1309,8 @@ reached with Tab.
   source tree. A QA host has no checkout, so `make qa-app` also copies them, in the checkout's
   layout, to `Contents/Resources/GalleryResources` (`make gallery-resources`), and a gallery that
   finds that copy beside it reads only from it (`Gallery/Files.swift`; `--entries` names the root
-  as `root`). `make build-gallery` ends with `Tests/gallery-portable-test.sh`, which runs the built
-  gallery from a folder with no checkout, laid out as the QA build is.
+  as `root`).
+- **It has no tests of its own.** It is an instrument: it builds or it does not.
 - It is compiled apart from the app, so a release does not carry it.
 
 `make` and `make bundle` sign ad hoc. Pass `SIGNING_IDENTITY="<certificate name>"` to sign with a

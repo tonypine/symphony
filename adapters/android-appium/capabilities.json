@@ -1,6 +1,6 @@
 {
   "adapter": "android-appium",
-  "protocol": 3,
+  "protocol": 4,
   "tools": {
     "ui_start_app": { "status": "supported" },
     "ui_stop_app": { "status": "supported" },
@@ -29,6 +29,8 @@
     "ui_menu_bar": { "status": "unsupported", "reason": "an Android app has no menu bar" },
     "ui_sample": { "status": "unsupported", "reason": "an Android app's CPU is not sampled yet" },
     "ui_open.catalog": { "status": "unsupported", "reason": "this adapter does not open component catalogs yet" },
+    "ui_look.window": { "status": "limited", "limit": "the app's window is not told from the screen: an Android app fills the emulator's screen, so the picture is the whole screen, the status and navigation bars included" },
+    "ui_look.screen": { "status": "supported" },
     "ui_look.crop": { "status": "unsupported", "reason": "the picture is the whole screen; crop it from the tree's frames" },
     "ui_scroll.edge": { "status": "unsupported", "reason": "an Android list is not scrolled to an edge yet" },
     "ui_scroll.lines": { "status": "unsupported", "reason": "an Android swipe has no line step" },

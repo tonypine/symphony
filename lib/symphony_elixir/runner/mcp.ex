@@ -1,4 +1,8 @@
 defmodule SymphonyElixir.Runner.Mcp do
+  # The largest artifact Symphony keeps by default (`ledger.artifact_max_bytes`); Symphony checks its own limit again.
+  @artifact_max_bytes 52_428_800
+  @artifact_max_mb div(@artifact_max_bytes, 1_048_576)
+
   @moduledoc """
   The tools a remote run's agent reaches over MCP (`SymphonyElixir.McpServer`), served by the runner.
 
@@ -28,7 +32,7 @@ defmodule SymphonyElixir.Runner.Mcp do
     * the files the ledger tool attaches (`artifacts`) are in the sandbox, which Symphony cannot
       read: the runner checks each path here, where the workspace and the temp folder are (a regular
       file under the run's workspace or the sandbox's `$TMPDIR`, `System.tmp_dir/0`, at most
-      25 MB), reads it, and sends its name and bytes in place of the path (`artifact_files`,
+      #{@artifact_max_mb} MB), reads it, and sends its name and bytes in place of the path (`artifact_files`,
       `SymphonyElixir.RemoteRuns.ForwardedTools`). A path it refuses is the tool's own
       `invalid_artifact` refusal, naming the two folders, and nothing is sent.
   """
@@ -44,8 +48,6 @@ defmodule SymphonyElixir.Runner.Mcp do
   @run_token_variable "SYMPHONY_RUN_TOKEN"
   @ledger_tool "ticket_record"
   @verdict_tool "qa_verdict"
-  # The largest artifact Symphony keeps by default (`ledger.artifact_max_bytes`); Symphony checks its own limit again.
-  @artifact_max_bytes 26_214_400
 
   @typedoc "The result `SymphonyElixir.McpServer` takes from a tool: its text `output` and whether it `success`ed."
   @type tool_result :: %{String.t() => term()}
@@ -320,7 +322,7 @@ defmodule SymphonyElixir.Runner.Mcp do
          {:ok, bytes} <- File.read(expanded) do
       {:ok, %{"name" => Path.basename(expanded), "bytes" => Base.encode64(bytes)}}
     else
-      {:ok, %File.Stat{type: :regular}} -> {:error, "it is larger than 25 MB"}
+      {:ok, %File.Stat{type: :regular}} -> {:error, "it is larger than #{@artifact_max_mb} MB"}
       {:ok, %File.Stat{}} -> {:error, "it is not a regular file"}
       {:error, why} when is_binary(why) -> {:error, why}
       {:error, _reason} -> {:error, "it cannot be read"}

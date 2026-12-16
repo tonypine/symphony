@@ -187,34 +187,4 @@ defmodule SymphonyElixir.QaAgent.PlanCheckTest do
                )
     end
   end
-
-  describe "the playbook's settings keys" do
-    test "are the QA target's: a configuration that sets it loads the same" do
-      playbooks = %{
-        "macos_app" => %{
-          "build" => "make app",
-          "app" => "build/App.app",
-          "appearance" => "dark",
-          "window_width" => 2560,
-          "window_height" => 1440
-        }
-      }
-
-      config = %{
-        "issues" => %{"provider" => "memory"},
-        "repositories" => [%{"key" => "web"}],
-        "execution" => %{"harnesses" => %{"codex" => %{"command" => "codex app-server"}}},
-        "runs" => %{"default" => %{"harness" => "codex", "provider" => "openai", "model" => "gpt-test"}},
-        "auto_review" => %{"playbooks" => playbooks},
-        "phases" => %{"qa" => %{"stepped" => true}}
-      }
-
-      assert {:ok, system} = SystemSchema.parse(config)
-      assert system.auto_review.playbooks == playbooks
-      assert system.phases.qa.stepped == true
-
-      assert Enum.filter(SystemSchema.operator_key_paths(), &String.starts_with?(&1, "auto_review.playbooks.")) ==
-               ~w(auto_review.playbooks.macos_app.appearance auto_review.playbooks.macos_app.window_height auto_review.playbooks.macos_app.window_width)
-    end
-  end
 end

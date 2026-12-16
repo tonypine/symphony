@@ -101,7 +101,8 @@ How to groom, in order:
    - `qa_step`: something a person judges at an interface of the product: an app's screen, a
      site's page, a command's output. QA walks it on the built product (step 6).
    - `design_match`: a screen matches its design. QA compares the two; name the Gallery `story`
-     when you know it.
+     when you know it. When no `qa_step` of the plan names the window and the appearance, give it a
+     `setting` (step 6) that does: Symphony never picks them.
    - `removed`: something is gone from the repository. Give the text to `search` for, one line,
      written as it stands in the files today, and the `path` to search under when that is not the
      whole repository. Symphony runs the search itself and proves the check when it finds nothing.
@@ -145,9 +146,12 @@ How to groom, in order:
      `{"ticket": "<identifier>"}` for a ticket's page, or both, `{"ticket": "SHOP-410", "view":
      "tickets"}`, for a ticket's page opened over that page. A check about a ticket's page names
      that ticket, one its state holds (with a fixture, one the fixture serves): Symphony opens the
-     app right there, and the walk starts with no navigation to get there. `window` is its `width`
-     and `height` in whole points, from 320 to 8192 (the QA target is 2560 by 1440). `appearance`
-     is `light` or `dark`: dark unless the check is about light mode.
+     app right there, and the walk starts with no navigation to get there. `window` is the size
+     the app opens at, its `width` and `height` in whole px, from 320 to 8192, and `appearance` is
+     `light` or `dark`. Neither has a default: name both. The client's part on the `map` lists the
+     sizes its app is made for (`window_sizes`) and the `appearances` it declares: take the one the
+     check is about, and the `minimum` size when it is about none. A client whose part lists no
+     `appearances` takes none, and a phone takes no `window`.
    - `walked_on`: one or more entries, each the repo-relative `path` of a seed file or directory
      (under `priv/qa_seed/`) or a fixture file or directory that holds the state, and `holds`:
      `present` when it holds that state already, `added` when this change must add it.
@@ -227,11 +231,12 @@ Write your answer as one JSON object and nothing else:
       {"kind": "outcome" or "evidence", "statement": "<at most 600 characters>", "type": "test"},
       {"kind": "outcome" or "evidence", "statement": "<what is gone>", "type": "removed", "search": "<one line of text, searched as written>",
        "path": "<optional: the repo-relative path to search under>"},
-      {"kind": "outcome" or "evidence", "statement": "<the screen and its design>", "type": "design_match", "story": "<optional Gallery story id>"},
+      {"kind": "outcome" or "evidence", "statement": "<the screen and its design>", "type": "design_match", "story": "<optional Gallery story id>",
+       "setting": <optional: as a qa_step's, the window and the appearance the screen is judged in>},
       {"kind": "outcome" or "evidence", "statement": "<what is checked>", "type": "qa_step", "state": "<the app state it needs>",
        "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide",
        "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
-                   "window": {"width": <whole points, 320 to 8192>, "height": <whole points, 320 to 8192>}, "appearance": "light" or "dark"},
+                   "window": {"width": <whole px, 320 to 8192>, "height": <whole px, 320 to 8192>}, "appearance": "light" or "dark"},
        "walked_on": [{"path": "<repo-relative path of a seed or fixture file or directory>", "holds": "present" or "added"}],
        "part": "<the client of the map it drives>", "platform": "<one of that client's platforms>"}
     ],
@@ -262,7 +267,7 @@ steps, walked on the fixture that serves SHOP-410:
  "state": "SHOP-410 with a finished run of several steps", "action": "Open the run's steps",
  "expect": "Each step reads as one line, its notes folded", "size": "normal",
  "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app/ticket-steps", "page": {"ticket": "SHOP-410"},
-             "window": {"width": 2560, "height": 1440}, "appearance": "dark"},
+             "window": {"width": 1440, "height": 900}, "appearance": "dark"},
  "walked_on": [{"path": "macos/Tests/Fixtures/director-app/ticket-steps", "holds": "present"}]}
 
 A small example, for the ask "The ticket list forgets my filter when I reload. Keep it.":
@@ -276,7 +281,7 @@ A small example, for the ask "The ticket list forgets my filter when I reload. K
      "state": "The ticket list with tickets in 2 or more states", "action": "Pick the Done filter, then reload the window",
      "expect": "The Done filter is still picked and only Done tickets are listed", "size": "normal",
      "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app", "page": {"view": "tickets"},
-                 "window": {"width": 2560, "height": 1440}, "appearance": "dark"},
+                 "window": {"width": 1440, "height": 900}, "appearance": "dark"},
      "walked_on": [{"path": "macos/Tests/Fixtures/director-app", "holds": "present"}]}],
   "size": {"tokens": 3000000, "runs": 3}},
  "update": "I read this as one small change: the ticket list should keep the filter across a reload.\n\nNext: one coding run builds it, with a test for the stored filter and 1 QA check on the list.",

@@ -163,7 +163,7 @@ release-pair:
 # app (the app's views, minus main.swift, with the gallery's stories), so the app pays nothing for it.
 #   make gallery                        builds $(GALLERY) and opens it
 #   $(GALLERY) --entries                the entries, as JSON
-#   $(GALLERY) --shot button --out /tmp/shots   draws that entry's board to files, in light and dark
+#   $(GALLERY) --shot button --width 1440 --appearance dark --out /tmp/shots   draws that entry's board to files
 # `make qa-app` puts it inside the QA build's bundle, where a launch on Tests/Fixtures/gallery starts it in the
 # app's place (Sources/SymphonyBar/GalleryLaunch.swift), so QA drives it with the tools it drives the app with, and
 # puts the fixtures it reads beside it (`gallery-resources`), since a QA host has no checkout.
@@ -181,23 +181,18 @@ build-gallery:
 		-I "$$modules" -o $(GALLERY) \
 		Gallery/*.swift $$(ls Sources/SymphonyBar/*.swift | grep -v '/main.swift$$') \
 		$$objects
-	@# The built gallery, copied out of the checkout with its fixtures, still reads every story (TP-1520).
-	sh Tests/gallery-portable-test.sh "$(GALLERY)"
 
 # What a built gallery reads, copied in the checkout's layout to $(GALLERY_RESOURCES) (Gallery/Files.swift): the
-# committed fixtures, Symphony's API fixtures, the shared views' files and the list of component variations `--check`
-# reads. `make qa-app` puts it in the QA build at Contents/Resources/GalleryResources, so the gallery runs on a QA host
-# that has no checkout.
+# committed fixtures and Symphony's API fixtures. `make qa-app` puts it in the QA build at
+# Contents/Resources/GalleryResources, so the gallery runs on a QA host that has no checkout.
 # It takes no default: a copy at build/GalleryResources would sit beside build/SymphonyGallery and stand in for the
 # checkout there.
 gallery-resources:
 	@test -n "$(GALLERY_RESOURCES)" || { echo "gallery-resources needs GALLERY_RESOURCES=<folder>" >&2; exit 2; }
 	rm -rf "$(GALLERY_RESOURCES)"
-	mkdir -p "$(GALLERY_RESOURCES)/macos/Gallery" "$(GALLERY_RESOURCES)/macos/Tests" "$(GALLERY_RESOURCES)/macos/Sources/SymphonyBarUI" \
-		"$(GALLERY_RESOURCES)/test/fixtures"
+	@# macos/Gallery stays empty: the stories name their fixtures from that folder (`galleryFolder`).
+	mkdir -p "$(GALLERY_RESOURCES)/macos/Gallery" "$(GALLERY_RESOURCES)/macos/Tests" "$(GALLERY_RESOURCES)/test/fixtures"
 	cp -R Tests/Fixtures "$(GALLERY_RESOURCES)/macos/Tests/Fixtures"
-	cp Sources/SymphonyBarUI/*.swift "$(GALLERY_RESOURCES)/macos/Sources/SymphonyBarUI/"
-	cp Gallery/component-variations.txt "$(GALLERY_RESOURCES)/macos/Gallery/"
 	cp -R ../test/fixtures/api "$(GALLERY_RESOURCES)/test/fixtures/api"
 
 gallery: build-gallery

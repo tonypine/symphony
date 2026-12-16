@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { remote } from "webdriverio";
 import { createDriver } from "../lib/driver.mjs";
+import { inLayoutPx } from "../lib/layout_px.mjs";
 import * as host from "../lib/host.mjs";
 import { serve } from "../lib/protocol.mjs";
 
@@ -32,10 +33,13 @@ if (!evidenceDirectory) {
 const adapterLogs = join(evidenceDirectory, "adapter-logs");
 const logsDirectory = existsSync(adapterLogs) ? mkdtempSync(join(adapterLogs, `${new Date().toISOString().replaceAll(":", "")}-`)) : null;
 
+const pixelDriver = createDriver({ servers: host.startedEarly(() => host.startServers({ folder, logsDirectory })), remote, evidenceDirectory, host, logsDirectory });
+
 await serve({
   input: process.stdin,
   output: process.stdout,
   identity: { adapter: capabilities.adapter, version: `${ownVersion} (appium ${appiumVersion}, uiautomator2 ${uiautomator2Version})`, capabilities },
-  driver: createDriver({ servers: host.startedEarly(() => host.startServers({ folder, logsDirectory })), remote, evidenceDirectory, host, logsDirectory }),
+  // The driver works in the screen's pixels; the protocol speaks the px the app is laid out in.
+  driver: inLayoutPx(pixelDriver, pixelDriver.pixelDensity),
 });
 process.exit(0);

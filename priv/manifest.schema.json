@@ -835,14 +835,14 @@
           "items": {
             "type": "string"
           },
-          "description": "gallery: the launch arguments that open one component in one state, with {component} and {state}."
+          "description": "gallery: the launch arguments that open one component in one state, with {component}, {state}, {width} and {height} (the window's, in px) and {appearance} (light or dark). {appearance} is required to open an entry: QA always names one."
         },
         "draw_args": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "gallery: the arguments its program draws one component in one state with, with no window, into a folder of pictures: {component}, {state}, {width}, {appearance} and {out} (the folder). An argument whose value is not given is left out with the flag before it."
+          "description": "gallery: the arguments its program draws one component in one state with, with no window, into a folder of pictures: {component}, {state}, {width}, {appearance} and {out} (the folder). {width} and {appearance} are required to draw an entry: QA always names both."
         }
       }
     },
@@ -1012,6 +1012,11 @@
               "minLength": 1,
               "description": "macos and android: the app.builds entry (its name) the QA session starts, built once per tree before the app starts. Left out: the app the system knows by bundle_id or app_package."
             },
+            "app_activity": {
+              "type": "string",
+              "minLength": 1,
+              "description": "android: the activity a start opens, as the package names it (`.HomeActivity`, or the full class name). Left out: the one the launcher opens. Needed when the installed package declares several for the launcher (a debug build that carries LeakCanary, say)."
+            },
             "executable": {
               "type": "string",
               "minLength": 1,
@@ -1072,6 +1077,34 @@
           },
           "additionalProperties": {
             "$ref": "#/$defs/launch_setting"
+          }
+        },
+        "window_sizes": {
+          "type": "object",
+          "minProperties": 1,
+          "description": "macos and web: the sizes the app's window is made for, by name, in the px the app is laid out in (a browser's CSS px), whatever the screen's density. `minimum` is the size it opens at and the least it takes. Whoever opens the app in a QA pass names one, or gives a size (ui_start_app's window): no tool has a size of its own.",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "width",
+              "height"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "width": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 16384
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 16384
+              }
+            }
           }
         },
         "app_id": {

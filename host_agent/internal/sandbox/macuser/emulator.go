@@ -222,7 +222,7 @@ func (l sessionLauncher) startAsUser(folder string, session uisession.Request, u
 	// Not tied to ctx: the adapter lives as long as its session, past the request that opened it.
 	command := exec.Command(d.Tools.Launchctl, argv...)
 	command.Dir = folder
-	command.Env = append(d.adapterEnvironment(home, session.EvidenceDir, d.androidSDKPath()...), "TMPDIR="+filepath.Join(home, ".tmp"))
+	command.Env = append(d.adapterEnvironment(home, session.EvidenceDir, d.androidSDKPath()...), temporaryEnv(filepath.Join(home, ".tmp"))...)
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := uisession.NewAdapterOutput(command)
 	if err != nil {

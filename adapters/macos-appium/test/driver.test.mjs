@@ -85,6 +85,7 @@ function fakeSession(world) {
     performActions: async (actions) => {
       for (const source of actions) refuseAsXCTest(source.actions);
       world.executed.push(["actions", actions]);
+      world.answers.actions?.(actions);
     },
     elementSendKeys: async (elementId, text) => world.executed.push(["send keys", { elementId, text }]),
     releaseActions: async () => world.executed.push(["release actions"]),
@@ -102,7 +103,7 @@ function fakeSession(world) {
   };
 }
 
-async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500, callBudgetMs = 20_000 } = {}) {
+async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500, callBudgetMs = 20_000, changeWaitMs = 5, edgeRestMs = 5 } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
   const previousAppearanceFile = join(await mkdtemp(join(tmpdir(), "macos-appium-appearance-")), "appearance.json");
@@ -137,7 +138,10 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
       return world.toolAnswers?.[file]?.(args, options) ?? "";
     },
     executablePath: async () => world.executable ?? "/Applications/QaFixture.app/Contents/MacOS/QaFixture",
-    screenWidthPoints: async () => world.screenPoints ?? 1440,
+    screenWidthPoints: async () => {
+      if (world.screenFails) throw new AdapterError("environment_fault", "the screen's width could not be read: no window server");
+      return world.screenPoints ?? 1440;
+    },
     grants: async () => recordedGrants,
     checkScreenCapture,
   };
@@ -151,7 +155,7 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
     return fakeSession(world);
   };
   const stages = [];
-  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs: 200, clickAnswerWaitMs, callBudgetMs, previousAppearanceFile, crashReports });
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs: 200, clickAnswerWaitMs, callBudgetMs, changeWaitMs, edgeRestMs, previousAppearanceFile, crashReports });
   return { driver, world, stages, evidenceDirectory, crashReports, previousAppearanceFile };
 }
 
@@ -191,7 +195,7 @@ test("a target's QA root is a new folder in the variable it names, or the one it
 test("a target that names no QA root answers gap to look with app_report and to requests", async () => {
   const { driver } = await fixture();
   await driver.start({ target });
-  await assert.rejects(driver.look({ app_report: true }), (error) => error.code === "gap" && /names no element_report/.test(error.message));
+  await assert.rejects(driver.look({ target: "screen", app_report: true }), (error) => error.code === "gap" && /names no element_report/.test(error.message));
   await assert.rejects(driver.requests({}), (error) => error.code === "gap" && /names no request_logs/.test(error.message));
   await driver.start({ target: { ...target, qa_root: { env: "FIXTURE_QA_FOLDER" } } });
   await assert.rejects(driver.requests({}), (error) => error.code === "gap", "a QA root with no request logs has none to read");
@@ -310,7 +314,7 @@ test("a find and a look agree on what shows: a row scrolled out of its list is f
   const { driver } = await fixture();
   await driver.start({ target });
   const [hidden] = (await driver.find({ name: "Item 30 & more" })).elements;
-  const shown = (await driver.look({})).tree.children[0].children.at(-1).children.at(-1);
+  const shown = (await driver.look({ target: "screen" })).tree.children[0].children.at(-1).children.at(-1);
   assert.equal(shown.handle, hidden.handle, "the look's node is the found element");
   assert.deepEqual(shown.states, hidden.states);
   assert.ok(!hidden.states.includes("visible"));
@@ -343,7 +347,7 @@ test("an element WebDriverAgentMac no longer finds is stale, as it reports it", 
 test("a look's handle finds its element by the look's XPath at its first use, narrowed by its identifier", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
-  const [save, status] = (await driver.look({})).tree.children[0].children;
+  const [save, status] = (await driver.look({ target: "screen" })).tree.children[0].children;
   assert.deepEqual([save.test_id, status.test_id], ["save", "status"]);
 
   await driver.click({ target: { handle: save.handle } });
@@ -407,17 +411,17 @@ test("look keeps the screen under the evidence directory and merges the app's re
   await mkdir(join(root, "reports"), { recursive: true });
   await writeFile(join(root, "reports", "4242.json"), JSON.stringify({ version: 1, elements: [{ name: "queue-row-TP-1", frame: { x: 10, y: 20, w: 100, h: 40 }, visible: true, selected: true, focused: false }] }));
 
-  const plain = await driver.look({});
-  assert.deepEqual([plain.width, plain.height], [2880, 1800]);
+  const plain = await driver.look({ target: "screen" });
+  assert.deepEqual(plain.picture_size, { width: 2880, height: 1800 });
   assert.deepEqual(pngSize(await readFile(join(evidenceDirectory, plain.picture))), { width: 2880, height: 1800 });
 
-  const merged = await driver.look({ app_report: true });
+  const merged = await driver.look({ target: "screen", app_report: true });
   const reported = merged.tree.children.at(-1);
   assert.deepEqual([reported.name, reported.test_id, reported.states, reported.frame], ["queue-row-TP-1", "queue-row-TP-1", ["enabled", "selected", "visible"], { x: 10, y: 20, width: 100, height: 40 }]);
   await driver.click({ target: { handle: reported.handle } });
   assert.deepEqual(world.executed.at(-1), ["macos: click", { x: 60, y: 40 }]);
 
-  const within = await driver.look({ within: (await driver.find({ test_id: "items" })).elements[0].handle, depth: 1 });
+  const within = await driver.look({ target: "screen", within: (await driver.find({ test_id: "items" })).elements[0].handle, depth: 1 });
   assert.equal(within.tree.role, "list");
   assert.equal(within.tree.children, undefined);
 });
@@ -425,7 +429,7 @@ test("look keeps the screen under the evidence directory and merges the app's re
 test("a missing element report is not_found", async () => {
   const { driver } = await fixture();
   await driver.start({ target: reportingTarget });
-  await assert.rejects(driver.look({ app_report: true }), (error) => error.code === "not_found");
+  await assert.rejects(driver.look({ target: "screen", app_report: true }), (error) => error.code === "not_found");
 });
 
 test("a call to a hung app is a timeout, and stop ends it by its pid without WebDriver", async () => {
@@ -464,7 +468,7 @@ test("an app that went away is crashed, with its crash reports kept", async () =
   assert.equal(status.state, "crashed");
   assert.deepEqual(status.crash_reports, ["crash-QaFixture-2026-12-08-101010.ips"]);
   assert.equal(await readFile(join(evidenceDirectory, status.crash_reports[0]), "utf8"), "crash");
-  await assert.rejects(driver.look({}), (error) => error.code === "app_crashed");
+  await assert.rejects(driver.look({ target: "screen" }), (error) => error.code === "app_crashed");
 });
 
 test("resize answers the window's new size", async () => {
@@ -550,7 +554,7 @@ test("a drag is one mouse drag of HID pointer actions: pressed, held, moved in s
   const [, [{ actions }]] = world.executed.findLast(([method]) => method === "actions");
   assert.deepEqual(actions.slice(0, 4), [{ type: "pointerMove", duration: 2, origin: "viewport", x: 160, y: 135 }, { type: "pause", duration: 1 }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 500 }]);
   assert.equal(actions.filter((action) => action.type === "pointerMove").length, 31);
-  assert.deepEqual(actions.slice(-3), [{ type: "pointerMove", duration: 20, origin: "viewport", x: 220, y: 270 }, { type: "pause", duration: 1 }, { type: "pointerUp", button: 0 }]);
+  assert.deepEqual(actions.slice(-4), [{ type: "pointerMove", duration: 20, origin: "viewport", x: 220, y: 270 }, { type: "pause", duration: 1 }, { type: "pause", duration: 500 }, { type: "pointerUp", button: 0 }]);
 
   // The holds the conformance cases asked for on ci-macos, where the moves' offsets clashed.
   for (const hold of [150, 200]) assert.deepEqual(await driver.drag({ from: { handle: save.handle }, to: { handle: items.handle }, hold_ms: hold }), { via: "hid", moves: 30 });
@@ -590,6 +594,82 @@ test("a scroll by points or lines answers how far the content moved; an edge scr
   await assert.rejects(driver.scroll({ target: { point: { x: 5, y: 5 } }, to: "top" }), (error) => error.code === "not_found");
 });
 
+// On a 4,000-element window XCTest answered a scroll of three lines before the app had drawn it, and
+// moved said 0 while the content moved 48.
+test("a scroll and a drag answer once the app has drawn them, and a heading that stays does not hide how far the rows moved", async () => {
+  const { driver, world } = await fixture({ changeWaitMs: 400 });
+  await driver.start({ target });
+  const heading = '<XCUIElementTypeStaticText identifier="" value="Heading" enabled="true" x="120" y="220" width="200" height="20"/>';
+  const render = (offset) => {
+    const rows = Array.from({ length: 4 }, (_each, index) => `<XCUIElementTypeStaticText identifier="" value="Row ${index + 1}" enabled="true" x="120" y="${280 + index * 10 - offset}" width="200" height="10"/>`).join("");
+    world.source = SOURCE.replace(/<XCUIElementTypeScrollView([^>]*)>[\s\S]*<\/XCUIElementTypeScrollView>/, `<XCUIElementTypeScrollView$1>${heading}${rows}</XCUIElementTypeScrollView>`);
+  };
+  render(0);
+  world.answers["macos: scroll"] = () => void setTimeout(() => render(30), 50);
+  assert.deepEqual(await driver.scroll({ target: { point: { x: 150, y: 250 } }, y: 30 }), { moved: { x: 0, y: 30 } });
+
+  world.answers.actions = () => setTimeout(() => render(0), 50);
+  await driver.drag({ from: { point: { x: 150, y: 250 } }, to: { point: { x: 150, y: 300 } } });
+  assert.match(world.source, /Row 1" enabled="true" x="120" y="280"/, "the drop was drawn when the drag answered");
+});
+
+// On the QA VM, the Home queue of 1,246 rows: scrolling 3 pages at a time ran out of time at row 669.
+test("an edge scroll drags the scroll bar's knob until the bar reads its end, past what the area loads as it is reached", async () => {
+  const { driver, world } = await fixture({ changeWaitMs: 50, edgeRestMs: 200 });
+  await driver.start({ target });
+  let value = 0;
+  let loads = 1;
+  const render = () => {
+    const bar = `<XCUIElementTypeScrollBar identifier="" value="${value}" enabled="true" x="305" y="220" width="15" height="100"><XCUIElementTypeValueIndicator identifier="" value="${value}" enabled="false" x="307" y="${222 + value * 76}" width="11" height="20"/></XCUIElementTypeScrollBar>`;
+    world.source = SOURCE.replace(/<XCUIElementTypeScrollView([^>]*)>[\s\S]*<\/XCUIElementTypeScrollView>/, `<XCUIElementTypeScrollView$1><XCUIElementTypeStaticText identifier="" value="At ${value} with ${loads} more" enabled="true" x="120" y="220" width="180" height="20"/>${bar}</XCUIElementTypeScrollView>`);
+  };
+  render();
+  const drags = [];
+  world.answers.actions = ([{ actions }]) => {
+    const moves = actions.filter((action) => action.type === "pointerMove");
+    drags.push([moves[0], moves.at(-1)].map(({ x, y }) => [x, y]));
+    const down = moves.at(-1).y > moves[0].y;
+    value = down ? (loads > 0 ? 0.5 : 1) : 0;
+    if (down) loads = Math.max(loads - 1, 0);
+    render();
+  };
+  const bottom = await driver.scroll({ target: { point: { x: 150, y: 250 } }, to: "bottom" });
+  assert.deepEqual([bottom.at_edge, bottom.rounds, bottom.visible.first], [true, 2, "At 1 with 0 more"]);
+  assert.deepEqual(drags, [[[313, 232], [313, 320]], [[313, 270], [313, 320]]]);
+  const top = await driver.scroll({ target: { point: { x: 150, y: 250 } }, to: "top" });
+  assert.deepEqual([top.at_edge, top.rounds, drags.at(-1)], [true, 1, [[313, 308], [313, 220]]]);
+
+  // The page came while the knob was held: the bar reads its end until the wheel turns.
+  let stale = true;
+  world.answers.actions = () => ((value = 1), render());
+  world.answers["macos: scroll"] = () => {
+    if (stale) value = 0.5;
+    stale = false;
+    render();
+  };
+  const held = await driver.scroll({ target: { point: { x: 150, y: 250 } }, to: "bottom" });
+  assert.deepEqual([held.at_edge, held.rounds], [true, 2]);
+  delete world.answers["macos: scroll"];
+  value = 0;
+  render();
+
+  // A page that comes after the list rested at its end for a moment is gone past too.
+  loads = 0;
+  world.answers.actions = () => {
+    value = 1;
+    render();
+    if (drags.push("down") === 4) setTimeout(() => ((value = 0.5), render()), 120);
+  };
+  const late = await driver.scroll({ target: { point: { x: 150, y: 250 } }, to: "bottom" });
+  assert.deepEqual([late.at_edge, late.rounds], [true, 2]);
+
+  // A text that keeps changing at the end, a running clock, is no late page.
+  const clock = setInterval(() => ((loads += 1), render()), 50);
+  const ticking = await driver.scroll({ target: { point: { x: 150, y: 250 } }, to: "bottom" });
+  clearInterval(clock);
+  assert.deepEqual([ticking.at_edge, ticking.rounds], [true, 0]);
+});
+
 // On ci-macos an edge scroll of a 200-row List ran 13 rounds past the suite's 30 s call bound.
 test("an edge scroll whose content never stops answers what it reached once the call's budget is spent", async () => {
   const { driver, world } = await fixture({ callBudgetMs: 50 });
@@ -612,6 +692,16 @@ test("an edge scroll whose content never stops answers what it reached once the 
   assert.ok(!world.executed.some(([method, args]) => method === "macos: scroll" && Math.abs(args.deltaY) < 300), "a round scrolls several pages of the area");
 });
 
+test("a screen whose width cannot be read is a fault with its cause, at the start too, and is read again after it", async () => {
+  const { driver, world } = await fixture();
+  world.screenFails = true;
+  const fault = (error) => error.code === "environment_fault" && error.message.includes("no window server");
+  await assert.rejects(driver.start({ target }), fault);
+  await assert.rejects(driver.look({ target: "screen", depth: 1 }), fault);
+  world.screenFails = false;
+  assert.equal((await driver.look({ target: "screen", depth: 1 })).pixel_density, 2);
+});
+
 test("a drag to a point off the app's windows is refused and sends nothing", async () => {
   const { driver, world } = await fixture();
   await driver.start({ target });
@@ -622,16 +712,65 @@ test("a drag to a point off the app's windows is refused and sends nothing", asy
   assert.deepEqual(world.executed.slice(sent).map(([method]) => method), ["macos: listWindows"], "only the windows were asked for: no pointer action was sent");
 });
 
-test("look with crop keeps the region at full resolution, its frame in screen points", async () => {
+test("look at a crop keeps the region at full resolution, and says which region of the screen it shows", async () => {
   const { driver, evidenceDirectory, world } = await fixture();
   await driver.start({ target });
   const rows = Array.from({ length: 20 }, () => Buffer.alloc(40 * 3, 200));
   world.picture = encodePng({ width: 40, height: 20, colour: 2, rows });
   world.screenPoints = 20;
 
-  const { picture, width, height } = await driver.look({ crop: { x: 2, y: 1, width: 5, height: 4 }, depth: 1 });
-  assert.deepEqual([width, height], [10, 8], "40 pixels over a 20-point screen: 2 pixels a point");
+  const { picture, picture_size: size, frame, pixel_density: density } = await driver.look({ target: "crop", crop: { x: 2, y: 1, width: 5, height: 4 }, depth: 1 });
+  assert.deepEqual([size, density], [{ width: 10, height: 8 }, 2], "40 pixels over a 20-point screen: 2 pixels a point");
+  assert.deepEqual(frame, { x: 2, y: 1, width: 5, height: 4 });
   assert.deepEqual(pngSize(await readFile(join(evidenceDirectory, picture))), { width: 10, height: 8 });
+  const clamped = await driver.look({ target: "crop", crop: { x: 18, y: -1, width: 10, height: 4 }, depth: 1 });
+  assert.deepEqual(clamped.frame, { x: 18, y: 0, width: 2, height: 3 }, "the frame is what the picture shows, not what was asked");
+});
+
+// A screen of 200 by 100 points at 2 pixels each.
+async function screenWith(elements) {
+  const opened = await fixture();
+  await opened.driver.start({ target });
+  opened.world.picture = encodePng({ width: 400, height: 200, colour: 2, rows: Array.from({ length: 200 }, () => Buffer.alloc(400 * 3, 90)) });
+  opened.world.screenPoints = 200;
+  opened.world.source = `<XCUIElementTypeApplication x="0" y="0" width="0" height="0">${elements}</XCUIElementTypeApplication>`;
+  return opened;
+}
+const element = (type, [x, y, width, height], attributes = "", inner = "") => `<XCUIElementType${type} ${attributes} x="${x}" y="${y}" width="${width}" height="${height}">${inner}</XCUIElementType${type}>`;
+
+test("look at the window shows the front window alone, with an attached sheet and a submenu that reach past it, and names what it leaves out", async () => {
+  const { driver, evidenceDirectory } = await screenWith(
+    element("Window", [20, 20, 80, 40], 'title="Main"', element("Sheet", [30, 50, 40, 20], 'label="Rename"') + element("Menu", [90, 30, 20, 10], "", element("Menu", [110, 30, 10, 10]))) +
+      element("Window", [150, 10, 40, 40], 'title="Settings"') +
+      element("MenuBar", [0, 0, 200, 5], "", element("MenuBarItem", [0, 0, 10, 5], "", element("Menu", [0, 5, 0, 0]))) +
+      element("Popover", [180, 80, 10, 10], 'label="Status"'),
+  );
+  const look = await driver.look({ target: "window", depth: 1 });
+  assert.deepEqual(look.frame, { x: 20, y: 20, width: 100, height: 50 }, "the sheet reaches 10 below the window, the submenu 20 to its right");
+  assert.deepEqual(look.picture_size, { width: 200, height: 100 });
+  assert.deepEqual(pngSize(await readFile(join(evidenceDirectory, look.picture))), { width: 200, height: 100 });
+  assert.deepEqual(look.not_shown, [
+    { role: "dialog", name: "Status", frame: { x: 180, y: 80, width: 10, height: 10 } },
+    { role: "window", name: "Settings", frame: { x: 150, y: 10, width: 40, height: 40 } },
+  ], "a closed menu is nothing left out");
+});
+
+test("look at the window is the window alone when nothing else is open, and the one holding within", async () => {
+  const { driver } = await screenWith(element("Window", [20, 20, 80, 40], 'title="Main"') + element("Window", [150, 10, 40, 40], 'title="Settings"', element("Button", [155, 15, 10, 10], 'identifier="done"')));
+  const { handle } = (await driver.find({ test_id: "done" })).elements[0];
+  const look = await driver.look({ target: "window", within: handle });
+  assert.deepEqual(look.frame, { x: 150, y: 10, width: 40, height: 40 });
+  assert.deepEqual(look.not_shown.map((each) => each.name), ["Main"]);
+
+  const alone = await screenWith(element("Window", [20, 20, 80, 40], 'title="Main"'));
+  assert.equal("not_shown" in (await alone.driver.look({ target: "window" })), false);
+});
+
+test("look at the window of an app that shows none names the screen instead; one with only a popover open shows that", async () => {
+  const none = await screenWith("");
+  await assert.rejects(none.driver.look({ target: "window" }), (error) => error.code === "not_found" && /target screen/.test(error.message));
+  const popover = await screenWith(element("Popover", [100, 5, 50, 60]));
+  assert.deepEqual((await popover.driver.look({ target: "window" })).frame, { x: 100, y: 5, width: 50, height: 60 });
 });
 
 test("requests answers what the app logged under its QA root that no earlier call returned, oldest first", async () => {
@@ -738,16 +877,27 @@ test("install with a feed serves the update to the app's updater; relaunch follo
 
 test("a catalog entry relaunches the app with the catalog's arguments filled; catalog_list runs the gallery", async () => {
   const { driver, world } = await fixture();
-  const catalog = { kind: "gallery", launch_arguments: ["--open", "{component}", "--variation", "{state}"] };
+  const catalog = { kind: "gallery", launch_arguments: ["--open", "{component}", "--variation", "{state}", "--width", "{width}", "--height", "{height}", "--appearance", "{appearance}"] };
   await driver.start({ target: { ...target, catalog } });
   world.toolAnswers = { "/Applications/QaFixture.app/Contents/MacOS/QaFixture": () => JSON.stringify({ entries: [{ id: "Button", variations: ["pressed", "idle"] }] }) };
 
-  assert.deepEqual(await driver.open({ component: "Button", state: "pressed" }), {});
-  const [, launched] = world.executed.findLast(([method]) => method === "macos: launchApp");
-  assert.deepEqual(launched.arguments, [...target.launch_arguments, "--open", "Button", "--variation", "pressed"]);
+  const launched = () => world.executed.findLast(([method]) => method === "macos: launchApp")[1].arguments;
+  const opened = (appearance) => [...target.launch_arguments, "--open", "Button", "--variation", "pressed", "--width", "1300", "--height", "850", "--appearance", appearance];
+  assert.deepEqual(await driver.open({ component: "Button", state: "pressed", window: { width: 1300, height: 850 }, appearance: "light" }), {});
+  assert.deepEqual(launched(), opened("light"));
+  await driver.appearance({ mode: "dark" });
+  assert.deepEqual(launched(), opened("dark"), "the entry is opened again in the appearance switched to");
 
   assert.deepEqual(await driver.catalog_list({}), { entries: [{ component: "Button", states: ["pressed", "idle"] }] });
   assert.deepEqual(world.ran.at(-1), ["/Applications/QaFixture.app/Contents/MacOS/QaFixture", "--entries"]);
+});
+
+test("a gallery whose arguments take no appearance or width is refused, never left to pick its own", async () => {
+  const { driver } = await fixture();
+  await driver.start({ target: { ...target, catalog: { kind: "gallery", launch_arguments: ["--open", "{component}"], draw_arguments: ["--shot", "{component}"] } } });
+  const entry = { component: "Button", state: "pressed", appearance: "dark" };
+  await assert.rejects(driver.open(entry), (error) => error.code === "invalid_params" && /launch_args hold no \{appearance\}/.test(error.message));
+  await assert.rejects(driver.catalog_draw({ ...entry, width: 800 }), (error) => error.code === "invalid_params" && /draw_args hold no \{width\} or \{appearance\}/.test(error.message));
 });
 
 test("catalog_draw runs the gallery with the draw arguments into a new folder and answers its pictures", async () => {
@@ -762,14 +912,14 @@ test("catalog_draw runs the gallery with the draw arguments into a new folder an
     },
   };
 
-  const { pictures } = await driver.catalog_draw({ component: "Button", state: "pressed", appearance: "dark" });
+  const { pictures } = await driver.catalog_draw({ component: "Button", state: "pressed", width: 800, appearance: "dark" });
   assert.equal(pictures.length, 1);
   assert.equal(await readFile(join(evidenceDirectory, pictures[0]), "utf8"), "png");
   const ran = world.ran.at(-1);
-  assert.deepEqual(ran.slice(1, 7), ["--shot", "Button", "--variation", "pressed", "--appearance", "dark"], "no width given: --width is left out");
+  assert.deepEqual(ran.slice(1, 9), ["--shot", "Button", "--variation", "pressed", "--width", "800", "--appearance", "dark"]);
 
   world.toolAnswers = {};
-  await assert.rejects(driver.catalog_draw({ component: "Nope", state: "x" }), (error) => error.code === "not_found");
+  await assert.rejects(driver.catalog_draw({ component: "Nope", state: "x", width: 800, appearance: "dark" }), (error) => error.code === "not_found");
 
   // A gallery exits non-zero on an entry it does not have, as the QA fixture's did on ci-macos.
   const listedOnlyButton = JSON.stringify({ entries: [{ id: "Button", variations: ["pressed"] }] });
@@ -779,7 +929,7 @@ test("catalog_draw runs the gallery with the draw arguments into a new folder an
       throw Object.assign(new Error("exit 1"), { stderr: "no such component" });
     },
   };
-  await assert.rejects(driver.catalog_draw({ component: "Nope", state: "x" }), (error) => error.code === "not_found");
+  await assert.rejects(driver.catalog_draw({ component: "Nope", state: "x", width: 800, appearance: "dark" }), (error) => error.code === "not_found");
   await assert.rejects(driver.catalog_draw({ component: "Button", state: "pressed" }), (error) => error.code === "adapter_fault", "a listed entry it fails to draw is the gallery's fault");
 });
 
@@ -799,4 +949,27 @@ test("sample keeps the report under the evidence directory; close stops the serv
 
   await driver.close();
   assert.equal(world.stopped, 1);
+});
+
+test("a window is centred when the app starts, and a resize takes the whole screen before it is centred", async () => {
+  const { world, driver } = await fixture();
+  await driver.start({ target });
+  const adjusted = () => world.executed.filter(([name]) => name === "macos: adjustWindow").map(([, args]) => args);
+  assert.equal(adjusted().length, 1);
+  world.executed.length = 0;
+  assert.deepEqual(await driver.resize({ width: 1000, height: 700 }), { width: 1000, height: 700 });
+  // The screen is 2880 by 1800 pixels, 1440 by 900 points.
+  assert.deepEqual(adjusted(), [{ x: 0, y: 0 }, { width: 1000, height: 700 }, { x: 220, y: 100 }]);
+});
+
+test("a right click that opens no menu says so: the menu bar's own menus are none of it", async () => {
+  const { world, driver } = await fixture();
+  const item = '<XCUIElementTypeMenuItem title="Pause" x="0" y="700" width="90" height="20" enabled="true"/>';
+  const before = world.source;
+  const withItem = (wrapped) => before.replace(/<\/XCUIElementTypeApplication>/, `${wrapped}</XCUIElementTypeApplication>`);
+  await driver.start({ target });
+  world.source = withItem(`<XCUIElementTypeStatusItem x="0" y="0" width="20" height="20"><XCUIElementTypeMenu x="0" y="700" width="90" height="20">${item}</XCUIElementTypeMenu></XCUIElementTypeStatusItem>`);
+  await assert.rejects(driver.context_menu({ target: { point: { x: 5, y: 6 } } }), (error) => error.code === "not_found" && /opened no menu/.test(error.message));
+  world.source = withItem(`<XCUIElementTypeMenu x="0" y="700" width="90" height="20">${item}</XCUIElementTypeMenu>`);
+  assert.equal((await driver.context_menu({ target: { point: { x: 5, y: 6 } } })).items.length, 1);
 });

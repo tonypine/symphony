@@ -75,14 +75,16 @@ defmodule SymphonyElixir.RepoManifest.Product do
     @moduledoc """
     How the QA tools drive a product (its part's `ui` for its platform): its UI adapter (nil: the platform's
     default), the adapter's pinned version, what it opens (`target`) and the settings a QA pass may
-    start the app in (`launch_settings`, by name; `SymphonyElixir.RepoManifest.LaunchSettings`).
+    start the app in (`launch_settings`, by name; `SymphonyElixir.RepoManifest.LaunchSettings`)
+    and the sizes its window is made for (`window_sizes`, `{width, height}` in px by name;
+    `SymphonyElixir.RepoManifest.WindowSizes`).
     """
 
-    defstruct adapter: nil, version: nil, target: %{}, launch_settings: %{}
+    defstruct adapter: nil, version: nil, target: %{}, launch_settings: %{}, window_sizes: %{}
 
     @typedoc """
-    What the adapter opens: a web app's URL, an app's bundle id or package, a web app's test id
-    attribute, the app.builds entry the session starts (`build`), the program inside that build the
+    What the adapter opens: a web app's URL, an app's bundle id or package, the Android activity
+    it starts (`app_activity`), a web app's test id attribute, the app.builds entry the session starts (`build`), the program inside that build the
     session runs when it is not the bundle's own (`executable`, a catalog launched through its app's
     bundle, say), how QA drives the app's own
     updater (`update`: `feed_url_env` and `relaunch_env`) and the folder a QA-mode launch of the
@@ -93,6 +95,7 @@ defmodule SymphonyElixir.RepoManifest.Product do
             optional(:base_url) => String.t(),
             optional(:bundle_id) => String.t(),
             optional(:app_package) => String.t(),
+            optional(:app_activity) => String.t(),
             optional(:test_id_attribute) => String.t(),
             optional(:build) => String.t(),
             optional(:executable) => String.t(),
@@ -127,7 +130,8 @@ defmodule SymphonyElixir.RepoManifest.Product do
             adapter: String.t() | nil,
             version: String.t() | nil,
             target: target(),
-            launch_settings: %{optional(String.t()) => launch_setting()}
+            launch_settings: %{optional(String.t()) => launch_setting()},
+            window_sizes: %{optional(String.t()) => {pos_integer(), pos_integer()}}
           }
   end
 
@@ -165,7 +169,7 @@ defmodule SymphonyElixir.RepoManifest.Product do
 
   @default_test_id_attribute "data-testid"
   @catalog_kinds Map.new(~w(storybook gallery url)a, &{Atom.to_string(&1), &1})
-  @targets Map.new(~w(base_url bundle_id app_package test_id_attribute build executable update qa_root)a, &{Atom.to_string(&1), &1})
+  @targets Map.new(~w(base_url bundle_id app_package app_activity test_id_attribute build executable update qa_root)a, &{Atom.to_string(&1), &1})
   @app_id_targets %{web: "base_url", android: "app_package"}
   @product_kinds %{service: :backend, worker: :backend, library: :library, catalog: :catalog}
 
@@ -280,7 +284,8 @@ defmodule SymphonyElixir.RepoManifest.Product do
       adapter: ui["adapter"],
       version: ui["version"],
       target: with_test_id_attribute(target, platform),
-      launch_settings: Map.new(ui["launch_settings"] || %{}, fn {name, setting} -> {name, launch_setting(setting)} end)
+      launch_settings: Map.new(ui["launch_settings"] || %{}, fn {name, setting} -> {name, launch_setting(setting)} end),
+      window_sizes: Map.new(ui["window_sizes"] || %{}, fn {name, %{"width" => width, "height" => height}} -> {name, {width, height}} end)
     }
   end
 

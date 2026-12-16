@@ -7,6 +7,9 @@ defmodule SymphonyElixir.QaVerificationPassTest do
   alias SymphonyElixir.Handoff
   alias SymphonyElixir.Pauses
   alias SymphonyElixir.QaVerification
+  alias SymphonyElixir.RepoManifest
+  alias SymphonyElixir.RepoManifest.Product
+  alias SymphonyElixir.RepoManifest.Product.Ui
   alias SymphonyElixir.RunStore
   alias SymphonyElixir.TicketPullRequest
 
@@ -14,6 +17,7 @@ defmodule SymphonyElixir.QaVerificationPassTest do
   @issue_id "issue-qa-verification"
   @other_issue_id "issue-qa-verification-other"
   @pr_url "https://github.com/acme/repo/pull/816"
+  @appearance %{"appearance" => %{description: "Looks", values: %{"light" => %{}, "dark" => %{}}}}
 
   setup do
     write_workflow_file!(Workflow.workflow_file_path())
@@ -177,6 +181,73 @@ defmodule SymphonyElixir.QaVerificationPassTest do
       assert_received {:conductor, @issue_id, @repo_key}
       assert %{title: "QA could not finish its check of TP-816"} = deciding()
       refute_received {:memory_tracker_state_update, _, _}
+    end
+
+    test "a plan that names no window or appearance takes no host: the Conductor's turn names them once, then a person is asked" do
+      {workspace, _head} = git_workspace!()
+      ui = %Ui{launch_settings: @appearance, window_sizes: %{"wide" => {2460, 1360}}}
+      app = %Product{name: "mac-app", kind: :frontend, platform: :macos, ui: ui}
+      manifest = %RepoManifest{version: 7, products: [app]}
+      opened = %{source: "live", page: %{view: "overview"}, window: %{width: 2460, height: 1360}, appearance: "dark"}
+      unopened = %{source: "live", page: %{view: "overview"}}
+      check = %{id: "c2", kind: "qa", statement: "Home shows it.", proof: "qa", action: "Open Home", expect: "It is there"}
+      checks = [Map.put(check, :setting, opened), Map.merge(check, %{id: "c3", setting: unopened})]
+      # Stored before a check had to name them: a write refuses it now.
+      stored = %{@groomed_plan | checks: [hd(@groomed_plan.checks) | checks]}
+      {:ok, _ask} = SymphonyElixir.TicketPlan.record_ask(@repo_key, @issue_id, "Show it on Home.")
+      {:ok, _plan} = SymphonyElixir.TicketEvents.record(@repo_key, @issue_id, "plan.written", Map.put(stored, :version, 1), [])
+      Process.put(:qa_live_playbook, %{kind: "macos_app", live: true, paths: [], prompt: "Drive the app."})
+      read_manifest = fn ^workspace, _head -> {:ok, manifest} end
+      policy = SymphonyElixir.QaVerificationSupport.LivePolicy
+      opts = [qa_policy: policy, read_manifest: read_manifest, conductor: conductor(:rerun)]
+
+      assert :ok = run(workspace, opts)
+      assert_received {:conductor, @issue_id, @repo_key}
+      refute_received {:qa_agent_run, _job, _settings}
+      assert [%{outcome: "blocked", details: %{component: "plan", reason: reason}}] = verdicts()
+      assert reason =~ "check c3 names no `setting.window`, the size its app opens at: mac-app declares `wide` (2460x1360 px)"
+      assert reason =~ "check c3 names no `setting.appearance`: mac-app takes one of `dark`, `light`"
+      refute reason =~ "check c2"
+      refute deciding()
+
+      assert :ok = run(workspace, opts)
+      refute_received {:conductor, _, _}
+      assert %{title: "QA could not finish its check of TP-816"} = deciding()
+
+      # The manifest of the head names no app the pass drives: the pass says so itself.
+      assert :ok = run(workspace, Keyword.put(opts, :read_manifest, fn _clone, _head -> {:error, :missing} end))
+      assert_received {:qa_agent_run, _job, _settings}
+    end
+
+    test "a check with no setting opens in what another names, though a recorded test proves that one: the pass runs" do
+      {workspace, _head} = git_workspace!()
+      ui = %Ui{launch_settings: @appearance, window_sizes: %{"wide" => {2460, 1360}}}
+      app = %Product{name: "mac-app", kind: :frontend, platform: :macos, ui: ui}
+      read_manifest = fn _clone, _head -> {:ok, %RepoManifest{version: 7, products: [app]}} end
+      opened = %{source: "live", page: %{view: "overview"}, window: %{width: 2460, height: 1360}, appearance: "dark"}
+      check = %{id: "c2", kind: "qa", statement: "Home shows it.", proof: "qa", action: "Open Home", expect: "It is there"}
+      checks = [Map.put(check, :setting, opened), %{check | id: "c3"}]
+      stored = %{@groomed_plan | checks: [hd(@groomed_plan.checks) | checks]}
+      {:ok, _ask} = SymphonyElixir.TicketPlan.record_ask(@repo_key, @issue_id, "Show it on Home.")
+      {:ok, _plan} = SymphonyElixir.TicketEvents.record(@repo_key, @issue_id, "plan.written", Map.put(stored, :version, 1), [])
+      proof = %{check_id: "c2", by: "test", test: "home_test.exs: shows it"}
+      {:ok, _proof} = SymphonyElixir.TicketEvents.record(@repo_key, @issue_id, "check.proved", proof, [])
+      Process.put(:qa_live_playbook, %{kind: "macos_app", live: true, paths: [], prompt: "Drive the app."})
+
+      policy = SymphonyElixir.QaVerificationSupport.LivePolicy
+      assert :ok = run(workspace, qa_policy: policy, read_manifest: read_manifest)
+      assert_received {:qa_agent_run, _job, _settings}
+    end
+
+    test "a ticket with no plan is not asked for more than its own walkthrough: the pass runs" do
+      {workspace, _head} = git_workspace!()
+      app = %Product{name: "mac-app", kind: :frontend, platform: :macos, ui: %Ui{launch_settings: @appearance}}
+      read_manifest = fn _clone, _head -> {:ok, %RepoManifest{version: 7, products: [app]}} end
+      Process.put(:qa_live_playbook, %{kind: "macos_app", live: true, paths: [], prompt: "Drive the app."})
+
+      policy = SymphonyElixir.QaVerificationSupport.LivePolicy
+      assert :ok = run(workspace, qa_policy: policy, read_manifest: read_manifest)
+      assert_received {:qa_agent_run, _job, _settings}
     end
 
     test "with the Conductor off, the default turn runs nothing and the pass goes on as before" do

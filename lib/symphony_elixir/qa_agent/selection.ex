@@ -40,8 +40,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
   A repository whose manifest gives its macOS app a server to start first (`app.needs`,
   `SymphonyElixir.RepoManifest.macos_app_needs_server?/1`, passed as `live_server?: true`) carries
   the `macos_app` playbook with `live_server: true`: `ui_start_app` starts that server beside the
-  app on a live pass. The `macos_app` playbook also carries its QA target, `:window_size` and
-  `:appearance` (see `SymphonyElixir.PlaybookSettings`). When `live/1` says the plan asks for the live server (it sets a
+  app on a live pass. When `live/1` says the plan asks for the live server (it sets a
   QA check QA walks on the live server), a playbook with `live_server: true` is selected even for a
   diff outside its own paths, and `SymphonyElixir.QaPolicy` marks the pass `live: true`. No word in
   a ticket or a walkthrough and no changed path decides it. The built-in
@@ -51,7 +50,6 @@ defmodule SymphonyElixir.QaAgent.Selection do
   """
 
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.PlaybookSettings
   alias SymphonyElixir.QaAgent.PromptTerms
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Reach
@@ -96,8 +94,6 @@ defmodule SymphonyElixir.QaAgent.Selection do
           required(:prompt) => String.t(),
           optional(:build) => String.t(),
           optional(:app) => String.t(),
-          optional(:window_size) => {pos_integer(), pos_integer()},
-          optional(:appearance) => String.t(),
           optional(:scope) => :none,
           optional(:live_server) => true,
           optional(:live) => true,
@@ -369,13 +365,7 @@ defmodule SymphonyElixir.QaAgent.Selection do
   defp missing_dev_server(_kind, _override, _host), do: []
 
   defp put_host_settings(playbook, "macos_app", override, host) do
-    playbook =
-      Map.merge(playbook, %{
-        build: Map.fetch!(override, "build"),
-        app: Map.fetch!(override, "app"),
-        window_size: PlaybookSettings.window_size(override),
-        appearance: PlaybookSettings.appearance(override)
-      })
+    playbook = Map.merge(playbook, %{build: Map.fetch!(override, "build"), app: Map.fetch!(override, "app")})
 
     if host.live_server?, do: Map.put(playbook, :live_server, true), else: playbook
   end

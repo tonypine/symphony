@@ -106,11 +106,15 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       assert %Product.Ui{adapter: "macos-appium", target: %{bundle_id: "com.tonypine.symphony.bar", build: "qa app"}} = app.ui
       assert [%Product.Catalog{kind: :gallery, product: "gallery"}] = app.catalogs
       assert LaunchSettings.values(app, "appearance") == ["dark", "light"]
+      assert app.ui.window_sizes == %{"minimum" => {1440, 900}, "desktop" => {2460, 1360}}
       # The gallery is launched from the QA app's bundle but is its own program, never Symphony.app.
       gallery = Enum.find(manifest.products, &(&1.name == "gallery"))
       assert %Product{kind: :catalog, ui: %Product.Ui{target: %{build: "qa app", executable: "Contents/Helpers/SymphonyGallery"}}} = gallery
       refute Map.has_key?(app.ui.target, :executable)
-      assert QaProducts.prompt_section(manifest) =~ "**mac-app**, driven by `macos-appium`"
+
+      assert QaProducts.prompt_section(manifest) =~
+               "**mac-app**, driven by `macos-appium`:\n  - `window`, the size it opens at, always named: mac-app declares `desktop` (2460x1360 px), `minimum` (1440x900 px); or"
+
       refute QaProducts.prompt_section(manifest) =~ "**gallery**"
 
       # The app environment: the server's app starts before the app's, which reaches it over http.

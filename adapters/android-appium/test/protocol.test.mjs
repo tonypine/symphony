@@ -28,7 +28,7 @@ test("every method of the protocol is declared, and each unsupported tool gives 
   }
   const driver = { hover: () => assert.fail("the driver was called") };
   await assert.rejects(answer({ identity, driver }, { method: "hover", params: {} }), (error) => error.code === "gap");
-  await assert.rejects(answer({ identity, driver }, { method: "look", params: { crop: { x: 0, y: 0, width: 1, height: 1 } } }), (error) => error.code === "gap");
+  await assert.rejects(answer({ identity, driver }, { method: "look", params: { target: "crop", crop: { x: 0, y: 0, width: 1, height: 1 } } }), (error) => error.code === "gap");
 });
 
 test("the adapter needs an Android emulator and Node 22 on its host, and no desktop", () => {
@@ -59,7 +59,7 @@ test("a cancelled request in progress has its signal aborted, and one not yet st
   output.on("data", (chunk) => lines.push(...chunk.toString().split("\n").filter(Boolean)));
 
   const served = serve({ input, output, identity, driver });
-  input.write('{"jsonrpc":"2.0","id":1,"method":"look","params":{}}\n');
+  input.write('{"jsonrpc":"2.0","id":1,"method":"look","params":{"target":"screen"}}\n');
   input.write('{"jsonrpc":"2.0","id":2,"method":"find","params":{}}\n');
   input.write('{"jsonrpc":"2.0","id":3,"method":"read","params":{}}\n');
   await new Promise((resolve) => setTimeout(resolve, 10));
@@ -78,7 +78,7 @@ test("a cancelled request in progress has its signal aborted, and one not yet st
 test("each method's tool and each variant's method and param are the schema's", () => {
   const schema = JSON.parse(readFileSync(new URL("../../../priv/ui_driver/protocol.schema.json", import.meta.url), "utf8"));
   assert.deepEqual(TOOLS, Object.fromEntries(Object.entries(schema.methods).map(([method, { tool }]) => [method, tool])));
-  assert.deepEqual(VARIANTS, Object.fromEntries(Object.entries(schema.variants).map(([tool, { method, param }]) => [tool, { method, param }])));
+  assert.deepEqual(VARIANTS, Object.fromEntries(Object.entries(schema.variants).map(([tool, { method, param, value }]) => [tool, value === undefined ? { method, param } : { method, param, value }])));
 });
 
 test("a variant param of null or false asks for no variant, as Symphony reads it; any other value asks for it", () => {
@@ -86,6 +86,8 @@ test("a variant param of null or false asks for no variant, as Symphony reads it
   assert.deepEqual(toolsOf("scroll", { lines: null }), ["ui_scroll"]);
   assert.deepEqual(toolsOf("appearance", { mode: "dark", reduced_motion: true }), ["ui_appearance", "ui_appearance.reduced_motion"]);
   assert.deepEqual(toolsOf("scroll", { to: "bottom", lines: 0 }), ["ui_scroll", "ui_scroll.edge", "ui_scroll.lines"]);
+  assert.deepEqual(toolsOf("look", { target: "window" }), ["ui_look", "ui_look.window"], "a variant with a value is asked for by that value alone");
+  assert.deepEqual(toolsOf("look", { target: "crop", crop: { x: 0, y: 0, width: 1, height: 1 } }), ["ui_look", "ui_look.crop"]);
 });
 
 test("the three adapters carry the same protocol module", () => {

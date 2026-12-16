@@ -7,7 +7,7 @@ import Foundation
 public enum SettingsBlock: String, CaseIterable, Equatable, Hashable {
     case symphony, address, notifications, developmentMode, updates, agents, tickets, boardStates, codeReview, riskRules,
          phases, timeouts, gitHubUpdates, linearWebhooks, dispatchLoops, dispatch, ledger, reports, conductor,
-         macAppQA, environment
+         projectServer, environment
 
     /// The block's header, as the form names it and its error lines point at it ("see Timeouts").
     public var title: String {
@@ -31,7 +31,7 @@ public enum SettingsBlock: String, CaseIterable, Equatable, Hashable {
         case .ledger: "Ledger"
         case .reports: "Reports"
         case .conductor: "Conductor"
-        case .macAppQA: "macOS app QA"
+        case .projectServer: "Project server"
         case .environment: "Environment"
         }
     }
@@ -94,7 +94,7 @@ public enum SettingsSection: String, CaseIterable, Equatable, Hashable, Identifi
         case .agents: [.agents, .timeouts, .conductor]
         case .tickets: [.tickets, .boardStates, .dispatch, .dispatchLoops]
         case .connections: [.gitHubUpdates, .linearWebhooks]
-        case .review: [.codeReview, .riskRules, .phases, .macAppQA]
+        case .review: [.codeReview, .riskRules, .phases, .projectServer]
         case .infrastructure: []
         case .records: [.ledger, .reports]
         case .environment: [.environment]

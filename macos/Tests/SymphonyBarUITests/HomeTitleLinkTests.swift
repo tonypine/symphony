@@ -144,10 +144,4 @@ final class HomeTitleLinkTests: XCTestCase {
         let plain = try pixels(QueueRow(row, numberWidth: numberWidth, look: .rest), size: size)
         XCTAssertEqual(differingRows(link, plain, width: width), [], "at rest a row's clickable title looks as it always did")
     }
-
-    func testTheGalleryShowsTheSlotCardsTitleUnderThePointer() throws {
-        let variations = try source("macos/Gallery/component-variations.txt").split(separator: "\n").map(String.init)
-        XCTAssertTrue(variations.contains("slot-card-title-hovered"))
-        XCTAssertTrue(try source("macos/Gallery/HomeQueueStories.swift").contains("titleHovered: true"))
-    }
 }

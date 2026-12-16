@@ -8,7 +8,7 @@
   "additionalProperties": false,
   "properties": {
     "adapter": { "type": "string", "pattern": "^[a-z]+-[a-z0-9]+$", "description": "<platform>-<tool>, the adapter's folder name." },
-    "protocol": { "enum": [3], "description": "The protocol version the adapter speaks: protocol.schema.json's oldest_protocol to protocol." },
+    "protocol": { "enum": [4], "description": "The protocol version the adapter speaks: protocol.schema.json's oldest_protocol to protocol." },
     "tools": {
       "type": "object",
       "additionalProperties": false,
@@ -16,7 +16,7 @@
         "ui_start_app", "ui_stop_app", "ui_app_status", "ui_open", "ui_look", "ui_find", "ui_click", "ui_type", "ui_key",
         "ui_scroll", "ui_read", "ui_drag", "ui_hover", "ui_context_menu", "ui_resize", "ui_appearance", "ui_device",
         "ui_catalog_list", "ui_catalog_draw", "ui_requests", "ui_logs", "ui_relaunch", "ui_install", "ui_update_feed", "ui_menu_bar",
-        "ui_sample", "ui_open.catalog", "ui_look.crop", "ui_look.app_report", "ui_scroll.edge", "ui_scroll.lines",
+        "ui_sample", "ui_open.catalog", "ui_look.window", "ui_look.screen", "ui_look.crop", "ui_look.app_report", "ui_scroll.edge", "ui_scroll.lines",
         "ui_install.feed", "ui_relaunch.follow_update", "ui_upload", "ui_upload.downloads", "ui_dialog", "ui_select", "ui_tabs",
         "ui_open.back", "ui_appearance.reduced_motion"
       ],
@@ -48,6 +48,8 @@
         "ui_menu_bar": { "$ref": "#/definitions/declaration" },
         "ui_sample": { "$ref": "#/definitions/declaration" },
         "ui_open.catalog": { "$ref": "#/definitions/declaration" },
+        "ui_look.window": { "$ref": "#/definitions/declaration" },
+        "ui_look.screen": { "$ref": "#/definitions/declaration" },
         "ui_look.crop": { "$ref": "#/definitions/declaration" },
         "ui_look.app_report": { "$ref": "#/definitions/declaration" },
         "ui_scroll.edge": { "$ref": "#/definitions/declaration" },

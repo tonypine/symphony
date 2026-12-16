@@ -275,9 +275,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp tool(method, _params), do: SymphonyElixir.UiDriver.Protocol.tool(method)
 
   defp variants(method, params) do
-    for {name, %{method: ^method, param: param}} <- SymphonyElixir.UiDriver.Protocol.variants(),
-        params[param] not in [nil, false],
-        do: name
+    SymphonyElixir.UiDriver.Protocol.asked_variants(method, params)
   end
 
   defp answer("start", %{"target" => target}, state) do
@@ -305,11 +303,16 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("open", %{"back" => true}, %{history: [previous | earlier]} = state), do: {{:result, %{}}, %{next_view(state, previous) | history: earlier}}
   defp answer("open", %{"component" => component, "state" => entry}, state), do: {{:result, %{}}, next_view(state, "catalog #{component} #{entry}")}
 
+  # Every other tool waits for the dialog's answer; the look stands for them.
+  defp answer("look", _params, %{dialog_open: open} = state) when open != false,
+    do: {{:error, :invalid_params, "a dialog is open: answer it with dialog first"}, state}
+
   defp answer("look", params, state) do
     with {:ok, tree} <- subtree(params, state) do
-      {picture, state} = write_file(state, "look", "png")
-      {width, height} = picture_size(params)
-      {{:result, %{"picture" => picture, "width" => width, "height" => height, "tree" => tree}}, state}
+      frame = Map.get(params, "crop", %{"x" => 0, "y" => 0, "width" => 1280, "height" => 800})
+      {width, height} = {max(round(frame["width"]), 1), max(round(frame["height"]), 1)}
+      {picture, state} = write_file(state, "look", "png", blank_picture(width, height))
+      {{:result, %{"picture" => picture, "picture_size" => %{"width" => width, "height" => height}, "pixel_density" => 1, "frame" => frame, "tree" => tree}}, state}
     end
     |> reply(state)
   end
@@ -397,7 +400,10 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer(method, params, state) when method in ~w(scroll hover context_menu) do
     targets = for key <- ~w(target from to), Map.has_key?(params, key), do: params[key]
 
-    case Enum.find(Enum.map(targets, &target_key(&1, state)), &match?({:error, _code, _detail}, &1)) do
+    keys = Enum.map(targets, &target_key(&1, state))
+
+    case Enum.find(keys, &match?({:error, _code, _detail}, &1)) do
+      nil when method == "context_menu" and keys == [{:ok, "items"}] -> {{:error, :not_found, "the right click opened no menu"}, state}
       nil when method == "context_menu" -> {{:result, %{"items" => [menu_item(state)]}}, %{state | menu_open: true}}
       nil -> {{:result, %{}}, state}
       error -> {error, state}
@@ -422,7 +428,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   end
 
   defp answer("catalog_draw", %{"component" => "Button", "state" => entry} = params, state) when entry in ~w(default pressed) do
-    {picture, state} = write_file(state, "Button-#{entry}-#{Map.get(params, "appearance", "light")}", "png")
+    {picture, state} = write_file(state, "Button-#{entry}-#{Map.get(params, "appearance", "light")}", "png", blank_picture(20, 10))
     {{:result, %{"pictures" => [picture]}}, state}
   end
 
@@ -514,7 +520,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp answer("tabs", _params, state), do: tabs_answer(state)
 
   defp answer("sample", _params, state) do
-    {report, state} = write_file(state, "sample", "txt")
+    {report, state} = write_file(state, "sample", "txt", "fixture")
     {{:result, %{"report" => report}}, state}
   end
 
@@ -554,15 +560,14 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp next_view(state, view), do: %{state | view: view, generation: state.generation + 1, revealed: MapSet.new(), menu_open: false}
 
-  defp write_file(state, prefix, extension) do
+  defp blank_picture(width, height), do: SymphonyElixir.PngFixture.encode(width, height, :binary.copy(<<0>>, width * height * 4), 1)
+
+  defp write_file(state, prefix, extension, contents) do
     name = "#{prefix}-#{System.unique_integer([:positive])}.#{extension}"
     File.mkdir_p!(state.evidence_directory)
-    File.write!(Path.join(state.evidence_directory, name), "fixture")
+    File.write!(Path.join(state.evidence_directory, name), contents)
     {name, %{state | files: state.files + 1}}
   end
-
-  defp picture_size(%{"crop" => %{"width" => width, "height" => height}}), do: {max(round(width), 1), max(round(height), 1)}
-  defp picture_size(_params), do: {1280, 800}
 
   defp subtree(%{"within" => handle}, state) do
     with {:ok, key} <- handle_key(handle, state), do: {:ok, Enum.find(flatten(elements(state)), &(&1["handle"] == handle(state, key)))}

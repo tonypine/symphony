@@ -20,11 +20,12 @@ defmodule SymphonyElixir.Runner.QaSteps do
   """
 
   alias SymphonyElixir.PhaseSteps.RemoteSink
-  alias SymphonyElixir.{PlaybookSettings, RepoManifest}
   alias SymphonyElixir.QaAgent.{PassServices, Selection, Steps}
   alias SymphonyElixir.RemoteRuns.SteppedQa
+  alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, Reach}
-  alias SymphonyElixir.Runner.{Mcp, Prepare, QaStepDriver, UiSessions, UiTools, Walk}
+  alias SymphonyElixir.Runner.{Mcp, Prepare, QaStepDriver, QaTarget, UiSessions, UiTools, Walk}
+  alias SymphonyElixir.TicketPlan.Opening
 
   @step_id "qa"
   @base_suffix ".qa-base"
@@ -39,7 +40,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
   def walk(context) do
     with {:ok, pass} <- SteppedQa.read_pass(get_in(context.spec, ["qa", "stepped"])),
          {:ok, product} <- pass_product(context.manifest, passes(context.spec)) do
-      pass = put_in(pass.job[:pages], pages(context.manifest, product))
+      driven = driven_product(context.manifest, product)
+      pass = %{pass | job: pass.job |> Map.put(:pages, pages(context.manifest, product)) |> QaTarget.read(driven)}
       tmp_dir = Path.join(System.tmp_dir!(), "symphony-qa-steps-#{context.run_id}")
       :ok = File.mkdir_p(tmp_dir)
       {:ok, driver} = QaStepDriver.start_link(driver_options(context, pass.job, product))
@@ -130,26 +132,40 @@ defmodule SymphonyElixir.Runner.QaSteps do
   defp ended({:ok, _run}), do: {:done, :handed_off}
   defp ended({:error, reason, _tokens}), do: {:failed, @step_id, "The QA pass could not end: #{inspect(reason, limit: 20)}"}
 
+  @doc "The product `name` as `manifest` holds it; nil for a pass that drives none."
+  @spec driven_product(RepoManifest.t(), String.t() | nil) :: Product.t() | nil
+  def driven_product(%RepoManifest{products: products}, name), do: Enum.find(products, &(&1.name == name))
+
   @doc """
   The options of the pass's driver (`QaStepDriver.start_link/1`) in the walk's `context` for `job`:
-  its UI sessions, the product it drives (`product`, `pass_product/2` of the walk's manifest and passes), the QA target
-  of the job's playbook, and the base's own pass of sessions for the Gallery's comparison
+  its UI sessions, the product it drives (`product`, `pass_product/2` of the walk's manifest and passes), the
+  job's target (`qa_target`, `SymphonyElixir.Runner.QaTarget.read/2`) and what it leaves to the app,
+  the appearances its catalog is drawn in (the target's, else every one it declares), and the base's own pass of sessions for the Gallery's comparison
   (`open_base`), whose pictures are compared, not kept.
   """
   @spec driver_options(map(), map(), String.t() | nil) :: keyword()
   def driver_options(context, job, product) do
-    playbook = Enum.find(job.playbooks, %{}, &(Map.get(&1, :kind) not in [nil, "cli"]))
+    driven = driven_product(context.manifest, product)
+    %{window: window, appearance: appearance} = target = job.qa_target
 
     [
       ui_sessions: context.ui_sessions,
       product: product,
-      target: PlaybookSettings.window_size(playbook),
-      appearance: PlaybookSettings.appearance(playbook),
+      launch_settings: if(driven, do: driven |> LaunchSettings.settings() |> Map.keys(), else: []),
+      target: window && {window.width, window.height},
+      appearance: appearance,
+      left_to_app: Opening.left_to_app(target, driven),
+      catalog_appearances: catalog_appearances(appearance, driven),
       workspace: context.workspace,
       base_branch: context.base_branch,
       open_base: &open_base(context, &1)
     ]
   end
+
+  # A catalog is drawn in an appearance its call names: every one the app declares when no check names
+  # one, and both when the app declares none.
+  defp catalog_appearances(nil, %Product{} = product), do: with([] <- LaunchSettings.values(product, "appearance"), do: ~w(dark light))
+  defp catalog_appearances(appearance, _product), do: List.wrap(appearance)
 
   defp open_base(context, checkout) do
     UiSessions.start_link(

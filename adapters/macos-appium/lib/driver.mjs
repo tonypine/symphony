@@ -47,7 +47,7 @@ import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { startFeed } from "./feed.mjs";
 import { createSystemAppearance } from "./system_appearance.mjs";
 import { rootReading, takeRequests } from "./requests.mjs";
-import { boundQueryOf, describe, flatten, frameOf, isVisible, nodeAt, nodesMatching, parseSource, roleOf, scrollAreaOf } from "./source_model.mjs";
+import { boundQueryOf, describe, flatten, frameOf, isVisible, nodeAt, nodesMatching, parseSource, roleOf, scrollAreaOf, windowView } from "./source_model.mjs";
 import { awaitRelaunch, bundleInfo, writeRelaunchStandIn } from "./update.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
@@ -81,14 +81,28 @@ const SHORTEST_MOVE_MS = 2;
 // ms, so the next move starts at exactly that end, which floating point can put just past it
 // (0.152 + 0.010 > 0.162): on ci-macos, "Events cannot be added to paths with decreasing offsets".
 const MOVE_GAP = { type: "pause", duration: 1 };
-// An edge scroll scrolls EDGE_PAGES of its area at a time until the content stays where it is twice
-// running, or the call's budget is spent: a round is a scroll and a page source, each answered once
-// the app is idle again, so no round waits a fixed time.
+// An edge scroll of an area with no scroll bar in the view scrolls EDGE_PAGES of it at a time until
+// the content stays where it is EDGE_STILL times. XCTest plays a scroll at about 5 points per ms,
+// however long the content is, so an area with a bar has its knob dragged to the end instead.
 const EDGE_PAGES = 3;
 const EDGE_STILL = 2;
+// The bar's end counts as the content's when a nudge of the wheel past it, and a rest for a page that
+// comes late, leave the bar where it is. The nudge tells the bar what grew while its knob was held:
+// AppKit moves no knob under the mouse, and after the release the bar goes on reading its end.
+const EDGE_REST_MS = 1_000;
+const EDGE_NUDGE = 48;
 // How long a context menu has to show its items after the right click.
 const MENU_WAIT_MS = 2_000;
 const LINE_POINTS = 16;
+// XCTest answers a scroll or a drag before the app has drawn what it did, so the view is read until
+// it changed and two reads agree: within SETTLED_WITHIN_MS, and for CHANGE_WAIT_MS at most while it
+// is as it was, when the act changed nothing.
+const CHANGE_WAIT_MS = 1_500;
+const SETTLED_WITHIN_MS = 5_000;
+const SETTLE_POLL_MS = 50;
+// How long a drag rests over its target before it lets go, as a person does: the app shows where the
+// row would land and takes the drop there. The end-to-end tests' drag (HomeTests.swift) rests so.
+const DROP_HOLD_MS = 500;
 const FOLLOW_WAIT_SECONDS = 60;
 const QUIT_WAIT_MS = 10_000;
 // XCUIApplication.State.notRunning; unknown is 0, the running states are above it.
@@ -123,7 +137,7 @@ export async function prepareQaRootFolder(target) {
   return target.environment?.[variable] ?? (await mkdtemp(join(tmpdir(), "macos-appium-qa-root-")));
 }
 
-export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS }) {
+export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, changeWaitMs = CHANGE_WAIT_MS, edgeRestMs = EDGE_REST_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS }) {
   let browser = null;
   let target = null;
   // What host lookups say of themselves (a Launch Services listing that failed), each distinct line
@@ -157,7 +171,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   let feed = null;
   let relaunchStandIn = null;
   let relaunchRequests = null;
-  let screenScale = null;
+  let screenDensity = null;
 
   function session() {
     if (!browser) throw new AdapterError("app_crashed", "the app is not started: call start first");
@@ -250,11 +264,14 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   async function elementIdOf(handle) {
     const entry = entryOf(handle);
     if (!entry.elementId) {
-      const found = await bounded(running().findElement("xpath", entry.query)).catch((error) => {
-        if (error.code === "not_found") return null;
-        throw error;
-      });
-      const id = idOfFound(found);
+      const findAt = async (query) =>
+        idOfFound(
+          await bounded(running().findElement("xpath", query)).catch((error) => {
+            if (error.code === "not_found") return null;
+            throw error;
+          }),
+        );
+      const id = (await findAt(entry.query)) ?? (entry.identifier ? await findAt(boundQueryOf(nodeOf(handle, await source()))) : null);
       if (!id) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
       entry.elementId = id;
     }
@@ -267,11 +284,16 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   }
 
   // The node of a handle's element in a page source: the node at its path, while it has the
-  // identifier it had.
+  // identifier it had, else the only node with that identifier (the view changed around it).
   function nodeOf(handle, root) {
     const entry = entryOf(handle);
-    const node = nodeAt(root, entry.path);
-    if (!node || (node.attributes.identifier ?? null) !== entry.identifier) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
+    let node = nodeAt(root, entry.path);
+    if (node && (node.attributes.identifier ?? null) !== entry.identifier) node = null;
+    if (!node && entry.identifier) {
+      const named = flatten(root).filter((each) => each.attributes.identifier === entry.identifier);
+      if (named.length === 1) [node] = named;
+    }
+    if (!node) throw new AdapterError("stale", `${handle} is no longer in the view; find the element again`);
     return node;
   }
 
@@ -303,24 +325,51 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return `${prefix}-${process.pid}-${pictures}.${extension}`;
   }
 
-  // Screenshot pixels per screen point: the driver works in points, the picture is in pixels. The
-  // screen keeps its scale, so one screenshot's width tells it for the adapter's life.
-  async function pixelsPerPoint(pictureWidth) {
-    if (screenScale) return screenScale;
-    const width = pictureWidth ?? pngSize(Buffer.from(await bounded(running().takeScreenshot()), "base64")).width;
-    screenScale = await host.screenWidthPoints().then((points) => (points ? width / points : 1));
-    return screenScale;
+  // The screen's pixels per point, the px an app is laid out in. The driver and the protocol speak
+  // points; only a picture is in pixels. The screen keeps its density, so one screenshot's width
+  // tells it for the adapter's life.
+  async function densityOfScreen(pictureWidth) {
+    screenDensity ??= pictureWidth / (await host.screenWidthPoints());
+    return screenDensity;
   }
 
-  async function screenshot(crop) {
-    let bytes = Buffer.from(await bounded(running().takeScreenshot()), "base64");
-    if (crop) {
-      const scale = await pixelsPerPoint(pngSize(bytes).width);
-      bytes = cropPng(bytes, { x: crop.x * scale, y: crop.y * scale, width: crop.width * scale, height: crop.height * scale }).bytes;
-    }
+  // A picture of one region of the screen (frame, in points), of all of it when there is none, and
+  // the frame it shows: the region clamped to the screen, on whole pixels.
+  async function screenshot(frame) {
+    const whole = Buffer.from(await bounded(running().takeScreenshot()), "base64");
+    const screen = pngSize(whole);
+    const density = await densityOfScreen(screen.width);
+    const cut = frame
+      ? cropPng(whole, { x: frame.x * density, y: frame.y * density, width: frame.width * density, height: frame.height * density })
+      : { bytes: whole, x: 0, y: 0, ...screen };
     const name = await evidenceFile("look", "png");
-    await writeFile(join(evidenceDirectory, name), bytes);
-    return { picture: name, ...pngSize(bytes) };
+    await writeFile(join(evidenceDirectory, name), cut.bytes);
+    return {
+      picture: name,
+      frame: { x: cut.x / density, y: cut.y / density, width: cut.width / density, height: cut.height / density },
+      pixel_density: density,
+      picture_size: { width: cut.width, height: cut.height },
+    };
+  }
+
+  // Puts the app's window, of this size in points, in the middle of the screen, so a picture of the
+  // screen shows it whole and at the same place each time.
+  async function centerWindow({ width, height }) {
+    const screen = pngSize(Buffer.from(await bounded(running().takeScreenshot()), "base64"));
+    const density = await densityOfScreen(screen.width);
+    const before = (screenSide, side) => Math.max(0, Math.round((screenSide / density - side) / 2));
+    await execute("macos: adjustWindow", { x: before(screen.width, width), y: before(screen.height, height) });
+  }
+
+  // What a look's target shows: the whole screen, the region crop gives, or the app's window with
+  // what it has open (windowView).
+  async function pictureOf({ target: pictured, crop, node, root }) {
+    if (pictured === "screen") return screenshot(null);
+    if (pictured === "crop") return screenshot(crop);
+    const view = windowView(root, node);
+    if (!view) throw new AdapterError("not_found", `${target.bundle_id} shows no window: look at the screen (target screen), or bring its window up first`);
+    const picture = await screenshot(view.frame);
+    return view.notShown.length === 0 ? picture : { ...picture, not_shown: view.notShown };
   }
 
   function launchArguments() {
@@ -462,7 +511,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       const frame = frameOf(node);
       return CLIPPING_TYPES.has(node.type) && isVisible(node) && x >= frame.x && x <= frame.x + frame.width && y >= frame.y && y <= frame.y + frame.height;
     });
-    if (under.length === 0) throw new AdapterError("not_found", `no scroll area is under (${x}, ${y})`);
+    if (under.length === 0) throw new AdapterError("not_found", "no scroll area is under the point given");
     return under[under.length - 1];
   }
 
@@ -480,22 +529,56 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     const root = await source();
     const area = known ? nodeAt(root, known) : await scrollAreaAt(where, root);
     if (!area) throw new AdapterError("not_found", "the scroll area is no longer in the view");
-    return { path: area.path, frame: frameOf(area), texts: shownTexts(area) };
+    return { path: area.path, frame: frameOf(area), texts: shownTexts(area), bar: verticalBar(area) };
   }
 
-  // How far the content moved between two looks at the area: by the first text both show once.
+  // The area's own vertical scroll bar: where its track and its knob are, and how far down the
+  // content is, from 0 to 1. Null when the view shows none.
+  function verticalBar(area) {
+    const bar = area.children.find((node) => node.type === "ScrollBar" && isVisible(node) && frameOf(node).height > frameOf(node).width);
+    const knob = bar?.children.find((node) => node.type === "ValueIndicator");
+    return knob ? { track: frameOf(bar), knob: frameOf(knob), value: Number(bar.attributes.value) } : null;
+  }
+
+  // How far the content moved between two looks at the area: the shift most of the texts both show
+  // once made, none when none of them moved, so a heading that stays in place does not hide it; null
+  // when no text shows in both.
   function movedBetween(before, after) {
     const once = (texts) => new Map(texts.filter((each) => texts.filter((other) => other.text === each.text).length === 1).map((each) => [each.text, each.frame]));
     const earlier = once(before.texts);
+    const shifts = new Map();
+    let shared = false;
     for (const [text, frame] of once(after.texts)) {
-      if (earlier.has(text)) return { x: earlier.get(text).x - frame.x, y: earlier.get(text).y - frame.y };
+      if (!earlier.has(text)) continue;
+      shared = true;
+      const moved = { x: earlier.get(text).x - frame.x, y: earlier.get(text).y - frame.y };
+      if (moved.x === 0 && moved.y === 0) continue;
+      const key = `${Math.round(moved.x)},${Math.round(moved.y)}`;
+      shifts.set(key, { moved, texts: (shifts.get(key)?.texts ?? 0) + 1 });
     }
-    return null;
+    return [...shifts.values()].sort((first, second) => second.texts - first.texts)[0]?.moved ?? (shared ? { x: 0, y: 0 } : null);
   }
+
+  // What `read` answers once the app has drawn an act's result, told by `drawn` (a look's
+  // signature): not as it was before the act, unless it stays so for CHANGE_WAIT_MS, and twice alike.
+  async function settledAfter(before, read, drawn) {
+    const started = Date.now();
+    let last = await read();
+    for (;;) {
+      await pause(SETTLE_POLL_MS);
+      const next = await read();
+      const waited = Date.now() - started;
+      const unchanged = drawn(next) === drawn(before) && waited < changeWaitMs;
+      if ((!unchanged && drawn(next) === drawn(last)) || waited >= SETTLED_WITHIN_MS) return next;
+      last = next;
+    }
+  }
+
+  // Where everything the app shows is, and what it says: what a drop changes.
+  const placesOf = (root) => JSON.stringify(flatten(root).map((node) => [describe(node).name, describe(node).text, Math.round(frameOf(node).x), Math.round(frameOf(node).y)]));
 
   const signature = (look) => JSON.stringify(look.texts.map((each) => [each.text, Math.round(each.frame.x), Math.round(each.frame.y)]));
 
-  // XCTest answers a scroll once the app is idle again, so the page source read next shows it.
   async function scrollBy(where, area, x, y) {
     const at = where.point ? where.point : center(area.frame);
     await execute("macos: scroll", { x: at.x, y: at.y, deltaX: -x, deltaY: -y });
@@ -504,24 +587,59 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   async function scrollDelta(where, x, y) {
     const before = await areaNow(where);
     await scrollBy(where, before, x, y);
-    const moved = movedBetween(before, await areaNow(where, before.path));
+    const moved = movedBetween(before, await settledAfter(before, () => areaNow(where, before.path), signature));
     return moved ? { moved } : {};
   }
 
   async function scrollToEdge(where, edge, deadline) {
     let look = await areaNow(where);
-    const step = Math.max(look.frame.height, 50) * EDGE_PAGES * (edge === "bottom" ? 1 : -1);
+    const end = edge === "bottom" ? 1 : 0;
     let still = 0;
     let rounds = 0;
-    while (still < EDGE_STILL && Date.now() < deadline) {
-      await scrollBy(where, look, 0, step);
+    let rested = false;
+    const atEnd = () => look.bar?.value === end;
+    const atEdge = () => (look.bar ? atEnd() && rested : still >= EDGE_STILL);
+    while (!atEdge() && Date.now() < deadline) {
+      const before = look;
+      if (atEnd()) {
+        await scrollBy(where, look, 0, edge === "bottom" ? EDGE_NUDGE : -EDGE_NUDGE);
+        await pause(edgeRestMs);
+        look = await areaNow(where, before.path);
+        // The bar tells it, not the texts: a list at its end may show a running clock.
+        rested = JSON.stringify(look.bar) === JSON.stringify(before.bar);
+        continue;
+      }
+      rested = false;
+      if (look.bar) await dragKnob(look.bar, edge);
+      else await scrollBy(where, look, 0, Math.max(look.frame.height, 50) * EDGE_PAGES * (edge === "bottom" ? 1 : -1));
       rounds += 1;
-      const next = await areaNow(where, look.path);
-      still = signature(next) === signature(look) ? still + 1 : 0;
-      look = next;
+      look = look.bar ? await settledAfter(before, () => areaNow(where, before.path), signature) : await areaNow(where, before.path);
+      still = signature(look) === signature(before) ? still + 1 : 0;
     }
     const visible = { first: look.texts[0]?.text ?? null, last: look.texts[look.texts.length - 1]?.text ?? null };
-    return { at_edge: still >= EDGE_STILL, rounds, scroll_area: look.frame, visible };
+    return { at_edge: atEdge(), rounds, scroll_area: look.frame, visible };
+  }
+
+  // The knob dragged by its middle to the track's end: it stops there, half of it short of the pointer.
+  async function dragKnob({ track, knob }, edge) {
+    await moveHeldMouse(center(knob), { x: center(knob).x, y: edge === "bottom" ? track.y + track.height : track.y });
+  }
+
+  // The mouse pressed at start, held there for holdMs, moved to end in `steps` moves, rested there
+  // for DROP_HOLD_MS and released.
+  async function moveHeldMouse(start, end, { holdMs = 0, steps = DRAG_STEPS } = {}) {
+    const at = (fraction) => ({ x: Math.round(start.x + (end.x - start.x) * fraction), y: Math.round(start.y + (end.y - start.y) * fraction) });
+    const moveTo = (fraction, duration) => [{ type: "pointerMove", duration, origin: "viewport", ...at(fraction) }, MOVE_GAP];
+    const actions = [
+      ...moveTo(0, SHORTEST_MOVE_MS),
+      { type: "pointerDown", button: 0 },
+      { type: "pause", duration: holdMs },
+      ...Array.from({ length: steps }, (_each, step) => moveTo((step + 1) / steps, DRAG_MOVE_MS)).flat(),
+      { type: "pause", duration: DROP_HOLD_MS },
+      { type: "pointerUp", button: 0 },
+    ];
+    await bounded(running().performActions([{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions }]));
+    await bounded(running().releaseActions()).catch(() => {});
   }
 
   // Crash reports of the app written since it launched, copied under the evidence directory.
@@ -580,22 +698,25 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     const listed = await execute("macos: listWindows");
     const windows = (Array.isArray(listed) ? listed : []).map((window) => window.rect).filter(Boolean);
     const off = points.find(({ x, y }) => !windows.some((frame) => x >= frame.x && x <= frame.x + frame.width && y >= frame.y && y <= frame.y + frame.height));
-    if (off) throw new AdapterError("not_found", `(${off.x}, ${off.y}) is outside the app's windows: a drag there would reach another app`);
+    if (off) throw new AdapterError("not_found", "the drag's point is outside the app's windows: a drag there would reach another app");
   }
 
   // The elements of the types given that have a size, as one page source shows them: an open
   // menu's items, the menu bar's.
-  async function visibleOfTypes(types) {
+  async function visibleOfTypes(types, holds = () => true) {
     return flatten(await source())
-      .filter((node) => types.has(node.type) && frameOf(node).width > 0 && frameOf(node).height > 0)
+      .filter((node) => types.has(node.type) && frameOf(node).width > 0 && frameOf(node).height > 0 && holds(node))
       .map((node) => toWire(node, 1));
   }
 
-  return {
-    // Not a method of the protocol: the scale inPixels (protocol.mjs) puts the driver's points in
-    // the screenshot's pixels with.
-    pixelsPerPoint: () => pixelsPerPoint(),
+  function contextMenuItems() {
+    return visibleOfTypes(MENU_TYPES, (node) => {
+      for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) if (MENU_BAR_TYPES.has(ancestor.type)) return false;
+      return true;
+    });
+  }
 
+  return {
     async start({ target: appTarget }) {
       if (!appTarget.bundle_id) throw new AdapterError("invalid_params", "a macOS target names its app's bundle_id");
       host.checkScreenCapture(await host.grants());
@@ -647,6 +768,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       await findPid();
       await checkExecutable();
       await checkAccessibility();
+      const [window] = flatten(await source()).filter((node) => node.type === "Window");
+      // An app with no window yet, or one that cannot move, starts as it is.
+      if (window) await centerWindow(frameOf(window)).catch((error) => {
+          if (error.code === "environment_fault") throw error;
+          stage(`start ${target.bundle_id}: its window stays where it opened: ${error.message}`);
+        });
       newView();
       const launched = (await host.appInstances(target.bundle_id, { stage: sayOnce })).find((instance) => instance.pid === pid);
       stage(`start ${target.bundle_id}: running as pid ${pid} from ${launched?.path ?? "an unknown path"}`);
@@ -675,10 +802,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       return follow ? followUpdate(waitSeconds) : relaunchApp();
     },
 
-    async open({ location, component, state }) {
+    async open({ location, component, state, window, appearance }) {
       if (component !== undefined) {
-        catalogOf(target);
-        catalogEntry = { component, state };
+        const entry = { component, state, window, appearance };
+        // Arguments the catalog cannot take are refused with the app left as it runs.
+        entryArguments(catalogOf(target), entry);
+        catalogEntry = entry;
         return relaunchApp().then(() => ({}));
       }
       await execute("macos: deepLink", { url: location, bundleId: target.bundle_id });
@@ -687,7 +816,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       return {};
     },
 
-    async look({ within, depth, crop, app_report: appReport }) {
+    async look({ target: pictured, within, depth, crop, app_report: appReport }) {
       const root = await source();
       const node = within ? nodeOf(within, root) : root;
       const tree = toWire(node, depth ?? Infinity);
@@ -695,7 +824,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
         report = (await readReport()).elements ?? [];
         tree.children = [...(tree.children ?? []), ...reportElements({ elements: report }, generation)];
       }
-      return { ...(await screenshot(crop)), tree };
+      return { ...(await pictureOf({ target: pictured, crop, node, root })), tree };
     },
 
     async find({ role, name, test_id: testId, text, within }) {
@@ -738,7 +867,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     },
 
     // A delta (points, or lines of LINE_POINTS) answers how far the content moved; an edge scroll
-    // scrolls a page at a time until the content stops moving, past every page the area loads.
+    // ends where the scroll bar reads its end, or where the content stops moving when there is no bar.
     async scroll({ target: scrollTarget, x = 0, y = 0, lines, to, reveal }) {
       const deadline = Date.now() + callBudgetMs;
       if (reveal) {
@@ -750,7 +879,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     },
 
     // One mouse drag as W3C pointer actions, which XCTest posts as HID events: pressed at from,
-    // held for hold_ms, moved to to in `steps` moves, released there. Points are the screen's, as
+    // held for hold_ms, moved to to in `steps` moves, rested there for DROP_HOLD_MS and released, and
+    // answered once the app has drawn the drop. Points are the screen's, as
     // WebDriverAgentMac takes a "viewport" action's x and y: it posts them as they are. The app's
     // element has no frame to take them from (its rect is CGRectNull, which WebDriverAgentMac
     // cannot answer: "Invalid number value (infinite) in JSON write").
@@ -758,17 +888,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       await checkOnApp([from.point, to.point].filter(Boolean));
       const start = await pointOf(from);
       const end = await pointOf(to);
-      const at = (fraction) => ({ x: Math.round(start.x + (end.x - start.x) * fraction), y: Math.round(start.y + (end.y - start.y) * fraction) });
-      const moveTo = (fraction, duration) => [{ type: "pointerMove", duration, origin: "viewport", ...at(fraction) }, MOVE_GAP];
-      const actions = [
-        ...moveTo(0, SHORTEST_MOVE_MS),
-        { type: "pointerDown", button: 0 },
-        { type: "pause", duration: holdMs },
-        ...Array.from({ length: steps }, (_each, step) => moveTo((step + 1) / steps, DRAG_MOVE_MS)).flat(),
-        { type: "pointerUp", button: 0 },
-      ];
-      await bounded(running().performActions([{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions }]));
-      await bounded(running().releaseActions()).catch(() => {});
+      const before = await source();
+      await moveHeldMouse(start, end, { holdMs, steps });
+      await settledAfter(before, source, placesOf);
       return { via: "hid", moves: steps };
     },
 
@@ -778,12 +900,14 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       return {};
     },
 
-    // The menu's items as soon as a page source shows them, within MENU_WAIT_MS of the click.
+    // The menu's items as soon as a page source shows them, within MENU_WAIT_MS of the click. The
+    // menu bar's own menus, which a page source holds while they are shut, are none of them.
     async context_menu({ target: menuTarget }) {
       await execute("macos: rightClick", await located(menuTarget));
       const until = Date.now() + MENU_WAIT_MS;
-      let items = await visibleOfTypes(MENU_TYPES);
-      while (items.length === 0 && Date.now() < until) items = await visibleOfTypes(MENU_TYPES);
+      let items = await contextMenuItems();
+      while (items.length === 0 && Date.now() < until) items = await contextMenuItems();
+      if (items.length === 0) throw new AdapterError("not_found", `the right click opened no menu within ${MENU_WAIT_MS} ms: this element has no context menu`);
       return { items };
     },
 
@@ -792,8 +916,11 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     },
 
     async resize({ width, height }) {
+      // macOS cuts a window at the screen's edge: from the top left corner it has the whole screen.
+      await execute("macos: adjustWindow", { x: 0, y: 0 });
       const adjusted = await execute("macos: adjustWindow", { width, height });
       const rect = adjusted?.rect ?? { width, height };
+      await centerWindow(rect);
       return { width: Math.round(rect.width), height: Math.round(rect.height) };
     },
 
@@ -802,6 +929,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     // not take the theme-changed notification reads it as it launches.
     async appearance({ mode }) {
       await systemAppearance.force(mode);
+      if (catalogEntry) catalogEntry = { ...catalogEntry, appearance: mode };
       await relaunchApp();
       return { mode };
     },

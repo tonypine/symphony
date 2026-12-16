@@ -7,14 +7,16 @@ import { createDriver } from "../lib/driver.mjs";
 import { FIND_LIMIT } from "../lib/protocol.mjs";
 
 // A Playwright stand-in that records the calls the driver makes, in order.
-function fakePlaywright({ launchError, launched } = {}) {
+function fakePlaywright({ launchError, launched, evaluate = () => new Promise(() => {}) } = {}) {
   const calls = [];
   const listeners = {};
   const page = {
     on: (event, listener) => (listeners[event] = listener),
     mainFrame: () => ({}),
-    // A page whose main thread never yields: no evaluate is ever answered.
-    evaluate: () => new Promise(() => {}),
+    // By default a page whose main thread never yields: no evaluate is ever answered.
+    evaluate,
+    viewportSize: () => ({ width: 1280, height: 800 }),
+    screenshot: async ({ clip }) => calls.push(["screenshot", clip ?? null]),
     goto: async (location) => {
       calls.push(["goto", location]);
       return { status: () => 200 };
@@ -34,7 +36,7 @@ function fakePlaywright({ launchError, launched } = {}) {
   };
   const browser = {
     newContext: async (options) => {
-      calls.push(["newContext", options.baseURL]);
+      calls.push(["newContext", options.baseURL, options.viewport]);
       return context;
     },
     close: async () => calls.push(["close"]),
@@ -113,11 +115,43 @@ test("an evaluate the page never answers is a bounded timeout naming the page as
   const driver = createDriver({ playwright, evidenceDirectory: await mkdtemp(join(tmpdir(), "web-playwright-")), evaluateTimeoutMs: 30 });
   await driver.start({ target: { base_url: "http://127.0.0.1:4173" } });
 
-  await assert.rejects(driver.look({}), (error) => {
+  await assert.rejects(driver.look({ target: "window" }), (error) => {
     assert.equal(error.code, "timeout");
     assert.match(error.detail, /not responding/);
     return true;
   });
+});
+
+test("look at the window is the viewport; at a crop, the part of it inside the viewport; each says the region it shows, the screen's density and the file's size", async () => {
+  // The page's density when asked for it, else its tree.
+  const evaluate = async (asked) => (String(asked).includes("devicePixelRatio") ? 2 : { id: 1, role: "window", name: null, test_id: null, text: null, value: null, states: [], frame: { x: 0, y: 0, width: 1280, height: 800 } });
+  const playwright = fakePlaywright({ evaluate });
+  const driver = await driverWith(playwright);
+  await driver.start({ target: { base_url: "http://app.test" }, window: { width: 1280, height: 800 } });
+
+  const whole = await driver.look({ target: "window" });
+  assert.deepEqual([whole.picture_size, whole.pixel_density], [{ width: 2560, height: 1600 }, 2]);
+  assert.deepEqual(whole.frame, { x: 0, y: 0, width: 1280, height: 800 });
+  const cropped = await driver.look({ target: "crop", crop: { x: 1200, y: -10, width: 200, height: 60 } });
+  assert.deepEqual(cropped.picture_size, { width: 160, height: 100 });
+  assert.deepEqual(cropped.frame, { x: 1200, y: 0, width: 80, height: 50 });
+  assert.deepEqual(playwright.calls.filter(([name]) => name === "screenshot").map(([, clip]) => clip), [null, cropped.frame]);
+  await assert.rejects(driver.look({ target: "crop", crop: { x: 1300, y: 0, width: 10, height: 10 } }), (error) => error.code === "not_found");
+});
+
+test("the page opens at the size the start names, on a relaunch too; with none named, at the browser's own", async () => {
+  const evaluate = async (asked) => (String(asked).includes("devicePixelRatio") ? 1 : String(asked).includes("innerWidth") ? { width: 1256, height: 633 } : { id: 1, role: "window", states: [], frame: {} });
+  const playwright = fakePlaywright({ evaluate });
+  const driver = await driverWith(playwright);
+  const sizes = () => playwright.calls.filter(([name]) => name === "newContext").map(([, , viewport]) => viewport);
+
+  await driver.start({ target: { base_url: "http://app.test" }, window: { width: 1440, height: 900 } });
+  await driver.relaunch();
+  assert.deepEqual(sizes(), [{ width: 1440, height: 900 }, { width: 1440, height: 900 }]);
+
+  await driver.start({ target: { base_url: "http://app.test" } });
+  assert.equal(sizes().at(-1), null, "Playwright's own default viewport is not used either");
+  assert.deepEqual((await driver.look({ target: "window" })).frame, { x: 0, y: 0, width: 1256, height: 633 });
 });
 
 test("a stop that overtakes a start closes the browser the start launched", async () => {
@@ -289,6 +323,9 @@ function tabbedPlaywright() {
       },
       evaluateHandle: async (_inPage, id) => ({ asElement: () => nodes.get(id) ?? null }),
       bringToFront: async () => calls.push(["bringToFront", tabs.indexOf(tab)]),
+      setViewportSize: async (size) => calls.push(["setViewportSize", tabs.indexOf(tab), size]),
+      emulateMedia: async (media) => calls.push(["emulateMedia", tabs.indexOf(tab), media]),
+      waitForLoadState: async () => {},
       close: async () => tabs.splice(tabs.indexOf(tab), 1),
     };
     tabs.push(tab);
@@ -377,6 +414,8 @@ test("a dialog the answer to another opens stays open to be answered; a page gon
 
 test("tabs lists the tab a link opened, selects it as a new view, and closes it back to the last", async () => {
   const { playwright, driver } = await startedTabbed();
+  await driver.resize({ width: 1440, height: 900 });
+  await driver.appearance({ mode: "dark" });
   playwright.openTab("http://app.test/other");
 
   const listed = await driver.tabs({});
@@ -385,7 +424,8 @@ test("tabs lists the tab a link opened, selects it as a new view, and closes it 
 
   const selected = await driver.tabs({ action: "select", index: 1 });
   assert.deepEqual(selected.tabs.map(({ current }) => current), [false, true]);
-  assert.deepEqual(playwright.calls.at(-1), ["bringToFront", 1]);
+  // The tab takes the window's size and appearance.
+  assert.deepEqual(playwright.calls.slice(-3), [["bringToFront", 1], ["setViewportSize", 1, { width: 1440, height: 900 }], ["emulateMedia", 1, { colorScheme: "dark" }]]);
   await assert.rejects(driver.read({ handle: "0.1" }), (error) => error.code === "stale");
 
   const closed = await driver.tabs({ action: "close" });

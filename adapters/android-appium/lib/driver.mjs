@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { keyPress } from "./keys.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
-import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, nodeAt, nodesAlike, parseSource, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround } from "./source_model.mjs";
+import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, frameOf, nodeAt, nodesAlike, parseSource, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
@@ -35,6 +35,8 @@ const SETTLE_MS = 300;
 // past the distance asked once the finger lifts (UiAutomator2's default flings it several times
 // further).
 const SWIPE_SPEED = 1_000;
+// How wide, in pixels, the strip a scroll at a point swipes along.
+const SWIPE_WIDTH = 100;
 // How long a swipe's content has to start moving before the scroll answers it moved nothing.
 const MOVE_WAIT_MS = 1_000;
 // The longest a view change waits for the app's windows to stop changing.
@@ -42,6 +44,9 @@ const SETTLED_WITHIN_MS = 5_000;
 // The most scroll gestures a reveal makes, how much of its area each one scrolls, and how long it
 // goes on making them: the call's budget, less the reads that check the element once it stops.
 const REVEAL_SWIPES = 20;
+// A revealed element the area still cuts is brought in whole by short swipes, this many at most.
+const WHOLE_SWIPES = 5;
+const WHOLE_PERCENT = 0.2;
 const REVEAL_PERCENT = 0.75;
 const REVEAL_WITHIN_MS = CALL_BUDGET_MS - 5_000;
 // How long the element has to show once the area answers it can scroll no more: a slow device
@@ -68,7 +73,17 @@ export function pngSize(bytes) {
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
 }
 
+// The area a scroll at a point swipes across, whole: from the point, the way the finger goes to
+// scroll by `distance` along `size` (width or height), as far as the screen lets it.
+function fingerPath(point, distance, size, screen) {
+  const [position, start] = size === "height" ? [point.y, "top"] : [point.x, "left"];
+  const [from, to] = distance > 0 ? [Math.max(0, position - distance), position] : [position, Math.min(screen[size], position - distance)];
+  const across = size === "height" ? { left: Math.max(0, point.x - SWIPE_WIDTH / 2), width: SWIPE_WIDTH } : { top: Math.max(0, point.y - SWIPE_WIDTH / 2), height: SWIPE_WIDTH };
+  return { ...across, [start]: from, [size]: Math.max(1, to - from) };
+}
+
 export function createDriver({ servers, remote, evidenceDirectory, host, logsDirectory = null, actionTimeoutMs = ACTION_TIMEOUT_MS, revealWithinMs = REVEAL_WITHIN_MS }) {
+  let density = null;
   let browser = null;
   let emulator = null;
   let target = null;
@@ -324,11 +339,18 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     return `${prefix}-${process.pid}-${pictures}.${extension}`;
   }
 
+  // The screen's pixels per px of the app's layout, asked once: the emulator keeps it.
+  async function pixelDensity() {
+    density ??= await host.screenDensity(emulator);
+    return density;
+  }
+
   async function screenshot() {
     const bytes = Buffer.from(await bounded((await running()).takeScreenshot()), "base64");
     const name = await evidenceFile("look", "png");
     await writeFile(join(evidenceDirectory, name), bytes);
-    return { picture: name, ...pngSize(bytes) };
+    const screen = pngSize(bytes);
+    return { picture: name, picture_size: screen, pixel_density: await pixelDensity(), frame: { x: 0, y: 0, ...screen } };
   }
 
   async function endSession() {
@@ -437,8 +459,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
   async function revealElement(handle) {
     const elementId = await elementIdOf(handle);
     const attributes = await nativeAttributes(elementId);
-    if (String(attributes.displayed) === "true") return;
+    const shows = String(attributes.displayed) === "true";
     const areaId = await scrollAreaOf(elementId);
+    if (shows) return areaId ? showWhole(elementId, areaId) : undefined;
     if (!areaId) throw new AdapterError("not_found", `${handle} is not in a scroll area and does not show (the page source: ${await keptSource()})`);
     const direction = directionToward(await rectOf(elementId), await rectOf(areaId));
     const session = await running();
@@ -451,6 +474,19 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     const after = await nativeElement(elementId).catch(() => null);
     const stillItself = after && ["role", "test_id", "name"].every((field) => after[field] === before[field]);
     if (!stillItself || !after.states.includes("visible")) throw new AdapterError("not_found", `${handle} did not show after scrolling its scroll area ${direction}`);
+    await showWhole(elementId, areaId);
+  }
+
+  // An element shows from its first pixel inside the area: one whose far edge is the area's is cut
+  // there, and the area scrolls on until it is in whole, the area ends, or it is taller than the area.
+  async function showWhole(elementId, areaId) {
+    for (let swipe = 0; swipe < WHOLE_SWIPES; swipe += 1) {
+      const [rect, area] = [await rectOf(elementId), await rectOf(areaId)];
+      const above = rect.y <= area.y;
+      const below = rect.y + rect.height >= area.y + area.height;
+      if (above === below) return;
+      if ((await execute("mobile: scrollGesture", { elementId: areaId, direction: below ? "down" : "up", percent: WHOLE_PERCENT, speed: SWIPE_SPEED })) === false) return;
+    }
   }
 
   // `am start` reads its arguments as a shell does: one with a space or a quote is single-quoted.
@@ -459,8 +495,11 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
   }
 
   return {
+    // Not a method of the protocol: what inLayoutPx (layout_px.mjs) converts the screen's pixels with.
+    pixelDensity,
+
     async start({ target: appTarget }) {
-      if (!appTarget.app_package || !appTarget.app_activity) throw new AdapterError("invalid_params", "an Android target names its app's app_package and app_activity");
+      if (!appTarget.app_package) throw new AdapterError("invalid_params", "an Android target names its app's app_package");
       const stopsBefore = stops;
       await endApp();
       await endSession();
@@ -473,6 +512,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
         await installArtifact(target.app_path);
         installedFrom = target.app_path;
       }
+      // A repository's manifest names the app alone: the activity is then the one its icon opens.
+      if (!target.app_activity) target = { ...target, app_activity: await host.launcherActivity(emulator, target.app_package) };
       let opened;
       try {
         opened = await remote({
@@ -546,6 +587,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       return {};
     },
 
+    // screen and window are one picture here: the app fills the emulator's screen (capabilities.json
+    // says the window's limit, and that no region is cut).
     async look({ within, depth }) {
       const root = await source();
       const node = within ? await nodeOf(within, root) : root;
@@ -604,11 +647,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       }
       const where = await located(scrollTarget);
       const frame = where.elementId ? await rectOf(where.elementId) : null;
-      const area = where.elementId ? { elementId: where.elementId } : { left: where.x - 50, top: where.y - 50, width: 100, height: 100 };
-      const percent = (distance, size) => Math.min(1, Math.max(0.05, Math.abs(distance) / Math.max(size ?? 100, 1)));
+      const percent = (distance, size) => Math.min(1, Math.max(0.05, Math.abs(distance) / Math.max(size, 1)));
       const before = await source();
-      if (y !== 0) await execute("mobile: scrollGesture", { ...area, direction: y > 0 ? "down" : "up", percent: percent(y, frame?.height), speed: SWIPE_SPEED });
-      if (x !== 0) await execute("mobile: scrollGesture", { ...area, direction: x > 0 ? "right" : "left", percent: percent(x, frame?.width), speed: SWIPE_SPEED });
+      const screen = flatten(before).map(frameOf).reduce((most, each) => ({ width: Math.max(most.width, each.x + each.width), height: Math.max(most.height, each.y + each.height) }), { width: 0, height: 0 });
+      const along = (distance, size) => (frame ? { elementId: where.elementId, percent: percent(distance, frame[size]) } : { ...fingerPath(where, distance, size, screen), percent: 1 });
+      if (y !== 0) await execute("mobile: scrollGesture", { ...along(y, "height"), direction: y > 0 ? "down" : "up", speed: SWIPE_SPEED });
+      if (x !== 0) await execute("mobile: scrollGesture", { ...along(x, "width"), direction: x > 0 ? "right" : "left", speed: SWIPE_SPEED });
       const moved = movedBetween(before, await stillSource(before));
       return moved ? { moved } : {};
     },
@@ -643,6 +687,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       const shown = async () => (await findElements({ role: "menuitem" }, { limit: Infinity })).elements.filter((item) => item.states.includes("visible"));
       let items = await shown();
       while (items.length === 0 && Date.now() < until) items = await shown();
+      if (items.length === 0) throw new AdapterError("not_found", `the long press opened no menu within ${MENU_WAIT_MS} ms: this element has no context menu`);
       return { items };
     },
 

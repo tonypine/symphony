@@ -98,7 +98,7 @@ final class SettingsUIManifestTests: XCTestCase {
             try LedgerSettings.updating(
                 $0,
                 from: LedgerSettings(),
-                to: LedgerSettings(maxBytes: 52_428_800, briefEnabled: false, briefMaxTokens: 80_000)
+                to: LedgerSettings(maxBytes: 67_108_864, briefEnabled: false, briefMaxTokens: 80_000)
             )
         }, from: yaml)
         yaml = try record("setting the status report's model, cadence and triggers", {
@@ -142,17 +142,12 @@ final class SettingsUIManifestTests: XCTestCase {
             sizeCounts: .added
         )
         yaml = try record("setting the risk rules", { try RiskRuleSettings.updating($0, from: RiskRuleSettings(), to: asking) }, from: yaml)
-        let macAppQA = MacAppQAPlaybook(
-            projectServer: ProjectServerSettings(
-                buildCmd: "make build", startCmd: "make serve", healthCheckURL: "http://127.0.0.1:8091/health",
-                healthTimeoutMs: 60_000, stopSignal: .int, stopTimeoutMs: 5_000
-            ),
-            windowWidth: 1440,
-            windowHeight: 900,
-            appearance: "light"
+        let projectServer = ProjectServerSettings(
+            buildCmd: "make build", startCmd: "make serve", healthCheckURL: "http://127.0.0.1:8091/health",
+            healthTimeoutMs: 60_000, stopSignal: .int, stopTimeoutMs: 5_000
         )
-        yaml = try record("setting the macOS app QA settings and the project server", {
-            try MacAppQAPlaybook.updating($0, from: MacAppQAPlaybook(), to: macAppQA)
+        yaml = try record("setting the project server", {
+            try ProjectServerSettings.updating($0, from: ProjectServerSettings(), to: projectServer)
         }, from: yaml)
         var phases = PhaseSettings()
         for kind in PhaseKind.allCases {

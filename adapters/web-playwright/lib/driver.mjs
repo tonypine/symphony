@@ -26,7 +26,6 @@ import { inPage } from "./page_model.mjs";
 import { FIND_LIMIT, findResult } from "./protocol.mjs";
 
 const DEFAULT_TEST_ID_ATTRIBUTE = "data-testid";
-const VIEWPORT = { width: 1280, height: 800 };
 // How long one Playwright action may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
 const RESPONSIVE_WITHIN_MS = 2_000;
@@ -41,6 +40,8 @@ const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const MAX_FILE_BYTES = 1024 * 1024;
 // How long a wheel's scroll has to stop.
 const SCROLL_STOP_MS = 2_000;
+// How long after an action the tab it opened (a link's) has to show among the browser's.
+const TAB_OPENS_WITHIN_MS = 500;
 // How long a context menu has to show its items after the right click.
 const MENU_WAIT_MS = 1_000;
 
@@ -62,6 +63,16 @@ async function registerElementEngine(playwright) {
   await playwright.selectors.register(ELEMENT_ENGINE_NAME, elementEngine);
 }
 
+// The part of region inside the viewport, in CSS pixels.
+function cutTo(viewport, region) {
+  const x = Math.max(0, region.x);
+  const y = Math.max(0, region.y);
+  const width = Math.min(viewport.width, region.x + region.width) - x;
+  const height = Math.min(viewport.height, region.y + region.height) - y;
+  if (width <= 0 || height <= 0) throw new AdapterError("not_found", `the region ${JSON.stringify(region)} is outside the page's viewport (${viewport.width} by ${viewport.height})`);
+  return { x, y, width, height };
+}
+
 export function createDriver({ playwright, evidenceDirectory, launchOptions = {}, evaluateTimeoutMs = EVALUATE_TIMEOUT_MS }) {
   let browser = null;
   // Moves on at every stop, so a start that a stop overtook closes what it launched.
@@ -72,6 +83,14 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   let attribute = DEFAULT_TEST_ID_ATTRIBUTE;
   let generation = 0;
   let crashed = false;
+  // The window's size and what the page is told of the system's appearance, which every tab and a
+  // relaunch keep, as a browser's window does; a start begins afresh. With no size named
+  // (viewport null) the page has the size of the browser's own window, which Playwright then leaves
+  // alone.
+  let viewport = null;
+  let media = {};
+  // The last action: when it ended, and how many tabs there were before it.
+  let acted = { at: 0, tabs: 0 };
   let requests = [];
   let logs = [];
   let pictures = 0;
@@ -97,13 +116,23 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   // since the page waits on the dialog and the action with it.
   async function acting(action) {
     const opened = dialogOpened.promise;
+    const tabs = context.pages?.().length;
     action.catch(() => {});
     await Promise.race([action, opened]);
+    acted = { at: Date.now(), tabs };
   }
 
-  function makeCurrent(tab) {
+  // The browser's tabs, once one the last action opened has had its time to show.
+  async function openTabs() {
+    while (context.pages().length === acted.tabs && Date.now() - acted.at < TAB_OPENS_WITHIN_MS) await pause(20);
+    return context.pages();
+  }
+
+  async function makeCurrent(tab) {
     page = tab;
     generation += 1;
+    if (viewport) await tab.setViewportSize(viewport);
+    await tab.emulateMedia(media);
   }
 
   async function launch() {
@@ -120,7 +149,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   async function openApp() {
     playwright.selectors.setTestIdAttribute(attribute);
     await registerElementEngine(playwright);
-    context = await browser.newContext({ baseURL: target.base_url, viewport: VIEWPORT });
+    context = await browser.newContext({ baseURL: target.base_url, viewport, ...media });
     context.setDefaultTimeout(ACTION_TIMEOUT_MS);
     crashed = false;
     requests = [];
@@ -312,14 +341,12 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   }
 
   return {
-    // Not a method of the protocol: the scale inPixels (protocol.mjs) puts the page's CSS pixels in
-    // the screenshot's pixels with.
-    pixelsPerCssPixel: () => answered(running().evaluate(() => window.devicePixelRatio)),
-
-    async start({ target: appTarget }) {
+    async start({ target: appTarget, window: size = null }) {
       const stopsBefore = stops;
       await closeBrowser();
       target = appTarget;
+      viewport = size;
+      media = {};
       attribute = appTarget.test_id_attribute ?? DEFAULT_TEST_ID_ATTRIBUTE;
       const launched = await launch();
       if (stops !== stopsBefore) {
@@ -442,7 +469,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     // the current one; a change of tab is a new view.
     async tabs({ action = "list", index, url }) {
       running();
-      const tabs = context.pages();
+      const tabs = await openTabs();
       const at = (wanted) => {
         if (wanted === undefined || wanted >= tabs.length) throw new AdapterError("not_found", `there is no tab ${wanted}: the browser has ${tabs.length}`);
         return tabs[wanted];
@@ -450,16 +477,17 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       if (action === "select") {
         const chosen = at(index);
         await chosen.bringToFront();
-        makeCurrent(chosen);
+        await makeCurrent(chosen);
+        await chosen.waitForLoadState().catch(() => {});
       } else if (action === "new") {
         if (!url) throw new AdapterError("invalid_params", "a new tab takes the url it opens");
-        makeCurrent(await context.newPage());
+        await makeCurrent(await context.newPage());
         await go(url);
       } else if (action === "close") {
         const closing = index === undefined ? page : at(index);
         if (tabs.length === 1) throw new AdapterError("invalid_params", "the last tab is the app: stop it with ui_stop_app");
         await closing.close();
-        if (closing === page) makeCurrent(context.pages().at(-1));
+        if (closing === page) await makeCurrent(context.pages().at(-1));
       }
       const listed = [];
       for (const [position, tab] of context.pages().entries()) {
@@ -468,13 +496,17 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       return { tabs: listed };
     },
 
-    async look({ within, depth, crop }) {
+    // window is the page as its visitor sees it, the viewport; there is no screen around it
+    // (capabilities.json). crop is cut to the viewport, so the frame is what the picture shows.
+    async look({ target: pictured, within, depth, crop }) {
       const tree = await pageModel({ mode: "tree", within: within ? idOf(within) : null, depth: depth ?? null });
       if (!tree) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
-      const options = crop ? { clip: crop } : {};
-      const name = await picture("look", options);
-      const size = crop ? { width: Math.max(1, Math.round(crop.width)), height: Math.max(1, Math.round(crop.height)) } : page.viewportSize();
-      return { picture: name, width: size.width, height: size.height, tree: toWire(tree) };
+      const shown = viewport ?? (await answered(page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))));
+      const frame = pictured === "crop" ? cutTo(shown, crop) : { x: 0, y: 0, ...shown };
+      const density = await answered(page.evaluate(() => window.devicePixelRatio));
+      const name = await picture("look", pictured === "crop" ? { clip: frame } : {});
+      const inPictures = (length) => Math.max(1, Math.round(length * density));
+      return { picture: name, frame, pixel_density: density, picture_size: { width: inPictures(frame.width), height: inPictures(frame.height) }, tree: toWire(tree) };
     },
 
     async find({ role, name, test_id: testId, text, within }) {
@@ -560,19 +592,22 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       const shown = async () => (await describeElements(locatorOf(running(), { role: "menuitem" }, { testIdAttribute: attribute }), null)).elements.filter((item) => item.states.includes("visible"));
       let items = await shown();
       while (items.length === 0 && Date.now() < until) items = await shown();
+      if (items.length === 0) throw new AdapterError("not_found", `the right click opened no menu within ${MENU_WAIT_MS} ms: the page draws no context menu for this element`);
       return { items };
     },
 
     async resize({ width, height }) {
       await running().setViewportSize({ width, height });
+      viewport = { width, height };
       return { width, height };
     },
 
     // The colour scheme, and with reduced_motion the prefers-reduced-motion media feature.
     async appearance({ mode, reduced_motion: reducedMotion }) {
-      const media = { colorScheme: mode };
-      if (reducedMotion !== undefined) media.reducedMotion = reducedMotion ? "reduce" : "no-preference";
-      await running().emulateMedia(media);
+      const asked = { ...media, colorScheme: mode };
+      if (reducedMotion !== undefined) asked.reducedMotion = reducedMotion ? "reduce" : "no-preference";
+      await running().emulateMedia(asked);
+      media = asked;
       return { mode };
     },
 

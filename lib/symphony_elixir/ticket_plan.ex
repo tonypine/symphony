@@ -26,6 +26,7 @@ defmodule SymphonyElixir.TicketPlan do
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.RepoManifest.{Part, Reach}
   alias SymphonyElixir.TicketEvents.{Event, Types}
+  alias SymphonyElixir.TicketPlan.Opening
 
   @machine_fields [:signal, :signal_details]
   # Where a `qa` check is walked and the state it is walked on, kept across versions (`placed/2`).
@@ -122,6 +123,11 @@ defmodule SymphonyElixir.TicketPlan do
   and so do Symphony's own writes of the stored plan (its sub-tickets' identifiers, the QA state
   check's correction), which change no part and no check.
 
+  A check new to the plan whose `setting` names no `window` or no `appearance` is refused, with the
+  sizes and appearances its client declares on the map (`SymphonyElixir.TicketPlan.Opening`): neither
+  has a default. A window of a declared size is stored with its name. A stored plan whose checks name
+  none still runs: the QA pass reads them as the app's `minimum` (`SymphonyElixir.Runner.QaTarget`).
+
   Outcomes bind: a version that removes an `outcome` check of the version before it, or changes
   its statement, is refused the same way, unless an `ask.recorded` was written after that version.
   A new ask is what permits changing what the ticket must reach. The first version is free. A
@@ -150,8 +156,10 @@ defmodule SymphonyElixir.TicketPlan do
 
     with :ok <- sized(payload),
          {:ok, valid} <- Types.validate("plan.written", payload, :machine, nil),
-         unplaced_or_unmapped = unplaced(valid, earlier, qa_setting?) ++ unmapped(valid, earlier, map),
-         :ok <- coherent(valid, changed_outcomes(valid, binding) ++ unplaced_or_unmapped),
+         valid = Opening.with_window_names(valid, map),
+         refused = unplaced(valid, earlier, qa_setting?) ++ unmapped(valid, earlier, map),
+         refused = changed_outcomes(valid, binding) ++ refused ++ unopened(valid, earlier, map),
+         :ok <- coherent(valid, refused),
          {:ok, event} <- TicketEvents.record(repo_key, issue_id, "plan.written", valid, opts) do
       TicketProjection.changed(repo_key, issue_id)
       # A new version holds a merge the code is behind (`SymphonyElixir.PrDecision`'s R9a): the
@@ -177,7 +185,8 @@ defmodule SymphonyElixir.TicketPlan do
 
     with :ok <- sized(payload),
          {:ok, valid} <- Types.validate("plan.drafted", payload, :machine, nil),
-         :ok <- coherent(valid, unmapped(valid, earlier, map)),
+         valid = Opening.with_window_names(valid, map),
+         :ok <- coherent(valid, unmapped(valid, earlier, map) ++ unopened(valid, earlier, map)),
          do: TicketEvents.record(repo_key, issue_id, "plan.drafted", valid, opts)
   end
 
@@ -195,6 +204,13 @@ defmodule SymphonyElixir.TicketPlan do
     for name <- @kept_fields, is_nil(field(plan, name)), value = field(before, name), not is_nil(value), reduce: plan do
       plan -> put_field(plan, name, value)
     end
+  end
+
+  # A check new to the plan that QA opens an app for names the window's size and the appearance it
+  # opens in, by the rule QA opens it by (`Opening.unnamed/3`). Symphony's own writes of a drafted or
+  # stored plan name no map and no new check.
+  defp unopened(plan, earlier, map) do
+    plan.checks |> Enum.filter(&CheckType.placed?/1) |> Opening.unnamed(used_ids(earlier), Opening.clients(plan, map))
   end
 
   # Against the repository's map: the plan names parts, all the map's, and each QA check names a

@@ -55,8 +55,9 @@ defmodule SymphonyElixir.Conductor.Answer do
       the window, by the name or title `SymphonyElixir.QaPages.named/1` reads, stored as
       its name>}`, `{"ticket": <a ticket's identifier, stored upper case>}`, or both, a ticket's
       page over a page; free text is refused>, "window":
-      {"width": .., "height": ..} (whole points within `SymphonyElixir.PlaybookSettings`' window
-      limits), "appearance": <one of `PlaybookSettings.appearances/0`>}`, and the state it is walked
+      {"width": .., "height": ..} (whole px, 320 to 8192), "appearance": "light" | "dark"}`
+      (either left out passes here: `SymphonyElixir.TicketPlan.write/4`, which reads the map, refuses
+      it of an app that has one, naming what it declares), and the state it is walked
       on, `walked_on`: 1 to 20 `{"path": <repo-relative path of a seed or fixture file or
       directory>, "holds": "present" | "added"}` (`added`: the change adds that state). A
       repo-relative path is not absolute and holds no `~`, `./` or `..`; only its shape is checked.
@@ -174,7 +175,6 @@ defmodule SymphonyElixir.Conductor.Answer do
 
   alias SymphonyElixir.CheckType
   alias SymphonyElixir.Conductor.Facts
-  alias SymphonyElixir.PlaybookSettings
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.ReviewAgent
   alias SymphonyElixir.TicketItems
@@ -217,6 +217,10 @@ defmodule SymphonyElixir.Conductor.Answer do
   @limits_max 10
   @part_max 100
   @platforms ~w(web ios android macos windows linux)
+  # What a QA check's setting may hold: the appearances, and a window's side in px.
+  @appearances ~w(light dark)
+  @least_window_side 320
+  @most_window_side 8192
   @path_max 300
   @path_rule ~s[ (not absolute, and no "~", "./" or ".." in it)]
   @placed_why %{
@@ -833,8 +837,9 @@ defmodule SymphonyElixir.Conductor.Answer do
          {:ok, fixture} <- fixture(source, Map.get(setting, "fixture"), where),
          {:ok, page} <- start(Map.get(setting, "page"), "#{where}.page"),
          {:ok, window} <- window(Map.get(setting, "window"), "#{where}.window"),
-         {:ok, appearance} <- one_of(setting, "appearance", PlaybookSettings.appearances(), where) do
-      {:ok, put_present(%{source: source, page: page, window: window, appearance: appearance}, :fixture, fixture)}
+         {:ok, appearance} <- appearance(setting, where) do
+      setting = %{source: source, page: page} |> put_present(:window, window) |> put_present(:appearance, appearance)
+      {:ok, put_present(setting, :fixture, fixture)}
     end
   end
 
@@ -889,19 +894,26 @@ defmodule SymphonyElixir.Conductor.Answer do
     end
   end
 
+  defp appearance(%{"appearance" => appearance} = setting, where) when not is_nil(appearance), do: one_of(setting, "appearance", @appearances, where)
+  defp appearance(_setting, _where), do: {:ok, nil}
+
+  # A kept check's window may come back with the `name` Symphony stored it under, which it names again.
+  defp window(nil, _where), do: {:ok, nil}
+  defp window(%{"name" => _name} = window, where), do: window |> Map.delete("name") |> window(where)
+
   defp window(%{"width" => width, "height" => height} = window, where) when map_size(window) == 2 do
-    case Enum.find([{"width", width}, {"height", height}], fn {_side, points} -> not window_points?(points) end) do
+    case Enum.find([{"width", width}, {"height", height}], fn {_side, length} -> not window_side?(length) end) do
       nil ->
         {:ok, %{width: width, height: height}}
 
-      {side, _points} ->
-        {:error, "`#{where}.#{side}` must be a whole number of points from #{PlaybookSettings.min_window_size()} to #{PlaybookSettings.max_window_size()}"}
+      {side, _length} ->
+        {:error, "`#{where}.#{side}` must be a whole number of px from #{@least_window_side} to #{@most_window_side}"}
     end
   end
 
-  defp window(_window, where), do: {:error, "`#{where}` must be an object holding the `width` and the `height`, in points"}
+  defp window(_window, where), do: {:error, "`#{where}` must be an object holding the `width` and the `height`, in px"}
 
-  defp window_points?(points), do: is_integer(points) and points >= PlaybookSettings.min_window_size() and points <= PlaybookSettings.max_window_size()
+  defp window_side?(length), do: is_integer(length) and length in @least_window_side..@most_window_side
 
   defp walked_on([_ | _] = entries, where) when length(entries) > @walked_on_max,
     do: {:error, "`#{where}` lists #{length(entries)} entries, and a check holds at most #{@walked_on_max}"}

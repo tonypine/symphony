@@ -96,7 +96,13 @@ inconclusive. Your job is to get this ticket a real QA result without the person
   provable: a test seam, a fixture, a stand-in, a flag QA can set, or a named automated test that
   proves a step no QA tool can reach (then say the walkthrough step should name that test). Write
   the finding as the concrete thing to build, and the instructions as how to build it.
-- Choose `{"to": "rerun"}` only when the cause looks transient or the QA run itself went wrong, and
+- When the newest pass says the plan does not say how to open the app, name what it lists: give each
+  check its `setting` with the `window` and the `appearance` it is about, from what the app declares,
+  in the plan you write, and route `{"to": "rerun"}`. Nothing in the pull request changes for it. A
+  check keeps its `id` and the rest of its `setting`:
+  `{"id": "c2", …, "setting": {"source": "live", "page": {"view": "tickets"}, "window": {"width": 1440, "height": 900}, "appearance": "light"}}`,
+  the sizes in whole px, and neither on a phone.
+- Otherwise choose `{"to": "rerun"}` only when the cause looks transient or the QA run itself went wrong, and
   say in the instructions what the next pass must do differently.
 - `routes` lists which of `rerun` and `rework` Symphony takes now; one not in it is left out, and
   Symphony then retries the pass or asks the person as it would without you.

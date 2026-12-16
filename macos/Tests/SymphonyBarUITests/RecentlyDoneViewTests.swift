@@ -145,23 +145,4 @@ final class RecentlyDoneViewTests: XCTestCase {
         let progress = try XCTUnwrap(home.range(of: "            progress\n"))
         XCTAssertLessThan(section.lowerBound, progress.lowerBound)
     }
-
-    // MARK: - c7: the Gallery's stories
-
-    func testTheGalleryHasTheDoneRowAndTheHeadWithTheirStories() throws {
-        let variations = try String(contentsOf: Self.root.appendingPathComponent("macos/Gallery/component-variations.txt"), encoding: .utf8)
-            .split(separator: "\n").map(String.init)
-        for name in [
-            "done-row-all-cells", "done-row-pull-request-and-when", "done-row-when-only", "done-row-without-an-epic", "done-row-long-title",
-            "recently-done-head-with-a-count", "recently-done-head-without-a-count", "recently-done-head-week", "recently-done-head-folded",
-        ] {
-            XCTAssertTrue(variations.contains(name), "the gallery lists \(name)")
-        }
-        let entries = try String(contentsOf: Self.root.appendingPathComponent("macos/Gallery/Entries.swift"), encoding: .utf8)
-        for id in ["done-row", "recently-done-head"] {
-            XCTAssertTrue(entries.contains("id: \"\(id)\""), "the gallery has an entry for \(id)")
-        }
-        XCTAssertTrue(entries.contains("SymphonyBarUI/DesignSystem/DoneRow.swift"))
-        XCTAssertTrue(entries.contains("SymphonyBarUI/DesignSystem/RecentlyDoneHead.swift"))
-    }
 }

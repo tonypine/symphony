@@ -59,8 +59,10 @@ to `registry.yml`.
   `relaunch {follow_update}` waits for the update helper's relaunch, checks the app it names is the
   product's, and starts and drives it.
 - `target.catalog`: the catalog the product draws (`kind`, `launch_arguments` with `{component}` and
-  `{state}` for the adapter to fill, `draw_arguments` with `{component}`, `{state}`, `{width}`,
-  `{appearance}` and `{out}`), for `open {component, state}`, `catalog_list` and `catalog_draw`. On
+  `{state}`, `{width}`, `{height}` and `{appearance}` for the adapter to fill, `draw_arguments` with `{component}`, `{state}`, `{width}`,
+  `{appearance}` and `{out}`), for `open {component, state, window, appearance}`, `catalog_list` and
+  `catalog_draw`. An entry's size and appearance are always the call's: arguments that take no
+  `{appearance}` (or, to draw, no `{width}`) are refused, so a gallery never picks its own. On
   the catalog's own product when it names one (`catalog.product`).
 - Every call is bounded by Symphony, at 30 s. The adapter answers each one, once, in order. A call
   that loops (an edge scroll, a reveal, a wait for a menu) starts no native call once
@@ -70,11 +72,18 @@ to `registry.yml`.
 ## What it answers
 
 - Elements in the protocol's element model: a role from the closed list (mapped from the platform's,
-  ARIA as the reference), name, test id, text, value, states, frame in pixels of the adapter's own screenshot, and a handle.
-- Pixels only: every coordinate, frame, size and distance on the wire is in pixels of the
-  adapter's own screenshot (protocol.schema.json, units), so a frame cut out of a look's picture
-  shows its element. A driver that works in another unit (Mac points, CSS pixels) is wrapped in
-  `inPixels` (lib/protocol.mjs), which converts at the wire and nowhere else.
+  ARIA as the reference), name, test id, text, value, states, frame in layout px, and a handle.
+- Layout px only: every coordinate, frame, size and distance on the wire is in the px the app is laid
+  out in (protocol.schema.json, units): a Mac's point, a CSS px, Android's dp. Density is stated
+  apart: a look's picture keeps the screen's full resolution, `pixel_density` says how many of the
+  screen's pixels one px takes, and `picture_size` is the file's own. A driver that works in the
+  screen's pixels converts at its wire and nowhere else (android-appium's `lib/layout_px.mjs`).
+- A picture shows its `target`, always given: `window` (the app's window, with the sheets, popovers
+  and menus open on it), `crop` (the region in `crop`, at full resolution) or `screen` (everything).
+  `frame` is the region of the screen it shows, and `not_shown` lists what the app has open that a
+  window's picture leaves out. A platform that cannot tell the window from the screen declares
+  `ui_look.window` `limited`, and one with no screen around it `ui_look.screen` `unsupported`: never
+  answer another picture than the one asked for without saying so.
 - A handle is valid for one view. After the view changes, the old handle answers `stale`; so does
   one whose element left the view (a closed menu's item, a removed row). `not_found` is a locator
   nothing matches, never a handle.
@@ -114,12 +123,21 @@ node test/ui_adapters/fixtures/web/server.mjs &          # the web fixture, on 1
 mix ui_adapters.conformance <name>
 ```
 
+The suite proves the adapter behind the protocol. To prove what an agent reads, run every QA tool on a
+product of this repository's manifest, through a QA run's MCP session, with right and wrong arguments
+(`test/support/ui_tools_exercise.exs`). Each call prints its time, the start of its answer and its
+pictures' size, and the summary names each failure and each tool or variant not called:
+
+```bash
+mix ui_adapters.conformance macos-appium --product mac-app --adapters-directory <adapters>
+```
+
 The template passes `hello` and fails on the core verbs: the suite catches an empty adapter. The
 adapter is done when the whole suite passes.
 
 Besides the groups, each tool an old QA driver's tool retired into (`priv/ui_driver/tool_mapping.json`)
 has its own case (`tool ui_install`, `tool ui_update_feed`, `tool ui_requests`, `tool ui_catalog_list`,
-`tool ui_catalog_draw`, `tool ui_open.catalog`, `tool ui_look.crop`, `tool ui_scroll.edge`,
+`tool ui_catalog_draw`, `tool ui_open.catalog`, `tool ui_look.window`, `tool ui_look.screen`, `tool ui_look.crop`, `tool ui_scroll.edge`,
 `tool ui_scroll.lines`, `tool ui_drag`, `tool ui_upload`, `tool ui_upload.downloads`, `tool ui_dialog`,
 `tool ui_select`, `tool ui_tabs`, `tool ui_open.back`, `tool ui_appearance.reduced_motion`) that checks what the tool does, not only its answer's shape;
 `tool_cases` in `priv/ui_driver/xcuitest_mapping.json` names the old tools each one proves.
@@ -131,7 +149,7 @@ driver's XCUITest cases are conformance cases too, one each (`test/support/ui_ad
 
 `macos-appium`'s fixture is QaFixture's conformance pad (`macos/UITests/QaFixture/ConformancePad.swift`,
 `qa-fixture://home` and `qa-fixture://other`; a gallery with `--entries`, `--open <component>
---variation <state>` and `--shot`; its element report and API requests under the QA root its
+--variation <state> --appearance <light|dark>` and `--shot`; its element report and API requests under the QA root its
 target's `qa_root` names; its own updater,
 `FixtureUpdater.swift`), with its window pads, built, copied to `/tmp/symphony-qa-fixture` as the
 build `ui_install` installs, its release pair made by `test/ui_adapters/fixtures/macos/release-pair.sh`, and registered with Launch Services on a Mac
@@ -226,8 +244,8 @@ driver gives each sandbox the device and its group). Why it offers none is logge
 `/opt/symphony/android-sdk`. A run of an Android product tries, in order: a Windows host's Linux VM
 (Hyper-V), an OrbStack Linux VM, then a Mac (`RepoManifest.placement/2`,
 `RemoteRuns.Placement.pick_in_order/3`). With hosts but no emulator it is held as "No host with
-android-emulator"; with no host taking runs at all, as `no_host`. Frames are in the screen's
-pixels, the picture's own.
+android-emulator"; with no host taking runs at all, as `no_host`. The screen's density is the
+emulator's (`wm density` over 160), which `lib/layout_px.mjs` converts with.
 
 ## Ship it
 

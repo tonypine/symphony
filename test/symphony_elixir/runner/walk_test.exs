@@ -944,7 +944,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       %{specs: specs, call: call} = session.options[:runner_tools]
       assert "ui_look" in Enum.map(specs, & &1["name"])
       # The run carries no adapter: the fault is answered, and kept as the run's evidence.
-      assert %{"success" => true, "output" => output} = call.("ui_start_app", %{})
+      assert %{"success" => true, "output" => output} = call.("ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
       assert output =~ "the run carries no web-playwright adapter for this host"
       # The call holds the pass's process: the test watches it end with the walk.
       {:env, environment} = :erlang.fun_info(call, :env)
@@ -999,7 +999,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       test = self()
 
       script = fn "code", _prompt, session, _turn_options ->
-        assert %{"success" => true} = session.options[:runner_tools].call.("ui_start_app", %{})
+        assert %{"success" => true} = session.options[:runner_tools].call.("ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
         send(test, {:running, server_alive?(context)})
         record_step(session, "code", %{outcome: "passed"})
       end
@@ -1015,7 +1015,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       test = self()
 
       script = fn "code", _prompt, session, _turn_options ->
-        assert %{"success" => true} = session.options[:runner_tools].call.("ui_start_app", %{})
+        assert %{"success" => true} = session.options[:runner_tools].call.("ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
         send(test, :working)
         Process.sleep(:infinity)
       end
@@ -1215,7 +1215,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     script = fn "qa_pass", _prompt, session, _turn_options ->
       %{call: call} = session.options[:runner_tools]
-      call.("ui_start_app", %{})
+      call.("ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
       {:ok, %{}}
     end
 
@@ -1230,7 +1230,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
   test "a pass whose change builds silently and fails reports a build fault Symphony accepts at the run's end", context do
     script = fn "qa_pass", _prompt, session, _turn_options ->
       %{call: call} = session.options[:runner_tools]
-      assert %{"success" => false, "output" => output} = call.("ui_start_app", %{})
+      assert %{"success" => false, "output" => output} = call.("ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
       assert output =~ "build_failed"
       {:ok, %{}}
     end
@@ -1252,7 +1252,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     script = fn "qa_pass", _prompt, session, _turn_options ->
       %{call: call} = session.options[:runner_tools]
-      assert %{"success" => true, "output" => output} = call.("ui_start_app", %{})
+      assert %{"success" => true, "output" => output} = call.("ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
       assert output =~ "need app.services the host did not start: the host could not start the app services nosuch"
       send(test, :working)
       Process.sleep(:infinity)
