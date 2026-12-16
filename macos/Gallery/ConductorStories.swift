@@ -27,8 +27,8 @@ private struct ConductorSettingsStory: View {
 
     var body: some View {
         ConductorSection(settings: $settings, error: error, editable: true)
-            .padding(DesignTokens.SettingsRow.pageInset)
-            .frame(width: Self.width + 2 * CGFloat(DesignTokens.SettingsRow.pageInset), alignment: .leading)
+            .padding(DesignTokens.Page.inset)
+            .frame(width: Self.width + 2 * CGFloat(DesignTokens.Page.inset), alignment: .leading)
     }
 }
 

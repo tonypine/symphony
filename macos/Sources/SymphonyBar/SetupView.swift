@@ -535,6 +535,7 @@ struct SetupContent: View {
                         reconcile: model.reconcileLine(),
                         repositories: model.repositoryPauses(), sendPause: model.sendRepositoryPause
                     )
+                    .pageScrollInset()
                     .sheet(item: githubSheet) { sheet in
                         GitHubUpdatesSheetView(
                             sheet: sheet,
@@ -544,6 +545,7 @@ struct SetupContent: View {
                         .pointerButtons()
                     }
                 }
+                .pageScrollContent()
                 .sheet(item: githubSetup) { setup in
                     GitHubUpdatesSetupView(setup: setup, actions: githubSetupActions)
                         .interactiveDismissDisabled()
@@ -706,7 +708,7 @@ struct SetupPageBody: View {
                 }
             }
         }
-        .padding(DesignTokens.Space.s5)
+        .padding(.vertical, DesignTokens.Space.s5)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

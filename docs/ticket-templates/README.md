@@ -16,7 +16,8 @@ What Symphony does with each type is in the `ticket_types` playbook partial
   holds only the template's italic hint, the run posts one comment naming the missing sections and
   moves the ticket to `Backlog`, without opening a PR. Fill them in and move the ticket to `Todo`
   again.
-- **A bug run starts with a failing test** that reproduces the bug, then fixes it in the same PR.
+- **A bug run starts by reproducing the bug**, with a failing test when the list in
+  `priv/playbook/what_gets_tested.md` gives it one (a bug of appearance gets none), then fixes it in the same PR.
 - **A ticket with no type label** gets the same prompt as before the types existed.
 - When a ticket has both type labels, `type:bug` wins over `type:feature`.
 

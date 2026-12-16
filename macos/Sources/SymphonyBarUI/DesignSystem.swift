@@ -203,8 +203,10 @@ public struct WindowBackdrop: View {
 }
 
 extension View {
-    /// The window's backdrop (`WindowBackdrop`) behind this view.
-    public func windowBackdrop() -> some View { background { WindowBackdrop() } }
+    /// The window's backdrop (`WindowBackdrop`) behind this view, filling the safe area too (SY-46): under the
+    /// window's transparent title bar it draws to the window's top edge, so no band of the window's own background
+    /// shows above it behind the window buttons and the window bar.
+    public func windowBackdrop() -> some View { background { WindowBackdrop().ignoresSafeArea() } }
 
     /// `--elevation-N` around `shape`: the hairline ring, then the near and far shadows.
     public func elevation<S: Shape>(_ level: DesignTokens.Elevation, in shape: S) -> some View {

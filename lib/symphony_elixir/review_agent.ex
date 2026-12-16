@@ -14,6 +14,7 @@ defmodule SymphonyElixir.ReviewAgent do
   alias SymphonyElixir.GitHub.PullRequest
   alias SymphonyElixir.Harnesses.Launcher
   alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.Playbook
   alias SymphonyElixir.ReviewAgent.{Context, EarlierReview, MapSlice, PlanTrace, Verdict}
   alias SymphonyElixir.TicketItems
   alias SymphonyElixir.TicketJourney
@@ -850,10 +851,12 @@ defmodule SymphonyElixir.ReviewAgent do
     #{PlanTrace.prompt_section(issue.id)}#{MapSlice.prompt_section(source)}#{decisions_rule(issue, decision_opts)}
     Review criteria. Review the code, not the ticket:
     - Correctness: bugs in the changed code, such as wrong conditions, unhandled cases, broken callers, races and resource leaks.
-    - Tests: each new branch, error path and edge case the diff adds has a test that exercises it, and changed behaviour has its tests updated. A test that skips the real entry point does not prove the path. A fix for an end-to-end or QA failure brings a cheap test that catches it. Every area keeps some end-to-end test.
-    - The path: trace the path the change lives on: what feeds it, and what it feeds, through to where it runs and who sees the result. For each segment, check how it is tested with this diff and look for gaps: something the change breaks, or needs and doesn't have. Gaps are covered with automated tests: unit where the logic is, integration where parts meet, and a few long end-to-end scenarios that walk a user story through the real parts together, extending an existing end-to-end scenario rather than adding a new one. Request changes for each gap the diff and its tests leave uncovered: name the gap and the test that would cover it, citing the changed lines that open it. Put the path in your verdict's `trace`, what is proven apart from what is not. A gap outside the diff goes in its `gaps` only. A gap is `major` when the change breaks or misses what was asked without it: a major gap needs no finding, but refuses an approve.
+    - Tests: the diff adds or updates the tests `What gets an automated test, and how`, below, asks for. A missing test of anything else, or of an area that had none, is at most a suggestion: never request changes for it. A test that skips the real entry point does not prove the path.
+    - The path: trace the path the change lives on: what feeds it, and what it feeds, through to where it runs and who sees the result. For each segment, check how it is tested with this diff and look for gaps: something the change breaks, or needs and doesn't have. Request changes for each gap the diff and its tests leave uncovered: name the gap and, when the list below gives it a test, that test, citing the changed lines that open it. Put the path in your verdict's `trace`, what is proven apart from what is not. A gap outside the diff goes in its `gaps` only. A gap is `major` when the change breaks or misses what was asked without it: a major gap needs no finding, but refuses an approve.
     - Error handling: errors are handled or returned, not swallowed, and failures leave no half-done state.
     - The repo's code rules: read the repo's agent instructions (`AGENTS.md`, `CLAUDE.md`) for its rules, such as required specs, style and module patterns. Narrow scope is a code rule: flag unrelated refactors, stray debug code and dead code left in the diff.
+
+    #{Playbook.what_gets_tested()}
 
     #{ticket_judgment()}
     #{completeness_rule()}

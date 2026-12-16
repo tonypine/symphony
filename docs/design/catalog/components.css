@@ -1514,6 +1514,7 @@ button.rel-row:hover .rel-go { transform: translateX(2px); }
 }
 
 /* Control bar */
+/* No margin of its own: in the window's page container its panel's outer edge is at --page-inset (SY-46). */
 .control-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-5); padding: var(--space-2) var(--space-3); border-radius: var(--radius-card); background: var(--material-glass); -webkit-backdrop-filter: var(--material-blur); backdrop-filter: var(--material-blur); box-shadow: var(--elevation-1), inset 0 0 0 1px var(--material-edge); }
 .control-bar .group { display: inline-flex; align-items: center; gap: var(--space-2); }
 .control-bar .group > .lbl { font: var(--type-label); letter-spacing: var(--tracking-label); color: var(--text-secondary); }
@@ -1777,11 +1778,12 @@ button.rel-row:hover .rel-go { transform: translateX(2px); }
   align-items: center;
   gap: var(--space-2);
   height: 44px;
-  padding: 0 var(--space-4) 0 var(--space-3);
+  /* Transparent on the window's backdrop (SY-46); the leading padding puts the sidebar toggle's glyph at the page's
+     one padding (--page-inset less the glyph's inset in its 30 px button), the page container's, on every page and at
+     every width: the bar never follows a page's centred column. */
+  padding: 0 var(--space-4) 0 calc(var(--page-inset) - 5px);
   border-bottom: 1px solid var(--stroke-separator);
-  background: var(--material-glass);
-  -webkit-backdrop-filter: var(--material-blur);
-  backdrop-filter: var(--material-blur);
+  background: transparent;
 }
 .win-bar .nav-pair { display: inline-flex; gap: 2px; }
 .win-bar .sep,
@@ -1801,7 +1803,9 @@ button.rel-row:hover .rel-go { transform: translateX(2px); }
 
 
 .win-body { min-height: 0; overflow: auto; }
-.win-body > .section-frame { padding: var(--space-6) var(--space-8) var(--space-10); }
+/* The window's one page container (SY-46): it alone pads a page's sides by --page-inset, where the toolbar's sidebar
+   toggle glyph starts; a page, a control bar, a section or an inner menu pads no sides of its own. */
+.win-body > .section-frame { padding: var(--space-6) var(--page-inset) var(--space-10); }
 
 .win-status {
   display: flex;

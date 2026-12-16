@@ -11,23 +11,25 @@ public enum TicketPageLayout {
     /// The laptop window the page is laid out for (the `functional` viewport).
     public static let laptopWindowWidth: Double = 1440
     public static let laptopWindowHeight: Double = 900
-    /// The page's margin and the gap between its zones (the catalog's `--space-6`).
+    /// The gap between the page's zones (the catalog's `--space-6`), and its margin above and under them.
     public static let gap: Double = DesignTokens.Space.s6
+    /// The page's sides: the window's one page padding (SY-46), where the window bar's sidebar toggle glyph starts.
+    public static let margin: Double = DesignTokens.Page.inset
     /// The facts rail beside the main column, fixed at the laptop width.
     public static let railWidth: Double = 340
     /// Under this width the main column has too little room beside the rail, and the rail goes under it instead.
     public static let mainColumnMinWidth: Double = 460
 
-    /// The width the main column gets in a page `width` wide: what is left beside the rail and the gaps, or the whole
-    /// width (less the margins) once the rail goes under it.
+    /// The width the main column gets in a page `width` wide: what is left beside the rail, the gap and the margins, or
+    /// the whole width (less the margins) once the rail goes under it.
     public static func mainColumnWidth(page width: Double) -> Double {
-        let inner = max(0, width - 2 * gap)
+        let inner = max(0, width - 2 * margin)
         return railBeside(page: width) ? inner - gap - railWidth : inner
     }
 
     /// Whether the rail sits beside the main column in a page `width` wide.
     public static func railBeside(page width: Double) -> Bool {
-        width - 2 * gap >= mainColumnMinWidth + gap + railWidth
+        width - 2 * margin >= mainColumnMinWidth + gap + railWidth
     }
 
     /// The page's width in a laptop window, beside the sidebar.
@@ -80,7 +82,7 @@ public enum TicketPageLayout {
     /// the page leaves out the rail and its gap: nothing waiting, the desktop's columns are the main column alone, at
     /// most 1040 pt.
     public static func arrangement(page width: Double, decisions: Bool, rail: Bool = true) -> Arrangement {
-        let inner = max(0, width - 2 * gap)
+        let inner = max(0, width - 2 * margin)
         guard isDesktop(page: width) else {
             let beside = railBeside(page: width)
             return Arrangement(

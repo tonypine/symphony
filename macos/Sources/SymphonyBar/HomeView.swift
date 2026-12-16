@@ -68,7 +68,9 @@ struct HomeView: View {
     @State private var listTop: Double = 0
     @State private var cardsBottom: Double = 0
     /// The scroll view's content width: its own width less a shown scroller, so the strip spans what the rows span.
-    @State private var contentWidth: Double = 0
+    /// The content's frame in the viewport's space: the strip runs from the scroll view's edge to the content's
+    /// trailing margin.
+    @State private var contentFrame: CGRect = .zero
     /// The row being dragged, nil while none is.
     @State private var drag: HomeDrag?
     /// The drop targets' frames in the scroll view's space: the slot cards and the strip's lines by slot, and the list.
@@ -100,7 +102,8 @@ struct HomeView: View {
                 fractionWidth: fractionWidth, space: Self.space, cardsBottom: { cardsBottom = $0 }, listTop: { listTop = $0 }, dragging: dragging,
                 cardFrame: { cardFrames[$0] = $1 }, listFrame: { listFrame = $0 }
             )
-            .onGeometryChange(for: Double.self) { $0.size.width } action: { contentWidth = $0 }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.viewportSpace)) } action: { contentFrame = $0 }
+            .pageScrollInset()
         }
         .scrollPosition($scrollPosition)
         .onScrollGeometryChange(for: [Double].self) { [$0.contentOffset.y + $0.contentInsets.top, $0.containerSize.height] } action: { _, value in
@@ -117,13 +120,13 @@ struct HomeView: View {
         .onGeometryChange(for: Double.self) { $0.size.height } action: { viewport = $0 }
         .overlay(alignment: .topLeading) {
             if pinned {
-                // On the content's width, not the scroll view's: a shown scroller takes its width from the content's
-                // right, and the strip's lines end where the rows and the cards end.
+                // To the content's trailing margin, not the scroll view's edge: a shown scroller takes its width from the
+                // content's right, and the strip's lines end where the rows and the cards end.
                 HomeStrip(
                     cards: model.cards, reference: reference, numberWidth: numberWidth + fractionWidth, dropSlot: target?.slot,
                     lineFrame: { stripFrames[$0] = $1 }, open: actions.openTicket
                 )
-                .frame(width: contentWidth > 0 ? contentWidth : nil)
+                .frame(width: contentFrame.width > 0 ? contentFrame.maxX + contentFrame.minX : nil)
                 .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
@@ -137,6 +140,8 @@ struct HomeView: View {
         }
         .onChange(of: range, initial: true) { _, range in actions.show(range) }
         .task(id: scrollDirection(pinned: pinned)) { await autoscroll(scrollDirection(pinned: pinned)) }
+        // The scroll view runs the page column's whole width; its content keeps the page container's padding.
+        .pageScrollContent()
     }
 
     /// What the dragged row is over now.
@@ -291,10 +296,9 @@ struct HomePageContent: View {
                 .onGeometryChange(for: Double.self) { $0.frame(in: .named(space)).minY } action: { listTop($0) }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(HomeView.viewportSpace)) } action: { listFrame($0) }
         }
-        .padding(.horizontal, DesignTokens.HomeQueue.gutter)
         .padding(.top, DesignTokens.HomeQueue.pageTop)
         .padding(.bottom, DesignTokens.HomeQueue.pageBottom)
-        .frame(maxWidth: DesignTokens.Layout.homeMaxWidth, alignment: .topLeading)
+        .frame(maxWidth: DesignTokens.Layout.homeContentMaxWidth, alignment: .topLeading)
         .frame(maxWidth: .infinity, alignment: .top)
         .coordinateSpace(.named(space))
     }
@@ -510,9 +514,10 @@ struct HomeStrip: View {
             }
         }
         .padding(.vertical, DesignTokens.HomeQueue.stripInset)
-        .padding(.horizontal, DesignTokens.HomeQueue.gutter)
-        .frame(maxWidth: DesignTokens.Layout.homeMaxWidth)
+        .frame(maxWidth: DesignTokens.Layout.homeContentMaxWidth)
         .frame(maxWidth: .infinity)
+        // The strip's glass runs edge to edge; its lines go back in the page container, over the queue's columns.
+        .inPageContainer()
         .glassBackground(.thick, in: Rectangle())
         .overlay(alignment: .bottom) { HairlineDivider(.horizontal) }
         .accessibilityElement(children: .contain)

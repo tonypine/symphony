@@ -27,7 +27,7 @@ final class TicketsTableViewTests: XCTestCase {
 
     /// The table's width on a page `window` pt wide less the sidebar, with the details beside it or not.
     private func tableWidth(window: Double, details: Bool) -> Double {
-        let page = window - DesignTokens.Layout.sidebarWidth - 2 * DesignTokens.ControlBar.pageInset
+        let page = window - DesignTokens.Layout.sidebarWidth - 2 * DesignTokens.Page.inset
         let table = page - (details ? DesignTokens.Tickets.detailsWidth + DesignTokens.Tickets.columnGap : 0)
         return table - 2 * DesignTokens.Tickets.tableInset
     }

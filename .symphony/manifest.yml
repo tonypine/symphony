@@ -440,6 +440,9 @@ toolchain:
       test_files: ["test/**/*_test.exs"]
       run: mix cover.changed {files}
       related: mix cover.changed
+      # What mix cover.changed picks: changed lib/ modules and test files. A change with none (the macOS app alone)
+      # runs no ExUnit test, which the related step would read as tests that did not run.
+      when: ["lib/**/*.ex", "test/**/*.exs"]
       coverage: true
       tool: exunit
       source: "AGENTS.md Tests and Validation (mix cover.changed <test files>)"

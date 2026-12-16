@@ -57,7 +57,9 @@ public struct SectionList<ID: Hashable>: View {
                 .focused($focus, equals: entry.id)
             }
         }
-        .padding(tokens.inset)
+        // No inset at its leading side (SY-46): the rows align by the list's wrapper, so the current row's tint starts
+        // at the page's padding, where the window bar's sidebar toggle glyph does.
+        .padding([.top, .bottom, .trailing], tokens.inset)
         .frame(width: tokens.width, alignment: .topLeading)
         .onMoveCommand { direction in
             switch direction {

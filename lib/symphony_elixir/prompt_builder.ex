@@ -13,6 +13,7 @@ defmodule SymphonyElixir.PromptBuilder do
     MergeConfirmation,
     Messages,
     PhaseSteps,
+    Playbook,
     PromptSafety,
     QaModeContract,
     QaPolicy,
@@ -232,7 +233,7 @@ defmodule SymphonyElixir.PromptBuilder do
   # The repo block is the same for every turn of the run, so it sits in the shared part.
   defp managed_parts({static, ticket}, _prompt_mode, repo_block, qa_mode, run) do
     system =
-      [managed_issue_context(), repo_block, ticket_tools_lines(), static]
+      [managed_issue_context(), repo_block, ticket_tools_lines(), Playbook.what_gets_tested(), static]
       |> Enum.reject(&is_nil/1)
       |> Enum.join("\n\n")
 
@@ -303,6 +304,8 @@ defmodule SymphonyElixir.PromptBuilder do
       "- URL: #{compact_value(issue_map, :url, "unknown")}",
       "",
       compact_repo_block(issue, opts),
+      Playbook.what_gets_tested(),
+      "",
       "Completion requirements:",
       "",
       "- Follow the repository workflow.",
@@ -574,11 +577,11 @@ defmodule SymphonyElixir.PromptBuilder do
   defp append_extra_prompt(prompt, _extra_prompt), do: prompt
 
   defp prepend_managed_context(prompt, :pr, _repo_block, _qa_mode, _run) do
-    managed_pr_context() <> "\n\n" <> prompt
+    Enum.join([managed_pr_context(), Playbook.what_gets_tested(), prompt], "\n\n")
   end
 
   defp prepend_managed_context(prompt, _prompt_mode, repo_block, qa_mode, run) do
-    [managed_issue_context(), repo_block, ticket_tools_paragraph(run), qa_mode, prompt]
+    [managed_issue_context(), repo_block, ticket_tools_paragraph(run), Playbook.what_gets_tested(), qa_mode, prompt]
     |> Enum.reject(&is_nil/1)
     |> Enum.join("\n\n")
   end

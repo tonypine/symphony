@@ -21,6 +21,15 @@ catalog win; the list at the end names what each replaces.
 6. **One component per thing.** What is meant to look the same in several places is one shared component, built
    once from the catalog with every state it has there. A page may keep a private component only for something
    unique to it.
+7. **One page padding, one page container.** Everything left-aligned on a page starts `--page-inset` (32 pt) from
+   the page column's edge, where the toolbar's sidebar toggle glyph starts: headings, content, a control bar by its
+   panel's outer edge, an inner menu (Settings', a repo's sections) by its rows' background. The window draws every
+   page in one page container (`PageContainer` in the design system), which alone owns that padding: no page,
+   control bar, section or menu pads its own sides, so a new page gets it without asking. What must run the column's
+   whole width goes through the container: a scroll view keeps its scroller at the column's edge while its content
+   keeps the padding as its margin, the Inbox's drawer and Audit's inspector reach the window's trailing edge, a
+   hairline or a strip on glass runs edge to edge. A page that centres a column of a maximum width, as Home does,
+   centres it inside the container.
 
 ## The window
 
@@ -31,8 +40,8 @@ Stories: `#sections/window/ticket-page-laptop`, `…/sidebar-collapsed`, `…/wi
 | Part | Decision |
 | --- | --- |
 | Background | `--surface-window` with `--backdrop-glow`, behind the sidebar and the page |
-| Sidebar | 232 pt, flush with the window, a hairline (`--stroke-separator`) on its right. Rows are 30 pt (`--control-md`), radius `--radius-control-md`: Home, Journal, Work, Insights, Factory, and under Factory, indented, Setup, Repos, Diagnostics, Settings. The current destination has the accent tint (`--accent-tint`) with accent text, weight 600; with the window not focused it is `--surface-pressed` with primary text. Counts use the Count badge: orange for what needs the Director, red for a problem. Collapsed it is 60 pt of glyphs, the counts as 8 pt dots |
-| Toolbar | The Director draws it; the system toolbar is not used. 44 pt, glass (`--material-glass`), a hairline under it. Left to right: show or hide the sidebar, Back and Forward, a hairline, where you are, then Find a ticket (small search field, 232 pt, ⌘F), the Inbox with its count, Refresh. Where you are is a breadcrumb (Work › the epic › the identifier on a ticket page; the destination's name elsewhere), never the page's title. On Work, the Initiatives and Tickets switch (small segmented control) follows the breadcrumb. A page's other controls live in the page: the toolbar never changes with the page beyond the breadcrumb and that switch |
+| Sidebar | 232 pt, flush with the window, a hairline (`--stroke-separator`) on its right. One surface, the window's backdrop, from the window's top edge: the window's buttons sit on it in its top 44 pt, with no band, line or background of their own. Rows are 30 pt (`--control-md`), radius `--radius-control-md`: Home, Journal, Work, Insights, Factory, and under Factory, indented, Setup, Repos, Diagnostics, Settings. The current destination has the accent tint (`--accent-tint`) with accent text, weight 600; with the window not focused it is `--surface-pressed` with primary text. Counts use the Count badge: orange for what needs the Director, red for a problem. Collapsed it is 60 pt of glyphs, the counts as 8 pt dots |
+| Toolbar | The Director draws it; the system toolbar is not used. 44 pt, transparent on the window's backdrop, a hairline under it; the page starts under the hairline, so nothing scrolls behind its controls. The sidebar toggle's glyph starts at the page's one padding (`--page-inset`, 32 pt from the page column's edge) on every page and at every width: the toolbar never follows a page's centred column, so on a window wider than Home's 1480 pt column Home's sections start right of it. With the sidebar folded it stays clear of the window's buttons. Left to right: show or hide the sidebar, Back and Forward, a hairline, where you are, then Find a ticket (small search field, 232 pt, ⌘F), the Inbox with its count, Refresh. Where you are is a breadcrumb (Work › the epic › the identifier on a ticket page; the destination's name elsewhere), never the page's title. On Work, the Initiatives and Tickets switch (small segmented control) follows the breadcrumb. A page's other controls live in the page: the toolbar never changes with the page beyond the breadcrumb and that switch |
 | Status line | 30 pt, glass, under the page: the dispatch control (a status dot and "Dispatch on" or "Dispatch paused", opening its menu), the counts (in progress, in the queue, need you), then the build and the connection |
 
 ## Home

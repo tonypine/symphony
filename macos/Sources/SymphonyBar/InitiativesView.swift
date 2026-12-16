@@ -123,8 +123,11 @@ struct InitiativesView: View {
                         list: list, selection: $selection, story: story, runs: runs, actions: actions, reference: reference,
                         width: proxy.size.width
                     )
+                    .pageScrollInset()
                 }
             }
+            // The scroll view runs the page column's whole width, as the width the page reads does.
+            .pageScrollContent()
         }
     }
 }
@@ -177,7 +180,7 @@ struct InitiativesBody: View {
                 .frame(maxWidth: wide ? DesignTokens.Initiatives.storyMaxWidth : .infinity, alignment: .topLeading)
             }
         }
-        .padding(DesignTokens.Space.s6)
+        .padding(.vertical, DesignTokens.Space.s6)
         .frame(maxWidth: .infinity, alignment: wide ? .top : .topLeading)
     }
 
