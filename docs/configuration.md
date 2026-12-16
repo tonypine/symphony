@@ -4002,8 +4002,8 @@ session's prompt says when its app stayed open from the step before, and that it
 launch opened.
 
 A step that does not pass on an app another step drove before runs once more on a fresh launch, and that
-second run's answer counts. Both runs are on the ticket: the first says it ran on an app that stayed open, the
-second that it ran again on a fresh launch. A step that passed, or that needs what the pass lacks
+second run's answer counts; where the first answered `fail`, the review judges both. Both runs are on the
+ticket: the first says it ran on an app that stayed open, the second that it ran again on a fresh launch. A step that passed, or that needs what the pass lacks
 (`unprovable`), does not run again. A walk step whose plan check has a `setting` (a group: its first
 step's) gets the app in it: `environment: live`, or `environment: fixture` with the fixture as
 `api_fixtures`, its `window` size, its `appearance`, and its `page`, where the walk starts. The `page` is data the plan's check holds, never words: `{"view": "tickets"}` opens

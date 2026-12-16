@@ -1936,6 +1936,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
                %{step_id: "walk_2_fresh", result: %{status: "pass"}} = second
              ] = completed
 
+      assert hd(completed).reason =~ "runs once more on a fresh launch, and the review judges both runs"
       assert second.title =~ "again on a fresh launch"
       refute Map.has_key?(second, :reason)
 
@@ -1944,6 +1945,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       [answers, ended] = String.split(prompts["review"], "Symphony's own steps of this pass")
       [first, second_answer] = answers |> String.split("walk_2_fresh", parts: 2)
       assert first =~ "first run, on an app that stayed open"
+      assert prompts["review"] =~ ~r/A step that answered `?fail`? on an app that stayed open and then passed on a fresh launch/
       for told <- ["A sheet covers the page", "The save sheet stayed up", "sheet.png"], do: assert(first =~ told)
       assert second_answer =~ "again on a fresh launch"
       assert ended =~ "`walk_2_fresh`"
@@ -2004,7 +2006,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert answers =~ "walkthrough step 2"
       assert answers =~ ~r/walkthrough step 3, first run, on an app that stayed open.*No card is left/s
       refute answers =~ "walkthrough step 2, first run"
-      assert ended =~ "blocked: No card is left. It did not pass on an app that stayed open from the step before (walkthrough step 3)"
+      assert ended =~ "blocked: No card is left. It did not pass on an app that stayed open from the step before (walkthrough step 3): it runs once more on a fresh launch, and that run counts"
 
       hand_on_the_app()
       prompts = settled.(:nothing)
@@ -2032,7 +2034,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert Enum.find(turns, &(&1.id == "design_check_fresh")).prompt =~ "judge each of these files, and no other entry"
       failed = Enum.find(events("step.completed"), &(&1.payload.step_id == "walk_2")).payload
       assert %{outcome: "failed", reason: "gave no answer Symphony takes: " <> why} = failed
-      assert why =~ "runs once more on a fresh launch"
+      assert why =~ "runs once more on a fresh launch, and that run counts"
     end
 
     test "a step handed the app in its setting is told the setting, and not that its page is open", ctx do

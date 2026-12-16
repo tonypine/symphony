@@ -541,8 +541,8 @@ defmodule SymphonyElixir.TestRunner do
         %{outcome | failed_files: failed ++ outcome.broken, tests_run: tests_run(outcome, command.adapter, finished)}
       else
         {:error, reason} -> unrun(command, reason, "")
-        {:failed_before, reason, output, status} when is_integer(status) -> failed_command(command, reason, {output, status})
         {:failed_before, reason, output, :no_result} -> unrun(command, reason, output)
+        {:failed_before, reason, output, status} -> failed_command(command, reason, {output, status})
       end
 
     report_path |> Path.rootname() |> Kernel.<>("*") |> Path.wildcard() |> Enum.each(&File.rm/1)

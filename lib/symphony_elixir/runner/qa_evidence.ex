@@ -34,9 +34,9 @@ defmodule SymphonyElixir.Runner.QaEvidence do
   def fill_prompt(value, _folder), do: value
 
   @doc """
-  Where the pass's app environment writes what the apps print, beside the evidence `folder` and gone
-  with it: an app may print its secrets, so its log as it is stays out of the folder whose files go to
-  the ticket.
+  Where the pass's app environment writes what the apps print, beside the evidence `folder`: an app
+  may print its secrets, so its log as it is stays out of the folder whose files go to the ticket, and
+  goes when the pass's sessions are closed, whatever ended it (`remove_logs/1`).
   """
   @spec log_folder(Path.t()) :: Path.t()
   def log_folder(folder), do: folder <> "-app-logs"
@@ -51,7 +51,16 @@ defmodule SymphonyElixir.Runner.QaEvidence do
   @doc "Removes the folder, once the pass ended and its files are on the ticket."
   @spec remove(Path.t()) :: :ok
   def remove(folder) do
-    for folder <- [folder, log_folder(folder)], {:error, reason, path} <- [File.rm_rf(folder)] do
+    remove_folder(folder)
+    remove_logs(folder)
+  end
+
+  @doc "Removes what the apps of the pass printed, once they are closed: a pass that goes on starts its own."
+  @spec remove_logs(Path.t()) :: :ok
+  def remove_logs(folder), do: folder |> log_folder() |> remove_folder()
+
+  defp remove_folder(folder) do
+    with {:error, reason, path} <- File.rm_rf(folder) do
       Logger.warning("The QA evidence folder #{folder} could not be removed: #{path}: #{:file.format_error(reason)}")
     end
 

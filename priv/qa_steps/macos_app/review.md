@@ -74,7 +74,7 @@ Rules Symphony keeps on the verdict:
 - A walk or design check keeps what it judged: the step list shows its word. When you
   overrule one (a {{status:fail}} you judge an artifact of the seed, a {{status:blocked}} a recheck settled), say in
   the verdict's `summary` which step you overruled and why.
-- A step that did not pass on an app that stayed open and then passed on a fresh launch has both
+- A step that answered {{status:fail}} on an app that stayed open and then passed on a fresh launch has both
   answers above. Name, in the step's `details`, what the earlier step left in the app that explains
   the first failure (a sheet, a selection, a filter, the page). When nothing it left explains it, the
   defect is real and intermittent: raise it as a finding with the first run's `evidence`, and the

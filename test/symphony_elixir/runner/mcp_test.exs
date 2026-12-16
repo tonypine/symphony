@@ -569,14 +569,14 @@ defmodule SymphonyElixir.Runner.McpTest do
       assert [%{"id" => "event-1"}] = ReportBuffer.remembered(context.buffer)
     end
 
-    test "a file that carries a secret of the manifest travels without it; a picture travels as it is", context do
+    test "a file that carries a secret of the manifest travels without it; one that is not text is refused when it carries one, else travels as it is", context do
       name = "RUNNER_MCP_ATTACHED_#{System.unique_integer([:positive])}"
       System.put_env(name, "attached-secret")
       on_exit(fn -> System.delete_env(name) end)
       log = Path.join(context.sandbox_workspace, "copy.txt")
       File.write!(log, "token=attached-secret\n")
       picture = Path.join(context.sandbox_workspace, "shown.png")
-      png = <<0x89, "PNG\r\n", 0x1A, "\n", "attached-secret">>
+      png = <<0x89, "PNG\r\n", 0x1A, "\n", 0, 255>>
       File.write!(picture, png)
 
       %{run_api: run_api} = start_client(context, tool_result(~s({"event":{"id":"event-1"}})))
@@ -587,6 +587,18 @@ defmodule SymphonyElixir.Runner.McpTest do
       assert_receive {:request, "POST", "/run-api/run-1/tools/ticket_record", %{"artifact_files" => [%{"bytes" => sent}, %{"bytes" => sent_picture}]}}
       assert Base.decode64!(sent) == "token=[redacted]\n"
       assert Base.decode64!(sent_picture) == png
+
+      # What the agent writes itself, in a tool's arguments or in a question, goes without it too.
+      forward.("ticket_comment", %{"body" => "It printed attached-secret", "lines" => [%{"text" => "attached-secret"}, 3]})
+      assert_receive {:request, "POST", "/run-api/run-1/tools/ticket_comment", %{"body" => "It printed [redacted]", "lines" => [%{"text" => "[redacted]"}, 3]}}
+      forward.("linear_request_human_action", %{"title" => "Is attached-secret right?"})
+      assert_receive {:request, "POST", "/run-api/run-1/questions", %{"title" => "Is [redacted] right?"}}
+
+      File.write!(picture, png <> "attached-secret")
+      assert %{"success" => false, "output" => output} = forward.("ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}, "artifacts" => [log, picture]})
+      assert %{"reason" => "invalid_artifact", "path" => ^picture, "message" => message} = Jason.decode!(output)["error"]
+      assert message =~ "it holds the value of one of the run's secrets"
+      refute_receive {:request, "POST", "/run-api/run-1/tools/ticket_record", _arguments}, 50
     end
 
     test "a file outside both folders is refused in the sandbox, naming them, and nothing is sent", context do

@@ -68,7 +68,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare}
   alias SymphonyElixir.Runner.{KnownFacts, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices, Steers}
-  alias SymphonyElixir.Runner.{TestCommandWrappers, UiSessions, WorkspaceFacts}
+  alias SymphonyElixir.Runner.{SecretRedaction, TestCommandWrappers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.TestRunner.TestCommands
   alias SymphonyElixir.UsageLimit
@@ -126,6 +126,8 @@ defmodule SymphonyElixir.Runner.Walk do
 
     task =
       Task.async(fn ->
+        tell_short_secrets(context)
+
         with {:ok, steps} <- decode_steps(spec["steps"]),
              {:ok, manifest} <- decode_manifest(spec["manifest"]),
              :ok <- harness_named(spec),
@@ -139,6 +141,18 @@ defmodule SymphonyElixir.Runner.Walk do
       end)
 
     supervise(task, @prepare_step, context)
+  end
+
+  # Before anything the run starts is given a secret: what prints a value this short puts it on the ticket.
+  defp tell_short_secrets(%{spec: spec} = context) do
+    case SecretRedaction.too_short(RepoManifest.secret_names(spec["manifest"]), Mcp.secret_reader(spec)) do
+      [] ->
+        :ok
+
+      names ->
+        text = "These secrets are too short to be taken out of what this run puts on the ticket, so a file or a message may show their values: #{Enum.join(names, ", ")}"
+        RemoteSink.record_event(context, "note", %{text: text}, [])
+    end
   end
 
   # A pass starts with its evidence folder empty, but one that resumes a lost runner's agent session
@@ -288,9 +302,17 @@ defmodule SymphonyElixir.Runner.Walk do
     base = if pid = context[:base_sessions], do: Task.async(fn -> UiSessions.close(pid, QaSteps.base_pass(context)) end)
     qa_pass = if pid = context[:ui_sessions], do: UiSessions.close(pid, pass_end(context))
     if base, do: end_task(base)
-    if context.kind == "qa", do: QaSteps.remove_base_evidence(context)
+    remove_private_files(context)
     Map.put(context, :qa_pass, qa_pass)
   end
+
+  # What no pass that goes on reads: the base's pictures, and what the apps printed, which may hold their secrets.
+  defp remove_private_files(%{kind: "qa"} = context) do
+    QaSteps.remove_base_evidence(context)
+    QaEvidence.remove_logs(context.evidence_folder)
+  end
+
+  defp remove_private_files(_context), do: :ok
 
   defp end_task(%Task{pid: pid} = task) do
     Task.await(task, :infinity)
@@ -894,14 +916,14 @@ defmodule SymphonyElixir.Runner.Walk do
   # it to the run's entry (`RemoteRuns.HostRun.notify_activity/2`), so a run on a host shows its turns,
   # its last message and its live lines as a run on the Mac does.
   defp report_update(%{event: :agent_text, payload: %{params: %{msg: %{content: text}}}} = update, _owner, context) when is_binary(text),
-    do: report_activity(update, %{text: bound(text, @activity_text_max)}, context)
+    do: report_activity(update, %{text: activity_text(text, context)}, context)
 
   defp report_update(%{event: :tool_use, payload: %{params: %{tool: tool} = params}} = update, _owner, context) when is_binary(tool),
     do: report_activity(update, Map.merge(%{tool: tool}, Map.take(params, [:summary, :file | Transcript.row_keys()])), context)
 
   defp report_update(%{event: :tool_result, payload: %{params: %{text: text} = params}} = update, _owner, context) when is_binary(text) do
     record_refused_test_commands(context)
-    fields = %{text: bound(text, @activity_text_max)}
+    fields = %{text: activity_text(text, context)}
     report_activity(update, if(Map.get(params, :failed) == true, do: Map.put(fields, :failed, true), else: fields), context)
   end
 
@@ -921,6 +943,9 @@ defmodule SymphonyElixir.Runner.Walk do
     _seq = ReportBuffer.append("agent.activity", payload, nil, server: context.report_buffer)
     :ok
   end
+
+  # A secret is taken out before the text is cut, which could leave half of one.
+  defp activity_text(text, context), do: text |> SecretRedaction.redact(ReportBuffer.secret_values(context.report_buffer)) |> bound(@activity_text_max)
 
   defp bound(text, max), do: if(String.length(text) > max, do: String.slice(text, 0, max), else: text)
 

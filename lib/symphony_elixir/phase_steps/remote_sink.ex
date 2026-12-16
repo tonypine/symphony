@@ -9,10 +9,11 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
 
     * `record_event/4`: one report; the output it kept rides on it (one artifact per report).
     * `keep_artifact/3`: the bytes are kept on the sandbox's disk, beside the buffer, under an id
-      of the runner's, until the event that carries them is recorded. Bytes Symphony would refuse
-      (over the context's `artifact_max_bytes`, or not of a type their kind accepts) are set aside
-      with a warning, as `SymphonyElixir.PhaseSteps.LocalSink` does, and the step goes on without
-      them.
+      of the runner's, until the event that carries them is recorded, without the values of the run's
+      secrets (`SymphonyElixir.Runner.SecretRedaction`): a check or a transcript may print one.
+      Bytes that hold one and are not text, or that Symphony would refuse (over the context's
+      `artifact_max_bytes`, or not of a type their kind accepts), are set aside with a note saying
+      why, and the step goes on without them.
     * `attach_artifacts/3`: each transcript is reported as a `step.transcript` naming the event
       and step it belongs to, which Symphony puts on that event.
     * `refuse_checks/2`: the refusal is reported as `checks.refused` with the checks' ids and the
@@ -47,7 +48,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
 
   alias SymphonyElixir.Artifacts
   alias SymphonyElixir.RemoteRuns.{Report, TicketContext}
-  alias SymphonyElixir.Runner.{Answers, ReportBuffer, RunApiClient}
+  alias SymphonyElixir.Runner.{Answers, ReportBuffer, RunApiClient, SecretRedaction}
   alias SymphonyElixir.TicketEvents.Event
 
   @delivery_wait_ms 30_000
@@ -65,16 +66,24 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
         [id]
 
       {:error, reason} ->
-        Logger.warning("Runner could not keep #{label}: #{inspect(reason)}")
+        tell_not_kept(context, label, reason)
         []
     end
   end
 
+  defp tell_not_kept(context, label, reason) do
+    why = refusal_text(reason)
+    Logger.warning("Runner could not keep #{label}: #{why}")
+    record_event(context, "note", %{text: String.slice("#{label} could not be kept: #{why}", 0, 4_000)}, [])
+  end
+
+  # Every file the runner keeps for the ticket passes here, whoever wrote it.
   defp store_artifact(context, bytes, {kind, label, extension}) do
     id = "runner-" <> Event.ulid(DateTime.utc_now())
-    kept = Jason.encode!(%{kind: kind, label: label, extension: extension, bytes: Base.encode64(bytes)})
 
-    with :ok <- Artifacts.check_bytes(kind, bytes, extension, max_bytes: context.ticket_context.artifact_max_bytes),
+    with {:ok, bytes} <- SecretRedaction.redact_file(bytes, ReportBuffer.secret_values(buffer(context))),
+         kept = Jason.encode!(%{kind: kind, label: label, extension: extension, bytes: Base.encode64(bytes)}),
+         :ok <- Artifacts.check_bytes(kind, bytes, extension, max_bytes: context.ticket_context.artifact_max_bytes),
          :ok <- File.mkdir_p(artifacts_directory(context)),
          :ok <- File.write(artifact_path(context, id), kept),
          do: {:ok, id}

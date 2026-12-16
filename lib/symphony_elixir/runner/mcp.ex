@@ -34,8 +34,9 @@ defmodule SymphonyElixir.Runner.Mcp do
       file under the run's workspace, the sandbox's `$TMPDIR`, `System.tmp_dir/0`, or a QA pass's evidence folder, at most
       #{@artifact_max_mb} MB), reads it, and sends its name and bytes in place of the path (`artifact_files`,
       `SymphonyElixir.RemoteRuns.ForwardedTools`), the values of the run's secrets taken out of it
-      (`SymphonyElixir.Runner.SecretRedaction`). A path it refuses is the tool's own
-      `invalid_artifact` refusal, naming the folders, and nothing is sent.
+      (`SymphonyElixir.Runner.SecretRedaction`). A path it refuses (one outside the folders, or a
+      file that is not text and holds such a value) is the tool's own `invalid_artifact` refusal,
+      naming why, and nothing is sent.
   """
 
   alias SymphonyElixir.AgentTools.RunTests
@@ -57,7 +58,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   @typedoc """
   Where forwarding reaches: the `step_id` the agent works on, the `run_api` client and the
   `report_buffer`, the folders a file may be attached from (the run's `workspace`, the
-  sandbox's `tmp_dir` and a QA pass's `evidence_folder`), the `secret_values` no attached file may carry, and `on_question`, told the id of each question the agent asked and the
+  sandbox's `tmp_dir` and a QA pass's `evidence_folder`), the `secret_values` no call and no attached file may carry, and `on_question`, told the id of each question the agent asked and the
   answer it already has (nil for none): the step pauses on it.
   """
   @type forwarding :: %{
@@ -111,7 +112,7 @@ defmodule SymphonyElixir.Runner.Mcp do
       host: host,
       tmp_dir: Keyword.get(options, :tmp_dir) || System.tmp_dir(),
       evidence_folder: Keyword.get(options, :evidence_folder),
-      secret_values: SecretRedaction.values(RepoManifest.secret_names(spec["manifest"]), secret_reader(spec)),
+      secret_values: secret_values(spec),
       on_question: Keyword.get(options, :on_question)
     }
 
@@ -234,6 +235,10 @@ defmodule SymphonyElixir.Runner.Mcp do
     fn name -> if name in allowed, do: System.get_env(name) end
   end
 
+  @doc "The texts nothing that leaves the run may carry: the values of the secrets the spec's manifest names (`SymphonyElixir.Runner.SecretRedaction`)."
+  @spec secret_values(map()) :: [String.t()]
+  def secret_values(spec), do: SecretRedaction.values(RepoManifest.secret_names(spec["manifest"]), secret_reader(spec))
+
   # The manifest the spec carries as a document, read as the workspace tools read it; nil when it is
   # none, so they refuse as for a repository with no manifest.
   defp manifest(document) when is_map(document) do
@@ -248,7 +253,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   @doc "Runs the forwarded tool `name` with `arguments` through the Run API (see the moduledoc)."
   @spec forward_tool(String.t(), map(), forwarding()) :: tool_result()
   def forward_tool(@question_tool, arguments, forwarding) do
-    case RunApiClient.ask_question(question(arguments, forwarding.step_id), forwarding.run_api) do
+    case arguments |> question(forwarding.step_id) |> without_secrets(forwarding) |> RunApiClient.ask_question(forwarding.run_api) do
       {:ok, %{"question_id" => question_id} = asked} ->
         # The step pauses on it either way; an answer it already has resumes the step at once.
         on_question = Map.get(forwarding, :on_question)
@@ -281,7 +286,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   defp forward_ledger(%{"artifacts" => paths} = arguments, forwarding) when not is_nil(paths) do
     with {:ok, files} <- artifact_files(paths, forwarding),
          :ok <- one_request(files, paths) do
-      forward(@ledger_tool, arguments |> Map.delete("artifacts") |> Map.put("artifact_files", files), forwarding)
+      forward(@ledger_tool, Map.delete(arguments, "artifacts"), %{"artifact_files" => files}, forwarding)
     else
       {:error, path, why} -> artifact_refusal(path, why)
     end
@@ -289,8 +294,9 @@ defmodule SymphonyElixir.Runner.Mcp do
 
   defp forward_ledger(arguments, forwarding), do: forward(@ledger_tool, arguments, forwarding)
 
-  defp forward(name, arguments, forwarding) do
-    case RunApiClient.call_tool(name, arguments, forwarding.run_api) do
+  # `files` are sent as they are: the secrets were taken out of them before they were encoded.
+  defp forward(name, arguments, files \\ %{}, forwarding) do
+    case RunApiClient.call_tool(name, arguments |> without_secrets(forwarding) |> Map.merge(files), forwarding.run_api) do
       {:ok, %{"content" => content, "isError" => error?}} ->
         output = Enum.map_join(content, "\n", &Map.get(&1, "text", ""))
         if name == @ledger_tool and not error?, do: remember(output, forwarding)
@@ -300,6 +306,8 @@ defmodule SymphonyElixir.Runner.Mcp do
         failure(other)
     end
   end
+
+  defp without_secrets(arguments, forwarding), do: SecretRedaction.redact_document(arguments, Map.get(forwarding, :secret_values, []))
 
   # Each attached file's name and bytes, every path checked before any is sent.
   defp artifact_files(paths, forwarding) when is_list(paths) do
@@ -332,9 +340,9 @@ defmodule SymphonyElixir.Runner.Mcp do
     with {:ok, canonical} <- PathSafety.canonicalize(expanded),
          true <- Enum.any?(roots, &under?(canonical, &1)) || {:error, "it is outside the workspace and $TMPDIR (#{Enum.join(roots, ", ")})"},
          {:ok, %File.Stat{type: :regular, size: size}} when size <= @artifact_max_bytes <- File.lstat(expanded),
-         {:ok, bytes} <- File.read(expanded) do
-      content = bytes |> SecretRedaction.redact_file(secret_values) |> Base.encode64()
-      {:ok, %{"name" => Path.basename(expanded), "bytes" => content}}
+         {:ok, bytes} <- File.read(expanded),
+         {:ok, content} <- SecretRedaction.redact_file(bytes, secret_values) do
+      {:ok, %{"name" => Path.basename(expanded), "bytes" => Base.encode64(content)}}
     else
       {:ok, %File.Stat{type: :regular}} -> {:error, "it is larger than #{@artifact_max_mb} MB"}
       {:ok, %File.Stat{}} -> {:error, "it is not a regular file"}

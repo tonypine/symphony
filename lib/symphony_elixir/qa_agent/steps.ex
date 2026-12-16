@@ -90,8 +90,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   step left them. Any other (another setting, an app that ended) is launched anew. A step that does
   not pass on an app another session drove before it runs once more, as `<id>_fresh`, on a fresh
   launch (of a group, only the walkthrough steps that did not pass): the first run's
-  `step.completed` says why it runs again, the second run's answer is the one that counts, and the
-  review is told of both. A walk step whose plan check has a `setting` (for a group, its first step's: the group
+  `step.completed` says why it runs again, the second run's answer is the one that counts (where the first
+  answered `fail`, the review judges both), and the review is told of both. A walk step whose plan check has a `setting` (for a group, its first step's: the group
   shares one screen and state) is launched in it: `environment: live`, or `environment: fixture`
   with the fixture as `api_fixtures`; its `appearance`; its `page`, the start place as data
   (`SymphonyElixir.QaPages.start/1`: a page of the window as `page`, a ticket as `ticket`,
@@ -1020,17 +1020,22 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp not_passed?(answer), do: answer["status"] not in [nil, "pass", PlanCheck.status()]
 
   # What the ticket and the review are told of the app a step ran on, nil when there is nothing to tell.
-  defp app_reason(%{again: again}) when is_list(again) do
+  # A second run replaces a first that could not judge; one that failed is judged with it (`review.md`).
+  defp app_reason(%{again: again}, answer) when is_list(again) do
     which = if again == [], do: "", else: " (walkthrough step #{Enum.map_join(again, ", ", & &1.number)})"
-    "It did not pass on an app that stayed open from the step before#{which}: it runs once more on a fresh launch, and that run counts"
+    counts = if failed?(answer), do: "the review judges both runs", else: "that run counts"
+    "It did not pass on an app that stayed open from the step before#{which}: it runs once more on a fresh launch, and #{counts}"
   end
 
-  defp app_reason(%{session: {:launched, %{not_reused: why}}}) when is_binary(why), do: "The app that ran could not be handed on, and was started again: #{why}"
-  defp app_reason(%{session: {:launched, %{app_failure: detail}}}) when is_binary(detail), do: "The app failed before this step, and was started again for it: #{detail}"
-  defp app_reason(_state), do: nil
+  defp app_reason(%{session: {:launched, %{not_reused: why}}}, _answer) when is_binary(why), do: "The app that ran could not be handed on, and was started again: #{why}"
+  defp app_reason(%{session: {:launched, %{app_failure: detail}}}, _answer) when is_binary(detail), do: "The app failed before this step, and was started again for it: #{detail}"
+  defp app_reason(_state, _answer), do: nil
 
-  defp with_app_reason(fields, state) do
-    case Enum.reject([fields[:reason], app_reason(state)], &is_nil/1) do
+  defp failed?(%{"results" => results}), do: Enum.any?(results, &failed?/1)
+  defp failed?(answer), do: answer["status"] == "fail"
+
+  defp with_app_reason(fields, state, answer) do
+    case Enum.reject([fields[:reason], app_reason(state, answer)], &is_nil/1) do
       [] -> fields
       reasons -> Map.put(fields, :reason, reasons |> Enum.join(". ") |> StepPayload.reason())
     end
@@ -1130,7 +1135,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     state = %{state | answers: state.answers ++ answer_entries(state, step, answer)}
     state = if step.id == @plan, do: state |> Map.put(:plan, answer) |> mark_briefs() |> regroup(), else: state
     state = %{state | again: runs_again(state, step, answer)}
-    fields = state |> answer_fields(step, answer) |> with_app_reason(state)
+    fields = state |> answer_fields(step, answer) |> with_app_reason(state, answer)
     PhaseSteps.record_turn_completed(step, step_context(state, run), fields, duration(run))
     {add_result(state, step, "passed", answer_detail(state, step, answer)), :passed}
   end
@@ -1143,7 +1148,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp answer_detail(state, step, answer) do
-    details = [if(group?(state, step), do: group_detail(answer)), if(state.again, do: not_passed_detail(state, step, answer)), app_reason(state)]
+    details = [if(group?(state, step), do: group_detail(answer)), if(state.again, do: not_passed_detail(state, step, answer)), app_reason(state, answer)]
 
     case Enum.reject(details, &is_nil/1) do
       [] -> nil
@@ -1193,9 +1198,9 @@ defmodule SymphonyElixir.QaAgent.Steps do
     target = Enum.find(state.steps, &(&1.id == step.on_fail)) || next_step(state, step, :passed)
     returns_to = if target, do: target.id, else: "end"
     state = %{state | again: runs_again(state, step, nil)}
-    fields = with_app_reason(%{outcome: "failed", returns_to: returns_to, reason: "gave no answer Symphony takes: #{why}"}, state)
+    fields = with_app_reason(%{outcome: "failed", returns_to: returns_to, reason: "gave no answer Symphony takes: #{why}"}, state, nil)
     PhaseSteps.record_turn_completed(step, step_context(state, run), fields, duration(run))
-    {add_result(state, step, "failed", Enum.join([why | List.wrap(app_reason(state))], ". ")), if(step.on_fail, do: :failed, else: :passed)}
+    {add_result(state, step, "failed", Enum.join([why | List.wrap(app_reason(state, nil))], ". ")), if(step.on_fail, do: :failed, else: :passed)}
   end
 
   defp give_verdict(state, step, run, result) do

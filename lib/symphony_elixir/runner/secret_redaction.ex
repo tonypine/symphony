@@ -1,25 +1,35 @@
 defmodule SymphonyElixir.Runner.SecretRedaction do
   @moduledoc """
-  Takes the values of a run's secrets out of what goes to the ticket. An app may print a secret it
-  was given, and the runner's sandbox holds what it printed, so every file a QA pass keeps and every
-  file the ledger tool attaches passes here, wherever it lies and whoever wrote it: the app's log, a
-  copy of it and a transcript that quotes it alike.
+  Takes the values of a run's secrets out of what goes to the ticket. An app or a check may print a
+  secret it was given, and the runner's sandbox holds what it printed, so all of it passes here,
+  wherever it lies and whoever wrote it: every file the run keeps (the files of a QA pass, the steps'
+  outputs, the transcripts), every file the ledger tool attaches, the text of every report
+  (`SymphonyElixir.Runner.ReportBuffer`) and of every call of a tool Symphony answers.
 
   A value is found without the blanks around it, as it is or as JSON writes it inside a string (twice
   over, for a transcript that quotes a JSON file), and each line of a value of several lines on its
-  own. A value, or a line of one, under 6 bytes is not looked for: a word as short as `true` is in any text. Nor is a value found that was
+  own. A value, or a line of one, under 6 bytes is not looked for: a word as short as `true` is in
+  any text (`too_short/2` names those secrets, which the ticket is told). Nor is a value found that was
   encoded, cut in two or drawn in a picture, or one inside a compressed file.
-  """
 
-  alias SymphonyElixir.Artifacts.Store
+  Only a text can have a value taken out: another length breaks any other file, so one that holds a
+  value is refused (`redact_file/2`).
+  """
 
   @redacted "[redacted]"
   @shortest 6
+  @not_text "it holds the value of one of the run's secrets, which cannot be taken out of a file that is not text"
 
   @doc "The texts to take out: every form of the values `read_secret` holds for `names`."
   @spec values([String.t()], (String.t() -> String.t() | nil)) :: [String.t()]
   def values(names, read_secret) do
     for name <- names, value = trimmed(read_secret.(name)), text <- [value | String.split(value, ["\r\n", "\n"])], form <- forms(String.trim(text)), uniq: true, do: form
+  end
+
+  @doc "The secrets of `names` whose value is too short to be taken out of a text."
+  @spec too_short([String.t()], (String.t() -> String.t() | nil)) :: [String.t()]
+  def too_short(names, read_secret) do
+    for name <- names, value = trimmed(read_secret.(name)), value != "", byte_size(value) < @shortest, uniq: true, do: name
   end
 
   defp trimmed(nil), do: nil
@@ -60,9 +70,23 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
     IO.iodata_to_binary([pieces, binary_part(text, from, byte_size(text) - from)])
   end
 
-  @doc "A file's `bytes` with each of `values` replaced; a picture's as they are, since a change in them breaks it."
-  @spec redact_file(binary(), [String.t()]) :: binary()
+  @doc "`document`, as JSON decodes it, with each of `values` replaced in its texts."
+  @spec redact_document(term(), [String.t()]) :: term()
+  def redact_document(text, values) when is_binary(text), do: redact(text, values)
+  def redact_document(list, values) when is_list(list), do: Enum.map(list, &redact_document(&1, values))
+  def redact_document(%{} = map, values), do: Map.new(map, fn {key, value} -> {key, redact_document(value, values)} end)
+  def redact_document(other, _values), do: other
+
+  @doc "A file's `bytes` with each of `values` replaced, or why it cannot go: it holds one, and is not a text."
+  @spec redact_file(binary(), [String.t()]) :: {:ok, binary()} | {:error, String.t()}
   def redact_file(bytes, values) do
-    if String.starts_with?(Store.sniff(bytes, ""), "image/"), do: bytes, else: redact(bytes, values)
+    cond do
+      not holds?(bytes, values) -> {:ok, bytes}
+      text?(bytes) -> {:ok, redact(bytes, values)}
+      true -> {:error, @not_text}
+    end
   end
+
+  # A PDF may be plain text throughout, with the place of each of its parts written in it.
+  defp text?(bytes), do: String.valid?(bytes) and :binary.match(bytes, <<0>>) == :nomatch and not String.starts_with?(bytes, "%PDF-")
 end

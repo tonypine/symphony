@@ -514,7 +514,8 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert [%{files: [_b], failed_repeat: 1}, %{failed_tests: [], repeats_passed: 1} = single] = recorded()
       refute Map.has_key?(single, :failed_repeat)
       assert {true, %{"failed_repeat" => 1}} = call(args, session(ctx, test_command_runner: ended.("a_test", :failed)))
-      assert [_b, _a, %{failed_files: [], repeats_passed: 1} = whole, %{failed_tests: [_], failed_repeat: 1}] = recorded()
+      assert [_b, _a, whole, %{failed_tests: [_adds], failed_repeat: 1}] = recorded()
+      assert %{failed_files: [], repeats_passed: 1} = whole
       refute Map.has_key?(whole, :failed_repeat)
     end
 

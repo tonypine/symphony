@@ -1782,16 +1782,24 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp keep(state, evidence), do: %{state | evidence: [without_secrets(evidence, Keyword.fetch!(state.app_options, :secret_values)) | state.evidence]}
 
   defp without_secrets(evidence, []), do: evidence
-  defp without_secrets(%{bytes: bytes} = evidence, values), do: %{evidence | bytes: SecretRedaction.redact_file(bytes, values)}
+  defp without_secrets(%{bytes: bytes} = evidence, values), do: with_redacted(evidence, bytes, values)
 
   defp without_secrets(%{kind: :report, path: path} = evidence, values) do
     case File.read(path) do
-      {:ok, bytes} -> Map.put(evidence, :bytes, SecretRedaction.redact_file(bytes, values))
+      {:ok, bytes} -> with_redacted(evidence, bytes, values)
       {:error, _told_as_it_is_kept} -> evidence
     end
   end
 
   defp without_secrets(evidence, _values), do: evidence
+
+  # A file that holds a secret no one can take out of it does not go: the ticket is told why.
+  defp with_redacted(evidence, bytes, values) do
+    case SecretRedaction.redact_file(bytes, values) do
+      {:ok, redacted} -> Map.put(evidence, :bytes, redacted)
+      {:error, why} -> evidence |> Map.delete(:bytes) |> Map.put(:lost, why)
+    end
+  end
 
   # A file the agent wrote, inside the evidence folder, the workspace or `$TMPDIR` and at most
   # `@kept_file_max_bytes`, kept as a picture (by its extension) or a report, labelled by its path in
@@ -1801,12 +1809,16 @@ defmodule SymphonyElixir.Runner.UiTools do
     with {:ok, label, root} <- agent_file(state, path),
          {:ok, %{bytes: bytes}} <- WorkspaceFile.read(root, label, @kept_file_max_bytes, "path") do
       kind = if String.downcase(Path.extname(label)) in @picture_extensions, do: :picture, else: :report
-      {{:ok, %{"kept" => label, "kind" => Atom.to_string(kind)}}, keep(state, %{kind: kind, label: label, bytes: bytes, source: Path.join(root, label), contents: :erlang.md5(bytes)})}
+      state = keep(state, %{kind: kind, label: label, bytes: bytes, source: Path.join(root, label), contents: :erlang.md5(bytes)})
+      {kept_answer(hd(state.evidence)), state}
     else
       {:error, detail} -> {{:error, "invalid_params", detail}, state}
       {:error, code, detail} -> {{:error, code, detail}, state}
     end
   end
+
+  defp kept_answer(%{lost: why, label: label}), do: {:error, "invalid_params", "#{label} is not kept: #{why}"}
+  defp kept_answer(%{kind: kind, label: label}), do: {:ok, %{"kept" => label, "kind" => Atom.to_string(kind)}}
 
   # A file under the evidence folder, the workspace or $TMPDIR, reached through no symbolic link below
   # that root: a link would let the path name a file outside them while it reads as inside.
