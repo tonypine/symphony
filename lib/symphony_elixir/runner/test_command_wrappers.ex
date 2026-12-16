@@ -86,9 +86,12 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
 
     wrappers =
       for(program <- programs, do: {Path.join([folder, program, program]), wrapper(folder, program, by_name)}) ++
-        for {{_script, of_script}, index} <- scripts, do: {path_wrapper(folder, index), script_wrapper(folder, of_script)}
+        for({{_script, own}, index} <- scripts, do: {path_wrapper(folder, index), script_wrapper(folder, own)})
 
-    functions = for {{{dir, program}, _commands}, index} <- scripts, name <- spellings(program, dir, workspace), do: {name, path_wrapper(folder, index)}
+    functions =
+      for {{{dir, program}, _own}, index} <- scripts,
+          name <- spellings(program, dir, workspace),
+          do: {name, path_wrapper(folder, index)}
 
     startup = [
       {path_file(folder), path_script(folder, programs)},

@@ -42,27 +42,40 @@ defmodule SymphonyElixir.TestRunner.PythonTests do
   end
 
   defp class(%{"name" => name, "bases" => bases}, indent, %{open: []} = state) do
-    bases = bases |> String.split(",") |> Enum.map(&(&1 |> String.split(".") |> List.last() |> String.trim())) |> Enum.reject(&(&1 in ["", "object"] or String.contains?(&1, "=")))
-    inherited = Enum.filter(bases, &(&1 in state.test_classes))
-    with_tests = Enum.filter(inherited, fn base -> base in state.heirs or Enum.any?(state.tests, &String.starts_with?(elem(&1, 0), base <> ".")) end)
-
-    # A base that is no class of tests itself gives the class its `test…` methods: another file's, or a mixin here that has some.
-    mixins = Enum.reject(bases, &(&1 in @test_bases or &1 in state.test_classes or &1 in state.plain))
+    bases = base_names(bases)
+    givers = Enum.filter(bases, &may_give_tests?(&1, state))
 
     cond do
-      inherited == [] and not Enum.any?(bases, &(&1 in @test_bases)) ->
+      not Enum.any?(bases, &(&1 in @test_bases or &1 in state.test_classes)) ->
         plain = if bases == [], do: [name | state.plain], else: state.plain
         open(%{state | plain: plain}, %{kind: :other_class, name: name, bases: bases, indent: indent})
 
-      with_tests ++ mixins == [] ->
+      givers == [] ->
         tests_of(state, name, indent)
 
       true ->
-        %{state | heirs: [name | state.heirs]} |> tests_of(name, indent) |> leave_out("the tests #{name} inherits from #{Enum.join(with_tests ++ mixins, ", ")}")
+        %{state | heirs: [name | state.heirs]}
+        |> tests_of(name, indent)
+        |> leave_out("the tests #{name} inherits from #{Enum.join(givers, ", ")}")
     end
   end
 
   defp class(_found, indent, state), do: open(state, %{kind: :inner, indent: indent})
+
+  defp base_names(bases) do
+    bases
+    |> String.split(",")
+    |> Enum.map(&(&1 |> String.split(".") |> List.last() |> String.trim()))
+    |> Enum.reject(&(&1 in ["", "object"] or String.contains?(&1, "=")))
+  end
+
+  # A class of tests gives the ones it has or inherits. Any other base gives its `test…` methods: another
+  # file's, or a mixin of this one that has some.
+  defp may_give_tests?(base, state) do
+    if base in state.test_classes,
+      do: base in state.heirs or Enum.any?(state.tests, &String.starts_with?(elem(&1, 0), base <> ".")),
+      else: base not in @test_bases and base not in state.plain
+  end
 
   defp tests_of(state, name, indent), do: open(%{state | test_classes: [name | state.test_classes]}, %{kind: :test_class, name: name, indent: indent})
 

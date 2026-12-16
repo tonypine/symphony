@@ -77,7 +77,11 @@ defmodule SymphonyElixir.TestRunner.TestCommands do
   before them aside. A program named by a path has the `dir` it is called from, relative to the
   workspace; nil when only the running command knows it (a placeholder).
   """
-  @type command :: %{required(:program) => String.t(), required(:arguments) => [String.t()], optional(:dir) => String.t() | nil}
+  @type command :: %{
+          required(:program) => String.t(),
+          required(:arguments) => [String.t()],
+          optional(:dir) => String.t() | nil
+        }
 
   @doc "The commands that run the tests of the repository whose manifest has `toolchain` (see the moduledoc), each once."
   @spec list(Toolchain.t()) :: [command()]

@@ -296,7 +296,10 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   def handoff_refusal(context, ticket) do
     runs = context |> CodeStep.round_events(ticket, "tests.ran") |> Enum.reject(&Map.has_key?(&1.payload, :scenario))
     files = runs |> Enum.flat_map(&(files_of(&1) ++ Enum.map(tests_of(&1), fn key -> key |> String.split(": ", parts: 2) |> hd() end))) |> Enum.uniq()
-    holding = for file <- files, {key, _last} = held <- holding(file, runs), can_run_again?(context, file, key), do: held
+
+    holding =
+      for file <- files, {key, _last} = held <- holding(file, runs), can_run_again?(context, file, key), do: held
+
     if holding == [], do: :ok, else: {:refused, handoff_message(holding)}
   end
 

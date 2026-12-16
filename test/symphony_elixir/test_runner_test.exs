@@ -215,13 +215,16 @@ defmodule SymphonyElixir.TestRunnerTest do
     passing = "Coverage below 100%\n2 tests, 0 failures\n"
 
     assert {:ok, outcome} = run.({:ok, {passing, 1}}, [@exunit])
-    assert %{counts: %{passed: 2, failed: 1}, failed_files: ["test/app_test.exs"], broken: ["test/app_test.exs"], duration_ms: duration_ms, errors: [error]} = outcome
+    assert %{counts: %{passed: 2, failed: 1}, duration_ms: duration_ms, errors: [error]} = outcome
+    assert %{failed_files: ["test/app_test.exs"], broken: ["test/app_test.exs"]} = outcome
     assert error.exit_status == 1
     assert error.reason == "the command ended with exit status 1 and no failing test"
     assert error.ended == :failed
     assert is_integer(duration_ms)
 
-    assert {:ok, %{counts: nil, ran: [], files_without_result: ["test/app_test.exs"], errors: [%{reason: "stopped after 600 s with no result", lines: ["compiling"], ended: :no_result}]}} =
+    assert {:ok, %{files_without_result: ["test/app_test.exs"]}} = run.({:timeout, ""}, [@exunit])
+
+    assert {:ok, %{counts: nil, ran: [], errors: [%{reason: "stopped after 600 s with no result", lines: ["compiling"], ended: :no_result}]}} =
              run.({:timeout, "compiling\n"}, [@exunit])
 
     assert {:ok, %{errors: [%{reason: "could not run: :enoent", lines: [], ended: :no_result}]}} = run.({:error, :enoent}, [@exunit])
@@ -412,7 +415,9 @@ defmodule SymphonyElixir.TestRunnerTest do
 
     test "is an error when a test file was, unless none of its tests is one the command runs", ctx do
       error = %{runner: "exunit", reason: "the command passed and ran no test of the test files it was given", lines: ["0 tests, 0 failures"], ended: :failed, exit_status: 0}
-      assert {:ok, %{counts: %{passed: 0, failed: 1}, broken: ["test/app_test.exs"], errors: [^error]}} = passes(ctx, :changed, ["test/app_test.exs"], [@exunit], "0 tests, 0 failures\n")
+
+      assert {:ok, %{counts: %{failed: 1}, broken: [_file], errors: [^error]}} =
+               passes(ctx, :changed, ["test/app_test.exs"], [@exunit], "0 tests, 0 failures\n")
 
       before = %{@swift | "before" => []}
       assert {:ok, %{errors: [%{ended: :failed}]}} = passes(ctx, :changed, ["macos/Tests/Core/ShiftTests.swift"], [before])

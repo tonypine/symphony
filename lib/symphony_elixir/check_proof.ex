@@ -155,8 +155,7 @@ defmodule SymphonyElixir.CheckProof do
   defp run_fault(file, claim, runs, empty) do
     case runs |> Enum.filter(&(file in &1.files)) |> List.last() do
       nil -> {"never_ran", never_ran(file, empty)}
-      %{without_result: [_ | _] = without_result} = run -> if(file in without_result, do: {"never_ran", no_result(file, run)}, else: ended_fault(file, claim, run))
-      run -> ended_fault(file, claim, run)
+      run -> if(file in run.without_result, do: {"never_ran", no_result(file, run)}, else: ended_fault(file, claim, run))
     end
   end
 

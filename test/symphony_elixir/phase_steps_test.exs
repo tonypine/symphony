@@ -3,7 +3,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.{Artifacts, DecisionRequest, PhaseSteps, Questions, TicketEvents, TicketState}
+  alias SymphonyElixir.{Artifacts, CheckProof, DecisionRequest, PhaseSteps, Questions, TicketEvents, TicketState}
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.PhaseSteps.Findings
@@ -544,7 +544,8 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert [%{payload: %{outcome: "failed", test_files: [file], files_without_result: [file]}}] = events("step.completed")
       claim = %{id: "c1", proved_by: %{by: "test", test: "#{file}: adds"}, rests_on: %{test: file}}
       passed = %{type: "tests.ran", payload: %{passed: 1, failed: 0, files: [file, "test/b_test.exs"], failed_files: []}}
-      unproved = fn claim -> SymphonyElixir.CheckProof.unproved([claim], [passed | events("step.completed")], fn _file -> true end) end
+      seen = [passed | events("step.completed")]
+      unproved = fn claim -> CheckProof.unproved([claim], seen, fn _file -> true end) end
       assert [%{unproved: %{reason: "never_ran", text: text}}] = unproved.(claim)
       assert text =~ "gave no result"
       assert unproved.(%{claim | rests_on: %{test: "test/b_test.exs"}}) == []
@@ -560,7 +561,8 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert reason =~ "unit: the tests did not run"
       claim = %{id: "c1", proved_by: %{by: "test", test: "#{file}: adds"}, rests_on: %{test: file}}
       passed = %{type: "tests.ran", payload: %{passed: 1, failed: 0, files: [file], failed_files: []}}
-      assert [%{unproved: %{reason: "failed"}}] = SymphonyElixir.CheckProof.unproved([claim], [passed | events("step.completed")], fn _file -> true end)
+      seen = [passed | events("step.completed")]
+      assert [%{unproved: %{reason: "failed"}}] = CheckProof.unproved([claim], seen, fn _file -> true end)
     end
 
     test "the last failures' tier runs the test files the last run failed", ctx do

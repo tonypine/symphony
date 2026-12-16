@@ -284,7 +284,10 @@ defmodule SymphonyElixir.TestRunner do
   def failed_test(%Toolchain{} = toolchain, failure, files, workspace) do
     named = Enum.filter(files, &names_file?(failure.location, &1))
     files = if named == [], do: files, else: named
-    for(file <- files, do: {file, adapter(runner_of(toolchain, file)["tool"]), read_for_failures(toolchain, file, workspace)}) |> named_test(failure)
+
+    files
+    |> Enum.map(&{&1, adapter(runner_of(toolchain, &1)["tool"]), read_for_failures(toolchain, &1, workspace)})
+    |> named_test(failure)
   end
 
   defp read_for_failures(toolchain, file, workspace) do
@@ -295,7 +298,11 @@ defmodule SymphonyElixir.TestRunner do
   end
 
   defp named_test(read, failure) do
-    found = for {file, adapter, tests} <- read, exports?(adapter, :failed_test, 3), test = adapter.failed_test(failure, file, tests), do: {file, test}
+    found =
+      for {file, adapter, tests} <- read,
+          exports?(adapter, :failed_test, 3),
+          test = adapter.failed_test(failure, file, tests),
+          do: {file, test}
 
     case found do
       [only] -> only
@@ -530,7 +537,8 @@ defmodule SymphonyElixir.TestRunner do
         elapsed_ms = System.monotonic_time(:millisecond) - started_ms
         finished = Map.merge(setup, %{runner: command.name, started_at: started_at})
         outcome = command_outcome(result, command, finished, elapsed_ms, Keyword.get(opts, :timeout_ms, @timeout_ms))
-        %{outcome | failed_files: failed_files(outcome_failures(outcome), command, toolchain, workspace) ++ outcome.broken, tests_run: tests_run(outcome, command.adapter, finished)}
+        failed = failed_files(outcome_failures(outcome), command, toolchain, workspace)
+        %{outcome | failed_files: failed ++ outcome.broken, tests_run: tests_run(outcome, command.adapter, finished)}
       else
         {:error, reason} -> unrun(command, reason, "")
         {:failed_before, reason, output, status} when is_integer(status) -> failed_command(command, reason, {output, status})
@@ -609,23 +617,26 @@ defmodule SymphonyElixir.TestRunner do
       _read when status == 0 and (read == :none or elem(elem(read, 1), 0) == @no_tests) ->
         passed_with_no_test(read, output, command, finished)
 
-      {:ok, {%{failed: 0} = counts, _failures, duration_ms}} when status != 0 ->
-        not_run = not_run(counts, output, command.adapter, finished)
-
-        if command.entry["coverage"] == true,
-          do: %{ended(command, {counts, [], duration_ms || elapsed_ms}) | errors: [coverage_gap_error(command, status, output)], not_run: not_run},
-          else: %{
-            failed_command(command, "the command ended with exit status #{status} and no failing test", {output, status}, counts, duration_ms || elapsed_ms)
-            | not_run: not_run
-          }
-
       {:ok, {counts, failures, duration_ms}} ->
-        %{ended(command, {counts, unsteady(failures, status), duration_ms || elapsed_ms}) | not_run: not_run(counts, output, command.adapter, finished)}
+        outcome = results_outcome(command, {counts, failures, duration_ms || elapsed_ms}, {output, status})
+        %{outcome | not_run: not_run(counts, output, command.adapter, finished)}
 
       :none ->
         failed_command(command, "the tests did not run (exit status #{status})", {output, status}, @no_tests, elapsed_ms)
     end
   end
+
+  defp results_outcome(command, {%{failed: 0} = counts, _failures, duration_ms}, {output, status}) when status != 0 do
+    if command.entry["coverage"] == true do
+      %{ended(command, {counts, [], duration_ms}) | errors: [coverage_gap_error(command, status, output)]}
+    else
+      reason = "the command ended with exit status #{status} and no failing test"
+      failed_command(command, reason, {output, status}, counts, duration_ms)
+    end
+  end
+
+  defp results_outcome(command, {counts, failures, duration_ms}, {_output, status}),
+    do: ended(command, {counts, unsteady(failures, status), duration_ms})
 
   # Given test files, a command that passed ran some of their tests: one that ran none went wrong,
   # unless none of those files is sure to have a test the command runs (a Go file of benchmarks, one
@@ -674,12 +685,14 @@ defmodule SymphonyElixir.TestRunner do
 
   # What a command that ended with `results` says, before what is particular to how it ended.
   defp ended(command, results) do
-    %{results: results, ran: command.tests -- command.maybe_not_built, failed_files: [], broken: [], files_without_result: [], tests_run: [], errors: [], notes: [], not_run: []}
+    nothing = Map.new([:failed_files, :broken, :files_without_result, :tests_run, :errors, :notes, :not_run], &{&1, []})
+    Map.merge(nothing, %{results: results, ran: command.tests -- command.maybe_not_built})
   end
 
   defp unrun(command, reason, output) do
     without_result = command.tests -- command.maybe_not_built
-    %{ended(command, nil) | ran: [], files_without_result: without_result, errors: [runner_error(command, reason, output, :no_result)]}
+    error = runner_error(command, reason, output, :no_result)
+    %{ended(command, nil) | ran: [], files_without_result: without_result, errors: [error]}
   end
 
   # A command that failed as a whole is one failed test, beside the `counts` it reached.
