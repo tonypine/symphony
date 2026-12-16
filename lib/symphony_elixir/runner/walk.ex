@@ -123,7 +123,9 @@ defmodule SymphonyElixir.Runner.Walk do
         with {:ok, steps} <- decode_steps(spec["steps"]),
              {:ok, manifest} <- decode_manifest(spec["manifest"]),
              :ok <- harness_named(spec),
-             :ok <- prepared(prepare.(spec, options)) do
+             :ok <- prepared(prepare.(spec, options)),
+             :ok <- WorkspaceFacts.ignore_evidence(context.workspace),
+             :ok <- clear_evidence(context) do
           send(walker, {__MODULE__, :start_head, head(context)})
           manifest = driven_manifest(manifest, context.kind, spec)
           context = context |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)}) |> start_services() |> start_ui_sessions()
@@ -133,6 +135,11 @@ defmodule SymphonyElixir.Runner.Walk do
 
     supervise(task, @prepare_step, context)
   end
+
+  # A pass that resumes a lost runner's agent session goes on with the files that session wrote.
+  defp clear_evidence(%{spec: %{"resume" => %{}}}), do: :ok
+  defp clear_evidence(%{kind: "qa", workspace: workspace}), do: WorkspaceFacts.clear_evidence(workspace)
+  defp clear_evidence(_context), do: :ok
 
   # A QA pass drives each client on the platform of its pass.
   defp driven_manifest(manifest, "qa", spec), do: QaSteps.drive_on_pass_platforms(manifest, QaSteps.passes(spec))

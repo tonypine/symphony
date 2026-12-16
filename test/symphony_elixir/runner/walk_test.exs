@@ -558,6 +558,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     script = fn "code", _prompt, session, _turn_options ->
       File.write!(Path.join(session.workspace, "half-done.txt"), "work\n")
+      File.mkdir_p!(Path.join(session.workspace, "qa-evidence"))
+      File.write!(Path.join(session.workspace, "qa-evidence/page-1.png"), "a picture")
       send(test, :working)
       Process.sleep(:infinity)
     end
@@ -572,6 +574,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
     end)
 
     assert File.read!(Path.join(context.workspace, "half-done.txt")) == "work\n"
+    # What a QA pass left in the sandbox's clone is not the run's work.
+    assert File.exists?(Path.join(context.workspace, "qa-evidence/page-1.png"))
+    assert context.workspace |> git!(["show", "--name-only", "--format=", "HEAD"]) |> String.trim() == "half-done.txt"
     parked = context.workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
     assert parked != head
     assert context.workspace |> git!(["log", "-1", "--format=%s"]) |> String.trim() == "WIP: parked by Symphony"
@@ -940,10 +945,13 @@ defmodule SymphonyElixir.Runner.WalkTest do
     manifest = %{context.spec["manifest"] | "version" => 6, "status" => "empty", "products" => [web]}
     spec = %{context.spec | "kind" => "qa", "manifest" => manifest, "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))}
     test = self()
+    evidence = Path.join(context.workspace, "qa-evidence/old-1.png")
 
     script = fn "code", _prompt, session, _turn_options ->
       %{specs: specs, call: call} = session.options[:runner_tools]
       assert "ui_look" in Enum.map(specs, & &1["name"])
+      # What the pass before left in the clone is gone, whatever steps this one walks.
+      refute File.exists?(evidence)
       # The run carries no adapter: the fault is answered, and kept as the run's evidence.
       assert %{"success" => true, "output" => output} = call.("ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
       assert output =~ "the run carries no web-playwright adapter for this host"
@@ -952,6 +960,18 @@ defmodule SymphonyElixir.Runner.WalkTest do
       send(test, {:ui_sessions, Enum.find(List.flatten(environment), &is_pid/1)})
       record_step(session, "code", %{outcome: "passed"})
     end
+
+    # The clone is there from the ticket's run before, with the evidence of the pass before it.
+    coding = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "passed"}) end
+    assert run_walk(%{context | spec: %{spec | "kind" => "implementation"}}, coding) == {:done, :handed_off}
+    File.mkdir_p!(Path.dirname(evidence))
+    File.write!(evidence, "a picture")
+
+    # A pass that goes on with a lost runner's session keeps what that session wrote.
+    resume = %{"entry_step" => "code", "answers" => [], "awaiting" => [], "session_id" => "session-1"}
+    resumed = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "passed"}) end
+    assert run_walk(%{context | spec: Map.put(spec, "resume", resume)}, resumed) == {:done, :handed_off}
+    assert File.exists?(evidence)
 
     assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
     assert_received {:ui_sessions, ui_sessions}
