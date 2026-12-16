@@ -12,6 +12,9 @@ defmodule SymphonyElixir.TestRunner.Vitest do
   def name, do: "vitest"
 
   @impl true
+  def test_commands, do: ["vitest", "npx vitest", "pnpm vitest", "pnpm exec vitest", "yarn vitest", "bunx vitest"]
+
+  @impl true
   def report_arguments(%{report_path: report_path}), do: ["--reporter=junit", "--outputFile=" <> report_path]
 
   @impl true

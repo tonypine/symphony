@@ -22,6 +22,9 @@ defmodule SymphonyElixir.TestRunner.GoTest do
   def name, do: "go"
 
   @impl true
+  def test_commands, do: ["go test"]
+
+  @impl true
   def report_arguments(_setup), do: ["-json"]
 
   @impl true

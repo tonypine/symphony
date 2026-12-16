@@ -22,6 +22,9 @@ defmodule SymphonyElixir.TestRunner.Gradle do
   def name, do: "gradle"
 
   @impl true
+  def test_commands, do: ["gradle test"]
+
+  @impl true
   def tests_in(file, source), do: JvmTests.read(file, source)
 
   @impl true

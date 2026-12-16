@@ -13,6 +13,9 @@ defmodule SymphonyElixir.TestRunner.Jest do
   def name, do: "jest"
 
   @impl true
+  def test_commands, do: ["jest", "npx jest", "pnpm jest", "pnpm exec jest", "yarn jest", "bunx jest"]
+
+  @impl true
   def report_arguments(%{report_path: report_path, files: files}),
     do: if(files == [], do: [], else: ["--runTestsByPath"]) ++ ["--json", "--outputFile=" <> report_path]
 

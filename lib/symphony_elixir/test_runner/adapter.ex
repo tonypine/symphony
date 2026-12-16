@@ -116,5 +116,13 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   """
   @callback failures_in_output(output :: String.t()) :: [failure()]
 
+  @doc """
+  The commands that run the framework's tests whatever a manifest names
+  (`SymphonyElixir.TestRunner.TestCommands`), as a manifest would write them: an agent's shell
+  refuses them in a repository with an entry of this `tool`.
+  """
+  @callback test_commands() :: [String.t()]
+
+  @optional_callbacks test_commands: 0
   @optional_callbacks report_arguments: 1, tests_in: 2, built_source: 3, tests_not_run: 1, failures_in_output: 1
 end

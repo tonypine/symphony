@@ -21,6 +21,9 @@ defmodule SymphonyElixir.TestRunner.SwiftPackage do
   def name, do: "swift"
 
   @impl true
+  def test_commands, do: ["swift test"]
+
+  @impl true
   def report_arguments(%{report_path: report_path}), do: ["--parallel", "--xunit-output", report_path]
 
   @impl true

@@ -30,6 +30,9 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
   def name, do: "exunit"
 
   @impl true
+  def test_commands, do: ["mix test"]
+
+  @impl true
   def read_results(%{output: output}) do
     case parse(output) do
       {nil, _failures, _duration_ms} -> :none
