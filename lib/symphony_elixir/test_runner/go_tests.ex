@@ -1,8 +1,8 @@
 defmodule SymphonyElixir.TestRunner.GoTests do
   @moduledoc """
   Lists the tests a Go test file declares, for `SymphonyElixir.TestRunner.GoTest`: its `Test`, `Fuzz`,
-  `Example` and `Benchmark` functions. A file whose tests are a suite's methods, which a function of
-  another file runs, or that does not parse is `:unknown`
+  `Example` and `Benchmark` functions. A suite's test methods, which a function of another file may
+  run, are left out and said; a file that does not parse is `:unknown`
   (`c:SymphonyElixir.TestRunner.Adapter.tests_in/2`).
   """
 
@@ -21,13 +21,19 @@ defmodule SymphonyElixir.TestRunner.GoTests do
   """
   @spec read(String.t()) :: {:ok, Adapter.tests()} | :unknown
   def read(source) do
-    with {:ok, code} <- SourceCode.blank_text(source, :go),
-         false <- Regex.match?(@suite_method, code) do
-      functions = functions(code)
-      runs = if Regex.match?(@example_output, source), do: ~w(Test Fuzz Example), else: ~w(Test Fuzz)
-      {:ok, %{select: for(%{kind: kind, name: name} <- functions, kind in runs, do: name), tests: Enum.map(functions, &Map.take(&1, [:name, :line]))}}
-    else
-      _unread -> :unknown
+    case SourceCode.blank_text(source, :go) do
+      {:ok, code} ->
+        functions = functions(code)
+        runs = if Regex.match?(@example_output, source), do: ~w(Test Fuzz Example), else: ~w(Test Fuzz)
+        select = for %{kind: kind, name: name} <- functions, kind in runs, do: name
+        tests = Enum.map(functions, &Map.take(&1, [:name, :line]))
+
+        if Regex.match?(@suite_method, code),
+          do: {:ok, SourceCode.listed(:unknown, tests, ["the test methods of its suite, which a test function, maybe another file's, runs"])},
+          else: {:ok, SourceCode.listed(select, tests, [])}
+
+      :error ->
+        :unknown
     end
   end
 

@@ -367,7 +367,7 @@
         },
         "tool": {
           "type": "string",
-          "description": "vitest, jest, pytest, exunit, gradle, swift, go, cargo, playwright, shell, or other. Symphony adds the report flags it needs."
+          "description": "vitest, jest, unittest, pytest, exunit, gradle, swift, go, cargo, playwright, shell, or other. Symphony adds the report flags it needs."
         },
         "secrets": {
           "type": "array",

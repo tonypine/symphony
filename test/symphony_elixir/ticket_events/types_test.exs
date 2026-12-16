@@ -151,7 +151,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
       refute "tests.ran" in Types.agent_types("implementation")
 
       assert Types.shape("tests.ran") ==
-               "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100), failed_files?: [string(500)] (at most 100), tests_not_run?: [{file: string(500), line?: integer, name?: string(500)}] (at most 100), coverage_gap?: [string(500)] (at most 20), scenario?: string(200), tests?: [string(500)] (at most 100), failed_tests?: [string(500)] (at most 100)}"
+               "{passed: integer, failed: integer, skipped?: integer, duration_ms?: integer, files?: [string(500)] (at most 100), failed_files?: [string(500)] (at most 100), files_without_result?: [string(500)] (at most 100), command_errors?: [string(500)] (at most 20), tests_not_run?: [{file: string(500), line?: integer, name?: string(500)}] (at most 100), coverage_gap?: [string(500)] (at most 20), repeat?: integer, repeats_passed?: integer, failed_repeat?: integer, workspace_state?: string(64), scenario?: string(200), tests?: [string(500)] (at most 100), failed_tests?: [string(500)] (at most 100), tests_without_result?: [string(500)] (at most 100), failed_then_skipped?: [string(500)] (at most 100)}"
     end
 
     test "a Conductor lookup of the code is a Conductor turn's alone, and never one ticket_record takes" do

@@ -123,6 +123,8 @@ defmodule SymphonyElixir.PhaseSteps do
   # The most of a failed box step's report its `step.completed` carries (`reason_detail`).
   @reason_detail_max 4_000
   @failed_files_max 100
+  # What a `step.completed` keeps of a failed coverage check's output (`SymphonyElixir.TicketEvents.Types`).
+  @coverage_gap_lines 20
   @ended "end"
   @ended_title "the end of the run"
   @go_on "Go on past it"
@@ -742,9 +744,9 @@ defmodule SymphonyElixir.PhaseSteps do
     said = said(StepSentence.tests(outcome), report)
 
     cond do
-      failures != [] -> {:failed, report, tests_seen(outcome) |> Map.put(:failed_files, Enum.take(TestRunner.failed_files(outcome), @failed_files_max)) |> Map.merge(said)}
-      Enum.any?(errors, &(&1.ended == :failed)) -> {:failed, report, said}
-      errors != [] -> {:no_result, report, %{}}
+      failures != [] -> {:failed, report, outcome |> tests_seen() |> Map.put(:failed_files, Enum.take(outcome.failed_files, @failed_files_max)) |> Map.merge(said)}
+      Enum.any?(errors, &(&1.ended == :failed)) -> {:failed, report, outcome |> tests_seen() |> Map.merge(said)}
+      errors != [] -> {:no_result, report, tests_seen(outcome)}
       true -> {:passed, report, outcome |> tests_seen() |> put_reason(StepSentence.tests_passed(outcome))}
     end
   end
@@ -752,19 +754,25 @@ defmodule SymphonyElixir.PhaseSteps do
   defp put_reason(seen, nil), do: seen
   defp put_reason(seen, reason), do: Map.put(seen, :reason, reason)
 
-  # What a test step whose every command reached results saw, on its `step.completed`: the test files it was given,
-  # how many tests did not run (skipped or excluded) and which of those files' they are, when the
-  # runner names them. A proof by a test rests on it (`SymphonyElixir.CheckProof`).
-  defp tests_seen(%{counts: nil}), do: %{}
+  # What a test step saw, on its `step.completed`: the test files it was given, the ones whose command
+  # failed or gave no result, how many tests did not run (skipped or excluded) and which of those files'
+  # they are, when the runner names them. A proof by a test rests on it (`SymphonyElixir.CheckProof`), so
+  # a file whose command failed as a whole is never among the given ones without being among the failed.
+  defp tests_seen(%{counts: nil, files_without_result: []}), do: %{}
 
-  defp tests_seen(%{counts: %{skipped: skipped, excluded: excluded}, ran: ran} = outcome) do
-    seen = %{test_files: Enum.take(ran, @failed_files_max), tests_skipped: skipped + excluded}
+  defp tests_seen(%{ran: ran, files_without_result: without_result} = outcome) do
+    %{skipped: skipped, excluded: excluded} = outcome.counts || %{skipped: 0, excluded: 0}
+    not_run = TestRunner.not_run_of_picked(outcome)
 
-    case TestRunner.not_run_of_picked(outcome) do
-      nil -> seen
-      not_run -> Map.put(seen, :tests_not_run, not_run)
-    end
+    %{test_files: Enum.take(ran ++ without_result, @failed_files_max), tests_skipped: skipped + excluded}
+    |> put_files(:failed_files, outcome.failed_files)
+    |> put_files(:files_without_result, without_result)
+    |> put_files(:coverage_gap, TestRunner.coverage_gap_lines(outcome, @coverage_gap_lines))
+    |> then(&if(not_run, do: Map.put(&1, :tests_not_run, not_run), else: &1))
   end
+
+  defp put_files(seen, _key, []), do: seen
+  defp put_files(seen, key, files), do: Map.put(seen, key, Enum.take(files, @failed_files_max))
 
   defp tests_report(%{counts: counts, failures: failures, errors: errors}) do
     counted = if counts, do: "#{counts.passed} passed, #{counts.failed} failed, #{counts.skipped} skipped\n", else: ""
@@ -864,11 +872,11 @@ defmodule SymphonyElixir.PhaseSteps do
 
       :no_result when attempt < step.no_result_limit ->
         again = %{outcome: "failed", returns_to: step.id, returns_to_title: step.title, reason: failure_reason(output)}
-        record(context, "step.completed", Map.merge(timed, again), artifacts)
+        record(context, "step.completed", timed |> Map.merge(details) |> Map.merge(again), artifacts)
         {:again, output}
 
       :no_result ->
-        pause(question(step, context, output), step, context, {output, %{}}, timed, artifacts)
+        pause(question(step, context, output), step, context, {output, details}, timed, artifacts)
 
       {:ask, request} ->
         pause(request, step, context, {output, details}, timed, artifacts)

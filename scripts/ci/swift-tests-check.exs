@@ -1,6 +1,7 @@
 # Checks that Symphony picks every test of a Swift package: each test `swift test list` names is run
-# by a filter of `SymphonyElixir.TestRunner.SwiftTests`. The tests of a file that reader calls unknown
-# are not checked: such a file runs with its whole target. With `--strict`, for a package whose files
+# by a filter of `SymphonyElixir.TestRunner.SwiftTests`, and named by it unless it says that it left
+# tests of the file out. The tests of a file that reader has no filter for are not checked: such a file
+# runs with its whole target. With `--strict`, for a package whose files
 # must all be read, every test is checked, no file may be unknown, and each test the reader names is
 # one Swift has.
 #
@@ -24,23 +25,31 @@ read =
       built = SwiftTests.built_source(path, source, os),
       do: {path, source, if(built == :unknown, do: :unknown, else: SwiftTests.read(path, built))}
 
-unread = for {path, _source, :unknown} <- read, do: path
+unread = for {path, _source, found} <- read, found == :unknown or match?({:ok, %{select: :unknown}}, found), do: path
+partly = for {path, _source, {:ok, %{left_out: _some}}} <- read, do: path
 
-declared_unread =
-  for {path, source, :unknown} <- read,
+declared_in = fn paths ->
+  for {path, source, _found} <- read,
+      path in paths,
       [_declaration, name] <- Regex.scan(~r/\b(?:class|struct|enum|actor|extension|func)\s+(\w+)/, source),
       into: MapSet.new(),
       do: "#{target.(path)}.#{name}"
+end
+
+declared_unread = declared_in.(unread)
+declared_partly = declared_in.(partly)
+type = fn test -> hd(Regex.run(~r/^\w+\.\w+/, test)) end
 
 listed = listed |> File.read!() |> String.split("\n", trim: true) |> Enum.filter(&Regex.match?(~r/^\w+\.\S+$/, &1))
-tests = if strict?, do: listed, else: Enum.reject(listed, &(hd(Regex.run(~r/^\w+\.\w+/, &1)) in declared_unread))
+tests = if strict?, do: listed, else: Enum.reject(listed, &(type.(&1) in declared_unread))
 
-filters = for {_path, _source, {:ok, %{select: select}}} <- read, filter <- select, do: Regex.compile!(filter)
+selects = for {_path, _source, {:ok, %{select: select}}} <- read, is_list(select), do: select
+filters = selects |> Enum.concat() |> Enum.map(&Regex.compile!/1)
 named = MapSet.new(for {path, _source, {:ok, found}} <- read, test <- found.tests, do: "#{target.(path)}.#{test.name}")
 name = &String.replace(&1, ~r/\(.*$/, "")
 
 unpicked = for test <- tests, not Enum.any?(filters, &Regex.match?(&1, test)), do: "no filter picks #{test}"
-unnamed = for test <- tests, name.(test) not in named, do: "the reader does not name #{test}"
+unnamed = for test <- tests, name.(test) not in named and (strict? or type.(test) not in declared_partly), do: "the reader does not name #{test}"
 
 invented = if strict?, do: for(test <- named, test not in Enum.map(listed, name), do: "Swift has no test #{test}"), else: []
 refused = if strict?, do: Enum.map(unread, &"the reader cannot read #{&1}"), else: []

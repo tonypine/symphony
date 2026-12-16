@@ -5,8 +5,9 @@ defmodule SymphonyElixir.AgentTools.ListTests do
   file. It reads the files of the run's workspace and runs nothing, so it has no call limit.
 
   Each file's answer has its `tests`, in order, each with its `name`, its `line` and `computed` when
-  the name is made as the tests run (given then as the file writes it). A file that cannot be listed
-  says why (`unknown`).
+  the name is made as the tests run (given then as the file writes it), and, when some of the file's
+  tests cannot be told for certain, which ones (`left_out`). A file with no list says why: its runner
+  has no tests by name (`whole_file`), or it could not be read (`unknown`).
   """
 
   alias SymphonyElixir.AgentTools.CodeStep
@@ -23,7 +24,8 @@ defmodule SymphonyElixir.AgentTools.ListTests do
       "name" => "list_tests",
       "description" =>
         "List the tests in the given test files: each test's name and line, the same for every language. " <>
-          "Use it when you need a test's name, such as to record the proof of a check; never work a name out yourself. It runs nothing: `run_tests` runs files.",
+          "Use it when you need a test's name, to run that test alone with `run_tests` or to record the proof of a check; never work a name out yourself. " <>
+          "`left_out` says which tests of a file it cannot list; `whole_file` says a file has no tests by name, such as a shell script. It runs nothing.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
@@ -53,11 +55,13 @@ defmodule SymphonyElixir.AgentTools.ListTests do
 
   defp listed(file, toolchain, workspace) do
     with true <- Path.type(file) == :relative and ".." not in Path.split(file),
-         {:ok, %{tests: tests}} <- TestRunner.tests_in(toolchain, file, workspace) do
-      %{"tests" => Enum.map(tests, &Map.new(&1, fn {key, value} -> {Atom.to_string(key), value} end))}
+         {:ok, %{tests: tests} = read} <- TestRunner.tests_in(toolchain, file, workspace) do
+      listed = %{"tests" => Enum.map(tests, &Map.new(&1, fn {key, value} -> {Atom.to_string(key), value} end))}
+      if read[:left_out], do: Map.put(listed, "left_out", read.left_out), else: listed
     else
+      :whole_file -> %{"whole_file" => "it has no tests by name: its runner runs the whole file, so give it to run_tests in `files`"}
       :not_a_test_file -> %{"unknown" => "not a test file of any test runner in the repository's manifest"}
-      :unknown -> %{"unknown" => "its tests cannot all be read without running them"}
+      :unknown -> %{"unknown" => "Symphony could not read its tests: give the file to run_tests in `files`"}
       _unreadable -> %{"unknown" => "not a file in the workspace"}
     end
   end

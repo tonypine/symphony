@@ -12,7 +12,7 @@ defmodule SymphonyElixir.TestRunner.GoTest do
 
   @behaviour SymphonyElixir.TestRunner.Adapter
 
-  alias SymphonyElixir.TestRunner.GoTests
+  alias SymphonyElixir.TestRunner.{Adapter, GoTests}
 
   @failure_line_limit 20
   @marker ~r/^\s*(?:=== (?:RUN|PAUSE|CONT|NAME)|--- (?:FAIL|PASS|SKIP)|FAIL|PASS|ok\s)/
@@ -22,10 +22,41 @@ defmodule SymphonyElixir.TestRunner.GoTest do
   def name, do: "go"
 
   @impl true
+  def test_commands, do: ["go test"]
+
+  @impl true
   def report_arguments(_setup), do: ["-json"]
 
   @impl true
   def tests_in(_file, source), do: GoTests.read(source)
+
+  @impl true
+  def pick(entry, file, %{tests: tests}) do
+    case Enum.reject(tests, &String.starts_with?(&1.name, ["Test", "Fuzz", "Example"])) do
+      [] -> {:ok, Adapter.pick_by_filter(entry, file, names(tests), ["-run", "^(#{Enum.join(names(tests), "|")})$"])}
+      [benchmark | _rest] -> {:error, "`go test -run` runs no benchmark (#{benchmark.name})"}
+    end
+  end
+
+  defp names(tests), do: Enum.map(tests, & &1.name)
+
+  # `<package>.<test>`: a package's path has dots, a test's name none, and it ends with the file's folder.
+  @impl true
+  def failed_test(%{test: failed}, file, tests) do
+    test = failed |> String.split(".") |> List.last()
+    package = String.replace_suffix(failed, "." <> test, "")
+    folder = file |> Path.dirname() |> Path.basename()
+    if folder == "." or Path.basename(package) == folder, do: Enum.find(tests, &(&1.name == test))
+  end
+
+  # A package that did not build ran none of its files.
+  @impl true
+  def test_of?(%{test: failed} = failure, file, %{tests: tests}) do
+    case String.split(failed, " (did not build)") do
+      [package, ""] -> Path.basename(package) == file |> Path.dirname() |> Path.basename()
+      [_test] -> failed_test(failure, file, tests) != nil
+    end
+  end
 
   @impl true
   def built_source(file, source, machine) do
@@ -37,17 +68,79 @@ defmodule SymphonyElixir.TestRunner.GoTest do
   end
 
   @impl true
-  def read_results(%{output: output}) do
+  def read_results(%{output: output} = finished) do
     case parse(output) do
       nil -> :none
-      results -> {:ok, results}
+      {counts, failures, duration_ms} -> {:ok, {counts, Enum.map(failures, &Adapter.in_file(&1, declaring_file(&1, finished))), duration_ms}}
     end
+  end
+
+  # The one file of the failed test's package that declares it. A package is named in full, by its module: the
+  # nearest one above a file the command was given, or the project's own.
+  defp declaring_file(%{test: failed}, %{project_dir: project_dir, files: files}) do
+    test = failed |> String.split(".") |> List.last()
+    package = String.replace_suffix(failed, "." <> test, "")
+
+    folders =
+      for folder <- ["." | Enum.map(files, &Path.dirname/1)],
+          module_folder <- module_folders(folder),
+          module = module_name(Path.join([project_dir, module_folder, "go.mod"])),
+          package == module or String.starts_with?(package, module <> "/"),
+          uniq: true,
+          do: Path.join(module_folder, String.trim_leading(String.replace_prefix(package, module, ""), "/"))
+
+    declaring =
+      for folder <- folders,
+          path <- [project_dir, folder, "*_test.go"] |> Path.join() |> Path.wildcard(),
+          {:ok, source} <- [File.read(path)],
+          {:ok, %{tests: tests}} <- [GoTests.read(source)],
+          Enum.any?(tests, &(&1.name == test)),
+          do: Path.relative_to(path, project_dir)
+
+    case declaring do
+      [file] -> file
+      _none_or_unsure -> nil
+    end
+  end
+
+  defp module_folders(folder), do: folder |> Stream.iterate(&Path.dirname/1) |> Enum.reduce_while([], fn above, folders -> {if(above in [".", "/"], do: :halt, else: :cont), [above | folders]} end)
+
+  # A panic ends its whole package: only the tests with an end of their own ran. Two packages may have
+  # the same folder name, so the file's is named in full, by its module.
+  @impl true
+  def reached(%{output: output, project_dir: project_dir}, file) do
+    package = package(project_dir, Path.dirname(file))
+
+    tests =
+      for %{"Package" => ^package, "Test" => test, "Action" => action} <- events(output),
+          action in ["pass", "fail", "skip"],
+          top_level_test?(test),
+          do: "#{package}.#{test}"
+
+    %{file?: false, tests: tests}
+  end
+
+  defp package(project_dir, folder) do
+    folder
+    |> Stream.iterate(&Path.dirname/1)
+    |> Enum.reduce_while(nil, fn module_folder, nil ->
+      case {module_name(Path.join([project_dir, module_folder, "go.mod"])), module_folder} do
+        {nil, "."} -> {:halt, nil}
+        {nil, _folder} -> {:cont, nil}
+        {module, ^folder} -> {:halt, module}
+        {module, _above} -> {:halt, Path.join(module, Path.relative_to(folder, module_folder))}
+      end
+    end)
+  end
+
+  defp module_name(go_mod) do
+    with {:ok, text} <- File.read(go_mod), [module] <- Regex.run(~r/^module\s+"?([^\s"]+)/m, text, capture: :all_but_first), do: module, else: (_none -> nil)
   end
 
   @doc "What `go test -json`'s `output` says, or nil when it holds no test or package result (a build error printed as text)."
   @spec parse(String.t()) :: SymphonyElixir.TestRunner.Adapter.results() | nil
   def parse(output) when is_binary(output) do
-    events = output |> String.split("\n") |> Enum.flat_map(&decode/1)
+    events = events(output)
     tests = Enum.filter(events, &(&1["Action"] in ["pass", "fail", "skip"] and top_level_test?(&1["Test"])))
     tested = MapSet.new(tests, & &1["Package"])
     broken = Enum.filter(events, &(package_end?(&1) and &1["Action"] == "fail" and not MapSet.member?(tested, &1["Package"])))
@@ -61,6 +154,8 @@ defmodule SymphonyElixir.TestRunner.GoTest do
       {counts, failures, duration_ms(events)}
     end
   end
+
+  defp events(output), do: output |> String.split("\n") |> Enum.flat_map(&decode/1)
 
   defp decode(line) do
     case Jason.decode(line) do

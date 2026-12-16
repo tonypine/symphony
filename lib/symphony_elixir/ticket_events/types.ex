@@ -83,9 +83,18 @@ defmodule SymphonyElixir.TicketEvents.Types do
   `skipped` (skipped or excluded), how long they took (`duration_ms`), the test `files` that ran and
   the `failed_files` among them, and, when the runner's coverage check of what changed failed with
   every test passed, the last lines it printed (`coverage_gap`: the modules below 100% and their
-  uncovered lines). The tool reads them to let a file whose last run passed run once
-  per round of the `code` step, and a failed one run again up to 3 times, and a proof by a test
-  counts only on such a run or a test step's (`SymphonyElixir.CheckProof`). A call of the
+  uncovered lines). A call that repeated its files says how many times it was asked to (`repeat`), how
+  many repeats passed (`repeats_passed`) and which one failed (`failed_repeat`); its counts are its last
+  repeat's. A command that failed with no failing test (a build error, a crash) counts as one failed test
+  and fails every file it was given; one that gave no result (a timeout, a missing tool) leaves its files
+  in `files` and in `files_without_result`. Either way `command_errors` says why, with the end of what the
+  command printed, and no file of it reads as passed. So are the files a command that failed another's tests
+  is not known to have reached. `failed_tests` beside `files` are the failed tests the results name for certain, and
+  `failed_then_skipped` the tests that failed earlier in the round and this run skipped. `workspace_state` is the state of the workspace they ran in
+  (`SymphonyElixir.AgentTools.WorkspaceState`), which the tool reads to refuse an identical rerun. Single
+  tests are an event of their own, with the `tests` that ran and the `failed_tests` and `tests_without_result` among them, each
+  `<file>: <name>`, and no `files`: a proof by a test counts only on a run of its whole file or a test
+  step's (`SymphonyElixir.CheckProof`). A call of the
   `run_e2e_tests` tool (`SymphonyElixir.AgentTools.RunEndToEndTests`) records it too, with the
   `scenario` whose end-to-end suite ran, the `tests` it ran and the `failed_tests` among them, and no
   `files`; the tool counts its runs by test as `run_tests` counts them by file.
@@ -133,7 +142,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   with the Question it waits on (`question_id`, from `SymphonyElixir.Questions`); `skipped`, with
   why (`reason`); or `empty`, a step of the central list whose box the repository's manifest leaves
   empty, with what it lacks (`reason`); and how long it took (`duration_ms`). A failed test step of
-  the central list names the test files that failed (`failed_files`). A test step of the central list that ran names the test files it was given (`test_files`, at most 100) and how many tests it skipped or excluded (`tests_skipped`), with those of its files it can name (`tests_not_run`; a file alone when none of its tests ran): what a proof by a test rests on (`SymphonyElixir.CheckProof`). Those fields are `conditional`: each is
+  the central list names the test files that failed (`failed_files`) and the ones whose command gave no result (`files_without_result`). A test step of the central list that ran names the test files it was given (`test_files`, at most 100) and how many tests it skipped or excluded (`tests_skipped`), with those of its files it can name (`tests_not_run`; a file alone when none of its tests ran): what a proof by a test rests on (`SymphonyElixir.CheckProof`). Those fields are `conditional`: each is
   required exactly when its outcome holds and refused otherwise, as `command` and `prompt_ref` are
   by mode. A machine step's output is kept as an artifact of the `step_output` kind
   (`SymphonyElixir.Artifacts`) on its `step.completed`; an agent step's slice of the session
@@ -978,6 +987,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
           reason_detail: {:string, 4_000},
           duration_ms: :non_neg_integer,
           failed_files: {:list, {:string, 500}, 100},
+          files_without_result: {:list, {:string, 500}, 100},
+          coverage_gap: {:list, {:string, 500}, 20},
           test_files: {:list, {:string, 500}, 100},
           tests_skipped: :non_neg_integer,
           tests_not_run: @tests_not_run,
@@ -1045,11 +1056,19 @@ defmodule SymphonyElixir.TicketEvents.Types do
         duration_ms: :non_neg_integer,
         files: {:list, {:string, 500}, 100},
         failed_files: {:list, {:string, 500}, 100},
+        files_without_result: {:list, {:string, 500}, 100},
+        command_errors: {:list, {:string, 500}, 20},
         tests_not_run: @tests_not_run,
         coverage_gap: {:list, {:string, 500}, 20},
+        repeat: :non_neg_integer,
+        repeats_passed: :non_neg_integer,
+        failed_repeat: :non_neg_integer,
+        workspace_state: {:string, 64},
         scenario: {:string, 200},
         tests: {:list, {:string, 500}, 100},
-        failed_tests: {:list, {:string, 500}, 100}
+        failed_tests: {:list, {:string, 500}, 100},
+        tests_without_result: {:list, {:string, 500}, 100},
+        failed_then_skipped: {:list, {:string, 500}, 100}
       ],
       idempotency: :writer
     },

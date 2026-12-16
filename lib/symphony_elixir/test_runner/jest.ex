@@ -13,6 +13,9 @@ defmodule SymphonyElixir.TestRunner.Jest do
   def name, do: "jest"
 
   @impl true
+  def test_commands, do: ["jest", "npx jest", "pnpm jest", "pnpm exec jest", "yarn jest", "bunx jest"]
+
+  @impl true
   def report_arguments(%{report_path: report_path, files: files}),
     do: if(files == [], do: [], else: ["--runTestsByPath"]) ++ ["--json", "--outputFile=" <> report_path]
 
@@ -20,11 +23,37 @@ defmodule SymphonyElixir.TestRunner.Jest do
   def tests_in(file, source), do: {:ok, %{select: [file], tests: JavaScriptTests.read(source)}}
 
   @impl true
-  def read_results(%{report_path: report_path, project_dir: project_dir}) do
-    with {:ok, text} <- File.read(report_path),
-         {:ok, %{} = report} <- Jason.decode(text) do
-      {:ok, parse(report, project_dir)}
-    else
+  def pick(entry, file, picked), do: JavaScriptTests.pick(entry, file, picked.tests)
+
+  @impl true
+  def failed_test(failure, _file, tests), do: JavaScriptTests.failed_test(failure, tests)
+
+  @impl true
+  def read_results(%{report_path: report_path, project_dir: project_dir}),
+    do: with({:ok, report} <- read_report(report_path), do: {:ok, parse(report, project_dir)})
+
+  @impl true
+  def tests_run(%{report_path: report_path}) do
+    case read_report(report_path) do
+      {:ok, report} -> report |> Map.get("testResults", []) |> Enum.flat_map(&file_tests_run/1)
+      :none -> []
+    end
+  end
+
+  defp file_tests_run(file), do: for(%{"status" => status, "fullName" => name} <- Map.get(file, "assertionResults", []), status in ~w(passed failed), do: name)
+
+  # The report is by file: one the run stopped before (`--bail`) is not in it.
+  @impl true
+  def reached(%{report_path: report_path, project_dir: project_dir}, file) do
+    {:ok, report} = read_report(report_path)
+    path = Path.join(project_dir, file)
+    tests = report |> Map.get("testResults", []) |> Enum.filter(&String.ends_with?(Map.get(&1, "name", ""), path)) |> Enum.flat_map(&file_tests_run/1)
+    %{file?: tests != [], tests: tests}
+  end
+
+  defp read_report(report_path) do
+    case with({:ok, text} <- File.read(report_path), do: Jason.decode(text)) do
+      {:ok, %{} = report} -> {:ok, report}
       _no_report -> :none
     end
   end
@@ -53,11 +82,11 @@ defmodule SymphonyElixir.TestRunner.Jest do
 
   defp file_failures(file, broken, path) do
     if file in broken do
-      [%{test: path, location: nil, lines: JUnitReport.failure_lines(Map.get(file, "message", ""))}]
+      [%{test: path, location: nil, file: path, lines: JUnitReport.failure_lines(Map.get(file, "message", ""))}]
     else
       for %{"status" => "failed"} = test <- Map.get(file, "assertionResults", []) do
         lines = test |> Map.get("failureMessages", []) |> Enum.join("\n") |> JUnitReport.failure_lines()
-        %{test: Map.get(test, "fullName"), location: location(path, Map.get(test, "location")) || JUnitReport.source_location(lines), lines: lines}
+        %{test: Map.get(test, "fullName"), location: location(path, Map.get(test, "location")) || JUnitReport.source_location(lines), file: path, lines: lines}
       end
     end
   end

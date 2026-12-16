@@ -1,9 +1,10 @@
 defmodule SymphonyElixir.TestRunner.JvmTests do
   @moduledoc """
   Lists the tests a Java or Kotlin test file declares, for `SymphonyElixir.TestRunner.Gradle`: the
-  functions with a test annotation (`@Test`, `@ParameterizedTest`) of its classes. A file with a class
-  that extends or implements another, whose tests may be there, a class inside a class, a class with no
-  test read in it, or that does not parse is `:unknown`
+  functions with a test annotation (`@Test`, `@ParameterizedTest`) of its classes. The tests a class may
+  inherit from another it extends or implements are left out and said; the class is among `select`,
+  so the file still runs whole. A file with a class of tests inside a class, a class of tests with no test
+  read in it, or that does not parse is `:unknown`
   (`c:SymphonyElixir.TestRunner.Adapter.tests_in/2`).
   """
 
@@ -23,11 +24,15 @@ defmodule SymphonyElixir.TestRunner.JvmTests do
   def read(file, source) do
     with {:ok, code} <- source |> name_quoted() |> SourceCode.blank_text(:jvm),
          %{unsure: false} = found <- scan(code),
-         false <- found.tests == [] and Regex.match?(@test_type, Path.rootname(file)) do
+         false <- found.tests == [] and found.heirs == [] and Regex.match?(@test_type, Path.rootname(file)) do
       tests = Enum.reverse(found.tests)
       package = package(code)
-      select = for class <- tests |> Enum.map(& &1.class) |> Enum.uniq(), do: Enum.join(package ++ [class], ".")
-      {:ok, %{select: select, tests: Enum.map(tests, &%{name: "#{&1.class}.#{test_name(source, &1)}", line: SourceCode.line(code, &1.offset)})}}
+      heirs = Enum.reverse(found.heirs)
+      select = for class <- Enum.uniq(Enum.map(tests, & &1.class) ++ heirs), do: Enum.join(package ++ [class], ".")
+      tests = Enum.map(tests, &%{name: "#{&1.class}.#{test_name(source, &1)}", line: SourceCode.line(code, &1.offset)})
+      # A file of helpers alone may look the same: no filter is sure to name a test.
+      select = if tests == [] and heirs != [], do: :unknown, else: select
+      {:ok, SourceCode.listed(select, tests, Enum.map(heirs, &"any tests #{&1} inherits from what it extends or implements"))}
     else
       _unread -> :unknown
     end
@@ -46,14 +51,14 @@ defmodule SymphonyElixir.TestRunner.JvmTests do
   defp test_name(source, %{name_offset: offset, name: name}), do: source |> binary_part(offset, byte_size(name)) |> String.trim("`")
 
   defp scan(code) do
-    start = %{depth: 0, class: nil, classes: [], tests: [], annotated: false, unsure: false}
+    start = %{depth: 0, class: nil, classes: [], heirs: [], tests: [], annotated: false, unsure: false}
 
     found =
       @token
       |> Regex.scan(code, return: :index, capture: :first)
       |> Enum.reduce(start, fn [{offset, length}], state -> token(binary_part(code, offset, length), offset, state) end)
 
-    untested = found.classes -- Enum.map(found.tests, & &1.class)
+    untested = (found.classes -- Enum.map(found.tests, & &1.class)) -- found.heirs
     %{found | unsure: found.unsure or found.annotated or untested != []}
   end
 
@@ -87,7 +92,8 @@ defmodule SymphonyElixir.TestRunner.JvmTests do
       %{
         state
         | classes: if(top? and test_type?, do: [name | state.classes], else: state.classes),
-          unsure: state.unsure or (top? and extends?) or (not top? and test_type?),
+          heirs: if(top? and extends?, do: [name | state.heirs], else: state.heirs),
+          unsure: state.unsure or (not top? and test_type?),
           annotated: false
       },
       name,

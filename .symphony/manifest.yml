@@ -614,7 +614,7 @@ toolchain:
       run: python3 -m unittest discover -s Tests/e2e -p 'test_*.py'
       dir: macos
       when: ["macos/Tests/e2e/*.py"]
-      tool: other
+      tool: unittest
       source: ".github/workflows/macos-checks.yml app Test the update test's harness (make -C macos e2e-harness-test)"
     - name: update helper test
       test_files: ["macos/Tests/update-helper-test.sh"]
@@ -638,7 +638,7 @@ toolchain:
       test_files: ["test/support/tests/test*.py"]
       run: python3 -m unittest discover -s test/support/tests
       when: ["test/support/stubs/**", "test/support/macos_release/**"]
-      tool: other
+      tool: unittest
       source: "Makefile support-test"
     - name: apt install retry test
       test_files: ["scripts/ci/apt-install-test.sh"]

@@ -227,6 +227,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("run.setup_step", payload, _event), do: {text(payload, :step) || "Setup step", [text(payload, :state), text(payload, :error)]}
   defp summary("runtime.added", payload, _event), do: {"Runtime added", [text(payload, :runtime)]}
   defp summary("service.started", payload, _event), do: {"Service started", [text(payload, :image), started_by(text(payload, :by))]}
+  defp summary("agent.event", %{kind: "test_command_refused"} = payload, _event), do: {"Test command refused in the agent's shell", [text(payload, :text)]}
+  defp summary("agent.event", %{kind: "test_commands_not_wrapped"} = payload, _event), do: {"The agent's shell refuses no test command", [text(payload, :text)]}
   defp summary("agent.event", payload, _event), do: {"Agent event", [text(payload, :kind), text(payload, :text)]}
   defp summary("git.pushed", payload, _event), do: {"Branch pushed to GitHub", [text(payload, :branch)]}
   defp summary("git.push_failed", payload, _event), do: {text(payload, :reason) || "Branch push to GitHub failed", [text(payload, :branch)]}
@@ -309,7 +311,10 @@ defmodule SymphonyElixir.TicketEvents.Summary do
       failed_count(count(payload, :failed)),
       "#{count(payload, :passed) || 0} passed",
       skipped_count(count(payload, :skipped)),
-      coverage_gap(field(payload, :coverage_gap))
+      coverage_gap(field(payload, :coverage_gap)),
+      command_failure(payload),
+      if((field(payload, :failed_then_skipped) || []) != [], do: "a test that failed is now skipped"),
+      repeats(count(payload, :repeat), count(payload, :repeats_passed), count(payload, :failed_repeat))
     ]
 
     {"Tests ran: " <> Enum.join(present(counts), ", "), [duration(count(payload, :duration_ms))]}
@@ -817,6 +822,20 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   # A run whose coverage check of what changed failed with every test passed did not pass.
   defp coverage_gap([_ | _]), do: "coverage below 100%"
   defp coverage_gap(_none), do: nil
+
+  # A command that timed out, did not start, or failed with no failing test: its counts alone would read as a pass.
+  defp command_failure(payload) do
+    cond do
+      (field(payload, :files_without_result) || field(payload, :tests_without_result) || []) != [] -> "some tests gave no result"
+      (field(payload, :command_errors) || []) != [] -> "a test command failed"
+      true -> nil
+    end
+  end
+
+  # What a call that repeated its files came to, after the counts of its last repeat.
+  defp repeats(nil, _passed, _failed), do: nil
+  defp repeats(repeat, _passed, failed) when is_integer(failed), do: "repeat #{failed} of #{repeat} failed"
+  defp repeats(repeat, passed, nil), do: "#{passed || 0} of #{repeat} repeats passed"
 
   defp formatted_count(formatted) when is_integer(formatted) and formatted > 0, do: plural(formatted, "file") <> " formatted"
   defp formatted_count(_formatted), do: nil

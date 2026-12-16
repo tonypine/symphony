@@ -71,7 +71,7 @@
       "type": "tool_use",
       "name": "Bash",
       "input": {
-        "command": "echo scripted > scripted-change.txt && git add scripted-change.txt && git commit -qm 'chore: a scripted change' && test -n \"$CLAUDE_CODE_TMPDIR\" && touch \"$CLAUDE_CODE_TMPDIR/scripted-mark\" && command -v elixir && command -v xcodegen"
+        "command": "! mix test && ! bash -lc 'mix test' && ! zsh -lc 'mix test' && ! sh -lc 'mix test' && ! mise exec -- mix test && echo scripted > scripted-change.txt && git add scripted-change.txt && git commit -qm 'chore: a scripted change' && test -n \"$CLAUDE_CODE_TMPDIR\" && touch \"$CLAUDE_CODE_TMPDIR/scripted-mark\" && command -v elixir && command -v xcodegen"
       }
     }
   ],
@@ -84,7 +84,8 @@
   [
     {
       "type": "tool_use",
-      "name": "mcp__symphony__run_tests", "input": {"files": ["test/greet_check.exs"]}
+      "name": "mcp__symphony__run_tests",
+      "input": {"files": ["test/greet_check.exs"], "tests": [{"file": "test/greet_check.exs", "name": "greets the world"}]}
     }
   ],
   [

@@ -43,9 +43,9 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
   # The keys of identifiers that do not end as one (`exempt?/1`): the enums of the events a runner or its
   # agent records, then the names of steps, files, tests, commits and tools Symphony matches.
   @enum_keys ~w(by class ended_because environment event holds kind mode outcome severity state status tag type verdict)
-  @name_keys ~w(adapter at base branch catalogs checks extension failed_files failed_tests file files found_again head image missing_files
+  @name_keys ~w(adapter at base branch catalogs checks extension failed_files failed_tests failed_then_skipped file files files_without_result found_again head image missing_files
                 missing_tests model effort part parent path paths platform product pushed_head recorded_head returns_to runtime scenario
-                secrets service session sha since start_head test test_files tests tool types unlocks waives)
+                secrets service session sha since start_head test test_files tests tests_without_result tool types unlocks waives workspace_state)
 
   # -- the run's values ------------------------------------------------------------
 

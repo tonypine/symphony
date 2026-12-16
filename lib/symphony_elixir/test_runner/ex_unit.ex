@@ -11,23 +11,28 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
   failure. Elixir 1.19 leaves the excluded out of the tests and prints them apart (`3 tests,
   0 failures, 1 skipped (2 excluded)`).
 
-  `mix cover.changed` names the tests that were skipped or excluded (`not_run_line/1`), which
+  `mix cover.changed` runs several `mix test` and prints one such text of them all, with the test files
+  that ran whole when it failed (`ran_lines/1`), and names the tests that were skipped or excluded (`not_run_line/1`), which
   ExUnit's own text does not.
   """
 
   @behaviour SymphonyElixir.TestRunner.Adapter
 
-  alias SymphonyElixir.TestRunner.ElixirTests
+  alias SymphonyElixir.TestRunner.{Adapter, ElixirTests}
 
   @failure_line_limit 20
   @ansi ~r/\e\[[0-9;]*[A-Za-z]/
   @failure_header ~r/^ {2}\d+\) (.+)$/
   @location ~r/^\s+(\S+:\d+)\s*$/
   @summary ~r/^(?:\d+ \w+, )*\d+ failures?(?:, \d+ \w+)*(?: \(\d+ excluded\))?$/
+  @every_file "every test file"
   @finished ~r/^Finished in (\d+(?:\.\d+)?) seconds?/
 
   @impl true
   def name, do: "exunit"
+
+  @impl true
+  def test_commands, do: ["mix test"]
 
   @impl true
   def read_results(%{output: output}) do
@@ -37,6 +42,41 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
     end
   end
 
+  # `mix cover.changed` names the files that ran whole. ExUnit prints its summary once every file ran, and then
+  # ends with status 2 when a test failed; a run whose tests all passed ends with another when what follows them
+  # failed (a coverage check). More than one summary is more than one run, of which another may have crashed.
+  # A summary that counts more failures than are printed leaves one whose file is not known.
+  @impl true
+  def reached(%{output: output, exit_status: status}, file) do
+    lines = output |> String.replace(@ansi, "") |> String.split(["\r\n", "\n"])
+    named = for "ran: " <> ran <- lines, do: ran
+
+    cond do
+      not all_printed?(lines) -> %{file?: false, tests: []}
+      named != [] -> if @every_file in named, do: :all, else: %{file?: file in named, tests: []}
+      ended_whole?(lines, status) -> :all
+      true -> %{file?: false, tests: []}
+    end
+  end
+
+  defp ended_whole?(lines, status) do
+    passed? = match?(%{failed: 0}, counts(lines))
+
+    Enum.count(lines, &Regex.match?(@summary, String.trim(&1))) == 1 and (status == 2 or (passed? and status < 128)) and
+      not Enum.any?(lines, &String.contains?(&1, "--max-failures reached"))
+  end
+
+  # The tests a failed `setup_all` made invalid are printed as one failure.
+  defp all_printed?(lines) do
+    numbers = lines |> summary_line() |> Kernel.||("") |> summary_numbers()
+    Map.get(numbers, :invalid, 0) > 0 or Map.get(numbers, :failures, 0) <= length(failures(lines))
+  end
+
+  @doc "The lines that say which test files a run that failed ran whole, as `reached/2` reads them: `:all`, or their names."
+  @spec ran_lines(:all | [String.t()]) :: [String.t()]
+  def ran_lines(:all), do: ran_lines([@every_file])
+  def ran_lines(files), do: Enum.map(files, &"ran: #{&1}")
+
   @impl true
   def tests_in(file, source) do
     case ElixirTests.read(source) do
@@ -44,6 +84,28 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
       :error -> :unknown
     end
   end
+
+  # By line, as ExUnit does. A runner's own command that is not `mix test` (a coverage wrapper such as
+  # `mix cover.changed`) checks more than the picked tests: they run with ExUnit's own.
+  @impl true
+  def pick(%{"run" => run}, file, %{tests: tests}) do
+    template = if Regex.match?(~r/^(?:\S+=\S*\s+)*mix test\b(?!.*--cover\b).*\{files\}/, run), do: run, else: "mix test {files}"
+    lines = tests |> Enum.map(& &1.line) |> Enum.uniq() |> Enum.join(":")
+    {:ok, %{template: template, files: ["#{file}:#{lines}"], names: :none, arguments: []}}
+  end
+
+  @impl true
+  def failed_test(%{test: failed, location: location}, _file, tests) do
+    line = location && location |> String.split(":") |> List.last()
+    Enum.find(tests, &(Integer.to_string(&1.line) == line and not doctest?(&1))) || Enum.find(tests, &String.starts_with?(failed, "test #{&1.name} ("))
+  end
+
+  # ExUnit places each failure where its test is declared: only one with no place is told by its name.
+  @impl true
+  def test_of?(%{location: nil} = failure, file, %{tests: tests}), do: failed_test(failure, file, tests) != nil
+  def test_of?(_failure, _file, _read), do: false
+
+  defp doctest?(test), do: String.ends_with?(test.name, "doctest") and test[:computed] == true
 
   @not_run ~r/^not run: (?<file>[^\s:]+)(?::(?<line>\d+): (?<name>.+))?$/m
 
@@ -58,7 +120,7 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
   end
 
   @doc "The line that names a test that did not run, as `tests_not_run/1` reads it."
-  @spec not_run_line(SymphonyElixir.TestRunner.Adapter.test_not_run()) :: String.t()
+  @spec not_run_line(Adapter.test_not_run()) :: String.t()
   def not_run_line(%{file: file, line: line, name: name}), do: "not run: #{file}:#{line}: #{String.replace(name, "\n", " ")}"
   def not_run_line(%{file: file}), do: "not run: #{file}"
 
@@ -67,7 +129,7 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
   after a compile error or a crash), every numbered failure, and the `Finished in` time in
   milliseconds (nil when it printed none).
   """
-  @spec parse(String.t()) :: {SymphonyElixir.TestRunner.Adapter.counts() | nil, [SymphonyElixir.TestRunner.Adapter.failure()], non_neg_integer() | nil}
+  @spec parse(String.t()) :: {Adapter.counts() | nil, [Adapter.failure()], non_neg_integer() | nil}
   def parse(output) when is_binary(output) do
     lines = output |> String.replace(@ansi, "") |> String.split(["\r\n", "\n"])
     {counts(lines), failures(lines), duration_ms(lines)}
@@ -76,11 +138,13 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
   # The last summary line, as ExUnit counts it: every test (`tests`, `doctests`, `properties`)
   # passed unless it failed, was invalid, skipped or excluded.
   defp counts(lines) do
-    case lines |> Enum.map(&String.trim/1) |> Enum.filter(&Regex.match?(@summary, &1)) |> List.last() do
+    case summary_line(lines) do
       nil -> if "There are no tests to run" in lines, do: %{passed: 0, failed: 0, skipped: 0, excluded: 0}
       line -> line |> summary_numbers() |> counts_from_summary(String.contains?(line, "("))
     end
   end
+
+  defp summary_line(lines), do: lines |> Enum.map(&String.trim/1) |> Enum.filter(&Regex.match?(@summary, &1)) |> List.last()
 
   defp summary_numbers(line) do
     for [number, word] <- Regex.scan(~r/(\d+) (\w+)/, line, capture: :all_but_first), reduce: %{} do
@@ -137,8 +201,17 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
     [test] = Regex.run(@failure_header, header, capture: :all_but_first)
     body = Enum.drop_while(body, &(String.trim(&1) == ""))
     {location, body} = split_location(body)
+    location = location || setup_all_location(test, body)
 
-    %{test: test, location: location, lines: reason_lines(body)}
+    Adapter.in_file(%{test: test, location: location, lines: reason_lines(body)}, location && location |> String.split(":") |> hd())
+  end
+
+  # A failed `setup_all` names its module alone: its place is the module's own line of the stack.
+  defp setup_all_location(test, body) do
+    with [module] <- Regex.run(~r/^(\S+): failure on setup_all callback/, test, capture: :all_but_first) do
+      own_line = ~r/^\s+(?:\(\S+ \S+\) )?(\S+\.exs:\d+): #{Regex.escape(module)}\./
+      Enum.find_value(body, &with([place] <- Regex.run(own_line, &1, capture: :all_but_first), do: place))
+    end
   end
 
   defp split_location([first | rest] = body) do

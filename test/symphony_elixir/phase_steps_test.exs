@@ -3,7 +3,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
   import ExUnit.CaptureLog
 
-  alias SymphonyElixir.{Artifacts, DecisionRequest, PhaseSteps, Questions, TicketEvents, TicketState}
+  alias SymphonyElixir.{Artifacts, CheckProof, DecisionRequest, PhaseSteps, Questions, TicketEvents, TicketState}
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.PhaseSteps.Findings
@@ -541,6 +541,14 @@ defmodule SymphonyElixir.PhaseStepsTest do
       context = box_context(ctx, fn _command -> {:timeout, "compiling"} end)
       assert {:again, output} = run_box(context, "tests_changed")
       assert output =~ ~r/unit: stopped after \d+ s with no result/
+      assert [%{payload: %{outcome: "failed", test_files: [file], files_without_result: [file]}}] = events("step.completed")
+      claim = %{id: "c1", proved_by: %{by: "test", test: "#{file}: adds"}, rests_on: %{test: file}}
+      passed = %{type: "tests.ran", payload: %{passed: 1, failed: 0, files: [file, "test/b_test.exs"], failed_files: []}}
+      seen = [passed | events("step.completed")]
+      unproved = fn claim -> CheckProof.unproved([claim], seen, fn _file -> true end) end
+      assert [%{unproved: %{reason: "never_ran", text: text}}] = unproved.(claim)
+      assert text =~ "got no result for it"
+      assert unproved.(%{claim | rests_on: %{test: "test/b_test.exs"}}) == []
 
       RunStore.clear()
       runner = %{"name" => "unit", "test_files" => ["test/**/*_test.exs"], "run" => "mix test {files}", "tool" => "exunit", "source" => "s"}
@@ -548,6 +556,27 @@ defmodule SymphonyElixir.PhaseStepsTest do
       context = box_context(ctx, fn _command -> {:ok, {"** (CompileError) lib/a.ex:1\n", 1}} end, %{manifest: manifest})
       assert {:failed, output} = run_box(context, "tests_changed")
       assert output =~ "unit: the tests did not run (exit status 1)"
+      # What the step was given reads as failed, so an earlier pass of the file proves nothing any more.
+      assert [%{payload: %{outcome: "failed", test_files: [file], failed_files: [file], reason: reason}}] = events("step.completed")
+      assert reason =~ "unit: the tests did not run"
+      claim = %{id: "c1", proved_by: %{by: "test", test: "#{file}: adds"}, rests_on: %{test: file}}
+      passed = %{type: "tests.ran", payload: %{passed: 1, failed: 0, files: [file], failed_files: []}}
+      seen = [passed | events("step.completed")]
+      assert [%{unproved: %{reason: "failed"}}] = CheckProof.unproved([claim], seen, fn _file -> true end)
+    end
+
+    test "a coverage gap of what changed is on the step's end, and no file of the step proves a check", ctx do
+      runner = %{"name" => "unit", "test_files" => ["test/**/*_test.exs"], "run" => "mix cover.changed {files}", "coverage" => true, "tool" => "exunit", "source" => "s"}
+      manifest = %{@box_manifest | toolchains: [%{hd(@box_manifest.toolchains) | tests: [runner]}]}
+      gap = "cover.changed: App 50.00%, uncovered: lib/app.ex:3"
+      context = box_context(ctx, fn _command -> {:ok, {"2 tests, 0 failures\n#{gap}\n", 1}} end, %{manifest: manifest})
+      assert {:failed, _output} = run_box(context, "tests_changed")
+      assert [%{payload: %{outcome: "failed", test_files: [file], coverage_gap: [_summary, ^gap]} = payload}] = events("step.completed")
+      refute Map.has_key?(payload, :failed_files)
+
+      claim = %{id: "c1", proved_by: %{by: "test", test: "#{file}: adds"}, rests_on: %{test: file}}
+      assert [%{unproved: %{reason: "failed", text: text}}] = CheckProof.unproved([claim], events("step.completed"), fn _file -> true end)
+      assert text =~ "its coverage check of what changed failed"
     end
 
     test "the last failures' tier runs the test files the last run failed", ctx do
@@ -664,26 +693,19 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
     test "Symphony's own Swift files run every class they hold, whatever the files are named", _ctx do
       {:ok, manifest} = ".symphony/manifest.yml" |> File.read!() |> RepoManifest.parse()
-      # A class of one of these has a base the file does not declare: the run is of every test.
-      doubtful = ~w(EventStreamTests GitHubUpdatesSetupTests TicketPageTests)
-      read = for {file, _classes} = several <- @several_classes, Path.basename(file) not in doubtful, do: several
-      files = for {file, _classes} <- read, do: "macos/Tests/#{file}.swift"
+      # Some hold a helper whose base another file declares: it is a filter too, never a run of every test.
+      files = for {file, _classes} <- @several_classes, do: "macos/Tests/#{file}.swift"
 
       assert run_tests_step(%{workspace: File.cwd!()}, "tests_changed", files, hd(manifest.toolchains).tests, &swift_passes/1, %{host: :macos}) == :passed
       assert [command] = for({command, _env} <- ran_commands([]), command =~ "--filter", do: command)
 
-      for {file, classes} <- read, own = Path.basename(file), class <- classes do
+      for {file, classes} <- @several_classes, own = Path.basename(file), class <- classes do
         assert command =~ "--filter '^\\w+\\.#{class}/'", class
         if class != own and File.read!("macos/Tests/#{file}.swift") =~ "class #{own}:", do: assert(command =~ "--filter '^\\w+\\.#{own}/'")
       end
 
       assert %{outcome: "passed", test_files: ran} = last_step()
       assert Enum.sort(ran) == Enum.sort(files)
-
-      every = for {file, _classes} <- @several_classes, do: "macos/Tests/#{file}.swift"
-      assert run_tests_step(%{workspace: File.cwd!()}, "tests_changed", every, hd(manifest.toolchains).tests, &swift_passes/1, %{host: :macos}) == :passed
-      refute Enum.any?(ran_commands([]), fn {command, _env} -> command =~ "--filter" end)
-      assert Enum.sort(last_step().test_files) == Enum.sort(every)
     end
 
     test "this repository's manifest: a change to Symphony.app's window tests alone runs no related test, even in the first round", ctx do
