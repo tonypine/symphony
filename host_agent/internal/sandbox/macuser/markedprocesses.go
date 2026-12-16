@@ -57,7 +57,8 @@ func (d *Driver) endMarkedProcesses(user account, mark string, known map[int]str
 			}
 			return uisession.NotChecked{Why: fmt.Sprintf("macOS hides the environment of %s of %s, so whether the pass started it is not known", strings.Join(namedProcesses(hidden), ", "), user.name)}
 		}
-		if !time.Now().Before(deadline) {
+		// Only what was sent KILL outlives it: a list that came late leaves them unasked.
+		if len(found) > 0 && !time.Now().Before(deadline) {
 			return uisession.StillRunning{
 				Programs: slices.Collect(maps.Values(running)),
 				Detail:   fmt.Sprintf("%s of %s still running %s after SIGKILL", strings.Join(namedProcesses(running), ", "), user.name, killedWithin),
@@ -146,15 +147,15 @@ func (d *Driver) hiddenProcesses(user account) map[int]string {
 // program. hidden are those whose environment ps does not show and whose parents do not tell whose they are
 // either: none of them, up to launchd, is a process that shows its own.
 func (d *Driver) markedProcesses(ctx context.Context, user account, mark string, found map[int]string) (marked, hidden map[int]string, err error) {
-	// ps answers 1 when the user runs nothing. -E adds each command's environment after it.
-	out, err := d.run(ctx, d.Tools.Ps, "-Eww", "-U", user.uid, "-o", "pid=,ppid=,stat=,command=")
-	if err != nil && !saysNothingRuns(err) {
-		return nil, nil, fmt.Errorf("listing the processes of %s: %w", user.name, err)
+	// -E adds each command's environment after it.
+	out, err := d.processList(ctx, user, "-Eww", "pid=,ppid=,stat=,command=")
+	if err != nil {
+		return nil, nil, err
 	}
 	// The same without the environments: a process that reads the same in both has its own hidden.
-	plain, err := d.run(ctx, d.Tools.Ps, "-ww", "-U", user.uid, "-o", "pid=,ppid=,stat=,command=")
-	if err != nil && !saysNothingRuns(err) {
-		return nil, nil, fmt.Errorf("listing the processes of %s: %w", user.name, err)
+	plain, err := d.processList(ctx, user, "-ww", "pid=,ppid=,stat=,command=")
+	if err != nil {
+		return nil, nil, err
 	}
 	commands := map[string]string{}
 	for _, line := range strings.Split(string(plain), "\n") {

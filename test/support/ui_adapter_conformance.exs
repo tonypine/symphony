@@ -78,14 +78,17 @@ defmodule SymphonyElixir.UiAdapterConformance do
     folder = System.fetch_env!("UI_ADAPTER_DIRECTORY")
     {:ok, fixture} = Adapter.fixture(folder, System.get_env("UI_ADAPTER_FIXTURE", Adapter.default_fixture()))
     {:ok, capabilities} = Capabilities.load(Adapter.capabilities_path(folder))
-    evidence_directory = Path.join(Application.fetch_env!(:symphony_elixir, :kept_tmp_dir), "ui-conformance-#{adapter}-#{System.pid()}-#{System.unique_integer([:positive])}")
+    # The adapter's temporary folder is the one the suite was started with, as in production: what it makes there
+    # is its own to remove, and what it left is looked for after the suite (adapters/macos-appium/bin/leftovers.mjs).
+    kept_tmp_dir = Application.fetch_env!(:symphony_elixir, :kept_tmp_dir)
+    evidence_directory = Path.join(kept_tmp_dir, "ui-conformance-#{adapter}-#{System.pid()}-#{System.unique_integer([:positive])}")
     # An adapter keeps its own logs only when adapter-logs is there (adapters/README.md).
     File.mkdir_p!(Path.join(evidence_directory, "adapter-logs"))
 
     %{
       adapter: adapter,
       platform: Adapter.platform(adapter),
-      connect: Adapter.connect(folder, evidence_directory),
+      connect: Adapter.connect(folder, evidence_directory, kept_tmp_dir),
       fixture: fixture,
       capabilities: capabilities,
       evidence_directory: evidence_directory

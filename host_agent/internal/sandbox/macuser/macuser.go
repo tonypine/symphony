@@ -503,8 +503,9 @@ func (d *Driver) ownGroup(ctx context.Context, user account) (account, error) {
 // lookup is the user's ids, found false when there is no such user.
 func (d *Driver) lookup(ctx context.Context, name string) (account, bool, error) {
 	uid, err := d.run(ctx, d.Tools.ID, "-u", name)
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
+	// An id that failed any other way, as one ended by ctx, did not say the user is gone.
+	var failed *commandError
+	if errors.As(err, &failed) && strings.Contains(failed.stderr, "no such user") {
 		return account{}, false, nil
 	}
 	if err != nil {
@@ -1361,10 +1362,9 @@ func (d *Driver) killUserProcesses(ctx context.Context, user account, prefix str
 // userProcesses are user's live processes, pid to command, those whose command starts with prefix.
 // One that ended and waits for its parent (a zombie) runs nothing and is left out.
 func (d *Driver) userProcesses(ctx context.Context, user account, prefix string) (map[string]string, error) {
-	// ps answers 1 when the user runs nothing.
-	out, err := d.run(ctx, d.Tools.Ps, "-ww", "-U", user.uid, "-o", "pid=,stat=,command=")
-	if err != nil && !saysNothingRuns(err) {
-		return nil, uisession.NotChecked{Why: fmt.Sprintf("listing the processes of %s: %v", user.name, err)}
+	out, err := d.processList(ctx, user, "-ww", "pid=,stat=,command=")
+	if err != nil {
+		return nil, uisession.NotChecked{Why: err.Error()}
 	}
 	processes := map[string]string{}
 	for _, line := range strings.Split(string(out), "\n") {
@@ -1564,6 +1564,20 @@ func exitCode(err error) int {
 		return exit.ExitCode()
 	}
 	return -1
+}
+
+// processList is ps's list of user's processes, in columns. ps refuses a uid that no account has: a user that
+// is gone runs nothing, as its processes are ended before it is deleted.
+func (d *Driver) processList(ctx context.Context, user account, flags, columns string) ([]byte, error) {
+	out, err := d.run(ctx, d.Tools.Ps, flags, "-U", user.uid, "-o", columns)
+	if err == nil || saysNothingRuns(err) {
+		return out, nil
+	}
+	_, found, lookupErr := d.lookup(ctx, user.name)
+	if lookupErr == nil && !found {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("listing the processes of %s: %w", user.name, errors.Join(err, lookupErr))
 }
 
 // saysNothingRuns: ps answered 1 and nothing more, as it does for a user without processes. It answers 1 for a

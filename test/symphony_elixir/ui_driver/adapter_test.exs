@@ -57,6 +57,22 @@ defmodule SymphonyElixir.UiDriver.AdapterTest do
     for name <- ~w(SYMPHONY_SECRET_KEY_BASE GITHUB_TOKEN LINEAR_API_KEY UI_EVIDENCE_DIR), do: refute(Adapter.kept_environment?(name))
   end
 
+  test "an adapter's temporary folder is Symphony's, or the one it is given", %{folder: folder} do
+    File.mkdir_p!(Path.join(folder, "bin"))
+    File.write!(Adapter.executable(folder), "#!/bin/sh\necho \"$TMPDIR\"\n")
+    File.chmod!(Adapter.executable(folder), 0o755)
+
+    symphonys = {Adapter.connect(folder, folder), System.tmp_dir!()}
+    given = {Adapter.connect(folder, folder, "/kept"), "/kept"}
+
+    for {connect, temporary} <- [symphonys, given] do
+      {:ok, port} = connect.()
+      said = temporary <> "\n"
+      assert_receive {^port, {:data, ^said <> _ended}}, 5_000
+      Port.close(port)
+    end
+  end
+
   test "connecting without an executable fails", %{folder: folder} do
     assert {:error, {:no_executable, path}} = Adapter.connect(folder, folder).()
     assert path == Adapter.executable(folder)

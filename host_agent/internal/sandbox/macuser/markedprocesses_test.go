@@ -21,11 +21,23 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
+// existingUser is a user the fake host has.
+func (f *fixture) existingUser(t *testing.T, name, uid string) account {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(f.state, "users"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.state, "users", name), []byte(uid), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return account{name: name, uid: uid}
+}
+
 // A browser the sandbox user's adapter started detached is ended by its session's mark, with what it started,
 // and nothing else of the user is; one that outlives its KILL is named.
 func TestWhatAnAdapterStartedDetachedIsEndedByItsSessionsMark(t *testing.T) {
 	f := newFixture(t)
-	user := account{name: "symphony-sbx-sy-1", uid: "501"}
+	user := f.existingUser(t, "symphony-sbx-sy-1", "501")
 	listing := filepath.Join(f.state, "ps")
 	list := func(lines ...string) {
 		if err := os.WriteFile(listing, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
@@ -71,7 +83,7 @@ func TestWhatAnAdapterStartedDetachedIsEndedByItsSessionsMark(t *testing.T) {
 // one a process that shows its own started, and macOS's own services are no one's to name.
 func TestAProcessWhoseEnvironmentIsHiddenIsSaidNotChecked(t *testing.T) {
 	f := newFixture(t)
-	user := account{name: "symphony-sbx-sy-1", uid: "501"}
+	user := f.existingUser(t, "symphony-sbx-sy-1", "501")
 	list := func(lines ...string) {
 		if err := os.WriteFile(filepath.Join(f.state, "ps"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -113,7 +125,7 @@ func TestAProcessWhoseEnvironmentIsHiddenIsSaidNotChecked(t *testing.T) {
 // A ps that refuses the call answers 1, as it does when the user runs nothing: no one looked.
 func TestAProcessListThatWasRefusedIsSaidNotChecked(t *testing.T) {
 	f := newFixture(t)
-	user := account{name: "symphony-sbx-sy-1", uid: "501"}
+	user := f.existingUser(t, "symphony-sbx-sy-1", "501")
 	ps := filepath.Join(f.state, "refusing-ps")
 	for script, want := range map[string]string{"exit 1": "", "echo 'illegal option' >&2; exit 1": "illegal option"} {
 		if err := os.WriteFile(ps, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
@@ -127,6 +139,35 @@ func TestAProcessListThatWasRefusedIsSaidNotChecked(t *testing.T) {
 	}
 }
 
+// ps refuses the uid of a user that was deleted: nothing runs as it. A user that could not be looked up was not
+// looked at.
+func TestADeletedUserRunsNothing(t *testing.T) {
+	f := newFixture(t)
+	user := account{name: "symphony-sbx-sy-1", uid: "501"}
+	ps := filepath.Join(f.state, "refusing-ps")
+	if err := os.WriteFile(ps, []byte("#!/bin/sh\necho \"ps: No ruser name or ID matches '501'\" >&2; exit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.driver.Tools.Ps = ps
+	if err := f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.driver.killUserProcesses(context.Background(), user, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	id := filepath.Join(f.state, "killed-id")
+	if err := os.WriteFile(id, []byte("#!/bin/sh\nkill -KILL $$\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.driver.Tools.ID = id
+	for _, err := range []error{f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine", nil), f.driver.killUserProcesses(context.Background(), user, "")} {
+		if !errors.As(err, new(uisession.NotChecked)) || !strings.Contains(err.Error(), "id: signal: killed") {
+			t.Fatalf("%v", err)
+		}
+	}
+}
+
 // This Mac's own ps hides the environment of /bin/sleep, left by a parent that ended: it is named.
 func TestThisMacsHiddenOrphanIsNamed(t *testing.T) {
 	if runtime.GOOS != "darwin" {
@@ -134,7 +175,7 @@ func TestThisMacsHiddenOrphanIsNamed(t *testing.T) {
 	}
 	f := newFixture(t)
 	f.driver.Tools.Ps = "/bin/ps"
-	me := account{name: "me", uid: strconv.Itoa(os.Getuid())}
+	me := f.existingUser(t, "me", strconv.Itoa(os.Getuid()))
 	known := f.driver.hiddenProcesses(me)
 	mark := uisession.SessionMark + "=" + uisession.NewSessionMark()
 	parent := exec.Command("/bin/sh", "-c", "/bin/sleep 60 >/dev/null 2>&1 & echo $!")
@@ -182,7 +223,8 @@ func TestThisMacsProcessListShowsTheMark(t *testing.T) {
 	ended := make(chan struct{})
 	go func() { _ = command.Wait(); close(ended) }()
 	t.Cleanup(func() { _ = command.Process.Kill() })
-	if err := f.driver.endMarkedProcesses(account{name: "me", uid: strconv.Itoa(os.Getuid())}, mark, f.driver.hiddenProcesses(account{name: "me", uid: strconv.Itoa(os.Getuid())})); err != nil {
+	me := f.existingUser(t, "me", strconv.Itoa(os.Getuid()))
+	if err := f.driver.endMarkedProcesses(me, mark, f.driver.hiddenProcesses(me)); err != nil {
 		t.Fatal(err)
 	}
 	select {
