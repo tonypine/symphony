@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
 	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
 )
 
@@ -138,15 +139,38 @@ func (a *Agent) watchTrial(ctx context.Context) {
 }
 
 // handleHostCommand takes one command of a host's stream: agent.update, held while a run is going
-// (Runs.HoldForUpdate), agent.address (MoveAddress), or a run's command (Runs.Handle).
+// (Runs.HoldForUpdate) or a person's command (hostcommand.Runner.HoldForUpdate), agent.address
+// (MoveAddress), host.command (hostcommand.Runner.Start), or a run's command (Runs.Handle).
 func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command) error {
 	switch command.Type {
 	case commandAgentUpdate:
-		return a.Update(ctx, command, a.runs.HoldForUpdate, a.runs.ReleaseUpdateHold)
+		return a.Update(ctx, command, a.holdForUpdate, a.releaseUpdateHold)
 	case commandAgentAddress:
 		return a.MoveAddress(command)
+	case hostcommand.Type:
+		if !hostcommand.Supported {
+			return commands.Decline("only a Linux host takes a person's commands from Symphony")
+		}
+		return a.hostCommands.Start(ctx, command)
 	}
 	return a.runs.Handle(ctx, command)
+}
+
+// holdForUpdate holds the host's work for the update: its runs and the commands a person gives it.
+func (a *Agent) holdForUpdate(ctx context.Context) error {
+	if err := a.hostCommands.HoldForUpdate(); err != nil {
+		return err
+	}
+	if err := a.runs.HoldForUpdate(ctx); err != nil {
+		a.hostCommands.ReleaseUpdateHold()
+		return err
+	}
+	return nil
+}
+
+func (a *Agent) releaseUpdateHold() {
+	a.hostCommands.ReleaseUpdateHold()
+	a.runs.ReleaseUpdateHold()
 }
 
 // holdMachineForUpdate takes the host VM's change lock for the update, declined while a change of

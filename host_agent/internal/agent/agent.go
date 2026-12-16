@@ -23,6 +23,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
@@ -92,10 +93,12 @@ type Agent struct {
 	hostID        string
 	commandStream *commands.Stream
 	runs          *Runs
-	applier       apply.Applier
-	lastManifest  string
-	machine       machineState
-	heartbeat     heartbeat
+	// hostCommands runs the commands a person gives the host (symphony host ssh).
+	hostCommands hostcommand.Runner
+	applier      apply.Applier
+	lastManifest string
+	machine      machineState
+	heartbeat    heartbeat
 	// reportNow asks the heartbeat to report at once (askReport).
 	reportNow chan struct{}
 	// claudeCode fetches the Claude Code Symphony pins ahead of the host's runs.
@@ -139,6 +142,8 @@ func (a *Agent) Run(ctx context.Context) error {
 		defer stream.Done()
 		_ = a.commandStream.Run(ctx, func(command commands.Command) error { return a.handleHostCommand(ctx, command) })
 	}()
+	// Once the stream stopped, the commands a person gave the host are ended with the agent.
+	defer a.hostCommands.Wait()
 	defer stream.Wait()
 	var beating sync.WaitGroup
 	beating.Add(1)
@@ -222,6 +227,9 @@ func (a *Agent) Start(ctx context.Context) error {
 		PullCredential: a.client.ImagePullCredential, PullRefused: a.client.RefuseImagePullCredential, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log,
 		PinnedClaudeCode: a.claudeCode.Folder, Changed: a.askReport,
 	}
+	a.hostCommands.Symphony, a.hostCommands.Log = a.client, a.Log
+	a.hostCommands.Scopes = hostcommand.SystemdScopes(filepath.Join(a.StateDir, "host-commands"))
+	a.hostCommands.Scopes.EndLeftovers(ctx, a.Log)
 	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
 	a.Log.Printf("host %s, channel %s", enrolled.HostID, url)
 	return nil
@@ -504,11 +512,12 @@ func (a *Agent) reportImages(ctx context.Context, capacity *manifest.Capacity) {
 }
 
 // putBuild adds to report the agent's build: its program's SHA-256 and its architecture, when the
-// agent read its program at start.
+// agent read its program at start, and whether this build runs a person's commands on the host.
 func (a *Agent) putBuild(report *manifest.Report) {
 	if a.Digest != "" {
 		report.AgentDigest, report.AgentArch = a.Digest, selfupdate.Arch()
 	}
+	report.HostCommands = hostcommand.Supported
 }
 
 func readText(path string) (string, error) {

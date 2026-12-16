@@ -56,6 +56,9 @@ type Report struct {
 	// OperatorAccess is how a person's SSH session reaches the host (symphony host ssh); only a macOS
 	// host sends it.
 	OperatorAccess *OperatorAccess `json:"operator_access,omitempty"`
+	// HostCommands says the agent runs a person's commands on the host (symphony host ssh); only a
+	// Linux host's sends it, and an agent from before it sends none.
+	HostCommands bool `json:"host_commands,omitempty"`
 	// Runs are the runs the host started, one per sandbox (its latest), each saying whether its
 	// runner is gone. Symphony ends a run whose runner is gone, and a run of the host it does not
 	// list, as lost. Only a host with a sandbox driver sends it; an agent before it sends none, and
