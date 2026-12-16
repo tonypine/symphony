@@ -83,6 +83,9 @@ on a 12-core Mac; more than 8 parts is no faster there). It also makes a fix qui
   unsteady and does not fail the run; one that fails twice does, and runs first next time.
 - A part that stopped at its 10 failures, or in which a `setup_all` failed, left tests that never
   ran. The run then fails and names the part, also when every failed test passes alone.
+- When it fails it prints each failure as ExUnit does, a part that ended without its tests (a compile
+  error) as one more at the file that stopped it, the test files that ran whole and one summary line of
+  all the parts: `run_tests` and the step list read it as they read `mix test`.
 - It prints the failures and one summary line; each part's whole output is in
   `_build/test/parts/part-<n>.log`.
 

@@ -453,7 +453,7 @@ defmodule SymphonyElixir.TestRunnerTest do
     # Runs `files` (or only some tests of one, `{file, names}`) of a runner whose command ends as `ends` says:
     # what it prints and its status, after it wrote the files of `reports` (a function of the report path).
     defp ended(ctx, tool, run, files, {output, status}, reports \\ fn _report -> [] end) do
-      entry = %{"name" => tool, "tool" => tool, "run" => run, "test_files" => Enum.map(List.wrap(files), &file_of/1) ++ ["**/*_shared*"], "source" => "s"}
+      entry = %{"name" => tool, "tool" => tool, "run" => run, "test_files" => Enum.map(List.wrap(files), &file_of/1) ++ ["test/app_test.exs"], "source" => "s"}
       toolchain = toolchain(tests: [entry])
 
       runner = fn command, dir, _env, _timeout_ms ->
@@ -501,6 +501,14 @@ defmodule SymphonyElixir.TestRunnerTest do
         assert error.reason == "the command ended with exit status #{status}, and its results do not show that it reached test/a_test.exs"
         assert %{ended: :no_result, exit_status: ^status, lines: [_ | _]} = error
       end
+    end
+
+    test "a failure of a test file the command was not given is that file's, beside the given ones", ctx do
+      output = "ran: every test file\n" <> @ex_unit_output
+      run = fn files, output -> ended(ctx, "exunit", "mix cover.changed {files}", files, {output, 1}) end
+      # Its globs take every file the test writes.
+      assert %{ran: ["test/a_test.exs", "test/app_test.exs"], failed_files: ["test/app_test.exs"], files_without_result: []} = run.(["test/a_test.exs"], output)
+      assert %{failed_files: ["test/a_test.exs"]} = run.(["test/a_test.exs"], String.replace(output, "test/app_test.exs:3", "lib/app.ex:3"))
     end
 
     test "unittest: by its one `Ran` line, unless it stops at the first failure", ctx do

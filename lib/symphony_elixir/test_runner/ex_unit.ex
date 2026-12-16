@@ -11,7 +11,8 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
   failure. Elixir 1.19 leaves the excluded out of the tests and prints them apart (`3 tests,
   0 failures, 1 skipped (2 excluded)`).
 
-  `mix cover.changed` names the tests that were skipped or excluded (`not_run_line/1`), which
+  `mix cover.changed` runs several `mix test` and prints one such text of them all, with the test files
+  that ran whole when it failed (`ran_lines/1`), and names the tests that were skipped or excluded (`not_run_line/1`), which
   ExUnit's own text does not.
   """
 
@@ -24,6 +25,7 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
   @failure_header ~r/^ {2}\d+\) (.+)$/
   @location ~r/^\s+(\S+:\d+)\s*$/
   @summary ~r/^(?:\d+ \w+, )*\d+ failures?(?:, \d+ \w+)*(?: \(\d+ excluded\))?$/
+  @every_file "every test file"
   @finished ~r/^Finished in (\d+(?:\.\d+)?) seconds?/
 
   @impl true
@@ -40,19 +42,40 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
     end
   end
 
-  # ExUnit prints its summary once every file ran, and then ends with status 2 when a test failed; a run
-  # whose tests all passed ends with another when what follows them failed (a coverage check). More than
-  # one summary is more than one run, of which another may have crashed.
+  # `mix cover.changed` names the files that ran whole. ExUnit prints its summary once every file ran, and then
+  # ends with status 2 when a test failed; a run whose tests all passed ends with another when what follows them
+  # failed (a coverage check). More than one summary is more than one run, of which another may have crashed.
+  # A summary that counts more failures than are printed leaves one whose file is not known.
   @impl true
-  def reached(%{output: output, exit_status: status}, _file) do
-    lines = output |> String.replace(@ansi, "") |> String.split(["\r\n", "\n"]) |> Enum.map(&String.trim/1)
+  def reached(%{output: output, exit_status: status}, file) do
+    lines = output |> String.replace(@ansi, "") |> String.split(["\r\n", "\n"])
+    named = for "ran: " <> ran <- lines, do: ran
+
+    cond do
+      not all_printed?(lines) -> %{file?: false, tests: []}
+      named != [] -> if @every_file in named, do: :all, else: %{file?: file in named, tests: []}
+      ended_whole?(lines, status) -> :all
+      true -> %{file?: false, tests: []}
+    end
+  end
+
+  defp ended_whole?(lines, status) do
     passed? = match?(%{failed: 0}, counts(lines))
 
-    if Enum.count(lines, &Regex.match?(@summary, &1)) == 1 and (status == 2 or (passed? and status < 128)) and
-         not String.contains?(output, "--max-failures reached"),
-       do: :all,
-       else: %{file?: false, tests: []}
+    Enum.count(lines, &Regex.match?(@summary, String.trim(&1))) == 1 and (status == 2 or (passed? and status < 128)) and
+      not Enum.any?(lines, &String.contains?(&1, "--max-failures reached"))
   end
+
+  # The tests a failed `setup_all` made invalid are printed as one failure.
+  defp all_printed?(lines) do
+    numbers = lines |> summary_line() |> Kernel.||("") |> summary_numbers()
+    Map.get(numbers, :invalid, 0) > 0 or Map.get(numbers, :failures, 0) <= length(failures(lines))
+  end
+
+  @doc "The lines that say which test files a run that failed ran whole, as `reached/2` reads them: `:all`, or their names."
+  @spec ran_lines(:all | [String.t()]) :: [String.t()]
+  def ran_lines(:all), do: ran_lines([@every_file])
+  def ran_lines(files), do: Enum.map(files, &"ran: #{&1}")
 
   @impl true
   def tests_in(file, source) do
@@ -110,11 +133,13 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
   # The last summary line, as ExUnit counts it: every test (`tests`, `doctests`, `properties`)
   # passed unless it failed, was invalid, skipped or excluded.
   defp counts(lines) do
-    case lines |> Enum.map(&String.trim/1) |> Enum.filter(&Regex.match?(@summary, &1)) |> List.last() do
+    case summary_line(lines) do
       nil -> if "There are no tests to run" in lines, do: %{passed: 0, failed: 0, skipped: 0, excluded: 0}
       line -> line |> summary_numbers() |> counts_from_summary(String.contains?(line, "("))
     end
   end
+
+  defp summary_line(lines), do: lines |> Enum.map(&String.trim/1) |> Enum.filter(&Regex.match?(@summary, &1)) |> List.last()
 
   defp summary_numbers(line) do
     for [number, word] <- Regex.scan(~r/(\d+) (\w+)/, line, capture: :all_but_first), reduce: %{} do
@@ -172,7 +197,14 @@ defmodule SymphonyElixir.TestRunner.ExUnit do
     body = Enum.drop_while(body, &(String.trim(&1) == ""))
     {location, body} = split_location(body)
 
-    %{test: test, location: location, lines: reason_lines(body)}
+    %{test: test, location: location || stack_location(body), lines: reason_lines(body)}
+  end
+
+  # A failed `setup_all` names its module alone: its file is the stack's.
+  defp stack_location(body) do
+    Enum.find_value(body, fn line ->
+      with [place] <- Regex.run(~r/^\s+(test\/\S+_test\.exs:\d+): /, line, capture: :all_but_first), do: place
+    end)
   end
 
   defp split_location([first | rest] = body) do

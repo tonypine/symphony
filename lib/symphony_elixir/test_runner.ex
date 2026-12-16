@@ -92,7 +92,8 @@ defmodule SymphonyElixir.TestRunner do
 
   @typedoc """
   What a run says, merged over its commands: the counts (nil when none reached results), the
-  failures, the duration in milliseconds, the test files the commands that ended were given (`ran`),
+  failures, the duration in milliseconds, the test files the commands that ended were given, and any other a
+  failure is in (`ran`),
   the ones among them that failed (`failed_files`: a failure's own file, or every file of its command
   when the results do not say which) and the ones whose command failed as a whole (`broken`, all in
   `failed_files`), the files of the commands that gave no result and the ones a command that did not pass is
@@ -316,6 +317,20 @@ defmodule SymphonyElixir.TestRunner do
       [only] -> only
       _none_or_unsure -> nil
     end
+  end
+
+  # The test file a failure names that the command was not given: a command may run more than it is asked to
+  # (`mix cover.changed` runs the tests of every change). It is that file's, and no other's.
+  defp other_file(_failure, %{tests: []}, _finished), do: nil
+  defp other_file(%{location: nil}, _command, _finished), do: nil
+
+  defp other_file(%{location: location} = failure, command, finished) do
+    path = location |> String.split(":") |> hd()
+    file = finished.project_dir |> Path.join(path) |> Path.relative_to(finished.workspace)
+
+    if String.contains?(path, "/") and places(failure, command.tests) == [] and matches?(file, command.entry["test_files"]) and
+         File.regular?(Path.join(finished.workspace, file)),
+       do: file
   end
 
   # The files of `command` its failures are of: the one a failure's `file:line` or its test's name
@@ -547,8 +562,17 @@ defmodule SymphonyElixir.TestRunner do
         elapsed_ms = System.monotonic_time(:millisecond) - started_ms
         finished = Map.merge(setup, %{runner: command.name, command: command_line, started_at: started_at})
         outcome = command_outcome(result, command, finished, elapsed_ms, Keyword.get(opts, :timeout_ms, @timeout_ms))
-        failed = failed_files(outcome_failures(outcome), command, toolchain, workspace)
-        outcome = %{outcome | failed_files: failed ++ outcome.broken, tests_run: tests_run(outcome, command.adapter, finished)}
+        {of_others, failures} = outcome |> outcome_failures() |> Enum.split_with(&other_file(&1, command, finished))
+        others = of_others |> Enum.map(&other_file(&1, command, finished)) |> Enum.uniq()
+        failed = failed_files(failures, command, toolchain, workspace) ++ others
+
+        outcome = %{
+          outcome
+          | ran: outcome.ran ++ others,
+            failed_files: failed ++ outcome.broken,
+            tests_run: tests_run(outcome, command.adapter, finished)
+        }
+
         not_reached(outcome, result, command, finished, toolchain)
       else
         {:error, reason} -> unrun(command, reason, "")

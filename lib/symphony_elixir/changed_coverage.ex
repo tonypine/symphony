@@ -25,6 +25,11 @@ defmodule SymphonyElixir.ChangedCoverage do
     never ran: the run fails and names the part, and no test is run again alone.
   - A run that passes ends with one summary of all its parts, as ExUnit prints it, after the names
     of the tests it skipped or excluded; with nothing to run it says `0 tests, 0 failures`.
+  - A run that fails prints each failure as ExUnit does, then which test files ran whole
+    (`SymphonyElixir.TestRunner.ExUnit.ran_lines/1`), the tests skipped or excluded and the same one
+    summary, so ExUnit's reader gets the failed tests and knows which other files passed. A part that
+    ended without its tests (a compile error) is one failure, at the file that stopped it, and none of
+    its files ran. The counts are the last word of each test: one that passed alone passed.
   - With no module to check (a change to test files only, or to ignored modules), the changed test
     files and the tests of the changed `lib/` files still run, without coverage.
   - With `:all`, the one pass runs every test file of the suite, not only the ones picked for the
@@ -43,21 +48,23 @@ defmodule SymphonyElixir.ChangedCoverage do
   @max_parts 8
   # More failures than this are not load: they are printed, not run again alone.
   @max_failed_alone 30
-  @failure_lines 400
+  @failure_lines 40
   # What a module's coverage needs when the tests that run its lines don't name it: a lasting map,
   # which a coding run's step list reads too, never a one-off argument.
   @covering_hint "map the lib/ file to those test files in mix.exs `cover_changed` `covering_tests` " <>
                    "(they then run whenever the file changes; `mix cover.changed <test files>` checks it once by hand)"
   @tail_lines 60
+  @numbered ~r/^ {2,}\d+\) (?:test |.+: failure on setup_all callback)/
 
   @type git_runner :: ([String.t()] -> {:ok, String.t()} | {:error, String.t()})
   @type line_results :: [{{module(), non_neg_integer()}, {non_neg_integer(), non_neg_integer()}}]
-  @typedoc "One `mix test` process: its name, exit status, whole output and the lines that name the tests it did not run."
+  @typedoc "One `mix test` process: its name, exit status, whole output, the lines that name the tests it did not run and the test files it was given."
   @type part_result :: %{
           required(:name) => String.t(),
           required(:status) => non_neg_integer(),
           required(:output) => String.t(),
-          optional(:not_run) => [String.t()]
+          optional(:not_run) => [String.t()],
+          optional(:files) => [String.t()]
         }
   @type deps :: %{
           git: git_runner(),
@@ -142,9 +149,11 @@ defmodule SymphonyElixir.ChangedCoverage do
       parts = tests |> parts(deps.weights.(), part_opts(opts)) |> Enum.with_index(1) |> Enum.map(fn {files, index} -> {"part-#{index}", files} end)
       coverage = if modules == [], do: "no coverage", else: "coverage of #{length(modules)} module(s)"
       deps.info.(running(tests, length(parts), coverage, all?(opts)))
-      parts |> deps.run_parts.(modules) |> ran(modules, deps)
+      parts |> deps.run_parts.(modules) |> with_files(parts) |> ran(modules, deps)
     end
   end
+
+  defp with_files(results, parts), do: Enum.map(results, &Map.put(&1, :files, Map.get(Map.new(parts), &1.name, [])))
 
   defp all?(opts), do: Keyword.get(opts, :all, false)
 
@@ -167,30 +176,36 @@ defmodule SymphonyElixir.ChangedCoverage do
         {:ok, names}
 
       failed ->
-        with {:ok, retry} <- failed_alone(failed, modules, deps) do
+        with {:ok, retry} <- failed_alone(failed, results, modules, deps) do
           deps.info.("#{tests} tests ran in #{length(results)} part(s)\n" <> summary(results))
           {:ok, names ++ [retry]}
         end
     end
   end
 
-  # What a passing run ran, over its parts: the tests it skipped or excluded, then one summary line
-  # as ExUnit prints it, on a line of its own. The step runner's ExUnit reader counts the tests from
+  # What a run ran, over its parts (with a test and a failure for each of the `crashed` ones): the tests it
+  # skipped or excluded, then one summary line as ExUnit prints it, on a line of its own. ExUnit's reader of
+  # the step runner counts the tests from
   # it, and without it reads a green run as one that did not run. A test that failed beside the
   # others and passed alone passed.
-  defp summary(results) do
+  defp summary(results, crashed \\ 0, failed \\ 0, invalid \\ 0) do
     counts = for %{output: output} <- results, {%{} = counts, _failures, _duration} <- [ExUnit.parse(output)], do: counts
     total = fn kinds -> counts |> Enum.flat_map(&Map.values(Map.take(&1, kinds))) |> Enum.sum() end
     skipped = if total.([:skipped]) > 0, do: ", #{total.([:skipped])} skipped", else: ""
     excluded = if total.([:excluded]) > 0, do: " (#{total.([:excluded])} excluded)", else: ""
-    line = "#{total.([:passed, :failed, :skipped])} tests, 0 failures#{skipped}#{excluded}"
+    invalid = if invalid > 0, do: ", #{invalid} invalid", else: ""
+    tests = total.([:passed, :failed, :skipped]) + crashed
+    line = "#{counted(tests, "test")}, #{counted(failed, "failure")}#{invalid}#{skipped}#{excluded}"
 
     Enum.join(Enum.flat_map(results, &Map.get(&1, :not_run, [])) ++ [line], "\n")
   end
 
+  defp counted(1, word), do: "1 #{word}"
+  defp counted(number, word), do: "#{number} #{word}s"
+
   # The tests of this run that failed last time go first, alone: a fix is checked in seconds.
   defp failed_first(tests, deps) do
-    case Enum.filter(deps.failed_tests.(), &(String.replace(&1, ~r/:\d+$/, "") in tests)) do
+    case Enum.filter(deps.failed_tests.(), &(file_of_spec(&1) in tests)) do
       [] ->
         :ok
 
@@ -203,16 +218,21 @@ defmodule SymphonyElixir.ChangedCoverage do
           :ok
         else
           still = failures_or(result.output, specs)
-          deps.info.(failure_text(result.output))
+          deps.info.("failed again:\n" <> failure_text(result.output))
+          # Some tests of their files ran, so no file ran whole; the others were left out by this run, not by a tag.
+          picked = %{result | output: String.replace(result.output, ~r/ \(\d+ excluded\)$/m, "")} |> Map.put(:not_run, [])
+          [picked] |> with_files([{"failed-first", specs |> Enum.map(&file_of_spec/1) |> Enum.uniq()}]) |> failed_result([]) |> deps.info.()
           deps.save_failed.(still)
           {:error, "#{length(still)} of the #{length(specs)} test(s) that failed last time still fail: #{Enum.join(still, ", ")}. The other tests did not run"}
         end
     end
   end
 
+  defp file_of_spec(spec), do: String.replace(spec, ~r/:\d+$/, "")
+
   # A test that measures time can fail while every core is busy. The failed tests run once more,
   # alone, with coverage, when running them again is running everything that did not pass.
-  defp failed_alone(failed, modules, deps) do
+  defp failed_alone(failed, results, modules, deps) do
     specs = failed |> Enum.flat_map(&failures(&1.output)) |> Enum.uniq() |> Enum.sort()
 
     if Enum.all?(failed, &only_named_failures?(&1.output)) and length(specs) <= @max_failed_alone do
@@ -223,15 +243,19 @@ defmodule SymphonyElixir.ChangedCoverage do
         deps.info.("#{length(specs)} test(s) failed beside the others and passed alone:\n" <> Enum.map_join(specs, "\n", &"  #{&1}"))
         {:ok, retry.name}
       else
-        fail([%{retry | name: "failed again, alone"}], failures_or(retry.output, specs), deps)
+        again = failures_or(retry.output, specs)
+        # Alone it may end without its tests: what failed then is what failed beside the others.
+        retried = [%{retry | name: "failed again, alone"} | if(failures(retry.output) == [], do: failed, else: [])]
+        fail(retried, again, retried_result(results, length(again)), deps)
       end
     else
-      fail(failed, specs, deps)
+      fail(failed, specs, failed_result(results, whole_files(results)), deps)
     end
   end
 
-  defp fail(failed, specs, deps) do
+  defp fail(failed, specs, result, deps) do
     Enum.each(failed, &deps.info.("#{&1.name}:\n" <> failure_text(&1.output)))
+    deps.info.(result)
     deps.save_failed.(specs)
     unrun = Enum.flat_map(failed, &stopped_early/1)
 
@@ -244,6 +268,52 @@ defmodule SymphonyElixir.ChangedCoverage do
   end
 
   defp failing(specs), do: "#{length(specs)} test(s) fail: #{Enum.join(specs, ", ")}. Fix the failing tests first; they run first next time"
+
+  # What the run came to as ExUnit's reader takes it, after the failures: a failure for each part that ended
+  # without its tests, the test files that ran whole, the tests not run and one summary line.
+  defp failed_result(results, whole) do
+    {ended, crashed} = Enum.split_with(results, &ended?/1)
+    raw = for %{output: output} <- ended, do: counts(output)
+    failed = raw |> Enum.map(&elem(&1, 1)) |> Enum.sum()
+    invalid = raw |> Enum.map(&elem(&1, 2)) |> Enum.sum()
+
+    blocks = crashed |> Enum.with_index(1) |> Enum.map(fn {part, number} -> crash_block(part, number) end)
+    all? = whole != [] and Enum.all?(results, &(&1.files -- whole == []))
+    ran = ExUnit.ran_lines(if(all?, do: :all, else: whole))
+    Enum.join(["the result" | blocks ++ ran] ++ [summary(ended, length(crashed), failed + length(crashed), invalid)], "\n")
+  end
+
+  # Each test that failed beside the others ran again: the ones that failed again are the ones that failed.
+  defp retried_result(results, failed), do: Enum.join(["the result" | ExUnit.ran_lines(:all)] ++ [summary(results, 0, failed, 0)], "\n")
+
+  # A part that got to the end of its tests; ExUnit ends with 2 when one failed.
+  defp ended?(%{status: status, output: output}), do: status in [0, 2] and counts(output) != nil
+
+  defp whole_files(results), do: for(%{output: output, files: files} = part <- results, ended?(part), not String.contains?(output, "--max-failures reached"), file <- files, do: file)
+
+  defp crash_block(%{name: name, status: status, output: output, files: files}, number) do
+    lines = output |> String.split("\n") |> Enum.map(&String.trim/1)
+    said = Enum.filter(lines, &Regex.match?(~r/^(?:error:|\*\* \()/, &1))
+    why = if said == [], do: lines |> Enum.reject(&(&1 == "")) |> Enum.take(-5), else: Enum.take(said, 5)
+    place = for location <- List.wrap(crash_location(output, files)), do: "     " <> location
+
+    Enum.join(
+      ["  #{number}) #{name} ended with exit status #{status} before its tests: none of its #{length(files)} test file(s) ran"] ++ place ++ Enum.map(why, &("     " <> &1)) ++ [""],
+      "\n"
+    )
+  end
+
+  # Where the test file that stopped its part did: the one the last error names, at the line it or the
+  # compiler's message gives. Nil when it names none of the part's files.
+  defp crash_location(output, files) do
+    error = output |> String.split(~r/^(?=== Compilation error|\*\* \()/m) |> Enum.drop(1) |> Enum.join()
+
+    with file when file != nil <- files |> Enum.filter(&String.contains?(error, &1)) |> Enum.min_by(&(error |> String.split(&1) |> hd() |> byte_size()), fn -> nil end) do
+      message = output |> String.split(~r/^\s*error:/m, parts: 2) |> Enum.at(1, "")
+      line = Enum.find_value([error, message], "1", &with([_place, line] <- Regex.run(~r/#{Regex.escape(file)}:(\d+)/, &1), do: line))
+      "#{file}:#{line}"
+    end
+  end
 
   # What a part that left tests unrun says of itself: it stopped at `--max-failures`, or a
   # `setup_all` failed and ExUnit counted its tests as invalid.
@@ -298,7 +368,7 @@ defmodule SymphonyElixir.ChangedCoverage do
 
   @doc """
   The failures of a `mix test` output as ExUnit printed them, without the lines before the first
-  one or the progress dots (at most #{@failure_lines} lines); the last #{@tail_lines} lines of an
+  one or the progress dots (at most #{@failure_lines} lines of each); the last #{@tail_lines} lines of an
   output with no numbered failure (a compile error, a crash).
   """
   @spec failure_text(String.t()) :: String.t()
@@ -307,15 +377,18 @@ defmodule SymphonyElixir.ChangedCoverage do
 
     numbered =
       lines
-      |> Enum.drop_while(&(not Regex.match?(~r/^ +\d+\) test /, &1)))
+      |> Enum.drop_while(&(not Regex.match?(@numbered, &1)))
       |> Enum.take_while(&(not String.starts_with?(&1, "Finished in ")))
       |> Enum.reject(&Regex.match?(~r/^[.*]+$/, &1))
 
     case numbered do
       [] -> lines |> Enum.take(-@tail_lines) |> Enum.join("\n") |> String.trim()
-      numbered -> numbered |> Enum.take(@failure_lines) |> Enum.join("\n") |> String.trim_trailing()
+      numbered -> numbered |> Enum.chunk_while([], &by_failure/2, &{:cont, Enum.reverse(&1), []}) |> Enum.flat_map(&Enum.take(&1, @failure_lines)) |> Enum.join("\n") |> String.trim_trailing()
     end
   end
+
+  defp by_failure(line, []), do: {:cont, [line]}
+  defp by_failure(line, block), do: if(Regex.match?(@numbered, line), do: {:cont, Enum.reverse(block), [line]}, else: {:cont, [line | block]})
 
   @doc """
   The number of tests a `mix test` output says ran (`12 tests, 0 failures`), 0 when it says none.
