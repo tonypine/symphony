@@ -244,10 +244,58 @@ defmodule SymphonyElixir.UiAdapters.QaPassTest do
       end
     end
 
+    # What the whole pass did not show: a ticket page with its chips, and the menu bar item's own menu.
+    def shows_the_rest(pass) do
+      settings = %{"environment" => "fixture", "api_fixtures" => "ticket-page", "appearance" => "light", "ticket" => "TP-1244"}
+      opened = call(pass, "ui_start_app", %{"product" => "mac-app", "window" => "minimum", "settings" => settings})
+
+      ticket =
+        both(pass, "ticket-with-chips", fn ->
+          [wait(pass, %{"test_id" => "breadcrumb"}), names(pass, "ticket-with-chips")]
+        end)
+
+      menu = both(pass, "status-item-menu", "screen", fn -> [open_status_menu(pass)] end)
+      call(pass, "ui_key", %{"key" => "Escape"})
+
+      anew =
+        for mode <- ["dark", "light"] do
+          asked = call(pass, "ui_appearance", %{"mode" => mode})
+          results = [asked, open_status_menu(pass), look(pass, "status-item-menu-opened-in-#{mode}", "screen")]
+          call(pass, "ui_key", %{"key" => "Escape"})
+          results
+        end
+
+      [judged([opened], "the app opens"), ticket, menu, judged(List.flatten(anew), "the menu opened after a switch")]
+    end
+
+    # The item furthest right: the app's menus are at the menu bar's left.
+    defp open_status_menu(pass) do
+      with {:ok, %{"items" => items}} <- call(pass, "ui_menu_bar", %{}) do
+        say("menu bar: #{inspect(for item <- items, do: {item["name"], round(item["frame"]["x"])})}")
+        item = Enum.max_by(items, & &1["frame"]["x"])
+        click(pass, %{"handle" => item["handle"]})
+      end
+    end
+
     def processes do
       {list, _status} = System.cmd("pgrep", ["-lx", "SymphonyBar|SymphonyGallery"])
       "processes: " <> (list |> String.split("\n", trim: true) |> Enum.join(", "))
     end
+  end
+
+  @tag :the_rest
+  test "what the whole pass did not show" do
+    adapter = UiAdapterConformance.context_from_environment()
+    workspace = File.cwd!()
+    before = appearance()
+    evidence = System.get_env("QA_PASS_DRY", adapter.evidence_directory)
+    {:ok, pass} = UiSessions.start_link(sessions(manifest(workspace), workspace, evidence, adapter.connect))
+    answers = ScriptedAgent.shows_the_rest(pass)
+    for answer <- answers, do: say("the rest: #{inspect(answer, printable_limit: 900)}")
+    closed = UiSessions.close(pass)
+    say("closed: faults #{inspect(closed.faults)}; #{ScriptedAgent.processes()}; the Mac is #{appearance()}, was #{before}")
+    assert appearance() == before
+    assert Enum.all?(answers, &(&1.status == "pass"))
   end
 
   test "a whole pass" do

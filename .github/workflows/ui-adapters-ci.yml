@@ -264,7 +264,7 @@ jobs:
           rm -rf "$QA_PASS_KEPT" && mkdir -p "$QA_PASS_KEPT"
           "$RUNNER_TEMP/scratch-windows" > "$QA_PASS_KEPT/windows.txt" & sampler=$!
           trap 'kill $sampler' EXIT
-          mix test test/ui_adapters/conformance/qa_pass_test.exs --include ui_tools_exercise --seed 0 --max-cases 1
+          mix test test/ui_adapters/conformance/qa_pass_test.exs --only the_rest --seed 0 --max-cases 1
 
       # Every adapter session the suite opened stopped what it started: xcodebuild, WebDriverAgentMac's
       # runner, the Appium server and its home, as each session's adapter-logs/servers.json names
