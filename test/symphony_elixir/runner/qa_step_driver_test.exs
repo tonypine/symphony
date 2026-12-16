@@ -419,6 +419,9 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       refute_received {:ui, :head, false, "check_places", _arguments}
 
       broken = driver(ctx, %{}, command: fn "git", _arguments, _directory -> {"fatal: no base\n", 128} end)
+      # A driver told of no places reaches none.
+      assert QaStepDriver.call_tool(driver(ctx, %{}, command: git), "qa_check_places", %{}) == {:ok, %{"checked" => []}}
+
       assert {:error, {:qa_tool, "qa_places_failed", detail}} = QaStepDriver.call_tool(broken, "qa_check_places", %{})
       assert detail =~ "what the change reaches could not be read (git merge-base): fatal: no base"
     end

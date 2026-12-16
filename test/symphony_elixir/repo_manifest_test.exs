@@ -182,6 +182,22 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert {:error, {:invalid, _problems}} = RepoManifest.parse(v6([@mac <> ", ui: {launch_settings: {page: {description: Where, directory: d}}}}"]))
     end
 
+    test "an app's places are refused at load when one names what is not there" do
+      client = fn places ->
+        RepoManifest.parse("""
+        version: 7
+        status: empty
+        parts:
+          - {id: app, kind: client, platforms: [web], paths: [app], delivery: none, source: Makefile, ui: {web: {places: #{places}}}}
+        """)
+      end
+
+      assert {:ok, %RepoManifest{products: [%Product{ui: ui}]}} = client.("{home: {description: Home, open: {url: /}, proof: {test_id: home}}}")
+      assert Map.keys(ui.places) == ["home"]
+      assert {:error, {:invalid, [problem]}} = client.("{sheet: {description: A sheet, over: home, open: {url: /sheet}, proof: {test_id: sheet}}}")
+      assert problem =~ "#/parts/0/ui/web/places/sheet" and problem =~ "home"
+    end
+
     test "an app's window sizes are read by name, in px, for an app with a window alone" do
       client = fn platform, sizes ->
         RepoManifest.parse("""

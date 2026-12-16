@@ -272,6 +272,11 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert %{"success" => true} = UiSessions.call_tool(pass, "ui_look", %{"target" => "window"})
     assert_received {:evidence, [%{kind: :picture}, %{kind: :tree}]}
 
+    # Symphony's check of the places hands no picture over.
+    assert %{"success" => true, "output" => checked} = UiSessions.check_places(pass, %{"product" => web_app().name, "places" => []})
+    assert Jason.decode!(checked) == %{"checked" => []}
+    refute_received {:evidence, _evidence}
+
     send(pass, :unrelated)
     GenServer.stop(pass)
     assert fake |> FakeAdapter.calls() |> List.last() |> elem(0) == "stop"

@@ -115,6 +115,13 @@ defmodule SymphonyElixir.RemoteRuns.RepoCloneTest do
     git!(own, ["fetch", "-q", "origin"])
     assert %SymphonyElixir.RepoManifest{version: 7} = SymphonyElixir.RepoManifest.read_at_base("own")
 
+    # The folders a check's fixture is looked for in, by name.
+    commit.(%{"fixtures/busy/a.json" => "{}", "fixtures/quiet/a.json" => "{}", "fixtures/notes.txt" => "x"})
+    git!(own, ["fetch", "-q", "origin"])
+    assert SymphonyElixir.RepoManifest.folders_at_base("own", "fixtures") == ["busy", "quiet"]
+    assert SymphonyElixir.RepoManifest.folders_at_base("other", "fixtures") == nil
+    assert SymphonyElixir.RepoManifest.folders_at_base(nil, "fixtures") == nil
+
     # A base the fetch cannot bring either is unreadable.
     git!(own, ["remote", "set-url", "origin", Path.join(root, "gone")])
     git!(own, ["update-ref", "-d", "refs/remotes/origin/main"])

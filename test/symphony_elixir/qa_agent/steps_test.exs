@@ -1884,16 +1884,15 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       refute turns["design_check"] =~ "PID 5001 "
     end
 
-    # Where step 1 of a pass starts, as its plan's check names it; the app declares the places it names.
-    defp placed_pass(ctx, opened, numbers \\ [1]) do
+    # Where one step of a pass starts, as its plan's check names it; the app declares the places it names.
+    defp placed_pass(ctx, opened, numbers \\ [1], placed \\ 1) do
       tools = Application.get_env(:symphony_elixir, @tools)
       Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_open_place", opened))
       File.mkdir_p!(Path.join(ctx.worktree, "macos/Tests/Fixtures/director-app"))
       setting = %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app", place: %{name: "ticket", params: %{"id" => "SHOP-410"}}, window: %{width: 1440, height: 900}, appearance: "dark"}
       document = %{"description" => "A ticket", "params" => %{"id" => %{"pattern" => ".+", "example" => "SHOP-1"}}, "launch_settings" => %{"environment" => "fixture", "page" => "tickets"}}
       place = SymphonyElixir.RepoManifest.Places.from_document("ticket", Map.merge(document, %{"open" => %{"request" => %{}}, "proof" => %{"test_id" => "t"}}))
-      [first | rest] = walkthrough(numbers)
-      steps = [Map.merge(first, %{check_id: "c1", setting: setting}) | rest]
+      steps = for step <- walkthrough(numbers), do: if(step.number == placed, do: Map.merge(step, %{check_id: "c1", setting: setting}), else: step)
       app = %{product: "mac-app", platform: :macos, adapter: "macos-appium", places: %{"ticket" => place}}
       run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}, app: app})
     end
@@ -1946,6 +1945,17 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       review = Enum.find(turns, &(&1.id == "review")).prompt
       assert review =~ "Symphony to put the app on the place"
       assert review =~ "look-9.png"
+    end
+
+    test "a step run once more on a fresh launch that does not get to its place then is an environment fault too", ctx do
+      hand_on_the_app()
+      failed = Map.merge(FakeAgent.pass_answer(), %{status: "fail", actual: "A sheet covers the page"})
+      answers(%{"plan" => [{:write, plan([1, 2])}], "walk_2" => [{:write, failed}], "review" => [{:verdict, @pass}]})
+      assert {:ok, %{result: %{verdict: :blocked, reason: reason}}} = placed_pass(ctx, {:seq, [{:ok, %{"opened" => %{}}}, {:ok, @not_shown}]}, [1, 2], 2)
+      assert reason =~ "place_not_shown"
+      ids = Enum.map(turns(), & &1.id)
+      assert "walk_2" in ids
+      refute "walk_2_fresh" in ids
     end
 
     test "a launch that fails in a place's setting, or a place tool that does, is the same fault; a defect found elsewhere stays the verdict", ctx do

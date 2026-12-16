@@ -850,7 +850,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
          :ok <- Process.sleep(Keyword.get(state.opts, :qa_launch_settle_ms, @launch_settle_ms)),
          {:ok, health} <- tool(state, "qa_check_app", %{"pid" => pid, "page" => "launch"}),
          :ok <- running(state, pid, health),
-         :ok <- put_on_place(state, setting, launched["reused"] == true) do
+         :ok <- put_on_place(state, setting, launched["reused"] == true and launch["fresh"] != true) do
       # The launch step's own app, which no session was given yet, is where its launch put it. Any other
       # that ran before this session was driven by one, whoever started it.
       reused? = launched["reused"] == true and pid != state.undriven
@@ -867,7 +867,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
          app_failure: launched["app_failure"]
        }}
     else
-      # What an earlier session left in the app may be why it did not get there: a fresh start settles it.
+      # What an earlier session left in the app may be why it did not get there: one fresh start settles it.
       {:not_there, true, _failed} -> launch_session(state, setting, %{"fresh" => true})
       {:not_there, false, failed} -> {:unplaced, failed}
       {:error, error} -> not_launched(setting, String.trim(tool_error(error)))
@@ -915,12 +915,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # The launch settings the step's place cannot open without: the app starts in them, so opening it
   # starts nothing again. The setting's own data wins.
-  defp place_settings(%{job: job}, %{place: %{name: name}}) do
-    case get_in(job, [:app, :places, name]) do
-      %{launch_settings: settings} -> settings
-      _undeclared -> %{}
-    end
-  end
+  defp place_settings(%{job: job}, %{place: %{name: name}}), do: get_in(job, [:app, :places, name, Access.key(:launch_settings)]) || %{}
 
   defp place_settings(_state, _setting), do: %{}
 

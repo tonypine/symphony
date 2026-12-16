@@ -405,6 +405,64 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert why =~ "data takes `busy`, `quiet`, not `none`"
     end
 
+    test "Symphony's own check starts the app once for places that need no settings beside those that do", context do
+      fake = fixture(context)
+      state = new_state(context, [placed_app()], %{"Web" => fake}, place_shown_ms: 60)
+      check = fn names, state -> UiTools.check_places(%{"product" => "Web", "places" => names, "window" => %{"width" => 1280, "height" => 800}}, state) end
+      assert {%{"success" => true}, state} = check.(["home", "busy"], state)
+      assert starts(fake) == 1
+      assert {%{"success" => true}, _state} = check.(["busy"], state)
+      assert starts(fake) == 2
+    end
+
+    # An adapter that answers `answers` by method, each once and the last again, and else runs the app.
+    defp answering(context, answers, product \\ placed_app()) do
+      answer = fn method, _params, answers ->
+        case answers[method] do
+          nil when method == "hello" -> {{:result, FakeAdapter.hello()}, answers}
+          nil when method == "status" -> {{:result, %{"state" => "running", "report" => %{"path" => "/"}}}, answers}
+          nil when method == "resize" -> {{:result, %{"width" => 1280, "height" => 800}}, answers}
+          nil -> {{:result, %{"state" => "running"}}, answers}
+          [last] -> {last, answers}
+          [first | rest] -> {first, Map.put(answers, method, rest)}
+        end
+      end
+
+      fake = FakeAdapter.start(answer, answers)
+      state = new_state(context, [product], %{"Web" => fake}, place_shown_ms: 60)
+      {_started, true, state} = call!(state, "ui_start_app")
+      state
+    end
+
+    test "an app that does not stop, or not start again, in a place's settings fails its opening with why", context do
+      state = answering(context, %{"stop" => [{:error, :adapter_fault, "still running (pid 9)"}]})
+      assert {%{"error" => %{"code" => "adapter_fault", "detail" => "still running (pid 9)" <> _rest}}, false, _state} = call!(state, "ui_open", %{"place" => "busy"})
+      state = answering(context, %{"start" => [{:result, %{"state" => "running"}}, {:error, :app_crashed, "it quit"}]})
+      assert {%{"error" => %{"code" => "app_crashed", "detail" => "it quit" <> _rest}}, false, _state} = call!(state, "ui_open", %{"place" => "busy"})
+    end
+
+    test "a host that lacks what opening takes, or an adapter that opens no request, fails Symphony's own opening by name", context do
+      state = answering(context, %{"open" => [{:error, :environment_fault, "no display"}]})
+      assert {%{"output" => output, "success" => true}, _state} = UiTools.open_place(%{"place" => "other"}, state)
+      assert %{"failed" => %{"code" => "environment_fault", "detail" => fault}} = Jason.decode!(output)
+      assert fault =~ "no display"
+
+      asked = %{"description" => "By request", "open" => %{"request" => %{"view" => "other"}}, "proof" => %{"test_id" => "title"}}
+      capabilities = FakeAdapter.capabilities(%{"ui_open.request" => %{"status" => "unsupported", "reason" => "a page opens by its URL"}})
+      product = placed_app(%{"asked" => asked})
+      state = new_state(context, [product], %{"Web" => fixture(context, capabilities: capabilities)}, place_shown_ms: 60)
+      {_started, true, state} = call!(state, "ui_start_app")
+      assert {%{"output" => output, "success" => true}, _state} = UiTools.open_place(%{"place" => "asked"}, state)
+      assert %{"failed" => %{"code" => "gap", "detail" => "ui_open.request: a page opens by its URL"}} = Jason.decode!(output)
+    end
+
+    test "a name nothing matches keeps the adapter's words when the screen cannot be read", context do
+      state =
+        answering(context, %{"click" => [{:error, :not_found, "nothing is named Pay"}], "find" => [{:error, :not_found, "nothing is named Pay"}], "look" => [{:error, :adapter_fault, "no tree"}]})
+
+      assert {%{"error" => %{"code" => "not_found", "detail" => "nothing is named Pay" <> _rest}}, false, _state} = call!(state, "ui_click", %{"target" => %{"role" => "button", "name" => "Pay"}})
+    end
+
     test "a name nothing matches answers the nearest on the screen, and the place it names", context do
       {_fake, state, _app} = placed(context)
       assert {%{"error" => %{"code" => "not_found", "detail" => near}}, false, state} = call!(state, "ui_click", %{"target" => %{"role" => "button", "name" => "Saved"}})
