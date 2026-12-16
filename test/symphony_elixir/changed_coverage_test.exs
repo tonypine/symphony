@@ -418,7 +418,7 @@ defmodule SymphonyElixir.ChangedCoverageTest do
 
       assert {:error, "1 test(s) fail: #{@foo_12}." <> _rest} = ChangedCoverage.run([], deps(%{run_parts: run_parts(outputs)}))
       assert_received {:save_failed, [@foo_12]}
-      assert "failed again, alone:\n** (CompileError) test/symphony_elixir/foo_test.exs:3" in infos()
+      assert "run again, alone, the 1 failed test(s) did not all end (exit status 1), so each stays failed:\n** (CompileError) test/symphony_elixir/foo_test.exs:3" in infos()
     end
 
     test "is not run again when its part stopped at --max-failures, which left tests that never ran" do
@@ -643,6 +643,33 @@ defmodule SymphonyElixir.ChangedCoverageTest do
     test "a retry that ended without its tests keeps what failed beside the others" do
       outputs = %{"part-2" => {2, failed_output([@foo_12])}, "retry" => {1, "** (CompileError) #{@foo}:3\n"}}
       assert %{counts: %{passed: 6, failed: 1}, failed: [@foo_12]} = read(outputs)
+    end
+
+    test "a retry that stops at --max-failures, crashes or leaves a test unrun keeps every one of them failed, with its first failure" do
+      specs = for line <- 11..14, do: "#{@foo}:#{line}"
+      first = {2, String.replace(failed_output(specs), "5 tests", "18 tests")}
+      again = specs |> Enum.take(2) |> failed_output() |> String.replace("Assertion with ==", "Second")
+
+      for retry <- [
+            {2, again <> "--max-failures reached, aborting test suite\n"},
+            {137, again |> String.split("Finished in") |> hd()},
+            {2, String.replace(again, "5 tests", "3 tests")}
+          ] do
+        result = read(%{"part-2" => first, "retry" => retry})
+        assert_received {:save_failed, ^specs}
+        assert %{counts: %{failed: 4, passed: 16}, failed: ^specs, reached: %{@bar => :all, @foo => :all}} = result
+        assert Enum.all?(result.failures, &(&1.lines == ["Assertion with == failed"]))
+      end
+    end
+
+    test "a first run of last time's failures that stops early forgets none of them" do
+      specs = for line <- 11..14, do: "#{@foo}:#{line}"
+      [first | _later] = specs
+      stopped = failed_output([first], "--max-failures reached, aborting test suite\n")
+
+      assert {:error, message} = ChangedCoverage.run([], deps(%{failed_tests: fn -> specs end, run_parts: run_parts(%{"failed-first" => {2, stopped}})}))
+      assert message =~ "1 of the 4 test(s) that failed last time still fail: #{first}. That run stopped before its end, so all 4 run first again."
+      assert_received {:save_failed, ^specs}
     end
 
     test "a part that stopped at --max-failures ran none of its files whole; a setup_all failure has its file" do

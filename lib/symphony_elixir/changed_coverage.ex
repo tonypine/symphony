@@ -184,10 +184,9 @@ defmodule SymphonyElixir.ChangedCoverage do
   end
 
   # What a run ran, over its parts (with a test and a failure for each of the `crashed` ones): the tests it
-  # skipped or excluded, then one summary line as ExUnit prints it, on a line of its own. ExUnit's reader of
-  # the step runner counts the tests from
-  # it, and without it reads a green run as one that did not run. A test that failed beside the
-  # others and passed alone passed.
+  # skipped or excluded, then one summary line as ExUnit prints it, on a line of its own. The step runner's
+  # ExUnit reader counts the tests from it, and without it reads a green run as one that did not run. A test that
+  # failed beside the others and passed alone passed.
   defp summary(results, crashed \\ 0, failed \\ 0, invalid \\ 0) do
     counts = for %{output: output} <- results, {%{} = counts, _failures, _duration} <- [ExUnit.parse(output)], do: counts
     total = fn kinds -> counts |> Enum.flat_map(&Map.values(Map.take(&1, kinds))) |> Enum.sum() end
@@ -217,15 +216,22 @@ defmodule SymphonyElixir.ChangedCoverage do
           deps.save_failed.([])
           :ok
         else
-          still = failures_or(result.output, specs)
-          deps.info.("failed again:\n" <> failure_text(result.output))
-          # Some tests of their files ran, so no file ran whole; the others were left out by this run, not by a tag.
-          picked = %{result | output: String.replace(result.output, ~r/ \(\d+ excluded\)$/m, "")} |> Map.put(:not_run, [])
-          [picked] |> with_files([{"failed-first", specs |> Enum.map(&file_of_spec/1) |> Enum.uniq()}]) |> failed_result([]) |> deps.info.()
-          deps.save_failed.(still)
-          {:error, "#{length(still)} of the #{length(specs)} test(s) that failed last time still fail: #{Enum.join(still, ", ")}. The other tests did not run"}
+          still_failing(result, specs, deps)
         end
     end
+  end
+
+  defp still_failing(result, specs, deps) do
+    still = failures_or(result.output, specs)
+    # One that did not get to the end leaves tests that may still fail: all of them go first again.
+    again = if only_named_failures?(result.output), do: still, else: specs
+    deps.info.("failed again:\n" <> failure_text(result.output))
+    # Some tests of their files ran, so no file ran whole; the others were left out by this run, not by a tag.
+    picked = %{result | output: String.replace(result.output, ~r/ \(\d+ excluded\)$/m, "")} |> Map.put(:not_run, [])
+    [picked] |> with_files([{"failed-first", specs |> Enum.map(&file_of_spec/1) |> Enum.uniq()}]) |> failed_result([]) |> deps.info.()
+    deps.save_failed.(again)
+    stopped = if again == still, do: "", else: " That run stopped before its end, so all #{length(specs)} run first again."
+    {:error, "#{length(still)} of the #{length(specs)} test(s) that failed last time still fail: #{Enum.join(still, ", ")}.#{stopped} The other tests did not run"}
   end
 
   defp file_of_spec(spec), do: String.replace(spec, ~r/:\d+$/, "")
@@ -243,13 +249,24 @@ defmodule SymphonyElixir.ChangedCoverage do
         deps.info.("#{length(specs)} test(s) failed beside the others and passed alone:\n" <> Enum.map_join(specs, "\n", &"  #{&1}"))
         {:ok, retry.name}
       else
-        again = failures_or(retry.output, specs)
-        # Alone it may end without its tests: what failed then is what failed beside the others.
-        retried = [%{retry | name: "failed again, alone"} | if(failures(retry.output) == [], do: failed, else: [])]
+        {again, retried} = failed_again(retry, specs, failed, deps)
         fail(retried, again, retried_result(results, length(again)), deps)
       end
     else
       fail(failed, specs, failed_result(results, whole_files(results)), deps)
+    end
+  end
+
+  # The tests that failed again and the runs to show them from. A run alone that did not get to the end (a crash,
+  # `--max-failures`) does not say which of them passed: all of them failed, as they did beside the others.
+  defp failed_again(%{output: output, name: name, status: status} = retry, specs, failed, deps) do
+    if only_named_failures?(output) and test_count(output) >= length(specs) do
+      {failures(output), [%{retry | name: "failed again, alone"}]}
+    else
+      # Its failures are not shown twice.
+      ended = if failures(output) == [], do: ":\n" <> failure_text(output), else: " (#{name}.log)"
+      deps.info.("run again, alone, the #{length(specs)} failed test(s) did not all end (exit status #{status}), so each stays failed" <> ended)
+      {specs, failed}
     end
   end
 
