@@ -73,8 +73,11 @@ defmodule SymphonyElixir.Infrastructure.HostContents do
 
   defp project?(_project), do: false
 
-  @doc "What a recreate of host VM `host` erases, by what its agent last reported and `facts`."
-  @spec erasure(Entity.record(), facts()) :: erasure()
+  @doc """
+  What a recreate of host VM `host` erases, by what its agent last reported and `facts`. A VM Symphony has no
+  host of yet is named all the same.
+  """
+  @spec erasure(%{required(:name) => String.t(), optional(atom()) => term()}, facts()) :: erasure()
   def erasure(host, facts) do
     {holds, lines, cause} = held(Map.get(host, :last_report) || %{}, facts)
     question = if holds == "nothing", do: "Recreate", else: "Erase"
