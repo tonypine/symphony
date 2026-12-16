@@ -4274,18 +4274,28 @@ test files relative to the workspace, and `tests`, single tests, each a `file` a
 list's and CI's. They run in the run's workspace (one on an SSH worker is refused). It returns the counts (`passed`, `failed`, `skipped`,
 `excluded`), the duration, at most 20 failures (each its `test`, `location` and the lines that say why, and, when
 the results name the test for certain, the `file` and `name` that `tests` takes back; plus
-`more_failures`) and, for a runner whose tests reached no result (a build error, a timeout), its
-last 40 lines: never the full output. It records the result on the ticket as `tests.ran`, with the
+`more_failures`) and, for a runner whose command broke or gave no result, `errors` with why, its
+`exit_status` and its last 40 lines: never the full output. It records the result on the ticket as `tests.ran`, with the
 files that ran.
 
 A file or a test runs again whenever something its result rests on changed since its last run, with
 no count: any file of the workspace git does not ignore, uncommitted and untracked ones included, or a
 service the run started. A commit changes no file. With nothing changed it is refused
-(`nothing_changed`) with the result it had; a test is too when its whole file passed in that state. A
+(`nothing_changed`) with the result it had; a test is too when its whole file passed in that state and the run skipped nothing, or names the
+tests it skipped and this one is not among them. A
 call with something left to run runs it and names the rest in `not_run`. The state is kept on the
 `tests.ran` as `workspace_state`, and runs are compared within a round of the run's `code` step, which
 starts at the latest `step.started` of the step `code` the run recorded, else at its `run.started`. A
-workspace git cannot read never refuses a rerun.
+workspace git cannot read, or one with a submodule that has changes of its own, never refuses a rerun.
+
+A command that did not pass is no pass of anything it was given, whatever its results say. One that
+failed with no failing test (a build error, a crash, an exit status its results do not explain), or that
+ran none of the tests it was given, counts as one failed test and fails every file and test of it. One
+that gave no result (it ran out of time, its tool is missing) leaves them in `files_without_result` or
+`tests_without_result`: they count as not passed for the step and prove nothing, and may run again as
+they are. A failure whose file the results do not tell fails every file of its command. `command_errors`
+on the `tests.ran` keeps why, with the end of what the command printed. A test step of the step list
+records the same on its `step.completed` (`test_files`, `failed_files`, `files_without_result`).
 
 A new test file runs like any other before it is tracked. A file must be a file in the workspace, with
 no `..`. A name the file does not hold is refused with the ones it does (`unknown_test`). A single test
@@ -4298,14 +4308,16 @@ is refused with why (`no_single_tests`), and its whole file is the way.
 Single tests are a `tests.ran` of their own, with `tests` and `failed_tests` (`<file>: <name>`) and no
 `files`: a test that passes alone is never its file's pass, neither for a check's proof nor for the
 step. The `code` step does not end `passed` while the last whole run of a file failed or left a coverage
-gap, or the last run of a single test failed with no pass of its file since. A file that is gone from the
-workspace holds nothing, and one that failed four times in a row no longer does: the step list runs it.
+gap, or the last run of a single test failed with no pass of its file since. A file or a test that no
+call could run again holds nothing: a file that is gone, holds no test any more, is no runner's or may
+not be built here, and a test its file no longer declares. One that failed four times in a row no longer does: the step list runs it.
 
 `repeat` (2 to 50) runs the files and tests that many times, one after the other, to prove a flaky test fixed.
 The repeats share the 10 minutes of one call, and the call stops at the first that fails. The answer
 adds `repeat`, `repeats_passed` and, when one failed, `failed_repeat` (its number, from 1); when a
 repeat reached no result (the time ran out), `repeats_message` says how far the call came. The call is
-one `tests.ran` with the same three fields. It runs whatever it is given, changed or not.
+one `tests.ran` with the same three fields. It runs whatever it is given, changed or not. The counts are the last repeat's, so one that gave no
+result passed nothing. With files and single tests in one call, each event says how its own repeats went.
 
 The agent's own shell refuses the repository's test commands, so its tests run where the ticket
 records them. Refused are each `tests` entry's `run` and `related` commands, up to the words that make
@@ -4313,9 +4325,17 @@ them a test (`mix cover.changed`, `npx playwright test`, `python3 -m unittest`, 
 own commands of the entry's `tool` (`mix test` for `exunit`, `swift test` for `swift`). The agent reads
 why and the ticket shows "Test command refused in the agent's shell" with the command. Every other call
 of those programs runs as it is. A script or a Makefile the agent runs, and a git hook of its own
-commit or push, meet the same refusal when they call a test command; Symphony's own commands do not. Not refused: a
-program named by its path (`./gradlew`, `scripts/test.sh`), and an entry whose words do not tell a test
-from the program's other uses (`node {files}`).
+commit or push, meet the same refusal when they call a test command; Symphony's own commands do not.
+`mise exec -- <command>` and `xcrun <command>` are refused as the command is, and so is a command a login
+shell runs (`bash -lc`, `zsh -lc`, `sh -lc`). A program the manifest names by its path (`./gradlew`,
+`scripts/launcher_test.sh`) is refused by that path, by the one from the workspace's root and by its
+whole path. A call that runs nothing is not refused: `make -n`, `sh -n <script>`, `swift test list`,
+`go test -list`, `pytest --collect-only`.
+
+It stops a habit and is no security boundary. Not refused: a program by a path the manifest does not name
+(`/usr/bin/swift test`); one by its path from `sh -c`, `exec` or `env`; a login shell started by its own
+path (`/bin/sh -lc`); and an entry whose words do not tell a test from the program's other uses
+(`node {files}`). It applies to a run on a host, whose agent is Claude Code.
 
 The repository's manifest (`.symphony/manifest.yml`) names the test runners: a file must match the
 `test_files` of one of its `tests` entries, else it is refused, and a file whose only runner runs on

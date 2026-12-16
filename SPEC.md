@@ -2607,7 +2607,7 @@ The QA agent:
   an attached file of the repository is a run's claim, and the `plan_checks` step MUST judge it
   before the handoff from what Symphony itself saw, never from what a run wrote: a proof by a test
   counts only when the newest run that was given its test file (a test step of the step list, whose
-  `step.completed` names its `test_files` and `tests_skipped`, or a `run_tests` call's `tests.ran`)
+  `step.completed` names its `test_files`, `failed_files`, `files_without_result` and `tests_skipped`, or a `run_tests` call's `tests.ran`)
   passed that file and did not skip or exclude the test; a file no such run was given never ran (a
   manifest with no test runner runs none), and a `test` that names no file, or one the checkout does
   not hold, is not found. A proof by
@@ -6190,7 +6190,13 @@ Scoped GitHub tool extension contract:
   and, in an event of their own with no `files`, single tests as `tests`: a single test's pass MUST NOT
   count as its file's, for a proof or for the step. The `code` step MUST NOT end `passed` while the last
   run of a file still in the workspace, or of a single test of one, failed; after four failures in a row it
-  MAY. The tool MUST run the whole target when it cannot name all of a file's tests, and MUST NOT count a
+  MAY. A file or a test that no call could run again and so clear MUST NOT hold it. A command that failed
+  with no failing test, or ran none of the tests it was given, MUST count as a failure of every file and
+  test it was given, and one that gave no result, in any repeat, as no pass of them: for the counts, the
+  rerun rule, the `code` step and a proof alike. The answer MUST carry the command's exit status and the
+  end of its output, and the record why it failed (`command_errors`, `files_without_result`,
+  `tests_without_result`). A failure whose file the results do not tell MUST fail every file of its
+  command. A test MUST NOT be refused as passed with its file when that run may have skipped it. The tool MUST run the whole target when it cannot name all of a file's tests, and MUST NOT count a
   file the host does not build, or may not build, as run.
   With `repeat` (2 to 50) it MUST run them that many times within the time of one call, changed or not,
   MUST stop at the first repeat that fails and name it, and MUST record `repeat`, `repeats_passed` and
@@ -6200,7 +6206,7 @@ Scoped GitHub tool extension contract:
   they name. A refusal MUST say why and name `run_tests`, and MUST be recorded on the ticket as an
   `agent.event` of kind `test_command_refused` whose text is the command. Any other call of those
   programs MUST reach the real program unchanged. A command whose words do not say what makes it a
-  test MUST be left alone. The service's own commands (`run_tests`, `run_checks`, `run_e2e_tests`, the
+  test MUST be left alone, and so MUST a call that runs none (`make -n`, `sh -n`). The service's own commands (`run_tests`, `run_checks`, `run_e2e_tests`, the
   step list, the manifest's setup) and a QA run's shell MUST NOT be affected. When the refusals cannot
   be set up, the turn runs without them and the ticket MUST say so (`test_commands_not_wrapped`).
 - `run_e2e_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's), MUST
