@@ -23,10 +23,9 @@ let package = Package(
             // Read from the source tree by path, so the tests also run without a resource bundle.
             exclude: ["Fixtures"]
         ),
-        // The app itself too: WindowBarAlignmentTests lays out the app's own pages in the window's shape (SY-46).
         .testTarget(
             name: "SymphonyBarUITests",
-            dependencies: ["SymphonyBar", "SymphonyBarUI", "SymphonyBarCore"]
+            dependencies: ["SymphonyBarUI", "SymphonyBarCore"]
         ),
     ],
     // Swift 6 tools with the Swift 5 language mode: the app predates strict concurrency checking.
