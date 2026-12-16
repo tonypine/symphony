@@ -23,6 +23,7 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
   """
 
   alias SymphonyElixir.PhaseSteps.StepAnswer
+  alias SymphonyElixir.Runner.SecretRedaction
 
   @result_text 1_500
   @reason_detail 4_000
@@ -225,5 +226,5 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
     end
   end
 
-  defp cut(text, max), do: if(String.length(text) > max, do: String.slice(text, 0, max - 1) <> "…", else: text)
+  defp cut(text, max), do: if(String.length(text) > max, do: SecretRedaction.first_characters(text, max - 1) <> "…", else: text)
 end

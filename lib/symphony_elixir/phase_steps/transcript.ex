@@ -25,6 +25,7 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
 
   alias SymphonyElixir.Artifacts.Transcript, as: SessionFile
   alias SymphonyElixir.PhaseSteps.ToolRows
+  alias SymphonyElixir.Runner.SecretRedaction
   alias SymphonyElixir.RunStore
   alias SymphonyElixir.TicketEvents.Event
   alias SymphonyElixir.ToolErrorSentence
@@ -249,7 +250,7 @@ defmodule SymphonyElixir.PhaseSteps.Transcript do
 
   defp bound(text, max) do
     text = String.trim(text)
-    if String.length(text) > max, do: String.slice(text, 0, max) <> "…", else: text
+    if String.length(text) > max, do: SecretRedaction.first_characters(text, max) <> "…", else: text
   end
 
   @doc "`lines` as the bytes of a step's artifact: one JSON object a line."

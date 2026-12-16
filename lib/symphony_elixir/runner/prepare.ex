@@ -31,7 +31,7 @@ defmodule SymphonyElixir.Runner.Prepare do
 
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Toolchain
-  alias SymphonyElixir.Runner.{Git, ReportBuffer, Runtimes}
+  alias SymphonyElixir.Runner.{Git, ReportBuffer, Runtimes, SecretRedaction}
   alias SymphonyElixir.Workspace
 
   @command_timeout_ms 1_800_000
@@ -121,7 +121,7 @@ defmodule SymphonyElixir.Runner.Prepare do
         :ok
 
       {:error, _part, output} = failed ->
-        error = String.slice(output, -@error_max, @error_max)
+        error = SecretRedaction.last_characters(output, @error_max)
         report_step(buffer, %{step: step, state: "failed", started_at: started_at, ended_at: now(), error: error})
         failed
     end

@@ -19,6 +19,7 @@ defmodule SymphonyElixir.PhaseSteps.Findings do
 
   alias SymphonyElixir.CodeReview.ChangeRequests
   alias SymphonyElixir.HumanActions.PlainWords
+  alias SymphonyElixir.Runner.SecretRedaction
   alias SymphonyElixir.TicketEvents
   alias SymphonyElixir.TicketEvents.Event
 
@@ -89,7 +90,7 @@ defmodule SymphonyElixir.PhaseSteps.Findings do
   end
 
   defp description(%Event{payload: payload}) do
-    text = payload |> Map.get(:description) |> PlainWords.scrub() |> String.slice(0, @description_chars) |> String.trim_trailing(".")
+    text = payload |> Map.get(:description) |> PlainWords.scrub() |> SecretRedaction.first_characters(@description_chars) |> String.trim_trailing(".")
     text <> "."
   end
 

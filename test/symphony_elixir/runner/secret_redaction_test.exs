@@ -2,6 +2,9 @@ defmodule SymphonyElixir.Runner.SecretRedactionTest do
   # The run's values are held for the whole runner.
   use ExUnit.Case, async: false
 
+  alias SymphonyElixir.PhaseSteps
+  alias SymphonyElixir.PhaseSteps.{StepAnswer, Transcript}
+  alias SymphonyElixir.QaAgent.StepPayload
   alias SymphonyElixir.RemoteRuns.Report
   alias SymphonyElixir.Runner.SecretRedaction
   alias SymphonyElixir.TicketEvents.Types
@@ -111,6 +114,33 @@ defmodule SymphonyElixir.Runner.SecretRedactionTest do
   defp enum_keys(%{type: "list", item: item} = field), do: item |> Map.put_new(:name, field[:name]) |> enum_keys()
   defp enum_keys(%{type: "any_of", of: specs} = field), do: Enum.flat_map(specs, &enum_keys(Map.put_new(&1, :name, field[:name])))
   defp enum_keys(_field), do: []
+
+  # The value stands at each place around the cut in turn. What is left of the text once the whole values are out
+  # holds no part of one.
+  test "a text cut on its way out never ends or starts in a part of a secret" do
+    secret = "Zq7Xv9Kw3Rt5"
+    hold(%{"TOKEN" => secret})
+    tool_result = fn text -> Jason.encode!(%{type: "user", message: %{content: [%{type: "tool_result", tool_use_id: "1", content: text}]}}) <> "\n" end
+
+    cuts = %{
+      first: {60, &SecretRedaction.first_characters(&1, 60)},
+      last: {-60, &SecretRedaction.last_characters(&1, 60)},
+      last_bytes: {-60, &SecretRedaction.last_bytes(&1, 60)},
+      step_reason: {300, &StepAnswer.reason/1},
+      qa_reason: {4_000, &StepPayload.reason(&1).reason_detail},
+      qa_answer: {1_500, &StepPayload.result(%{"status" => "fail", "expected" => "x", "actual" => &1}).actual},
+      transcript: {500, &(&1 |> tool_result.() |> Transcript.lines() |> hd() |> Map.fetch!(:text))},
+      failure_reason: {300, &PhaseSteps.failure_reason/1}
+    }
+
+    for {name, {cut, cut_text}} <- cuts, offset <- -14..2 do
+      at = if cut > 0, do: cut + offset, else: 200
+      text = String.duplicate("é", at) <> secret <> String.duplicate("é", if(cut > 0, do: 5_000, else: -cut + offset))
+      sent = SecretRedaction.redact_request(%{"text" => cut_text.(text)})["text"]
+      parts = for size <- 3..12, start <- 0..(12 - size), do: String.slice(secret, start, size)
+      refute String.contains?(sent, parts), "#{name} cut #{offset} from the value leaves a part of it: #{String.slice(sent, -40, 40)}"
+    end
+  end
 
   # What a tool cut itself, or a cut no one thought of. A part of under 6 bytes is left, as a value that short is.
   test "a part of a secret left by a cut made elsewhere is taken out where the text was cut" do

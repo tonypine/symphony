@@ -45,6 +45,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   alias SymphonyElixir.PhaseSteps.StepAnswer
   alias SymphonyElixir.{ProjectFiles, RepoManifest, StepList}
   alias SymphonyElixir.RepoManifest.Scenario
+  alias SymphonyElixir.Runner.SecretRedaction
   alias SymphonyElixir.TestRunner
   alias SymphonyElixir.TestRunner.XcodeOutput
 
@@ -308,7 +309,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
     |> Enum.reject(&(String.trim(&1) == ""))
     |> Enum.take(-@printed_lines)
     |> Enum.join("\n")
-    |> String.slice(-@printed_chars, @printed_chars)
+    |> SecretRedaction.last_characters(@printed_chars)
   end
 
   defp failures(failing) do
@@ -320,7 +321,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
 
   # A suite that printed nothing has no `printed`: the ledger keeps no blank text.
   defp put_said(failure, {nil, _lines}), do: failure
-  defp put_said(failure, {first, lines}), do: Map.merge(failure, %{first: first, printed: String.slice(lines, 0, @printed_chars)})
+  defp put_said(failure, {first, lines}), do: Map.merge(failure, %{first: first, printed: SecretRedaction.first_characters(lines, @printed_chars)})
 
   @doc """
   What the step's failed `step.completed` says of the suites that failed: `reason`, one line naming
@@ -351,7 +352,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   @spec question(map(), String.t()) :: map()
   def question(context, why) do
     name = Map.get(context, :identifier) || "this ticket"
-    problem = why |> PlainWords.scrub() |> String.slice(0, @why_chars)
+    problem = why |> PlainWords.scrub() |> SecretRedaction.first_characters(@why_chars)
 
     %{
       title: String.slice("#{name}: the end-to-end tests could not run", 0, 120),

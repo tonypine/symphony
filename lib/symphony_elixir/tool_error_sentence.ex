@@ -20,6 +20,7 @@ defmodule SymphonyElixir.ToolErrorSentence do
   """
 
   alias SymphonyElixir.ErrorSentence
+  alias SymphonyElixir.Runner.SecretRedaction
 
   @unknown_sentence "The tool failed."
   @no_pull_request "No pull request for this branch yet."
@@ -139,6 +140,6 @@ defmodule SymphonyElixir.ToolErrorSentence do
 
   defp bound(sentence) do
     max = ErrorSentence.max_length()
-    if String.length(sentence) > max, do: String.slice(sentence, 0, max - 1) <> "…", else: sentence
+    if String.length(sentence) > max, do: SecretRedaction.first_characters(sentence, max - 1) <> "…", else: sentence
   end
 end
