@@ -47,8 +47,8 @@
     `while true`.
 - Run a long proof in the foreground, in pieces. A proof that takes longer
   than the ten-minute command limit (a long build, say) runs
-  as several foreground commands, each ending well inside the limit (10
-  repetitions per command), and you read each piece's result before starting
+  as several foreground commands, each ending well inside the limit (one part
+  of the build per command), and you read each piece's result before starting
   the next. Don't start it in the background and end the turn expecting to be
   notified: Symphony waits on a background command still running at the end of
   a turn for 30 minutes at most, then stops it.

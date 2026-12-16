@@ -30,8 +30,9 @@ description:
    `mix format --check-formatted`, `mix compile --warnings-as-errors`,
    `mix specs.check`, `mix credo --strict <changed files>`,
    `mix settings.ui_coverage`, and every new or changed test file plus the
-   test files of the modules you changed (`mix test <file>` or
-   `<file>:<line>`). Don't run the full `mix test`,
+   test files of the modules you changed. Inside a Symphony run, run them with
+   the `run_tests` tool, since your shell refuses test commands; outside one,
+   with `mix cover.changed`. Don't run the full `mix test`,
    `make check`, `make coverage`, `make all` or Dialyzer locally: CI is the
    gate for the full suite, the 100% coverage report and Dialyzer, and those
    runs are slow in a sandbox and load the shared host. Plan a test for every
@@ -96,7 +97,8 @@ mix format --check-formatted
 mix compile --warnings-as-errors
 mix specs.check
 mix credo --strict <changed files>
-mix test <new or changed test files> <test files of the changed modules>
+# Then the tests of what you changed: the run_tests tool inside a Symphony run; outside one:
+mix cover.changed
 
 # Initial push: respect the current origin remote.
 git push -u origin HEAD
