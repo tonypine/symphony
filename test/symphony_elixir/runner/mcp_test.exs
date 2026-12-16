@@ -563,6 +563,12 @@ defmodule SymphonyElixir.Runner.McpTest do
       assert Base.decode64!(sent) == "token=[redacted]\n"
       assert Base.decode64!(sent_picture) == png
 
+      # What the agent writes itself, in a tool's arguments or in a question, goes without it too.
+      forward.("ticket_comment", %{"body" => "It printed attached-secret", "lines" => [%{"text" => "attached-secret"}, 3]})
+      assert_receive {:request, "POST", "/run-api/run-1/tools/ticket_comment", %{"body" => "It printed [redacted]", "lines" => [%{"text" => "[redacted]"}, 3]}}
+      forward.("linear_request_human_action", %{"title" => "Is attached-secret right?"})
+      assert_receive {:request, "POST", "/run-api/run-1/questions", %{"title" => "Is [redacted] right?"}}
+
       File.write!(picture, png <> "attached-secret")
       assert %{"success" => false, "output" => output} = forward.("ticket_record", %{"type" => "note", "payload" => %{"text" => "x"}, "artifacts" => [log, picture]})
       assert %{"reason" => "invalid_artifact", "path" => ^picture, "message" => message} = Jason.decode!(output)["error"]

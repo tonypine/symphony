@@ -124,7 +124,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
     assert_raise ArgumentError, ~r/never kept/, fn -> RemoteSink.record_event(context, "step.completed", step_payload(), artifacts: ["runner-gone"]) end
   end
 
-  test "an artifact Symphony would refuse, too large or of the wrong format, is set aside with a warning", %{context: context, buffer: buffer} do
+  test "an artifact Symphony would refuse, too large or of the wrong format, is set aside, and the ticket told why", %{context: context, buffer: buffer} do
     context = put_in(context.ticket_context.artifact_max_bytes, 10)
 
     log =
@@ -133,10 +133,31 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
         assert RemoteSink.keep_artifact(context, "plain\n", %{kind: "transcript", label: "Code transcript", extension: ".ndjson"}) == []
       end)
 
-    assert log =~ "could not keep Tests output: :too_large"
-    assert log =~ "could not keep Code transcript: :unsupported_mime"
+    assert log =~ "could not keep Tests output: it is larger"
+    assert log =~ "could not keep Code transcript: its bytes"
     assert [_id] = RemoteSink.keep_artifact(context, "ten bytes!", @meta)
-    assert ReportBuffer.unacked(buffer) == []
+
+    assert Enum.map(ReportBuffer.unacked(buffer), &{&1["type"], &1["payload"]["text"]}) == [
+             {"note", "Tests output could not be kept: it is larger than a ticket's file may be"},
+             {"note", "Code transcript could not be kept: its bytes are not of a type the ticket keeps"}
+           ]
+  end
+
+  test "a step's output and a transcript are kept without the run's secrets; one that is not text and holds one is told, not kept", %{context: context, directory: directory} do
+    buffer = :"remote_sink_secrets_#{System.unique_integer([:positive])}"
+    start_supervised!({ReportBuffer, directory: Path.join(directory, "secrets"), name: buffer, secret_values: fn -> ["tok-123456"] end}, id: buffer)
+    context = %{context | report_buffer: buffer}
+    transcript = %{kind: "transcript", label: "Code transcript", extension: ".ndjson"}
+
+    [output] = RemoteSink.keep_artifact(context, "token=tok-123456\n", @meta)
+    [lines] = RemoteSink.keep_artifact(context, ~s({"text":"cat app.log: tok-123456"}\n), transcript)
+    capture_log(fn -> assert RemoteSink.keep_artifact(context, <<255>> <> "tok-123456", @meta) == [] end)
+
+    assert RemoteSink.read_artifact(context, output) == {:ok, "token=[redacted]\n"}
+    assert RemoteSink.read_artifact(context, lines) == {:ok, ~s({"text":"cat app.log: [redacted]"}\n)}
+    assert [%{"payload" => %{"text" => "Tests output could not be kept: it holds the value of one of the run's secrets" <> _}}] = ReportBuffer.unacked(buffer)
+    assert [_one, _two] = files = Path.wildcard(Path.join(directory, "secrets/artifacts/*"))
+    refute Enum.any?(files, &(File.read!(&1) =~ Base.encode64("tok-123456")))
   end
 
   test "keeping an artifact that cannot be written keeps none and says why", %{context: context, directory: directory} do

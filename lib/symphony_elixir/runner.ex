@@ -49,7 +49,7 @@ defmodule SymphonyElixir.Runner do
 
   alias SymphonyElixir.BuildInfo
   alias SymphonyElixir.Runner.AppEnvironment
-  alias SymphonyElixir.Runner.{DesktopJobs, EgressProxy, ReportBuffer, RunApiClient, ToolHomes, UiSessions, Walk}
+  alias SymphonyElixir.Runner.{DesktopJobs, EgressProxy, Mcp, ReportBuffer, RunApiClient, ToolHomes, UiSessions, Walk}
 
   @usage "usage: symphony_runner start --spec <path> --control <unix socket path> | symphony_runner version"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
@@ -111,6 +111,7 @@ defmodule SymphonyElixir.Runner do
       # Before any command runs: the tools' homes are the sandbox user's, never the runtime cache's.
       Keyword.get(options, :set_tool_homes, &ToolHomes.set/0).()
       read_run_token = fn -> run_token end
+      secret_values = Mcp.secret_values(spec)
       owner = self()
       reference = make_ref()
       trapping? = Process.flag(:trap_exit, true)
@@ -121,6 +122,7 @@ defmodule SymphonyElixir.Runner do
           control_path: control_path,
           api_url: spec["api_url"],
           run_token: read_run_token,
+          secret_values: fn -> secret_values end,
           req_options: connection_options ++ Keyword.get(options, :req_options, []),
           on_end: fn outcome -> send(owner, {reference, outcome}) end
         )

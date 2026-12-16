@@ -22,7 +22,8 @@ defmodule SymphonyElixir.Runner.Application do
 
   @doc """
   Starts the tree. Options: `directory` (the run's buffer), `control_path` (the socket),
-  `api_url`, `run_token` (a function returning it), `req_options`, `agent_processes` (the name of
+  `api_url`, `run_token` (a function returning it), `secret_values` (a function returning the texts no
+  report may carry), `req_options`, `agent_processes` (the name of
   the agent process tracker, `SymphonyElixir.AgentProcesses` by default), and `on_end`, called with how
   the run ends: `:stopped`, `:cancelled` or `{:reports_refused, reason}`.
   """
@@ -42,7 +43,7 @@ defmodule SymphonyElixir.Runner.Application do
         [
           Answers,
           Steers,
-          {ReportBuffer, directory: directory, on_append: &RunApiClient.flush/0},
+          {ReportBuffer, directory: directory, on_append: &RunApiClient.flush/0, secret_values: Keyword.get(options, :secret_values, fn -> [] end)},
           {RunApiClient,
            api_url: Keyword.fetch!(options, :api_url),
            run_token: Keyword.fetch!(options, :run_token),

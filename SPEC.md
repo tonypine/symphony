@@ -1079,8 +1079,16 @@ user's app reach it. The prompts name the folder by a placeholder the runner fil
 it empty; only a pass that goes on after a lost or restarted run keeps it. The folder MUST be removed
 when the pass ended, once its files are on the ticket; a run that was stopped or lost, or that a usage
 limit ended, leaves it for the pass that goes on. What an app prints is written beside that folder, not
-in it, since an app may print its secrets; every file of the pass that goes to the ticket, and every
-file `ticket_record` attaches from the sandbox, MUST have the values of the run's secrets taken out.
+in it, since an app may print its secrets, and is removed however the pass ended.
+
+Nothing a run on a host sends Symphony may carry the value of a secret its manifest names. The values
+MUST be taken out of every file the run keeps for the ticket (a QA pass's files, the steps' outputs,
+the transcripts), every file `ticket_record` attaches, the text of every report, and the arguments of
+every tool Symphony answers. Each line of a value of several lines is looked for on its own. A file that
+is not text and holds a value MUST be refused, with why on the ticket, never rewritten. A secret whose
+value is under 6 bytes is not looked for: the run MUST name it on the ticket before it starts anything.
+A value that was encoded, compressed, drawn in a picture or cut in two is not found, and what the run
+pushes to the repository is not searched.
 
 A QA pass keeps its files and records what it found. The picture, tree and report of each QA tool are
 put in the artifact store as they are made, and every file an answer or the verdict names as evidence

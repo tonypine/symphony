@@ -27,11 +27,18 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
   crash between the two writes loses nothing), and, when some are left, calls `on_append` so they
   are sent again. Every rewrite goes through a synced file renamed in place, and the directory is
   synced after the rename.
+
+  A report's payload is written without the values of the run's secrets (`secret_values/1`,
+  `SymphonyElixir.Runner.SecretRedaction`), so neither file holds one nor does Symphony get one: what an
+  agent says as it works, a step's reason, the run's end. Its artifact came without them
+  (`SymphonyElixir.PhaseSteps.RemoteSink`).
   """
 
   use GenServer
 
   require Logger
+
+  alias SymphonyElixir.Runner.SecretRedaction
 
   @reports_file "reports.log"
   @journal_file "journal.log"
@@ -43,8 +50,12 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
   @typedoc "A report as written to disk and read back: string keys, the artifact as base64."
   @type entry :: %{String.t() => term()}
 
-  @typedoc "Options of `start_link/1`: the `directory`, the process `name`, and `on_append`, called after each append."
-  @type option :: {:directory, Path.t()} | {:name, GenServer.name()} | {:on_append, (-> term()) | nil}
+  @typedoc """
+  Options of `start_link/1`: the `directory`, the process `name`, `on_append`, called after each
+  append, and `secret_values`, a function returning the texts no report may carry (none by default),
+  so the buffer's state never shows them.
+  """
+  @type option :: {:directory, Path.t()} | {:name, GenServer.name()} | {:on_append, (-> term()) | nil} | {:secret_values, (-> [String.t()])}
 
   @doc "Starts the buffer on its directory, reading back what an earlier start left there."
   @spec start_link([option()]) :: GenServer.on_start()
@@ -96,6 +107,10 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
   @spec directory(GenServer.server()) :: Path.t()
   def directory(server \\ __MODULE__), do: GenServer.call(server, :directory)
 
+  @doc "The texts no report may carry: the values of the run's secrets."
+  @spec secret_values(GenServer.server()) :: [String.t()]
+  def secret_values(server \\ __MODULE__), do: GenServer.call(server, :secret_values).()
+
   @impl true
   def init(options) do
     directory = Keyword.get(options, :directory) || default_directory()
@@ -116,6 +131,7 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
     state = %{
       directory: directory,
       on_append: Keyword.get(options, :on_append),
+      secret_values: Keyword.get(options, :secret_values, fn -> [] end),
       unacked: unacked,
       journal: journal,
       last_seq: journal |> Enum.map(& &1["seq"]) |> Enum.max(fn -> 0 end),
@@ -135,7 +151,7 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
   @impl true
   def handle_call({:append, type, payload, artifact, head_sha}, _from, state) do
     seq = state.last_seq + 1
-    line = Jason.encode!(entry(seq, type, payload, artifact, head_sha))
+    line = Jason.encode!(entry(seq, type, without_secrets(payload, state.secret_values.()), artifact, head_sha))
     entry = Jason.decode!(line)
 
     write!(state.journal_file, line)
@@ -162,6 +178,10 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
   def handle_call(:unacked, _from, state), do: {:reply, state.unacked, state}
   def handle_call(:journal, _from, state), do: {:reply, state.journal, state}
   def handle_call(:directory, _from, state), do: {:reply, state.directory, state}
+  def handle_call(:secret_values, _from, state), do: {:reply, state.secret_values, state}
+
+  defp without_secrets(payload, []), do: payload
+  defp without_secrets(payload, values), do: payload |> Jason.encode!() |> Jason.decode!() |> SecretRedaction.redact_document(values)
 
   defp entry(seq, type, payload, artifact, head_sha) do
     %{
