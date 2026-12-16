@@ -196,6 +196,18 @@ workflow: add a package or a new apt step by calling the script. Its test,
 `sh scripts/ci/apt-install-test.sh`, runs it against a stub `apt-get` (first-try success, success on
 the third try, failure after five) and runs in the coverage job before the install.
 
+The images our own builds start from are listed in `images/base/images.txt`, each with its digests.
+`.github/workflows/base-images.yml` keeps a copy of each in the package
+`ghcr.io/tonypine/symphony-base-images`, and the scripts and workflows read them with
+`scripts/base-image.sh`, never from Docker Hub by name. It reads Docker Hub, by the same digest, only
+when ghcr.io does not give the copy: on a machine with no ghcr.io login, so a local build needs none,
+and for a version not copied yet. On a GitHub run that is a warning on the run.
+
+To change a version, change its line in the list (and `BASE` in `images/run/Dockerfile` for
+`debian`): the push of that branch makes the copy. A GitHub job that reads them needs
+`packages: read` and a login to ghcr.io. `bash scripts/ci/base-image-test.sh` tests the script
+against a stub `docker`.
+
 Use the fast local gate while iterating:
 
 ```bash

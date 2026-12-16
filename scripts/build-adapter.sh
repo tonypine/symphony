@@ -12,12 +12,11 @@
 # uncommitted changes to tracked files are refused. A Node adapter (a package.json) installs its
 # locked dependencies (`npm ci`) and then runs its own `prepare-artifact` script, if it has one
 # (web-playwright installs its headless Chromium into its folder there, PLAYWRIGHT_BROWSERS_PATH=0).
-# Linux artifacts build in Docker, in $SYMPHONY_ADAPTER_BUILDER (Debian bookworm, the run image's
-# base), for the platform asked; macOS's builds natively, with the node on PATH. The out dir
-# defaults to _build/adapter-dist. Prints the tarball's path. Nothing is published.
+# Linux artifacts build in Docker, in $SYMPHONY_ADAPTER_BUILDER, by default the `node` image of
+# images/base/images.txt, read by scripts/base-image.sh (Debian bookworm, the run image's base),
+# for the platform asked; macOS's builds natively, with the node on PATH. The out dir defaults to
+# _build/adapter-dist. Prints the tarball's path. Nothing is published.
 set -euo pipefail
-
-builder="${SYMPHONY_ADAPTER_BUILDER:-node:22-bookworm-slim}"
 
 usage() {
   echo "usage: scripts/build-adapter.sh <adapter> <linux-amd64|linux-arm64|darwin-arm64> [out dir]" >&2
@@ -72,6 +71,7 @@ pack='
 
 case "$platform" in
   linux-*)
+    builder="${SYMPHONY_ADAPTER_BUILDER:-$("$repo/scripts/base-image.sh" pull node "linux/${platform#linux-}")}"
     git -C "$repo" archive --format=tar "HEAD:$folder" |
       docker run --rm -i --platform "linux/${platform#linux-}" \
         -e PLAYWRIGHT_BROWSERS_PATH=0 -e npm_config_update_notifier=false \
