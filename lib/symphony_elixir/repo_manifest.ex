@@ -19,6 +19,9 @@ defmodule SymphonyElixir.RepoManifest do
   part owns, and the parts a change to them reaches). `products` is what the QA tools and app
   environments take of the parts (`SymphonyElixir.RepoManifest.Product.from_part/3`).
 
+  `deploy` is what Symphony runs the repository on a host with (`SymphonyElixir.RepoManifest.Deploy`),
+  nil when the manifest has no such block.
+
   The schema holds one `toolchain` object per repository; `toolchains` is a list so
   callers need not change when a repository gains more than one. A toolchain's `host`
   is its default host class; a single check can narrow it with `hosts`.
@@ -26,7 +29,7 @@ defmodule SymphonyElixir.RepoManifest do
 
   alias SymphonyElixir.{Config, GitConfigCommands, RunKind}
   alias SymphonyElixir.RemoteRuns.RepoClone
-  alias SymphonyElixir.RepoManifest.{MapRules, Ownership, Part, Product, Reach, Scenario, Schema, Upgrade, WindowSizes}
+  alias SymphonyElixir.RepoManifest.{Deploy, MapRules, Ownership, Part, Product, Reach, Scenario, Schema, Upgrade, WindowSizes}
 
   @manifest_path ".symphony/manifest.yml"
   @coding_kinds RunKind.coding_kinds()
@@ -87,7 +90,7 @@ defmodule SymphonyElixir.RepoManifest do
   @type shared :: %{paths: [String.t()], reaches: [String.t()]}
 
   @enforce_keys [:version]
-  defstruct version: 7, toolchains: [], parts: [], connections: [], scenarios: [], shared: [], products: [], raw: %{}
+  defstruct version: 7, toolchains: [], parts: [], connections: [], scenarios: [], shared: [], products: [], deploy: nil, raw: %{}
 
   @type t :: %__MODULE__{
           version: 7,
@@ -97,6 +100,7 @@ defmodule SymphonyElixir.RepoManifest do
           scenarios: [Scenario.t()],
           shared: [shared()],
           products: [Product.t()],
+          deploy: Deploy.t() | nil,
           raw: map
         }
 
@@ -279,6 +283,7 @@ defmodule SymphonyElixir.RepoManifest do
          :ok <- validate(document, 7),
          :ok <- launch_settings(document),
          :ok <- window_sizes(document),
+         :ok <- deploy(document),
          :ok <- map_rules(document),
          do: {:ok, build(document)}
   end
@@ -319,6 +324,13 @@ defmodule SymphonyElixir.RepoManifest do
           do: "#/parts/#{index}/ui/#{platform}/window_sizes: only a #{Enum.join(windowed, " or ")} app has a window of its own to size"
 
     if problems == [], do: :ok, else: {:error, {:invalid, problems}}
+  end
+
+  defp deploy(document) do
+    case Deploy.problems(document) do
+      [] -> :ok
+      problems -> {:error, {:invalid, problems}}
+    end
   end
 
   defp launch_setting_problems(setting, platform) do
@@ -624,6 +636,7 @@ defmodule SymphonyElixir.RepoManifest do
       scenarios: Enum.map(document["scenarios"] || [], &Scenario.from_document/1),
       shared: Enum.map(document["shared"] || [], &%{paths: &1["paths"], reaches: &1["reaches"]}),
       products: products,
+      deploy: Deploy.from_document(document),
       raw: document
     }
   end

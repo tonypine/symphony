@@ -114,6 +114,9 @@
         "$ref": "#/$defs/shared"
       },
       "description": "Paths no part owns (docs, CI config, root lockfiles) and the parts a change to them reaches; reaches: [] means machine checks only."
+    },
+    "deploy": {
+      "$ref": "#/$defs/deploy"
     }
   },
   "allOf": [
@@ -1447,6 +1450,108 @@
         },
         "catalog": {
           "$ref": "#/$defs/catalog"
+        }
+      }
+    },
+    "deploy": {
+      "type": "object",
+      "required": [
+        "services"
+      ],
+      "additionalProperties": false,
+      "description": "What Symphony needs to run this repository on a host: its app services, the migration it runs before them and the one service the environment's address reaches. The environment (the Repos page's Infrastructure section) says which services are on, their sizes and the address.",
+      "properties": {
+        "services": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "site": {
+              "$ref": "#/$defs/deploy_service"
+            },
+            "api": {
+              "$ref": "#/$defs/deploy_service"
+            },
+            "worker": {
+              "$ref": "#/$defs/deploy_service"
+            }
+          }
+        },
+        "public": {
+          "enum": [
+            "site",
+            "api",
+            "worker"
+          ],
+          "description": "The service the environment's address reaches. Every other one is reached inside the project only."
+        },
+        "migrate": {
+          "type": "object",
+          "required": [
+            "service",
+            "command"
+          ],
+          "additionalProperties": false,
+          "description": "Run once per deploy, from the service's image and with what it needs, before any new container starts. The old version still runs meanwhile: expand, then contract in a later deploy.",
+          "properties": {
+            "service": {
+              "enum": [
+                "site",
+                "api",
+                "worker"
+              ]
+            },
+            "command": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "deploy_service": {
+      "type": "object",
+      "required": [
+        "image",
+        "port"
+      ],
+      "additionalProperties": false,
+      "description": "One app service Symphony runs from the image the repository publishes for each commit. The image carries its own HEALTHCHECK: Symphony reads the container's health and needs to know nothing else of it.",
+      "properties": {
+        "image": {
+          "type": "string",
+          "pattern": "^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+$",
+          "description": "The image without a tag, such as ghcr.io/owner/app-api. Symphony deploys the one tagged with the full commit (40 hex characters), by its digest."
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "description": "The port it listens on inside the project. Never published on the host."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Its plain environment. Never a secret: postgres and redis come as DATABASE_URL_FILE and REDIS_URL_FILE, files Symphony writes. Another service is reached by its name, as http://api:3001."
+        },
+        "needs": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "site",
+              "api",
+              "worker",
+              "postgres",
+              "redis"
+            ]
+          },
+          "description": "The services it needs. postgres and redis give it their URL's file; another app service is started and healthy first."
         }
       }
     }
