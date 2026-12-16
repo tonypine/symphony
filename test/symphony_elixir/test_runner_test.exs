@@ -91,7 +91,8 @@ defmodule SymphonyElixir.TestRunnerTest do
     # The command that broke is one failed test beside the other's.
     assert outcome.counts == %{passed: 1, failed: 2, skipped: 0, excluded: 0}
     assert [%{test: "test fails (AppTest)", location: "test/app_test.exs:3"}] = outcome.failures
-    assert outcome.duration_ms == 500
+    # Their own times, and what the broken command took.
+    assert outcome.duration_ms in 500..1_000
     assert outcome.ran == ["test/app_test.exs", "macos/Tests/Core/ShiftTests.swift"]
 
     assert outcome.errors == [
