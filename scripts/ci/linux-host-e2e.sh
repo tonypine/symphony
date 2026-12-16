@@ -27,8 +27,8 @@
 #      download trusting that authority) as root, wait for its enrolment and capacity;
 #      then, as a person would, run commands on it (bin/symphony-app host ssh <host> -- …): input of
 #      20 MB back byte for byte, both outputs, the exit status, root, a time limit that ends the
-#      process group, Ctrl-C, a process left running that outlives a restart of the agent, and no
-#      command without the control token;
+#      process group, Ctrl-C, the same limit with the agent killed, a process left running that
+#      outlives that, no command without the control token and no command's text in the journal;
 #   5. file a ticket and follow it from the control API through each stage: dispatched to the host,
 #      setup steps; the agent's edit of a protected path (.github/workflows/greet.yml) refused, its
 #      question to the Director (whose option unlocks that path) and the step paused on it; the
@@ -192,9 +192,11 @@ start_agent() {
 host_ssh() { SYMPHONY_CONTROL_URL="$engine" SYMPHONY_CONTROL_TOKEN="$(cat "$work/state/control_token")" "$release/bin/symphony-app" host ssh "$@"; }
 
 # Commands on the host through the real CLI, Symphony and agent: the streams byte for byte, the exit
-# status, two at once, the time limit on the whole process group, Ctrl-C, and none without the token.
+# status, two at once, the time limit on the whole process group, with the agent dead too, Ctrl-C, and
+# none without the token.
 host_commands() {
   log "stage: commands on the host"
+  began="$(date +%s)"
   failed() { log "STAGE FAILED: commands on the host: $1"; cat "$work/logs/host-command.err" >&2 || true; sudo tail -20 /var/log/symphony-agent.log >&2; exit 1; }
   errors="$work/logs/host-command.err"
   host="$(curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -r '[.hosts[] | select(.last_report.capacity? != null) | .id] | first')"
@@ -224,21 +226,34 @@ os.setsid()
 signal.signal(signal.SIGINT, signal.SIG_DFL)
 open(sys.argv[1], "w").write(str(os.getpid()))
 os.execv(sys.argv[2], sys.argv[2:])' "$work/host-command.pid" "$release/bin/symphony-app" host ssh "$host" -- 'sleep 4343' </dev/null >/dev/null 2>"$errors" &
+  interrupted=$!
   for _ in $(seq 60); do pgrep -fx 'sleep 4343' >/dev/null && break; sleep 0.5; done
   pgrep -fx 'sleep 4343' >/dev/null || failed "the command to interrupt never ran"
+  # In under 10 s: a CLI that only went away has its command stopped after 15 s.
   kill -s INT -- "-$(cat "$work/host-command.pid")"
-  for _ in $(seq 60); do pgrep -fx 'sleep 4343' >/dev/null || break; sleep 0.5; done
+  for _ in $(seq 18); do pgrep -fx 'sleep 4343' >/dev/null || break; sleep 0.5; done
   ! pgrep -fx 'sleep 4343' >/dev/null || failed "Ctrl-C left the command running"
+  status=0
+  wait "$interrupted" || status=$?
+  [ "$status" = 130 ] || failed "Ctrl-C: status $status"
   rm -f "$work/host-command.pid"
 
-  # What a command left running outlives a restart of the agent's service: it is in a scope of its own.
+  # What a command left running outlives the agent: it is in a scope of its own. One still running when
+  # the agent is killed ends at its limit (10 s, and 10 s the agent had for it) with no agent there.
   host_ssh "$host" -- 'nohup sleep 4444 >/dev/null 2>&1 &' </dev/null 2>"$errors" || failed "a command that leaves a process"
   left="$(pgrep -fx 'sleep 4444')" || failed "what a command left running is gone"
   grep -q symphony-host-command "/proc/$left/cgroup" || failed "a command ran in the agent's service: $(cat "/proc/$left/cgroup")"
-  sudo kill "$(cat "$work/agent.pid")"
+  host_ssh "$host" --timeout 10s -- 'sleep 4545' </dev/null >/dev/null 2>&1 &
+  for _ in $(seq 60); do pgrep -fx 'sleep 4545' >/dev/null && break; sleep 0.1; done
+  sudo kill -9 "$(cat "$work/agent.pid")"
+  sleep 1
+  pgrep -fx 'sleep 4545' >/dev/null || failed "the command to bound did not run on without its agent"
+  for _ in $(seq 60); do pgrep -fx 'sleep 4545' >/dev/null || break; sleep 0.5; done
+  ! pgrep -fx 'sleep 4545' >/dev/null || failed "a command went on past its limit with the agent dead"
+  ! systemctl is-active --quiet symphony-agent-e2e || failed "the agent came back by itself: the limit was not proven without it"
   start_agent
   for _ in $(seq 30); do host_ssh "$host" -- true </dev/null >/dev/null 2>"$errors" && break; sleep 1; done
-  [ "$(host_ssh "$host" -- "kill -0 $left && kill $left && echo it runs" </dev/null 2>"$errors")" = "it runs" ] || failed "the agent's restart ended what a command left running"
+  [ "$(host_ssh "$host" -- "kill -0 $left && kill $left && echo it runs" </dev/null 2>"$errors")" = "it runs" ] || failed "the agent's end ended what a command left running"
 
   refused="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' "$engine/api/v1/control/infrastructure/hosts/ssh_sessions" \
     -d "{\"host\":\"$host\",\"command\":\"touch /run/e2e-no-token\",\"person\":\"nobody\"}")"
@@ -246,6 +261,11 @@ os.execv(sys.argv[2], sys.argv[2:])' "$work/host-command.pid" "$release/bin/symp
   control GET infrastructure/hosts/ssh_sessions | jq -e 'any(.sessions[]; .exit_status == 7 and (.command | startswith("id -u"))) and any(.sessions[]; .exit_status == 124 and (.cause | test("time limit")))' >/dev/null \
     || failed "the ledger"
   ! sudo grep -q "from stdin" /var/log/symphony-agent.log "$work/logs/engine.log" || failed "a command's input is in a log"
+  # systemd logs every scope: by its session, never by the command's text.
+  sudo journalctl --no-pager --output=cat --since="@$began" >"$work/journal"
+  grep -q "Symphony host command ssh_" "$work/journal" || failed "the journal has no scope of a command"
+  ! grep -q -e 'to stderr' -e 'sleep 4[2-5]' "$work/journal" || failed "a command's text is in the journal"
+  rm -f "$work/journal"
   log "stage passed: commands on the host"
 }
 
