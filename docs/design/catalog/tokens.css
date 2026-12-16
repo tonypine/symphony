@@ -113,7 +113,8 @@
   --space-10: 40px;
   /* The page's one base padding (SY-46): everything left-aligned on a page of the window starts here, from the page
      column's edge — its control bar's panel, an inner menu's rows, its headings — and so does the window bar's
-     sidebar toggle glyph. A page centring a column of a maximum width centres it inside this padding. */
+     sidebar toggle glyph. The window's one page container sets it around every page; a page sets no side padding of
+     its own, and a page centring a column of a maximum width centres it inside this padding. */
   --page-inset: var(--space-8);
 
   /* ---------- Controls: three sizes, every control is one of them ---------- */

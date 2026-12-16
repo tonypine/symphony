@@ -20,6 +20,7 @@ final class DesignSystemIdentifierTests: XCTestCase {
         "SwitchFace": "hidden from accessibility; the switch around it is the element",
         "BarGlass": "a background with no element",
         "WindowBarPage": "a layout of the window bar over the page, which name themselves",
+        "PageContainer": "the page's padding around a page, which names itself",
         "ListCardFace": "the face drawn inside ListCard's button, which is the element",
         "MenuControlFace": "the face drawn inside a menu control's button, which is the element",
         "SegmentedFace": "the face drawn inside SegmentedControl, which is the element",

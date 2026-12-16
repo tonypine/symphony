@@ -38,6 +38,7 @@ struct QualityView: View {
             ScrollView {
                 QualityCards(quality: quality, openTicket: openTicket, changeReview: changeReview, readReviewAgain: readReviewAgain)
             }
+            .pageScrollContent()
         }
     }
 }
@@ -92,7 +93,6 @@ struct QualityCards: View {
             }
         }
         .padding(.vertical, DesignTokens.Space.s6)
-        .pageInset()
         .sheet(isPresented: $showsRuns) {
             AllRunsSheet(quality: quality) { showsRuns = false }
                 .pointerButtons()

@@ -141,7 +141,6 @@ public struct ReposPageView: View {
             .frame(maxWidth: .infinity, maxHeight: scrolls ? .infinity : nil, alignment: .topLeading)
         }
         .padding(.top, tokens.top)
-        .pageInset()
         .frame(maxWidth: .infinity, maxHeight: scrolls ? .infinity : nil, alignment: .topLeading)
     }
 

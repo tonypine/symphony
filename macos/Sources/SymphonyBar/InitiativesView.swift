@@ -125,6 +125,8 @@ struct InitiativesView: View {
                     )
                 }
             }
+            // The scroll view runs the page column's whole width, as the width the page reads does.
+            .pageScrollContent()
         }
     }
 }
@@ -178,7 +180,6 @@ struct InitiativesBody: View {
             }
         }
         .padding(.vertical, DesignTokens.Space.s6)
-        .pageInset()
         .frame(maxWidth: .infinity, alignment: wide ? .top : .topLeading)
     }
 

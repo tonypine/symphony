@@ -98,6 +98,7 @@ struct PullRequestPageView: View {
                 PullRequestPageBody(screen: screen, actions: actions, width: width)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+            .pageScrollContent()
         default:
             PullRequestPageBody(screen: screen, actions: actions, width: width)
         }
@@ -233,7 +234,6 @@ struct PullRequestPageBody: View {
             }
         }
         .padding(.vertical, DesignTokens.Space.s5)
-        .pageInset()
         .frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }

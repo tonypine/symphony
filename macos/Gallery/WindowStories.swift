@@ -43,6 +43,31 @@ func windowBarStory(
     )
 }
 
+/// The window bar over a page in the page container (SY-46): the toggle's glyph, a control bar's panel and a heading
+/// start at the one page padding, the container's.
+@MainActor
+func pageContainerStory(sidebarShown: Bool = true) -> AnyView {
+    AnyView(
+        VStack(alignment: .leading, spacing: 0) {
+            WindowBar(
+                WindowBarControls(sidebarShown: sidebarShown, breadcrumb: homeCrumbs), actions: WindowBarActions(), findText: .constant("")
+            ) { EmptyView() }
+            PageContainer {
+                VStack(alignment: .leading, spacing: DesignTokens.Space.s2) {
+                    ControlBar("Page controls") { Text("All repos") }
+                    Text("Recently done").font(.title3.weight(.semibold))
+                    Text("A page's content starts where the toggle's glyph does.").foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(width: windowBarStoryWidth, height: pageContainerStoryHeight, alignment: .topLeading)
+        .windowBackdrop()
+    )
+}
+
+/// The page container story's height: the bar, a control bar and two lines.
+let pageContainerStoryHeight: CGFloat = 180
+
 /// Every story of the two entries.
 @MainActor
 let windowStories: [ComponentStory] = {
@@ -69,6 +94,9 @@ let windowStories: [ComponentStory] = {
         bar("ticket-page-sidebar-hidden") { windowBarStory(ticketCrumbs, canGoBack: true, sidebarShown: false) },
         bar("ticket-page-symphony-late") { windowBarStory(ticketCrumbs, canGoBack: true, countsCurrent: false) },
         bar("work-tickets-symphony-late") { windowBarStory(workCrumbs, workTab: .tickets, canGoBack: true, countsCurrent: false) },
+        ComponentStory(
+            component: "window-bar", id: "page-container", title: "Window bar", width: windowBarStoryWidth, height: pageContainerStoryHeight
+        ) { pageContainerStory() },
         crumbs("destination", homeCrumbs),
         crumbs("ticket-page", ticketCrumbs),
         crumbs("ticket-page-link-hover", ticketCrumbs, hovered: 0),

@@ -59,6 +59,7 @@ func repoInfrastructureScreen(
         page: galleryRepoInfrastructurePage(fixture), selection: repo, section: .infrastructure, actions: .none, scrolls: false,
         infrastructure: RepoInfrastructureContent(repository: repo, section: galleryRepoInfrastructure(fixture), flow: flow)
     )
+        .inPageContainer()
     .environment(\.offscreenSnapshot, true)
     .frame(width: window - DesignTokens.Layout.sidebarWidth, alignment: .top)
     .fixedSize(horizontal: false, vertical: true)

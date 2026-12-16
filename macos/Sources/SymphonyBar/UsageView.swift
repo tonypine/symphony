@@ -32,6 +32,7 @@ struct UsageView: View {
             ScrollView {
                 UsageCards(usage: usage, openTicket: openTicket)
             }
+            .pageScrollContent()
         }
     }
 }
@@ -77,7 +78,6 @@ struct UsageCards: View {
             }
         }
         .padding(.vertical, DesignTokens.Space.s6)
-        .pageInset()
     }
 }
 

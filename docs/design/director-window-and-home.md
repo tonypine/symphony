@@ -21,11 +21,15 @@ catalog win; the list at the end names what each replaces.
 6. **One component per thing.** What is meant to look the same in several places is one shared component, built
    once from the catalog with every state it has there. A page may keep a private component only for something
    unique to it.
-7. **One page padding.** Everything left-aligned on a page starts `--page-inset` (32 pt) from the page column's
-   edge, where the toolbar's sidebar toggle glyph starts: headings, content, a control bar by its panel's outer edge,
-   an inner menu (Settings', a repo's sections) by its rows' background. A page draws its sides with the shared page
-   wrapper (`pageInset()`), never a padding of its own; a page that centres a column of a maximum width, as Home does,
-   centres it inside the wrapper.
+7. **One page padding, one page container.** Everything left-aligned on a page starts `--page-inset` (32 pt) from
+   the page column's edge, where the toolbar's sidebar toggle glyph starts: headings, content, a control bar by its
+   panel's outer edge, an inner menu (Settings', a repo's sections) by its rows' background. The window draws every
+   page in one page container (`PageContainer` in the design system), which alone owns that padding: no page,
+   control bar, section or menu pads its own sides, so a new page gets it without asking. What must run the column's
+   whole width goes through the container: a scroll view keeps its scroller at the column's edge while its content
+   keeps the padding as its margin, the Inbox's drawer and Audit's inspector reach the window's trailing edge, a
+   hairline or a strip on glass runs edge to edge. A page that centres a column of a maximum width, as Home does,
+   centres it inside the container.
 
 ## The window
 

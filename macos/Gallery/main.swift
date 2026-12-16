@@ -132,6 +132,7 @@ func setupProblem(_ id: String) -> SetupPayload.Problem {
 func setupPage(_ payload: SetupPayload, expanded: Set<String> = []) -> some View {
     let width = DesignTokens.Layout.windowWidth - DesignTokens.Layout.sidebarWidth
     return SetupPageBody(page: SetupPage(payload: payload, now: setupNow, timeZone: TimeZone(identifier: "UTC")!), expanded: expanded)
+        .inPageContainer()
         .frame(width: width)
         .background(DesignTokens.Surface.window.color)
 }
@@ -224,6 +225,7 @@ func addRepoCheck(_ phase: AddRepoSetupCheck.Phase, fixMessage: String? = nil) -
 func firstLaunchSetup() -> some View {
     let width = DesignTokens.Layout.windowWidth - DesignTokens.Layout.sidebarWidth
     return SetupPageBody(page: SetupPage(payload: setupState, now: setupNow, timeZone: TimeZone(identifier: "UTC")!), welcome: SetupOnStart.welcome)
+        .inPageContainer()
         .frame(width: width)
         .background(DesignTokens.Surface.window.color)
 }
@@ -247,6 +249,7 @@ func githubUpdatesPage(_ section: GitHubUpdatesSection, expanded: Bool = false) 
         githubUpdates: GitHubUpdatesCard(section: section, now: githubNow, timeZone: utc),
         githubExpanded: expanded
     )
+        .inPageContainer()
     .frame(width: width)
     .background(DesignTokens.Surface.window.color)
 }
@@ -261,6 +264,7 @@ func linearWebhooksPage(_ health: LinearWebhookHealth?, window: CGFloat = 1440) 
         githubUpdates: GitHubUpdatesCard(section: githubSection("github-updates"), now: githubNow, timeZone: utc),
         linearWebhooks: LinearWebhooksLine(health: health, now: githubNow)
     )
+        .inPageContainer()
     .frame(width: window - DesignTokens.Layout.sidebarWidth)
     .background(DesignTokens.Surface.window.color)
 }
@@ -290,6 +294,7 @@ func dispatchShadowPage(_ report: DispatchShadowReport?, expanded: Bool = false,
         dispatchShadow: DispatchShadowLine(report: report, now: githubNow),
         dispatchShadowExpanded: expanded
     )
+        .inPageContainer()
     .frame(width: window - DesignTokens.Layout.sidebarWidth)
     .background(DesignTokens.Surface.window.color)
 }
@@ -334,6 +339,7 @@ func reconcilePage(_ report: ReconcileReport?, expanded: Bool = false, window: C
         reconcile: ReconcileLine(report: report, now: githubNow),
         reconcileExpanded: expanded
     )
+        .inPageContainer()
     .frame(width: window - DesignTokens.Layout.sidebarWidth)
     .background(DesignTokens.Surface.window.color)
 }
@@ -358,6 +364,7 @@ func repositoriesPage(window: CGFloat = 1440) -> some View {
         linearWebhooks: LinearWebhooksLine(health: linearWebhookStates[2].1, now: githubNow),
         repositories: repositoryPauses
     )
+        .inPageContainer()
     .frame(width: window - DesignTokens.Layout.sidebarWidth)
     .background(DesignTokens.Surface.window.color)
 }
@@ -496,6 +503,7 @@ func pullRequestPage(_ result: PullRequestPageResult?, window: CGFloat = DesignT
             actions: WindowBarActions(), findText: .constant("")
         ) { EmptyView() }
         PullRequestPageBody(screen: screen, actions: PullRequestPageActions(), width: width)
+            .inPageContainer()
             .frame(minHeight: 360)
     }
     .frame(width: width)
@@ -867,6 +875,7 @@ func initiativeStory(_ identifier: String, window: CGFloat, unfolded: Bool = fal
         list: list, selection: .constant(initiative.id), story: story, runs: runs, actions: InitiativeActions(), reference: reference,
         width: Double(window - DesignTokens.Layout.sidebarWidth), unfolded: unfolded, windowActive: windowActive
     )
+        .inPageContainer()
     .frame(width: window - DesignTokens.Layout.sidebarWidth, alignment: .topLeading)
     .background(DesignTokens.Surface.window.color)
 }
@@ -925,6 +934,7 @@ func homeQueue(
         numberWidth: QueueRow.numberWidth(widest: model.pager.widestNumber(in: shown)),
         fractionWidth: QueueRow.fractionWidth(characters: model.pager.widestFraction(in: shown))
     )
+        .inPageContainer()
     .environment(\.timeZone, TimeZone(identifier: "UTC")!)
     .frame(width: width, alignment: .topLeading)
     .background(DesignTokens.Surface.window.color)
@@ -944,7 +954,7 @@ func homeQueueStrip(window: CGFloat) -> some View {
     return VStack(spacing: 0) {
         HomeStrip(cards: model.cards, reference: situationsNow, numberWidth: numberWidth)
         HomeQueueList(pager: model.pager, range: range, numberWidth: numberWidth)
-            .pageInset()
+            .inPageContainer()
             .frame(height: Double(range.count) * HomeQueuePager.pitch, alignment: .top)
             .clipped()
     }
@@ -1585,6 +1595,7 @@ func ticketPageLaptop(_ identifier: String, width: CGFloat = TicketPageLayout.la
         transcripts: StepTranscripts { _ in .unreachable }, message: TicketMessageComposer(identifier: identifier),
         decisions: brief.decisions(identifier), calendar: timelineCalendar, briefOpen: .constant(brief == .unfolded)
     )
+        .inPageContainer()
     .environment(\.artifactImages, ticketPageImages())
     .frame(width: width, alignment: .topLeading)
     .frame(minHeight: TicketPageLayout.laptopWindowHeight, alignment: .top)
@@ -1683,6 +1694,7 @@ func ticketPageAnswering(picks: DecisionPicks = DecisionPicks(), sending: Bool =
         message: TicketMessageComposer(identifier: identifier), decisions: ticketPageDecisions(identifier), sheetOpen: true,
         calendar: timelineCalendar
     )
+        .inPageContainer()
     .environment(\.artifactImages, ticketPageImages())
     .frame(width: width, height: TicketPageLayout.laptopWindowHeight, alignment: .top)
     .clipped()
@@ -1711,6 +1723,7 @@ func ticketPageWide(
         decisions: brief.decisions(identifier), scroll: TicketPageScroll(viewport: height), calendar: timelineCalendar,
         briefOpen: .constant(brief == .unfolded)
     )
+        .inPageContainer()
     .environment(\.artifactImages, ticketPageImages())
     .frame(width: width, alignment: .topLeading)
     .frame(minHeight: height, alignment: .top)
@@ -1784,6 +1797,7 @@ func ticketsTable(window: CGFloat, query: TicketsQuery = TicketsQuery(), drawer:
         detailsShown: .constant(drawer), reference: situationsNow, actions: TicketsActions(),
         viewsMenu: TicketViewsMenu(views: savedTicketViews, currentID: nil, query: query), situations: state.snapshot.situations
     )
+        .inPageContainer()
     .frame(width: window - DesignTokens.Layout.sidebarWidth, height: 800, alignment: .top)
     .background(DesignTokens.Surface.window.color)
 }
@@ -1816,6 +1830,7 @@ func designedTickets(window: CGFloat, filtered: Bool = false, details: Bool = fa
         viewsMenu: TicketViewsMenu(views: [], currentID: nil, query: query), controls: TicketsBarControls(page: controlBarPage),
         situations: state.snapshot.situations, pullRequests: pullRequests
     )
+        .inPageContainer()
     .frame(width: window - DesignTokens.Layout.sidebarWidth, height: 800, alignment: .top)
     .background(DesignTokens.Surface.window.color)
 }
@@ -1880,6 +1895,7 @@ func journalPage(_ file: String, query: JournalQuery = JournalQuery(), window: C
         values: JournalFilterValues(repos: ["api", "docs", "symphony", "web-shop"], epics: initiatives.initiatives.map(\.identifier), query: query),
         scrolls: false, calendar: utc
     )
+        .inPageContainer()
     .frame(width: window - DesignTokens.Layout.sidebarWidth, alignment: .top)
     .background(DesignTokens.Surface.content.color)
 }
@@ -1914,6 +1930,7 @@ func journalReportsPage(window: CGFloat, reportsOnly: Bool = false) -> some View
         values: JournalFilterValues(repos: ["api", "docs", "symphony", "web-shop"], epics: initiatives.initiatives.map(\.identifier), query: query),
         questions: questions, scrolls: false, calendar: utc
     )
+        .inPageContainer()
     .frame(width: window - DesignTokens.Layout.sidebarWidth, alignment: .top)
     .background(DesignTokens.Surface.content.color)
 }
@@ -1956,6 +1973,7 @@ func insightsPage(_ page: SymphonyView, slice: InsightsSlice, file: String, wind
             ShippedCards(shipped: Shipped(aggregate: aggregate, slice: slice, details: details, today: insightsToday))
         }
     }
+    .inPageContainer()
     .frame(width: window - DesignTokens.Layout.sidebarWidth, alignment: .top)
     .background(DesignTokens.Surface.content.color)
 }
@@ -1970,6 +1988,7 @@ func insightsUnavailablePage(window: CGFloat) -> some View {
     let values = InsightsControlValues(repos: state.repos, epics: initiatives.initiatives.map(\.identifier), slice: slice)
     return PinnedBarPage {
         InsightsControlBar(slice: .constant(slice), values: values, today: insightsToday, summary: nil)
+            .inPageContainer()
     } content: {
         EmptyState(title: EndpointPlaceholder.updateSymphony, symbol: EndpointPlaceholder.updateSymbol)
     }

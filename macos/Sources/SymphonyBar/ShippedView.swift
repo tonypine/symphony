@@ -118,6 +118,7 @@ struct ShippedView: View {
             ScrollView {
                 ShippedCards(shipped: shipped, openTicket: openTicket, openURL: openURL)
             }
+            .pageScrollContent()
         }
     }
 }
@@ -159,7 +160,6 @@ struct ShippedCards: View {
             }
         }
         .padding(.vertical, DesignTokens.Space.s6)
-        .pageInset()
     }
 }
 
@@ -204,6 +204,7 @@ struct LearningsView: View {
             ScrollView {
                 LearningsCards(learnings: learnings, openTicket: openTicket, openURL: openURL)
             }
+            .pageScrollContent()
         }
     }
 }
@@ -268,7 +269,6 @@ struct LearningsCards: View {
             }
         }
         .padding(.vertical, DesignTokens.Space.s6)
-        .pageInset()
     }
 }
 

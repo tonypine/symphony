@@ -544,6 +544,7 @@ struct SetupContent: View {
                         .pointerButtons()
                     }
                 }
+                .pageScrollContent()
                 .sheet(item: githubSetup) { setup in
                     GitHubUpdatesSetupView(setup: setup, actions: githubSetupActions)
                         .interactiveDismissDisabled()
@@ -707,7 +708,6 @@ struct SetupPageBody: View {
             }
         }
         .padding(.vertical, DesignTokens.Space.s5)
-        .pageInset()
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

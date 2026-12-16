@@ -549,9 +549,9 @@ public enum DesignTokens {
 
     /// The page's one base padding (SY-46, the Director's decision of 16 December): everything left-aligned on a page
     /// of the window (its control bar's panel, an inner menu's rows, its headings and content) starts `--space-8` from
-    /// the page column's leading edge, and so does the window bar's sidebar toggle glyph. A page draws its sides with
-    /// the shared wrapper (`pageInset()` in the design system), never a padding of its own; a page that centres a
-    /// column of a maximum width centres it inside the wrapper.
+    /// the page column's leading edge, and so does the window bar's sidebar toggle glyph. The window draws every page in
+    /// the one page container (`PageContainer` in the design system), which alone owns this padding: no page pads its
+    /// own sides, and a page that centres a column of a maximum width centres it inside the container.
     public enum Page {
         public static let inset = Space.s8
     }
@@ -2754,8 +2754,11 @@ public enum DesignTokens {
     public enum Layout {
         /// The window opens at its minimum: a 1440 × 900 pt MacBook screen with room for Stage Manager beside it.
         public static let windowWidth: Double = 1440
-        /// Home's two lists are at most this wide, centred on a wide window (`.home`).
+        /// Home's two lists are at most this wide with the page's padding on their sides, centred on a wide window
+        /// (`.home`).
         public static let homeMaxWidth: Double = 1480
+        /// Home's content inside the page container: its column less the page's padding on each side.
+        public static let homeContentMaxWidth: Double = homeMaxWidth - 2 * Page.inset
         public static let windowHeight: Double = 900
         public static let minWindowWidth: Double = 1440
         public static let minWindowHeight: Double = 900

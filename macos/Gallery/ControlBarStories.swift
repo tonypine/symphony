@@ -72,7 +72,8 @@ private func auditBar() -> AnyView {
 let controlBarStories: [ComponentStory] = {
     func story(_ id: String, width: CGFloat = controlBarLaptopWidth, height: CGFloat = 64, _ draw: @escaping @MainActor () -> AnyView) -> ComponentStory {
         ComponentStory(component: "control-bar", id: id, title: "Control bar", width: width, height: height) {
-            AnyView(draw().frame(width: width))
+            // In the page container, as the window draws a page's bar (SY-46).
+            AnyView(draw().inPageContainer().frame(width: width))
         }
     }
     var filtered = InsightsSlice(epic: "TP-1381")

@@ -102,7 +102,6 @@ public struct ProvidersPageView: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
         .padding(.top, tokens.top)
-        .pageInset()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 

@@ -27,6 +27,11 @@ let package = Package(
             name: "SymphonyBarUITests",
             dependencies: ["SymphonyBarUI", "SymphonyBarCore"]
         ),
+        // The app's own pages, laid out in the window's shape (SY-46's WindowBarAlignmentTests).
+        .testTarget(
+            name: "SymphonyBarTests",
+            dependencies: ["SymphonyBar", "SymphonyBarUI", "SymphonyBarCore"]
+        ),
     ],
     // Swift 6 tools with the Swift 5 language mode: the app predates strict concurrency checking.
     swiftLanguageModes: [.v5]
