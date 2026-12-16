@@ -1700,7 +1700,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         {:ok, %{session_id: "session-1"}}
       end
 
-      steps = Enum.filter(Phases.default_qa_steps("macos_app"), &(&1.id in ~w(build plan walk))) ++ [review_step()]
+      steps = Enum.filter(Phases.default_qa_steps("macos_app"), &(&1.id in ~w(build plan launch walk))) ++ [review_step()]
       setting = %{source: "live", place: %{name: "other", params: %{}}, window: %{width: 1440, height: 900}}
       walked = %{number: 1, text: "1. Open it.", check_id: "c1", setting: setting}
       spec = stepped_spec(context, steps, %{playbooks: [%{kind: "macos_app", live: true, prompt: "Intro."}], journey: %{source: "the plan", text: "1. Open it.", steps: [walked]}})
