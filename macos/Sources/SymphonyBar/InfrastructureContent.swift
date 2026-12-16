@@ -72,7 +72,7 @@ struct InfrastructureContent: View {
             remove: { [weak settings] id, kind in Task { await settings?.remove(id, kind: kind) } },
             addMachine: { [weak settings] in Task { await settings?.addMachine() } },
             restartHost: { [weak settings] id in Task { await settings?.restartHost(id) } },
-            recreateHost: { [weak settings] id, erasing in Task { await settings?.recreateHost(id, erasing: erasing) } },
+            recreateHost: { [weak settings] id, confirmed in Task { await settings?.recreateHost(id, confirmed: confirmed) } },
             vmSettings: { [weak settings] id in settings?.openVMSettings(id) },
             setPullCredential: { [weak settings] in settings?.openPullCredential() }
         )

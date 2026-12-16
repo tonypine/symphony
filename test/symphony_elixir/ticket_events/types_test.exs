@@ -23,7 +23,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     infrastructure.secret_removed infrastructure.address_chosen infrastructure.address_checked infrastructure.address_failed
     infrastructure.address_activated infrastructure.address_consumers_moved infrastructure.address_retired infrastructure.address_step
     infrastructure.host_manifest_rendered infrastructure.host_reported
-    infrastructure.host_vm_added infrastructure.host_vm_recovery infrastructure.host_vm_step_failed infrastructure.host_vm_kept infrastructure.host_recovered infrastructure.agent_update
+    infrastructure.host_vm_added infrastructure.host_vm_recovery infrastructure.host_vm_step_failed infrastructure.host_vm_kept infrastructure.host_vm_erase_allowed infrastructure.host_vm_attached infrastructure.host_recovered infrastructure.agent_update
     infrastructure.pairing_code_minted infrastructure.machine_paired infrastructure.machine_credential_reissued
     infrastructure.host_vm_settings_changed infrastructure.host_vm_settings_applied infrastructure.host_vm_settings_failed
     infrastructure.operator_session_started infrastructure.operator_session_ended

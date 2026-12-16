@@ -44,7 +44,7 @@
         "mayor-profile"
       ],
       "status": null,
-      "recreate_erases": null,
+      "recreate": null,
       "vm_settings_limits": null
     },
     {
@@ -86,7 +86,7 @@
         "mayor-profile"
       ],
       "status": null,
-      "recreate_erases": null,
+      "recreate": null,
       "vm_settings_limits": null
     }
   ]

@@ -165,11 +165,13 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     context = answer_with(context, [:refused, {200, %{"applied_through" => 2}}])
     start_buffer(context)
     append(context)
-    start_client(context, backoff_ms: {200, 200})
+    # The retry waits until the test has it come due, however slow the machine is.
+    client = start_client(context, backoff_ms: {60_000, 60_000})
 
     assert_receive {:request, _auth, %{"reports" => [_one]}}
     append(context)
     refute_receive {:request, _auth, _body}, 100
+    send(client, :retry)
     assert_receive {:request, _auth, %{"reports" => [_first, _second]}}, 1_000
   end
 

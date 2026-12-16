@@ -1465,6 +1465,20 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [lost_run_ids: {:list, :string}] ++ @signal,
       idempotency: :writer
     },
+    "infrastructure.host_vm_erase_allowed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, lost_run_ids: {:list, :string}],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_attached" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, previous_machine_id: :string, name: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
     "infrastructure.host_vm_step_failed" => %{
       writers: [:machine],
       run_kinds: [],

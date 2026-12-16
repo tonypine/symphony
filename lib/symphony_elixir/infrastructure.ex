@@ -339,7 +339,8 @@ defmodule SymphonyElixir.Infrastructure do
   @doc """
   The host VM of machine `machine_id` (`SymphonyElixir.Infrastructure.HostVm`), made the first time,
   with the cloud-init user-data its disk boots with to enrol as it. `opts`: `agent_url`, as
-  `mint_enrolment_token/2` takes it.
+  `mint_enrolment_token/2` takes it; `making` and `step_id`, what the machine's agent is about to do, for
+  Symphony's yes to it (`HostVm.enrol/2`): `{:keep_host_vm, sentence}` when the VM it has must stay.
   """
   @spec enrol_host_vm(String.t(), keyword()) :: {:ok, %{host: record(), user_data: String.t()}} | error()
   def enrol_host_vm(machine_id, opts \\ []) when is_binary(machine_id), do: HostVm.enrol(machine_id, opts)
@@ -348,16 +349,16 @@ defmodule SymphonyElixir.Infrastructure do
   Restarts or recreates host VM `host_id` (`step`, `:restart` or `:recreate`) through its machine,
   as `by` (`symphony` or `director`) asks: recorded on the host and its ledger with `events` (the
   Director's `person.action`, `SymphonyElixir.DirectorMoves.recover_host/3`), then sent to the
-  machine's command stream. A recreate that erases more than the host's runs is refused with what
-  (`{:recreate_erases, sentence}`), unless `confirmed?`.
+  machine's command stream. A recreate of a VM that holds something, or may, is refused with what it
+  erases (`{:recreate_erases, erasure}`), unless `confirmed` is that erasure's digest.
   """
-  @spec recover_host_vm(String.t(), HostVm.step(), String.t(), [Event.t()], boolean()) :: {:ok, record()} | error()
-  def recover_host_vm(host_id, step, by, events \\ [], confirmed? \\ false) when is_binary(host_id),
-    do: HostVm.recover(host_id, step, by, now(), events, confirmed?)
+  @spec recover_host_vm(String.t(), HostVm.step(), String.t(), [Event.t()], String.t() | nil) :: {:ok, record()} | error()
+  def recover_host_vm(host_id, step, by, events \\ [], confirmed \\ nil) when is_binary(host_id),
+    do: HostVm.recover(host_id, step, by, now(), events, confirmed)
 
-  @doc "What a recreate of `host` would erase beside its runs, in a sentence; nil for nothing (`HostVm.recreate_erases/1`)."
-  @spec recreate_erases(record()) :: String.t() | nil
-  def recreate_erases(host) when is_map(host), do: HostVm.recreate_erases(host)
+  @doc "What a recreate of `host` erases, as a person confirms it; nil for a host nothing recreates (`HostVm.erasure/1`)."
+  @spec recreate_erasure(record()) :: HostContents.erasure() | nil
+  def recreate_erasure(host) when is_map(host), do: HostVm.erasure(host)
 
   @doc """
   The status a person reads for `host` beside its heartbeat: "Machine offline", "Restart failed",
@@ -481,7 +482,7 @@ defmodule SymphonyElixir.Infrastructure do
   def report_host(host_id, report, credential_id \\ nil) when is_binary(host_id) and is_map(report) do
     now = now()
 
-    with {:ok, report} <- read_report(report),
+    with {:ok, report} <- read_report(report, now),
          {:ok, host} <- fn -> record_report(host_id, report, credential_id, now) end |> Store.write() |> drop_events() do
       if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, report.host_vm_command, now)
       UnclosedPasses.tell(host)
@@ -869,7 +870,8 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:address_refused, reason}) when is_binary(reason), do: reason
   def refusal_message({:operator_session_refused, sentence}) when is_binary(sentence), do: sentence
   def refusal_message({:operator_key_failed, why}) when is_binary(why), do: "Symphony has no usable SSH key for its host VMs: #{why}"
-  def refusal_message({:recreate_erases, sentence}) when is_binary(sentence), do: "#{sentence} Confirm it to recreate the host."
+  def refusal_message({:recreate_erases, %{title: _title} = erasure}), do: HostContents.text(erasure)
+  def refusal_message({:keep_host_vm, sentence}) when is_binary(sentence), do: sentence
   def refusal_message(:switch_running), do: "Symphony is still switching its address: wait for it to finish."
   def refusal_message({:account_in_use, [user]}), do: "#{user} still uses this account."
   def refusal_message({:account_in_use, [_ | _] = users}), do: "#{Enum.join(users, ", ")} still use this account."
@@ -1697,7 +1699,7 @@ defmodule SymphonyElixir.Infrastructure do
     end)
   end
 
-  defp read_report(report) do
+  defp read_report(report, now) do
     status = attr(report, :status)
     services = attr(report, :services) || %{}
     machine = attr(report, :machine) || %{}
@@ -1717,7 +1719,7 @@ defmodule SymphonyElixir.Infrastructure do
          agent_started_at: text_or_nil(attr(report, :agent_started_at)),
          host_vm: HostVm.read_report(attr(report, :host_vm)),
          operator_access: OperatorSession.read_report(attr(report, :operator_access)),
-         contents: HostContents.read_report(attr(report, :contents)),
+         contents: HostContents.read_report(attr(report, :contents), now),
          host_commands: if(attr(report, :host_commands) == true, do: true),
          host_vm_command: HostVm.read_command(attr(report, :host_vm)),
          runs: runs(attr(report, :runs)),

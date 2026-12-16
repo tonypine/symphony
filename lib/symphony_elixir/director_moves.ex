@@ -232,8 +232,8 @@ defmodule SymphonyElixir.DirectorMoves do
 
   @doc """
   The Director's Restart (`:restart`) or Recreate (`:recreate`) of host VM `host_id` (see the
-  moduledoc). `opts`: `:audit_log`, the audit log's options; `:confirmed`, that the Director confirmed
-  what the Recreate erases beside the host's runs.
+  moduledoc). `opts`: `:audit_log`, the audit log's options; `:confirmed`, the digest of
+  what the Recreate erases, as the Director was shown it.
   """
   @spec recover_host(String.t(), :restart | :recreate, keyword()) :: {:ok, map()} | {:error, term()}
   def recover_host(host_id, step, opts) when is_binary(host_id) and step in [:restart, :recreate] do
@@ -241,7 +241,7 @@ defmodule SymphonyElixir.DirectorMoves do
     {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
     {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", %{action: move, host_id: host_id}, actor: @director)
 
-    with {:ok, host} <- Infrastructure.recover_host_vm(host_id, step, "director", [action], Keyword.get(opts, :confirmed, false)) do
+    with {:ok, host} <- Infrastructure.recover_host_vm(host_id, step, "director", [action], Keyword.get(opts, :confirmed)) do
       record_host_audit(move, host, opts)
       {:ok, host}
     end

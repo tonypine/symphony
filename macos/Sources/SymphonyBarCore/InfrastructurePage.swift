@@ -86,16 +86,8 @@ public struct InfrastructurePage: Equatable {
         public var vmSettings: String? = nil
         /// A machine whose host VM settings can be changed here: it said what it has.
         public var vmSettingsEditable: Bool = false
-        /// What a Recreate erases beside the sandboxes, in the engine's sentence; nil for nothing.
-        public var recreateErases: String? = nil
-
-        /// What Recreate… asks: the engine's sentence when more than the sandboxes goes.
-        public var recreateConfirmation: String {
-            ["The sandboxes on it are lost.", recreateErases].compactMap { $0 }.joined(separator: "\n\n")
-        }
-
-        /// The button that confirms it.
-        public var recreateConfirmTitle: String { recreateErases == nil ? "Recreate" : "Erase and Recreate" }
+        /// What Recreate… erases, and asks; nil for a row with no Recreate….
+        public var recreate: InfrastructureErasure? = nil
 
         /// A problem while its machine is offline or a step failed, working while the engine restarts, recreates or
         /// applies settings to it, done while it reports, else idle.
@@ -301,7 +293,7 @@ public struct InfrastructurePage: Equatable {
             repositories: host.repositories.isEmpty ? nil : host.repositories.joined(separator: ", "),
             trail: [first, vm, statusValue(host), heartbeat].compactMap { $0 }.joined(separator: " · "), reporting: host.lastReportedAt != nil,
             status: host.status, hostVM: host.machineID != nil, vmSettings: host.vmSettings.map { "VM \($0.line)" },
-            vmSettingsEditable: host.isMachine && host.vmSettingsLimits != nil, recreateErases: host.recreateErases
+            vmSettingsEditable: host.isMachine && host.vmSettingsLimits != nil, recreate: host.recreate
         )
     }
 
@@ -883,10 +875,10 @@ public final class InfrastructureSettings: ObservableObject {
         await act(.restartHost(hostID: hostID), onHost: hostID)
     }
 
-    /// Recreate… on a host VM, once confirmed: the machine recreates it from its image, its sandboxes lost. `erasing` says
-    /// the confirmation named what else it erases; one that named nothing is refused when something came since.
-    public func recreateHost(_ hostID: String, erasing: Bool) async {
-        await act(.recreateHost(hostID: hostID, confirmed: erasing), onHost: hostID)
+    /// Recreate… on a host VM, once confirmed: the machine recreates it from its image. `confirmed` is the
+    /// digest of what the confirmation showed.
+    public func recreateHost(_ hostID: String, confirmed: String) async {
+        await act(.recreateHost(hostID: hostID, confirmed: confirmed), onHost: hostID)
     }
 
     /// An action on a host VM: its row shows the working mark until the read after it.
