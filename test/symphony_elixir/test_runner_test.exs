@@ -511,7 +511,8 @@ defmodule SymphonyElixir.TestRunnerTest do
       assert %{failed_files: ["test/a_test.exs"]} = run.(["test/a_test.exs"], String.replace(output, "test/app_test.exs:3", "lib/app.ex:3"))
 
       # A command given no test file (the related tests) is said to have run none.
-      opts = [host: :linux, workspace: ctx.workspace, command_runner: fn _command, _dir, _env, _timeout -> {:ok, {output, 1}} end]
+      runner = fn _command, _dir, _env, _timeout -> {:ok, {output, 1}} end
+      opts = [host: :linux, workspace: ctx.workspace, command_runner: runner]
       assert {:ok, %{ran: [], failed_files: [], counts: %{failed: 1}}} = TestRunner.run(toolchain([]), :related, ["lib/app.ex"], opts)
     end
 
