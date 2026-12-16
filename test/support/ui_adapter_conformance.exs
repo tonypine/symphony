@@ -609,11 +609,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   # The process of the app that shows the catalog entry `opened`, in its appearance: the fixture's texts tell.
   defp shown_by(session, test_id, opened) do
-    text = fn id ->
-      %{"elements" => [element | _rest]} = call!(session, "find", %{"test_id" => id})
-      "#{element["value"]} #{element["name"]}"
-    end
-
+    text = fn id -> read!(session, find!(session, %{"test_id" => id})).text end
     entry = "#{opened["component"]} #{opened["state"]}"
     assert text.(test_id) =~ entry, "the app shows #{text.(test_id)}, not #{entry}"
     said = text.("appearance")
