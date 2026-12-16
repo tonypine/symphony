@@ -222,6 +222,8 @@ private struct Home {
         let clear = 56.0
         // The points the rows move for one unit of a scroll's delta, measured at each scroll.
         var pointsPerUnit = 1.0
+        // A scroll that moves nothing is made once more: the page is at its end, or the scroll never reached it.
+        var still = 0
         for _ in 0..<12 {
             let shown = page.frame
             let top = elements.map(\.frame.minY).min() ?? shown.minY
@@ -233,9 +235,15 @@ private struct Home {
             page.scroll(byDeltaX: 0, deltaY: move / pointsPerUnit)
             let moved = (elements.map(\.frame.minY).min() ?? top) - top
             if abs(moved) > 4 { pointsPerUnit = moved / (move / pointsPerUnit) }
-            if abs(moved) <= 4, abs(move) > 4 { break }
+            still = abs(moved) <= 4 && abs(move) > 4 ? still + 1 : 0
+            if still == 1 { print("a scroll by \(Int(move)) moved no row") }
+            if still == 2 { break }
         }
-        XCTAssertTrue(elements.allSatisfy(\.isHittable), "\(elements) are not all on Home's page; \(seen())")
+        let shown = page.frame
+        XCTAssertTrue(
+            elements.allSatisfy { $0.isHittable && $0.frame.midY > shown.minY && $0.frame.midY < shown.maxY },
+            "\(elements) are not all on Home's page; \(seen())"
+        )
     }
 
     // MARK: Expecting
