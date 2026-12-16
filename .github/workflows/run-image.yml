@@ -97,14 +97,18 @@ jobs:
       - name: Prepare the builders
         if: steps.published.outputs.published != 'true'
         run: |
-          docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
-          docker buildx create --name run-image --driver docker-container --use
+          binfmt="$(scripts/base-image.sh pull binfmt)"
+          buildkit="$(scripts/base-image.sh pull buildkit)"
+          docker run --privileged --rm "$binfmt" --install arm64
+          docker buildx create --name run-image --driver docker-container --driver-opt "image=$buildkit" --use
 
       - name: Build and push the run image
         if: steps.published.outputs.published != 'true'
         env:
           IMAGE: ${{ steps.image.outputs.name }}
-        run: docker buildx build --platform linux/amd64,linux/arm64 --tag "$IMAGE" --push images/run
+        run: |
+          base="$(scripts/base-image.sh find debian)"
+          docker buildx build --platform linux/amd64,linux/arm64 --build-arg "BASE=$base" --tag "$IMAGE" --push images/run
 
       - name: Log out of ghcr.io
         if: always()

@@ -326,6 +326,9 @@ jobs:
       - name: Test the apt install retry
         run: sh scripts/ci/apt-install-test.sh
 
+      - name: Test the reading of the base images
+        run: bash scripts/ci/base-image-test.sh
+
       # The `:bwrap` tests run the verification dev server's Linux sandbox for real.
       # apt-install.sh retries a transient mirror or DNS failure (docs/development.md).
       - name: Install the dev server sandbox tools
