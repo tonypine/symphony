@@ -9,7 +9,7 @@
 import { createInterface } from "node:readline";
 import { AdapterError, errorObject } from "./errors.mjs";
 
-export const PROTOCOL = 6;
+export const PROTOCOL = 7;
 
 // The notification Symphony cancels a request with (protocol.schema.json, cancel): params {id}.
 export const CANCEL = "$/cancel";
@@ -70,6 +70,7 @@ export const VARIANTS = {
   "ui_look.crop": { method: "look", param: "target", value: "crop" },
   "ui_look.app_report": { method: "look", param: "app_report" },
   "ui_open.catalog": { method: "open", param: "component" },
+  "ui_open.request": { method: "open", param: "request" },
   "ui_open.back": { method: "open", param: "back" },
   "ui_appearance.reduced_motion": { method: "appearance", param: "reduced_motion" },
   "ui_upload.downloads": { method: "upload", param: "to" },

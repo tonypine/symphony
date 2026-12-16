@@ -981,6 +981,367 @@
         }
       }
     },
+    "place": {
+      "type": "object",
+      "required": [
+        "description",
+        "open",
+        "proof"
+      ],
+      "additionalProperties": false,
+      "description": "One place of the app, what opens it and what on screen proves it opened.",
+      "properties": {
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "description": "What it is, in a few words, as a plan's author and the QA agent read it."
+        },
+        "params": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "description": "What names one of several alike (a record's id), each used in open as {name}.",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "pattern",
+              "example"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "description": {
+                "type": "string",
+                "minLength": 1
+              },
+              "pattern": {
+                "type": "string",
+                "minLength": 1,
+                "description": "The regular expression a value must match whole."
+              },
+              "example": {
+                "type": "string",
+                "minLength": 1,
+                "description": "A value that exists in the place's test_data: the check opens the place with it."
+              }
+            }
+          }
+        },
+        "launch_settings": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "The launch settings the place cannot open without, each a setting of ui.launch_settings and its value: the app is started again in them when it runs in others, and the answer says so."
+        },
+        "test_data": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "The launch settings whose data holds the params' examples (a fixture set, say): the check, and a walk whose check names no fixture of its own, start the app in them. Opening the place never starts the app again for them."
+        },
+        "open": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 1,
+          "additionalProperties": false,
+          "description": "The one way to open it, by code.",
+          "properties": {
+            "url": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^/",
+              "description": "web: the path under app_id."
+            },
+            "deep_link": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://",
+              "description": "android, ios and macos: a URL of a scheme the app declares."
+            },
+            "request": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "pattern": "^[a-z][a-z0-9_]*$",
+                "not": {
+                  "const": "id"
+                }
+              },
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              },
+              "description": "macos: what the app's request file says (target.qa_root.open_request), beside the request's own id, for an app that reads one and answers it."
+            },
+            "steps": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/place_step"
+              },
+              "description": "Recorded actions, replayed by code in order, for an app with none of the others."
+            }
+          }
+        },
+        "over": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "description": "The place this one opens on top of and leaves in view (a sheet over a page), whose proof goes on holding under it."
+        },
+        "proof": {
+          "$ref": "#/$defs/place_proof"
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "The files of its screen, as globs from the repository root: a change to one opens the place in the check. Left out with parts: every path of the part itself."
+        },
+        "parts": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Other parts of the map the screen is made of, whose paths count as its files: never repeat them in files."
+        }
+      }
+    },
+    "place_proof": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "What on screen says this place, and no other, is open: an element (role, name, test_id and text, as ui_find takes them) and what the app's own report says, all that are given. An element every page shows proves nothing, and the check refuses it.",
+      "properties": {
+        "role": {
+          "enum": ["button", "link", "textbox", "checkbox", "switch", "menu", "menuitem", "list", "listitem", "row", "cell", "tab", "dialog", "image", "heading", "text", "group", "window", "other"]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "test_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1
+        },
+        "report": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": "macos, with target.qa_root.element_report: fields of the report's state and the value each has; null for one that must be absent."
+        }
+      }
+    },
+    "place_step": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 1,
+      "additionalProperties": false,
+      "description": "One recorded action.",
+      "properties": {
+        "open": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*$",
+          "description": "Another place, with no params, to start from."
+        },
+        "click": {
+          "type": "object",
+          "additionalProperties": false,
+          "anyOf": [
+            {
+              "required": [
+                "role"
+              ]
+            },
+            {
+              "required": [
+                "name"
+              ]
+            },
+            {
+              "required": [
+                "test_id"
+              ]
+            },
+            {
+              "required": [
+                "text"
+              ]
+            }
+          ],
+          "description": "One element, as ui_find looks for it: every field given matches. A value may hold a param, as {id}.",
+          "properties": {
+            "role": {
+              "enum": ["button", "link", "textbox", "checkbox", "switch", "menu", "menuitem", "list", "listitem", "row", "cell", "tab", "dialog", "image", "heading", "text", "group", "window", "other"]
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "test_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "wait_for": {
+          "type": "object",
+          "additionalProperties": false,
+          "anyOf": [
+            {
+              "required": [
+                "role"
+              ]
+            },
+            {
+              "required": [
+                "name"
+              ]
+            },
+            {
+              "required": [
+                "test_id"
+              ]
+            },
+            {
+              "required": [
+                "text"
+              ]
+            }
+          ],
+          "description": "One element, as ui_find looks for it: every field given matches. A value may hold a param, as {id}.",
+          "properties": {
+            "role": {
+              "enum": ["button", "link", "textbox", "checkbox", "switch", "menu", "menuitem", "list", "listitem", "row", "cell", "tab", "dialog", "image", "heading", "text", "group", "window", "other"]
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "test_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "type": {
+          "type": "object",
+          "required": [
+            "target",
+            "text"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "target": {
+              "type": "object",
+              "additionalProperties": false,
+              "anyOf": [
+                {
+                  "required": [
+                    "role"
+                  ]
+                },
+                {
+                  "required": [
+                    "name"
+                  ]
+                },
+                {
+                  "required": [
+                    "test_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "text"
+                  ]
+                }
+              ],
+              "description": "One element, as ui_find looks for it: every field given matches. A value may hold a param, as {id}.",
+              "properties": {
+                "role": {
+                  "enum": ["button", "link", "textbox", "checkbox", "switch", "menu", "menuitem", "list", "listitem", "row", "cell", "tab", "dialog", "image", "heading", "text", "group", "window", "other"]
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "test_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "text": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "key": {
+          "type": "object",
+          "required": [
+            "key"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "key": {
+              "type": "string",
+              "minLength": 1
+            },
+            "modifiers": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "shift",
+                  "control",
+                  "alt",
+                  "meta"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
     "ui_platform": {
       "type": "object",
       "additionalProperties": false,
@@ -1047,7 +1408,7 @@
                 "env"
               ],
               "additionalProperties": false,
-              "description": "macos: the folder a QA-mode launch of the app writes its own reports in, when the app has one. env: the variable the app reads the folder's path from (QA sets it at each start); element_report: the app's element report in it, {pid} its process id (ui_look's app_report); request_logs: its request logs in it, one JSON line a request with at, method and path, a move's body, a read's query and status (ui_requests). Left out: the app gets no such variable, and ui_look's app_report and ui_requests are not available.",
+              "description": "macos: the folder a QA-mode launch of the app writes its own reports in, when the app has one. env: the variable the app reads the folder's path from (QA sets it at each start); element_report: the app's element report in it, {pid} its process id (ui_look's app_report); request_logs: its request logs in it, one JSON line a request with at, method and path, a move's body, a read's query and status (ui_requests). open_request: the file it reads what to open from (a place's open.request). Left out: the app gets no such variable, and ui_look's app_report, ui_requests and places opened by request are not available.",
               "properties": {
                 "env": {
                   "type": "string",
@@ -1056,6 +1417,11 @@
                 "element_report": {
                   "type": "string",
                   "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$"
+                },
+                "open_request": {
+                  "type": "string",
+                  "pattern": "^(?!/)(?!.*(^|/)\\.\\.(/|$)).+$",
+                  "description": "The file in it the app reads what to open from, each time it is replaced: a place's open.request with an id. The app answers in <file>.shown: {id, shown: true} once it is drawn, {id, not_found: why} or {id, error: why}."
                 },
                 "request_logs": {
                   "type": "array",
@@ -1105,6 +1471,17 @@
                 "maximum": 16384
               }
             }
+          }
+        },
+        "places": {
+          "type": "object",
+          "minProperties": 1,
+          "description": "The named places of the app: its pages, and what else a check is made on (a record's page, a tab, a sheet). QA opens each by name, by code, on every platform alike (ui_open's place), and takes it as open once its proof is on screen; a plan's check names the place it starts from. `mix ui_places.check` opens each with its params' examples and proves it.",
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]*$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/place"
           }
         },
         "app_id": {

@@ -26,7 +26,7 @@ defmodule SymphonyElixir.RepoManifest do
 
   alias SymphonyElixir.{Config, GitConfigCommands, RunKind}
   alias SymphonyElixir.RemoteRuns.RepoClone
-  alias SymphonyElixir.RepoManifest.{MapRules, Ownership, Part, Product, Reach, Scenario, Schema, Upgrade, WindowSizes}
+  alias SymphonyElixir.RepoManifest.{MapRules, Ownership, Part, Places, Product, Reach, Scenario, Schema, Upgrade, WindowSizes}
 
   @manifest_path ".symphony/manifest.yml"
   @coding_kinds RunKind.coding_kinds()
@@ -279,6 +279,7 @@ defmodule SymphonyElixir.RepoManifest do
          :ok <- validate(document, 7),
          :ok <- launch_settings(document),
          :ok <- window_sizes(document),
+         :ok <- places(document),
          :ok <- map_rules(document),
          do: {:ok, build(document)}
   end
@@ -319,6 +320,13 @@ defmodule SymphonyElixir.RepoManifest do
           do: "#/parts/#{index}/ui/#{platform}/window_sizes: only a #{Enum.join(windowed, " or ")} app has a window of its own to size"
 
     if problems == [], do: :ok, else: {:error, {:invalid, problems}}
+  end
+
+  defp places(document) do
+    case Places.problems(document) do
+      [] -> :ok
+      problems -> {:error, {:invalid, problems}}
+    end
   end
 
   defp launch_setting_problems(setting, platform) do

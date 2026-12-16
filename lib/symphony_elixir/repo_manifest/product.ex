@@ -30,7 +30,7 @@ defmodule SymphonyElixir.RepoManifest.Product do
   """
 
   alias __MODULE__.{App, Catalog, Ui}
-  alias SymphonyElixir.RepoManifest.Part
+  alias SymphonyElixir.RepoManifest.{Part, Places}
 
   defmodule App do
     @moduledoc """
@@ -77,10 +77,12 @@ defmodule SymphonyElixir.RepoManifest.Product do
     default), the adapter's pinned version, what it opens (`target`) and the settings a QA pass may
     start the app in (`launch_settings`, by name; `SymphonyElixir.RepoManifest.LaunchSettings`)
     and the sizes its window is made for (`window_sizes`, `{width, height}` in px by name;
-    `SymphonyElixir.RepoManifest.WindowSizes`).
+    `SymphonyElixir.RepoManifest.WindowSizes`) and its named `places` (`SymphonyElixir.RepoManifest.Places`).
     """
 
-    defstruct adapter: nil, version: nil, target: %{}, launch_settings: %{}, window_sizes: %{}
+    alias SymphonyElixir.RepoManifest.Places
+
+    defstruct adapter: nil, version: nil, target: %{}, launch_settings: %{}, window_sizes: %{}, places: %{}
 
     @typedoc """
     What the adapter opens: a web app's URL, an app's bundle id or package, the Android activity
@@ -89,7 +91,7 @@ defmodule SymphonyElixir.RepoManifest.Product do
     bundle, say), how QA drives the app's own
     updater (`update`: `feed_url_env` and `relaunch_env`) and the folder a QA-mode launch of the
     app writes its own reports in (`qa_root`: the variable it reads the folder from, `env`, and its
-    `element_report` and `request_logs` in it).
+    `element_report`, `request_logs` and `open_request` in it).
     """
     @type target :: %{
             optional(:base_url) => String.t(),
@@ -131,7 +133,8 @@ defmodule SymphonyElixir.RepoManifest.Product do
             version: String.t() | nil,
             target: target(),
             launch_settings: %{optional(String.t()) => launch_setting()},
-            window_sizes: %{optional(String.t()) => {pos_integer(), pos_integer()}}
+            window_sizes: %{optional(String.t()) => {pos_integer(), pos_integer()}},
+            places: %{optional(String.t()) => Places.place()}
           }
   end
 
@@ -294,7 +297,8 @@ defmodule SymphonyElixir.RepoManifest.Product do
       version: ui["version"],
       target: with_test_id_attribute(target, platform),
       launch_settings: Map.new(ui["launch_settings"] || %{}, fn {name, setting} -> {name, launch_setting(setting)} end),
-      window_sizes: Map.new(ui["window_sizes"] || %{}, fn {name, %{"width" => width, "height" => height}} -> {name, {width, height}} end)
+      window_sizes: Map.new(ui["window_sizes"] || %{}, fn {name, %{"width" => width, "height" => height}} -> {name, {width, height}} end),
+      places: Map.new(ui["places"] || %{}, fn {name, place} -> {name, Places.from_document(name, place)} end)
     }
   end
 

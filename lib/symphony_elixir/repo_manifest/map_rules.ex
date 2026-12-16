@@ -33,7 +33,7 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   a workflow pull requests run whose `ci` entries name jobs, every job is one's `job` (or calls a
   workflow a `ci` entry names), so a check is never left out by being listed beside its workflow;
   every part's and `shared` entry's path, and every scenario's `test_files` and `workflow`, matches
-  a file. A gallery's `draw_args` hold `{list}` is checked there too, and not at a load: a branch
+  a file, and so does every glob of a place's `files` (`SymphonyElixir.RepoManifest.Places`). A gallery's `draw_args` hold `{list}` is checked there too, and not at a load: a branch
   that still has the form before it goes on, and its pass's Gallery step says what to do
   (`SymphonyElixir.Runner.QaStepDriver`).
 
@@ -41,7 +41,7 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   read, so neither applies to it.
   """
 
-  alias SymphonyElixir.RepoManifest.Ownership
+  alias SymphonyElixir.RepoManifest.{Ownership, Places}
   alias SymphonyElixir.RepoManifest.Product.Catalog
 
   @adapter_platforms %{"web-playwright" => "web", "macos-appium" => "macos", "android-appium" => "android"}
@@ -94,7 +94,7 @@ defmodule SymphonyElixir.RepoManifest.MapRules do
   @spec tree_findings(map(), [String.t()], (String.t() -> {:ok, String.t()} | {:error, term()})) :: [finding()]
   def tree_findings(document, files, read_file) do
     workflows = workflow_problems(document, files) ++ job_problems(document, files, read_file)
-    others = workflows ++ stale_claims(document, files) ++ draw_problems(document) ++ appearance_problems(document)
+    others = workflows ++ stale_claims(document, files) ++ draw_problems(document) ++ appearance_problems(document) ++ Places.tree_problems(document, files)
     ownership_findings(claims(document), files, document) ++ Enum.map(others, &{:problem, &1})
   end
 

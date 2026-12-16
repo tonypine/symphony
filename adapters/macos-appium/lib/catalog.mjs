@@ -5,9 +5,9 @@
 // request file names, each time the file changes (showEntry). It draws entries with no window when its executable runs with draw_arguments,
 // {list} filled with a file naming them (drawEntries): all in one run, since starting a gallery can
 // take longer than drawing an entry does.
-import { mkdtemp, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import { setTimeout as pause } from "node:timers/promises";
+import { writeRequest } from "./app_requests.mjs";
 import { AdapterError } from "./errors.mjs";
 
 const ENTRIES_TIMEOUT_MS = 30_000;
@@ -15,9 +15,6 @@ const ENTRIES_TIMEOUT_MS = 30_000;
 // its ui_tools.ex, catalog_timeout).
 const DRAW_START_TIMEOUT_MS = 120_000;
 const DRAW_PICTURE_TIMEOUT_MS = 1_000;
-// How long a gallery that stays open has to show the entry asked for, the first one its own start included.
-const SHOWN_WITHIN_MS = 20_000;
-const SHOWN_POLL_MS = 50;
 const PLACEHOLDER = /\{(component|state|width|height|appearance)\}/g;
 
 export function catalogOf(target) {
@@ -36,36 +33,10 @@ export function followArguments(catalog, requestFile) {
   return catalog.launch_arguments.map((argument) => argument.replace("{request}", requestFile));
 }
 
-// Asks the gallery that reads requestFile for an entry: the file, replaced whole, is {id, component, state,
-// width, height, appearance}. It answers in <requestFile>.shown once the entry is laid out and drawn in that
-// appearance: {id, shown: true}, or {id, not_found: why} or {id, error: why}. `id` tells an answer from an
-// earlier request's. The app starting reads the file too, so a request may come before it runs.
-export async function requestEntry(requestFile, id, { component, state, window, appearance }) {
-  await writeFile(`${requestFile}.next`, JSON.stringify({ id, component, state, width: window?.width, height: window?.height, appearance }));
-  await rename(`${requestFile}.next`, requestFile);
-}
-
-export async function shownEntry(requestFile, id, { alive, within = SHOWN_WITHIN_MS }) {
-  for (const until = Date.now() + within; ; await pause(SHOWN_POLL_MS)) {
-    const answer = await answerOf(requestFile);
-    if (answer?.id === id) {
-      if (answer.not_found) throw new AdapterError("not_found", answer.not_found);
-      if (answer.error) throw new AdapterError("adapter_fault", answer.error);
-      return;
-    }
-    if (!alive()) throw new AdapterError("app_crashed", "the gallery ended before it showed the entry");
-    if (Date.now() >= until) throw new AdapterError("timeout", `the gallery did not show the entry within ${within / 1000} s`);
-  }
-}
-
-// null while the gallery has answered nothing yet; it replaces the file whole.
-async function answerOf(requestFile) {
-  try {
-    return JSON.parse(await readFile(`${requestFile}.shown`, "utf8"));
-  } catch (error) {
-    if (error?.code === "ENOENT") return null;
-    throw new AdapterError("adapter_fault", `the gallery's answer to a request could not be read: ${error.message}`);
-  }
+// Asks the gallery that reads requestFile for an entry: its size and the appearance it must be drawn in
+// go with it (app_requests.mjs).
+export function requestEntry(requestFile, id, { component, state, window, appearance }) {
+  return writeRequest(requestFile, id, { component, state, width: window?.width, height: window?.height, appearance });
 }
 
 // The catalog's launch arguments for one entry: its window's size and the appearance it opens in are

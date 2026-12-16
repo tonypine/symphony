@@ -1,0 +1,74 @@
+defmodule SymphonyElixir.UiDriver.PlaceCheck do
+  @moduledoc """
+  Opens every named place of an app with its params' examples and proves each, with no agent, so a place
+  the manifest names is one QA can be put on.
+
+  A place passes when, opened from another one, its proof shows, and shows nowhere else: on every place
+  opened, each other place's proof is read too, and one that also holds there tells nothing apart (a
+  header every page has). Only a place the open one is `over` may still hold under it.
+  """
+
+  alias SymphonyElixir.RepoManifest.Places
+  alias SymphonyElixir.UiDriver.PlaceOpening
+
+  @typedoc "How a place did: its name, and why it failed (nil: it opened, and its proof is its own)."
+  @type outcome :: %{place: String.t(), problem: String.t() | nil}
+
+  @typedoc """
+  How the check acts on the app, each threading the caller's state: `open` puts it on a destination, and
+  `holding` answers every place whose proof holds now (`SymphonyElixir.UiDriver.PlaceOpening.holding/2`).
+  """
+  @type app :: %{
+          open: (Places.destination(), term() -> {PlaceOpening.answer(), term()}),
+          holding: (Places.destination(), term() -> {PlaceOpening.answer(), term()})
+        }
+
+  @doc """
+  Checks the places named in `names` (of all of the app's `places`), in that order. The first is opened
+  from another place, so an app that starts on it proves nothing by staying there.
+  """
+  @spec run([String.t()], %{optional(String.t()) => Places.place()}, app(), term()) :: {[outcome()], term()}
+  def run([], _places, _app, state), do: {[], state}
+
+  def run([first | _others] = names, places, app, state) do
+    state = leave(first, places, app, state)
+
+    {problems, state} =
+      Enum.reduce(names, {%{}, state}, fn name, {problems, state} ->
+        destination = Places.example(places[name])
+
+        case app.open.(destination, state) do
+          {{:ok, _shown}, state} -> read_others(destination, places, app, problems, state)
+          {failed, state} -> {add(problems, name, describe(failed)), state}
+        end
+      end)
+
+    {for(name <- names, do: %{place: name, problem: problems[name]}), state}
+  end
+
+  # Somewhere else than `first`; the only place of an app is opened from wherever the app starts.
+  defp leave(first, places, app, state) do
+    case Enum.find(Enum.sort(places), fn {name, place} -> name != first and first not in PlaceOpening.under(name, places) and place.params == %{} end) do
+      {_name, elsewhere} -> elsewhere |> Places.example() |> app.open.(state) |> elem(1)
+      nil -> state
+    end
+  end
+
+  defp read_others(%{name: name} = destination, places, app, problems, state) do
+    case app.holding.(destination, state) do
+      {{:ok, held}, state} ->
+        allowed = [name | PlaceOpening.under(name, places)]
+        not_its_own = for {other, _values} <- held, other not in allowed, do: other
+        {Enum.reduce(not_its_own, problems, &add(&2, &1, "its proof also holds on `#{name}`, so it does not tell the place apart")), state}
+
+      {failed, state} ->
+        {add(problems, name, "the app was on it, and the other places' proofs could not be read: #{describe(failed)}"), state}
+    end
+  end
+
+  # A place keeps the first thing found wrong with it.
+  defp add(problems, name, problem), do: Map.put_new(problems, name, problem)
+
+  defp describe({:error, code, detail}), do: "#{code}: #{detail}"
+  defp describe({_gap_or_fault, body}), do: Jason.encode!(body)
+end

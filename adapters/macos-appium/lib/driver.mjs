@@ -37,7 +37,8 @@
 import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { catalogOf, drawEntries, entryArguments, followArguments, listEntries, requestEntry, shownEntry, staysOpen } from "./catalog.mjs";
+import { catalogOf, drawEntries, entryArguments, followArguments, listEntries, requestEntry, staysOpen } from "./catalog.mjs";
+import { awaitShown, clearRequest, writeRequest } from "./app_requests.mjs";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { PROVISIONING_HINT } from "./host.mjs";
 import { LSREGISTER, installBuild } from "./install.mjs";
@@ -97,6 +98,9 @@ const LINE_POINTS = 16;
 // is as it was, when the act changed nothing.
 const CHANGE_WAIT_MS = 1_500;
 const SETTLED_WITHIN_MS = 5_000;
+// How long a click, a typing or a key has to show in the app's own report, which it writes a moment
+// after its last change.
+const REPORTED_WITHIN_MS = 1_000;
 const SETTLE_POLL_MS = 50;
 // How long a drag rests over its target before it lets go, as a person does: the app shows where the
 // row would land and takes the drop there. The end-to-end tests' drag (HomeTests.swift) rests so.
@@ -135,7 +139,7 @@ export async function prepareQaRootFolder(target) {
   return target.environment?.[variable] ?? (await mkdtemp(join(tmpdir(), "macos-appium-qa-root-")));
 }
 
-export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, changeWaitMs = CHANGE_WAIT_MS, edgeRestMs = EDGE_REST_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS, instancesEndMs = INSTANCES_END_MS }) {
+export function createDriver({ servers, remote, evidenceDirectory, host, stage = () => {}, actionTimeoutMs = ACTION_TIMEOUT_MS, callBudgetMs = CALL_BUDGET_MS, changeWaitMs = CHANGE_WAIT_MS, reportedWithinMs = REPORTED_WITHIN_MS, edgeRestMs = EDGE_REST_MS, clickAnswerWaitMs = CLICK_ANSWER_WAIT_MS, previousAppearanceFile = PREVIOUS_APPEARANCE_FILE, crashReports = CRASH_REPORTS, instancesEndMs = INSTANCES_END_MS }) {
   let browser = null;
   let target = null;
   // What host lookups say of themselves (a Launch Services listing that failed), each distinct line
@@ -168,6 +172,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   // What a gallery that stays open reads (catalog.mjs), in a folder of the session's, and how many were asked.
   let requestFile = null;
   let entriesAsked = 0;
+  let requestsAsked = 0;
   let roots = [];
   let feed = null;
   let relaunchStandIn = null;
@@ -386,7 +391,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     entriesAsked += 1;
     await requestEntry(requestFile, entriesAsked, entry);
     if (!host.alive(pid)) await relaunchApp();
-    await shownEntry(requestFile, entriesAsked, { alive: () => host.alive(pid) });
+    await awaitShown(requestFile, entriesAsked, { alive: () => host.alive(pid), app: "the gallery", what: "the entry" });
     await execute("macos: activateApp", { bundleId: target.bundle_id });
     newView();
     return {};
@@ -705,6 +710,48 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     }
   }
 
+  // What the app's own report says, as one text to compare, null for an app that writes none: the page,
+  // the named elements and their places, which are selected or focused. Reading it asks the app nothing.
+  async function reported() {
+    if (!target?.qa_root?.element_report) return null;
+    try {
+      const { state, elements, windows } = await readReport();
+      return JSON.stringify([state, elements, windows]);
+    } catch {
+      return null;
+    }
+  }
+
+  // An action, and whether the app's report was another within REPORTED_WITHIN_MS of it; nothing said
+  // for an app with no report.
+  async function acted(action) {
+    const before = await reported();
+    await action();
+    if (before === null) return {};
+    for (const until = Date.now() + reportedWithinMs; ; await pause(SETTLE_POLL_MS)) {
+      const now = await reported();
+      if (now !== null && now !== before) return { changed: true };
+      if (Date.now() >= until) return { changed: false };
+    }
+  }
+
+  // The single values of the report's state: what the app says of itself now. Nothing before its first report.
+  async function reportedState() {
+    if (!target?.qa_root?.element_report) return {};
+    const state = await readReport().then((written) => written.state ?? {}, () => null);
+    return state === null ? {} : { report: Object.fromEntries(Object.entries(state).filter(([, value]) => value === null || typeof value !== "object")) };
+  }
+
+  async function openRequested(request) {
+    const { open_request: file } = declaredQaRoot("open_request", "open with a request");
+    running();
+    requestsAsked += 1;
+    await writeRequest(join(qaRootFolder, file), requestsAsked, request);
+    await awaitShown(join(qaRootFolder, file), requestsAsked, { alive: () => host.alive(pid), app: target.bundle_id });
+    newView();
+    return {};
+  }
+
   // XCTest has no scroll into view on macOS: the element's scroll area, as a page source shows it
   // (XCTest answers no element's parent), is scrolled toward it until the source shows it.
   async function revealElement(handle, deadline) {
@@ -768,6 +815,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       const { appiumPort, wdaUrl } = await servers.get();
       stage(`start ${target.bundle_id}: requesting a Mac2 session`);
       qaRootFolder = await prepareQaRootFolder(target);
+      if (qaRootFolder && target.qa_root.open_request) await clearRequest(join(qaRootFolder, target.qa_root.open_request));
       if (qaRootFolder) roots.push(await rootReading(qaRootFolder, target.qa_root.request_logs ?? []));
       let session;
       try {
@@ -831,14 +879,16 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
         browser.findElements("class name", "XCUIElementTypeWindow").then(() => true, () => true),
         pause(RESPONSIVE_WITHIN_MS).then(() => false),
       ]);
-      return answered ? { state: "running" } : { state: "not_responding", detail: `the app did not answer within ${RESPONSIVE_WITHIN_MS} ms` };
+      const report = await reportedState();
+      return answered ? { state: "running", ...report } : { state: "not_responding", detail: `the app did not answer within ${RESPONSIVE_WITHIN_MS} ms` };
     },
 
     async relaunch({ follow_update: follow = false, wait_seconds: waitSeconds = FOLLOW_WAIT_SECONDS } = {}) {
       return follow ? followUpdate(waitSeconds) : relaunchApp();
     },
 
-    async open({ location, component, state, window, appearance }) {
+    async open({ location, request, component, state, window, appearance }) {
+      if (request !== undefined) return openRequested(request);
       if (component !== undefined) {
         const entry = { component, state, window, appearance };
         if (staysOpen(catalogOf(target))) return openInOpenGallery(entry);
@@ -880,27 +930,28 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
     async click({ target: clickTarget, button = "left", count = 1 }) {
       const where = await located(clickTarget);
-      if (button === "right") await clicked("macos: rightClick", where);
-      else if (count === 2) await clicked("macos: doubleClick", where);
-      else for (let click = 0; click < count; click += 1) await clicked("macos: click", where);
-      return {};
+      return acted(async () => {
+        if (button === "right") await clicked("macos: rightClick", where);
+        else if (count === 2) await clicked("macos: doubleClick", where);
+        else for (let click = 0; click < count; click += 1) await clicked("macos: click", where);
+      });
     },
 
     // Text goes in through XCUIElement typeText (WebDriver's send keys) on an element; with no
     // element, one key at a time, since `macos: keys` takes single keys only.
     async type({ target: typeTarget, text, replace = false }) {
       const where = typeTarget ? await located(typeTarget) : null;
-      if (where) await execute("macos: click", where);
-      if (replace) await execute("macos: keys", { keys: [keyPress("a", ["meta"]), keyPress("Backspace")] });
-      if (text === "") return {};
-      if (where?.elementId) await bounded(running().elementSendKeys(where.elementId, text));
-      else await execute("macos: keys", { keys: typedKeys(text) });
-      return {};
+      return acted(async () => {
+        if (where) await execute("macos: click", where);
+        if (replace) await execute("macos: keys", { keys: [keyPress("a", ["meta"]), keyPress("Backspace")] });
+        if (text === "") return;
+        if (where?.elementId) await bounded(running().elementSendKeys(where.elementId, text));
+        else await execute("macos: keys", { keys: typedKeys(text) });
+      });
     },
 
     async key({ key, modifiers = [] }) {
-      await execute("macos: keys", { keys: [keyPress(key, modifiers)] });
-      return {};
+      return acted(() => execute("macos: keys", { keys: [keyPress(key, modifiers)] }));
     },
 
     // A delta (points, or lines of LINE_POINTS) answers how far the content moved; an edge scroll
