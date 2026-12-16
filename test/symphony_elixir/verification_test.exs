@@ -376,7 +376,7 @@ defmodule SymphonyElixir.VerificationTest do
 
   describe "dev server sandbox" do
     setup do
-      root = Path.join(System.tmp_dir!(), "dev-server-sandbox-#{System.unique_integer([:positive])}")
+      root = Path.join(System.tmp_dir!(), "sandbox-#{System.unique_integer([:positive])}")
       workspace = Path.join(root, "workspace")
       File.mkdir_p!(workspace)
       previous_key = System.get_env("LINEAR_API_KEY")

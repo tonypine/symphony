@@ -11,7 +11,7 @@ defmodule SymphonyElixir.ReviewAgent.Context do
   require Logger
 
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.{PromptSafety, TicketEvents, TicketJourney}
+  alias SymphonyElixir.{PromptSafety, TicketChecks, TicketEvents, TicketJourney}
   alias SymphonyElixir.TicketEvents.Event
 
   @context_radius 6
@@ -902,9 +902,11 @@ defmodule SymphonyElixir.ReviewAgent.Context do
   end
 
   defp validation_evidence(issue_id) when is_binary(issue_id) do
+    open = issue_id |> TicketChecks.open() |> Enum.map(& &1.id)
+
     items =
       for(%Event{} = event <- List.wrap(TicketEvents.query(issue_id, types: @evidence_types, limit: :all)), do: event)
-      |> Enum.map(&evidence_line/1)
+      |> Enum.map(&(evidence_line(&1) <> overtaken(&1, open)))
       |> Enum.take(-@max_evidence_items)
 
     %{items: items, text: present_linear(Enum.join(items, "\n"), &PromptSafety.linear_block(&1, "ticket_validation_evidence", @evidence_text_limit))}
@@ -915,6 +917,10 @@ defmodule SymphonyElixir.ReviewAgent.Context do
   defp evidence_line(%Event{type: type, payload: payload, head_sha: head}) do
     "- " <> evidence_text(type, payload) <> head_suffix(head)
   end
+
+  # A proof of a check that is open again: the plan changed it since, or its proof did not hold.
+  defp overtaken(%Event{type: "check.proved", payload: payload}, open), do: if(field(payload, :check_id) in open, do: " (no longer counts: the check is open again)", else: "")
+  defp overtaken(_event, _open), do: ""
 
   defp evidence_text("tests.ran", payload) do
     skipped = if is_integer(field(payload, :skipped)), do: ", #{field(payload, :skipped)} skipped", else: ""

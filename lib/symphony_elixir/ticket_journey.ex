@@ -306,7 +306,8 @@ defmodule SymphonyElixir.TicketJourney do
   Checks the tests an implementer names for checks of the plan of the ticket `issue_id`: `proofs`
   is a non-empty list of `%{"step" => id, "test" => test}`, the check's id where a walkthrough's
   proof has its step's number (`"check"` names it too). A check the plan does not hold is
-  refused, naming the plan's checks, as is one the plan gives to QA (`proof: qa` or `design`) and
+  refused, naming the plan's checks, as is one the plan gives to QA (`proof: qa` or `design`), a
+  `removed` check, which Symphony's own search proves, and
   a test that is blank, holds a backtick or runs over one line.
   """
   @spec check_proofs(String.t(), term()) :: {:ok, [check_proof()]} | {:error, {:invalid_walkthrough_proof, String.t()}}
@@ -341,6 +342,9 @@ defmodule SymphonyElixir.TicketJourney do
 
       %{proof: proof} when proof in @qa_proofs ->
         invalid("check #{id} is proved by QA (a `#{CheckType.of(%{proof: proof})}` check in the plan): leave it for QA")
+
+      %{proof: "search"} ->
+        invalid("check #{id} is proved by Symphony's own search (a `removed` check in the plan): leave it out")
 
       _check ->
         if test == "" or String.contains?(test, ["`", "\n"]),

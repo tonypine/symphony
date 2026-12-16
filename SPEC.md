@@ -746,7 +746,7 @@ came `from`), `plan.written` (machine only: one version of a groomed ticket's pl
 it touches (none or more of `screen`, `gallery`, `api`, `logic`, `config`, `tests`, `tooling`,
 `docs`; a name outside them is dropped and never refuses the plan), a `summary` for a person, the plan's `text` for agents, its `checks`, each with an `id`
 that is its alone across versions (a new check gets an id no version used, and a check whose
-statement a version changed counts only the proofs and waivers recorded after that version; a check
+statement or type a version changed counts only the proofs and waivers recorded after that version; a check
 that keeps its id and `type` keeps every field a version leaves out of it, except that one whose
 statement changed says again what proves it, its `action` and `expect` or its `search`; its `id` and
 `type` alone keep it whole), a `kind`, `outcome` or `evidence` (`qa` in a plan written before checks had types), a `statement`, its `type`, `test`, `qa_step`, `design_match` or `removed`, and its
@@ -5995,7 +5995,7 @@ Scoped Linear tool extension contract:
 - `linear_update_issue_summary` is the only tool that writes the current issue's description.
   On a ticket with a plan, `linear_record_walkthrough_proofs` takes the id of a check of the plan as
   each proof's `step`, reads nothing from Linear, and MUST record one `check.proved` (`by: test`) per
-  proof; it MUST refuse a check the plan lacks or proves by QA (a `qa_step` or `design_match` check).
+  proof; it MUST refuse a check the plan lacks or proves by QA (a `qa_step` or `design_match` check) or by Symphony's own search (a `removed` check).
   Otherwise `linear_record_walkthrough_proofs` accepts only `proofs`, a list of a step number and a test; it
   MUST read the description, check each proof against its `## User walkthrough`, and record one
   `evidence` event per step on the ticket's history with `proof` (the step and the test), leaving the
@@ -6212,7 +6212,8 @@ Scoped GitHub tool extension contract:
   event catalog allows the run's kind (`finding.recorded` in a QA run; `finding.resolved`, `step.*`,
   `evidence`, `checklist.answered`, `check.proved`, `item.answered` and `note` in any run; `brief.written` in an implementation, rework
   or review-feedback run), MUST refuse a `check.proved` naming no check of the current plan, naming
-  the ids the plan holds, MUST fill the event's actor, run, phase
+  the ids the plan holds, and one that proves a check another way than the plan asks for now (a
+  `test` check takes a test, and a `qa_step` or `design_match` check only QA's proof), MUST fill the event's actor, run, phase
   and head itself, MUST take artifacts only from regular files under the workspace or the run's
   temp folder, and MUST write nothing when it refuses a call, returning the reason and the type's
   schema and shape. It MUST NOT accept a field and then drop it: every payload field it takes is

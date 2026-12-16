@@ -132,7 +132,8 @@ longer fits what was built, a piece the plan missed. Write the whole plan (the f
 "size"), keep the `id` of every check that still stands so what was proved stays proved, and give a
 new check no `id`. Give a check you keep its `id` and its `type`, and leave out every field that does
 not change: it keeps them as the facts show them. A check you give another type is a new one under
-its old `id`: say everything a new check of that type says. When you reword its `statement`, say again what proves it: the `action` and
+its old `id`: say everything a new check of that type says,
+and it is open until it is proved that way. When you reword its `statement`, say again what proves it: the `action` and
 `expect` of a `qa_step`, the `search` of a `removed` one. A `removed` check you give a new `search`
 takes only the `path` you give with it. `needs` is the app state a check needs; `state` in the facts
 is where the check stands, which you never write. The `reason` says what you changed and why, for

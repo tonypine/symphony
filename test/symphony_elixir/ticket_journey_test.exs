@@ -328,6 +328,13 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert {:error, {:invalid_walkthrough_proof, "check c4 is proved by QA (a `design_match` check in the plan): leave it for QA"}} =
                TicketJourney.check_proofs(@issue_id, [%{"check" => "c4", "test" => "x"}])
 
+      # A batch is refused whole, before its first proof is recorded.
+      gone = %{id: "c5", kind: "outcome", statement: "The old page is gone.", type: "removed", proof: "search", search: "OldPage"}
+      plan!(%{@plan | checks: [@outcome, gone]})
+
+      assert {:error, {:invalid_walkthrough_proof, "check c5 is proved by Symphony's own search (a `removed` check in the plan): leave it out"}} =
+               TicketJourney.check_proofs(@issue_id, [%{"check" => "c1", "test" => "x"}, %{"check" => "c5", "test" => "x"}])
+
       for test <- ["  ", "a `b`", "a\nb"] do
         assert {:error, {:invalid_walkthrough_proof, "check c1: the test must be one non-blank line without backticks"}} =
                  TicketJourney.check_proofs(@issue_id, [%{"check" => "c1", "test" => test}])
