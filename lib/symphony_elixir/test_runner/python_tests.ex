@@ -2,7 +2,8 @@ defmodule SymphonyElixir.TestRunner.PythonTests do
   @moduledoc """
   Lists the tests a Python test file declares, for `SymphonyElixir.TestRunner.PythonUnittest`: the
   `test…` methods of its classes of `unittest.TestCase`, each named `<class>.<method>`. What it
-  cannot be sure of is left out and said (`left_out`): the tests a class inherits, the tests of a
+  cannot be sure of is left out and said (`left_out`): the tests a class inherits (from a class of
+  tests, or from any other base beside `TestCase`, a mixin), the tests of a
   class whose base is another file's, a test inside a condition, and `load_tests`.
   """
 
@@ -21,7 +22,7 @@ defmodule SymphonyElixir.TestRunner.PythonTests do
   end
 
   defp listed(file, code) do
-    start = %{open: [], test_classes: [], heirs: [], tests: [], left_out: []}
+    start = %{open: [], test_classes: [], plain: [], heirs: [], tests: [], left_out: []}
     statements = Regex.scan(@statement, code, return: :index, capture: :first)
     found = Enum.reduce(statements, start, fn [{offset, length}], state -> statement(binary_part(code, offset, length), offset, state) end)
     tests = for {name, offset} <- Enum.reverse(found.tests), do: %{name: name, line: SourceCode.line(code, offset)}
@@ -45,11 +46,19 @@ defmodule SymphonyElixir.TestRunner.PythonTests do
     inherited = Enum.filter(bases, &(&1 in state.test_classes))
     with_tests = Enum.filter(inherited, fn base -> base in state.heirs or Enum.any?(state.tests, &String.starts_with?(elem(&1, 0), base <> ".")) end)
 
+    # A base that is no class of tests itself gives the class its `test…` methods: another file's, or a mixin here that has some.
+    mixins = Enum.reject(bases, &(&1 in @test_bases or &1 in state.test_classes or &1 in state.plain))
+
     cond do
-      with_tests != [] -> %{state | heirs: [name | state.heirs]} |> tests_of(name, indent) |> leave_out("the tests #{name} inherits from #{Enum.join(with_tests, ", ")}")
-      inherited != [] -> tests_of(state, name, indent)
-      Enum.any?(bases, &(&1 in @test_bases)) -> tests_of(state, name, indent)
-      true -> open(state, %{kind: :other_class, name: name, bases: bases, indent: indent})
+      inherited == [] and not Enum.any?(bases, &(&1 in @test_bases)) ->
+        plain = if bases == [], do: [name | state.plain], else: state.plain
+        open(%{state | plain: plain}, %{kind: :other_class, name: name, bases: bases, indent: indent})
+
+      with_tests ++ mixins == [] ->
+        tests_of(state, name, indent)
+
+      true ->
+        %{state | heirs: [name | state.heirs]} |> tests_of(name, indent) |> leave_out("the tests #{name} inherits from #{Enum.join(with_tests ++ mixins, ", ")}")
     end
   end
 
@@ -71,6 +80,10 @@ defmodule SymphonyElixir.TestRunner.PythonTests do
 
         [%{kind: :block} | _outer] ->
           leave_out(state, "#{name}, which is inside a condition or another block")
+
+        # A class of no base with `test…` methods gives them to the classes of tests that take it in.
+        [%{kind: :other_class, name: class} | _outer] ->
+          %{state | plain: List.delete(state.plain, class)}
 
         _helper ->
           state

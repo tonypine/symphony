@@ -73,6 +73,26 @@ defmodule SymphonyElixir.TestRunner.PythonUnittestTest do
            ]
   end
 
+  test "a base beyond the framework's own may bring tests, which are said to be left out" do
+    source = """
+    class Plain:
+        def open(self): pass
+    class Shared:
+        def test_shared(self): pass
+    class ATests(Shared, unittest.TestCase):
+        def test_a(self): pass
+    class BTests(unittest.TestCase, helpers.Mixin, metaclass=M):
+        def test_b(self): pass
+    class CTests(Plain, unittest.TestCase):
+        def test_c(self): pass
+    class DTests(ATests): pass
+    """
+
+    assert {:ok, %{tests: tests, left_out: left_out}} = read(source)
+    assert Enum.map(tests, & &1.name) == ["ATests.test_a", "BTests.test_b", "CTests.test_c"]
+    assert left_out == ["the tests ATests inherits from Shared", "the tests BTests inherits from Mixin", "the tests DTests inherits from ATests"]
+  end
+
   test "some tests of a file are its name and a pattern each, after a discover command alone" do
     picked = %{select: [], tests: [%{name: "ATests.test_a", line: 1}, %{name: "ATests.test_b", line: 2}]}
     run = "python3 -m unittest discover -s t -p 'test_*.py'"
