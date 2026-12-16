@@ -144,6 +144,7 @@ defmodule SymphonyElixir.TestRunner.PythonUnittestTest do
     assert failed.("test_a (test_b.ATests)", "t/test_a.py") == nil
     assert failed.("setUpClass (test_a.ATests)", "t/test_a.py") == nil
     assert failed.("made up", "t/test_a.py") == nil
+    refute PythonUnittest.test_of?(%{test: "made up", location: nil, lines: []}, "t/test_a.py", %{select: :unknown, tests: []})
   end
 
   test "python itself runs the one test picked, of the one file" do
