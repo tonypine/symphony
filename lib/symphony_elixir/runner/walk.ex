@@ -114,7 +114,8 @@ defmodule SymphonyElixir.Runner.Walk do
         with {:ok, steps} <- decode_steps(spec["steps"]),
              {:ok, manifest} <- decode_manifest(spec["manifest"]),
              :ok <- harness_named(spec),
-             :ok <- prepared(prepare.(spec, options)) do
+             :ok <- prepared(prepare.(spec, options)),
+             :ok <- WorkspaceFacts.ignore_evidence(context.workspace) do
           send(walker, {__MODULE__, :start_head, head(context)})
           manifest = driven_manifest(manifest, context.kind, spec)
           context = context |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)}) |> start_services() |> start_ui_sessions()

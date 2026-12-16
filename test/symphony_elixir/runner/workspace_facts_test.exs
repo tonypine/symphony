@@ -53,6 +53,33 @@ defmodule SymphonyElixir.Runner.WorkspaceFactsTest do
     assert workspace |> git!(["log", "-1", "--format=%s"]) |> String.trim() == "WIP: parked by Symphony"
   end
 
+  test "the evidence a QA pass left in the clone is never the ticket's work: no commit takes it and the run's head is the one it pushed (SY-46)", context do
+    %{clone: clone, start_head: start_head, workspace: workspace} = context
+    exclude = Path.join(workspace, ".git/info/exclude")
+    File.write!(exclude, "*.local")
+    File.mkdir_p!(Path.join(workspace, "qa-evidence"))
+    File.write!(Path.join(workspace, "qa-evidence/page-1.png"), "a picture")
+
+    assert WorkspaceFacts.ignore_evidence(workspace) == :ok
+    assert WorkspaceFacts.ignore_evidence(workspace) == :ok
+    assert File.read!(exclude) == "*.local\n/qa-evidence/\n"
+
+    for outcome <- ["passed", "failed", "stopped"] do
+      assert %{clean: true, unpushed_commits: 0, head: ^start_head} = WorkspaceFacts.leave(clone, outcome, start_head)
+    end
+
+    assert File.exists?(Path.join(workspace, "qa-evidence/page-1.png"))
+    File.rm_rf!(Path.join(workspace, ".git/info"))
+    assert WorkspaceFacts.ignore_evidence(workspace) == :ok
+    assert File.read!(exclude) == "/qa-evidence/\n"
+
+    # A clone whose git can't be told is logged with why, as its evidence can then be committed.
+    File.rm_rf!(Path.join(workspace, ".git/info"))
+    File.write!(Path.join(workspace, ".git/info"), "")
+    log = ExUnit.CaptureLog.capture_log(fn -> assert WorkspaceFacts.ignore_evidence(workspace) == :ok end)
+    assert log =~ "is not ignored by git" and log =~ ":enotdir"
+  end
+
   test "a stopped run's work is committed in the sandbox only", %{clone: clone, start_head: start_head, workspace: workspace} do
     File.write!(Path.join(workspace, "half.txt"), "half\n")
 

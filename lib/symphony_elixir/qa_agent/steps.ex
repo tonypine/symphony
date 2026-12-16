@@ -524,8 +524,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
     state.services.delete_pass(state.context)
   end
 
-  # The evidence the finished steps wrote under `qa-evidence/` is kept beside the worktree, which the
-  # next pass makes again from scratch, and is put back when the pass goes on after a restart.
+  # The evidence the finished steps wrote under `qa-evidence/` is kept beside the worktree, where a
+  # pass that starts from the top clears it (`restore/1`), and is put back when the pass goes on after a restart.
   defp kept_evidence_dir(state), do: state.worktree <> ".kept-evidence"
 
   defp keep_evidence(state) do
@@ -567,6 +567,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
     else
       _none ->
         forget_pass(state)
+        # A sandbox keeps the pictures of the pass before, which are not this one's evidence.
+        File.rm_rf!(Path.join(state.worktree, @evidence_dir))
         {state, List.first(state.steps)}
     end
   end

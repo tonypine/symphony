@@ -1072,6 +1072,11 @@ made in a task the orchestrator does not wait for, and the event keeps the time 
 transcript the store refuses (over the size cap, not JSON lines, gone) leaves the event without
 one, logged once; the run still records exactly one `run.ended`.
 
+On a host a pass works in the ticket's own clone, which keeps `qa-evidence/` after it. That folder is
+Symphony's, never the ticket's work: every run MUST have the clone's git ignore it before its first
+step, so no commit or push takes it and no fact of the run's end counts it, and a pass that starts
+from the top MUST clear it, so no picture of an earlier pass is its evidence.
+
 A QA pass keeps its files and records what it found. Before its worktree is removed, every regular
 file it wrote under `qa-evidence/` is copied into the artifact store (`screenshot` for PNG and JPEG,
 otherwise `log`, `report` or `file`; a symlink is never followed), with each file it uploaded with

@@ -127,9 +127,16 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     def launched_pids(_driver), do: [4242]
     def running_pids(_driver), do: Application.get_env(:symphony_elixir, :qa_steps_test_running, [4242])
 
-    # The Gallery step's comparison, from `:qa_steps_test_gallery` (default: one picture changed).
+    # The Gallery step's comparison, from `:qa_steps_test_gallery` (default: one picture changed). It
+    # saves the pictures of `:qa_steps_test_pictures`, by their path.
     def gallery_changes(driver) do
       send(Application.fetch_env!(:symphony_elixir, :qa_steps_test_recipient), {:gallery_changes, driver})
+
+      for {path, bytes} <- Application.get_env(:symphony_elixir, :qa_steps_test_pictures, %{}) do
+        File.mkdir_p!(Path.dirname(path))
+        File.write!(path, bytes)
+      end
+
       Application.get_env(:symphony_elixir, :qa_steps_test_gallery, {:ok, gallery_changed()})
     end
 
@@ -157,8 +164,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     worktree = Path.join(root, "worktree")
     tmp_dir = Path.join(root, "tmp")
     File.mkdir_p!(Path.join(worktree, "qa-evidence"))
-    # The picture the Gallery step's comparison (`FakeDriver.gallery_changes/1`) saved.
-    File.write!(Path.join(worktree, "qa-evidence/button-1-dark.png"), PngFixture.encode(1, 1, <<0, 0, 0, 255>>, 2))
+    button = {Path.join(worktree, "qa-evidence/button-1-dark.png"), PngFixture.encode(1, 1, <<0, 0, 0, 255>>, 2)}
+    Application.put_env(:symphony_elixir, :qa_steps_test_pictures, Map.new([button]))
     File.mkdir_p!(tmp_dir)
 
     Application.put_env(:symphony_elixir, @tools, %{
@@ -169,7 +176,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     })
 
     on_exit(fn ->
-      Enum.each([@answers, @recipient, @tools, :qa_steps_test_running, :qa_steps_test_gallery], &Application.delete_env(:symphony_elixir, &1))
+      Enum.each([@answers, @recipient, @tools, :qa_steps_test_running, :qa_steps_test_gallery, :qa_steps_test_pictures], &Application.delete_env(:symphony_elixir, &1))
       File.rm_rf(root)
     end)
 
@@ -528,7 +535,9 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
     test "draws and compares by a machine step, puts the pictures on the ticket's history and names them to the design check", ctx do
       gallery({:ok, FakeDriver.gallery_changed(%{"new" => ["badge-1-dark.png"], "removed" => ["old-1-dark.png"], "files" => ["qa-evidence/button-1-dark.png", "qa-evidence/badge-1-dark.png"]})})
-      File.write!(Path.join(ctx.worktree, "qa-evidence/badge-1-dark.png"), PngFixture.encode(1, 1, <<9, 9, 9, 255>>, 2))
+      badge = PngFixture.encode(1, 1, <<9, 9, 9, 255>>, 2)
+      pictures = Application.fetch_env!(:symphony_elixir, :qa_steps_test_pictures)
+      Application.put_env(:symphony_elixir, :qa_steps_test_pictures, Map.put(pictures, Path.join(ctx.worktree, "qa-evidence/badge-1-dark.png"), badge))
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
 
       assert {:ok, %{result: %{verdict: :pass}}} = run(ctx)
@@ -905,16 +914,15 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     defp journey(numbers), do: %{journey: %{source: "the ticket", text: "1.", steps: walkthrough(numbers)}}
 
     test "walks the checks the plan groups in one session, and a check outside any group in its own, each with its own result", ctx do
-      File.write!(Path.join([ctx.worktree, "qa-evidence", "row-1.png"]), "png")
-
       answers(%{
         "plan" => [{:write, group_plan([{1, "settings"}, {2, "settings"}, {3, "settings"}, {4, nil}])}],
         "walk_1_2_3" => [{:write, %{results: [result(1, "pass"), result(2, "fail"), result(3, "pass")]}}],
-        "walk_4" => [{:write, FakeAgent.pass_answer()}],
+        "walk_4" => [{:messages, [:look], {:write, FakeAgent.pass_answer()}}],
         "review" => [{:verdict, @pass}]
       })
 
-      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, journey([1, 2, 3, 4]))
+      writes = writes_picture(ctx, :look, "row-1.png")
+      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, journey([1, 2, 3, 4]), on_message: writes)
       turns = turns()
       assert Enum.map(turns, & &1.id) == ["plan", "walk_1_2_3", "walk_4", "design_check", "review"]
 
@@ -1454,8 +1462,10 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     test "a skipped step, the pre-checks' results and the evidence the steps wrote", ctx do
-      File.write!(Path.join([ctx.worktree, "qa-evidence", "page-1.png"]), "png")
-      answers(%{"look" => [{:write, %{FakeAgent.pass_answer() | evidence: ["qa-evidence/page-1.png", "qa-evidence/gone.png", "https://x"]}}], "review" => [{:verdict, @pass}]})
+      # The pass before left a picture in the sandbox: it is not this one's evidence.
+      File.write!(Path.join([ctx.worktree, "qa-evidence", "old-1.png"]), "png")
+      named = %{FakeAgent.pass_answer() | evidence: ["qa-evidence/page-1.png", "qa-evidence/gone.png", "https://x"]}
+      answers(%{"look" => [{:messages, [:look], {:write, named}}], "review" => [{:verdict, @pass}]})
 
       proofs = [%{number: 3, text: "Saved", proof: %{by: :test, test: "saves"}}]
 
@@ -1467,8 +1477,9 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
         review()
       ]
 
-      assert {:ok, _result} = run(ctx, %{proofs: proofs}, [], steps)
+      assert {:ok, _result} = run(ctx, %{proofs: proofs}, [on_message: writes_picture(ctx, :look, "page-1.png")], steps)
       review_turn = List.last(turns())
+      assert review_turn.prompt =~ "Evidence under qa-evidence/ (1 files):\n- qa-evidence/page-1.png\nNamed as evidence but not written:\n- qa-evidence/gone.png"
       assert review_turn.prompt =~ "- `e2e_tests` (e2e_tests): skipped"
       assert review_turn.prompt =~ "- `pre_checks` (pre_checks): passed"
 
@@ -1497,6 +1508,18 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
   end
 
+  # The picture a step's agent writes during its turn, at the `message` it streams.
+  defp writes_picture(ctx, message, name) do
+    fn
+      ^message ->
+        File.mkdir_p!(Path.join(ctx.worktree, "qa-evidence"))
+        File.write!(Path.join([ctx.worktree, "qa-evidence", name]), "png")
+
+      _other ->
+        :ok
+    end
+  end
+
   describe "a pass Symphony's restart stopped (TP-1590)" do
     # Symphony's start ends the run its restart stopped with the restart's error.
     defp restart_stopped(run_id) do
@@ -1516,16 +1539,16 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     test "a pass the restart stopped mid-step goes on at that step with the finished steps' results, and walks none of them again", ctx do
       answers(%{
         "plan" => [{:write, plan([1, 2])}],
-        "walk" => [{:write, Map.put(FakeAgent.pass_answer(), :actual, "Page shows its title")}],
+        "walk" => [{:messages, [:look], {:write, Map.put(FakeAgent.pass_answer(), :actual, "Page shows its title")}}],
         "design_check" => [{:messages, [:update_now_anyway], {:write, FakeAgent.pass_answer()}}, {:write, FakeAgent.pass_answer()}],
         "review" => [{:verdict, @pass}]
       })
 
-      File.write!(Path.join([ctx.worktree, "qa-evidence", "walk-1.png"]), "png")
+      writes = writes_picture(ctx, :look, "walk-1.png")
       # Update Now Anyway stops Symphony while the design check's turn is under way.
       stop = fn
         :update_now_anyway -> throw(:symphony_stopped)
-        _message -> :ok
+        message -> writes.(message)
       end
 
       assert catch_throw(run(ctx, %{}, on_message: stop)) == :symphony_stopped

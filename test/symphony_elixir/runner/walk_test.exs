@@ -557,6 +557,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     script = fn "code", _prompt, session, _turn_options ->
       File.write!(Path.join(session.workspace, "half-done.txt"), "work\n")
+      File.mkdir_p!(Path.join(session.workspace, "qa-evidence"))
+      File.write!(Path.join(session.workspace, "qa-evidence/page-1.png"), "a picture")
       send(test, :working)
       Process.sleep(:infinity)
     end
@@ -571,6 +573,9 @@ defmodule SymphonyElixir.Runner.WalkTest do
     end)
 
     assert File.read!(Path.join(context.workspace, "half-done.txt")) == "work\n"
+    # What a QA pass left in the sandbox's clone is not the run's work.
+    assert File.exists?(Path.join(context.workspace, "qa-evidence/page-1.png"))
+    assert context.workspace |> git!(["show", "--name-only", "--format=", "HEAD"]) |> String.trim() == "half-done.txt"
     parked = context.workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
     assert parked != head
     assert context.workspace |> git!(["log", "-1", "--format=%s"]) |> String.trim() == "WIP: parked by Symphony"
