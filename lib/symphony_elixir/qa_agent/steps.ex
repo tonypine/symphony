@@ -125,7 +125,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   - the `repeat: walkthrough` step, whose prompt and model the rechecks take.
 
   The mechanical rules stay `SymphonyElixir.QaAgent`'s and `SymphonyElixir.QaVerification`'s: the
-  QA target audit, the QA host and tunnel checks, each turn's timeout, the per-issue token limit
+  QA host and tunnel checks, each turn's timeout, the per-issue token limit
   (counted across every turn of the pass), and the cleanup of the worktree and its processes.
   """
 
@@ -814,8 +814,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
         %{source: "live"} -> %{"environment" => "live"}
         %{source: "fixture", fixture: fixture} -> %{"environment" => "fixture", "api_fixtures" => fixture}
       end
-      |> Map.put("appearance", setting.appearance)
-      |> Map.merge(window_args(setting.window))
+      |> Map.merge(appearance_args(setting))
+      |> Map.merge(window_args(setting))
       |> Map.merge(page_args(page))
 
     {args, page}
@@ -832,7 +832,12 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   defp page_args(nil), do: %{}
 
-  defp window_args(%{width: width, height: height}), do: %{"window" => %{"width" => width, "height" => height}}
+  # Each as the pass's app takes it: an app with no window of its own, or no appearance, has none.
+  defp window_args(%{window: %{width: width, height: height}}), do: %{"window" => %{"width" => width, "height" => height}}
+  defp window_args(_setting), do: %{}
+
+  defp appearance_args(%{appearance: appearance}), do: %{"appearance" => appearance}
+  defp appearance_args(_setting), do: %{}
 
   # Only an app the driver reports running at this moment is handed to the session.
   defp running(state, pid, health) do
@@ -1675,22 +1680,31 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp removed_pictures(_changes), do: ""
 
   defp app_line(%{session: {:launched, %{pid: pid} = app}} = state) do
-    fills = [pid: to_string(pid), where: where_text(app), health: health_text(state, app.health), relaunch: relaunch_text(state, app)]
+    fills = [pid: to_string(pid), where: where_text(state, app), health: health_text(state, app.health), relaunch: relaunch_text(state, app)]
     around_text(state, :launched, fills)
   end
 
   defp app_line(%{session: {:failed, why}} = state), do: around_text(state, :launch_failed, why: why)
   defp app_line(state), do: around_text(state, :not_launched, [])
 
-  defp where_text(%{setting: nil}) do
-    "on the default fixtures, at the QA target: its appearance, with its window sized to the target. The plan gives this step no setting, " <>
-      "so Symphony launched it as it launches by default."
+  defp where_text(%{job: job}, %{setting: nil}) do
+    target = job |> Map.get(:qa_target, %{}) |> opening_texts()
+
+    Enum.join(["on the default fixtures, at the QA target" | target], ", ") <>
+      ". The plan gives this step no setting, so Symphony opened it at the pass's target."
   end
 
-  defp where_text(%{setting: %{window: %{width: width, height: height}} = setting, page: page}) do
-    "in this step's setting: #{source_text(setting)}, #{page_text(page, Map.get(setting, :page))}, #{setting.appearance} appearance, " <>
-      "its window at #{width}×#{height} px."
+  defp where_text(_state, %{setting: setting, page: page}) do
+    Enum.join(["in this step's setting: #{source_text(setting)}", page_text(page, Map.get(setting, :page)) | opening_texts(setting)], ", ") <> "."
   end
+
+  # The appearance and the window's size the app opened in, each said when it has one.
+  defp opening_texts(opening) do
+    for {key, text} <- [appearance: &"#{&1} appearance", window: &"its window at #{size_text(&1)}"], value = opening[key], do: text.(value)
+  end
+
+  # A size, with the name the app declares it by when it does.
+  defp size_text(%{width: width, height: height} = window), do: "#{width}×#{height} px" <> if(window[:name], do: " (`#{window.name}`)", else: "")
 
   # A session with no setting from the plan reaches its state from its brief, as before; a session
   # in a setting uses the app as it is.
@@ -1772,14 +1786,16 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # Where the plan walks a step (its check's `setting`, in the fixed shape the Conductor's answer
   # validates), given as facts the plan's briefs use as they are.
-  defp setting_fact(state, %{setting: %{source: _source, window: %{width: width, height: height}, appearance: appearance} = setting}) do
-    page = Map.get(setting, :page)
-
+  defp setting_fact(state, %{setting: %{source: _source} = setting}) do
     "Setting (from the plan; use it as given): " <>
-      Enum.join([source_fact(setting), "page: #{page_fact(state, page)}", "window: #{width}×#{height} px", "appearance: #{appearance}"], "; ")
+      Enum.join([source_fact(setting), "page: #{page_fact(state, Map.get(setting, :page))}" | opening_facts(setting)], "; ")
   end
 
   defp setting_fact(_state, _step), do: "Setting: none in the plan; work out where and how to launch, on fixtures."
+
+  defp opening_facts(setting) do
+    for {key, text} <- [window: &size_text/1, appearance: & &1], value = setting[key], do: "#{key}: #{text.(value)}"
+  end
 
   # Where the walk starts, as a person reads it; a plan's free text that names nowhere, as written.
   defp page_fact(state, page) do

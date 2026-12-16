@@ -2536,11 +2536,10 @@ Fields:
   `paths` are ignored: the repository's map decides what it drives); a new kind needs `paths` and
   `prompt`, and runs when a changed file matches them. The built-in `macos_app` kind also takes
   `build` and `app`, and is off unless both are set; the app a pass drives is the one its
-  manifest product builds and starts, so neither command runs. It takes `appearance` (`light` or
-  `dark`, default `dark`) and `window_width_pixels` and `window_height_pixels` (pixels of the QA
-  screen, 2 for each point, 640..16384, defaults `5120` and `2880`), the QA target the pass judges at.
-  A file that still gives them in points (`window_width`, `window_height`) is migrated to the same size. Its `dev_server_port` and `launch_env` are
-  removed from a file that still sets them. No kind takes `dev_server` or `live`: a playbook that sets
+  manifest product builds and starts, so neither command runs. No playbook
+  holds the window's size or the appearance the app opens in: whoever opens the app names them. Its
+  `window_width`, `window_height`, `appearance`, `dev_server_port` and `launch_env` are removed from a
+  file that still sets them. No kind takes `dev_server` or `live`: a playbook that sets
   either fails validation ("auto_review.playbooks.<kind>.<key> is gone: the server a QA pass starts
   is a product of the repo manifest (app.needs)"), and a file
   that still has them is migrated (both go, and with the `macos_app` playbook's `live` or
@@ -2649,12 +2648,15 @@ The QA agent:
   desktop lock for the whole pass (`host_agent/internal/desktop`), so one pass or desktop job at a
   time drives the screen. Screen Recording and Accessibility are granted to that user on the host
   only, never to Symphony or the agents it spawns on the Symphony host.
-- A `macos_app` pass judges the app at the playbook's QA target, one appearance (`appearance`, dark
-  by default) and one window size (`window_width_pixels`×`window_height_pixels`, 5120×2880 by default),
-  and MUST judge another appearance or size only when the ticket is about it (its ask or plan names
+- A pass opens the app for each QA check at the window size and in the appearance the check names,
+  and anywhere no check says at its QA target: its first check's, else the app's `minimum` size and the
+  first appearance it declares. It MUST judge another appearance or size only when the ticket is about it (its ask or plan names
   that appearance, a small window or a specific size, or the change is to how the app adapts to
   them). `ui_start_app` MUST start the app only in the settings the product's `ui.launch_settings`
   allows, and `ui_resize` sizes its window.
+- A plan's new check whose `setting` names no window size, for a client with a window of its own, or no
+  appearance, for one that declares any, MUST be refused when the plan is written, naming the ones the
+  client declares. A stored check that names none MUST still run, at the app's `minimum` size.
 - Sizes, frames and distances MUST reach and leave an agent in the px the app is laid out in, on every
   platform; a picture keeps the screen's full resolution and MUST state its density and size apart.
 - `ui_start_app` MUST be told the window's size, for a product with a window of its own, and the
@@ -3553,7 +3555,7 @@ when it has one, and its prompt MUST name only the PID of an app running when it
 MUST brief every walkthrough step the pass walks, else it is refused and asked again. The `review`
 step, which every QA playbook's list MUST have, gives the verdict in the `qa_verdict` contract, or
 asks for at most three rechecks, each a fresh walk turn between the launch and the quit run again;
-past two rounds the pass is `inconclusive`. The QA target audit, turn timeouts and `tokens_per_issue` (across every turn of the pass) stay the
+past two rounds the pass is `inconclusive`. Turn timeouts and `tokens_per_issue` (across every turn of the pass) stay the
 pass's.
 
 When a machine step will run a command, the agent's session ends first and the ticket keeps its

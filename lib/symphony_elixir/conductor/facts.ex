@@ -104,6 +104,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   alias SymphonyElixir.RepoManifest.Slice
   alias SymphonyElixir.TicketEvents.{Event, StepWord}
   alias SymphonyElixir.{TicketJourney, TicketPlan, TicketState, Walkthrough, Workspace}
+  alias SymphonyElixir.TicketPlan.Opening
 
   @schema "symphony.conductor.facts/1"
   @cut_marker " [cut by Symphony]"
@@ -604,7 +605,12 @@ defmodule SymphonyElixir.Conductor.Facts do
     with true <- TicketPlan.groomed?(events),
          %RepoManifest{} = map <- map(record, opts),
          true <- RepoManifest.places_changes?(map) do
-      parts = for part <- map.parts, do: %{id: part.id, kind: Atom.to_string(part.kind), platforms: Enum.map(part.platforms, &Atom.to_string/1), uses: part.uses}
+      parts =
+        for part <- map.parts do
+          %{id: part.id, kind: Atom.to_string(part.kind), platforms: Enum.map(part.platforms, &Atom.to_string/1), uses: part.uses}
+          |> Map.merge(Opening.declared(map, part))
+        end
+
       Map.put(facts, :map, %{parts: parts})
     else
       _none -> facts
@@ -627,6 +633,7 @@ defmodule SymphonyElixir.Conductor.Facts do
             ships_with: part.ships_with,
             delivery: part.delivery && Atom.to_string(part.delivery)
           })
+          |> Map.merge(Opening.declared(map, part))
         end,
       connections: for(connection <- map.connections, do: Map.put(connection, :id, "#{connection.from}>#{connection.to}")),
       scenarios: for(scenario <- map.scenarios, do: drop_nil(%{id: scenario.id, covers: scenario.covers, run: scenario.run, workflow: scenario.workflow}))

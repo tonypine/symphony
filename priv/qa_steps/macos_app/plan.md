@@ -73,8 +73,8 @@ in the code. Then answer:
   change shows on none of them. Name no Component Gallery entry: Symphony draws the gallery of the
   change and of its base, and hands the design check every picture that changed. When the pictures
   did not change and `screens` is empty, the design check does not run.
-- The QA target: QA judges the app in one appearance at one window size (the QA target below),
-  and Symphony launches and sizes it there. Name another appearance or size, in a brief's `launch`
+- Symphony opens the app for each step at the window size and in the appearance of the step's setting, and at
+  the QA target (below) for a step with none. Name another appearance or size, in a brief's `launch`
   and `also`, only when the step's setting names it
   or the ticket is about it: its
   ask or plan names light mode (or the other appearance), a small window or a specific size, or the

@@ -13,6 +13,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
   @build_timeout_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.build_timeout_ms` from your settings: QA runs on a host, which builds the app from the repo manifest's product"
   @server_port_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.dev_server_port` from your settings: QA runs on a host, where the repo manifest's product names the server's port"
   @launch_env_note "v0.0.1.1223 removed `auto_review.playbooks.macos_app.launch_env` from your settings: QA runs on a host, which starts the app with the repo manifest's `app.env` and launch settings"
+  @window_width_note "v0.0.1.1277 removed `auto_review.playbooks.macos_app.window_width` from your settings: whoever opens the app in QA names its window's size: the plan's check, from the sizes the repo manifest declares (ui.window_sizes)"
   @server_rule_note "v0.0.1.1223 removed `verification.dev_server.runs` from your settings: the project's server runs only on Symphony's host; a QA pass's server is a product of the repo manifest"
 
   setup do
@@ -144,17 +145,19 @@ defmodule SymphonyElixir.Config.MigrationTest do
       assert migrated == "ledger:\n  # Symphony: #{note} (TP-1201). The file as it was: #{@backup}.\n\n  # keep this\n  other: 1\n"
     end
 
-    test "removes the retired wide pass sizes of the macos_app playbook, keeping its target" do
+    test "removes the retired wide pass sizes of the macos_app playbook, and its window size and appearance, keeping the rest" do
       text =
         "auto_review:\n  playbooks:\n    macos_app:\n      build: make app\n      wide_pass_width: 3008\n" <>
-          "      wide_pass_height: 1692\n      window_width: 1440\n"
+          "      wide_pass_height: 1692\n      window_width: 1440\n      window_height: 900\n      appearance: dark\n"
 
-      assert {:ok, migrated, [width_note, height_note]} = Migration.plan(text, @backup)
+      assert {:ok, migrated, [width_note, height_note, @window_width_note, window_height_note, appearance_note]} = Migration.plan(text, @backup)
       assert width_note =~ "removed `auto_review.playbooks.macos_app.wide_pass_width` from your settings: QA checks the app at its target window"
       assert height_note =~ "`auto_review.playbooks.macos_app.wide_pass_height`"
+      assert window_height_note =~ "`auto_review.playbooks.macos_app.window_height`"
+      assert appearance_note =~ "removed `auto_review.playbooks.macos_app.appearance` from your settings: whoever opens the app in QA names its appearance"
 
       assert {:ok, %{"auto_review" => %{"playbooks" => %{"macos_app" => playbook}}}} = YamlElixir.read_from_string(migrated)
-      assert playbook == %{"build" => "make app", "window_width" => 1440}
+      assert playbook == %{"build" => "make app"}
     end
 
     test "a block whose only key is removed stays as an empty map, its comment kept" do
@@ -303,12 +306,13 @@ defmodule SymphonyElixir.Config.MigrationTest do
   describe "a previous release's live file" do
     @live Path.expand("../../fixtures/previous_release/symphony_live_config.yml", __DIR__)
 
-    test "loads once its coding phases, active states, old QA machine settings and webhook relay are removed, keeping phases.qa, the terminal states and the QA target" do
+    test "loads once its coding phases, active states, old QA machine settings, window size and webhook relay are removed, keeping phases.qa and the terminal states" do
       text = File.read!(@live)
       assert {:error, {:invalid_symphony_config, _refused}} = text |> YamlElixir.read_from_string!() |> SystemSchema.parse()
 
       assert {:ok, migrated, notes} = Migration.plan(text, @backup)
-      assert length(notes) == 8
+      assert length(notes) == 10
+      assert @window_width_note in notes
       assert @relay_note in notes
       assert @active_states_note in notes
       assert @qa_machine_note in notes
@@ -321,7 +325,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
       refute Map.has_key?(document["auto_review"], "android")
       assert Map.has_key?(document["auto_review"]["playbooks"], "macos_app")
       refute Map.has_key?(document["auto_review"]["playbooks"]["macos_app"], "build_timeout_ms")
-      assert document["auto_review"]["playbooks"]["macos_app"]["window_width"] == 1440
+      assert Map.keys(document["auto_review"]["playbooks"]["macos_app"]) == ["app", "build"]
       assert document["github"]["webhooks"] == %{"secret" => "REDACTED", "enabled" => true}
       assert {:ok, _config} = SystemSchema.parse(document)
     end
@@ -743,7 +747,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
       """)
 
       assert {:ok, notes, backup} = Migration.migrate_file(path)
-      assert notes == [@qa_host_tools_note, @build_timeout_note]
+      assert notes == [@qa_host_tools_note, @build_timeout_note, @window_width_note]
       assert File.read!(backup) =~ "requires: [go, pg_ctl]"
       assert File.read!(backup) =~ "build_timeout_ms: 1200000"
 
@@ -751,8 +755,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
 
       assert document["auto_review"]["playbooks"]["macos_app"] == %{
                "build" => "make -C macos qa-app",
-               "app" => "macos/build/Symphony.app",
-               "window_width" => 1440
+               "app" => "macos/build/Symphony.app"
              }
 
       assert {:ok, _config} = SystemSchema.parse(document)
@@ -787,7 +790,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
       """)
 
       assert {:ok, notes, backup} = Migration.migrate_file(path)
-      assert notes == [@server_port_note, @launch_env_note]
+      assert notes == [@server_port_note, @launch_env_note, @window_width_note]
       assert File.read!(backup) =~ "dev_server_port: 8091"
       assert File.read!(backup) =~ "HUB_API_URL"
 
@@ -795,8 +798,7 @@ defmodule SymphonyElixir.Config.MigrationTest do
 
       assert document["auto_review"]["playbooks"]["macos_app"] == %{
                "build" => "make -C macos qa-app",
-               "app" => "macos/build/Symphony.app",
-               "window_width" => 1440
+               "app" => "macos/build/Symphony.app"
              }
 
       assert {:ok, _config} = SystemSchema.parse(document)

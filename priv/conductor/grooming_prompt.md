@@ -145,9 +145,12 @@ How to groom, in order:
      `{"ticket": "<identifier>"}` for a ticket's page, or both, `{"ticket": "SHOP-410", "view":
      "tickets"}`, for a ticket's page opened over that page. A check about a ticket's page names
      that ticket, one its state holds (with a fixture, one the fixture serves): Symphony opens the
-     app right there, and the walk starts with no navigation to get there. `window` is its `width`
-     and `height` in whole px, from 320 to 8192 (the QA target is 2560 by 1440). `appearance`
-     is `light` or `dark`: dark unless the check is about light mode.
+     app right there, and the walk starts with no navigation to get there. `window` is the size
+     the app opens at, its `width` and `height` in whole px, from 320 to 8192, and `appearance` is
+     `light` or `dark`. Neither has a default: name both. The client's part on the `map` lists the
+     sizes its app is made for (`window_sizes`) and the `appearances` it declares: take the one the
+     check is about, and the `minimum` size when it is about none. A client whose part lists no
+     `appearances` takes none, and a phone takes no `window`.
    - `walked_on`: one or more entries, each the repo-relative `path` of a seed file or directory
      (under `priv/qa_seed/`) or a fixture file or directory that holds the state, and `holds`:
      `present` when it holds that state already, `added` when this change must add it.
@@ -262,7 +265,7 @@ steps, walked on the fixture that serves SHOP-410:
  "state": "SHOP-410 with a finished run of several steps", "action": "Open the run's steps",
  "expect": "Each step reads as one line, its notes folded", "size": "normal",
  "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app/ticket-steps", "page": {"ticket": "SHOP-410"},
-             "window": {"width": 2560, "height": 1440}, "appearance": "dark"},
+             "window": {"width": 1440, "height": 900}, "appearance": "dark"},
  "walked_on": [{"path": "macos/Tests/Fixtures/director-app/ticket-steps", "holds": "present"}]}
 
 A small example, for the ask "The ticket list forgets my filter when I reload. Keep it.":
@@ -276,7 +279,7 @@ A small example, for the ask "The ticket list forgets my filter when I reload. K
      "state": "The ticket list with tickets in 2 or more states", "action": "Pick the Done filter, then reload the window",
      "expect": "The Done filter is still picked and only Done tickets are listed", "size": "normal",
      "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app", "page": {"view": "tickets"},
-                 "window": {"width": 2560, "height": 1440}, "appearance": "dark"},
+                 "window": {"width": 1440, "height": 900}, "appearance": "dark"},
      "walked_on": [{"path": "macos/Tests/Fixtures/director-app", "holds": "present"}]}],
   "size": {"tokens": 3000000, "runs": 3}},
  "update": "I read this as one small change: the ticket list should keep the filter across a reload.\n\nNext: one coding run builds it, with a test for the stored filter and 1 QA check on the list.",

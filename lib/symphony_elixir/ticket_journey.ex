@@ -676,7 +676,7 @@ defmodule SymphonyElixir.TicketJourney do
       source: field(setting, :source),
       fixture: field(setting, :fixture),
       page: start_page(field(setting, :page)),
-      window: if(is_map(window), do: %{width: field(window, :width), height: field(window, :height)}),
+      window: if(is_map(window), do: window(window)),
       appearance: field(setting, :appearance)
     }
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
@@ -684,6 +684,11 @@ defmodule SymphonyElixir.TicketJourney do
   end
 
   defp setting(_none), do: nil
+
+  defp window(window) do
+    size = %{width: field(window, :width), height: field(window, :height)}
+    if name = field(window, :name), do: Map.put(size, :name, name), else: size
+  end
 
   defp start_page(page) do
     case QaPages.start(page) do

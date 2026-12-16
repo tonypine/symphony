@@ -695,39 +695,40 @@ defmodule SymphonyElixir.QaAgentTest do
       assert epic =~ "QA's three jobs, in this order:"
     end
 
-    test "names the QA target of a macos_app pass, from the playbook's settings, and when to judge another" do
-      macos_app = fn settings ->
-        [playbook] =
-          Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => Map.merge(%{"build" => "make app", "app" => "build/App.app"}, settings)}})
+    test "says the window's size and the appearance each check opens at, with no default, and the pass's target" do
+      [macos_app] = Selection.playbooks(%{playbooks: %{"cli" => %{"enabled" => false}, "macos_app" => %{"build" => "make app", "app" => "build/App.app"}}})
+      setting = %{source: "live", page: %{view: "tickets"}, window: %{name: "minimum", width: 1440, height: 900}, appearance: "light"}
+      step = %{number: 1, text: "Open it.", proof: %{by: :qa}}
+      steps = [Map.merge(step, %{check_id: "c2", setting: setting}), Map.merge(step, %{check_id: "c3", setting: %{source: "live", window: %{width: 2000, height: 1000}}}), step]
+      prompt = fn fields -> job(fields) |> QaAgent.prompt(nil) |> String.replace(~r/\s+/, " ") end
 
-        QaAgent.prompt(job(%{playbooks: [playbook]}), nil) |> String.replace(~r/\s+/, " ")
-      end
-
-      prompt = macos_app.(%{})
-      assert prompt =~ "The QA target: dark appearance, a window of 2560×1440 px."
-      assert prompt =~ ~s|`ui_start_app` with `window` {"width": 2560, "height": 1440} and `appearance` "dark" in its `settings`. Neither has a default|
+      checked = prompt.(%{playbooks: [macos_app], journey: %{source: "the plan", text: "", steps: steps}})
+      assert checked =~ "Neither has a default; a start that names none is refused."
+      assert checked =~ "- Walkthrough step 1 (check c2) opens at 1440×900 px (`minimum`), in light appearance."
+      assert checked =~ "(check c3) opens at 2000×1000 px, in the first appearance it declares, if any."
+      assert checked =~ "The QA target, for every start no check names them for: 1440×900 px (`minimum`), in light appearance."
+      assert checked =~ "only when its ask or plan names another"
       # A design states px, the unit the tools take, and the density of the screen is apart.
-      assert prompt =~ "is in px, the unit the app is laid out in and its designs are written in: compare a design's value as it is"
-      refute prompt =~ ~r/\bpt\b/
-      assert prompt =~ "only when its ask or plan names light mode, a small window or a specific size"
-      assert prompt =~ "On every page the walkthrough visits, call `ui_app_status`"
-      assert prompt =~ "To let a page settle first (a wide window can collapse seconds after it opens), call `ui_wait_for`. Never sleep in your shell."
-      refute prompt =~ ~r/sleep \d/
+      assert checked =~ "is in px, the unit the app is laid out in and its designs are written in: compare a design's value as it is"
+      refute checked =~ ~r/\bpt\b/
+      assert checked =~ "On every page the walkthrough visits, call `ui_app_status`"
+      assert checked =~ "To let a page settle first (a wide window can collapse seconds after it opens), call `ui_wait_for`. Never sleep in your shell."
+      refute checked =~ ~r/sleep \d/
       # TP-1677: what the app holds comes from the app's report, not from a picture.
-      assert prompt =~ "the page shown, the selection and the focus with `ui_read` and `ui_look` (`app_report: true`)"
+      assert checked =~ "the page shown, the selection and the focus with `ui_read` and `ui_look` (`app_report: true`)"
       # A picture says what it shows, and evidence is of the window or a crop.
-      assert prompt =~ "`target: \"window\"`, the app as a user sees it, or `target: \"crop\"` with its region for a detail"
-      assert prompt =~ "Evidence is a picture of the window or a crop."
-      assert prompt =~ "sizes, gaps and alignments of elements with `ui_measure`"
-      refute prompt =~ "Wide pass"
+      assert checked =~ "`target: \"window\"`, the app as a user sees it, or `target: \"crop\"` with its region for a detail"
+      assert checked =~ "Evidence is a picture of the window or a crop."
+      assert checked =~ "sizes, gaps and alignments of elements with `ui_measure`"
 
-      prompt = macos_app.(%{"window_width" => 1440, "window_height" => 900, "appearance" => "light"})
-      assert prompt =~ "The QA target: light appearance, a window of 1440×900 px."
-      assert prompt =~ "only when its ask or plan names dark mode"
+      unchecked = prompt.(%{playbooks: [macos_app]})
+      assert unchecked =~ "The QA target, for every start no check names them for: the app's `minimum` size, or one you name when it declares none, in the first appearance it declares, if any."
 
-      # A playbook built without the target takes the defaults; a pass with no macos_app names none.
-      assert QaAgent.prompt(job(%{playbooks: [%{kind: "macos_app", paths: [], prompt: "Drive the app."}]}), nil) =~ "dark appearance, a window of 2560×1440 px"
-      refute QaAgent.prompt(job(), nil) =~ "The QA target:"
+      # A web app has a window to size too, and no page checks of a Mac app; a command line has none.
+      web = prompt.(%{playbooks: [%{kind: "web", paths: [], prompt: "Drive the app."}]})
+      assert web =~ "The QA target, for every start"
+      refute web =~ "(a layout loop)"
+      refute QaAgent.prompt(job(), nil) =~ "The QA target, for every start"
     end
 
     test "the viewport passes name the layout defect rule and the finding format" do

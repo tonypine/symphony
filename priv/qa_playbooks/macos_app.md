@@ -697,13 +697,14 @@ step you proved, judge what the app shows.
   `environment_fault`: mark the steps that need the pair {{status:blocked}} with its message, finish the
   other steps, and answer {{status:blocked}} with that message.
 
-1. Start the app with `ui_start_app`, at the QA target's `window` and in its `appearance`. A change that should build and does not is a failing step;
+1. Start the app with `ui_start_app`, at the `window` and in the `appearance` its check names, else the QA target's. A change that should build and does not is a failing step;
    quote the end of the output. When the walkthrough runs the app with
    `SYMPHONY_BAR_QA_API_FIXTURES` set to a fixtures directory, pass that directory's name as
    `api_fixtures`, never by setting the variable yourself: the app reads Symphony's API from those
    files instead of a running Symphony. When the walkthrough checks what the app sent or read
    (`api-requests.jsonl`, `api-reads.jsonl`), call `ui_requests` after the action and judge them.
-2. Every step, picture and design check runs at the QA target size unless the ticket is about another:
+2. A step runs at the size its check names; a step whose check names none, and the design check, run at
+   the QA target's, unless the ticket is about another:
    read the size the window has in the start's answer (`window`). Name
    that size in each step's `viewport`. On every page a step visits, once it settled, call
    `ui_app_status`: a layout loop or a constraint crash in a large window shows there. A page

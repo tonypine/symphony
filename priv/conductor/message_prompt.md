@@ -153,6 +153,10 @@ Write your answer as one JSON object and nothing else:
   <and each other field of What you can do that you use: "move", "route", "hold", "waive", "prove", "tree", "steer", "stop", "ask_person">
 }
 
+A new check names its `window` and its `appearance`, for neither has a default: take the size from the
+`window_sizes` its client's part lists on the `map` (its `minimum` unless the check is about another),
+and the appearance from that part's `appearances`. A client that lists no `appearances` takes none, and a
+phone takes no `window`.
 A QA check you keep by its `id` keeps the `setting` and `walked_on` the facts show on it when you
 leave them out; a new QA check gives both, in the shapes above (a repo-relative path is never
 absolute and holds no `~`, `./` or `..`), and, when the plan names `parts` of the repository's map,

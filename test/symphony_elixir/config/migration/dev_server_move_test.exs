@@ -88,7 +88,7 @@ defmodule SymphonyElixir.Config.Migration.DevServerMoveTest do
       auto_review:
         playbooks:
           macos_app:
-            appearance: light
+            enabled: true
             live:
               start_cmd: scripts/qa-server-start.sh
               walkthrough_mentions: [Director, Inbox]
@@ -108,7 +108,7 @@ defmodule SymphonyElixir.Config.Migration.DevServerMoveTest do
 
       assert {:ok, document} = YamlElixir.read_from_string(migrated)
       refute Map.has_key?(document, "verification")
-      assert document["auto_review"]["playbooks"]["macos_app"] == %{"appearance" => "light"}
+      assert document["auto_review"]["playbooks"]["macos_app"] == %{"enabled" => true}
       assert Migration.plan(migrated, @backup) == {:ok, migrated, []}
     end
 

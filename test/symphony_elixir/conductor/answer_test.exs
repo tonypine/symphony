@@ -918,6 +918,16 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       assert setting == %{source: "live", page: %{view: "overview"}, window: %{width: 1440, height: 900}, appearance: "light"}
     end
 
+    test "a window or an appearance left out is the plan's write to refuse, and a window's name is dropped" do
+      unopened = in_setting(%{"window" => nil, "appearance" => nil})
+      assert {:ok, %{plan: %{checks: [_outcome, %{setting: setting}]}}} = placed_plan(unopened)
+      refute Map.has_key?(setting, :window) or Map.has_key?(setting, :appearance)
+
+      named = in_setting(%{"window" => %{"name" => "minimum", "width" => 1440, "height" => 900}})
+      assert {:ok, %{plan: %{checks: [_outcome, %{setting: setting}]}}} = placed_plan(named)
+      assert setting.window == %{width: 1440, height: 900}
+    end
+
     test "a QA check about a ticket's page names the ticket as data, alone or over a page of the window (TP-1695)" do
       for {page, read} <- [
             {%{"ticket" => "SHOP-410"}, %{ticket: "SHOP-410"}},
@@ -943,8 +953,6 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
     end
 
     test "Grooming's QA check with no setting, or a malformed one, is refused with the field it misses" do
-      max = SymphonyElixir.PlaybookSettings.max_window_size()
-
       for {qa, why} <- [
             {Map.delete(@qa, "setting"), "`plan.checks[2].setting` is missing: a `qa_step` check says where it is walked: its `source`, `page`, `window` and `appearance`"},
             {Map.put(@qa, "setting", "the tickets page"), "`plan.checks[2].setting` must be an object: its `source`, `page`, `window` and `appearance`"},
@@ -958,10 +966,10 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
             {in_setting(%{"fixture" => " "}), "`plan.checks[2].setting.fixture` must be the repo-relative path"},
             {in_setting(%{"source" => "live"}), "`plan.checks[2].setting.fixture` must be left out: the `source` is \"live\""},
             {in_setting(%{"page" => " "}), "`plan.checks[2].setting.page` must name where the walk starts"},
-            {in_setting(%{"window" => nil}), "`plan.checks[2].setting.window` must be an object holding the `width` and the `height`, in px"},
+            {in_setting(%{"window" => "minimum"}), "`plan.checks[2].setting.window` must be an object holding the `width` and the `height`, in px"},
             {in_setting(%{"window" => %{"width" => 1440}}), "`plan.checks[2].setting.window` must be an object holding the `width` and the `height`"},
-            {in_setting(%{"window" => %{"width" => 100, "height" => 900}}), "`plan.checks[2].setting.window.width` must be a whole number of px from 320 to #{max}"},
-            {in_setting(%{"window" => %{"width" => 1440, "height" => max + 1}}), "`plan.checks[2].setting.window.height` must be a whole number of px"},
+            {in_setting(%{"window" => %{"width" => 100, "height" => 900}}), "`plan.checks[2].setting.window.width` must be a whole number of px from 320 to 8192"},
+            {in_setting(%{"window" => %{"width" => 1440, "height" => 8193}}), "`plan.checks[2].setting.window.height` must be a whole number of px"},
             {in_setting(%{"window" => %{"width" => 1440.5, "height" => 900}}), "`plan.checks[2].setting.window.width` must be a whole number of px"},
             {in_setting(%{"appearance" => "sepia"}), "`plan.checks[2].setting.appearance` must be one of light, dark"}
           ] do

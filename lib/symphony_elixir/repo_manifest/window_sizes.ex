@@ -1,9 +1,10 @@
 defmodule SymphonyElixir.RepoManifest.WindowSizes do
   @moduledoc """
   The sizes a product's window is made for (its part's `ui.<platform>.window_sizes`): each a name and
-  a width and height in the px the app is laid out in, as every QA tool takes them, whatever the screen's density. They are the app's own, never a default of
-  a tool: whoever opens the app names one, or gives a size (`ui_start_app`'s `window`). Only a macOS app
-  and a web app have a window of their own to size; a phone's is its device's.
+  a width and height in the px the app is laid out in, as every QA tool takes them, whatever the
+  screen's density. They are the app's own, never a default of a tool: whoever opens the app names one,
+  or gives a size (`ui_start_app`'s `window`, a plan check's `setting.window`). Only a macOS app and a
+  web app have a window of their own to size; a phone's is its device's.
   """
 
   alias SymphonyElixir.RepoManifest.Product
@@ -28,6 +29,14 @@ defmodule SymphonyElixir.RepoManifest.WindowSizes do
   @spec declared(Product.t()) :: %{optional(String.t()) => size()}
   def declared(%Product{ui: %Product.Ui{window_sizes: sizes}}), do: sizes
   def declared(%Product{}), do: %{}
+
+  @doc "The name the product declares `size` by; nil when it declares no such size."
+  @spec name(Product.t(), size()) :: String.t() | nil
+  def name(%Product{} = product, size), do: Enum.find_value(Enum.sort(declared(product)), fn {name, declared} -> declared == size && name end)
+
+  @doc "The least size the product declares; nil for one that declares none."
+  @spec smallest(Product.t()) :: size() | nil
+  def smallest(%Product{} = product), do: product |> declared() |> Map.values() |> Enum.min(fn -> nil end)
 
   @doc """
   The size `asked` names: a declared size's name, or `{width, height}` in px. Refused with what is
@@ -65,9 +74,9 @@ defmodule SymphonyElixir.RepoManifest.WindowSizes do
   @doc "A `window` the product takes, for a call to show: its smallest declared size's name, or a size."
   @spec example(Product.t()) :: String.t() | map()
   def example(%Product{} = product) do
-    case product |> declared() |> Enum.min_by(&elem(&1, 1), fn -> nil end) do
-      {name, _size} -> name
+    case smallest(product) do
       nil -> %{"width" => 1440, "height" => 900}
+      size -> name(product, size)
     end
   end
 

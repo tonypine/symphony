@@ -1671,7 +1671,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
                  "(`environment: live`), open on its Tickets page, light appearance, its window at 1440×900 px."
 
       assert turns["walk_2"] =~ "on the fixture `macos/Tests/Fixtures/director-app/running`, open on SHOP-410's page over Tickets, dark appearance, its window at 2000×1200 px."
-      assert turns["walk_3"] =~ "The plan gives this step no setting, so Symphony launched it as it launches by default"
+      assert turns["walk_3"] =~ "The plan gives this step no setting, so Symphony opened it at the pass's target"
       assert turns["design_check"] =~ "Symphony started it for this session with `ui_start_app` (start 4242)"
 
       # A session in a setting uses the app as it is; one with no setting relaunches from its brief, as before.
@@ -1689,18 +1689,20 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       [one, two] = walkthrough([1, 2])
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
 
-      playbooks = [%{kind: "macos_app", live: true, prompt: "Intro.", window_size: {1800, 1000}}]
+      playbooks = [%{kind: "macos_app", live: true, prompt: "Intro."}]
+      target = %{window: %{name: "minimum", width: 1440, height: 900}, appearance: "light"}
       steps = [Map.merge(one, %{check_id: "c1", setting: live}), two]
-      assert {:ok, _result} = run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}, playbooks: playbooks})
+      journey = %{source: "the plan", text: "", steps: steps}
+      assert {:ok, _result} = run(ctx, %{journey: journey, playbooks: playbooks, qa_target: target})
 
       turns = Map.new(turns(), &{&1.id, &1.prompt})
       sizes = fn id -> ~r/\d+×\d+/u |> Regex.scan(turns[id]) |> List.flatten() |> Enum.uniq() end
 
       assert sizes.("walk_1") == ["1440×900"]
-      refute turns["walk_1"] =~ "The QA target:"
+      refute turns["walk_1"] =~ "The QA target, for every start"
       assert turns["walk_1"] =~ "call `ui_app_status`: it says"
-      assert sizes.("walk_2") == ["1800×1000"]
-      assert sizes.("design_check") == ["1800×1000"]
+      assert turns["walk_2"] =~ "on the default fixtures, at the QA target, light appearance, its window at 1440×900 px (`minimum`). The plan gives this step no setting"
+      assert turns["design_check"] =~ "The QA target, for every start no check names them for: 1440×900 px, in light appearance."
     end
 
     test "a group of steps is launched once, in its first step's setting, and a page Symphony cannot open is said", ctx do

@@ -100,6 +100,8 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     Session.close(session)
   end
 
+  @targeted %{qa_target: %{window: %{width: 2560, height: 1440}, appearance: nil}}
+
   test "a stepped pass's driver on 2 UI products builds and launches the main app through the host agent", context do
     start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
     app = %{desktop_app() | catalogs: [%Catalog{kind: :gallery, product: "SymphonyGallery"}]}
@@ -108,7 +110,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
 
     {:ok, sessions} = UiSessions.start_link(options(context, manifest: manifest, workspace: context.root, pass_id: "run-9"))
     walk = %{ui_sessions: sessions, manifest: manifest, workspace: context.root, base_branch: "main", spec: %{}, run_id: "run-9", agent_socket: context.socket}
-    {:ok, driver} = QaStepDriver.start_link(QaSteps.driver_options(walk, %{playbooks: [%{kind: "macos_app"}]}, app.name))
+    {:ok, driver} = QaStepDriver.start_link(QaSteps.driver_options(walk, @targeted, app.name))
 
     assert QaStepDriver.call_tool(driver, "qa_build", %{}) == {:ok, %{"exit_status" => 0, "output" => "Symphony built the change's app and started it once."}}
     assert_received {:session_request, %{body: %{"target" => %{"bundle_id" => "dev.symphony.app"}, "pass_id" => "run-9"}}}
@@ -146,7 +148,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :macos}], products: [desktop_app()]}
     {:ok, sessions} = UiSessions.start_link(options(context, manifest: manifest, workspace: context.root, pass_id: "run-9"))
     walk = %{ui_sessions: sessions, manifest: manifest, workspace: context.root, base_branch: "main", spec: %{}, run_id: "run-9", agent_socket: context.socket}
-    {:ok, driver} = QaStepDriver.start_link(QaSteps.driver_options(walk, %{playbooks: [%{kind: "macos_app"}]}, "Symphony.app"))
+    {:ok, driver} = QaStepDriver.start_link(QaSteps.driver_options(walk, @targeted, "Symphony.app"))
 
     output = "adapter_fault: the adapter ended before it answered hello: the adapter exited with status 1: " <> @eacces
     assert QaStepDriver.call_tool(driver, "qa_build", %{}) == {:ok, %{"exit_status" => 1, "output" => output}}

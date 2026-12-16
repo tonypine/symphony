@@ -118,7 +118,7 @@ in neither of these:
   as `runs`, covers everything under it. A Swift test runs every line-editor write
   and fails when one writes a key the manifest doesn't list, or the manifest lists a key no editor
   writes. The task also fails when the manifest lists a key that is not a setting. It may list a
-  path inside a setting that holds a map, such as `auto_review.playbooks.macos_app.appearance`, when
+  path inside a setting that holds a map, such as `auto_review.playbooks.macos_app.build`, when
   the app edits that one entry; the setting itself still needs its own entry or exemption.
 - **The exemption file**, `config/settings_ui_exempt.yml`: entries with a `key` (a key path, or
   `prefix.*` for every key under the prefix, including later ones) or a `keys` list, a `reason`,
@@ -2133,20 +2133,22 @@ auto_review:
       build: make -C macos qa-app         # turns the playbook on; the manifest's product builds the app
       app: macos/build/Symphony.app
       # paths: ["macos/Sources/**"]       # optional, default: Swift, Info.plist, xib, storyboard, xcassets
-      # appearance: dark                  # optional, default dark
-      # window_width_pixels: 5120         # optional, default 5120 pixels
-      # window_height_pixels: 2880        # optional, default 2880 pixels
 ```
 
 | Key | Default | Does |
 | --- | --- | --- |
 | `build`, `app` | none (required) | turn the playbook on. The app a pass drives is the one the manifest's product builds and starts; neither command runs |
 | `paths` | Swift, `Info.plist`, xib, storyboard, xcassets | the changed paths that select the playbook |
-| `appearance` | `dark` | the QA target's appearance, `light` or `dark`: QA judges every step, picture and design check in it, and another appearance only when the ticket is about it |
-| `window_width_pixels`, `window_height_pixels` | `5120`, `2880` | the QA target's window size, in pixels of the QA screen (640 to 16384 each), which shows 2 pixels per point, so the default is a window of 2560×1440 points: QA sets the app's main window to it before the first walkthrough step and judges every step there, and another size only when the ticket is about it |
 
-The Director's **Settings → macOS app QA** edits `appearance`, `window_width_pixels` and
-`window_height_pixels` in `symphony.yml`, and shows the server as one **Project server** group: a control for each
+No setting holds the window's size or the appearance QA opens the app in, and neither has a default:
+whoever opens the app names them. Each QA check of a plan carries its own (`setting.window`,
+`setting.appearance`), from the `window_sizes` and the `appearance` launch setting the client declares in
+`.symphony/manifest.yml`, and Symphony refuses a plan whose new check names none, listing what the app
+declares. The pass's QA target, where Symphony opens the app when no check says, is its first check's, or
+else the app's `minimum` size and the first appearance it declares. A plan stored with no window reads the
+same way. `window_width`, `window_height` and `appearance` are removed from a file that still sets them.
+
+The Director's **Settings → Project server** shows the project's server as one group: a control for each
 `verification.dev_server` key. A pass on a host starts the app with its product's `app.env` and the
 chosen `launch_settings`; the playbook's `dev_server_port` and `launch_env` are removed from a file
 that still sets them.
@@ -3933,7 +3935,7 @@ model, through the QA driver the pass holds. Every pass runs on a host, where th
 pass's product: `qa_build` is a `ui_start_app` in the product's default launch settings (which
 builds the change once per tree) then `ui_stop_app`, `qa_launch_app` a `ui_start_app` with the
 launch settings the product declares (`environment`, `api_fixtures`, `appearance`, `page`,
-`ticket`), `qa_resize_window` a `ui_resize`, `qa_check_app` a `ui_app_status`, `qa_quit_app` a
+`ticket`), `qa_check_app` a `ui_app_status`, `qa_quit_app` a
 `ui_stop_app`, and `qa_gallery` a `ui_catalog_list`; the gallery's pictures are drawn with the
 product's catalog, on the change and on its base. The agent steps' prompts are the host's
 (`priv/qa_steps/<kind>_host/`):
@@ -3941,8 +3943,8 @@ product's catalog, on the change and on its base. The agent steps' prompts are t
 - `symphony:qa_pre_checks`: the steps a recorded test proves, proved as recorded (nothing is read from CI);
 - `symphony:qa_build`: the app Symphony built for the commit (`qa_build`); a failed build fails
   the step;
-- `symphony:qa_launch`: `qa_launch_app` on the default fixtures, in the QA target's appearance, and
-  `qa_resize_window` to its window size, then `qa_check_app`; an app that is
+- `symphony:qa_launch`: `qa_launch_app` on the default fixtures, at the QA target's window size and in
+  its appearance, then `qa_check_app`; an app that is
   not healthy fails the step, and the agent steps between it and the quit are skipped. It always
   runs: a pass with nothing on screen to judge rests on the app building, starting and checking
   healthy. When the plan answered `needs_app: false` and no walkthrough step is walked, the agent
@@ -3970,8 +3972,7 @@ product's catalog, on the change and on its base. The agent steps' prompts are t
 Before each agent step that drives the app, Symphony quits every app the pass launched and launches
 one for that session alone. A walk step whose plan check has a `setting` (a group: its first
 step's) is launched in it: `environment: live`, or `environment: fixture` with the fixture as
-`api_fixtures`, its `appearance`, and its `page`, where the walk starts, then `qa_resize_window` to
-its window size. The `page` is data the plan's check holds, never words: `{"view": "tickets"}` opens
+`api_fixtures`, its `window` size, its `appearance`, and its `page`, where the walk starts. The `page` is data the plan's check holds, never words: `{"view": "tickets"}` opens
 that page of the window (`qa_launch_app`'s `page`), `{"ticket": "SHOP-410"}` that ticket's page
 (`ticket`), and both the ticket's page over that page, so a check about a ticket's page starts on it
 with no navigation. Grooming writes it that way, and an answer that gives free text is refused with
@@ -4035,7 +4036,7 @@ step, the evidence step reads each step's `evidence`, and the step's `step.compl
 `results` (at most 20 `{step, status, expected, actual}`), which the Director's timeline lists one
 line per walkthrough step.
 
-The mechanical rules are the pass's as before: the QA target audit, each turn's timeout (`auto_review.timeout_ms`) and
+The mechanical rules are the pass's as before: each turn's timeout (`auto_review.timeout_ms`) and
 `execution.limits.tokens_per_issue` (counted across every turn of the pass). A stepped pass does not
 count its turns against `auto_review.max_turns`: its list bounds them.
 

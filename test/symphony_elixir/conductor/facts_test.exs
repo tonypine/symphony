@@ -483,6 +483,11 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       assert %{id: "mac-home", covers: ["mac-app"], run: "xcodebuild" <> _rest} = Enum.find(facts.map.scenarios, &(&1.id == "mac-home"))
       refute Map.has_key?(facts, :slice)
 
+      # What a check may name its window and appearance from: what the app declares, by platform.
+      app = Enum.find(facts.map.parts, &(&1.id == "mac-app"))
+      assert app.window_sizes == %{macos: %{"minimum" => %{width: 1440, height: 900}, "desktop" => %{width: 2460, height: 1360}}}
+      assert app.appearances == %{macos: ["dark", "light"]}
+
       draft!(ctx, %{parts: ["runner"]})
       facts = Facts.build(ctx.record, "grooming", token_cap: nil, map: ctx.map)
       assert facts.slice == Slice.build_from_parts(ctx.map, ["runner"])
@@ -504,7 +509,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
 
       for junction <- ["message", "final_check", "before_merge"] do
         facts = Facts.build(ctx.record, junction, token_cap: nil, map: ctx.map, records: [])
-        assert %{id: "mac-app", kind: "client", platforms: ["macos"], uses: _uses} = Enum.find(facts.map.parts, &(&1.id == "mac-app")), junction
+        assert %{id: "mac-app", kind: "client", platforms: ["macos"], uses: _uses, window_sizes: %{macos: %{"minimum" => _size}}} = Enum.find(facts.map.parts, &(&1.id == "mac-app")), junction
         refute Map.has_key?(facts.map, :connections)
       end
 
