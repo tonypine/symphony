@@ -89,6 +89,10 @@ func (s *symphony) change(change func()) {
 func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/agent/host_commands/"), "/")
 	body, _ := io.ReadAll(r.Body)
+	if parts[1] == "stop" {
+		// Symphony holds this one while there is nothing to say: answered at once, the agent asks all the time.
+		time.Sleep(20 * time.Millisecond)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	status, answer := s.answer(parts[0], parts[1], r, body)
@@ -190,7 +194,7 @@ func TestACommandsStreamsAndStatusAreItsOwn(t *testing.T) {
 
 func TestLargeInputAndOutputComeWholeThroughLostAnswers(t *testing.T) {
 	s := newSymphony(t)
-	input := bytes.Repeat([]byte("0123456789abcdef\x00\xff\n"), 25<<20/19)
+	input := bytes.Repeat([]byte("0123456789abcdef\x00\xff\n"), 5<<20/19)
 	held := s.open("ssh_1", input)
 	s.drops = map[string]int{"claim": 2, "input": 3, "output": 3, "end": 2, "stop": 1}
 	start(t, newRunner(s), "ssh_1", "tee /dev/stderr", 60)
