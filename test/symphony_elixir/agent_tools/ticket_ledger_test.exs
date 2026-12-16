@@ -781,7 +781,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
         assert message =~ "Check #{id} is proved by #{if id == "c1", do: "a test", else: "QA, which walks it"}"
       end
 
-      assert {true, _event} = prove.("c2", "qa", "qa")
+      for run_kind <- ["qa", "epic_review"], do: assert({true, _event} = prove.("c2", "qa", run_kind))
 
       # A QA check from before types, stored as proved by something attached, is QA's too.
       [test, walk] = @plan.checks

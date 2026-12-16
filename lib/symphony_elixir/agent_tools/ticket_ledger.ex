@@ -480,7 +480,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   defp check(_type, _payload, _stored, _run_kind), do: :ok
 
   defp proved_as_planned(_id, "test", %{by: "test"}, _run_kind), do: :ok
-  defp proved_as_planned(_id, type, %{by: by}, "qa") when type in ["qa_step", "design_match"] and by in ["qa", "design"], do: :ok
+  # A local epic review records as `epic_review` what a host's records as `qa`.
+  defp proved_as_planned(_id, type, %{by: by}, run_kind) when run_kind in ["qa", "epic_review"] and type in ["qa_step", "design_match"] and by in ["qa", "design"], do: :ok
 
   defp proved_as_planned(id, type, _payload, _run_kind) do
     refusal("proved_another_way", "Check #{id} is proved by #{Map.fetch!(@proved_by, type)} in the ticket's plan as it stands. Read it with ticket_plan.", "check.proved")
