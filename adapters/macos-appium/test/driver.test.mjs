@@ -850,15 +850,15 @@ test("sample keeps the report under the evidence directory; close stops the serv
   assert.equal(world.stopped, 1);
 });
 
-test("a resize the screen's edge cut is made again from the top left corner", async () => {
+test("a window is centred when the app starts, and a resize takes the whole screen before it is centred", async () => {
   const { world, driver } = await fixture();
   await driver.start({ target });
-  let moved = false;
-  world.answers["macos: adjustWindow"] = (args) => {
-    if (args.x === 0) moved = true;
-    return { rect: { x: 0, y: 0, width: moved ? args.width : 400, height: moved ? args.height : 300 } };
-  };
-  assert.deepEqual(await driver.resize({ width: 900, height: 700 }), { width: 900, height: 700 });
+  const adjusted = () => world.executed.filter(([name]) => name === "macos: adjustWindow").map(([, args]) => args);
+  assert.equal(adjusted().length, 1);
+  world.executed.length = 0;
+  assert.deepEqual(await driver.resize({ width: 1000, height: 700 }), { width: 1000, height: 700 });
+  // The screen is 2880 by 1800 pixels, 1440 by 900 points.
+  assert.deepEqual(adjusted(), [{ x: 0, y: 0 }, { width: 1000, height: 700 }, { x: 220, y: 100 }]);
 });
 
 test("a right click that opens no menu says so: the menu bar's own menus are none of it", async () => {

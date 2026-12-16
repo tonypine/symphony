@@ -340,6 +340,15 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     };
   }
 
+  // Puts the app's window, of this size in points, in the middle of the screen, so a picture of the
+  // screen shows it whole and at the same place each time.
+  async function centerWindow({ width, height }) {
+    const screen = pngSize(Buffer.from(await bounded(running().takeScreenshot()), "base64"));
+    const scale = await pixelsPerPoint(screen.width);
+    const before = (screenSide, side) => Math.max(0, Math.round((screenSide / scale - side) / 2));
+    await execute("macos: adjustWindow", { x: before(screen.width, width), y: before(screen.height, height) });
+  }
+
   // What a look's target shows: the whole screen, the region crop gives, or the app's window with
   // what it has open (windowView).
   async function pictureOf({ target: pictured, crop, node, root }) {
@@ -682,6 +691,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       await findPid();
       await checkExecutable();
       await checkAccessibility();
+      const [window] = flatten(await source()).filter((node) => node.type === "Window");
+      // An app with no window yet, or one that cannot move, starts as it is.
+      if (window) await centerWindow(frameOf(window)).catch((error) => stage(`start ${target.bundle_id}: its window stays where it opened: ${error.message}`));
       newView();
       const launched = (await host.appInstances(target.bundle_id, { stage: sayOnce })).find((instance) => instance.pid === pid);
       stage(`start ${target.bundle_id}: running as pid ${pid} from ${launched?.path ?? "an unknown path"}`);
@@ -829,12 +841,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     },
 
     async resize({ width, height }) {
-      const sizeOf = (adjusted) => ({ width: Math.round((adjusted?.rect ?? { width }).width), height: Math.round((adjusted?.rect ?? { height }).height) });
-      const reached = sizeOf(await execute("macos: adjustWindow", { width, height }));
-      if (reached.width >= width && reached.height >= height) return reached;
       // macOS cuts a window at the screen's edge: from the top left corner it has the whole screen.
       await execute("macos: adjustWindow", { x: 0, y: 0 });
-      return sizeOf(await execute("macos: adjustWindow", { width, height }));
+      const adjusted = await execute("macos: adjustWindow", { width, height });
+      const rect = adjusted?.rect ?? { width, height };
+      await centerWindow(rect);
+      return { width: Math.round(rect.width), height: Math.round(rect.height) };
     },
 
     // The app follows the desktop user's appearance, which the adapter sets (system_appearance.mjs)
