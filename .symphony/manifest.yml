@@ -16,7 +16,7 @@
 #   the fixture set, appearance, start page or ticket), the env vars the old QA driver set at launch;
 #   the live server takes the fixed control token its start env names (loopback, seeded data only).
 # - QA drives Symphony.app's own updater (ui.target.update: the feed URL and relaunch variables the
-#   old QA driver set), and the gallery draws an entry with no window (catalog.draw_args). An entry is
+#   old QA driver set), and the gallery draws entries with no window, all in one run (catalog.draw_args). An entry is
 #   opened and drawn at the size and in the appearance its call names, by the app's own size names
 #   (mac-app's ui.window_sizes, the one place they are written); the gallery takes numbers. The gallery
 #   runs as SymphonyGallery's ui: the QA app, launched on the gallery fixture folder, runs it in place,
@@ -265,7 +265,7 @@ parts:
     catalog:
       kind: gallery
       launch_args: ["--open", "{component}", "--variation", "{state}", "--width", "{width}", "--height", "{height}", "--appearance", "{appearance}"]
-      draw_args: ["--shot", "{component}", "--variation", "{state}", "--width", "{width}", "--appearance", "{appearance}", "--out", "{out}"]
+      draw_args: ["--shot-list", "{list}"]
   - id: github
     kind: external
     stand_in: github-stub

@@ -479,12 +479,13 @@ defmodule SymphonyElixir.UiAdapterConformance do
   end
 
   defp tool_works(session, context, "ui_catalog_draw") do
-    pictures = ok!("ui_catalog_draw", exercise(session, context, "ui_catalog_draw"))["pictures"]
-    assert pictures != [], "the entry was drawn into no picture"
-    Enum.each(pictures, &assert_file(context, &1))
+    {"catalog_draw", %{"entries" => [entry]} = params} = request(session, context, "ui_catalog_draw")
+    missing = %{"component" => "NoSuchComponent", "state" => "default", "appearance" => "dark"}
+    listed = %{params | "entries" => [entry, missing, %{entry | "appearance" => "light"}]}
 
-    missing = %{"component" => "NoSuchComponent", "state" => "default", "width" => 800, "appearance" => "dark"}
-    assert {:error, %{code: :not_found}} = Session.call(session, "catalog_draw", missing, @call_timeout_ms), "an entry the catalog lacks was drawn"
+    assert [%{"pictures" => dark}, not_drawn, %{"pictures" => light}] = ok!("ui_catalog_draw", Session.call(session, "catalog_draw", listed, @call_timeout_ms))["drawn"]
+    Enum.each(dark ++ light, &assert_file(context, &1))
+    assert %{"error" => %{"code" => "not_found"}} = not_drawn, "an entry the catalog lacks was drawn: #{inspect(not_drawn)}"
   end
 
   defp tool_works(session, context, "ui_look.crop") do
@@ -743,7 +744,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   defp request(_session, context, "ui_catalog_draw") do
     entry = Map.get(context.fixture, "catalog_entry", %{"component" => "Button", "state" => "default"})
-    {"catalog_draw", Map.merge(entry, %{"width" => 800, "appearance" => "dark"})}
+    {"catalog_draw", %{"width" => 800, "entries" => [Map.put(entry, "appearance", "dark")]}}
   end
 
   defp request(_session, context, "ui_install.feed") do
@@ -808,7 +809,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
     assert result["moves"] >= @drag_steps, "the drag sent #{inspect(result["moves"])} moves, not the #{@drag_steps} steps asked"
   end
 
-  defp check("ui_catalog_draw", _status, result, context), do: Enum.each(result["pictures"], &assert_file(context, &1))
+  defp check("ui_catalog_draw", _status, result, context), do: for(drawn <- result["drawn"], picture <- drawn["pictures"], do: assert_file(context, picture))
   defp check("ui_appearance", _status, result, _context), do: assert(result["mode"] == "dark")
   defp check("ui_catalog_list", _status, result, _context), do: assert(result["entries"] != [], "the fixture's catalog is empty")
   defp check("ui_relaunch", _status, result, _context), do: assert(result["state"] == "running")

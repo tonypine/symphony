@@ -10,15 +10,15 @@ import AppKit
 //   -QaFixturePad conformance  the UI adapters' conformance app (ConformancePad, adapters/macos-appium)
 //   --entries              prints the gallery's entries as JSON and exits (GalleryEntries)
 //   --open <c> --variation <s> --appearance <a>  the conformance pad, naming the gallery entry it opens
-//   --shot <c> --variation <s> --out <folder>  draws the gallery entry with no window and exits
+//   --shot-list <file>     draws the gallery entries the file lists with no window and exits
 //
 // Each pad but the conformance one is the fixture the Python test it replaces built, unchanged.
 
 if CommandLine.arguments.contains("--entries") {
     GalleryEntries.printEntries()
 }
-if CommandLine.arguments.contains("--shot") {
-    GalleryEntries.drawShot()
+if CommandLine.arguments.contains("--shot-list") {
+    GalleryEntries.drawList()
 }
 
 let app = NSApplication.shared

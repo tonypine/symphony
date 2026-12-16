@@ -815,19 +815,36 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     fake =
       FakeAdapter.start(
         fn
-          "hello", _params, state -> {{:result, FakeAdapter.hello()}, state}
-          "start", _params, state -> {{:result, %{"state" => "running"}}, state}
-          "resize", size, state -> {{:result, size}, state}
-          "catalog_draw", _params, state -> {{:later, 300, {:error, :not_found, "drawn late: no such entry"}}, state}
-          "catalog_list", _params, state -> {{:later, 300, {:result, %{"entries" => []}}}, state}
+          "hello", _params, state ->
+            {{:result, FakeAdapter.hello()}, state}
+
+          "start", _params, state ->
+            {{:result, %{"state" => "running"}}, state}
+
+          "resize", size, state ->
+            {{:result, size}, state}
+
+          "catalog_draw", %{"width" => 500}, state ->
+            {{:error, :adapter_fault, "the gallery ended early (SIGTRAP) after 0 of 1 entries"}, state}
+
+          "catalog_draw", _params, state ->
+            error = %{"code" => "not_found", "detail" => "drawn late: no such entry"}
+            {{:later, 300, {:result, %{"drawn" => [%{"error" => error}]}}}, state}
+
+          "catalog_list", _params, state ->
+            {{:later, 300, {:result, %{"entries" => []}}}, state}
         end,
         nil
       )
 
-    app = desktop("Symphony.app", catalog: %Catalog{kind: :gallery, draw_args: ["--shot", "{component}"]})
+    app = desktop("Symphony.app", catalog: %Catalog{kind: :gallery, draw_args: ["--shot-list", "{list}"]})
     state = new_state(context, [app], %{"Symphony.app" => fake}, call_timeout_ms: 50)
     {_status, true, state} = call!(state, "ui_start_app")
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_catalog_draw", %{"component" => "Button", "state" => "default", "width" => 400, "appearance" => "dark"})
+
+    {%{"error" => %{"code" => "adapter_fault", "detail" => "the gallery ended early" <> _why}}, false, state} =
+      call!(state, "ui_catalog_draw", %{"component" => "Button", "state" => "default", "width" => 500, "appearance" => "dark"})
+
     {%{"error" => %{"code" => "timeout"}}, false, _state} = call!(state, "ui_catalog_list")
   end
 
@@ -892,7 +909,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"window" => desktop_size}, true, state} = call!(state, "ui_open", Map.merge(entry, %{"window" => "desktop", "appearance" => "dark"}))
     assert desktop_size == %{"width" => 2460, "height" => 1360}
     {%{"pictures" => [_picture]}, true, _state} = call!(state, "ui_catalog_draw", Map.merge(entry, %{"width" => "desktop", "appearance" => "dark"}))
-    assert {"catalog_draw", Map.merge(entry, %{"width" => 2460, "appearance" => "dark"})} in FakeAdapter.calls(fakes["Gallery"])
+    assert {"catalog_draw", %{"width" => 2460, "entries" => [Map.put(entry, "appearance", "dark")]}} in FakeAdapter.calls(fakes["Gallery"])
   end
 
   test "a phone's catalog entry takes no window; one that names its width by no size is shown px", context do
@@ -939,18 +956,58 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert detail == "This pass drives what the change reaches: Two; One is not one of them."
   end
 
+  test "a draw of a list is given time for each of its entries", context do
+    catalog = %Catalog{kind: :gallery, launch_args: ["--open"], draw_args: ["--shot-list", "{list}"]}
+
+    answer = fn
+      "hello", _params, state ->
+        {{:result, FakeAdapter.hello()}, state}
+
+      "resize", size, state ->
+        {{:result, size}, state}
+
+      "catalog_draw", %{"entries" => entries}, state ->
+        {{:later, 400, {:result, %{"drawn" => Enum.map(entries, fn _entry -> %{"error" => %{"code" => "not_found", "detail" => "no such entry"}} end)}}}, state}
+
+      _method, _params, state ->
+        {{:result, %{"state" => "running"}}, state}
+    end
+
+    draw = fn count ->
+      state = new_state(context, [desktop("App", catalog: catalog)], %{"App" => FakeAdapter.start(answer, nil)}, catalog_draw_timeout_ms: {50, 200}, call_timeout_ms: 50)
+      {_status, true, state} = call!(state, "ui_start_app")
+      entries = for n <- 1..count, do: %{"component" => "Button", "state" => "s#{n}", "appearance" => "dark"}
+      {%{"output" => output}, _state} = UiTools.draw_entries(%{"width" => 400, "entries" => entries}, state)
+      Jason.decode!(output)
+    end
+
+    assert %{"error" => %{"code" => "timeout", "detail" => "the adapter did not answer catalog_draw within 250 ms"}} = draw.(1)
+    assert %{"drawn" => [_one, _two, _three, _four]} = draw.(4)
+  end
+
   test "ui_catalog_draw draws on the catalog's product and keeps its pictures; a variant the adapter lacks is a gap", context do
-    catalog = %Catalog{kind: :gallery, product: "SymphonyGallery", launch_args: ["--open"], draw_args: ["--shot", "{component}"]}
+    catalog = %Catalog{kind: :gallery, product: "SymphonyGallery", launch_args: ["--open"], draw_args: ["--shot-list", "{list}"]}
     {app_fake, gallery_fake} = {fixture(context), fixture(context)}
     state = new_state(context, [desktop("Symphony.app", catalog: catalog), desktop("SymphonyGallery", [])], %{"Symphony.app" => app_fake, "SymphonyGallery" => gallery_fake})
     {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Symphony.app"})
 
     {%{"pictures" => [picture]}, true, state} = call!(state, "ui_catalog_draw", %{"component" => "Button", "state" => "default", "width" => 400, "appearance" => "dark"})
     assert state.current == "Symphony.app"
-    assert [{"hello", _}, {"start", %{"target" => %{"catalog" => %{"draw_arguments" => ["--shot", "{component}"]}}}} | _calls] = FakeAdapter.calls(gallery_fake)
+    assert [{"hello", _}, {"start", %{"target" => %{"catalog" => %{"draw_arguments" => ["--shot-list", "{list}"]}}}} | _calls] = FakeAdapter.calls(gallery_fake)
     {evidence, state} = UiTools.take_evidence(state)
     assert Enum.any?(evidence, &(&1.label == picture))
     {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_catalog_draw", %{"component" => "Card", "state" => "default", "width" => 400, "appearance" => "dark"})
+
+    # Symphony's own draw is of a whole list: each entry answers its pictures or its own error.
+    entries = for component <- ~w(Button Card Button), do: %{"component" => component, "state" => "default", "appearance" => "light"}
+    {%{"success" => true, "output" => output}, state} = UiTools.draw_entries(%{"width" => 400, "entries" => entries}, state)
+    assert %{"drawn" => [%{"pictures" => [_first]}, %{"error" => %{"code" => "not_found"}}, %{"pictures" => [third]}]} = Jason.decode!(output)
+    {evidence, _state} = UiTools.take_evidence(state)
+    assert Enum.any?(evidence, &(&1.label == third))
+
+    not_started = new_state(context, [web("Web")], %{})
+    {%{"success" => false, "output" => output}, _state} = UiTools.draw_entries(%{"width" => 400, "entries" => entries}, not_started)
+    assert output =~ "no_session"
 
     {_fake, state} = started(context)
 
@@ -1157,7 +1214,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
       fetch = fn name ->
         send(test, {:fetched, name})
-        File.read(Path.join(host, name))
+        Process.get(:host_gives) || File.read(Path.join(host, name))
       end
 
       {:ok, %{session: session, adapter: "macos-fake", capabilities: Session.hello(session).capabilities, fetch_evidence: fetch}}
@@ -1171,6 +1228,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {[%{kind: :picture, path: path} | _tree], _state} = UiTools.take_evidence(state)
     assert path == Path.join(context.evidence, picture)
     assert File.read!(path) == File.read!(Path.join(host, picture))
+
+    # One the host does not give is logged with its reason.
+    Process.put(:host_gives, {:error, :enoent})
+    log = ExUnit.CaptureLog.capture_log(fn -> call!(state, "ui_look", %{"target" => "window"}) end)
+    assert log =~ "was not brought back: file=" and log =~ "reason={:error, :enoent}"
   end
 
   test "an environment fault is answered once from the adapter, then from the pass, never as a failure", context do

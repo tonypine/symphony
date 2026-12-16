@@ -21,6 +21,8 @@
 //                                         sheet) as `<dir>/<variation>-<light|dark>.png`. A picture it cannot draw or
 //                                         write is named on standard error with why (`Could not write <file>: <why>`),
 //                                         the others still drawn, and the run exits 1
+//   SymphonyGallery --shot-list <file>    draws every picture the file lists, in one run (DrawingList.swift): what QA
+//                                         draws with, since starting the gallery takes longer than most pictures
 //   SymphonyGallery --shot-all --width <points> --appearance light|dark --out <dir>
 //                                         every entry, in one run, into one folder, as `--shot` draws each (same
 //                                         file names). Its pictures are the same from one run to the next for the
@@ -90,31 +92,41 @@ private func json(_ value: Any) -> String {
     return String(data: data, encoding: .utf8)!
 }
 
+/// An entry, or a variation of one, that the gallery does not have: the name asked, and the names there are.
+struct GalleryNameNotFound: Error { let reason: String }
+
+@MainActor
+func findEntry(_ id: String) -> Result<GalleryEntry, GalleryNameNotFound> {
+    if let found = galleryEntries.first(where: { $0.id == id }) { return .success(found) }
+    return .failure(GalleryNameNotFound(reason: "No entry is named \(id). The entries: \(galleryEntries.map(\.id).joined(separator: ", "))"))
+}
+
+@MainActor
+func findVariation(_ name: String, of entry: GalleryEntry) -> Result<GalleryVariation, GalleryNameNotFound> {
+    let own = variations(of: entry)
+    if let found = own.first(where: { $0.id == name }) { return .success(found) }
+    return .failure(GalleryNameNotFound(reason: "\(entry.id) has no variation named \(name). Its variations: \(own.map(\.id).joined(separator: ", "))"))
+}
+
+func refuse(_ message: String) -> Never {
+    FileHandle.standardError.write("\(message)\n".data(using: .utf8)!)
+    exit(2)
+}
+
 @MainActor
 func runGallery() {
     let arguments = Array(CommandLine.arguments.dropFirst())
     func value(after flag: String) -> String? {
         arguments.firstIndex(of: flag).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
     }
-    func entry(_ id: String) -> GalleryEntry {
-        guard let found = galleryEntries.first(where: { $0.id == id }) else {
-            FileHandle.standardError.write("No entry is named \(id). The entries: \(galleryEntries.map(\.id).joined(separator: ", "))\n".data(using: .utf8)!)
-            exit(2)
+    func foundOrRefused<Found>(_ result: Result<Found, GalleryNameNotFound>) -> Found {
+        switch result {
+        case let .success(found): return found
+        case let .failure(notFound): refuse(notFound.reason)
         }
-        return found
     }
-    func variation(_ name: String, of entry: GalleryEntry) -> GalleryVariation {
-        let own = variations(of: entry)
-        guard let found = own.first(where: { $0.id == name }) else {
-            FileHandle.standardError.write("\(entry.id) has no variation named \(name). Its variations: \(own.map(\.id).joined(separator: ", "))\n".data(using: .utf8)!)
-            exit(2)
-        }
-        return found
-    }
-    func refuse(_ message: String) -> Never {
-        FileHandle.standardError.write("\(message)\n".data(using: .utf8)!)
-        exit(2)
-    }
+    func entry(_ id: String) -> GalleryEntry { foundOrRefused(findEntry(id)) }
+    func variation(_ name: String, of entry: GalleryEntry) -> GalleryVariation { foundOrRefused(findVariation(name, of: entry)) }
     func points(_ flag: String, for use: String) -> CGFloat {
         guard let word = value(after: flag) else { refuse("\(use) needs \(flag) <points>") }
         guard let points = Double(word), points > 0 else { refuse("\(flag) takes a number of points, not \(word)") }
@@ -145,18 +157,24 @@ func runGallery() {
         guard let out = value(after: "--out") else { refuse("\(flag) needs --out <dir>") }
         return URL(fileURLWithPath: out)
     }
+    if arguments.contains(where: { $0.hasPrefix("--shot") }) { drawWithFinalShadersOnly() }
+    if arguments.contains("--shot-list") {
+        guard let file = value(after: "--shot-list") else { refuse("--shot-list needs a file") }
+        drawList(at: URL(fileURLWithPath: file))
+        return
+    }
     if arguments.contains("--shot-all") {
         let (width, scheme, out) = (points("--width", for: "--shot-all"), appearance(for: "--shot-all"), needOut("--shot-all"))
         var written = true
-        for entry in galleryEntries { written = shoot(entry, width: width, appearance: scheme, into: out) && written }
+        for entry in galleryEntries { written = report(shoot(entry, width: width, appearance: scheme, into: out)) && written }
         if !written { exit(1) }
         return
     }
     if let id = value(after: "--shot") {
-        let written = shoot(
+        let written = report(shoot(
             entry(id), only: value(after: "--variation").map { variation($0, of: entry(id)).id }, width: points("--width", for: "--shot"),
             appearance: appearance(for: "--shot"), into: needOut("--shot")
-        )
+        ))
         if !written { exit(1) }
         return
     }
@@ -281,6 +299,12 @@ func shortName(_ variation: GalleryVariation, in entry: GalleryEntry) -> String 
     return rest.isEmpty ? variation.id.replacingOccurrences(of: "-", with: " ") : rest
 }
 
+/// Has every picture drawn with its final shaders. SwiftUI's renderer (RenderBox) draws with a general shader while it
+/// compiles the final ones in the background, and the two round some colours a level apart: a picture would depend on how
+/// many were drawn before it, and how fast. With this it waits for the final ones. RenderBox reads it at its first draw;
+/// `drawList` checks that it still holds. A value the caller set is kept.
+func drawWithFinalShadersOnly() { setenv("RB_UBER_SHADER", "0", 0) }
+
 /// The most pixels a picture may have on a side. A story whose picture grows past it (a screen laid out at its whole
 /// content's height, say) is reported by name, before ImageIO fails to write it.
 let galleryPictureLimit = 16_384
@@ -297,7 +321,8 @@ struct GalleryPictureFailure: Error, CustomStringConvertible {
 @MainActor
 func png(_ view: some View, scheme: ColorScheme, scale: CGFloat, name: String) -> Result<Data, GalleryPictureFailure> {
     autoreleasepool {
-        let renderer = ImageRenderer(content: view.background(DesignTokens.Surface.window.color).environment(\.colorScheme, scheme).environment(\.offscreenSnapshot, true))
+        let shown = view.background(DesignTokens.Surface.window.color).environment(\.colorScheme, scheme).environment(\.offscreenSnapshot, true)
+        let renderer = ImageRenderer(content: shown)
         renderer.scale = scale
         guard let image = renderer.cgImage else { return .failure(GalleryPictureFailure(name: name, reason: "the view drew no image")) }
         let size = "\(image.width)×\(image.height) pixels"
@@ -318,26 +343,35 @@ func png(_ view: some View, scheme: ColorScheme, scale: CGFloat, name: String) -
     }
 }
 
-/// Each picture is drawn and written in its own autorelease pool, so a run that draws every entry (`--shot-all`)
-/// frees each picture's buffers before it draws the next. A picture that cannot be drawn or written is named, with
-/// why, on standard error, and the run goes on to the next: the result is false, and the caller exits 1. It never
-/// traps, so a caller (QA's `qa_gallery`) reads the reason instead of a crash.
+/// Each picture is drawn and written in its own autorelease pool, so a run that draws many (`--shot-all`,
+/// `--shot-list`) frees each picture's buffers before it draws the next. A picture that cannot be drawn or written
+/// answers why, and the run goes on to the next. It never traps, so a caller reads the reason instead of a crash.
 @MainActor
-@discardableResult
-func write(_ view: some View, scheme: ColorScheme, scale: CGFloat, to url: URL) -> Bool {
-    let written = png(view, scheme: scheme, scale: scale, name: url.lastPathComponent).flatMap { data in
-        Result { try data.write(to: url) }.mapError { error in
+func write(_ view: some View, scheme: ColorScheme, scale: CGFloat, to url: URL) -> Result<URL, GalleryPictureFailure> {
+    png(view, scheme: scheme, scale: scale, name: url.lastPathComponent).flatMap { data in
+        Result {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: url)
+            return url
+        }.mapError { error in
             GalleryPictureFailure(name: url.lastPathComponent, reason: "\(url.path): \(error.localizedDescription)")
         }
     }
-    switch written {
-    case .success:
-        print(url.path)
-        return true
-    case let .failure(failure):
-        FileHandle.standardError.write("\(failure)\n".data(using: .utf8)!)
-        return false
+}
+
+/// Prints the path of each picture written and names each one that was not, with why, on standard error: whether all were
+/// written, so the caller exits 1 when one was not.
+func report(_ pictures: [Result<URL, GalleryPictureFailure>]) -> Bool {
+    var written = true
+    for picture in pictures {
+        switch picture {
+        case let .success(url): print(url.path)
+        case let .failure(failure):
+            FileHandle.standardError.write("\(failure)\n".data(using: .utf8)!)
+            written = false
+        }
     }
+    return written
 }
 
 /// Draws the entry to files: still, in `appearance`. A component's
@@ -345,22 +379,20 @@ func write(_ view: some View, scheme: ColorScheme, scale: CGFloat, to url: URL) 
 /// worth reading. A screen's variations are drawn one to a picture (`only`: that one), each at its true size: one that
 /// follows its window's width at `width`, as a window that wide shows it, cut at the window's height from the top.
 @MainActor
-@discardableResult
-func shoot(_ entry: GalleryEntry, only: String? = nil, width: CGFloat, appearance: ColorScheme, into folder: URL) -> Bool {
-    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    var written = true
+func shoot(
+    _ entry: GalleryEntry, only: String? = nil, width: CGFloat, appearance: ColorScheme, into folder: URL
+) -> [Result<URL, GalleryPictureFailure>] {
     let suffix = appearance == .dark ? "dark" : "light"
     let own = variations(of: entry).filter { only == nil || $0.id == only }
     if entry.kind == .screen {
-        for variation in own {
+        return own.map { variation in
             let name = variation.sized == nil ? variation.id : "\(variation.id)-\(Int(width))"
             let view = variation.sized?(width) ?? variation.view
             // A wide screen is already a large picture: twice the size only when it is narrow.
             let scale: CGFloat = autoreleasepool { NSHostingView(rootView: view).fittingSize.width } > 1600 ? 1 : 2
             let shown = bounded(view, height: variation.sized == nil ? nil : GalleryWidth.height(width))
-            written = write(shown, scheme: appearance, scale: scale, to: folder.appendingPathComponent("\(name)-\(suffix).png")) && written
+            return write(shown, scheme: appearance, scale: scale, to: folder.appendingPathComponent("\(name)-\(suffix).png"))
         }
-        return written
     }
     let limit = CGSize(width: 1600, height: 2000)
     let spacing = DesignTokens.Space.s5
@@ -379,11 +411,10 @@ func shoot(_ entry: GalleryEntry, only: String? = nil, width: CGFloat, appearanc
             pages.append([index])
         }
     }
-    for (index, page) in pages.enumerated() {
-        written = write(GalleryBoard(entry: entry, variations: page.map { own[$0] }, width: limit.width), scheme: appearance, scale: 2,
-                        to: folder.appendingPathComponent("\(entry.id)-\(index + 1)-\(suffix).png")) && written
+    return pages.enumerated().map { index, page in
+        write(GalleryBoard(entry: entry, variations: page.map { own[$0] }, width: limit.width), scheme: appearance, scale: 2,
+              to: folder.appendingPathComponent("\(entry.id)-\(index + 1)-\(suffix).png"))
     }
-    return written
 }
 
 /// One variation of a screen, alone, at its true size: as a window `window` wide draws it when it follows its

@@ -9,7 +9,8 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
   alias SymphonyElixir.Runner.{QaStepDriver, UiSessions}
 
   # A pass's sessions as `UiSessions` answers: each tool's results from `answers` (a list is one
-  # per call, the last one repeating), every call sent to the test as `{:ui, label, kept?, name, arguments}`.
+  # per call, the last one repeating), every call sent to the test as `{:ui, label, kept?, name, arguments}`
+  # (`draw_entries` as `ui_catalog_draw`).
   # As there, the catalog's tools answer no_session while no app is started.
   defmodule FakeSessions do
     use GenServer
@@ -24,6 +25,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
     def handle_call({:call_tool, name, arguments}, _from, state), do: answer(state, true, name, arguments)
     def handle_call({:start_app, arguments}, _from, state), do: answer(state, :left_to_app, "ui_start_app", arguments)
     def handle_call({:call_tool_unkept, name, arguments}, _from, state), do: answer(state, false, name, arguments)
+    def handle_call({:draw_entries, arguments}, _from, state), do: answer(state, false, "ui_catalog_draw", arguments)
 
     defp answer(%{started?: false} = state, kept?, "ui_catalog_" <> _rest = name, arguments) do
       send(state.test, {:ui, state.label, kept?, name, arguments})
@@ -71,7 +73,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
           target: {1400, 900},
           appearance: "dark",
           workspace: ctx.workspace,
-          open_base: fn _checkout -> {:error, :no_base} end
+          open_base: fn _checkout, _draw_args -> {:error, :no_base} end
         ],
         options
       )
@@ -126,7 +128,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
           app_options: [records_dir: Path.join(ctx.root, "records"), ready_timeout_ms: 10_000]
         )
 
-      no_base = fn _checkout -> {:error, :no_base} end
+      no_base = fn _checkout, _draw_args -> {:error, :no_base} end
       options = [ui_sessions: sessions, target: {1400, 900}, appearance: "dark", workspace: ctx.workspace]
       options = Keyword.merge(options, launch_settings: [], open_base: no_base)
       {:ok, driver} = QaStepDriver.start_link(options)
@@ -268,14 +270,14 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
   describe "gallery_changes/1" do
     defp png(pixel), do: PngFixture.encode(1, 1, pixel, 2)
 
-    # A draw answers its picture, written under the sessions' directory.
+    # A draw answers each entry's picture, written under the sessions' directory; one with no bytes is not there.
     defp drawing(directory, pictures) do
-      for {name, bytes} <- pictures do
-        File.mkdir_p!(directory)
-        File.write!(Path.join(directory, name), bytes)
-        {:ok, %{"pictures" => [name]}}
-      end
+      File.mkdir_p!(directory)
+      for {name, bytes} <- pictures, bytes, do: File.write!(Path.join(directory, name), bytes)
+      {:ok, %{"drawn" => for({name, _bytes} <- pictures, do: %{"pictures" => [name]})}}
     end
+
+    defp entry(component, state, appearance), do: %{"component" => component, "state" => state, "appearance" => appearance}
 
     test "draws every entry and state of the change and of its base, unkept, and saves the pictures that changed or are new", ctx do
       head_dir = Path.join(ctx.root, "head-evidence")
@@ -303,12 +305,13 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
         "git", ["worktree", "remove", "--force", _checkout], _dir -> {"", 0}
       end
 
-      open_base = fn checkout ->
+      open_base = fn checkout, _draw_args ->
         send(test, {:open_base, checkout})
         FakeSessions.start(:base, base_answers, base_dir)
       end
 
-      driver = driver(ctx, head_answers, base_branch: "dev", command: command, open_base: open_base, product: "Symphony.app")
+      options = [base_branch: "dev", command: command, open_base: open_base, product: "Symphony.app"]
+      driver = driver(ctx, head_answers, options)
 
       assert {:ok, changes} = QaStepDriver.gallery_changes(driver)
 
@@ -331,7 +334,9 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       recorded = calls()
       # Nothing Symphony drew is kept as the pass's evidence.
       assert Enum.all?(recorded, fn {_label, kept?, _name, _arguments} -> not kept? end)
-      assert {:head, false, "ui_catalog_draw", %{"component" => "Button", "state" => "default", "width" => 1400, "appearance" => "dark"}} in recorded
+      # Each side's catalog is drawn whole by one call.
+      asked = [entry("Button", "default", "dark"), entry("Button", "Hover State", "dark"), entry("New", "default", "dark")]
+      assert [%{"width" => 1400, "entries" => ^asked}] = for({:head, false, "ui_catalog_draw", arguments} <- recorded, do: arguments)
       at_target = %{"product" => "Symphony.app", "window" => %{"width" => 1400, "height" => 900}, "settings" => %{"appearance" => "dark"}}
       assert {:base, false, "ui_start_app", at_target} in recorded
       # Both catalogs are listed on the pass's product, the change's and the base's.
@@ -357,7 +362,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       base = %{"ui_catalog_list" => list, "ui_catalog_draw" => drawing(base_dir, [{"dark.png", red}, {"light.png", red}])}
       head = %{"ui_catalog_list" => list, "ui_catalog_draw" => drawing(head_dir, [{"dark.png", red}, {"light.png", blue}])}
       both = [appearance: nil, left_to_app: [:appearance], catalog_appearances: ["dark", "light"]]
-      options = [command: checks_out, open_base: fn _checkout -> FakeSessions.start(:base, base, base_dir) end]
+      options = [command: checks_out, open_base: fn _checkout, _draw_args -> FakeSessions.start(:base, base, base_dir) end]
 
       assert {:ok, changes} = QaStepDriver.gallery_changes(driver(ctx, head, options ++ both))
       assert changes["appearances"] == ["dark", "light"]
@@ -367,7 +372,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       recorded = calls()
 
       for label <- [:head, :base] do
-        assert ["dark", "light"] = for({^label, false, "ui_catalog_draw", %{"appearance" => appearance}} <- recorded, do: appearance)
+        assert [[%{"appearance" => "dark"}, %{"appearance" => "light"}]] = for({^label, false, "ui_catalog_draw", %{"entries" => entries}} <- recorded, do: entries)
         starts = for {^label, :left_to_app, "ui_start_app", started} <- recorded, do: started
         assert [%{"window" => %{"width" => 1400}, "settings" => settings}] = starts
         assert settings == %{}
@@ -380,9 +385,9 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
         "git", ["worktree" | _], _dir -> {"", 0}
       end
 
-      list = {:ok, %{"entries" => [%{"component" => "Button"}]}}
-      answers = %{"ui_catalog_list" => list, "ui_catalog_draw" => {:ok, %{"pictures" => []}}}
-      open_base = fn _checkout -> FakeSessions.start(:base, answers, ctx.root) end
+      list = {:ok, %{"entries" => []}}
+      answers = %{"ui_catalog_list" => list}
+      open_base = fn _checkout, _draw_args -> FakeSessions.start(:base, answers, ctx.root) end
 
       # As run 10: the walk's agent ended by stopping the app the driver had launched for it.
       {:ok, sessions} = FakeSessions.start(:head, answers, ctx.root)
@@ -395,6 +400,100 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       {:ok, _launched} = QaStepDriver.call_tool(running, "qa_launch_app", %{"page" => "inbox"})
       assert {:ok, %{"same" => []}} = QaStepDriver.gallery_changes(running)
       assert QaStepDriver.launched_pids(running) == [], "the comparison leaves no app running"
+    end
+
+    @list ["--shot-list", "{list}"]
+
+    defp manifest_drawn_with(draw_args) do
+      catalog = if draw_args, do: ", catalog: {kind: gallery, launch_args: [], draw_args: #{Jason.encode!(draw_args)}}", else: ""
+
+      """
+      version: 7
+      status: empty
+      parts:
+        - {id: mac-app, kind: client, platforms: [macos], paths: [macos], delivery: release, ui: {macos: {adapter: macos-appium, app_id: com.example.app, target: {build: app}}}, app: {builds: [{name: app, run: make app, artifact: App.app}]}#{catalog}}
+      """
+    end
+
+    # Git on a repository whose base, commit and branch tip alike, holds `manifest` (nil for none).
+    defp git_with_base(manifest) do
+      fn
+        "git", ["merge-base" | _], _dir -> {"abc\n", 0}
+        "git", ["worktree" | _], _dir -> {"", 0}
+        "git", ["ls-tree", "--name-only", ref, "--", path], _dir when ref in ["abc", "origin/main"] -> {if(manifest, do: path <> "\n", else: ""), 0}
+        "git", ["show", "--no-ext-diff", "--no-textconv", _object], _dir -> {manifest, 0}
+      end
+    end
+
+    defp one_button(directory, bytes) do
+      %{"ui_catalog_list" => {:ok, %{"entries" => [%{"component" => "Button"}]}}, "ui_catalog_draw" => drawing(directory, [{"one.png", bytes}])}
+    end
+
+    test "each side is drawn with its own manifest's draw_args, so a change of them is still compared", ctx do
+      [head_dir, base_dir] = for name <- ["head-evidence", "base-evidence"], do: Path.join(ctx.root, name)
+      base = one_button(base_dir, png(<<0, 0, 255, 255>>))
+      test = self()
+
+      open_base = fn _checkout, draw_args ->
+        send(test, {:base_drawn_with, draw_args})
+        FakeSessions.start(:base, base, base_dir)
+      end
+
+      command = git_with_base(manifest_drawn_with(@list))
+      options = [product: "mac-app", catalog_draw_args: ["--draw", "{list}"], command: command, open_base: open_base]
+      driver = driver(ctx, one_button(head_dir, png(<<255, 0, 0, 255>>)), options)
+      assert {:ok, %{"entries" => [_button]} = listed} = QaStepDriver.call_tool(driver, "qa_gallery", %{})
+      refute Map.has_key?(listed, "no_base")
+
+      assert {:ok, %{"changed" => ["button-default-1.png"], "new" => []} = changes} = QaStepDriver.gallery_changes(driver)
+      refute Map.has_key?(changes, "no_base")
+      assert_received {:base_drawn_with, @list}
+    end
+
+    test "a base whose gallery takes no list is never started: every picture of the change is new, and the answer says why", ctx do
+      directory = Path.join(ctx.root, "head-evidence")
+
+      for {manifest, why} <- [
+            {manifest_drawn_with(["--shot", "{out}"]), ~s|its .symphony/manifest.yml draws its gallery one entry a run (["--shot", "{out}"])|},
+            {manifest_drawn_with(nil), "its .symphony/manifest.yml names no arguments that draw its gallery"},
+            {nil, "it has no .symphony/manifest.yml"},
+            {"version: 99", "Symphony refuses its .symphony/manifest.yml: "}
+          ] do
+        options = [product: "mac-app", catalog_draw_args: @list, command: git_with_base(manifest)]
+        driver = driver(ctx, one_button(directory, png(<<255, 0, 0, 255>>)), options)
+        assert {:ok, %{"no_base" => told}} = QaStepDriver.call_tool(driver, "qa_gallery", %{})
+        assert {:ok, %{"changed" => [], "new" => ["button-default-1.png"], "files" => [file], "no_base" => ^told}} = QaStepDriver.gallery_changes(driver)
+        assert String.starts_with?(told, why)
+        assert File.exists?(Path.join(ctx.workspace, file))
+      end
+    end
+
+    test "a base whose manifest git cannot read fails the comparison by name, never as a base with none", ctx do
+      for {failing, unread} <- [{"ls-tree", "the base abc's manifest"}, {"show", "the base abc's manifest"}, {"merge-base", "the merge-base of origin/main and HEAD"}] do
+        command = fn
+          "git", [^failing | _], _dir -> {"fatal: bad object\n", 128}
+          "git", arguments, directory -> git_with_base("").("git", arguments, directory)
+        end
+
+        driver = driver(ctx, %{"ui_catalog_list" => {:ok, %{"entries" => []}}}, product: "mac-app", catalog_draw_args: @list, command: command)
+        assert QaStepDriver.call_tool(driver, "qa_gallery", %{}) == {:ok, %{"entries" => []}}
+        assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(driver)
+        assert detail =~ "#{unread} could not be read: fatal: bad object"
+      end
+    end
+
+    test "a change whose gallery draws one entry a run is refused before anything starts, told what to do", ctx do
+      refusal = fn command ->
+        driver = driver(ctx, %{}, product: "mac-app", catalog_draw_args: ["--shot", "{out}"], command: command)
+        assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(driver)
+        assert calls() == []
+        detail
+      end
+
+      assert refusal.(git_with_base(manifest_drawn_with(@list))) =~ "Merge main into this branch and push"
+      assert refusal.(git_with_base(manifest_drawn_with(["--shot", "{out}"]))) =~ "Merging main does not bring that: change the manifest itself."
+      unread = fn "git", ["ls-tree" | _], _dir -> {"fatal: bad object\n", 128} end
+      assert refusal.(unread) =~ "Whether merging main brings that could not be read: fatal: bad object"
     end
 
     test "with no width to name, nothing is drawn and the step says why", ctx do
@@ -437,7 +536,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(driver(ctx, catalog, command: checks_out))
       assert detail =~ "the base's app could not be started: :no_base"
 
-      broken_base = fn _checkout -> FakeSessions.start(:base, %{"ui_start_app" => {:error, "app_not_started", "exit 65"}}, ctx.root) end
+      broken_base = fn _checkout, _draw_args -> FakeSessions.start(:base, %{"ui_start_app" => {:error, "app_not_started", "exit 65"}}, ctx.root) end
       broken = driver(ctx, catalog, command: checks_out, open_base: broken_base)
       assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(broken)
       assert detail =~ "the base's catalog could not be drawn (app_not_started: exit 65)"
@@ -445,28 +544,49 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       # A base whose gallery does not take the arguments: never "no change".
       list = {:ok, %{"entries" => [%{"component" => "Button"}]}}
       refusing = %{"ui_catalog_list" => list, "ui_catalog_draw" => {:error, "adapter_fault", "--width takes laptop or desktop"}}
-      older_base = fn _checkout -> FakeSessions.start(:base, refusing, ctx.root) end
-      older = driver(ctx, %{"ui_catalog_list" => list, "ui_catalog_draw" => {:ok, %{}}}, command: checks_out, open_base: older_base)
+      older_base = fn _checkout, _draw_args -> FakeSessions.start(:base, refusing, ctx.root) end
+      older = driver(ctx, %{"ui_catalog_list" => list, "ui_catalog_draw" => drawing(Path.join(ctx.root, "head-evidence"), [{"a.png", "a"}])}, command: checks_out, open_base: older_base)
       assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(older)
       assert detail =~ "the base's catalog could not be drawn (adapter_fault: --width takes laptop or desktop)"
     end
 
-    test "a draw that fails stops the comparison; a draw with no pictures adds none", ctx do
+    test "a gallery that fails, or entries it did not draw, each named with its own reason, fail the comparison on either side", ctx do
       checks_out = fn
         "git", ["merge-base" | _], _dir -> {"abc\n", 0}
         "git", ["worktree" | _], _dir -> {"", 0}
       end
 
-      list = {:ok, %{"entries" => [%{"component" => "Button"}]}}
-      failing = driver(ctx, %{"ui_catalog_list" => list, "ui_catalog_draw" => {:error, "adapter_fault", "crashed"}}, command: checks_out)
-      assert QaStepDriver.gallery_changes(failing) == {:error, {:qa_tool, "adapter_fault", "crashed"}}
+      list = {:ok, %{"entries" => [%{"component" => "Button", "states" => ["a", "b", "c"]}]}}
+      failing = driver(ctx, %{"ui_catalog_list" => list, "ui_catalog_draw" => {:error, "adapter_fault", "crashed on Button/b"}}, command: checks_out)
+      assert QaStepDriver.gallery_changes(failing) == {:error, {:qa_tool, "adapter_fault", "crashed on Button/b"}}
 
-      empty_base = fn _checkout -> FakeSessions.start(:base, %{"ui_catalog_list" => list, "ui_catalog_draw" => {:ok, %{}}}, ctx.root) end
-      blank = driver(ctx, %{"ui_catalog_list" => list, "ui_catalog_draw" => {:ok, %{}}}, command: checks_out, open_base: empty_base)
-      assert {:ok, %{"changed" => [], "new" => [], "removed" => [], "same" => [], "files" => []}} = QaStepDriver.gallery_changes(blank)
+      error = &%{"error" => %{"code" => "adapter_fault", "detail" => &1}}
+      two_undrawn = %{"ui_catalog_list" => list, "ui_catalog_draw" => {:ok, %{"drawn" => [error.("too tall"), %{"pictures" => ["b.png"]}, error.("no image")]}}}
+      undrawn = "1 (Button/c in dark): no image\n1 (Button/a in dark): too tall\n2 of 3 entries were not drawn"
+      undrawn_head = driver(ctx, two_undrawn, command: checks_out)
+      assert QaStepDriver.gallery_changes(undrawn_head) == {:error, {:qa_tool, "catalog_not_drawn", undrawn}}
+
+      drawn = %{"ui_catalog_list" => list, "ui_catalog_draw" => drawing(Path.join(ctx.root, "head-evidence"), [{"a.png", "a"}, {"b.png", "b"}, {"c.png", "c"}])}
+      base = fn _checkout, _draw_args -> FakeSessions.start(:base, two_undrawn, ctx.root) end
+      undrawn_base = driver(ctx, drawn, command: checks_out, open_base: base)
+      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(undrawn_base)
+      assert detail =~ "the base's catalog could not be drawn (catalog_not_drawn: #{undrawn})"
     end
 
-    test "pictures that are not PNGs and differ, or that cannot be read, are changed", ctx do
+    test "many undrawn entries are counted under their reasons, within what a failed step keeps of its output", ctx do
+      checks_out = fn "git", ["merge-base" | _], _dir -> {"abc\n", 0} end
+      states = for n <- 1..680, do: "state-#{n}"
+      error = &%{"error" => %{"code" => "adapter_fault", "detail" => &1}}
+      drawn = List.duplicate(error.("the fonts did not load"), 670) ++ for(n <- 1..10, do: error.("too tall by #{n} " <> String.duplicate("x", 500)))
+      answers = %{"ui_catalog_list" => {:ok, %{"entries" => [%{"component" => "Button", "states" => states}]}}, "ui_catalog_draw" => {:ok, %{"drawn" => drawn}}}
+
+      assert {:error, {:qa_tool, "catalog_not_drawn", detail}} = QaStepDriver.gallery_changes(driver(ctx, answers, command: checks_out))
+      assert detail =~ "670 (Button/state-1 in dark, Button/state-2 in dark, Button/state-3 in dark and 667 more): the fonts did not load\n"
+      assert String.ends_with?(detail, "\n8 for 8 other reasons\n680 of 680 entries were not drawn")
+      assert String.length(detail) < 1_900
+    end
+
+    test "pictures that are not PNGs and differ are changed, and one drawn and lost on either side fails the comparison by name", ctx do
       head_dir = Path.join(ctx.root, "head-evidence")
       base_dir = Path.join(ctx.root, "base-evidence")
       list = {:ok, %{"entries" => [%{"component" => "A"}, %{"component" => "B"}, %{"component" => "C"}]}}
@@ -476,12 +596,33 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
         "git", ["worktree" | _], _dir -> {"", 0}
       end
 
-      base_draws = drawing(base_dir, [{"a.png", "not a png"}]) ++ [{:ok, %{"pictures" => ["missing.png"]}}] ++ drawing(base_dir, [{"c.png", "same bytes"}])
-      open_base = fn _checkout -> FakeSessions.start(:base, %{"ui_catalog_list" => list, "ui_catalog_draw" => base_draws}, base_dir) end
-      head_draws = drawing(head_dir, [{"a.png", "other bytes"}, {"b.png", png(<<1, 2, 3, 255>>)}, {"c.png", "same bytes"}])
-      driver = driver(ctx, %{"ui_catalog_list" => list, "ui_catalog_draw" => head_draws}, command: checks_out, open_base: open_base)
+      compared = fn head_pictures, base_pictures ->
+        base_draws = drawing(base_dir, base_pictures)
+        open_base = fn _checkout, _draw_args -> FakeSessions.start(:base, %{"ui_catalog_list" => list, "ui_catalog_draw" => base_draws}, base_dir) end
+        head_draws = drawing(head_dir, head_pictures)
+        answers = %{"ui_catalog_list" => list, "ui_catalog_draw" => head_draws}
+        ctx |> driver(answers, command: checks_out, open_base: open_base) |> QaStepDriver.gallery_changes()
+      end
 
-      assert {:ok, %{"changed" => ["a-default-1.png", "b-default-1.png"], "same" => ["c-default-1.png"]}} = QaStepDriver.gallery_changes(driver)
+      blue = png(<<1, 2, 3, 255>>)
+      head = [{"a.png", "other bytes"}, {"b.png", blue}, {"c.png", "same bytes"}]
+      base = [{"a.png", "not a png"}, {"b.png", blue}, {"c.png", "same bytes"}]
+      assert {:ok, %{"changed" => ["a-default-1.png"], "same" => ["b-default-1.png", "c-default-1.png"]}} = compared.(head, base)
+
+      # A picture that never came back from the host is never taken for one that did not change.
+      lost = [{"a.png", "other bytes"}, {"lost.png", nil}, {"c.png", "same bytes"}]
+      words = "pictures were drawn and could not be read or kept (no such file or directory): b-default-1.png."
+      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = compared.(lost, base)
+      assert detail =~ "1 of the change's #{words}"
+      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = compared.(head, lost)
+      assert detail =~ "1 of the base's #{words}"
+
+      # Nor is one that could not be kept as evidence.
+      kept = Path.join([ctx.workspace, "qa-evidence", "a-default-1.png"])
+      File.rm_rf!(kept)
+      File.mkdir_p!(kept)
+      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = compared.(head, base)
+      assert detail =~ "1 of the change's pictures were drawn and could not be read or kept (illegal operation on a directory): a-default-1.png."
     end
 
     test "git runs in the workspace when no command is given: a workspace with no base fails the comparison", ctx do

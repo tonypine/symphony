@@ -141,7 +141,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
   its UI sessions, the product it drives (`product`, `pass_product/2` of the walk's manifest and passes), the
   job's target (`qa_target`, `SymphonyElixir.Runner.QaTarget.read/2`) and what it leaves to the app,
   the appearances its catalog is drawn in (the target's, else every one it declares), and the base's own pass of sessions for the Gallery's comparison
-  (`open_base`), whose pictures are compared, not kept.
+  (`open_base`, its catalog drawn with the `draw_args` it is given), whose pictures are compared, not kept.
   """
   @spec driver_options(map(), map(), String.t() | nil) :: keyword()
   def driver_options(context, job, product) do
@@ -155,10 +155,11 @@ defmodule SymphonyElixir.Runner.QaSteps do
       target: window && {window.width, window.height},
       appearance: appearance,
       left_to_app: Opening.left_to_app(target, driven),
+      catalog_draw_args: if(driven, do: Enum.flat_map(driven.catalogs, & &1.draw_args), else: []),
       catalog_appearances: catalog_appearances(appearance, driven),
       workspace: context.workspace,
       base_branch: context.base_branch,
-      open_base: &open_base(context, &1)
+      open_base: &open_base(context, product, &1, &2)
     ]
   end
 
@@ -167,9 +168,10 @@ defmodule SymphonyElixir.Runner.QaSteps do
   defp catalog_appearances(nil, %Product{} = product), do: with([] <- LaunchSettings.values(product, "appearance"), do: ~w(dark light))
   defp catalog_appearances(appearance, _product), do: List.wrap(appearance)
 
-  defp open_base(context, checkout) do
+  # The base's app as the pass's manifest starts it, its catalog drawn with the base's own `draw_args`.
+  defp open_base(context, product, checkout, draw_args) do
     UiSessions.start_link(
-      manifest: context.manifest,
+      manifest: draw_catalog_with(context.manifest, product, draw_args),
       workspace: checkout,
       evidence_directory: Path.join(System.tmp_dir!(), "symphony-ui-evidence-#{context.run_id}#{@base_suffix}"),
       adapters: List.wrap(context.spec["adapters"]),
@@ -178,6 +180,15 @@ defmodule SymphonyElixir.Runner.QaSteps do
       agent_socket: context.agent_socket,
       pass_id: context.run_id <> @base_suffix
     )
+  end
+
+  defp draw_catalog_with(%RepoManifest{products: products} = manifest, name, draw_args) do
+    products =
+      for product <- products do
+        if product.name == name, do: %{product | catalogs: Enum.map(product.catalogs, &%{&1 | draw_args: draw_args})}, else: product
+      end
+
+    %{manifest | products: products}
   end
 
   defp steps_options(context, pass, driver, tmp_dir) do
