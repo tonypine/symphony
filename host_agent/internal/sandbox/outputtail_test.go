@@ -33,3 +33,14 @@ func TestOutputTailIsTheLastLinesBoundedWithSecretsNamed(t *testing.T) {
 		t.Fatalf("empty: %q", tail)
 	}
 }
+
+// A key read from a file ends with a line break and has several lines, which a log prints one by one.
+func TestOutputTailNamesASecretOfSeveralLinesByEachOfThem(t *testing.T) {
+	secrets := map[string]string{"KEY": "-----BEGIN KEY-----\nMIIEvQIBADANBgkq\n-----END KEY-----\n", "FLAG": "true\n"}
+	if tail := OutputTail("true: read MIIEvQIBADANBgkq\n", secrets); tail != "true: read [KEY]" {
+		t.Fatalf("tail %q", tail)
+	}
+	if tail := OutputTail(secrets["KEY"], secrets); tail != "[KEY]" {
+		t.Fatalf("tail %q", tail)
+	}
+}
