@@ -60,6 +60,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.PhaseSteps
   alias SymphonyElixir.PhaseSteps.{FailedCheck, RemoteSink, Transcript}
+  alias SymphonyElixir.PromptBuilder
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare}
@@ -733,9 +734,10 @@ defmodule SymphonyElixir.Runner.Walk do
     context = record_pending(context)
 
     prompt =
-      steered(context) <>
-        correction_section(step, corrections) <>
-        context.prompt <> "\n\n" <> known_facts(context) <> unlocked_words(context) <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes)
+      PromptBuilder.open_message(
+        context.prompt <> "\n\n" <> known_facts(context) <> unlocked_words(context) <> @push_words <> "\n\n" <> PhaseSteps.prompt_section(step, carry, notes),
+        steered(context) <> correction_section(step, corrections)
+      )
 
     with {:ok, session} <- harness.start_session(context.workspace, session_options) do
       context = took_corrections(context, corrections, from_spec)
