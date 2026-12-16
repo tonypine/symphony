@@ -131,12 +131,11 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
 
   # --- What the agent reads ---
 
-  # DRAFT: the Director approves this wording before it ships.
   defp refusal_message do
-    "Symphony did not run this: it is a test command, and tests never run in your shell. " <>
-      "Call the run_tests tool with the test files instead: it runs them here, returns the failures and records the result on the ticket. " <>
-      "To prove a flaky test fixed, give it `repeat`. " <>
-      "The step list and CI run the full suite."
+    "Symphony did not run this: tests never run in your shell. " <>
+      "Call the run_tests tool with the test files, or with single tests by the names list_tests gives. " <>
+      "It runs them here, again whenever something changed, and records the result on the ticket. " <>
+      "To prove a flaky test fixed, give it `repeat`. The step list and CI run the full suite."
   end
 
   # --- The scripts: POSIX sh, on macOS and Debian alike ---

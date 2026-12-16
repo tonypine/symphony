@@ -13,17 +13,15 @@ again on the default branch and on other PRs.
 1. Read the check summary via `github_get_pr_checks()` to identify which check
    failed, then read the failed-step log excerpt via `github_get_failed_run_log()`.
 2. Diagnose the root cause, fix it, rerun the targeted checks locally and the
-   failing test files with `run_tests` (a file that failed may run again, up to 3
-   more times; not the full suite: CI reruns it on
-   push), then loop back through the validation, diff-review, commit, and push
+   failing test files with `run_tests` (again after each change; not the full
+   suite: CI reruns it on push), then loop back through the validation, diff-review, commit, and push
    gates.
 3. A test that fails only some of the time is a defect like any other. Find why it
    fails only some of the time (a race, an order or timing dependence, state shared
    between tests) and fix it at that cause: make the race deterministic by injecting
    the delay or the message order, and wait on a message or a monitor, not a sleep.
-   Prove the fix with a repeated run of that test alone in the shell (its file and
-   line, with its runner's repeat option, 500 times), and record the command and
-   its result in a `note` with `ticket_record`.
+   Prove the fix with `run_tests`: give it that test and `repeat: 50`. It records the
+   result on the ticket.
 4. Fix a failure in code the ticket didn't touch the same way, on the same branch: it
    blocks this PR and every other one until someone fixes it. Say in a `note` with `ticket_record` and
    the PR description which failure the fix is for and that it is outside the

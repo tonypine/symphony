@@ -46,7 +46,7 @@
   - Bound every probe loop, for example `for i in $(seq 60)`; never
     `while true`.
 - Run a long proof in the foreground, in pieces. A proof that takes longer
-  than the ten-minute command limit (a flaky test repeated 50 times, say) runs
+  than the ten-minute command limit (a long build, say) runs
   as several foreground commands, each ending well inside the limit (10
   repetitions per command), and you read each piece's result before starting
   the next. Don't start it in the background and end the turn expecting to be
