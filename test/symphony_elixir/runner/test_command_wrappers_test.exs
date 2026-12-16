@@ -75,7 +75,22 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
 
   defp shells, do: for(shell <- ["/bin/bash", "/bin/zsh"], File.exists?(shell), flag <- ["-c", "-lc"], do: [shell, flag]) ++ [["/bin/sh", "-c"]]
 
+  # A machine's `sh` is bash or dash (Debian, Ubuntu). Each of them this machine has is `sh` in turn, with
+  # the options `sh` is started with: those both take, and those of bash alone, which dash exits 2 on.
+  defp each_sh(ctx, both, of_bash, check) do
+    sh = Path.join(ctx.bin, "sh")
+
+    for {shell, options} <- [{"/bin/bash", both ++ of_bash}, {"/bin/dash", both}], File.exists?(shell) do
+      File.ln_s!(shell, sh)
+      for option <- options, do: check.({shell, option}, option)
+      File.rm!(sh)
+    end
+  end
+
   test "in every shell a harness may use, a test command is refused with the reason and any other call is the real program's", ctx do
+    # Debian's profile sets the PATH anew: the user's own adds the folder of their programs again.
+    File.write!(Path.join(ctx.home, ".bash_profile"), "PATH=#{ctx.bin}:$PATH\n")
+
     for shell <- shells() do
       refused = run(ctx, shell ++ ["suite test --filter 'A B'"])
       assert {shell, refused.status, refused.output} == {shell, 1, ""}
@@ -152,23 +167,39 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
   test "a shell that only checks a script runs none of it", ctx do
     File.mkdir_p!(Path.join(ctx.root, "scripts/ci"))
     executable!(Path.join(ctx.root, "scripts/ci/retry-test.sh"), "echo ran\n")
-    for flags <- ["-n", "-en", "-e -n", "--posix -n"], do: assert(%{status: 0, output: ""} = run(ctx, ["/bin/bash", "-c", "sh #{flags} scripts/ci/retry-test.sh"]), flags)
-    assert run(ctx, ["/bin/bash", "-c", "sh -e scripts/ci/retry-test.sh -n"]).status == 1
-    assert TestCommandWrappers.take_refusals(ctx.folder) == ["sh -e scripts/ci/retry-test.sh -n"]
+
+    each_sh(ctx, ["-n", "-en", "-e -n"], ["--posix -n"], fn started, flags ->
+      checked = run(ctx, ["/bin/bash", "-c", "sh #{flags} scripts/ci/retry-test.sh"])
+      assert {started, checked} == {started, %{status: 0, output: "", errors: ""}}
+    end)
+
+    each_sh(ctx, ["-e", "-e -u"], ["--posix -e"], fn started, flags ->
+      command = "sh #{flags} scripts/ci/retry-test.sh -n"
+      refused = run(ctx, ["/bin/bash", "-c", command])
+      assert {started, refused.status, TestCommandWrappers.take_refusals(ctx.folder)} == {started, 1, [command]}
+    end)
   end
 
   # The system's own python3, which a login shell's profile puts before any wrapper.
   if File.exists?("/usr/bin/python3") do
     test "a login shell of `sh`, whose profile puts the system's programs first, refuses a test command too", ctx do
-      for start <- ["sh -lc", "sh -l -c", "sh --login -c", "sh -eu -o pipefail -lc", "sh -leo pipefail -c", "env sh -lc"] do
+      both = ["sh -lc", "sh -l -c", "sh -eu -o noglob -lc", "sh -leo noglob -c", "env sh -lc"]
+      of_bash = ["sh --login -c", "sh -eu -o pipefail -lc", "sh -leo pipefail -c"]
+
+      each_sh(ctx, both, of_bash, fn started, start ->
         result = run(ctx, ["/bin/bash", "-c", "#{start} 'python3 -m unittest discover'"])
-        assert {start, result.status, TestCommandWrappers.take_refusals(ctx.folder)} == {start, 1, ["python3 -m unittest discover"]}
-      end
+        assert {started, result.status, TestCommandWrappers.take_refusals(ctx.folder)} == {started, 1, ["python3 -m unittest discover"]}
+      end)
 
       # The command is as it was given: its text, its name, its arguments, its status.
       script = ~s(echo "$0|$1|$2"; # a 'note'\nexit 5)
-      assert %{output: "name|a b|-c\n", status: 5} = run(ctx, ["/bin/bash", "-c", ~s(sh -lc "$0" name 'a b' -c), script])
-      assert %{output: "a b\n", status: 0} = run(ctx, ["/bin/bash", "-c", "echo 'echo a b' | sh -l"])
+
+      each_sh(ctx, ["sh"], [], fn started, sh ->
+        given = run(ctx, ["/bin/bash", "-c", ~s(#{sh} -lc "$0" name 'a b' -c), script])
+        assert {started, given.output, given.status} == {started, "name|a b|-c\n", 5}
+        read = run(ctx, ["/bin/bash", "-c", "echo 'echo a b' | #{sh} -l"])
+        assert {started, read.output, read.status} == {started, "a b\n", 0}
+      end)
     end
 
     test "bash and zsh given a socket as their input, as a harness does, refuse it in a login shell", ctx do
@@ -232,10 +263,11 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
   end
 
   test "a program the machine lacks is not found, as without its wrapper, until it is there", ctx do
-    File.rm!(Path.join(ctx.bin, "pytest"))
-    assert run(ctx, ["/bin/bash", "-lc", "command -v pytest || echo none"]).output == "none\n"
+    # `suite` is no system's program, where Linux may have a `go` or a `pytest` of its own.
+    File.rm!(Path.join(ctx.bin, "suite"))
+    assert run(ctx, ["/bin/bash", "-lc", "command -v suite || echo none"]).output == "none\n"
     # `sh -c` keeps the PATH the session started with: the wrapper itself says so there.
-    assert %{status: 127, errors: "go: command not found\n"} = run(ctx, ["/bin/sh", "-c", "go vet"], "/usr/bin:/bin")
+    assert %{status: 127, errors: "suite: command not found\n"} = run(ctx, ["/bin/sh", "-c", "suite build"])
   end
 
   test "the zsh startup files read the user's own first", ctx do

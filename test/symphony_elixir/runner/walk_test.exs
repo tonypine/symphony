@@ -2206,11 +2206,15 @@ defmodule SymphonyElixir.Runner.WalkTest do
       previous = Map.new(["PATH", "HOME", "ANTHROPIC_API_KEY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], &{&1, System.get_env(&1)})
       on_exit(fn -> Enum.each(previous, fn {name, value} -> restore_env(name, value) end) end)
       System.put_env("PATH", bin <> ":" <> System.get_env("PATH", ""))
+      # A throwaway HOME, which keeps a run off the operator's Claude config, history and login. A machine step's
+      # login shell reads its profile: Debian's own sets the PATH anew, so this one adds `bin` again.
+      File.write!(Path.join(home, ".profile"), "PATH=#{bin}:$PATH\n")
+      System.put_env("HOME", home)
 
       tests = [%{"name" => "suite", "tool" => "shell", "test_files" => ["README.md"], "run" => "suite test {files}", "source" => "test"}]
       manifest = %{context.spec["manifest"] | "version" => 6, "toolchain" => %{"host" => "linux", "tests" => tests}}
       spec = %{context.spec | "manifest" => manifest, "steps" => Enum.filter(encoded_steps(manifest), &(&1["id"] in ["prepare", "code"]))}
-      %{bin: bin, home: home, spec: spec}
+      %{bin: bin, spec: spec}
     end
 
     defmodule ClaudeHarness do
@@ -2313,8 +2317,6 @@ defmodule SymphonyElixir.Runner.WalkTest do
       on_exit(fn -> System.cmd("kill", [Integer.to_string(model_pid)]) end)
       assert_receive {^port, {:data, "scripted model listening on " <> url}}, 10_000
 
-      # A throwaway HOME keeps the run off the operator's Claude config, history and login.
-      System.put_env("HOME", context.home)
       System.put_env("ANTHROPIC_API_KEY", "not-a-real-key")
       spec = Map.merge(context.spec, %{"agent" => %{"base_url" => String.trim(url)}, "credentials" => ["ANTHROPIC_API_KEY"]})
       options = context |> walk_options(nil) |> Keyword.merge(harness: SymphonyElixir.ClaudeCode.AppServer, session_options: [])
