@@ -3,6 +3,16 @@
 # message arrives, so the longer default only delays a failing one. `refute_receive` keeps 100 ms:
 # it waits out its whole window on every pass.
 ExUnit.start(assert_receive_timeout: 1_000)
+
+# Each test process has a temp folder of its own, removed at exit: `System.unique_integer/1` counts
+# the same in every VM, so the names tests make from it repeat across the processes
+# `mix cover.changed` and `scripts/test-parts.sh` run at once, and one would delete another's repo.
+# The OS pid tells them apart, and the name is short for the Unix sockets made under it.
+own_tmp_dir = Path.join(System.tmp_dir!(), "t#{System.pid()}")
+File.rm_rf!(own_tmp_dir)
+File.mkdir_p!(own_tmp_dir)
+System.put_env("TMPDIR", own_tmp_dir)
+
 Code.require_file("support/snapshot_support.exs", __DIR__)
 Code.require_file("support/test_support.exs", __DIR__)
 Code.require_file("support/workspace_test_support.exs", __DIR__)
@@ -235,4 +245,5 @@ System.at_exit(fn _status ->
   File.rm_rf(run_store_dir)
   File.rm_rf(agent_cache_dir)
   File.rm_rf(agent_run_tmp_root)
+  File.rm_rf(own_tmp_dir)
 end)
