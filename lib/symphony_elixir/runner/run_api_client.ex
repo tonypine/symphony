@@ -36,6 +36,10 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   its `call_id`; the client waits on it again (`GET <api_url>/tool_calls/:call_id`) until its result,
   sending a wait whose answer was lost again up to 5 times.
 
+  Every request goes out through one function, which takes the values of the run's secrets out of its body
+  (`SymphonyElixir.Runner.SecretRedaction.redact_request/1`): the reports with their artifacts, a tool's
+  arguments with the files it attaches, a question. What sends something new is covered with no word of it.
+
   The run token is held as a function returning it, so the client's state never shows it, and is
   never logged.
   """
@@ -45,7 +49,7 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   require Logger
 
   alias SymphonyElixir.RemoteRuns.RunSpec
-  alias SymphonyElixir.Runner.ReportBuffer
+  alias SymphonyElixir.Runner.{ReportBuffer, SecretRedaction}
 
   @batch_reports 100
   @batch_bytes 1_000_000
@@ -123,15 +127,19 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   defp request(server, method, path, options) do
     connection = GenServer.call(server, :connection)
 
-    target = [method: method, url: connection.api_url <> path, auth: {:bearer, connection.run_token.()}]
-    request = target ++ [retry: false, receive_timeout: :infinity] ++ options ++ connection.req_options
-
-    case Req.request(request) do
+    case send_request(method, path, [receive_timeout: :infinity] ++ options, connection) do
       {:ok, %{status: 200, body: body}} -> {:ok, body}
       {:ok, %{status: 202, body: %{"call_id" => call_id}}} when is_binary(call_id) -> {:pending, call_id}
       {:ok, %{status: status, body: body}} -> {:error, {:status, status, body}}
       {:error, exception} -> {:error, exception}
     end
+  end
+
+  # The one way out of the runner to Symphony.
+  defp send_request(method, path, options, connection) do
+    options = if options[:json], do: Keyword.update!(options, :json, &SecretRedaction.redact_request/1), else: options
+    target = [method: method, url: connection.api_url <> path, auth: {:bearer, connection.run_token.()}, retry: false]
+    Req.request(target ++ options ++ connection.req_options)
   end
 
   @impl true
@@ -232,17 +240,7 @@ defmodule SymphonyElixir.Runner.RunApiClient do
 
   defp post(batch, state) do
     body = %{protocol: RunSpec.protocol(), reports: Enum.map(batch, &Map.take(&1, @envelope))}
-
-    options =
-      [
-        url: state.api_url <> "/reports",
-        json: body,
-        auth: {:bearer, state.run_token.()},
-        retry: false,
-        receive_timeout: @receive_timeout_ms
-      ] ++ state.req_options
-
-    Req.post(options)
+    send_request(:post, "/reports", [json: body, receive_timeout: @receive_timeout_ms], state)
   end
 
   # At most @batch_reports reports and @batch_bytes of JSON; the first report goes whatever its size.

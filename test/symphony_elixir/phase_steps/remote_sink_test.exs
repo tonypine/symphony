@@ -143,23 +143,6 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSinkTest do
            ]
   end
 
-  test "a step's output and a transcript are kept without the run's secrets; one that is not text and holds one is told, not kept", %{context: context, directory: directory} do
-    buffer = :"remote_sink_secrets_#{System.unique_integer([:positive])}"
-    start_supervised!({ReportBuffer, directory: Path.join(directory, "secrets"), name: buffer, secret_values: fn -> ["tok-123456"] end}, id: buffer)
-    context = %{context | report_buffer: buffer}
-    transcript = %{kind: "transcript", label: "Code transcript", extension: ".ndjson"}
-
-    [output] = RemoteSink.keep_artifact(context, "token=tok-123456\n", @meta)
-    [lines] = RemoteSink.keep_artifact(context, ~s({"text":"cat app.log: tok-123456"}\n), transcript)
-    capture_log(fn -> assert RemoteSink.keep_artifact(context, <<255>> <> "tok-123456", @meta) == [] end)
-
-    assert RemoteSink.read_artifact(context, output) == {:ok, "token=[redacted]\n"}
-    assert RemoteSink.read_artifact(context, lines) == {:ok, ~s({"text":"cat app.log: [redacted]"}\n)}
-    assert [%{"payload" => %{"text" => "Tests output could not be kept: it holds the value of one of the run's secrets" <> _}}] = ReportBuffer.unacked(buffer)
-    assert [_one, _two] = files = Path.wildcard(Path.join(directory, "secrets/artifacts/*"))
-    refute Enum.any?(files, &(File.read!(&1) =~ Base.encode64("tok-123456")))
-  end
-
   test "keeping an artifact that cannot be written keeps none and says why", %{context: context, directory: directory} do
     File.write!(Path.join(directory, "artifacts"), "a file in the way")
     log = capture_log(fn -> assert RemoteSink.keep_artifact(context, "x", @meta) == [] end)

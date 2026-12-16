@@ -1,9 +1,18 @@
 defmodule SymphonyElixir.Runner.SecretRedactionTest do
-  use ExUnit.Case, async: true
+  # The run's values are held for the whole runner.
+  use ExUnit.Case, async: false
 
+  alias SymphonyElixir.RemoteRuns.Report
   alias SymphonyElixir.Runner.SecretRedaction
+  alias SymphonyElixir.TicketEvents.Types
+
+  setup do
+    on_exit(fn -> SecretRedaction.hold([]) end)
+  end
 
   defp values(held), do: SecretRedaction.values(Map.keys(held) ++ ["NONE"], &held[&1])
+  defp hold(held), do: held |> values() |> SecretRedaction.hold()
+  defp artifact(bytes, kind), do: %{"artifact" => Base.encode64(bytes), "artifact_meta" => %{"kind" => kind, "label" => "x", "extension" => ".log"}}
 
   test "a value is taken out as it is, and as JSON writes it, in a file that quotes the JSON too; one no one holds is none" do
     quoting = ~s(pass"word\\1)
@@ -37,21 +46,94 @@ defmodule SymphonyElixir.Runner.SecretRedactionTest do
     assert SecretRedaction.redact("abcdefghijkl, abcdefgh-1, abcdefgh", values) == "[redacted], [redacted], [redacted]"
   end
 
-  test "a file that is not text goes as it is, and is refused when it holds a value; a text goes without it" do
-    values = values(%{"TOKEN" => "tok-123456"})
-    picture = <<0x89, "PNG\r\n", 0x1A, "\n">>
-
-    for start <- [picture, "%PDF-1.7\n", "PK" <> <<3, 4, 0, 0>>, <<255, 254>>] do
-      assert SecretRedaction.redact_file(start <> "seen", values) == {:ok, start <> "seen"}
-      assert {:error, "it holds the value of one of the run's secrets, which cannot be taken out" <> _} = SecretRedaction.redact_file(start <> "tok-123456", values)
-    end
-
-    assert SecretRedaction.redact_file("é: tok-123456", values) == {:ok, "é: [redacted]"}
-  end
-
   test "a secret too short to look for is left in a text, and named" do
     held = %{"FLAG" => " true\n", "TOKEN" => "tok-123456", "EMPTY" => "\n"}
     assert SecretRedaction.redact("true: tok-123456", values(held)) == "true: [redacted]"
     assert SecretRedaction.too_short(["FLAG", "TOKEN", "EMPTY", "NONE", "FLAG"], &held[&1]) == ["FLAG"]
+  end
+
+  test "a file that is not text is refused when it holds a value, and a request that carries one says why in its place" do
+    hold(%{"TOKEN" => "tok-123456"})
+
+    for start <- [<<0x89, "PNG\r\n", 0x1A, "\n">>, "%PDF-1.7\n", "PK" <> <<3, 4, 0, 0>>, <<255, 254>>] do
+      assert SecretRedaction.check_file(start <> "seen") == :ok
+      assert {:error, "it holds the value of one of the run's secrets, which cannot be taken out" <> _} = SecretRedaction.check_file(start <> "tok-123456")
+
+      assert SecretRedaction.redact_request(artifact(start <> "seen", "screenshot")) == artifact(start <> "seen", "screenshot")
+      assert %{"artifact" => instead, "artifact_meta" => %{"kind" => "file", "extension" => ".txt"}} = SecretRedaction.redact_request(artifact(start <> "tok-123456", "screenshot"))
+      assert Base.decode64!(instead) =~ "This file is not here: it holds the value of one of the run's secrets"
+    end
+
+    assert SecretRedaction.check_file("é: tok-123456") == :ok
+    assert SecretRedaction.redact_request(artifact("é: tok-123456", "log")) == artifact("é: [redacted]", "log")
+  end
+
+  test "a secret that is a common word changes no identifier, in a report, a transcript or a tool's arguments" do
+    hold(%{"WORD" => "password"})
+    result = %{"status" => "fail", "actual" => "the password field is empty"}
+
+    payload = %{
+      "step_id" => "password_reset",
+      "returns_to" => "password_code",
+      "failed_files" => ["test/password_test.exs"],
+      "tests_not_run" => [%{"file" => "a", "name" => "resets a password"}],
+      "reason" => "no password",
+      "result" => result
+    }
+
+    assert SecretRedaction.redact_request(%{reports: [%{type: "step.completed", seq: 1, payload: payload}]}) == %{
+             "reports" => [
+               %{
+                 "type" => "step.completed",
+                 "seq" => 1,
+                 "payload" => %{payload | "reason" => "no [redacted]", "result" => %{result | "actual" => "the [redacted] field is empty"}}
+               }
+             ]
+           }
+
+    line = fn text -> ~s({"file":"lib/password.ex","text":"#{text}"}) end
+    transcript = line.("read password") <> "\nno entry password\n"
+    assert SecretRedaction.redact_request(artifact(transcript, "transcript")) == artifact(line.("read [redacted]") <> "\nno entry [redacted]\n", "transcript")
+    assert SecretRedaction.redact_request(%{"payload" => %{"check_ids" => ["password_1"]}, "unknown" => ["password"]}) == %{"payload" => %{"check_ids" => ["password_1"]}, "unknown" => ["[redacted]"]}
+  end
+
+  # Symphony refuses an event with an enum's value changed, and its whole batch.
+  test "every enum of an event a runner or its agent records is sent as it is" do
+    types = Enum.uniq(Report.reportable_types() ++ Enum.flat_map(Types.agent_run_kinds(), &Types.agent_types/1))
+    keys = for type <- types, %{required: required, optional: optional} <- [Types.schema(type)], field <- required ++ optional, key <- enum_keys(field), uniq: true, do: key
+    assert "outcome" in keys and "status" in keys
+    # `why` is the words of a question too, and those may quote a secret.
+    assert Enum.reject(keys, &SecretRedaction.exempt?/1) == ["why"]
+  end
+
+  defp enum_keys(%{type: "enum", name: name}), do: [name]
+  defp enum_keys(%{type: "map", fields: fields}), do: Enum.flat_map(fields, &enum_keys/1)
+  defp enum_keys(%{type: "list", item: item} = field), do: item |> Map.put_new(:name, field[:name]) |> enum_keys()
+  defp enum_keys(%{type: "any_of", of: specs} = field), do: Enum.flat_map(specs, &enum_keys(Map.put_new(&1, :name, field[:name])))
+  defp enum_keys(_field), do: []
+
+  # What a tool cut itself, or a cut no one thought of. A part of under 6 bytes is left, as a value that short is.
+  test "a part of a secret left by a cut made elsewhere is taken out where the text was cut" do
+    secret = "Zq7Xv9Kw3Rt5"
+    hold(%{"TOKEN" => secret})
+
+    for kept <- 6..11 do
+      opening = String.slice(secret, 0, kept)
+      closing = String.slice(secret, -kept, kept)
+
+      for {cut, sent} <- [
+            {"key #{opening}", "key [redacted]"},
+            {"key #{opening}…", "key [redacted]…"},
+            {"key #{opening}\n[... truncated ...]\n#{closing} read", "key [redacted]\n[... truncated ...]\n[redacted] read"},
+            {"`curl #{opening}` exited 1", "`curl [redacted]` exited 1"},
+            {"…#{closing} read", "…[redacted] read"},
+            {"#{closing}: #{secret}", "[redacted]: [redacted]"},
+            # No cut: it only begins as the value does.
+            {"#{opening}-else read", "#{opening}-else read"}
+          ] do
+        assert SecretRedaction.redact_request(%{"text" => cut}) == %{"text" => sent}
+        assert SecretRedaction.redact_request(artifact(cut, "log")) == artifact(sent, "log")
+      end
+    end
   end
 end

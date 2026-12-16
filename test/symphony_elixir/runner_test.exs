@@ -9,7 +9,8 @@ defmodule SymphonyElixir.RunnerTest do
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.RepoManifest.Product.App
   alias SymphonyElixir.Runner
-  alias SymphonyElixir.Runner.{Answers, AppEnvironment, ControlSocket, ReportBuffer, RunApiClient, Steers}
+  alias SymphonyElixir.Runner.{Answers, AppEnvironment, ControlSocket}
+  alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient, SecretRedaction, Steers}
   alias SymphonyElixir.Runner.{UiSessions, Walk}
 
   @fake_run_token "run-token-test-not-a-real-token"
@@ -111,7 +112,12 @@ defmodule SymphonyElixir.RunnerTest do
     test = self()
     name = "RUNNER_TEST_SECRET_#{System.unique_integer([:positive])}"
     System.put_env(name, "tok-123456")
-    on_exit(fn -> System.delete_env(name) end)
+
+    on_exit(fn ->
+      System.delete_env(name)
+      SecretRedaction.hold([])
+    end)
+
     write_spec(context.spec, %{"manifest" => %{"version" => 5, "toolchain" => %{"secrets" => [name]}}})
 
     taking = fn conn ->
@@ -140,7 +146,7 @@ defmodule SymphonyElixir.RunnerTest do
     assert Base.decode64!(hd(reports)["artifact"]) == "token=[redacted]\n"
     payloads = Enum.map(reports, & &1["payload"])
     assert [%{"reason" => "bad [redacted]"}, %{"text" => "It printed [redacted]"}, %{"summary" => "curl -H [redacted]"}, %{"text" => cut}, %{"error" => error}] = payloads
-    assert String.ends_with?(cut, "x[reda")
+    assert cut == String.duplicate("x", 3_995)
     assert error =~ "[redacted]" and not (error =~ "tok-123456")
   end
 
@@ -601,7 +607,6 @@ defmodule SymphonyElixir.RunnerTest do
       control_path: context.socket,
       api_url: "https://symphony.test/run-api/run-1",
       run_token: fn -> @fake_run_token end,
-      secret_values: fn -> [] end,
       on_end: fn _outcome -> :ok end
     ]
 

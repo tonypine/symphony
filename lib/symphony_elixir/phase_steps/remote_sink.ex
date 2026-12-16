@@ -9,9 +9,8 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
 
     * `record_event/4`: one report; the output it kept rides on it (one artifact per report).
     * `keep_artifact/3`: the bytes are kept on the sandbox's disk, beside the buffer, under an id
-      of the runner's, until the event that carries them is recorded, without the values of the run's
-      secrets (`SymphonyElixir.Runner.SecretRedaction`): a check or a transcript may print one.
-      Bytes that hold one and are not text, or that Symphony would refuse (over the context's
+      of the runner's, until the event that carries them is recorded.
+      Bytes that hold one of the run's secrets and are not text (`SymphonyElixir.Runner.SecretRedaction`), or that Symphony would refuse (over the context's
       `artifact_max_bytes`, or not of a type their kind accepts), are set aside with a note saying
       why, and the step goes on without them.
     * `attach_artifacts/3`: each transcript is reported as a `step.transcript` naming the event
@@ -74,15 +73,16 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   defp tell_not_kept(context, label, reason) do
     why = refusal_text(reason)
     Logger.warning("Runner could not keep #{label}: #{why}")
-    record_event(context, "note", %{text: String.slice("#{label} could not be kept: #{why}", 0, 4_000)}, [])
+    record_event(context, "note", %{text: SecretRedaction.first_characters("#{label} could not be kept: #{why}", 4_000)}, [])
   end
 
   # Every file the runner keeps for the ticket passes here, whoever wrote it.
   defp store_artifact(context, bytes, {kind, label, extension}) do
     id = "runner-" <> Event.ulid(DateTime.utc_now())
 
-    with {:ok, bytes} <- SecretRedaction.redact_file(bytes, ReportBuffer.secret_values(buffer(context))),
-         kept = Jason.encode!(%{kind: kind, label: label, extension: extension, bytes: Base.encode64(bytes)}),
+    kept = Jason.encode!(%{kind: kind, label: label, extension: extension, bytes: Base.encode64(bytes)})
+
+    with :ok <- SecretRedaction.check_file(bytes),
          :ok <- Artifacts.check_bytes(kind, bytes, extension, max_bytes: context.ticket_context.artifact_max_bytes),
          :ok <- File.mkdir_p(artifacts_directory(context)),
          :ok <- File.write(artifact_path(context, id), kept),
@@ -141,7 +141,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
     if Regex.match?(~r/\A\.[a-z0-9]{1,10}\z/, extension), do: extension, else: ".txt"
   end
 
-  defp note_text(prefix, text), do: String.slice(prefix <> text, 0, 4_000)
+  defp note_text(prefix, text), do: SecretRedaction.first_characters(prefix <> text, 4_000)
 
   @impl true
   def step_events(context) do

@@ -8,7 +8,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Report, SteppedQa, TicketContext}
   alias SymphonyElixir.Runner.{Answers, ControlSocket, QaEvidence, ReportBuffer, RunApiClient}
-  alias SymphonyElixir.Runner.{Runtimes, Steers, UiSessions, Walk}
+  alias SymphonyElixir.Runner.{Runtimes, SecretRedaction, Steers, UiSessions, Walk}
   alias SymphonyElixir.TestSupport.ReviewTrace
   alias SymphonyElixir.TicketEvents.{Event, VerdictFacts}
   alias SymphonyElixir.UiDriver.FakeAdapter
@@ -1153,7 +1153,13 @@ defmodule SymphonyElixir.Runner.WalkTest do
       unique = System.unique_integer([:positive])
       [token, flag] = names = ["WALK_TOKEN_#{unique}", "WALK_FLAG_#{unique}"]
       System.put_env(%{token => "tok-123456", flag => "true"})
-      on_exit(fn -> Enum.each(names, &System.delete_env/1) end)
+      SecretRedaction.hold(["tok-123456"])
+
+      on_exit(fn ->
+        SecretRedaction.hold([])
+        Enum.each(names, &System.delete_env/1)
+      end)
+
       spec = put_in(qa_spec(context, []), ["manifest", "toolchain", "secrets"], names)
       folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
       {:ok, {_name, trace}} = :zip.create(~c"trace.zip", [{~c"trace.txt", "token=tok-123456"}], [:memory, uncompress: :all])

@@ -1082,13 +1082,16 @@ limit ended, leaves it for the pass that goes on. What an app prints is written 
 in it, since an app may print its secrets, and is removed however the pass ended.
 
 Nothing a run on a host sends Symphony may carry the value of a secret its manifest names. The values
-MUST be taken out of every file the run keeps for the ticket (a QA pass's files, the steps' outputs,
-the transcripts), every file `ticket_record` attaches, the text of every report, and the arguments of
-every tool Symphony answers. Each line of a value of several lines is looked for on its own. A file that
+MUST be taken out of every request to the Run API in the one place that sends them, whatever the
+request: reports with their artifacts, a tool's arguments with the files it attaches, questions. Only the
+identifiers Symphony matches (ids, enums, the names of files, tests, steps and commits) go as they are.
+A text MUST NOT be cut inside a value. The start or end of one that another cut left (a tool's own), of
+6 bytes or more, MUST be taken out where the text was cut. Each line of a value of several lines is looked for on its own. A file that
 is not text and holds a value MUST be refused, with why on the ticket, never rewritten. A secret whose
 value is under 6 bytes is not looked for: the run MUST name it on the ticket before it starts anything.
-A value that was encoded, compressed, drawn in a picture or cut in two is not found, and what the run
-pushes to the repository is not searched.
+A value that was encoded, compressed or drawn in a picture is not found, and what the run pushes to the
+repository is not searched. The end of the runner's own output, which its host reports when it ends, MUST have
+the values taken out by the host's agent.
 
 A QA pass keeps its files and records what it found. The picture, tree and report of each QA tool are
 put in the artifact store as they are made, and every file an answer or the verdict names as evidence
@@ -2533,7 +2536,8 @@ unloaded at its end, and no other: one that was loaded then, or whose take is no
 app in an emulator, which stays, is ended and asked for on its device. The desktop's appearance a pass changed MUST be put back and
 checked at the pass's end and at the agent's start, and one that is not MUST be said and keep the desktop as an app does. A pass whose runner is gone before it asked (a
 cancelled run, a runner that crashed) MUST be ended and checked the same way by its host, of either kind, which reports what
-still runs, was not checked or is gone since (`unclosed_passes`), by the pass's name after its agent started again too. What holds the desktop MUST be reported with the pass that left it from
+still runs, was not checked or is gone since (`unclosed_passes`), by the pass's name after its agent started again too. It MUST look again after
+a look that failed, and say what that one found. What holds the desktop MUST be reported with the pass that left it from
 the moment it holds it, before the host knows whether the runner is gone: Symphony
 notes each on the ticket of the pass's run, says gone only when the host does, and the host's `status` reads `Desktop held: …`
 while something holds its desktop. The host MUST

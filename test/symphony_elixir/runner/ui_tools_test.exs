@@ -782,22 +782,6 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert {:ok, _payload} = Types.validate("run.finished", finished, :machine, nil)
   end
 
-  test "a report the adapter wrote is kept without the app's secrets, and one that is not there is left for the ticket to say", context do
-    app = web("Web", app: %App{secrets: ["TOKEN"]})
-    state = new_state(context, [app], %{"Web" => fixture(context)}, secrets: fn "TOKEN" -> "fixture" end)
-    {_status, true, state} = call!(state, "ui_start_app")
-    {%{"report" => report}, true, state} = call!(state, "ui_sample", %{"seconds" => 1})
-    whole = File.read!(Path.join(context.evidence, report))
-    {evidence, state} = UiTools.take_evidence(state)
-    assert %{bytes: kept} = Enum.find(evidence, &(&1.label == report))
-    assert whole =~ "fixture" and kept == String.replace(whole, "fixture", "[redacted]")
-
-    elsewhere = %{state | evidence_directory: Path.join(context.evidence, "elsewhere")}
-    {%{"report" => report}, true, state} = call!(elsewhere, "ui_sample", %{"seconds" => 1})
-    {evidence, _state} = UiTools.take_evidence(state)
-    refute Map.has_key?(Enum.find(evidence, &(&1.label == report)), :bytes)
-  end
-
   test "ui_keep_file keeps a file the agent wrote in the evidence folder, the workspace or $TMPDIR, by the path it answers; no other", context do
     state = new_state(context, [web("Web")], %{})
     File.write!(Path.join(context.evidence, "cli-transcript.md"), "$ bin/x\nexit: 0\n")

@@ -334,7 +334,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   end
 
   defp redacted_log(started), do: started.log |> read_log() |> SecretRedaction.redact(started.secret_values)
-  defp redacted_tail(started), do: started.log |> tail() |> SecretRedaction.redact(started.secret_values)
+  defp redacted_tail(started), do: started.log |> read_log() |> SecretRedaction.redact(started.secret_values) |> last_part()
 
   @doc """
   Runs `step` (a manifest step: `run`, optional `dir` and `env`) once in the sandbox, with the
@@ -360,11 +360,9 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
 
   @doc "The end of a log file, for an error message."
   @spec tail(Path.t()) :: String.t()
-  def tail(log) do
-    contents = read_log(log)
-    size = byte_size(contents)
-    if size > @tail_bytes, do: "…" <> binary_part(contents, size - @tail_bytes, @tail_bytes), else: contents
-  end
+  def tail(log), do: log |> read_log() |> last_part()
+
+  defp last_part(text), do: if(byte_size(text) > @tail_bytes, do: "…" <> SecretRedaction.last_bytes(text, @tail_bytes), else: text)
 
   defp read_log(log) do
     case File.read(log) do

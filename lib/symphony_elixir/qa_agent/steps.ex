@@ -152,7 +152,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   alias SymphonyElixir.PhaseSteps.{LocalSink, Transcript}
   alias SymphonyElixir.QaAgent.{PlanCheck, PlanFacts, PromptTerms, StepPayload, StepPrompts, Verdict}
   alias SymphonyElixir.QaPreCheck
-  alias SymphonyElixir.Runner.QaEvidence
+  alias SymphonyElixir.Runner.{QaEvidence, SecretRedaction}
   alias SymphonyElixir.Walkthrough
 
   @plan "plan"
@@ -710,7 +710,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     output =
       for pid <- driver_module(state).launched_pids(Keyword.get(state.opts, :qa_driver)), into: "" do
         case tool(state, "qa_quit_app", %{"pid" => pid}) do
-          {:ok, result} -> "Quit #{pid}: #{result |> Map.get("output", "") |> String.slice(-2_000, 2_000)}\n"
+          {:ok, result} -> "Quit #{pid}: #{result |> Map.get("output", "") |> SecretRedaction.last_characters(2_000)}\n"
           {:error, error} -> "Quit #{pid}: #{tool_error(error)}"
         end
       end
@@ -2013,7 +2013,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     if byte_size(text) > @fact_bytes, do: String.slice(text, 0, @fact_bytes) <> "\n…", else: text
   end
 
-  defp tail(output) when byte_size(output) > 2_000, do: "…" <> String.slice(output, -2_000, 2_000)
+  defp tail(output) when byte_size(output) > 2_000, do: "…" <> SecretRedaction.last_characters(output, 2_000)
   defp tail(output), do: output
 
   # -- the result -------------------------------------------------------------------
