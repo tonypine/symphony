@@ -62,7 +62,8 @@ defmodule SymphonyElixir.ControlClient do
   limit): recorded as started and answered with how to reach it
   (`SymphonyElixir.Infrastructure.OperatorSession`). Always goes over HTTP.
   """
-  @spec start_operator_session(String.t(), String.t() | nil, String.t(), pos_integer() | nil, keyword()) :: control_result()
+  @spec start_operator_session(String.t(), String.t() | nil, String.t(), pos_integer() | nil, keyword()) ::
+          control_result()
   def start_operator_session(host, command, person, time_limit_seconds \\ nil, opts \\ []) do
     body = %{host: host, command: command, person: person, time_limit_seconds: time_limit_seconds}
     remote_post("infrastructure/hosts/ssh_sessions", body, opts)

@@ -30,7 +30,8 @@ defmodule SymphonyElixirWeb.AgentHostCommandController do
   def read_input(conn, %{"id" => id} = params) do
     answer =
       with {:ok, offset} <- count(params, "offset"),
-           {:ok, input} <- wait(fn -> HostCommand.read_input(id, host_id(conn), offset) end, &match?({:ok, %{data: "", last?: false}}, &1)) do
+           look = fn -> HostCommand.read_input(id, host_id(conn), offset) end,
+           {:ok, input} <- wait(look, &match?({:ok, %{data: "", last?: false}}, &1)) do
         {:ok, %{data: Base.encode64(input.data), end: input.last?}}
       end
 
@@ -42,7 +43,8 @@ defmodule SymphonyElixirWeb.AgentHostCommandController do
     answer =
       with {:ok, number} <- count(params, "number"),
            {:ok, data} <- bytes(params) do
-        wait(fn -> HostCommand.put_output(id, host_id(conn), %{number: number, stream: stream, data: data}) end, &(&1 == :full))
+        piece = %{number: number, stream: stream, data: data}
+        wait(fn -> HostCommand.put_output(id, host_id(conn), piece) end, &(&1 == :full))
       end
 
     answer(conn, answer)

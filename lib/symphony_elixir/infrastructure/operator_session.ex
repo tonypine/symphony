@@ -53,7 +53,13 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
         }
 
   @typedoc "A command Symphony carries to a Linux host: the CLI runs its streams through Symphony."
-  @type carried :: %{session_id: String.t(), host_id: String.t(), name: String.t(), carried: true, time_limit_seconds: pos_integer()}
+  @type carried :: %{
+          session_id: String.t(),
+          host_id: String.t(),
+          name: String.t(),
+          carried: true,
+          time_limit_seconds: pos_integer()
+        }
 
   @doc """
   Records that `person` opens a session on the host named `wanted` (its id, its name, or its name

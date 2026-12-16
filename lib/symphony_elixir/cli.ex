@@ -83,7 +83,8 @@ defmodule SymphonyElixir.CLI do
           start_report: (DateTime.t(), DateTime.t() -> ControlClient.control_result()),
           host_ssh_handoff_folder: (-> Path.t() | nil),
           person: (-> String.t()),
-          start_operator_session: (String.t(), String.t() | nil, String.t(), pos_integer() | nil -> ControlClient.control_result()),
+          start_operator_session: (String.t(), String.t() | nil, String.t(), pos_integer() | nil ->
+                                     ControlClient.control_result()),
           carry_host_command: (String.t() -> {:ended, non_neg_integer()} | {:failed, String.t(), non_neg_integer()}),
           finish_operator_session: (String.t(), non_neg_integer() -> ControlClient.control_result())
         }

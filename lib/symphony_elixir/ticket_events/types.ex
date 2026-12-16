@@ -261,8 +261,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   checked by its driver (the result, `ok` or `refused`, the reason of a refusal and, for a domain
   account, the zones it sees), an enrolment token minted,
   a host enrolled, a machine's host VM added, a step of its recovery (restart or recreate, by
-  Symphony or the Director, with the runs a recreate loses) and its end, a person's SSH session on a
-  host VM started (who, and the command or `interactive`) and ended (the exit status), an environment saved as a
+  Symphony or the Director, with the runs a recreate loses) and its end, a person's session on a
+  host started (who, and the command or `interactive`) and ended (the exit status, and why when a command did not end by itself), an environment saved as a
   new revision, a secret put. Their payloads carry ids
   and names only, never a secret's value.
 

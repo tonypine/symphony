@@ -49,7 +49,11 @@ defmodule SymphonyElixir.HostCommandStreams do
 
   # Until the input's end, or until the command no longer takes any: how it ended is the output's to say.
   defp send_input(session_id, deps, offset) do
-    {data, last?} = with {:ok, data} <- deps.read.(), do: {data, false}, else: (:eof -> {"", true})
+    {data, last?} =
+      case deps.read.() do
+        {:ok, data} -> {data, false}
+        :eof -> {"", true}
+      end
 
     case persist(fn -> deps.put_input.(session_id, %{offset: offset, data: Base.encode64(data), last: last?}) end) do
       {:ok, _taken} when not last? -> send_input(session_id, deps, offset + byte_size(data))

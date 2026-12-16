@@ -60,12 +60,43 @@ defmodule SymphonyElixir.ControlClientTest do
     opts = default_opts(self(), 200, %{"session_id" => "ssh_1"})
     path = "http://127.0.0.1:9999/api/v1/control/infrastructure/hosts/ssh_sessions"
 
-    assert {:ok, %{session_id: "ssh_1"}} = ControlClient.start_operator_session("lab", nil, "tony", opts)
-    assert_received {:posted, ^path, %{host: "lab", command: nil, person: "tony"}, "test-token"}
+    assert {:ok, %{session_id: "ssh_1"}} = ControlClient.start_operator_session("lab", nil, "tony", 90, opts)
+    assert_received {:posted, ^path, %{host: "lab", command: nil, person: "tony", time_limit_seconds: 90}, "test-token"}
 
     ended = path <> "/ssh%2F1/end"
     assert {:ok, _recorded} = ControlClient.finish_operator_session("ssh/1", 3, opts)
     assert_received {:posted, ^ended, %{exit_status: 3}, "test-token"}
+  end
+
+  test "a carried command's streams go through its session's controls" do
+    opts = default_opts(self(), 200, %{"ok" => true})
+    path = "http://127.0.0.1:9999/api/v1/control/infrastructure/hosts/ssh_sessions/ssh_1"
+    [input, keep_alive] = [path <> "/input", path <> "/keep_alive"]
+    assert {:ok, _taken} = ControlClient.put_host_command_input("ssh_1", %{offset: 0, data: "eA==", last: true}, opts)
+    assert_received {:posted, ^input, %{offset: 0, data: "eA==", last: true}, "test-token"}
+    assert {:ok, _alive} = ControlClient.keep_host_command_alive("ssh_1", opts)
+    assert_received {:posted, ^keep_alive, %{}, "test-token"}
+
+    for {answer, result} <- [
+          {{:ok, 200, %{"pieces" => [%{"number" => 1}]}}, {:ok, %{pieces: [%{number: 1}]}}},
+          {{:ok, 404, %{}}, {:error, {:http_status, 404, %{}}}},
+          {{:ok, 503, %{}}, :unavailable},
+          {{:error, :timeout}, {:error, {:connection_failed, :timeout}}}
+        ] do
+      get = fn url, token -> send(self(), {:got, url, token}) && answer end
+      assert ControlClient.host_command_output("ssh_1", 4, [http_get: get] ++ opts) == result
+      assert_received {:got, "http://127.0.0.1:9999/api/v1/control/infrastructure/hosts/ssh_sessions/ssh_1/output?after=4", "test-token"}
+    end
+  end
+
+  test "the output is asked of Symphony over HTTP" do
+    answer = fn conn, _opts -> Req.Test.json(conn, %{pieces: [], ending: nil}) end
+    server = start_supervised!({Bandit, plug: answer, port: 0, ip: :loopback})
+    {:ok, {_address, port}} = ThousandIsland.listener_info(server)
+    opts = [control_url: "http://127.0.0.1:#{port}", control_token: "test-token"]
+    assert ControlClient.host_command_output("ssh_1", 0, opts) == {:ok, %{pieces: [], ending: nil}}
+    stop_supervised!(Bandit)
+    assert {:error, {:connection_failed, _refused}} = ControlClient.host_command_output("ssh_1", 0, opts)
   end
 
   test "pause_dispatch sends an empty body when reason is nil" do

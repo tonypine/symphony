@@ -34,7 +34,8 @@ defmodule SymphonyElixirWeb.HostCommandController do
   def read_output(conn, %{"id" => id} = params) do
     answer =
       with {:ok, number} <- count(params, "after"),
-           {:ok, output} <- wait(fn -> HostCommand.read_output(id, number) end, &match?({:ok, %{pieces: [], ending: nil}}, &1)) do
+           look = fn -> HostCommand.read_output(id, number) end,
+           {:ok, output} <- wait(look, &match?({:ok, %{pieces: [], ending: nil}}, &1)) do
         {:ok, %{pieces: Enum.map(output.pieces, &%{&1 | data: Base.encode64(&1.data)}), ending: output.ending}}
       end
 

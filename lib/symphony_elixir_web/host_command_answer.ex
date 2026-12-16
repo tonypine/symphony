@@ -51,10 +51,13 @@ defmodule SymphonyElixirWeb.HostCommandAnswer do
   def count(params, field) do
     case params[field] do
       count when is_integer(count) and count >= 0 -> {:ok, count}
-      text when is_binary(text) -> with {count, ""} when count >= 0 <- Integer.parse(text), do: {:ok, count}, else: (_other -> :invalid)
+      text when is_binary(text) -> parse_count(Integer.parse(text))
       _other -> :invalid
     end
   end
+
+  defp parse_count({count, ""}) when count >= 0, do: {:ok, count}
+  defp parse_count(_not_a_count), do: :invalid
 
   @doc "The bytes of a body's `data`, base64."
   @spec bytes(map()) :: {:ok, binary()} | :invalid

@@ -101,7 +101,8 @@ defmodule SymphonyElixir.Infrastructure.HostCommand do
   def claim(session_id, host_id, claim), do: ask(session_id, {:agent, host_id, {:claim, claim}})
 
   @doc "The input from `offset` (what is before it was taken), and whether its end comes right after."
-  @spec read_input(String.t(), String.t(), non_neg_integer()) :: {:ok, %{data: binary(), last?: boolean()}} | :not_found | :gap
+  @spec read_input(String.t(), String.t(), non_neg_integer()) ::
+          {:ok, %{data: binary(), last?: boolean()}} | :not_found | :gap
   def read_input(session_id, host_id, offset), do: ask(session_id, {:agent, host_id, {:read_input, offset}})
 
   @doc "Puts one piece of output, kept once by its number. `:full` with no room for it yet."

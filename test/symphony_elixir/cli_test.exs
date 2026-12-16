@@ -387,8 +387,9 @@ defmodule SymphonyElixir.CLITest do
           file_regular?: fn _path -> flunk("host ssh must not read symphony.yml") end,
           host_ssh_handoff_folder: fn -> folder end,
           person: fn -> "tony" end,
-          start_operator_session: fn host, command, person ->
+          start_operator_session: fn host, command, person, limit ->
             send(parent, {:started, host, command, person})
+            if limit, do: send(parent, {:time_limit, limit})
             Map.get(context, :answer, {:ok, connection})
           end,
           finish_operator_session: fn session_id, status ->
@@ -426,6 +427,30 @@ defmodule SymphonyElixir.CLITest do
       assert_received {:ended, "ssh_1", 7}
     end
 
+    @tag answer: {:ok, %{carried: true, session_id: "ssh_2", host_id: "hst_1", name: "pc", time_limit_seconds: 1_800}}
+    test "a Linux host's command is handed to the launcher to carry, with the time limit given", %{folder: folder, deps: deps} do
+      assert {:halt, 0} = CLI.evaluate(["host", "ssh", "pc", "--timeout", "45m", "--", "docker", "ps"], deps)
+      assert_received {:started, "pc", "docker ps", "tony"}
+      assert_received {:time_limit, 2_700}
+      assert File.read!(Path.join(folder, "session")) == "ssh_2\n"
+      assert File.read!(Path.join(folder, "ssh.sh")) == ~s(ERL_AFLAGS="-noinput +Bd ${ERL_AFLAGS:-}" exec "$SYMPHONY_RELEASE_ROOT/bin/symphony-app" host ssh-carry 'ssh_2'\n)
+
+      for {text, seconds} <- [{"90", 90}, {"90s", 90}, {"2h", 7_200}] do
+        assert {:halt, 0} = CLI.evaluate(["host", "ssh", "pc", "--timeout", text, "--", "id"], deps)
+        assert_received {:time_limit, ^seconds}
+      end
+
+      for text <- ["0", "-1", "1d", "soon"] do
+        assert {:error, refusal} = CLI.evaluate(["host", "ssh", "pc", "--timeout", text, "--", "id"], deps)
+        assert refusal =~ "#{text} is no time limit"
+      end
+    end
+
+    test "carrying it exits with the command's status, and says why when it did not end by itself", %{deps: deps} do
+      assert {:halt, 7} = CLI.evaluate(["host", "ssh-carry", "ssh_2"], Map.put(deps, :carry_host_command, fn "ssh_2" -> {:ended, 7} end))
+      assert {:error, "lost", 255} = CLI.evaluate(["host", "ssh-carry", "ssh_2"], Map.put(deps, :carry_host_command, fn "ssh_2" -> {:failed, "lost", 255} end))
+    end
+
     test "a refusal is Symphony's sentence, and nothing is handed to the launcher", %{folder: folder, deps: deps} do
       for {answer, message} <- [
             {{:error, {:invalid_request, %{"error" => %{"message" => "lab is being recreated: try again once it reports."}}}}, "lab is being recreated: try again once it reports."},
@@ -433,7 +458,7 @@ defmodule SymphonyElixir.CLITest do
             {{:error, {:http_status, 500, "boom"}}, ~s(Could not open the session: {:http_status, 500, "boom"})},
             {:unavailable, "Symphony is unavailable; try again once it has started"}
           ] do
-        refusing = %{deps | start_operator_session: fn _host, _command, _person -> answer end}
+        refusing = %{deps | start_operator_session: fn _host, _command, _person, _limit -> answer end}
         assert CLI.evaluate(["host", "ssh", "lab"], refusing) == {:error, message}
         refute File.exists?(Path.join(folder, "session"))
       end
@@ -463,7 +488,9 @@ defmodule SymphonyElixir.CLITest do
             ["ssh", "lab", "--"],
             ["ssh-ended", "ssh_1", "x"]
           ] do
-        assert {:error, "Usage: symphony host ssh <host name or id> [-- command...]\n       symphony host screenshot <host name or id> [file.png]\n" <> rest} = CLI.evaluate(["host" | args], deps)
+        assert {:error, "Usage: symphony host ssh <host name or id> [--timeout 45m] [-- command...]\n       symphony host screenshot <host name or id> [file.png]\n" <> rest} =
+                 CLI.evaluate(["host" | args], deps)
+
         assert rest =~ "the command's text are recorded: put no secret in the command."
       end
 
