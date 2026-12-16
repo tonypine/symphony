@@ -59,6 +59,7 @@
         {"control": {"test_id": "volume"}, "shows": "4"},
         {"control": {"test_id": "count"}, "shows": "2"}
       ],
+      "unsaid": ["agree", "options"],
       "opens": {
         "menu": {
           "button": "options",

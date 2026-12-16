@@ -7,7 +7,7 @@ import AppKit
 // button (`rebuild`) the app builds again at each click, reading how many times it did (Rebuilt 0), as a SwiftUI list
 // does with a row; a segmented control (`density`), a slider (`volume`, at 4 of 10) and a stepper (`count`, at 2);
 // a pop-up button (`options`) whose menu holds Small and Large, the one picked
-// read in `status`; and a button (`ask`) that asks in a
+// read in `status`; a checkbox (`agree`) the element report does not hold; and a button (`ask`) that asks in a
 // modal alert (OK, Cancel). At `qa-fixture://other`: another view.
 // A status-bar item (`qa-status-item`) and a main menu stand in for the menu bar, the window is resizable, and with
 // SYMPHONY_BAR_QA_ROOT set the app writes its element report (`<root>/elements/<pid>.json`, version 1, the shape
@@ -35,6 +35,7 @@ final class ConformancePad: NSObject {
     let volume = NSSlider(value: 4, minValue: 0, maxValue: 10, target: nil, action: nil)
     let count = NSStepper()
     let ask = NSButton(title: "Ask", target: nil, action: nil)
+    let agree = NSButton(checkboxWithTitle: "Agree", target: nil, action: nil)
     let items = NSScrollView()
     let appearance = NSTextField(labelWithString: "")
     let version = NSTextField(labelWithString: "version \(FixtureUpdater.ownVersion) build \(FixtureUpdater.ownBuild)")
@@ -48,7 +49,6 @@ final class ConformancePad: NSObject {
     var reportTimer: Timer?
     var reportFile: URL?
     var openRequests: DispatchSourceFileSystemObject?
-    var answeredRequest: Int?
     var appearanceChanges: NSKeyValueObservation?
 
     override init() {
@@ -97,6 +97,8 @@ final class ConformancePad: NSObject {
         ask.action = #selector(asked(_:))
         ask.setAccessibilityIdentifier("ask")
 
+        agree.setAccessibilityIdentifier("agree")
+
         let rows = NSStackView(views: (1...30).map { number in
             let row = NSTextField(labelWithString: "Item \(number)")
             row.setAccessibilityLabel("Item \(number)")
@@ -131,7 +133,7 @@ final class ConformancePad: NSObject {
         updateStatus.setAccessibilityIdentifier("update-status")
         updater = FixtureUpdater { [weak self] text in self?.updateStatus.stringValue = text }
 
-        let view = NSStackView(views: [save, status, name, NSStackView(views: [hang, rebuild, options, ask]), NSStackView(views: [density, volume, count]), items, appearance, version, checkUpdate, updateStatus, catalogEntry])
+        let view = NSStackView(views: [save, status, name, NSStackView(views: [hang, rebuild, options, ask]), NSStackView(views: [density, volume, count, agree]), items, appearance, version, checkUpdate, updateStatus, catalogEntry])
         view.orientation = .vertical
         view.alignment = .leading
         view.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
@@ -241,8 +243,10 @@ final class ConformancePad: NSObject {
     }
 
     private func answerOpenRequest(in file: URL) {
-        guard let data = try? Data(contentsOf: file), let request = try? JSONDecoder().decode(OpenRequest.self, from: data), request.id != answeredRequest else { return }
-        answeredRequest = request.id
+        let taken = file.path + ".taken"
+        guard rename(file.path, taken) == 0, let data = FileManager.default.contents(atPath: taken),
+            let request = try? JSONDecoder().decode(OpenRequest.self, from: data)
+        else { return }
         var answer: [String: Any] = ["id": request.id, "shown": true]
         switch request.view {
         case "home": show(home)

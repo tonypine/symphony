@@ -29,7 +29,7 @@ The folder holds:
 | `bin/adapter.mjs` | The program `bin/adapter` runs (`entry` in `registry.yml`). |
 | `package.json`, `package-lock.json` | The adapter's packages, every version pinned, the driver's included (Playwright with its browser build, the Appium server with its driver). |
 | `capabilities.json` | What the adapter can do (`priv/ui_driver/capabilities.schema.json`). |
-| `conformance.json` | Its fixture hookup: the `target` the conformance fixture app starts from, the `views` `home` and `other`, its `places` `home` and `other` (as the manifest declares places), and its `choices` (each a `control` that holds a choice and the value it `shows`, with the `clicks` that choose another and the value it shows `then`). Optional: for an adapter that declares `ui_open.request`, an `open_request` the app takes and a `missing_request` it refuses; the `build` its `ui_install` installs (an artifact in `target.builds`), the `catalog_entry` (`component`, `state`) its catalog opens and draws and the test id that entry shows (`catalog_shows`), the test id of a button the app builds again at each click (`rebuilt`), what a click `opens` (a `menu` and a `modal` dialog), a `request` the app makes once started (`method`, `path`), a `move` it makes once started (`method`, `path` and the `body` `ui_requests` must list it with), the `update` its update flow runs (the `build` of release N, the `feed` build of N+1, the versions `from` and `to`, and the test ids of the app's `check` button, its `status` text and its `version` text), `window_pads`, a target per QaFixture window pad (`scroll`, `key`, `drag`, `appearance`), and, for a web adapter, the home view's `files` (the test ids of a file `input`, an optional `drop` zone and the text that `shows` the files given), `dialog` (the button that `opens` a confirm dialog, which once accepted opens an alert, and the text that `shows` the confirm's answer), `select` (its `target`, an `option`'s label and that option's `value`) `tab_link` (a link that opens the `other` view in a new tab) and `motion` (the text that reads `Motion: reduced` or `Motion: full`). |
+| `conformance.json` | Its fixture hookup: the `target` the conformance fixture app starts from, the `views` `home` and `other`, its `places` `home` and `other` (as the manifest declares places), its `unsaid` (test ids of controls whose click changes the screen and not the tree or the report), and its `choices` (each a `control` that holds a choice and the value it `shows`, with the `clicks` that choose another and the value it shows `then`). Optional: for an adapter that declares `ui_open.request`, an `open_request` the app takes and a `missing_request` it refuses; the `build` its `ui_install` installs (an artifact in `target.builds`), the `catalog_entry` (`component`, `state`) its catalog opens and draws and the test id that entry shows (`catalog_shows`), the test id of a button the app builds again at each click (`rebuilt`), what a click `opens` (a `menu` and a `modal` dialog), a `request` the app makes once started (`method`, `path`), a `move` it makes once started (`method`, `path` and the `body` `ui_requests` must list it with), the `update` its update flow runs (the `build` of release N, the `feed` build of N+1, the versions `from` and `to`, and the test ids of the app's `check` button, its `status` text and its `version` text), `window_pads`, a target per QaFixture window pad (`scroll`, `key`, `drag`, `appearance`), and, for a web adapter, the home view's `files` (the test ids of a file `input`, an optional `drop` zone and the text that `shows` the files given), `dialog` (the button that `opens` a confirm dialog, which once accepted opens an alert, and the text that `shows` the confirm's answer), `select` (its `target`, an `option`'s label and that option's `value`) `tab_link` (a link that opens the `other` view in a new tab) and `motion` (the text that reads `Motion: reduced` or `Motion: full`). |
 
 Change `adapter` in `capabilities.json` and `name` in `package.json` to the new name, then add its line
 to `registry.yml`.
@@ -107,15 +107,19 @@ to `registry.yml`.
   has one.
 - `start` answers the `appearance` the app opened in, the one it was given or the platform's own: the
   runner puts the app back in it when another product of the pass, or an earlier step, changed it.
-- A click, a key or a drag answers `changed` when the adapter can tell cheaply whether the screen changed after
-  it (`look`'s tree before and after, or the app's own report), and leaves it out when it cannot:
-  never a guess.
+- A click, a typing or a key answers `changed` when the adapter knows whether the screen changed after it, and leaves
+  it out when it cannot: never a guess. `lib/screen_change.mjs` tells it, the same file (with `lib/png.mjs`) in every
+  adapter: `false` only when the screen's picture is the one before, to the byte, once a change has had its time to
+  show; `true` when the app's structure changed and the picture with it, or when the pictures differ where nothing
+  moves by itself. A tree alone cannot tell: it holds no unnamed control, drawn content or native menu.
 - The `value` of a control that holds a choice (a select, a pop-up button, a segmented control, a radio
   group, a slider, a stepper) is what it has chosen, wherever the platform tells it.
 - `status` answers the app's `report` when the app writes one: its page, and what else it says of itself.
 - `open` with `request` (declared as `ui_open.request`) is for an app that reads a request file
   (`target.qa_root.open_request`): write it with an id, wait for the answer to that id, and answer the
-  app's refusal as `not_found` with its words.
+  app's refusal as `not_found` with its words. The app takes each request once, moving the file away
+  before it reads it, and gives up with its own reason before the adapter does; the adapter clears the
+  file at every launch, a relaunch and an update's among them.
 - Errors from the closed list only: `stale`, `not_found`, `timeout`, `gap`, `environment_fault`,
   `app_crashed`, `invalid_params`, `adapter_fault`. The driver's own error text goes in
   `data.detail`, never as a type or a code.

@@ -332,6 +332,7 @@ function tabbedPlaywright() {
         tab.address = location;
         return { status: () => 200 };
       },
+      screenshot: async () => Buffer.from("the page"),
       goBack: async () => {
         if (tab.history.length === 0) return null;
         tab.address = tab.history.pop();

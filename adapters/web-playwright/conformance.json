@@ -16,6 +16,7 @@
       "choices": [
         {"control": {"test_id": "size"}, "shows": "Small", "select": "Large", "then": "Large"}
       ],
+      "unsaid": ["canvas", "shadow"],
       "tab_link": "other-tab",
       "motion": "motion",
       "rebuilt": "rebuild"

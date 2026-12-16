@@ -329,8 +329,9 @@ defmodule SymphonyElixir.UiAdapterConformance do
   end
 
   @doc """
-  An action says whether what the app shows changed after it: a click on Save, which sets the status,
-  and the same click again, which sets it to what it was.
+  An action says whether the screen changed after it: a click on Save, which sets the status, and the
+  same click again, which sets it to what it was; typing in the field that has the focus; and a click on
+  each control whose change the app's structure does not hold (the fixture's `unsaid`).
   """
   def tells_changes(context) do
     with_app(context, fn session ->
@@ -340,6 +341,16 @@ defmodule SymphonyElixir.UiAdapterConformance do
       settle!(fn -> call!(session, "click", save) == %{"changed" => false} end, "a click that changes nothing never answered that nothing changed")
       name = find!(session, %{"test_id" => "name"})
       assert call!(session, "type", %{"target" => %{"handle" => name.handle}, "text" => "Ada"}) == %{"changed" => true}
+      assert call!(session, "type", %{"text" => "b"}) == %{"changed" => true}, "typing in the focused field"
+      # The field's caret blinks on: what changes by itself is no change the click made.
+      click = fn test_id -> call!(session, "click", %{"target" => %{"handle" => find!(session, %{"test_id" => test_id}).handle}}) end
+      # Out of the field, where the click on Save takes the focus.
+      click.("save")
+      refute click.("save") == %{"changed" => true}, "a click that changes nothing beside a blinking caret answered that the screen changed"
+
+      for test_id <- List.wrap(context.fixture["unsaid"]) do
+        assert click.(test_id) == %{"changed" => true}, "a click on #{test_id}"
+      end
     end)
 
     :ok

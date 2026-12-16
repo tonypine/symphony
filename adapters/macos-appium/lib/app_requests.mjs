@@ -2,12 +2,14 @@
 // catalog's {request}) and what any app opens at a request (target.qa_root.open_request). The file is
 // replaced whole with {id, ...}; the app answers in <file>.shown once what was asked is drawn:
 // {id, shown: true}, or {id, not_found: why} or {id, error: why}. `id` tells an answer from an earlier
-// request's. The app starting reads the file too, so a request may come before it runs.
+// request's. The app starting reads the file too, so a request may come before it runs; none is left for
+// an app that starts later (clearRequest).
 import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { setTimeout as pause } from "node:timers/promises";
 import { AdapterError } from "./errors.mjs";
 
-// How long an app has to show what it is asked for, its own start included.
+// How long an app has to show what it is asked for, its own start included. An app gives up before that
+// (Symphony's in 10 s: QAWindowPlaces.shownWithin), so its own reason is the one heard.
 const SHOWN_WITHIN_MS = 20_000;
 const SHOWN_POLL_MS = 50;
 

@@ -249,13 +249,16 @@ test("an app that reads its requests from a file is asked through it, and what i
   await assert.rejects(asksNothing.open({ request: { page: "tickets" } }), (error) => error.code === "gap" && /names no open_request/.test(error.message));
 });
 
-test("status says the report's own state, and an action whether the report changed; an app with no report says neither", async () => {
-  const { driver, report } = await appWithQaRoot({});
+test("status says the report's own state, and an action whether the screen changed, with or without a report", async () => {
+  const { driver, world, report } = await appWithQaRoot({});
   assert.deepEqual(await driver.status(), { state: "running" }, "the app wrote no report yet");
   await report({ page: "home", ticket: null, selected: ["sidebar-home"] });
   assert.deepEqual(await driver.status(), { state: "running", report: { page: "home", ticket: null } });
 
-  const changing = setTimeout(() => report({ page: "tickets" }), 30);
+  const changing = setTimeout(() => {
+    world.picture = png(2880, 1801);
+    report({ page: "tickets" });
+  }, 30);
   assert.deepEqual(await driver.click({ target: { point: { x: 10, y: 10 } } }), { changed: true });
   clearTimeout(changing);
   assert.deepEqual(await driver.key({ key: "Escape" }), { changed: false });
@@ -264,7 +267,17 @@ test("status says the report's own state, and an action whether the report chang
   const { driver: silent } = await fixture();
   await silent.start({ target });
   assert.deepEqual(await silent.status(), { state: "running" });
-  assert.deepEqual(await silent.click({ target: { point: { x: 10, y: 10 } } }), {});
+  assert.deepEqual(await silent.click({ target: { point: { x: 10, y: 10 } } }), { changed: false });
+});
+
+test("a request of an earlier launch is gone before the app starts again", async () => {
+  const { driver, root } = await appWithQaRoot({ open_request: "open.json" });
+  const file = join(root, "open.json");
+  await writeFile(file, JSON.stringify({ id: 1, page: "audit" }));
+  await writeFile(`${file}.shown`, JSON.stringify({ id: 1, shown: true }));
+  await driver.relaunch({});
+  await assert.rejects(readFile(file), { code: "ENOENT" });
+  await assert.rejects(readFile(`${file}.shown`), { code: "ENOENT" });
 });
 
 // On ci-macos a copy of the fixture another build registered, opened by a deep link, outlived the
@@ -563,7 +576,7 @@ test("an action refused late is its caller's error, and one answered late is don
     await Promise.all(actions.map((act) => assert.rejects(act(), (error) => error.message === `${method} was refused`)));
   }
   world.answers["macos: click"] = late((resolve) => resolve(null));
-  assert.deepEqual(await driver.click({ target: at }), {});
+  assert.deepEqual(await driver.click({ target: at }), { changed: false });
 });
 
 test("an app that went away is crashed, with its crash reports kept", async () => {

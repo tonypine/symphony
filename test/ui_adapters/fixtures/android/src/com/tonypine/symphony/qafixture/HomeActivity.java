@@ -1,6 +1,7 @@
 package com.tonypine.symphony.qafixture;
 
 import android.app.Activity;
+import android.graphics.Color;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -28,6 +29,8 @@ import android.widget.TextView;
  * <p>The crowd is one container of 1,800 lines stacked on one point, then a button Collapse crowd
  * that reads Expand crowd once clicked: a find within the container reaches an element after more
  * than 1,000 siblings.
+ *
+ * <p>Drawn is a view that changes its colour at a tap, which no page source says.
  *
  * <p>Size is a spinner of Small and Large, and Density a radio group of Regular and Compact.
  *
@@ -91,10 +94,22 @@ public final class HomeActivity extends Activity {
     page.addView(status);
     page.addView(items, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(ITEMS_HEIGHT_DP)));
     page.addView(hang);
+    page.addView(drawn());
     page.addView(size());
     page.addView(density());
     page.addView(crowd());
     setContentView(page);
+  }
+
+  /** A view that fills at a tap, of which the page source says nothing. */
+  private View drawn() {
+    View drawn = new View(this);
+    drawn.setId(R.id.drawn);
+    drawn.setContentDescription("Drawn");
+    drawn.setBackgroundColor(Color.LTGRAY);
+    drawn.setOnClickListener(view -> view.setBackgroundColor(Color.BLUE));
+    drawn.setLayoutParams(new LinearLayout.LayoutParams(dp(48), dp(24)));
+    return drawn;
   }
 
   private Spinner size() {

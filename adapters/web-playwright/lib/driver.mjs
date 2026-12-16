@@ -24,6 +24,7 @@ import { AdapterError } from "./errors.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
 import { inPage } from "./page_model.mjs";
 import { FIND_LIMIT, findResult } from "./protocol.mjs";
+import { changedBy } from "./screen_change.mjs";
 
 // The colour scheme Playwright gives a context that names none.
 const UNSET_COLOUR_SCHEME = "light";
@@ -46,6 +47,7 @@ const SCROLL_STOP_MS = 2_000;
 const TAB_OPENS_WITHIN_MS = 500;
 // How long the page has to show what a click, a typing or a key did.
 const CHANGES_WITHIN_MS = 500;
+const SHOWN_WITHIN_MS = 1_000;
 const CHANGES_POLL_MS = 25;
 // How long a context menu has to show its items after the right click.
 const MENU_WAIT_MS = 1_000;
@@ -137,24 +139,27 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       for (let index = 0; index < text.length; index += 1) hash = (Math.imul(hash, 33) ^ text.charCodeAt(index)) | 0;
       return hash;
     });
-    return Promise.race([read.catch(() => null), pause(CHANGES_WITHIN_MS).then(() => null)]);
+    return Promise.race([read.catch(() => null), pause(SHOWN_WITHIN_MS).then(() => null)]);
   }
 
-  // An action, and whether what the browser shows was another within CHANGES_WITHIN_MS of it: another
-  // page, a dialog or a tab it opened, or the page itself.
+  // An action, and whether the screen changed after it, where that is known (screen_change.mjs): the
+  // markup holds no canvas, no iframe's page and no shadow tree, so the page's picture is compared beside
+  // it. Another page, a dialog and a tab it opened are changes no picture has to tell.
   async function actingOnPage(action) {
     const view = generation;
-    const before = await fingerprint();
     const tabs = context.pages().length;
-    await acting(action());
-    for (const until = Date.now() + CHANGES_WITHIN_MS; ; await pause(CHANGES_POLL_MS)) {
-      if (openDialog || generation !== view || context.pages().length !== tabs) return { changed: true };
-      const now = await fingerprint();
-      if (before === null || (now === null && generation === view && !openDialog)) return {};
-      if (now !== null && now !== before) return { changed: true };
-      if (Date.now() >= until) return { changed: false };
-    }
+    const { changed } = await changedBy(() => acting(action()), {
+      picture: pagePicture,
+      said: fingerprint,
+      sure: () => openDialog !== null || generation !== view || context.pages().length !== tabs,
+      within: CHANGES_WITHIN_MS,
+      every: CHANGES_POLL_MS,
+    });
+    return changed === undefined ? {} : { changed };
   }
+
+  // The page as it shows, without its caret; null when it does not draw in time (a busy page).
+  const pagePicture = () => Promise.race([page.screenshot({ timeout: SHOWN_WITHIN_MS }).catch(() => null), pause(SHOWN_WITHIN_MS).then(() => null)]);
 
   // The browser's tabs, once one the last action opened has had its time to show.
   async function openTabs() {

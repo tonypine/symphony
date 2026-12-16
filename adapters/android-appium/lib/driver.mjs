@@ -25,6 +25,7 @@ import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { keyPress } from "./keys.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { createNightMode } from "./night_mode.mjs";
+import { changedBy } from "./screen_change.mjs";
 import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, chosenItemXpathOf, describe, describeNative, flatten, frameOf, nodeAt, nodesAlike, parseSource, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
@@ -49,6 +50,8 @@ const SETTLED_WITHIN_MS = 5_000;
 // A page's read takes a fraction of a second; one of about 2,000 nodes, 1 to 2 s on an emulator.
 const SHOWN_WITHIN_MS = 3_000;
 const CHANGES_WITHIN_MS = 600;
+// The status bar at its tallest (a cut-out's), in layout px: its clock changes by itself.
+const STATUS_BAR_LAYOUT_PX = 56;
 // The most scroll gestures a reveal makes, how much of its area each one scrolls, and how long it
 // goes on making them: the call's budget, less the reads that check the element once it stops.
 const REVEAL_SWIPES = 20;
@@ -182,18 +185,18 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
   // What the app shows, or null when it does not say within SHOWN_WITHIN_MS (an app busy with what the action began).
   const shownNow = () => Promise.race([source().then(shownBy, () => null), pause(SHOWN_WITHIN_MS).then(() => null)]);
 
-  // An action, and whether the app showed something else within CHANGES_WITHIN_MS of it; nothing said
-  // when what it shows could not be read.
+  // An action, and whether the screen changed after it, where that is known (screen_change.mjs): a page
+  // source holds no drawn content, so the screen's picture is compared beside it.
   async function acted(action) {
-    const before = await shownNow();
-    await action();
-    for (const until = Date.now() + CHANGES_WITHIN_MS; ; await pause(SETTLE_MS)) {
-      const now = await shownNow();
-      if (before === null || now === null) return {};
-      if (now !== before) return { changed: true };
-      if (Date.now() >= until) return { changed: false };
-    }
+    const strip = STATUS_BAR_LAYOUT_PX * (await pixelDensity());
+    const { changed } = await changedBy(action, { picture: screenPicture, said: shownNow, within: CHANGES_WITHIN_MS, strip, every: SETTLE_MS });
+    return changed === undefined ? {} : { changed };
   }
+
+  const screenPicture = async () => {
+    const taken = running().then((live) => live.takeScreenshot()).then((picture) => Buffer.from(picture, "base64"));
+    return Promise.race([taken.catch(() => null), pause(SHOWN_WITHIN_MS).then(() => null)]);
+  };
 
   // Waits, after a view change, until two sources a moment apart show the app's windows alike.
   // UiAutomator2 does not wait for the app to be idle (waitForIdleTimeout 0, so a hung app still

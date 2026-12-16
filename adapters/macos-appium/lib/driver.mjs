@@ -39,6 +39,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { catalogOf, drawEntries, entryArguments, followArguments, listEntries, requestEntry, staysOpen } from "./catalog.mjs";
 import { awaitShown, clearRequest, writeRequest } from "./app_requests.mjs";
+import { changedBy } from "./screen_change.mjs";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { PROVISIONING_HINT } from "./host.mjs";
 import { LSREGISTER, installBuild } from "./install.mjs";
@@ -97,6 +98,8 @@ const SETTLED_WITHIN_MS = 5_000;
 // after its last change.
 const REPORTED_WITHIN_MS = 1_000;
 const SETTLE_POLL_MS = 50;
+// The menu bar at the most pixels it takes (a notched Mac's, at 2 a point): its clock changes by itself.
+const MENU_BAR_STRIP_PX = 76;
 // How long a drag rests over its target before it lets go, as a person does: the app shows where the
 // row would land and takes the drop there. The end-to-end tests' drag (HomeTests.swift) rests so.
 const DROP_HOLD_MS = 500;
@@ -470,6 +473,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
   }
 
   async function launch() {
+    await clearOpenRequest();
     await bounded(session().execute("macos: launchApp", { ...whichApp(), arguments: launchArguments(), environment: environment() }));
     await findPid();
     newView();
@@ -704,24 +708,36 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     }
   }
 
-  // An action, and whether the app's report was another within REPORTED_WITHIN_MS of it; nothing said
-  // for an app with no report.
+  // An action, and whether the screen changed after it, where that is known (screen_change.mjs). The whole
+  // screen is compared, since a menu, a sheet or an alert opens over the app's window or beside it.
   async function acted(action) {
-    const before = await reported();
-    await action();
-    if (before === null) return {};
-    for (const until = Date.now() + reportedWithinMs; ; await pause(SETTLE_POLL_MS)) {
-      const now = await reported();
-      if (now !== null && now !== before) return { changed: true };
-      if (Date.now() >= until) return { changed: false };
-    }
+    const startedAt = Date.now();
+    let spent = 0;
+    const { changed } = await changedBy(
+      async () => {
+        const begun = Date.now();
+        await action();
+        spent = Date.now() - begun;
+      },
+      { picture: screenPicture, said: reported, within: reportedWithinMs, strip: MENU_BAR_STRIP_PX },
+    );
+    stage(`changed ${changed ?? "not known"}: told in ${Date.now() - startedAt - spent} ms`);
+    return changed === undefined ? {} : { changed };
   }
+
+  // The screen as XCTest pictures it, which holds no mouse pointer; null when it does not come.
+  const screenPicture = () => bounded(running().takeScreenshot()).then((picture) => Buffer.from(picture, "base64"), () => null);
 
   // The single values of the report's state: what the app says of itself now. Nothing before its first report.
   async function reportedState() {
     if (!target?.qa_root?.element_report) return {};
     const state = await readReport().then((written) => written.state ?? {}, () => null);
     return state === null ? {} : { report: Object.fromEntries(Object.entries(state).filter(([, value]) => value === null || typeof value !== "object")) };
+  }
+
+  // A request asked of an earlier launch is nobody's: the app that starts finds none.
+  async function clearOpenRequest() {
+    if (qaRootFolder && target.qa_root.open_request) await clearRequest(join(qaRootFolder, target.qa_root.open_request));
   }
 
   async function openRequested(request) {
@@ -797,7 +813,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       const { appiumPort, wdaUrl } = await servers.get();
       stage(`start ${target.bundle_id}: requesting a Mac2 session`);
       qaRootFolder = await prepareQaRootFolder(target);
-      if (qaRootFolder && target.qa_root.open_request) await clearRequest(join(qaRootFolder, target.qa_root.open_request));
+      await clearOpenRequest();
       if (qaRootFolder) roots.push(await rootReading(qaRootFolder, target.qa_root.request_logs ?? []));
       let session;
       try {
