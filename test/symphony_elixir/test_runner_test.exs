@@ -509,6 +509,10 @@ defmodule SymphonyElixir.TestRunnerTest do
       # Its globs take every file the test writes.
       assert %{ran: ["test/a_test.exs", "test/app_test.exs"], failed_files: ["test/app_test.exs"], files_without_result: []} = run.(["test/a_test.exs"], output)
       assert %{failed_files: ["test/a_test.exs"]} = run.(["test/a_test.exs"], String.replace(output, "test/app_test.exs:3", "lib/app.ex:3"))
+
+      # A command given no test file (the related tests) is said to have run none.
+      opts = [host: :linux, workspace: ctx.workspace, command_runner: fn _command, _dir, _env, _timeout -> {:ok, {output, 1}} end]
+      assert {:ok, %{ran: [], failed_files: [], counts: %{failed: 1}}} = TestRunner.run(toolchain([]), :related, ["lib/app.ex"], opts)
     end
 
     test "unittest: by its one `Ran` line, unless it stops at the first failure", ctx do

@@ -656,9 +656,10 @@ defmodule SymphonyElixir.ChangedCoverageTest do
 
     test "when a test that failed last time still fails, no file ran whole" do
       none = %{file?: false, tests: []}
-      outputs = %{"failed-first" => {2, String.replace(failed_output([@foo_12]), "1 failures", "1 failure (3 excluded)")}}
+      output = String.replace(failed_output([@foo_12]), "1 failures", "1 failure (3 excluded)")
+      result = read(%{"failed-first" => {2, output}}, [], %{failed_tests: fn -> [@foo_12] end})
       # The tests this first run leaves out are neither skipped nor excluded.
-      assert %{failed: [@foo_12], reached: reached, counts: %{failed: 1, excluded: 0}} = read(outputs, [], %{failed_tests: fn -> [@foo_12] end})
+      assert %{failed: [@foo_12], reached: reached, counts: %{failed: 1, excluded: 0}} = result
       assert reached == %{@bar => none, @foo => none}
     end
 
