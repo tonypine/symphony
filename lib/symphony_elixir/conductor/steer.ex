@@ -30,7 +30,7 @@ defmodule SymphonyElixir.Conductor.Steer do
   require Logger
 
   alias SymphonyElixir.Conductor.Tree
-  alias SymphonyElixir.{Config, PromptSafety, RunKind, RunStore, TicketEvents}
+  alias SymphonyElixir.{Config, PromptBuilder, PromptSafety, RunKind, RunStore, TicketEvents}
   alias SymphonyElixir.RemoteRuns.Control
 
   @table :symphony_conductor_steer
@@ -169,7 +169,7 @@ defmodule SymphonyElixir.Conductor.Steer do
         how = if now?, do: "now", else: "next_turn"
         Enum.each(steers, &record(&1, run_id, %{how: how, at: DateTime.to_iso8601(DateTime.utc_now())}))
         section = guidance(steers)
-        if now?, do: section, else: section <> "\n\n" <> default.()
+        if now?, do: section, else: PromptBuilder.open_message(default.(), section <> "\n\n")
     end
   end
 
