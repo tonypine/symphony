@@ -136,12 +136,13 @@ update) exit 0 ;;
 exec)
   case "$*" in
   *"/dev/tcp/"*)
-    # A connect from the sandbox to a service's port: refused while $state/closed-<name> exists.
+    # A connect from the sandbox to a service's port: refused while $state/closed-<name> exists, or once
+    # when that says "once".
     name=""; previous=""
     for argument; do name="$previous"; previous="$argument"; done
     [ -f "$state/probe-restarting" ] && { rm -f "$state/probe-restarting"; echo "Error response from daemon: Container symphony-sbx is restarting, wait until the container is running" >&2; exit 1; }
     [ -f "$state/no-bash" ] && { echo 'OCI runtime exec failed: exec: "bash": executable file not found in $PATH' >&2; exit 127; }
-    [ -f "$state/closed-$name" ] && { printf 'bash: connect: Connection refused\nbash: line 1: /dev/tcp/%s/%s: Connection refused\n' "$name" "$last" >&2; exit 1; }
+    [ -f "$state/closed-$name" ] && { [ "$(cat "$state/closed-$name")" = once ] && rm -f "$state/closed-$name"; printf 'bash: connect: Connection refused\nbash: line 1: /dev/tcp/%s/%s: Connection refused\n' "$name" "$last" >&2; exit 1; }
     exit 0 ;;
   *" setsid "*)
     # The adapter's script runs here in an environment like a container's, with a secret in it;
