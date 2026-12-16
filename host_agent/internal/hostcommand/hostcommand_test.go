@@ -459,6 +459,26 @@ func TestACommandEndsAtItsLimitWithItsAgentDead(t *testing.T) {
 	})
 }
 
+// The parent that keeps a command's limit killed alone (out of memory): nothing would end the command any
+// more, so the agent does.
+func TestACommandWhoseParentIsKilledEndsWithIt(t *testing.T) {
+	s := newSymphony(t)
+	held := s.open("ssh_1", nil)
+	file := filepath.Join(t.TempDir(), "parent")
+	text, pids := group(t)
+	start(t, newRunner(s), "ssh_1", "echo $PPID > "+file+"; "+text, 60)
+	running := pids()
+	data, _ := os.ReadFile(file)
+	parent, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err := syscall.Kill(parent, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if got := ending(t, held); got.ExitStatus != 137 || !strings.Contains(got.Cause, "the process that keeps its time limit was killed") {
+		t.Fatalf("end = %+v", got)
+	}
+	gone(t, running)
+}
+
 func waitFor(t *testing.T, check func() bool) {
 	t.Helper()
 	for range 500 {

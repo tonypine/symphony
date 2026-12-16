@@ -154,11 +154,20 @@ func (c *carrier) sendInput(ctx context.Context, stdin io.Reader) error {
 		}{offset, buffer[:n], readErr != nil}
 		err := c.persist(ctx, http.MethodPost, "input", body, nil)
 		var answer *refused
+		// No answer, or one that is not Symphony's (a proxy's): writeOutput ends the command's carrying
+		// when Symphony stays away, and the input goes on when it is back.
+		for err != nil && (!errors.As(err, &answer) || answer.code == "") {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(c.session.GiveUpAfter / 4):
+			}
+			answer = nil
+			err = c.persist(ctx, http.MethodPost, "input", body, nil)
+		}
 		switch {
 		case err == nil:
-		case ctx.Err() != nil:
-			return nil
-		case !errors.As(err, &answer) || answer.code == "ended" || answer.code == "not_found":
+		case answer.code == "ended" || answer.code == "not_found":
 			return nil
 		default:
 			return err

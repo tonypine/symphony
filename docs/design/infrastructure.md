@@ -330,7 +330,7 @@ scope of its own, beside the agent's service and described in the journal by its
 background outlives the agent's restarts (not the host's: what must survive that is a container or a unit). An agent that died with a
 command running ends it when it starts; should it never start, the command's own parent on the host
 (`symphony-agent bound-host-command`) kills the group 10 s past the limit, and leaves alone what a command that ended left
-running. A command Symphony can't start is refused and its session ended on the ledger, as one that did not run. An update of the agent waits for the
+running. Killed itself, as when the host runs out of memory, it takes the command with it: the agent ends the group. A command Symphony can't start is refused and its session ended on the ledger, as one that did not run. An update of the agent waits for the
 commands going. The ledger holds who, when, the command's text, its exit status and why it was ended, and nothing of its input or
 output: a secret goes in on standard input, never in the command. There is no shell: asking for one is refused, as is an agent from before this.
 

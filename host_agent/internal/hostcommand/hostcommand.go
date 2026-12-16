@@ -242,6 +242,11 @@ func (r *Runner) carry(ctx context.Context, link *link, asked request) end {
 	var exit error
 	go func() {
 		exit = command.Wait()
+		if endedBySignal(exit) {
+			// Its parent (Bound) was killed, not the command, which the parent would say as a status: nothing
+			// else ends it now.
+			signalGroup(command, true)
+		}
 		close(ended)
 		for _, pipe := range []*os.File{streams.stdout, streams.stderr} {
 			_ = pipe.SetReadDeadline(time.Now().Add(orDefault(r.DrainFor, 2*time.Second)))
@@ -262,6 +267,9 @@ func (r *Runner) carry(ctx context.Context, link *link, asked request) end {
 		case <-sent:
 			if limited != nil {
 				return *limited
+			}
+			if endedBySignal(exit) {
+				return end{exitStatus(exit), "The command was ended: the process that keeps its time limit was killed, as when the host runs out of memory."}
 			}
 			return end{status: exitStatus(exit)}
 		case <-overLimit:

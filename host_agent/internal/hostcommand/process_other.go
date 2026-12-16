@@ -14,6 +14,8 @@ func inItsOwnGroup(*exec.Cmd) {}
 
 func signalGroup(command *exec.Cmd, _ bool) { _ = command.Process.Kill() }
 
+func endedBySignal(error) bool { return false }
+
 func exitStatus(error) int { return StatusLost }
 
 // Bound runs no command here.
