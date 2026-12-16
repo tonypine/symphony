@@ -44,6 +44,9 @@ const SETTLED_WITHIN_MS = 5_000;
 // The most scroll gestures a reveal makes, how much of its area each one scrolls, and how long it
 // goes on making them: the call's budget, less the reads that check the element once it stops.
 const REVEAL_SWIPES = 20;
+// A revealed element the area still cuts is brought in whole by short swipes, this many at most.
+const WHOLE_SWIPES = 5;
+const WHOLE_PERCENT = 0.2;
 const REVEAL_PERCENT = 0.75;
 const REVEAL_WITHIN_MS = CALL_BUDGET_MS - 5_000;
 // How long the element has to show once the area answers it can scroll no more: a slow device
@@ -456,8 +459,9 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
   async function revealElement(handle) {
     const elementId = await elementIdOf(handle);
     const attributes = await nativeAttributes(elementId);
-    if (String(attributes.displayed) === "true") return;
+    const shows = String(attributes.displayed) === "true";
     const areaId = await scrollAreaOf(elementId);
+    if (shows) return areaId ? showWhole(elementId, areaId) : undefined;
     if (!areaId) throw new AdapterError("not_found", `${handle} is not in a scroll area and does not show (the page source: ${await keptSource()})`);
     const direction = directionToward(await rectOf(elementId), await rectOf(areaId));
     const session = await running();
@@ -470,6 +474,19 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     const after = await nativeElement(elementId).catch(() => null);
     const stillItself = after && ["role", "test_id", "name"].every((field) => after[field] === before[field]);
     if (!stillItself || !after.states.includes("visible")) throw new AdapterError("not_found", `${handle} did not show after scrolling its scroll area ${direction}`);
+    await showWhole(elementId, areaId);
+  }
+
+  // An element shows from its first pixel inside the area: one whose far edge is the area's is cut
+  // there, and the area scrolls on until it is in whole, the area ends, or it is taller than the area.
+  async function showWhole(elementId, areaId) {
+    for (let swipe = 0; swipe < WHOLE_SWIPES; swipe += 1) {
+      const [rect, area] = [await rectOf(elementId), await rectOf(areaId)];
+      const above = rect.y <= area.y;
+      const below = rect.y + rect.height >= area.y + area.height;
+      if (above === below) return;
+      if ((await execute("mobile: scrollGesture", { elementId: areaId, direction: below ? "down" : "up", percent: WHOLE_PERCENT, speed: SWIPE_SPEED })) === false) return;
+    }
   }
 
   // `am start` reads its arguments as a shell does: one with a space or a quote is single-quoted.

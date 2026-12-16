@@ -2101,7 +2101,10 @@ sandbox's socket. The agent drives the app through the `ui_*` tools (`ui_start_a
 `settings` the product's `ui.launch_settings` allows, `ui_look`, `ui_find`, `ui_click`, `ui_type`,
 `ui_resize`, `ui_appearance`, `ui_menu_bar`, `ui_write_workspace_file`, `ui_install`, `ui_relaunch`,
 `ui_update_feed` and the others), and the gallery's entries through `ui_catalog_list` and
-`ui_catalog_draw` when the product declares a `catalog`. A tool the adapter does not offer answers
+`ui_catalog_draw` when the product declares a `catalog`. An entry is opened (`ui_open` with its
+`component` and `state`) in the `window` and `appearance` the call names, and drawn at the `width` and
+`appearance` it names, a size by the name the app declares or in px: none has a default, and a call
+without one is refused with what there is to choose from. A tool the adapter does not offer answers
 `gap`, reported with the pass and never a finding.
 
 Every size, frame and distance the tools take or answer is in px, the unit the app is laid out in (a
@@ -3958,14 +3961,14 @@ product's catalog, on the change and on its base. The agent steps' prompts are t
   that drives the app (a walk, a recheck, the design check) gets a launch of its own, below;
 - `symphony:qa_gallery`: the Component Gallery pictures the change changed. The gallery of the
   change's app and the gallery of its base's app (the merge-base of the head with the base branch,
-  built and stored by Symphony as any head is) each draw every entry in one run
-  (`SymphonyGallery --shot-all`), at the QA target's appearance (every one the app
-  declares when no check names one) and, for a screen, its window's width, and the pictures are paired
+  built and stored by Symphony as any head is) each draw every entry and state (`ui_catalog_draw`),
+  each named its width, the QA target's, and its appearance, the QA target's (every one the app
+  declares when no check names one), and the pictures are paired
   by file name and compared by their decoded pixels: a picture that differs, or that only the change has, is judged; one only the base has is listed as removed
   and not judged. The pictures to judge are copied into `qa-evidence/`, put on the ticket's history
   as one `evidence` event, and named in the design check's prompt, which calls `qa_gallery` for
-  none of them. A step that could not draw or compare (no build of the base, a base gallery from
-  before `--shot-all`, a gallery that failed) fails with its reason and never hands the design check
+  none of them. A step that could not draw or compare (no width to name, no build of the base, a base gallery
+  that does not take the arguments, a gallery that failed) fails with its reason and never hands the design check
   every entry. It is skipped when the plan found nothing on screen to judge. When no picture changed
   and the plan names none of the app's screens (`screens`), the design check is skipped, saying so,
   and no session starts for it;

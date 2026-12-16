@@ -109,12 +109,13 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
 
   defp catalog_lines([%Product.Catalog{kind: kind, product: product}]) do
     drawn_by = if is_binary(product), do: ", drawn by #{product}", else: ""
-    "  - Catalog: a #{kind}#{drawn_by}. List its components and states with `ui_catalog_list`; open one with `ui_open` `{component, state}`.\n"
+
+    "  - Catalog: a #{kind}#{drawn_by}. List its components and states with `ui_catalog_list`; open one with `ui_open` `{component, state, window, appearance}`, or have one drawn with `ui_catalog_draw` `{component, state, width, appearance}`: none has a default.\n"
   end
 
   defp catalog_lines(catalogs) do
     "  - Catalogs: " <>
       Enum.map_join(catalogs, ", ", &"a #{&1.kind} drawn by #{&1.product}") <>
-      ". Name the one to use (`catalog`) in `ui_catalog_list`, `ui_catalog_draw` and `ui_open` `{component, state}`.\n"
+      ". Name the one to use (`catalog`) in `ui_catalog_list`, `ui_catalog_draw` and `ui_open` `{component, state, window, appearance}`.\n"
   end
 end

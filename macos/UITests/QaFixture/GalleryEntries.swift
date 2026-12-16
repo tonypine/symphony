@@ -2,13 +2,14 @@ import AppKit
 
 // The fixture as a component gallery, the contract a Symphony gallery keeps (SymphonyGallery's
 // GalleryLaunch): `--entries` prints the entries as JSON and exits; `--open <component> --variation
-// <state>` opens one entry, which the conformance pad names; `--shot <component> --variation <state>
+// <state> --appearance light|dark` opens one entry, which the conformance pad names, in that appearance; `--shot <component> --variation <state>
 // [--width <points>] [--appearance light|dark] --out <folder>` draws one entry with no window into
 // <folder>/<component>-<state>-<appearance>.png and exits, failing on an entry it does not have.
 enum GalleryEntries {
     struct Opened {
         let component: String
         let state: String
+        let appearance: NSAppearance?
     }
 
     static let entries: [[String: Any]] = [
@@ -68,6 +69,9 @@ enum GalleryEntries {
             return arguments[index + 1]
         }
         guard let component = value(after: "--open") else { return nil }
-        return Opened(component: component, state: value(after: "--variation") ?? "default")
+        return Opened(
+            component: component, state: value(after: "--variation") ?? "default",
+            appearance: value(after: "--appearance").flatMap { NSAppearance(named: $0 == "dark" ? .darkAqua : .aqua) }
+        )
     }
 }

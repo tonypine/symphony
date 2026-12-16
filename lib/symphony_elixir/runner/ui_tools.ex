@@ -113,6 +113,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   @wait_default_ms 10_000
   @wait_max_ms 60_000
   @wait_poll_ms 250
+  @appearances ~w(light dark)
   # How long a started app has to show the window it is sized by.
   @window_wait_ms 15_000
   @log_lines 200
@@ -395,6 +396,10 @@ defmodule SymphonyElixir.Runner.UiTools do
     end)
   end
 
+  defp run("ui_open", arguments, state) when (is_map_key(arguments, "route") or is_map_key(arguments, "back")) and (is_map_key(arguments, "window") or is_map_key(arguments, "appearance")) do
+    {{:error, "invalid_params", "ui_open takes `window` and `appearance` for a catalog entry alone: a route or `back` keeps the ones the app is open in. Nothing was opened."}, state}
+  end
+
   defp run("ui_open", %{"route" => route}, state) when is_binary(route) do
     case state.sessions[state.primary] do
       nil -> no_session(state)
@@ -405,7 +410,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_open", %{"component" => component, "state" => entry_state} = arguments, state) when is_binary(component) and is_binary(entry_state) do
     case state.sessions[state.primary] do
       nil -> no_session(state)
-      primary -> open_catalog(state, primary, Map.get(arguments, "catalog"), %{"component" => component, "state" => entry_state})
+      primary -> open_catalog(state, primary, arguments)
     end
   end
 
@@ -444,7 +449,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run("ui_catalog_draw", arguments, state) do
     case state.sessions[state.primary] do
       nil -> no_session(state)
-      primary -> on_catalog(state, primary, {"ui_catalog_draw", Map.get(arguments, "catalog")}, "catalog_draw", Map.delete(arguments, "catalog"))
+      primary -> draw_entry(state, primary, arguments)
     end
   end
 
@@ -952,9 +957,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp start_app(state, %{product: product} = entry, catalog, app_path, {picks, launch, window}) do
     target = state |> target(product, catalog) |> put_present("app_path", app_path) |> with_launch(state, launch)
     state = %{state | launched: Map.put(state.launched, product.name, picks)}
-    size = with {width, height} <- window, do: %{"width" => width, "height" => height}
-    state |> request(entry, "start", put_present(%{"target" => target}, "window", size)) |> continue_with(entry)
+    state |> request(entry, "start", put_present(%{"target" => target}, "window", window_params(window))) |> continue_with(entry)
   end
+
+  defp window_params(nil), do: nil
+  defp window_params({width, height}), do: %{"width" => width, "height" => height}
 
   defp drop_ended_session(state, product) do
     case state.sessions[product.name] do
@@ -1231,32 +1238,84 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp open_catalog(state, primary, named, entry_params) do
+  # An entry is opened in the window's size and the appearance its call names, as the app is: the sizes
+  # by name are the ones the app it draws declares. Neither has a default, so a call without is refused
+  # before anything opens.
+  defp open_catalog(state, primary, arguments) do
     product = primary.product
 
-    case choose_catalog(product, named) do
-      :none ->
-        add_gap(state, %{"gap" => "ui_open.catalog", "adapter" => primary.adapter, "reason" => "#{product.name} declares no catalog"})
+    case {choose_catalog(product, arguments["catalog"]), opening_window(product, arguments), unnamed_appearance(arguments)} do
+      {{:ok, catalog}, {:ok, size}, nil} ->
+        entry_params = arguments |> Map.take(~w(component state appearance)) |> put_present("window", window_params(size))
+        open_catalog_entry(state, primary, catalog, {entry_params, size})
 
-      {:error, code, detail} ->
-        {{:error, code, detail}, state}
+      {{:ok, _catalog}, window, appearance} ->
+        problems = for({:error, problem} <- [window], do: problem) ++ List.wrap(appearance)
+        {{:error, "invalid_params", refused_entry("ui_open", product, arguments, problems)}, state}
 
-      {:ok, %{product: catalog_name}} when catalog_name in [nil, product.name] ->
-        on_session(%{state | current: product.name}, primary, "ui_open", ["ui_open.catalog"], &open_entry_at_size(&2, &1, entry_params))
-
-      {:ok, %{product: catalog_name} = catalog} ->
-        open_catalog_product(state, primary, catalog_name, catalog, entry_params)
+      {not_chosen, _window, _appearance} ->
+        catalog_not_chosen(state, primary, "ui_open.catalog", not_chosen)
     end
   end
 
-  # An app may start again to show an entry of its catalog.
-  defp open_entry_at_size(state, entry, entry_params), do: state |> request(entry, "open", entry_params) |> sized_again(entry)
+  # An entry drawn with no window: the width and the appearance are the call's, as an opened one's.
+  defp draw_entry(state, primary, arguments) do
+    product = primary.product
 
-  defp open_catalog_product(state, primary, catalog_name, catalog, entry_params) do
+    case {choose_catalog(product, arguments["catalog"]), WindowSizes.resolve_width(product, arguments["width"]), unnamed_appearance(arguments)} do
+      {{:ok, _catalog}, {:ok, width}, nil} ->
+        params = arguments |> Map.delete("catalog") |> Map.put("width", width)
+        on_catalog(state, primary, {"ui_catalog_draw", arguments["catalog"]}, "catalog_draw", params)
+
+      {{:ok, _catalog}, width, appearance} ->
+        problems = for({:error, problem} <- [width], do: problem) ++ List.wrap(appearance)
+        {{:error, "invalid_params", refused_entry("ui_catalog_draw", product, arguments, problems)}, state}
+
+      {not_chosen, _width, _appearance} ->
+        catalog_not_chosen(state, primary, "ui_catalog_draw", not_chosen)
+    end
+  end
+
+  defp unnamed_appearance(%{"appearance" => appearance}) when appearance in @appearances, do: nil
+  defp unnamed_appearance(%{"appearance" => other}), do: "`appearance` is #{Jason.encode!(other)}, not `light` or `dark`."
+  defp unnamed_appearance(_arguments), do: "`appearance` is missing: `light` or `dark`, and there is no default."
+
+  # The call as it was made, with the size and the appearance a catalog entry needs.
+  defp refused_entry(tool, product, arguments, problems) do
+    size =
+      cond do
+        tool == "ui_catalog_draw" -> {"width", WindowSizes.example_width(product)}
+        WindowSizes.window?(product) -> {"window", WindowSizes.example(product)}
+        true -> nil
+      end
+
+    example = arguments |> Map.drop(~w(window width)) |> Map.put("appearance", "light")
+    example = if size, do: Map.put(example, elem(size, 0), elem(size, 1)), else: example
+    sizes = if size, do: [WindowSizes.choices(product)], else: []
+    nothing = if tool == "ui_open", do: "Nothing was opened.", else: "Nothing was drawn."
+    Enum.join(problems ++ [nothing] ++ sizes ++ ["For example #{tool} #{Jason.encode!(example)}."], " ")
+  end
+
+  defp catalog_not_chosen(state, primary, tool, :none), do: add_gap(state, %{"gap" => tool, "adapter" => primary.adapter, "reason" => "#{primary.product.name} declares no catalog"})
+  defp catalog_not_chosen(state, _primary, _tool, {:error, code, detail}), do: {{:error, code, detail}, state}
+
+  defp open_catalog_entry(%{} = state, %{product: %{name: name}} = primary, %{product: catalog_name}, opened) when catalog_name in [nil, name],
+    do: on_session(%{state | current: name}, primary, "ui_open", ["ui_open.catalog"], &open_entry_at_size(&2, &1, opened))
+
+  defp open_catalog_entry(state, primary, %{product: catalog_name} = catalog, opened), do: open_catalog_product(state, primary, catalog_name, catalog, opened)
+
+  defp open_entry_at_size(state, entry, {entry_params, size}) do
+    case request(state, entry, "open", entry_params) do
+      {{:ok, opened}, state} -> open_at(state, entry, opened, size)
+      failed -> failed
+    end
+  end
+
+  defp open_catalog_product(state, primary, catalog_name, catalog, opened) do
     with {:ok, catalog_product} <- find_product(state, catalog_name),
          :ok <- same_host(state, primary.product, catalog_product),
          {:ok, entry, _started, state} <- start_session(state, catalog_product, catalog) do
-      on_session(%{state | current: catalog_name}, entry, "ui_open", ["ui_open.catalog"], &open_entry_at_size(&2, &1, entry_params))
+      on_session(%{state | current: catalog_name}, entry, "ui_open", ["ui_open.catalog"], &open_entry_at_size(&2, &1, opened))
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
       {:halt, body, state} -> {body, state}
@@ -1633,6 +1692,12 @@ defmodule SymphonyElixir.Runner.UiTools do
     "properties" => %{"x" => %{"type" => "number"}, "y" => %{"type" => "number"}, "width" => %{"type" => "number"}, "height" => %{"type" => "number"}},
     "required" => ["x", "y", "width", "height"]
   }
+  @window_argument %{
+    "anyOf" => [
+      %{"type" => "string"},
+      %{"type" => "object", "required" => ["width", "height"], "properties" => %{"width" => %{"type" => "integer"}, "height" => %{"type" => "integer"}}}
+    ]
+  }
   @role %{"type" => "string", "enum" => ~w(button link textbox checkbox switch menu menuitem list listitem row cell tab dialog image heading text group window other)}
   @element_state %{"type" => "string", "enum" => @element_states}
   @locator %{
@@ -1658,10 +1723,7 @@ defmodule SymphonyElixir.Runner.UiTools do
             "description" =>
               "The window's size: the name of one the product declares (ui.window_sizes, as the pass's prompt lists them), or {width, height} in px. " <>
                 "Required for a macOS or web app; a phone or a server has no window of its own to size, and takes none.",
-            "anyOf" => [
-              %{"type" => "string"},
-              %{"type" => "object", "required" => ["width", "height"], "properties" => %{"width" => %{"type" => "integer"}, "height" => %{"type" => "integer"}}}
-            ]
+            "anyOf" => @window_argument["anyOf"]
           },
           "settings" => %{
             "type" => "object",
@@ -1678,11 +1740,18 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_open",
-        "Open a route, URL, deep link or screen on the primary target, or a catalog entry {component, state} (on the catalog's product, which becomes current until a route is opened), or go back to the previous page in the current tab's history (back: true).",
+        "Open a route, URL, deep link or screen on the primary target, or a catalog entry {component, state, window, appearance} (on the catalog's product, which becomes current until a route is opened), or go back to the previous page in the current tab's history (back: true).",
         %{
           "route" => %{"type" => "string"},
           "component" => %{"type" => "string"},
           "state" => %{"type" => "string"},
+          "window" =>
+            Map.put(
+              @window_argument,
+              "description",
+              "A catalog entry's window, required with component and state on a macOS or web app: the name of a size the product declares, or {width, height} in px. There is no default."
+            ),
+          "appearance" => %{"type" => "string", "enum" => @appearances, "description" => "The appearance a catalog entry opens in, required with component and state. There is no default."},
           "catalog" => @catalog_argument,
           "back" => %{"type" => "boolean", "enum" => [true]}
         }
@@ -1797,15 +1866,18 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_catalog_draw",
-        "Draw one catalog entry with no window, at a width (in px) and appearance, into pictures: paths relative to the evidence directory.",
+        "Draw one catalog entry with no window, at a width and in an appearance, both required (there is no default), into pictures: paths relative to the evidence directory.",
         %{
           "component" => %{"type" => "string"},
           "state" => %{"type" => "string"},
           "catalog" => @catalog_argument,
-          "width" => %{"type" => "integer", "minimum" => 100, "maximum" => @max_side},
-          "appearance" => %{"type" => "string", "enum" => ["light", "dark"]}
+          "width" => %{
+            "description" => "The window's width a screen is drawn for: the name of a size the product declares, or px.",
+            "anyOf" => [%{"type" => "string"}, %{"type" => "integer", "minimum" => 100, "maximum" => @max_side}]
+          },
+          "appearance" => %{"type" => "string", "enum" => @appearances}
         },
-        ["component", "state"]
+        ["component", "state", "width", "appearance"]
       )
 
   defp tool_spec("ui_requests"),

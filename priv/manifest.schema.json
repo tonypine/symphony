@@ -835,14 +835,14 @@
           "items": {
             "type": "string"
           },
-          "description": "gallery: the launch arguments that open one component in one state, with {component} and {state}."
+          "description": "gallery: the launch arguments that open one component in one state, with {component}, {state}, {width} and {height} (the window's, in px) and {appearance} (light or dark). {appearance} is required to open an entry: QA always names one."
         },
         "draw_args": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "description": "gallery: the arguments its program draws one component in one state with, with no window, into a folder of pictures: {component}, {state}, {width}, {appearance} and {out} (the folder). An argument whose value is not given is left out with the flag before it."
+          "description": "gallery: the arguments its program draws one component in one state with, with no window, into a folder of pictures: {component}, {state}, {width}, {appearance} and {out} (the folder). {width} and {appearance} are required to draw an entry: QA always names both."
         }
       }
     },

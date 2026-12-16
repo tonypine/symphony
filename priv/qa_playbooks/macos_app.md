@@ -646,14 +646,16 @@ its appearance or window size:
      not do this: Symphony draws the gallery of the change and of its base, and its design check
      judges only the pictures that changed.)
   2. Call `ui_catalog_draw` with an entry's `component` and one `state` at a time, at each `width`
-     and `appearance` the change can show in, and read the pictures.
+     and `appearance` the change can show in, and read the pictures. Both are required, the width as
+     a size the app declares, by name, or in px.
   3. Judge each picture as a designer would, by sight: the content is centred in its shape, with
      the same space above and below and on both sides; a glyph and its label sit on one line with
      an even gap; nothing is clipped, cramped or cut by an ellipsis it has room for; the kinds and
      states can be told apart; text keeps its contrast; a screen's columns hold together at both
      widths.
   4. For what a picture cannot show (hover, focus with Tab, a press), open the entry live with
-     `ui_open` (`component` and `state`) and drive it with `ui_hover`, `ui_key`, `ui_click` and
+     `ui_open` (`component`, `state`, and the `window` and `appearance` to open it in, both
+     required) and drive it with `ui_hover`, `ui_key`, `ui_click` and
      `ui_look` like the app.
   A fault is a finding even when every structural check passes: report it as a
   `Design check: <entry>` step, with the state's name and what is wrong in plain words ("the

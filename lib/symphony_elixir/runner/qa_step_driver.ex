@@ -103,7 +103,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     state = Agent.get(driver, & &1)
     width = with {width, _height} <- state.target, do: width
 
-    with {:ok, base} <- merge_base(state),
+    with :ok <- drawable(width),
+         {:ok, base} <- merge_base(state),
          {:ok, head} <- head_pictures(driver, state, width),
          {:ok, base_drawn} <- base_pictures(state, base, width) do
       compared = compare(head, base_drawn)
@@ -284,16 +285,19 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp states(%{"states" => [_ | _] = states}), do: Enum.filter(states, &is_binary/1)
   defp states(_entry), do: ["default"]
 
+  # No width is ever picked for the pictures: it is the QA target's, named by a check or the app's `minimum`.
+  defp drawable(nil), do: gallery_failed("no check of the plan names a window size and the app declares no `minimum`, so there is no width to draw its entries at")
+  defp drawable(_width), do: :ok
+
   # Every entry and state drawn in each appearance, by a file name that pairs the change's picture
   # with its base's: `<component>-<state>-<n>.png`, `n` counting the pictures one draw made, with
   # the appearance before `n` when there are several.
   defp draw_all(sessions, entries, width, appearances) do
     directory = UiSessions.evidence_directory(sessions)
-    shown = if appearances == [], do: [nil], else: appearances
-    draws = for entry <- entries, entry_state <- entry.states, appearance <- shown, do: {entry.component, entry_state, appearance}
+    draws = for entry <- entries, entry_state <- entry.states, appearance <- appearances, do: {entry.component, entry_state, appearance}
 
     Enum.reduce_while(draws, {:ok, %{}}, fn {component, entry_state, appearance}, {:ok, drawn} ->
-      named = if length(shown) > 1, do: {component, "#{entry_state}-#{appearance}"}, else: {component, entry_state}
+      named = if length(appearances) > 1, do: {component, "#{entry_state}-#{appearance}"}, else: {component, entry_state}
 
       case draw(sessions, {component, entry_state}, width, appearance) do
         {:ok, pictures} -> {:cont, {:ok, Map.merge(drawn, named_pictures(directory, named, pictures))}}
@@ -303,7 +307,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   end
 
   defp draw(sessions, {component, entry_state}, width, appearance) do
-    arguments = %{"component" => component, "state" => entry_state, "width" => width, "appearance" => appearance} |> Map.reject(fn {_name, value} -> value == nil end)
+    arguments = %{"component" => component, "state" => entry_state, "width" => width, "appearance" => appearance}
 
     with {:ok, drawn} <- answer(UiSessions.call_tool_unkept(sessions, "ui_catalog_draw", arguments)) do
       {:ok, List.wrap(drawn["pictures"])}

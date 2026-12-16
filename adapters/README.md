@@ -59,8 +59,10 @@ to `registry.yml`.
   `relaunch {follow_update}` waits for the update helper's relaunch, checks the app it names is the
   product's, and starts and drives it.
 - `target.catalog`: the catalog the product draws (`kind`, `launch_arguments` with `{component}` and
-  `{state}` for the adapter to fill, `draw_arguments` with `{component}`, `{state}`, `{width}`,
-  `{appearance}` and `{out}`), for `open {component, state}`, `catalog_list` and `catalog_draw`. On
+  `{state}`, `{width}`, `{height}` and `{appearance}` for the adapter to fill, `draw_arguments` with `{component}`, `{state}`, `{width}`,
+  `{appearance}` and `{out}`), for `open {component, state, window, appearance}`, `catalog_list` and
+  `catalog_draw`. An entry's size and appearance are always the call's: arguments that take no
+  `{appearance}` (or, to draw, no `{width}`) are refused, so a gallery never picks its own. On
   the catalog's own product when it names one (`catalog.product`).
 - Every call is bounded by Symphony, at 30 s. The adapter answers each one, once, in order. A call
   that loops (an edge scroll, a reveal, a wait for a menu) starts no native call once
@@ -147,7 +149,7 @@ driver's XCUITest cases are conformance cases too, one each (`test/support/ui_ad
 
 `macos-appium`'s fixture is QaFixture's conformance pad (`macos/UITests/QaFixture/ConformancePad.swift`,
 `qa-fixture://home` and `qa-fixture://other`; a gallery with `--entries`, `--open <component>
---variation <state>` and `--shot`; its element report and API requests under the QA root its
+--variation <state> --appearance <light|dark>` and `--shot`; its element report and API requests under the QA root its
 target's `qa_root` names; its own updater,
 `FixtureUpdater.swift`), with its window pads, built, copied to `/tmp/symphony-qa-fixture` as the
 build `ui_install` installs, its release pair made by `test/ui_adapters/fixtures/macos/release-pair.sh`, and registered with Launch Services on a Mac

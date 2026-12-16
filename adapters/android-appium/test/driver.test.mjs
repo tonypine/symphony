@@ -391,7 +391,7 @@ test("a reveal scrolls up to a row above the view, and an area with no resource-
   await driver.start({ target });
   const [first] = (await driver.find({ name: "Item 30 & more" })).elements;
   world.executed = [];
-  world.answers["mobile: scrollGesture"] = () => ((world.source = world.source.replace('bounds="[42,400][1038,365]" displayed="false"', 'bounds="[42,400][1038,526]" displayed="true"')), true);
+  world.answers["mobile: scrollGesture"] = () => ((world.source = world.source.replace('bounds="[42,400][1038,365]" displayed="false"', 'bounds="[42,410][1038,536]" displayed="true"')), true);
   await driver.scroll({ reveal: first.handle });
   assert.deepEqual(gesturesOf(world), [["mobile: scrollGesture", { elementId: `id:${ITEMS}`, direction: "up", percent: 0.75 }]]);
 });
@@ -420,6 +420,23 @@ test("a reveal whose area reaches its end before the row shows waits for the row
   };
   await driver.scroll({ reveal: last.handle });
   assert.equal(gesturesOf(world).length, 1, "one gesture reached the end; the row showed after it");
+});
+
+test("a row that shows by a sliver at the list's end is brought in whole", async () => {
+  const { driver, world } = await fixture();
+  world.source = SOURCE.replace('bounds="[0,0][0,0]" displayed="false"', HIDDEN_BELOW);
+  await driver.start({ target });
+  const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
+  world.executed = [];
+  const steps = [HIDDEN_BELOW, 'bounds="[42,1010][1038,1030]" displayed="true"', 'bounds="[42,904][1038,1030]" displayed="true"', 'bounds="[42,890][1038,1016]" displayed="true"'];
+  world.answers["mobile: scrollGesture"] = () => {
+    world.source = world.source.replace(steps[0], steps[1]);
+    steps.shift();
+    return true;
+  };
+  await driver.scroll({ reveal: last.handle });
+  assert.deepEqual(gesturesOf(world).map(([, { direction, percent }]) => [direction, percent]), [["down", 0.75], ["down", 0.2], ["down", 0.2]]);
+  assert.equal((await driver.read({ handle: last.handle })).element.frame.height, 126);
 });
 
 test("a reveal that never shows the element makes at most 20 gestures: not_found, not a wait", async () => {

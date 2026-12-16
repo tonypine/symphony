@@ -18,7 +18,9 @@
             "--open",
             "{component}",
             "--variation",
-            "{state}"
+            "{state}",
+            "--appearance",
+            "{appearance}"
           ],
           "draw_arguments": [
             "--shot",

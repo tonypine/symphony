@@ -2512,7 +2512,7 @@ blocked attempt. The QA report lists the gaps under `### Gaps (not failures)`. T
 ends with the products it drives: each product with an app environment, the UI adapter that drives
 it (its `ui.adapter`, else its platform's default), the tools that adapter declares `limited` or
 `unsupported` in its `capabilities.json` with the limit or reason, and its catalog, if any, listed
-with `ui_catalog_list` and opened with `ui_open` `{component, state}`.
+with `ui_catalog_list` and opened with `ui_open` `{component, state, window, appearance}`.
 
 The epic review's pass goes to a host the same way (`QaPass.review_epic/3`): at the head of the base branch, which Symphony's clone keeps, with the
 epic review's prompt in its host form. That form names the run's sandbox checkout, not a worktree,

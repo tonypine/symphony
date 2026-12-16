@@ -397,6 +397,12 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert QaStepDriver.launched_pids(running) == [], "the comparison leaves no app running"
     end
 
+    test "with no width to name, nothing is drawn and the step says why", ctx do
+      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(driver(ctx, %{}, target: nil, left_to_app: [:window]))
+      assert detail =~ "no check of the plan names a window size and the app declares no `minimum`"
+      assert calls() == []
+    end
+
     test "an app that does not start fails the comparison with its own words", ctx do
       command = fn "git", ["merge-base" | _], _dir -> {"abc\n", 0} end
       driver = driver(ctx, %{"ui_start_app" => {:error, "build_failed", "exit 65"}}, command: command)
@@ -434,6 +440,14 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       broken = driver(ctx, catalog, command: checks_out, open_base: broken_base)
       assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(broken)
       assert detail =~ "the base's catalog could not be drawn (app_not_started: exit 65)"
+
+      # A base whose gallery does not take the arguments: never "no change".
+      list = {:ok, %{"entries" => [%{"component" => "Button"}]}}
+      refusing = %{"ui_catalog_list" => list, "ui_catalog_draw" => {:error, "adapter_fault", "--width takes laptop or desktop"}}
+      older_base = fn _checkout -> FakeSessions.start(:base, refusing, ctx.root) end
+      older = driver(ctx, %{"ui_catalog_list" => list, "ui_catalog_draw" => {:ok, %{}}}, command: checks_out, open_base: older_base)
+      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(older)
+      assert detail =~ "the base's catalog could not be drawn (adapter_fault: --width takes laptop or desktop)"
     end
 
     test "a draw that fails stops the comparison; a draw with no pictures adds none", ctx do

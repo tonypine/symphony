@@ -172,7 +172,7 @@
         },
         "catalog": {
           "type": "object",
-          "description": "The catalog this app draws (the manifest's catalog). A gallery lists its entries when its program is run with --entries (JSON: entries[].id and entries[].variations), opens one when the app is launched with launch_arguments, {component} and {state} filled in, and draws one without a window when its program is run with draw_arguments, {component}, {state}, {width}, {appearance} and {out} (the folder its pictures go to) filled in; an argument whose value is not given is left out with the flag before it.",
+          "description": "The catalog this app draws (the manifest's catalog). A gallery lists its entries when its program is run with --entries (JSON: entries[].id and entries[].variations), opens one when the app is launched with launch_arguments, {component}, {state}, {width}, {height} and {appearance} filled in, and draws one without a window when its program is run with draw_arguments, {component}, {state}, {width}, {appearance} and {out} (the folder its pictures go to) filled in; an argument whose value is not given is left out with the flag before it.",
           "required": ["kind", "launch_arguments"],
           "additionalProperties": false,
           "properties": {
@@ -249,9 +249,14 @@
         },
         {
           "type": "object",
-          "required": ["component", "state"],
+          "required": ["component", "state", "appearance"],
           "additionalProperties": false,
-          "properties": { "component": { "type": "string", "minLength": 1 }, "state": { "type": "string", "minLength": 1 } }
+          "properties": {
+            "component": { "type": "string", "minLength": 1 },
+            "state": { "type": "string", "minLength": 1 },
+            "window": { "$ref": "#/definitions/resize_params", "description": "The size the entry's window opens at; left out on a phone, whose app has no window of its own." },
+            "appearance": { "enum": ["light", "dark"] }
+          }
         },
         {
           "type": "object",
@@ -519,12 +524,12 @@
     },
     "catalog_draw_params": {
       "type": "object",
-      "required": ["component", "state"],
+      "required": ["component", "state", "width", "appearance"],
       "additionalProperties": false,
       "properties": {
         "component": { "type": "string", "minLength": 1 },
         "state": { "type": "string", "minLength": 1 },
-        "width": { "type": "integer", "minimum": 100, "maximum": 16384, "description": "The width a screen is drawn at; left out, the catalog's own." },
+        "width": { "type": "integer", "minimum": 100, "maximum": 16384, "description": "The width of the window a screen is drawn for." },
         "appearance": { "enum": ["light", "dark"] }
       }
     },

@@ -39,7 +39,7 @@ defmodule SymphonyElixir.UiToolsExercise do
   `drag`, two elements of a list, the first dropped on the second's top edge, before it, and `dropped`, what the first's name then starts with, when it says its place; `menu`, an
   element with a context menu, an `item` of it, and the launch `settings` that show it when not the first ones; `field`, a text field, on the view `field_page` opens
   when clicked. `opens_at` is what the first start names as its `window` and the size that is, in px, `sizes` the
-  sizes a refusal must list, and `window` the size the rest runs at, nil for an app with no window of its own; `catalog` an entry; `builds` the build to install and
+  sizes a refusal must list, and `window` the size the rest runs at, nil for an app with no window of its own; `catalog` an entry, with the size it is opened at (`opens_at`) where the adapter opens catalogs; `builds` the build to install and
   its feed. Only for an app that has them: `update` (how a person
   takes an update it offers: the start of its status item's name, the `offer` in that item's menu, the
   `confirm` button, and the file that says the `versions` of both releases, under the workspace), `routes` (the home view first), `uploads` (a file input, a
@@ -59,7 +59,7 @@ defmodule SymphonyElixir.UiToolsExercise do
           required(:opens_at) => {String.t() | map(), {pos_integer(), pos_integer()}} | {nil, nil},
           required(:sizes) => String.t(),
           required(:window) => {pos_integer(), pos_integer()} | nil,
-          required(:catalog) => %{component: String.t(), state: String.t()},
+          required(:catalog) => %{required(:component) => String.t(), required(:state) => String.t(), optional(:opens_at) => {pos_integer(), pos_integer()}},
           required(:builds) => %{build: String.t(), feed: String.t()},
           optional(:dropped) => String.t(),
           optional(:update) => %{status_item: String.t(), offer: map(), confirm: map(), versions: Path.t()},
@@ -111,7 +111,8 @@ defmodule SymphonyElixir.UiToolsExercise do
       sizes: "`minimum` (1440x900 px)",
       # The whole 2560 by 1440 screen does not fit a window: the menu bar takes its top.
       window: {2400, 1350},
-      catalog: %{component: "button", state: "button-primary"},
+      # A size that is no screen's, so a gallery that fills its screen shows.
+      catalog: %{component: "button", state: "button-primary", opens_at: {1300, 850}},
       builds: %{build: "release pair", feed: "update feed"},
       update: %{
         status_item: "Symphony: ",
@@ -551,16 +552,33 @@ defmodule SymphonyElixir.UiToolsExercise do
     ]
   end
 
-  defp catalog(%{catalog: %{component: component, state: state}, window: window}) do
-    width = if window, do: %{"width" => elem(window, 0)}, else: %{}
+  defp catalog(%{catalog: %{component: component, state: state} = catalog, window: window}) do
+    entry = %{"component" => component, "state" => state}
+    size = catalog[:opens_at]
+    # A phone's app has no window to size.
+    opened = if window, do: %{"window" => size(size || window)}, else: %{}
+    open = fn appearance -> entry |> Map.merge(opened) |> Map.put("appearance", appearance) end
 
     [
       call("ui_catalog_list", %{}),
-      call("ui_catalog_draw", Map.merge(width, %{"component" => component, "state" => state, "appearance" => "dark"})),
-      call("ui_catalog_draw", %{"component" => "no-such-component", "state" => "none"}, {:refused, ["no-such-component"]}),
-      call("ui_catalog_draw", %{"component" => component}, {:refused, ["state"]}),
-      call("ui_open", %{"component" => component, "state" => state}, :answer, covers: "ui_open.catalog"),
-      call("ui_look", %{"target" => "window"}, :answer, covers: "ui_look.window")
+      catalog_refusals(entry, opened),
+      call("ui_catalog_draw", Map.merge(entry, %{"width" => 1300, "appearance" => "light"}), :answer, keep: :drawn_light),
+      call("ui_catalog_draw", Map.merge(entry, %{"width" => 1300, "appearance" => "dark"}), :answer, effect: size && {:darker_than, :drawn_light}),
+      call("ui_catalog_draw", %{"component" => "no-such-component", "state" => "none", "width" => 1300, "appearance" => "dark"}, {:refused, ["no-such-component"]}),
+      call("ui_open", open.("light"), :answer, covers: "ui_open.catalog", effect: {:opened, size}),
+      call("ui_look", %{"target" => "window"}, :answer, covers: "ui_look.window", keep: :entry_light, effect: {:picture_size, size}),
+      call("ui_open", open.("dark"), :answer, covers: "ui_open.catalog", effect: {:opened, size}),
+      call("ui_look", %{"target" => "window"}, :answer, covers: "ui_look.window", effect: {:picture_size, size}),
+      call("ui_look", %{"target" => "window"}, :answer, covers: "ui_look.window", effect: size && {:darker_than, :entry_light})
+    ]
+  end
+
+  defp catalog_refusals(entry, opened) do
+    [
+      call("ui_catalog_draw", Map.put(entry, "appearance", "dark"), {:refused, ["`width` is missing", "Nothing was drawn"]}),
+      call("ui_catalog_draw", Map.put(entry, "width", 1300), {:refused, ["`appearance` is missing", "Nothing was drawn"]}),
+      call("ui_open", Map.merge(entry, opened), {:refused, ["`appearance` is missing", "Nothing was opened", "For example ui_open"]}),
+      if(opened == %{}, do: [], else: call("ui_open", Map.put(entry, "appearance", "dark"), {:refused, ["`window` is missing", "Nothing was opened"]}))
     ]
   end
 

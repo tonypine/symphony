@@ -798,10 +798,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       return follow ? followUpdate(waitSeconds) : relaunchApp();
     },
 
-    async open({ location, component, state }) {
+    async open({ location, component, state, window, appearance }) {
       if (component !== undefined) {
-        catalogOf(target);
-        catalogEntry = { component, state };
+        const entry = { component, state, window, appearance };
+        // Arguments the catalog cannot take are refused with the app left as it runs.
+        entryArguments(catalogOf(target), entry);
+        catalogEntry = entry;
         return relaunchApp().then(() => ({}));
       }
       await execute("macos: deepLink", { url: location, bundleId: target.bundle_id });
@@ -923,6 +925,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     // not take the theme-changed notification reads it as it launches.
     async appearance({ mode }) {
       await systemAppearance.force(mode);
+      if (catalogEntry) catalogEntry = { ...catalogEntry, appearance: mode };
       await relaunchApp();
       return { mode };
     },

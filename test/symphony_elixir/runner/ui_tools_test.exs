@@ -15,6 +15,9 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
                  ui_catalog_draw ui_requests ui_logs ui_relaunch ui_install ui_update_feed ui_menu_bar ui_write_workspace_file
                  ui_device ui_sample ui_keep_file ui_upload ui_dialog ui_select ui_tabs)
 
+  # How a call opens a catalog entry: neither has a default.
+  @opened %{"window" => %{"width" => 1300, "height" => 850}, "appearance" => "dark"}
+
   setup do
     root = Path.join(System.tmp_dir!(), "ui-tools-#{System.unique_integer([:positive])}")
     workspace = Path.join(root, "workspace")
@@ -256,8 +259,9 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Symphony.app"})
     assert [{"hello", _}, {"start", %{"target" => %{"bundle_id" => "dev.symphony.Symphony.app", "environment" => %{"SYMPHONY_FIXTURE" => "1"}}}}, {"resize", _}] = FakeAdapter.calls(app_fake)
 
-    {%{}, true, state} = call!(state, "ui_open", %{"component" => "QueueRow", "state" => "dragging"})
-    assert [{"hello", _}, {"start", %{"target" => gallery_target}}, {"open", %{"component" => "QueueRow", "state" => "dragging"}}] = FakeAdapter.calls(gallery_fake)
+    {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "QueueRow", "state" => "dragging"}))
+    assert [{"hello", _}, {"start", %{"target" => gallery_target}}, {"open", opened}, {"resize", size}] = FakeAdapter.calls(gallery_fake)
+    assert opened == Map.merge(@opened, %{"component" => "QueueRow", "state" => "dragging"}) and size == @opened["window"]
     # The adapter fills the catalog's launch arguments for each entry.
     assert gallery_target["catalog"] == %{"kind" => "gallery", "launch_arguments" => ["--gallery"]}
     refute Map.has_key?(gallery_target, "launch_arguments")
@@ -277,8 +281,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     refute "catalog_list" in methods(app_fake)
 
     # The catalog's session is open: a second entry reuses it.
-    {%{}, true, _state} = call!(state, "ui_open", %{"component" => "Button", "state" => "default"})
-    assert ["hello", "start", "open", "look", "status", "catalog_list", "status", "open"] = methods(gallery_fake)
+    {%{}, true, _state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
+    assert ["hello", "start", "open", "resize", "look", "status", "catalog_list", "status", "open", "resize"] = methods(gallery_fake)
   end
 
   test "ui_start_app starts the app in the launch settings the product allows, and refuses others", context do
@@ -502,24 +506,24 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     state = new_state(context, [web_app, desktop("SymphonyGallery", [])], %{"Web" => fixture(context), "SymphonyGallery" => fixture(context)})
     {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Web"})
 
-    {%{"error" => %{"code" => "cross_host", "detail" => detail}}, false, state} = call!(state, "ui_open", %{"component" => "Button", "state" => "default"})
+    {%{"error" => %{"code" => "cross_host", "detail" => detail}}, false, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
     assert detail =~ "SymphonyGallery runs on a macos host and this pass on a linux one"
     refute_received {:opened, "SymphonyGallery"}
     assert state.current == "Web"
 
     {storybook_fake, state} = started(context, web("Storybook", catalog: %Catalog{kind: :storybook}))
-    {%{}, true, state} = call!(state, "ui_open", %{"component" => "Button", "state" => "default"})
+    {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
     {%{"entries" => _entries}, true, _state} = call!(state, "ui_catalog_list")
     assert [{"hello", _}, {"start", %{"target" => %{"catalog" => %{"kind" => "storybook", "launch_arguments" => []}}}} | _calls] = FakeAdapter.calls(storybook_fake)
 
     {_fake, state} = started(context)
-    {%{"gap" => "ui_open.catalog", "reason" => "Web declares no catalog"}, true, state} = call!(state, "ui_open", %{"component" => "Button", "state" => "default"})
+    {%{"gap" => "ui_open.catalog", "reason" => "Web declares no catalog"}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
     {%{"gap" => "ui_catalog_list", "reason" => "Web declares no catalog"}, true, state} = call!(state, "ui_catalog_list")
     {%{"error" => %{"code" => "invalid_params"}}, false, _state} = call!(state, "ui_open", %{"location" => "/"})
 
     missing = web("Web", catalog: %Catalog{kind: :gallery, product: "Nowhere"})
     {_fake, state} = started(context, missing)
-    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_open", %{"component" => "Button", "state" => "default"})
+    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
     {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_catalog_list")
 
     state = new_state(context, [web_app, desktop("SymphonyGallery", [])], %{"Web" => fixture(context), "SymphonyGallery" => fixture(context)})
@@ -612,7 +616,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert [{"relaunch", _}, {"resize", ^size}] = last.(2)
     {%{"installed" => "next", "window" => ^size}, true, state} = call!(state, "ui_install", %{"build" => "next"})
     assert [{"install", _}, {"status", _}, {"resize", ^size}] = last.(3)
-    {%{"window" => ^size}, true, state} = call!(state, "ui_open", %{"component" => "button", "state" => "default"})
+    {%{"window" => ^size}, true, state} = call!(state, "ui_open", %{"component" => "button", "state" => "default", "window" => size, "appearance" => "light"})
     assert [{"open", _}, {"resize", ^size}] = last.(2)
     {%{"mode" => "dark", "window" => ^size}, true, _state} = call!(state, "ui_appearance", %{"mode" => "dark"})
     assert [{"appearance", _}, {"resize", ^size}] = last.(2)
@@ -756,7 +760,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     app = desktop("Symphony.app", catalog: %Catalog{kind: :gallery, draw_args: ["--shot", "{component}"]})
     state = new_state(context, [app], %{"Symphony.app" => fake}, call_timeout_ms: 50)
     {_status, true, state} = call!(state, "ui_start_app")
-    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_catalog_draw", %{"component" => "Button", "state" => "default"})
+    {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_catalog_draw", %{"component" => "Button", "state" => "default", "width" => 400, "appearance" => "dark"})
     {%{"error" => %{"code" => "timeout"}}, false, _state} = call!(state, "ui_catalog_list")
   end
 
@@ -780,11 +784,60 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert state.primary == "Symphony.app"
 
     {%{"entries" => _entries}, true, state} = call!(state, "ui_catalog_list", %{"product" => product})
-    {%{}, true, state} = call!(state, "ui_open", %{"component" => "QueueRow", "state" => "dragging"})
+    {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "QueueRow", "state" => "dragging"}))
     assert state.current == "SymphonyGallery"
     assert ["hello", "start", "catalog_list" | rest] = methods(gallery_fake)
-    assert List.last(rest) == "open"
+    assert Enum.take(rest, -2) == ["open", "resize"]
     refute "catalog_list" in methods(app_fake)
+  end
+
+  test "a catalog entry is opened and drawn only at a size and in an appearance the call names", context do
+    ui = %Ui{target: %{bundle_id: "dev.symphony.App"}, window_sizes: %{"minimum" => {1440, 900}, "desktop" => {2460, 1360}}}
+    app = desktop("App", ui: ui, catalog: %Catalog{kind: :gallery, product: "Gallery"})
+    fakes = %{"App" => fixture(context), "Gallery" => fixture(context)}
+    state = new_state(context, [app, desktop("Gallery", kind: :catalog)], fakes)
+    {_status, true, state} = call!(state, "ui_start_app")
+    entry = %{"component" => "Button", "state" => "default"}
+
+    refused = fn tool, arguments ->
+      {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, tool, Map.merge(entry, arguments))
+      detail
+    end
+
+    sizes = "App declares `desktop` (2460x1360 px), `minimum` (1440x900 px)"
+    unnamed = refused.("ui_open", %{})
+    for said <- ["`window` is missing", "`appearance` is missing", "Nothing was opened.", sizes, ~s("window":"minimum"), ~s("appearance":"light")], do: assert(unnamed =~ said)
+    assert refused.("ui_open", %{"window" => "laptop", "appearance" => "dark"}) =~ ~s(`window` is "laptop", which is not a size App declares.)
+    assert refused.("ui_open", %{"window" => "minimum", "appearance" => "sepia"}) =~ ~s(`appearance` is "sepia", not `light` or `dark`.)
+
+    undrawn = refused.("ui_catalog_draw", %{})
+    for said <- ["`width` is missing", "`appearance` is missing", "Nothing was drawn.", sizes, ~s("width":"minimum")], do: assert(undrawn =~ said)
+    assert refused.("ui_catalog_draw", %{"width" => "laptop", "appearance" => "dark"}) =~ ~s(`width` is "laptop", which is not a size App declares.)
+    assert refused.("ui_catalog_draw", %{"width" => 10, "appearance" => "dark"}) =~ "`width` is 10, not a whole number of px from 100"
+
+    for arguments <- [%{"route" => "/", "window" => "minimum"}, %{"back" => true, "appearance" => "dark"}] do
+      {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, _state} = call!(state, "ui_open", arguments)
+      assert detail =~ "for a catalog entry alone"
+    end
+
+    assert FakeAdapter.calls(fakes["Gallery"]) == [], "nothing was started"
+
+    {%{"window" => desktop_size}, true, state} = call!(state, "ui_open", Map.merge(entry, %{"window" => "desktop", "appearance" => "dark"}))
+    assert desktop_size == %{"width" => 2460, "height" => 1360}
+    {%{"pictures" => [_picture]}, true, _state} = call!(state, "ui_catalog_draw", Map.merge(entry, %{"width" => "desktop", "appearance" => "dark"}))
+    assert {"catalog_draw", Map.merge(entry, %{"width" => 2460, "appearance" => "dark"})} in FakeAdapter.calls(fakes["Gallery"])
+  end
+
+  test "a phone's catalog entry takes no window; one that names its width by no size is shown px", context do
+    phone = %{web("Phone", catalog: %Catalog{kind: :gallery}) | platform: :android}
+    {fake, state} = started(context, phone)
+    entry = %{"component" => "Button", "state" => "default"}
+    {%{"error" => %{"detail" => detail}}, false, state} = call!(state, "ui_open", Map.merge(entry, @opened))
+    assert detail =~ "has no window of its own" and not (detail =~ ~s("window"))
+    {%{}, true, state} = call!(state, "ui_open", Map.put(entry, "appearance", "dark"))
+    refute "resize" in methods(fake)
+    {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_catalog_draw", entry)
+    assert detail =~ ~s("width":"<px>")
   end
 
   test "an app several catalogs show opens the one named, and refuses to pick one by its order", context do
@@ -795,12 +848,12 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     {%{"error" => %{"code" => "invalid_params", "detail" => detail}}, false, state} = call!(state, "ui_catalog_list")
     assert detail == "App is shown by 2 catalogs (Gallery, Screens): name the one to open (catalog)"
-    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_open", %{"component" => "Row", "state" => "a"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Row", "state" => "a"}))
     {%{"error" => %{"detail" => "Nowhere is not a catalog of App (Gallery, Screens)"}}, false, state} = call!(state, "ui_catalog_list", %{"catalog" => "Nowhere"})
-    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_catalog_draw", %{"component" => "Row", "state" => "a"})
+    {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_catalog_draw", %{"component" => "Row", "state" => "a", "width" => 400, "appearance" => "dark"})
 
     {%{"entries" => _entries}, true, state} = call!(state, "ui_catalog_list", %{"catalog" => "Screens"})
-    {%{}, true, state} = call!(state, "ui_open", %{"component" => "Row", "state" => "a", "catalog" => "Screens"})
+    {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Row", "state" => "a", "catalog" => "Screens"}))
     assert state.current == "Screens"
     assert "open" in methods(fakes["Screens"])
     refute "catalog_list" in methods(fakes["Gallery"])
@@ -824,16 +877,20 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     state = new_state(context, [desktop("Symphony.app", catalog: catalog), desktop("SymphonyGallery", [])], %{"Symphony.app" => app_fake, "SymphonyGallery" => gallery_fake})
     {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Symphony.app"})
 
-    {%{"pictures" => [picture]}, true, state} = call!(state, "ui_catalog_draw", %{"component" => "Button", "state" => "default", "width" => 400})
+    {%{"pictures" => [picture]}, true, state} = call!(state, "ui_catalog_draw", %{"component" => "Button", "state" => "default", "width" => 400, "appearance" => "dark"})
     assert state.current == "Symphony.app"
     assert [{"hello", _}, {"start", %{"target" => %{"catalog" => %{"draw_arguments" => ["--shot", "{component}"]}}}} | _calls] = FakeAdapter.calls(gallery_fake)
     {evidence, state} = UiTools.take_evidence(state)
     assert Enum.any?(evidence, &(&1.label == picture))
-    {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_catalog_draw", %{"component" => "Card", "state" => "default"})
+    {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_catalog_draw", %{"component" => "Card", "state" => "default", "width" => 400, "appearance" => "dark"})
 
     {_fake, state} = started(context)
-    {%{"gap" => "ui_catalog_draw", "reason" => "Web declares no catalog"}, true, _state} = call!(state, "ui_catalog_draw", %{"component" => "Button", "state" => "default"})
-    {%{"error" => %{"code" => "no_session"}}, false, _state} = call!(new_state(context, [web("Web")], %{}), "ui_catalog_draw", %{"component" => "a", "state" => "b"})
+
+    {%{"gap" => "ui_catalog_draw", "reason" => "Web declares no catalog"}, true, _state} =
+      call!(state, "ui_catalog_draw", %{"component" => "Button", "state" => "default", "width" => 400, "appearance" => "dark"})
+
+    {%{"error" => %{"code" => "no_session"}}, false, _state} =
+      call!(new_state(context, [web("Web")], %{}), "ui_catalog_draw", %{"component" => "a", "state" => "b", "width" => 400, "appearance" => "dark"})
 
     capabilities = FakeAdapter.capabilities(%{"ui_scroll.edge" => %{"status" => "unsupported", "reason" => "no edge"}})
     {fake, state} = started(context, web("Web"), capabilities: capabilities, honour_gaps: false)
@@ -1110,7 +1167,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_start_app", %{"product" => "Three"})
     {%{"error" => %{"code" => "no_session"}}, false, state} = call!(state, "ui_find", %{"test_id" => "save"})
     {%{"error" => %{"code" => "no_session"}}, false, state} = call!(state, "ui_open", %{"route" => "/"})
-    {%{"error" => %{"code" => "no_session"}}, false, state} = call!(state, "ui_open", %{"component" => "a", "state" => "b"})
+    {%{"error" => %{"code" => "no_session"}}, false, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "a", "state" => "b"}))
     {%{"error" => %{"code" => "no_session"}}, false, state} = call!(state, "ui_catalog_list")
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"product" => "One"})
     {%{"error" => %{"code" => "primary_target_set"}}, false, state} = call!(state, "ui_start_app", %{"product" => "Two"})
@@ -1227,7 +1284,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     state = new_state(context, [app, desktop("SymphonyGallery", [])], %{"Symphony.app" => app_fake, "SymphonyGallery" => gallery_fake})
     {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Symphony.app"})
-    {%{"error" => %{"code" => "app_crashed"}}, false, state} = call!(state, "ui_open", %{"component" => "QueueRow", "state" => "dragging"})
+    {%{"error" => %{"code" => "app_crashed"}}, false, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "QueueRow", "state" => "dragging"}))
     assert state.current == "Symphony.app"
     # The catalog's session that failed to start answers no status either.
     {%{"error" => %{"code" => "adapter_fault"}}, false, state} = call!(state, "ui_catalog_list")

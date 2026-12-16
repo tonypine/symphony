@@ -483,7 +483,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
     assert pictures != [], "the entry was drawn into no picture"
     Enum.each(pictures, &assert_file(context, &1))
 
-    missing = %{"component" => "NoSuchComponent", "state" => "default"}
+    missing = %{"component" => "NoSuchComponent", "state" => "default", "width" => 800, "appearance" => "dark"}
     assert {:error, %{code: :not_found}} = Session.call(session, "catalog_draw", missing, @call_timeout_ms), "an entry the catalog lacks was drawn"
   end
 
@@ -786,7 +786,8 @@ defmodule SymphonyElixir.UiAdapterConformance do
   end
 
   defp request(_session, context, "ui_open.catalog") do
-    {"open", Map.get(context.fixture, "catalog_entry", %{"component" => "Button", "state" => "default"})}
+    entry = Map.get(context.fixture, "catalog_entry", %{"component" => "Button", "state" => "default"})
+    {"open", Map.merge(entry, %{"window" => %{"width" => 900, "height" => 600}, "appearance" => "dark"})}
   end
 
   defp request(_session, _context, tool) when tool in ~w(ui_catalog_list ui_requests ui_logs ui_relaunch ui_menu_bar ui_update_feed) do

@@ -50,7 +50,7 @@ defmodule SymphonyElixir.UiAdapters.TemplateAdapterTest do
     for {method, params} <- [
           {"drag", %{"from" => %{"point" => %{"x" => 0, "y" => 0}}, "to" => %{"point" => %{"x" => 1, "y" => 1}}}},
           {"look", %{"target" => "crop", "crop" => %{"x" => 0, "y" => 0, "width" => 10, "height" => 10}}},
-          {"open", %{"component" => "Button", "state" => "default"}},
+          {"open", %{"component" => "Button", "state" => "default", "appearance" => "dark"}},
           {"requests", %{}}
         ] do
       assert {:error, %{code: :gap, detail: "not written yet"}} = Session.call(session, method, params, 5_000)

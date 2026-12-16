@@ -162,7 +162,9 @@ defmodule SymphonyElixir.Runner.QaSteps do
     ]
   end
 
-  defp catalog_appearances(nil, %Product{} = product), do: LaunchSettings.values(product, "appearance")
+  # A catalog is drawn in an appearance its call names: every one the app declares when no check names
+  # one, and both when the app declares none.
+  defp catalog_appearances(nil, %Product{} = product), do: with([] <- LaunchSettings.values(product, "appearance"), do: ~w(dark light))
   defp catalog_appearances(appearance, _product), do: List.wrap(appearance)
 
   defp open_base(context, checkout) do

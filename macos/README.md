@@ -1278,8 +1278,8 @@ reached with Tab.
 - **A component** shows every variation together on one board: its kinds and states as one table,
   its sizes side by side, its awkward cases (a very long label, an empty list).
 - **A screen** shows one variation at a time, alone, at its true size. Its variations are listed
-  under it; the `Window` control in the bar draws it as a laptop's window (1440 pt), a desktop's
-  (2560 pt), or one that fills the stage. Nothing is ever scaled, so a size read off the screen is
+  under it; the `Window` control in the bar draws it as the app's smallest window (1440 pt), as
+  wide as the gallery was opened (`--open`), or to fill the stage. Nothing is ever scaled, so a size read off the screen is
   the real one.
 - **A variation is part of the work.** A change that adds a component, a kind, a state or a screen
   state adds its variation in the same pull request (`render` and `renderScreen` in
@@ -1288,12 +1288,15 @@ reached with Tab.
 
   ```bash
   build/SymphonyGallery --entries                      # the entries, their variations and files, as JSON
-  build/SymphonyGallery --shot-all --width desktop --appearance dark --out /tmp/all   # every entry, in one run
-  build/SymphonyGallery --shot button --out /tmp/shots # a component's board, light and dark
-  build/SymphonyGallery --shot ticket-page --variation ticket-page-waiting --width desktop --out /tmp/shots
-  build/SymphonyGallery --shot button --appearance dark --out /tmp/shots   # only the dark pictures
-  build/SymphonyGallery --open home --variation home-queue --width laptop --dark
+  build/SymphonyGallery --shot-all --width 2460 --appearance dark --out /tmp/all   # every entry, in one run
+  build/SymphonyGallery --shot button --width 1440 --appearance light --out /tmp/shots # a component's board
+  build/SymphonyGallery --shot ticket-page --variation ticket-page-waiting --width 2460 --appearance dark --out /tmp/shots
+  build/SymphonyGallery --open home --variation home-queue --width 1440 --height 900 --appearance dark
   ```
+
+  A size and an appearance are always named, in points and `light` or `dark`: none has a default.
+  The names sizes go by (`minimum`, `desktop`) are the app's `window_sizes` in
+  `.symphony/manifest.yml`, which QA's `ui_open` and `ui_catalog_draw` take for the gallery too.
 
 - **It is always built from the checkout it is used on.** A person or an implementation run builds
   it with `make build-gallery` (a few seconds after the app's own build); a QA pass gets it from

@@ -54,6 +54,24 @@ defmodule SymphonyElixir.RepoManifest.WindowSizes do
 
   def resolve(%Product{}, asked), do: {:error, not_a_size(asked)}
 
+  @doc """
+  The width `asked` names, for an entry a catalog draws with no window: a declared size's name, or a
+  number of px. Refused as `resolve/2` refuses.
+  """
+  @spec resolve_width(Product.t(), term()) :: {:ok, pos_integer()} | {:error, String.t()}
+  def resolve_width(%Product{}, nil), do: {:error, "`width` is missing: whoever has an entry drawn says at what width, and there is no default."}
+
+  def resolve_width(%Product{name: name} = product, asked) when is_binary(asked) do
+    case declared(product) do
+      %{^asked => {width, _height}} -> {:ok, width}
+      _other -> {:error, "`width` is #{Jason.encode!(asked)}, which is not a size #{name} declares."}
+    end
+  end
+
+  def resolve_width(%Product{}, asked) do
+    if side?(asked), do: {:ok, asked}, else: {:error, "`width` is #{Jason.encode!(asked)}, not a whole number of px from #{@least_side} to #{@most_side}."}
+  end
+
   defp side?(side), do: is_integer(side) and side in @least_side..@most_side
 
   defp not_a_size(asked), do: "`window` is #{Jason.encode!(asked)}, not a size: {width, height}, two whole numbers of px from #{@least_side} to #{@most_side}."
@@ -75,6 +93,10 @@ defmodule SymphonyElixir.RepoManifest.WindowSizes do
       [name | _others] -> name
     end
   end
+
+  @doc "A `width` the product's catalog takes, for a call to show (`example/1`)."
+  @spec example_width(Product.t()) :: String.t()
+  def example_width(%Product{} = product), do: with(%{} <- example(product), do: "<px>")
 
   defp describe({name, {width, height}}), do: "`#{name}` (#{width}x#{height} px)"
 end

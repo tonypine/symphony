@@ -858,16 +858,27 @@ test("install with a feed serves the update to the app's updater; relaunch follo
 
 test("a catalog entry relaunches the app with the catalog's arguments filled; catalog_list runs the gallery", async () => {
   const { driver, world } = await fixture();
-  const catalog = { kind: "gallery", launch_arguments: ["--open", "{component}", "--variation", "{state}"] };
+  const catalog = { kind: "gallery", launch_arguments: ["--open", "{component}", "--variation", "{state}", "--width", "{width}", "--height", "{height}", "--appearance", "{appearance}"] };
   await driver.start({ target: { ...target, catalog } });
   world.toolAnswers = { "/Applications/QaFixture.app/Contents/MacOS/QaFixture": () => JSON.stringify({ entries: [{ id: "Button", variations: ["pressed", "idle"] }] }) };
 
-  assert.deepEqual(await driver.open({ component: "Button", state: "pressed" }), {});
-  const [, launched] = world.executed.findLast(([method]) => method === "macos: launchApp");
-  assert.deepEqual(launched.arguments, [...target.launch_arguments, "--open", "Button", "--variation", "pressed"]);
+  const launched = () => world.executed.findLast(([method]) => method === "macos: launchApp")[1].arguments;
+  const opened = (appearance) => [...target.launch_arguments, "--open", "Button", "--variation", "pressed", "--width", "1300", "--height", "850", "--appearance", appearance];
+  assert.deepEqual(await driver.open({ component: "Button", state: "pressed", window: { width: 1300, height: 850 }, appearance: "light" }), {});
+  assert.deepEqual(launched(), opened("light"));
+  await driver.appearance({ mode: "dark" });
+  assert.deepEqual(launched(), opened("dark"), "the entry is opened again in the appearance switched to");
 
   assert.deepEqual(await driver.catalog_list({}), { entries: [{ component: "Button", states: ["pressed", "idle"] }] });
   assert.deepEqual(world.ran.at(-1), ["/Applications/QaFixture.app/Contents/MacOS/QaFixture", "--entries"]);
+});
+
+test("a gallery whose arguments take no appearance or width is refused, never left to pick its own", async () => {
+  const { driver } = await fixture();
+  await driver.start({ target: { ...target, catalog: { kind: "gallery", launch_arguments: ["--open", "{component}"], draw_arguments: ["--shot", "{component}"] } } });
+  const entry = { component: "Button", state: "pressed", appearance: "dark" };
+  await assert.rejects(driver.open(entry), (error) => error.code === "invalid_params" && /launch_args hold no \{appearance\}/.test(error.message));
+  await assert.rejects(driver.catalog_draw({ ...entry, width: 800 }), (error) => error.code === "invalid_params" && /draw_args hold no \{width\} or \{appearance\}/.test(error.message));
 });
 
 test("catalog_draw runs the gallery with the draw arguments into a new folder and answers its pictures", async () => {
@@ -882,14 +893,14 @@ test("catalog_draw runs the gallery with the draw arguments into a new folder an
     },
   };
 
-  const { pictures } = await driver.catalog_draw({ component: "Button", state: "pressed", appearance: "dark" });
+  const { pictures } = await driver.catalog_draw({ component: "Button", state: "pressed", width: 800, appearance: "dark" });
   assert.equal(pictures.length, 1);
   assert.equal(await readFile(join(evidenceDirectory, pictures[0]), "utf8"), "png");
   const ran = world.ran.at(-1);
-  assert.deepEqual(ran.slice(1, 7), ["--shot", "Button", "--variation", "pressed", "--appearance", "dark"], "no width given: --width is left out");
+  assert.deepEqual(ran.slice(1, 9), ["--shot", "Button", "--variation", "pressed", "--width", "800", "--appearance", "dark"]);
 
   world.toolAnswers = {};
-  await assert.rejects(driver.catalog_draw({ component: "Nope", state: "x" }), (error) => error.code === "not_found");
+  await assert.rejects(driver.catalog_draw({ component: "Nope", state: "x", width: 800, appearance: "dark" }), (error) => error.code === "not_found");
 
   // A gallery exits non-zero on an entry it does not have, as the QA fixture's did on ci-macos.
   const listedOnlyButton = JSON.stringify({ entries: [{ id: "Button", variations: ["pressed"] }] });
@@ -899,7 +910,7 @@ test("catalog_draw runs the gallery with the draw arguments into a new folder an
       throw Object.assign(new Error("exit 1"), { stderr: "no such component" });
     },
   };
-  await assert.rejects(driver.catalog_draw({ component: "Nope", state: "x" }), (error) => error.code === "not_found");
+  await assert.rejects(driver.catalog_draw({ component: "Nope", state: "x", width: 800, appearance: "dark" }), (error) => error.code === "not_found");
   await assert.rejects(driver.catalog_draw({ component: "Button", state: "pressed" }), (error) => error.code === "adapter_fault", "a listed entry it fails to draw is the gallery's fault");
 });
 

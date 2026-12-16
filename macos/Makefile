@@ -163,7 +163,7 @@ release-pair:
 # app (the app's views, minus main.swift, with the gallery's stories), so the app pays nothing for it.
 #   make gallery                        builds $(GALLERY) and opens it
 #   $(GALLERY) --entries                the entries, as JSON
-#   $(GALLERY) --shot button --out /tmp/shots   draws that entry's board to files, in light and dark
+#   $(GALLERY) --shot button --width 1440 --appearance dark --out /tmp/shots   draws that entry's board to files
 # `make qa-app` puts it inside the QA build's bundle, where a launch on Tests/Fixtures/gallery starts it in the
 # app's place (Sources/SymphonyBar/GalleryLaunch.swift), so QA drives it with the tools it drives the app with, and
 # puts the fixtures it reads beside it (`gallery-resources`), since a QA host has no checkout.
