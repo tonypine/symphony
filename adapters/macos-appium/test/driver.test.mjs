@@ -649,6 +649,12 @@ test("an edge scroll drags the scroll bar's knob until the bar reads its end, pa
   };
   const late = await driver.scroll({ target: { point: { x: 150, y: 250 } }, to: "bottom" });
   assert.deepEqual([late.at_edge, late.rounds], [true, 2]);
+
+  // A text that keeps changing at the end, a running clock, is no late page.
+  const clock = setInterval(() => ((loads += 1), render()), 50);
+  const ticking = await driver.scroll({ target: { point: { x: 150, y: 250 } }, to: "bottom" });
+  clearInterval(clock);
+  assert.deepEqual([ticking.at_edge, ticking.rounds], [true, 0]);
 });
 
 // On ci-macos an edge scroll of a 200-row List ran 13 rounds past the suite's 30 s call bound.

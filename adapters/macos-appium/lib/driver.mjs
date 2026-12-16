@@ -602,7 +602,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       if (atEnd()) {
         await pause(edgeRestMs);
         look = await areaNow(where, before.path);
-        rested = signature(look) === signature(before);
+        // The bar tells it, not the texts: a list at its end may show a running clock.
+        rested = JSON.stringify(look.bar) === JSON.stringify(before.bar);
         continue;
       }
       rested = false;
