@@ -5,7 +5,8 @@ import AppKit
 // sets the status text (`status`) from Ready to Saved, a Name field (`name`), a list of 30 items (`items`) taller than
 // its scroll area, and a button (`hang`) that blocks the app for three seconds. Beside it, a
 // button (`rebuild`) the app builds again at each click, reading how many times it did (Rebuilt 0), as a SwiftUI list
-// does with a row; a pop-up button (`options`) whose menu holds Small and Large; and a button (`ask`) that asks in a
+// does with a row; a pop-up button (`options`) whose menu holds Small and Large, the one picked
+// read in `status`; and a button (`ask`) that asks in a
 // modal alert (OK, Cancel). At `qa-fixture://other`: another view.
 // A status-bar item (`qa-status-item`) and a main menu stand in for the menu bar, the window is resizable, and with
 // SYMPHONY_BAR_QA_ROOT set the app writes its element report (`<root>/elements/<pid>.json`, version 1, the shape
@@ -79,6 +80,8 @@ final class ConformancePad: NSObject {
         hang.setAccessibilityIdentifier("hang")
         prepareRebuild()
         options.addItems(withTitles: ["Small", "Large"])
+        options.target = self
+        options.action = #selector(picked(_:))
         options.setAccessibilityIdentifier("options")
         ask.target = self
         ask.action = #selector(asked(_:))
@@ -189,6 +192,8 @@ final class ConformancePad: NSObject {
         prepareRebuild()
         row.insertArrangedSubview(rebuild, at: place)
     }
+
+    @objc func picked(_ sender: Any?) { status.stringValue = options.titleOfSelectedItem ?? "" }
 
     @objc func asked(_ sender: Any?) {
         let alert = NSAlert()
