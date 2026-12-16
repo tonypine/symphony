@@ -437,7 +437,9 @@ defmodule SymphonyElixir.QaVerification do
           "The plan does not say how to open the app, and Symphony never picks it: #{Enum.join(unnamed, "; ")}. " <>
             "Write the plan again with each named on its check, then run QA again (`rerun`)."
 
-        blocked(issue, opts, settings, head, blocked_outcome(cause, %{component: @plan_component, sent_back: sent_back?(issue, opts), checks: QaPreCheck.report_checks(proofs)}))
+        checks = QaPreCheck.report_checks(proofs)
+        extra = %{component: @plan_component, sent_back: sent_back?(issue, opts), checks: checks}
+        blocked(issue, opts, settings, head, blocked_outcome(cause, extra))
     end
   end
 

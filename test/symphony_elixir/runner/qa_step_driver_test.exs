@@ -360,13 +360,16 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       options = [command: checks_out, open_base: fn _checkout -> FakeSessions.start(:base, base, base_dir) end]
 
       assert {:ok, changes} = QaStepDriver.gallery_changes(driver(ctx, head, options ++ both))
-      assert %{"appearances" => ["dark", "light"], "changed" => ["button-default-light-1.png"], "same" => ["button-default-dark-1.png"]} = changes
+      assert changes["appearances"] == ["dark", "light"]
+      assert changes["changed"] == ["button-default-light-1.png"]
+      assert changes["same"] == ["button-default-dark-1.png"]
 
       recorded = calls()
 
       for label <- [:head, :base] do
         assert ["dark", "light"] = for({^label, false, "ui_catalog_draw", %{"appearance" => appearance}} <- recorded, do: appearance)
-        assert [%{"window" => %{"width" => 1400}, "settings" => settings}] = for({^label, :left_to_app, "ui_start_app", started} <- recorded, do: started)
+        starts = for {^label, :left_to_app, "ui_start_app", started} <- recorded, do: started
+        assert [%{"window" => %{"width" => 1400}, "settings" => settings}] = starts
         assert settings == %{}
       end
     end

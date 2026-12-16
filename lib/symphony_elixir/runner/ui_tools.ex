@@ -568,7 +568,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp opening_left_to_app(_product, %{} = arguments, _picks) when not is_map_key(arguments, "window"), do: {:ok, nil}
 
   defp opening_left_to_app(product, arguments, _picks) do
-    with {:error, problem} <- opening_window(product, arguments), do: {:error, "invalid_params", refused_opening(product, arguments, [problem])}
+    case opening_window(product, arguments) do
+      {:error, problem} -> {:error, "invalid_params", refused_opening(product, arguments, [problem])}
+      window -> window
+    end
   end
 
   defp opening_window(product, arguments) do

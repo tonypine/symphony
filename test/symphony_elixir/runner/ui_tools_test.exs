@@ -399,7 +399,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     test "and the appearance are left to the app in Symphony's own start, which still refuses a wrong size", context do
       appearance = %{description: "Light or dark", values: nil, pattern: "light|dark", directory: nil, effect: nil}
-      state = new_state(context, [sized_app(launch_settings: %{"appearance" => appearance})], %{})
+      state = new_state(context, [sized_app(launch_settings: %{"appearance" => appearance})], %{"app" => FixtureApp.start(evidence_directory: context.evidence)})
 
       {%{"success" => false, "output" => output}, state} = UiTools.start_app(%{"window" => "huge"}, state)
       assert output =~ "not a size app declares. Nothing was started."

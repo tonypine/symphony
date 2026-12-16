@@ -185,16 +185,21 @@ defmodule SymphonyElixir.QaVerificationPassTest do
 
     test "a plan that names no window or appearance takes no host: the Conductor's turn names them once, then a person is asked" do
       {workspace, _head} = git_workspace!()
-      app = %Product{name: "mac-app", kind: :frontend, platform: :macos, ui: %Ui{launch_settings: @appearance, window_sizes: %{"wide" => {2460, 1360}}}}
+      ui = %Ui{launch_settings: @appearance, window_sizes: %{"wide" => {2460, 1360}}}
+      app = %Product{name: "mac-app", kind: :frontend, platform: :macos, ui: ui}
       manifest = %RepoManifest{version: 7, products: [app]}
       opened = %{source: "live", page: %{view: "overview"}, window: %{width: 2460, height: 1360}, appearance: "dark"}
-      check = fn id, setting -> %{id: id, kind: "qa", statement: "Home shows it.", proof: "qa", action: "Open Home", expect: "It is there", setting: setting} end
+      unopened = %{source: "live", page: %{view: "overview"}}
+      check = %{id: "c2", kind: "qa", statement: "Home shows it.", proof: "qa", action: "Open Home", expect: "It is there"}
+      checks = [Map.put(check, :setting, opened), Map.merge(check, %{id: "c3", setting: unopened})]
       # Stored before a check had to name them: a write refuses it now.
-      stored = %{@groomed_plan | checks: [hd(@groomed_plan.checks), check.("c2", opened), check.("c3", %{source: "live", page: %{view: "overview"}})]}
+      stored = %{@groomed_plan | checks: [hd(@groomed_plan.checks) | checks]}
       {:ok, _ask} = SymphonyElixir.TicketPlan.record_ask(@repo_key, @issue_id, "Show it on Home.")
       {:ok, _plan} = SymphonyElixir.TicketEvents.record(@repo_key, @issue_id, "plan.written", Map.put(stored, :version, 1), [])
       Process.put(:qa_live_playbook, %{kind: "macos_app", live: true, paths: [], prompt: "Drive the app."})
-      opts = [qa_policy: SymphonyElixir.QaVerificationSupport.LivePolicy, read_manifest: fn ^workspace, _head -> {:ok, manifest} end, conductor: conductor(:rerun)]
+      read_manifest = fn ^workspace, _head -> {:ok, manifest} end
+      policy = SymphonyElixir.QaVerificationSupport.LivePolicy
+      opts = [qa_policy: policy, read_manifest: read_manifest, conductor: conductor(:rerun)]
 
       assert :ok = run(workspace, opts)
       assert_received {:conductor, @issue_id, @repo_key}
