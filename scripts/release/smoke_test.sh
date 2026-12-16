@@ -15,6 +15,10 @@
 # release runs in place, and the release must be unchanged.
 # `check` rejects a `strategy: worktree` repo that doesn't exist, so each fresh
 # HOME gets an empty git repo at every `repo: ~/...` path CONFIG names.
+# A fresh HOME has no login keychain, so Symphony keeps its secret store's key in a
+# file: asking the Keychain for it opens a "Keychain Not Found" dialog that stays on
+# the desktop and takes the clicks of whatever runs there next. A process the
+# service started and left behind is ended, and fails the test.
 # The run uses its own epmd port, so a Symphony already running on this machine
 # neither blocks the service instance nor stands in for it.
 #
@@ -39,6 +43,7 @@ service_pid=""
 epmd=""
 ERL_EPMD_PORT="$((20000 + $$ % 20000))"
 export ERL_EPMD_PORT
+export SYMPHONY_SECRETS_KEY_SOURCE=file
 # The worktree repos under HOME, as paths relative to it: `Projects/symphony`
 # for `repo: ~/Projects/symphony`.
 home_repos="$(sed -n 's|^[[:space:]]*repo:[[:space:]]*~/\([^[:space:]#]*\).*|\1|p' "$config")"
@@ -60,11 +65,37 @@ else
   export PATH
 fi
 
+# The pids of every process below `pid`.
+descendants() {
+  for child in $(pgrep -P "$1"); do
+    echo "$child"
+    descendants "$child"
+  done
+}
+
+# Stops the service; what it started has 10 seconds to end with it.
+stop_service() {
+  [ -n "$service_pid" ] || return 0
+  started="$(descendants "$service_pid")"
+  kill "$service_pid" 2>/dev/null || true
+  wait "$service_pid" 2>/dev/null || true
+  service_pid=""
+  for pid in $started; do
+    seconds=0
+    while [ "$seconds" -lt 10 ] && kill -0 "$pid" 2>/dev/null; do
+      seconds=$((seconds + 1))
+      sleep 1
+    done
+    if kill -0 "$pid" 2>/dev/null; then
+      echo "::error::The symphony service left a process behind: $(ps -o pid=,command= -p "$pid")"
+      kill "$pid" 2>/dev/null || true
+      failed=1
+    fi
+  done
+}
+
 cleanup() {
-  if [ -n "$service_pid" ]; then
-    kill "$service_pid" 2>/dev/null || true
-    wait "$service_pid" 2>/dev/null || true
-  fi
+  stop_service
   if [ -n "$epmd" ]; then
     "$epmd" -kill >/dev/null 2>&1 || true
   fi
@@ -177,11 +208,7 @@ else
 fi
 
 if [ -n "$release" ]; then
-  if [ -n "$service_pid" ]; then
-    kill "$service_pid" 2>/dev/null || true
-    wait "$service_pid" 2>/dev/null || true
-    service_pid=""
-  fi
+  stop_service
   release_fingerprint >"$work/release-after.txt"
   if ! diff -u "$work/release-before.txt" "$work/release-after.txt"; then
     echo "::error::The release under $release changed while symphony ran; it must run in place, read-only."

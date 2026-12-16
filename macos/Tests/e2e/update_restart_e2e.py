@@ -380,6 +380,8 @@ class Instance:
             "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
             "SYMPHONY_BAR_QA_ROOT": str(self.qa),
             "SYMPHONY_BAR_UPDATE_URL": feed.latest_url,
+            # This HOME has no login keychain: asked for the secret store's key, it opens a dialog.
+            "SYMPHONY_SECRETS_KEY_SOURCE": "file",
             # Symphony's release node name is fixed, so it gets its own epmd.
             "ERL_EPMD_PORT": str(self.epmd_port),
         }
