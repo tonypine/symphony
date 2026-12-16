@@ -267,7 +267,7 @@ defmodule SymphonyElixir.TicketPlanTest do
       refute Map.has_key?(List.last(TicketPlan.current(@issue_id).checks), :setting)
 
       fresh = %{kept | checks: [@check, Map.put(@qa, :id, "c2"), Map.put(@qa, :walked_on, @walked_on)]}
-      assert TicketPlan.write(@repo_key, @issue_id, fresh, at: at(2), qa_setting: true) == {:error, {:invalid_plan, ["QA check c3 has no setting"]}}
+      assert TicketPlan.write(@repo_key, @issue_id, fresh, at: at(2), qa_setting: true) == {:error, {:invalid_plan, ["QA check c3 has no setting (its `source`, `page`, `window` and `appearance`)"]}}
       assert length(TicketPlan.versions(@issue_id)) == 2
     end
 
@@ -541,7 +541,7 @@ defmodule SymphonyElixir.TicketPlanTest do
       retyped = [Map.put(Map.drop(@walked, [:state, :size, :story]), :id, "c1")]
       plan = %{@plan | checks: retyped}
       assert {:error, {:invalid_plan, reasons}} = TicketPlan.write(@repo_key, @issue_id, plan, change_outcomes: true, qa_setting: true)
-      assert reasons == ["QA check c1 has no setting", "QA check c1 has no walked_on"]
+      assert reasons == ["QA check c1 has no setting (its `source`, `page`, `window` and `appearance`)", "QA check c1 has no walked_on (each seed or fixture `path` and what it `holds`)"]
     end
 
     test "of the kind `qa`, from before types, is kept as evidence: it is no outcome" do

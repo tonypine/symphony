@@ -31,6 +31,7 @@ defmodule SymphonyElixir.TicketPlan do
   @machine_fields [:signal, :signal_details]
   # Where a `qa` check is walked and the state it is walked on.
   @placed_fields [:setting, :walked_on]
+  @placed_why %{setting: " (its `source`, `page`, `window` and `appearance`)", walked_on: " (each seed or fixture `path` and what it `holds`)"}
   # What a check kept by its id keeps across versions, its statement reworded or not (`carried/2`).
   @surrounding_fields @placed_fields ++ [:kind, :state, :size, :story]
   # What a version keeps of the one before it when it leaves them out: the parts of the map it
@@ -412,7 +413,7 @@ defmodule SymphonyElixir.TicketPlan do
 
   defp unplaced(plan, earlier, true) do
     kept = kept_ids(plan, earlier)
-    for %{id: id} = check <- plan.checks, CheckType.walked?(check), id not in kept, name <- @placed_fields, not Map.has_key?(check, name), do: "QA check #{id} has no #{name}"
+    for %{id: id} = check <- plan.checks, CheckType.walked?(check), id not in kept, name <- @placed_fields, not Map.has_key?(check, name), do: "QA check #{id} has no #{name}#{@placed_why[name]}"
   end
 
   # The checks of `plan` that stand as they were proved before: one given another type is new to it,
