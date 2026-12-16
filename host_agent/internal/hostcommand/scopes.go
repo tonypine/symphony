@@ -15,7 +15,8 @@ import (
 // process so), and what a command left running in the background outlives the agent's restarts.
 //
 // systemd no longer ends a command with the agent, so Dir holds the name of each one's scope while it
-// runs: an agent that died with a command running ends it when it starts (EndLeftovers).
+// runs: an agent that died with a command running ends it when it starts (EndLeftovers), and one that
+// never starts again leaves it to its bound (Bound), which also takes the name away when the command ends.
 type Scopes struct {
 	Dir        string
 	SystemdRun string
@@ -41,10 +42,11 @@ func SystemdScopes(dir string) *Scopes {
 	return &Scopes{Dir: dir, SystemdRun: systemdRun, Systemctl: systemctl}
 }
 
-// command is text run by shell in session sessionID's scope: systemd-run makes the scope and becomes
-// the shell, so its process, streams and exit status are the command's. nil when systemd makes none
-// now, which is tried first with a scope that does nothing.
-func (s *Scopes) command(ctx context.Context, sessionID, shell, text string) *exec.Cmd {
+// command is program run in session sessionID's scope: systemd-run makes the scope and becomes the
+// program, so its process, streams and exit status are the command's. nil when systemd makes none now,
+// which is tried first with a scope that does nothing. The scope is described by its session: systemd
+// logs the description, which is else the program's whole command line.
+func (s *Scopes) command(ctx context.Context, sessionID string, program []string) *exec.Cmd {
 	if s == nil || !unitSafe.MatchString(sessionID) {
 		return nil
 	}
@@ -55,7 +57,8 @@ func (s *Scopes) command(ctx context.Context, sessionID, shell, text string) *ex
 		err := exec.CommandContext(ctx, s.SystemdRun, append(scope, "--", "true")...).Run()
 		cancel()
 		if err == nil {
-			return exec.Command(s.SystemdRun, append(scope, "--unit="+unit(sessionID), "--", shell, "-c", text)...)
+			scope = append(scope, "--description=Symphony host command "+sessionID, "--unit="+unit(sessionID), "--")
+			return exec.Command(s.SystemdRun, append(scope, program...)...)
 		}
 	}
 	return nil
@@ -63,12 +66,15 @@ func (s *Scopes) command(ctx context.Context, sessionID, shell, text string) *ex
 
 func unit(sessionID string) string { return "symphony-host-command-" + sessionID + ".scope" }
 
+// running is the file that is there while the session's command runs.
+func (s *Scopes) running(sessionID string) string { return filepath.Join(s.Dir, sessionID) }
+
 // keep notes that the session's command runs in its scope; the returned function that it no longer does.
 func (s *Scopes) keep(sessionID string) (func(), error) {
 	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(s.Dir, sessionID)
+	path := s.running(sessionID)
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		return nil, err
 	}
@@ -90,6 +96,6 @@ func (s *Scopes) EndLeftovers(ctx context.Context, logger *log.Logger) {
 		cancel()
 		// A scope that is gone already is refused too: there is nothing to end.
 		logger.Printf("host command %s was running when the agent died: ended (%v)", entry.Name(), err)
-		_ = os.Remove(filepath.Join(s.Dir, entry.Name()))
+		_ = os.Remove(s.running(entry.Name()))
 	}
 }

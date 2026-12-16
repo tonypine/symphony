@@ -9,7 +9,8 @@
 //
 // A command runs in a process group of its own. The group is ended, SIGTERM then SIGKILL, when
 // Symphony asks (the person's CLI is gone), at the command's time limit, when Symphony no longer
-// knows the command or has not answered for LostAfter, and when the agent stops. What a command
+// knows the command or has not answered for LostAfter, and when the agent stops. With the agent dead
+// the limit still holds: each command runs under a process of its own that keeps it (Bound). What a command
 // leaves running in the background after it ends by itself stays, as after an SSH session: on a host
 // with systemd past the agent's own restarts too, since a command runs in a scope of its own (Scopes).
 //
@@ -33,6 +34,9 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 )
+
+// BoundSubcommand is the agent's own subcommand that a command is started through (Bound).
+const BoundSubcommand = "bound-host-command"
 
 // Type is the command stream's type of a host command.
 const Type = "host.command"
@@ -68,6 +72,9 @@ type Runner struct {
 	// DrainFor is how long the output of a command that ended may stay open with nothing in it, held
 	// by a process it left in the background (2 s when zero).
 	DrainFor time.Duration
+	// BoundAfter is how long past its time limit a command is left to the agent to end, before its own
+	// bound kills it (10 s when zero): longer than KillAfter.
+	BoundAfter time.Duration
 	// RetryEvery is the wait between tries of a request Symphony did not answer (1 s when zero).
 	RetryEvery time.Duration
 
@@ -165,9 +172,21 @@ func (r *Runner) run(ctx context.Context, asked request) {
 // carry runs the command with its streams carried to and from Symphony until it ended and its
 // output was taken.
 func (r *Runner) carry(ctx context.Context, link *link, asked request) end {
-	command := r.Scopes.command(ctx, asked.SessionID, shell(), asked.Command)
+	agent, err := os.Executable()
+	if err != nil {
+		return end{StatusNotStarted, "The command did not start: " + err.Error()}
+	}
+	timeLimit := time.Duration(asked.TimeLimitSeconds) * time.Second
+	bounded := func(running string) []string {
+		bound := timeLimit + orDefault(r.BoundAfter, 10*time.Second)
+		return []string{agent, BoundSubcommand, running, bound.String(), shell(), "-c", asked.Command}
+	}
+	var command *exec.Cmd
+	if r.Scopes != nil {
+		command = r.Scopes.command(ctx, asked.SessionID, bounded(r.Scopes.running(asked.SessionID)))
+	}
 	if command == nil {
-		command = exec.Command(shell(), "-c", asked.Command)
+		command = exec.Command(agent, bounded("")[1:]...)
 	} else {
 		over, err := r.Scopes.keep(asked.SessionID)
 		if err != nil {
@@ -204,13 +223,20 @@ func (r *Runner) carry(ctx context.Context, link *link, asked request) end {
 		defer close(sent)
 		r.sendOutput(ctx, link, output, stop)
 	}()
-	ended := make(chan struct{})
+	ended, cut := make(chan struct{}), make(chan struct{})
+	// Past the limit only what the pipes hold is read, whoever holds them open.
+	cutOutput := func() {
+		close(cut)
+		for _, pipe := range []*os.File{streams.stdout, streams.stderr} {
+			_ = pipe.SetReadDeadline(time.Now())
+		}
+	}
 	var reading sync.WaitGroup
 	for name, pipe := range map[string]*os.File{"stdout": streams.stdout, "stderr": streams.stderr} {
 		reading.Add(1)
 		go func() {
 			defer reading.Done()
-			readOutput(pipe, name, output, ended, orDefault(r.DrainFor, 2*time.Second))
+			readOutput(pipe, name, output, ended, cut, orDefault(r.DrainFor, 2*time.Second))
 		}()
 	}
 	var exit error
@@ -225,7 +251,7 @@ func (r *Runner) carry(ctx context.Context, link *link, asked request) end {
 	go func() { <-ended; reading.Wait(); output.close(); close(read) }()
 
 	var limited *end
-	limit := time.NewTimer(time.Duration(asked.TimeLimitSeconds) * time.Second)
+	limit := time.NewTimer(timeLimit)
 	defer limit.Stop()
 	overLimit := limit.C
 	for {
@@ -239,15 +265,18 @@ func (r *Runner) carry(ctx context.Context, link *link, asked request) end {
 			}
 			return end{status: exitStatus(exit)}
 		case <-overLimit:
-			// Ended, its output still carried: the person reads how far it came.
 			overLimit = nil
-			limited = &end{StatusTimeLimit, fmt.Sprintf("The command was stopped at its time limit of %s.", time.Duration(asked.TimeLimitSeconds)*time.Second)}
+			if closed(ended) {
+				// It ended by itself: its output only waits for the person, or is held open by what it left.
+				cutOutput()
+				continue
+			}
+			// Ended, its output still carried: the person reads how far it came.
+			limited = &end{StatusTimeLimit, fmt.Sprintf("The command was stopped at its time limit of %s.", timeLimit)}
 			go func() {
 				r.endGroup(command, ended)
 				// What is left holding its output open left the group: the person does not wait for it.
-				time.Sleep(orDefault(r.DrainFor, 2*time.Second))
-				_ = streams.stdout.Close()
-				_ = streams.stderr.Close()
+				cutOutput()
 				reading.Wait()
 				output.close()
 			}()

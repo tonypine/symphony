@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -51,6 +52,18 @@ type session struct {
 type channelEnd struct {
 	ExitStatus int    `json:"exit_status"`
 	Cause      string `json:"cause"`
+}
+
+// TestMain lets this program be the agent's own: the end of a command's bound, and an agent that dies.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == BoundSubcommand {
+		os.Exit(Bound(os.Args[2:]))
+	}
+	if len(os.Args) > 5 && os.Args[1] == "an-agent" {
+		anAgent(os.Args[2], os.Args[3], os.Args[4], os.Args[5])
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
 }
 
 func newSymphony(t *testing.T) *symphony {
@@ -134,7 +147,7 @@ func (s *symphony) answer(id, part string, r *http.Request, body []byte) (int, a
 func newRunner(s *symphony) *Runner {
 	return &Runner{
 		Symphony: channel.New(s.URL+"/agent", "agc_1.secret"), Log: log.New(io.Discard, "", 0),
-		LostAfter: 600 * time.Millisecond, KillAfter: 300 * time.Millisecond, DrainFor: 300 * time.Millisecond, RetryEvery: 10 * time.Millisecond,
+		LostAfter: 600 * time.Millisecond, KillAfter: 300 * time.Millisecond, DrainFor: 300 * time.Millisecond, BoundAfter: 500 * time.Millisecond, RetryEvery: 10 * time.Millisecond,
 	}
 }
 
@@ -344,13 +357,14 @@ func TestWhatACommandLeavesInTheBackgroundStaysAndHoldsNothing(t *testing.T) {
 	_ = syscall.Kill(pid, syscall.SIGKILL)
 }
 
-// A process that left the group and goes on writing does not hold the session past its limit.
+// A process that left the group and goes on writing does not hold the session past its limit: the
+// command ended by itself, so its status is its own and what it wrote is all there.
 func TestADetachedWriterDoesNotOutliveTheLimit(t *testing.T) {
 	s := newSymphony(t)
 	held := s.open("ssh_1", nil)
 	file := filepath.Join(t.TempDir(), "pid")
 	detach := "import os,time\nif os.fork()==0:\n os.setsid()\n open(%q,'w').write(str(os.getpid()))\n while True:\n  os.write(1,b'x'); time.sleep(0.02)\n"
-	start(t, newRunner(s), "ssh_1", "python3 -c \""+strings.ReplaceAll(fmt.Sprintf(detach, file), "\"", "'")+"\"; echo first", 1)
+	start(t, newRunner(s), "ssh_1", "python3 -c \""+strings.ReplaceAll(fmt.Sprintf(detach, file), "\"", "'")+"\"; echo first; exit 3", 1)
 	select {
 	case <-held.ended:
 	case <-time.After(6 * time.Second):
@@ -360,9 +374,119 @@ func TestADetachedWriterDoesNotOutliveTheLimit(t *testing.T) {
 		pid, _ := strconv.Atoi(string(data))
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	}
-	if got := ending(t, held); got.ExitStatus != StatusTimeLimit || !strings.Contains(held.stdout.String(), "x") {
+	if got := ending(t, held); got != (channelEnd{ExitStatus: 3}) || !strings.Contains(held.stdout.String(), "first\n") {
 		t.Fatalf("end = %+v, stdout %q", got, held.stdout.String())
 	}
+}
+
+// The limit is the command's, not its reader's: one that ended by itself keeps its status and all it
+// wrote, however long after the limit the person reads it.
+func TestACommandThatEndedBeforeItsLimitIsNotCutByASlowReader(t *testing.T) {
+	s := newSymphony(t)
+	held := s.open("ssh_1", nil)
+	held.full = true
+	file := filepath.Join(t.TempDir(), "wrote")
+	// It fills the agent and the pipe, and ends once no more fits: the last of it is still in the pipe.
+	fill := `python3 -c '
+import os, sys, time
+os.set_blocking(1, False)
+wrote, since = 0, time.time()
+while time.time() - since < 0.3:
+    try:
+        wrote += os.write(1, b"x" * 4096)
+        since = time.time()
+    except BlockingIOError:
+        time.sleep(0.01)
+open(sys.argv[1], "w").write(str(wrote))
+sys.exit(4)' `
+	start(t, newRunner(s), "ssh_1", fill+file, 2)
+	time.Sleep(3 * time.Second)
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal("the command did not end by itself: the test shows nothing")
+	}
+	wrote, _ := strconv.Atoi(string(data))
+	s.change(func() { held.full = false })
+	if got := ending(t, held); got != (channelEnd{ExitStatus: 4}) || held.stdout.Len() != wrote {
+		t.Fatalf("end = %+v with %d bytes of %d", got, held.stdout.Len(), wrote)
+	}
+}
+
+// An agent killed with a command running, and never started again, as a process of its own.
+func TestACommandEndsAtItsLimitWithItsAgentDead(t *testing.T) {
+	t.Run("the whole group, deaf to SIGTERM", func(t *testing.T) {
+		s := newSymphony(t)
+		s.open("ssh_1", nil)
+		text, pids := group(t)
+		agent := deadlyAgent(t, s, t.TempDir(), text)
+		running := pids()
+		_ = agent.Process.Kill()
+		_ = agent.Wait()
+		for _, pid := range running {
+			if syscall.Kill(pid, 0) != nil {
+				t.Fatal("the command ended with its agent: the test shows nothing")
+			}
+		}
+		gone(t, running)
+	})
+	t.Run("but not what a command that ended left running", func(t *testing.T) {
+		s := newSymphony(t)
+		s.open("ssh_1", nil)
+		dir := t.TempDir()
+		file, over := filepath.Join(dir, "pid"), filepath.Join(dir, "over")
+		agent := deadlyAgent(t, s, dir, "sleep 30 >/dev/null 2>&1 & echo $! > "+file+"; sleep 0.5; echo > "+over)
+		kept := filepath.Join(dir, "running", "ssh_1")
+		waitFor(t, func() bool { data, _ := os.ReadFile(file); return len(data) > 0 })
+		_ = agent.Process.Kill()
+		_ = agent.Wait()
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatal("the command ended with its agent: the test shows nothing")
+		}
+		waitFor(t, func() bool { _, err := os.Stat(over); return err == nil })
+		// No longer kept as running, so the next agent leaves its scope alone.
+		waitFor(t, func() bool { _, err := os.Stat(kept); return errors.Is(err, os.ErrNotExist) })
+		time.Sleep(2 * time.Second)
+		data, _ := os.ReadFile(file)
+		pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+		if syscall.Kill(pid, 0) != nil {
+			t.Fatal("what the command left running was ended at its limit")
+		}
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+	})
+}
+
+func waitFor(t *testing.T, check func() bool) {
+	t.Helper()
+	for range 500 {
+		if check() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("it never came")
+}
+
+// deadlyAgent is this test program run as an agent (TestMain) that runs text, for a second at most, in
+// fake scopes kept in dir.
+func deadlyAgent(t *testing.T, s *symphony, dir, text string) *exec.Cmd {
+	t.Helper()
+	systemdRun := filepath.Join(dir, "systemd-run")
+	if err := os.WriteFile(systemdRun, []byte("#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agent := exec.Command(os.Args[0], "an-agent", s.URL, dir, systemdRun, text)
+	if err := agent.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = agent.Process.Kill() })
+	return agent
+}
+
+func anAgent(url, dir, systemdRun, text string) {
+	r := newRunner(&symphony{Server: &httptest.Server{URL: url}})
+	r.Scopes = &Scopes{Dir: filepath.Join(dir, "running"), SystemdRun: systemdRun}
+	_ = r.Start(context.Background(), command("ssh_1", text, 1))
+	r.Wait()
 }
 
 func TestTwoCommandsRunAtOnceAndAnUpdateWaitsForThem(t *testing.T) {
@@ -435,8 +559,8 @@ func fakeScopes(t *testing.T, refused string) (*Scopes, func() string) {
 
 func TestACommandRunsInAScopeOfItsOwn(t *testing.T) {
 	for _, systemd := range []struct{ refused, flags string }{
-		{"none", "--scope --quiet --collect --expand-environment=no --unit=symphony-host-command-ssh_1.scope -- "},
-		{"--expand-environment=no", "--scope --quiet --collect --unit=symphony-host-command-ssh_1.scope -- "},
+		{"none", "--scope --quiet --collect --expand-environment=no --description=Symphony host command ssh_1 --unit=symphony-host-command-ssh_1.scope -- "},
+		{"--expand-environment=no", "--scope --quiet --collect --description=Symphony host command ssh_1 --unit=symphony-host-command-ssh_1.scope -- "},
 	} {
 		s := newSymphony(t)
 		held := s.open("ssh_1", []byte("in"))
