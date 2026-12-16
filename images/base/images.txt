@@ -1,0 +1,12 @@
+# The images from Docker Hub that Symphony's own builds start from, one a line: the name
+# scripts/base-image.sh takes, the image on Docker Hub, and the digest that pins it (the whole
+# multi-platform index). .github/workflows/base-images.yml keeps a copy of each, with that digest,
+# as ghcr.io/tonypine/symphony-base-images:<name>-<tag>.
+#
+# To change a version, change its tag and its digest here, which
+# `docker buildx imagetools inspect <image>` gives; `debian` is images/run/Dockerfile's BASE too.
+elixir    hexpm/elixir:1.19.5-erlang-28.5.0.5-debian-bookworm-20260824-slim  sha256:6eed5992d974265841fd43857e21236d3c5a700de70caaff234b74f6682921fd
+node      node:22.24.0-bookworm-slim                                         sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+debian    debian:bookworm-20261123-slim                                      sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+binfmt    tonistiigi/binfmt:qemu-v10.2.3                                     sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+buildkit  moby/buildkit:v0.35.2                                              sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
