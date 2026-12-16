@@ -4,6 +4,7 @@ package macuser
 
 import (
 	"path/filepath"
+	"strings"
 
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
@@ -18,13 +19,20 @@ func (d *Driver) unclosedPasses() *uisession.Unclosed {
 	if d.unclosed == nil {
 		d.unclosed = &uisession.Unclosed{
 			File:         filepath.Join(filepath.Dir(d.StateRoot), "unclosed-passes.json"),
-			HoldsDesktop: d.Desktop.Lock.BlockedBy,
+			HoldsDesktop: d.desktopHeldBy,
 			Changed:      d.tellChanged,
 			Every:        unclosedAgainEvery,
 			Log:          d.Log,
 		}
 	}
 	return d.unclosed
+}
+
+// desktopHeldBy is what holds the desktop, and the pass that left it by its own name: on the desktop it goes
+// by its ticket's too (Launch).
+func (d *Driver) desktopHeldBy() (pass string, held error) {
+	name, held := d.Desktop.Lock.BlockedByPass()
+	return name[strings.LastIndex(name, "/")+1:], held
 }
 
 // tellChanged asks the agent to report now; before its first run starts, the next heartbeat says it.

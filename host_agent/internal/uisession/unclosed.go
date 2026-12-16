@@ -81,8 +81,9 @@ func SameHold(one, other error) bool { return slices.Equal(ProgramsOf(one), Prog
 type Unclosed struct {
 	// File keeps them past the agent's end.
 	File string
-	// HoldsDesktop answers what holds the host's desktop now, nil when nothing; nil on a host without one.
-	HoldsDesktop func() error
+	// HoldsDesktop answers what holds the host's desktop now, nil when nothing, and the pass that left it,
+	// "" when none is known to; nil on a host without one.
+	HoldsDesktop func() (pass string, held error)
 	// Changed is told each time what the reports say changes.
 	Changed func()
 	// Every is how often a pass whose app still runs, or was not looked at in time, is looked at again.
@@ -99,7 +100,8 @@ type Unclosed struct {
 type unclosedPass struct {
 	manifest.UnclosedPass
 	reported bool
-	// before: an agent before this one ended the pass, and no session of it is known any more.
+	// before: nothing of the pass is looked at but the desktop it holds, whose change settles it. An agent
+	// before this one ended it, or it holds the desktop and its end is not told (told).
 	before bool
 }
 
@@ -164,7 +166,7 @@ func (u *Unclosed) holdsDesktop(programs []string) bool {
 	if u.HoldsDesktop == nil {
 		return false
 	}
-	held := u.HoldsDesktop()
+	_, held := u.HoldsDesktop()
 	return held != nil && !slices.ContainsFunc(ProgramsOf(held), func(program string) bool { return !slices.Contains(programs, program) })
 }
 
@@ -189,8 +191,8 @@ func (u *Unclosed) AgentStarted(looked bool) {
 	})
 }
 
-// DesktopChanged is told the desktop is held by something else, or by nothing: a pass an agent before this
-// one ended is gone with what held it.
+// DesktopChanged is told the desktop is held by something else, or by nothing: a pass known by what it
+// holds of the desktop alone (before) is gone with it.
 func (u *Unclosed) DesktopChanged() {
 	u.settleBefore(func(pass manifest.UnclosedPass) manifest.UnclosedPass {
 		if !pass.HoldsDesktop {
@@ -202,7 +204,7 @@ func (u *Unclosed) DesktopChanged() {
 }
 
 func (u *Unclosed) asTheDesktopIs(pass manifest.UnclosedPass) manifest.UnclosedPass {
-	held := u.HoldsDesktop()
+	_, held := u.HoldsDesktop()
 	if held == nil {
 		return manifest.UnclosedPass{PassID: pass.PassID, State: manifest.PassGone, Detail: "the host looked again"}
 	}
@@ -224,27 +226,43 @@ func (u *Unclosed) settleBefore(settle func(manifest.UnclosedPass) manifest.Uncl
 }
 
 // Passes are what the host's next report says: each pass, and what holds the desktop when no pass says it.
+// The desktop is held before the pass's end is told (told), which waits for its runner to be gone: the pass
+// that left it is said from then on, and that it is gone too.
 func (u *Unclosed) Passes() []manifest.UnclosedPass {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.load()
+	hold := u.untoldHold()
+	if hold != nil && hold.PassID != "" && hold.State == manifest.PassStillRunning {
+		last, known := u.said[hold.PassID]
+		u.say(*hold, last, known, !known)
+		hold = nil
+	}
 	var passes []manifest.UnclosedPass
-	said := false
 	for at := range u.passes {
 		u.passes[at].reported = true
 		passes = append(passes, u.passes[at].UnclosedPass)
-		said = said || u.passes[at].HoldsDesktop
 	}
-	if u.HoldsDesktop != nil && !said {
-		if held := u.HoldsDesktop(); held != nil {
-			state := manifest.PassStillRunning
-			if errors.As(held, new(NotChecked)) {
-				state = manifest.PassNotChecked
-			}
-			passes = append(passes, manifest.UnclosedPass{State: state, HoldsDesktop: true, Programs: ProgramsOf(held), Detail: held.Error()})
-		}
+	if hold != nil {
+		passes = append(passes, *hold)
 	}
 	return passes
+}
+
+// untoldHold is what holds the desktop, nil when nothing does or a pass says it. The caller holds mu.
+func (u *Unclosed) untoldHold() *manifest.UnclosedPass {
+	if u.HoldsDesktop == nil || slices.ContainsFunc(u.passes, func(pass unclosedPass) bool { return pass.HoldsDesktop }) {
+		return nil
+	}
+	pass, held := u.HoldsDesktop()
+	if held == nil {
+		return nil
+	}
+	state := manifest.PassStillRunning
+	if errors.As(held, new(NotChecked)) {
+		state = manifest.PassNotChecked
+	}
+	return &manifest.UnclosedPass{PassID: pass, State: state, HoldsDesktop: true, Programs: ProgramsOf(held), Detail: held.Error()}
 }
 
 // Reported is told a report reached Symphony: what it carried is said once, but for what still runs, which

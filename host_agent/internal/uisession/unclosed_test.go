@@ -52,6 +52,39 @@ func TestAnUnclosedPassIsSaidByWhatChanges(t *testing.T) {
 	}
 }
 
+// What holds the desktop names the pass that left it before the pass's end is told. The end told after says the
+// same once more to no one, and takes the pass over: it is gone when the end says so.
+func TestThePassThatHoldsTheDesktopIsSaidBeforeItsEnd(t *testing.T) {
+	changed := 0
+	held := error(StillRunning{Programs: []string{"/QA"}, Detail: "QA (pid 7) still running"})
+	unclosed := &Unclosed{File: filepath.Join(t.TempDir(), "unclosed.json"), Changed: func() { changed++ }}
+	unclosed.HoldsDesktop = func() (string, error) { return "run-1", held }
+	said := func(want string) {
+		t.Helper()
+		if got := statesOf(unclosed.Passes()); got != want {
+			t.Fatalf("said %q, not %q", got, want)
+		}
+		unclosed.Reported()
+	}
+	said("run-1 still_running QA (pid 7) still running\n")
+	unclosed.told(UntoldEnd{Pass: "run-1", Left: held})
+	said("run-1 still_running QA (pid 7) still running\n")
+	if changed != 0 {
+		t.Fatalf("a report was hurried %d times for what one had said", changed)
+	}
+	held = nil
+	unclosed.DesktopChanged()
+	said("run-1 still_running QA (pid 7) still running\n")
+	unclosed.told(UntoldEnd{Pass: "run-1"})
+	said("run-1 gone the host looked again\n")
+	said("")
+
+	// Nothing was seen to run: it is said as long as the desktop is held, by the pass's name.
+	held = NotChecked{Why: "they could not be listed"}
+	said("run-1 not_checked they could not be listed\n")
+	said("run-1 not_checked they could not be listed\n")
+}
+
 // A pass whose look ran out of time is told so once, and what it left once the host knows.
 func TestAPassNotLookedAtInTimeIsToldOnceTheHostKnows(t *testing.T) {
 	within := endWithin
