@@ -232,6 +232,10 @@ defmodule SymphonyElixir.Conductor do
   @powers_path Path.expand(Path.join([__DIR__, "..", "..", "priv", "conductor", "powers.md"]))
   @external_resource @powers_path
   @powers File.read!(@powers_path)
+  # How a plan is written, on every prompt that holds the powers.
+  @plan_form_path Path.expand(Path.join([__DIR__, "..", "..", "priv", "conductor", "plan_form.md"]))
+  @external_resource @plan_form_path
+  @plan_form File.read!(@plan_form_path)
   @grooming "grooming"
   # The reviewer's turn on a draft of the plan (`SymphonyElixir.Conductor.PlanTrace`): not a
   # configured junction, it is a step of Grooming.
@@ -1411,6 +1415,7 @@ defmodule SymphonyElixir.Conductor do
     |> String.replace("{{junction}}", junction)
     |> String.replace("{{junction_words}}", Map.get(@junction_words, junction, junction))
     |> String.replace("{{powers}}", @powers)
+    |> String.replace("{{plan_form}}", @plan_form)
     |> String.replace("{{sub_tickets_form}}", form(junction, facts))
     |> String.replace("{{waive_rule}}", Facts.waive_rule())
     |> String.replace("{{plan_rule}}", Facts.plan_rule())
@@ -1485,38 +1490,51 @@ defmodule SymphonyElixir.Conductor do
   Answer again, whole, as one JSON object in the same form.
   """
 
-  # The turn with its plan recorded. An answer Symphony refuses (it cannot be read, its plan is
-  # refused, or it waives an outcome that is the person's to waive) goes back to the Conductor once,
-  # with the reason, as one more prompt of the same turn (the same run id) in what is left of its
-  # limit, before anything of it is recorded or sent; Symphony then acts on the second answer. Both
-  # answers' tokens count on the turn. A second answer is carried out as any answer is.
+  # The turn with its plan recorded. An answer Symphony refuses goes back to the Conductor with the
+  # reason, as one more prompt of the same turn (the same run id) in what is left of its limit,
+  # before anything of it is recorded or sent. It goes back once for each kind of refusal: what
+  # cannot be read (its shape) is told before what the ticket and the map refuse in its plan, so an
+  # answer put right for the first can still be put right for the second. All the answers' tokens
+  # count on the turn. An answer after the first is carried out as any answer is.
   defp accepted_turn(plan, issue, run_id, {prompt, turn}, opts) do
     deadline = System.monotonic_time(:millisecond) + plan.timeout_ms
-    asked = plan |> timed_turn(issue, run_id, prompt, turn) |> person_waivers(plan)
+
+    plan
+    |> timed_turn(issue, run_id, prompt, turn)
+    |> accepted(@given_back, {plan, issue, run_id, prompt, turn, deadline, opts})
+  end
+
+  defp accepted(asked, kinds, {plan, issue, run_id, _prompt, _turn, _deadline, opts} = asking) do
+    # A waiver refused again is left out, and the rest of the answer is carried out (`waive/4`).
+    asked = if :waiver_refused in kinds, do: person_waivers(asked, plan), else: asked
 
     case with_plan(asked, plan, issue, run_id, opts) do
       {:error, refusal, tokens} = refused when elem(refusal, 0) in @given_back ->
-        why = elem(refusal, 1)
-        Logger.info("Conductor's answer was refused #{context(issue, plan)} run_id=#{run_id}: #{why}; Symphony gives it back once")
-        left = max(deadline - System.monotonic_time(:millisecond), 1)
-        again = prompt <> String.replace(@refused_back, "{{why}}", why)
-
-        %{plan | timeout_ms: left}
-        |> bounded_turn(issue, run_id, again, turn)
-        |> with_plan(plan, issue, run_id, opts)
-        |> second_answer(refused, tokens)
+        if elem(refusal, 0) in kinds,
+          do: refusal |> asked_again(kinds, asking) |> next_answer(refused, tokens),
+          else: refused
 
       outcome ->
         outcome
     end
   end
 
-  defp second_answer({:ok, answer, more}, _refused, tokens), do: {:ok, answer, tokens + more}
-  # The second try failed: an answer refused only for a waiver is carried out without it (`waive/4`).
-  defp second_answer({:error, _reason, more}, {:error, {:waiver_refused, _why, first}, tokens}, _tokens), do: {:ok, first, tokens + more}
-  # Refused again, the turn ends on why the second answer was refused, the one it can still act on.
-  defp second_answer({:error, refusal, more}, _refused, tokens) when elem(refusal, 0) in @given_back, do: {:error, refusal, tokens + more}
-  defp second_answer({:error, _reason, more}, {:error, reason, tokens}, _tokens), do: {:error, reason, tokens + more}
+  defp asked_again(refusal, kinds, {plan, issue, run_id, prompt, turn, deadline, opts}) do
+    why = elem(refusal, 1)
+    Logger.info("Conductor's answer was refused #{context(issue, plan)} run_id=#{run_id}: #{why}; Symphony gives it back")
+    again = prompt <> String.replace(@refused_back, "{{why}}", why)
+
+    %{plan | timeout_ms: max(deadline - System.monotonic_time(:millisecond), 1)}
+    |> bounded_turn(issue, run_id, again, turn)
+    |> accepted(kinds -- [elem(refusal, 0)], {plan, issue, run_id, again, turn, deadline, opts})
+  end
+
+  defp next_answer({:ok, answer, more}, _refused, tokens), do: {:ok, answer, tokens + more}
+  # The next try failed: an answer refused only for a waiver is carried out without it (`waive/4`).
+  defp next_answer({:error, _reason, more}, {:error, {:waiver_refused, _why, first}, tokens}, _tokens), do: {:ok, first, tokens + more}
+  # Refused again, the turn ends on why the newest answer was refused, the one it can still act on.
+  defp next_answer({:error, refusal, more}, _refused, tokens) when elem(refusal, 0) in @given_back, do: {:error, refusal, tokens + more}
+  defp next_answer({:error, _reason, more}, {:error, reason, tokens}, _tokens), do: {:error, reason, tokens + more}
 
   # An answer that waives an open outcome of the plan it does not write again, with no pick of the
   # person's behind it, is refused before anything of it is carried out.

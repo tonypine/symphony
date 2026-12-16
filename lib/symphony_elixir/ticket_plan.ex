@@ -31,8 +31,9 @@ defmodule SymphonyElixir.TicketPlan do
   @machine_fields [:signal, :signal_details]
   # Where a `qa` check is walked and the state it is walked on.
   @placed_fields [:setting, :walked_on]
+  @placed_why %{setting: " (its `source`, `page`, `window` and `appearance`)", walked_on: " (each seed or fixture `path` and what it `holds`)"}
   # What a check kept by its id keeps across versions, its statement reworded or not (`carried/2`).
-  @surrounding_fields @placed_fields ++ [:state, :size, :story]
+  @surrounding_fields @placed_fields ++ [:kind, :state, :size, :story]
   # What a version keeps of the one before it when it leaves them out: the parts of the map it
   # touches and the limits it states.
   @kept_fields [:parts, :limits]
@@ -100,7 +101,8 @@ defmodule SymphonyElixir.TicketPlan do
   and with it what was recorded for that check; any other (no id, or one no version used) gets a
   new id that no version of the ticket ever used (`c1`, `c2`, and on from the highest ever used).
   A check that keeps an id and its type keeps what it leaves out of what the newest version holding
-  that id recorded, so a later turn that writes the checks again never drops it: where it is walked
+  that id recorded, so a later turn that writes the checks again never drops it: its `kind` and
+  `statement`, where it is walked
   (`setting`, `walked_on`), the app `state` it needs, its `size` and `story`, the client it drives
   (`part` with its `platform`) and, while its `statement` is the same, what proves it (`action`,
   `expect`, and `search` with its `path`: a check that gives another `search` gives its `path` too). A
@@ -160,11 +162,13 @@ defmodule SymphonyElixir.TicketPlan do
 
     {map, opts} = Keyword.pop(opts, :map)
 
+    {payload, unstated} = stated(payload, plan, earlier)
+
     with :ok <- sized(payload),
          {:ok, valid} <- Types.validate("plan.written", payload, :machine, nil),
          valid = Opening.with_window_names(valid, map),
-         refused = unplaced(valid, earlier, qa_setting?) ++ unmapped(valid, earlier, map),
-         refused = changed_outcomes(valid, binding) ++ refused ++ unopened(valid, earlier, map),
+         refused = reasons(unstated) ++ unplaced(valid, earlier, qa_setting?) ++ unmapped(valid, earlier, map),
+         refused = changed_outcomes(valid, binding, unstated) ++ refused ++ unopened(valid, earlier, map),
          :ok <- coherent(valid, refused),
          {:ok, event} <- TicketEvents.record(repo_key, issue_id, "plan.written", valid, opts) do
       TicketProjection.changed(repo_key, issue_id)
@@ -188,11 +192,12 @@ defmodule SymphonyElixir.TicketPlan do
     earlier = for %Event{payload: payload} <- events(issue_id, "plan.drafted"), do: payload
     payload = versioned(plan, earlier, false)
     {map, opts} = Keyword.pop(opts, :map)
+    {payload, unstated} = stated(payload, plan, earlier)
 
     with :ok <- sized(payload),
          {:ok, valid} <- Types.validate("plan.drafted", payload, :machine, nil),
          valid = Opening.with_window_names(valid, map),
-         :ok <- coherent(valid, unmapped(valid, earlier, map) ++ unopened(valid, earlier, map)),
+         :ok <- coherent(valid, reasons(unstated) ++ unmapped(valid, earlier, map) ++ unopened(valid, earlier, map)),
          do: TicketEvents.record(repo_key, issue_id, "plan.drafted", valid, opts)
   end
 
@@ -202,6 +207,43 @@ defmodule SymphonyElixir.TicketPlan do
     plan = plan |> Map.drop([:version, "version"]) |> Map.put(:version, length(earlier) + 1) |> kept(List.last(earlier))
     if ids_kept?, do: plan, else: plan |> identified(earlier) |> carried(earlier)
   end
+
+  # Only a check kept by its id and its type takes its kind and statement from the stored one. What
+  # another left out is stood in for, so the rest of the plan `given` is read too, and refused with it.
+  # The reasons are under the id of the check each is about, `:plan` for the plan's own.
+  defp stated(plan, given, earlier) do
+    used = used_ids(earlier)
+    checks = checks_of(plan)
+    unstated = for {check, as_given} <- Enum.zip(checks, checks_of(given)), reason <- unstated(check, check_id(as_given), used), do: {check_id(check), reason}
+    kinds_left_out? = Enum.any?(checks_of(given), &is_nil(field(&1, :kind)))
+    outcome? = unstated != [] or not kinds_left_out? or Enum.any?(checks, &(field(&1, :kind) == "outcome"))
+
+    case unstated ++ if(outcome?, do: [], else: [plan: "the plan holds no check of kind `outcome`"]) do
+      [] -> {plan, []}
+      unstated -> {put_field(plan, :checks, Enum.map(checks, &stood_in/1)), unstated}
+    end
+  end
+
+  defp reasons(unstated), do: Enum.map(unstated, &elem(&1, 1))
+
+  defp unstated(check, given_id, used) do
+    case for(name <- [:kind, :statement], is_nil(field(check, name)), do: "`#{name}`") do
+      [] -> []
+      missing -> ["#{unkept(check_id(check), given_id, used)}: it says its #{Enum.join(missing, " and its ")}"]
+    end
+  end
+
+  defp unkept(id, given_id, used) do
+    cond do
+      id in used -> "check #{id} is given another type"
+      given_id in [nil, id] -> "check #{id} is new"
+      true -> "the plan holds no check #{given_id}, so it is a new one, #{id}"
+    end
+  end
+
+  defp stood_in(check), do: for({name, value} <- [kind: "evidence", statement: "(none)"], is_nil(field(check, name)), reduce: check, do: (check -> put_field(check, name, value)))
+
+  defp checks_of(plan), do: for(%{} = check <- List.wrap(field(plan, :checks)), do: check)
 
   # The parts and limits of the version before, for a version that leaves them out.
   defp kept(plan, nil), do: plan
@@ -216,7 +258,7 @@ defmodule SymphonyElixir.TicketPlan do
   # opens in, by the rule QA opens it by (`Opening.unnamed/3`). Symphony's own writes of a drafted or
   # stored plan name no map and no new check.
   defp unopened(plan, earlier, map) do
-    plan.checks |> Enum.filter(&CheckType.placed?/1) |> Opening.unnamed(used_ids(earlier), Opening.clients(plan, map))
+    plan.checks |> Enum.filter(&CheckType.placed?/1) |> Opening.unnamed(kept_ids(plan, earlier), Opening.clients(plan, map))
   end
 
   # Against the repository's map: the plan names parts, all the map's, and each QA check names a
@@ -234,18 +276,19 @@ defmodule SymphonyElixir.TicketPlan do
 
   defp placed_parts(plan, earlier, map) do
     case Map.get(plan, :parts) || [] do
-      [] -> ["the plan names no `parts`: name the parts of the repository's map it touches"]
+      [] -> ["the plan names no `parts`: name the parts of the repository's map it touches" | mapped(plan, earlier, map, [])]
       parts -> mapped(plan, earlier, map, parts)
     end
   end
 
   defp mapped(plan, earlier, map, parts) do
     by_id = Map.new(map.parts, &{&1.id, &1})
-    reached = map |> Reach.trace_parts(parts) |> Map.fetch!(:parts)
-    used = used_ids(earlier)
+    # With no parts named, what they reach is not known: the rest of each check is still read.
+    reached = if parts == [], do: Enum.map(map.parts, & &1.id), else: map |> Reach.trace_parts(parts) |> Map.fetch!(:parts)
+    kept = kept_ids(plan, earlier)
 
     unknown = for id <- parts, not Map.has_key?(by_id, id), do: "part #{id} is not on the repository's map"
-    unknown ++ for(check <- plan.checks, CheckType.walked?(check), reason <- driven(check, check.id in used, by_id, reached), do: reason)
+    unknown ++ for(check <- plan.checks, CheckType.walked?(check), reason <- driven(check, check.id in kept, by_id, reached), do: reason)
   end
 
   defp driven(%{id: id} = check, kept?, by_id, reached) do
@@ -263,12 +306,14 @@ defmodule SymphonyElixir.TicketPlan do
   defp client_driven(id, %Part{id: part, platforms: platforms}, platform, reached) do
     names = Enum.map(platforms, &Atom.to_string/1)
 
-    cond do
-      part not in reached -> ["QA check #{id} drives #{part}, which the plan's parts do not reach"]
-      names == [] and not is_nil(platform) -> ["QA check #{id} names platform #{platform}, and #{part} runs on none"]
-      names != [] and platform not in names -> ["QA check #{id} must name the `platform` it drives #{part} on: one of #{Enum.join(names, ", ")}"]
-      true -> []
-    end
+    unreached = if part in reached, do: [], else: ["QA check #{id} drives #{part}, which the plan's parts do not reach"]
+
+    unreached ++
+      cond do
+        names == [] and not is_nil(platform) -> ["QA check #{id} names platform #{platform}, and #{part} runs on none"]
+        names != [] and platform not in names -> ["QA check #{id} must name the `platform` it drives #{part} on: one of #{Enum.join(names, ", ")}"]
+        true -> []
+      end
   end
 
   # A plan a person can read: no more checks or sub-tickets than the limits.
@@ -308,7 +353,7 @@ defmodule SymphonyElixir.TicketPlan do
   # turn never drops it. What proves a check is carried only while its statement is the same.
   defp carried(plan, earlier) do
     key = if is_map_key(plan, "checks"), do: "checks", else: :checks
-    stored = for %{checks: checks} <- earlier, %{} = check <- checks, into: %{}, do: {check_id(check), check}
+    stored = stored_checks(earlier)
 
     case Map.get(plan, key) do
       checks when is_list(checks) -> Map.put(plan, key, Enum.map(checks, &carry(&1, stored)))
@@ -325,7 +370,7 @@ defmodule SymphonyElixir.TicketPlan do
   end
 
   defp carried_fields(check, before) do
-    @surrounding_fields ++
+    [:statement | @surrounding_fields] ++
       if(CheckType.of(check) == CheckType.of(before), do: driven_fields(check, before) ++ proving_fields(check, before), else: [])
   end
 
@@ -345,7 +390,10 @@ defmodule SymphonyElixir.TicketPlan do
     Enum.uniq(types) == [hd(types)] or Enum.sort(types) == ["design_match", "qa_step"]
   end
 
-  defp same_statement?(check, before), do: String.trim(to_string(field(check, :statement))) == String.trim(to_string(field(before, :statement)))
+  # A check that leaves its statement out keeps it.
+  defp same_statement?(check, before) do
+    is_nil(field(check, :statement)) or String.trim(to_string(field(check, :statement))) == String.trim(to_string(field(before, :statement)))
+  end
 
   defp keep_stored(check, before, name) do
     if is_nil(field(check, name)) and not is_nil(field(before, name)),
@@ -355,6 +403,8 @@ defmodule SymphonyElixir.TicketPlan do
 
   # A stored setting whose page is a plan's free text from before it is carried as data.
   defp stored(:setting, setting), do: QaPages.started(setting)
+  # `qa` was a kind before checks had types: such a check supports an outcome and is none.
+  defp stored(:kind, "qa"), do: "evidence"
   defp stored(_name, value), do: value
 
   # With `qa_setting: true` a `qa` check new to the plan says where it is walked and on what state;
@@ -362,9 +412,18 @@ defmodule SymphonyElixir.TicketPlan do
   defp unplaced(_plan, _earlier, false), do: []
 
   defp unplaced(plan, earlier, true) do
-    used = used_ids(earlier)
-    for %{id: id} = check <- plan.checks, CheckType.walked?(check), id not in used, name <- @placed_fields, not Map.has_key?(check, name), do: "QA check #{id} has no #{name}"
+    kept = kept_ids(plan, earlier)
+    for %{id: id} = check <- plan.checks, CheckType.walked?(check), id not in kept, name <- @placed_fields, not Map.has_key?(check, name), do: "QA check #{id} has no #{name}#{@placed_why[name]}"
   end
+
+  # The checks of `plan` that stand as they were proved before: one given another type is new to it,
+  # and says what that type asks of a new check.
+  defp kept_ids(plan, earlier) do
+    stored = stored_checks(earlier)
+    for %{id: id} = check <- plan.checks, %{} = before <- [stored[id]], CheckType.of(check) == CheckType.of(before), do: id
+  end
+
+  defp stored_checks(versions), do: for(%{checks: checks} <- versions, %{} = check <- checks, into: %{}, do: {check_id(check), check})
 
   defp used_ids(versions), do: for(%{checks: checks} <- versions, check <- checks, uniq: true, do: check_id(check))
 
@@ -383,12 +442,19 @@ defmodule SymphonyElixir.TicketPlan do
 
   # Outcomes bind: a version that drops an outcome check of the one before it, or rewords it, is
   # refused, unless the person asked for something since that version was written.
-  defp changed_outcomes(plan, history) do
+  # A check that says no kind or statement is refused for that, and not as an outcome changed.
+  defp changed_outcomes(plan, history, unstated) do
     {newer, older} = history |> Enum.reverse() |> Enum.split_while(&(&1.type != "plan.written"))
+    unstated = Enum.map(unstated, &elem(&1, 0))
 
     case older do
       [%Event{payload: previous} | _rest] when newer == [] ->
-        for %{} = check <- field(previous, :checks), field(check, :kind) == "outcome", CheckType.typed(check), change = outcome_change(check, plan.checks), do: change
+        for %{} = check <- field(previous, :checks),
+            field(check, :kind) == "outcome",
+            field(check, :id) not in unstated,
+            CheckType.typed(check),
+            change = outcome_change(check, plan.checks),
+            do: change
 
       _first_version_or_new_ask ->
         []
