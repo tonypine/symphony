@@ -81,10 +81,9 @@ const SHORTEST_MOVE_MS = 2;
 // ms, so the next move starts at exactly that end, which floating point can put just past it
 // (0.152 + 0.010 > 0.162): on ci-macos, "Events cannot be added to paths with decreasing offsets".
 const MOVE_GAP = { type: "pause", duration: 1 };
-// An edge scroll scrolls EDGE_PAGES of its area at a time until the content stays where it is twice
-// running, or the call's budget is spent: a round is a scroll and a page source, each answered once
-// the app is idle again, so no round waits a fixed time.
-const EDGE_PAGES = 3;
+// An edge scroll scrolls EDGE_STEP at a time, past the end of any list, until the content stays where
+// it is EDGE_STILL times: a list that loads more as it is scrolled grows between two of them.
+const EDGE_STEP = 100_000;
 const EDGE_STILL = 2;
 // How long a context menu has to show its items after the right click.
 const MENU_WAIT_MS = 2_000;
@@ -580,7 +579,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
 
   async function scrollToEdge(where, edge, deadline) {
     let look = await areaNow(where);
-    const step = Math.max(look.frame.height, 50) * EDGE_PAGES * (edge === "bottom" ? 1 : -1);
+    const step = edge === "bottom" ? EDGE_STEP : -EDGE_STEP;
     let still = 0;
     let rounds = 0;
     while (still < EDGE_STILL && Date.now() < deadline) {
@@ -814,7 +813,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     },
 
     // A delta (points, or lines of LINE_POINTS) answers how far the content moved; an edge scroll
-    // scrolls a page at a time until the content stops moving, past every page the area loads.
+    // scrolls until the content stops moving, past every page the area loads.
     async scroll({ target: scrollTarget, x = 0, y = 0, lines, to, reveal }) {
       const deadline = Date.now() + callBudgetMs;
       if (reveal) {
