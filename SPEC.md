@@ -746,7 +746,10 @@ came `from`), `plan.written` (machine only: one version of a groomed ticket's pl
 it touches (none or more of `screen`, `gallery`, `api`, `logic`, `config`, `tests`, `tooling`,
 `docs`; a name outside them is dropped and never refuses the plan), a `summary` for a person, the plan's `text` for agents, its `checks`, each with an `id`
 that is its alone across versions (a new check gets an id no version used, and a check whose
-statement a version changed counts only the proofs and waivers recorded after that version), a `kind`, `outcome` or `evidence` (`qa` in a plan written before checks had types), a `statement`, its `type`, `test`, `qa_step`, `design_match` or `removed`, and its
+statement a version changed counts only the proofs and waivers recorded after that version; a check
+that keeps its id and `type` keeps every field a version leaves out of it, except that one whose
+statement changed says again what proves it, its `action` and `expect` or its `search`; its `id` and
+`type` alone keep it whole), a `kind`, `outcome` or `evidence` (`qa` in a plan written before checks had types), a `statement`, its `type`, `test`, `qa_step`, `design_match` or `removed`, and its
 `proof`, which the type fixes (`test`, `qa`, `design`, `search`; `attached` in a plan written before types), and for a `qa_step` the map's client it drives (`part`) and its `platform`, its `size` and, for a split, its `sub_tickets`; the parts of the map it touches (`parts`, at most 30; asked for only against a map that places changes and Symphony can read: a refused manifest holds the repository's runs at the dispatch gate, never its plans) and its `limits`, what it states cannot be proved before its delivery and `because` of what, shown with the plan and waited on by nothing (a version that leaves either out keeps the ones before); the
 newest one is the ticket's plan, and a ticket is groomed exactly when it holds one), `check.proved`
 (any run's, or the machine's: a check of the current plan proved by a test, QA, the design,
@@ -4225,8 +4228,9 @@ Rules:
   option that waives that check; otherwise it MUST refuse it.
 - **An answer Symphony refuses goes back to the Conductor.** When Symphony refuses a Conductor
   turn's answer (it cannot be read, its plan is refused, or it waives an outcome that is the
-  person's to waive), it MUST ask the same turn once more, with the reason, before anything of the
-  answer is recorded or sent. When the second answer still waives such an outcome, the waiver MUST
+  person's to waive), it MUST ask the same turn again, with the reason, before anything of the
+  answer is recorded or sent: once for each of the three kinds of refusal. A refusal MUST name
+  everything of its kind that is wrong. When a later answer still waives such an outcome, the waiver MUST
   be left out and the answer's update, instructions and steer MUST open by saying that the check is
   not waived, so none tells the person or a run of a waiver that did not happen.
 - **Unlocking a protected path for the ticket.** A decision request's option MAY carry `unlocks`, the

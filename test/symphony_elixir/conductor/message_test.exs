@@ -234,8 +234,31 @@ defmodule SymphonyElixir.Conductor.MessageTest do
                TicketPlan.current(record.issue_id).checks
 
       new = Map.delete(kept, "id")
-      {:ok, answer} = Answer.parse(Jason.encode!(%{"update" => "Added.", "plan" => answered_plan(%{"checks" => [outcome, kept, new]})}), plan: true)
-      assert Message.write_plan(turn, issue(record), answer, "run-qa-2") == {:error, "its plan was refused: QA check c3 has no setting; QA check c3 has no walked_on"}
+      # Named by its id alone, with the same statement, it keeps how it is walked too.
+      named = Map.drop(kept, ["action", "expect"])
+      named_plan = answered_plan(%{"checks" => [outcome, named]})
+      {:ok, answer} = Answer.parse(Jason.encode!(%{"update" => "Kept.", "plan" => named_plan}), plan: true)
+      assert Message.write_plan(turn, issue(record), answer, "run-qa-1b") == :ok
+      assert [_outcome, kept_whole] = TicketPlan.current(record.issue_id).checks
+      assert %{id: "c2", action: "Reload", expect: "Still filtered", setting: ^setting} = kept_whole
+
+      # Each kept by its id and its type alone, the plan is the same.
+      bare = answered_plan(%{"checks" => [%{"id" => "c1", "type" => "test"}, %{"id" => "c2", "type" => "qa_step"}]})
+      {:ok, answer} = Answer.parse(Jason.encode!(%{"update" => "Kept.", "plan" => bare}), plan: true)
+      before = TicketPlan.current(record.issue_id).checks
+      assert Message.write_plan(turn, issue(record), answer, "run-qa-1c") == :ok
+      assert TicketPlan.current(record.issue_id).checks == before
+
+      assert {:error, refused} = Answer.parse(Jason.encode!(%{"update" => "Added.", "plan" => answered_plan(%{"checks" => [outcome, kept, new]})}), plan: true)
+      assert refused =~ "`plan.checks[3].setting` is missing" and refused =~ "`plan.checks[3].walked_on` is missing"
+
+      # An id the plan does not hold is a new check's, which Symphony names.
+      unknown = answered_plan(%{"checks" => [outcome, Map.put(kept, "id", "c9")]})
+      {:ok, answer} = Answer.parse(Jason.encode!(%{"update" => "Added.", "plan" => unknown}), plan: true)
+
+      assert Message.write_plan(turn, issue(record), answer, "run-qa-2") ==
+               {:error,
+                "its plan was refused: QA check c3 has no setting (its `source`, `page`, `window` and `appearance`); QA check c3 has no walked_on (each seed or fixture `path` and what it `holds`)"}
     end
 
     test "a plan written again on a repository with a map names its parts, as Grooming's does; a version that leaves them out keeps them", ctx do

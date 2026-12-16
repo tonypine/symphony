@@ -291,11 +291,13 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
           "kind" => "evidence",
           "statement" => "The list shows the filtered tickets.",
           "type" => "qa_step",
-          "state" => "3 tickets, 1 Done",
+          "needs" => "3 tickets, 1 Done",
           "action" => "Pick Done in the filter, then reload",
           "expect" => "1 ticket",
           "size" => "wide",
-          "story" => "ticket-list/filtered"
+          "story" => "ticket-list/filtered",
+          "setting" => %{"source" => "live", "page" => %{"view" => "tickets"}},
+          "walked_on" => [%{"path" => "priv/qa_seed", "holds" => "present"}]
         },
         %{"id" => " proof ", "kind" => "evidence", "statement" => "The old list is gone.", "type" => "removed", "search" => " OldList ", "path" => "lib/list", "size" => "huge"}
       ],
@@ -337,7 +339,9 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
                  action: "Pick Done in the filter, then reload",
                  expect: "1 ticket",
                  size: "wide",
-                 story: "ticket-list/filtered"
+                 story: "ticket-list/filtered",
+                 setting: %{source: "live", page: %{view: "tickets"}},
+                 walked_on: [%{path: "priv/qa_seed", holds: "present"}]
                },
                %{id: "proof", kind: "evidence", statement: "The old list is gone.", type: "removed", proof: "search", search: "OldList", path: "lib/list"}
              ]
@@ -392,7 +396,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       for {attrs, field, max} <- [
             {%{"text" => long}, "plan.text", 12_000},
             {%{"checks" => [%{check | "statement" => over.(600)}]}, "plan.checks[1].statement", 600},
-            {%{"checks" => [Map.put(check, "state", over.(400))]}, "plan.checks[1].state", 400},
+            {%{"checks" => [Map.put(check, "needs", over.(400))]}, "plan.checks[1].needs", 400},
             {%{"checks" => [%{check | "type" => "removed"} |> Map.put("search", over.(200))]}, "plan.checks[1].search", 200},
             {%{"shape" => "split", "sub_tickets" => [%{sub | "ask" => over.(20_000)}]}, "plan.sub_tickets[1].ask", 20_000},
             {%{"shape" => "split", "sub_tickets" => [Map.put(sub, "key", over.(20))]}, "plan.sub_tickets[1].key", 20}
@@ -441,8 +445,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
             {%{"checks" => [%{check | "type" => "trust"}]}, "`plan.checks[1].type` must be one of design_match, qa_step, removed, test"},
             {%{"checks" => [%{check | "statement" => ""}]}, "`plan.checks[1].statement` must be a non-blank string"},
             {%{"checks" => [%{check | "kind" => "evidence"}]}, "`plan.checks` holds no check of kind `outcome`"},
-            {%{"checks" => [check, %{"kind" => "evidence", "statement" => "Seen.", "type" => "qa_step", "action" => "Open it"}]},
-             "`plan.checks[2].expect` must be a non-blank string: a `qa_step` check says what to do and what to expect"},
+            {%{"checks" => [check, Map.delete(Enum.at(@plan["checks"], 1), "expect")]}, "`plan.checks[2].expect` must be a non-blank string: a `qa_step` check says what to do and what to expect"},
             {%{"checks" => [check, %{"kind" => "evidence", "statement" => "Gone.", "type" => "removed"}]},
              "`plan.checks[2].search` must be one line of text: a `removed` check names what Symphony searches the repository for"},
             {%{"checks" => [check, %{"kind" => "evidence", "statement" => "Gone.", "type" => "removed", "search" => "one\ntwo"}]},
@@ -458,6 +461,24 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
           ] do
         assert plan(attrs) == {:error, why}
       end
+
+      # Everything wrong is said at once: the answer is given back only once.
+      new = %{"type" => "qa_step", "statement" => "The bar lines up.", "setting" => %{"source" => "staging", "page" => "Home"}}
+      assert {:error, all} = plan(%{"shape" => "epic", "checks" => [%{check | "kind" => "wish"}, new]})
+
+      for field <- ~w(shape checks[1].kind checks[2].kind checks[2].action checks[2].expect checks[2].setting.source checks[2].setting.page checks[2].walked_on) do
+        assert all =~ "`plan.#{field}` ", "#{field} is not named in: #{all}"
+      end
+
+      # So is what is wrong outside the plan, and the sub-tickets of a plan with no shape.
+      epic = Map.merge(@plan, %{"shape" => "epic", "sub_tickets" => ["one"]})
+      assert {:error, all} = grooming(%{"plan" => epic, "move" => %{"stage" => "QA"}})
+      for field <- ~w(move plan.shape plan.sub_tickets[1]), do: assert(all =~ "`#{field}", "#{field} is not named in: #{all}")
+
+      long = String.duplicate("a", 401)
+      walked = Map.merge(Enum.at(@plan["checks"], 1), %{"action" => long, "expect" => long, "part" => String.duplicate("p", 200), "platform" => "tv"})
+      assert {:error, all} = plan(%{"checks" => [%{check | "kind" => "evidence"}, walked], "shape" => "split"})
+      for field <- ~w(checks[2].action checks[2].expect checks[2].part checks[2].platform checks sub_tickets), do: assert(all =~ "`plan.#{field}` ", "#{field} is not named in: #{all}")
 
       assert grooming(%{"plan" => "single"}) == {:error, "`plan` must be an object"}
       assert Answer.layers() == ~w(screen gallery api logic config tests tooling docs)
@@ -669,7 +690,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
 
       assert said(%{"update" => "Ok.", "ask" => true}) == {:error, "`ask` is true, so the answer must hold the new `plan`"}
       assert said(%{"update" => "Ok.", "ask" => true, "plan" => "later"}) == {:error, "`ask` is true, so the answer must hold the new `plan`"}
-      assert {:error, "`plan.shape` must be one of single, split"} = said(%{"update" => "Ok.", "ask" => true, "plan" => %{}})
+      assert {:error, "`plan.shape` must be one of single, split; " <> _the_rest} = said(%{"update" => "Ok.", "ask" => true, "plan" => %{}})
       # No changed ask, or a finished ticket's answer: the plan is left unread.
       assert {:ok, %{ask: false, plan: nil}} = said(%{"update" => "Ok.", "plan" => @plan})
       assert {:ok, %{ask: false, plan: nil}} = said(%{"update" => "Ok.", "ask" => true, "plan" => @plan}, message: :reply)
@@ -709,7 +730,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
     test "an optional plan is read when the answer holds one" do
       assert {:ok, %{plan: nil, update: nil}} = said(%{"tree" => []}, plan: :optional, tree: true)
       assert {:ok, %{plan: %{summary: "It keeps the filter."}}} = said(%{"plan" => @plan}, plan: :optional)
-      assert {:error, "`plan.shape` must be one of single, split"} = said(%{"plan" => %{}}, plan: :optional)
+      assert {:error, "`plan.shape` must be one of single, split; " <> _the_rest} = said(%{"plan" => %{}}, plan: :optional)
       assert {:ok, %{plan: nil}} = said(%{"plan" => "later"}, plan: :optional)
     end
 
@@ -887,6 +908,17 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
     end
   end
 
+  test "a check that stands, named by its id, may leave out how it is proved: the plan carries it" do
+    walked = %{"id" => "c1", "kind" => "outcome", "statement" => "Seen.", "type" => "qa_step"}
+    gone = %{"id" => "c2", "kind" => "evidence", "statement" => "Gone.", "type" => "removed", "search" => nil, "path" => "lib"}
+    # `state` copied from the facts is where the check stands, never the app state it needs.
+    walked = Map.put(walked, "state", "open")
+    plan = %{"shape" => "single", "summary" => "s", "text" => "t", "checks" => [walked, gone], "size" => %{"tokens" => 1, "runs" => 1}}
+
+    assert {:ok, %{plan: %{checks: [%{id: "c1"} = read, %{id: "c2", path: "lib"} = removed]}}} = Answer.parse(json(%{"plan" => plan}), plan: true, sub_tickets: :kept)
+    refute Map.has_key?(read, :action) or Map.has_key?(read, :state) or Map.has_key?(removed, :search)
+  end
+
   describe "a QA check's setting and walked-on state (TP-1673)" do
     @outcome %{"kind" => "outcome", "statement" => "The filter is kept after a reload.", "type" => "test"}
     @setting %{"source" => "fixture", "fixture" => "macos/Tests/Fixtures/director-app", "page" => %{"view" => "Tickets"}, "window" => %{"width" => 1440, "height" => 900}, "appearance" => "light"}
@@ -997,10 +1029,12 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       end
     end
 
-    test "outside Grooming a QA check may leave both out, a malformed one is still refused, and other kinds carry neither" do
-      bare = Map.drop(@qa, ["setting", "walked_on"])
-      assert {:ok, %{plan: %{checks: [_outcome, qa]}}} = placed_plan(bare, plan: true)
-      refute Map.has_key?(qa, :setting) or Map.has_key?(qa, :walked_on)
+    test "outside Grooming a check kept by its id says only its type; a new QA check gives both, a malformed one is refused, and other kinds carry neither" do
+      assert {:ok, %{plan: %{checks: [_outcome, kept]}}} = placed_plan(%{"id" => "c2", "type" => "qa_step"}, plan: true)
+      assert kept == %{id: "c2", type: "qa_step", proof: "qa"}
+
+      assert {:error, refused} = placed_plan(Map.drop(@qa, ["id", "setting", "walked_on"]), plan: true)
+      assert refused =~ "`plan.checks[2].setting` is missing" and refused =~ "`plan.checks[2].walked_on` is missing"
 
       assert {:error, "`plan.checks[2].setting.appearance` must be one of light, dark"} = placed_plan(in_setting(%{"appearance" => "blue"}), plan: true)
 

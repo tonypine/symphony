@@ -125,8 +125,8 @@ How to groom, in order:
    and `because`, naming the delivery (`ships_with`, `delivery`) that makes it so. Nothing waits on a
    limit; it stays on the ticket, known.
 6. Write `qa_step` checks only for what a person must judge at an interface: how something
-   looks or reads, or a flow from end to end that no test can drive. Each one says the app `state`
-   it needs (the data, the screen, the setting), the `action` a person takes, and what they
+   looks or reads, or a flow from end to end that no test can drive. Each one says the app state
+   it `needs` (the data, the screen, the setting), the `action` a person takes, and what they
    `expect` to see.
    `size` is `wide` when it must be judged in a wide window, else `normal`. Never write a QA check:
    - for a fact another check of this plan already proves with a test: one fact, one check;
@@ -233,7 +233,7 @@ Write your answer as one JSON object and nothing else:
        "path": "<optional: the repo-relative path to search under>"},
       {"kind": "outcome" or "evidence", "statement": "<the screen and its design>", "type": "design_match", "story": "<optional Gallery story id>",
        "setting": <optional: as a qa_step's, the window and the appearance the screen is judged in>},
-      {"kind": "outcome" or "evidence", "statement": "<what is checked>", "type": "qa_step", "state": "<the app state it needs>",
+      {"kind": "outcome" or "evidence", "statement": "<what is checked>", "type": "qa_step", "needs": "<the app state it needs>",
        "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide",
        "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
                    "window": {"width": <whole px, 320 to 8192>, "height": <whole px, 320 to 8192>}, "appearance": "light" or "dark"},
@@ -264,7 +264,7 @@ A QA check about a ticket's page names that ticket where its walk starts. For a 
 steps, walked on the fixture that serves SHOP-410:
 
 {"kind": "evidence", "statement": "A run's steps read as a conversation on the ticket page.", "type": "qa_step",
- "state": "SHOP-410 with a finished run of several steps", "action": "Open the run's steps",
+ "needs": "SHOP-410 with a finished run of several steps", "action": "Open the run's steps",
  "expect": "Each step reads as one line, its notes folded", "size": "normal",
  "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app/ticket-steps", "page": {"ticket": "SHOP-410"},
              "window": {"width": 1440, "height": 900}, "appearance": "dark"},
@@ -278,7 +278,7 @@ A small example, for the ask "The ticket list forgets my filter when I reload. K
   "checks": [
     {"kind": "outcome", "statement": "A filter picked in the ticket list is still applied after the app reloads.", "type": "test"},
     {"kind": "evidence", "statement": "The list shows the same filtered tickets after a reload.", "type": "qa_step",
-     "state": "The ticket list with tickets in 2 or more states", "action": "Pick the Done filter, then reload the window",
+     "needs": "The ticket list with tickets in 2 or more states", "action": "Pick the Done filter, then reload the window",
      "expect": "The Done filter is still picked and only Done tickets are listed", "size": "normal",
      "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app", "page": {"view": "tickets"},
                  "window": {"width": 1440, "height": 900}, "appearance": "dark"},

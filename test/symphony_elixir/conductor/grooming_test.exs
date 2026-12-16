@@ -90,7 +90,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
             "kind" => "evidence",
             "statement" => "The list is still filtered.",
             "type" => "qa_step",
-            "state" => "2 states",
+            "needs" => "2 states",
             "action" => "Reload",
             "expect" => "Filtered",
             "setting" => %{
@@ -773,6 +773,17 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert Conductor.run(plan(ctx), ctx.issue, turn: fn _plan, _issue, _run_id, _prompt -> {:ok, [Jason.encode!(unread)], 1} end, worker_host: "elsewhere") == :again
       assert [%{payload: %{segments: [%{evidence: "The reviewer could not read it."}]}}] = events(ctx.issue_id, "plan.traced")
       assert status_notes(ctx.issue_id) == []
+    end
+
+    test "a later draft reads the app state a check needs under the name its answer gives it", ctx do
+      plan = %{shape: "single", layers: [], summary: "s", text: "t", size: %{tokens: 1, runs: 1}, reason: "Grooming", by: "grooming"}
+      check = %{kind: "outcome", statement: "It reads.", type: "qa_step", proof: "qa", action: "Look", expect: "Text"}
+      drafted = Map.merge(plan, %{began_at: "2026-12-16T05:00:00Z", checks: [Map.put(check, :state, "Signed out")]})
+      {:ok, _draft} = TicketPlan.draft("default", ctx.issue_id, drafted, [])
+
+      facts = Facts.build(RunStore.get_ticket_state(ctx.issue_id), "grooming", token_cap: nil)
+      assert [%{needs: "Signed out", action: "Look"} = shown] = facts.last_draft.checks
+      refute Map.has_key?(shown, :state)
     end
 
     test "a later draft answers its gaps by their ids", ctx do

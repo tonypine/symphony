@@ -267,7 +267,7 @@ defmodule SymphonyElixir.TicketPlanTest do
       refute Map.has_key?(List.last(TicketPlan.current(@issue_id).checks), :setting)
 
       fresh = %{kept | checks: [@check, Map.put(@qa, :id, "c2"), Map.put(@qa, :walked_on, @walked_on)]}
-      assert TicketPlan.write(@repo_key, @issue_id, fresh, at: at(2), qa_setting: true) == {:error, {:invalid_plan, ["QA check c3 has no setting"]}}
+      assert TicketPlan.write(@repo_key, @issue_id, fresh, at: at(2), qa_setting: true) == {:error, {:invalid_plan, ["QA check c3 has no setting (its `source`, `page`, `window` and `appearance`)"]}}
       assert length(TicketPlan.versions(@issue_id)) == 2
     end
 
@@ -311,6 +311,11 @@ defmodule SymphonyElixir.TicketPlanTest do
       assert refusal(TicketPlan.draft(@repo_key, @issue_id, Map.put(@plan, :began_at, "x"), map: map)) == [
                "the plan names no `parts`: name the parts of the repository's map it touches"
              ]
+
+      # What is wrong with its checks is said with it.
+      walked = %{@plan | checks: @plan.checks ++ [%{kind: "evidence", statement: "Seen.", type: "qa_step", proof: "qa", action: "Look", expect: "It"}]}
+      assert [_no_parts, "QA check c" <> rest | _opening] = refusal(TicketPlan.write(@repo_key, @issue_id, walked, map: map))
+      assert rest =~ "names no `part`"
 
       unknown = @plan |> Map.merge(%{began_at: "x", parts: ["server", "the-api"]})
       assert refusal(TicketPlan.draft(@repo_key, @issue_id, unknown, map: map)) == ["part the-api is not on the repository's map"]
@@ -468,10 +473,10 @@ defmodule SymphonyElixir.TicketPlanTest do
       assert [%{id: "c1", type: "removed", search: "workpad", path: "lib"}, step] = TicketPlan.current(@issue_id).checks
       assert %{id: "c2", type: "qa_step", kind: "evidence"} = step
 
-      refused = %{@plan | checks: [removed |> Map.delete(:search) |> Map.put(:id, "c1"), step |> Map.delete(:expect) |> Map.put(:id, "c2")]}
+      refused = %{@plan | checks: [Map.delete(removed, :search), Map.drop(step, [:id, :expect])]}
 
-      assert TicketPlan.write(@repo_key, @issue_id, refused) ==
-               {:error, {:invalid_plan, ["QA check c2 has no expect", "check c1 is of type `removed` and names no `search`"]}}
+      assert TicketPlan.write(@repo_key, @issue_id, refused, change_outcomes: true) ==
+               {:error, {:invalid_plan, ["QA check c4 has no expect", "check c3 is of type `removed` and names no `search`"]}}
     end
 
     test "a design check kept by its id keeps where it is drawn, as a walked check does" do
@@ -480,6 +485,132 @@ defmodule SymphonyElixir.TicketPlanTest do
       assert {:ok, _first} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [@check, Map.put(design, :setting, setting)]})
       assert {:ok, _second} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [@check, Map.put(design, :id, "c2")]}, qa_setting: true)
       assert [_c1, %{id: "c2", setting: ^setting}] = TicketPlan.current(@issue_id).checks
+    end
+  end
+
+  describe "a check kept by its id" do
+    @walked %{kind: "outcome", statement: "The bar is clear.", type: "qa_step", proof: "qa", state: "Home", action: "Look up", expect: "No band", size: "wide", story: "window-bar"}
+
+    defp rewrite(checks), do: TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: checks}, change_outcomes: true)
+
+    test "keeps everything it leaves out while its type and statement are the same" do
+      gone = %{kind: "evidence", statement: "The old band is gone.", type: "removed", proof: "search", search: "TitleBand", path: "macos"}
+      driven = Map.merge(@walked, %{part: "mac-app", platform: "macos"})
+      {:ok, _first} = rewrite([driven, gone])
+      stored = TicketPlan.current(@issue_id).checks
+
+      {:ok, _second} =
+        rewrite([
+          %{id: "c1", kind: "outcome", statement: " The bar is clear. ", type: "qa_step", proof: "qa"},
+          %{id: "c2", kind: "evidence", statement: gone.statement, type: "removed", proof: "search"}
+        ])
+
+      assert [%{id: "c1"} = walked, gone_now] = TicketPlan.current(@issue_id).checks
+      assert Map.delete(walked, :statement) == Map.delete(hd(stored), :statement)
+      assert gone_now == List.last(stored)
+
+      # What it gives replaces what was stored, one field at a time; a client given takes no stored platform.
+      {:ok, _third} = rewrite([%{id: "c1", kind: "outcome", statement: "The bar is clear.", type: "qa_step", proof: "qa", expect: "No line either", part: "phone"}])
+      assert [%{action: "Look up", expect: "No line either", part: "phone"} = walked] = TicketPlan.current(@issue_id).checks
+      refute Map.has_key?(walked, :platform)
+    end
+
+    test "named by its id and type alone, is kept whole; with another id or type it says its kind and statement" do
+      clear = %{id: "c1", kind: "outcome", statement: "The bar is clear.", type: "test", proof: "test"}
+      gone = %{id: "c2", kind: "evidence", statement: "The old bar is gone.", type: "removed", proof: "search", search: "OldBar"}
+      {:ok, _v1} = rewrite([clear, gone])
+      before = TicketPlan.current(@issue_id).checks
+      assert {:ok, _v2} = rewrite([%{id: "c1", type: "test", proof: "test"}, %{id: "c2", type: "removed", proof: "search"}])
+      assert TicketPlan.current(@issue_id).checks == before
+
+      # What it lacks is said with everything else that is wrong.
+      unknown = %{id: "c9", type: "qa_step", proof: "qa"}
+      assert {:error, {:invalid_plan, reasons}} = rewrite([clear, unknown])
+      assert reasons == ["the plan holds no check c9, so it is a new one, c3: it says its `kind` and its `statement`", "QA check c3 has no action", "QA check c3 has no expect"]
+      assert rewrite([clear, Map.delete(%{unknown | type: "test"}, :id)]) == {:error, {:invalid_plan, ["check c3 is new: it says its `kind` and its `statement`"]}}
+      retyped = %{id: "c1", type: "removed", proof: "search", search: "Bar", kind: "outcome"}
+      other_type = {:error, {:invalid_plan, ["check c1 is given another type: it says its `statement`"]}}
+      assert rewrite([retyped]) == other_type
+      # Said once, and not as an outcome dropped, when the plan gives no reason either.
+      assert TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [retyped]}) == other_type
+      assert rewrite([%{id: "c2", type: "removed", proof: "search"}]) == {:error, {:invalid_plan, ["the plan holds no check of kind `outcome`"]}}
+    end
+
+    test "given another type, says what that type asks of a new check" do
+      {:ok, _v1} = rewrite([%{id: "c1", kind: "outcome", statement: "The bar is clear.", type: "test", proof: "test"}])
+      retyped = [Map.put(Map.drop(@walked, [:state, :size, :story]), :id, "c1")]
+      plan = %{@plan | checks: retyped}
+      assert {:error, {:invalid_plan, reasons}} = TicketPlan.write(@repo_key, @issue_id, plan, change_outcomes: true, qa_setting: true)
+      assert reasons == ["QA check c1 has no setting (its `source`, `page`, `window` and `appearance`)", "QA check c1 has no walked_on (each seed or fixture `path` and what it `holds`)"]
+    end
+
+    test "of the kind `qa`, from before types, is kept as evidence: it is no outcome" do
+      clear = %{id: "c1", kind: "outcome", statement: "The bar is clear.", proof: "test"}
+      {:ok, _v1} = rewrite([clear, %{id: "c2", kind: "qa", statement: "It looks right.", proof: "qa", action: "Look", expect: "Clear"}])
+      bare = %{id: "c2", type: "qa_step", proof: "qa"}
+      assert rewrite([bare]) == {:error, {:invalid_plan, ["the plan holds no check of kind `outcome`"]}}
+      assert {:ok, _v2} = rewrite([clear, bare])
+      assert [_c1, %{kind: "evidence", action: "Look"}] = TicketPlan.current(@issue_id).checks
+    end
+
+    test "in a draft, is kept the same way, and a draft with no outcome or an unstated check is refused" do
+      draft = fn checks -> TicketPlan.draft(@repo_key, @issue_id, Map.merge(@plan, %{checks: checks, began_at: "2026-12-16T00:00:00Z"}), []) end
+      clear = %{kind: "outcome", statement: "The bar is clear.", type: "test", proof: "test"}
+      assert draft.([%{id: "c1", statement: "It works.", type: "test", proof: "test"}]) == {:error, {:invalid_plan, ["check c1 is new: it says its `kind`"]}}
+      {:ok, _first} = draft.([clear, %{clear | kind: "evidence", statement: "It builds."}])
+      assert draft.([%{id: "c2", type: "test", proof: "test"}]) == {:error, {:invalid_plan, ["the plan holds no check of kind `outcome`"]}}
+      assert {:ok, _second} = draft.([%{id: "c1", type: "test", proof: "test"}])
+    end
+
+    test "keeps where it is seen when it is reworded or judged by the design instead, and its client's platform with the client" do
+      setting = %{source: "live", page: %{view: "tickets"}, window: %{width: 1440, height: 900}, appearance: "dark"}
+      seen = %{setting: setting, walked_on: [%{path: "priv/qa_seed", holds: "present"}]}
+      {:ok, _first} = rewrite([Map.merge(@walked, Map.merge(seen, %{part: "mac-app", platform: "macos"}))])
+
+      kept = %{id: "c1", kind: "outcome", type: "qa_step", proof: "qa", part: "mac-app"}
+      {:ok, _reworded} = rewrite([Map.merge(kept, %{statement: "No band shows.", action: "Look", expect: "None"})])
+      assert [%{state: "Home", size: "wide", story: "window-bar"} = reworded] = TicketPlan.current(@issue_id).checks
+      assert %{platform: "macos", setting: ^setting} = reworded
+
+      {:ok, _design} = rewrite([%{id: "c1", kind: "outcome", statement: "No band shows.", type: "design_match", proof: "design"}])
+      assert [%{type: "design_match", setting: %{source: "live"}} = design] = TicketPlan.current(@issue_id).checks
+      refute Map.has_key?(design, :action) or Map.has_key?(design, :part) or Map.has_key?(design, :platform)
+    end
+
+    test "a new text to search for is searched where the version says, never under the old path" do
+      gone = %{kind: "outcome", statement: "The old band is gone.", type: "removed", proof: "search", search: "TitleBand", path: "macos"}
+      {:ok, _first} = rewrite([gone])
+      {:ok, _same} = rewrite([gone |> Map.delete(:path) |> Map.put(:id, "c1")])
+      assert [%{search: "TitleBand", path: "macos"}] = TicketPlan.current(@issue_id).checks
+      {:ok, _second} = rewrite([gone |> Map.delete(:path) |> Map.merge(%{id: "c1", search: "WindowBand"})])
+      assert [%{search: "WindowBand"} = check] = TicketPlan.current(@issue_id).checks
+      refute Map.has_key?(check, :path)
+    end
+
+    test "written before checks had types, it is kept as the type it reads as" do
+      {:ok, _first} = rewrite([Map.delete(@walked, :type)])
+      {:ok, _second} = rewrite([%{id: "c1", kind: "outcome", statement: "The bar is clear.", type: "qa_step", proof: "qa"}])
+      assert [%{type: "qa_step", action: "Look up", expect: "No band", state: "Home"}] = TicketPlan.current(@issue_id).checks
+    end
+
+    test "a draft that names a check of the draft before it keeps what it leaves out" do
+      draft = fn checks -> TicketPlan.draft(@repo_key, @issue_id, Map.put(%{@plan | checks: checks}, :began_at, "2026-12-16T05:00:00Z"), []) end
+      {:ok, _first} = draft.([@walked])
+      {:ok, second} = draft.([%{id: "c1", kind: "outcome", statement: "The bar is clear.", type: "qa_step", proof: "qa"}])
+      assert [%{id: "c1", action: "Look up", expect: "No band"}] = second.payload.checks
+    end
+
+    test "says how it is proved again once it is reworded or of another type, and is refused when it does not" do
+      {:ok, _first} = rewrite([@walked])
+      kept = %{id: "c1", kind: "outcome", statement: "The bar is clear.", type: "qa_step", proof: "qa"}
+      refused = {:error, {:invalid_plan, ["QA check c1 has no action", "QA check c1 has no expect"]}}
+
+      assert rewrite([%{kept | statement: "The bar holds its buttons."}]) == refused
+      assert {:ok, _test} = rewrite([%{kept | type: "test", proof: "test"}])
+      assert [check] = TicketPlan.current(@issue_id).checks
+      refute Map.has_key?(check, :action)
+      # The newest version holding the id has none to carry.
+      assert rewrite([kept]) == refused
     end
   end
 
