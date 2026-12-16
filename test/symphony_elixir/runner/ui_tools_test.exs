@@ -1292,7 +1292,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
       fetch = fn name ->
         send(test, {:fetched, name})
-        File.read(Path.join(host, name))
+        Process.get(:host_gives) || File.read(Path.join(host, name))
       end
 
       {:ok, %{session: session, adapter: "macos-fake", capabilities: Session.hello(session).capabilities, fetch_evidence: fetch}}
@@ -1306,6 +1306,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {[%{kind: :picture, path: path} | _tree], _state} = UiTools.take_evidence(state)
     assert path == Path.join(context.evidence, picture)
     assert File.read!(path) == File.read!(Path.join(host, picture))
+
+    # One the host does not give is logged with its reason.
+    Process.put(:host_gives, {:error, :enoent})
+    log = ExUnit.CaptureLog.capture_log(fn -> call!(state, "ui_look", %{"target" => "window"}) end)
+    assert log =~ "was not brought back: file=" and log =~ "reason={:error, :enoent}"
   end
 
   test "an environment fault is answered once from the adapter, then from the pass, never as a failure", context do

@@ -594,7 +594,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert String.length(detail) < 1_900
     end
 
-    test "pictures that are not PNGs and differ, or that cannot be read, are changed", ctx do
+    test "pictures that are not PNGs and differ are changed, and one drawn and lost on either side fails the comparison by name", ctx do
       head_dir = Path.join(ctx.root, "head-evidence")
       base_dir = Path.join(ctx.root, "base-evidence")
       list = {:ok, %{"entries" => [%{"component" => "A"}, %{"component" => "B"}, %{"component" => "C"}]}}
@@ -604,12 +604,33 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
         "git", ["worktree" | _], _dir -> {"", 0}
       end
 
-      base_draws = drawing(base_dir, [{"a.png", "not a png"}, {"missing.png", nil}, {"c.png", "same bytes"}])
-      open_base = fn _checkout, _draw_args -> FakeSessions.start(:base, %{"ui_catalog_list" => list, "ui_catalog_draw" => base_draws}, base_dir) end
-      head_draws = drawing(head_dir, [{"a.png", "other bytes"}, {"b.png", png(<<1, 2, 3, 255>>)}, {"c.png", "same bytes"}])
-      driver = driver(ctx, %{"ui_catalog_list" => list, "ui_catalog_draw" => head_draws}, command: checks_out, open_base: open_base)
+      compared = fn head_pictures, base_pictures ->
+        base_draws = drawing(base_dir, base_pictures)
+        open_base = fn _checkout, _draw_args -> FakeSessions.start(:base, %{"ui_catalog_list" => list, "ui_catalog_draw" => base_draws}, base_dir) end
+        head_draws = drawing(head_dir, head_pictures)
+        answers = %{"ui_catalog_list" => list, "ui_catalog_draw" => head_draws}
+        ctx |> driver(answers, command: checks_out, open_base: open_base) |> QaStepDriver.gallery_changes()
+      end
 
-      assert {:ok, %{"changed" => ["a-default-1.png", "b-default-1.png"], "same" => ["c-default-1.png"]}} = QaStepDriver.gallery_changes(driver)
+      blue = png(<<1, 2, 3, 255>>)
+      head = [{"a.png", "other bytes"}, {"b.png", blue}, {"c.png", "same bytes"}]
+      base = [{"a.png", "not a png"}, {"b.png", blue}, {"c.png", "same bytes"}]
+      assert {:ok, %{"changed" => ["a-default-1.png"], "same" => ["b-default-1.png", "c-default-1.png"]}} = compared.(head, base)
+
+      # A picture that never came back from the host is never taken for one that did not change.
+      lost = [{"a.png", "other bytes"}, {"lost.png", nil}, {"c.png", "same bytes"}]
+      words = "pictures were drawn and could not be read or kept (no such file or directory): b-default-1.png."
+      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = compared.(lost, base)
+      assert detail =~ "1 of the change's #{words}"
+      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = compared.(head, lost)
+      assert detail =~ "1 of the base's #{words}"
+
+      # Nor is one that could not be kept as evidence.
+      kept = Path.join([ctx.workspace, "qa-evidence", "a-default-1.png"])
+      File.rm_rf!(kept)
+      File.mkdir_p!(kept)
+      assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = compared.(head, base)
+      assert detail =~ "1 of the change's pictures were drawn and could not be read or kept (illegal operation on a directory): a-default-1.png."
     end
 
     test "git runs in the workspace when no command is given: a workspace with no base fails the comparison", ctx do
