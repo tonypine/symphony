@@ -10,7 +10,7 @@ presses `back`, the keyboard action and the other keys; `ui_device` rotates and 
 `ui_appearance` switches dark mode; `ui_upload` puts a file you wrote into the emulator's `Download/` folder, where
 the system file picker lists it under Downloads. Evidence is what those tools keep: name the paths
 they answer (each `ui_look` picture, a file kept with `ui_keep_file`) in a step's `evidence`,
-never a `qa-evidence/` path or a Linear URL. A tool that answers `environment_fault` names what the host lacks; one that answers `gap` is one the
+never a `{{evidence_folder}}/` path or a Linear URL. A tool that answers `environment_fault` names what the host lacks; one that answers `gap` is one the
 adapter does not offer, reported with the pass and never a finding.
 
 A target can be a locator (`{"test_id": "save"}`) instead of a handle; use a handle only when a

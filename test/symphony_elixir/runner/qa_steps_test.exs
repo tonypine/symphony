@@ -15,9 +15,9 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
     document = %{"version" => 6, "status" => "empty", "facts_hash" => "0000000000000000", "products" => [web], "toolchain" => %{"host" => "linux"}}
     {:ok, manifest} = RepoManifest.from_document(document)
     spec = %{"run_id" => "run-base", "manifest" => document}
-    context = %{ui_sessions: self(), workspace: "/w", base_branch: "dev", manifest: manifest, spec: spec}
+    context = %{ui_sessions: self(), workspace: "/w", host: :linux, base_branch: "dev", manifest: manifest, spec: spec}
     {:ok, buffer} = ReportBuffer.start_link(directory: Path.join(checkout, "reports"), name: nil)
-    context = Map.merge(context, %{run_id: "run-base", agent_socket: nil, report_buffer: buffer, walker: self()})
+    context = Map.merge(context, %{run_id: "run-base", evidence_folder: checkout <> "-evidence", agent_socket: nil, report_buffer: buffer, walker: self()})
 
     assert {:ok, "web"} = QaSteps.pass_product(manifest, [])
     options = QaSteps.driver_options(context, %{qa_target: %{window: %{width: 1440, height: 900}, appearance: "light"}}, "web")
@@ -25,10 +25,13 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
     assert options[:target] == {1440, 900}
     assert options[:base_branch] == "dev"
 
-    assert {:ok, sessions} = options[:open_base].(checkout, ["--shot-list", "{list}"])
+    assert {:ok, sessions} = options[:open_base].(checkout, manifest)
     assert UiSessions.pass_result(sessions).evidence == []
+    # The base's pictures are in a folder of their own, which goes with its sessions.
+    assert UiSessions.evidence_directory(sessions) == checkout <> "-evidence.qa-base"
     assert options[:product] == "web"
     assert options[:close_base].(sessions).faults == []
+    refute File.exists?(checkout <> "-evidence.qa-base")
 
     # What it could not close, or check, is the ticket's: the base's app would hold the desktop the change's needs.
     assert options[:close_base].(sessions).faults == []
@@ -99,8 +102,9 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       gallery = product("gallery", kind: :catalog, settings: %{"page" => %{values: %{"story" => %{}}}})
       two = manifest([gallery, app])
 
-      context = %{ui_sessions: self(), workspace: "/w", base_branch: "main", manifest: two, spec: %{}}
+      context = %{ui_sessions: self(), workspace: "/w", host: :linux, base_branch: "main", manifest: two, spec: %{}}
       context = Map.merge(context, %{run_id: "run", agent_socket: nil, walker: self()})
+      context = Map.put(context, :evidence_folder, Path.join(System.tmp_dir!(), "qa-steps-evidence-#{System.unique_integer([:positive])}"))
       assert QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:product] == "mac-app"
       assert QaSteps.pages(two, "mac-app") == ["home", "inbox"]
 
@@ -108,19 +112,22 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       options = QaSteps.driver_options(%{context | manifest: own}, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")
       assert options[:catalog_draw_args] == ["--shot-list", "{list}"]
 
-      # The base's sessions draw its catalog with the base's own arguments, and change nothing else.
+      assert options[:catalog_program?]
+
+      # The base's sessions are its own manifest's; a catalog no program draws is asked on the change's.
       context = %{context | manifest: own, spec: %{"manifest" => %{}}}
       open_base = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:open_base]
-      assert {:ok, sessions} = open_base.(System.tmp_dir!(), ["--draw", "{list}"])
+      assert {:ok, sessions} = open_base.(System.tmp_dir!(), two)
       assert_received {Walk, :base_sessions, ^sessions}, "the walker knows them, to close them if the pass ends first"
       of_base = :sys.get_state(sessions).tools.manifest
       close_base = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:close_base]
       assert %{faults: []} = close_base.(sessions)
       refute Process.alive?(sessions)
       assert_received {Walk, :base_sessions, nil}, "and that they are closed"
-      assert [%{draw_args: ["--draw", "{list}"]}] = QaSteps.driven_product(of_base, "mac-app").catalogs
-      drop_draw_args = fn manifest -> for product <- manifest.products, do: %{product | catalogs: Enum.map(product.catalogs, &%{&1 | draw_args: []})} end
-      assert drop_draw_args.(of_base) == drop_draw_args.(own)
+      assert of_base == two
+      assert {:ok, sessions} = open_base.(System.tmp_dir!(), nil)
+      assert :sys.get_state(sessions).tools.manifest == own
+      close_base.(sessions)
       assert QaSteps.pages(two, "gallery") == ["story"]
       assert QaSteps.pages(two, nil) == []
     end

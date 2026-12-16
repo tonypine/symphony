@@ -167,6 +167,12 @@ launchctl)
   case "$1" in disable|bootout) exit 0 ;; esac
   # The desktop user's script (desktopready.go), on standard input.
   case "$*" in *"/bin/bash -s") cat > "$state/user-script"; env | sort > "$state/user-script-env"; [ ! -f "$state/user-script-fails" ]; exit ;; esac
+  # The adapter's look at the desktop (putback.go): <root>/s/end-app says its answer, else all is put back.
+  case "$*" in *"/bin/end-app "*)
+    env | sort > "$state/end-app-env"
+    [ -f "$state/end-app-fails" ] && { cat "$state/end-app-fails" >&2; exit 1; }
+    cat "$state/end-app" 2> /dev/null || echo '{"closed":true}'; exit 0 ;;
+  esac
   env | sort > "$state/env"
   case "$*" in *bin/adapter) [ -f "$state/adapter-exits" ] && exit 3; exec cat ;; esac
   case "$*" in *desktop*) echo "desktop job: $*" ;; esac

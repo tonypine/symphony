@@ -103,6 +103,8 @@ type passFindings struct {
 	order     []string
 	// asking is what is being looked at now.
 	asking string
+	// failed: a look failed that may not the next time (NotChecked), unlike one no one takes on this host.
+	failed bool
 }
 
 func (f *passFindings) ask(what string) {
@@ -121,6 +123,7 @@ func (f *passFindings) found(what, unchecked string, left error) {
 	delete(f.still, what)
 	delete(f.unchecked, what)
 	whys, left := notChecked(left)
+	f.failed = f.failed || len(whys) > 0
 	if unchecked != "" {
 		whys = append([]string{unchecked}, whys...)
 	}
@@ -130,6 +133,12 @@ func (f *passFindings) found(what, unchecked string, left error) {
 	if left != nil {
 		f.still[what] = left
 	}
+}
+
+func (f *passFindings) lookFailed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.failed
 }
 
 // answer is what was found. When the limit cut the look short (cut), what was still being looked at was not
@@ -168,8 +177,9 @@ func (f *passFindings) answer(cut error) (unchecked string, left error) {
 // endOfPass waits until no session of pass lives, and answers why no one looked for what it left ("" when
 // the host did) and what still runs now: an adapter whose Stop left something is stopped again, and each
 // thing the pass's adapters hold is looked at once, however many sessions the pass had. Once ctx ends it
-// answers what is known by then, and what it was looking at (cut).
-func (s *Server) endOfPass(ctx context.Context, pass string) (unchecked string, left error, cut bool) {
+// answers what is known by then, and what it was looking at. again says a later look may know more: this one
+// was cut short, or failed.
+func (s *Server) endOfPass(ctx context.Context, pass string) (unchecked string, left error, again bool) {
 	s.mu.Lock()
 	sessions := s.passes[pass]
 	var idle chan struct{}
@@ -197,7 +207,7 @@ func (s *Server) endOfPass(ctx context.Context, pass string) (unchecked string, 
 		if whole {
 			unchecked, left = findings.answer(nil)
 			// What ran out of time while it was asked said so itself: it is not known yet.
-			return unchecked, left, ctx.Err() != nil
+			return unchecked, left, ctx.Err() != nil || findings.lookFailed()
 		}
 	case <-ctx.Done():
 	}
@@ -290,8 +300,8 @@ type UntoldEnd struct {
 
 // EndUntold ends, once the runner is gone, every pass it was not answered about, as serveEnd does: it
 // waits until each one's sessions, whose connections went with the runner, have ended, and looks at what
-// they left now. Each is told to ended, a pass with something left, or whose look the limit cut short, again
-// every `every` until it has none.
+// they left now. Each is told to ended, a pass with something left, or whose look the limit cut short
+// or failed, again every `every` until it is known to have none.
 func (s *Server) EndUntold(every time.Duration, ended func(UntoldEnd)) {
 	s.endPasses(s.Untold(), every, ended)
 }
@@ -329,6 +339,7 @@ func (s *Server) endPasses(passes []string, every time.Duration, ended func(Unto
 }
 
 func (s *Server) endUntoldPass(pass string, every time.Duration, ended func(UntoldEnd)) {
+	logged := ""
 	for ; ; time.Sleep(every) {
 		// Opened again by a later runner, the pass is that one's until it is told, or gone too: what it has now
 		// is no one's leftover.
@@ -336,14 +347,17 @@ func (s *Server) endUntoldPass(pass string, every time.Duration, ended func(Unto
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), endWithin)
-		unchecked, left, cut := s.endOfPass(ctx, pass)
+		unchecked, left, again := s.endOfPass(ctx, pass)
 		cancel()
 		if !s.isTold(pass) {
 			continue
 		}
-		s.logf("ui session: pass %s, its runner gone, ended by the host: unchecked %q, left %v", pass, unchecked, left)
+		if found := fmt.Sprintf("unchecked %q, left %v", unchecked, left); found != logged {
+			s.logf("ui session: pass %s, its runner gone, ended by the host: %s", pass, found)
+			logged = found
+		}
 		ended(UntoldEnd{Pass: pass, Unchecked: unchecked, Left: left})
-		if left == nil && !cut {
+		if left == nil && !again {
 			return
 		}
 	}

@@ -20,6 +20,7 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
   """
 
   alias SymphonyElixir.QaAgent.PromptTerms
+  alias SymphonyElixir.Runner.QaEvidence
 
   @source_root Path.expand(Path.join([__DIR__, "..", "..", "..", "priv", "qa_steps"]))
   @files Path.wildcard(Path.join([@source_root, "*", "*.md"]))
@@ -38,7 +39,7 @@ defmodule SymphonyElixir.QaAgent.StepPrompts do
 
               {{kind, Path.basename(file, ".md")},
                case Map.fetch(@built_terms, kind) do
-                 {:ok, terms} -> PromptTerms.build!(name, text, terms)
+                 {:ok, terms} -> PromptTerms.build!(name, text, terms, keep: [QaEvidence.marker_name()])
                  :error -> text
                end}
             end)

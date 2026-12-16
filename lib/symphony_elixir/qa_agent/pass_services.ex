@@ -28,13 +28,6 @@ defmodule SymphonyElixir.QaAgent.PassServices do
   @doc "Whether the run `run_id` that kept the pass was interrupted (so the pass goes on where it stood)."
   @callback restart_interrupted?(context :: map(), run_id :: String.t() | nil) :: boolean()
 
-  @doc """
-  Puts the Gallery pictures `files` (paths under the workspace) on the ticket's history as one
-  `evidence` event with `caption`: how many it kept, or why it could not record the event.
-  """
-  @callback keep_pictures(context :: map(), files :: [String.t()], caption :: String.t()) ::
-              {:ok, non_neg_integer()} | {:error, term()}
-
   @doc "The prompt of a turn: `build` gives the step's own, which the place may open with what waits for the run."
   @callback turn_prompt(job :: map(), build :: (-> String.t())) :: String.t()
 

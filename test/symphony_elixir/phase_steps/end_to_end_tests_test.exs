@@ -102,6 +102,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       workspace: ctx.repo,
       base_branch: "main",
       manifest: manifest(),
+      host: :linux,
       changes: %{changed: changed, existing: changed, tests: []},
       e2e_tests_opts: e2e_opts
     }

@@ -35,7 +35,7 @@ MIX ?= mix
 ERL ?= erl
 QA_SYMPHONY := $(BUILD_DIR)/qa-symphony
 
-.PHONY: all build app bundle qa-app install run test e2e e2e-harness-test release-pair gallery build-gallery gallery-resources clean
+.PHONY: all build app bundle qa-app install run test e2e e2e-harness-test release-pair gallery build-gallery gallery-app gallery-resources clean
 
 all: app
 
@@ -115,11 +115,6 @@ qa-app:
 		{ printf '#!%s/bin/escript\n' "$$root"; tail -n +2 ../bin/symphony; } > "$(QA_SYMPHONY)"
 	chmod 755 "$(QA_SYMPHONY)"
 	$(MAKE) bundle SYMPHONY_ESCRIPT="$(QA_SYMPHONY)"
-	$(MAKE) build-gallery
-	mkdir -p "$(APP)/Contents/Helpers"
-	cp "$(GALLERY)" "$(APP)/Contents/Helpers/SymphonyGallery"
-	codesign --force --sign "$(SIGNING_IDENTITY)" $(CODESIGN_FLAGS) "$(APP)/Contents/Helpers/SymphonyGallery"
-	$(MAKE) gallery-resources GALLERY_RESOURCES="$(APP)/Contents/Resources/GalleryResources"
 	@# The Director fixtures' shared base, which the app reads itself on a QA host whose Symphony ships none (APIFixtures).
 	rm -rf "$(APP)/Contents/Resources/QAFixturesBase"
 	cp -R Tests/Fixtures/director-app/_base "$(APP)/Contents/Resources/QAFixturesBase"
@@ -164,9 +159,9 @@ release-pair:
 #   make gallery                        builds $(GALLERY) and opens it
 #   $(GALLERY) --entries                the entries, as JSON
 #   $(GALLERY) --shot button --width 1440 --appearance dark --out /tmp/shots   draws that entry's board to files
-# `make qa-app` puts it inside the QA build's bundle, where a launch on Tests/Fixtures/gallery starts it in the
-# app's place (Sources/SymphonyBar/GalleryLaunch.swift), so QA drives it with the tools it drives the app with, and
-# puts the fixtures it reads beside it (`gallery-resources`), since a QA host has no checkout.
+#   make gallery-app                    builds $(GALLERY_APP), the gallery as an app of its own, with the fixtures it
+#                                       reads (`gallery-resources`), since a QA host has no checkout. QA drives it with
+#                                       the tools it drives the app with; its own bundle id keeps the two apart
 # `-disable-sandbox` lets the SwiftUI macros' plugin server run inside an agent sandbox.
 GALLERY := $(BUILD_DIR)/SymphonyGallery
 build-gallery:
@@ -182,9 +177,19 @@ build-gallery:
 		Gallery/*.swift $$(ls Sources/SymphonyBar/*.swift | grep -v '/main.swift$$') \
 		$$objects
 
+GALLERY_APP := $(BUILD_DIR)/SymphonyGallery.app
+gallery-app: build-gallery
+	rm -rf "$(GALLERY_APP)"
+	mkdir -p "$(GALLERY_APP)/Contents/MacOS" "$(GALLERY_APP)/Contents/Resources"
+	cp "$(GALLERY)" "$(GALLERY_APP)/Contents/MacOS/SymphonyGallery"
+	cp Gallery/Info.plist "$(GALLERY_APP)/Contents/Info.plist"
+	$(MAKE) gallery-resources GALLERY_RESOURCES="$(GALLERY_APP)/Contents/Resources/GalleryResources"
+	codesign --force --sign "$(SIGNING_IDENTITY)" $(CODESIGN_FLAGS) "$(GALLERY_APP)"
+	codesign --verify --strict "$(GALLERY_APP)"
+
 # What a built gallery reads, copied in the checkout's layout to $(GALLERY_RESOURCES) (Gallery/Files.swift): the
-# committed fixtures and Symphony's API fixtures. `make qa-app` puts it in the QA build at
-# Contents/Resources/GalleryResources, so the gallery runs on a QA host that has no checkout.
+# committed fixtures and Symphony's API fixtures. `make gallery-app` puts it in the
+# gallery's bundle at Contents/Resources/GalleryResources, so the gallery runs on a QA host that has no checkout.
 # It takes no default: a copy at build/GalleryResources would sit beside build/SymphonyGallery and stand in for the
 # checkout there.
 gallery-resources:

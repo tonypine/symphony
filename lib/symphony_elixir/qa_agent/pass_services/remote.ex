@@ -6,8 +6,6 @@ defmodule SymphonyElixir.QaAgent.PassServices.Remote do
     * where the pass stands is kept in a file of the runner's (the context's `pass_file`), and the
       pass goes on from it when the run that kept it is the same run, restarted in its sandbox, or
       one Symphony's restart interrupted (`SymphonyElixir.PhaseSteps.RemoteSink.find_interrupted_run/2`);
-    * the Gallery pictures are kept as the pass's evidence, as the `ui_*` tools keep theirs
-      (`SymphonyElixir.PhaseSteps.RemoteSink.keep_ui_evidence/2`: one `QA picture` note each);
     * the text around each step's prompt was computed by Symphony at dispatch, from its record
       (`SymphonyElixir.RemoteRuns.SteppedQa`), and rides on the job: `prompt_parts` (each part of
       `SymphonyElixir.QaAgent.prompt_parts/3`, by name), `design_checks`; the steers and messages
@@ -50,12 +48,6 @@ defmodule SymphonyElixir.QaAgent.PassServices.Remote do
   @impl true
   def restart_interrupted?(context, run_id) do
     run_id == context.run_id or RemoteSink.find_interrupted_run(context, run_id) != nil
-  end
-
-  @impl true
-  def keep_pictures(context, files, _caption) do
-    evidence = for file <- files, do: %{kind: :picture, label: file, path: Path.join(context.workspace, file)}
-    {:ok, length(RemoteSink.keep_ui_evidence(context, evidence))}
   end
 
   @impl true

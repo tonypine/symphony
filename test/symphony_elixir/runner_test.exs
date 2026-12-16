@@ -4,10 +4,13 @@ defmodule SymphonyElixir.RunnerTest do
   import ExUnit.CaptureIO
   import ExUnit.CaptureLog
 
+  alias SymphonyElixir.PhaseSteps.RemoteSink
+  alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.RepoManifest.Product.App
   alias SymphonyElixir.Runner
-  alias SymphonyElixir.Runner.{Answers, AppEnvironment, ControlSocket, ReportBuffer, RunApiClient, Steers}
+  alias SymphonyElixir.Runner.{Answers, AppEnvironment, ControlSocket}
+  alias SymphonyElixir.Runner.{ReportBuffer, RunApiClient, SecretRedaction, Steers}
   alias SymphonyElixir.Runner.{UiSessions, Walk}
 
   @fake_run_token "run-token-test-not-a-real-token"
@@ -103,6 +106,56 @@ defmodule SymphonyElixir.RunnerTest do
     task = Task.async(fn -> Runner.run(argv(context), Keyword.put(options(context, acknowledging), :walk, walk)) end)
     assert Task.await(task) == {:ended, {:walked, {:done, :handed_off}}}
     assert_received {:reports, ["run.finished"]}
+  end
+
+  test "nothing the run reports carries a secret its manifest names: a step's output, what the agent says, why the walk ended", context do
+    test = self()
+    name = "RUNNER_TEST_SECRET_#{System.unique_integer([:positive])}"
+    System.put_env(name, "tok-123456")
+
+    on_exit(fn ->
+      System.delete_env(name)
+      SecretRedaction.hold([])
+    end)
+
+    write_spec(context.spec, %{"manifest" => %{"version" => 5, "toolchain" => %{"secrets" => [name]}}})
+
+    taking = fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      %{"reports" => reports} = Jason.decode!(raw)
+      send(test, {:reports, reports})
+      Req.Test.json(conn, %{"applied_through" => List.last(reports)["seq"]})
+    end
+
+    walk = fn spec ->
+      sink = %{run_id: spec["run_id"], report_buffer: ReportBuffer, ticket_context: TicketContext.empty()}
+      [output] = RemoteSink.keep_artifact(sink, "token=tok-123456\n", %{kind: "step_output", label: "Tests output", extension: ".log"})
+      failed = %{step_id: "tests", title: "Tests", mode: "machine", outcome: "failed", reason: "bad tok-123456"}
+      RemoteSink.record_event(sink, "step.completed", failed, artifacts: [output])
+      say = &Walk.report_agent_message(%{event: &1, payload: %{params: &2}}, sink)
+      say.(:agent_text, %{msg: %{content: "It printed tok-123456"}})
+      say.(:tool_use, %{tool: "Bash", summary: "curl -H tok-123456"})
+      # The value starts in what is kept of the text and ends in what is cut.
+      say.(:tool_result, %{text: String.duplicate("x", 3_995) <> "tok-123456"})
+      exit({:bad_token, "tok-123456"})
+    end
+
+    capture_log(fn -> assert {:ended, {:crashed, _reason}} = Runner.run(argv(context), Keyword.put(options(context, taking), :walk, walk)) end)
+    reports = received_reports()
+    assert Enum.map(reports, & &1["type"]) == ["step.completed", "agent.activity", "agent.activity", "agent.activity", "run.finished"]
+    assert Base.decode64!(hd(reports)["artifact"]) == "token=[redacted]\n"
+    payloads = Enum.map(reports, & &1["payload"])
+    assert [%{"reason" => "bad [redacted]"}, %{"text" => "It printed [redacted]"}, %{"summary" => "curl -H [redacted]"}, %{"text" => cut}, %{"error" => error}] = payloads
+    assert cut == String.duplicate("x", 3_995)
+    assert error =~ "[redacted]" and not (error =~ "tok-123456")
+  end
+
+  defp received_reports do
+    receive do
+      {:reports, reports} -> reports ++ received_reports()
+    after
+      0 -> []
+    end
   end
 
   test "a walk that ends while Symphony is down waits for it to come back, and its end reaches it", context do

@@ -62,7 +62,7 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
          {:ok, calls} <- calls_this_round(context, ticket) do
       runner = Keyword.get(opts, :checks_command_runner)
       files = changed_files(context, ticket, workspace, runner)
-      check_options = [workspace: workspace, cost: "fast", fix?: true, command_runner: runner, secrets: Map.get(context, :secrets)]
+      check_options = [workspace: workspace, host: Map.fetch!(context, :host), cost: "fast", fix?: true, command_runner: runner, secrets: Map.get(context, :secrets)]
       outcomes = Enum.map(@boxes, &StaticChecks.run(toolchain, &1, files, check_options))
 
       if Enum.all?(outcomes, & &1.empty?) do

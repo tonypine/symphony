@@ -39,6 +39,7 @@ defmodule SymphonyElixir.TestRunner do
   were picked for it: an error. With none picked it passed (`t:note/0`).
   """
 
+  alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.ProjectFiles
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.RepoManifest.Toolchain
@@ -114,12 +115,12 @@ defmodule SymphonyElixir.TestRunner do
 
   @doc """
   Whether `file` (relative to the workspace) is a test file of one of the toolchain's runners on
-  `host` (`:linux` or `:macos`, default the toolchain's; `:any` for every runner).
+  `host` (`:linux` or `:macos`; `:any` for every runner).
   """
-  @spec test_file?(Toolchain.t(), String.t(), :linux | :macos | :any | nil) :: boolean()
-  def test_file?(%Toolchain{} = toolchain, file, host \\ nil) do
+  @spec test_file?(Toolchain.t(), String.t(), MachinePlatform.t() | :any) :: boolean()
+  def test_file?(%Toolchain{} = toolchain, file, host) do
     toolchain.tests
-    |> Enum.filter(&(host == :any or on_host?(&1, host || toolchain.host)))
+    |> Enum.filter(&(host == :any or on_host?(&1, host)))
     |> Enum.any?(&matches?(file, &1["test_files"]))
   end
 
@@ -129,7 +130,8 @@ defmodule SymphonyElixir.TestRunner do
 
   @doc """
   Runs `tier` for `files` (relative to the workspace), see the moduledoc. `opts`: `:workspace`
-  (required), `:host` (default the toolchain's), `:last_failures` (the test files the last run
+  (required), `:host` (required: the platform of the machine the commands run on,
+  `SymphonyElixir.MachinePlatform`), `:last_failures` (the test files the last run
   failed, for `:last_failures`), `:timeout_ms` (for all the commands, default `timeout_ms/0`), `:command_runner` (`t:command_runner/0`, default the workspace's
   step command runner), `:report_dir`, where report files are written and removed (default the
   system's temporary directory), `:machine` (`t:SymphonyElixir.TestRunner.Adapter.machine/0`,
@@ -223,7 +225,7 @@ defmodule SymphonyElixir.TestRunner do
   defp planned(toolchain, tier, files, opts), do: plan(tier, toolchain, runners(toolchain, opts), files, opts)
 
   defp runners(toolchain, opts) do
-    host = Keyword.get(opts, :host) || toolchain.host
+    host = Keyword.fetch!(opts, :host)
     Enum.filter(toolchain.tests, &on_host?(&1, host))
   end
 

@@ -2106,7 +2106,10 @@ sandbox's socket. The agent drives the app through the `ui_*` tools (`ui_start_a
 `ui_catalog_draw` when the product declares a `catalog`. An entry is opened (`ui_open` with its
 `component` and `state`) in the `window` and `appearance` the call names, and drawn at the `width` and
 `appearance` it names, a size by the name the app declares or in px: none has a default, and a call
-without one is refused with what there is to choose from. A tool the adapter does not offer answers
+without one is refused with what there is to choose from. A catalog with `draw_args`, of an app with
+its own `ui.target.build`, is listed and drawn by that build's program, with no app started and no window
+opened. One whose `launch_args` hold `{request}` is a gallery that stays open: each entry is shown in the
+gallery that runs, which is an app of its own and can be open beside the product's. A tool the adapter does not offer answers
 `gap`, reported with the pass and never a finding.
 
 Every size, frame and distance the tools take or answer is in px, the unit the app is laid out in (a
@@ -2171,7 +2174,8 @@ TP-1595, are removed from a `symphony.yml` that still sets them (see
 A repository whose workflow enables the `macos_app` or `android_app` playbook gets one short
 section in the managed context of its implementation, rework and CI-fix runs, and in its QA
 prompt: "QA mode, what Symphony's driver gives the app". It names the QA-mode variables the app
-reads (`SYMPHONY_BAR_QA_ROOT`, `SYMPHONY_BAR_QA_API_FIXTURES`, `SYMPHONY_BAR_QA_APPEARANCE`). The names come from `SymphonyElixir.QaModeContract`; `symphony
+reads (`SYMPHONY_BAR_QA_ROOT`, `SYMPHONY_BAR_QA_API_FIXTURES`) and that it must follow the system's light and
+dark. The names come from `SymphonyElixir.QaModeContract`; `symphony
 workflow preview --repo <key>` shows it.
 
 ##### Two environments: fixtures and a live server
@@ -3949,7 +3953,8 @@ pass's product: `qa_build` is a `ui_start_app` in the product's default launch s
 builds the change once per tree) then `ui_stop_app`, `qa_launch_app` a `ui_start_app` with the
 launch settings the product declares (`environment`, `api_fixtures`, `appearance`, `page`,
 `ticket`), `qa_check_app` a `ui_app_status`, `qa_quit_app` a
-`ui_stop_app`, and `qa_gallery` a `ui_catalog_list`; the gallery's pictures are drawn with the
+`ui_stop_app`, and `qa_gallery` a `ui_catalog_list`, with no app started when the gallery's own program
+answers; the gallery's pictures are drawn with the
 product's catalog, on the change and on its base. The agent steps' prompts are the host's
 (`priv/qa_steps/<kind>_host/`):
 
@@ -3967,29 +3972,42 @@ product's catalog, on the change and on its base. The agent steps' prompts are t
   that drives the app (a walk, a recheck, the design check) gets a launch of its own, below;
 - `symphony:qa_gallery`: the Component Gallery pictures the change changed. The gallery of the
   change's app and the gallery of its base's app (the merge-base of the head with the base branch,
-  built and stored by Symphony as any head is) each draw every entry and state, in one run of the gallery,
+  built from a checkout of its own, as its own manifest says) each draw every entry and state, in one run of the gallery,
   each named its width, the QA target's, and its appearance, the QA target's (every one the app
   declares when no check names one), and the pictures are paired
   by file name and compared by their decoded pixels: a picture that differs, or that only the change has, is judged; one only the base has is listed as removed
-  and not judged. The pictures to judge are copied into `qa-evidence/`, put on the ticket's history
-  as one `evidence` event, and named in the design check's prompt, which calls `qa_gallery` for
+  and not judged. The pictures to judge are copied into the pass's evidence folder, kept on the
+  ticket, and named in the design check's prompt, which calls `qa_gallery` for
   none of them. A step that could not draw or compare (no width to name, no build of the base, entries that
   were not drawn, counted under each reason, a gallery that ended early, naming the entry it was on)
   fails with its reason and never hands the design check every entry. Each side's gallery is
-  started with its own manifest's `draw_args`. A base whose manifest names no `{list}` in them is never
-  started: every picture of the change is then new and judged, and the step, the plan and the design
+  its own manifest's, drawn with its `draw_args` by its built program, with no window opened. A base whose
+  manifest names no `{list}` in them is never run: every picture of the change is then new and judged, and the step, the plan and the design
   check are told there was no base to compare with, and why. A change whose own name no `{list}` fails
   the step before anything starts, told to merge the base branch when its manifest has it, else to
   change the manifest. It is skipped when the plan found nothing on screen to judge. When no picture changed
   and the plan names none of the app's screens (`screens`), the design check is skipped, saying so,
   and no session starts for it;
 - `symphony:qa_quit`: `qa_quit_app` for every app the pass launched;
-- `symphony:qa_attach`: the evidence files the steps named and wrote under `qa-evidence/`, and any
-  named but missing. The pass keeps them with its other files when it ends, as before.
+- `symphony:qa_attach`: the files in the pass's evidence folder (beside the clone, never in it),
+  with those the steps named kept on the ticket, and any named but missing or that could not be kept, with why.
+  The folder is removed when the pass ends.
 
-Before each agent step that drives the app, Symphony quits every app the pass launched and launches
-one for that session alone. A walk step whose plan check has a `setting` (a group: its first
-step's) is launched in it: `environment: live`, or `environment: fixture` with the fixture as
+Before each agent step that drives the app, Symphony readies the app for that session. An app that runs
+on the same build in the launch settings the step needs (its environment, fixtures, page and ticket) is
+handed on as it is, its window set to the step's size and the desktop switched to its appearance: neither
+restarts an app. Any other is stopped and launched anew: another setting or build, an app that ended, or one a step
+left rotated, at another font scale, in reduced motion or on one of its catalog's entries. One that names no
+appearance is put back in the one it was launched in. An app that does not draw the appearance it is switched to
+fails: the ticket and the review are told, and the step gets a fresh launch. The
+session's prompt says when its app stayed open from the step before, and that it may not be on the page its
+launch opened.
+
+A step that does not pass on an app another step drove before runs once more on a fresh launch, and that
+second run's answer counts; where the first answered `fail`, the review judges both. Both runs are on the
+ticket: the first says it ran on an app that stayed open, the second that it ran again on a fresh launch. A step that passed, or that needs what the pass lacks
+(`unprovable`), does not run again. A walk step whose plan check has a `setting` (a group: its first
+step's) gets the app in it: `environment: live`, or `environment: fixture` with the fixture as
 `api_fixtures`, its `window` size, its `appearance`, and its `page`, where the walk starts. The `page` is data the plan's check holds, never words: `{"view": "tickets"}` opens
 that page of the window (`qa_launch_app`'s `page`), `{"ticket": "SHOP-410"}` that ticket's page
 (`ticket`), and both the ticket's page over that page, so a check about a ticket's page starts on it

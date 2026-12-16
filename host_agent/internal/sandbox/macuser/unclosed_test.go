@@ -192,14 +192,67 @@ func TestACancelledRunsPassIsEndedCheckedAndToldByTheHost(t *testing.T) {
 	}
 }
 
+// The desktop is held from the sweep after the pass's last session on, and the pass's end told only once its
+// runner is gone. Here the runner lives on, so nothing but the hold is known: whoever reports meanwhile names
+// the pass with it, and that it is gone once it is.
+func TestAPassThatHoldsTheDesktopIsNamedBeforeItsEndIsTold(t *testing.T) {
+	f := newFixture(t)
+	app := &returningApp{pid: 100}
+	f.driver.DesktopProcesses = app.list
+	f.driver.sessions().Signal = app.signal
+	f.driver.sessions().LeftoverGrace = 10 * time.Millisecond
+	node := filepath.Join(f.driver.MiseShared, "installs", "node", "22.11.0", "bin")
+	if err := os.MkdirAll(node, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(node, "node"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cachedAdapter(t, f)
+	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
+		t.Fatal(err)
+	}
+	connection, _, status, _ := openSession(t, f, `{"adapter":"macos-appium","tree":"`+adapterTree+`","pass_id":"run-1"}`)
+	if !strings.Contains(status, "101") {
+		t.Fatal(status)
+	}
+	path := f.driver.home(ticket) + "/QA.app/QA"
+	app.run(path)
+	if err := connection.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	await(t, "the desktop is not held", func() bool { return f.driver.Desktop.Lock.BlockedBy() != nil })
+	for range 2 {
+		passes := f.driver.UnclosedPasses()
+		if len(passes) != 1 || passes[0].PassID != "run-1" || passes[0].State != manifest.PassStillRunning || !passes[0].HoldsDesktop || !reflect.DeepEqual(passes[0].Programs, []string{path}) {
+			t.Fatalf("unclosed %+v", passes)
+		}
+		f.driver.UnclosedPassesReported()
+	}
+
+	app.run("")
+	// The runner asks how its pass ended, which looks again.
+	if _, err := f.driver.sessions().AwaitEnd(context.Background(), ticket+"/run-1"); err != nil {
+		t.Fatal(err)
+	}
+	if passes := f.driver.UnclosedPasses(); len(passes) != 1 || passes[0].PassID != "run-1" || passes[0].State != manifest.PassGone {
+		t.Fatalf("not told gone: %+v", passes)
+	}
+	f.driver.UnclosedPassesReported()
+	if passes := f.driver.UnclosedPasses(); len(passes) != 0 {
+		t.Fatalf("said again: %+v", passes)
+	}
+}
+
 // What holds the desktop is the host's to say whoever left it.
 func TestAHostSaysWhatHoldsItsDesktop(t *testing.T) {
 	f := newFixture(t)
-	f.driver.Desktop.Lock.Block(uisession.StillRunning{Programs: []string{"/tmp/QA"}, Detail: "QA (pid 7) still running"})
+	f.driver.Desktop.Lock.Block("", uisession.StillRunning{Programs: []string{"/tmp/QA"}, Detail: "QA (pid 7) still running"})
 	if got := f.driver.UnclosedPasses(); !reflect.DeepEqual(got, []manifest.UnclosedPass{{State: manifest.PassStillRunning, HoldsDesktop: true, Programs: []string{"/tmp/QA"}, Detail: "QA (pid 7) still running"}}) {
 		t.Fatalf("%+v", got)
 	}
-	f.driver.Desktop.Lock.Block(uisession.NotChecked{Why: "they could not be listed"})
+	f.driver.Desktop.Lock.Block("", uisession.NotChecked{Why: "they could not be listed"})
 	if got := f.driver.UnclosedPasses(); len(got) != 1 || got[0].State != manifest.PassNotChecked || !got[0].HoldsDesktop {
 		t.Fatalf("%+v", got)
 	}

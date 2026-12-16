@@ -2,7 +2,6 @@ defmodule SymphonyElixir.QaAgent.PassServices.RemoteTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.QaAgent.PassServices.Remote
-  alias SymphonyElixir.Runner.ReportBuffer
 
   setup do
     root = Path.join(System.tmp_dir!(), "pass-services-remote-#{System.unique_integer([:positive])}")
@@ -31,17 +30,6 @@ defmodule SymphonyElixir.QaAgent.PassServices.RemoteTest do
   test "a file that cannot be removed is said", %{context: context} do
     File.mkdir_p!(context.pass_file)
     assert {:error, _reason} = Remote.delete_pass(context)
-  end
-
-  test "keeps the Gallery's pictures as the pass's evidence", %{root: root, context: context} do
-    buffer = :"remote_services_buffer_#{System.unique_integer([:positive])}"
-    start_supervised!({ReportBuffer, directory: Path.join(root, "buffer"), name: buffer})
-    File.mkdir_p!(Path.join(root, "qa-evidence"))
-    File.write!(Path.join(root, "qa-evidence/row.png"), <<0x89, "PNG\r\n", 0x1A, "\n", 0::64>>)
-    context = Map.merge(context, %{workspace: root, report_buffer: buffer})
-
-    assert Remote.keep_pictures(context, ["qa-evidence/row.png"], "The Gallery") == {:ok, 1}
-    assert Remote.keep_pictures(context, ["qa-evidence/gone.png"], "The Gallery") == {:ok, 0}
   end
 
   test "the text around a prompt is what Symphony computed at dispatch" do

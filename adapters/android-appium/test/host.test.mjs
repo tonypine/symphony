@@ -148,6 +148,8 @@ test("bin/end-app says what the device says: ended, or not answered; with no emu
   const closed = { status: 0, stdout: '{"closed":true}\n', stderr: "" };
   assert.deepEqual(await runEndApp('case "$*" in *"ps -A"*) echo asked ;; esac', process.pid), closed);
   assert.deepEqual(await runEndApp("exit 1", null), closed);
+  const dark = 'case "$*" in *"settings get"*) echo no ;; *"uimode night"*) echo "Night mode: yes" ;; *"ps -A"*) echo asked ;; esac';
+  assert.equal((await runEndApp(dark, process.pid)).stdout, '{"closed":false,"detail":"the emulator\'s night mode was not put back to no: it is still yes"}\n');
   const offline = await runEndApp('echo "error: device offline" >&2; exit 1', process.pid);
   assert.equal(offline.status, 1);
   assert.equal(offline.stderr, "android-appium: the device did not say whether com.example runs: error: device offline\n");

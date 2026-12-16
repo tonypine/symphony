@@ -1139,7 +1139,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert prompt =~ "the run's fresh, disposable checkout in a sandbox on a host"
       assert prompt =~ "Symphony stops anything still running in the\nsandbox"
 
-      for text <- ["worktree", "gh run", "api.github.com", "github_ci_log", "linear_attach_file", "qa_android_", "qa-evidence"] do
+      for text <- ["worktree", "gh run", "api.github.com", "github_ci_log", "linear_attach_file", "qa_android_"] do
         refute prompt =~ text, "the host form names #{text}"
       end
 
@@ -1155,7 +1155,7 @@ defmodule SymphonyElixir.QaAgentTest do
       prompt = String.replace(QaAgent.prompt(job(%{on_host: true, playbooks: [cli, android]}), nil), ~r/\s+/, " ")
       assert prompt =~ "keep it with `ui_keep_file` and put the path it answers in each step's `evidence` list"
       assert prompt =~ "`ui_upload` puts a file you wrote into the emulator's `Download/` folder"
-      assert prompt =~ "never a `qa-evidence/` path or a Linear URL"
+      assert prompt =~ "never a `{{evidence_folder}}/` path or a Linear URL"
     end
 
     test "a PR pass skips a criterion only an agent-protected path can meet once it is handed off, and fails a missing unprotected change" do

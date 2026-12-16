@@ -40,14 +40,17 @@ type Lock struct {
 
 	mu      sync.Mutex
 	blocked error
+	// pass is the pass that left what the desktop is blocked by, "" when none is known to.
+	pass string
 }
 
 // Block has every Take answer reason, those waiting included, until Unblock: what holds the desktop
-// is not a job that ends by itself.
-func (l *Lock) Block(reason error) {
+// is not a job that ends by itself. pass is the pass that left it, "" when none is known to: it is kept with
+// the reason, so no one is told of the one without the other.
+func (l *Lock) Block(pass string, reason error) {
 	l.mu.Lock()
 	before := l.blocked
-	l.blocked = reason
+	l.pass, l.blocked = pass, reason
 	l.mu.Unlock()
 	if !uisession.SameHold(before, reason) && l.Changed != nil {
 		l.Changed()
@@ -55,13 +58,19 @@ func (l *Lock) Block(reason error) {
 }
 
 // Unblock has Take wait for the lock again.
-func (l *Lock) Unblock() { l.Block(nil) }
+func (l *Lock) Unblock() { l.Block("", nil) }
 
 // BlockedBy is what the desktop is blocked by (Block), nil when nothing.
 func (l *Lock) BlockedBy() error {
+	_, reason := l.BlockedByPass()
+	return reason
+}
+
+// BlockedByPass is what the desktop is blocked by, with the pass that left it (Block).
+func (l *Lock) BlockedByPass() (pass string, reason error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.blocked
+	return l.pass, l.blocked
 }
 
 // Ensure makes the lock file when it is not there, readable by all (0644), so a QA pass that is not

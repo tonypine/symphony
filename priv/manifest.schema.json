@@ -835,7 +835,7 @@
           "items": {
             "type": "string"
           },
-          "description": "gallery: the launch arguments that open one component in one state, with {component}, {state}, {width} and {height} (the window's, in px) and {appearance} (light or dark). {appearance} is required to open an entry: QA always names one."
+          "description": "gallery: the launch arguments that open one component in one state, with {component}, {state}, {width} and {height} (the window's, in px) and {appearance} (light or dark). {appearance} is required to open an entry: QA always names one. With {request} alone instead, the gallery stays open and shows what the file at that path names (id, component, state, width, height, appearance), each time it changes, following the system's appearance, and answers in <path>.shown; then it needs a bundle id of its own, so it can be open beside the app."
         },
         "draw_args": {
           "type": "array",
@@ -1071,7 +1071,7 @@
         },
         "launch_settings": {
           "type": "object",
-          "description": "The settings a QA pass may start the app in (ui_start_app's settings), and no others: each a name the pass picks one value of, and what that value sets when the app starts. A setting lists its values, or takes any value matching its pattern, or naming a folder under its directory. env (macos: variables the app starts with) and arguments (macos and android: launch arguments; android passes them as the start intent's arguments) and route (web: the path the first page opens) are each taken by those platforms alone. In an open setting's effect, {value} is the value picked; a directory's {value} is the folder's path from the repository root.",
+          "description": "The settings a QA pass may start the app in (ui_start_app's settings), and no others: each a name the pass picks one value of, and what that value sets when the app starts. A setting lists its values, or takes any value matching its pattern, or naming a folder under its directory. env (macos: variables the app starts with) and arguments (macos and android: launch arguments; android passes them as the start intent's arguments) and route (web: the path the first page opens) are each taken by those platforms alone. In an open setting's effect, {value} is the value picked; a directory's {value} is the folder's path from the repository root. `appearance` is the one setting the app is told nothing of: declared as values {light: {}, dark: {}} (a push and manifest_check refuse any other), it says the app follows the system's light and dark, and QA switches the platform's own under it, at the start and while it runs (macos: the desktop's; web: prefers-color-scheme; android: night mode).",
           "propertyNames": {
             "pattern": "^[a-z][a-z0-9_]*$"
           },

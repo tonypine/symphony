@@ -103,9 +103,11 @@ defmodule SymphonyElixir.PhaseSteps do
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.HumanActions.PlainWords
+  alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.PhaseSteps.{EndToEndTests, FailedCheck, Findings, StepAnswer, StepSentence, Transcript}
   alias SymphonyElixir.{ProjectFiles, QaPreCheck, RepoManifest, StaticChecks, StepList}
   alias SymphonyElixir.RemoteRuns.Control
+  alias SymphonyElixir.Runner.SecretRedaction
   alias SymphonyElixir.StepList.Inputs
   alias SymphonyElixir.StepList.Step, as: ListStep
   alias SymphonyElixir.{TestRunner, TicketEvents, Workspace}
@@ -225,7 +227,7 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:pr_url) => String.t() | nil,
           optional(:failed_check_opts) => keyword(),
           optional(:manifest) => RepoManifest.t() | nil,
-          optional(:host) => :linux | :macos | nil,
+          optional(:host) => MachinePlatform.t(),
           optional(:last_failures) => [String.t()],
           optional(atom()) => term()
         }
@@ -549,7 +551,7 @@ defmodule SymphonyElixir.PhaseSteps do
     started && Map.get(started.payload, :command)
   end
 
-  defp command_line(commands), do: String.slice(Enum.join(commands, " && "), 0, @command_max)
+  defp command_line(commands), do: commands |> Enum.join(" && ") |> SecretRedaction.first_characters(@command_max)
 
   defp step_events(context) do
     Enum.filter(sink(context).step_events(context), &(&1.type in ["step.started", "step.completed"] and &1.actor.kind == :machine))
@@ -581,7 +583,7 @@ defmodule SymphonyElixir.PhaseSteps do
   defp manifest_opts(%ListStep{tier: :last_failures}, context), do: [last_failures: last_failures(context)] ++ manifest_opts(nil, context)
   # Called only with the run's manifest; its end-to-end suites' files are no source of the related tier.
   defp manifest_opts(_step, %{manifest: %RepoManifest{} = manifest} = context),
-    do: [host: Map.get(context, :host), workspace: Path.expand(context.workspace), e2e_test_files: StepList.e2e_test_files(manifest)]
+    do: [host: Map.fetch!(context, :host), workspace: Path.expand(context.workspace), e2e_test_files: StepList.e2e_test_files(manifest)]
 
   @test_steps ~w(tests_last_failures tests_changed tests_related tests_wider)
 
@@ -773,7 +775,7 @@ defmodule SymphonyElixir.PhaseSteps do
   # Why a box step failed, as the runner's outcome says it (`StepSentence`), over the last line it printed;
   # the report it kept goes with it, for the person who opens the step.
   defp said(nil, _report), do: %{}
-  defp said(sentence, report), do: %{reason: sentence, reason_detail: String.slice(report, 0, @reason_detail_max)}
+  defp said(sentence, report), do: %{reason: sentence, reason_detail: SecretRedaction.first_characters(report, @reason_detail_max)}
 
   defp in_dir(".", command), do: command
   defp in_dir(dir, command), do: "cd #{ProjectFiles.command_line([dir])} && #{command}"
@@ -906,8 +908,8 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp command_part(nil, nil), do: nil
   defp command_part(nil, how), do: how_ended(how)
-  defp command_part(command, nil), do: "`#{String.slice(command, 0, @reason_command)}`"
-  defp command_part(command, how), do: "`#{String.slice(command, 0, @reason_command)}` #{how_ended(how)}"
+  defp command_part(command, nil), do: "`#{SecretRedaction.first_characters(command, @reason_command)}`"
+  defp command_part(command, how), do: "`#{SecretRedaction.first_characters(command, @reason_command)}` #{how_ended(how)}"
 
   defp how_ended("(exit status " <> status), do: "exited " <> String.trim_trailing(status, ")")
   defp how_ended(how), do: how |> String.trim_leading("(") |> String.trim_trailing(")")
@@ -986,7 +988,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
     case excerpt do
       "" -> "nothing"
-      text -> String.slice(text, -@question_chars, @question_chars)
+      text -> SecretRedaction.last_characters(text, @question_chars)
     end
   end
 
@@ -1633,7 +1635,7 @@ defmodule SymphonyElixir.PhaseSteps do
 
   # The last `max` bytes of `text`, from the first whole character on.
   defp tail(text, max) when byte_size(text) <= max, do: text
-  defp tail(text, max), do: text |> binary_part(byte_size(text) - max, max) |> whole()
+  defp tail(text, max), do: text |> SecretRedaction.last_bytes(max) |> whole()
 
   defp whole(text), do: if(String.valid?(text), do: text, else: text |> binary_part(1, byte_size(text) - 1) |> whole())
 

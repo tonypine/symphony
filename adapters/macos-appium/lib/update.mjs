@@ -68,7 +68,7 @@ export async function awaitRelaunch(folder, waitSeconds, pollMs = POLL_MS) {
 }
 
 // One key of an app's Info.plist; null when it has none.
-async function infoValue(app, key, runTool) {
+export async function infoValue(app, key, runTool) {
   try {
     return (await runTool(PLUTIL, ["-extract", key, "raw", "-o", "-", join(app, "Contents", "Info.plist")])).trim() || null;
   } catch {

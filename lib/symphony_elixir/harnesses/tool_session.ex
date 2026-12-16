@@ -65,6 +65,7 @@ defmodule SymphonyElixir.Harnesses.ToolSession do
       :run_profile,
       :agent_tmp_dir,
       :manifest,
+      :host,
       # A remote run's runner (`SymphonyElixir.Runner.Mcp`): what its workspace tools record goes
       # to its report buffer, for the ticket and base branch its spec names.
       :report_buffer,

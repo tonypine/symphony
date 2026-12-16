@@ -25,11 +25,11 @@ The folder holds:
 | File | What it is |
 |---|---|
 | `bin/adapter` | The executable Symphony starts. It speaks the protocol on stdin and stdout: JSON-RPC 2.0, one object per line. Pictures and reports are files it writes under `$UI_EVIDENCE_DIR`, named by a path relative to it. Its stderr is not read. |
-| `bin/end-app` | Only for an adapter whose app outlives its processes (an app in an emulator, which stays). Once the session has ended, however it did, the host agent runs it with the session's target as its one argument and the environment `bin/adapter` had: it ends the app, asks the device whether one of its processes still runs, and prints `{"closed": true}` or `{"closed": false, "detail": "<what still runs>"}`. A device that does not answer is a non-zero exit with why on stderr, never `closed`. |
+| `bin/end-app` | For an adapter that leaves something its processes' end does not: an app in an emulator, which stays, or a setting it changed (the Mac's appearance). Once the session has ended, however it did, the host agent runs it with the session's target as its one argument and the environment `bin/adapter` had: it ends the app or puts the setting back, asks the platform whether that is so, and prints `{"closed": true}` or `{"closed": false, "detail": "<what still runs, or is not as it was>"}`. A platform that does not answer is a non-zero exit with why on stderr, never `closed`. A macOS host runs it at its agent's start too, for a pass whose agent died. |
 | `bin/adapter.mjs` | The program `bin/adapter` runs (`entry` in `registry.yml`). |
 | `package.json`, `package-lock.json` | The adapter's packages, every version pinned, the driver's included (Playwright with its browser build, the Appium server with its driver). |
 | `capabilities.json` | What the adapter can do (`priv/ui_driver/capabilities.schema.json`). |
-| `conformance.json` | Its fixture hookup: the `target` the conformance fixture app starts from, and the `views` `home` and `other`. Optional: the `build` its `ui_install` installs (an artifact in `target.builds`), the `catalog_entry` (`component`, `state`) its catalog opens and draws and the test id that entry shows (`catalog_shows`), a `request` the app makes once started (`method`, `path`), a `move` it makes once started (`method`, `path` and the `body` `ui_requests` must list it with), the `update` its update flow runs (the `build` of release N, the `feed` build of N+1, the versions `from` and `to`, and the test ids of the app's `check` button, its `status` text and its `version` text), `window_pads`, a target per QaFixture window pad (`scroll`, `key`, `drag`, `appearance`), and, for a web adapter, the home view's `files` (the test ids of a file `input`, an optional `drop` zone and the text that `shows` the files given), `dialog` (the button that `opens` a confirm dialog, which once accepted opens an alert, and the text that `shows` the confirm's answer), `select` (its `target`, an `option`'s label and that option's `value`) `tab_link` (a link that opens the `other` view in a new tab) and `motion` (the text that reads `Motion: reduced` or `Motion: full`). |
+| `conformance.json` | Its fixture hookup: the `target` the conformance fixture app starts from, and the `views` `home` and `other`. Optional: the `build` its `ui_install` installs (an artifact in `target.builds`), the `catalog_entry` (`component`, `state`) its catalog opens and draws and the test id that entry shows (`catalog_shows`), the test id of a button the app builds again at each click (`rebuilt`), what a click `opens` (a `menu` and a `modal` dialog), a `request` the app makes once started (`method`, `path`), a `move` it makes once started (`method`, `path` and the `body` `ui_requests` must list it with), the `update` its update flow runs (the `build` of release N, the `feed` build of N+1, the versions `from` and `to`, and the test ids of the app's `check` button, its `status` text and its `version` text), `window_pads`, a target per QaFixture window pad (`scroll`, `key`, `drag`, `appearance`), and, for a web adapter, the home view's `files` (the test ids of a file `input`, an optional `drop` zone and the text that `shows` the files given), `dialog` (the button that `opens` a confirm dialog, which once accepted opens an alert, and the text that `shows` the confirm's answer), `select` (its `target`, an `option`'s label and that option's `value`) `tab_link` (a link that opens the `other` view in a new tab) and `motion` (the text that reads `Motion: reduced` or `Motion: full`). |
 
 Change `adapter` in `capabilities.json` and `name` in `package.json` to the new name, then add its line
 to `registry.yml`.
@@ -49,8 +49,7 @@ to `registry.yml`.
 - `target.app_path`: the artifact of the build the product's `ui.target.build` names, the app the
   session starts.
 - `target.executable`: the program the target runs, inside its app's bundle, when it is launched
-  from another product's bundle (`Contents/Helpers/SymphonyGallery`, the gallery inside the QA app
-  build): `macos-appium` refuses a process whose executable is not that program, so the target is
+  from another product's bundle (a gallery carried inside the app's, such as `Contents/Helpers/Gallery`): `macos-appium` refuses a process whose executable is not that program, so the target is
   never mistaken for the app whose bundle id it shares.
 - `target.qa_root`: the folder a QA-mode launch of the app writes its own reports in, when the
   product has one: the variable the app reads its path from (`env`), its element report
@@ -67,8 +66,11 @@ to `registry.yml`.
   `{state}`, `{width}`, `{height}` and `{appearance}` for the adapter to fill, `draw_arguments` with `{list}`, the file of
   entries its program draws in one run), for `open {component, state, window, appearance}`, `catalog_list` and
   `catalog_draw`, which draws its whole list in one run and answers each entry's pictures or its
-  error (the schema's `catalog` says what the program reads and answers). An entry's size and
-  appearance are always the call's: launch arguments that take no `{appearance}` are refused, so a
+  error (the schema's `catalog` says what the program reads and answers). Launch arguments with `{request}`
+  are those of a gallery that stays open: the adapter starts it once, names each entry in the file at that
+  path and waits for the gallery's answer, so no entry starts it again. `catalog_list` and `catalog_draw`
+  take a `target` of their own when no app is started: the built program at its `app_path` answers. An entry's size and
+  appearance are always the call's: launch arguments that take neither `{appearance}` nor `{request}` are refused, so a
   gallery never picks its own; so are draw arguments that take no `{list}`. On
   the catalog's own product when it names one (`catalog.product`).
 - Every call is bounded by Symphony, at 30 s. The adapter answers each one, once, in order. A call
@@ -91,6 +93,11 @@ to `registry.yml`.
   window's picture leaves out. A platform that cannot tell the window from the screen declares
   `ui_look.window` `limited`, and one with no screen around it `ui_look.screen` `unsupported`: never
   answer another picture than the one asked for without saying so.
+- An action reaches the element as it is now. An app that builds a row again gives it a new element
+  in the platform's eyes: a handle whose element was built again is resolved anew, or answers
+  `stale`, and a new find or look never answers a handle bound to the element that is gone.
+- An action answers once the platform answered it, and never before: a refusal that comes late is the
+  call's error, with its reason. An action that gets no answer in time is a `timeout`.
 - A handle is valid for one view. After the view changes, the old handle answers `stale`; so does
   one whose element left the view (a closed menu's item, a removed row). `not_found` is a locator
   nothing matches, never a handle.
@@ -98,6 +105,8 @@ to `registry.yml`.
   `lib/protocol.mjs`), with `more: true` when others matched too: ask the platform for no more
   than that where its query can stop early, and read their attributes with its bulk call where it
   has one.
+- `start` answers the `appearance` the app opened in, the one it was given or the platform's own: the
+  runner puts the app back in it when another product of the pass, or an earlier step, changed it.
 - Errors from the closed list only: `stale`, `not_found`, `timeout`, `gap`, `environment_fault`,
   `app_crashed`, `invalid_params`, `adapter_fault`. The driver's own error text goes in
   `data.detail`, never as a type or a code.

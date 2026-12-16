@@ -3,37 +3,45 @@ import AppKit
 // The UI adapters' conformance app on a Mac (test/support/ui_adapter_conformance.exs, the fixture app every adapter's
 // suite drives), for macos-appium. At `qa-fixture://home`: a button Save (test id `save`, with a context menu) that
 // sets the status text (`status`) from Ready to Saved, a Name field (`name`), a list of 30 items (`items`) taller than
-// its scroll area, and a button (`hang`) that blocks the app for three seconds. At `qa-fixture://other`: another view.
+// its scroll area, and a button (`hang`) that blocks the app for three seconds. Beside it, a
+// button (`rebuild`) the app builds again at each click, reading how many times it did (Rebuilt 0), as a SwiftUI list
+// does with a row; a pop-up button (`options`) whose menu holds Small and Large, the one picked
+// read in `status`; and a button (`ask`) that asks in a
+// modal alert (OK, Cancel). At `qa-fixture://other`: another view.
 // A status-bar item (`qa-status-item`) and a main menu stand in for the menu bar, the window is resizable, and with
 // SYMPHONY_BAR_QA_ROOT set the app writes its element report (`<root>/elements/<pid>.json`, version 1, the shape
 // SymphonyBarCore's QAElementReport has), as a QA-mode Symphony app does, and logs its API requests there as
 // SymphonyBarCore's APIFixtures does: a read of GET /api/items at launch (api-reads.jsonl) and a POST /api/items at
 // each Save (api-requests.jsonl). A text (`appearance`) reads the app's effective appearance, the
 // AppleInterfaceStyle its launch arguments gave, or none, and the system's own appearance (Dark or Light, read from
-// the global domain, past any argument). A text (`version`) reads the bundle's version and build, a button
+// the global domain, past any argument), with the app's process, and is written again when the effective one changes as
+// the app runs. A text (`version`) reads the bundle's version and build, a button
 // (`check-update`) runs the fixture's updater (FixtureUpdater) and a text (`update-status`) reads what it did.
-// Launched on a gallery entry (`--open <component> --variation <state> --appearance light|dark`,
-// GalleryEntries), a text (`catalog-entry`) names it.
+// A text (`catalog-entry`) names the gallery entry last asked for (`--follow <file>`, GalleryEntries), or none.
 final class ConformancePad: NSObject {
     let window: NSWindow
     let status = NSTextField(labelWithString: "Ready")
     let name = NSTextField(string: "")
     let save = NSButton(title: "Save", target: nil, action: nil)
     let hang = NSButton(title: "Hang", target: nil, action: nil)
+    var rebuild = NSButton(title: "Rebuilt 0", target: nil, action: nil)
+    var rebuilds = 0
+    let options = NSPopUpButton(frame: .zero, pullsDown: false)
+    let ask = NSButton(title: "Ask", target: nil, action: nil)
     let items = NSScrollView()
     let appearance = NSTextField(labelWithString: "")
     let version = NSTextField(labelWithString: "version \(FixtureUpdater.ownVersion) build \(FixtureUpdater.ownBuild)")
     let checkUpdate = NSButton(title: "Check for updates", target: nil, action: nil)
     let updateStatus = NSTextField(labelWithString: "Update: idle")
     var updater: FixtureUpdater?
-    let catalogEntry: NSTextField?
+    let catalogEntry = NSTextField(labelWithString: "catalog entry: none")
     var home: NSView!
     var other: NSView!
     var statusItem: NSStatusItem?
     var reportTimer: Timer?
+    var appearanceChanges: NSKeyValueObservation?
 
-    init(entry: GalleryEntries.Opened?) {
-        catalogEntry = entry.map { NSTextField(labelWithString: "catalog entry \($0.component) \($0.state)") }
+    override init() {
         window = NSWindow(
             contentRect: NSRect(x: 200, y: 200, width: 640, height: 480), styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false)
@@ -64,6 +72,14 @@ final class ConformancePad: NSObject {
         hang.target = self
         hang.action = #selector(hung(_:))
         hang.setAccessibilityIdentifier("hang")
+        prepareRebuild()
+        options.addItems(withTitles: ["Small", "Large"])
+        options.target = self
+        options.action = #selector(picked(_:))
+        options.setAccessibilityIdentifier("options")
+        ask.target = self
+        ask.action = #selector(asked(_:))
+        ask.setAccessibilityIdentifier("ask")
 
         let rows = NSStackView(views: (1...30).map { number in
             let row = NSTextField(labelWithString: "Item \(number)")
@@ -91,7 +107,7 @@ final class ConformancePad: NSObject {
         ])
 
         appearance.setAccessibilityIdentifier("appearance")
-        catalogEntry?.setAccessibilityIdentifier("catalog-entry")
+        catalogEntry.setAccessibilityIdentifier("catalog-entry")
         version.setAccessibilityIdentifier("version")
         checkUpdate.target = self
         checkUpdate.action = #selector(checkForUpdates(_:))
@@ -99,7 +115,7 @@ final class ConformancePad: NSObject {
         updateStatus.setAccessibilityIdentifier("update-status")
         updater = FixtureUpdater { [weak self] text in self?.updateStatus.stringValue = text }
 
-        let view = NSStackView(views: [save, status, name, hang, items, appearance, version, checkUpdate, updateStatus] + (catalogEntry.map { [$0] } ?? []))
+        let view = NSStackView(views: [save, status, name, NSStackView(views: [hang, rebuild, options, ask]), items, appearance, version, checkUpdate, updateStatus, catalogEntry])
         view.orientation = .vertical
         view.alignment = .leading
         view.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
@@ -147,12 +163,39 @@ final class ConformancePad: NSObject {
             arguments.indices.contains(index + 1) ? arguments[index + 1] : nil
         }
         // The global domain's value, which a launch argument does not reach: the system's own appearance.
+        CFPreferencesSynchronize(kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
         let system = CFPreferencesCopyValue("AppleInterfaceStyle" as CFString, kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) as? String
-        appearance.stringValue = "appearance=\(NSApp.effectiveAppearance.name.rawValue) argument=\(given ?? "none") system=\(system == "Dark" ? "Dark" : "Light")"
+        appearance.stringValue = "appearance=\(NSApp.effectiveAppearance.name.rawValue) argument=\(given ?? "none") system=\(system == "Dark" ? "Dark" : "Light") process=\(getpid())"
     }
 
     // Blocks the main thread longer than the suite's two-second bound, as a hung app does.
     @objc func hung(_ sender: Any?) { Thread.sleep(forTimeInterval: 3) }
+
+    private func prepareRebuild() {
+        rebuild.target = self
+        rebuild.action = #selector(rebuilt(_:))
+        rebuild.setAccessibilityIdentifier("rebuild")
+    }
+
+    // Puts a new button in the old one's place, with its identifier.
+    @objc func rebuilt(_ sender: Any?) {
+        guard let row = rebuild.superview as? NSStackView, let place = row.arrangedSubviews.firstIndex(of: rebuild) else { return }
+        rebuild.removeFromSuperview()
+        rebuilds += 1
+        rebuild = NSButton(title: "Rebuilt \(rebuilds)", target: nil, action: nil)
+        prepareRebuild()
+        row.insertArrangedSubview(rebuild, at: place)
+    }
+
+    @objc func picked(_ sender: Any?) { status.stringValue = options.titleOfSelectedItem ?? "" }
+
+    @objc func asked(_ sender: Any?) {
+        let alert = NSAlert()
+        alert.messageText = "Go on?"
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        alert.runModal()
+    }
 
     // `qa-fixture://<view>`, the views an adapter opens with ui_open.
     @objc func openURL(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
@@ -222,8 +265,8 @@ final class ConformancePad: NSObject {
         return ["x": frame.minX, "y": height - frame.maxY, "w": frame.width, "h": frame.height]
     }
 
-    static func start(entry: GalleryEntries.Opened? = nil) -> ConformancePad {
-        let pad = ConformancePad(entry: entry)
+    static func start() -> ConformancePad {
+        let pad = ConformancePad()
         // After AppKit finishes launching, so its own handler for URLs never replaces this one.
         DispatchQueue.main.async {
             NSAppleEventManager.shared().setEventHandler(
@@ -236,7 +279,15 @@ final class ConformancePad: NSObject {
         NSApp.activate(ignoringOtherApps: true)
         pad.startReporting()
         pad.showAppearance()
+        pad.appearanceChanges = NSApp.observe(\.effectiveAppearance) { [weak pad] _, _ in
+            DispatchQueue.main.async { pad?.showAppearance() }
+        }
         DispatchQueue.main.async { pad.showAppearance() }
+        GalleryEntries.follow { [weak pad] entry in
+            pad?.catalogEntry.stringValue = "catalog entry: \(entry)"
+            pad?.window.contentView = pad?.home
+            pad?.showAppearance()
+        }
         pad.logRequest("api-reads.jsonl", ["method": "GET", "path": "/api/items", "status": 200])
         return pad
     }

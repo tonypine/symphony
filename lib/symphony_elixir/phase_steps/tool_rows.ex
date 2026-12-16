@@ -18,6 +18,8 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
   `SymphonyElixir.ToolErrorSentence` instead.
   """
 
+  alias SymphonyElixir.Runner.SecretRedaction
+
   @typedoc "A call's row: the phrase, and for Symphony's tools the icon and `symphony: true`."
   @type row :: %{required(:phrase) => String.t(), optional(:icon) => String.t(), optional(:symphony) => true}
 
@@ -235,7 +237,7 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
 
   defp bound(text) do
     text = String.replace(text, ~r/\s+/, " ")
-    if String.length(text) > @phrase_chars, do: String.slice(text, 0, @phrase_chars - 1) <> "…", else: text
+    if String.length(text) > @phrase_chars, do: SecretRedaction.first_characters(text, @phrase_chars - 1) <> "…", else: text
   end
 
   @doc """

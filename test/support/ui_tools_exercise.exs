@@ -472,7 +472,7 @@ defmodule SymphonyElixir.UiToolsExercise do
     [
       call("ui_write_workspace_file", %{"path" => note, "content" => "made-up text\n"}),
       call("ui_write_workspace_file", %{"path" => Path.join(@folder, "copy.txt"), "from" => note}),
-      call("ui_write_workspace_file", %{"path" => "../outside.txt", "content" => "x"}, {:refused, ["inside the workspace"]}),
+      call("ui_write_workspace_file", %{"path" => "../outside.txt", "content" => "x"}, {:refused, ["inside the pass's evidence folder"]}),
       call("ui_keep_file", %{"path" => note}),
       call("ui_keep_file", %{}, {:refused, ["ui_keep_file takes a path"]}),
       call("ui_keep_file", %{"path" => "/etc/hosts"}, {:refused, ["outside the workspace"]})
@@ -538,7 +538,7 @@ defmodule SymphonyElixir.UiToolsExercise do
       call("ui_appearance", %{"mode" => "light", "look" => "window"}, :answer, keep: :light),
       call("ui_appearance", %{"mode" => "light", "reduced_motion" => true, "look" => "window"}, :answer, covers: "ui_appearance.reduced_motion"),
       call("ui_appearance", %{"mode" => "dark", "look" => "window"}, :answer, effect: {:darker_than, :light}),
-      # An app started again in the other appearance has the size it had.
+      # Switched as it runs, the app keeps the size it had.
       call("ui_look", %{"target" => "window"}, :answer, covers: "ui_look.window", effect: {:picture_size, subject.window}),
       call("ui_appearance", %{"mode" => "sepia"}, {:refused, ["mode"]}),
       call("ui_wait_for", Map.put(subject.element, "timeout_ms", 30_000)),

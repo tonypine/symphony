@@ -87,7 +87,7 @@ async function stuckPage(t) {
   const baseUrl = await fixtureApp(t);
   const session = await adapter(t);
   const started = await session.call("start", { target: { base_url: baseUrl, test_id_attribute: "data-cy" } });
-  assert.deepEqual(started.result, { state: "running" });
+  assert.deepEqual(started.result, { state: "running", appearance: "light" });
   const { result } = await session.call("find", { test_id: "forever" });
   await session.call("click", { target: { handle: result.elements[0].handle } });
   const browser = descendants(session.child.pid);

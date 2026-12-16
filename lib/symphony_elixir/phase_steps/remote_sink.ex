@@ -9,10 +9,10 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
 
     * `record_event/4`: one report; the output it kept rides on it (one artifact per report).
     * `keep_artifact/3`: the bytes are kept on the sandbox's disk, beside the buffer, under an id
-      of the runner's, until the event that carries them is recorded. Bytes Symphony would refuse
-      (over the context's `artifact_max_bytes`, or not of a type their kind accepts) are set aside
-      with a warning, as `SymphonyElixir.PhaseSteps.LocalSink` does, and the step goes on without
-      them.
+      of the runner's, until the event that carries them is recorded.
+      Bytes that hold one of the run's secrets and are not text (`SymphonyElixir.Runner.SecretRedaction`), or that Symphony would refuse (over the context's
+      `artifact_max_bytes`, or not of a type their kind accepts), are set aside with a note saying
+      why, and the step goes on without them.
     * `attach_artifacts/3`: each transcript is reported as a `step.transcript` naming the event
       and step it belongs to, which Symphony puts on that event.
     * `refuse_checks/2`: the refusal is reported as `checks.refused` with the checks' ids and the
@@ -47,7 +47,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
 
   alias SymphonyElixir.Artifacts
   alias SymphonyElixir.RemoteRuns.{Report, TicketContext}
-  alias SymphonyElixir.Runner.{Answers, ReportBuffer, RunApiClient}
+  alias SymphonyElixir.Runner.{Answers, ReportBuffer, RunApiClient, SecretRedaction}
   alias SymphonyElixir.TicketEvents.Event
 
   @delivery_wait_ms 30_000
@@ -60,27 +60,41 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
 
   @impl true
   def keep_artifact(context, bytes, %{kind: kind, label: label, extension: extension}) do
-    id = "runner-" <> Event.ulid(DateTime.utc_now())
-    kept = Jason.encode!(%{kind: kind, label: label, extension: extension, bytes: Base.encode64(bytes)})
+    case store_artifact(context, bytes, {kind, label, extension}) do
+      {:ok, id} ->
+        [id]
 
-    with :ok <- Artifacts.check_bytes(kind, bytes, extension, max_bytes: context.ticket_context.artifact_max_bytes),
-         :ok <- File.mkdir_p(artifacts_directory(context)),
-         :ok <- File.write(artifact_path(context, id), kept) do
-      [id]
-    else
       {:error, reason} ->
-        Logger.warning("Runner could not keep #{label}: #{inspect(reason)}")
+        tell_not_kept(context, label, reason)
         []
     end
+  end
+
+  defp tell_not_kept(context, label, reason) do
+    why = refusal_text(reason)
+    Logger.warning("Runner could not keep #{label}: #{why}")
+    record_event(context, "note", %{text: SecretRedaction.first_characters("#{label} could not be kept: #{why}", 4_000)}, [])
+  end
+
+  # Every file the runner keeps for the ticket passes here, whoever wrote it.
+  defp store_artifact(context, bytes, {kind, label, extension}) do
+    id = "runner-" <> Event.ulid(DateTime.utc_now())
+
+    kept = Jason.encode!(%{kind: kind, label: label, extension: extension, bytes: Base.encode64(bytes)})
+
+    with :ok <- SecretRedaction.check_file(bytes),
+         :ok <- Artifacts.check_bytes(kind, bytes, extension, max_bytes: context.ticket_context.artifact_max_bytes),
+         :ok <- File.mkdir_p(artifacts_directory(context)),
+         :ok <- File.write(artifact_path(context, id), kept),
+         do: {:ok, id}
   end
 
   @doc """
   Keeps a QA pass's evidence (`t:SymphonyElixir.Runner.UiTools.evidence/0`): each picture, element
   tree, report file and gap list as an artifact (`screenshot` for a picture, `report` for a tree and
   the gap list, `log` for a report file) carried by one `note` naming it, and an environment fault
-  or a plain note as a `note` alone. A file the runner cannot read, or bytes Symphony would refuse, are set aside
-  with a warning, as `keep_artifact/3` does, and the note is still recorded. Answers the ids of the
-  artifacts it kept, in order.
+  or a plain note as a `note` alone. A file the runner cannot read, or whose bytes Symphony would
+  refuse, is named by a note with why. Answers the ids of the artifacts it kept, in order.
   """
   @spec keep_ui_evidence(map(), [map()]) :: [String.t()]
   def keep_ui_evidence(context, evidence), do: Enum.flat_map(evidence, &keep_one_evidence(context, &1))
@@ -100,21 +114,26 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
   defp keep_one_evidence(context, %{kind: kind, label: label} = evidence) do
     {artifact_kind, title} = Map.fetch!(@evidence_titles, kind)
 
-    artifacts =
-      case evidence_bytes(evidence) do
-        {:ok, bytes} ->
-          keep_artifact(context, bytes, %{kind: artifact_kind, label: String.slice(Path.basename(label), 0, 200), extension: evidence_extension(label)})
-
-        {:error, reason} ->
-          Logger.warning("Runner could not read #{label}: #{:file.format_error(reason)}")
-          []
-      end
-
-    _recorded = record_event(context, "note", %{text: note_text("#{title}: ", label)}, artifacts: artifacts)
-    artifacts
+    with {:ok, bytes} <- evidence_bytes(evidence),
+         {:ok, id} <- store_artifact(context, bytes, {artifact_kind, String.slice(Path.basename(label), 0, 200), evidence_extension(label)}) do
+      _recorded = record_event(context, "note", %{text: note_text("#{title}: ", label)}, artifacts: [id])
+      [id]
+    else
+      {:error, reason} ->
+        why = refusal_text(reason)
+        Logger.warning("Runner could not keep #{label}: #{why}")
+        _recorded = record_event(context, "note", %{text: note_text("QA pass: ", "the #{title} #{label} could not be kept: #{why}")}, [])
+        []
+    end
   end
 
+  defp refusal_text(:too_large), do: "it is larger than a ticket's file may be"
+  defp refusal_text(:unsupported_mime), do: "its bytes are not of a type the ticket keeps"
+  defp refusal_text(reason) when is_binary(reason), do: reason
+  defp refusal_text(reason), do: to_string(:file.format_error(reason))
+
   defp evidence_bytes(%{bytes: bytes}), do: {:ok, bytes}
+  defp evidence_bytes(%{lost: why}), do: {:error, why}
   defp evidence_bytes(%{path: path}), do: File.read(path)
 
   defp evidence_extension(label) do
@@ -122,7 +141,7 @@ defmodule SymphonyElixir.PhaseSteps.RemoteSink do
     if Regex.match?(~r/\A\.[a-z0-9]{1,10}\z/, extension), do: extension, else: ".txt"
   end
 
-  defp note_text(prefix, text), do: String.slice(prefix <> text, 0, 4_000)
+  defp note_text(prefix, text), do: SecretRedaction.first_characters(prefix <> text, 4_000)
 
   @impl true
   def step_events(context) do

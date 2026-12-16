@@ -57,14 +57,15 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.{AgentProcesses, PathUnlock}
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Conductor.Steer
+  alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.PhaseSteps
   alias SymphonyElixir.PhaseSteps.{FailedCheck, RemoteSink, Transcript}
   alias SymphonyElixir.PromptBuilder
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare}
-  alias SymphonyElixir.Runner.{KnownFacts, QaSteps, ReportBuffer, RunApiClient, RunServices, Steers}
-  alias SymphonyElixir.Runner.{UiSessions, WorkspaceFacts}
+  alias SymphonyElixir.Runner.{KnownFacts, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices, Steers}
+  alias SymphonyElixir.Runner.{SecretRedaction, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.UsageLimit
 
@@ -121,11 +122,12 @@ defmodule SymphonyElixir.Runner.Walk do
 
     task =
       Task.async(fn ->
+        tell_short_secrets(context)
+
         with {:ok, steps} <- decode_steps(spec["steps"]),
              {:ok, manifest} <- decode_manifest(spec["manifest"]),
              :ok <- harness_named(spec),
              :ok <- prepared(prepare.(spec, options)),
-             :ok <- WorkspaceFacts.ignore_evidence(context.workspace),
              :ok <- clear_evidence(context) do
           send(walker, {__MODULE__, :start_head, head(context)})
           manifest = driven_manifest(manifest, context.kind, spec)
@@ -137,10 +139,31 @@ defmodule SymphonyElixir.Runner.Walk do
     supervise(task, @prepare_step, context)
   end
 
-  # A pass that resumes a lost runner's agent session goes on with the files that session wrote.
-  defp clear_evidence(%{spec: %{"resume" => %{}}}), do: :ok
-  defp clear_evidence(%{kind: "qa", workspace: workspace}), do: WorkspaceFacts.clear_evidence(workspace)
+  # Before anything the run starts is given a secret: what prints a value this short puts it on the ticket.
+  defp tell_short_secrets(%{spec: spec} = context) do
+    case SecretRedaction.too_short(RepoManifest.secret_names(spec["manifest"]), Mcp.secret_reader(spec)) do
+      [] ->
+        :ok
+
+      names ->
+        text = "These secrets are too short to be taken out of what this run puts on the ticket, so a file or a message may show their values: #{Enum.join(names, ", ")}"
+        RemoteSink.record_event(context, "note", %{text: text}, [])
+    end
+  end
+
+  # A pass starts with its evidence folder empty, but one that resumes a lost runner's agent session
+  # goes on with the files that session wrote. A stepped pass knows itself whether it goes on
+  # (`SymphonyElixir.QaAgent.Steps`).
+  defp clear_evidence(%{kind: "qa", spec: spec, evidence_folder: folder}) do
+    if is_map(spec["resume"]) or get_in(spec, ["qa", "stepped"]) != nil, do: :ok, else: QaEvidence.clear(folder)
+  end
+
   defp clear_evidence(_context), do: :ok
+
+  # The pass ended and what it names is on the ticket, so its folder goes. A pass that can go on (its
+  # run stopped, lost, or ended by a usage limit) keeps it, until the ticket's next pass clears it.
+  defp remove_evidence(%{ui_sessions: _ended, evidence_folder: folder} = context) when not is_map_key(context, :usage_limit), do: QaEvidence.remove(folder)
+  defp remove_evidence(_context), do: :ok
 
   # A QA pass drives each client on the platform of its pass.
   defp driven_manifest(manifest, "qa", spec), do: QaSteps.drive_on_pass_platforms(manifest, QaSteps.passes(spec))
@@ -188,6 +211,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
       {^ref, result} ->
         context = close_passes(context)
+        remove_evidence(context)
         stop_app_services(context)
         ended = finish(result, context)
         # The walk ends with its answer: both messages of its end, which this process monitors and traps, go with it.
@@ -237,7 +261,7 @@ defmodule SymphonyElixir.Runner.Walk do
       :ok
     else
       payload =
-        %{run_id: context.run_id, outcome: outcome, error: error && String.slice(error, 0, @error_max), usage_limit: Map.get(context, :usage_limit)}
+        %{run_id: context.run_id, outcome: outcome, error: error && SecretRedaction.first_characters(error, @error_max), usage_limit: Map.get(context, :usage_limit)}
         |> Map.merge(end_facts(context, outcome))
 
       _seq = ReportBuffer.append("run.finished", Map.reject(payload, fn {_key, value} -> is_nil(value) end), nil, server: context.report_buffer)
@@ -274,8 +298,17 @@ defmodule SymphonyElixir.Runner.Walk do
     base = if pid = context[:base_sessions], do: Task.async(fn -> UiSessions.close(pid, QaSteps.base_pass(context)) end)
     qa_pass = if pid = context[:ui_sessions], do: UiSessions.close(pid, pass_end(context))
     if base, do: end_task(base)
+    remove_private_files(context)
     Map.put(context, :qa_pass, qa_pass)
   end
+
+  # What no pass that goes on reads: the base's pictures, and what the apps printed, which may hold their secrets.
+  defp remove_private_files(%{kind: "qa"} = context) do
+    QaSteps.remove_base_evidence(context)
+    QaEvidence.remove_logs(context.evidence_folder)
+  end
+
+  defp remove_private_files(_context), do: :ok
 
   defp end_task(%Task{pid: pid} = task) do
     Task.await(task, :infinity)
@@ -335,6 +368,7 @@ defmodule SymphonyElixir.Runner.Walk do
     report_buffer = Keyword.get(options, :report_buffer, ReportBuffer)
     run_command = Prepare.command_runner(Prepare.toolchain(spec["manifest"]))
     ticket = spec["ticket"] || %{}
+    evidence_folder = QaEvidence.folder(workspace, ticket["issue_id"])
 
     %{
       repo_key: ticket["repo_key"],
@@ -346,7 +380,7 @@ defmodule SymphonyElixir.Runner.Walk do
       base_branch: get_in(spec, ["repo", "base_branch"]) || "main",
       branch: get_in(spec, ["repo", "branch"]),
       manifest: nil,
-      host: host(),
+      host: MachinePlatform.current(),
       sink: RemoteSink,
       ticket_context: TicketContext.decode(spec["context"]),
       command_runner: &run_command.(&1, workspace, &2, &3),
@@ -360,7 +394,8 @@ defmodule SymphonyElixir.Runner.Walk do
       harness_exit_ms: Keyword.get(options, :harness_exit_ms, 10_000),
       session_options: Keyword.get(options, :session_options, []),
       run_token: Keyword.get(options, :run_token, &Git.run_token_from_environment/0),
-      prompt: spec["prompt"] || "",
+      evidence_folder: evidence_folder,
+      prompt: prompt(spec, evidence_folder),
       path_unlocks: path_unlocks(spec["path_unlocks"]),
       session_id: get_in(spec, ["session", "resume_id"]),
       e2e_tests_opts: e2e_tests_opts(Keyword.get(options, :desktop_socket)),
@@ -372,6 +407,9 @@ defmodule SymphonyElixir.Runner.Walk do
     }
     |> Map.merge(FailedCheck.host_context(spec["ci_failure"]))
   end
+
+  defp prompt(%{"kind" => "qa", "prompt" => prompt}, evidence_folder) when is_binary(prompt), do: QaEvidence.fill_prompt(prompt, evidence_folder)
+  defp prompt(spec, _evidence_folder), do: spec["prompt"] || ""
 
   # A QA run's agent drives the product's UI through the `ui_*` tools, which the runner answers
   # itself: one pass of UI sessions for the whole walk, its evidence kept as it comes. The walker is
@@ -385,9 +423,10 @@ defmodule SymphonyElixir.Runner.Walk do
             owner: walker,
             announce: &send(walker, {__MODULE__, :ui_sessions, &1}),
             manifest: context.manifest,
+            host: context.host,
             subjects: QaSteps.subjects(QaSteps.passes(context.spec)),
             workspace: context.workspace,
-            evidence_directory: Path.join(System.tmp_dir!(), "symphony-ui-evidence-#{context.run_id}"),
+            evidence_directory: context.evidence_folder,
             adapters: List.wrap(context.spec["adapters"]),
             secrets: Mcp.secret_reader(context.spec),
             toolchain: Prepare.toolchain(context.spec["manifest"]),
@@ -451,8 +490,6 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   defp e2e_tests_opts(nil), do: []
-
-  defp host, do: if(match?({:unix, :darwin}, :os.type()), do: :macos, else: :linux)
 
   # The step the spec resumes at with its question's answer (`spec.resume`, read by Symphony at
   # dispatch), else where the ticket's last run stopped, else the first step after `prepare`.
@@ -703,6 +740,8 @@ defmodule SymphonyElixir.Runner.Walk do
           ui_sessions: context[:ui_sessions],
           agent_socket: context.agent_socket,
           workspace: context.workspace,
+          host: context.host,
+          evidence_folder: if(context.kind == "qa", do: context.evidence_folder),
           run_services: Keyword.put(context.run_services, :on_asked, context.services_asked),
           on_question: &asked(owner, &1, &2, context.answers),
           path_unlocks: context.path_unlocks,
@@ -836,13 +875,13 @@ defmodule SymphonyElixir.Runner.Walk do
   # it to the run's entry (`RemoteRuns.HostRun.notify_activity/2`), so a run on a host shows its turns,
   # its last message and its live lines as a run on the Mac does.
   defp report_update(%{event: :agent_text, payload: %{params: %{msg: %{content: text}}}} = update, _owner, context) when is_binary(text),
-    do: report_activity(update, %{text: bound(text, @activity_text_max)}, context)
+    do: report_activity(update, %{text: SecretRedaction.first_characters(text, @activity_text_max)}, context)
 
   defp report_update(%{event: :tool_use, payload: %{params: %{tool: tool} = params}} = update, _owner, context) when is_binary(tool),
     do: report_activity(update, Map.merge(%{tool: tool}, Map.take(params, [:summary, :file | Transcript.row_keys()])), context)
 
   defp report_update(%{event: :tool_result, payload: %{params: %{text: text} = params}} = update, _owner, context) when is_binary(text) do
-    fields = %{text: bound(text, @activity_text_max)}
+    fields = %{text: SecretRedaction.first_characters(text, @activity_text_max)}
     report_activity(update, if(Map.get(params, :failed) == true, do: Map.put(fields, :failed, true), else: fields), context)
   end
 
@@ -862,8 +901,6 @@ defmodule SymphonyElixir.Runner.Walk do
     _seq = ReportBuffer.append("agent.activity", payload, nil, server: context.report_buffer)
     :ok
   end
-
-  defp bound(text, max), do: if(String.length(text) > max, do: String.slice(text, 0, max), else: text)
 
   defp last_session_id(known) do
     receive do

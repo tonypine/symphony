@@ -198,6 +198,24 @@ defmodule SymphonyElixir.RepoManifest.MapRulesTest do
       end
     end
 
+    test "an appearance that pins the app to one, which a load still takes" do
+      pinned = fn setting ->
+        put_part(@map, "web", &Map.put(&1, "ui", %{"web" => %{"app_id" => "http://127.0.0.1:3000", "launch_settings" => %{"appearance" => setting}}}))
+      end
+
+      follows = %{"values" => %{"light" => %{}, "dark" => %{}}}
+      {:ok, manifest} = load(pinned.(Map.put(follows, "description", "The app follows the system")))
+      assert :ok = RepoManifest.check_tree(manifest, @tree)
+
+      one_route = %{"values" => %{"light" => %{}, "dark" => %{"route" => "/?theme=dark"}}}
+
+      for setting <- [one_route, %{"pattern" => "light|dark", "effect" => %{"route" => "/?theme={value}"}}, %{"values" => %{"dark" => %{}}}] do
+        {:ok, older} = load(pinned.(Map.put(setting, "description", "The theme")))
+        assert {:error, {:invalid, [problem]}} = RepoManifest.check_tree(older, @tree)
+        assert problem =~ "web's ui.web.launch_settings.appearance must be `values: {light: {}, dark: {}}`"
+      end
+    end
+
     setup do
       {:ok, manifest} = load(@map)
       %{manifest: manifest}

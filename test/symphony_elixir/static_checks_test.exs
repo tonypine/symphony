@@ -38,7 +38,7 @@ defmodule SymphonyElixir.StaticChecksTest do
   end
 
   test "a box the manifest leaves empty, or with no entry for these files or this host, is empty, never passed", ctx do
-    opts = [workspace: ctx.workspace, command_runner: recording(fn _command -> {:ok, {"", 0}} end)]
+    opts = [host: :linux, workspace: ctx.workspace, command_runner: recording(fn _command -> {:ok, {"", 0}} end)]
     assert StaticChecks.run(toolchain([]), :types, ["lib/app.ex"], opts) == %{box: :types, ran: [], findings: [], unrun: [], empty?: true, formatted: []}
 
     lint = [%{"name" => "shellcheck", "check" => "shellcheck {files}", "files" => ["**/*.sh"], "cost" => "fast", "tool" => "other", "source" => "s"}]
@@ -50,8 +50,8 @@ defmodule SymphonyElixir.StaticChecksTest do
 
     slow = [%{"check" => "mix dialyzer", "cost" => "slow", "tool" => "other", "source" => "s"}]
     assert %{empty?: true} = StaticChecks.run(toolchain(types: slow), :types, ["lib/app.ex"], [cost: "fast"] ++ opts)
-    assert StaticChecks.entries(toolchain(types: slow), :types, ["lib/app.ex"], cost: "slow") == slow
-    assert StaticChecks.entries(toolchain(types: slow), :types, ["lib/app.ex"]) == slow
+    assert StaticChecks.entries(toolchain(types: slow), :types, ["lib/app.ex"], host: :linux, cost: "slow") == slow
+    assert StaticChecks.entries(toolchain(types: slow), :types, ["lib/app.ex"], host: :linux) == slow
     assert ran() |> length() == 1
 
     # A command given the changed files never runs with none: in its scope but outside its dir.
@@ -59,7 +59,7 @@ defmodule SymphonyElixir.StaticChecksTest do
     assert %{empty?: true} = StaticChecks.run(toolchain(lint: elsewhere), :lint, ["lib/app.ex"], opts)
     assert %{empty?: false} = StaticChecks.run(toolchain(lint: elsewhere), :lint, ["apps/core/lib/a.ex"], opts)
     unreadable_dir = [%{"check" => "mix credo {files}", "dir" => "{module_dir}", "cost" => "fast", "tool" => "credo", "source" => "s"}]
-    assert StaticChecks.entries(toolchain(lint: unreadable_dir), :lint, ["lib/app.ex"]) == unreadable_dir
+    assert StaticChecks.entries(toolchain(lint: unreadable_dir), :lint, ["lib/app.ex"], host: :linux) == unreadable_dir
   end
 
   test "an entry runs its check in its dir on its files, the tool's report flags added, its findings named from the workspace", ctx do
@@ -80,7 +80,7 @@ defmodule SymphonyElixir.StaticChecksTest do
     runner = recording(fn _command -> {:ok, {@biome, 1}} end)
     files = ["apps/web/src/a.ts", "apps/web/src/b.test.ts", "lib/app.ex", "dist/out.js"]
 
-    assert StaticChecks.run(toolchain(lint: lint, env: %{"NODE_ENV" => "test"}), :lint, files, workspace: ctx.workspace, command_runner: runner) == %{
+    assert StaticChecks.run(toolchain(lint: lint, env: %{"NODE_ENV" => "test"}), :lint, files, host: :linux, workspace: ctx.workspace, command_runner: runner) == %{
              box: :lint,
              ran: ["biome lint"],
              findings: [%{check: "biome lint", file: "apps/web/src/a.ts", line: 12, message: "lint/suspicious/noExplicitAny: Unexpected any."}],
@@ -99,24 +99,24 @@ defmodule SymphonyElixir.StaticChecksTest do
     runner = recording(fn _command -> {:ok, {"", 0}} end)
 
     assert %{ran: ["typecheck"], findings: []} =
-             StaticChecks.run(toolchain(lint: lint, tests: tests), :lint, ["apps/web/src/a.ts", "apps/web/src/b.test.ts"], workspace: ctx.workspace, command_runner: runner)
+             StaticChecks.run(toolchain(lint: lint, tests: tests), :lint, ["apps/web/src/a.ts", "apps/web/src/b.test.ts"], host: :linux, workspace: ctx.workspace, command_runner: runner)
 
     assert [{"tsc apps/web/src/a.ts --pretty false", _dir, _env}] = ran()
 
     # With no source among the changed files, or only a `when` match, `tsc {sources}` would check
     # everything: it does not run.
-    assert %{empty?: true} = StaticChecks.run(toolchain(lint: lint, tests: tests), :lint, ["README.md"], workspace: ctx.workspace, command_runner: runner)
-    assert %{empty?: true} = StaticChecks.run(toolchain(lint: lint, tests: tests), :lint, ["apps/web/src/b.test.ts"], workspace: ctx.workspace, command_runner: runner)
+    assert %{empty?: true} = StaticChecks.run(toolchain(lint: lint, tests: tests), :lint, ["README.md"], host: :linux, workspace: ctx.workspace, command_runner: runner)
+    assert %{empty?: true} = StaticChecks.run(toolchain(lint: lint, tests: tests), :lint, ["apps/web/src/b.test.ts"], host: :linux, workspace: ctx.workspace, command_runner: runner)
 
     whole = [%{(lint |> hd()) | "check" => "tsc --noEmit"}]
-    assert %{ran: ["typecheck"]} = StaticChecks.run(toolchain(lint: whole, tests: tests), :lint, ["README.md"], workspace: ctx.workspace, command_runner: runner)
+    assert %{ran: ["typecheck"]} = StaticChecks.run(toolchain(lint: whole, tests: tests), :lint, ["README.md"], host: :linux, workspace: ctx.workspace, command_runner: runner)
     assert [{"tsc --noEmit --pretty false", _dir, _env}] = ran()
   end
 
   test "the secrets the toolchain and the entry name are read into its environment; one with no value leaves it unrun", ctx do
     lint = [%{"name" => "lint", "check" => "./lint.sh {files}", "secrets" => ["API_KEY"], "cost" => "fast", "tool" => "other", "source" => "s"}]
     secrets = %{"API_KEY" => "api-value", "DB_URL" => "db-value"}
-    opts = [workspace: ctx.workspace, command_runner: recording(fn _command -> {:ok, {"", 0}} end), secrets: &Map.get(secrets, &1)]
+    opts = [host: :linux, workspace: ctx.workspace, command_runner: recording(fn _command -> {:ok, {"", 0}} end), secrets: &Map.get(secrets, &1)]
 
     assert %{ran: ["lint"], unrun: []} = StaticChecks.run(toolchain(lint: lint, secrets: ["DB_URL"]), :lint, ["lib/app.ex"], opts)
     assert [{"./lint.sh lib/app.ex", _dir, %{"API_KEY" => "api-value", "DB_URL" => "db-value"}}] = ran()
@@ -128,7 +128,10 @@ defmodule SymphonyElixir.StaticChecksTest do
 
   test "a failure nothing parses keeps its last lines; a check that checked nothing is unrun, never a finding", ctx do
     entry = %{"check" => "./lint.sh", "cost" => "fast", "tool" => "mystery", "source" => "s"}
-    run = fn answer, entry -> StaticChecks.run(toolchain(lint: [entry]), :lint, ["lib/app.ex"], workspace: ctx.workspace, command_runner: fn _c, _d, _e, _t -> answer end, timeout_ms: 5_000) end
+
+    run = fn answer, entry ->
+      StaticChecks.run(toolchain(lint: [entry]), :lint, ["lib/app.ex"], host: :linux, workspace: ctx.workspace, command_runner: fn _c, _d, _e, _t -> answer end, timeout_ms: 5_000)
+    end
 
     unrun = fn answer, entry ->
       assert %{ran: [], findings: [], unrun: [%{reason: reason}]} = run.(answer, entry)
@@ -171,14 +174,14 @@ defmodule SymphonyElixir.StaticChecksTest do
 
     runner =
       recording(fn "./slow.sh" ->
-        Process.sleep(30)
+        Process.sleep(600)
         {:timeout, ""}
       end)
 
-    deadline = System.monotonic_time(:millisecond) + 20
+    deadline = System.monotonic_time(:millisecond) + 500
 
     assert %{ran: [], findings: [], unrun: [%{check: "slow", reason: "stopped: no result within " <> _}, %{check: "next", reason: "not reached: the time for the checks ran out before it started"}]} =
-             StaticChecks.run(toolchain(lint: lint), :lint, ["lib/app.ex"], workspace: ctx.workspace, command_runner: runner, deadline: deadline)
+             StaticChecks.run(toolchain(lint: lint), :lint, ["lib/app.ex"], host: :linux, workspace: ctx.workspace, command_runner: runner, deadline: deadline)
 
     assert [{"./slow.sh", _dir, _env}] = ran()
   end
@@ -204,15 +207,20 @@ defmodule SymphonyElixir.StaticChecksTest do
       end)
 
     assert %{ran: ["mix format", "credo"], findings: [], formatted: ["lib/app.ex", "lib/new.ex", "lib/moved.ex"]} =
-             StaticChecks.run(toolchain(format: format), :format, ["lib/app.ex"], workspace: ctx.workspace, command_runner: runner, fix?: true)
+             StaticChecks.run(toolchain(format: format), :format, ["lib/app.ex"], host: :linux, workspace: ctx.workspace, command_runner: runner, fix?: true)
 
     assert ["git status --porcelain", "mix format", "mix credo --strict lib/app.ex --format oneline", "git status --porcelain"] = Enum.map(ran(), &elem(&1, 0))
 
     # A fixer with no check mode runs its fix in a check too; git that can't say lists nothing.
     fix_only = [%{"fix" => "gofmt -w {files}", "cost" => "fast", "tool" => "other", "source" => "s"}]
     quiet = recording(fn _command -> {:ok, {"", 128}} end)
-    assert %{ran: ["gofmt -w {files}"], formatted: []} = StaticChecks.run(toolchain(format: fix_only), :format, ["lib/app.ex"], workspace: ctx.workspace, command_runner: quiet, fix?: true)
-    assert %{ran: ["gofmt -w {files}"], findings: [], formatted: []} = StaticChecks.run(toolchain(format: fix_only), :format, ["lib/app.ex"], workspace: ctx.workspace, command_runner: quiet)
+
+    assert %{ran: ["gofmt -w {files}"], formatted: []} =
+             StaticChecks.run(toolchain(format: fix_only), :format, ["lib/app.ex"], host: :linux, workspace: ctx.workspace, command_runner: quiet, fix?: true)
+
+    assert %{ran: ["gofmt -w {files}"], findings: [], formatted: []} =
+             StaticChecks.run(toolchain(format: fix_only), :format, ["lib/app.ex"], host: :linux, workspace: ctx.workspace, command_runner: quiet)
+
     assert ["git status --porcelain", "gofmt -w lib/app.ex", "git status --porcelain", "git status --porcelain", "gofmt -w lib/app.ex", "git status --porcelain"] = Enum.map(ran(), &elem(&1, 0))
   end
 
@@ -230,7 +238,7 @@ defmodule SymphonyElixir.StaticChecksTest do
           if File.exists?(Path.join(ctx.workspace, "rewrote")), do: {:ok, {" M lib/app.ex\n M lib/other.ex\n", 0}}, else: {:ok, {"", 0}}
       end)
 
-    assert StaticChecks.run(toolchain(format: fix_only), :format, ["lib/app.ex"], workspace: ctx.workspace, command_runner: runner) == %{
+    assert StaticChecks.run(toolchain(format: fix_only), :format, ["lib/app.ex"], host: :linux, workspace: ctx.workspace, command_runner: runner) == %{
              box: :format,
              ran: ["gofmt"],
              findings: [
@@ -256,7 +264,7 @@ defmodule SymphonyElixir.StaticChecksTest do
           {:ok, {"", 0}}
       end)
 
-    assert StaticChecks.run(toolchain(generated: generated), :generated, ["lib/app.ex"], workspace: ctx.workspace, command_runner: runner) == %{
+    assert StaticChecks.run(toolchain(generated: generated), :generated, ["lib/app.ex"], host: :linux, workspace: ctx.workspace, command_runner: runner) == %{
              box: :generated,
              ran: ["mix gen.schema"],
              findings: [%{check: "mix gen.schema", file: "priv/schema.json", line: nil, message: "rewritten by `mix gen.schema`: regenerate it and commit the result"}],
@@ -270,20 +278,20 @@ defmodule SymphonyElixir.StaticChecksTest do
     File.rm!(Path.join(ctx.workspace, "ran"))
 
     assert %{findings: [], formatted: ["priv/schema.json"]} =
-             StaticChecks.run(toolchain(generated: generated), :generated, ["lib/app.ex"], workspace: ctx.workspace, command_runner: runner, fix?: true)
+             StaticChecks.run(toolchain(generated: generated), :generated, ["lib/app.ex"], host: :linux, workspace: ctx.workspace, command_runner: runner, fix?: true)
 
-    assert %{empty?: true} = StaticChecks.run(toolchain(generated: generated), :generated, ["README.md"], workspace: ctx.workspace, command_runner: runner)
+    assert %{empty?: true} = StaticChecks.run(toolchain(generated: generated), :generated, ["README.md"], host: :linux, workspace: ctx.workspace, command_runner: runner)
 
     always = [%{"run" => "make gen", "paths" => ["gen/**"], "source" => "s"}]
     failing = recording(fn command -> if command == "make gen", do: {:ok, {"gen/a.go:3: bad input\n", 2}}, else: {:ok, {"", 0}} end)
 
     assert %{findings: [%{file: "gen/a.go", line: 3, message: "bad input"}]} =
-             StaticChecks.run(toolchain(generated: always), :generated, ["README.md"], workspace: ctx.workspace, command_runner: failing)
+             StaticChecks.run(toolchain(generated: always), :generated, ["README.md"], host: :linux, workspace: ctx.workspace, command_runner: failing)
 
     unexpandable = [%{"run" => "make gen {module}", "paths" => ["gen/**"], "source" => "s"}]
 
     assert %{ran: [], unrun: [%{check: "make gen {module}", reason: "could not expand the command: {module} comes from the repository's facts pack, which Symphony does not build yet"}]} =
-             StaticChecks.run(toolchain(generated: unexpandable), :generated, ["README.md"], workspace: ctx.workspace, command_runner: failing)
+             StaticChecks.run(toolchain(generated: unexpandable), :generated, ["README.md"], host: :linux, workspace: ctx.workspace, command_runner: failing)
   end
 
   test "a tool names a file from its dir or by an absolute path; the report lists each box and counts the findings", ctx do
@@ -294,10 +302,10 @@ defmodule SymphonyElixir.StaticChecksTest do
 
     runner = fn _command, _dir, _env, _timeout -> {:ok, {report, 1}} end
 
-    lint_outcome = StaticChecks.run(toolchain(lint: lint), :lint, ["apps/web/src/a.ts"], workspace: ctx.workspace, command_runner: runner)
+    lint_outcome = StaticChecks.run(toolchain(lint: lint), :lint, ["apps/web/src/a.ts"], host: :linux, workspace: ctx.workspace, command_runner: runner)
     assert [%{file: "apps/web/src/a.ts", line: 2}, %{file: "/elsewhere/x.ts", line: 1}] = lint_outcome.findings
 
-    types = StaticChecks.run(toolchain([]), :types, ["apps/web/src/a.ts"], workspace: ctx.workspace, command_runner: runner)
+    types = StaticChecks.run(toolchain([]), :types, ["apps/web/src/a.ts"], host: :linux, workspace: ctx.workspace, command_runner: runner)
     format = %{box: :format, ran: ["prettier"], findings: [], unrun: [], empty?: false, formatted: []}
 
     assert StaticChecks.findings_count([format, lint_outcome, types]) == 2

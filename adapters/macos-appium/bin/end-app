@@ -1,0 +1,6 @@
+#!/bin/sh
+# Puts back what a session changed outside its app and its processes (adapters/README.md): the desktop
+# user's appearance. The host agent runs it as symphony-desktop, in the desktop session, once the pass's
+# adapters have ended and at its own start, with the environment bin/adapter has.
+here="$(cd "$(dirname "$0")" && pwd -P)"
+exec node "$here/end_app.mjs"

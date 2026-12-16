@@ -18,10 +18,15 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
       optional `design`; whole trailing briefs are dropped before the list passes its size, then
       the strings are trimmed;
     * `verdict_summary/1`: the review's own summary in plain words;
-    * `reason/1`: why a step whose answer Symphony could not take ended `failed`.
+    * `reason/1`: why a step whose answer Symphony could not take ended `failed`, or what befell the app
+      it ran on, in `reason`, and whole in `reason_detail` when that is longer than `reason` takes.
   """
 
+  alias SymphonyElixir.PhaseSteps.StepAnswer
+  alias SymphonyElixir.Runner.SecretRedaction
+
   @result_text 1_500
+  @reason_detail 4_000
   @title 120
   @check_expect 400
   @instruction 400
@@ -99,9 +104,16 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
 
   def verdict_summary(_summary), do: nil
 
-  @doc "Why a step ended `failed`, cut to what the event takes."
-  @spec reason(String.t()) :: String.t()
-  defdelegate reason(why), to: SymphonyElixir.PhaseSteps.StepAnswer
+  @doc "`%{reason}`, cut to what the event takes, with the whole text in `reason_detail` when it was cut: a host's long paths would push the cause out."
+  @spec reason(String.t()) :: %{required(:reason) => String.t(), optional(:reason_detail) => String.t()}
+  def reason(why) do
+    whole = String.trim(why)
+    reason = StepAnswer.reason(whole)
+
+    if whole in ["", reason],
+      do: %{reason: reason},
+      else: %{reason: reason, reason_detail: cut(whole, @reason_detail)}
+  end
 
   # The measured values a step gave in their one shape, bounded: one in another shape is left out.
   defp measures(values) when is_list(values) do
@@ -214,5 +226,5 @@ defmodule SymphonyElixir.QaAgent.StepPayload do
     end
   end
 
-  defp cut(text, max), do: if(String.length(text) > max, do: String.slice(text, 0, max - 1) <> "…", else: text)
+  defp cut(text, max), do: if(String.length(text) > max, do: SecretRedaction.first_characters(text, max - 1) <> "…", else: text)
 end

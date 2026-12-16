@@ -15,12 +15,8 @@
         "catalog": {
           "kind": "gallery",
           "launch_arguments": [
-            "--open",
-            "{component}",
-            "--variation",
-            "{state}",
-            "--appearance",
-            "{appearance}"
+            "--follow",
+            "{request}"
           ],
           "draw_arguments": [
             "--shot-list",
@@ -55,6 +51,17 @@
         "state": "pressed"
       },
       "catalog_shows": "catalog-entry",
+      "rebuilt": "rebuild",
+      "opens": {
+        "menu": {
+          "button": "options",
+          "item": "Large"
+        },
+        "modal": {
+          "button": "ask",
+          "answers": "OK"
+        }
+      },
       "update": {
         "build": "pair",
         "feed": "feed",

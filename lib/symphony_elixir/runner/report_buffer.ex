@@ -27,6 +27,9 @@ defmodule SymphonyElixir.Runner.ReportBuffer do
   crash between the two writes loses nothing), and, when some are left, calls `on_append` so they
   are sent again. Every rewrite goes through a synced file renamed in place, and the directory is
   synced after the rename.
+
+  Both files hold what was reported as it was: the values of the run's secrets are taken out as a report is
+  sent (`SymphonyElixir.Runner.SecretRedaction`), so what the runner reads back of its own is whole.
   """
 
   use GenServer

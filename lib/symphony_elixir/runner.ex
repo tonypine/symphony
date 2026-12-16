@@ -49,7 +49,8 @@ defmodule SymphonyElixir.Runner do
 
   alias SymphonyElixir.BuildInfo
   alias SymphonyElixir.Runner.AppEnvironment
-  alias SymphonyElixir.Runner.{DesktopJobs, EgressProxy, ReportBuffer, RunApiClient, ToolHomes, UiSessions, Walk}
+  alias SymphonyElixir.Runner.{DesktopJobs, EgressProxy, Mcp, ReportBuffer, RunApiClient}
+  alias SymphonyElixir.Runner.{SecretRedaction, ToolHomes, UiSessions, Walk}
 
   @usage "usage: symphony_runner start --spec <path> --control <unix socket path> | symphony_runner version"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
@@ -111,6 +112,8 @@ defmodule SymphonyElixir.Runner do
       # Before any command runs: the tools' homes are the sandbox user's, never the runtime cache's.
       Keyword.get(options, :set_tool_homes, &ToolHomes.set/0).()
       read_run_token = fn -> run_token end
+      # Before anything is sent: no request carries one.
+      :ok = SecretRedaction.hold(Mcp.secret_values(spec))
       owner = self()
       reference = make_ref()
       trapping? = Process.flag(:trap_exit, true)
@@ -230,7 +233,7 @@ defmodule SymphonyElixir.Runner do
   # runner prints it, which never holds the run token (`Runner.main/3`), cut to a bounded length.
   defp report_crashed(run_id, reason) do
     unless ReportBuffer.reported?("run.finished") do
-      error = "The runner's walk crashed: " <> String.slice(Exception.format_exit(reason), 0, 2_000)
+      error = "The runner's walk crashed: " <> (reason |> Exception.format_exit() |> SecretRedaction.first_characters(2_000))
       ReportBuffer.append("run.finished", %{run_id: run_id, outcome: "failed", error: error}, nil)
     end
 

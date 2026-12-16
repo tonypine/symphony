@@ -19,11 +19,9 @@
 #   old QA driver set), and the gallery draws entries with no window, all in one run (catalog.draw_args). An entry is
 #   opened and drawn at the size and in the appearance its call names, by the app's own size names
 #   (mac-app's ui.window_sizes, the one place they are written); the gallery takes numbers. The gallery
-#   runs as SymphonyGallery's ui: the QA app, launched on the gallery fixture folder, runs it in place,
-#   so its target is launched through the app's bundle id and names its own program
-#   (ui.target.executable, Contents/Helpers/SymphonyGallery): a session that finds Symphony.app's own
-#   program running refuses it, so the gallery is never taken for the app.
-# - Symphony.app's QA root (ui.target.qa_root, for both, the gallery running from the QA app's bundle):
+#   is an app of its own (make gallery-app, its own bundle id), so it can be open beside Symphony.app: it
+#   stays open and shows the entry its request file names ({request}), following the Mac's light and dark.
+# - Symphony.app's QA root (ui.target.qa_root):
 #   QAMode's SYMPHONY_BAR_QA_ROOT, its element report (QAElementReport) and APIFixtures' request logs.
 # - v7: the products became the architecture map (2026-12-14, spec 2026-12-14.03-architecture-map-trace):
 #   parts by id, the connections between them, the end-to-end scenarios (Symphony.app's XCUITest suite
@@ -201,10 +199,10 @@ parts:
               env:
                 SYMPHONY_BAR_QA_API_FIXTURES: "{value}"
           appearance:
-            description: "The app's appearance from launch"
+            description: "The app follows the Mac's light and dark; QA switches the Mac's under it"
             values:
-              light: {env: {SYMPHONY_BAR_QA_APPEARANCE: light}}
-              dark: {env: {SYMPHONY_BAR_QA_APPEARANCE: dark}}
+              light: {}
+              dark: {}
           page:
             description: "The page of the window the app opens on (macos/Sources/SymphonyBarCore/QAMode.swift, SymphonyView)"
             values:
@@ -239,32 +237,25 @@ parts:
     delivery: none
     build:
       - platform: macos
-        run: make -C macos build-gallery
-        artifact: macos/build/SymphonyGallery
-    source: "macos/Makefile build-gallery"
+        run: make -C macos gallery-app
+        artifact: macos/build/SymphonyGallery.app
+    source: "macos/Makefile gallery-app"
     app:
       host: macos
-      env:
-        SYMPHONY_BAR_QA_API_FIXTURES: "macos/Tests/Fixtures/gallery"
       builds:
-        - name: qa app
-          run: make -C macos qa-app
-          artifact: macos/build/Symphony.app
-          source: "macos/Makefile qa-app (the gallery at Contents/Helpers/SymphonyGallery)"
+        - name: gallery app
+          run: make -C macos gallery-app
+          artifact: macos/build/SymphonyGallery.app
+          source: "macos/Makefile gallery-app"
     ui:
       macos:
         adapter: macos-appium
-        app_id: com.tonypine.symphony.bar
+        app_id: com.tonypine.symphony.gallery
         target:
-          build: qa app
-          executable: Contents/Helpers/SymphonyGallery
-          qa_root:
-            env: SYMPHONY_BAR_QA_ROOT
-            element_report: "elements/{pid}.json"
-            request_logs: [api-requests.jsonl, api-reads.jsonl]
+          build: gallery app
     catalog:
       kind: gallery
-      launch_args: ["--open", "{component}", "--variation", "{state}", "--width", "{width}", "--height", "{height}", "--appearance", "{appearance}"]
+      launch_args: ["--follow", "{request}"]
       draw_args: ["--shot-list", "{list}"]
   - id: github
     kind: external
@@ -577,7 +568,7 @@ actions:
     source: "macos/Makefile release-pair"
   - name: build the QA app
     run: make -C macos qa-app
-    when_to_use: Build Symphony.app with this checkout's escript and the gallery embedded, for macos_app QA.
+    when_to_use: Build Symphony.app with this checkout's escript embedded, for macos_app QA.
     source: "macos/Makefile qa-app"
 
 ci:

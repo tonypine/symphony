@@ -38,15 +38,16 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   output (`log_lines/2`, `log_contents/2`, error messages) has the secrets' values redacted.
 
   What the commands print goes to one log file per product in `log_directory`
-  (`app-<product>.log`), which `ui_logs` reads and `ui_app_status` names as a crash report when a
-  started app exits. `app.services` are the host's, started beside the sandbox
+  (`app-<product>.log`), as they print it, secrets included, so the directory is none a pass's files
+  are kept from (`SymphonyElixir.Runner.QaEvidence.log_folder/1`). `ui_logs` reads it redacted,
+  and `ui_app_status` names a redacted copy as a crash report when a started app exits. `app.services` are the host's, started beside the sandbox
   (`SymphonyElixir.Runner.AppServices`): this module starts none.
   """
 
   alias SymphonyElixir.AgentEnv
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.RepoManifest.Product.App
-  alias SymphonyElixir.Runner.{PortHolder, Prepare, ToolHomes}
+  alias SymphonyElixir.Runner.{PortHolder, Prepare, SecretRedaction, ToolHomes}
 
   require Logger
 
@@ -196,7 +197,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
       secret_values = Map.new(secrets, &{&1, read_secret.(&1)})
       values = Map.merge(env, secret_values)
       variables = Enum.map(values, fn {name, value} -> {String.to_charlist(name), String.to_charlist(value)} end)
-      {:ok, unset_variables(Map.keys(values)) ++ variables, secret_values |> Map.values() |> Enum.reject(&(&1 == ""))}
+      {:ok, unset_variables(Map.keys(values)) ++ variables, SecretRedaction.values(secrets, read_secret)}
     else
       {:error, {:missing_secrets, missing}}
     end
@@ -306,13 +307,22 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     end
   end
 
-  @doc "The last `count` lines each started product printed, oldest first, with the product's name; secrets redacted."
-  @spec log_lines(t(), pos_integer()) :: [{String.t(), String.t()}]
-  def log_lines(%__MODULE__{started: started}, count) do
+  @doc """
+  The last `count` lines each started product printed, oldest first, with the product's name; secrets
+  redacted. Its first `earlier` lines (`log_line_counts/1`, taken before) are left out.
+  """
+  @spec log_lines(t(), pos_integer(), %{String.t() => non_neg_integer()}) :: [{String.t(), String.t()}]
+  def log_lines(%__MODULE__{started: started}, count, earlier \\ %{}) do
     for product <- started,
-        line <- product |> redacted_log() |> String.split("\n", trim: true) |> Enum.take(-count),
+        line <- product |> lines() |> Enum.drop(Map.get(earlier, product.product, 0)) |> Enum.take(-count),
         do: {product.product, line}
   end
+
+  @doc "How many lines each started product has printed so far, by its name: `log_lines/3`'s `earlier`."
+  @spec log_line_counts(t()) :: %{String.t() => non_neg_integer()}
+  def log_line_counts(%__MODULE__{started: started}), do: Map.new(started, &{&1.product, length(lines(&1))})
+
+  defp lines(started), do: started |> redacted_log() |> String.split("\n", trim: true)
 
   @doc "What started product `name` printed, secrets redacted (empty for a product not started)."
   @spec log_contents(t(), String.t()) :: String.t()
@@ -323,10 +333,8 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
     end
   end
 
-  defp redacted_log(started), do: started.log |> read_log() |> redact(started.secret_values)
-  defp redacted_tail(started), do: started.log |> tail() |> redact(started.secret_values)
-
-  defp redact(text, secret_values), do: Enum.reduce(secret_values, text, &String.replace(&2, &1, "[redacted]"))
+  defp redacted_log(started), do: started.log |> read_log() |> SecretRedaction.redact(started.secret_values)
+  defp redacted_tail(started), do: started.log |> read_log() |> SecretRedaction.redact(started.secret_values) |> last_part()
 
   @doc """
   Runs `step` (a manifest step: `run`, optional `dir` and `env`) once in the sandbox, with the
@@ -352,11 +360,9 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
 
   @doc "The end of a log file, for an error message."
   @spec tail(Path.t()) :: String.t()
-  def tail(log) do
-    contents = read_log(log)
-    size = byte_size(contents)
-    if size > @tail_bytes, do: "…" <> binary_part(contents, size - @tail_bytes, @tail_bytes), else: contents
-  end
+  def tail(log), do: log |> read_log() |> last_part()
+
+  defp last_part(text), do: if(byte_size(text) > @tail_bytes, do: "…" <> SecretRedaction.last_bytes(text, @tail_bytes), else: text)
 
   defp read_log(log) do
     case File.read(log) do

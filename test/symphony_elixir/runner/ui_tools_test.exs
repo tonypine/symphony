@@ -156,7 +156,9 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
         {"hello", {:result, FakeAdapter.hello(capabilities)}},
         {"start", {:result, %{"state" => "running"}}},
         {"resize", {:result, %{"width" => 1280, "height" => 800}}},
+        window_look(context, "one.png"),
         {"appearance", {:error, :gap, "this browser cannot reduce motion"}},
+        window_look(context, "two.png"),
         {"appearance", {:error, :gap, "the app cannot be dark"}}
       ])
 
@@ -285,6 +287,95 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert ["hello", "start", "open", "resize", "look", "status", "catalog_list", "status", "open", "resize"] = methods(gallery_fake)
   end
 
+  test "a reused app that names no appearance is put back in the one it was launched in", context do
+    {:ok, desktop} = Agent.start_link(fn -> "dark" end)
+    {fake, state} = started(context, web("Web"), desktop: desktop)
+    {%{"was" => "dark"}, true, state} = call!(state, "ui_appearance", %{"mode" => "light"})
+    {%{"reused" => true}, true, _state} = call!(state, "ui_start_app")
+    assert Agent.get(desktop, & &1) == "dark"
+    assert Enum.count(methods(fake), &(&1 == "start")) == 1
+
+    # An adapter that cannot switch has an app no one switched.
+    fixed = FakeAdapter.capabilities(%{"ui_appearance" => %{"status" => "unsupported", "reason" => "the platform has one"}})
+    {fake, state} = started(context, web("Web"), capabilities: fixed)
+    {%{"reused" => true}, true, _state} = call!(state, "ui_start_app")
+    refute "appearance" in methods(fake)
+  end
+
+  test "a reused app's logs are this start's alone: what it and its environment logged before are an earlier step's", context do
+    server = web("Server", app: %App{start: step("echo up; while [ ! -f go ]; do sleep 0.05; done; echo later; sleep 30"), foreground: true, ready: "true"}, ui: nil)
+    fake = fixture(context)
+    state = new_state(context, [server, web("App", app: %App{needs: ["Server"]})], %{"App" => fake})
+    {_status, true, state} = call!(state, "ui_start_app", %{"product" => "App"})
+    texts = fn state -> with {%{"entries" => entries}, true, _state} <- call!(state, "ui_logs"), do: Enum.map(entries, & &1["text"]) end
+    wait_until(fn -> texts.(state) == ["fixture ready", "up"] end)
+
+    {%{"reused" => true}, true, state} = call!(state, "ui_start_app", %{"product" => "App"})
+    assert texts.(state) == []
+    File.write!(Path.join(context.workspace, "go"), "")
+    wait_until(fn -> texts.(state) == ["later"] end)
+
+    {_running, true, state} = call!(state, "ui_relaunch")
+    assert texts.(state) == ["fixture ready", "later"]
+    {_stopped, true, _state} = call!(state, "ui_stop_app")
+  end
+
+  test "an app whose adapter reads no logs is reused all the same", context do
+    no_logs = FakeAdapter.capabilities(%{"ui_logs" => %{"status" => "unsupported", "reason" => "the platform keeps none"}})
+    state = new_state(context, [web("App")], %{"App" => fixture(context, capabilities: no_logs)})
+    {_status, true, state} = call!(state, "ui_start_app", %{"product" => "App"})
+    assert {%{"reused" => true}, true, _state} = call!(state, "ui_start_app", %{"product" => "App"})
+  end
+
+  test "an app that shows one of its own catalog's entries is not the one a start asks for", context do
+    {_fake, state} = started(context, web("Web", catalog: %Catalog{kind: :storybook}))
+    {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
+    {%{"error" => %{"code" => "app_running", "detail" => detail}}, false, _state} = call!(state, "ui_start_app")
+    assert detail == "Web is running with a catalog entry opened in it since its launch: stop it with ui_stop_app, then start it"
+  end
+
+  describe "each product's appearance, on the one desktop they share," do
+    defp app_and_gallery(context, app_options \\ []) do
+      {:ok, desktop} = Agent.start_link(fn -> "light" end)
+      gallery = %Catalog{kind: :gallery, product: "Gallery", launch_args: ["--follow", "{request}"]}
+      fakes = %{"App" => fixture(context, [desktop: desktop] ++ app_options), "Gallery" => fixture(context, desktop: desktop)}
+      state = new_state(context, [desktop("App", catalog: gallery), desktop("Gallery", kind: :catalog)], fakes)
+      {%{"state" => "running"}, true, state} = call!(%{state | redraw_wait_ms: 60}, "ui_start_app", %{"product" => "App"})
+      {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
+      assert Agent.get(desktop, & &1) == "dark"
+      {desktop, fakes["App"], state}
+    end
+
+    test "is put back when the app is the current one again, before its route opens", context do
+      {desktop, app, state} = app_and_gallery(context)
+      {%{}, true, state} = call!(state, "ui_open", %{"route" => "/other"})
+      assert Agent.get(desktop, & &1) == "light"
+      size = %{"width" => 1280, "height" => 800}
+      calls = app |> FakeAdapter.calls() |> Enum.drop(3)
+      assert [{"resize", ^size}, {"look", _}, {"appearance", %{"mode" => "light"}}, {"look", _} | _] = calls
+      assert List.last(calls) == {"open", %{"location" => "/other"}}
+
+      # The app's own switch is the one it comes back to.
+      {_switched, true, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+      {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default", "appearance" => "light"}))
+      {%{}, true, _state} = call!(state, "ui_open", %{"route" => "/"})
+      assert Agent.get(desktop, & &1) == "dark"
+    end
+
+    test "that the app does not draw again fails each return to it, and the gallery stays the current one", context do
+      {_desktop, _app, state} = app_and_gallery(context)
+      # The app's window no longer changes with the desktop.
+      state = %{state | redraw_wait_ms: 0}
+
+      for _return <- 1..2, reduce: state do
+        state ->
+          {%{"error" => %{"code" => "app_not_redrawn"}}, false, state} = call!(state, "ui_open", %{"route" => "/"})
+          assert state.current == "Gallery"
+          state
+      end
+    end
+  end
+
   test "ui_start_app starts the app in the launch settings the product allows, and refuses others", context do
     File.mkdir_p!(Path.join(context.workspace, "fixtures/director/busy"))
     effect = fn fields -> Map.merge(%{env: %{}, arguments: [], route: nil}, fields) end
@@ -298,7 +389,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
         effect: nil
       },
       "api_fixtures" => %{description: "The fixtures", values: nil, pattern: nil, directory: "fixtures/director", effect: effect.(%{env: %{"API_FIXTURES" => "{value}"}})},
-      "appearance" => %{description: "Light or dark", values: nil, pattern: "light|dark", directory: nil, effect: effect.(%{arguments: ["--appearance", "{value}"]})}
+      "appearance" => %{description: "Light or dark", values: nil, pattern: "light|dark", directory: nil, effect: effect.(%{})}
     }
 
     app = desktop("Symphony.app", app: %App{env: %{"API_FIXTURES" => "base"}}, ui: %Ui{target: %{bundle_id: "dev.symphony.app"}, launch_settings: settings})
@@ -308,37 +399,29 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     picks = %{"environment" => "live", "api_fixtures" => "busy", "appearance" => "dark"}
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"settings" => picks})
 
-    assert [{"hello", _}, {"start", %{"target" => target}}, {"resize", %{"width" => 1280, "height" => 800}}] = FakeAdapter.calls(fake)
+    assert [{"hello", _}, {"start", %{"target" => target, "appearance" => "dark"}}, {"resize", %{"width" => 1280, "height" => 800}}] = FakeAdapter.calls(fake)
     # The folder a directory setting names rides as an absolute path, as app.env's do; the
     # settings' variables override app.env's.
     assert target["environment"] == %{"API_FIXTURES" => Path.join(context.workspace, "fixtures/director/busy"), "CONTROL_URL" => "http://127.0.0.1:8090"}
-    assert target["launch_arguments"] == ["--appearance", "dark"]
+    refute Map.has_key?(target, "launch_arguments"), "the appearance is the platform's, never the app's argument"
     refute Map.has_key?(target, "start_route")
 
-    # The same settings answer the running app's status; other settings are refused until it stops.
-    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"settings" => picks})
+    # The same settings are the running app's: it is reused, and says so; other settings are refused until it stops.
+    {%{"state" => "running", "reused" => true}, true, state} = call!(state, "ui_start_app", %{"settings" => picks})
     {%{"error" => %{"code" => "app_running"}}, false, state} = call!(state, "ui_start_app", %{"settings" => %{"appearance" => "dark"}})
 
-    # The launch setting wins over the system's appearance: the other mode starts the app again in it.
-    {%{"mode" => "dark"} = same, true, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
-    refute Map.has_key?(same, "restarted")
-    {%{"mode" => "light", "restarted" => restarted}, true, state} = call!(state, "ui_appearance", %{"mode" => "light"})
-    assert restarted =~ "started again with the launch setting appearance light"
-
-    assert [{"appearance", _dark}, {"resize", size}, {"stop", _}, {"start", started} | shown] = fake |> FakeAdapter.calls() |> Enum.take(-7)
-    assert %{"target" => light, "window" => ^size} = started
-    assert [{"resize", ^size}, {"appearance", %{"mode" => "light"}}, {"resize", ^size}] = shown
-
-    assert size == %{"width" => 1280, "height" => 800}, "started again, it keeps the size it had"
-    assert light == %{target | "launch_arguments" => ["--appearance", "light"]}
-    picks = %{picks | "appearance" => "light"}
-    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"settings" => picks})
+    # Another appearance is switched under the running app, which is neither stopped nor started for it.
+    {%{"mode" => "light"}, true, state} = call!(state, "ui_appearance", %{"mode" => "light"})
+    {%{"state" => "running", "reused" => true}, true, state} = call!(state, "ui_start_app", %{"settings" => picks})
+    assert 1 == Enum.count(methods(fake), &(&1 == "start"))
+    refute "stop" in methods(fake)
+    assert [%{"mode" => "light"}, %{"mode" => "dark"}] = for({"appearance", params} <- FakeAdapter.calls(fake), do: params) |> Enum.take(-2)
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_appearance", %{"mode" => "sepia"})
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_appearance", %{"mode" => "dark", "look" => "page"})
     {_stopped, true, state} = call!(state, "ui_stop_app")
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"settings" => %{"environment" => "fixture", "appearance" => "dark"}})
     assert {"start", %{"target" => %{"environment" => %{"API_FIXTURES" => "base"}} = plain}} = fake |> FakeAdapter.calls() |> Enum.filter(&(elem(&1, 0) == "start")) |> List.last()
-    assert plain["launch_arguments"] == ["--appearance", "dark"]
+    refute Map.has_key?(plain, "launch_arguments")
 
     {%{"error" => %{"code" => "invalid_params", "detail" => "speed is not a launch setting of Symphony.app: it takes `api_fixtures`, `appearance`, `environment`"}}, false, state} =
       call!(state, "ui_start_app", %{"settings" => %{"speed" => "fast"}})
@@ -442,44 +525,6 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       refute "resize" in methods(fake)
     end
 
-    test "is the app's again when another appearance starts it again, and a step of that which fails is said", context do
-      values = Map.new(~w(dark light), &{&1, %{env: %{}, arguments: ["--appearance", &1], route: nil}})
-      appearance = %{description: "Looks", values: values, pattern: nil, directory: nil, effect: nil}
-      app = sized_app(launch_settings: %{"appearance" => appearance})
-      running = {:result, %{"state" => "running"}}
-      minimum = {:result, %{"width" => 1440, "height" => 900}}
-
-      switched = fn replies ->
-        opening = [{"hello", {:result, FakeAdapter.hello()}}, {"start", running}, {"resize", minimum}]
-        state = new_state(context, [app], %{"app" => FakeAdapter.scripted(opening ++ replies)})
-        {_started, true, state} = call!(state, "ui_start_app", %{"window" => "minimum", "settings" => %{"appearance" => "dark"}})
-        {answer, _success, _state} = call!(state, "ui_appearance", %{"mode" => "light"})
-        answer
-      end
-
-      stopped = {"stop", {:result, %{"state" => "stopped"}}}
-      crashed = {:error, :app_crashed, "it quit"}
-      # The adapter may start it once more to show the appearance, so it is sized after that too.
-      assert %{"restarted" => _note, "window" => %{"width" => 1440, "height" => 900}} =
-               switched.([stopped, {"start", running}, {"resize", minimum}, {"appearance", {:result, %{"mode" => "light"}}}, {"resize", minimum}])
-
-      assert %{"error" => %{"code" => "app_crashed"}} = switched.([{"stop", crashed}])
-      assert %{"error" => %{"detail" => "app started, and its window could not be made 1440x900 px: it quit"}} = switched.([stopped, {"start", running}, {"resize", crashed}])
-      assert %{"error" => %{"detail" => "it quit"}} = switched.([stopped, {"start", running}, {"resize", minimum}, {"appearance", crashed}])
-      assert %{"error" => _failed} = switched.([stopped, {"start", crashed}])
-
-      # The build it would start from cannot be made again: the app is left as it runs.
-      {:ok, trees} = Agent.start_link(fn -> [{:ok, "tree"}, {:error, "the workspace is gone"}] end)
-      next_tree = fn _workspace -> Agent.get_and_update(trees, fn [tree | rest] -> {tree, rest} end) end
-      built = %{app | app: %App{builds: [%{name: "app", run: "true", artifact: "app.app"}]}, ui: %{app.ui | target: Map.put(app.ui.target, :build, "app")}}
-      File.mkdir_p!(Path.join(context.workspace, "app.app"))
-      opening = [{"hello", {:result, FakeAdapter.hello()}}, {"start", running}, {"resize", minimum}]
-      state = new_state(context, [built], %{"app" => FakeAdapter.scripted(opening)}, head_tree: next_tree)
-      {_started, true, state} = call!(state, "ui_start_app", %{"window" => "minimum", "settings" => %{"appearance" => "dark"}})
-      assert {%{"error" => %{"detail" => detail}}, false, _state} = call!(state, "ui_appearance", %{"mode" => "light"})
-      assert detail =~ "the workspace is gone"
-    end
-
     test "is said as it is when the window could not take it, or cannot be sized", context do
       opened = fn resizes ->
         replies = [{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}} | Enum.map(resizes, &{"resize", &1})]
@@ -514,7 +559,10 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
   test "a catalog on another host is refused cross_host; a catalog the product draws opens on it; no catalog is a gap", context do
     web_app = web("Web", catalog: %Catalog{kind: :gallery, product: "SymphonyGallery"})
-    state = new_state(context, [web_app, desktop("SymphonyGallery", [])], %{"Web" => fixture(context), "SymphonyGallery" => fixture(context)})
+    products = [web_app, desktop("SymphonyGallery", [])]
+    fakes = fn -> %{"Web" => fixture(context), "SymphonyGallery" => fixture(context)} end
+    on_host = &new_state(context, products, fakes.(), host: &1)
+    state = on_host.(:linux)
     {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Web"})
 
     {%{"error" => %{"code" => "cross_host", "detail" => detail}}, false, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
@@ -537,9 +585,15 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
     {%{"error" => %{"code" => "not_found"}}, false, _state} = call!(state, "ui_catalog_list")
 
-    state = new_state(context, [web_app, desktop("SymphonyGallery", [])], %{"Web" => fixture(context), "SymphonyGallery" => fixture(context)})
+    state = on_host.(:linux)
     {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Web"})
     {%{"error" => %{"code" => "cross_host"}}, false, _state} = call!(state, "ui_catalog_list")
+
+    # On a Mac both run where the pass is, whatever host the manifest's toolchain names.
+    state = on_host.(:macos)
+    {_status, true, state} = call!(state, "ui_start_app", %{"product" => "Web"})
+    {%{"entries" => _entries}, true, _state} = call!(state, "ui_catalog_list")
+    assert_received {:opened, "SymphonyGallery"}
   end
 
   test "a scroll that says no one way to scroll is refused with the ways there are, and nothing is sent", context do
@@ -629,8 +683,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert [{"install", _}, {"status", _}, {"resize", ^size}] = last.(3)
     {%{"window" => ^size}, true, state} = call!(state, "ui_open", %{"component" => "button", "state" => "default", "window" => size, "appearance" => "light"})
     assert [{"open", _}, {"resize", ^size}] = last.(2)
-    {%{"mode" => "dark", "window" => ^size}, true, _state} = call!(state, "ui_appearance", %{"mode" => "dark"})
-    assert [{"appearance", _}, {"resize", ^size}] = last.(2)
+    {%{"error" => %{"code" => "app_running", "detail" => "App is running a build installed" <> _rest}}, false, _state} = call!(state, "ui_start_app")
   end
 
   test "an install leaves a stopped app stopped, and what the adapter refuses is answered as it is", context do
@@ -729,12 +782,13 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert {:ok, _payload} = Types.validate("run.finished", finished, :machine, nil)
   end
 
-  test "ui_keep_file keeps a file the agent wrote in the workspace or $TMPDIR as evidence, by the path it answers; no other", context do
+  test "ui_keep_file keeps a file the agent wrote in the evidence folder, the workspace or $TMPDIR, by the path it answers; no other", context do
     state = new_state(context, [web("Web")], %{})
-    File.mkdir_p!(Path.join(context.workspace, "qa-evidence"))
-    File.write!(Path.join(context.workspace, "qa-evidence/cli-transcript.md"), "$ bin/x\nexit: 0\n")
+    File.write!(Path.join(context.evidence, "cli-transcript.md"), "$ bin/x\nexit: 0\n")
+    File.mkdir_p!(Path.join(context.workspace, "logs"))
 
-    {%{"kept" => "qa-evidence/cli-transcript.md", "kind" => "report"}, true, state} = call!(state, "ui_keep_file", %{"path" => "qa-evidence/cli-transcript.md"})
+    {%{"kept" => "cli-transcript.md", "kind" => "report"}, true, state} =
+      call!(state, "ui_keep_file", %{"path" => Path.join(context.evidence, "cli-transcript.md")})
 
     tmp_picture = Path.join(System.tmp_dir!(), "ui-keep-#{System.unique_integer([:positive])}.png")
     File.write!(tmp_picture, "png")
@@ -743,11 +797,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert kept == Path.basename(tmp_picture)
 
     {kept_files, state} = UiTools.take_evidence(state)
-    assert [%{kind: :report, label: "qa-evidence/cli-transcript.md", bytes: "$ bin/x\nexit: 0\n"}, %{kind: :picture, bytes: "png"}] = kept_files
+    assert [%{kind: :report, label: "cli-transcript.md", bytes: "$ bin/x\nexit: 0\n"}, %{kind: :picture, bytes: "png"}] = kept_files
 
     {%{"error" => %{"code" => "invalid_params", "detail" => outside}}, false, state} = call!(state, "ui_keep_file", %{"path" => "/etc/hosts"})
-    assert outside =~ "outside the workspace and $TMPDIR"
-    {%{"error" => %{"code" => "invalid_params", "detail" => directory}}, false, state} = call!(state, "ui_keep_file", %{"path" => "qa-evidence"})
+    assert outside =~ "outside the workspace, $TMPDIR and the pass's evidence folder"
+    {%{"error" => %{"code" => "invalid_params", "detail" => directory}}, false, state} = call!(state, "ui_keep_file", %{"path" => "logs"})
     assert directory =~ "not a regular file"
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_keep_file", %{"path" => "missing.log"})
     # A picture of a whole 5120 by 2880 screen: the largest one of a real pass was 16,144,091 bytes.
@@ -957,11 +1011,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   end
 
   describe "the end of a pass whose app did not stop" do
-    defp unstoppable(context, opened \\ %{}) do
+    defp unstoppable(context, opened \\ %{}, refusal \\ {:error, :adapter_fault, "dev.app is still running (pid 9)"}) do
       answer = fn
         "hello", _params, state -> {{:result, FakeAdapter.hello()}, state}
         "resize", size, state -> {{:result, size}, state}
-        "stop", _params, state -> {{:error, :adapter_fault, "dev.app is still running (pid 9)"}, state}
+        "stop", _params, state -> {refusal, state}
         _method, _params, state -> {{:result, %{"state" => "running"}}, state}
       end
 
@@ -1010,6 +1064,12 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
       assert closed |> UiTools.settle_end({:not_closed, "Symphony (pid 7) still running"}) |> notes_and_faults() ==
                {[], ["#{@unstopped}; Symphony (pid 7) still running"]}
+    end
+
+    test "an appearance that was not put back is a fault, whatever processes the host ended", context do
+      refusal = {:error, :environment_fault, "the desktop's appearance was not put back to light: it is still dark"}
+      closed = context |> unstoppable(@on_host, refusal) |> UiTools.close() |> UiTools.settle_end(:closed)
+      assert [%{kind: "not_closed", detail: "its app could not be stopped (environment_fault): the desktop's appearance was not put back to light" <> _}] = UiTools.faults(closed)
     end
 
     test "an app that did not stop once and did later is not told at the pass's end", context do
@@ -1142,6 +1202,43 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"requests" => [%{"method" => "GET"}], "root" => 1}, true, _state} = call!(state, "ui_requests", %{"method" => "get", "path" => "/api/items"})
   end
 
+  test "a catalog its built program draws is listed and drawn with no app started, and the gallery is started only to be opened", context do
+    catalog = %Catalog{kind: :gallery, product: "Gallery", launch_args: ["--follow", "{request}"], draw_args: ["--shot-list", "{list}"]}
+    built = %App{builds: [%{name: "gallery app", run: "touch built", artifact: "build/Gallery.app"}]}
+    gallery = desktop("Gallery", app: built, ui: %Ui{target: %{bundle_id: "dev.symphony.gallery", build: "gallery app"}})
+    fake = fixture(context)
+    products = [desktop("App", catalog: catalog), %{gallery | kind: :catalog}]
+    fakes = %{"App" => fixture(context), "Gallery" => fake}
+    state = new_state(context, products, fakes, head_tree: fn _workspace -> {:ok, "tree"} end)
+    assert UiTools.catalog_program?(state.manifest, "App")
+    refute UiTools.catalog_program?(state.manifest, "Gallery")
+
+    {%{"entries" => [_entry | _entries]}, true, state} = call!(state, "ui_catalog_list")
+    entries = [%{"component" => "Button", "state" => "default", "appearance" => "light"}]
+    {%{"success" => true}, state} = UiTools.draw_entries(%{"product" => "App", "width" => 400, "entries" => entries}, state)
+    {%{"pictures" => [_picture]}, true, state} = call!(state, "ui_catalog_draw", %{"component" => "Button", "state" => "default", "width" => 400, "appearance" => "dark"})
+
+    assert [{"hello", _}, {"catalog_list", %{"target" => target}}, {"catalog_draw", drawn}, {"catalog_draw", %{"target" => target}}] = FakeAdapter.calls(fake)
+    assert target["app_path"] == Path.join(Path.expand(context.workspace), "build/Gallery.app")
+    assert target["catalog"]["draw_arguments"] == ["--shot-list", "{list}"]
+    assert drawn == %{"target" => target, "width" => 400, "entries" => entries}
+    assert File.exists?(Path.join(context.workspace, "built"))
+    assert_received {:opened, "Gallery"}
+    refute_received {:opened, "App"}
+
+    # Opened and not started, it is started once an entry is opened; then it runs on.
+    {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
+
+    for state_name <- ~w(default pressed), reduce: state do
+      state ->
+        {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => state_name}))
+        state
+    end
+
+    assert ["start", "open", "resize", "status", "open", "resize"] = fake |> methods() |> Enum.drop(4)
+    refute_received {:opened, "Gallery"}
+  end
+
   test "ui_install of a product with no builds, a build that fails, and a tree that cannot be read", context do
     {_fake, state} = started(context)
     {%{"error" => %{"detail" => ~s("x" is not a build of Web; its builds: none)}}, false, _state} = call!(state, "ui_install", %{"build" => "x"})
@@ -1161,6 +1258,103 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     # The workspace here is no git repository.
     {%{"error" => %{"code" => "build_failed", "detail" => detail}}, false, _state} = call!(%{state | head_tree: read_from_git}, "ui_install", %{"build" => "broken"})
     assert detail =~ "the workspace's HEAD tree could not be read"
+  end
+
+  # A look a scripted adapter answers with a picture of one colour, kept in the pass's evidence folder.
+  defp window_look(context, name, shade \\ 0, {width, height} \\ {40, 40}) do
+    File.mkdir_p!(context.evidence)
+    pixels = :binary.copy(<<shade, shade, shade, 255>>, width * height)
+    File.write!(Path.join(context.evidence, name), SymphonyElixir.PngFixture.encode(width, height, pixels, 1))
+    look_at(name, {width, height})
+  end
+
+  defp look_at(name, {width, height} \\ {40, 40}) do
+    frame = %{"x" => 0, "y" => 0, "width" => width, "height" => height}
+    tree = %{"role" => "window", "states" => [], "frame" => frame, "handle" => "w"}
+    {"look", {:result, %{"picture" => name, "picture_size" => %{"width" => width, "height" => height}, "pixel_density" => 1, "frame" => frame, "tree" => tree}}}
+  end
+
+  describe "ui_appearance" do
+    defp switched(context, looks, options \\ []) do
+      opening = [{"hello", {:result, FakeAdapter.hello()}}, {"start", {:result, %{"state" => "running"}}}, {"resize", {:result, %{"width" => 1280, "height" => 800}}}]
+      [before | after_it] = looks
+      switch = {"appearance", {:result, %{"mode" => "dark", "was" => "light"}}}
+      fake = FakeAdapter.scripted(opening ++ [before, switch] ++ after_it)
+      state = new_state(context, [web("Web")], %{"Web" => fake}, Keyword.merge([wait_poll_ms: 1, redraw_wait_ms: 2_000], options))
+      {_started, true, state} = call!(state, "ui_start_app")
+      {answer, _success, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+      {answer, fake, state}
+    end
+
+    test "answers once the app's window is drawn anew and holds still, and keeps the same process", context do
+      looks = for {shade, at} <- Enum.with_index([250, 250, 120, 10, 10]), do: window_look(context, "look-#{at}.png", shade)
+      {answer, fake, state} = switched(context, looks)
+      assert answer == %{"mode" => "dark", "was" => "light"}
+      assert Enum.drop(methods(fake), 3) == ["look", "appearance", "look", "look", "look", "look"]
+      assert File.ls!(context.evidence) == [], "the pictures compared are no evidence"
+      refute Enum.any?(elem(UiTools.take_evidence(state), 0), &(&1.kind == :picture))
+    end
+
+    test "fails by name when the app's window stays as it was, or never holds still", context do
+      same = for at <- 1..400, do: window_look(context, "same-#{at}.png", 250)
+      {%{"error" => %{"code" => "app_not_redrawn", "detail" => detail}}, _fake, _state} = switched(context, same, redraw_wait_ms: 30)
+      assert detail =~ "Web was switched to dark, and 30 ms later its window looks as it did in light: it does not follow the system's appearance"
+
+      moving = for at <- 1..400, do: window_look(context, "moving-#{at}.png", if(at == 1, do: 250, else: rem(at, 2) * 100))
+      {%{"error" => %{"code" => "app_not_redrawn", "detail" => detail}}, _fake, _state} = switched(context, moving, redraw_wait_ms: 30)
+      assert detail =~ "its window was still changing"
+    end
+
+    test "is put back when the app does not draw it, so a second switch fails as the first did", context do
+      {fake, state} = started(context, web("Web"), follows_appearance: false)
+      state = %{state | redraw_wait_ms: 30}
+
+      state =
+        for _switch <- 1..2, reduce: state do
+          state ->
+            {%{"error" => %{"code" => "app_not_redrawn", "detail" => detail}}, false, state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+            assert detail =~ "keeps another. It was put back to light."
+            state
+        end
+
+      assert for({"appearance", %{"mode" => mode}} <- FakeAdapter.calls(fake), do: mode) == ~w(dark light dark light)
+      {%{"mode" => "light", "was" => "light"}, true, _state} = call!(state, "ui_appearance", %{"mode" => "light"})
+    end
+
+    test "that could not be put back says so, and a put back that faults is the fault", context do
+      same = fn count -> for at <- 1..count, do: window_look(context, "same-#{at}.png", 250) end
+      options = [redraw_wait_ms: 0]
+      unanswered = {"appearance", {:error, :timeout, "no answer"}}
+      {%{"error" => %{"code" => "app_not_redrawn", "detail" => detail}}, _fake, _state} = switched(context, same.(2) ++ [unanswered], options)
+      assert detail =~ "It could not be put back to light: no answer"
+      stuck = {"appearance", {:error, :environment_fault, "the desktop stays dark"}}
+      {%{"environment_fault" => %{"detail" => "the desktop stays dark"}}, _fake, _state} = switched(context, same.(2) ++ [stuck], options)
+      unseen = {"look", {:error, :environment_fault, "no desktop"}}
+      {%{"environment_fault" => %{"detail" => "no desktop"}}, _fake, _state} = switched(context, same.(1) ++ [unseen], options)
+    end
+
+    test "says a picture that cannot be read, and an app that ended", context do
+      File.mkdir_p!(context.evidence)
+      File.write!(Path.join(context.evidence, "broken.png"), "no picture")
+      broken = look_at("broken.png")
+      absent = look_at("absent.png")
+
+      for {looks, why} <- [{[broken, absent], "could not be read"}, {[absent], ":enoent"}, {[window_look(context, "a.png"), absent], ":enoent"}] do
+        {%{"error" => %{"code" => "adapter_fault", "detail" => detail}}, _fake, _state} = switched(context, looks)
+        assert detail =~ why
+      end
+
+      looks = [window_look(context, "b.png"), {"look", {:error, :app_crashed, "it quit"}}]
+      {%{"error" => %{"code" => "app_crashed"}}, _fake, _state} = switched(context, looks)
+    end
+
+    test "with a look answers the picture in the new appearance", context do
+      {_fake, state} = started(context)
+      {%{"mode" => "dark", "view" => %{"picture" => picture}}, true, state} = call!(state, "ui_appearance", %{"mode" => "dark", "look" => "window"})
+      {:ok, %{rgba: <<0, 0, 0, 255, _rest::binary>>}} = context.evidence |> Path.join(picture) |> File.read!() |> SymphonyElixir.Png.decode()
+      # The one it has already: nothing to wait for.
+      {%{"mode" => "dark"}, true, _state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+    end
   end
 
   test "a tool result never carries a key outside the protocol schema", context do
@@ -1347,8 +1541,9 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     # One the host does not give is logged with its reason.
     Process.put(:host_gives, {:error, :enoent})
-    log = ExUnit.CaptureLog.capture_log(fn -> call!(state, "ui_look", %{"target" => "window"}) end)
+    {{_answer, true, state}, log} = ExUnit.CaptureLog.with_log(fn -> call!(state, "ui_look", %{"target" => "window"}) end)
     assert log =~ "was not brought back: file=" and log =~ "reason={:error, :enoent}"
+    assert {[_first, _first_tree, %{lost: "it was not brought back from the host: {:error, :enoent}"} | _tree], _state} = UiTools.take_evidence(state)
   end
 
   test "an environment fault is answered once from the adapter, then from the pass, never as a failure", context do
@@ -1418,7 +1613,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"product" => "One"})
     {%{"error" => %{"code" => "primary_target_set"}}, false, state} = call!(state, "ui_start_app", %{"product" => "Two"})
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
-    assert methods(fakes["One"]) == ["hello", "start", "resize", "status", "resize"]
+    assert methods(fakes["One"]) == ["hello", "start", "resize", "status", "resize", "look", "appearance", "requests", "logs"]
 
     {%{"state" => "stopped"}, true, state} = call!(state, "ui_stop_app")
     {%{"error" => %{"code" => "no_session"}}, false, state} = call!(state, "ui_find", %{"test_id" => "save"})
@@ -1456,7 +1651,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"entries" => entries}, true, state} = call!(state, "ui_logs")
     assert %{"level" => "info", "text" => "server up", "source" => "app:Server"} in entries
     # The app printed its secret: neither its log lines nor its crash report carry it.
-    assert %{"level" => "info", "text" => "token=[redacted]", "source" => "app:Server"} in entries
+    assert %{"level" => "info", "text" => "token=[redact", "source" => "app:Server"} in entries
 
     [environment] = Map.values(state.environments)
     started = Enum.find(environment.started, &(&1.product == "Server"))
@@ -1467,7 +1662,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {status, true, state} = call!(state, "ui_app_status")
     assert %{"state" => "crashed", "detail" => "Server exited with status 9", "crash_reports" => ["app-Server.log"]} = status
     {evidence, _state} = UiTools.take_evidence(state)
-    assert %{kind: :report, bytes: "server up\ntoken=[redacted]\n"} = Enum.find(evidence, &(&1.label == "app-Server.log"))
+    assert %{kind: :report, bytes: "server up\ntoken=[redact\n"} = Enum.find(evidence, &(&1.label == "app-Server.log"))
 
     broken = web("App", app: %App{prepare: [step("exit 1")]})
     state = new_state(context, [broken], %{"App" => fixture(context)})
@@ -1652,7 +1847,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     if Keeper.state(keeper) == :running, do: await_exit(keeper), else: keeper
   end
 
-  test "ui_measure answers frames and the space between them; ui_write_workspace_file writes into the workspace", context do
+  test "ui_measure answers frames and the space between them; ui_write_workspace_file writes in the evidence folder, never in the clone", context do
     fake =
       FakeAdapter.start(
         fn
@@ -1680,9 +1875,26 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "stale"}}, false, state} = call!(state, "ui_measure", %{"handles" => ["a", "c"]})
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_measure", %{"handles" => []})
 
-    {%{"written" => "seed/state.json"}, true, state} = call!(state, "ui_write_workspace_file", %{"path" => "seed/state.json", "content" => "{}"})
-    {%{"written" => "copy.json"}, true, state} = call!(state, "ui_write_workspace_file", %{"path" => "copy.json", "from" => "seed/state.json"})
-    assert File.read!(Path.join(context.workspace, "copy.json")) == "{}"
+    File.mkdir_p!(Path.join(context.workspace, "fixtures"))
+    File.write!(Path.join(context.workspace, "fixtures/symphony.yml"), "a: 1\n")
+    seed = Path.join(context.evidence, "seed/state.json")
+    {%{"written" => ^seed}, true, state} = call!(state, "ui_write_workspace_file", %{"path" => "seed/state.json", "content" => "{}"})
+
+    # From a file of the repository, of the folder (by its path there or its whole path) or of $TMPDIR.
+    temporary = Path.join(System.tmp_dir!(), "ui-write-#{System.unique_integer([:positive])}.txt")
+    File.write!(temporary, "t")
+    on_exit(fn -> File.rm(temporary) end)
+
+    state =
+      for {from, contents} <- [{"fixtures/symphony.yml", "a: 1\n"}, {"seed/state.json", "{}"}, {seed, "{}"}, {temporary, "t"}], reduce: state do
+        state ->
+          copy = Path.join(context.evidence, "copy")
+          {%{"written" => ^copy}, true, state} = call!(state, "ui_write_workspace_file", %{"path" => copy, "from" => from})
+          assert File.read!(copy) == contents
+          state
+      end
+
+    assert File.ls!(context.workspace) == ["fixtures"]
 
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_write_workspace_file", %{"path" => "../escape", "content" => "x"})
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_write_workspace_file", %{"path" => "/etc/x", "content" => "x"})
@@ -1691,24 +1903,27 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"error" => %{"code" => "not_found"}}, false, state} = call!(state, "ui_write_workspace_file", %{"path" => "x", "from" => "missing"})
     File.ln_s!("/etc", Path.join(context.workspace, "etc-link"))
     {%{"error" => %{"code" => "invalid_params"}}, false, state} = call!(state, "ui_write_workspace_file", %{"path" => "x", "from" => "etc-link/hosts"})
-    File.write!(Path.join(context.workspace, "file"), "")
+    File.write!(Path.join(context.evidence, "file"), "")
     {%{"error" => %{"code" => "write_failed"}}, false, _state} = call!(state, "ui_write_workspace_file", %{"path" => "file/inside", "content" => "x"})
   end
 
   defp frame(handle, x, y, width, height), do: %{"role" => "row", "states" => ["visible"], "frame" => %{"x" => x, "y" => y, "width" => width, "height" => height}, "handle" => handle}
 
-  test "ui_upload sends a workspace file's bytes and type, to a target or else to Downloads; one outside the workspace, through a link, not a regular file or over 1 MB is refused",
+  test "ui_upload sends a file's bytes and type, to a target or else to Downloads; one outside the workspace and the evidence folder, through a link, not a regular file or over 1 MB is refused",
        context do
     {fake, state} = started(context)
-    File.mkdir_p!(Path.join(context.workspace, "qa-evidence/import"))
-    File.write!(Path.join(context.workspace, "qa-evidence/import/rows.csv"), "a,b\n")
+    File.mkdir_p!(Path.join(context.workspace, "folder"))
+    File.mkdir_p!(Path.join(context.evidence, "import"))
+    rows = Path.join(context.evidence, "import/rows.csv")
+    File.write!(rows, "a,b\n")
+    File.write!(Path.join(context.workspace, "seed.csv"), "a,b\n")
 
-    {%{"uploaded" => [%{"name" => "rows.csv", "size" => 4, "path" => "Download/rows.csv"}]}, true, state} = call!(state, "ui_upload", %{"from" => ["qa-evidence/import/rows.csv"]})
+    {%{"uploaded" => [%{"name" => "rows.csv", "size" => 4, "path" => "Download/rows.csv"}]}, true, state} = call!(state, "ui_upload", %{"from" => [rows]})
     assert {"upload", %{"to" => "downloads", "files" => [%{"name" => "rows.csv", "content_base64" => "YSxiCg=="}]}} = FakeAdapter.calls(fake) |> List.last()
 
     {%{"elements" => [attach]}, true, state} = call!(state, "ui_find", %{"test_id" => "attach"})
     upload = fn state, from -> call!(state, "ui_upload", %{"target" => %{"handle" => attach["handle"]}, "from" => from}) end
-    {%{"uploaded" => [%{"name" => "rows.csv", "size" => 4}]}, true, state} = upload.(state, ["qa-evidence/import/rows.csv"])
+    {%{"uploaded" => [%{"name" => "rows.csv", "size" => 4}]}, true, state} = upload.(state, ["import/rows.csv"])
     {%{"elements" => [attached]}, true, state} = call!(state, "ui_find", %{"test_id" => "attached"})
     assert attached["text"] == "Attached: rows.csv (4 bytes)"
     assert Enum.any?(FakeAdapter.calls(fake), &match?({"upload", %{"files" => [%{"name" => "rows.csv", "mime_type" => "text/csv"}]}}, &1))
@@ -1717,11 +1932,11 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     File.mkdir_p!(outside)
     File.write!(Path.join(outside, "secret.txt"), "secret")
     File.write!(Path.join(context.workspace, "large.bin"), :binary.copy("x", 1_048_577))
-    File.ln_s!(Path.join(context.workspace, "qa-evidence/import/rows.csv"), Path.join(context.workspace, "link.csv"))
+    File.ln_s!(Path.join(context.workspace, "seed.csv"), Path.join(context.workspace, "link.csv"))
     File.ln_s!(outside, Path.join(context.workspace, "linked"))
     File.ln!(Path.join(outside, "secret.txt"), Path.join(context.workspace, "hard.txt"))
 
-    for from <- [["../outside.csv"], ["/etc/hosts"], ["large.bin"], ["link.csv"], ["linked/secret.txt"], ["hard.txt"], ["qa-evidence"], [], List.duplicate("qa-evidence/import/rows.csv", 11)] do
+    for from <- [["../outside.csv"], ["/etc/hosts"], ["large.bin"], ["link.csv"], ["linked/secret.txt"], ["hard.txt"], ["folder"], [], List.duplicate("import/rows.csv", 11)] do
       assert {%{"error" => %{"code" => "invalid_params"}}, false, _state} = upload.(state, from), "#{inspect(from)} was uploaded"
     end
 

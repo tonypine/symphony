@@ -53,11 +53,12 @@ function attributeOf(node, name) {
   return name === "class" ? node.type : (node.attributes[name] ?? null);
 }
 
-// An XPath found as UiAutomator2 finds it: the path, narrowed by one attribute.
+// An XPath found as UiAutomator2 finds it: the path, narrowed by one attribute. world.rebuilt marks
+// the ids of elements the app built again.
 function findByXPath(world, xpath) {
   const [, path, attribute, quoted] = /^(.*?)(?:\[@([\w-]+)=("[^"]*"|'[^']*')\])?$/.exec(xpath);
   const node = flatten(parseSource(world.source)).find((each) => each.path === path);
-  return node && (attribute === undefined || node.attributes[attribute] === quoted.slice(1, -1)) ? { [ELEMENT_KEY]: `id:${node.path}` } : { error: "no such element" };
+  return node && (attribute === undefined || node.attributes[attribute] === quoted.slice(1, -1)) ? { [ELEMENT_KEY]: `id:${node.path}${world.rebuilt}` } : { error: "no such element" };
 }
 
 // A WebdriverIO session stand-in, recording the UiAutomator2 methods the driver calls.
@@ -116,7 +117,7 @@ function fakeSession(world) {
 
 async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "android-appium-evidence-"));
-  const world = { source: SOURCE, executed: [], called: [], finds: [], keys: new Map(), sourceReads: 0, elementReads: 0, compact: false, ended: [], sessions: [], shell: [], stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {}, downloads: [], removedDownloads: [], settings: {}, settingsChanged: [], settingsIgnored: false, settingsFail: [], findsFromElementFail: false, wholeHierarchyFinds: 0, deviceLogs: [], stages: [] };
+  const world = { source: SOURCE, executed: [], called: [], finds: [], keys: new Map(), rebuilt: "", sourceReads: 0, elementReads: 0, compact: false, ended: [], sessions: [], shell: [], night: "no", stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {}, downloads: [], removedDownloads: [], settings: {}, settingsChanged: [], settingsIgnored: false, settingsFail: [], findsFromElementFail: false, wholeHierarchyFinds: 0, deviceLogs: [] };
   const emulator = { serial: "emulator-5556", adbServerPort: 41234 };
   const host = {
     appPid: async () => (world.running ? 4242 : null),
@@ -136,7 +137,18 @@ async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
       world.started.push(`${appPackage}/${appActivity}`);
       world.running = true;
     },
-    deviceShell: async (_emulator, args) => world.shell.push(args.join(" ")),
+    deviceShell: async (_emulator, args) => {
+      world.shell.push(args.join(" "));
+      const [command, verb, , name, value] = args;
+      if (command === "settings" && name === "symphony_night_mode_found") {
+        if (verb === "put") world.nightFound = value;
+        if (verb === "delete") world.nightFound = undefined;
+        return `${world.nightFound ?? "null"}\n`;
+      }
+      if (!args.join(" ").startsWith("cmd uimode night")) return "";
+      if (args[3] && !world.nightStays) world.night = args[3];
+      return world.night === null ? "" : `Night mode: ${world.night}\n`;
+    },
     screenDensity: async () => 2.5,
     apksOf,
     installApks: async (_emulator, appPackage, apks) => world.installed.push([appPackage, ...apks]),
@@ -159,15 +171,15 @@ async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
     world.running = true;
     return fakeSession(world);
   };
-  const driver = createDriver({ servers, remote, evidenceDirectory, host, logsDirectory, actionTimeoutMs: 200, revealWithinMs, appEndMs: 50, stage: (line) => world.stages.push(line) });
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, logsDirectory, actionTimeoutMs: 200, revealWithinMs, appEndMs: 50 });
   return { driver, world, evidenceDirectory };
 }
 
 test("start opens a UiAutomator2 session on the sandbox's emulator, launching the app by package and activity", async () => {
   const { driver, world } = await fixture();
 
-  assert.deepEqual(await driver.start({ target }), { state: "running" });
-  assert.deepEqual(await driver.start({ target }), { state: "running" });
+  assert.deepEqual(await driver.start({ target }), { state: "running", appearance: "light" });
+  assert.deepEqual(await driver.start({ target }), { state: "running", appearance: "light" });
 
   assert.equal(world.serversStarted, 1, "the servers start once, for the adapter's life");
   const { capabilities, hostname, port } = world.sessions[0];
@@ -181,7 +193,7 @@ test("start opens a UiAutomator2 session on the sandbox's emulator, launching th
   assert.equal(capabilities["appium:settings[limitXPathContextScope]"], undefined, "a find from an element stays within it");
   assert.equal(capabilities["appium:settings[enableMultiWindows]"], true, "a menu over the app does not hide its view");
   assert.deepEqual(world.stopped, [target.app_package], "the second start ended the first app");
-  assert.deepEqual(world.shell.slice(0, 3), ["settings put system user_rotation 0", "settings put system font_scale 1.0", "cmd uimode night no"]);
+  assert.deepEqual(world.shell.slice(0, 3), ["settings put system user_rotation 0", "settings put system font_scale 1.0", "cmd uimode night"]);
 });
 
 test("start passes the launch arguments on the start intent, quoting one a shell would split", async () => {
@@ -243,6 +255,19 @@ test("a view change waits until the app's windows stop changing, so what is foun
   const [save] = (await driver.find({ test_id: "save" })).elements;
   await driver.click({ target: { handle: save.handle } });
   assert.deepEqual(world.executed.at(-1), ["mobile: clickGesture", { elementId: `id:${SAVE}` }]);
+});
+
+test("an element the app builds again is acted on as it is now once a look shows it again", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const saveOf = (element) => (element.test_id === "save" ? element : (element.children ?? []).map(saveOf).find(Boolean));
+  const save = saveOf((await driver.look({ target: "screen" })).tree);
+  await driver.click({ target: { handle: save.handle } });
+
+  world.rebuilt = "#1";
+  const again = saveOf((await driver.look({ target: "screen" })).tree);
+  await driver.click({ target: { handle: again.handle } });
+  assert.deepEqual(world.executed.at(-1), ["mobile: clickGesture", { elementId: `id:${SAVE}#1` }]);
 });
 
 test("a find is one UiAutomator2 XPath, from the root or from the element within, and reads no page source", async () => {
@@ -593,15 +618,57 @@ test("device rotates and scales the font on the emulator, and replaces the view"
   await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "stale");
 });
 
-test("appearance turns the emulator's night mode on or off, as ui_appearance does on every platform, and replaces the view", async () => {
+test("appearance switches the emulator's night mode under the running app, and stop puts back the one it had", async () => {
   const { driver, world } = await fixture();
-  await driver.start({ target });
+  world.night = "auto";
+  await driver.start({ target, appearance: "dark" });
+  const switched = () => world.shell.filter((line) => /^cmd uimode night ./.test(line));
+  assert.deepEqual([world.night, switched()], ["yes", ["cmd uimode night yes"]]);
+
   const [save] = (await driver.find({ test_id: "save" })).elements;
-  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark" });
-  assert.deepEqual(world.shell.at(-1), "cmd uimode night yes");
-  assert.deepEqual(await driver.appearance({ mode: "light" }), { mode: "light" });
-  assert.deepEqual(world.shell.at(-1), "cmd uimode night no");
+  assert.deepEqual(await driver.appearance({ mode: "light" }), { mode: "light", was: "dark" });
+  assert.equal(world.night, "no");
+  assert.deepEqual(world.started, [], "the app is the one that was started");
   await assert.rejects(driver.read({ handle: save.handle }), (error) => error.code === "stale");
+  assert.deepEqual(await driver.appearance({ mode: "light" }), { mode: "light", was: "light" });
+
+  await driver.stop();
+  assert.deepEqual([world.night, switched().length], ["auto", 3]);
+});
+
+test("close puts the night mode back too, and fails by name when it is not, once the rest is closed", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target, appearance: "dark" });
+  await driver.close();
+  assert.equal(world.night, "no");
+
+  const stuck = await fixture();
+  await stuck.driver.start({ target, appearance: "dark" });
+  Object.assign(stuck.world, { nightStays: true, unstoppable: true });
+  await assert.rejects(stuck.driver.close(), (error) => /pid 4242\) still running.*not put back to no: it is still yes/s.test(error.detail));
+  assert.equal(stuck.world.serversStopped, 1);
+});
+
+test("the night mode an adapter that was killed left is still known as the session's, not the device's own", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target, appearance: "dark" });
+  // Killed here; the next session's start finds the device dark.
+  const next = await fixture();
+  Object.assign(next.world, { night: world.night, nightFound: world.nightFound });
+  await next.driver.start({ target, appearance: "dark" });
+  await next.driver.stop();
+  assert.deepEqual([next.world.night, next.world.nightFound], ["no", undefined]);
+});
+
+test("a night mode that is not put back fails the stop by name, and one not told fails the start", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target, appearance: "dark" });
+  world.nightStays = true;
+  await assert.rejects(driver.stop(), (error) => error.code === "environment_fault" && /not put back to no: it is still yes/.test(error.detail));
+
+  const untold = await fixture();
+  untold.world.night = null;
+  await assert.rejects(untold.driver.start({ target }), (error) => error.code === "environment_fault" && /did not tell its night mode/.test(error.detail));
 });
 
 test("a scroll answers how far the content moved: the shift of the texts shown before and after", async () => {
@@ -658,7 +725,7 @@ test("an app that does not start, or a session Appium refuses, is reported as su
       throw new Error("Could not find a connected Android device");
     },
     evidenceDirectory: tmpdir(),
-    host: { appPid, endApp: async () => {}, deviceShell: async () => {}, installedPackages: async () => new Set(), packageOfLine },
+    host: { appPid, endApp: async () => {}, deviceShell: async () => "Night mode: no", installedPackages: async () => new Set(), packageOfLine },
   });
   await assert.rejects(refused.start({ target }), (error) => error.code === "environment_fault" && /Could not find a connected Android device/.test(error.detail));
 
@@ -666,7 +733,7 @@ test("an app that does not start, or a session Appium refuses, is reported as su
     servers: startedEarly(async () => ({ appiumPort: 1, emulator: {}, stop: () => {} })),
     remote: async () => ({ deleteSession: async () => {} }),
     evidenceDirectory: tmpdir(),
-    host: { appPid, endApp: async () => {}, deviceShell: async () => {}, installedPackages: async () => new Set(), packageOfLine },
+    host: { appPid, endApp: async () => {}, deviceShell: async () => "Night mode: no", installedPackages: async () => new Set(), packageOfLine },
   });
   await assert.rejects(silent.start({ target }), (error) => error.code === "app_crashed");
 });
@@ -730,9 +797,8 @@ test("a stop that leaves the app running, or that the device refuses, is an erro
   assert.equal(world.ended.length, 1);
   world.forceStopFails = true;
   await assert.rejects(driver.stop(), (error) => error.detail === `the device did not say whether ${target.app_package} runs: device offline`);
-  await driver.close();
+  await assert.rejects(driver.close(), (error) => error.detail === `the device did not say whether ${target.app_package} runs: device offline`);
   assert.equal(world.serversStopped, 1, "close goes on");
-  assert.deepEqual(world.stages, [`close: the device did not say whether ${target.app_package} runs: device offline`]);
 });
 
 test("start installs the target's app_path once, and close uninstalls it", async () => {

@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { appendFile, mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { createDriver, pngSize } from "../lib/driver.mjs";
+import { shownEntry } from "../lib/catalog.mjs";
 import { AdapterError } from "../lib/errors.mjs";
 import { checkScreenCapture, startedEarly } from "../lib/host.mjs";
 import { encodePng } from "../lib/png.mjs";
 import { FIND_LIMIT } from "../lib/protocol.mjs";
 import { flatten, frameOf, nodeAt, parseSource } from "../lib/source_model.mjs";
+import { createSystemAppearance } from "../lib/system_appearance.mjs";
 import { SOURCE } from "./source_model.test.mjs";
 
 const ELEMENT_KEY = "element-6066-11e4-a52e-4f735466cecf";
@@ -32,14 +36,22 @@ function findByXPath(world, xpath) {
   const path = query === "." ? app.path : `${app.path}${query.replace(/^\./, "")}`;
   const atPath = query.startsWith("/") || query.startsWith("./") || query === "." ? nodeAt(app, path) : null;
   const node = atPath && (attribute === undefined || atPath.attributes[attribute] === quoted.slice(1, -1)) ? atPath : null;
-  return node ? { [ELEMENT_KEY]: `id:${node.path}` } : { error: "no such element", message: `unable to find an element using 'xpath', value '${query}'` };
+  return node ? { [ELEMENT_KEY]: idOfNode(world, node) } : { error: "no such element", message: `unable to find an element using 'xpath', value '${query}'` };
+}
+
+// A node's element id: a new one each time the app built its element again (world.rebuilt, by path).
+function idOfNode(world, node) {
+  const rebuilt = world.rebuilt[node.path];
+  return rebuilt ? `id:${node.path}#${rebuilt}` : `id:${node.path}`;
 }
 
 // The element an id stands for, as WebDriverAgentMac resolves a cached element: gone from the view,
-// it is stale.
+// or built again, it is stale, in the words ci-macos answered.
 function elementNode(world, elementId) {
-  const node = nodeAt(parseSource(world.source), elementId.replace(/^id:/, ""));
-  if (!node) throw Object.assign(new Error(`The element identified by "${elementId}" is not present on the current view`), { name: "stale element reference" });
+  const node = nodeAt(parseSource(world.source), elementId.replace(/^id:/, "").replace(/#\d+$/, ""));
+  if (!node || idOfNode(world, node) !== elementId) {
+    throw new Error(`The element ""save" Button" identified by "${elementId}" is not present on the current view (No matches found for Identity Binding). Make sure the current view is the expected one`);
+  }
   return node;
 }
 
@@ -78,6 +90,7 @@ function fakeSession(world) {
     execute: async (method, args) => {
       if (method === "macos: keys" && args.keys.some((key) => typeof key === "string" && Array.from(key).length > 1))
         throw new Error("Input key is too long. Use XCUIElement.typeText to type text");
+      if (args.elementId) elementNode(world, args.elementId);
       world.executed.push([method, args]);
       if (world.hang) return new Promise(() => {});
       return world.answers[method]?.(args) ?? null;
@@ -103,13 +116,13 @@ function fakeSession(world) {
   };
 }
 
-async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, clickAnswerWaitMs = 500, callBudgetMs = 20_000, changeWaitMs = 5, edgeRestMs = 5 } = {}) {
+async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, actionTimeoutMs = 200, callBudgetMs = 20_000, changeWaitMs = 5, edgeRestMs = 5 } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
   const previousAppearanceFile = join(await mkdtemp(join(tmpdir(), "macos-appium-appearance-")), "appearance.json");
   // lookups are the host's app lookups, each [name, bundle id, options]; appPidFails makes appPid's
   // listing fail as host.appPid does, with an environment_fault.
-  const world = { lookups: [], source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], elementFinds: [], sourceReads: 0, elementReads: 0, alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
+  const world = { lookups: [], source: SOURCE, executed: [], ended: [], sessions: [], killed: [], ran: [], elementFinds: [], rebuilt: {}, sourceReads: 0, elementReads: 0, alive: true, hang: false, serversStarted: 0, stopped: 0, instances: [] };
   world.answers = { "macos: listWindows": () => windows ?? [{ isMain: true, rect: frameOf(flatten(parseSource(world.source)).find((node) => node.type === "Window")) }], "macos: launchApp": () => void (world.alive = true), "macos: adjustWindow": (args) => ({ rect: { x: 0, y: 0, width: args.width, height: args.height } }) };
   const host = {
     appPid: async (bundleId, options) => {
@@ -155,7 +168,7 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
     return fakeSession(world);
   };
   const stages = [];
-  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs: 200, clickAnswerWaitMs, callBudgetMs, changeWaitMs, edgeRestMs, previousAppearanceFile, crashReports, instancesEndMs: 50 });
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs, callBudgetMs, changeWaitMs, edgeRestMs, previousAppearanceFile, crashReports, instancesEndMs: 50 });
   return { driver, world, stages, evidenceDirectory, crashReports, previousAppearanceFile };
 }
 
@@ -167,8 +180,8 @@ const reportingTarget = { ...target, qa_root: qaRoot };
 test("start opens a Mac2 session on the prebuilt WebDriverAgentMac, launching the app with its arguments", async () => {
   const { driver, world } = await fixture();
 
-  assert.deepEqual(await driver.start({ target }), { state: "running" });
-  assert.deepEqual(await driver.start({ target }), { state: "running" });
+  assert.deepEqual(await driver.start({ target }), { state: "running", appearance: "light" });
+  assert.deepEqual(await driver.start({ target }), { state: "running", appearance: "light" });
 
   assert.equal(world.serversStarted, 1, "the servers start once, for the adapter's life");
   const { capabilities, hostname } = world.sessions[0];
@@ -258,7 +271,7 @@ test("a target naming its executable runs only as that program, never as the app
   assert.deepEqual(world.killed, [4242], "the app that started in its place is ended");
 
   world.executable = "/Applications/QaFixture.app/Contents/Helpers/SymphonyGallery";
-  assert.deepEqual(await driver.start({ target: gallery }), { state: "running" });
+  assert.deepEqual(await driver.start({ target: gallery }), { state: "running", appearance: "light" });
 });
 
 test("a target without a bundle id is invalid", async () => {
@@ -299,6 +312,30 @@ test("an element found is clicked by its id; after a view change its handle is s
   await driver.open({ location: "qa-fixture://other" });
   assert.deepEqual(world.executed.at(-1), ["macos: deepLink", { url: "qa-fixture://other", bundleId: target.bundle_id }]);
   await assert.rejects(driver.click({ target: { handle: save.handle } }), (error) => error.code === "stale");
+});
+
+// On ci-macos a sidebar row rebuilt by its page's change was clicked four times by the id of the
+// element it had been: each click missed, though a find before it matched the row.
+test("an element the app builds again is acted on as it is now, by its old handle and by a new find", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const [save] = (await driver.find({ test_id: "save" })).elements;
+  await driver.click({ target: { handle: save.handle } });
+
+  world.rebuilt[BUTTON] = 1;
+  await driver.click({ target: { handle: save.handle } });
+  assert.deepEqual(world.executed.at(-1), ["macos: click", { elementId: `id:${BUTTON}#1` }]);
+  world.rebuilt[BUTTON] = 2;
+  const [found] = (await driver.find({ test_id: "save" })).elements;
+  await driver.hover({ target: { handle: found.handle } });
+  assert.deepEqual(world.executed.at(-1), ["macos: hover", { elementId: `id:${BUTTON}#2` }]);
+
+  // Built again between the action's find and the action.
+  world.answers["macos: click"] = () => {
+    world.rebuilt[BUTTON] = 3;
+    elementNode(world, `id:${BUTTON}#2`);
+  };
+  await assert.rejects(driver.click({ target: { handle: found.handle } }), (error) => error.code === "stale" && /Identity Binding/.test(error.message));
 });
 
 test("a find describes the first FIND_LIMIT elements one page source matched, and says more matched", async () => {
@@ -454,17 +491,26 @@ test("a call to a hung app is a timeout, and stop ends it by its pid without Web
   assert.deepEqual(await driver.status(), { state: "stopped" });
 });
 
-test("a click that hangs the app counts as delivered, and the next call meets the hang as a timeout", async () => {
-  const { driver, world } = await fixture({ clickAnswerWaitMs: 50 });
+// On ci-macos WebDriverAgentMac refused a click 2 to 3 s after it was asked.
+test("an action refused late is its caller's error, and one answered late is done", async () => {
+  const { driver, world } = await fixture({ actionTimeoutMs: 5_000 });
   await driver.start({ target });
-  // XCTest answers a click once the app is idle again: a click that hangs it does not answer.
-  world.answers["macos: click"] = () => {
-    world.hang = true;
-    return new Promise(() => {});
+  const at = { point: { x: 1, y: 1 } };
+  const late = (answer) => () => new Promise((resolve, reject) => setTimeout(() => answer(resolve, reject), 600));
+  const acts = {
+    "macos: click": [() => driver.click({ target: at }), () => driver.type({ target: at, text: "a" })],
+    "macos: rightClick": [() => driver.click({ target: at, button: "right" }), () => driver.context_menu({ target: at })],
+    "macos: doubleClick": [() => driver.click({ target: at, count: 2 })],
+    "macos: hover": [() => driver.hover({ target: at })],
+    "macos: keys": [() => driver.key({ key: "Tab" })],
   };
 
-  assert.deepEqual(await driver.click({ target: { point: { x: 1, y: 1 } } }), {});
-  await assert.rejects(driver.type({ text: "a" }), (error) => error.code === "timeout");
+  for (const [method, actions] of Object.entries(acts)) {
+    world.answers[method] = late((_resolve, reject) => reject(new Error(`${method} was refused`)));
+    await Promise.all(actions.map((act) => assert.rejects(act(), (error) => error.message === `${method} was refused`)));
+  }
+  world.answers["macos: click"] = late((resolve) => resolve(null));
+  assert.deepEqual(await driver.click({ target: at }), {});
 });
 
 test("an app that went away is crashed, with its crash reports kept", async () => {
@@ -496,13 +542,14 @@ function globalDefaults(world, style) {
   world.themeChanges = 0;
   world.toolAnswers = {
     "/usr/bin/defaults": async ([verb, , , value]) => {
-      if (verb === "read") return world.globalStyle === null ? Promise.reject(new Error("does not exist")) : `${world.globalStyle}\n`;
+      if (verb === "read") return world.globalStyle === null ? Promise.reject(Object.assign(new Error("does not exist"), { code: 1 })) : `${world.globalStyle}\n`;
       if (verb === "write") world.globalStyle = value;
       if (verb === "delete") world.globalStyle = null;
       return "";
     },
     "/usr/bin/osascript": async ([, , , script]) => {
       if (world.themeFails) throw new Error("SkyLight cannot be loaded");
+      if (/SLSGetAppearanceThemeLegacy/.test(script)) return `${world.darkTheme}\n`;
       world.darkTheme = /SLSSetAppearanceThemeLegacy\(true\)/.test(script);
       world.themeChanges += 1;
       return "";
@@ -510,46 +557,113 @@ function globalDefaults(world, style) {
   };
 }
 
-test("appearance sets the desktop user's global appearance and relaunches the app; start and close put the user's back", async () => {
-  const { driver, world } = await fixture();
-  await driver.start({ target });
-  globalDefaults(world, null);
-  const launches = () => world.executed.filter(([method]) => method === "macos: launchApp").map(([, args]) => args.arguments);
+const starts = (world) => world.sessions.length + world.executed.filter(([method]) => method === "macos: launchApp").length;
 
-  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark" });
+test("appearance switches the desktop under the running app, which keeps its process; stop puts the user's back", async () => {
+  const { driver, world } = await fixture();
+  globalDefaults(world, null);
+  await driver.start({ target });
+
+  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark", was: "light" });
   assert.deepEqual([world.globalStyle, world.darkTheme], ["Dark", true]);
-  assert.deepEqual(await driver.appearance({ mode: "light" }), { mode: "light" });
+  assert.deepEqual(await driver.appearance({ mode: "dark" }), { mode: "dark", was: "dark" });
+  assert.equal(world.themeChanges, 1, "the one it has is left as it is");
+  assert.deepEqual([starts(world), world.killed], [1, []], "the app is the one that was started");
+
+  await driver.stop();
   assert.deepEqual([world.globalStyle, world.darkTheme], [null, false]);
-  assert.deepEqual(launches(), [target.launch_arguments, target.launch_arguments], "relaunched on each, with no appearance arguments");
-  assert.equal(world.themeChanges, 2);
-
-  await driver.appearance({ mode: "dark" });
-  await driver.start({ target });
-  assert.equal(world.globalStyle, null, "a new start puts back the user's light appearance");
-
-  world.globalStyle = "Dark";
-  await driver.appearance({ mode: "light" });
-  await driver.close();
-  assert.deepEqual([world.globalStyle, world.darkTheme], ["Dark", true], "close puts back the user's dark appearance");
 });
 
-test("appearance fails when the window server's theme cannot be set; close still closes", async () => {
+test("start opens the app in the appearance asked for, told to no app, and stop puts back the user's dark one", async () => {
   const { driver, world } = await fixture();
-  await driver.start({ target });
-  globalDefaults(world, null);
-  world.themeFails = true;
+  globalDefaults(world, "Dark");
+  await driver.start({ target, appearance: "light" });
 
-  await assert.rejects(driver.appearance({ mode: "dark" }), (error) => error.code === "environment_fault" && /SkyLight cannot be loaded/.test(error.detail));
-  await driver.close();
+  assert.deepEqual([world.globalStyle, world.darkTheme], [null, false]);
+  const { "appium:arguments": launched, "appium:environment": environment } = world.sessions[0].capabilities;
+  assert.deepEqual([launched, environment], [target.launch_arguments, {}]);
+  await driver.stop();
+  assert.deepEqual([world.globalStyle, world.darkTheme], ["Dark", true]);
 });
 
-test("start puts back the appearance an adapter killed before its close left recorded", async () => {
+test("an appearance that cannot be switched fails, and one not put back fails the stop by name", async () => {
+  const { driver, world } = await fixture();
+  globalDefaults(world, null);
+  await driver.start({ target });
+  await driver.appearance({ mode: "dark" });
+
+  world.themeFails = true;
+  await assert.rejects(driver.appearance({ mode: "light" }), (error) => error.code === "environment_fault" && /SkyLight cannot be loaded/.test(error.detail));
+  world.themeFails = false;
+  world.globalStyle = "Dark";
+  const defaults = world.toolAnswers["/usr/bin/defaults"];
+  world.toolAnswers["/usr/bin/defaults"] = async (args) => (args[0] === "delete" ? "" : defaults(args));
+  await assert.rejects(driver.stop(), (error) => error.code === "environment_fault" && /not put back to light: it is still dark/.test(error.detail));
+
+  // What an app that stays running says is not lost beside it.
+  world.instances = [77];
+  world.unkillable = 77;
+  await assert.rejects(driver.stop(), (error) => /still running.*pid 77.*not put back to light/s.test(error.detail));
+  await assert.rejects(driver.close(), (error) => /not put back to light/.test(error.detail));
+  assert.equal(world.stopped, 1, "the rest is closed first");
+});
+
+test("bin/end-app's look puts back what an adapter that was killed left, and says what it could not", async () => {
+  const { driver, world, previousAppearanceFile } = await fixture();
+  globalDefaults(world, null);
+  const left = () => createSystemAppearance({ runTool: (file, args) => world.toolAnswers[file](args), previousAppearanceFile }).leftChanged();
+  assert.equal(await left(), null);
+  assert.equal(world.themeChanges, 0, "with nothing recorded the desktop is left alone");
+
+  await driver.start({ target, appearance: "dark" });
+  // The adapter is killed here: neither its stop nor its close runs.
+  world.themeFails = true;
+  assert.equal(await left(), "the desktop's appearance was not put back to light: the desktop's appearance theme could not be set: SkyLight cannot be loaded");
+  world.themeFails = false;
+  const osascript = world.toolAnswers["/usr/bin/osascript"];
+  world.toolAnswers["/usr/bin/osascript"] = async (args) => (/SLSSet/.test(args[3]) ? "" : osascript(args));
+  world.darkTheme = true;
+  assert.equal(await left(), "the desktop's appearance was not put back to light: it is still dark", "the setting alone is not what apps draw");
+  world.toolAnswers["/usr/bin/osascript"] = osascript;
+  assert.equal(await left(), null);
+  assert.deepEqual([world.globalStyle, world.darkTheme], [null, false]);
+  await assert.rejects(readFile(previousAppearanceFile), (error) => error.code === "ENOENT");
+});
+
+test("a desktop whose appearance cannot be told is no answer", async () => {
+  const { driver, world, previousAppearanceFile } = await fixture();
+  globalDefaults(world, null);
+  await driver.start({ target, appearance: "dark" });
+  const defaults = world.toolAnswers["/usr/bin/defaults"];
+  world.toolAnswers["/usr/bin/defaults"] = async (args) => (args[0] === "read" ? Promise.reject(new Error("timed out")) : defaults(args));
+  const left = () => createSystemAppearance({ runTool: (file, args) => world.toolAnswers[file](args), previousAppearanceFile }).leftChanged();
+  await assert.rejects(left(), (error) => error.detail === "the desktop's appearance could not be read: timed out");
+});
+
+// bin/end-app as the host runs it, a real process. With nothing it can read as a record it touches no desktop.
+test("bin/end-app answers on stdout, and a record it cannot read is an error", async () => {
+  const home = await mkdtemp(join(tmpdir(), "macos-end-app-"));
+  const script = fileURLToPath(new URL("../bin/end-app", import.meta.url));
+  const ended = () => new Promise((resolve) => execFile(script, ["{}"], { env: { HOME: home, PATH: process.env.PATH } }, (error, stdout, stderr) => resolve({ status: error?.code ?? 0, stdout, stderr })));
+  assert.deepEqual(await ended(), { status: 0, stdout: '{"closed":true}\n', stderr: "" });
+  const folder = join(home, "Library", "Application Support", "symphony-macos-appium");
+  await mkdir(folder, { recursive: true });
+  await writeFile(join(folder, "previous-appearance.json"), "torn");
+  const unread = await ended();
+  assert.equal(unread.status, 1);
+  assert.match(unread.stderr, /^macos-appium: .*previous-appearance\.json does not read: .*JSON/);
+});
+
+test("start puts back the appearance an adapter that was killed left, and leaves one whose adapter still runs", async () => {
   const { driver, world, previousAppearanceFile } = await fixture();
   globalDefaults(world, "Dark");
-  await writeFile(previousAppearanceFile, JSON.stringify({ style: null }));
+  // The app's adapter of the same pass, which still runs.
+  await writeFile(previousAppearanceFile, JSON.stringify({ style: null, adapter: 4242 }));
+  assert.equal((await driver.start({ target })).appearance, "dark", "the desktop's own");
+  assert.equal(world.globalStyle, "Dark");
 
+  world.alive = false;
   await driver.start({ target });
-
   assert.equal(world.globalStyle, null);
   await assert.rejects(readFile(previousAppearanceFile), (error) => error.code === "ENOENT");
 });
@@ -902,6 +1016,90 @@ test("a catalog entry relaunches the app with the catalog's arguments filled; ca
   assert.deepEqual(world.ran.at(-1), ["/Applications/QaFixture.app/Contents/MacOS/QaFixture", "--entries"]);
 });
 
+// A gallery that stays open, as the app under test: it answers each request file it is given with `answer`.
+async function openGallery(answer = ({ id }) => ({ id, shown: true })) {
+  const made = await fixture();
+  globalDefaults(made.world, null);
+  const catalog = { kind: "gallery", launch_arguments: ["--follow", "{request}"], draw_arguments: ["--shot-list", "{list}"] };
+  await made.driver.start({ target: { ...target, catalog } });
+  const file = made.world.sessions.at(-1).capabilities["appium:arguments"].at(-1);
+  const asked = [];
+  const watching = setInterval(async () => {
+    const request = await readFile(file, "utf8").then(JSON.parse, () => null);
+    if (!request || asked.at(-1)?.id === request.id) return;
+    asked.push(request);
+    const answered = answer(request);
+    if (answered) await writeFile(`${file}.shown`, JSON.stringify(answered));
+  }, 5);
+  return { ...made, asked, file, done: () => clearInterval(watching) };
+}
+
+test("a gallery that stays open shows entry after entry in the same process, each in the Mac's appearance switched first", async () => {
+  const { driver, world, asked, done } = await openGallery();
+  try {
+    const launches = () => world.executed.filter(([method]) => method === "macos: launchApp").length;
+    const before = launches();
+    const entry = { component: "Button", state: "pressed", window: { width: 1300, height: 850 } };
+    assert.deepEqual(await driver.open({ ...entry, appearance: "light" }), {});
+    assert.deepEqual(await driver.open({ ...entry, state: "idle", appearance: "dark" }), {});
+    assert.deepEqual(asked, [
+      { id: 1, component: "Button", state: "pressed", width: 1300, height: 850, appearance: "light" },
+      { id: 2, component: "Button", state: "idle", width: 1300, height: 850, appearance: "dark" },
+    ]);
+    assert.equal((await driver.appearance({ mode: "light" })).was, "dark", "the Mac was switched for the entry");
+    assert.equal(launches(), before, "no entry and no switch starts the gallery again");
+    assert.deepEqual(world.executed.at(-1), ["macos: activateApp", { bundleId: target.bundle_id }]);
+  } finally {
+    done();
+    await driver.close();
+  }
+});
+
+test("an entry named with no size or no appearance is refused before the Mac is switched", async () => {
+  const { driver, world, asked, done } = await openGallery();
+  const entry = { component: "Button", state: "pressed" };
+  for (const lacking of [{ ...entry, appearance: "dark" }, { ...entry, window: { width: 1300, height: 850 } }])
+    await assert.rejects(driver.open(lacking), (error) => error.code === "invalid_params");
+  assert.deepEqual([world.themeChanges, asked], [0, []]);
+  done();
+  await driver.close();
+});
+
+test("a gallery that stays open says what it could not show, and one that says nothing fails by name", async () => {
+  const answers = [["not_found", ({ id }) => ({ id, not_found: "no entry is named Nope" }), "no entry is named Nope"], ["adapter_fault", ({ id }) => ({ id, error: "its view drew nothing" }), "its view drew nothing"]];
+  for (const [code, answer, detail] of answers) {
+    const { driver, done } = await openGallery(answer);
+    await assert.rejects(driver.open({ component: "Nope", state: "x", window: { width: 1300, height: 850 }, appearance: "dark" }), (error) => error.code === code && error.message === detail);
+    done();
+    await driver.close();
+  }
+  const folder = await mkdtemp(join(tmpdir(), "gallery-request-"));
+  const file = join(folder, "request.json");
+  await writeFile(`${file}.shown`, JSON.stringify({ id: 1, shown: true }));
+  await assert.rejects(shownEntry(file, 2, { alive: () => true, within: 60 }), (error) => error.code === "timeout" && /did not show the entry/.test(error.message));
+  await assert.rejects(shownEntry(file, 2, { alive: () => false }), (error) => error.code === "app_crashed");
+  await writeFile(`${file}.shown`, "{");
+  await assert.rejects(shownEntry(file, 2, { alive: () => true }), (error) => error.code === "adapter_fault");
+});
+
+test("a catalog is listed and drawn by its built program, with no app started", async () => {
+  const { driver, world, evidenceDirectory } = await fixture();
+  const built = { ...target, app_path: "/tmp/Gallery.app", environment: { FIXTURES: "/tmp/fixtures" }, catalog: { kind: "gallery", launch_arguments: ["--follow", "{request}"], draw_arguments: ["--shot-list", "{list}"] } };
+  const program = async ([flag, list]) => {
+    if (flag === "--entries") return JSON.stringify({ entries: [{ id: "Button", variations: ["idle"] }] });
+    const listed = JSON.parse(await readFile(list, "utf8"));
+    return `${(await Promise.all(listed.map(drawListed))).join("\n")}\n`;
+  };
+  world.toolAnswers = { "/usr/bin/plutil": () => "Gallery\n", "/tmp/Gallery.app/Contents/MacOS/Gallery": program, "/tmp/Gallery.app/Contents/Helpers/Drawer": program };
+  for (const asked of [built, { ...built, executable: "Contents/Helpers/Drawer" }]) {
+    assert.deepEqual(await driver.catalog_list({ target: asked }), { entries: [{ component: "Button", states: ["idle"] }] });
+    const { drawn } = await driver.catalog_draw({ width: 800, entries: [{ component: "Button", state: "idle", appearance: "dark" }], target: asked });
+    assert.equal(await readFile(join(evidenceDirectory, drawn[0].pictures[0]), "utf8"), "idle");
+  }
+  assert.deepEqual(world.executed, [], "nothing was started or asked of an app");
+  await assert.rejects(driver.catalog_list({ target: { ...built, app_path: undefined } }), (error) => error.code === "invalid_params" && /no built app/.test(error.message));
+});
+
 test("a gallery whose arguments take no appearance, or no list to draw, is refused", async () => {
   const { driver } = await fixture();
   await driver.start({ target: { ...target, catalog: { kind: "gallery", launch_arguments: ["--open", "{component}"], draw_arguments: ["--shot", "{component}"] } } });
@@ -983,7 +1181,7 @@ test("sample keeps the report under the evidence directory; close stops the serv
   await driver.start({ target });
 
   const { report } = await driver.sample({ seconds: 1 });
-  assert.deepEqual(world.ran[0], ["/usr/bin/sample", "4242", "1", "-file", join(evidenceDirectory, report)]);
+  assert.deepEqual(world.ran.find(([file]) => file === "/usr/bin/sample"), ["/usr/bin/sample", "4242", "1", "-file", join(evidenceDirectory, report)]);
 
   await driver.close();
   assert.equal(world.stopped, 1);

@@ -21,6 +21,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   alias SymphonyElixir.AgentTools.Infrastructure, as: InfrastructureTools
   alias SymphonyElixir.ErrorSentence
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
+  alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
   alias SymphonyElixir.ReviewAgent.Verdict
   alias SymphonyElixir.TicketItems
@@ -741,6 +742,8 @@ defmodule SymphonyElixir.Codex.DynamicTool do
       agent_tmp_dir: Keyword.get(opts, :agent_tmp_dir),
       workspace: Keyword.get(opts, :workspace),
       manifest: Keyword.get(opts, :manifest),
+      # A workspace tool runs its commands on this machine.
+      host: Keyword.get_lazy(opts, :host, &MachinePlatform.current/0),
       comment_registry: Keyword.get(opts, :comment_registry),
       command_security: Keyword.get(opts, :command_security) || %{},
       report_buffer: Keyword.get(opts, :report_buffer),

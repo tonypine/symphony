@@ -577,7 +577,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   # "Step".
   defp step_outcome("passed", payload) do
     {name, detail} = step_name(payload, "", "Step")
-    {name <> " passed" <> suffix(" in ", duration(count(payload, :duration_ms))), detail ++ step_answer(payload)}
+    took = suffix(" in ", duration(count(payload, :duration_ms)))
+    {name <> " passed" <> took, detail ++ step_answer(payload) ++ [text(payload, :reason)]}
   end
 
   defp step_outcome("failed", payload) do

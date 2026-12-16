@@ -13,7 +13,7 @@
 // no more: it reads no page source unless it finds no area, when it keeps one as evidence. Handles are
 // "<generation>.<id>": the id stands for the element's WebDriver element id, which every later call
 // acts on. A handle of a look stands for the look's node until its first use, when UiAutomator2's
-// XPath finds it (boundQueryOf) and its element id is kept. The generation moves on whenever the
+// XPath finds it (boundQueryOf) and its element id is kept until the next look. The generation moves on whenever the
 // view is replaced (start, open, relaunch, a device or appearance change); a handle of an earlier
 // generation is stale, and so is one whose element UiAutomator2 no longer finds.
 //
@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { keyPress } from "./keys.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
+import { createNightMode } from "./night_mode.mjs";
 import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, frameOf, nodeAt, nodesAlike, parseSource, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
@@ -85,12 +86,13 @@ function fingerPath(point, distance, size, screen) {
   return { ...across, [start]: from, [size]: Math.max(1, to - from) };
 }
 
-export function createDriver({ servers, remote, evidenceDirectory, host, logsDirectory = null, actionTimeoutMs = ACTION_TIMEOUT_MS, revealWithinMs = REVEAL_WITHIN_MS, appEndMs = APP_END_MS, stage = (line) => process.stderr.write(`${line}\n`) }) {
+export function createDriver({ servers, remote, evidenceDirectory, host, logsDirectory = null, actionTimeoutMs = ACTION_TIMEOUT_MS, revealWithinMs = REVEAL_WITHIN_MS, appEndMs = APP_END_MS }) {
   let density = null;
   let browser = null;
   let emulator = null;
   let target = null;
   let pid = null;
+  const nightMode = createNightMode((args) => host.deviceShell(emulator, args));
   let stops = 0;
   let generation = 0;
   // What each handle of the view stands for: an element id, or a look's node until its first use.
@@ -145,9 +147,13 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     return `${generation}.${handles.length - 1}`;
   }
 
-  // A look's node's handle: one per node of the view, bound to its element at its first use.
+  // A look's node's handle: one per node of the view, bound to its element at its first use after
+  // the look: the app may have built the element again since an earlier one.
   function lookHandleOf(node) {
-    if (!lookHandles.has(node.path)) lookHandles.set(node.path, handleFor({ query: boundQueryOf(node), path: node.path }));
+    const entry = { query: boundQueryOf(node), path: node.path };
+    const handle = lookHandles.get(node.path);
+    if (handle) handles[parseHandle(handle)] = entry;
+    else lookHandles.set(node.path, handleFor(entry));
     return lookHandles.get(node.path);
   }
 
@@ -362,6 +368,16 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     if (ending) await Promise.race([ending.deleteSession().catch(() => {}), pause(SESSION_END_MS)]);
   }
 
+  // Ends the app and puts the night mode back, each whatever becomes of the other: what failed, as one
+  // error, else null.
+  async function notEnded() {
+    const failed = [];
+    await endApp().catch((error) => failed.push(error));
+    if (emulator) await nightMode.restore().catch((error) => failed.push(error));
+    if (failed.length < 2) return failed[0] ?? null;
+    return new AdapterError(failed[0].code ?? "adapter_fault", failed.map((error) => error.detail ?? error.message).join("; "));
+  }
+
   // Stops the app and waits until its process is gone: one that stays is an error naming it.
   async function endApp() {
     pid = null;
@@ -369,7 +385,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     await host.endApp(emulator, target.app_package, { withinMs: appEndMs, pollMs: APP_END_POLL_MS });
   }
 
-  // The device as every session starts it: upright, the default font scale, light.
+  // The device as every session starts it: upright, the default font scale.
   async function installArtifact(artifact) {
     const apks = await host.apksOf(artifact);
     if (!present.has(target.app_package)) installed.add(target.app_package);
@@ -379,7 +395,6 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
   async function resetDevice() {
     await host.deviceShell(emulator, ["settings", "put", "system", "user_rotation", "0"]);
     await host.deviceShell(emulator, ["settings", "put", "system", "font_scale", "1.0"]);
-    await host.deviceShell(emulator, ["cmd", "uimode", "night", "no"]);
   }
 
   async function findPid() {
@@ -503,7 +518,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     // Not a method of the protocol: what inLayoutPx (layout_px.mjs) converts the screen's pixels with.
     pixelDensity,
 
-    async start({ target: appTarget }) {
+    async start({ target: appTarget, appearance = "light" }) {
       if (!appTarget.app_package) throw new AdapterError("invalid_params", "an Android target names its app's app_package");
       const stopsBefore = stops;
       await endApp();
@@ -513,6 +528,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       emulator = started.emulator;
       present ??= new Set([...(await host.installedPackages(emulator))].map(host.packageOfLine));
       await resetDevice();
+      await nightMode.switchTo(appearance);
       if (target.app_path && installedFrom !== target.app_path) {
         await installArtifact(target.app_path);
         installedFrom = target.app_path;
@@ -560,16 +576,14 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       await findPid();
       newView();
       await settled();
-      return { state: "running" };
+      return { state: "running", appearance };
     },
 
     async stop() {
       stops += 1;
-      try {
-        await endApp();
-      } finally {
-        await endSession();
-      }
+      const left = await notEnded();
+      await endSession();
+      if (left) throw left;
       return { state: "stopped" };
     },
 
@@ -710,13 +724,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       return {};
     },
 
-    // Light or dark is the emulator's night mode, which every session starts light (resetDevice).
     async appearance({ mode }) {
       await running();
-      await host.deviceShell(emulator, ["cmd", "uimode", "night", mode === "dark" ? "yes" : "no"]);
+      const was = await nightMode.switchTo(mode);
       newView();
       await settled();
-      return { mode };
+      return { mode, was };
     },
 
     // The build's APKs replace the app (its data with it), and a running app is started again.
@@ -753,9 +766,10 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     },
 
     // The session's installs leave with it: the apps it installed that the emulator did not hold
-    // when it started are uninstalled, and the files it put into Downloads are removed.
+    // when it started are uninstalled, and the files it put into Downloads are removed. What did not end,
+    // or was not put back, is said once the rest is closed.
     async close() {
-      await endApp().catch((error) => stage(`close: ${error.message}`));
+      const left = await notEnded();
       await endSession();
       if (emulator && installed.size > 0) await host.uninstallPackages(emulator, [...installed]);
       if (emulator && downloads.size > 0) await host.removeDownloads(emulator, [...downloads]);
@@ -765,6 +779,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       await servers.stop();
       // Read last, once Appium is down: reading the log drives nothing on the device.
       if (emulator && logsDirectory) await host.keepDeviceLog(emulator, join(logsDirectory, "logcat.log")).catch(() => {});
+      if (left) throw left;
     },
   };
 }

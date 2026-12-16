@@ -14,6 +14,8 @@ defmodule SymphonyElixir.UiDriver.Protocol do
   `<method>_params` and `<method>_result` definitions, which allow no field they don't name.
   """
 
+  alias SymphonyElixir.Runner.SecretRedaction
+
   @schema_path Path.expand("../../../priv/ui_driver/protocol.schema.json", __DIR__)
   @external_resource @schema_path
   @document @schema_path |> File.read!() |> Jason.decode!()
@@ -146,7 +148,7 @@ defmodule SymphonyElixir.UiDriver.Protocol do
         decode_ended(other, line)
 
       {:error, _reason} ->
-        {:error, "not JSON: #{String.slice(line, 0, 200)}"}
+        {:error, "not JSON: #{SecretRedaction.first_characters(line, 200)}"}
     end
   end
 
@@ -154,7 +156,7 @@ defmodule SymphonyElixir.UiDriver.Protocol do
        when is_binary(status) and is_binary(stderr),
        do: {:ok, {:ended, %{status: status, stderr: stderr}}}
 
-  defp decode_ended(_other, line), do: {:error, "not a JSON-RPC response: #{String.slice(line, 0, 200)}"}
+  defp decode_ended(_other, line), do: {:error, "not a JSON-RPC response: #{SecretRedaction.first_characters(line, 200)}"}
 
   defp read_error(number, message, data) do
     data = if is_map(data), do: data, else: %{}

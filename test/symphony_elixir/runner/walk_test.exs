@@ -7,7 +7,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
   alias SymphonyElixir.Harnesses.ToolSession
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Report, SteppedQa, TicketContext}
-  alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Runtimes, Steers, UiSessions, Walk}
+  alias SymphonyElixir.Runner.{Answers, ControlSocket, QaEvidence, ReportBuffer, RunApiClient}
+  alias SymphonyElixir.Runner.{Runtimes, SecretRedaction, Steers, UiSessions, Walk}
   alias SymphonyElixir.TestSupport.ReviewTrace
   alias SymphonyElixir.TicketEvents.{Event, VerdictFacts}
   alias SymphonyElixir.UiDriver.FakeAdapter
@@ -562,8 +563,6 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     script = fn "code", _prompt, session, _turn_options ->
       File.write!(Path.join(session.workspace, "half-done.txt"), "work\n")
-      File.mkdir_p!(Path.join(session.workspace, "qa-evidence"))
-      File.write!(Path.join(session.workspace, "qa-evidence/page-1.png"), "a picture")
       send(test, :working)
       Process.sleep(:infinity)
     end
@@ -578,8 +577,6 @@ defmodule SymphonyElixir.Runner.WalkTest do
     end)
 
     assert File.read!(Path.join(context.workspace, "half-done.txt")) == "work\n"
-    # What a QA pass left in the sandbox's clone is not the run's work.
-    assert File.exists?(Path.join(context.workspace, "qa-evidence/page-1.png"))
     assert context.workspace |> git!(["show", "--name-only", "--format=", "HEAD"]) |> String.trim() == "half-done.txt"
     parked = context.workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
     assert parked != head
@@ -949,12 +946,13 @@ defmodule SymphonyElixir.Runner.WalkTest do
     manifest = %{context.spec["manifest"] | "version" => 6, "status" => "empty", "products" => [web]}
     spec = %{context.spec | "kind" => "qa", "manifest" => manifest, "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))}
     test = self()
-    evidence = Path.join(context.workspace, "qa-evidence/old-1.png")
+    folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
+    evidence = Path.join(folder, "old-1.png")
 
     script = fn "code", _prompt, session, _turn_options ->
       %{specs: specs, call: call} = session.options[:runner_tools]
       assert "ui_look" in Enum.map(specs, & &1["name"])
-      # What the pass before left in the clone is gone, whatever steps this one walks.
+      # What an earlier pass left is gone, whatever steps this one walks.
       refute File.exists?(evidence)
       # The run carries no adapter: the fault is answered, and kept as the run's evidence.
       assert %{"success" => true, "output" => output} = call.("ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
@@ -965,17 +963,22 @@ defmodule SymphonyElixir.Runner.WalkTest do
       record_step(session, "code", %{outcome: "passed"})
     end
 
-    # The clone is there from the ticket's run before, with the evidence of the pass before it.
-    coding = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "passed"}) end
-    assert run_walk(%{context | spec: %{spec | "kind" => "implementation"}}, coding) == {:done, :handed_off}
-    File.mkdir_p!(Path.dirname(evidence))
+    # The sandbox is there from a run of the ticket that was lost, with the evidence of its pass.
+    File.mkdir_p!(folder)
     File.write!(evidence, "a picture")
 
     # A pass that goes on with a lost runner's session keeps what that session wrote.
     resume = %{"entry_step" => "code", "answers" => [], "awaiting" => [], "session_id" => "session-1"}
-    resumed = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "passed"}) end
+
+    resumed = fn "code", _prompt, session, _turn_options ->
+      assert File.read!(evidence) == "a picture"
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
     assert run_walk(%{context | spec: Map.put(spec, "resume", resume)}, resumed) == {:done, :handed_off}
-    assert File.exists?(evidence)
+    refute File.exists?(folder)
+    File.mkdir_p!(folder)
+    File.write!(evidence, "a picture")
 
     assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
     assert_received {:ui_sessions, ui_sessions}
@@ -1059,6 +1062,179 @@ defmodule SymphonyElixir.Runner.WalkTest do
       refute server_alive?(context)
       assert %{"type" => "run.finished", "payload" => %{"outcome" => "stopped"}} = List.last(ReportBuffer.journal(context.names.buffer))
     end
+  end
+
+  describe "the files of a QA pass" do
+    # An app on a fake adapter that writes its pictures in the pass's evidence folder, as a container's does.
+    defp evidence_options(context, script) do
+      folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
+      fake = FixtureApp.start(evidence_directory: folder)
+
+      open_session = fn _product ->
+        {:ok, session} = Session.open(fake.connect)
+        {:ok, %{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities}}
+      end
+
+      {folder, Keyword.put(walk_options(context, script), :ui_sessions_options, open_session: open_session)}
+    end
+
+    defp tool!(call, name, arguments) do
+      assert %{"success" => true, "output" => output} = call.(name, arguments)
+      Jason.decode!(output)
+    end
+
+    # What an agent does in a pass: a transcript and a copy for the app to open, a look, the verdict.
+    defp walk_as_an_agent(session, folder) do
+      %{call: call} = session.options[:runner_tools]
+      File.write!(Path.join(folder, "cli-transcript.md"), "$ bin/x\nexit: 0\n")
+      assert %{"written" => opened} = tool!(call, "ui_write_workspace_file", %{"path" => "config/symphony.yml", "content" => "a: 1\n"})
+      assert opened == Path.join(folder, "config/symphony.yml")
+      tool!(call, "ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
+      %{"picture" => picture} = tool!(call, "ui_look", %{"target" => "window"})
+      evidence = [Path.join(folder, "cli-transcript.md"), picture, Path.join(folder, "gone.png"), "https://ci/7"]
+      step = %{"name" => "Open it", "status" => "pass", "details" => "shown", "evidence" => evidence}
+      tool!(call, "qa_verdict", %{"verdict" => "pass", "summary" => "Saved.", "steps" => [step]})
+      picture
+    end
+
+    defp notes(context), do: for(%{"type" => "note", "payload" => %{"text" => text}} = note <- ReportBuffer.journal(context.names.buffer), do: {text, note["artifact_meta"] != nil})
+
+    defp assert_pass_left_the_clone(context, spec, turn) do
+      script = fn _step, prompt, session, turn_options -> turn.(prompt, session, turn_options) end
+      {folder, options} = evidence_options(context, script)
+
+      capture_log(fn -> assert Walk.run(spec, options) == {:done, :handed_off} end)
+      assert_received {:picture, picture}
+
+      assert git!(context.workspace, ["status", "--porcelain", "--ignored"]) == ""
+      refute File.exists?(folder)
+
+      notes = notes(context)
+      assert {"QA report: cli-transcript.md", true} in notes
+      assert Enum.count(notes, &(&1 == {"QA picture: #{picture}", true})) == 1
+      assert Enum.any?(notes, fn {text, _artifact} -> text =~ "QA pass: gone.png, named as evidence, could not be kept: gone.png cannot be read: no such file" end)
+
+      # The verdict names each file as the ticket does.
+      %{"type" => "run.finished", "payload" => %{"qa" => qa}} = List.last(ReportBuffer.journal(context.names.buffer))
+      %{"steps" => [%{"evidence" => named}]} = get_in(qa, ["stepped", "result"]) || qa["verdict"]
+      assert named == ["cli-transcript.md", picture, "gone.png", "https://ci/7"]
+    end
+
+    test "are on the ticket and never in the clone after a pass of one session", context do
+      test = self()
+      folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
+
+      turn = fn prompt, session, _turn_options ->
+        assert prompt =~ "Append to `#{folder}/cli-transcript.md`."
+        send(test, {:picture, walk_as_an_agent(session, folder)})
+        record_step(session, "qa_pass", %{outcome: "passed"})
+      end
+
+      spec = Map.put(qa_spec(context, []), "prompt", "Append to `{{evidence_folder}}/cli-transcript.md`.")
+      assert_pass_left_the_clone(context, spec, turn)
+    end
+
+    test "are on the ticket and never in the clone after a stepped pass", context do
+      test = self()
+      folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
+
+      turn = fn prompt, session, turn_options ->
+        assert prompt =~ "Write every file under `#{folder}/` or under `$TMPDIR`."
+        refute prompt =~ "{{evidence_folder}}"
+        turn_options[:on_message].(%{event: :session_started, session_id: "session-review"})
+        send(test, {:picture, walk_as_an_agent(session, folder)})
+        {:ok, %{session_id: "session-review"}}
+      end
+
+      assert_pass_left_the_clone(context, stepped_spec(context, [review_step()]), turn)
+    end
+
+    test "without the run's secrets: a file that is not text and holds one is refused, and a secret too short to look for is named", context do
+      unique = System.unique_integer([:positive])
+      [token, flag] = names = ["WALK_TOKEN_#{unique}", "WALK_FLAG_#{unique}"]
+      System.put_env(%{token => "tok-123456", flag => "true"})
+      SecretRedaction.hold(["tok-123456"])
+
+      on_exit(fn ->
+        SecretRedaction.hold([])
+        Enum.each(names, &System.delete_env/1)
+      end)
+
+      spec = put_in(qa_spec(context, []), ["manifest", "toolchain", "secrets"], names)
+      folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
+      {:ok, {_name, trace}} = :zip.create(~c"trace.zip", [{~c"trace.txt", "token=tok-123456"}], [:memory, uncompress: :all])
+
+      turn = fn "qa_pass", _prompt, session, _turn_options ->
+        %{call: call} = session.options[:runner_tools]
+        for name <- ["trace.zip", "named.zip"], do: File.write!(Path.join(folder, name), trace)
+        assert %{"success" => false, "output" => refused} = call.("ui_keep_file", %{"path" => "trace.zip"})
+        assert refused =~ "trace.zip is not kept: it holds the value of one of the run's secrets"
+        step = %{"name" => "Open it", "status" => "pass", "details" => "shown", "evidence" => ["named.zip"]}
+        tool!(call, "qa_verdict", %{"verdict" => "pass", "summary" => "Saved.", "steps" => [step]})
+        record_step(session, "qa_pass", %{outcome: "passed"})
+      end
+
+      {^folder, options} = evidence_options(context, turn)
+      capture_log(fn -> assert Walk.run(spec, options) == {:done, :handed_off} end)
+
+      assert [{short, false} | notes] = notes(context)
+      assert short =~ "too short to be taken out" and String.ends_with?(short, ": #{flag}")
+
+      for name <- ["trace.zip", "named.zip"] do
+        assert Enum.any?(notes, fn {text, file?} -> text =~ "#{name} could not be kept: it holds the value of one of the run's secrets" and not file? end)
+      end
+    end
+
+    test "leave the ticket's next run its own work alone to commit", context do
+      folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
+
+      pass = fn "qa_pass", _prompt, session, _turn_options ->
+        walk_as_an_agent(session, folder)
+        record_step(session, "qa_pass", %{outcome: "passed"})
+      end
+
+      # The pass is a run of its own, with its own reports.
+      client = context.names.client
+      buffer = :"qa_#{context.names.buffer}"
+      directory = Path.join(context.root, "qa-buffer")
+      start_supervised!({ReportBuffer, directory: directory, name: buffer, on_append: fn -> RunApiClient.flush(client) end}, id: buffer)
+      {^folder, options} = evidence_options(context, pass)
+
+      capture_log(fn ->
+        assert Walk.run(qa_spec(context, []), Keyword.put(options, :report_buffer, buffer)) == {:done, :handed_off}
+      end)
+
+      working = fn "code", _prompt, session, _turn_options ->
+        File.write!(Path.join(session.workspace, "own-work.txt"), "work\n")
+        record_step(session, "code", %{outcome: "failed", returns_to: "nowhere"})
+      end
+
+      capture_log(fn -> assert {:failed, "code", _why} = run_walk(context, working) end)
+      assert git!(context.workspace, ["status", "--porcelain"]) == ""
+      assert context.workspace |> git!(["show", "--name-only", "--format=", "HEAD"]) |> String.trim() == "own-work.txt"
+    end
+
+    test "stay while the pass can go on: a usage limit that ended it keeps them for the ticket's next run", context do
+      folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
+
+      script = fn "qa_pass", _prompt, _session, _turn_options ->
+        File.write!(Path.join(folder, "cli-transcript.md"), "$ bin/x\n")
+        print_app_log(context)
+        {:error, {:usage_limited, %{window: "five_hour", resets_at: DateTime.utc_now(), harness: "claude", message: "limit"}}}
+      end
+
+      capture_log(fn -> assert {:failed, "qa_pass", _why} = run_walk(%{context | spec: qa_spec(context, [])}, script) end)
+      assert File.read!(Path.join(folder, "cli-transcript.md")) == "$ bin/x\n"
+      refute File.exists?(QaEvidence.log_folder(folder)), "what the app printed, which may hold its secrets, outlives its pass"
+    end
+  end
+
+  # What an app of the pass printed, where its environment writes it.
+  defp print_app_log(context) do
+    folder = context.workspace |> QaEvidence.folder(context.spec["ticket"]["issue_id"]) |> QaEvidence.log_folder()
+    File.mkdir_p!(folder)
+    File.write!(Path.join(folder, "app-Web.log"), "token=tok-123456\n")
+    folder
   end
 
   describe "the closing gate of a QA pass, whatever ended it" do
@@ -1246,6 +1422,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
       script = fn "code", _prompt, session, _turn_options ->
         start_app(session)
+        print_app_log(context)
         send(test, :working)
         Process.sleep(:infinity)
       end
@@ -1261,7 +1438,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         |> Keyword.merge(
           manifest: manifest,
           workspace: context.root,
-          evidence_directory: Path.join(context.root, "base-evidence"),
+          evidence_directory: base_folder(context),
           owner: task.pid,
           announce: &send(task.pid, {Walk, :base_sessions, &1}),
           end_pass: fn ->
@@ -1274,6 +1451,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
         )
         |> UiSessions.start()
 
+      assert File.dir?(base_folder(context))
       assert %{"success" => true} = UiSessions.call_tool(base, "ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
 
       capture_log(fn ->
@@ -1283,7 +1461,25 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
       assert_received {:asked_of_the_base, false}, "the walk closed the base's sessions, and before it told the run's end"
       refute Process.alive?(base)
+      refute File.exists?(base_folder(context))
+      assert Path.wildcard(Path.join(context.root, "*-app-logs")) == []
       assert %{"outcome" => "stopped"} = assert_gate(context)
+    end
+
+    # Where the stepped pass draws the base's Gallery (`QaSteps.driver_options/3`).
+    defp base_folder(context), do: QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"]) <> ".qa-base"
+
+    test "a walk that crashed as it drew the base's Gallery leaves none of its pictures, nor what the apps printed", context do
+      script = fn "code", _prompt, _session, _turn_options ->
+        File.mkdir_p!(base_folder(context))
+        File.write!(Path.join(base_folder(context), "button-1-dark.png"), "png")
+        print_app_log(context)
+        exit(:drawing_broke)
+      end
+
+      capture_log(fn -> assert catch_exit(Walk.run(gate_spec(context), gate_options(context, script))) == :drawing_broke end)
+      refute File.exists?(base_folder(context))
+      assert Path.wildcard(Path.join(context.root, "*-app-logs")) == []
     end
 
     test "a pass stopped as it starts its sessions closes them, told to the walk after the stop", context do

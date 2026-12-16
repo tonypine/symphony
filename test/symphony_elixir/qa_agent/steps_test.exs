@@ -11,7 +11,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
   alias SymphonyElixir.Config.Schema.Phases.Step
   alias SymphonyElixir.{PngFixture, QaPages, StorePassServices, TicketEvents}
   alias SymphonyElixir.QaAgent.{PlanCheck, StepPrompts, Steps}
-  alias SymphonyElixir.Runner.UiTools
+  alias SymphonyElixir.Runner.{QaEvidence, UiTools}
 
   @issue_id "issue-qa-steps"
   @answers :qa_steps_test_answers
@@ -81,12 +81,18 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       {:ok, %{session_id: nil}}
     end
 
+    # A file the agent writes in the pass's evidence folder before it answers.
+    defp act({:writes, file, then}, id, session_opts, opts) do
+      File.write!(Path.join(Application.fetch_env!(:symphony_elixir, :qa_steps_test_evidence), file), "png")
+      act(then, id, session_opts, opts)
+    end
+
     defp act(:nothing, _id, _session_opts, _opts), do: {:ok, %{}}
     defp act({:error, reason}, _id, _session_opts, _opts), do: {:error, reason}
 
     defp next_action(id) do
       answers = Application.get_env(:symphony_elixir, :qa_steps_test_answers, %{})
-      key = Enum.find([id, String.replace(id, ~r/(_\d+)+$/, ""), String.replace(id, ~r/^recheck_\d+_\d+$/, "recheck")], &Map.has_key?(answers, &1))
+      key = Enum.find([id, String.replace(id, ~r/(_\d+)+(_fresh)?$/, ""), String.replace(id, ~r/^recheck_\d+_\d+$/, "recheck")], &Map.has_key?(answers, &1))
 
       case Map.get(answers, key, [{:write, pass_answer()}]) do
         [action | [_ | _] = rest] ->
@@ -98,7 +104,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       end
     end
 
-    def pass_answer, do: %{status: "pass", expected: "It shows", actual: "It shows", details: "fixture: running", evidence: ["qa-evidence/step.png"]}
+    def pass_answer, do: %{status: "pass", expected: "It shows", actual: "It shows", details: "fixture: running", evidence: ["step.png"]}
 
     defp recipient, do: Application.fetch_env!(:symphony_elixir, :qa_steps_test_recipient)
   end
@@ -125,12 +131,29 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     def launched_pids(_driver), do: [4242]
+    # Keeps on the ticket what is in the pass's evidence folder, and refuses what is not. A file named
+    # `kept-...` is there already, kept from elsewhere or gone since.
+    def keep_files(_driver, files) do
+      folder = Application.fetch_env!(:symphony_elixir, :qa_steps_test_evidence)
+      {kept, gone} = Enum.split_with(files, &(File.regular?(Path.join(folder, &1)) or String.starts_with?(Path.basename(&1), "kept-")))
+      send(Application.fetch_env!(:symphony_elixir, :qa_steps_test_recipient), {:kept, kept})
+      %{kept: kept, refused: for(file <- gone, not String.starts_with?(file, "http"), do: {file, "no such file or directory"})}
+    end
+
     def running_pids(_driver), do: Application.get_env(:symphony_elixir, :qa_steps_test_running, [4242])
 
     # The Gallery step's comparison, from `:qa_steps_test_gallery` (default: one picture changed).
     def gallery_changes(driver) do
       send(Application.fetch_env!(:symphony_elixir, :qa_steps_test_recipient), {:gallery_changes, driver})
-      Application.get_env(:symphony_elixir, :qa_steps_test_gallery, {:ok, gallery_changed()})
+      changes = Application.get_env(:symphony_elixir, :qa_steps_test_gallery, {:ok, gallery_changed()})
+      with {:ok, %{"files" => files}} <- changes, do: files |> Enum.reject(&(&1 =~ "gone")) |> Enum.each(&draw/1)
+      changes
+    end
+
+    defp draw(file) do
+      path = Path.join(Application.fetch_env!(:symphony_elixir, :qa_steps_test_evidence), file)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, PngFixture.encode(1, 1, <<0, 0, 0, 255>>, 2))
     end
 
     def gallery_changed(extra \\ %{}) do
@@ -143,7 +166,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
           "new" => [],
           "removed" => [],
           "same" => ["home-1-dark.png"],
-          "files" => ["qa-evidence/button-1-dark.png"]
+          "files" => ["gallery/button-1-dark.png"]
         },
         extra
       )
@@ -156,9 +179,9 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     root = Path.join(System.tmp_dir!(), "qa-steps-#{System.unique_integer([:positive])}")
     worktree = Path.join(root, "worktree")
     tmp_dir = Path.join(root, "tmp")
-    File.mkdir_p!(Path.join(worktree, "qa-evidence"))
-    # The picture the Gallery step's comparison (`FakeDriver.gallery_changes/1`) saved.
-    File.write!(Path.join(worktree, "qa-evidence/button-1-dark.png"), PngFixture.encode(1, 1, <<0, 0, 0, 255>>, 2))
+    evidence = Path.join(root, "evidence")
+    File.mkdir_p!(worktree)
+    Application.put_env(:symphony_elixir, :qa_steps_test_evidence, evidence)
     File.mkdir_p!(tmp_dir)
 
     Application.put_env(:symphony_elixir, @tools, %{
@@ -169,11 +192,11 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     })
 
     on_exit(fn ->
-      Enum.each([@answers, @recipient, @tools, :qa_steps_test_running, :qa_steps_test_gallery], &Application.delete_env(:symphony_elixir, &1))
+      Enum.each([@answers, @recipient, @tools, :qa_steps_test_running, :qa_steps_test_gallery, :qa_steps_test_evidence], &Application.delete_env(:symphony_elixir, &1))
       File.rm_rf(root)
     end)
 
-    %{worktree: worktree, tmp_dir: tmp_dir}
+    %{worktree: worktree, tmp_dir: tmp_dir, evidence: evidence}
   end
 
   defp walkthrough(numbers), do: for(number <- numbers, do: %{number: number, text: "Step #{number}: open page #{number}.", proof: %{by: :qa}})
@@ -200,6 +223,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       Keyword.merge(
         [
           qa_tmp_dir: ctx.tmp_dir,
+          qa_evidence_folder: ctx.evidence,
           qa_driver: self(),
           qa_driver_module: FakeDriver,
           qa_tools: UiTools.tool_names(),
@@ -371,7 +395,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert walk_1.prompt =~ ~s("where": "Page 1")
       assert walk_1.prompt =~ "Symphony started it for this session with `ui_start_app` (start 4242)"
       assert design.prompt =~ ~s("screen": "Home")
-      assert design.prompt =~ "judge each of these files, and no other entry:\n- qa-evidence/button-1-dark.png"
+      assert design.prompt =~ "judge each of these files, and no other entry:\n- gallery/button-1-dark.png"
       assert design.prompt =~ "(1 changed, 0 new, 1 the same)"
       assert review.prompt =~ "Earlier steps of this run answered"
       assert review.prompt =~ "- `build` (Build the app): passed"
@@ -527,8 +551,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     defp gallery(result), do: Application.put_env(:symphony_elixir, :qa_steps_test_gallery, result)
 
     test "draws and compares by a machine step, puts the pictures on the ticket's history and names them to the design check", ctx do
-      gallery({:ok, FakeDriver.gallery_changed(%{"new" => ["badge-1-dark.png"], "removed" => ["old-1-dark.png"], "files" => ["qa-evidence/button-1-dark.png", "qa-evidence/badge-1-dark.png"]})})
-      File.write!(Path.join(ctx.worktree, "qa-evidence/badge-1-dark.png"), PngFixture.encode(1, 1, <<9, 9, 9, 255>>, 2))
+      gallery({:ok, FakeDriver.gallery_changed(%{"new" => ["badge-1-dark.png"], "removed" => ["old-1-dark.png"], "files" => ["gallery/button-1-dark.png", "gallery/badge-1-dark.png"]})})
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
 
       assert {:ok, %{result: %{verdict: :pass}}} = run(ctx)
@@ -545,15 +568,11 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert %{mode: "machine", command: "symphony:qa_gallery"} = started.payload
       assert started.actor.kind == :machine
 
-      # The pictures to judge are one `evidence` event of Symphony's, its files the event's artifacts.
-      assert [evidence] = events("evidence")
-      assert evidence.actor.kind == :machine
-      assert evidence.run_id == "qa-steps-run"
-      assert evidence.payload.caption =~ "Gallery pictures the change changed (1) or added (1)"
-      assert length(evidence.artifacts) == 2
+      # The pictures to judge are kept on the ticket.
+      assert_received {:kept, ["gallery/button-1-dark.png", "gallery/badge-1-dark.png"]}
 
       design = Enum.find(turns, &(&1.id == "design_check"))
-      assert design.prompt =~ "judge each of these files, and no other entry:\n- qa-evidence/button-1-dark.png\n- qa-evidence/badge-1-dark.png"
+      assert design.prompt =~ "judge each of these files, and no other entry:\n- gallery/button-1-dark.png\n- gallery/badge-1-dark.png"
       assert design.prompt =~ "Removed by the change, not judged: old-1-dark.png"
 
       review = List.last(turns)
@@ -573,7 +592,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert %{outcome: "passed"} = outcomes["gallery"]
       assert outcomes["design_check"].outcome == "skipped"
       assert outcomes["design_check"].reason == "no Component Gallery picture changed and the plan names none of the app's screens to judge"
-      assert events("evidence") == []
+      refute_received {:kept, ["gallery/" <> _picture]}
     end
 
     test "with no picture changed, still judges the app's screens the plan names", ctx do
@@ -598,7 +617,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert hd(turns).prompt =~ "hands the design check every picture: there is no base to compare with (the base cannot be drawn: #{why})"
       design = Enum.find(turns, &(&1.id == "design_check"))
       assert design.prompt =~ "There was no base to compare with (the base cannot be drawn: #{why})"
-      assert design.prompt =~ "- qa-evidence/button-1-dark.png"
+      assert design.prompt =~ "- gallery/button-1-dark.png"
       assert List.last(turns).prompt =~ "There was no base to compare with: the base (commit base12345678) cannot be drawn: #{why}."
     end
 
@@ -617,12 +636,13 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     test "a picture that cannot be kept on the ticket's history stays in the evidence, and the step says so", ctx do
-      gallery({:ok, FakeDriver.gallery_changed(%{"files" => ["qa-evidence/button-1-dark.png", "qa-evidence/gone-1-dark.png"]})})
+      gallery({:ok, FakeDriver.gallery_changed(%{"files" => ["gallery/button-1-dark.png", "gallery/gone-1-dark.png"]})})
       answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
 
       assert {:ok, %{result: %{verdict: :pass}}} = run(ctx)
-      assert [%{artifacts: [_one]}] = events("evidence")
-      assert List.last(turns()).prompt =~ "1 of the pictures could not be kept on the ticket's history; they are in qa-evidence/."
+      assert_received {:kept, ["gallery/button-1-dark.png"]}
+      told = "1 of the pictures could not be kept on the ticket's history; they are in #{ctx.evidence}/:\n- gallery/gone-1-dark.png: no such file or directory"
+      assert List.last(turns()).prompt =~ told
     end
 
     test "draws nothing for a pass with nothing on screen to judge", ctx do
@@ -800,7 +820,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
         refute prompts[id] =~ "Advice from the Conductor", id
         refute prompts[id] =~ "Point the app at the stand-in server", id
         assert prompts[id] =~ "Symphony started it for this session with `ui_start_app` (start 4242)", id
-        assert prompts[id] =~ StepPrompts.prompt("macos_app", "walk"), id
+        assert prompts[id] =~ QaEvidence.fill_prompt(StepPrompts.prompt("macos_app", "walk"), ctx.evidence), id
       end
 
       assert prompts["walk_1_2"] =~ "Step 1: open page 1."
@@ -897,7 +917,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     defp result(step, status, extra \\ %{}) do
-      Map.merge(%{step: step, status: status, expected: "Row #{step} shows", actual: "Row #{step} #{status}", details: "fixture: settings", evidence: ["qa-evidence/row-#{step}.png"]}, extra)
+      Map.merge(%{step: step, status: status, expected: "Row #{step} shows", actual: "Row #{step} #{status}", details: "fixture: settings", evidence: ["row-#{step}.png"]}, extra)
     end
 
     defp walk_ids, do: for(%{id: "walk_" <> _ = id} <- turns(), do: id)
@@ -905,11 +925,9 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     defp journey(numbers), do: %{journey: %{source: "the ticket", text: "1.", steps: walkthrough(numbers)}}
 
     test "walks the checks the plan groups in one session, and a check outside any group in its own, each with its own result", ctx do
-      File.write!(Path.join([ctx.worktree, "qa-evidence", "row-1.png"]), "png")
-
       answers(%{
         "plan" => [{:write, group_plan([{1, "settings"}, {2, "settings"}, {3, "settings"}, {4, nil}])}],
-        "walk_1_2_3" => [{:write, %{results: [result(1, "pass"), result(2, "fail"), result(3, "pass")]}}],
+        "walk_1_2_3" => [{:writes, "row-1.png", {:write, %{results: [result(1, "pass"), result(2, "fail"), result(3, "pass")]}}}],
         "walk_4" => [{:write, FakeAgent.pass_answer()}],
         "review" => [{:verdict, @pass}]
       })
@@ -952,7 +970,43 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert review.prompt =~ "- `walk_1_2_3` (Walk a step 1, 2, 3): passed: walkthrough step 1: pass; walkthrough step 2: fail; walkthrough step 3: pass"
 
       # The evidence step reads each check's evidence.
-      assert review.prompt =~ "- qa-evidence/row-1.png\nNamed as evidence but not written:\n- qa-evidence/row-2.png\n- qa-evidence/row-3.png\n"
+      assert review.prompt =~ "(Attach the evidence): passed: Named as evidence but not written:\n- row-2.png\n- row-3.png\n"
+    end
+
+    test "the review reads what is missing first, no picture drawn only to compare, and how much of a long list is left out", ctx do
+      drawn = for number <- 1..60, do: "catalog-button-#{number}-dark.png"
+      looks = for number <- 1..99, do: "look-of-the-queue-#{number}.png"
+      written = {:write, %{results: [result(1, "pass", %{evidence: ["gone.png", "catalog-button-7-dark.png"]}), result(2, "pass")]}}
+
+      answers(%{
+        "plan" => [{:write, group_plan([{1, "a"}, {2, "a"}])}],
+        "walk_1_2" => [Enum.reduce(drawn ++ looks, written, &{:writes, &1, &2})],
+        "review" => [{:verdict, @pass}]
+      })
+
+      assert {:ok, _result} = run(ctx, journey([1, 2]))
+      [_before, told] = String.split(List.last(turns()).prompt, "(Attach the evidence): passed: ")
+
+      assert told =~
+               ~r/\ANamed as evidence but not written:\n- gone.png\n(- [a-z]+(-\d)?.png\n)*Evidence under [^\n]* \(101 files, and 59 of the Gallery's drawn only to compare\):\n- catalog-button-7-dark.png\n/
+
+      refute told =~ "catalog-button-8-dark.png"
+      assert told =~ ~r/\n… \d+ characters left out …\n/
+      assert told =~ "- look-of-the-queue-99.png\n"
+    end
+
+    test "a file the ticket has is never told as not written, wherever it was kept from", ctx do
+      answers(%{
+        "plan" => [{:write, group_plan([{1, "a"}, {2, "a"}])}],
+        "walk_1_2" => [{:write, %{results: [result(1, "pass", %{evidence: ["/tmp/kept-notes.md", "kept-app.log"]}), result(2, "pass", %{evidence: ["gone.png"]})]}}],
+        "review" => [{:verdict, @pass}]
+      })
+
+      assert {:ok, _result} = run(ctx, journey([1, 2]))
+      prompt = List.last(turns()).prompt
+      [_before, told] = String.split(prompt, "Named as evidence but not written:\n")
+      assert String.starts_with?(told, "- gone.png\n")
+      refute prompt =~ "- /tmp/kept-notes.md" or prompt =~ "- kept-app.log"
     end
 
     test "a group walks where its first step falls, and a cli brief is never walked with an app brief", ctx do
@@ -1320,6 +1374,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
         with_log(fn ->
           Steps.run(NoStart, job(), ctx.worktree, Config.settings!(), [review()],
             qa_tmp_dir: ctx.tmp_dir,
+            qa_evidence_folder: ctx.evidence,
             qa_driver_module: FakeDriver,
             qa_tools: UiTools.tool_names(),
             qa_pass_services: StorePassServices,
@@ -1397,6 +1452,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
         with_log(fn ->
           Steps.run(FakeAgent, job(%{run_profile: nil}), ctx.worktree, settings, [orchestrated("look", %{"model" => "x"}), review()],
             qa_tmp_dir: ctx.tmp_dir,
+            qa_evidence_folder: ctx.evidence,
             qa_driver_module: FakeDriver,
             qa_tools: UiTools.tool_names(),
             qa_pass_services: StorePassServices,
@@ -1454,8 +1510,10 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     end
 
     test "a skipped step, the pre-checks' results and the evidence the steps wrote", ctx do
-      File.write!(Path.join([ctx.worktree, "qa-evidence", "page-1.png"]), "png")
-      answers(%{"look" => [{:write, %{FakeAgent.pass_answer() | evidence: ["qa-evidence/page-1.png", "qa-evidence/gone.png", "https://x"]}}], "review" => [{:verdict, @pass}]})
+      answers(%{
+        "look" => [{:writes, "page-1.png", {:write, %{FakeAgent.pass_answer() | evidence: [Path.join(ctx.evidence, "page-1.png"), "gone.png", "https://x"]}}}],
+        "review" => [{:verdict, @pass}]
+      })
 
       proofs = [%{number: 3, text: "Saved", proof: %{by: :test, test: "saves"}}]
 
@@ -1516,12 +1574,11 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
     test "a pass the restart stopped mid-step goes on at that step with the finished steps' results, and walks none of them again", ctx do
       answers(%{
         "plan" => [{:write, plan([1, 2])}],
-        "walk" => [{:write, Map.put(FakeAgent.pass_answer(), :actual, "Page shows its title")}],
+        "walk" => [{:writes, "walk-1.png", {:write, Map.put(FakeAgent.pass_answer(), :actual, "Page shows its title")}}],
         "design_check" => [{:messages, [:update_now_anyway], {:write, FakeAgent.pass_answer()}}, {:write, FakeAgent.pass_answer()}],
         "review" => [{:verdict, @pass}]
       })
 
-      File.write!(Path.join([ctx.worktree, "qa-evidence", "walk-1.png"]), "png")
       # Update Now Anyway stops Symphony while the design check's turn is under way.
       stop = fn
         :update_now_anyway -> throw(:symphony_stopped)
@@ -1532,10 +1589,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert Enum.map(turns(), & &1.id) == ["plan", "walk_1", "walk_2", "design_check"]
       flush_tools()
 
-      # The restart: the run is ended with the restart's error, and the worktree is made again.
+      # The restart: the run is ended with the restart's error.
       restart_stopped("qa-steps-run")
-      File.rm_rf!(Path.join(ctx.worktree, "qa-evidence"))
-      File.mkdir_p!(Path.join(ctx.worktree, "qa-evidence"))
 
       assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, %{run_id: "qa-steps-run-2"})
 
@@ -1552,13 +1607,13 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       # The steps after it are given what they would have had: the plan, the walk results and the evidence.
       [design, review] = turns
-      assert design.prompt =~ "- qa-evidence/button-1-dark.png"
+      assert design.prompt =~ "- gallery/button-1-dark.png"
       assert design.prompt =~ ~s("screen": "Home")
       assert design.prompt =~ "Symphony started it for this session with `ui_start_app` (start 4242)"
       assert review.prompt =~ "Page shows its title"
       assert review.prompt =~ "- `walk_1` (Walk a step 1): passed"
       assert review.turn[:resume_session_id] == "session-plan"
-      assert File.read!(Path.join([ctx.worktree, "qa-evidence", "walk-1.png"])) == "png"
+      assert File.read!(Path.join(ctx.evidence, "walk-1.png")) == "png"
       assert RunStore.get_qa_pass("default", @issue_id) == nil
     end
 
@@ -1570,6 +1625,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
           assert {:ok, %{result: %{verdict: :pass}}} =
                    Steps.run(FakeAgent, job(%{repo_key: " "}), ctx.worktree, Config.settings!(), Enum.map(Phases.default_qa_steps("macos_app"), &step/1),
                      qa_tmp_dir: ctx.tmp_dir,
+                     qa_evidence_folder: ctx.evidence,
                      qa_driver: self(),
                      qa_driver_module: FakeDriver,
                      qa_tools: UiTools.tool_names(),
@@ -1662,7 +1718,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
       # The launch step's health check, then one launch per session: walk 1, walk 2, walk 3, the design check.
       assert session_launches(calls) == [
-               %{},
+               %{"fresh" => true},
                %{"environment" => "live", "appearance" => "light", "page" => "tickets", "window" => %{"width" => 1440, "height" => 900}},
                %{
                  "environment" => "fixture",
@@ -1676,9 +1732,9 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
                %{}
              ]
 
-      # Every earlier app is quit before a session's launch, so Symphony never reaches the three-app limit.
+      # The app stays open between the sessions: only the pass's own quit step quits it.
       launches_and_quits = for {tool, _args} <- calls, tool in ["qa_launch_app", "qa_quit_app"], do: tool
-      assert launches_and_quits == ~w(qa_launch_app qa_quit_app qa_launch_app qa_quit_app qa_launch_app qa_quit_app qa_launch_app qa_quit_app qa_launch_app qa_quit_app)
+      assert launches_and_quits == List.duplicate("qa_launch_app", 5) ++ ["qa_quit_app"]
 
       turns = Map.new(turns(), &{&1.id, &1.prompt})
 
@@ -1733,7 +1789,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert {:ok, _result} = run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}})
 
       assert session_launches(tool_calls()) == [
-               %{},
+               %{"fresh" => true},
                %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark", "window" => %{"width" => 1440, "height" => 900}},
                %{}
              ]
@@ -1755,7 +1811,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert {:ok, _result} = run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}})
 
       assert session_launches(tool_calls()) == [
-               %{},
+               %{"fresh" => true},
                %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark", "ticket" => "SHOP-410", "window" => %{"width" => 1440, "height" => 900}},
                %{"environment" => "fixture", "api_fixtures" => "running"},
                %{}
@@ -1784,7 +1840,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       # Neither a page nor a ticket is opened at launch.
       window = %{"width" => 1440, "height" => 900}
       in_setting = %{"environment" => "fixture", "api_fixtures" => "running", "appearance" => "dark", "window" => window}
-      assert session_launches(tool_calls()) == [%{}, in_setting, %{}]
+      assert session_launches(tool_calls()) == [%{"fresh" => true}, in_setting, %{}]
 
       turns = Map.new(turns(), &{&1.id, &1.prompt})
       assert turns["plan"] =~ "page: Ticket page; window"
@@ -1843,10 +1899,193 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert turns["walk_1"] =~ "(qa_app_not_running: the app it launched (PID 4242) is not running: not responding)"
     end
 
+    # Each session but the launch step's is handed the app that runs.
+    defp hand_on_the_app do
+      tools = Application.get_env(:symphony_elixir, @tools)
+      launched = {:ok, %{"pid" => 4242, "root" => 1}}
+      reused = {:ok, %{"pid" => 4242, "root" => 1, "reused" => true}}
+      Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_launch_app", {:seq, [launched, reused]}))
+    end
+
+    test "a step that does not pass on an app another session drove runs once more on a fresh launch, which counts, and both are told", ctx do
+      hand_on_the_app()
+      failed = %{status: "fail", actual: "A sheet covers the page", details: "The save sheet stayed up", evidence: ["sheet.png"]}
+      failed = Map.merge(FakeAgent.pass_answer(), failed)
+      walks = %{"walk_1" => [{:write, FakeAgent.pass_answer()}], "walk_2" => [{:write, failed}]}
+      answers(Map.merge(walks, %{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]}))
+
+      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx)
+      turns = turns()
+      assert Enum.map(turns, & &1.id) == ["plan", "walk_1", "walk_2", "walk_2_fresh", "design_check", "review"]
+      prompts = Map.new(turns, &{&1.id, &1.prompt})
+
+      # The launch step's app no session drove yet: where its launch put it.
+      assert prompts["walk_1"] =~ "Symphony started it for this session"
+      assert prompts["walk_2"] =~ "it stayed open from the step before (start 4242), running now, on the default fixtures"
+      assert prompts["walk_2"] =~ "not where a launch puts it: go to the place your step starts at first."
+      assert prompts["walk_2_fresh"] =~ "This is the step's second run."
+      assert prompts["walk_2_fresh"] =~ "Step 2: open page 2."
+
+      # Only the second run's launch is asked for anew.
+      assert session_launches(tool_calls()) == [%{"fresh" => true}, %{}, %{}, %{"fresh" => true}, %{}]
+
+      completed = for %{payload: %{step_id: "walk_2" <> _} = payload} <- events("step.completed"), do: payload
+
+      assert [
+               %{step_id: "walk_2", result: %{status: "fail", actual: "A sheet covers the page"}, reason: "It did not pass on an app that stayed open from the step before" <> _},
+               %{step_id: "walk_2_fresh", result: %{status: "pass"}} = second
+             ] = completed
+
+      assert hd(completed).reason =~ "runs once more on a fresh launch, and the review judges both runs"
+      assert second.title =~ "again on a fresh launch"
+      refute Map.has_key?(second, :reason)
+
+      # The review reads both answers whole, the first named as such, and how each step ended.
+      assert prompts["review"] =~ "): passed: fail: A sheet covers the page. It did not pass on an app that stayed open"
+      [answers, ended] = String.split(prompts["review"], "Symphony's own steps of this pass")
+      [first, second_answer] = answers |> String.split("walk_2_fresh", parts: 2)
+      assert first =~ "first run, on an app that stayed open"
+      assert prompts["review"] =~ ~r/A step that answered `?fail`? on an app that stayed open and then passed on a fresh launch/
+      for told <- ["A sheet covers the page", "The save sheet stayed up", "sheet.png"], do: assert(first =~ told)
+      assert second_answer =~ "again on a fresh launch"
+      assert ended =~ "`walk_2_fresh`"
+    end
+
+    test "an app a session started itself, Symphony's launch having failed, stayed open for the next step", ctx do
+      tools = Application.get_env(:symphony_elixir, @tools)
+      launched = {:ok, %{"pid" => 4242, "root" => 1}}
+      failed_launch = {:error, {:qa_tool, "app_not_started", "port taken"}}
+      # The driver counts the start the agent made when it hands that app on.
+      agents = {:ok, %{"pid" => 4242, "root" => 1, "reused" => true}}
+      Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_launch_app", {:seq, [launched, failed_launch, agents, launched]}))
+      failed = Map.merge(FakeAgent.pass_answer(), %{status: "fail", actual: "A sheet covers the page"})
+      passed = [{:write, FakeAgent.pass_answer()}]
+      walks = %{"walk_1" => passed, "walk_2" => [{:write, failed}], "walk_2_fresh" => passed}
+      answers(Map.merge(walks, %{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]}))
+
+      assert {:ok, _result} = run(ctx)
+      turns = turns()
+      assert Enum.map(turns, & &1.id) == ["plan", "walk_1", "walk_2", "walk_2_fresh", "design_check", "review"]
+      prompts = Map.new(turns, &{&1.id, &1.prompt})
+      assert prompts["walk_1"] =~ "Symphony could not start it for this session"
+      assert prompts["walk_2"] =~ "it stayed open from the step before"
+    end
+
+    test "a step that fails on its own launch, or passes or lacks something on any, runs once", ctx do
+      failed = Map.put(FakeAgent.pass_answer(), :status, "fail")
+      answers(%{"plan" => [{:write, plan([1, 2])}], "walk" => [{:write, failed}], "review" => [{:verdict, @fail}]})
+      assert {:ok, _result} = run(ctx)
+      assert Enum.map(turns(), & &1.id) == ["plan", "walk_1", "walk_2", "design_check", "review"]
+
+      hand_on_the_app()
+      :ok = RunStore.clear()
+      lacking = Map.put(FakeAgent.pass_answer(), :status, "unprovable")
+      answers(%{"plan" => [{:write, plan([1, 2])}], "walk" => [{:write, lacking}], "review" => [{:verdict, @fail}]})
+      assert {:ok, _result} = run(ctx)
+      assert Enum.map(turns(), & &1.id) == ["plan", "walk_1", "walk_2", "design_check", "review"]
+    end
+
+    test "of a group, only the steps that did not pass run again; a second run with no answer leaves the first's", ctx do
+      hand_on_the_app()
+      walk = for %{step: number} = brief <- plan([1, 2, 3]).walk, do: if(number == 1, do: brief, else: Map.put(brief, :group, "board"))
+      pass = FakeAgent.pass_answer()
+      group = %{results: [Map.put(pass, :step, 2), Map.merge(pass, %{step: 3, status: "blocked", actual: "No card is left"})]}
+
+      settled = fn second ->
+        :ok = RunStore.clear()
+        walks = %{"walk_2_3" => [{:write, group}], "walk_2_3_fresh" => [second]}
+        answers(Map.merge(walks, %{"plan" => [{:write, plan([1], %{walk: walk})}], "review" => [{:verdict, @pass}]}))
+        assert {:ok, _result} = run(ctx, %{journey: %{source: "the ticket", text: "", steps: walkthrough([1, 2, 3])}})
+        Map.new(turns(), &{&1.id, &1.prompt})
+      end
+
+      prompts = settled.({:write, pass})
+      assert prompts["walk_2_3_fresh"] =~ "Step 3: open page 3."
+      refute prompts["walk_2_3_fresh"] =~ "Step 2: open page 2."
+      [answers, ended] = String.split(prompts["review"], "Symphony's own steps of this pass")
+      assert answers =~ "walkthrough step 2"
+      assert answers =~ ~r/walkthrough step 3, first run, on an app that stayed open.*No card is left/s
+      refute answers =~ "walkthrough step 2, first run"
+      assert ended =~ "blocked: No card is left. It did not pass on an app that stayed open from the step before (walkthrough step 3): it runs once more on a fresh launch, and that run counts"
+
+      hand_on_the_app()
+      prompts = settled.(:nothing)
+      [answers, ended] = String.split(prompts["review"], "Symphony's own steps of this pass")
+      assert answers =~ "No card is left"
+      assert ended =~ ~r/`walk_2_3_fresh` .*: failed: no answer was written/
+    end
+
+    test "a step that gives no answer, and a design check that fails, run again too, and the second design check is the pass's", ctx do
+      hand_on_the_app()
+      # A host's answer folder may be deep: what matters after its path is told all the same.
+      ctx = %{ctx | tmp_dir: Path.join([ctx.tmp_dir, String.duplicate("a", 200), String.duplicate("b", 200)])}
+      File.mkdir_p!(ctx.tmp_dir)
+      seen = fn status -> %{status: status, expected: "the design", actual: "seen", details: "", evidence: [], checks: ["d1"]} end
+
+      answers(%{
+        "plan" => [{:write, plan([1, 2])}],
+        "walk_2" => [:nothing],
+        "walk_2_fresh" => [{:write, FakeAgent.pass_answer()}],
+        "design_check" => [{:write, seen.("fail")}],
+        "design_check_fresh" => [{:write, seen.("pass")}],
+        "review" => [{:verdict, @pass}]
+      })
+
+      assert {:ok, %{result: %{design: %{status: "pass", checks: ["d1"]}}}} = run(ctx)
+      turns = turns()
+      assert Enum.map(turns, & &1.id) == ["plan", "walk_1", "walk_2", "walk_2", "walk_2_fresh", "design_check", "design_check_fresh", "review"]
+      assert Enum.find(turns, &(&1.id == "design_check_fresh")).prompt =~ "judge each of these files, and no other entry"
+      failed = Enum.find(events("step.completed"), &(&1.payload.step_id == "walk_2")).payload
+      assert %{outcome: "failed", reason: "gave no answer Symphony takes: no answer was written to " <> _path, reason_detail: why} = failed
+      assert why =~ ctx.tmp_dir
+      assert why =~ "runs once more on a fresh launch, and that run counts"
+    end
+
+    test "a step handed the app in its setting is told the setting, and not that its page is open", ctx do
+      hand_on_the_app()
+      setting = %{source: "fixture", fixture: "running", page: %{view: "tickets"}, window: %{width: 1440, height: 900}, appearance: "dark"}
+      steps = for step <- walkthrough([1, 2]), do: Map.merge(step, %{check_id: "c#{step.number}", setting: setting})
+      File.mkdir_p!(Path.join(ctx.worktree, "macos/Tests/Fixtures/director-app/running"))
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+      assert {:ok, _result} = run(ctx, %{journey: %{source: "the plan", text: "", steps: steps}})
+      prompts = Map.new(turns(), &{&1.id, &1.prompt})
+      assert prompts["walk_1"] =~ "open on its Tickets page"
+      assert prompts["walk_2"] =~ "running now, in this step's setting: on the fixture `running`, dark appearance, its window at 1440×900 px. Its page,"
+      refute prompts["walk_2"] =~ "open on its Tickets page"
+    end
+
+    test "an app that could not be handed on is told with why on the step that started it again", ctx do
+      tools = Application.get_env(:symphony_elixir, @tools)
+      why = "timeout: no answer"
+      Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_launch_app", {:ok, %{"pid" => 4242, "root" => 1, "not_reused" => why}}))
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+      assert {:ok, _result} = run(ctx)
+      walk = Enum.find(events("step.completed"), &(&1.payload.step_id == "walk_2"))
+      assert walk.payload.reason == "The app that ran could not be handed on, and was started again: #{why}"
+      assert List.last(turns()).prompt =~ why
+    end
+
+    test "an app that did not draw the appearance it was switched to as it ran is a failed answer of the review's, though its fresh launch passes", ctx do
+      tools = Application.get_env(:symphony_elixir, @tools)
+      launched = {:ok, %{"pid" => 4242, "root" => 1}}
+      failure = {:ok, %{"pid" => 4242, "root" => 1, "app_failure" => "its window looks as it did in light"}}
+      Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_launch_app", {:seq, [launched, launched, failure, launched]}))
+      answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]})
+      assert {:ok, _result} = run(ctx)
+      walk = Enum.find(events("step.completed"), &(&1.payload.step_id == "walk_2"))
+      assert walk.payload.reason == "The app failed before this step, and was started again for it: its window looks as it did in light"
+      [answers, _ended] = String.split(List.last(turns()).prompt, "Symphony's own steps of this pass")
+      assert answers =~ "The running app, switched to another appearance"
+      assert answers =~ ~r/"status": ?"fail"/
+      assert answers =~ "its window looks as it did in light"
+    end
+
     test "c3: a walk session's instructions say the app is already in its setting, and never to relaunch to reach it" do
       walk = StepPrompts.prompt("macos_app", "walk")
-      assert walk =~ "already in your\n  step's setting: on its fixture or the live server, open on its page, in its appearance, with its\n  window at its size."
-      assert walk =~ "do not quit and relaunch it to reach that setting"
+      assert walk =~ "in your step's setting: on its fixture or\n  the live server, in its appearance, with its window at its size."
+      assert walk =~ "may not be on\n  the page its launch opened: go to the page your step starts from."
+      assert walk =~ "Do not quit and relaunch it to\n  reach that setting."
+      assert walk =~ "`ui_appearance` (it answers once the app has redrawn) or `ui_resize`, never a relaunch"
       refute walk =~ "on the default fixtures, at the QA target: in its"
       refute walk =~ "After each launch you make, call `qa_resize_window`"
       refute walk =~ "When the brief's `launch` asks\n  for something else"

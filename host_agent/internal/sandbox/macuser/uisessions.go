@@ -93,7 +93,7 @@ func (l desktopLauncher) Launch(ctx context.Context, folder string, session uise
 		Dir:     folder,
 		Env:     d.adapterEnvironment(home, session.EvidenceDir),
 		Pass:    l.ticket + "/" + session.PassID,
-		Open:    d.openDesktop(l.ticket, resolve(d.home(l.ticket))),
+		Open:    d.rememberingAdapter(folder, session.Target, d.openDesktop(l.ticket, resolve(d.home(l.ticket)))),
 		Stderr:  stderr,
 	})
 	if err != nil {
@@ -215,6 +215,7 @@ func (d *Driver) sessions() *desktop.Sessions {
 				d.TempRoot + "/", "/private/tmp/", "/private/var/folders/",
 			},
 			Launchd: desktopLaunchd{driver: d},
+			PutBack: d.putDesktopBack,
 		}
 		// What holds the desktop is in the host's report (UnclosedPasses), which goes at once.
 		d.Desktop.Lock.Changed = func() { d.unclosedPasses().DesktopChanged() }

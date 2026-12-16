@@ -219,7 +219,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     fake = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello(FakeAdapter.capabilities(), 1)}}])
     start_agent(context.socket, relay_to(fake))
 
-    assert {:error, {"adapter_fault", "the adapter speaks protocol 1; Symphony needs protocol 5: update the adapter"}} = UiSessions.open_session(desktop_app(), options(context))
+    assert {:error, {"adapter_fault", "the adapter speaks protocol 1; Symphony needs protocol 6: update the adapter"}} = UiSessions.open_session(desktop_app(), options(context))
   end
 
   test "an adapter whose hello brings invalid capabilities is an adapter fault naming why", context do
@@ -325,6 +325,77 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     assert %{"gap" => "ui_catalog_draw"} = Jason.decode!(drawn)
     assert %{evidence: ["runner-picture", "runner-tree"]} = UiSessions.pass_result(pass)
     assert UiSessions.evidence_directory(pass) == context.evidence
+    GenServer.stop(pass)
+  end
+
+  test "a file named as evidence is kept once as it is, again when it was written again, and one that could not be kept is said", context do
+    test = self()
+
+    keep = fn evidence ->
+      send(test, {:kept, Enum.map(evidence, &{&1.kind, &1.label})})
+      if Enum.any?(evidence, &(&1.label == "refused.md")), do: [], else: for(%{kind: kind} <- evidence, kind != :note, do: "runner-#{kind}")
+    end
+
+    manifest = %RepoManifest{version: 6, products: [web_app()]}
+    {:ok, pass} = UiSessions.start_link(manifest: manifest, workspace: context.root, evidence_directory: context.evidence, keep_evidence: keep)
+    transcript = Path.join(context.evidence, "cli-transcript.md")
+    for name <- ["cli-transcript.md", "refused.md"], do: File.write!(Path.join(context.evidence, name), "one")
+
+    assert UiSessions.keep_files(pass, [transcript, "https://ci/7", "unknown.png"]) == %{kept: [transcript], refused: []}
+    assert_received {:kept, [report: "cli-transcript.md"]}
+    assert UiSessions.keep_files(pass, ["cli-transcript.md"]) == %{kept: ["cli-transcript.md"], refused: []}
+    refute_received {:kept, _again}
+
+    File.write!(transcript, "one, two")
+    gone = Path.join(context.evidence, "gone.png")
+    verdict = %{"verdict" => "pass", "steps" => [%{"name" => "Open", "status" => "pass", "evidence" => [transcript, gone]}]}
+    assert %{"success" => true} = UiSessions.call_tool(pass, "qa_verdict", verdict)
+    assert_received {:kept, [report: "cli-transcript.md"]}
+    assert_received {:kept, [note: "gone.png, named as evidence, could not be kept: gone.png cannot be read: no such file or directory"]}
+    assert %{verdict: %{"steps" => [%{"evidence" => ["cli-transcript.md", "gone.png"]}]}} = UiSessions.pass_result(pass)
+
+    assert %{kept: [], refused: [{"refused.md", "the ticket could not keep it, as its note says"}]} = UiSessions.keep_files(pass, ["refused.md"])
+
+    # Every tool that writes or takes a file names the folder to the agent.
+    descriptions = inspect(UiSessions.tools(pass), limit: :infinity, printable_limit: :infinity)
+    refute descriptions =~ "{{evidence_folder}}"
+    assert descriptions =~ "Write a file in #{context.evidence}/"
+    assert descriptions =~ "URLs or #{context.evidence}/ paths."
+    GenServer.stop(pass)
+  end
+
+  test "a file the ticket has is named as the ticket names it, and not told as lost, once it is gone or when it was kept from $TMPDIR", context do
+    test = self()
+
+    keep = fn evidence ->
+      send(test, {:kept, Enum.map(evidence, &{&1.kind, &1.label})})
+      for %{kind: kind} <- evidence, kind != :note, do: "runner-#{kind}"
+    end
+
+    manifest = %RepoManifest{version: 6, products: [web_app()]}
+    {:ok, pass} = UiSessions.start_link(manifest: manifest, workspace: context.root, evidence_directory: context.evidence, keep_evidence: keep)
+    gone = Path.join(context.evidence, "notes.md")
+    temporary = Path.join(System.tmp_dir!(), "ui-sessions-kept-#{System.unique_integer([:positive])}.md")
+    label = Path.basename(temporary)
+
+    for path <- [gone, temporary] do
+      File.write!(path, "one")
+      assert %{"success" => true} = UiSessions.call_tool(pass, "ui_keep_file", %{"path" => path})
+      File.rm!(path)
+    end
+
+    assert_received {:kept, [report: "notes.md"]}
+    assert_received {:kept, [report: _temporary]}
+
+    verdict = %{"verdict" => "pass", "steps" => [%{"name" => "Open", "status" => "pass", "evidence" => [gone, temporary]}]}
+    assert %{"success" => true} = UiSessions.call_tool(pass, "qa_verdict", verdict)
+    refute_received {:kept, _told_as_lost}
+    assert %{verdict: %{"steps" => [%{"evidence" => ["notes.md", ^label]}]}} = UiSessions.pass_result(pass)
+    assert UiSessions.keep_files(pass, [gone, temporary, label, "other.md"]) == %{kept: [gone, temporary, label], refused: []}
+
+    # One whose file is there and cannot be read is not the one the ticket has.
+    File.mkdir_p!(gone)
+    assert %{kept: [], refused: [{"notes.md", _why}]} = UiSessions.keep_files(pass, [gone])
     GenServer.stop(pass)
   end
 

@@ -49,6 +49,9 @@ func cachedAdapterNamed(t *testing.T, f *fixture, adapter, capabilities string) 
 	if err := os.WriteFile(filepath.Join(folder, "bin", "adapter"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(folder, "bin", "end-app"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(folder, "capabilities.json"), []byte(capabilities), 0o644); err != nil {
 		t.Fatal(err)
 	}

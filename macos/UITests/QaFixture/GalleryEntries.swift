@@ -1,17 +1,11 @@
 import AppKit
 
-// The fixture as a component gallery, the contract a Symphony gallery keeps (SymphonyGallery's
-// GalleryLaunch): `--entries` prints the entries as JSON and exits; `--open <component> --variation
-// <state> --appearance light|dark` opens one entry, which the conformance pad names, in that appearance;
+// The fixture as a component gallery, the contract a Symphony gallery keeps (the protocol's `catalog`,
+// priv/ui_driver/protocol.schema.json): `--entries` prints the entries as JSON and exits; `--follow <file>` shows the
+// entry the file names, each time it changes, which the conformance pad names;
 // `--shot-list <file>` draws the entries the file lists with no window, each into its own folder's
 // <component>-<state>-<appearance>.png, answers a line of JSON for each, and exits.
 enum GalleryEntries {
-    struct Opened {
-        let component: String
-        let state: String
-        let appearance: NSAppearance?
-    }
-
     static let entries: [[String: Any]] = [
         ["id": "Button", "title": "Button", "kind": "component", "variations": ["default", "pressed"], "follow_width": false, "files": [String]()],
         ["id": "Field", "title": "Field", "kind": "component", "variations": ["empty", "filled"], "follow_width": true, "files": [String]()],
@@ -74,16 +68,46 @@ enum GalleryEntries {
         exit(1)
     }
 
-    // The entry the launch arguments open, or nil.
-    static func opened(_ arguments: [String] = CommandLine.arguments) -> Opened? {
-        func value(after flag: String) -> String? {
-            guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else { return nil }
-            return arguments[index + 1]
+    // MARK: - The entries opened in the app that runs
+
+    // What a request file asks for, {id, component, state, width, height, appearance}: the app has the system's
+    // appearance already, as whoever asks switches it first.
+    private struct Request: Decodable {
+        let id: Int
+        let component, state, appearance: String
+    }
+
+    private static var watched: DispatchSourceFileSystemObject?
+    private static var answered: Int?
+
+    // Shows each entry the file the launch arguments name (`--follow <file>`) asks for, with `show`, and answers in
+    // <file>.shown once the app is in the appearance it names.
+    static func follow(_ arguments: [String] = CommandLine.arguments, show: @escaping (_ entry: String) -> Void) {
+        guard let flag = arguments.firstIndex(of: "--follow"), arguments.indices.contains(flag + 1) else { return }
+        let file = URL(fileURLWithPath: arguments[flag + 1])
+        let folder = open(file.deletingLastPathComponent().path, O_EVTONLY)
+        guard folder >= 0 else { fail("--follow could not watch the folder of \(file.path)") }
+        let changes = DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: .write, queue: .main)
+        changes.setEventHandler { answerRequest(in: file, show: show) }
+        changes.resume()
+        watched = changes
+        answerRequest(in: file, show: show)
+    }
+
+    private static func answerRequest(in file: URL, show: @escaping (String) -> Void) {
+        guard let data = try? Data(contentsOf: file), let request = try? JSONDecoder().decode(Request.self, from: data), request.id != answered else { return }
+        var answer: [String: Any] = ["id": request.id, "shown": true]
+        if let entry = entries.first(where: { $0["id"] as? String == request.component }), (entry["variations"] as? [String] ?? []).contains(request.state) {
+            let asked: NSAppearance.Name = request.appearance == "dark" ? .darkAqua : .aqua
+            guard NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == asked else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { answerRequest(in: file, show: show) }
+                return
+            }
+            show("\(request.component) \(request.state)")
+        } else {
+            answer = ["id": request.id, "not_found": "no entry \(request.component) in \(request.state)"]
         }
-        guard let component = value(after: "--open") else { return nil }
-        return Opened(
-            component: component, state: value(after: "--variation") ?? "default",
-            appearance: value(after: "--appearance").flatMap { NSAppearance(named: $0 == "dark" ? .darkAqua : .aqua) }
-        )
+        answered = request.id
+        try? JSONSerialization.data(withJSONObject: answer).write(to: URL(fileURLWithPath: file.path + ".shown"), options: .atomic)
     }
 }

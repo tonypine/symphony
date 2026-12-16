@@ -93,6 +93,7 @@ defmodule SymphonyElixir.PhaseSteps.FailedCheckTest do
         workspace: "/tmp/workspace",
         base_branch: "main",
         manifest: @desktop_app,
+        host: :macos,
         changes: changes(),
         ci_failure: failure(checks),
         pr_url: @pr_url,
