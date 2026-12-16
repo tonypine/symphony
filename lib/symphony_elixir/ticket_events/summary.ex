@@ -309,7 +309,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
       failed_count(count(payload, :failed)),
       "#{count(payload, :passed) || 0} passed",
       skipped_count(count(payload, :skipped)),
-      coverage_gap(field(payload, :coverage_gap))
+      coverage_gap(field(payload, :coverage_gap)),
+      repeats(count(payload, :repeat), count(payload, :repeats_passed), count(payload, :failed_repeat))
     ]
 
     {"Tests ran: " <> Enum.join(present(counts), ", "), [duration(count(payload, :duration_ms))]}
@@ -817,6 +818,11 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   # A run whose coverage check of what changed failed with every test passed did not pass.
   defp coverage_gap([_ | _]), do: "coverage below 100%"
   defp coverage_gap(_none), do: nil
+
+  # What a call that repeated its files came to, after the counts of its last repeat.
+  defp repeats(nil, _passed, _failed), do: nil
+  defp repeats(repeat, _passed, failed) when is_integer(failed), do: "repeat #{failed} of #{repeat} failed"
+  defp repeats(repeat, passed, nil), do: "#{passed || 0} of #{repeat} repeats passed"
 
   defp formatted_count(formatted) when is_integer(formatted) and formatted > 0, do: plural(formatted, "file") <> " formatted"
   defp formatted_count(_formatted), do: nil

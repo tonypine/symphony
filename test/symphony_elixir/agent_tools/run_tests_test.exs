@@ -238,6 +238,122 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     end
   end
 
+  describe "repeat proves a flaky test fixed" do
+    # A runner whose runs end as `results` say, one each: `:passed`, `:failed` or what it returns. Past them it passes.
+    defp repeating(ctx, results) do
+      test = self()
+      {:ok, left} = Agent.start_link(fn -> results end)
+
+      runner = fn _command, _dir, _env, timeout_ms ->
+        send(test, {:repeat, timeout_ms})
+        left |> Agent.get_and_update(&{List.first(&1, :passed), Enum.drop(&1, 1)}) |> run_result()
+      end
+
+      session(ctx, test_command_runner: runner)
+    end
+
+    defp run_result(:passed), do: {:ok, {"Finished in 0.1 seconds\n3 tests, 0 failures\n", 0}}
+    defp run_result(:failed), do: {:ok, {@failing, 2}}
+    defp run_result(result), do: result
+
+    defp repeats_run(count \\ 0) do
+      receive do
+        {:repeat, _timeout_ms} -> repeats_run(count + 1)
+      after
+        0 -> count
+      end
+    end
+
+    defp recorded, do: for(%{payload: payload} <- RunStore.list_ticket_events(@issue_id, types: ["tests.ran"]), do: payload)
+
+    test "a file runs as many times as asked, also one that passed before, and is recorded once", ctx do
+      session = repeating(ctx, [])
+      assert {true, %{"failed" => 0} = once} = call(%{"files" => ["test/a_test.exs"]}, session)
+      refute Map.has_key?(once, "repeat")
+      assert repeats_run() == 1
+
+      assert {true, %{"repeat" => 5, "repeats_passed" => 5, "passed" => 3, "duration_ms" => 500} = result} = call(%{"files" => ["test/a_test.exs"], "repeat" => 5}, session)
+      refute Map.has_key?(result, "failed_repeat")
+      refute Map.has_key?(result, "repeats_message")
+      assert repeats_run() == 5
+      assert [_once, %{repeat: 5, repeats_passed: 5, files: ["test/a_test.exs"], failed_files: [], duration_ms: 500}] = recorded()
+
+      # As many again prove nothing more; more of them do.
+      assert {true, %{"ran" => [], "passed_before" => ["test/a_test.exs"]}} = call(%{"files" => ["test/a_test.exs"], "repeat" => 5}, session)
+      assert repeats_run() == 0
+      assert {true, %{"repeats_passed" => 6}} = call(%{"files" => ["test/a_test.exs"], "repeat" => 6}, session)
+    end
+
+    test "it stops at the first repeat that fails and names it; the failure holds the code step and may be repeated 3 more times", ctx do
+      session = repeating(ctx, [:passed, :passed, :failed])
+
+      assert {true, %{"repeat" => 10, "repeats_passed" => 2, "failed_repeat" => 3, "failed" => 1, "failures" => [%{"location" => "test/a_test.exs:4"}]}} =
+               call(%{"files" => ["test/a_test.exs"], "repeat" => 10}, session)
+
+      assert repeats_run() == 3
+      assert [%{repeat: 10, repeats_passed: 2, failed_repeat: 3, failed_files: ["test/a_test.exs"]}] = recorded()
+      assert {:refused, message} = RunTests.handoff_refusal(Map.new(session), %{issue_id: @issue_id, repo_key: @repo_key})
+      assert message =~ "test/a_test.exs"
+
+      failing = repeating(ctx, List.duplicate(:failed, 4))
+      for _rerun <- 1..3, do: assert({true, %{"failed_repeat" => 1}} = call(%{"files" => ["test/a_test.exs"], "repeat" => 10}, failing))
+      assert {false, %{"error" => %{"reason" => "reruns_spent"}}} = call(%{"files" => ["test/a_test.exs"], "repeat" => 10}, failing)
+    end
+
+    test "a failure the runner's own second try got past fails the repeat", ctx do
+      session = repeating(ctx, [:passed, {:ok, {@failing, 0}}])
+      assert {true, %{"failed_repeat" => 2}} = call(%{"files" => ["test/a_test.exs"], "repeat" => 3}, session)
+    end
+
+    test "a repeat that crashes with no result fails, with the counts of the one before", ctx do
+      session = repeating(ctx, [:passed, {:ok, {"** (EXIT) killed\n", 1}}])
+
+      assert {true, %{"failed_repeat" => 2, "repeats_passed" => 1, "passed" => 3, "errors" => [%{"lines" => ["** (EXIT) killed"]}]}} =
+               call(%{"files" => ["test/a_test.exs"], "repeat" => 3}, session)
+
+      assert [%{failed_repeat: 2, failed_files: ["test/a_test.exs"], passed: 3, failed: 0}] = recorded()
+    end
+
+    test "a repeat that runs out of time ends the call as no failure, and says how far it came", ctx do
+      session = repeating(ctx, [:passed, {:timeout, ""}])
+      assert {true, %{"repeats_passed" => 1, "repeats_message" => message} = result} = call(%{"files" => ["test/a_test.exs"], "repeat" => 3}, session)
+      assert message =~ "Repeat 2 of 3 reached no result"
+      refute Map.has_key?(result, "failed_repeat")
+      assert [%{repeat: 3, repeats_passed: 1, failed_files: []}] = recorded()
+      # It proved less than was asked: it may run again.
+      assert {true, %{"repeats_passed" => 3}} = call(%{"files" => ["test/a_test.exs"], "repeat" => 3}, session)
+
+      assert {true, %{"recorded" => nil, "repeats_passed" => 0}} = call(%{"files" => ["test/b_test.exs"], "repeat" => 3}, repeating(ctx, [{:timeout, ""}]))
+    end
+
+    test "all repeats share the time of one call", ctx do
+      assert {true, _result} = call(%{"files" => ["test/a_test.exs"], "repeat" => 2}, repeating(ctx, []))
+      assert_received {:repeat, first}
+      assert_received {:repeat, second}
+      assert second <= first and first <= SymphonyElixir.TestRunner.timeout_ms()
+    end
+
+    test "a coverage gap is the same in every repeat and stops none; it is still told", ctx do
+      covered = @exunit |> Map.put("run", "mix cover.changed {files}") |> Map.put("coverage", true)
+      manifest = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux, tests: [covered]}]}
+      gap = {:ok, {"3 tests, 0 failures\ncover.changed: App 50.00%\n", 1}}
+      session = ctx |> repeating([gap, gap]) |> Keyword.put(:manifest, manifest)
+      assert {true, %{"repeats_passed" => 2, "errors" => [_gap]}} = call(%{"files" => ["test/a_test.exs"], "repeat" => 2}, session)
+      assert [%{repeats_passed: 2, coverage_gap: [_ | _]}] = recorded()
+    end
+
+    test "it is a whole number from 2 to 50", ctx do
+      for repeat <- [0, 1, 51, "5", 2.5] do
+        assert {false, %{"error" => %{"reason" => "invalid_repeat", "message" => message}}} = call(%{"files" => ["test/a_test.exs"], "repeat" => repeat}, repeating(ctx, []))
+        assert message == "`repeat` must be a whole number from 2 to 50."
+      end
+
+      assert {false, %{"error" => %{"reason" => "invalid_files"}}} = call(%{"files" => ["lib/app.ex"], "repeat" => 2}, repeating(ctx, []))
+      assert repeats_run() == 0
+      assert %{"minimum" => 2, "maximum" => 50} = RunTests.tool_spec()["inputSchema"]["properties"]["repeat"]
+    end
+  end
+
   test "a runner that reaches no results is reported with its lines and recorded nowhere", ctx do
     Process.put(:test_output, "== Compilation error in file lib/app.ex ==\n** (CompileError) lib/app.ex:3: undefined function x/0\n")
 
