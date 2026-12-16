@@ -407,6 +407,12 @@ defmodule SymphonyElixir.Conductor.Facts do
         # a page from a plan written before it, free text, is given as the data it reads as.
         setting: QaPages.started(Map.get(check, :setting)),
         walked_on: Map.get(check, :walked_on),
+        # How it is walked: `needs` is the app state it needs, `state` above where the check stands.
+        needs: Map.get(check, :needs),
+        action: Map.get(check, :action),
+        expect: Map.get(check, :expect),
+        size: Map.get(check, :size),
+        story: Map.get(check, :story),
         part: Map.get(check, :part),
         platform: Map.get(check, :platform),
         state: Atom.to_string(check.state),
@@ -751,11 +757,19 @@ defmodule SymphonyElixir.Conductor.Facts do
     refused = Enum.find(events, &(&1.type == "plan.publish_refused" and payload(&1, :draft_id) == id))
 
     drop_nil(%{
-      last_draft: Map.take(draft, [:shape, :layers, :summary, :text, :checks, :size, :sub_tickets, :answers]),
+      last_draft: draft |> Map.take([:shape, :layers, :summary, :text, :checks, :size, :sub_tickets, :answers]) |> Map.replace_lazy(:checks, &draft_checks/1),
       last_trace: trace && Map.take(trace.payload, [:segments, :gaps]),
       open_gaps: PlanTrace.open_majors(events),
       publish_refused: refused && payload(refused, :reason)
     })
+  end
+
+  # A draft's checks in the words an answer gives them in: the app state a check needs is its `needs`.
+  defp draft_checks(checks) do
+    for check <- checks do
+      {needs, check} = Map.pop(check, :state)
+      put_present(check, :needs, needs)
+    end
   end
 
   # The parts of the parent's traced plan this ticket owns, with the segments beside them.

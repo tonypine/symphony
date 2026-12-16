@@ -291,7 +291,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
           "kind" => "evidence",
           "statement" => "The list shows the filtered tickets.",
           "type" => "qa_step",
-          "state" => "3 tickets, 1 Done",
+          "needs" => "3 tickets, 1 Done",
           "action" => "Pick Done in the filter, then reload",
           "expect" => "1 ticket",
           "size" => "wide",
@@ -392,7 +392,7 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       for {attrs, field, max} <- [
             {%{"text" => long}, "plan.text", 12_000},
             {%{"checks" => [%{check | "statement" => over.(600)}]}, "plan.checks[1].statement", 600},
-            {%{"checks" => [Map.put(check, "state", over.(400))]}, "plan.checks[1].state", 400},
+            {%{"checks" => [Map.put(check, "needs", over.(400))]}, "plan.checks[1].needs", 400},
             {%{"checks" => [%{check | "type" => "removed"} |> Map.put("search", over.(200))]}, "plan.checks[1].search", 200},
             {%{"shape" => "split", "sub_tickets" => [%{sub | "ask" => over.(20_000)}]}, "plan.sub_tickets[1].ask", 20_000},
             {%{"shape" => "split", "sub_tickets" => [Map.put(sub, "key", over.(20))]}, "plan.sub_tickets[1].key", 20}
@@ -885,6 +885,17 @@ defmodule SymphonyElixir.Conductor.AnswerTest do
       assert log =~ "`prove[3]` was dropped"
       assert log =~ "`prove[4]` was dropped"
     end
+  end
+
+  test "a check that stands, named by its id, may leave out how it is proved: the plan carries it" do
+    walked = %{"id" => "c1", "kind" => "outcome", "statement" => "Seen.", "type" => "qa_step"}
+    gone = %{"id" => "c2", "kind" => "evidence", "statement" => "Gone.", "type" => "removed", "search" => nil, "path" => "lib"}
+    # `state` copied from the facts is where the check stands, never the app state it needs.
+    walked = Map.put(walked, "state", "open")
+    plan = %{"shape" => "single", "summary" => "s", "text" => "t", "checks" => [walked, gone], "size" => %{"tokens" => 1, "runs" => 1}}
+
+    assert {:ok, %{plan: %{checks: [%{id: "c1"} = read, %{id: "c2", path: "lib"} = removed]}}} = Answer.parse(json(%{"plan" => plan}), plan: true, sub_tickets: :kept)
+    refute Map.has_key?(read, :action) or Map.has_key?(read, :state) or Map.has_key?(removed, :search)
   end
 
   describe "a QA check's setting and walked-on state (TP-1673)" do

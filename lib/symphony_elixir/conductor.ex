@@ -1514,6 +1514,8 @@ defmodule SymphonyElixir.Conductor do
   defp second_answer({:ok, answer, more}, _refused, tokens), do: {:ok, answer, tokens + more}
   # The second try failed: an answer refused only for a waiver is carried out without it (`waive/4`).
   defp second_answer({:error, _reason, more}, {:error, {:waiver_refused, _why, first}, tokens}, _tokens), do: {:ok, first, tokens + more}
+  # Refused again, the turn ends on why the second answer was refused, the one it can still act on.
+  defp second_answer({:error, refusal, more}, _refused, tokens) when elem(refusal, 0) in @given_back, do: {:error, refusal, tokens + more}
   defp second_answer({:error, _reason, more}, {:error, reason, tokens}, _tokens), do: {:error, reason, tokens + more}
 
   # An answer that waives an open outcome of the plan it does not write again, with no pick of the

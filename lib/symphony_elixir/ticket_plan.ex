@@ -29,8 +29,10 @@ defmodule SymphonyElixir.TicketPlan do
   alias SymphonyElixir.TicketPlan.Opening
 
   @machine_fields [:signal, :signal_details]
-  # Where a `qa` check is walked and the state it is walked on, kept across versions (`placed/2`).
+  # Where a `qa` check is walked and the state it is walked on.
   @placed_fields [:setting, :walked_on]
+  # What a check kept by its id keeps across versions, its statement reworded or not (`carried/2`).
+  @surrounding_fields @placed_fields ++ [:state, :size, :story]
   # What a version keeps of the one before it when it leaves them out: the parts of the map it
   # touches and the limits it states.
   @kept_fields [:parts, :limits]
@@ -97,9 +99,13 @@ defmodule SymphonyElixir.TicketPlan do
   It names the checks: a check that comes with the id a check of an earlier version had keeps it,
   and with it what was recorded for that check; any other (no id, or one no version used) gets a
   new id that no version of the ticket ever used (`c1`, `c2`, and on from the highest ever used).
-  A `qa` check that keeps an id and leaves out its `setting` or `walked_on` keeps the ones the
-  newest version holding that id recorded, so a later turn that writes the checks again never
-  drops them. Neither is required: a plan written before them stays valid. A kept setting whose
+  A check that keeps an id and its type keeps what it leaves out of what the newest version holding
+  that id recorded, so a later turn that writes the checks again never drops it: where it is walked
+  (`setting`, `walked_on`), the app `state` it needs, its `size` and `story`, the client it drives
+  (`part` with its `platform`) and, while its `statement` is the same, what proves it (`action`,
+  `expect`, and `search` with its `path`: a check that gives another `search` gives its `path` too). A
+  check reworded says what proves it again. Neither `setting` nor `walked_on` is
+  required: a plan written before them stays valid. A kept setting whose
   `page` is free text, from a plan written before the start place was data, is carried as the data
   it reads as (`SymphonyElixir.QaPages.started/1`).
 
@@ -194,7 +200,7 @@ defmodule SymphonyElixir.TicketPlan do
   # ones the earlier versions leave it.
   defp versioned(plan, earlier, ids_kept?) do
     plan = plan |> Map.drop([:version, "version"]) |> Map.put(:version, length(earlier) + 1) |> kept(List.last(earlier))
-    if ids_kept?, do: plan, else: plan |> identified(earlier) |> placed(earlier)
+    if ids_kept?, do: plan, else: plan |> identified(earlier) |> carried(earlier)
   end
 
   # The parts and limits of the version before, for a version that leaves them out.
@@ -298,25 +304,48 @@ defmodule SymphonyElixir.TicketPlan do
     checks
   end
 
-  # A `qa` check that keeps the id of a stored one and leaves out where it is walked (`setting`) or
-  # the state it is walked on (`walked_on`) keeps the stored ones: a later turn never drops them.
-  defp placed(plan, earlier) do
+  # A check that keeps the id and the type of a stored one keeps what it leaves out of it: a later
+  # turn never drops it. What proves a check is carried only while its statement is the same.
+  defp carried(plan, earlier) do
     key = if is_map_key(plan, "checks"), do: "checks", else: :checks
     stored = for %{checks: checks} <- earlier, %{} = check <- checks, into: %{}, do: {check_id(check), check}
 
     case Map.get(plan, key) do
-      checks when is_list(checks) -> Map.put(plan, key, Enum.map(checks, &place(&1, stored)))
+      checks when is_list(checks) -> Map.put(plan, key, Enum.map(checks, &carry(&1, stored)))
       _not_a_list -> plan
     end
   end
 
-  defp place(check, stored) do
-    with %{} <- check, true <- CheckType.placed?(check), %{} = before <- Map.get(stored, check_id(check)) do
-      Enum.reduce(@placed_fields, check, &keep_stored(&2, before, &1))
+  defp carry(check, stored) do
+    with %{} <- check, %{} = before <- Map.get(stored, check_id(check)), true <- same_type?(check, before) do
+      Enum.reduce(carried_fields(check, before), check, &keep_stored(&2, before, &1))
     else
-      _new_or_other_kind -> check
+      _new_or_other_type -> check
     end
   end
+
+  defp carried_fields(check, before) do
+    @surrounding_fields ++
+      if(CheckType.of(check) == CheckType.of(before), do: driven_fields(check, before) ++ proving_fields(check, before), else: [])
+  end
+
+  # A client given anew takes no stored platform.
+  defp driven_fields(check, before), do: if(field(check, :part) in [nil, field(before, :part)], do: [:part, :platform], else: [])
+
+  # A text given anew is never searched under the stored path.
+  defp proving_fields(check, before) do
+    searched = if field(check, :search) in [nil, field(before, :search)], do: [:search, :path], else: []
+    if same_statement?(check, before), do: [:action, :expect | searched], else: []
+  end
+
+  # The type of a check written before types is the one it reads as. A `qa_step` and a
+  # `design_match` are both looked at on a screen, so one rewritten as the other keeps where.
+  defp same_type?(check, before) do
+    types = [CheckType.of(check), CheckType.of(before)]
+    Enum.uniq(types) == [hd(types)] or Enum.sort(types) == ["design_match", "qa_step"]
+  end
+
+  defp same_statement?(check, before), do: String.trim(to_string(field(check, :statement))) == String.trim(to_string(field(before, :statement)))
 
   defp keep_stored(check, before, name) do
     if is_nil(field(check, name)) and not is_nil(field(before, name)),

@@ -722,13 +722,16 @@ defmodule SymphonyElixir.Conductor.FactsTest do
                  state: "proved",
                  proved_by: %{by: "test", test: "login_test › signs in", event_id: proof.id}
                },
-               # A turn that writes the checks again sees where the QA check is walked and on what state.
+               # A turn that writes the checks again sees how the QA check is walked, where and on what state.
                %{
                  id: "c2",
                  kind: "qa",
                  type: "qa_step",
                  statement: "The login works.",
                  state: "open",
+                 needs: "Signed out",
+                 action: "Click Login",
+                 expect: "The home screen",
                  setting: %{source: "live", page: "Login", window: %{width: 1440, height: 900}, appearance: "dark"},
                  walked_on: [%{path: "priv/qa_seed/symphony/seed.json", holds: "present"}]
                },
