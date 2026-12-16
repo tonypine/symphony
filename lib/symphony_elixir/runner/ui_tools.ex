@@ -2573,7 +2573,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     do:
       spec(
         "ui_appearance",
-        "Switch the system under the app to light or dark (the desktop's setting, the browser's colour scheme, the device's night mode). The app goes on running where it is, and the answer comes once it has drawn the new appearance; an app that does not follow the switch fails by name. On a browser, reduced_motion asks for reduced motion (true) or none (false), as the system setting does.",
+        "Switch the system under the app to light or dark (the desktop's setting, the browser's colour scheme, the device's night mode). The app goes on running where it is, and the answer comes once it has drawn the new appearance; an app that does not follow the switch fails by name. A menu that is open keeps its old colours: close it and open it again after the switch. On a browser, reduced_motion asks for reduced motion (true) or none (false), as the system setting does.",
         %{"mode" => %{"type" => "string", "enum" => ["light", "dark"]}, "reduced_motion" => %{"type" => "boolean"}},
         ["mode"]
       )
