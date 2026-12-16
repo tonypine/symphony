@@ -146,6 +146,10 @@ that still sets the key loads with a deprecation warning. Instruction files stil
 | `status_map` | — | Canonical Symphony issue state machine and what each state means for the agent. |
 | `ticket_types` | `issue` | Per-type steps for a ticket labelled type:bug or type:feature, with a readiness check that sends a bug or feature missing a required section back to Backlog; renders nothing for an untyped ticket. |
 
+Some partials name the list `What gets an automated test, and how`. It is no partial and needs no render
+tag: it is `priv/playbook/what_gets_tested.md`, which Symphony puts in the managed context at the top of
+every coding run's prompt, for every repo, and in the Conductor's and the code reviewer's prompts.
+
 `escape_hatches`, `completion_bar` and `default_posture` ask for the
 review brief at their handoffs, so render `review_brief` in any workflow that renders
 them; `{% render "playbook" %}` already does. The brief is the one comment written for

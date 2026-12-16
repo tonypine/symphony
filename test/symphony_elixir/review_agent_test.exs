@@ -2,7 +2,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Codex.DynamicTool
-  alias SymphonyElixir.{Conductor, ReviewAgent, TicketEvents}
+  alias SymphonyElixir.{Conductor, Playbook, ReviewAgent, TicketEvents}
   alias SymphonyElixir.ReviewAgent.Context
   alias SymphonyElixir.TestSupport.ReviewTrace
   alias SymphonyElixir.TestSupport.Snapshot
@@ -733,7 +733,7 @@ defmodule SymphonyElixir.ReviewAgentTest do
 
       assert_receive {:review_agent_sequence_call, 1, prompt, _opts}
       assert prompt =~ "Correctness: bugs in the changed code"
-      assert prompt =~ "Tests: each new branch, error path and edge case the diff adds has a test"
+      assert length(String.split(prompt, Playbook.what_gets_tested())) == 2
       assert prompt =~ "The path: trace the path the change lives on: what feeds it, and what it feeds"
       assert prompt =~ "Request changes for each gap the diff and its tests leave uncovered"
       assert prompt =~ "Error handling:"
