@@ -23,16 +23,8 @@
             "{appearance}"
           ],
           "draw_arguments": [
-            "--shot",
-            "{component}",
-            "--variation",
-            "{state}",
-            "--width",
-            "{width}",
-            "--appearance",
-            "{appearance}",
-            "--out",
-            "{out}"
+            "--shot-list",
+            "{list}"
           ]
         },
         "update": {

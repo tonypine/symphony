@@ -100,8 +100,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   # An install copies and registers an app (and may start a feed); a followed relaunch waits for
   # the app's updater, up to its wait_seconds.
   @install_timeout_ms 180_000
-  # A gallery draw has the adapter's 120 s, and a little more for its answer to come back.
+  # A gallery draw has the adapter's 120 s and 1 s per entry, and a little more for its answer to come back.
   @catalog_draw_timeout_ms 125_000
+  @catalog_draw_entry_timeout_ms 1_000
   @catalog_argument %{"type" => "string", "description" => "The catalog to use, by its part id, when the app is shown by several (the pass names them)."}
   # A file ui_upload hands the app: its most bytes, how many files one upload gives,
   # and the name it takes on the device (protocol.schema.json, file_name).
@@ -257,6 +258,17 @@ defmodule SymphonyElixir.Runner.UiTools do
   @spec start_app(map(), t()) :: {tool_result(), t()}
   def start_app(arguments, state) do
     {body, state} = run_guarded(:start_app, arguments, state)
+    {tool_result(body), state}
+  end
+
+  @doc """
+  Symphony's own draw of catalog entries, all in one run of the gallery: `width` (px) and `entries`, each
+  its `component`, `state` and `appearance`. Answers `drawn`, one per entry in their order: its
+  `pictures`, or the `error` (`code`, `detail`) that kept it alone from being drawn.
+  """
+  @spec draw_entries(map(), t()) :: {tool_result(), t()}
+  def draw_entries(arguments, state) do
+    {body, state} = run_guarded(:draw_entries, arguments, state)
     {tool_result(body), state}
   end
 
@@ -450,6 +462,13 @@ defmodule SymphonyElixir.Runner.UiTools do
     case state.sessions[state.primary] do
       nil -> no_session(state)
       primary -> draw_entry(state, primary, arguments)
+    end
+  end
+
+  defp run(:draw_entries, arguments, state) do
+    case state.sessions[state.primary] do
+      nil -> no_session(state)
+      primary -> on_catalog(state, primary, {"ui_catalog_draw", nil}, "catalog_draw", arguments)
     end
   end
 
@@ -1202,10 +1221,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp put_present(map, key, value), do: Map.put(map, key, value)
 
   # The catalog a product draws itself, when its catalog names no other product.
-  defp catalog_request(entry, state, method, params), do: state |> request(entry, method, params, catalog_timeout(method)) |> keep_pictures(entry)
+  defp catalog_request(entry, state, method, params), do: state |> request(entry, method, params, catalog_timeout(method, params)) |> keep_pictures(entry)
 
-  defp catalog_timeout("catalog_draw"), do: @catalog_draw_timeout_ms
-  defp catalog_timeout(_method), do: nil
+  defp catalog_timeout("catalog_draw", %{"entries" => entries}), do: @catalog_draw_timeout_ms + @catalog_draw_entry_timeout_ms * length(entries)
+  defp catalog_timeout(_method, _params), do: nil
 
   defp own_catalog(%{catalogs: catalogs, name: name}), do: Enum.find(catalogs, &(&1.product in [nil, name]))
 
@@ -1281,8 +1300,9 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     case {choose_catalog(product, arguments["catalog"]), width, unnamed_appearance(arguments)} do
       {{:ok, _catalog}, {:ok, width}, nil} ->
-        params = arguments |> Map.delete("catalog") |> Map.put("width", width)
-        on_catalog(state, primary, {"ui_catalog_draw", arguments["catalog"]}, "catalog_draw", params)
+        params = %{"width" => width, "entries" => [Map.take(arguments, ~w(component state appearance))]}
+        {body, state} = on_catalog(state, primary, {"ui_catalog_draw", arguments["catalog"]}, "catalog_draw", params)
+        {only_entry_drawn(body), state}
 
       {{:ok, _catalog}, width, appearance} ->
         problems = for({:error, problem} <- [width], do: problem) ++ List.wrap(appearance)
@@ -1292,6 +1312,10 @@ defmodule SymphonyElixir.Runner.UiTools do
         catalog_not_chosen(state, primary, "ui_catalog_draw", not_chosen)
     end
   end
+
+  defp only_entry_drawn({:ok, %{"drawn" => [%{"error" => %{"code" => code, "detail" => detail}}]}}), do: {:error, code, detail}
+  defp only_entry_drawn({:ok, %{"drawn" => [drawn]}}), do: {:ok, drawn}
+  defp only_entry_drawn(not_drawn), do: not_drawn
 
   defp unnamed_appearance(%{"appearance" => appearance}) when appearance in @appearances, do: nil
   defp unnamed_appearance(%{"appearance" => other}), do: "`appearance` is #{Jason.encode!(other)}, not `light` or `dark`."
@@ -1384,7 +1408,11 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp keep_report({{:ok, %{"report" => report}} = body, state}, entry), do: {body, keep_file(state, entry, :report, report)}
   defp keep_report(answer, _entry), do: answer
 
-  defp keep_pictures({{:ok, %{"pictures" => pictures}} = body, state}, entry), do: {body, Enum.reduce(pictures, state, &keep_file(&2, entry, :picture, &1))}
+  defp keep_pictures({{:ok, %{"drawn" => drawn}} = body, state}, entry) do
+    pictures = Enum.flat_map(drawn, &Map.get(&1, "pictures", []))
+    {body, Enum.reduce(pictures, state, &keep_file(&2, entry, :picture, &1))}
+  end
+
   defp keep_pictures(answer, _entry), do: answer
 
   # A file the adapter wrote, by its path relative to the evidence directory: one the adapter wrote

@@ -892,45 +892,73 @@ test("a catalog entry relaunches the app with the catalog's arguments filled; ca
   assert.deepEqual(world.ran.at(-1), ["/Applications/QaFixture.app/Contents/MacOS/QaFixture", "--entries"]);
 });
 
-test("a gallery whose arguments take no appearance or width is refused, never left to pick its own", async () => {
+test("a gallery whose arguments take no appearance, or no list to draw, is refused", async () => {
   const { driver } = await fixture();
   await driver.start({ target: { ...target, catalog: { kind: "gallery", launch_arguments: ["--open", "{component}"], draw_arguments: ["--shot", "{component}"] } } });
   const entry = { component: "Button", state: "pressed", appearance: "dark" };
   await assert.rejects(driver.open(entry), (error) => error.code === "invalid_params" && /launch_args hold no \{appearance\}/.test(error.message));
-  await assert.rejects(driver.catalog_draw({ ...entry, width: 800 }), (error) => error.code === "invalid_params" && /draw_args hold no \{width\} or \{appearance\}/.test(error.message));
+  await assert.rejects(driver.catalog_draw({ width: 800, entries: [entry] }), (error) => error.code === "invalid_params" && /draw_args hold no \{list\}/.test(error.message));
 });
 
-test("catalog_draw runs the gallery with the draw arguments into a new folder and answers its pictures", async () => {
-  const { driver, world, evidenceDirectory } = await fixture();
-  const catalog = { kind: "gallery", launch_arguments: ["--open", "{component}"], draw_arguments: ["--shot", "{component}", "--variation", "{state}", "--width", "{width}", "--appearance", "{appearance}", "--out", "{out}"] };
-  await driver.start({ target: { ...target, catalog } });
-  world.toolAnswers = {
-    "/Applications/QaFixture.app/Contents/MacOS/QaFixture": async (args) => {
-      const out = args[args.indexOf("--out") + 1];
-      await writeFile(join(out, "Button-pressed-light.png"), "png");
-      return "";
+// A driver whose gallery (the app's own program) draws a list as `gallery(listed)` answers: the
+// output it leaves, or an error to throw.
+async function drawingFixture(gallery) {
+  const made = await fixture();
+  const catalog = { kind: "gallery", launch_arguments: ["--open", "{component}"], draw_arguments: ["--shot-list", "{list}"] };
+  await made.driver.start({ target: { ...target, catalog } });
+  made.world.toolAnswers = {
+    "/Applications/QaFixture.app/Contents/MacOS/QaFixture": async ([flag, list]) => {
+      assert.equal(flag, "--shot-list");
+      return gallery(JSON.parse(await readFile(list, "utf8")));
     },
   };
+  return made;
+}
 
-  const { pictures } = await driver.catalog_draw({ component: "Button", state: "pressed", width: 800, appearance: "dark" });
-  assert.equal(pictures.length, 1);
-  assert.equal(await readFile(join(evidenceDirectory, pictures[0]), "utf8"), "png");
-  const ran = world.ran.at(-1);
-  assert.deepEqual(ran.slice(1, 9), ["--shot", "Button", "--variation", "pressed", "--width", "800", "--appearance", "dark"]);
+async function drawListed({ component, state, out }) {
+  const path = join(out, `${component}-${state}.png`);
+  await mkdir(out, { recursive: true });
+  await writeFile(path, state);
+  return JSON.stringify({ pictures: [path] });
+}
 
-  world.toolAnswers = {};
-  await assert.rejects(driver.catalog_draw({ component: "Nope", state: "x", width: 800, appearance: "dark" }), (error) => error.code === "not_found");
+const listedEntries = ["pressed", "nope", "idle"].map((state) => ({ component: "Button", state, appearance: "dark" }));
 
-  // A gallery exits non-zero on an entry it does not have, as the QA fixture's did on ci-macos.
-  const listedOnlyButton = JSON.stringify({ entries: [{ id: "Button", variations: ["pressed"] }] });
-  world.toolAnswers = {
-    "/Applications/QaFixture.app/Contents/MacOS/QaFixture": async (args) => {
-      if (args[0] === "--entries") return listedOnlyButton;
-      throw Object.assign(new Error("exit 1"), { stderr: "no such component" });
-    },
+test("catalog_draw draws a list in one run of the gallery: an entry it cannot draw answers its own error, and the others their pictures", async () => {
+  let runs = 0;
+  const asked = [...listedEntries, { component: "Field", state: "broken", appearance: "light" }, { component: "Field", state: "blank", appearance: "light" }];
+  const { driver, evidenceDirectory } = await drawingFixture(async (listed) => {
+    runs += 1;
+    assert.deepEqual(listed.map(({ out, ...picture }) => picture), asked.map((entry) => ({ ...entry, width: 800 })));
+    const answers = { nope: { not_found: "no variation named nope" }, broken: { error: "past the limit" }, blank: { pictures: [] } };
+    const lines = await Promise.all(listed.map((picture) => (answers[picture.state] ? JSON.stringify(answers[picture.state]) : drawListed(picture))));
+    return `${lines.join("\n")}\n`;
+  });
+
+  const { drawn } = await driver.catalog_draw({ width: 800, entries: asked });
+  assert.equal(runs, 1);
+  assert.equal(await readFile(join(evidenceDirectory, drawn[0].pictures[0]), "utf8"), "pressed");
+  assert.equal(await readFile(join(evidenceDirectory, drawn[2].pictures[0]), "utf8"), "idle");
+  assert.deepEqual(drawn[1], { error: { code: "not_found", detail: "no variation named nope" } });
+  assert.deepEqual(drawn[3], { error: { code: "adapter_fault", detail: "past the limit" } });
+  assert.deepEqual(drawn[4], { error: { code: "adapter_fault", detail: "the gallery drew no picture of it" } });
+});
+
+test("a gallery that ends before it drew its whole list names the entry it was on, and why", async () => {
+  const draw = async (gallery) => {
+    const { driver } = await drawingFixture(gallery);
+    return driver.catalog_draw({ width: 800, entries: listedEntries }).then(() => assert.fail("it was drawn"), (error) => `${error.code}: ${error.message}`);
   };
-  await assert.rejects(driver.catalog_draw({ component: "Nope", state: "x", width: 800, appearance: "dark" }), (error) => error.code === "not_found");
-  await assert.rejects(driver.catalog_draw({ component: "Button", state: "pressed" }), (error) => error.code === "adapter_fault", "a listed entry it fails to draw is the gallery's fault");
+  const ends = (ended) => async ([first]) => {
+    throw Object.assign(new Error("Command failed"), { stdout: `${await drawListed(first)}\n{"pict`, stderr: "Fatal error: Index out of range\n", ...ended });
+  };
+  const on = "after 1 of 3 entries, on Button/nope in dark";
+
+  assert.equal(await draw(ends({ signal: "SIGTRAP" })), `adapter_fault: the gallery ended early (SIGTRAP) ${on}: Fatal error: Index out of range`);
+  assert.equal(await draw(ends({ code: 2 })), `adapter_fault: the gallery ended early (exit 2) ${on}: Fatal error: Index out of range`);
+  assert.equal(await draw(ends({ killed: true, signal: "SIGTERM" })), `adapter_fault: the gallery did not finish within 123 s ${on}: Fatal error: Index out of range`);
+  assert.equal(await draw(async ([first]) => `${await drawListed(first)}\n`), `adapter_fault: the gallery ended ${on}: it exited with no error`);
+  assert.match(await draw(async () => "a\nb\nc\n"), /the gallery's answer for an entry is not JSON: a/);
 });
 
 test("a target without a catalog has none to list or open", async () => {

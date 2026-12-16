@@ -28,7 +28,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   workspace; a second pass of `ui_*` sessions (`open_base`) starts the base's product there, so its
   own build is made as the change's is. The change's app is stopped before: the two passes are two
   holders of one desktop, and the base's would wait for it. Every catalog entry and state is drawn on both at the QA
-  target's width and appearance, without keeping a picture as evidence; the pairs are compared by
+  target's width and appearance, each side's in one run of its gallery (`UiSessions.draw_entries/2`),
+  without keeping a picture as evidence; an entry that is not drawn fails the comparison, named with its reason; the pairs are compared by
   bytes, then by pixels (`SymphonyElixir.Png`), and the change's pictures that
   changed or are new are copied into `qa-evidence/` for the design check.
 
@@ -289,30 +290,42 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp drawable(nil), do: gallery_failed("no check of the plan names a window size and the app declares no `minimum`, so there is no width to draw its entries at")
   defp drawable(_width), do: :ok
 
-  # Every entry and state drawn in each appearance, by a file name that pairs the change's picture
-  # with its base's: `<component>-<state>-<n>.png`, `n` counting the pictures one draw made, with
-  # the appearance before `n` when there are several.
+  # Every entry and state drawn in each appearance, all in one run of the gallery, by a file name that
+  # pairs the change's picture with its base's: `<component>-<state>-<n>.png`, `n` counting the
+  # pictures of one entry, with the appearance before `n` when there are several. An entry that was not
+  # drawn fails the comparison, every one named with its own reason.
+  defp draw_all(_sessions, [], _width, _appearances), do: {:ok, %{}}
+
   defp draw_all(sessions, entries, width, appearances) do
     directory = UiSessions.evidence_directory(sessions)
-    draws = for entry <- entries, entry_state <- entry.states, appearance <- appearances, do: {entry.component, entry_state, appearance}
 
-    Enum.reduce_while(draws, {:ok, %{}}, fn {component, entry_state, appearance}, {:ok, drawn} ->
-      named = if length(appearances) > 1, do: {component, "#{entry_state}-#{appearance}"}, else: {component, entry_state}
-
-      case draw(sessions, {component, entry_state}, width, appearance) do
-        {:ok, pictures} -> {:cont, {:ok, Map.merge(drawn, named_pictures(directory, named, pictures))}}
-        {:error, _error} = error -> {:halt, error}
+    asked =
+      for entry <- entries, entry_state <- entry.states, appearance <- appearances do
+        %{"component" => entry.component, "state" => entry_state, "appearance" => appearance}
       end
-    end)
-  end
 
-  defp draw(sessions, {component, entry_state}, width, appearance) do
-    arguments = %{"component" => component, "state" => entry_state, "width" => width, "appearance" => appearance}
+    with {:ok, %{"drawn" => drawn}} <- answer(UiSessions.draw_entries(sessions, %{"width" => width, "entries" => asked})),
+         answered = Enum.zip(asked, drawn),
+         :ok <- all_drawn(answered) do
+      named =
+        for {entry, %{"pictures" => pictures}} <- answered do
+          named_pictures(directory, picture_label(entry, appearances), pictures)
+        end
 
-    with {:ok, drawn} <- answer(UiSessions.call_tool_unkept(sessions, "ui_catalog_draw", arguments)) do
-      {:ok, List.wrap(drawn["pictures"])}
+      {:ok, Enum.reduce(named, %{}, &Map.merge(&2, &1))}
     end
   end
+
+  defp all_drawn(answered) do
+    undrawn = for {entry, %{"error" => error}} <- answered, do: "#{entry["component"]}/#{entry["state"]} in #{entry["appearance"]}: #{error["detail"]}"
+
+    if undrawn == [],
+      do: :ok,
+      else: {:error, {:qa_tool, "catalog_not_drawn", "#{length(undrawn)} of #{length(answered)} entries were not drawn:\n" <> Enum.join(undrawn, "\n")}}
+  end
+
+  defp picture_label(entry, [_only]), do: {entry["component"], entry["state"]}
+  defp picture_label(entry, _several), do: {entry["component"], "#{entry["state"]}-#{entry["appearance"]}"}
 
   defp named_pictures(directory, {component, entry_state}, pictures) do
     pictures |> Enum.with_index(1) |> Map.new(fn {path, n} -> {picture_name(component, entry_state, n), Path.join(directory, path)} end)

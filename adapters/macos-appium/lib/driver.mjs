@@ -37,7 +37,7 @@
 import { copyFile, mkdir, mkdtemp, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { catalogOf, drawEntry, entryArguments, listEntries } from "./catalog.mjs";
+import { catalogOf, drawEntries, entryArguments, listEntries } from "./catalog.mjs";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { PROVISIONING_HINT } from "./host.mjs";
 import { LSREGISTER, installBuild } from "./install.mjs";
@@ -942,16 +942,15 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
       return { entries: await listEntries({ catalog, executable, environment: environment(), runTool: host.run }) };
     },
 
-    // The gallery draws the entry with no window: its program, the running app's, run with the
+    // The gallery draws the entries with no window: its program, the running app's, run once with the
     // catalog's draw_arguments into a new folder under the evidence directory.
-    async catalog_draw({ component, state, width, appearance }) {
+    async catalog_draw({ width, entries }) {
       const catalog = catalogOf(target);
       running();
       const executable = await host.executablePath(pid);
       if (!executable) throw new AdapterError("app_crashed", "the app is no longer running");
       await mkdir(evidenceDirectory, { recursive: true });
-      const pictures = await drawEntry({ catalog, executable, environment: environment(), runTool: host.run, evidenceDirectory, entry: { component, state, width, appearance } });
-      return { pictures };
+      return { drawn: await drawEntries({ catalog, executable, environment: environment(), runTool: host.run, evidenceDirectory, width, entries }) };
     },
 
     // What the app logged that no earlier call returned, from one of the session's roots (one per

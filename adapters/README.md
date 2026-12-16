@@ -59,10 +59,12 @@ to `registry.yml`.
   `relaunch {follow_update}` waits for the update helper's relaunch, checks the app it names is the
   product's, and starts and drives it.
 - `target.catalog`: the catalog the product draws (`kind`, `launch_arguments` with `{component}` and
-  `{state}`, `{width}`, `{height}` and `{appearance}` for the adapter to fill, `draw_arguments` with `{component}`, `{state}`, `{width}`,
-  `{appearance}` and `{out}`), for `open {component, state, window, appearance}`, `catalog_list` and
-  `catalog_draw`. An entry's size and appearance are always the call's: arguments that take no
-  `{appearance}` (or, to draw, no `{width}`) are refused, so a gallery never picks its own. On
+  `{state}`, `{width}`, `{height}` and `{appearance}` for the adapter to fill, `draw_arguments` with `{list}`, the file of
+  entries its program draws in one run), for `open {component, state, window, appearance}`, `catalog_list` and
+  `catalog_draw`, which draws its whole list in one run and answers each entry's pictures or its
+  error (the schema's `catalog` says what the program reads and answers). An entry's size and
+  appearance are always the call's: launch arguments that take no `{appearance}` are refused, so a
+  gallery never picks its own; so are draw arguments that take no `{list}`. On
   the catalog's own product when it names one (`catalog.product`).
 - Every call is bounded by Symphony, at 30 s. The adapter answers each one, once, in order. A call
   that loops (an edge scroll, a reveal, a wait for a menu) starts no native call once

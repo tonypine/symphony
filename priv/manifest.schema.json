@@ -842,7 +842,7 @@
           "items": {
             "type": "string"
           },
-          "description": "gallery: the arguments its program draws one component in one state with, with no window, into a folder of pictures: {component}, {state}, {width}, {appearance} and {out} (the folder). {width} and {appearance} are required to draw an entry: QA always names both."
+          "description": "gallery: the arguments its program draws entries with, with no window and all in one run: {list}, required, is the path of a JSON file, a list of {component, state, width, appearance, out}, out the folder that entry's pictures go to. It answers one line of JSON per entry on standard output, in the list's order, each as soon as its entry is done: {pictures: [paths]}, {not_found: why} for an entry it does not have, or {error: why}; it draws the others whatever one answers, and exits 0."
         }
       }
     },

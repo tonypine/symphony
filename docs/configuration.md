@@ -3963,14 +3963,15 @@ product's catalog, on the change and on its base. The agent steps' prompts are t
   that drives the app (a walk, a recheck, the design check) gets a launch of its own, below;
 - `symphony:qa_gallery`: the Component Gallery pictures the change changed. The gallery of the
   change's app and the gallery of its base's app (the merge-base of the head with the base branch,
-  built and stored by Symphony as any head is) each draw every entry and state (`ui_catalog_draw`),
+  built and stored by Symphony as any head is) each draw every entry and state, in one run of the gallery,
   each named its width, the QA target's, and its appearance, the QA target's (every one the app
   declares when no check names one), and the pictures are paired
   by file name and compared by their decoded pixels: a picture that differs, or that only the change has, is judged; one only the base has is listed as removed
   and not judged. The pictures to judge are copied into `qa-evidence/`, put on the ticket's history
   as one `evidence` event, and named in the design check's prompt, which calls `qa_gallery` for
   none of them. A step that could not draw or compare (no width to name, no build of the base, a base gallery
-  that does not take the arguments, a gallery that failed) fails with its reason and never hands the design check
+  that does not take the arguments, an entry that was not drawn, each named with its own reason, a gallery that
+  ended early, naming the entry it was on) fails with its reason and never hands the design check
   every entry. It is skipped when the plan found nothing on screen to judge. When no picture changed
   and the plan names none of the app's screens (`screens`), the design check is skipped, saying so,
   and no session starts for it;

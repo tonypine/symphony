@@ -1,15 +1,19 @@
 // A desktop app's component catalog (target.catalog): a gallery lists its entries when its
 // executable runs with --entries (JSON: entries[].id, entries[].variations) and opens one when the
 // app launches with the catalog's launch_arguments, {component}, {state}, {width}, {height} and
-// {appearance} filled, and draws one with no window when its executable runs with draw_arguments, {component}, {state}, {width},
-// {appearance} and {out} filled: the pictures it writes into out are the answer.
-import { mkdtemp, readdir } from "node:fs/promises";
+// {appearance} filled, and draws entries with no window when its executable runs with draw_arguments,
+// {list} filled with a file naming them (drawEntries): all in one run, since starting a gallery can
+// take longer than drawing an entry does.
+import { mkdtemp, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
 import { AdapterError } from "./errors.mjs";
 
 const ENTRIES_TIMEOUT_MS = 30_000;
-const DRAW_TIMEOUT_MS = 120_000;
-const PLACEHOLDER = /\{(component|state|width|height|appearance|out)\}/g;
+// A draw's bound: the gallery's start, and each picture's share (Symphony waits a little longer:
+// its ui_tools.ex, catalog_timeout).
+const DRAW_START_TIMEOUT_MS = 120_000;
+const DRAW_PICTURE_TIMEOUT_MS = 1_000;
+const PLACEHOLDER = /\{(component|state|width|height|appearance)\}/g;
 
 export function catalogOf(target) {
   const catalog = target?.catalog;
@@ -65,34 +69,54 @@ export async function listEntries({ executable, environment, runTool }) {
   return entriesOf(answer);
 }
 
-// The catalog's draw arguments for one entry, at the call's width and appearance.
-export function drawArguments(catalog, values) {
+// Draws the entries ({component, state, appearance}) at width, all in one run of the gallery at
+// executable, into a new folder under evidenceDirectory. The gallery reads a JSON list of what to
+// draw, each with the folder of its own its pictures go to, and answers one line of JSON per entry, in
+// the list's order, as soon as it is done: {pictures: [paths]}, {not_found: why} or {error: why}. Each
+// entry's answer is its pictures, relative to evidenceDirectory, or its error; a gallery that ends
+// before it answered them all fails the draw, naming the entry it was on.
+export async function drawEntries({ catalog, executable, environment, runTool, evidenceDirectory, width, entries }) {
   if (!catalog.draw_arguments) throw new AdapterError("not_found", "the catalog gives no draw_arguments: its gallery draws no entry without a window");
-  return filled("draw_args", catalog.draw_arguments, values, ["width", "appearance"]);
-}
-
-// Draws one entry with the gallery at executable into a new folder under evidenceDirectory and
-// answers the pictures it wrote, relative to evidenceDirectory. A gallery that fails to draw an
-// entry it does not list answers not_found: a gallery exits non-zero on an unknown entry.
-export async function drawEntry({ catalog, executable, environment, runTool, evidenceDirectory, entry }) {
-  const out = await mkdtemp(join(evidenceDirectory, "catalog-"));
-  const args = drawArguments(catalog, { ...entry, out });
-  try {
-    await runTool(executable, args, { timeout: DRAW_TIMEOUT_MS, env: { ...process.env, ...environment } });
-  } catch (error) {
-    const reason = String(error?.stderr || error?.message || error).trim();
-    if (!(await isListed({ executable, environment, runTool }, entry))) throw new AdapterError("not_found", `${entry.component}/${entry.state} is not one of the gallery's entries (catalog_list): ${reason}`);
-    throw new AdapterError("adapter_fault", `the gallery did not draw ${entry.component}/${entry.state}: ${reason}`);
+  if (!catalog.draw_arguments.some((argument) => argument.includes("{list}"))) {
+    throw new AdapterError("invalid_params", "the catalog's draw_args hold no {list}: its gallery must draw a list of entries in one run (.symphony/manifest.yml)");
   }
-  const pictures = (await readdir(out, { recursive: true })).filter((name) => name.endsWith(".png")).sort();
-  if (pictures.length === 0) throw new AdapterError("not_found", `the gallery drew no picture of ${entry.component}/${entry.state}: is it one of its entries (catalog_list)?`);
-  return pictures.map((name) => relative(evidenceDirectory, join(out, name)));
+  const folder = await mkdtemp(join(evidenceDirectory, "catalog-"));
+  const list = join(folder, "list.json");
+  const args = catalog.draw_arguments.map((argument) => argument.replace("{list}", list));
+  await writeFile(list, JSON.stringify(entries.map(({ component, state, appearance }, index) => ({ component, state, width, appearance, out: join(folder, String(index + 1)) }))));
+  const timeout = DRAW_START_TIMEOUT_MS + DRAW_PICTURE_TIMEOUT_MS * entries.length;
+  let answer;
+  try {
+    answer = await runTool(executable, args, { timeout, env: { ...process.env, ...environment } });
+  } catch (error) {
+    const ended = error?.killed ? `did not finish within ${timeout / 1000} s` : `ended early (${error?.signal ?? `exit ${error?.code}`})`;
+    throw unfinished(ended, linesOf(error?.stdout), entries, String(error?.stderr || error?.message || error).trim());
+  }
+  const answered = linesOf(answer);
+  if (answered.length !== entries.length) throw unfinished("ended", answered, entries, "it exited with no error");
+  return answered.map((line) => drawnEntry(line, evidenceDirectory));
 }
 
-// Whether the gallery lists the entry; a gallery that cannot list its entries is taken to list it,
-// so its draw failure stays the gallery's fault.
-async function isListed(gallery, { component, state }) {
-  const entries = await listEntries(gallery).catch(() => null);
-  if (!entries) return true;
-  return entries.some((listed) => listed.component === component && (state === undefined || state === null || listed.states.includes(state)));
+// The whole lines of a gallery's answer: one cut short by its end is no answer.
+function linesOf(output) {
+  return String(output ?? "").split("\n").slice(0, -1);
+}
+
+function unfinished(ended, answered, entries, reason) {
+  const on = entries[answered.length];
+  const where = on ? `, on ${on.component}/${on.state} in ${on.appearance}` : "";
+  return new AdapterError("adapter_fault", `the gallery ${ended} after ${answered.length} of ${entries.length} entries${where}: ${reason}`);
+}
+
+function drawnEntry(line, evidenceDirectory) {
+  let answer;
+  try {
+    answer = JSON.parse(line);
+  } catch {
+    throw new AdapterError("adapter_fault", `the gallery's answer for an entry is not JSON: ${line}`);
+  }
+  if (answer.not_found) return { error: { code: "not_found", detail: answer.not_found } };
+  if (answer.error) return { error: { code: "adapter_fault", detail: answer.error } };
+  if (!answer.pictures?.length) return { error: { code: "adapter_fault", detail: "the gallery drew no picture of it" } };
+  return { pictures: answer.pictures.map((path) => relative(evidenceDirectory, path)) };
 }
