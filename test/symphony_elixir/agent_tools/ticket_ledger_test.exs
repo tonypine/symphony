@@ -763,9 +763,37 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       assert Artifacts.list() == []
 
       for run_kind <- Types.agent_run_kinds() do
-        proof = %{"type" => "check.proved", "payload" => %{"check_id" => "c2", "by" => "qa", "details" => run_kind}}
+        proof = %{"type" => "check.proved", "payload" => %{"check_id" => "c1", "by" => "test", "test" => "plan_test.exs › shows it", "details" => run_kind}}
         assert {true, %{"event" => %{"type" => "check.proved"}}} = call("ticket_record", proof, session(ctx, run_kind: run_kind)), run_kind
       end
+    end
+
+    test "a proof is of the kind the plan asks for now: a test or a coding run never proves what QA is asked to see", ctx do
+      {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, @plan)
+
+      prove = fn id, by, run_kind ->
+        args = %{"type" => "check.proved", "payload" => %{"check_id" => id, "by" => by}}
+        call("ticket_record", args, session(ctx, run_kind: run_kind))
+      end
+
+      for {id, by, run_kind} <- [{"c2", "test", "implementation"}, {"c2", "test", "qa"}, {"c2", "qa", "rework"}, {"c1", "qa", "qa"}, {"c1", "attached", "qa"}] do
+        assert {false, %{"error" => %{"reason" => "proved_another_way", "message" => message}}} = prove.(id, by, run_kind)
+        assert message =~ "Check #{id} is proved by #{if id == "c1", do: "a test", else: "QA, which walks it"}"
+      end
+
+      for run_kind <- ["qa", "epic_review"], do: assert({true, _event} = prove.("c2", "qa", run_kind))
+
+      # A QA check from before types, stored as proved by something attached, is QA's too.
+      [test, walk] = @plan.checks
+      {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, @plan |> Map.put(:checks, [test, %{walk | proof: "attached"}]) |> Map.put(:reason, "Old."))
+      assert {false, %{"error" => %{"reason" => "proved_another_way", "message" => "Check c2 is proved by QA" <> _}}} = prove.("c2", "attached", "rework")
+      assert {true, _event} = prove.("c2", "qa", "qa")
+
+      # The plan hands c1 to QA while a coding run still works from the version before.
+      walked = %{id: "c1", kind: "outcome", statement: "The page shows the plan.", type: "qa_step", proof: "qa", action: "Open it", expect: "The plan"}
+      {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, %{@plan | checks: [walked]} |> Map.put(:reason, "It is false in the app."), change_outcomes: true)
+      assert {false, %{"error" => %{"reason" => "proved_another_way"}}} = prove.("c1", "test", "rework")
+      assert [%{id: "c1", state: :open}] = SymphonyElixir.TicketChecks.list(@issue_id)
     end
 
     test "a proof on the same head is recorded once; with no head each proof is its own event", ctx do
