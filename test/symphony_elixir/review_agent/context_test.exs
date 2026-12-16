@@ -104,6 +104,23 @@ defmodule SymphonyElixir.ReviewAgent.ContextTest do
       assert source.review_coverage.validation_evidence_count == 10
     end
 
+    test "says which proofs no longer count, since their check is open again" do
+      repo = changed_repo!("feature.txt", "ok\n")
+      check = %{id: "c1", kind: "outcome", statement: "The page renders.", type: "test", proof: "test"}
+      size = %{tokens: 1, runs: 1}
+      plan = %{reason: "Groomed.", by: "grooming", shape: "single", layers: [], summary: "s", text: "t", checks: [check], size: size}
+      {:ok, _} = SymphonyElixir.TicketPlan.write("ctx-repo", "issue-context", plan)
+      {:ok, _} = SymphonyElixir.TicketChecks.prove("ctx-repo", "issue-context", %{check_id: "c1", by: "test", test: "page_test.exs"})
+
+      assert {:ok, source} = Context.build(issue(), repo, "origin/main..HEAD", [], git_fun(repo))
+      assert source.diff =~ "- Check c1 proved by test: page_test.exs\n"
+
+      walked = Map.merge(check, %{type: "qa_step", proof: "qa", action: "Open it", expect: "The page"})
+      {:ok, _} = SymphonyElixir.TicketPlan.write("ctx-repo", "issue-context", %{plan | checks: [walked]}, change_outcomes: true)
+      assert {:ok, source} = Context.build(issue(), repo, "origin/main..HEAD", [], git_fun(repo))
+      assert source.diff =~ "- Check c1 proved by test: page_test.exs (no longer counts: the check is open again)\n"
+    end
+
     test "says no validation evidence is recorded when the ticket's record holds none" do
       repo = changed_repo!("feature.txt", "ok\n")
 

@@ -26,7 +26,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   the schema refuses (`invalid_payload`, naming the fields), a `finding.resolved` naming no finding
   of the ticket (`unknown_finding`) or one already resolved (`already_resolved`, naming the
   resolution), or carrying no head that fixes it (`no_head`), a `check.proved` naming no check of the
-  current plan (`unknown_check`, with the ids it `known`s), a `step.completed` `paused` on a
+  current plan (`unknown_check`, with the ids it `known`s) or proving it another way than the plan
+  says (`proved_another_way`), a `step.completed` `paused` on a
   `question_id` that is not a question this run asked, open or answered (`unknown_question`), a
   `step.completed` of the step `code` `passed` while the run's own last `run_tests` of a file in
   the step's round failed or left a coverage gap (`tests_not_passed`,
@@ -49,6 +50,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
 
   alias SymphonyElixir.{
     Artifacts,
+    CheckType,
     PathSafety,
     PromptSafety,
     QaPreCheck,
@@ -63,6 +65,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
 
   # The ends of a step the walk goes on from as passed (`SymphonyElixir.Runner.Walk`, `SymphonyElixir.AgentRunner`).
   @handing_off_outcomes ~w(passed skipped)
+  # Who proves a check of each type (`SymphonyElixir.CheckType`), as a refusal says it.
+  @proved_by %{"test" => "a test", "qa_step" => "QA, which walks it in its own run", "design_match" => "QA, which judges it against its design", "removed" => "Symphony's own search"}
 
   alias SymphonyElixir.AgentTools.{RunTests, TicketRepo}
   alias SymphonyElixir.TicketEvents.{Event, Types}
@@ -116,7 +120,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
             "`evidence` (with an optional `proof`: the walkthrough `step` number and the `test` that proves it; its measured values as `measures`, each a `measure`; " <>
             "and for a QA step the `step` it walked with its answer as `result`, a `step_answer`), " <>
             "`tests.ran` (`run_tests` records its own; a run that ran tests another way: how many `passed` and `failed`, as numbers it states, never pasted output), `checklist.answered`, " <>
-            "`check.proved` (a check of the plan, by its `check_id`, and how: `by` `test` with the `test` that proves it, `qa`, `design`, or `attached`) and `note` " <>
+            "`check.proved` (a check of the plan, by its `check_id`, and how: `by` `test` with the `test` that proves it, or, in a QA run, `qa` or `design`) and `note` " <>
             "(with an optional `tag`: `discovery` for something found that is not this ticket's to solve, `base_fault` for a fault of the base branch); " <>
             "a QA run also records `finding.recorded`, and an implementation, rework or review-feedback run `brief.written` " <>
             "(the ticket's brief: `text`, what it does and why in a person's words, under 1,200 characters, and `walkthrough`, the steps a person takes, both with no backtick). " <>
@@ -321,7 +325,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
          {:ok, payload} <- payload(type, Map.get(args, "payload"), run_kind),
          stored when is_list(stored) <- RunStore.list_ticket_events(ticket.issue_id, []),
          :ok <- finding(type, payload, stored, head),
-         :ok <- check(type, payload, stored),
+         :ok <- check(type, payload, stored, run_kind),
          :ok <- item(type, payload, stored, run_kind),
          :ok <- paused_on(type, payload, ticket, context),
          :ok <- tests_hold_handoff(type, payload, ticket, context),
@@ -453,13 +457,17 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
 
   defp finding(_type, _payload, _stored, _head), do: :ok
 
-  # A proof names a check of the current plan: a ticket with no plan has none.
-  defp check("check.proved", %{check_id: id}, stored) do
-    known = stored |> TicketChecks.list() |> Enum.map(& &1.id)
+  # A proof names a check of the current plan (a ticket with no plan has none), proved the way the
+  # plan says now: a run that still works from the plan before it can't prove by a test what QA is
+  # asked to see.
+  defp check("check.proved", %{check_id: id} = payload, stored, run_kind) do
+    checks = TicketChecks.list(stored)
+    known = Enum.map(checks, & &1.id)
+    found = Enum.find(checks, &(&1.id == id))
 
     cond do
-      id in known ->
-        :ok
+      found ->
+        proved_as_planned(id, CheckType.of(found), payload, run_kind)
 
       known == [] ->
         refusal("unknown_check", "This ticket has no plan, so it has no check to prove.", "check.proved", nil, %{"known" => known})
@@ -469,7 +477,15 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
     end
   end
 
-  defp check(_type, _payload, _stored), do: :ok
+  defp check(_type, _payload, _stored, _run_kind), do: :ok
+
+  defp proved_as_planned(_id, "test", %{by: "test"}, _run_kind), do: :ok
+  # A local epic review records as `epic_review` what a host's records as `qa`.
+  defp proved_as_planned(_id, type, %{by: by}, run_kind) when run_kind in ["qa", "epic_review"] and type in ["qa_step", "design_match"] and by in ["qa", "design"], do: :ok
+
+  defp proved_as_planned(id, type, _payload, _run_kind) do
+    refusal("proved_another_way", "Check #{id} is proved by #{Map.fetch!(@proved_by, type)} in the ticket's plan as it stands. Read it with ticket_plan.", "check.proved")
+  end
 
   # An answer names an open item of the run's own kind (`SymphonyElixir.TicketItems.answerable/3`).
   defp item("item.answered" = type, %{item_id: id}, stored, run_kind) do

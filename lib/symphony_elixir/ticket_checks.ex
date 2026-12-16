@@ -4,8 +4,8 @@ defmodule SymphonyElixir.TicketChecks do
 
   The checks are the newest plan's, as `SymphonyElixir.TicketPlan.current/1` reads them: a stored
   check that fits none of the check types (`SymphonyElixir.CheckType`) is not one. A check a newer version dropped is no longer listed, and one it
-  kept, by its `id` and with the same `statement`, keeps what was recorded for it. A check whose
-  statement a version changed, or that a version put (back) on the plan, starts unproved there:
+  kept, by its `id` and with the same `statement` and type, keeps what was recorded for it. A check
+  whose statement or type (how it is proved) a version changed, or that a version put (back) on the plan, starts unproved there:
   only the proofs and waivers recorded after that version count for it. An id is never given to a
   second check (`SymphonyElixir.TicketPlan.write/4`), so a new check never inherits an old one's
   proof. A check is `:proved` once such a `check.proved` names it, on any head: a proof recorded
@@ -30,7 +30,7 @@ defmodule SymphonyElixir.TicketChecks do
   `SymphonyElixir.TicketPlan`'s do.
   """
 
-  alias SymphonyElixir.{RunStore, TicketEvents, TicketPlan, TicketProjection}
+  alias SymphonyElixir.{CheckType, RunStore, TicketEvents, TicketPlan, TicketProjection}
   alias SymphonyElixir.TicketEvents.Event
 
   @types ["plan.written", "check.proved", "check.waived", "check.reopened"]
@@ -64,7 +64,7 @@ defmodule SymphonyElixir.TicketChecks do
   @spec drafted([map()]) :: [check()]
   def drafted(checks), do: for(check <- checks, do: check(check, nil, nil, nil))
 
-  # Each check of the current plan with the plan version that last changed it (its statement, or
+  # Each check of the current plan with the plan version that last changed it (its statement or type, or
   # put it on the plan), the newest waiver and reopening recorded since that version, and the
   # newest proof recorded since both: a proof a reopening follows no longer counts.
   defp standing(events) do
@@ -94,7 +94,7 @@ defmodule SymphonyElixir.TicketChecks do
   end
 
   defp holds?(%Event{payload: payload}, check) do
-    Enum.any?(field(payload, :checks), &(field(&1, :id) == check.id and same?(field(&1, :statement), check.statement)))
+    Enum.any?(field(payload, :checks), &(field(&1, :id) == check.id and same?(field(&1, :statement), check.statement) and CheckType.of(&1) == CheckType.of(check)))
   end
 
   defp same?(statement, other), do: String.trim(to_string(statement)) == String.trim(to_string(other))
@@ -179,7 +179,7 @@ defmodule SymphonyElixir.TicketChecks do
     end
   end
 
-  # One proof per check, head and wording of the check: a check whose statement a later version
+  # One proof per check, head and version of the check: one whose statement or type a later version
   # changed is proved again, on the same head too, and so is one Symphony reopened.
   defp proof_key(check_id, since, head, %Event{id: reopening}) when is_binary(head) and head != "", do: proof_key(check_id, since, head, nil) <> ":" <> reopening
   defp proof_key(check_id, 1, head, _reopening) when is_binary(head) and head != "", do: "check.proved:#{check_id}:#{head}"

@@ -37,7 +37,6 @@ defmodule SymphonyElixir.TicketIssuerTest do
     # Symphony's own id: a ULID made here, not a Linear id or identifier.
     assert first.ticket_id =~ ~r/\A[0-9A-HJKMNP-TV-Z]{26}\z/
     assert first.ticket_id != second.ticket_id
-    refute first.ticket_id =~ "SY"
     assert %DateTime{} = first.issued_at
   end
 
