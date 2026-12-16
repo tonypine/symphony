@@ -87,6 +87,9 @@ type Agent struct {
 	OnTrial      bool
 	TrialTimeout time.Duration
 	Exit         func(code int)
+	// SetupProgram is the installer's copy on a Windows machine, kept on Symphony's build
+	// (refreshSetupProgram); empty elsewhere.
+	SetupProgram string
 
 	client *channel.Client
 	// hostID is the agent's own host, from its identity: a machine's, which its host VM is made for.
@@ -123,9 +126,10 @@ type heartbeat struct {
 	known bool
 	// applying is the manifest a pass is applying now, empty between applies.
 	applying string
-	// contents is what the last pass saw on the host beside its runs, which every report says.
-	contents *manifest.HostContents
-	sentAt   time.Time
+	// contents is what the last pass saw on the host beside its runs, and when, which every report says.
+	contents   *manifest.HostContents
+	contentsAt time.Time
+	sentAt     time.Time
 }
 
 // Run enrols when the agent has no identity yet, then holds the command stream open and passes
@@ -442,13 +446,10 @@ type operatorReachable interface {
 
 // report sends a pass's report and keeps it as what the heartbeat repeats.
 func (a *Agent) report(ctx context.Context, report manifest.Report) {
-	// A host without environments runs no containers.
-	contents := &manifest.HostContents{Projects: []manifest.ProjectContents{}}
-	if !a.EnvironmentsOff {
-		contents = hostContents(ctx, a.Docker)
-	}
+	readAt := time.Now()
+	contents := hostContents(ctx, a.Docker)
 	a.heartbeat.mu.Lock()
-	a.heartbeat.contents = contents
+	a.heartbeat.contents, a.heartbeat.contentsAt = contents, readAt
 	a.heartbeat.last, a.heartbeat.known = report, true
 	a.heartbeat.mu.Unlock()
 	a.send(ctx, report)
@@ -458,7 +459,11 @@ func (a *Agent) report(ctx context.Context, report manifest.Report) {
 func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	a.heartbeat.mu.Lock()
 	a.heartbeat.sentAt = time.Now()
-	report.Contents = a.heartbeat.contents
+	if a.heartbeat.contents != nil {
+		contents := *a.heartbeat.contents
+		contents.AgeSeconds = int(time.Since(a.heartbeat.contentsAt).Seconds())
+		report.Contents = &contents
+	}
 	a.heartbeat.mu.Unlock()
 	figures := a.Machine.Read()
 	report.Machine = manifest.Machine(figures)

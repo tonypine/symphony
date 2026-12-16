@@ -14,9 +14,14 @@ import (
 // contentsWithin is how long docker has to say what the host holds.
 const contentsWithin = 20 * time.Second
 
+// unnamedVolumes is the name volumes made without one are listed by, when no container that is there has
+// them.
+const unnamedVolumes = "unnamed volumes"
+
 // hostContents is what lives on the host that Symphony's runs did not put there: the containers,
-// stopped ones too, and the named volumes, by the Compose project that made them, whoever started it,
-// or by their own name. What docker did not say, in full and as asked, is an error, never an empty host.
+// stopped ones too, and the volumes, by the Compose project that made them, whoever started it, or by their
+// own name; a volume made without a name is its container's. What docker did not say, in full and as asked,
+// is an error, never an empty host, and so is a host with no docker.
 func hostContents(ctx context.Context, docker apply.Runner) *manifest.HostContents {
 	ctx, cancel := context.WithTimeout(ctx, contentsWithin)
 	defer cancel()
@@ -27,20 +32,34 @@ func hostContents(ctx context.Context, docker apply.Runner) *manifest.HostConten
 		}
 		return projects[name]
 	}
-	containers, err := listed(ctx, docker, "ps", "--all", "--no-trunc", "--format", `{{.Names}}|{{.Label "com.docker.compose.project"}}|`+ofARun)
+	containers, err := listed(ctx, docker, "ps", "--all", "--no-trunc", "--format", `{{.Names}}|{{.Label "com.docker.compose.project"}}|`+ofARun+`|{{.Mounts}}`)
 	if err != nil {
 		return &manifest.HostContents{Error: err.Error()}
 	}
+	holders := map[string]listedThing{}
 	for _, container := range containers {
-		project(container.project).Containers++
+		if !container.ofARun {
+			project(container.project).Containers++
+		}
+		for _, mount := range strings.Split(container.more, ",") {
+			holders[mount] = container
+		}
 	}
-	volumes, err := listed(ctx, docker, "volume", "ls", "--format", `{{.Name}}|{{.Label "com.docker.compose.project"}}|`+ofARun+`{{if eq .Labels "com.docker.volume.anonymous="}}anonymous{{end}}`)
+	volumes, err := listed(ctx, docker, "volume", "ls", "--format", `{{.Name}}|{{.Label "com.docker.compose.project"}}|`+ofARun+`|{{if eq .Labels "com.docker.volume.anonymous="}}unnamed{{end}}`)
 	if err != nil {
 		return &manifest.HostContents{Error: err.Error()}
 	}
 	for _, volume := range volumes {
-		holder := project(volume.project)
-		holder.Volumes = append(holder.Volumes, volume.name)
+		if volume.more != "" {
+			volume.project = unnamedVolumes
+			if holder, held := holders[volume.name]; held {
+				volume.project, volume.ofARun = holder.project, holder.ofARun
+			}
+		}
+		if !volume.ofARun {
+			holder := project(volume.project)
+			holder.Volumes = append(holder.Volumes, volume.name)
+		}
 	}
 	contents := &manifest.HostContents{Projects: make([]manifest.ProjectContents, 0, len(projects))}
 	for _, held := range projects {
@@ -55,10 +74,14 @@ func hostContents(ctx context.Context, docker apply.Runner) *manifest.HostConten
 // recreate loses it, and says so by its run.
 const ofARun = `{{.Label "symphony.ticket"}}{{.Label "symphony.runtime-fill"}}`
 
-type listedThing struct{ name, project string }
+type listedThing struct {
+	name, project string
+	ofARun        bool
+	// more is the line's last field: a container's mounts, and something for a volume with no name.
+	more string
+}
 
-// listed is what docker lists with args, a line each of name|project|not kept, without those a run
-// made and the unnamed volumes.
+// listed is what docker lists with args, a line each of name|project|of a run|more.
 func listed(ctx context.Context, docker apply.Runner, args ...string) ([]listedThing, error) {
 	output, err := docker(ctx, "", args...)
 	if err != nil {
@@ -70,13 +93,10 @@ func listed(ctx context.Context, docker apply.Runner, args ...string) ([]listedT
 			continue
 		}
 		fields := strings.Split(line, "|")
-		if len(fields) != 3 || fields[0] == "" {
+		if len(fields) != 4 || fields[0] == "" {
 			return nil, fmt.Errorf("docker %s answered %q", args[0], line)
 		}
-		if fields[2] != "" {
-			continue
-		}
-		thing := listedThing{name: fields[0], project: fields[1]}
+		thing := listedThing{name: fields[0], project: fields[1], ofARun: fields[2] != "", more: fields[3]}
 		if thing.project == "" {
 			thing.project = thing.name
 		}

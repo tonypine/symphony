@@ -192,14 +192,18 @@ func writeEntry(values []Value) error {
 
 // UninstallAsAdministrator is the elevated uninstall: Plan, step by step, then the installer's own
 // copy at self (in the temporary folder) is removed when Windows next starts.
-func UninstallAsAdministrator(ctx context.Context, self string, withVM bool, events *EventFile) error {
+func UninstallAsAdministrator(ctx context.Context, self string, vm VMRemoval, events *EventFile) error {
 	paths, err := DefaultPaths()
 	if err != nil {
 		events.Emit(Event{Kind: EventFailed, Text: err.Error()})
 		return err
 	}
+	if err := refuseRemoval(vm, func() (bool, error) { return hostVMThere(ctx, paths) }); err != nil {
+		events.Emit(Event{Kind: EventFailed, Text: err.Error()})
+		return err
+	}
 	step := ""
-	for _, removal := range Plan(paths, withVM) {
+	for _, removal := range Plan(paths, vm != KeepVM) {
 		if removal.Step != step {
 			step = removal.Step
 			events.Emit(Event{Kind: EventStep, Text: step})
@@ -214,6 +218,13 @@ func UninstallAsAdministrator(ctx context.Context, self string, withVM bool, eve
 	}
 	events.Emit(Event{Kind: EventDone})
 	return nil
+}
+
+// hostVMThere asks Hyper-V whether there is a host VM, and looks for a disk of one.
+func hostVMThere(ctx context.Context, paths Paths) (bool, error) {
+	vm := hyperv.New(filepath.Join(paths.Data, "agent", "vm"), hyperv.PowerShell{})
+	output, err := vm.Run.Run(ctx, FindVMScript(vm.Name, filepath.Join(vm.Dir, vm.Name+".vhdx")))
+	return strings.TrimSpace(output) != "none", err
 }
 
 func remove(ctx context.Context, removal Removal) error {

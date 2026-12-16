@@ -45,6 +45,10 @@ type symphony struct {
 	vmEnrolments int
 	// vmPlatform is the platform the last host VM enrolment was asked for.
 	vmPlatform string
+	// vmMakings are what each enrolment was asked for ("create", "recreate vms_1"), and keepVM, when set,
+	// why Symphony has the VM kept.
+	vmMakings []string
+	keepVM    string
 	// pairings are the pairing requests' bodies; vmSettings is what Symphony answers of the host
 	// VM's settings (at pairing, to a report, to a change) and changes the changes it was asked.
 	pairings   []map[string]any
@@ -111,6 +115,12 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var body map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		s.vmPlatform = body["platform"]
+		s.vmMakings = append(s.vmMakings, strings.TrimSpace(body["making"]+" "+body["step_id"]))
+		if s.keepVM != "" {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "keep_host_vm", "message": s.keepVM}})
+			return
+		}
 		_, _ = w.Write([]byte(`{"host_id":"hst_vm","user_data":"#cloud-config\n"}`))
 	case "/agent/commands/41/ack", "/agent/commands/42/ack":
 		s.acks = append(s.acks, r.URL.Path)

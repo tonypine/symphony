@@ -1,6 +1,8 @@
 // Package apply converges the machine on a manifest: each project's files and secrets in its own
 // folder under Root, `docker compose up` for each, and `docker compose down` for a project the
-// manifest no longer has. A down never takes `-v`: an environment's data volumes outlive it.
+// manifest no longer has. A down never takes `-v`: an environment's data volumes outlive it. Compose knows a
+// project by its name alone, so a container someone else started under a project's name (another folder's
+// compose file) is told by its folder: the agent brings no project up over it, and never removes it.
 package apply
 
 import (
@@ -58,6 +60,13 @@ func (a Applier) Apply(ctx context.Context, m manifest.Manifest, fetchSecrets bo
 		if err := a.write(ctx, project, fetchSecrets); err != nil {
 			return fmt.Errorf("%s: %w", project.Name, err)
 		}
+		_, others, err := a.containers(ctx, project.Name)
+		if err != nil {
+			return fmt.Errorf("%s: %w", project.Name, err)
+		}
+		if len(others) > 0 {
+			return fmt.Errorf("%s: containers the agent did not start have this project's name, and are kept: %s", project.Name, strings.Join(others, ", "))
+		}
 		if err := a.compose(ctx, project.Name, "up", "-d", "--remove-orphans"); err != nil {
 			return fmt.Errorf("%s: %w", project.Name, err)
 		}
@@ -73,7 +82,7 @@ func (a Applier) Apply(ctx context.Context, m manifest.Manifest, fetchSecrets bo
 		if wanted[name] {
 			continue
 		}
-		if err := a.compose(ctx, name, "down", "--remove-orphans"); err != nil {
+		if err := a.takeDown(ctx, name); err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
 		if err := os.RemoveAll(filepath.Join(a.Root, name)); err != nil {
@@ -81,6 +90,56 @@ func (a Applier) Apply(ctx context.Context, m manifest.Manifest, fetchSecrets bo
 		}
 	}
 	return nil
+}
+
+// takeDown removes the agent's containers of the project name, and its networks unless others are in it.
+func (a Applier) takeDown(ctx context.Context, name string) error {
+	own, others, err := a.containers(ctx, name)
+	if err != nil {
+		return err
+	}
+	if len(others) == 0 {
+		return a.compose(ctx, name, "down", "--remove-orphans")
+	}
+	if len(own) == 0 {
+		return nil
+	}
+	if output, err := a.Run(ctx, filepath.Join(a.Root, name), append([]string{"rm", "-f"}, own...)...); err != nil {
+		return fmt.Errorf("docker rm: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	return nil
+}
+
+// containers are those of the Compose project name, stopped ones too: the agent's own, started from the
+// project's folder, and everyone else's.
+func (a Applier) containers(ctx context.Context, name string) (own, others []string, err error) {
+	output, err := a.Run(ctx, filepath.Join(a.Root, name), "ps", "--all", "--filter", "label=com.docker.compose.project="+name,
+		"--format", `{{.Names}}|{{.Label "com.docker.compose.project.working_dir"}}`)
+	if err != nil {
+		return nil, nil, fmt.Errorf("docker ps: %w: %s", err, strings.TrimSpace(string(output)))
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+		container, folder, _ := strings.Cut(line, "|")
+		switch {
+		case container == "":
+		case sameFolder(folder, filepath.Join(a.Root, name)):
+			own = append(own, container)
+		default:
+			others = append(others, container)
+		}
+	}
+	return own, others, nil
+}
+
+// sameFolder says whether both name one folder, through links too.
+func sameFolder(one, other string) bool {
+	resolved := func(path string) string {
+		if real, err := filepath.EvalSymlinks(path); err == nil {
+			return real
+		}
+		return filepath.Clean(path)
+	}
+	return one != "" && resolved(one) == resolved(other)
 }
 
 // Projects are the projects on the machine: a folder each under Root.

@@ -466,7 +466,10 @@ func TestACommandWhoseParentIsKilledEndsWithIt(t *testing.T) {
 	held := s.open("ssh_1", nil)
 	file := filepath.Join(t.TempDir(), "parent")
 	text, pids := group(t)
-	start(t, newRunner(s), "ssh_1", "echo $PPID > "+file+"; "+text, 60)
+	r := newRunner(s)
+	scopes, calls := fakeScopes(t, "none")
+	r.Scopes = scopes
+	start(t, r, "ssh_1", "echo $PPID > "+file+"; "+text, 60)
 	running := pids()
 	data, _ := os.ReadFile(file)
 	parent, _ := strconv.Atoi(strings.TrimSpace(string(data)))
@@ -477,6 +480,10 @@ func TestACommandWhoseParentIsKilledEndsWithIt(t *testing.T) {
 		t.Fatalf("end = %+v", got)
 	}
 	gone(t, running)
+	// What left the group is in the scope still: it is ended whole.
+	if !strings.Contains(calls(), "systemctl kill --signal=SIGKILL symphony-host-command-ssh_1.scope") {
+		t.Fatalf("calls: %s", calls())
+	}
 }
 
 func waitFor(t *testing.T, check func() bool) {

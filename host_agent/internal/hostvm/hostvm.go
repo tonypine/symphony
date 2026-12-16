@@ -45,6 +45,10 @@ type State struct {
 	// ImageDiskGB is the least disk a VM made now has, in GB: the image's on a Mac (tart clones it
 	// and only grows a disk); 0 where the driver sets no floor (Hyper-V resizes its copy).
 	ImageDiskGB int `json:"image_disk_gb"`
+	// Unfinished: the VM, or the disk of one, was begun by this agent and never became whole (Making).
+	Unfinished bool `json:"-"`
+	// LeftDisk is the path of a disk that is there with no VM that has it; empty for none.
+	LeftDisk string `json:"-"`
 	// Owner is the enrolment the VM was made for: zero for a VM that names none (one made before
 	// owners were written, or by hand).
 	Owner Owner `json:"-"`
@@ -66,6 +70,14 @@ type Settings struct {
 // ErrDiskShrink refuses settings whose disk is smaller than the VM's: shrinking it would cut its
 // file system short.
 var ErrDiskShrink = errors.New("the disk can grow but not shrink")
+
+// ErrKept refuses to make a VM where there is one, or the disk of one, that was not left unfinished: it may
+// hold data.
+type ErrKept struct{ What string }
+
+func (e *ErrKept) Error() string {
+	return e.What + " is there and may hold an environment's data, so it is kept: move or delete it by hand to have a new host VM"
+}
 
 // Owner is the enrolment a VM was made for: the machine's host (its agent's identity, new at every
 // pairing) and the host VM's own host. The driver keeps it with the VM (Hyper-V in its notes, tart

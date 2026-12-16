@@ -87,13 +87,15 @@ type UnclosedPass struct {
 }
 
 // HostContents is what lives on a host beside its runs, by Compose project; Error says why it could not
-// be read, and what lives there is then not known.
+// be read, and what lives there is then not known. AgeSeconds is how long before the report it was read.
 type HostContents struct {
 	Projects []ProjectContents `json:"projects"`
 	Error    string            `json:"error,omitempty"`
+	// AgeSeconds is counted on the host, so Symphony dates it by its own clock.
+	AgeSeconds int `json:"age_seconds"`
 }
 
-// ProjectContents is one Compose project's containers and named volumes, or those of one container or
+// ProjectContents is one Compose project's containers and volumes, or those of one container or
 // volume outside any, under its own name.
 type ProjectContents struct {
 	Name       string   `json:"name"`
@@ -178,6 +180,10 @@ type HostVM struct {
 	// ImageDiskGB is the least disk a VM made now would have (a Mac's image's): Symphony keeps the
 	// disk setting from going below it. Omitted where there is no floor.
 	ImageDiskGB int `json:"image_disk_gb,omitempty"`
+	// The owner the notes of a VM that is another pairing's name (its machine's host and its own), so
+	// Symphony gives the VM to this machine when it knows that host.
+	OwnerMachineID string `json:"owner_machine_id,omitempty"`
+	OwnerHostID    string `json:"owner_host_id,omitempty"`
 }
 
 // HostVMCommand is how a vm.restart or vm.recreate ended: done, or the error that stopped it.
@@ -185,6 +191,8 @@ type HostVMCommand struct {
 	Type  string `json:"type"`
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
+	// StepID is the step the command carried, so how an earlier one ended is not taken for the current one's.
+	StepID string `json:"step_id,omitempty"`
 }
 
 // Machine is what the host is and how much of it is in use.

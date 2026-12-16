@@ -236,7 +236,7 @@ func (v *VM) Inspect(ctx context.Context) (hostvm.State, error) {
 	state := hostvm.State{
 		Exists: true, State: stateWord(found.State),
 		CPUCores: found.CPU, MemoryGB: found.Memory / 1024, DiskGB: found.Disk,
-		Owner: v.readOwner(), ImageDiskGB: imageDisk,
+		Owner: v.readOwner(), ImageDiskGB: imageDisk, Unfinished: v.making().Unfinished(),
 	}
 	if state.State == "Running" {
 		state.Address = v.address(ctx)
@@ -297,10 +297,22 @@ func (v *VM) address(ctx context.Context) string {
 // A creation that fails after the clone and before the owner is kept removes the VM, its launchd
 // job and any owner file (removeFailedVM): a VM kept with its owner but no agent would be taken for
 // this machine's own at the next prepare, and never made again. A creation cut short (the agent
-// ended, the Mac lost power) leaves a VM with no owner file, which the next prepare replaces. The error says why it failed, the
+// ended, the Mac lost power) leaves a VM whose making never ended (hostvm.Making), the only kind the next
+// prepare replaces; a VM already there with no such note is kept (hostvm.ErrKept), since tart's clone
+// would write over it. The error says why it failed, the
 // script's output with it. A restart that fails after that keeps the VM: its agent starts at its
 // next boot.
 func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) (err error) {
+	exists, err := v.exists(ctx)
+	if err != nil {
+		return err
+	}
+	if exists && !v.making().Unfinished() {
+		return &hostvm.ErrKept{What: "a VM called " + v.Name + " (tart)"}
+	}
+	if err := v.making().Begin(); err != nil {
+		return err
+	}
 	v.stage(hostvm.StageCreate, 0, 0)
 	// A job left loaded would start the VM before it has its settings.
 	v.stopVM(ctx)
@@ -331,12 +343,14 @@ func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settin
 	if _, err := v.Run.Run(ctx, "", v.Tart, "exec", v.Name, "/bin/sync"); err != nil {
 		return fmt.Errorf("provisioning the host VM: %w", err)
 	}
-	// Only a provisioned VM is owner's: one the agent stopped making (it ended, the Mac lost power)
-	// has no owner file, so the next prepare replaces it.
+	// Only a provisioned VM is owner's, and whole.
 	if err := os.WriteFile(v.ownerPath(), []byte(owner.Notes()+"\n"), 0o600); err != nil {
 		return fmt.Errorf("creating the host VM: %w", err)
 	}
 	provisioned = true
+	if err := v.making().End(); err != nil {
+		return err
+	}
 	if err := v.Restart(ctx); err != nil {
 		return err
 	}
@@ -349,6 +363,9 @@ func (v *VM) removeFailedVM(ctx context.Context, failure error) error {
 	v.stopVM(ctx)
 	_, deleteErr := v.Run.Run(ctx, "", v.Tart, "delete", v.Name)
 	removeErr := errors.Join(removeIfThere(v.ownerPath()), removeIfThere(v.jobPath()))
+	if deleteErr == nil {
+		removeErr = errors.Join(removeErr, v.making().End())
+	}
 	if deleteErr == nil && removeErr == nil {
 		return fmt.Errorf("%w (the VM was removed, to be made again)", failure)
 	}
@@ -419,7 +436,7 @@ func (v *VM) stage(name string, done, total int64) {
 }
 
 // Restart stops the VM's job (and with it the VM) and starts it again: a silent guest may not shut
-// down by itself, and the VM holds nothing a hard stop loses.
+// down by itself.
 func (v *VM) Restart(ctx context.Context) error {
 	v.stopVM(ctx)
 	// A VM made before it had a screen of its own gets it here; one that cannot is restarted as it is.
@@ -433,10 +450,25 @@ func (v *VM) Restart(ctx context.Context) error {
 	return nil
 }
 
-// Recreate removes the VM and its owner file and creates it again with userData and settings for
-// owner: the runs' work is pushed or in sandboxes Symphony recorded as lost. It replaces a VM made
-// for another enrolment as well.
+// SetOwner writes owner beside the VM: one an earlier pairing made, which Symphony says is this one's.
+func (v *VM) SetOwner(_ context.Context, owner hostvm.Owner) error {
+	if err := os.WriteFile(v.ownerPath(), []byte(owner.Notes()+"\n"), 0o600); err != nil {
+		return fmt.Errorf("the host VM's owner: %w", err)
+	}
+	return nil
+}
+
+// Finished says the VM is whole, whatever a making that was cut short left noted.
+func (v *VM) Finished() error { return v.making().End() }
+
+func (v *VM) making() hostvm.Making { return hostvm.MakingIn(v.Dir, v.Name) }
+
+// Recreate removes the VM and its owner file, whatever it holds, and creates it again with userData and
+// settings for owner. Its caller has Symphony's yes (agent.recreate), asked right before.
 func (v *VM) Recreate(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) error {
+	if err := v.making().Begin(); err != nil {
+		return err
+	}
 	v.stopVM(ctx)
 	exists, err := v.exists(ctx)
 	if err != nil {

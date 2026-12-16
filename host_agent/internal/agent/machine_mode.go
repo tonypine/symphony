@@ -33,7 +33,12 @@ type VM interface {
 	Inspect(ctx context.Context) (hostvm.State, error)
 	Create(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) error
 	Restart(ctx context.Context) error
+	// Create makes the VM where there is none, or where there is one whose making never ended.
+	// Recreate erases the one there is, whatever it holds: only with Symphony's yes (recreate).
 	Recreate(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) error
+	// SetOwner gives the VM another pairing made to owner, and Finished ends a making left noted.
+	SetOwner(ctx context.Context, owner hostvm.Owner) error
+	Finished() error
 	Reconfigure(ctx context.Context, settings hostvm.Settings) error
 	RemoveSeed(ctx context.Context) error
 }
@@ -116,6 +121,11 @@ func (a *Agent) RunMachine(ctx context.Context) error {
 	}
 	a.Board.Record("Agent started", "")
 	go a.watchTrial(ctx)
+	go func() {
+		if err := a.refreshSetupProgram(ctx); err != nil {
+			a.Log.Printf("%v; tried again at the agent's next start", err)
+		}
+	}()
 	var stream sync.WaitGroup
 	stream.Add(1)
 	go func() {
@@ -301,9 +311,9 @@ func (a *Agent) awaitPairing(ctx context.Context) error {
 }
 
 // PrepareVM locks down the VM's folder, asserts the VM's network, creates the VM when there is none
-// (with a fresh enrolment of its host from Symphony), replaces one that was never finished (its notes
-// name no machine) the same way, and asserts the auto start of the VM made for this one. One made for
-// another enrolment (an earlier pairing, another Symphony) is kept: what lives on it is not known here. The caller holds machine.changing. A failure is reported
+// (with a fresh enrolment of its host from Symphony), replaces one whose making never ended the same way,
+// when Symphony agrees that nothing lives on it, and asserts the auto start of the VM made for this
+// machine. Any other VM or disk is kept: what it holds is not known here. The caller holds machine.changing. A failure is reported
 // and tried again after PrepareRetry; a failed creation after its backoff (countFailedCreation).
 func (a *Agent) PrepareVM(ctx context.Context) {
 	err := a.prepareVM(ctx)
@@ -390,8 +400,9 @@ func (a *Agent) countFailedCreation() time.Duration {
 // errNoMachineID: the machine's identity names no host, so no VM can be told apart as its own.
 var errNoMachineID = errors.New("the machine's identity names no host: pair the machine again")
 
-// errAnotherPairingsVM: only a person knows whether the VM an earlier pairing left may go.
-var errAnotherPairingsVM = errors.New("the host VM on this machine was not made for this pairing and may hold an environment's data, so it is kept: to have a new one, remove it by hand (Hyper-V Manager on Windows, tart delete on a Mac)")
+// errAnotherPairingsVM: Symphony gives the VM to this machine when it knows its host (adopt); else only a
+// person knows whether it may go.
+var errAnotherPairingsVM = errors.New("the host VM on this machine was not made for this pairing and may hold an environment's data, so it is kept: Recreate… beside this machine in Symphony's settings erases it and makes a new one")
 
 func (a *Agent) prepareVM(ctx context.Context) error {
 	machineID := a.machineID()
@@ -408,13 +419,15 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if state.Exists && state.Owner.MachineID == machineID {
+	ours := state.Exists && state.Owner.MachineID == machineID
+	switch {
+	case state.Unfinished:
+	case ours:
 		return a.VM.EnsureAutoStart(ctx)
-	}
-	// Hyper-V's VM has its notes before its first start: one that runs without them was finished by others.
-	finished := state.Owner.MachineID != "" || a.VM.GuestPlatform() == hostvm.PlatformLinux && state.State == "Running"
-	if state.Exists && finished {
+	case state.Exists:
 		return errAnotherPairingsVM
+	case state.LeftDisk != "":
+		return &hostvm.ErrKept{What: "a host VM's disk, " + state.LeftDisk + ","}
 	}
 	settings, err := a.currentSettings()
 	if err != nil {
@@ -430,7 +443,18 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 		return err
 	}
 	a.Board.AtVMStage(hostvm.StagePrepare, 0, 0)
-	enrolment, err := a.client.HostVMEnrolment(ctx, a.VM.GuestPlatform())
+	making := channel.Making{What: channel.MakingNew}
+	if state.Exists || state.LeftDisk != "" {
+		making.What = channel.MakingOver
+	}
+	enrolment, err := a.client.HostVMEnrolment(ctx, a.VM.GuestPlatform(), making)
+	if ours && channel.KeepsHostVM(err) != "" {
+		// Its host has run: it is whole, and only the note that it was being made stayed.
+		if err := a.VM.Finished(); err != nil {
+			return err
+		}
+		return a.VM.EnsureAutoStart(ctx)
+	}
 	if err != nil {
 		return fmt.Errorf("the host VM's enrolment: %w", err)
 	}
@@ -450,7 +474,7 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 	}
 	a.madeVM()
 	a.Log.Printf("replaced a host VM that was never finished with one for host %s", enrolment.HostID)
-	a.Board.Record("Replaced the host VM", "Its notes named no pairing: it was never finished.")
+	a.Board.Record("Replaced the host VM", "It was never finished.")
 	return nil
 }
 
@@ -526,6 +550,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	state, err := a.VM.Inspect(ctx)
 	creating = a.isCreating() || creating
 	ownerID := a.machineID()
+	var foreign hostvm.Owner
 	switch {
 	case err != nil:
 		a.Log.Printf("host VM: %v", err)
@@ -533,8 +558,13 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	// A VM this agent is creating is its own before its owner is written.
 	case state.Exists && !creating && (ownerID == "" || state.Owner.MachineID != ownerID):
 		// Not this pairing's VM: none of its figures are this machine's host VM's.
-		hostVM.State = status.ForeignVM
-		state = hostvm.State{Exists: true, State: status.ForeignVM}
+		foreign = state.Owner
+		hostVM.State, hostVM.OwnerMachineID, hostVM.OwnerHostID = status.ForeignVM, foreign.MachineID, foreign.HostID
+		if state.Unfinished {
+			// Nobody's yet: this machine's agent left it half made.
+			hostVM = manifest.HostVM{State: status.UnfinishedVM}
+		}
+		state = hostvm.State{Exists: true, State: hostVM.State}
 	case state.Exists:
 		hostVM = manifest.HostVM{
 			State: state.State, Heartbeat: state.Heartbeat, GuestReachable: state.GuestReachable, Address: state.Address,
@@ -544,7 +574,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	if err == nil {
 		hostVM.ImageDiskGB = state.ImageDiskGB
 	}
-	a.Board.SawVM(status.VM{Exists: state.Exists, State: state.State, Heartbeat: state.Heartbeat, GuestReachable: state.GuestReachable})
+	a.Board.SawVM(status.VM{Looked: err == nil, LeftDisk: state.LeftDisk != "", Exists: state.Exists, State: state.State, Heartbeat: state.Heartbeat, GuestReachable: state.GuestReachable})
 
 	report := manifest.Report{
 		Status:         manifest.StatusLive,
@@ -576,6 +606,25 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	}
 	a.machine.mu.Unlock()
 	a.removeSeedOnceEnrolled(ctx, answer.HostVM)
+	a.adopt(ctx, foreign, answer.HostVM)
+}
+
+// adopt takes the VM an earlier pairing of this machine made, once Symphony's answer says its host is this
+// machine's now: the VM's notes name this pairing, and the next pass finds its own VM.
+func (a *Agent) adopt(ctx context.Context, foreign hostvm.Owner, hostVM *channel.HostVMSummary) {
+	if foreign.HostID == "" || hostVM == nil || hostVM.HostID != foreign.HostID || !a.machine.changing.TryLock() {
+		return
+	}
+	defer a.machine.changing.Unlock()
+	if err := a.VM.SetOwner(ctx, hostvm.Owner{MachineID: a.machineID(), HostID: foreign.HostID}); err != nil {
+		a.Log.Printf("host VM: %v", err)
+		return
+	}
+	a.machine.mu.Lock()
+	a.machine.prepared, a.machine.nextPrepare = false, time.Time{}
+	a.machine.mu.Unlock()
+	a.Board.Record("Kept the host VM through a new pairing", "")
+	a.wakeUp()
 }
 
 // removeSeedOnceEnrolled notes when Symphony's answer shows the host reported after the VM was
@@ -631,6 +680,7 @@ func (a *Agent) removeSeedOnceEnrolled(ctx context.Context, hostVM *channel.Host
 func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 	var body struct {
 		Reason string `json:"reason"`
+		StepID string `json:"step_id"`
 		channel.Settings
 	}
 	_ = json.Unmarshal(command.Data, &body)
@@ -658,17 +708,17 @@ func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 		// A VM made while the recreate waited (the start's replacement) is the new VM it asked for.
 		if command.Type == "vm.recreate" && a.madeVMSince(received) {
 			a.machine.mu.Lock()
-			a.machine.lastCommand = &manifest.HostVMCommand{Type: command.Type, OK: true}
+			a.machine.lastCommand = &manifest.HostVMCommand{Type: command.Type, OK: true, StepID: body.StepID}
 			a.machine.mu.Unlock()
 			a.Board.Record("Left the host VM as it is: it was made after Symphony asked", body.Reason)
 			return
 		}
-		a.changeVM(ctx, command.Type, body.Reason, body.Settings)
+		a.changeVM(ctx, command.Type, body.StepID, body.Reason, body.Settings)
 	}()
 	return nil
 }
 
-func (a *Agent) changeVM(ctx context.Context, step, reason string, settings channel.Settings) {
+func (a *Agent) changeVM(ctx context.Context, step, stepID, reason string, settings channel.Settings) {
 	var err error
 	var done string
 	switch step {
@@ -682,10 +732,10 @@ func (a *Agent) changeVM(ctx context.Context, step, reason string, settings chan
 	default:
 		a.Board.Doing("Recreating VM")
 		done = "Recreated the host VM"
-		err = a.recreate(ctx)
+		err = a.recreate(ctx, stepID)
 	}
 	a.Board.Doing("")
-	a.recordOutcome(step, err)
+	a.recordOutcome(step, stepID, err)
 	if err != nil {
 		a.Log.Printf("%s: %v", step, err)
 		a.Board.Record(fmt.Sprintf("Could not carry out %s: %v", step, err), reason)
@@ -699,8 +749,8 @@ func (a *Agent) changeVM(ctx context.Context, step, reason string, settings chan
 // the VM: the VM is prepared again (created when missing) after PrepareRetry, or after the backoff
 // of a creation that failed (countFailedCreation). One that worked made a
 // new seed.
-func (a *Agent) recordOutcome(step string, err error) {
-	outcome := &manifest.HostVMCommand{Type: step, OK: err == nil}
+func (a *Agent) recordOutcome(step, stepID string, err error) {
+	outcome := &manifest.HostVMCommand{Type: step, OK: err == nil, StepID: stepID}
 	if err != nil {
 		outcome.Error = err.Error()
 	}
@@ -729,9 +779,10 @@ var (
 )
 
 // readyToRecreate has what the new VM needs (its image, its network, its enrolment) before the old one
-// is removed, so a failure leaves the machine its VM. It tries again within the same command: a
-// recreate tried again later could remove a VM that has come back and taken runs since.
-func (a *Agent) readyToRecreate(ctx context.Context) (enrolment channel.HostVMEnrolment, err error) {
+// is removed, so a failure leaves the machine its VM. The enrolment is Symphony's yes to erase the VM, so it
+// is asked last, with the step it is for: what came to live on the VM since the command, or a newer step,
+// makes it a no, which ends the recreate.
+func (a *Agent) readyToRecreate(ctx context.Context, stepID string) (enrolment channel.HostVMEnrolment, err error) {
 	// The image takes the time its download takes.
 	if err := a.VM.FetchImage(ctx); err != nil {
 		return enrolment, err
@@ -739,9 +790,12 @@ func (a *Agent) readyToRecreate(ctx context.Context) (enrolment channel.HostVMEn
 	ctx, cancel := context.WithTimeout(ctx, RecreateReadyWithin)
 	defer cancel()
 	for {
-		enrolment, tried := a.networkAndEnrolment(ctx)
+		enrolment, tried := a.networkAndEnrolment(ctx, stepID)
 		if tried == nil {
 			return enrolment, nil
+		}
+		if kept := channel.KeepsHostVM(tried); kept != "" {
+			return enrolment, errors.New(kept)
 		}
 		// A try the time limit cut short says less than the one before it.
 		if err == nil || ctx.Err() == nil {
@@ -756,22 +810,30 @@ func (a *Agent) readyToRecreate(ctx context.Context) (enrolment channel.HostVMEn
 	}
 }
 
-func (a *Agent) networkAndEnrolment(ctx context.Context) (enrolment channel.HostVMEnrolment, err error) {
+func (a *Agent) networkAndEnrolment(ctx context.Context, stepID string) (enrolment channel.HostVMEnrolment, err error) {
 	if err := a.VM.EnsureNetwork(ctx); err != nil {
 		return enrolment, err
 	}
-	if enrolment, err = a.client.HostVMEnrolment(ctx, a.VM.GuestPlatform()); err != nil {
+	if enrolment, err = a.client.HostVMEnrolment(ctx, a.VM.GuestPlatform(), channel.Making{What: channel.MakingAgain, StepID: stepID}); err != nil {
 		return enrolment, fmt.Errorf("the host VM's enrolment: %w", err)
 	}
 	return enrolment, nil
 }
 
-func (a *Agent) recreate(ctx context.Context) error {
+// errNoYes: a Symphony that names no step answers any ask for an enrolment, so its answer is no yes.
+var errNoYes = errors.New("the host VM is kept: this Symphony can't say whether it may be erased")
+
+// recreate erases the VM and makes it again, as step stepID of Symphony's says: the one place that erases a
+// VM whose making ended.
+func (a *Agent) recreate(ctx context.Context, stepID string) error {
+	if stepID == "" {
+		return errNoYes
+	}
 	settings, err := a.currentSettings()
 	if err != nil {
 		return err
 	}
-	enrolment, err := a.readyToRecreate(ctx)
+	enrolment, err := a.readyToRecreate(ctx, stepID)
 	if err != nil {
 		return err
 	}

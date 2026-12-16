@@ -72,7 +72,7 @@ func elevated(self string, invocation installui.Invocation) int {
 	defer events.Close()
 	ctx := context.Background()
 	if invocation.Mode == installui.ModeElevatedUninstall {
-		err = installui.UninstallAsAdministrator(ctx, self, invocation.WithVM, events)
+		err = installui.UninstallAsAdministrator(ctx, self, invocation.VM, events)
 	} else {
 		var address string
 		if address, err = installer.ReadAddress(self); err != nil {

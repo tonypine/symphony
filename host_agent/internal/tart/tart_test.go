@@ -48,6 +48,12 @@ func (f *fakeRunner) Run(_ context.Context, stdin, program string, args ...strin
 			return answer, nil
 		}
 	}
+	if line == listLocal {
+		if strings.Contains(strings.Join(f.lines, "\n"), "tart clone") {
+			return oneVM, nil
+		}
+		return noVM, nil
+	}
 	return "", nil
 }
 
@@ -223,6 +229,7 @@ func TestCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
+		listLocal,
 		"launchctl bootout gui/501/" + Label,
 		"tart stop symphony-host",
 		"tart clone " + Image + " symphony-host",
@@ -308,6 +315,7 @@ func TestCreateReportsWhatFails(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	vm := testVM(t, &fakeRunner{answers: map[string]string{get: imageDisk}})
+	os.MkdirAll(filepath.Join(vm.ownerPath(), "x"), 0o700)
 	if err := vm.Create(context.Background(), "x", settings, owner); err == nil || !strings.Contains(err.Error(), "creating the host VM") {
 		t.Fatalf("no folder for the owner: err = %v", err)
 	}
@@ -323,7 +331,7 @@ func TestCreateReportsWhatFails(t *testing.T) {
 // (a VM with this machine's owner is only started again); the error keeps the script's last words.
 func TestAFailedProvisioningRemovesTheVMSoTheNextPrepareMakesItAgain(t *testing.T) {
 	for _, step := range []string{"tart exec -i", "tart exec symphony-host /bin/sync", "tart exec symph", "tart set"} {
-		run := &fakeRunner{answers: map[string]string{get: imageDisk, listLocal: oneVM}, fail: map[string]int{step: -1, "launchctl print": -1}}
+		run := &fakeRunner{answers: map[string]string{get: imageDisk}, fail: map[string]int{step: -1, "launchctl print": -1}}
 		vm := testVM(t, run)
 		vm.LockDown(context.Background())
 		vm.GuestWait = 0
@@ -333,6 +341,9 @@ func TestAFailedProvisioningRemovesTheVMSoTheNextPrepareMakesItAgain(t *testing.
 		}
 		if !strings.HasSuffix(run.seen(), "launchctl bootout gui/501/"+Label+"\ntart stop symphony-host\ntart delete symphony-host") {
 			t.Fatalf("%s: commands:\n%s", step, run.seen())
+		}
+		if vm.making().Unfinished() {
+			t.Fatalf("%s: nothing is left, and it reads as half made", step)
 		}
 		if _, err := os.Stat(vm.ownerPath()); !os.IsNotExist(err) {
 			t.Fatalf("%s: the owner file is left: %v", step, err)
@@ -588,5 +599,37 @@ func TestAFailedProvisioningScriptsLastWordsReachTheError(t *testing.T) {
 	_, err := Exec{}.Run(context.Background(), "", program, "exec", "-i", "vm")
 	if err == nil || !strings.HasSuffix(err.Error(), "\n"+failure) || !strings.HasPrefix(err.Error(), "tart exec -i: exit status 1: ") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// tart's clone writes over a VM of that name: one there is kept, unless its making never ended.
+func TestCreateKeepsAVMThatIsThere(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{listLocal: oneVM, get: imageDisk}}
+	vm := testVM(t, run)
+	var kept *hostvm.ErrKept
+	if err := vm.Create(context.Background(), "x", settings, owner); !errors.As(err, &kept) || strings.Contains(run.seen(), "clone") || vm.making().Unfinished() {
+		t.Fatalf("err = %v, commands %s", err, run.seen())
+	}
+	if err := vm.making().Begin(); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := vm.Inspect(context.Background()); err != nil || !state.Unfinished {
+		t.Fatalf("state %+v, %v", state, err)
+	}
+	if err := vm.Create(context.Background(), "x", settings, owner); err != nil || vm.making().Unfinished() {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestAVMIsGivenToANewPairing(t *testing.T) {
+	vm := testVM(t, &fakeRunner{})
+	vm.LockDown(context.Background())
+	_ = vm.making().Begin()
+	if err := errors.Join(vm.SetOwner(context.Background(), owner), vm.Finished()); err != nil || vm.readOwner() != owner || vm.making().Unfinished() {
+		t.Fatalf("owner %+v, %v", vm.readOwner(), err)
+	}
+	vm.Dir = filepath.Join(vm.Dir, "none")
+	if err := vm.SetOwner(context.Background(), owner); err == nil {
+		t.Fatal("an owner that can't be kept is an error")
 	}
 }

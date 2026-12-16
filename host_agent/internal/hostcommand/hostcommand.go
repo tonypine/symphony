@@ -246,6 +246,7 @@ func (r *Runner) carry(ctx context.Context, link *link, asked request) end {
 			// Its parent (Bound) was killed, not the command, which the parent would say as a status: nothing
 			// else ends it now.
 			signalGroup(command, true)
+			_ = r.Scopes.end(context.WithoutCancel(ctx), asked.SessionID)
 		}
 		close(ended)
 		for _, pipe := range []*os.File{streams.stdout, streams.stderr} {

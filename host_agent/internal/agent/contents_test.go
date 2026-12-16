@@ -6,11 +6,12 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTheHostSaysWhatLivesOnItBesideItsRuns(t *testing.T) {
-	containers := "quatro-anos-app-site-1|quatro-anos-app|\nquatro-anos-app-api-1|quatro-anos-app|\nby-hand||\nsymphony-sbx-sy-1||SY-1\n"
-	volumes := "data_postgres_data|data|\ndata_redis_data|data|\nalone||\n0eeefb|| anonymous\nsymphony-sbx-sy-1-work||SY-1\n"
+	containers := "quatro-anos-app-site-1|quatro-anos-app||\nquatro-anos-app-api-1|quatro-anos-app||0eeefb,/opt/x\nby-hand|||\nsymphony-sbx-sy-1||SY-1|symphony-sbx-sy-1-work,bbbbbb\n"
+	volumes := "data_postgres_data|data||\ndata_redis_data|data||\nalone|||\n0eeefb|||unnamed\nbbbbbb|||unnamed\ncccccc|||unnamed\nsymphony-sbx-sy-1-work||SY-1|\n"
 	docker := func(answers map[string]string, fail string) func(context.Context, string, ...string) ([]byte, error) {
 		return func(_ context.Context, _ string, args ...string) ([]byte, error) {
 			if args[0] == fail {
@@ -20,8 +21,8 @@ func TestTheHostSaysWhatLivesOnItBesideItsRuns(t *testing.T) {
 		}
 	}
 	for _, c := range []struct{ containers, volumes, fail, want string }{
-		{containers, volumes, "", `{"projects":[{"name":"alone","containers":0,"volumes":["alone"]},{"name":"by-hand","containers":1},{"name":"data","containers":0,"volumes":["data_postgres_data","data_redis_data"]},{"name":"quatro-anos-app","containers":2}]}`},
-		{"", "\n", "", `{"projects":[]}`},
+		{containers, volumes, "", `{"projects":[{"name":"alone","containers":0,"volumes":["alone"]},{"name":"by-hand","containers":1},{"name":"data","containers":0,"volumes":["data_postgres_data","data_redis_data"]},{"name":"quatro-anos-app","containers":2,"volumes":["0eeefb"]},{"name":"unnamed volumes","containers":0,"volumes":["cccccc"]}],`},
+		{"", "\n", "", `{"projects":[],`},
 		{containers, volumes, "ps", `"error":"docker ps: exit status 1: Cannot connect to the Docker daemon"`},
 		{containers, volumes, "volume", `"error":"docker volume: exit status 1`},
 		{"WARNING: something\n", "", "", `"error":"docker ps answered \"WARNING: something\""`},
@@ -34,11 +35,11 @@ func TestTheHostSaysWhatLivesOnItBesideItsRuns(t *testing.T) {
 	}
 }
 
-// Every report of a host says it, the heartbeat's too, whatever the pass is doing; a host that runs no
-// containers says it holds nothing.
+// Every report of a host says it, the heartbeat's too, whatever the pass is doing, and how old its word is; a host
+// with no docker does not know what it holds.
 func TestEveryReportSaysWhatTheHostHolds(t *testing.T) {
 	fake := &symphony{manifest: oneProject}
-	d := &docker{ps: "", containers: "site|quatro-anos-app|\n"}
+	d := &docker{ps: "", containers: "site|quatro-anos-app||\n"}
 	a, _ := setup(t, fake, d)
 	if err := a.Start(context.Background()); err != nil {
 		t.Fatal(err)
@@ -52,9 +53,17 @@ func TestEveryReportSaysWhatTheHostHolds(t *testing.T) {
 	if len(fake.reports) < 2 {
 		t.Fatalf("%d reports", len(fake.reports))
 	}
+	a.heartbeat.contentsAt = time.Now().Add(-time.Minute)
+	a.send(context.Background(), a.heartbeat.last)
+	if aged := fake.reports[len(fake.reports)-1].Contents.AgeSeconds; aged < 60 || aged > 70 {
+		t.Fatalf("a minute old: %d", aged)
+	}
 	a.EnvironmentsOff = true
+	a.Docker = func(context.Context, string, ...string) ([]byte, error) {
+		return nil, errors.New(`exec: "docker": executable file not found in $PATH`)
+	}
 	a.Pass(context.Background())
-	if last := fake.reports[len(fake.reports)-1]; last.Contents == nil || len(last.Contents.Projects) != 0 || last.Contents.Error != "" {
-		t.Fatalf("a host without containers: %+v", last.Contents)
+	if last := fake.reports[len(fake.reports)-1]; last.Contents == nil || !strings.Contains(last.Contents.Error, "executable file not found") {
+		t.Fatalf("a host with no docker: %+v", last.Contents)
 	}
 }

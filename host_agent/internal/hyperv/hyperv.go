@@ -254,7 +254,7 @@ if ($vm) {
 } else {
   '{"exists":false}'
 }`,
-		quote(v.Name), quote(GuestAddress), quote(filepath.Join(v.Dir, v.Name+".vhdx"))))
+		quote(v.Name), quote(GuestAddress), quote(v.disk())))
 	if err != nil {
 		return State{}, fmt.Errorf("the host VM's state: %w", err)
 	}
@@ -266,8 +266,11 @@ if ($vm) {
 		return State{}, fmt.Errorf("the host VM's state: %q: %w", output, err)
 	}
 	found.State.Owner = ParseOwner(found.Notes)
+	found.State.Unfinished = v.making().Unfinished()
 	if found.State.Exists {
 		found.State.Address = GuestAddress
+	} else if _, err := os.Stat(v.disk()); !errors.Is(err, os.ErrNotExist) {
+		found.State.LeftDisk = v.disk()
 	}
 	return found.State, nil
 }
@@ -276,7 +279,23 @@ if ($vm) {
 // into its disk, a cloud-init seed disk with userData and its static address, the VM on its switch,
 // owner in its notes, started with Windows, then started. The seed's files are removed once the step ends, built or not; the
 // seed disk stays until the host has enrolled (RemoveSeed).
+//
+// A disk already there is replaced only when the making of its VM never ended (hostvm.Making); any other is
+// kept (hostvm.ErrKept).
 func (v *VM) Create(ctx context.Context, userData string, settings Settings, owner Owner) error {
+	if _, err := os.Stat(v.disk()); !errors.Is(err, os.ErrNotExist) && !v.making().Unfinished() {
+		return &hostvm.ErrKept{What: "a host VM's disk, " + v.disk() + ","}
+	}
+	if err := v.making().Begin(); err != nil {
+		return err
+	}
+	if err := v.create(ctx, userData, settings, owner); err != nil {
+		return err
+	}
+	return v.making().End()
+}
+
+func (v *VM) create(ctx context.Context, userData string, settings Settings, owner Owner) error {
 	if err := os.MkdirAll(v.seedDir(), 0o700); err != nil {
 		return err
 	}
@@ -289,7 +308,7 @@ func (v *VM) Create(ctx context.Context, userData string, settings Settings, own
 	if err := v.writeSeed(userData); err != nil {
 		return fmt.Errorf("the cloud-init seed: %w", err)
 	}
-	disk := filepath.Join(v.Dir, v.Name+".vhdx")
+	disk := v.disk()
 	seed := v.seedDisk()
 	script := fmt.Sprintf(`Remove-Item -Force -ErrorAction SilentlyContinue %[1]s, %[2]s
 & %[3]s convert -O vhdx -o subformat=dynamic %[4]s %[1]s
@@ -360,15 +379,31 @@ Start-VM -Name %[1]s`, quote(v.Name))
 	return nil
 }
 
-// Recreate removes the VM and its disks and creates it again with userData and settings for owner:
-// Symphony asks for it only with nothing but runs on the VM, or once a person confirmed what it erases.
+// SetOwner writes owner in the notes of the VM: one an earlier pairing made, which Symphony says is this
+// one's.
+func (v *VM) SetOwner(ctx context.Context, owner Owner) error {
+	script := fmt.Sprintf("Get-VM | Where-Object { $_.Name -eq %s } | Set-VM -Notes %s", quote(v.Name), quote(owner.Notes()))
+	if _, err := v.Run.Run(ctx, script); err != nil {
+		return fmt.Errorf("the host VM's notes: %w", err)
+	}
+	return nil
+}
+
+// Finished says the VM is whole, whatever a making that was cut short left noted.
+func (v *VM) Finished() error { return v.making().End() }
+
+// Recreate removes the VM and its disks, whatever they hold, and creates it again with userData and
+// settings for owner. Its caller has Symphony's yes (agent.recreate), asked right before.
 func (v *VM) Recreate(ctx context.Context, userData string, settings Settings, owner Owner) error {
+	if err := v.making().Begin(); err != nil {
+		return err
+	}
 	script := fmt.Sprintf(`Get-VM | Where-Object { $_.Name -eq %[1]s } | ForEach-Object {
   Stop-VM -VM $_ -TurnOff -Force -ErrorAction SilentlyContinue
   Remove-VM -VM $_ -Force
 }
 Remove-Item -Force -ErrorAction SilentlyContinue %[2]s, %[3]s`,
-		quote(v.Name), quote(filepath.Join(v.Dir, v.Name+".vhdx")), quote(v.seedDisk()))
+		quote(v.Name), quote(v.disk()), quote(v.seedDisk()))
 	if _, err := v.Run.Run(ctx, script); err != nil {
 		return fmt.Errorf("removing the host VM: %w", err)
 	}
@@ -380,7 +415,7 @@ Remove-Item -Force -ErrorAction SilentlyContinue %[2]s, %[3]s`,
 // than the VM's is refused before anything is touched (ErrDiskShrink). The disk grows, but the
 // guest's file system takes the new space only once cloud-init's growpart runs at the next boot.
 func (v *VM) Reconfigure(ctx context.Context, settings Settings) error {
-	disk := filepath.Join(v.Dir, v.Name+".vhdx")
+	disk := v.disk()
 	output, err := v.Run.Run(ctx, fmt.Sprintf("(Get-VHD -Path %s).Size", quote(disk)))
 	if err != nil {
 		return fmt.Errorf("the host VM's disk: %w", err)
@@ -423,6 +458,10 @@ Remove-Item -Force %[2]s`, quote(v.Name), quote(v.seedDisk()))
 	}
 	return nil
 }
+
+func (v *VM) disk() string { return filepath.Join(v.Dir, v.Name+".vhdx") }
+
+func (v *VM) making() hostvm.Making { return hostvm.MakingIn(v.Dir, v.Name) }
 
 func (v *VM) seedDir() string { return filepath.Join(v.Dir, "seed") }
 

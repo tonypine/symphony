@@ -32,7 +32,8 @@
     "projects": [
       {"name": "by-hand", "containers": 1},
       {"name": "mayor-profile-staging", "containers": 2, "volumes": ["mayor-profile-staging_postgres_data", "mayor-profile-staging_redis_data"]}
-    ]
+    ],
+    "age_seconds": 0
   },
   "runs": [
     {"run_id": "run-starting", "starting": true, "runner_gone": false},

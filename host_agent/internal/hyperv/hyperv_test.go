@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -689,5 +690,57 @@ func TestFetchImageDownloadsOnce(t *testing.T) {
 	os.WriteFile(filepath.Join(filepath.Dir(vm.Dir)), nil, 0o600)
 	if err := vm.FetchImage(context.Background()); err == nil {
 		t.Fatal("a folder that cannot be made is an error")
+	}
+}
+
+// A disk left with no VM that has it (Hyper-V's list was reset, the VM was removed and its disk kept) may hold
+// data: it is kept, unless the making of its VM never ended.
+func TestCreateKeepsADiskThatIsThere(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{"exists = $true": `{"exists":false}`}}
+	vm, _ := testVM(t, run)
+	if err := os.WriteFile(vm.disk(), []byte("a database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := vm.Inspect(context.Background())
+	if err != nil || state.LeftDisk != vm.disk() || state.Unfinished {
+		t.Fatalf("state %+v, %v", state, err)
+	}
+	var kept *hostvm.ErrKept
+	if err := vm.Create(context.Background(), "u", settings, owner); !errors.As(err, &kept) || strings.Contains(run.all(), "Remove-Item") {
+		t.Fatalf("err = %v, scripts:\n%s", err, run.all())
+	}
+
+	_ = vm.making().Begin()
+	if state, _ := vm.Inspect(context.Background()); !state.Unfinished {
+		t.Fatalf("state %+v", state)
+	}
+	if err := vm.Create(context.Background(), "u", settings, owner); err != nil || vm.making().Unfinished() {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A making that fails leaves its note, so the next one may go over what it left; a recreate writes it before
+// it removes anything.
+func TestAMakingCutShortStaysNoted(t *testing.T) {
+	for _, fail := range []string{"New-VM", "Remove-VM"} {
+		vm, _ := testVM(t, &fakeRunner{fail: fail})
+		if err := vm.Recreate(context.Background(), "u", settings, owner); err == nil || !vm.making().Unfinished() {
+			t.Fatalf("%s: err = %v", fail, err)
+		}
+		if err := vm.Finished(); err != nil || vm.making().Unfinished() {
+			t.Fatalf("%s: %v", fail, err)
+		}
+	}
+}
+
+func TestSetOwnerWritesTheVMsNotes(t *testing.T) {
+	run := &fakeRunner{}
+	vm, _ := testVM(t, run)
+	if err := vm.SetOwner(context.Background(), owner); err != nil || !strings.Contains(run.all(), "Set-VM -Notes 'symphony-machine=hst_machine symphony-host=hst_vm'") {
+		t.Fatalf("%v: %s", err, run.all())
+	}
+	run.fail = "Set-VM"
+	if err := vm.SetOwner(context.Background(), owner); err == nil {
+		t.Fatal("notes that can't be written are an error")
 	}
 }

@@ -48,6 +48,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
 	"github.com/tonypine/symphony/host_agent/internal/hostcommandcli"
 	"github.com/tonypine/symphony/host_agent/internal/hyperv"
+	"github.com/tonypine/symphony/host_agent/internal/installer"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
 	"github.com/tonypine/symphony/host_agent/internal/service"
@@ -255,6 +256,9 @@ func runMachine(ctx context.Context, configDir, stateDir, logPath string, interv
 		Executable: executable,
 		Digest:     digest,
 		OnTrial:    onTrial,
+	}
+	if runtime.GOOS == "windows" && executable != "" {
+		a.SetupProgram = filepath.Join(filepath.Dir(executable), installer.SetupProgram)
 	}
 	board.Setup = setup.Page{Machine: a, Address: status.Address}.Handler()
 	go func() {
