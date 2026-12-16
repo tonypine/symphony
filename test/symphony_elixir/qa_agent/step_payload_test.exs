@@ -183,10 +183,13 @@ defmodule SymphonyElixir.QaAgent.StepPayloadTest do
     end
   end
 
-  test "reason/1 cuts to 300 characters and is never blank" do
-    assert StepPayload.reason("no answer") == "no answer"
-    assert String.length(StepPayload.reason(String.duplicate("r", 500))) == 300
-    assert StepPayload.reason("") == "none"
-    valid!(%{outcome: "failed", returns_to: "review", reason: StepPayload.reason(String.duplicate("r", 500))})
+  test "reason/1 cuts to 300 characters, with the whole beside it, and is never blank" do
+    assert StepPayload.reason("no answer") == %{reason: "no answer"}
+    assert StepPayload.reason(" ") == %{reason: "none"}
+    why = "no answer in /" <> String.duplicate("r", 500) <> ": it runs once more"
+    assert %{reason: reason, reason_detail: ^why} = cut = StepPayload.reason(why)
+    assert String.length(reason) == 300
+    assert String.length(StepPayload.reason(String.duplicate("r", 5_000)).reason_detail) == 4_000
+    valid!(Map.merge(%{outcome: "failed", returns_to: "review"}, cut))
   end
 end

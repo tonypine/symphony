@@ -1037,7 +1037,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp with_app_reason(fields, state, answer) do
     case Enum.reject([fields[:reason], app_reason(state, answer)], &is_nil/1) do
       [] -> fields
-      reasons -> Map.put(fields, :reason, reasons |> Enum.join(". ") |> StepPayload.reason())
+      reasons -> Map.merge(fields, reasons |> Enum.join(". ") |> StepPayload.reason())
     end
   end
 

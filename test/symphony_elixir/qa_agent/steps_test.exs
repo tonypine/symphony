@@ -2017,6 +2017,9 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
 
     test "a step that gives no answer, and a design check that fails, run again too, and the second design check is the pass's", ctx do
       hand_on_the_app()
+      # A host's answer folder may be deep: what matters after its path is told all the same.
+      ctx = %{ctx | tmp_dir: Path.join([ctx.tmp_dir, String.duplicate("a", 200), String.duplicate("b", 200)])}
+      File.mkdir_p!(ctx.tmp_dir)
       seen = fn status -> %{status: status, expected: "the design", actual: "seen", details: "", evidence: [], checks: ["d1"]} end
 
       answers(%{
@@ -2033,7 +2036,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert Enum.map(turns, & &1.id) == ["plan", "walk_1", "walk_2", "walk_2", "walk_2_fresh", "design_check", "design_check_fresh", "review"]
       assert Enum.find(turns, &(&1.id == "design_check_fresh")).prompt =~ "judge each of these files, and no other entry"
       failed = Enum.find(events("step.completed"), &(&1.payload.step_id == "walk_2")).payload
-      assert %{outcome: "failed", reason: "gave no answer Symphony takes: " <> why} = failed
+      assert %{outcome: "failed", reason: "gave no answer Symphony takes: no answer was written to " <> _path, reason_detail: why} = failed
+      assert why =~ ctx.tmp_dir
       assert why =~ "runs once more on a fresh launch, and that run counts"
     end
 
