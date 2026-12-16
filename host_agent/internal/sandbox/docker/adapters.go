@@ -198,7 +198,7 @@ func (l adapterLauncher) Launch(ctx context.Context, folder string, session uise
 	if err != nil {
 		return nil, err
 	}
-	process := &adapterProcess{command: command, stdin: stdin, stdout: stdout.Reader(), stderr: stderr, container: l.container, pidFile: pidFile, done: make(chan struct{})}
+	process := &adapterProcess{command: command, stdin: stdin, stdout: stdout.Reader(), stderr: stderr, container: l.container, pidFile: pidFile, done: make(chan struct{}), inEmulator: strings.HasPrefix(session.Adapter, "android-")}
 	go func() {
 		process.waitErr = command.Wait()
 		stdout.Ended()
@@ -229,6 +229,17 @@ type adapterProcess struct {
 	pidFile   string
 	done      chan struct{}
 	waitErr   error
+	// inEmulator: the adapter's app runs in the sandbox's Android emulator, which stays warm past the
+	// session, where Stop ends nothing.
+	inEmulator bool
+}
+
+// AwaitPassEnd says what Stop does not see.
+func (p *adapterProcess) AwaitPassEnd(context.Context) (unchecked string, err error) {
+	if p.inEmulator {
+		return "its app runs in the sandbox's Android emulator, which stays, and the host does not look inside it", nil
+	}
+	return "", nil
 }
 
 func (p *adapterProcess) Stdin() io.WriteCloser { return p.stdin }
@@ -262,11 +273,12 @@ func (p *adapterProcess) Stop() error {
 }
 
 // endSessionScript kills every process of the session whose id the file $1 holds, waits up to 5 s for
-// them to go, and prints those that did not. A zombie runs nothing and is left out.
-const endSessionScript = `[ -s "$1" ] || exit 0; session=$(cat "$1"); rm -f "$1"; ` +
+// them to go, and prints those that did not: the file is kept for them, so they are looked for again.
+// A zombie runs nothing and is left out.
+const endSessionScript = `[ -s "$1" ] || exit 0; session=$(cat "$1"); ` +
 	`left() { ps -o stat=,pid=,args= -s "$session" | grep -v '^Z'; }; ` +
 	`pkill -KILL -s "$session"; tries=0; ` +
-	`while [ -n "$(left)" ] && [ $tries -lt 25 ]; do sleep 0.2; tries=$((tries + 1)); done; left || true`
+	`while [ -n "$(left)" ] && [ $tries -lt 25 ]; do sleep 0.2; tries=$((tries + 1)); done; left || rm -f "$1"`
 
 // serveAgentSocket has the ticket's agent socket answer UI sessions, app services and runtime
 // fills (with the spec's image, as Create's fill), once; the services are held to the spec's
@@ -297,6 +309,7 @@ func (d *Driver) serveAgentSocket(ticket string, spec sandbox.Spec) error {
 		Launcher: adapterLauncher{root: d.AdapterRoot, container: containerName(ticket)},
 		Services: appServices{ticket: ticket, limits: limits, images: images},
 		Runtimes: runtimeFiller{driver: d, image: image},
+		Log:      d.Log,
 	}
 	if err := server.Listen(filepath.Join(d.ControlRoot, ticket, agentSocket)); err != nil {
 		return fmt.Errorf("the agent socket: %w", err)

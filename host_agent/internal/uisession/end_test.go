@@ -10,23 +10,53 @@ import (
 	"time"
 )
 
-// heldHost is a launcher whose one adapter could not be wholly stopped, and whose host still holds
-// something of the pass.
-type heldHost struct {
-	process Process
-	checked bool
-	held    error
-}
-
-type unstoppable struct {
+// leaving is an adapter whose Stop answers each of stops in turn (the last from then on), and whose pass
+// still holds something of its host's.
+type leaving struct {
 	Process
-	left error
+	stops     []error
+	stopped   *int
+	unchecked string
+	held      error
 }
 
-func (p unstoppable) Stop() error { _ = p.Process.Stop(); return p.left }
+func (p leaving) Stop() error {
+	_ = p.Process.Stop()
+	at := min(*p.stopped, len(p.stops)-1)
+	*p.stopped++
+	return p.stops[at]
+}
+func (p leaving) AwaitPassEnd(context.Context) (string, error) { return p.unchecked, p.held }
 
-func (h heldHost) Launch(context.Context, string, Request) (Process, error) { return h.process, nil }
-func (h heldHost) AwaitPassEnd(context.Context, string) (bool, error)       { return h.checked, h.held }
+// launching is a launcher of one adapter.
+type launching struct{ process Process }
+
+func (l launching) Launch(context.Context, string, Request) (Process, error) {
+	if l.process == nil {
+		return nil, errors.New("no desktop")
+	}
+	return l.process, nil
+}
+
+// endedPass runs one session of run-1 to its end, with process as its adapter, and answers its server.
+func endedPass(t *testing.T, process leaving) *Server {
+	t.Helper()
+	table := &processTable{}
+	process.Process, _ = table.Launch(context.Background(), "", Request{})
+	process.stopped = new(int)
+	server := &Server{Fetcher: &fakeFetcher{}, Launcher: launching{process}}
+	connection, reader, status := open(t, listen(t, server), session("run-1"))
+	if !strings.Contains(status, "101") {
+		t.Fatal(status)
+	}
+	skipHeaders(t, reader)
+	connection.Close()
+	return server
+}
+
+func session(pass string) string {
+	return `{"adapter":"web-playwright","tree":"` + strings.Repeat("a", 40) + `","pass_id":"` + pass + `"}`
+}
 
 func endPass(server *Server, method, body string) (int, string) {
 	recorder := httptest.NewRecorder()
@@ -36,12 +66,9 @@ func endPass(server *Server, method, body string) (int, string) {
 
 func TestAPassesEndWaitsForItsSessionsAndNamesWhatTheyLeft(t *testing.T) {
 	table := &processTable{}
-	process, err := table.Launch(context.Background(), "", Request{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := &Server{Fetcher: &fakeFetcher{}, Launcher: heldHost{process: unstoppable{process, errors.New("pid 9 (emulator) still running")}, checked: true, held: errors.New("pid 7 (Symphony) still running")}}
-	connection, reader, status := open(t, listen(t, server), `{"adapter":"web-playwright","tree":"`+strings.Repeat("a", 40)+`","pass_id":"run-1"}`)
+	process, _ := table.Launch(context.Background(), "", Request{})
+	server := &Server{Fetcher: &fakeFetcher{}, Launcher: launching{leaving{Process: process, stopped: new(int), stops: []error{errors.New("pid 9 (emulator) still running")}, held: errors.New("pid 7 (Symphony) still running")}}}
+	connection, reader, status := open(t, listen(t, server), session("run-1"))
 	if !strings.Contains(status, "101") {
 		t.Fatal(status)
 	}
@@ -55,20 +82,30 @@ func TestAPassesEndWaitsForItsSessionsAndNamesWhatTheyLeft(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	connection.Close()
-	want := `{"checked":true,"closed":false,"detail":"pid 9 (emulator) still running\npid 7 (Symphony) still running"}`
+	want := `{"checked":false,"closed":false,"detail":"pid 9 (emulator) still running\npid 7 (Symphony) still running"}`
 	if body := <-ended; body != want {
 		t.Fatalf("answered %s", body)
 	}
 }
 
-func TestAPassThatLeftNothingIsClosed(t *testing.T) {
-	server := &Server{Launcher: heldHost{checked: true}}
-	if status, body := endPass(server, http.MethodPost, `{"pass_id":"run-1"}`); status != http.StatusOK || body != `{"checked":true,"closed":true}` {
-		t.Fatalf("%d %s", status, body)
+// What an adapter's end left and is gone since is not told: the end is the pass's as it is now, asked
+// once or again.
+func TestAPassesEndIsAsItIsNow(t *testing.T) {
+	server := endedPass(t, leaving{stops: []error{errors.New("pid 9 still running"), nil}})
+	for range 2 {
+		if status, body := endPass(server, http.MethodPost, `{"pass_id":"run-1"}`); status != http.StatusOK || body != `{"checked":true,"closed":true}` {
+			t.Fatalf("%d %s", status, body)
+		}
 	}
-	// A launcher that holds nothing past its sessions does not look.
-	server = &Server{Launcher: &processTable{}}
-	if _, body := endPass(server, http.MethodPost, `{"pass_id":"run-1"}`); body != `{"checked":false,"closed":true}` {
+}
+
+func TestAPassNoOneLookedAtIsSaidUncheckedWithWhy(t *testing.T) {
+	server := endedPass(t, leaving{stops: []error{nil}, unchecked: "the desktop is a person's"})
+	if _, body := endPass(server, http.MethodPost, `{"pass_id":"run-1"}`); body != `{"checked":false,"closed":true,"detail":"the desktop is a person's"}` {
+		t.Fatal(body)
+	}
+	// An agent that started since the pass did has no record of it, so it has not looked.
+	if _, body := endPass(server, http.MethodPost, `{"pass_id":"run-2"}`); !strings.Contains(body, `"checked":false`) || !strings.Contains(body, "no record of the pass") {
 		t.Fatal(body)
 	}
 	for _, refused := range []struct {
@@ -81,6 +118,16 @@ func TestAPassThatLeftNothingIsClosed(t *testing.T) {
 	}
 }
 
+func TestAPassWhoseAdapterNeverStartedLeftNothing(t *testing.T) {
+	server := &Server{Fetcher: &fakeFetcher{}, Launcher: launching{}}
+	if _, _, status := open(t, listen(t, server), session("run-1")); !strings.Contains(status, "502") {
+		t.Fatal(status)
+	}
+	if _, body := endPass(server, http.MethodPost, `{"pass_id":"run-1"}`); body != `{"checked":true,"closed":true}` {
+		t.Fatal(body)
+	}
+}
+
 func TestAPassWhoseSessionDoesNotEndIsSaidNotClosed(t *testing.T) {
 	within := endWithin
 	endWithin = 30 * time.Millisecond
@@ -90,5 +137,5 @@ func TestAPassWhoseSessionDoesNotEndIsSaidNotClosed(t *testing.T) {
 	if _, body := endPass(server, http.MethodPost, `{"pass_id":"run-1"}`); !strings.Contains(body, `"closed":false`) || !strings.Contains(body, "a session of the pass had not ended") {
 		t.Fatal(body)
 	}
-	ended(nil)
+	ended(nil, nil)
 }

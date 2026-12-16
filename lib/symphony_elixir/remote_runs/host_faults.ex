@@ -24,8 +24,8 @@ defmodule SymphonyElixir.RemoteRuns.HostFaults do
       process): Symphony's, and the cause of whatever else failed after it (an adapter that never
       saw its app, an app that did not start), so it leads `SymphonyElixir.QaVerification`'s block.
 
-    * An app the pass started that may still run on the host once the pass closed (a `not_closed`
-      fault): Symphony's. It is noted on the ticket as the pass ends whatever its verdict, which it
+    * An app the pass started that still runs on the host once the pass closed (a `not_closed`
+      fault; one no one checked is a note on the ticket and no fault): Symphony's. It is noted on the ticket as the pass ends whatever its verdict, which it
       does not change, and is a block's cause only when nothing else is.
 
   When a pass met several, the one a person must clear comes first, then a held port, then the
@@ -99,7 +99,7 @@ defmodule SymphonyElixir.RemoteRuns.HostFaults do
   end
 
   defp fault_block(%{kind: "not_closed"} = fault) do
-    reason = "an app the QA pass started on its host may still be running (#{fault.product}): #{fault.detail}"
+    reason = "an app the QA pass started on its host is still running (#{fault.product}): #{fault.detail}"
     %{reason: reason, cause: {:qa_host_fault, "not_closed", fault.product, fault.detail}, needs_person: false}
   end
 

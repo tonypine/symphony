@@ -384,69 +384,208 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
       ended
     end
 
-    test "is what the host agent answers: closed, checked or not, or what still runs", context do
-      assert end_answer(context, 200, ~s({"closed":true,"checked":true})) == {:closed, true}
+    test "is what the host agent answers: it looked and all is closed", context do
+      assert end_answer(context, 200, ~s({"closed":true,"checked":true})) == :closed
     end
 
-    test "a host that did not look says so", context do
-      assert end_answer(context, 200, ~s({"closed":true,"checked":false})) == {:closed, false}
+    test "a host that did not look is not taken for closed, and says why", context do
+      assert end_answer(context, 200, ~s({"closed":true,"checked":false,"detail":"the agent started since"})) == {:not_checked, "the host did not look (the agent started since)"}
     end
 
     test "names what still runs", context do
       assert end_answer(context, 200, ~s|{"closed":false,"detail":"Symphony (pid 7) still running"}|) == {:not_closed, "on its host, Symphony (pid 7) still running"}
     end
 
-    test "an agent that does not say is never taken for closed", context do
-      assert {:not_closed, detail} = end_answer(context, 404, "404 page not found")
-      assert detail =~ "its build is older than this runner"
+    test "an agent older than the request did not check", context do
+      assert {:not_checked, "the host agent is older than this runner" <> _rest} = end_answer(context, 404, "404 page not found")
     end
 
-    test "an agent that refuses, answers no JSON, or is not there is named", context do
-      assert {:not_closed, "the host agent refused /run/ui-session/end (HTTP 500): boom"} = end_answer(context, 500, "boom")
-      assert {:not_closed, "the host agent did not say whether the app is closed: " <> _why} = UiSessions.end_pass(Path.join(context.root, "none.sock"), "run-7")
+    test "an agent that refuses or is not there did not check", context do
+      assert {:not_checked, "the host agent refused /run/ui-session/end (HTTP 500): boom"} = end_answer(context, 500, "boom")
+      assert {:not_checked, "the host agent did not say: " <> _why} = UiSessions.end_pass(Path.join(context.root, "none.sock"), "run-7")
       assert UiSessions.end_pass(nil, "run-7") == :not_asked
     end
 
-    test "an answer that is not JSON is not closed", context do
-      assert {:not_closed, "the host agent's answer to /run/ui-session/end could not be read"} = end_answer(context, 200, "<html>")
-    end
-
-    test "a pass whose sessions do not close in time keeps what it had come to", context do
-      {:ok, slow} = GenServer.start(__MODULE__.Stuck, %{verdict: %{"verdict" => "pass"}, gaps: [], evidence: [], app_started: true, faults: []})
-      assert %{verdict: %{"verdict" => "pass"}, app_started: true, faults: [%{kind: "not_closed"}]} = UiSessions.close(slow, timeout_ms: 20)
-      refute Process.alive?(slow)
-      assert context.socket
-    end
-
-    test "sessions stuck in a call, or gone, are ended and the host alone says what they left", context do
-      test = self()
-      keep = &send(test, {:kept, &1})
-      {:ok, stuck} = GenServer.start(__MODULE__.Stuck, nil)
-      assert %{verdict: nil, faults: [%{kind: "not_closed", detail: "the pass's UI sessions did not close in time"}]} = UiSessions.close(stuck, timeout_ms: 20, keep_evidence: keep)
-      refute Process.alive?(stuck)
-      assert_received {:kept, [%{kind: :fault, label: "the pass: the pass's UI sessions did not close in time"}]}
-
-      start_agent(context.socket, fn connection ->
-        body = Agent.get_and_update(:end_answers, fn [next | rest] -> {next, rest} end)
-        :ok = :gen_tcp.send(connection, "HTTP/1.1 200 OK\r\nContent-Length: #{byte_size(body)}\r\n\r\n#{body}")
-      end)
-
-      {:ok, _answers} = Agent.start_link(fn -> [~s({"closed":true,"checked":true}), ~s({"closed":true}), ~s|{"closed":false,"detail":"App (pid 7)"}|] end, name: :end_answers)
-      gone = [agent_socket: context.socket, pass_id: "run-7"]
-      assert %{faults: []} = UiSessions.close(stuck, gone)
-      assert %{faults: [%{detail: unchecked}]} = UiSessions.close(stuck, gone)
-      assert unchecked == "the pass's UI sessions had ended before they were closed, and the host does not look for what they left"
-      assert %{faults: [%{detail: "the pass's UI sessions had ended before they were closed: on its host, App (pid 7)"}]} = UiSessions.close(stuck, gone)
+    test "an answer that is not JSON checked nothing", context do
+      assert {:not_checked, "the host agent's answer to /run/ui-session/end could not be read"} = end_answer(context, 200, "<html>")
     end
   end
 
-  # A pass's sessions that never close, and answer no call at all with no result to tell.
-  defmodule Stuck do
+  describe "closing a pass" do
+    # A pass on a fake adapter run on the host, its app started. `answers` overrides what the adapter answers by method.
+    defp started_pass(context, answers, options) do
+      test = self()
+
+      answer = fn
+        "hello", _params, state -> {{:result, FakeAdapter.hello()}, state}
+        "resize", size, state -> {{:result, size}, state}
+        method, _params, state -> {Map.get(answers, method, {:result, %{"state" => "running"}}), state}
+      end
+
+      fake = FakeAdapter.start(answer, nil)
+
+      open_session = fn _product ->
+        {:ok, session} = Session.open(fake.connect)
+        {:ok, %{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities, fetch_evidence: fn _name -> {:error, :enoent} end}}
+      end
+
+      options =
+        Keyword.merge(
+          [
+            manifest: %RepoManifest{version: 6, products: [web_app()]},
+            workspace: context.root,
+            evidence_directory: context.evidence,
+            open_session: open_session,
+            keep_evidence: &send(test, {:kept, &1}),
+            end_pass: fn ->
+              send(test, :host_asked)
+              :closed
+            end,
+            close_waits_ms: %{calling: 50, stopping: 50, asking_host: 50}
+          ],
+          options
+        )
+
+      {:ok, pass} = UiSessions.start(options)
+      assert %{"success" => true} = UiSessions.call_tool(pass, "ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
+      {pass, options, fake}
+    end
+
+    defp kept do
+      receive do
+        {:kept, evidence} -> Enum.map(evidence, &{&1.kind, &1.label}) ++ kept()
+      after
+        0 -> []
+      end
+    end
+
+    test "a tool call in progress is cut short, the host says what is left, and the pass keeps what it had come to", context do
+      for {host_end, told} <- [
+            {:closed, {:note, "Web did not stop when asked (its UI sessions were ended in the middle of a tool call); the host ended it and checked that it is gone"}},
+            {{:not_closed, "App (pid 7)"}, {:fault, "Web: its UI sessions were ended in the middle of a tool call; App (pid 7)"}}
+          ] do
+        {pass, options, fake} = started_pass(context, %{"status" => :no_answer}, end_pass: fn -> host_end end)
+        spawn(fn -> UiSessions.call_tool(pass, "ui_app_status", %{}) end)
+        wait_for(fn -> List.last(FakeAdapter.calls(fake)) == {"status", %{}} end)
+        result = UiSessions.close(pass, options)
+        refute Process.alive?(pass)
+        assert result.app_started
+        assert length(result.faults) == if(elem(told, 0) == :fault, do: 1, else: 0)
+        assert kept() == [told]
+      end
+    end
+
+    test "a tool call that ends in time is let end, and the app is stopped", context do
+      {pass, options, fake} =
+        started_pass(context, %{"status" => {:later, 60, {:result, %{"state" => "running"}}}, "stop" => {:later, 60, {:result, %{"state" => "stopped"}}}},
+          close_waits_ms: %{calling: 100, stopping: 100, asking_host: 50}
+        )
+
+      spawn(fn -> UiSessions.call_tool(pass, "ui_app_status", %{}) end)
+      wait_for(fn -> List.last(FakeAdapter.calls(fake)) == {"status", %{}} end)
+      assert %{faults: []} = UiSessions.close(pass, options)
+      assert {"stop", %{}} = List.last(FakeAdapter.calls(fake))
+      assert_received :host_asked
+      assert kept() == []
+    end
+
+    test "apps that do not stop in time are the host's to end and say", context do
+      {pass, options, _fake} = started_pass(context, %{"stop" => :no_answer}, [])
+      assert %{faults: []} = UiSessions.close(pass, options)
+      assert_received :host_asked
+      assert [{:note, "Web did not stop when asked (its apps did not stop in time); the host" <> _rest}] = kept()
+    end
+
+    test "a host that does not answer in time has not checked", context do
+      {pass, options, _fake} = started_pass(context, %{"stop" => {:result, %{"state" => "stopped"}}}, end_pass: fn -> Process.sleep(:infinity) end)
+      assert %{faults: []} = UiSessions.close(pass, options)
+      assert kept() == [{:note, "whether the app is closed was not checked: the host agent did not answer in time. No adapter said its app still runs"}]
+    end
+
+    test "two closers take one end, told once", context do
+      test = self()
+
+      end_pass = fn ->
+        send(test, {:host_asked, self()})
+        receive do: (:answer -> {:not_closed, "App (pid 7)"})
+      end
+
+      stops = %{"stop" => {:result, %{"state" => "stopped"}}}
+      {pass, options, _fake} = started_pass(context, stops, end_pass: end_pass, close_waits_ms: %{})
+      closers = for _closer <- 1..2, do: Task.async(fn -> UiSessions.close(pass, options) end)
+      assert_receive {:host_asked, ^pass}
+      wait_for(fn -> Enum.any?(elem(Process.info(pass, :messages), 1), &match?({:"$gen_call", _from, :close}, &1)) end)
+      send(pass, :answer)
+      assert [%{faults: [%{kind: "not_closed"}]} = ended, ended] = Task.await_many(closers)
+      assert kept() == [{:fault, "Web: App (pid 7)"}]
+      refute_received {:host_asked, _pass}
+    end
+
+    test "a pass whose owner is gone is ended the same way", context do
+      owner = spawn(fn -> Process.sleep(:infinity) end)
+      end_pass = fn -> {:not_closed, "App (pid 7)"} end
+      {pass, _options, _fake} = started_pass(context, %{"stop" => {:result, %{"state" => "stopped"}}}, owner: owner, end_pass: end_pass)
+      monitor = Process.monitor(pass)
+      Process.exit(owner, :kill)
+      assert_receive {:DOWN, ^monitor, :process, ^pass, :normal}, 5_000
+      assert kept() == [{:fault, "Web: App (pid 7)"}]
+    end
+
+    test "a relayed session cut short as it opens is asked of the host", context do
+      test = self()
+      start_agent(context.socket, fn _connection -> Process.sleep(:infinity) end)
+      options = options(context, manifest: %RepoManifest{version: 6, products: [desktop_app()]}, workspace: context.root, keep_evidence: &send(test, {:kept, &1}), close_waits_ms: %{calling: 20})
+      options = Keyword.put(options, :pass_id, "run-7")
+      end_pass = fn -> {:not_checked, "the host agent restarted"} end
+      {:ok, pass} = UiSessions.start(Keyword.put(options, :end_pass, end_pass))
+      spawn(fn -> UiSessions.start_app(pass, %{}) end)
+      assert_receive {:session_request, _request}, 5_000
+      assert %{app_started: false, faults: []} = UiSessions.close(pass, options)
+      assert [{:note, "whether the app is closed was not checked: the pass: its UI sessions were ended in the middle of a tool call; the host agent restarted"}] = kept()
+    end
+
+    test "sessions that had ended before leave only what their host says", context do
+      {pass, options, _fake} = started_pass(context, %{}, [])
+      Process.exit(pass, :kill)
+      wait_for(fn -> not Process.alive?(pass) end)
+      had_ended = "the pass's UI sessions had ended before they were closed"
+      assert %{verdict: nil, faults: []} = UiSessions.close(pass, options)
+      assert kept() == []
+
+      named = Keyword.put(options, :end_pass, fn -> {:not_closed, "App (pid 7)"} end)
+      detail = "#{had_ended}: App (pid 7)"
+      assert [%{kind: "not_closed", product: "the pass", detail: ^detail}] = UiSessions.close(pass, named).faults
+
+      for {host_end, why} <- [{:not_asked, ""}, {{:not_checked, "no record"}, "; no record"}] do
+        _fault = kept()
+        assert %{faults: []} = UiSessions.close(pass, Keyword.put(options, :end_pass, fn -> host_end end))
+        assert kept() == [{:note, "whether the app is closed was not checked: #{had_ended}#{why}"}]
+      end
+    end
+
+    test "a process that told nothing of its pass is ended, and its host asked", context do
+      {:ok, silent} = GenServer.start(__MODULE__.Silent, nil)
+      test = self()
+      assert %{verdict: nil, faults: []} = UiSessions.close(silent, agent_socket: context.socket, keep_evidence: &send(test, {:kept, &1}), close_waits_ms: %{calling: 20})
+      refute Process.alive?(silent)
+      assert [{:note, "whether the app is closed was not checked: its UI sessions were ended in the middle of a tool call"}] = kept()
+    end
+
+    defp wait_for(condition, tries \\ 500) do
+      cond do
+        condition.() -> :ok
+        tries == 0 -> flunk("did not come")
+        true -> Process.sleep(10) && wait_for(condition, tries - 1)
+      end
+    end
+  end
+
+  # Sessions that answer nothing, stuck as they start.
+  defmodule Silent do
     use GenServer
     @impl true
     def init(state), do: {:ok, state}
     @impl true
-    def handle_call(:pass_result, _from, %{} = result), do: {:reply, result, result}
     def handle_call(_call, _from, state), do: {:noreply, state}
   end
 

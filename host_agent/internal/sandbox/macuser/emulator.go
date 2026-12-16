@@ -135,6 +135,7 @@ func (d *Driver) startAndroidSession(ticket string, start func() (*userProcess, 
 	}
 	d.androidSessions[ticket]++
 	process.onExit = func() error { return d.endAndroidSession(ticket) }
+	process.endAgain = func() error { return d.endEmulatorAgain(ticket) }
 	close(process.started)
 	return process, nil
 }
@@ -150,6 +151,17 @@ func (d *Driver) endAndroidSession(ticket string) error {
 		return nil
 	}
 	delete(d.androidSessions, ticket)
+	return d.releaseAndroid(ticket)
+}
+
+// endEmulatorAgain tries once more what the end of ticket's last Android session could not do, unless a
+// later session of the ticket holds the emulator.
+func (d *Driver) endEmulatorAgain(ticket string) error {
+	d.androidMu.Lock()
+	defer d.androidMu.Unlock()
+	if d.androidSessions[ticket] > 0 {
+		return nil
+	}
 	return d.releaseAndroid(ticket)
 }
 
@@ -291,8 +303,9 @@ type userProcess struct {
 	// started closes once the launcher has set onExit, which runs as the process ends.
 	started chan struct{}
 	onExit  func() error
-	// leftError is what onExit could not end.
+	// leftError is what onExit could not end, and endAgain how Stop, called again, tries it once more.
 	leftError error
+	endAgain  func() error
 }
 
 func (p *userProcess) Stdin() io.WriteCloser { return p.stdin }
@@ -304,6 +317,14 @@ func (p *userProcess) Stderr() string        { return p.stderr.String() }
 // its process group. The emulator it started in a session of its own is onExit's to stop: Stop
 // answers what it could not end.
 func (p *userProcess) Stop() error {
+	select {
+	case <-p.done:
+		if p.leftError != nil {
+			p.leftError = p.endAgain()
+		}
+		return p.leftError
+	default:
+	}
 	_ = p.stdin.Close()
 	select {
 	case <-p.done:

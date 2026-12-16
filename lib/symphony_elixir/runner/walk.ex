@@ -103,6 +103,17 @@ defmodule SymphonyElixir.Runner.Walk do
   """
   @spec run(map(), keyword()) :: result()
   def run(spec, options) do
+    # A walk that crashes is ended here as any other is, its pass closed, before this process ends as it did.
+    trapping? = Process.flag(:trap_exit, true)
+
+    try do
+      walk(spec, options)
+    after
+      Process.flag(:trap_exit, trapping?)
+    end
+  end
+
+  defp walk(spec, options) do
     context = context(spec, options)
     walker = self()
     prepare = Keyword.get(options, :prepare, &Prepare.run/2)
@@ -116,7 +127,7 @@ defmodule SymphonyElixir.Runner.Walk do
           send(walker, {__MODULE__, :start_head, head(context)})
           manifest = driven_manifest(manifest, context.kind, spec)
           context = context |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)}) |> start_services() |> start_ui_sessions()
-          context |> walk_run(steps) |> close_qa_pass(context)
+          walk_run(context, steps)
         end
       end)
 
@@ -135,7 +146,7 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   # The walk runs in a task, so a stop ends it wherever it is: in a turn, a command or a wait.
-  defp supervise(%Task{ref: ref} = task, step_id, context) do
+  defp supervise(%Task{ref: ref, pid: walk} = task, step_id, context) do
     receive do
       {__MODULE__, :at_step, id} ->
         supervise(task, id, context)
@@ -143,11 +154,11 @@ defmodule SymphonyElixir.Runner.Walk do
       {__MODULE__, :start_head, start_head} ->
         supervise(task, step_id, Map.put(context, :start_head, start_head))
 
-      {__MODULE__, :qa_pass, qa_pass} ->
-        supervise(task, step_id, Map.put(context, :qa_pass, qa_pass))
-
       {__MODULE__, :ui_sessions, ui_sessions} ->
         supervise(task, step_id, Map.put(context, :ui_sessions, ui_sessions))
+
+      {__MODULE__, :base_sessions, base_sessions} ->
+        supervise(task, step_id, Map.put(context, :base_sessions, base_sessions))
 
       {__MODULE__, :stepped_qa, stepped} ->
         supervise(task, step_id, Map.put(context, :stepped_qa, stepped))
@@ -160,7 +171,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
       {__MODULE__, :stop} ->
         Task.shutdown(task, :brutal_kill)
-        _closed = context |> told_ui_sessions() |> close_ui_sessions()
+        _told_on_the_ticket = context |> told_sessions() |> close_passes()
         await_harness_exit(context)
         stop_app_services(context)
         Logger.info("Runner walk of run #{context.run_id} stopped at step #{step_id}")
@@ -168,10 +179,23 @@ defmodule SymphonyElixir.Runner.Walk do
         {:stopped, step_id}
 
       {^ref, result} ->
-        # The reply is in: its monitor and the exit after it go (`Task.ignore/1`).
-        _exited = Task.ignore(task)
+        Process.demonitor(ref, [:flush])
+        context = close_passes(context)
         stop_app_services(context)
-        finish(result, context)
+        ended = finish(result, context)
+        # The walk's own exit, which this process traps, goes with it.
+        receive do: ({:EXIT, ^walk, _reason} -> ended)
+
+      {:DOWN, ^ref, :process, _pid, reason} ->
+        context = context |> told_sessions() |> close_passes()
+        await_harness_exit(context)
+        stop_app_services(context)
+        report_finished(context, "failed", "The runner's walk crashed: " <> Exception.format_exit(reason))
+        exit(reason)
+
+      # Whoever this process is linked to (the runner) ended, and it ends with it, as it would untrapped.
+      {:EXIT, pid, reason} when pid != walk and reason != :normal ->
+        exit(reason)
     end
   end
 
@@ -232,26 +256,38 @@ defmodule SymphonyElixir.Runner.Walk do
   defp walk_run(%{kind: "qa", spec: %{"qa" => %{"stepped" => _stepped}}} = context, _steps), do: QaSteps.walk(context)
   defp walk_run(context, steps), do: walk_from(steps, entry(steps, context), context)
 
-  # A QA pass's sessions close before its end is reported, whatever ended it: every app they started
-  # is stopped and the host asked whether it is gone, each app environment's process groups killed,
-  # before `run.finished` is sent and before the runner exits. What the pass came to is read after, so
-  # an app that may still run is told with it. The sessions outlive the walk's task, so a stopped
-  # walk's, whose task is killed, close the same way.
-  defp close_qa_pass(result, %{walker: walker} = context) do
-    with %{} = qa_pass <- close_ui_sessions(context), do: send(walker, {__MODULE__, :qa_pass, qa_pass})
-    result
+  # A QA pass's sessions close before its end is reported, whatever ended it (its result, a stop, a
+  # crash): every app they started is stopped and the host asked whether it is gone, each app
+  # environment's process groups killed, before `run.finished` is sent and before the runner exits. What
+  # the pass came to is read after, so an app that may still run is told with it. This process alone
+  # closes it, so a stop that comes meanwhile waits for its end. The base's the stepped pass closes itself,
+  # and says so (`{Walk, :base_sessions, nil}`), unless it was ended before it could.
+  defp close_passes(context) do
+    base = if pid = context[:base_sessions], do: Task.async(fn -> UiSessions.close(pid, QaSteps.base_pass(context)) end)
+    qa_pass = if pid = context[:ui_sessions], do: UiSessions.close(pid, pass_end(context))
+    if base, do: end_task(base)
+    Map.put(context, :qa_pass, qa_pass)
   end
 
-  defp close_ui_sessions(%{ui_sessions: ui_sessions} = context) when is_pid(ui_sessions) do
-    UiSessions.close(ui_sessions, agent_socket: context.agent_socket, pass_id: context.run_id, keep_evidence: &RemoteSink.keep_ui_evidence(context, &1))
+  defp end_task(%Task{pid: pid} = task) do
+    Task.await(task, :infinity)
+    receive do: ({:EXIT, ^pid, _reason} -> :ok)
   end
 
-  defp close_ui_sessions(_context), do: nil
+  # What the pass's sessions are ended with, by themselves and by their closer.
+  defp pass_end(context) do
+    Keyword.take(context.ui_sessions_options, [:end_pass, :close_waits_ms]) ++
+      [
+        agent_socket: context.agent_socket,
+        pass_id: context.run_id,
+        keep_evidence: &RemoteSink.keep_ui_evidence(context, &1)
+      ]
+  end
 
-  # A task killed as it started its sessions left their pid in the walker's mailbox.
-  defp told_ui_sessions(context) do
+  # A task ended as it started sessions left their pids in this process's mailbox.
+  defp told_sessions(context) do
     receive do
-      {__MODULE__, :ui_sessions, ui_sessions} -> Map.put(context, :ui_sessions, ui_sessions)
+      {__MODULE__, kind, sessions} when kind in [:ui_sessions, :base_sessions] -> context |> Map.put(kind, sessions) |> told_sessions()
     after
       0 -> context
     end
@@ -331,8 +367,8 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # A QA run's agent drives the product's UI through the `ui_*` tools, which the runner answers
   # itself: one pass of UI sessions for the whole walk, its evidence kept as it comes. The walker is
-  # told of them, and they are closed, every app they started stopped, before the walk reports its
-  # end (`close_qa_pass/2`).
+  # told of them, and closes them, every app they started stopped, before the walk reports its end
+  # (`close_passes/1`).
   defp start_ui_sessions(%{kind: "qa", services_fault: services_fault, walker: walker} = context) do
     {:ok, ui_sessions} =
       UiSessions.start(
@@ -347,11 +383,8 @@ defmodule SymphonyElixir.Runner.Walk do
             adapters: List.wrap(context.spec["adapters"]),
             secrets: Mcp.secret_reader(context.spec),
             toolchain: Prepare.toolchain(context.spec["manifest"]),
-            agent_socket: context.agent_socket,
-            pass_id: context.run_id,
-            services_fault: services_fault,
-            keep_evidence: &RemoteSink.keep_ui_evidence(context, &1)
-          ]
+            services_fault: services_fault
+          ] ++ pass_end(context)
       )
 
     Map.put(context, :ui_sessions, ui_sessions)

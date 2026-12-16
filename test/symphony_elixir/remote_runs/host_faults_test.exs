@@ -28,7 +28,7 @@ defmodule SymphonyElixir.RemoteRuns.HostFaultsTest do
   test "an app left running is Symphony's fault, named, and gives way to any other" do
     left = %{"kind" => "not_closed", "product" => "mac-app", "detail" => "on its host, Symphony (pid 7) still running"}
     assert %{reason: reason, cause: {:qa_host_fault, "not_closed", "mac-app", _detail}, needs_person: false} = HostFaults.block([left])
-    assert reason == "an app the QA pass started on its host may still be running (mac-app): on its host, Symphony (pid 7) still running"
+    assert reason == "an app the QA pass started on its host is still running (mac-app): on its host, Symphony (pid 7) still running"
     assert %{cause: {:qa_host_app_failed, _product, _detail}} = HostFaults.block([left, app_fault()])
   end
 

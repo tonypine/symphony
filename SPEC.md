@@ -2499,16 +2499,21 @@ whether an app started, and the faults: what the host could not give a product, 
 (`build`, the change's own code did not build: a `prepare` step or an `app.builds` entry exited
 non-zero, with the `command`, its `exit_status` and the end of its `output`; `app`, its app built
 but did not start, with its log; `secret`, the run holds no value for
-secrets its app names, listed; `grant`, naming it; `adapter`, `services`, `host`; `not_closed`, an app the pass started may still run), every kind a
-product met. A pass MUST close its apps and have its host confirm what they left is gone before its
-result is sent, however it ended; an app that may still run is a fault beside the verdict, which it
-does not change, and MUST keep the host's desktop from the next pass until it is gone. The evidence is found by the path the tool answered and by its artifact id, never by
+secrets its app names, listed; `grant`, naming it; `adapter`, `services`, `host`; `not_closed`, an app the pass started still runs), every kind a
+product met. A pass MUST close its apps and ask its host whether what they left is gone before its
+result is sent, however it ended (its result, a stop in the middle of a tool call, a crash), its base's apps
+with it, and MUST say one of three things, as they are then: closed and checked; still running, naming the app, a fault
+beside the verdict, which it does not change; or not checked, with why (a host agent that restarted or is older, a
+desktop account that is a person's, an emulator that stays), a note on the ticket that is no fault and no block's cause. It MUST NOT
+say an app is closed when no one looked. An app still running MUST keep the host's desktop from the next pass and from a desktop
+job until it is gone, one that starts again under another pid each time it is ended included; the host MUST
+look for what is left when its agent starts and whenever a pass or a desktop job takes the desktop. The evidence is found by the path the tool answered and by its artifact id, never by
 a file name alone. Symphony applies it: pass, fail, blocked and inconclusive move the ticket; a run that ended without a verdict is a block naming why. A
 `build` fault MUST fail the pass to `Rework` with the build's command, status and output, whatever verdict the agent recorded (a `fail` keeps its own
 findings beside the build's), and MUST NOT become a fix ticket. A block
 the agent gave no cause of takes the run's fault as its cause, for the self-heal lane: an app that built but did not start files a `dev_server` fix ticket in
 the project's repository, with its log, and holds the ticket on it; an adapter, service or host
-fault, or an app the host could not close (`not_closed`), files a `qa_environment` fix ticket in Symphony; a missing grant or secret takes the access
+fault, or an app still running on the host (`not_closed`), files a `qa_environment` fix ticket in Symphony; a missing grant or secret takes the access
 hold at once, its pause line naming the grant or the secrets, and files nothing. A block the agent
 gave without a cause keeps its own words beside the fault's. A run
 whose agent turn a provider's usage limit ended, or whose agent could not reach or sign in to the

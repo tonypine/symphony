@@ -171,8 +171,19 @@ func TestADesktopAppsUISessionRunsTheAdapterAsTheDesktopUserOnTheDesktopSocket(t
 		t.Fatalf("%d %q", response.StatusCode, body)
 	}
 
-	// Removing the sandbox removes its sessions' evidence; the pass's end closed the home.
+	// The pass's end answers once the host looked at what the desktop user still runs.
 	connection.Close()
+	ended, err := desktopClient(f).Post("http://agent"+uisession.EndPath, "application/json", strings.NewReader(`{"pass_id":"qa-1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(ended.Body)
+	ended.Body.Close()
+	if strings.TrimSpace(string(body)) != `{"checked":true,"closed":true}` {
+		t.Fatalf("the pass's end: %s", body)
+	}
+
+	// Removing the sandbox removes its sessions' evidence; the pass's end closed the home.
 	deadline := time.Now().Add(5 * time.Second)
 	for !contains(f.argv(t), "chmod -a "+f.driver.desktopOpen()+" "+home) {
 		if time.Now().After(deadline) {
@@ -389,6 +400,10 @@ func TestAnEmulatorThatWillNotDieKeepsTheMacsAndroidSession(t *testing.T) {
 		t.Fatalf("another ticket's session: %v", err)
 	}
 	_ = os.Remove(processes)
+	// Asked again, it is told as it is now.
+	if err := process.Stop(); err != nil || marked(f, ticket) {
+		t.Fatalf("once the emulator is gone: %v, marked %v", err, marked(f, ticket))
+	}
 	process, err = launchAndroid(f, other)
 	if err != nil {
 		t.Fatal(err)

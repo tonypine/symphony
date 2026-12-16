@@ -1088,7 +1088,8 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 				return append(argv, "-xctestrun", run), nil
 			},
 			Dir: cwd, Timeout: request.TimeoutDuration(),
-			Open: d.openDesktop(ticket, home),
+			Sweep: d.sessions().SweepForJob,
+			Open:  d.openDesktop(ticket, home),
 		}, nil
 	}
 }

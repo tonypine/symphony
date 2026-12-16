@@ -104,7 +104,7 @@ type Process interface {
 	// Stdout is the adapter's standard output: the protocol's answers.
 	Stdout() io.Reader
 	// Stop ends the adapter and everything it started, and waits for it. Its error names what it
-	// could not end.
+	// could not end. Stopped again, it looks again: what is gone since is no error.
 	Stop() error
 	// Wait waits for the adapter to end on its own.
 	Wait() error
@@ -137,8 +137,9 @@ type Server struct {
 	mu       sync.Mutex
 	listener net.Listener
 	sessions sync.WaitGroup
-	// passes are the sessions of each pass that live, or ended leaving something running.
+	// passes are the sessions of each pass the server had, live and ended, for its end (end.go).
 	passes map[string]*passSessions
+	ending sync.Mutex
 }
 
 // ServeHTTP opens a session: a POST to Path with a Request; anything else is refused.
@@ -196,19 +197,19 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	// started, lives as long as the connection.
 	process, err := s.Launcher.Launch(request.Context(), folder, session)
 	if err != nil {
-		ended(nil)
+		ended(nil, nil)
 		http.Error(writer, fmt.Sprintf("starting adapter %s: %v", asked.Adapter, err), http.StatusBadGateway)
 		return
 	}
 	hijacker, ok := writer.(http.Hijacker)
 	if !ok {
-		ended(process.Stop())
+		ended(process, process.Stop())
 		http.Error(writer, "this connection cannot carry a session", http.StatusInternalServerError)
 		return
 	}
 	connection, buffered, err := hijacker.Hijack()
 	if err != nil {
-		ended(process.Stop())
+		ended(process, process.Stop())
 		return
 	}
 	s.logf("ui session: adapter %s at %s started for pass %s", asked.Adapter, asked.Tree, session.PassID)
@@ -218,7 +219,7 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		defer s.sessions.Done()
 		end := relay(connection, buffered, process, s.switchHeaders(session))
 		s.logEnd(asked, session.PassID, time.Since(started), end)
-		ended(end.stopError)
+		ended(process, end.stopError)
 	}()
 }
 

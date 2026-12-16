@@ -5,12 +5,15 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -97,6 +100,61 @@ func TestASandboxsAgentSocketRunsTheAdapterAsItsUserAndRemoveClosesIt(t *testing
 	if _, err := net.Dial("unix", socket); err == nil {
 		t.Fatal("the agent socket still answers")
 	}
+}
+
+// How an adapter of a Linux sandbox ended reaches the agent's log, and a pass's end says that no one
+// looked for an app inside the emulator, where ending the adapter's processes ends none.
+func TestASandboxsSessionEndsAreLoggedAndAnEmulatorsAppIsSaidUnchecked(t *testing.T) {
+	f := setup(t)
+	var logged lockedBuffer
+	f.driver.Log = log.New(&logged, "", 0)
+	t.Setenv("FAKE_ADAPTER", artifact(t, true))
+	box, err := f.driver.Create(context.Background(), parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.driver.Remove(context.Background(), box) })
+	socket := filepath.Join(f.control, box.Key, "agent.sock")
+	for adapter, want := range map[string]string{
+		"web-playwright": `{"checked":true,"closed":true}`,
+		"android-appium": `{"checked":false,"closed":true,"detail":"its app runs in the sandbox's Android emulator, which stays, and the host does not look inside it"}`,
+	} {
+		connection, _ := openSession(t, socket, `{"adapter":"`+adapter+`","tree":"`+adapterTree+`","target":{},"pass_id":"`+adapter+`"}`)
+		connection.Close()
+		client := http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		}}}
+		response, err := client.Post("http://agent"+uisession.EndPath, "application/json", strings.NewReader(`{"pass_id":"`+adapter+`"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		if strings.TrimSpace(string(body)) != want {
+			t.Fatalf("%s: %s", adapter, body)
+		}
+		if !strings.Contains(logged.String(), "ui session: adapter "+adapter+" at "+adapterTree+" for pass "+adapter+" ended after ") {
+			t.Fatalf("%s: logged %q", adapter, logged.String())
+		}
+	}
+}
+
+// lockedBuffer is a log read while it is written.
+type lockedBuffer struct {
+	mu   sync.Mutex
+	data bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.data.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.data.String()
 }
 
 func TestAnAdapterIsFetchedOncePerTree(t *testing.T) {

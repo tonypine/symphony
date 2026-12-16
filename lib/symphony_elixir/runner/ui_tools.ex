@@ -99,6 +99,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   @kept_file_max_bytes 52_428_800
   @picture_extensions ~w(.png .jpg .jpeg .gif)
   @call_timeout_ms 30_000
+  # Each adapter's stop when the pass closes, all at once: within the closer's bound for them
+  # (`SymphonyElixir.Runner.UiSessions`).
+  @close_stop_timeout_ms 20_000
   # An install copies and registers an app (and may start a feed); a followed relaunch waits for
   # the app's updater, up to its wait_seconds.
   @install_timeout_ms 180_000
@@ -154,10 +157,11 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   @typedoc """
   What the pass keeps as evidence (`SymphonyElixir.PhaseSteps.RemoteSink.keep_ui_evidence/2`): a
-  `picture`, a `tree` or a `report` file, the `gaps` list so far, or an environment `fault`.
+  `picture`, a `tree` or a `report` file, the `gaps` list so far, an environment `fault`,
+  or a `note` the ticket should hold that is no fault.
   """
   @type evidence :: %{
-          required(:kind) => :picture | :tree | :report | :gaps | :fault,
+          required(:kind) => :picture | :tree | :report | :gaps | :fault | :note,
           required(:label) => String.t(),
           optional(:path) => Path.t(),
           optional(:bytes) => binary()
@@ -186,7 +190,7 @@ defmodule SymphonyElixir.Runner.UiTools do
             built: MapSet.new(),
             launched: %{},
             relayed?: false,
-            unstopped: [],
+            unstopped: %{},
             evidence: []
 
   @type t :: %__MODULE__{}
@@ -343,37 +347,74 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   @doc "Stops every app and closes every session of the pass: what did not stop is `settle_end/2`'s to say."
   @spec close(t()) :: t()
-  def close(state), do: state |> stop_everything() |> elem(1)
+  def close(state) do
+    {_stopped, _unstopped, state} = stop_everything(state, min(state.call_timeout_ms, @close_stop_timeout_ms))
+    state
+  end
+
+  @doc """
+  The pass whose sessions were ended in the middle of what they did (`why`), no app asked to stop:
+  whether each is gone is not known, and `settle_end/2`'s to say.
+  """
+  @spec abandon(t(), String.t()) :: t()
+  def abandon(state, why) do
+    open = for {name, entry} <- state.sessions, into: %{}, do: {name, unstopped(entry, why, :cut)}
+    unknown = %{product: pass_name(state), detail: why, code: :cut, relayed?: state.relayed?}
+    open = if open == %{}, do: %{unknown.product => unknown}, else: open
+    %{state | sessions: %{}, environments: %{}, launched: %{}, current: nil, unstopped: Map.merge(state.unstopped, open)}
+  end
 
   @typedoc """
   What the host said of the pass once its sessions were closed (`SymphonyElixir.Runner.UiSessions.end_pass/2`):
-  all closed, `checked?` when the host looked for what they left itself, or what still runs. `:not_asked`
-  when no session of the pass ran on the host.
+  it looked and all is closed, what still runs, or why no one on the host looked. `:not_asked` when no
+  session of the pass ran on the host.
   """
-  @type host_end :: {:closed, checked? :: boolean()} | {:not_closed, String.t()} | :not_asked
+  @type host_end :: :closed | {:not_closed, String.t()} | {:not_checked, String.t()} | :not_asked
 
   @doc """
-  The closed pass with a `not_closed` fault for each product whose app may still run: one the host names
-  (`host_end`), and one whose adapter did not stop it (`ui_stop_app`, `close/1`) when no one else
-  looked. An app that did not stop when asked and that the host then ended is noted, not a fault: the
-  host looked itself, or the adapter was gone and the host ended every process it started.
+  The closed pass, settled as one of three things: closed and checked, with nothing to say but a note
+  for an app that did not stop when asked and that the host then ended; still running, a `not_closed`
+  fault naming the app, said by the host (`host_end`) or, when no one else looked, by its adapter; or not
+  checked, a note with why, which is no fault: nothing is known to run, and nothing is said to be closed.
   """
   @spec settle_end(t(), host_end()) :: t()
   def settle_end(state, host_end) do
-    {ended_by_host, left} = Enum.split_with(Enum.reverse(state.unstopped), &ended_by_host?(&1, host_end))
+    settled = Enum.group_by(Map.values(state.unstopped), &settled_as(&1, host_end))
+    state = %{state | unstopped: %{}}
 
     state =
-      for %{product: product, detail: detail} <- ended_by_host, reduce: state do
-        state -> keep(state, %{kind: :fault, label: "#{product} did not stop when asked (#{detail}); the host ended it"})
+      for %{product: product, detail: detail} <- Map.get(settled, :ended_by_host, []), reduce: state do
+        state -> keep(state, %{kind: :note, label: "#{product} did not stop when asked (#{detail}); the host ended it and checked that it is gone"})
       end
 
-    host_detail = with {:not_closed, detail} <- host_end, do: [{state.primary || List.first(state.subjects) || "the pass", detail}]
-    details = Enum.map(left, &{&1.product, &1.detail}) ++ List.wrap(if is_list(host_detail), do: host_detail)
+    state =
+      for detail <- unchecked(settled, host_end), reduce: state do
+        state -> keep(state, %{kind: :note, label: "whether the app is closed was not checked: #{detail}"})
+      end
 
-    for {product, texts} <- Enum.group_by(details, &elem(&1, 0), &elem(&1, 1)), reduce: %{state | unstopped: []} do
+    named_by_host = for {:not_closed, detail} <- [host_end], do: {pass_name(state), detail}
+    details = Enum.map(Map.get(settled, :still_running, []), &{&1.product, &1.detail}) ++ named_by_host
+
+    for {product, texts} <- Enum.group_by(details, &elem(&1, 0), &elem(&1, 1)), reduce: state do
       state -> state |> add_fault(product, "not_closed", %{detail: texts |> Enum.uniq() |> Enum.join("; ")}) |> elem(1)
     end
   end
+
+  # An app its adapter did not stop. One on the host is the host's to say; when the host did not look,
+  # or ran no session of it, the adapter's own word stands, and one that gave none (it was gone, it did
+  # not answer, the call was cut short) leaves it unknown.
+  defp settled_as(%{relayed?: true}, :closed), do: :ended_by_host
+  defp settled_as(%{relayed?: true}, {:not_closed, _detail}), do: :still_running
+  defp settled_as(%{code: code}, _host_end) when code in [:adapter_gone, :timeout, :cut], do: :not_checked
+  defp settled_as(_unstopped, _host_end), do: :still_running
+
+  defp unchecked(%{not_checked: unstopped}, {:not_checked, why}), do: Enum.map(unstopped, &"#{&1.product}: #{&1.detail}; #{why}")
+  defp unchecked(%{not_checked: unstopped}, _host_end), do: Enum.map(unstopped, &"#{&1.product}: #{&1.detail}")
+  defp unchecked(%{still_running: _unstopped}, {:not_checked, why}), do: [why]
+  defp unchecked(_settled, {:not_checked, why}), do: [why <> ". No adapter said its app still runs"]
+  defp unchecked(_settled, _host_end), do: []
+
+  defp pass_name(state), do: state.primary || List.first(state.subjects) || "the pass"
 
   defp tool_result({:ok, result}), do: %{"output" => Jason.encode!(result), "success" => true}
   defp tool_result({:gap, gap}), do: %{"output" => Jason.encode!(gap), "success" => true}
@@ -431,12 +472,9 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp run(:start_app, arguments, state), do: start_app(arguments, state, &opening_left_to_app/3)
 
   defp run("ui_stop_app", _arguments, state) do
-    earlier = length(state.unstopped)
-    {stopped, state} = stop_everything(state)
-
-    case Enum.drop(state.unstopped, -earlier) do
-      [] -> {{:ok, stopped}, state}
-      unstopped -> {{:error, "app_not_stopped", Enum.map_join(unstopped, "; ", &"#{&1.product}: #{&1.detail}")}, state}
+    case stop_everything(state, state.call_timeout_ms) do
+      {stopped, [], state} -> {{:ok, stopped}, state}
+      {_stopped, unstopped, state} -> {{:error, "app_not_stopped", Enum.map_join(unstopped, "; ", &"#{&1.product}: #{&1.detail}")}, state}
     end
   end
 
@@ -1040,10 +1078,11 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp drop_ended_session(state, product) do
     case state.sessions[product.name] do
-      %{session: session} ->
+      %{session: session} = entry ->
         if Session.ended?(session) do
+          unstopped = unstopped(entry, "its adapter ended before it stopped the app", :adapter_gone)
           Session.close(session)
-          %{state | sessions: Map.delete(state.sessions, product.name)}
+          %{state | sessions: Map.delete(state.sessions, product.name), unstopped: Map.put(state.unstopped, product.name, unstopped)}
         else
           state
         end
@@ -1420,30 +1459,42 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  defp ended_by_host?(%{relayed?: true}, {:closed, true}), do: true
-  defp ended_by_host?(%{relayed?: true, code: :adapter_gone}, {:closed, false}), do: true
-  defp ended_by_host?(_unstopped, _host_end), do: false
-
   # A session runs on the host when its evidence is read back from there (`UiSessions.open_session/2`).
   defp relayed?(entry), do: Map.has_key?(entry, :fetch_evidence)
 
-  # An app its adapter did not stop is kept in `unstopped`, newest first, until the pass's end settles
-  # whether it still runs (`settle_end/2`).
-  defp stop_everything(state) do
-    {stopped, unstopped} =
-      Enum.reduce(state.sessions, {%{"state" => "stopped"}, state.unstopped}, fn {name, entry}, {stopped, unstopped} ->
-        answer = Session.call(entry.session, "stop", %{}, state.call_timeout_ms)
-        Session.close(entry.session)
+  # Each app is asked to stop, all at once, within `timeout_ms`. One its adapter did not stop is kept in
+  # `unstopped` until a later stop of the same product does, or the pass's end settles whether it still
+  # runs (`settle_end/2`).
+  defp stop_everything(state, timeout_ms) do
+    sessions = Map.values(state.sessions)
 
-        case answer do
-          {:ok, result} -> {if(name == state.primary, do: result, else: stopped), unstopped}
-          {:error, error} -> {stopped, [%{product: name, detail: "its app could not be stopped (#{error.code}): #{error.detail}", code: error.code, relayed?: relayed?(entry)} | unstopped]}
-        end
-      end)
+    answers =
+      sessions
+      |> Enum.map(&Task.async(fn -> {&1, stop_session(&1, timeout_ms)} end))
+      |> Task.await_many(:infinity)
+
+    of_primary = for {%{product: %{name: name}}, {:ok, result}} when name == state.primary <- answers, do: result
+    stopped = List.first(of_primary, %{"state" => "stopped"})
+
+    left =
+      for {entry, {:error, error}} <- answers, into: %{} do
+        detail = "its app could not be stopped (#{error.code}): #{error.detail}"
+        {entry.product.name, unstopped(entry, detail, error.code)}
+      end
 
     Enum.each(state.environments, fn {_name, environment} -> AppEnvironment.stop(environment) end)
-    {stopped, %{state | sessions: %{}, environments: %{}, launched: %{}, current: nil, unstopped: unstopped}}
+
+    earlier = Map.drop(state.unstopped, Map.keys(state.sessions))
+    {stopped, Map.values(left), %{state | sessions: %{}, environments: %{}, launched: %{}, current: nil, unstopped: Map.merge(earlier, left)}}
   end
+
+  defp stop_session(entry, timeout_ms) do
+    answer = Session.call(entry.session, "stop", %{}, timeout_ms)
+    Session.close(entry.session)
+    answer
+  end
+
+  defp unstopped(entry, detail, code), do: %{product: entry.product.name, detail: detail, code: code, relayed?: relayed?(entry)}
 
   ## The runner's own tools and what the adapters' answers add
 

@@ -42,6 +42,8 @@ defmodule SymphonyElixir.Runner.AppServices do
   @path "/run/app-services"
   # The agent's bounds (a pull of 10 minutes, then 3 for the services to be ready) and a minute more.
   @start_timeout_ms 14 * 60_000
+  # Within the runner's wait for a stopped walk (`SymphonyElixir.Runner`), which removes them last.
+  @stop_timeout_ms 30_000
   @images %{
     "postgres" => "postgres",
     "mysql" => "mysql",
@@ -278,7 +280,9 @@ defmodule SymphonyElixir.Runner.AppServices do
   @doc "Asks the host agent at `socket` to remove the services of pass `pass_id`; `:ok` once it did, or had none."
   @spec stop(Path.t() | nil, String.t()) :: :ok | {:error, String.t()}
   def stop(socket, pass_id) do
-    case AgentSocket.request(socket, "DELETE", @path <> "?" <> URI.encode_query(%{"pass" => pass_id}), nil) do
+    path = @path <> "?" <> URI.encode_query(%{"pass" => pass_id})
+
+    case AgentSocket.request(socket, "DELETE", path, nil, timeout_ms: @stop_timeout_ms) do
       {:ok, 200, _body} -> :ok
       {:ok, status, body} -> {:error, "the host could not remove the app services (#{status}): #{String.trim(body)}"}
       {:error, reason} -> {:error, "the app services could not be removed: #{describe(reason)}"}

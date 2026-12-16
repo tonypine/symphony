@@ -117,15 +117,32 @@ func systemExecutable(path string) bool {
 	return false
 }
 
+// NotSwept is why a host ends and looks for none of the desktop user's processes: the account is not
+// the agent's alone, so what else runs as it is a person's. Sessions.Processes answers it as its error.
+type NotSwept struct{ Why string }
+
+func (n NotSwept) Error() string { return n.Why }
+
+// notListed is why a Sessions without Processes looks for nothing.
+const notListed = "this host does not list its desktop user's processes"
+
 // sweep ends the desktop user's leftover processes and checks that they are gone: TERM, then KILL for
-// those still there after the grace. It runs when a pass takes the desktop and before it gives it
-// back, so no app of one pass (or of a desktop job before it) lives on into the next ticket's home.
-// Its error names each process still running after its KILL, or why the processes could not be
-// listed. A process that starts again under another pid (launchd keeps it alive) is killed once
-// more, then left and logged: it is not the one the pass left. Without Processes it does nothing.
-func (s *Sessions) sweep() error {
+// those still there after the grace. It runs when the agent starts, when a pass or a desktop job takes
+// the desktop and before a pass gives it back, so no app of one (or of a pass whose agent died) lives
+// on into the next ticket's home. Its error names each process still running after its KILL, each one
+// that starts again under another pid every time it is ended, or why the processes could not be listed.
+//
+// One kept alive by launchd for the machine (a provisioned agent of the desktop user's) comes back too,
+// and is no pass's. It is told from a pass's app by two facts: it came back before the pass opened
+// anything (keptAlive, the paths a sweep at the take answered), and its program is not where runs and
+// their apps put theirs (RunFolders). It is left, and logged.
+//
+// unswept says why nothing was looked for (NotSwept), "" when the sweep looked.
+func (s *Sessions) sweep(keptAlive map[string]bool) (comeBack []Process, unswept string, err error) {
+	s.sweeping.Lock()
+	defer s.sweeping.Unlock()
 	if s.Processes == nil {
-		return nil
+		return nil, notListed, nil
 	}
 	signal := s.Signal
 	if signal == nil {
@@ -140,13 +157,17 @@ func (s *Sessions) sweep() error {
 	list := func() ([]Process, error) {
 		processes, err := s.Processes(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("the processes of %s could not be listed: %w", s.User, err)
+			return nil, err
 		}
 		return leftovers(processes), nil
 	}
 	left, err := list()
+	var notSwept NotSwept
+	if errors.As(err, &notSwept) {
+		return nil, notSwept.Why, nil
+	}
 	if err != nil {
-		return err
+		return nil, "", s.notListable(err)
 	}
 	for _, process := range left {
 		// A refused TERM is the KILL's to repeat, and its error is then said.
@@ -156,21 +177,62 @@ func (s *Sessions) sweep() error {
 	for len(left) > 0 && time.Now().Before(deadline) {
 		time.Sleep(leftoverPoll)
 		if left, err = list(); err != nil {
-			return err
+			return nil, "", s.notListable(err)
 		}
 	}
 	for range 2 {
 		if len(left) == 0 {
-			return nil
+			return nil, "", nil
 		}
-		if left, err = killAndCheck(left, signal, list); err != nil {
-			return err
+		if left, err = s.killAndCheck(left, signal, list); err != nil {
+			return nil, "", err
 		}
 	}
-	if len(left) > 0 && s.Log != nil {
-		s.Log.Printf("desktop: processes of %s that start again each time they are ended are left: %s", s.User, describe(left))
+	var others, passes []Process
+	for _, process := range left {
+		if s.inRunFolder(process.Path) || (keptAlive != nil && !keptAlive[process.Path]) {
+			passes = append(passes, process)
+		} else {
+			others = append(others, process)
+		}
+	}
+	if len(passes) > 0 {
+		return nil, "", fmt.Errorf("%s still running: started again under another pid each time it was ended", describe(passes))
+	}
+	if len(others) > 0 {
+		s.logf("desktop: processes of %s that start again each time they are ended are left: %s", s.User, describe(others))
+	}
+	return others, "", nil
+}
+
+func (s *Sessions) notListable(err error) error {
+	return fmt.Errorf("the processes of %s could not be listed: %w", s.User, err)
+}
+
+func (s *Sessions) inRunFolder(path string) bool {
+	return slices.ContainsFunc(s.RunFolders, func(folder string) bool { return strings.HasPrefix(path, folder) })
+}
+
+// SweepForJob ends what the desktop user still runs before a desktop job that has just taken the lock
+// opens anything (Job.Sweep): its error refuses the job, as it refuses a pass.
+func (s *Sessions) SweepForJob() error {
+	if _, _, err := s.sweep(nil); err != nil {
+		return fmt.Errorf("the desktop is still held: %w", err)
 	}
 	return nil
+}
+
+// SweepAtStart ends what a pass or a desktop job of an agent that died left on the desktop, before this
+// agent gives it to anyone: what will not end keeps the desktop, named to every take, until it is gone.
+// A lock held by another program (a CI job on this Mac) is left to it: the next take sweeps.
+func (s *Sessions) SweepAtStart(ctx context.Context) {
+	release, err := s.Lock.Take(ctx)
+	if err != nil {
+		s.logf("desktop: not swept at the agent's start: %v", err)
+		return
+	}
+	end := &passEnd{done: make(chan struct{})}
+	s.finish("the agent's start", end, release)
 }
 
 // killedWithin is how long a process has to be gone once it was sent KILL.
@@ -178,7 +240,7 @@ var killedWithin = 5 * time.Second
 
 // killAndCheck sends each process KILL and waits until none of them runs: its error names those that
 // still do. It answers the leftovers listed last, which are others than these.
-func killAndCheck(processes []Process, signal func(int, syscall.Signal) error, list func() ([]Process, error)) ([]Process, error) {
+func (s *Sessions) killAndCheck(processes []Process, signal func(int, syscall.Signal) error, list func() ([]Process, error)) ([]Process, error) {
 	refused := map[Process]error{}
 	for _, process := range processes {
 		if err := signal(process.PID, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
@@ -189,7 +251,7 @@ func killAndCheck(processes []Process, signal func(int, syscall.Signal) error, l
 	for {
 		left, err := list()
 		if err != nil {
-			return nil, err
+			return nil, s.notListable(err)
 		}
 		var still []Process
 		for _, process := range processes {

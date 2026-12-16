@@ -7,7 +7,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
   alias SymphonyElixir.Harnesses.ToolSession
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Report, SteppedQa, TicketContext}
-  alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Runtimes, Steers, Walk}
+  alias SymphonyElixir.Runner.{Answers, ControlSocket, ReportBuffer, RunApiClient, Runtimes, Steers, UiSessions, Walk}
   alias SymphonyElixir.TestSupport.ReviewTrace
   alias SymphonyElixir.TicketEvents.{Event, VerdictFacts}
   alias SymphonyElixir.UiDriver.FakeAdapter
@@ -1130,6 +1130,132 @@ defmodule SymphonyElixir.Runner.WalkTest do
         assert Task.await(task, 10_000) == {:stopped, "code"}
       end)
 
+      assert %{"outcome" => "stopped"} = assert_gate(context)
+    end
+
+    test "a stop that comes while the pass closes waits for its end, which is told once", context do
+      test = self()
+
+      end_pass = fn ->
+        send(test, {:host_asked, self()})
+        receive do: (:answer -> {:not_closed, "on its host, App (pid 7) still running 5s after SIGKILL"})
+      end
+
+      script = fn "code", _prompt, session, _turn_options ->
+        start_app(session)
+        record_step(session, "code", %{outcome: "passed"})
+      end
+
+      options = context |> gate_options(script) |> Keyword.update!(:ui_sessions_options, &Keyword.put(&1, :end_pass, end_pass))
+      task = Task.async(fn -> Walk.run(gate_spec(context), options) end)
+      assert_receive {:host_asked, sessions}, 10_000
+      :ok = Walk.stop(task.pid)
+      send(sessions, :answer)
+      assert Task.await(task, 10_000) == {:done, :handed_off}
+      refute_received {:host_asked, _sessions}
+      journal = ReportBuffer.journal(context.names.buffer)
+      assert ["QA environment fault: " <> _app] = for(%{"type" => "note", "payload" => %{"text" => "QA" <> _rest = text}} <- journal, do: text)
+      assert %{"payload" => %{"outcome" => "passed", "qa" => %{"faults" => [%{"kind" => "not_closed"}]}}} = List.last(journal)
+    end
+
+    test "a pass stopped in the middle of a tool call is cut short and its host asked", context do
+      test = self()
+
+      script = fn "code", _prompt, session, _turn_options ->
+        start_app(session)
+        send(test, :working)
+        session.options[:runner_tools].call.("ui_wait_for", %{"text" => "never shown", "timeout_ms" => 60_000})
+      end
+
+      options = context |> gate_options(script) |> Keyword.update!(:ui_sessions_options, &Keyword.put(&1, :close_waits_ms, %{calling: 50}))
+      options = Keyword.update!(options, :ui_sessions_options, &Keyword.put(&1, :end_pass, fn -> {:not_closed, "on its host, App (pid 7)"} end))
+      task = Task.async(fn -> Walk.run(gate_spec(context), options) end)
+      assert_receive :working, 10_000
+      Process.sleep(200)
+
+      capture_log(fn ->
+        :ok = Walk.stop(task.pid)
+        assert Task.await(task, 5_000) == {:stopped, "code"}
+      end)
+
+      notes = for %{"type" => "note", "payload" => %{"text" => text}} <- ReportBuffer.journal(context.names.buffer), do: text
+      assert "QA environment fault: web: its UI sessions were ended in the middle of a tool call; on its host, App (pid 7)" in notes
+    end
+
+    test "a pass whose walk crashed is closed before its end is reported, and the crash goes on", context do
+      script = fn "code", _prompt, session, _turn_options ->
+        start_app(session)
+        exit(:harness_broke)
+      end
+
+      options = gate_options(context, script)
+
+      capture_log(fn ->
+        {walker, monitor} = spawn_monitor(fn -> Walk.run(gate_spec(context), options) end)
+        assert_receive {:DOWN, ^monitor, :process, ^walker, :harness_broke}, 10_000
+      end)
+
+      assert %{"outcome" => "failed", "error" => "The runner's walk crashed: :harness_broke", "qa" => %{"app_started" => true, "faults" => [%{"kind" => "not_closed"}]}} = assert_gate(context)
+    end
+
+    test "a walk whose runner ends goes with it, and its pass is still closed", context do
+      test = self()
+
+      script = fn "code", _prompt, session, _turn_options ->
+        start_app(session)
+        send(test, :working)
+        Process.sleep(:infinity)
+      end
+
+      options = gate_options(context, script)
+      runner = spawn(fn -> send(test, {:walker, spawn_link(fn -> Walk.run(gate_spec(context), options) end)}) && Process.sleep(:infinity) end)
+      assert_receive {:walker, walker}
+      monitor = Process.monitor(walker)
+      assert_receive :working, 10_000
+      Process.exit(runner, :gone)
+      assert_receive {:DOWN, ^monitor, :process, ^walker, :gone}, 5_000
+      assert_receive {:host_asked, true, false}, 5_000
+    end
+
+    test "a pass stopped while its base's sessions are open asks the host of both", context do
+      test = self()
+
+      script = fn "code", _prompt, session, _turn_options ->
+        start_app(session)
+        send(test, :working)
+        Process.sleep(:infinity)
+      end
+
+      options = gate_options(context, script)
+      task = Task.async(fn -> Walk.run(gate_spec(context), options) end)
+      assert_receive :working, 10_000
+      # The stepped pass starts its base's sessions with the walker as their owner, and tells it of them.
+      {:ok, manifest} = RepoManifest.from_document(gate_spec(context)["manifest"])
+
+      {:ok, base} =
+        options[:ui_sessions_options]
+        |> Keyword.merge(
+          manifest: manifest,
+          workspace: context.root,
+          evidence_directory: Path.join(context.root, "base-evidence"),
+          owner: task.pid,
+          announce: &send(task.pid, {Walk, :base_sessions, &1}),
+          end_pass: fn ->
+            send(test, :asked_of_the_base)
+            :closed
+          end
+        )
+        |> UiSessions.start()
+
+      assert %{"success" => true} = UiSessions.call_tool(base, "ui_start_app", %{"window" => %{"width" => 1280, "height" => 800}})
+
+      capture_log(fn ->
+        :ok = Walk.stop(task.pid)
+        assert Task.await(task, 10_000) == {:stopped, "code"}
+      end)
+
+      assert_received :asked_of_the_base
+      refute Process.alive?(base)
       assert %{"outcome" => "stopped"} = assert_gate(context)
     end
 

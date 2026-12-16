@@ -7,9 +7,9 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
   `close/2` ends the pass: every app it started is stopped, every session closed, and the host agent
   asked whether what they left on the host is gone (`end_pass/2`), before the pass's result is
-  answered. An app that may still run is a `not_closed` fault of the result and a note on the ticket,
-  never dropped. A process that ends any other way (its owner gone) closes its sessions too; the host
-  ends what they left when their connections drop.
+  answered. The pass is then one of three things (`SymphonyElixir.Runner.UiTools.settle_end/2`): closed
+  and checked; an app still running, a `not_closed` fault of the result and a note on the ticket; or not
+  checked, a note with why. A process that ends any other way (its owner gone) ends the pass the same way.
 
   It also serves `qa_verdict` (`SymphonyElixir.QaAgent.Verdict`), the tool that ends the pass: a
   verdict it can read is held, the last one the agent recorded winning, and one it cannot read
@@ -52,10 +52,12 @@ defmodule SymphonyElixir.Runner.UiSessions do
   @relay_path "/run/ui-session"
   @evidence_path "/run/ui-session/evidence"
   @end_path "/run/ui-session/end"
-  # The host waits for each adapter's end and its own sweep, 40 s at most.
-  @end_timeout_ms 60_000
-  # A tool call in progress is waited for, then each app's stop and the host's answer.
-  @close_timeout_ms 120_000
+  # The host waits for each adapter's end and its own sweep, 40 s at most (`host_agent/internal/uisession/end.go`).
+  @end_timeout_ms 45_000
+  # How long `close/2` waits for each thing the process may be doing before it ends it: a tool call in
+  # progress, cut short; then the apps' stops and their environments'; then the host's answer. The
+  # runner's wait for a stopped walk is longer than all of them (`SymphonyElixir.Runner`).
+  @close_waits_ms %{calling: 5_000, stopping: 30_000, asking_host: 50_000}
   @no_result %{verdict: nil, gaps: [], evidence: [], app_started: false, faults: []}
 
   @doc """
@@ -80,55 +82,113 @@ defmodule SymphonyElixir.Runner.UiSessions do
   def start(options), do: GenServer.start(__MODULE__, options)
 
   @doc """
-  Ends the pass (see the moduledoc) and answers what it came to, the process gone. Sessions that do not
-  close within `timeout_ms` (#{div(120_000, 1_000)} seconds by default), stuck in a call, or that had
-  ended before, are ended: what the pass had come to stands when they still told it, and only the host can
-  say what they left: options `agent_socket`,
-  `pass_id` and `keep_evidence`, as `start_link/1`'s.
+  Ends the pass (see the moduledoc) and answers what it came to, the process gone. A tool call in
+  progress is cut short, and so are stops that do not end in time (`close_waits_ms`, by what the process is
+  doing: `calling`, `stopping`, `asking_host`): what the pass had come to before stands, and the host
+  says what its sessions left. So it does for a process that had ended before, whose result is gone.
+  Options besides: `agent_socket`, `pass_id`, `keep_evidence` and `end_pass`, as `start_link/1`'s.
   """
   @spec close(pid(), keyword()) :: pass_result()
   def close(server, options \\ []) do
-    timeout = Keyword.get(options, :timeout_ms, @close_timeout_ms)
+    waits = Map.merge(@close_waits_ms, Keyword.get(options, :close_waits_ms, %{}))
 
-    with {:ok, so_far} <- ask(server, :pass_result, timeout),
-         {:unanswered, why} <- ask(server, :close, timeout) do
-      end_without_sessions(server, so_far, why, options)
-    else
+    case server |> :gen_server.send_request(:close) |> await_closed(server, doing(server), waits) do
       {:ok, result} -> result
-      {:unanswered, why} -> end_without_sessions(server, @no_result, why, options)
+      {:cut, doing} -> end_cut_short(server, doing, options)
+      :gone -> end_without_sessions("the pass's UI sessions had ended before they were closed", options)
     end
   end
 
-  defp ask(server, request, timeout) do
-    {:ok, GenServer.call(server, request, timeout)}
-  catch
-    :exit, {:timeout, _call} -> {:unanswered, "the pass's UI sessions did not close in time"}
-    :exit, _gone -> {:unanswered, "the pass's UI sessions had ended before they were closed"}
+  @doc "The longest `close/2` may take, in ms: who waits for it waits longer (`SymphonyElixir.Runner`)."
+  @spec longest_close_ms() :: pos_integer()
+  def longest_close_ms, do: @close_waits_ms |> Map.values() |> Enum.sum()
+
+  defp await_closed(request, server, doing, waits) do
+    case :gen_server.wait_response(request, Map.fetch!(waits, doing)) do
+      {:reply, result} ->
+        {:ok, result}
+
+      {:error, _gone} ->
+        :gone
+
+      :timeout ->
+        case doing(server) do
+          ^doing -> {:cut, doing}
+          next -> await_closed(request, server, next, waits)
+        end
+    end
   end
 
-  # What the pass had come to (`so_far`) stands; what its sessions left is the host's to say.
-  defp end_without_sessions(server, so_far, why, options) do
+  # What the process is doing and the pass as it was before it, which it tells in its dictionary: it
+  # answers no call while it works.
+  defp doing(server), do: server |> told() |> Map.get(:doing, :calling)
+
+  defp told(server) do
+    {:dictionary, dictionary} = Process.info(server, :dictionary) || {:dictionary, []}
+    dictionary |> List.keyfind(__MODULE__, 0, {__MODULE__, %{}}) |> elem(1)
+  end
+
+  defp tell(told), do: Process.put(__MODULE__, Map.merge(Process.get(__MODULE__, %{}), told))
+
+  @cut_short %{
+    calling: "its UI sessions were ended in the middle of a tool call",
+    stopping: "its apps did not stop in time",
+    asking_host: "its UI sessions were ended while its host was asked"
+  }
+
+  defp end_cut_short(server, doing, options) do
+    told = told(server)
+    monitor = Process.monitor(server)
     Process.exit(server, :kill)
 
-    case left_on_host(end_pass(options[:agent_socket], options[:pass_id]), why) do
-      nil ->
-        so_far
+    receive do
+      {:DOWN, ^monitor, :process, _pid, _reason} -> :ok
+    end
 
-      detail ->
-        Keyword.get(options, :keep_evidence, fn _evidence -> [] end).([%{kind: :fault, label: "the pass: #{detail}"}])
-        %{so_far | faults: so_far.faults ++ [%{kind: "not_closed", product: "the pass", detail: detail}]}
+    case told do
+      %{state: state} ->
+        tools = %{state.tools | relayed?: state.tools.relayed? or told[:relaying?] == true}
+        result(settle_cut_short(%{state | tools: tools}, doing))
+
+      _untold ->
+        end_without_sessions(@cut_short[doing], options)
     end
   end
 
-  defp left_on_host({:closed, true}, _why), do: nil
-  defp left_on_host({:closed, false}, why), do: why <> ", and the host does not look for what they left"
-  defp left_on_host({:not_closed, detail}, why), do: "#{why}: #{detail}"
-  defp left_on_host(:not_asked, why), do: why
+  # Asked once already, for as long as it may take, the host is not asked again.
+  defp settle_cut_short(state, :asking_host), do: settle(state, {:not_checked, "the host agent did not answer in time"})
+
+  defp settle_cut_short(state, doing) do
+    tools = UiTools.abandon(state.tools, @cut_short[doing])
+    settle(%{state | tools: tools}, if(tools.relayed?, do: state.end_pass.(), else: :not_asked))
+  end
+
+  # Nothing of the pass is known but what its host says.
+  defp end_without_sessions(why, options) do
+    keep_evidence = Keyword.get(options, :keep_evidence, fn _evidence -> [] end)
+
+    case end_pass(options).() do
+      :closed ->
+        @no_result
+
+      {:not_closed, detail} ->
+        keep_evidence.([%{kind: :fault, label: "the pass: #{why}: #{detail}"}])
+        %{@no_result | faults: [%{kind: "not_closed", product: "the pass", detail: "#{why}: #{detail}"}]}
+
+      not_checked ->
+        host_why = for {:not_checked, host_why} <- [not_checked], do: "; " <> host_why
+        keep_evidence.([%{kind: :note, label: "whether the app is closed was not checked: #{why}#{host_why}"}])
+        @no_result
+    end
+  end
+
+  defp end_pass(options), do: Keyword.get(options, :end_pass, fn -> end_pass(options[:agent_socket], options[:pass_id]) end)
 
   @doc """
   Asks the host agent on `socket`, once pass `pass_id`'s sessions are closed, whether all they started
   is: `POST /run/ui-session/end {pass_id}`, answered when each adapter has ended and the desktop was
-  swept and given back. An agent that does not answer has not said so: `{:not_closed, why}`.
+  swept and given back. Only a host that looked answers `:closed`: one that says it did not, an agent
+  older than the request and one that gives no answer are `{:not_checked, why}`.
   """
   @spec end_pass(Path.t() | nil, String.t() | nil) :: UiTools.host_end()
   def end_pass(socket, pass_id) when is_binary(socket) and is_binary(pass_id) do
@@ -136,18 +196,20 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
     with {:ok, 200, body} <- asked,
          {:ok, %{"closed" => closed?} = answer} <- Jason.decode(body) do
-      if closed?, do: {:closed, answer["checked"] == true}, else: {:not_closed, "on its host, #{answer["detail"]}"}
+      case {closed?, answer["checked"]} do
+        {true, true} -> :closed
+        {true, _not_checked} -> {:not_checked, "the host did not look (#{answer["detail"] || "it does not say why"})"}
+        {_still_running, _checked} -> {:not_closed, "on its host, #{answer["detail"]}"}
+      end
     else
-      {:ok, 404, _body} -> {:not_closed, not_known("does not answer #{@end_path} (HTTP 404), its build is older than this runner")}
-      {:ok, status, body} -> {:not_closed, "the host agent refused #{@end_path} (HTTP #{status}): #{String.trim(body)}"}
-      {:error, %Jason.DecodeError{}} -> {:not_closed, "the host agent's answer to #{@end_path} could not be read"}
-      {:error, {_kind, reason}} -> {:not_closed, "the host agent did not say whether the app is closed: #{inspect(reason)}"}
+      {:ok, 404, _body} -> {:not_checked, "the host agent is older than this runner and does not check (HTTP 404 to #{@end_path})"}
+      {:ok, status, body} -> {:not_checked, "the host agent refused #{@end_path} (HTTP #{status}): #{String.trim(body)}"}
+      {:error, {_kind, reason}} -> {:not_checked, "the host agent did not say: #{inspect(reason)}"}
+      _unreadable -> {:not_checked, "the host agent's answer to #{@end_path} could not be read"}
     end
   end
 
   def end_pass(_socket, _pass_id), do: :not_asked
-
-  defp not_known(why), do: "the host agent #{why}: whether the app is closed is not known"
 
   @doc "Runs one QA tool in the pass."
   @spec call_tool(GenServer.server(), String.t(), map() | nil) :: UiTools.tool_result()
@@ -223,21 +285,22 @@ defmodule SymphonyElixir.Runner.UiSessions do
     app_options = Keyword.get(options, :app_options, []) ++ [agent_socket: Keyword.get(options, :agent_socket)]
     tools = UiTools.new(options |> Keyword.put(:open_session, open_session) |> Keyword.put(:app_options, app_options))
     keep_evidence = Keyword.get(options, :keep_evidence, fn _evidence -> [] end)
-    end_pass = Keyword.get(options, :end_pass, fn -> end_pass(options[:agent_socket], options[:pass_id]) end)
-    state = %{tools: tools, keep_evidence: keep_evidence, end_pass: end_pass, owner: owner, closed?: false}
-    {:ok, Map.merge(state, %{verdict: nil, evidence: [], app_started: false})}
+    state = %{tools: tools, keep_evidence: keep_evidence, end_pass: end_pass(options), owner: owner, closed?: false}
+    {:ok, told_idle(Map.merge(state, %{verdict: nil, evidence: [], app_started: false}))}
+  end
+
+  # The pass as it is now, for a closer that has to end the process in its next call (`close/2`).
+  defp told_idle(state) do
+    tell(%{doing: :calling, state: state})
+    state
   end
 
   @impl true
   def handle_call(:tools, _from, state), do: {:reply, UiTools.tools(state.tools.evidence_directory) ++ [Verdict.tool_spec()], state}
 
-  # Every app is stopped and every session closed before the host is asked, and the result is read after.
   def handle_call(:close, _from, state) do
-    tools = UiTools.close(state.tools)
-    tools = UiTools.settle_end(tools, if(tools.relayed?, do: state.end_pass.(), else: :not_asked))
-    {evidence, tools} = UiTools.take_evidence(tools)
-    if evidence != [], do: state.keep_evidence.(evidence)
-    state = %{state | tools: tools, closed?: true}
+    state = end_the_pass(state)
+    answer_waiting_closers(result(state))
     {:stop, :normal, result(state), state}
   end
 
@@ -247,7 +310,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
   def handle_call(:take_verdict, _from, state) do
     {:ok, result} = Verdict.from_map(state.verdict)
-    {:reply, result, %{state | verdict: nil}}
+    {:reply, result, told_idle(%{state | verdict: nil})}
   end
 
   def handle_call(:evidence_directory, _from, state), do: {:reply, state.tools.evidence_directory, state}
@@ -255,25 +318,25 @@ defmodule SymphonyElixir.Runner.UiSessions do
   def handle_call({:call_tool_unkept, name, arguments}, _from, state) do
     {result, tools} = UiTools.call(name, arguments, state.tools)
     {_evidence, tools} = UiTools.take_evidence(tools)
-    {:reply, result, %{state | tools: tools}}
+    {:reply, result, told_idle(%{state | tools: tools})}
   end
 
   def handle_call({:draw_entries, arguments}, _from, state) do
     {result, tools} = UiTools.draw_entries(arguments, state.tools)
     {_evidence, tools} = UiTools.take_evidence(tools)
-    {:reply, result, %{state | tools: tools}}
+    {:reply, result, told_idle(%{state | tools: tools})}
   end
 
   def handle_call({:start_app, arguments}, _from, state) do
     {result, tools} = UiTools.start_app(arguments, state.tools)
-    {:reply, result, %{state | tools: tools, app_started: state.app_started or started?(result)}}
+    {:reply, result, told_idle(%{state | tools: tools, app_started: state.app_started or started?(result)})}
   end
 
   def handle_call({:call_tool, "qa_verdict", arguments}, _from, state) do
     case Verdict.from_map(arguments || %{}) do
       {:ok, result} ->
         next = "Symphony holds the verdict and applies it when the run ends. Stop every app you started, then end your turn."
-        {:reply, %{"output" => Jason.encode!(%{"recorded" => true, "verdict" => Atom.to_string(result.verdict), "next" => next}), "success" => true}, %{state | verdict: arguments}}
+        {:reply, %{"output" => Jason.encode!(%{"recorded" => true, "verdict" => Atom.to_string(result.verdict), "next" => next}), "success" => true}, told_idle(%{state | verdict: arguments})}
 
       {:error, reason} ->
         detail = "The verdict was not recorded: " <> Verdict.describe_error(reason)
@@ -286,7 +349,34 @@ defmodule SymphonyElixir.Runner.UiSessions do
     {evidence, tools} = UiTools.take_evidence(tools)
     kept = if evidence != [], do: List.wrap(state.keep_evidence.(evidence)), else: []
     started = state.app_started or (name == "ui_start_app" and started?(result))
-    {:reply, result, %{state | tools: tools, evidence: state.evidence ++ kept, app_started: started}}
+    {:reply, result, told_idle(%{state | tools: tools, evidence: state.evidence ++ kept, app_started: started})}
+  end
+
+  # A second closer (the walk ended in the middle of the base's close) takes the same end.
+  defp answer_waiting_closers(result) do
+    receive do
+      {:"$gen_call", from, :close} ->
+        GenServer.reply(from, result)
+        answer_waiting_closers(result)
+    after
+      0 -> :ok
+    end
+  end
+
+  # Every app is stopped and every session closed before the host is asked, and the result is read after.
+  defp end_the_pass(state) do
+    tell(%{doing: :stopping})
+    tools = UiTools.close(state.tools)
+    state = told_idle(%{state | tools: tools})
+    tell(%{doing: :asking_host})
+    host_end = if tools.relayed?, do: state.end_pass.(), else: :not_asked
+    %{settle(state, host_end) | closed?: true}
+  end
+
+  defp settle(state, host_end) do
+    {evidence, tools} = state.tools |> UiTools.settle_end(host_end) |> UiTools.take_evidence()
+    if evidence != [], do: state.keep_evidence.(evidence)
+    %{state | tools: tools}
   end
 
   defp started?(result), do: result["success"] == true and not refused?(result)
@@ -313,7 +403,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
   def terminate(_reason, %{closed?: true}), do: :ok
 
   def terminate(_reason, state) do
-    UiTools.close(state.tools)
+    _ended = end_the_pass(state)
     :ok
   end
 
@@ -372,6 +462,8 @@ defmodule SymphonyElixir.Runner.UiSessions do
         pass_id: pass_id
       }
 
+      # A closer that ends this process before the session is open still asks the host for the pass.
+      tell(%{relaying?: true})
       {relay_connect(socket, request), relayed_evidence(socket, pass_id)}
     end
   end

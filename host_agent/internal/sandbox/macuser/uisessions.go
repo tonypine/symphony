@@ -99,12 +99,7 @@ func (l desktopLauncher) Launch(ctx context.Context, folder string, session uise
 	if err != nil {
 		return nil, err
 	}
-	return desktopProcess{stdio: stdio, stderr: stderr}, nil
-}
-
-// AwaitPassEnd waits until the pass's desktop sessions have ended and the desktop was given back.
-func (l sessionLauncher) AwaitPassEnd(ctx context.Context, pass string) (checked bool, err error) {
-	return l.driver.sessions().AwaitEnd(ctx, l.ticket+"/"+pass)
+	return desktopProcess{stdio: stdio, stderr: stderr, sessions: d.sessions(), pass: l.ticket + "/" + session.PassID}, nil
 }
 
 // evidenceFolder makes a pass's evidence folder, user's alone, in its ticket's folder, root's,
@@ -181,8 +176,15 @@ func fileOwner(info os.FileInfo) (uid, gid string) {
 
 // desktopProcess is an adapter's desktop session as the relay drives it, and its stderr's end.
 type desktopProcess struct {
-	stdio  io.ReadWriteCloser
-	stderr *uisession.Tail
+	stdio    io.ReadWriteCloser
+	stderr   *uisession.Tail
+	sessions *desktop.Sessions
+	pass     string
+}
+
+// AwaitPassEnd waits until the pass's desktop sessions have ended and the desktop was given back.
+func (p desktopProcess) AwaitPassEnd(ctx context.Context) (unchecked string, err error) {
+	return p.sessions.AwaitEnd(ctx, p.pass)
 }
 
 func (p desktopProcess) Stdin() io.WriteCloser { return p.stdio }
@@ -202,10 +204,21 @@ func (d *Driver) sessions() *desktop.Sessions {
 	d.adaptersMu.Lock()
 	defer d.adaptersMu.Unlock()
 	if d.desktopSessions == nil {
-		d.desktopSessions = &desktop.Sessions{Lock: d.Desktop.Lock, User: d.desktopUserName(), Console: d.consoleName, Processes: d.leftoverDesktopProcesses(), Log: d.Log}
+		d.desktopSessions = &desktop.Sessions{
+			Lock: d.Desktop.Lock, User: d.desktopUserName(), Console: d.consoleName, Processes: d.leftoverDesktopProcesses, Log: d.Log,
+			RunFolders: []string{
+				// The sandboxes' homes and the desktop user's own, and the temporary folders.
+				filepath.Join(d.HomeRoot, userPrefix), filepath.Join(d.HomeRoot, d.desktopUserName()) + "/",
+				d.TempRoot + "/", "/private/tmp/", "/private/var/folders/",
+			},
+		}
 	}
 	return d.desktopSessions
 }
+
+// SweepDesktop ends, at the agent's start, what a pass or a desktop job left on the desktop when the
+// agent before this one died.
+func (d *Driver) SweepDesktop(ctx context.Context) { d.sessions().SweepAtStart(ctx) }
 
 // consoleName is the name of the user at the desktop, "" when no one is.
 func (d *Driver) consoleName(ctx context.Context) (string, error) {

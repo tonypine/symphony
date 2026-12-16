@@ -212,6 +212,11 @@ func sandboxes(proxy *egress.Proxy, logger *log.Logger, options sandboxOptions) 
 		// The desktop user desktop jobs and UI sessions run as, made and logged in automatically
 		// at boot: a person may have changed either since the last start.
 		_, _ = logDesktopUser(logger, driver.DesktopUserName(), driver.EnsureDesktopUser)
+		// What a pass left on the desktop when the agent before this one died is ended before anyone
+		// is given the desktop. A lock another program holds is not waited for.
+		sweepCtx, cancelSweep := context.WithTimeout(context.Background(), time.Second)
+		defer cancelSweep()
+		driver.SweepDesktop(sweepCtx)
 		return driver, &runnerrelease.Cache{Root: driver.RunnerRoot}
 	}
 	return nil, nil

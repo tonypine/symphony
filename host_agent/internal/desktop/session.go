@@ -53,20 +53,25 @@ type Sessions struct {
 	User string
 	// Console answers who is logged in at the desktop, "" when no one is.
 	Console func(ctx context.Context) (string, error)
-	// Processes lists User's processes (UserProcesses). When set, a pass ends every one outside
-	// the login session when it takes the desktop and when it gives it back (sweep). Signal sends
-	// them a signal; syscall.Kill when unset. LeftoverGrace is how long they have between TERM and
-	// KILL; 2 s when unset.
+	// Processes lists User's processes (UserProcesses), or answers NotSwept. When set, a pass ends
+	// every one outside the login session when it takes the desktop and when it gives it back (sweep).
+	// Signal sends them a signal; syscall.Kill when unset. LeftoverGrace is how long they have between
+	// TERM and KILL; 2 s when unset. RunFolders start the path of every program a run or its apps can
+	// have put there.
 	Processes     func(ctx context.Context) ([]Process, error)
 	Signal        func(pid int, signal syscall.Signal) error
 	LeftoverGrace time.Duration
+	RunFolders    []string
 	// Log, when set, says why the desktop stays held after a pass, and when it is given back.
 	Log *log.Logger
 
 	mu     sync.Mutex
 	passes map[string]*passHold
-	// ends is the last end of each pass, until AwaitEnd answers it.
+	// ends is the last end of each pass this agent saw: one small record a pass, kept so an end asked
+	// for again is answered again.
 	ends map[string]*passEnd
+	// sweeping keeps two sweeps apart.
+	sweeping sync.Mutex
 	// unnamed numbers the sessions that name no pass, each its own.
 	unnamed atomic.Int64
 }
@@ -80,13 +85,22 @@ type passHold struct {
 	release  func()
 	closed   func()
 	err      error
+	// keptAlive are the programs that started again each time they were ended before the pass opened
+	// anything: not the pass's (sweep).
+	keptAlive map[string]bool
 }
 
-// passEnd is the end of a pass's hold: done once its leftovers were swept, err what the sweep could
-// not end.
+// passEnd is the end of a pass's hold: done once its leftovers were swept. What the last sweep found is
+// under mu: unswept why it did not look, err what it could not end, and release how to give the desktop
+// back, nil once it was.
 type passEnd struct {
-	done chan struct{}
-	err  error
+	done      chan struct{}
+	keptAlive map[string]bool
+
+	mu      sync.Mutex
+	unswept string
+	err     error
+	release func()
 }
 
 // sweepAgainEvery is how often a desktop held by processes that would not end is swept again.
@@ -145,10 +159,15 @@ func (s *Sessions) hold(ctx context.Context, pass string, open func() (func(), e
 	if first {
 		release, err := s.Lock.Take(ctx)
 		if err == nil {
-			// What an earlier pass left when its agent died is ended here.
-			if err = s.sweep(); err != nil {
+			// What was left by anything that did not end its own (another program's run) is ended here.
+			var comeBack []Process
+			if comeBack, _, err = s.sweep(nil); err != nil {
 				release()
 				release, err = nil, fmt.Errorf("the desktop is still held: %w", err)
+			}
+			held.keptAlive = map[string]bool{}
+			for _, process := range comeBack {
+				held.keptAlive[process.Path] = true
 			}
 		}
 		var closed func()
@@ -191,7 +210,7 @@ func (s *Sessions) leave(pass string, held *passHold) {
 	}
 	var end *passEnd
 	if last && held.release != nil {
-		end = &passEnd{done: make(chan struct{})}
+		end = &passEnd{done: make(chan struct{}), keptAlive: held.keptAlive}
 		if s.ends == nil {
 			s.ends = map[string]*passEnd{}
 		}
@@ -210,36 +229,53 @@ func (s *Sessions) leave(pass string, held *passHold) {
 	if end == nil {
 		return
 	}
-	end.err = s.sweep()
-	if end.err == nil {
-		held.release()
-	} else {
-		s.logf("desktop: kept held after pass %s: %v", pass, end.err)
-		s.Lock.Block(end.err)
-		go s.releaseOnceSwept(held.release)
+	s.finish("pass "+pass, end, held.release)
+}
+
+// finish sweeps after what held the desktop (who), gives the lock back and says end done; while
+// something will not end, the lock is kept, and swept again until it can be given back.
+func (s *Sessions) finish(who string, end *passEnd, release func()) {
+	end.release = release
+	if err := s.settle(end); err != nil {
+		s.logf("desktop: kept held after %s: %v", who, err)
+		every := sweepAgainEvery
+		go func() {
+			for {
+				time.Sleep(every)
+				if s.settle(end) == nil {
+					s.logf("desktop: nothing left by %s holds it any more: it is given back", who)
+					return
+				}
+			}
+		}()
 	}
 	close(end.done)
 }
 
-// releaseOnceSwept sweeps until nothing is left, then gives the lock back.
-func (s *Sessions) releaseOnceSwept(release func()) {
-	for {
-		time.Sleep(sweepAgainEvery)
-		err := s.sweep()
-		if err == nil {
-			break
-		}
-		s.Lock.Block(err)
+// settle sweeps for an end whose desktop was not given back yet, and gives it back when nothing is
+// left; else every take answers what is (Lock.Block). It answers what the desktop is held by now.
+func (s *Sessions) settle(end *passEnd) error {
+	end.mu.Lock()
+	defer end.mu.Unlock()
+	if end.release == nil {
+		return nil
 	}
-	s.logf("desktop: nothing holds it any more: it is given back")
-	release()
+	_, end.unswept, end.err = s.sweep(end.keptAlive)
+	if end.err != nil {
+		s.Lock.Block(end.err)
+		return end.err
+	}
+	end.release()
+	end.release = nil
 	s.Lock.Unblock()
+	return nil
 }
 
 // AwaitEnd waits until every session of pass has ended and its leftovers were swept, and answers
-// whether they were (swept is false for a pass that held no desktop, and without Processes) and what
-// the sweep could not end: nil when the desktop was given back.
-func (s *Sessions) AwaitEnd(ctx context.Context, pass string) (swept bool, err error) {
+// what is so now: unchecked is why no one looked for what it left ("" when the sweep did), and err what
+// still runs, swept again at this call. Asked again, it answers again.
+func (s *Sessions) AwaitEnd(ctx context.Context, pass string) (unchecked string, err error) {
+	waitedForSweep := false
 	for {
 		s.mu.Lock()
 		held, end := s.passes[pass], s.ends[pass]
@@ -251,20 +287,26 @@ func (s *Sessions) AwaitEnd(ctx context.Context, pass string) (swept bool, err e
 		case end != nil:
 			waited = end.done
 		default:
-			return false, nil
+			return "this agent holds no record of the pass on its desktop (it started since)", nil
+		}
+		select {
+		case <-waited:
+		default:
+			waitedForSweep = true
 		}
 		select {
 		case <-waited:
 		case <-ctx.Done():
-			return false, fmt.Errorf("its sessions had not ended: %w", ctx.Err())
+			return "", fmt.Errorf("its sessions had not ended: %w", ctx.Err())
 		}
 		if held == nil {
-			s.mu.Lock()
-			if s.ends[pass] == end {
-				delete(s.ends, pass)
+			// What a sweep this call waited for found is as it is now; an older one's is looked at again.
+			if !waitedForSweep {
+				_ = s.settle(end)
 			}
-			s.mu.Unlock()
-			return s.Processes != nil, end.err
+			end.mu.Lock()
+			defer end.mu.Unlock()
+			return end.unswept, end.err
 		}
 	}
 }

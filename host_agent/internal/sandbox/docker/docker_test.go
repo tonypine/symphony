@@ -151,6 +151,9 @@ exec)
     exec env -i SECRET=leak PATH="$PATH" HOME=/home/runner LC_ALL=C.UTF-8 FAKE_DOCKER_STATE="$state" \
       sh -c "$4" adapter "$state/adapter.pid" "$7" "$FAKE_ADAPTER_EXEC" ;;
   *" kill "*) exit 0 ;;
+  *" stop /tmp/symphony-ui-session-"*)
+    # The end of an adapter's processes prints those that still run.
+    cat "$state/adapter-left" 2> /dev/null; exit 0 ;;
   *" -i "*) cat > "$state/spec"; echo /tmp/tmp.spec; exit 0 ;;
   *" -d "*)
     previous=""

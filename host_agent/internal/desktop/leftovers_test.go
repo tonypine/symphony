@@ -186,6 +186,24 @@ func TestWithoutAProcessListAPassEndsNothing(t *testing.T) {
 	}
 }
 
+// lockedBuffer is a log read while the sweeps still write it.
+type lockedBuffer struct {
+	mu   sync.Mutex
+	data bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.data.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.data.String()
+}
+
 // quickSweeps makes the sweeps' waits short for the test.
 func quickSweeps(t *testing.T) {
 	t.Helper()
@@ -219,8 +237,8 @@ func TestAProcessThatWillNotDieKeepsTheDesktopAndIsNamedUntilItIsGone(t *testing
 	_ = session.Close()
 
 	named := "Symphony (pid 7, " + app + ") still running 60ms after SIGKILL; the signal to pid 7 failed: operation not permitted"
-	if swept, err := sessions.AwaitEnd(context.Background(), "pass-1"); !swept || err == nil || err.Error() != named {
-		t.Fatalf("the pass's end: %v %v", swept, err)
+	if unchecked, err := sessions.AwaitEnd(context.Background(), "pass-1"); unchecked != "" || err == nil || err.Error() != named {
+		t.Fatalf("the pass's end: %q %v", unchecked, err)
 	}
 	if _, err := sessions.Start(context.Background(), echoing("pass-2")); err == nil || !strings.Contains(err.Error(), "the desktop is still held: "+named) {
 		t.Fatalf("the next pass: %v", err)
@@ -243,8 +261,14 @@ func TestAProcessThatWillNotDieKeepsTheDesktopAndIsNamedUntilItIsGone(t *testing
 			t.Fatalf("the desktop was never given back: %v", err)
 		}
 	}
-	if swept, err := sessions.AwaitEnd(context.Background(), "pass-3"); !swept || err != nil {
-		t.Fatalf("a pass that left nothing: %v %v", swept, err)
+	// Asked once or again, each pass's end is told as it is now: what the first one left is gone.
+	for _, pass := range []string{"pass-3", "pass-3", "pass-1"} {
+		if unchecked, err := sessions.AwaitEnd(context.Background(), pass); unchecked != "" || err != nil {
+			t.Fatalf("%s, which left nothing that still runs: %q %v", pass, unchecked, err)
+		}
+	}
+	if unchecked, err := sessions.AwaitEnd(context.Background(), "pass-9"); err != nil || !strings.Contains(unchecked, "no record of the pass") {
+		t.Fatalf("a pass of an agent that died: %q %v", unchecked, err)
 	}
 }
 
@@ -265,27 +289,160 @@ func TestALeftoverThatWillNotDieAtTheTakeRefusesThePass(t *testing.T) {
 	release()
 }
 
-// launchd starts a process it keeps alive again, under another pid: it is not the pass's, and the
-// desktop is given back.
-func TestAProcessStartedAgainUnderAnotherPidDoesNotHoldTheDesktop(t *testing.T) {
+// startingAgain is a desktop user whose programs come back under another pid each time they are ended.
+type startingAgain struct {
+	mu    sync.Mutex
+	pids  map[string]int
+	ended int
+}
+
+func (p *startingAgain) list(context.Context) ([]Process, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var processes []Process
+	for path, pid := range p.pids {
+		processes = append(processes, Process{PID: pid, Path: path})
+	}
+	slices.SortFunc(processes, func(a, b Process) int { return strings.Compare(a.Path, b.Path) })
+	return processes, nil
+}
+
+func (p *startingAgain) signal(pid int, _ syscall.Signal) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for path, running := range p.pids {
+		if running == pid {
+			p.ended++
+			p.pids[path] = 100 + p.ended
+		}
+	}
+	return nil
+}
+
+func (p *startingAgain) set(pids map[string]int) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pids = pids
+}
+
+// A program that comes back each time it is ended is launchd's only when it did so before the pass
+// opened anything, from a place no run writes to. An app of the pass that does is still running: it
+// keeps the desktop, named, until it is gone.
+func TestAnAppThatComesBackUnderAnotherPidKeepsTheDesktopAndLaunchdsOwnDoesNot(t *testing.T) {
 	quickSweeps(t)
-	var logged bytes.Buffer
+	var logged lockedBuffer
 	sessions := newSessions(t, "symphony-desktop")
 	sessions.LeftoverGrace = 10 * time.Millisecond
+	sessions.RunFolders = []string{"/Users/symphony-run-"}
 	sessions.Log = log.New(&logged, "", 0)
-	pid := 10
-	sessions.Processes = func(context.Context) ([]Process, error) { return []Process{{PID: pid, Path: "/opt/agent"}}, nil }
-	sessions.Signal = func(signalled int, _ syscall.Signal) error {
-		if signalled == pid {
-			pid++
+	processes := &startingAgain{pids: map[string]int{"/opt/agent": 10}}
+	sessions.Processes, sessions.Signal = processes.list, processes.signal
+
+	for _, app := range []string{"/Users/symphony-run-SY-1/build/App.app/Contents/MacOS/App", "/Applications/Installed.app/Contents/MacOS/Installed"} {
+		processes.set(map[string]int{"/opt/agent": 10})
+		pass := "pass of " + app
+		session, err := sessions.Start(context.Background(), echoing(pass))
+		if err != nil {
+			t.Fatal(err)
 		}
-		return nil
-	}
-	if err := sessions.sweep(); err != nil {
-		t.Fatal(err)
+		processes.set(map[string]int{"/opt/agent": 10, app: 11})
+		_ = session.Close()
+		if _, err := sessions.AwaitEnd(context.Background(), pass); err == nil || !strings.Contains(err.Error(), app+") still running: started again under another pid") || strings.Contains(err.Error(), "/opt/agent") {
+			t.Fatalf("the pass's end: %v", err)
+		}
+		if _, err := sessions.Start(context.Background(), echoing("next")); err == nil || !strings.Contains(err.Error(), app) {
+			t.Fatalf("the next pass: %v", err)
+		}
+		processes.set(map[string]int{"/opt/agent": 10})
+		if _, err := sessions.AwaitEnd(context.Background(), pass); err != nil {
+			t.Fatalf("once it is gone: %v", err)
+		}
 	}
 	if !strings.Contains(logged.String(), "start again each time they are ended are left: agent (pid ") {
 		t.Fatalf("logged %q", logged.String())
+	}
+
+	// What the agent that died left, coming back, refuses the next pass.
+	processes.set(map[string]int{"/Users/symphony-run-SY-1/App": 12})
+	if _, err := sessions.Start(context.Background(), echoing("after a crash")); err == nil || !strings.Contains(err.Error(), "App (pid ") {
+		t.Fatalf("start %v", err)
+	}
+}
+
+// A desktop user that is a person's is not looked at, and the pass's end says so.
+func TestAPassOnAPersonsDesktopIsSaidUncheckedWithWhy(t *testing.T) {
+	sessions := newSessions(t, "symphony-desktop")
+	sessions.Processes = func(context.Context) ([]Process, error) { return nil, NotSwept{Why: "the user is a person's"} }
+	for _, want := range []string{"the user is a person's", notListed} {
+		session, err := sessions.Start(context.Background(), echoing(want))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = session.Close()
+		if unchecked, err := sessions.AwaitEnd(context.Background(), want); err != nil || unchecked != want {
+			t.Fatalf("%q %v", unchecked, err)
+		}
+		sessions.Processes = nil
+	}
+}
+
+// What an agent that died left is ended as the next one starts, and by a desktop job that takes the
+// desktop; what will not end refuses the job by name, as it refuses a pass.
+func TestWhatADeadAgentLeftIsSweptAtTheStartAndByADesktopJob(t *testing.T) {
+	quickSweeps(t)
+	sessions := newSessions(t, "symphony-desktop")
+	sessions.LeftoverGrace = 10 * time.Millisecond
+	processes := &desktopProcesses{running: map[int]string{2: "/tmp/App"}}
+	sessions.Processes, sessions.Signal = processes.list, processes.signal
+	sessions.SweepAtStart(context.Background())
+	if want := []string{"terminated /tmp/App"}; !reflect.DeepEqual(processes.signals, want) {
+		t.Fatalf("at the start, signals %v", processes.signals)
+	}
+
+	ran := filepath.Join(t.TempDir(), "ran")
+	jobs := &Jobs{Lock: sessions.Lock}
+	job := Job{Argv: []string{"/usr/bin/touch", ran}, Sweep: sessions.SweepForJob, Timeout: 5 * time.Second}
+	processes.running[3] = "/tmp/Other"
+	if result, err := jobs.Run(context.Background(), job); err != nil || result.Status != 0 {
+		t.Fatalf("%+v %v", result, err)
+	}
+	if _, left := processes.running[3]; left {
+		t.Fatal("the job ran beside a leftover")
+	}
+	_ = os.Remove(ran)
+
+	stuck := &startingAgain{pids: map[string]int{"/tmp/Stuck": 4}}
+	sessions.Processes = stuck.list
+	if _, err := jobs.Run(context.Background(), job); err == nil || !strings.Contains(err.Error(), "the desktop is still held: Stuck (pid 4, /tmp/Stuck) still running") {
+		t.Fatalf("a job beside a leftover: %v", err)
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("the job ran")
+	}
+
+	// At the start it keeps the desktop until it is gone.
+	sessions.SweepAtStart(context.Background())
+	if _, err := sessions.Start(context.Background(), echoing("pass-1")); err == nil || !strings.Contains(err.Error(), "Stuck (pid 4") {
+		t.Fatalf("start %v", err)
+	}
+	stuck.set(nil)
+	for deadline := time.Now().Add(5 * time.Second); sessions.Lock.blockedBy() != nil; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the desktop was not given back once nothing held it")
+		}
+	}
+	// A lock another program holds is left to it.
+	busy := newSessions(t, "symphony-desktop")
+	release, err := (&Lock{Path: busy.Lock.Path, Holder: "ci"}).Take(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	busy.SweepAtStart(ctx)
+	if busy.Lock.blockedBy() != nil {
+		t.Fatal("a desktop another program holds was blocked")
 	}
 }
 

@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -258,6 +259,8 @@ func newFixture(t *testing.T) *fixture {
 		// The desktop scripts find the fake tools first.
 		ScriptPath: bin + ":/usr/bin:/bin",
 		Log:        log.New(io.Discard, "", 0),
+		// The desktop user runs nothing unless the test says so.
+		DesktopProcesses: func(context.Context) ([]desktop.Process, error) { return nil, nil },
 	}
 	t.Cleanup(driver.Close)
 	return &fixture{driver: driver, state: state, proxy: proxy}
@@ -1110,6 +1113,13 @@ func TestADesktopJobOpensItsHomeOnlyWhileItRuns(t *testing.T) {
 	// The screen is set once the build is done and the job holds the lock. The build runs before the home is opened: the desktop user never holds it while it builds.
 	if strings.Join(order, " ") != "build screen open job close" {
 		t.Fatalf("%v\n%s", order, strings.Join(f.argv(t), "\n"))
+	}
+
+	// What an earlier pass left is swept first: while it cannot be said to be gone, the job does not run.
+	f.driver.DesktopProcesses = func(context.Context) ([]desktop.Process, error) { return nil, errors.New("ps failed") }
+	f.resetArgv()
+	if _, err := f.driver.Desktop.Run(context.Background(), job); err == nil || !strings.Contains(err.Error(), "the desktop is still held: the processes of symphony-desktop could not be listed: ps failed") || count(f.argv(t), "chmod") != 0 {
+		t.Fatalf("%v\n%s", err, strings.Join(f.argv(t), "\n"))
 	}
 
 	// Someone else came to the desktop between the job's check and its turn: the home stays closed.
