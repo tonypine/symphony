@@ -36,7 +36,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
 
   A fixture may name a `rebuilt` button, the test id of one the app builds again at each click,
   named `Rebuilt 0`, then `Rebuilt 1` and so on; and what a click `opens`: a `menu` (the `button`
-  that opens it, and the `item` picked, which the button then reads as its value) and a `modal`
+  that opens it, and the `item` picked, which `status` then reads) and a `modal`
   dialog that keeps the app to itself (the `button` that opens it, and the button that
   `answers` it).
 
@@ -767,7 +767,7 @@ defmodule SymphonyElixir.UiAdapterConformance do
     with_app(context, fn session ->
       click_found!(session, %{"test_id" => menu["button"]})
       click_found!(session, %{"role" => "menuitem", "name" => menu["item"]})
-      settle!(fn -> find!(session, %{"test_id" => menu["button"]}).value == menu["item"] end, "the menu's #{menu["item"]} was not picked")
+      settle!(fn -> find!(session, %{"test_id" => "status"}).text == menu["item"] end, "the menu's #{menu["item"]} was not picked")
 
       answer = %{"role" => "button", "name" => modal["answers"]}
       click_found!(session, %{"test_id" => modal["button"]})
