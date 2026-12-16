@@ -374,7 +374,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     timeout_ms = if arguments["follow_update"], do: (arguments["wait_seconds"] || @follow_wait_default_s) * 1_000 + @follow_slack_ms
 
     on_current(state, "ui_relaunch", Protocol.asked_variants("relaunch", arguments), fn entry, state ->
-      state |> request(entry, "relaunch", arguments, timeout_ms) |> keep_report(entry)
+      state |> request(entry, "relaunch", arguments, timeout_ms) |> keep_report(entry) |> sized_again(entry)
     end)
   end
 
@@ -542,7 +542,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     with {:ok, product} <- primary_product(arguments, state),
          {:ok, picks, launch} <- launch_settings(state, product, arguments),
          {:ok, window} <- opening.(product, arguments, picks),
-         {:ok, entry, result, state} <- start_session(state, product, own_catalog(product), {picks, launch}) do
+         {:ok, entry, result, state} <- start_session(state, product, own_catalog(product), {picks, launch, window}) do
       open_at(%{state | primary: product.name, current: product.name}, entry, result, window)
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
@@ -642,13 +642,34 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp sized(state, entry, %{"width" => width, "height" => height}), do: %{state | windows: Map.put(state.windows, entry.product.name, {width, height})}
 
+  # An app started again opens at the size it picks itself: it is given the one it had, the last the
+  # pass asked for, before anything looks at it.
+  defp sized_again({{:ok, result}, state} = answer, %{product: product} = entry) do
+    case state.windows[product.name] do
+      nil -> answer
+      size -> open_at(state, entry, result, size)
+    end
+  end
+
+  defp sized_again(failed, _entry), do: failed
+
+  # An install starts again an app that runs, and leaves a stopped one as it is.
+  defp sized_if_running({{:ok, _installed} = answer, state}, entry) do
+    case request(state, entry, "status", %{}) do
+      {{:ok, %{"state" => "running"}}, state} -> sized_again({answer, state}, entry)
+      {_not_running, state} -> {answer, state}
+    end
+  end
+
+  defp sized_if_running(failed, _entry), do: failed
+
   defp set_appearance(state, %{product: product} = entry, action, picture) do
     mode = action["mode"]
 
     with %{"appearance" => started_in} = settings when started_in != mode <- state.launched[product.name],
          picks = Map.put(settings, "appearance", mode),
          {:ok, launch} <- LaunchSettings.resolve(product, picks, state.workspace) do
-      case start_again(state, entry, {picks, launch}) do
+      case start_again(state, entry, {picks, launch, state.windows[product.name]}) do
         {:ok, _entry, started, state} -> state |> open_at(entry, started, state.windows[product.name]) |> then_appearance(entry, action, picture)
         {:halt, body, state} -> {body, state}
       end
@@ -690,14 +711,19 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp act(state, entry, method, arguments, picture) do
     with {:ok, params, state} <- located_targets(state, entry, arguments),
-         {{:ok, result}, state} <- state |> request(entry, method, params) |> keep_report(entry) do
-      state = if method == "resize", do: sized(state, entry, result), else: state
+         {{:ok, result}, state} <- state |> request(entry, method, params) |> keep_report(entry) |> after_action(entry, method) do
       if picture, do: with_view({{:ok, result}, state}, entry, picture), else: {{:ok, result}, state}
     else
       {:answer, body, state} -> {body, state}
       failed -> failed
     end
   end
+
+  # A resize's answer is the size the window has from then on, and an adapter may start the app again
+  # to show it in another appearance.
+  defp after_action({{:ok, size} = answer, state}, entry, "resize"), do: {answer, sized(state, entry, size)}
+  defp after_action(answer, entry, "appearance"), do: sized_again(answer, entry)
+  defp after_action(answer, _entry, _method), do: answer
 
   # A target given as a locator (find's fields: role, name, test_id, text, within) is the element
   # it finds: the one match, else the one visible match. More is ambiguous and answers
@@ -890,7 +916,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   # A live session is asked its status, when it was started in the settings asked for; otherwise
   # the app environment starts, a session opens and the adapter starts the app from the product's
   # target, in those settings. A session that ended (its adapter gone) is closed and replaced.
-  defp start_session(state, product, catalog, {picks, launch} \\ {%{}, nil}) do
+  defp start_session(state, product, catalog, {picks, _launch, _window} = opening \\ {%{}, nil, nil}) do
     state = drop_ended_session(state, product)
     entry = state.sessions[product.name]
 
@@ -907,26 +933,27 @@ defmodule SymphonyElixir.Runner.UiTools do
         with {:ok, state} <- start_environment(state, product),
              {:ok, app_path, state} <- dropping_environment(target_build(state, product), product, fresh?),
              {:ok, entry, state} <- dropping_environment(open_entry(state, product), product, fresh?) do
-          start_app(state, entry, catalog, app_path, {picks, launch})
+          start_app(state, entry, catalog, app_path, opening)
         end
     end
   end
 
   # The app of a live session stopped and started in other launch settings, its environment kept.
-  defp start_again(state, %{product: product} = entry, launch) do
+  defp start_again(state, %{product: product} = entry, opening) do
     with {:ok, app_path, state} <- target_build(state, product),
          {{:ok, _stopped}, state} <- request(state, entry, "stop", %{}) do
-      start_app(state, entry, own_catalog(product), app_path, launch)
+      start_app(state, entry, own_catalog(product), app_path, opening)
     else
       {:halt, _body, _state} = failed -> failed
       {body, state} -> {:halt, body, state}
     end
   end
 
-  defp start_app(state, %{product: product} = entry, catalog, app_path, {picks, launch}) do
+  defp start_app(state, %{product: product} = entry, catalog, app_path, {picks, launch, window}) do
     target = state |> target(product, catalog) |> put_present("app_path", app_path) |> with_launch(state, launch)
     state = %{state | launched: Map.put(state.launched, product.name, picks)}
-    state |> request(entry, "start", %{"target" => target}) |> continue_with(entry)
+    size = with {width, height} <- window, do: %{"width" => width, "height" => height}
+    state |> request(entry, "start", put_present(%{"target" => target}, "window", size)) |> continue_with(entry)
   end
 
   defp drop_ended_session(state, product) do
@@ -1215,18 +1242,21 @@ defmodule SymphonyElixir.Runner.UiTools do
         {{:error, code, detail}, state}
 
       {:ok, %{product: catalog_name}} when catalog_name in [nil, product.name] ->
-        on_session(%{state | current: product.name}, primary, "ui_open", ["ui_open.catalog"], &request(&2, &1, "open", entry_params))
+        on_session(%{state | current: product.name}, primary, "ui_open", ["ui_open.catalog"], &open_entry_at_size(&2, &1, entry_params))
 
       {:ok, %{product: catalog_name} = catalog} ->
         open_catalog_product(state, primary, catalog_name, catalog, entry_params)
     end
   end
 
+  # An app may start again to show an entry of its catalog.
+  defp open_entry_at_size(state, entry, entry_params), do: state |> request(entry, "open", entry_params) |> sized_again(entry)
+
   defp open_catalog_product(state, primary, catalog_name, catalog, entry_params) do
     with {:ok, catalog_product} <- find_product(state, catalog_name),
          :ok <- same_host(state, primary.product, catalog_product),
          {:ok, entry, _started, state} <- start_session(state, catalog_product, catalog) do
-      on_session(%{state | current: catalog_name}, entry, "ui_open", ["ui_open.catalog"], &request(&2, &1, "open", entry_params))
+      on_session(%{state | current: catalog_name}, entry, "ui_open", ["ui_open.catalog"], &open_entry_at_size(&2, &1, entry_params))
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
       {:halt, body, state} -> {body, state}
@@ -1379,7 +1409,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     with {:ok, builds} <- find_builds(product, names),
          {:ok, state} <- build_all(state, product, builds) do
-      request(state, entry, "install", Map.take(arguments, ~w(build feed)), @install_timeout_ms)
+      state |> request(entry, "install", Map.take(arguments, ~w(build feed)), @install_timeout_ms) |> sized_if_running(entry)
     else
       {:error, code, detail} -> {{:error, code, detail}, state}
       {:halt, body, state} -> {body, state}

@@ -334,7 +334,8 @@ defmodule SymphonyElixir.TicketPlanTest do
     end
 
     test "a QA check new to the plan names a client its parts reach, and one of that client's platforms", %{map: map} do
-      plan = &Map.merge(@plan, %{parts: ["server"], checks: [@check, qa_check(&1)]})
+      setting = %{source: "live", page: %{view: "tickets"}, window: %{width: 1440, height: 900}, appearance: "light"}
+      plan = &Map.merge(@plan, %{parts: ["server"], checks: [@check, qa_check(Map.merge(%{setting: setting, walked_on: @walked_on}, &1))]})
 
       assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(%{}), map: map)) == ["QA check c2 names no `part`: the client of the map it drives"]
       assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.(%{part: "web"}), map: map)) == ["QA check c2 drives web, which is not on the repository's map"]
@@ -382,6 +383,42 @@ defmodule SymphonyElixir.TicketPlanTest do
 
       # Kept by its id, a check stored with neither stays as it is.
       assert {:ok, _kept} = TicketPlan.write(@repo_key, @issue_id, plan.(Map.delete(phone, :platform)))
+    end
+
+    test "a design check is asked for what QA would ask of it: the app's window and appearance, read from the clients the plan reaches", %{map: map} do
+      design = %{kind: "evidence", statement: "The list matches its design.", type: "design_match", proof: "design"}
+      opened = %{source: "live", page: %{view: "tickets"}, window: %{width: 1440, height: 900}, appearance: "light"}
+      walked = qa_check(%{part: "mac-app", platform: "macos", setting: opened, walked_on: @walked_on})
+      plan = &Map.merge(@plan, %{parts: ["server"], checks: [@check | &1]})
+
+      unnamed = [
+        "check c2 names no `setting.window`, the size its app opens at: mac-app declares `desktop` (2460x1360 px), `minimum` (1440x900 px); or give {width, height} in px.",
+        "check c2 names no `setting.appearance`: mac-app takes one of `dark`, `light`"
+      ]
+
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.([design]), map: map)) == unnamed
+      assert refusal(TicketPlan.write(@repo_key, @issue_id, plan.([Map.put(design, :setting, Map.drop(opened, [:window, :appearance]))]), map: map)) == unnamed
+
+      # With no setting, the screen is judged in what another check of the app opens it in.
+      assert {:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, plan.([design, walked]), map: map)
+
+      # On a phone it is asked for no window, and for no appearance its app does not declare.
+      {:ok, phone} =
+        SymphonyElixir.RepoManifest.parse("""
+        version: 7
+        status: empty
+        parts:
+          - id: app
+            kind: client
+            platforms: [android]
+            paths: [app]
+            delivery: none
+            source: "app"
+            ui: {android: {adapter: android-appium, app_id: dev.example.app}}
+        """)
+
+      for check <- [design, Map.put(design, :setting, Map.drop(opened, [:window, :appearance]))],
+          do: assert({:ok, _plan} = TicketPlan.write(@repo_key, @issue_id, Map.put(plan.([check]), :parts, ["app"]), map: phone))
     end
 
     test "a version keeps the parts and limits of the one before when it leaves them out, and a kept QA check may go without a client", %{map: map} do

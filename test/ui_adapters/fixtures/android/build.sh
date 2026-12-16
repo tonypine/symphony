@@ -6,9 +6,11 @@
 #
 #   test/ui_adapters/fixtures/android/build.sh <out dir>
 #
-# Needs ANDROID_HOME with build-tools;35.0.0 and platforms;android-35, and a JDK on PATH. Prints the
-# APK's path.
+# Needs an SDK with build-tools;35.0.0 and platforms;android-35 (ANDROID_HOME, else the one adb on
+# PATH is in, as the adapter finds it), and a JDK on PATH. Prints the APK's path.
 set -eu
+
+ANDROID_HOME="${ANDROID_HOME:-$(dirname "$(dirname "$(command -v adb)")")}"
 
 here="$(cd "$(dirname "$0")" && pwd -P)"
 out="$(mkdir -p "$1" && cd "$1" && pwd -P)"

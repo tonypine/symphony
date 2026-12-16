@@ -205,8 +205,8 @@ defmodule SymphonyElixir.QaVerificationPassTest do
       assert_received {:conductor, @issue_id, @repo_key}
       refute_received {:qa_agent_run, _job, _settings}
       assert [%{outcome: "blocked", details: %{component: "plan", reason: reason}}] = verdicts()
-      assert reason =~ "check c3 names no `setting.window` (mac-app declares `wide` (2460x1360 px)"
-      assert reason =~ "and no `setting.appearance` (mac-app takes one of `dark`, `light`)"
+      assert reason =~ "check c3 names no `setting.window`, the size its app opens at: mac-app declares `wide` (2460x1360 px)"
+      assert reason =~ "check c3 names no `setting.appearance`: mac-app takes one of `dark`, `light`"
       refute reason =~ "check c2"
       refute deciding()
 
@@ -216,6 +216,16 @@ defmodule SymphonyElixir.QaVerificationPassTest do
 
       # The manifest of the head names no app the pass drives: the pass says so itself.
       assert :ok = run(workspace, Keyword.put(opts, :read_manifest, fn _clone, _head -> {:error, :missing} end))
+      assert_received {:qa_agent_run, _job, _settings}
+    end
+
+    test "a ticket with no plan is not asked for more than its own walkthrough: the pass runs" do
+      {workspace, _head} = git_workspace!()
+      app = %Product{name: "mac-app", kind: :frontend, platform: :macos, ui: %Ui{launch_settings: @appearance}}
+      read_manifest = fn _clone, _head -> {:ok, %RepoManifest{version: 7, products: [app]}} end
+      Process.put(:qa_live_playbook, %{kind: "macos_app", live: true, paths: [], prompt: "Drive the app."})
+
+      assert :ok = run(workspace, qa_policy: SymphonyElixir.QaVerificationSupport.LivePolicy, read_manifest: read_manifest)
       assert_received {:qa_agent_run, _job, _settings}
     end
 

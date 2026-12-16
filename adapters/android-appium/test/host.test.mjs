@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, readlink, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { fstatSync, readFileSync } from "node:fs";
-import { androidEnvironment, androidSdk, appPid, appiumArguments, avdFiles, forceStop, freeConsolePort, keepDeviceLog, onPath, spawnWithLog, startActivity, startedEarly, systemImage } from "../lib/host.mjs";
+import { androidEnvironment, androidSdk, appPid, appiumArguments, avdFiles, forceStop, freeConsolePort, keepDeviceLog, launcherActivity, onPath, prepareAppiumHome, spawnWithLog, startActivity, startedEarly, systemImage } from "../lib/host.mjs";
 
 // An SDK the way the run's image lays it out: platform-tools/adb (linked from a bin folder on
 // PATH), emulator/emulator and one system image.
@@ -88,6 +88,26 @@ test("the app's process, stopping it and starting its activity go through adb on
     ["shell", "am", "force-stop", "com.example"],
     ["shell", "am", "start", "-W", "-n", "com.example/.Home"],
   ]);
+});
+
+test("a session's Appium home links the adapter's packages, never the manifest its build wrote", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "android-adapter-"));
+  for (const entry of [".cache", "appium-uiautomator2-driver"]) await mkdir(join(folder, "node_modules", entry), { recursive: true });
+  await writeFile(join(folder, "package.json"), '{"name":"android-appium"}');
+
+  const home = await prepareAppiumHome(folder, folder);
+
+  assert.equal(await readFile(join(home, "package.json"), "utf8"), '{"name":"android-appium"}');
+  assert.deepEqual(await readdir(join(home, "node_modules")), ["appium-uiautomator2-driver"]);
+  assert.equal(await readlink(join(home, "node_modules", "appium-uiautomator2-driver")), join(folder, "node_modules", "appium-uiautomator2-driver"));
+});
+
+test("the launcher's activity is read from the installed package; one with none is named", async () => {
+  const answers = (answer) => async () => answer;
+  const resolved = "priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\ncom.example/.HomeActivity\n";
+  assert.equal(await launcherActivity({}, "com.example", answers(resolved)), ".HomeActivity");
+  await assert.rejects(launcherActivity({}, "com.example", answers("No activity found\n")), (error) => error.code === "not_found" && /com\.example is not installed/.test(error.message));
+  await assert.rejects(launcherActivity({}, "com.other", answers(resolved)), (error) => error.code === "not_found");
 });
 
 test("the device's log of warnings and errors is kept from adb logcat", async () => {

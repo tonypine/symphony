@@ -320,7 +320,10 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     refute Map.has_key?(same, "restarted")
     {%{"mode" => "light", "restarted" => restarted}, true, state} = call!(state, "ui_appearance", %{"mode" => "light"})
     assert restarted =~ "started again with the launch setting appearance light"
-    assert [{"appearance", _dark}, {"stop", _}, {"start", %{"target" => light}}, {"resize", size}, {"appearance", %{"mode" => "light"}}] = fake |> FakeAdapter.calls() |> Enum.take(-5)
+
+    assert [{"appearance", _dark}, {"resize", size}, {"stop", _}, {"start", %{"target" => light, "window" => size}}, {"resize", size}, {"appearance", %{"mode" => "light"}}, {"resize", size}] =
+             fake |> FakeAdapter.calls() |> Enum.take(-7)
+
     assert size == %{"width" => 1280, "height" => 800}, "started again, it keeps the size it had"
     assert light == %{target | "launch_arguments" => ["--appearance", "light"]}
     picks = %{picks | "appearance" => "light"}
@@ -441,7 +444,10 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
       stopped = {"stop", {:result, %{"state" => "stopped"}}}
       crashed = {:error, :app_crashed, "it quit"}
-      assert %{"restarted" => _note} = switched.([stopped, {"start", running}, {"resize", minimum}, {"appearance", {:result, %{"mode" => "light"}}}])
+      # The adapter may start it once more to show the appearance, so it is sized after that too.
+      assert %{"restarted" => _note, "window" => %{"width" => 1440, "height" => 900}} =
+               switched.([stopped, {"start", running}, {"resize", minimum}, {"appearance", {:result, %{"mode" => "light"}}}, {"resize", minimum}])
+
       assert %{"error" => %{"code" => "app_crashed"}} = switched.([{"stop", crashed}])
       assert %{"error" => %{"detail" => "app started, and its window could not be made 1440x900 px: it quit"}} = switched.([stopped, {"start", running}, {"resize", crashed}])
       assert %{"error" => %{"detail" => "it quit"}} = switched.([stopped, {"start", running}, {"resize", minimum}, {"appearance", crashed}])
@@ -589,6 +595,27 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"gap" => "ui_relaunch.follow_update"}, true, state} = call!(state, "ui_relaunch", %{"follow_update" => true})
     {%{"gap" => "ui_install.feed"}, true, _state} = call!(state, "ui_install", %{"build" => "pair", "feed" => "feed"})
     refute "relaunch" in methods(gapped) or "install" in methods(gapped)
+  end
+
+  test "an app started again has the size asked of it, whatever size it opens at by itself", context do
+    entry = %{kind: :gallery, product: nil, launch_args: ["--gallery"]}
+    builds = [%{name: "next", run: "true", artifact: "build/next"}]
+    app = desktop("App", app: %App{builds: builds}, catalog: struct!(Catalog, entry))
+    fake = fixture(context)
+    state = new_state(context, [app], %{"App" => fake}, head_tree: fn _workspace -> {:ok, "tree"} end)
+    {_status, true, state} = call!(state, "ui_start_app")
+    {_size, true, state} = call!(state, "ui_resize", %{"width" => 1440, "height" => 900})
+    size = %{"width" => 1440, "height" => 900}
+
+    last = fn count -> fake |> FakeAdapter.calls() |> Enum.take(-count) end
+    {%{"state" => "running", "window" => ^size}, true, state} = call!(state, "ui_relaunch")
+    assert [{"relaunch", _}, {"resize", ^size}] = last.(2)
+    {%{"installed" => "next", "window" => ^size}, true, state} = call!(state, "ui_install", %{"build" => "next"})
+    assert [{"install", _}, {"status", _}, {"resize", ^size}] = last.(3)
+    {%{"window" => ^size}, true, state} = call!(state, "ui_open", %{"component" => "button", "state" => "default"})
+    assert [{"open", _}, {"resize", ^size}] = last.(2)
+    {%{"mode" => "dark", "window" => ^size}, true, _state} = call!(state, "ui_appearance", %{"mode" => "dark"})
+    assert [{"appearance", _}, {"resize", ^size}] = last.(2)
   end
 
   test "a ui.target build is built once and started as app_path; artifacts stay inside the workspace", context do
@@ -879,7 +906,8 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
         {output, success, state} = call!(state, tool, arguments)
         assert success, "#{tool} failed: #{inspect(output)}"
         method = Enum.find(Protocol.methods(), &(Protocol.tool(&1) == tool))
-        assert Protocol.validate_result(method, output) == :ok, "#{tool} answered #{inspect(output)}"
+        # The size an app started again was given is Symphony's own to say, beside the adapter's answer.
+        assert Protocol.validate_result(method, Map.delete(output, "window")) == :ok, "#{tool} answered #{inspect(output)}"
         state
       end)
 

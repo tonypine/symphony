@@ -36,7 +36,7 @@ function fakePlaywright({ launchError, launched, evaluate = () => new Promise(()
   };
   const browser = {
     newContext: async (options) => {
-      calls.push(["newContext", options.baseURL]);
+      calls.push(["newContext", options.baseURL, options.viewport]);
       return context;
     },
     close: async () => calls.push(["close"]),
@@ -127,7 +127,7 @@ test("look at the window is the viewport; at a crop, the part of it inside the v
   const evaluate = async (asked) => (String(asked).includes("devicePixelRatio") ? 2 : { id: 1, role: "window", name: null, test_id: null, text: null, value: null, states: [], frame: { x: 0, y: 0, width: 1280, height: 800 } });
   const playwright = fakePlaywright({ evaluate });
   const driver = await driverWith(playwright);
-  await driver.start({ target: { base_url: "http://app.test" } });
+  await driver.start({ target: { base_url: "http://app.test" }, window: { width: 1280, height: 800 } });
 
   const whole = await driver.look({ target: "window" });
   assert.deepEqual([whole.picture_size, whole.pixel_density], [{ width: 2560, height: 1600 }, 2]);
@@ -137,6 +137,21 @@ test("look at the window is the viewport; at a crop, the part of it inside the v
   assert.deepEqual(cropped.frame, { x: 1200, y: 0, width: 80, height: 50 });
   assert.deepEqual(playwright.calls.filter(([name]) => name === "screenshot").map(([, clip]) => clip), [null, cropped.frame]);
   await assert.rejects(driver.look({ target: "crop", crop: { x: 1300, y: 0, width: 10, height: 10 } }), (error) => error.code === "not_found");
+});
+
+test("the page opens at the size the start names, on a relaunch too; with none named, at the browser's own", async () => {
+  const evaluate = async (asked) => (String(asked).includes("devicePixelRatio") ? 1 : String(asked).includes("innerWidth") ? { width: 1256, height: 633 } : { id: 1, role: "window", states: [], frame: {} });
+  const playwright = fakePlaywright({ evaluate });
+  const driver = await driverWith(playwright);
+  const sizes = () => playwright.calls.filter(([name]) => name === "newContext").map(([, , viewport]) => viewport);
+
+  await driver.start({ target: { base_url: "http://app.test" }, window: { width: 1440, height: 900 } });
+  await driver.relaunch();
+  assert.deepEqual(sizes(), [{ width: 1440, height: 900 }, { width: 1440, height: 900 }]);
+
+  await driver.start({ target: { base_url: "http://app.test" } });
+  assert.equal(sizes().at(-1), null, "Playwright's own default viewport is not used either");
+  assert.deepEqual((await driver.look({ target: "window" })).frame, { x: 0, y: 0, width: 1256, height: 633 });
 });
 
 test("a stop that overtakes a start closes the browser the start launched", async () => {

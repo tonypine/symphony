@@ -206,9 +206,12 @@ defmodule SymphonyElixir.TicketPlan do
     end
   end
 
-  # A check new to the plan names the window's size and the appearance its app opens in. Symphony's
-  # own writes of a drafted or stored plan name no map and no new check.
-  defp unopened(plan, earlier, map), do: Opening.unnamed(plan, used_ids(earlier), map)
+  # A check new to the plan that QA opens an app for names the window's size and the appearance it
+  # opens in, by the rule QA opens it by (`Opening.unnamed/3`). Symphony's own writes of a drafted or
+  # stored plan name no map and no new check.
+  defp unopened(plan, earlier, map) do
+    plan.checks |> Enum.filter(&CheckType.placed?/1) |> Opening.unnamed(used_ids(earlier), Opening.clients(plan, map))
+  end
 
   # Against the repository's map: the plan names parts, all the map's, and each QA check names a
   # client the parts reach and one of its platforms (required of a check new to the plan). A map

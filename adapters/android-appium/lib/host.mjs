@@ -9,8 +9,8 @@
 // another sandbox's; isolation from another sandbox's emulator is the host's (a container's own
 // loopback on Linux, one Android session at a time on a Mac: adapters/README.md).
 import { execFile, spawn } from "node:child_process";
-import { closeSync, existsSync, openSync, realpathSync, statSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { closeSync, existsSync, openSync, realpathSync, rmSync, statSync } from "node:fs";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -262,14 +262,32 @@ export function appiumArguments({ folder, appiumPort }) {
   ];
 }
 
+// A session's own Appium home, as macos-appium makes one: a folder linking the adapter's packages, whose
+// manifest of drivers Appium writes there. The artifact's own manifest holds the path it was built
+// at, where no driver is once the artifact is unpacked, and its folder is read-only on a host.
+export async function prepareAppiumHome(folder, parent = tmpdir()) {
+  const home = await mkdtemp(join(parent, "symphony-appium-"));
+  const packages = join(home, "node_modules");
+  await mkdir(packages);
+  await copyFile(join(folder, "package.json"), join(home, "package.json"));
+  for (const entry of await readdir(join(folder, "node_modules"))) {
+    if (entry !== ".cache") await symlink(join(folder, "node_modules", entry), join(packages, entry));
+  }
+  return home;
+}
+
 // Starts the sandbox's emulator (or finds it warm) and the Appium server, and answers where Appium
 // listens, the emulator, and how to stop Appium. Appium's own log goes to
 // logsDirectory/appium.log when `logsDirectory` names a folder, and nowhere otherwise.
 export async function startServers({ folder, logsDirectory = null, timeoutMs = STARTUP_TIMEOUT_MS }) {
   const emulator = await warmEmulator();
   const appiumPort = await freePort();
-  const appium = spawnWithLog(process.execPath, appiumArguments({ folder, appiumPort }), { env: { ...emulator.env, APPIUM_HOME: folder } }, logsDirectory && join(logsDirectory, "appium.log"));
-  const stop = () => appium.exitCode === null && appium.kill("SIGKILL");
+  const appiumHome = await prepareAppiumHome(folder);
+  const appium = spawnWithLog(process.execPath, appiumArguments({ folder, appiumPort }), { env: { ...emulator.env, APPIUM_HOME: appiumHome } }, logsDirectory && join(logsDirectory, "appium.log"));
+  const stop = () => {
+    if (appium.exitCode === null) appium.kill("SIGKILL");
+    rmSync(appiumHome, { recursive: true, force: true });
+  };
   const deadline = Date.now() + timeoutMs;
   while (!(await answers(`http://127.0.0.1:${appiumPort}/status`))) {
     if (appium.exitCode !== null || Date.now() > deadline) {
@@ -294,6 +312,15 @@ export async function forceStop(emulator, appPackage, adbTool = adb) {
 
 export async function startActivity(emulator, appPackage, appActivity, adbTool = adb) {
   await adbTool(emulator, ["shell", "am", "start", "-W", "-n", `${appPackage}/${appActivity}`], { timeout: 30_000 });
+}
+
+// The activity the app's icon opens: the one its installed package declares for the launcher.
+export async function launcherActivity(emulator, appPackage, adbTool = adb) {
+  const launcher = ["-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER"];
+  const answer = await adbTool(emulator, ["shell", "cmd", "package", "resolve-activity", "--brief", ...launcher, appPackage], { timeout: 30_000 });
+  const [named, activity] = String(answer).trim().split("\n").at(-1).trim().split("/");
+  if (named !== appPackage || !activity) throw new AdapterError("not_found", `${appPackage} is not installed on the emulator, or declares no activity for the launcher`);
+  return activity;
 }
 
 // The third-party packages installed, each with the APK it was installed from.

@@ -471,7 +471,7 @@ defmodule SymphonyElixir.Runner.McpTest do
             {["link.txt"], "it is outside the workspace and $TMPDIR"},
             {[".turbo"], "it is not a regular file"},
             {["missing.txt"], "it cannot be read"},
-            {[Path.join(context.sandbox_tmp, "big.bin")], "it is larger than 25 MB"},
+            {[Path.join(context.sandbox_tmp, "big.bin")], "it is larger than 50 MB"},
             {[1], "it is not a path"},
             {"build.txt", "artifacts must be a list of file paths"}
           ] do

@@ -25,6 +25,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, Reach}
   alias SymphonyElixir.Runner.{Mcp, Prepare, QaStepDriver, QaTarget, UiSessions, UiTools, Walk}
+  alias SymphonyElixir.TicketPlan.Opening
 
   @step_id "qa"
   @base_suffix ".qa-base"
@@ -153,7 +154,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       launch_settings: if(driven, do: driven |> LaunchSettings.settings() |> Map.keys(), else: []),
       target: window && {window.width, window.height},
       appearance: appearance,
-      left_to_app: QaTarget.left_to_app(target, driven),
+      left_to_app: Opening.left_to_app(target, driven),
       catalog_appearances: catalog_appearances(appearance, driven),
       workspace: context.workspace,
       base_branch: context.base_branch,

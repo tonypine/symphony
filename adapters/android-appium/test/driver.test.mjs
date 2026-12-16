@@ -124,6 +124,7 @@ async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
       world.stopped.push(appPackage);
       world.running = false;
     },
+    launcherActivity: async () => ".LauncherActivity",
     startActivity: async (_emulator, appPackage, appActivity) => {
       world.started.push(`${appPackage}/${appActivity}`);
       world.running = true;
@@ -186,10 +187,9 @@ test("start passes the launch arguments on the start intent, quoting one a shell
   assert.equal(world.sessions[1].capabilities["appium:optionalIntentArguments"], undefined, "a start without launch arguments sets none");
 });
 
-test("a target without a package and activity is invalid", async () => {
+test("a target without a package is invalid", async () => {
   const { driver, world } = await fixture();
   await assert.rejects(driver.start({ target: { bundle_id: "x" } }), (error) => error.code === "invalid_params");
-  await assert.rejects(driver.start({ target: { app_package: "x" } }), (error) => error.code === "invalid_params");
   assert.deepEqual(world.sessions, []);
 });
 
@@ -354,7 +354,10 @@ test("scrolling swipes the area by the distance asked, and reveal scrolls until 
   await driver.scroll({ target: { handle: items.handle }, y: 200 });
   assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { elementId: `id:${ITEMS}`, direction: "down", percent: 200 / 630, speed: 1000 }]);
   await driver.scroll({ target: { point: { x: 500, y: 500 } }, x: -1000 });
-  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { left: 450, top: 450, width: 100, height: 100, direction: "left", percent: 1, speed: 1000 }]);
+  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { top: 450, height: 100, left: 500, width: 580, percent: 1, direction: "left", speed: 1000 }], "the finger goes right from the point, to the screen's edge");
+  // A scroll down by more than the old 100 px strip: the finger goes up from the point by all of it.
+  await driver.scroll({ target: { point: { x: 500, y: 900 } }, y: 525 });
+  assert.deepEqual(world.executed.at(-1), ["mobile: scrollGesture", { left: 450, width: 100, top: 375, height: 525, percent: 1, direction: "down", speed: 1000 }]);
 
   const [last] = (await driver.find({ name: "Item 30 & more" })).elements;
   assert.ok(!last.states.includes("visible"));
@@ -534,6 +537,9 @@ test("a context menu is a long press; its entries come back as menu items", asyn
   const { items } = await driver.context_menu({ target: { handle: save.handle } });
   assert.deepEqual(world.executed.at(-1), ["mobile: longClickGesture", { elementId: `id:${SAVE}` }]);
   assert.deepEqual(items.map((item) => [item.role, item.text]), [["menuitem", "Copy"]]);
+
+  world.source = world.source.replace(/<android\.widget\.FrameLayout index="1"[\s\S]*?<\/android\.widget\.FrameLayout>/, "");
+  await assert.rejects(driver.context_menu({ target: { point: { x: 5, y: 6 } } }), (error) => error.code === "not_found" && /opened no menu/.test(error.message));
 });
 
 test("while a menu is open over the app, the app's elements are found, and earlier handles still read", async () => {
@@ -584,6 +590,13 @@ test("a scroll answers how far the content moved: the shift of the texts shown b
   };
   assert.deepEqual(await driver.scroll({ target: { handle: items.handle }, y: 100 }), { moved: { x: 0, y: 100 } });
   assert.deepEqual(await driver.scroll({ target: { handle: items.handle }, y: 100 }), { moved: { x: 0, y: 0 } }, "a list at its end moves nothing");
+});
+
+test("a target that names no activity starts the one its launcher opens, and relaunches it", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target: { app_package: target.app_package } });
+  await driver.relaunch();
+  assert.deepEqual(world.started.at(-1), `${target.app_package}/.LauncherActivity`);
 });
 
 test("relaunch stops the app and starts its activity again", async () => {

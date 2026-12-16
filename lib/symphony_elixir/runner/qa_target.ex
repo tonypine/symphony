@@ -5,14 +5,15 @@ defmodule SymphonyElixir.Runner.QaTarget do
   Gallery's pictures, a check with no setting).
 
   The target is what the plan's checks name first. A size none names is the app's own `minimum`, when
-  it declares one; nothing else is ever put in. Checks left without a value the app has are said by
-  `unnamed/2`, and Symphony sends them back to the Conductor before any host is taken
-  (`SymphonyElixir.QaVerification`). A pass with no check has no one to ask: Symphony's own start
-  leaves the value to the app (`left_to_app/2`), and the catalog is drawn in every appearance it
-  declares. An app with no window of its own, or that declares no appearance, is opened with none.
+  it declares one; nothing else is ever put in. The plan's checks left without a value the app has
+  are said by `unnamed/2`, and Symphony sends them back to the Conductor before any host is taken
+  (`SymphonyElixir.QaVerification`). A pass with no check of a plan has no one to ask: Symphony's own
+  start leaves the value to the app (`SymphonyElixir.TicketPlan.Opening.left_to_app/2`), and the
+  catalog is drawn in every appearance it declares. An app with no window of its own, or that declares no appearance, is opened with none.
   """
 
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, WindowSizes}
+  alias SymphonyElixir.TicketPlan.Opening
 
   @typedoc "A size, with the name the app declares it by when it does."
   @type window :: %{
@@ -32,30 +33,15 @@ defmodule SymphonyElixir.Runner.QaTarget do
   end
 
   @doc """
-  What the checks of a `job` read for `product` (`read/2`) leave unnamed that the app needs, one line
-  a check, with what the app declares.
+  What the plan's checks among the steps of `job` leave unnamed that `product` has, by the rule the
+  plan is written by (`SymphonyElixir.TicketPlan.Opening.unnamed/3`). A step of a ticket's own
+  walkthrough is no check: no plan can name more of it, so the session names both as it starts the app.
   """
   @spec unnamed(map(), Product.t() | nil) :: [String.t()]
-  def unnamed(%{qa_target: target} = job, product) do
-    for step <- steps(job), lacking = step |> Map.get(:setting, target) |> left_to_app(product), lacking != [] do
-      "#{step_name(step)} names no #{Enum.map_join(lacking, " and no ", &"`setting.#{&1}` (#{choices(&1, product)})")}"
-    end
+  def unnamed(job, product) do
+    checks = for %{check_id: id} = step <- steps(job), do: %{id: id, setting: Map.get(step, :setting)}
+    Opening.unnamed(checks, [], fn _check -> [product] end)
   end
-
-  @doc """
-  What `opening` (a pass's target, a check's setting) names no value for that `product` has: where
-  Symphony itself opens the app with none named, the app decides it, as when a person opens it.
-  """
-  @spec left_to_app(map(), Product.t() | nil) :: [:window | :appearance]
-  def left_to_app(opening, product) do
-    for {key, true} <- [window: window?(product), appearance: appearance?(product)], is_nil(opening[key]), do: key
-  end
-
-  defp choices(:window, product), do: WindowSizes.choices(product)
-  defp choices(:appearance, product), do: LaunchSettings.appearance_choices(product)
-
-  defp step_name(%{check_id: id}) when is_binary(id), do: "check #{id}"
-  defp step_name(%{number: number}), do: "walkthrough step #{number}"
 
   defp steps(job), do: job |> Map.get(:journey, %{}) |> Map.get(:steps, [])
 

@@ -226,7 +226,13 @@
       "type": "object",
       "required": ["target"],
       "additionalProperties": false,
-      "properties": { "target": { "$ref": "#/definitions/app_target" } }
+      "properties": {
+        "target": { "$ref": "#/definitions/app_target" },
+        "window": {
+          "$ref": "#/definitions/resize_params",
+          "description": "The size the app was asked to open at. An adapter that makes the window itself (a browser's page) opens it at this size, so the app never loads at another; any other leaves it to the resize that follows. Left out, the window has the size it opens at by itself: an adapter has no size of its own."
+        }
+      }
     },
     "start_result": { "$ref": "#/definitions/app_status" },
     "stop_params": { "$ref": "#/definitions/no_params" },

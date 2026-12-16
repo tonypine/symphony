@@ -434,7 +434,7 @@ defmodule SymphonyElixir.QaVerification do
 
       unnamed ->
         cause =
-          "The plan does not say how to open the app, and Symphony never picks it: #{Enum.join(unnamed, "; ")}. " <>
+          "The plan does not say how to open the app, and Symphony never picks it: #{Enum.map_join(unnamed, "; ", &String.trim_trailing(&1, "."))}. " <>
             "Write the plan again with each named on its check, then run QA again (`rerun`)."
 
         checks = QaPreCheck.report_checks(proofs)
@@ -465,7 +465,7 @@ defmodule SymphonyElixir.QaVerification do
         {:ok, name} <- [QaSteps.pass_product(manifest, driven)],
         product = manifest |> QaSteps.drive_on_pass_platforms(driven) |> QaSteps.driven_product(name),
         job = routed_if(%{journey: journey(issue)}, pass != nil and not Selection.unplaced?([playbook]), pass),
-        unnamed <- job |> walked_alone() |> QaTarget.read(product) |> QaTarget.unnamed(product),
+        unnamed <- job |> walked_alone() |> QaTarget.unnamed(product),
         do: unnamed
   end
 

@@ -38,22 +38,25 @@ defmodule SymphonyElixir.Runner.QaTargetTest do
     assert QaTarget.read(%{}, product(:web, [])).qa_target == none
   end
 
-  test "each check left without a value the app has is said, with what the app declares" do
+  test "each check of the plan left without a value the app has is said, with what the app declares" do
     wide_only = product(:macos, launch_settings: @appearance, window_sizes: Map.delete(@sizes, "minimum"))
-    unnamed = fn job, product -> job |> QaTarget.read(product) |> QaTarget.unnamed(product) end
     named = %{source: "live", window: %{width: 2000, height: 1000}, appearance: "dark"}
 
-    assert [one] = unnamed.(job([named, %{source: "live"}]), wide_only)
-    assert one =~ ~r/^check c names no `setting.window` \(.*`wide` \(2460x1360 px\).*\) and no `setting.appearance` \(app takes one of `dark`, `light`\)$/
-    assert ["check c names no `setting.appearance`" <> _choices] = unnamed.(job([%{source: "live"}]), mac())
+    assert QaTarget.unnamed(job([named, %{source: "live"}]), wide_only) == [
+             "check c names no `setting.window`, the size its app opens at: app declares `wide` (2460x1360 px); or give {width, height} in px.",
+             "check c names no `setting.appearance`: app takes one of `dark`, `light`"
+           ]
 
     # A check with no setting opens in what another names for the pass; alone, nothing says.
-    assert unnamed.(job([nil, named]), mac()) == []
-    assert ["walkthrough step 2 names no `setting.appearance`" <> _choices] = unnamed.(%{journey: %{steps: [%{number: 2}]}}, mac())
+    assert QaTarget.unnamed(job([nil, named]), mac()) == []
+    assert ["check c names no `setting.window`" <> _, "check c names no `setting.appearance`" <> _] = QaTarget.unnamed(job([nil]), mac())
 
-    assert unnamed.(%{}, mac()) == []
-    assert unnamed.(job([%{source: "live"}]), product(:android, [])) == []
-    assert unnamed.(job([nil]), nil) == []
+    # A step of a ticket's own walkthrough is no check: no plan can name more of it.
+    assert QaTarget.unnamed(%{journey: %{steps: [%{number: 2}]}}, mac()) == []
+
+    assert QaTarget.unnamed(%{}, mac()) == []
+    assert QaTarget.unnamed(job([%{source: "live"}]), product(:android, [])) == []
+    assert QaTarget.unnamed(job([nil]), nil) == []
   end
 
   test "an app with no window of its own and no appearance is opened with neither, whatever a check says" do

@@ -44,7 +44,7 @@ defmodule SymphonyElixir.UiToolsExercise do
   takes an update it offers: the start of its status item's name, the `offer` in that item's menu, the
   `confirm` button, and the file that says the `versions` of both releases, under the workspace), `routes` (the home view first), `uploads` (a file input, a
   drop zone), `dialog` (what opens a confirm that, accepted, opens an alert), `select`, `tab_link` (what
-  opens a second tab), `reveal` (an element out of view) and `hover` (what looks different under the
+  opens a second tab), `reveal` (an element out of view), `scroll_by` (the px to scroll its list by, when 200 is more than it shows) and `hover` (what looks different under the
   pointer, when `row` does not).
   """
   @type subject :: %{
@@ -69,6 +69,7 @@ defmodule SymphonyElixir.UiToolsExercise do
           optional(:tab_link) => map(),
           optional(:hover) => map(),
           optional(:reveal) => map(),
+          optional(:scroll_by) => pos_integer(),
           optional(:dialog) => map(),
           optional(:select) => %{target: map(), option: String.t()}
         }
@@ -156,10 +157,14 @@ defmodule SymphonyElixir.UiToolsExercise do
       settings: %{},
       element: %{"test_id" => "save"},
       other: %{"test_id" => "status"},
-      row: %{"text" => "Item 3"},
+      # In the list's five rows before the drag and after it, with room to scroll.
+      row: %{"text" => "Item 5"},
+      scroll_by: 100,
       menu: %{target: %{"test_id" => "save"}, item: "Copy"},
       # A finger dragged on a list scrolls it.
-      drag: {%{"text" => "Item 4"}, %{"text" => "Item 1"}},
+      drag: {%{"text" => "Item 3"}, %{"text" => "Item 2"}},
+      # It takes a file from the system picker alone, so none is handed to an element.
+      uploads: [],
       field: %{"test_id" => "name"},
       opens_at: {nil, nil},
       sizes: "",
@@ -190,7 +195,7 @@ defmodule SymphonyElixir.UiToolsExercise do
           source: "test/ui_adapters/fixtures/android/build.sh"
           app:
             builds:
-              - {name: qa, run: "sh test/ui_adapters/fixtures/android/build.sh build/android-fixture", artifact: build/android-fixture/qa-fixture.apk, source: "test/ui_adapters/fixtures/android/build.sh"}
+              - {name: qa, run: "sh test/ui_adapters/fixtures/android/build.sh _build/android-fixture", artifact: _build/android-fixture/qa-fixture.apk, source: "test/ui_adapters/fixtures/android/build.sh"}
               - {name: update feed, run: "true", artifact: build/feed, source: "none: an Android app has no feed"}
           ui:
             android: {adapter: android-appium, app_id: com.tonypine.symphony.qafixture, target: {build: qa}}
@@ -427,7 +432,7 @@ defmodule SymphonyElixir.UiToolsExercise do
 
     [
       call("ui_scroll", &at.(&1, %{"lines" => 3}), :answer, covers: "ui_scroll.lines", effect: {:scrolled, subject.row}),
-      call("ui_scroll", &at.(&1, %{"x" => 0, "y" => 200, "look" => "window"}), :answer, effect: {:scrolled, subject.row}),
+      call("ui_scroll", &at.(&1, %{"x" => 0, "y" => Map.get(subject, :scroll_by, 200), "look" => "window"}), :answer, effect: {:scrolled, subject.row}),
       call("ui_scroll", &at.(&1, %{"to" => "bottom"}), :answer, covers: "ui_scroll.edge", effect: :at_edge),
       call("ui_scroll", &at.(&1, %{"to" => "top"}), :answer, covers: "ui_scroll.edge", effect: :at_edge),
       call("ui_scroll", &at.(&1, %{"to" => "middle"}), {:refused, ["`to` is \"middle\"", "For example ui_scroll"]}),
@@ -541,7 +546,8 @@ defmodule SymphonyElixir.UiToolsExercise do
       call("ui_sample", %{}, {:refused, ["seconds"]}),
       call("ui_relaunch", %{}),
       call("ui_wait_for", Map.put(subject.element, "timeout_ms", 30_000)),
-      call("ui_look", %{"target" => "window"}, :answer, covers: "ui_look.window")
+      # It has the size the pass asked for before it was started again.
+      call("ui_look", %{"target" => "window"}, :answer, covers: "ui_look.window", effect: {:picture_size, subject.window})
     ]
   end
 
@@ -579,7 +585,8 @@ defmodule SymphonyElixir.UiToolsExercise do
 
   defp taken(update) do
     [
-      call("ui_wait_for", Map.put(update.offer, "timeout_ms", 60_000)),
+      # An item of a closed menu is never visible: it is enabled once the download is ready.
+      call("ui_wait_for", Map.merge(update.offer, %{"state" => "enabled", "timeout_ms" => 60_000})),
       call("ui_menu_bar", %{}, :answer, find: {:status_item, update.status_item}),
       call("ui_click", &%{"target" => %{"handle" => &1.status_item["handle"]}}),
       call("ui_click", %{"target" => update.offer}),

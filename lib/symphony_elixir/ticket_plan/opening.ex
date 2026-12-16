@@ -7,27 +7,74 @@ defmodule SymphonyElixir.TicketPlan.Opening do
   own (a phone) takes no size, and one that declares no appearance takes none.
   """
 
-  alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{LaunchSettings, Part, Product, WindowSizes}
+  alias SymphonyElixir.{CheckType, RepoManifest}
+  alias SymphonyElixir.RepoManifest.{LaunchSettings, Part, Product, Reach, WindowSizes}
 
   @type map_read :: RepoManifest.t() | :unreadable | nil
+  @typedoc "The app a check opens, or the platform alone when no map says more of it."
+  @type client :: Product.t() | {:unknown, String.t() | nil}
   # The platforms whose apps have no window of their own, as a check names them.
   @device_platforms ~w(ios android)
 
   @doc """
-  What the checks of `plan` that are not among `kept_ids` leave unnamed, in words for who wrote the
-  plan, with what the client declares. A client the map does not hold (or no map) is asked for
-  both, except on a phone.
+  What `checks` leave unnamed that their app has, in words for who writes the plan, with what the
+  app declares: the one rule a plan is written by (`SymphonyElixir.TicketPlan`) and QA opens an app
+  by (`SymphonyElixir.Runner.QaTarget`). A check opens its app as its `setting` says; one with no
+  `setting`, in what the first check of the same app names. `clients` answers the apps a check is
+  judged on, and a check of `kept_ids` is asked for nothing.
   """
-  @spec unnamed(map(), [String.t()], map_read()) :: [String.t()]
-  def unnamed(plan, kept_ids, map) do
-    for %{id: id, setting: %{} = setting} = check <- plan.checks,
-        id not in kept_ids,
-        client = client(map, check),
-        reason <- [no_window(id, setting, client), no_appearance(id, setting, client)],
-        reason,
-        do: reason
+  @spec unnamed([map()], [String.t()], (map() -> [client()])) :: [String.t()]
+  def unnamed(checks, kept_ids, clients) do
+    reasons =
+      for check <- checks, check.id not in kept_ids, client <- clients.(check), key <- left_to_app(opening(check, client, checks, clients), client) do
+        {{check.id, key}, "check #{check.id} names no `setting.#{key}`#{choices(key, client)}"}
+      end
+
+    reasons |> Enum.uniq_by(&elem(&1, 0)) |> Enum.map(&elem(&1, 1))
   end
+
+  defp opening(%{setting: %{} = setting}, _client, _checks, _clients), do: setting
+
+  defp opening(_check, client, checks, clients) do
+    named = for %{setting: %{} = setting} = check <- checks, client in clients.(check), do: setting
+    Map.new([:window, :appearance], fn key -> {key, Enum.find_value(named, & &1[key])} end)
+  end
+
+  @doc """
+  What `opening` (a check's setting, a pass's target) names no value for that the client has. Where
+  Symphony itself opens the app with none named, the app decides it, as when a person opens it.
+  """
+  @spec left_to_app(map(), client() | nil) :: [:window | :appearance]
+  def left_to_app(opening, client), do: for(key <- [:window, :appearance], is_nil(opening[key]), has?(key, client), do: key)
+
+  @doc """
+  The apps a check of `plan` is judged on, read from the repository's map: the one it drives, on its
+  platform, or, for a design's, which names no `part`, every client the plan's parts reach, as each
+  one's pass judges it. With no map to read, a check that names where it opens is judged on a
+  client nothing is known of, and one that does not is left to QA, which reads the app.
+  """
+  @spec clients(map(), map_read()) :: (map() -> [client()])
+  def clients(plan, map) do
+    reached = reached(map, Map.get(plan, :parts) || [])
+
+    fn
+      %{part: part} = check when is_binary(part) -> known(client(map, check), check)
+      check -> if reached == [] or CheckType.walked?(check), do: known({:unknown, Map.get(check, :platform)}, check), else: reached
+    end
+  end
+
+  defp known({:unknown, _platform}, check) when not is_map_key(check, :setting), do: []
+  defp known(client, _check), do: [client]
+
+  defp reached(%RepoManifest{} = map, [_part | _parts] = ids) do
+    reached = map |> Reach.trace_parts(ids) |> Map.fetch!(:parts)
+
+    for %Part{id: id, kind: :client, platforms: platforms} <- map.parts, id in reached, platform <- platforms do
+      client(map, %{part: id, platform: Atom.to_string(platform)})
+    end
+  end
+
+  defp reached(_no_map, _parts), do: []
 
   @doc "`plan` with each check's window given the name its client declares that size by, when it declares it."
   @spec with_window_names(map(), map_read()) :: map()
@@ -79,19 +126,13 @@ defmodule SymphonyElixir.TicketPlan.Opening do
 
   defp client(_no_map, check), do: {:unknown, Map.get(check, :platform)}
 
-  defp no_window(_id, %{window: %{}}, _client), do: nil
-  defp no_window(_id, _setting, {:unknown, platform}) when platform in @device_platforms, do: nil
-  defp no_window(id, _setting, {:unknown, _platform}), do: "check #{id} names no `setting.window`, the size its app opens at: give {width, height} in px"
+  defp has?(_key, nil), do: false
+  defp has?(_key, {:unknown, platform}), do: platform not in @device_platforms
+  defp has?(:window, %Product{} = product), do: WindowSizes.window?(product)
+  defp has?(:appearance, %Product{} = product), do: LaunchSettings.appearance?(product)
 
-  defp no_window(id, _setting, %Product{} = product) do
-    if WindowSizes.window?(product), do: "check #{id} names no `setting.window`, the size its app opens at: #{WindowSizes.choices(product)}"
-  end
-
-  defp no_appearance(_id, %{appearance: appearance}, _client) when is_binary(appearance), do: nil
-  defp no_appearance(_id, _setting, {:unknown, platform}) when platform in @device_platforms, do: nil
-  defp no_appearance(id, _setting, {:unknown, _platform}), do: "check #{id} names no `setting.appearance`: `light` or `dark`"
-
-  defp no_appearance(id, _setting, %Product{} = product) do
-    if LaunchSettings.appearance?(product), do: "check #{id} names no `setting.appearance`: #{LaunchSettings.appearance_choices(product)}"
-  end
+  defp choices(:window, {:unknown, _platform}), do: ", the size its app opens at: give {width, height} in px"
+  defp choices(:window, product), do: ", the size its app opens at: #{WindowSizes.choices(product)}"
+  defp choices(:appearance, {:unknown, _platform}), do: ": `light` or `dark`"
+  defp choices(:appearance, product), do: ": #{LaunchSettings.appearance_choices(product)}"
 end

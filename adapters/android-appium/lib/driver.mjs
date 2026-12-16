@@ -24,7 +24,7 @@ import { join } from "node:path";
 import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { keyPress } from "./keys.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
-import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, nodeAt, nodesAlike, parseSource, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround } from "./source_model.mjs";
+import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, frameOf, nodeAt, nodesAlike, parseSource, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
@@ -35,6 +35,8 @@ const SETTLE_MS = 300;
 // past the distance asked once the finger lifts (UiAutomator2's default flings it several times
 // further).
 const SWIPE_SPEED = 1_000;
+// How wide, in pixels, the strip a scroll at a point swipes along.
+const SWIPE_WIDTH = 100;
 // How long a swipe's content has to start moving before the scroll answers it moved nothing.
 const MOVE_WAIT_MS = 1_000;
 // The longest a view change waits for the app's windows to stop changing.
@@ -66,6 +68,15 @@ const pause = (milliseconds) => new Promise((resolve) => setTimeout(resolve, mil
 export function pngSize(bytes) {
   if (bytes.length < 24 || bytes.toString("ascii", 12, 16) !== "IHDR") throw new AdapterError("adapter_fault", "the screenshot is not a PNG");
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+}
+
+// The area a scroll at a point swipes across, whole: from the point, the way the finger goes to
+// scroll by `distance` along `size` (width or height), as far as the screen lets it.
+function fingerPath(point, distance, size, screen) {
+  const [position, start] = size === "height" ? [point.y, "top"] : [point.x, "left"];
+  const [from, to] = distance > 0 ? [Math.max(0, position - distance), position] : [position, Math.min(screen[size], position - distance)];
+  const across = size === "height" ? { left: Math.max(0, point.x - SWIPE_WIDTH / 2), width: SWIPE_WIDTH } : { top: Math.max(0, point.y - SWIPE_WIDTH / 2), height: SWIPE_WIDTH };
+  return { ...across, [start]: from, [size]: Math.max(1, to - from) };
 }
 
 export function createDriver({ servers, remote, evidenceDirectory, host, logsDirectory = null, actionTimeoutMs = ACTION_TIMEOUT_MS, revealWithinMs = REVEAL_WITHIN_MS }) {
@@ -471,7 +482,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     pixelDensity,
 
     async start({ target: appTarget }) {
-      if (!appTarget.app_package || !appTarget.app_activity) throw new AdapterError("invalid_params", "an Android target names its app's app_package and app_activity");
+      if (!appTarget.app_package) throw new AdapterError("invalid_params", "an Android target names its app's app_package");
       const stopsBefore = stops;
       await endApp();
       await endSession();
@@ -484,6 +495,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
         await installArtifact(target.app_path);
         installedFrom = target.app_path;
       }
+      // A repository's manifest names the app alone: the activity is then the one its icon opens.
+      if (!target.app_activity) target = { ...target, app_activity: await host.launcherActivity(emulator, target.app_package) };
       let opened;
       try {
         opened = await remote({
@@ -617,11 +630,12 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       }
       const where = await located(scrollTarget);
       const frame = where.elementId ? await rectOf(where.elementId) : null;
-      const area = where.elementId ? { elementId: where.elementId } : { left: where.x - 50, top: where.y - 50, width: 100, height: 100 };
-      const percent = (distance, size) => Math.min(1, Math.max(0.05, Math.abs(distance) / Math.max(size ?? 100, 1)));
+      const percent = (distance, size) => Math.min(1, Math.max(0.05, Math.abs(distance) / Math.max(size, 1)));
       const before = await source();
-      if (y !== 0) await execute("mobile: scrollGesture", { ...area, direction: y > 0 ? "down" : "up", percent: percent(y, frame?.height), speed: SWIPE_SPEED });
-      if (x !== 0) await execute("mobile: scrollGesture", { ...area, direction: x > 0 ? "right" : "left", percent: percent(x, frame?.width), speed: SWIPE_SPEED });
+      const screen = flatten(before).map(frameOf).reduce((most, each) => ({ width: Math.max(most.width, each.x + each.width), height: Math.max(most.height, each.y + each.height) }), { width: 0, height: 0 });
+      const along = (distance, size) => (frame ? { elementId: where.elementId, percent: percent(distance, frame[size]) } : { ...fingerPath(where, distance, size, screen), percent: 1 });
+      if (y !== 0) await execute("mobile: scrollGesture", { ...along(y, "height"), direction: y > 0 ? "down" : "up", speed: SWIPE_SPEED });
+      if (x !== 0) await execute("mobile: scrollGesture", { ...along(x, "width"), direction: x > 0 ? "right" : "left", speed: SWIPE_SPEED });
       const moved = movedBetween(before, await stillSource(before));
       return moved ? { moved } : {};
     },
@@ -656,6 +670,7 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
       const shown = async () => (await findElements({ role: "menuitem" }, { limit: Infinity })).elements.filter((item) => item.states.includes("visible"));
       let items = await shown();
       while (items.length === 0 && Date.now() < until) items = await shown();
+      if (items.length === 0) throw new AdapterError("not_found", `the long press opened no menu within ${MENU_WAIT_MS} ms: this element has no context menu`);
       return { items };
     },
 

@@ -26,7 +26,6 @@ import { inPage } from "./page_model.mjs";
 import { FIND_LIMIT, findResult } from "./protocol.mjs";
 
 const DEFAULT_TEST_ID_ATTRIBUTE = "data-testid";
-const VIEWPORT = { width: 1280, height: 800 };
 // How long one Playwright action may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
 const RESPONSIVE_WITHIN_MS = 2_000;
@@ -85,8 +84,10 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   let generation = 0;
   let crashed = false;
   // The window's size and what the page is told of the system's appearance, which every tab and a
-  // relaunch keep, as a browser's window does; a start begins afresh.
-  let viewport = VIEWPORT;
+  // relaunch keep, as a browser's window does; a start begins afresh. With no size named
+  // (viewport null) the page has the size of the browser's own window, which Playwright then leaves
+  // alone.
+  let viewport = null;
   let media = {};
   // The last action: when it ended, and how many tabs there were before it.
   let acted = { at: 0, tabs: 0 };
@@ -130,7 +131,7 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   async function makeCurrent(tab) {
     page = tab;
     generation += 1;
-    await tab.setViewportSize(viewport);
+    if (viewport) await tab.setViewportSize(viewport);
     await tab.emulateMedia(media);
   }
 
@@ -340,11 +341,11 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
   }
 
   return {
-    async start({ target: appTarget }) {
+    async start({ target: appTarget, window: size = null }) {
       const stopsBefore = stops;
       await closeBrowser();
       target = appTarget;
-      viewport = VIEWPORT;
+      viewport = size;
       media = {};
       attribute = appTarget.test_id_attribute ?? DEFAULT_TEST_ID_ATTRIBUTE;
       const launched = await launch();
@@ -500,8 +501,8 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     async look({ target: pictured, within, depth, crop }) {
       const tree = await pageModel({ mode: "tree", within: within ? idOf(within) : null, depth: depth ?? null });
       if (!tree) throw new AdapterError("stale", `${within} is no longer in the view; find the element again`);
-      const viewport = page.viewportSize();
-      const frame = pictured === "crop" ? cutTo(viewport, crop) : { x: 0, y: 0, ...viewport };
+      const shown = viewport ?? (await answered(page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }))));
+      const frame = pictured === "crop" ? cutTo(shown, crop) : { x: 0, y: 0, ...shown };
       const density = await answered(page.evaluate(() => window.devicePixelRatio));
       const name = await picture("look", pictured === "crop" ? { clip: frame } : {});
       const inPictures = (length) => Math.max(1, Math.round(length * density));
