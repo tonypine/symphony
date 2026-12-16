@@ -9,7 +9,8 @@
       "dialog": { "opens": "delete", "shows": "answer" },
       "select": { "target": "size", "option": "Large", "value": "l" },
       "tab_link": "other-tab",
-      "motion": "motion"
+      "motion": "motion",
+      "rebuilt": "rebuild"
     }
   }
 }

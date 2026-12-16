@@ -3,7 +3,10 @@ import AppKit
 // The UI adapters' conformance app on a Mac (test/support/ui_adapter_conformance.exs, the fixture app every adapter's
 // suite drives), for macos-appium. At `qa-fixture://home`: a button Save (test id `save`, with a context menu) that
 // sets the status text (`status`) from Ready to Saved, a Name field (`name`), a list of 30 items (`items`) taller than
-// its scroll area, and a button (`hang`) that blocks the app for three seconds. At `qa-fixture://other`: another view.
+// its scroll area, and a button (`hang`) that blocks the app for three seconds. Beside it, a
+// button (`rebuild`) the app builds again at each click, reading how many times it did (Rebuilt 0), as a SwiftUI list
+// does with a row; a pop-up button (`options`) whose menu holds Small and Large; and a button (`ask`) that asks in a
+// modal alert (OK, Cancel). At `qa-fixture://other`: another view.
 // A status-bar item (`qa-status-item`) and a main menu stand in for the menu bar, the window is resizable, and with
 // SYMPHONY_BAR_QA_ROOT set the app writes its element report (`<root>/elements/<pid>.json`, version 1, the shape
 // SymphonyBarCore's QAElementReport has), as a QA-mode Symphony app does, and logs its API requests there as
@@ -20,6 +23,10 @@ final class ConformancePad: NSObject {
     let name = NSTextField(string: "")
     let save = NSButton(title: "Save", target: nil, action: nil)
     let hang = NSButton(title: "Hang", target: nil, action: nil)
+    var rebuild = NSButton(title: "Rebuilt 0", target: nil, action: nil)
+    var rebuilds = 0
+    let options = NSPopUpButton(frame: .zero, pullsDown: false)
+    let ask = NSButton(title: "Ask", target: nil, action: nil)
     let items = NSScrollView()
     let appearance = NSTextField(labelWithString: "")
     let version = NSTextField(labelWithString: "version \(FixtureUpdater.ownVersion) build \(FixtureUpdater.ownBuild)")
@@ -64,6 +71,12 @@ final class ConformancePad: NSObject {
         hang.target = self
         hang.action = #selector(hung(_:))
         hang.setAccessibilityIdentifier("hang")
+        prepareRebuild()
+        options.addItems(withTitles: ["Small", "Large"])
+        options.setAccessibilityIdentifier("options")
+        ask.target = self
+        ask.action = #selector(asked(_:))
+        ask.setAccessibilityIdentifier("ask")
 
         let rows = NSStackView(views: (1...30).map { number in
             let row = NSTextField(labelWithString: "Item \(number)")
@@ -99,7 +112,7 @@ final class ConformancePad: NSObject {
         updateStatus.setAccessibilityIdentifier("update-status")
         updater = FixtureUpdater { [weak self] text in self?.updateStatus.stringValue = text }
 
-        let view = NSStackView(views: [save, status, name, hang, items, appearance, version, checkUpdate, updateStatus, catalogEntry])
+        let view = NSStackView(views: [save, status, name, NSStackView(views: [hang, rebuild, options, ask]), items, appearance, version, checkUpdate, updateStatus, catalogEntry])
         view.orientation = .vertical
         view.alignment = .leading
         view.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
@@ -154,6 +167,30 @@ final class ConformancePad: NSObject {
 
     // Blocks the main thread longer than the suite's two-second bound, as a hung app does.
     @objc func hung(_ sender: Any?) { Thread.sleep(forTimeInterval: 3) }
+
+    private func prepareRebuild() {
+        rebuild.target = self
+        rebuild.action = #selector(rebuilt(_:))
+        rebuild.setAccessibilityIdentifier("rebuild")
+    }
+
+    // Puts a new button in the old one's place, with its identifier.
+    @objc func rebuilt(_ sender: Any?) {
+        guard let row = rebuild.superview as? NSStackView, let place = row.arrangedSubviews.firstIndex(of: rebuild) else { return }
+        rebuild.removeFromSuperview()
+        rebuilds += 1
+        rebuild = NSButton(title: "Rebuilt \(rebuilds)", target: nil, action: nil)
+        prepareRebuild()
+        row.insertArrangedSubview(rebuild, at: place)
+    }
+
+    @objc func asked(_ sender: Any?) {
+        let alert = NSAlert()
+        alert.messageText = "Go on?"
+        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: "Cancel")
+        alert.runModal()
+    }
 
     // `qa-fixture://<view>`, the views an adapter opens with ui_open.
     @objc func openURL(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {

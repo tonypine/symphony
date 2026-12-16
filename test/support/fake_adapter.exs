@@ -158,11 +158,16 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   Home also holds the crowd (`crowd`): 1,800 lines, then a button Collapse crowd (`crowd-button`)
   that reads Expand crowd once clicked.
 
+  Home also holds a button (`rebuild`) it builds again at each click, reading how many times it did
+  (Rebuilt 0); and a button (`ask`) that opens a modal dialog, answered with OK, and one (`options`)
+  that opens a menu of Large, whose pick it then holds as its value.
+
   Options: `capabilities` (a document; a tool declared unsupported answers `gap`),
   `evidence_directory` (where pictures go), `stale_handles` (false makes old handles keep
   working, a broken adapter), `honour_gaps` (false makes unsupported tools work anyway),
   `follows_appearance` (false keeps the app's look through an appearance switch, as an app that
-  stored its own), `desktop` (an Agent that holds the appearance, shared by the adapters of one Mac), `crowd_limit` (a find sees only that many children of one element, as XCTest's snapshot keeps
+  stored its own), `clicks_rebuilt` (false answers that it clicked a button built again and does
+  nothing, a broken adapter), `desktop` (an Agent that holds the appearance, shared by the adapters of one Mac), `crowd_limit` (a find sees only that many children of one element, as XCTest's snapshot keeps
   1,000), `find_limit` (the most elements a find describes; nil describes them all, a broken
   adapter), `textbox_named_by_value` (true names Name by its typed text, a broken adapter) and
   `match` (`:prefix` makes a find match the start of a value, a broken adapter).
@@ -192,6 +197,8 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       "dialog" => %{"opens" => "delete", "shows" => "answer"},
       "select" => %{"target" => "size", "option" => "Large", "value" => "l"},
       "tab_link" => "other-tab",
+      "rebuilt" => "rebuild",
+      "opens" => %{"menu" => %{"button" => "options", "item" => "Large"}, "modal" => %{"button" => "ask", "answers" => "OK"}},
       "motion" => "motion",
       "update" => %{
         "build" => "pair",
@@ -215,6 +222,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       stale_handles: Keyword.get(opts, :stale_handles, true),
       honour_gaps: Keyword.get(opts, :honour_gaps, true),
       follows_appearance: Keyword.get(opts, :follows_appearance, true),
+      clicks_rebuilt: Keyword.get(opts, :clicks_rebuilt, true),
       desktop: Keyword.get(opts, :desktop, own_desktop),
       drawn_appearance: "light",
       crowd_limit: Keyword.get(opts, :crowd_limit),
@@ -235,6 +243,9 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp fresh_app do
     %{
       crowd_folded: false,
+      rebuilds: 0,
+      opened: nil,
+      option: "Small",
       view: "home",
       status_text: "Ready",
       name_value: "",
@@ -344,15 +355,7 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
 
   defp answer("click", %{"target" => target}, state) do
     with {:ok, key} <- target_key(target, state) do
-      case key do
-        "save" -> {{:result, %{}}, %{state | status_text: "Saved"}}
-        "check-update" -> {{:result, %{}}, check_update(state)}
-        "hang" -> {{:result, %{}}, %{state | hung_until: System.monotonic_time(:millisecond) + @hang_ms}}
-        "delete" -> {{:result, %{}}, %{state | dialog_open: true}}
-        "other-tab" -> {{:result, %{}}, %{state | tabs: state.tabs ++ ["/other"]}}
-        "crowd-button" -> {{:result, %{}}, %{state | crowd_folded: not state.crowd_folded}}
-        _other -> {{:result, %{}}, state}
-      end
+      {{:result, %{}}, clicked(key, state)}
     end
     |> reply(state)
   end
@@ -576,6 +579,22 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
   defp reply({{_kind, _body}, _state} = answer, _previous), do: answer
   defp reply({:error, code, detail}, state), do: {{:error, code, detail}, state}
 
+  defp clicked("save", state), do: %{state | status_text: "Saved"}
+  defp clicked("check-update", state), do: check_update(state)
+  defp clicked("hang", state), do: %{state | hung_until: System.monotonic_time(:millisecond) + @hang_ms}
+  defp clicked("delete", state), do: %{state | dialog_open: true}
+  defp clicked("other-tab", state), do: %{state | tabs: state.tabs ++ ["/other"]}
+  defp clicked("rebuild", state), do: rebuild(state)
+  defp clicked("options", state), do: %{state | opened: :menu}
+  defp clicked("large", state), do: %{state | opened: nil, option: "Large"}
+  defp clicked("ask", state), do: %{state | opened: :modal}
+  defp clicked("ok", state), do: %{state | opened: nil}
+  defp clicked("crowd-button", state), do: %{state | crowd_folded: not state.crowd_folded}
+  defp clicked(_other, state), do: state
+
+  defp rebuild(%{clicks_rebuilt: false, rebuilds: 1} = state), do: state
+  defp rebuild(state), do: %{state | rebuilds: state.rebuilds + 1}
+
   defp view_at("/"), do: "home"
   defp view_at("/other"), do: "other"
 
@@ -652,11 +671,18 @@ defmodule SymphonyElixir.UiDriver.FakeAdapter.FixtureApp do
       element(state, "size", "other", "Size", value: state.size),
       element(state, "other-tab", "link", "Other in a new tab"),
       element(state, "motion", "text", nil, text: state.motion_text),
+      element(state, "rebuild", "button", "Rebuilt #{state.rebuilds}"),
+      element(state, "options", "button", nil, value: state.option),
+      element(state, "ask", "button", "Ask"),
       crowd(state)
-    ] ++ updater_elements(state)
+    ] ++ opened_elements(state) ++ updater_elements(state)
   end
 
   defp elements(state), do: [element(state, "title", "heading", state.view)]
+
+  defp opened_elements(%{opened: :menu} = state), do: [element(state, "large", "menuitem", "Large")]
+  defp opened_elements(%{opened: :modal} = state), do: [element(state, "ok", "button", "OK")]
+  defp opened_elements(%{opened: nil}), do: []
 
   defp crowd(state) do
     lines = for index <- 1..1_800, do: element(state, "line-#{index}", "text", nil, text: "Line #{index}")
