@@ -38,7 +38,10 @@ targets:
         excludes: [Info.plist]
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.tonypine.symphony.qa-fixture
+        # QA_FIXTURE_SUFFIX, given on xcodebuild's command line, sets a build apart. Mac2 launches the
+        # conformance app by this id, and a build registers its app with Launch Services: one built in
+        # another job meanwhile would be launched in its place.
+        PRODUCT_BUNDLE_IDENTIFIER: com.tonypine.symphony.qa-fixture$(QA_FIXTURE_SUFFIX)
         PRODUCT_NAME: QaFixture
         # Xcode's generated keys merged with QaFixture/Info.plist's URL scheme (qa-fixture://).
         GENERATE_INFOPLIST_FILE: YES

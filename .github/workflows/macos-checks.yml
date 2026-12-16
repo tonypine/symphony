@@ -255,7 +255,8 @@ jobs:
       # XCUITests that drive the app in the update test (UpdateRestartTests). A build, so outside the
       # desktop lock. XcodeGen makes their project. The scheme's Symphony.app copies the store's
       # SymphonyBar instead of building one, which is built and filed there when it has none; Homebrew's
-      # bin goes last on this step's PATH only, so its Python never shadows Xcode's.
+      # bin goes last on this step's PATH only, so its Python never shadows Xcode's. The test host has
+      # a bundle id of its own: the other runner's conformance suite may be launching its QaFixture now.
       - name: Build the end-to-end tests
         id: e2e-tests
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && (inputs.e2e || inputs.update) }}
@@ -270,7 +271,7 @@ jobs:
           command -v xcodegen > /dev/null 2>&1 || brew install xcodegen
           xcodegen generate --spec UITests/project.yml --quiet
           rm -rf "$RUNNER_TEMP/update-ui-tests"
-          time xcodebuild build-for-testing -project UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests -derivedDataPath "$RUNNER_TEMP/update-ui-tests" -quiet
+          time xcodebuild build-for-testing -project UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests -derivedDataPath "$RUNNER_TEMP/update-ui-tests" -quiet QA_FIXTURE_SUFFIX=.test-host
 
       # The end-to-end tests a ticket's run takes on its Mac host (.symphony/manifest.yml, products[].e2e), so one that fails
       # there fails here first: before the merge, and on main before a release.
