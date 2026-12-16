@@ -3584,7 +3584,9 @@ recorded under the QA run's `run_id`. Its machine steps run the QA pass's own co
 them. Its agent steps are turns with the QA tool scope, each ending with its answer file. Each
 agent step that drives the app MUST get an app in its walkthrough step's plan setting when it has one:
 the one that runs when it is on the same build in the same launch settings (its window's size and its
-appearance are changed as it runs), else a launch of its own. A step that does not pass on an app an earlier
+appearance are changed as it runs) and no step changed what neither sets again (rotation, font scale, reduced
+motion, a catalog entry opened in it), else a launch of its own. An app that does not draw the appearance it
+is switched to as it runs MUST be recorded as a failure, on the ticket and for the review, whatever its fresh launch shows. A step that does not pass on an app an earlier
 step drove MUST run once more on a fresh launch, whose answer counts, and both runs MUST be on the ticket.
 Its prompt MUST name only the PID of an app running when it starts. The plan
 MUST brief every walkthrough step the pass walks, else it is refused and asked again. The `review`

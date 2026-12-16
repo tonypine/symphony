@@ -287,6 +287,28 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert ["hello", "start", "open", "resize", "look", "status", "catalog_list", "status", "open", "resize"] = methods(gallery_fake)
   end
 
+  test "a reused app that names no appearance is put back in the one it was launched in", context do
+    {:ok, desktop} = Agent.start_link(fn -> "dark" end)
+    {fake, state} = started(context, web("Web"), desktop: desktop)
+    {%{"was" => "dark"}, true, state} = call!(state, "ui_appearance", %{"mode" => "light"})
+    {%{"reused" => true}, true, _state} = call!(state, "ui_start_app")
+    assert Agent.get(desktop, & &1) == "dark"
+    assert Enum.count(methods(fake), &(&1 == "start")) == 1
+
+    # An adapter that cannot switch has an app no one switched.
+    fixed = FakeAdapter.capabilities(%{"ui_appearance" => %{"status" => "unsupported", "reason" => "the platform has one"}})
+    {fake, state} = started(context, web("Web"), capabilities: fixed)
+    {%{"reused" => true}, true, _state} = call!(state, "ui_start_app")
+    refute "appearance" in methods(fake)
+  end
+
+  test "an app that shows one of its own catalog's entries is not the one a start asks for", context do
+    {_fake, state} = started(context, web("Web", catalog: %Catalog{kind: :storybook}))
+    {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
+    {%{"error" => %{"code" => "app_running", "detail" => detail}}, false, _state} = call!(state, "ui_start_app")
+    assert detail == "Web is running with a catalog entry opened in it since its launch: stop it with ui_stop_app, then start it"
+  end
+
   describe "each product's appearance, on the one desktop they share," do
     defp app_and_gallery(context, app_options \\ []) do
       {:ok, desktop} = Agent.start_link(fn -> "light" end)
@@ -1553,7 +1575,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app", %{"product" => "One"})
     {%{"error" => %{"code" => "primary_target_set"}}, false, state} = call!(state, "ui_start_app", %{"product" => "Two"})
     {%{"state" => "running"}, true, state} = call!(state, "ui_start_app")
-    assert methods(fakes["One"]) == ["hello", "start", "resize", "status", "resize", "requests"]
+    assert methods(fakes["One"]) == ["hello", "start", "resize", "status", "resize", "look", "appearance", "requests"]
 
     {%{"state" => "stopped"}, true, state} = call!(state, "ui_stop_app")
     {%{"error" => %{"code" => "no_session"}}, false, state} = call!(state, "ui_find", %{"test_id" => "save"})

@@ -3993,7 +3993,10 @@ product's catalog, on the change and on its base. The agent steps' prompts are t
 Before each agent step that drives the app, Symphony readies the app for that session. An app that runs
 on the same build in the launch settings the step needs (its environment, fixtures, page and ticket) is
 handed on as it is, its window set to the step's size and the desktop switched to its appearance: neither
-restarts an app. Any other is stopped and launched anew: another setting or build, or an app that ended. The
+restarts an app. Any other is stopped and launched anew: another setting or build, an app that ended, or one a step
+left rotated, at another font scale, in reduced motion or on one of its catalog's entries. One that names no
+appearance is put back in the one it was launched in. An app that does not draw the appearance it is switched to
+fails: the ticket and the review are told, and the step gets a fresh launch. The
 session's prompt says when its app stayed open from the step before, and that it may not be on the page its
 launch opened.
 

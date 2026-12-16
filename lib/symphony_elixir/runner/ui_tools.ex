@@ -186,6 +186,7 @@ defmodule SymphonyElixir.Runner.UiTools do
             sessions: %{},
             windows: %{},
             appearances: %{},
+            altered: %{},
             current: nil,
             primary: nil,
             environments: %{},
@@ -652,6 +653,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     with {:ok, product} <- primary_product(arguments, state),
          {:ok, picks, launch} <- launch_settings(state, product, arguments),
          {:ok, window} <- opening.(product, arguments, picks),
+         :ok <- as_launched(state, product),
          {:ok, entry, result, state} <- start_session(state, product, own_catalog(product), {picks, launch, window}) do
       %{state | primary: product.name, current: product.name} |> open_at(entry, result, window) |> made_ready(entry, picks)
     else
@@ -659,6 +661,23 @@ defmodule SymphonyElixir.Runner.UiTools do
       {:halt, body, state} -> {body, state}
     end
   end
+
+  # A running app the pass changed in what a start does not set again (its size and its light or dark it
+  # does) is not the one a launch gives: it is started anew, which sets all of it.
+  defp as_launched(state, %{name: name}) do
+    change = state.altered[name]
+
+    # A build installed over it has its own words (`start_session/4`).
+    if change == nil or state.sessions[name] == nil or name in state.installed,
+      do: :ok,
+      else: {:error, "app_running", "#{name} is running with #{change} since its launch: stop it with ui_stop_app, then start it"}
+  end
+
+  defp altered(state, name, change), do: %{state | altered: Map.put(state.altered, name, change)}
+
+  defp altered_by(state, %{product: %{name: name}}, "device", _arguments), do: altered(state, name, "its device's rotation or font scale changed")
+  defp altered_by(state, %{product: %{name: name}}, "appearance", %{"reduced_motion" => _asked}), do: altered(state, name, "reduced motion changed")
+  defp altered_by(state, _entry, _method, _arguments), do: state
 
   # How whoever starts the app opens it: the size of its window, when it has one of its own, and the
   # appearance, when it declares one. Neither has a default, so a call without is refused before
@@ -912,7 +931,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp act(state, entry, method, arguments, picture) do
     with {:ok, params, state} <- located_targets(state, entry, arguments),
-         acted = state |> request(entry, method, params) |> keep_report(entry),
+         acted = state |> altered_by(entry, method, arguments) |> request(entry, method, params) |> keep_report(entry),
          {{:ok, result}, state} <- after_action(acted, entry, method) do
       if picture, do: with_view({{:ok, result}, state}, entry, picture), else: {{:ok, result}, state}
     else
@@ -1161,10 +1180,10 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   # A reused app was opened at its window's size first, which brings it to the front: then it is in the
-  # appearance asked for, and what it asked its server for before this start is left behind, so
+  # appearance asked for, else the one it was launched in, and what it asked its server for before this start is left behind, so
   # `ui_requests` answers this start's alone.
   defp made_ready({{:ok, %{"reused" => true} = result}, state}, entry, picks) do
-    with {{:ok, _switched}, state} <- in_appearance(state, entry, picks["appearance"]),
+    with {{:ok, _switched}, state} <- in_appearance(state, entry, picks["appearance"] || appearance_of(state, entry.product).at_launch),
          {{:ok, _earlier}, state} <- take_requests(state, entry) do
       {{:ok, result}, state}
     end
@@ -1173,7 +1192,14 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp made_ready(answer, _entry, _picks), do: answer
 
   defp in_appearance(state, _entry, none) when none in [nil, false], do: {{:ok, %{}}, state}
-  defp in_appearance(state, entry, mode), do: set_appearance(state, entry, %{"mode" => mode}, nil)
+
+  defp in_appearance(state, entry, mode) do
+    case Capabilities.status(entry.capabilities, "ui_appearance") do
+      # No one switched it, so it is in the one it was launched in.
+      {:unsupported, _reason} -> {{:ok, %{}}, state}
+      _switched -> set_appearance(state, entry, %{"mode" => mode}, nil)
+    end
+  end
 
   defp take_requests(state, %{product: product} = entry) do
     kept? = product.platform == :web or match?(%{"request_logs" => [_log | _logs]}, product.ui && product.ui.target[:qa_root])
@@ -1182,7 +1208,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp start_app(state, %{product: product} = entry, catalog, app_path, {picks, launch, window}) do
     target = state |> target(product, catalog) |> put_present("app_path", app_path) |> with_launch(state, launch)
-    state = %{state | launched: Map.put(state.launched, product.name, launched_as(state, product, picks))}
+    state = %{state | launched: Map.put(state.launched, product.name, launched_as(state, product, picks)), altered: Map.delete(state.altered, product.name)}
     params = %{"target" => target} |> put_present("window", window_params(window)) |> put_present("appearance", picks["appearance"])
 
     with {:ok, entry, result, state} <- state |> request(entry, "start", params) |> continue_with(entry) do
@@ -1583,7 +1609,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp catalog_not_chosen(state, _primary, _tool, {:error, code, detail}), do: {{:error, code, detail}, state}
 
   defp open_catalog_entry(%{} = state, %{product: %{name: name}} = primary, %{product: catalog_name}, opened) when catalog_name in [nil, name],
-    do: on_session(%{state | current: name}, primary, "ui_open", ["ui_open.catalog"], &open_entry_at_size(&2, &1, opened))
+    do: on_session(%{state | current: name}, primary, "ui_open", ["ui_open.catalog"], &open_entry_at_size(altered(&2, name, "a catalog entry opened in it"), &1, opened))
 
   defp open_catalog_entry(state, primary, %{product: catalog_name} = catalog, opened), do: open_catalog_product(state, primary, catalog_name, catalog, opened)
 

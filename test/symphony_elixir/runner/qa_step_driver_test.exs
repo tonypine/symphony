@@ -247,6 +247,21 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       end
     end
 
+    test "what a step changed that a start does not set again has the next step's app launched anew, and its own appearance put back", ctx do
+      %{adapter: adapter, sessions: sessions, launch: launch} = launches_over_sessions(ctx)
+      page = %{"page" => "home", "appearance" => "light"}
+      assert {:ok, %{"pid" => 1}} = launch.(page)
+
+      for {{tool, change}, pid} <- [{{"ui_device", %{"rotation" => "landscape"}}, 2}, {{"ui_device", %{"font_scale" => 2}}, 3}, {{"ui_appearance", %{"mode" => "light", "reduced_motion" => true}}, 4}] do
+        _changed = UiSessions.call_tool(sessions, tool, change)
+        assert {:ok, %{"pid" => ^pid} = launched} = launch.(page)
+        refute Map.has_key?(launched, "reused")
+        assert {:ok, %{"pid" => ^pid, "reused" => true}} = launch.(page)
+      end
+
+      assert Enum.count(FakeAdapter.calls(adapter), &(elem(&1, 0) == "start")) == 4
+    end
+
     test "over the pass's own sessions, the same process serves two launches until a setting differs or it ends", ctx do
       %{adapter: adapter, launch: launched} = launches_over_sessions(ctx)
 
