@@ -270,6 +270,16 @@ test("status says the report's own state, and an action whether the screen chang
   assert.deepEqual(await silent.click({ target: { point: { x: 10, y: 10 } } }), { changed: false });
 });
 
+test("a click that quits the app is done, and says nothing of the screen", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  world.answers["macos: click"] = () => {
+    world.alive = false;
+    return null;
+  };
+  assert.deepEqual(await driver.click({ target: { point: { x: 10, y: 10 } } }), {});
+});
+
 test("a request of an earlier launch is gone before the app starts again", async () => {
   const { driver, root } = await appWithQaRoot({ open_request: "open.json" });
   const file = join(root, "open.json");

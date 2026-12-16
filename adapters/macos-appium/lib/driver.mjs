@@ -725,8 +725,15 @@ export function createDriver({ servers, remote, evidenceDirectory, host, stage =
     return changed === undefined ? {} : { changed };
   }
 
-  // The screen as XCTest pictures it, which holds no mouse pointer; null when it does not come.
-  const screenPicture = () => bounded(running().takeScreenshot()).then((picture) => Buffer.from(picture, "base64"), () => null);
+  // The screen as XCTest pictures it, which holds no mouse pointer; null when it does not come, as from an
+  // app the action quit (its updater's button).
+  const screenPicture = async () => {
+    try {
+      return Buffer.from(await bounded(running().takeScreenshot()), "base64");
+    } catch {
+      return null;
+    }
+  };
 
   // The single values of the report's state: what the app says of itself now. Nothing before its first report.
   async function reportedState() {
