@@ -1,12 +1,13 @@
 # The images from Docker Hub that Symphony's own builds start from, one a line: the name
-# scripts/base-image.sh takes, the image on Docker Hub, and the digest that pins it (the whole
-# multi-platform index). .github/workflows/base-images.yml keeps a copy of each, with that digest,
-# as ghcr.io/tonypine/symphony-base-images:<name>-<tag>.
+# scripts/base-image.sh takes, the image on Docker Hub, the digest that pins it (the whole
+# multi-platform index), and the digests of its linux/amd64 and linux/arm64 images in that index: a
+# build for one platform reads that one, so one Docker holds both. .github/workflows/base-images.yml
+# keeps a copy of each, with those digests, as ghcr.io/tonypine/symphony-base-images:<name>-<tag>.
 #
-# To change a version, change its tag and its digest here, which
+# To change a version, change its tag and its three digests here, which
 # `docker buildx imagetools inspect <image>` gives; `debian` is images/run/Dockerfile's BASE too.
-elixir    hexpm/elixir:1.19.5-erlang-28.5.0.5-debian-bookworm-20260824-slim  sha256:6eed5992d974265841fd43857e21236d3c5a700de70caaff234b74f6682921fd
-node      node:22.24.0-bookworm-slim                                         sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
-debian    debian:bookworm-20261123-slim                                      sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
-binfmt    tonistiigi/binfmt:qemu-v10.2.3                                     sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
-buildkit  moby/buildkit:v0.35.2                                              sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+elixir    hexpm/elixir:1.19.5-erlang-28.5.0.5-debian-bookworm-20260824-slim   sha256:6eed5992d974265841fd43857e21236d3c5a700de70caaff234b74f6682921fd sha256:9edf1942e65f64174d6a0c87dffca20f3ac4b2a67d7b99a5a6c4eb1108aea049 sha256:c288ef07e50d99f03d820236c4a66187ca2a8cd9330d166d264f3eac6b02e669
+node      node:22.24.0-bookworm-slim                                          sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 sha256:7d44e1134e45410e9d513b5b0ca605e0d5b2140eee40fcf77e85f3dded87e4ce sha256:f4e1c2b3f87c1fb0b5f1799f6b59dab1a847c6ad300d9476b2ccf2b7ae3b4313
+debian    debian:bookworm-20261123-slim                                       sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f sha256:2c7d65beae867ab7d97e2dac88cd42dc17224fe1bc8e763c350bc2ce34962a1f
+binfmt    tonistiigi/binfmt:qemu-v10.2.3                                      sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 sha256:465d3fdd28d0f2b871ba4b4ec98bd183292e96167f00d9fd40bd249f8632d705 sha256:b4c6a09270133b3c5b4dff94f83067df4dd27eced195fc6a1dbad102999e24dd
+buildkit  moby/buildkit:v0.35.2                                               sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c sha256:8733a13224e377fe2559853a728b8fe73f07aa810a159bfd8120b0e83750c483 sha256:4ced43efad7d811fc855b028a442164fc4fd1129a92bd3b92217740b150dee7b

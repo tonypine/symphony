@@ -6,8 +6,8 @@ name: base-images
 # copies what is new in it, so the copy is there before the change reaches main, and no other CI or
 # release job asks Docker Hub. By hand (workflow_dispatch) it copies again what is missing.
 #
-# The package stays private: jobs read it with their own GITHUB_TOKEN (`packages: read`). A push
-# keeps the package's visibility; it never sets it.
+# The package got this repository's visibility when it was first pushed; a push never sets it. Jobs
+# read it with their own GITHUB_TOKEN (`packages: read`), so they work whether it is public or private.
 
 on:
   push:

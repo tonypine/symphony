@@ -297,7 +297,7 @@ jobs:
           key: runner-deps-${{ matrix.platform }}-${{ hashFiles('scripts/build-runner.sh', 'images/base/images.txt') }}-${{ hashFiles('mix.lock') }}
           restore-keys: runner-deps-${{ matrix.platform }}-${{ hashFiles('scripts/build-runner.sh', 'images/base/images.txt') }}-
 
-      # The image it builds in is our copy of it (scripts/base-image.sh), a private package.
+      # The image it builds in is our copy of it (scripts/base-image.sh), read with this login.
       - name: Log in to ghcr.io
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

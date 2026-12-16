@@ -24,8 +24,8 @@ on:
 
 permissions:
   contents: read
-  # The run image and the images the builds start from (scripts/base-image.sh) are private: the host
-  # and the job pull them with this job's token.
+  # The run image is private: the host pulls it with this job's token, as the job pulls the images
+  # the builds start from (scripts/base-image.sh).
   packages: read
 
 concurrency:

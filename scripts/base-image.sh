@@ -3,7 +3,8 @@
 # our copy on ghcr.io, and from Docker Hub when the copy cannot be read: a machine with no ghcr.io
 # login, or a version whose copy is not published yet. Both hold the same bytes.
 #
-#   scripts/base-image.sh pull <name> [platform]  pulls it (unless this machine has it) and prints its reference
+#   scripts/base-image.sh pull <name> [platform]  pulls it (unless this machine has it) and prints its reference;
+#                                                 platform: linux/amd64 or linux/arm64, Docker's own by default
 #   scripts/base-image.sh find <name>             prints the reference to read it by, and pulls nothing
 #   scripts/base-image.sh publish                 copies to ghcr.io what is not there yet; needs a login that may push
 #
@@ -24,15 +25,23 @@ usage() {
 
 say() { echo "base-image: $*" >&2; }
 
-# Sets `source` (the image on Docker Hub), `digest`, and the references of the original and its copy.
+# Sets `source` (the image on Docker Hub), `digest` (of the platform given, else of the whole index),
+# `platforms` (the digests of its platforms), and the references of the original and its copy.
 read_image() {
-  local line
-  line="$(awk -v name="$1" '$1 == name { print $2, $3 }' "$list")"
+  local line amd64 arm64
+  line="$(awk -v name="$1" '$1 == name { print $2, $3, $4, $5 }' "$list")"
   if [ -z "$line" ]; then
     say "images/base/images.txt names no image '$1'"
     exit 2
   fi
-  read -r source digest <<< "$line"
+  read -r source digest amd64 arm64 <<< "$line"
+  platforms="$amd64 $arm64"
+  case "${2:-}" in
+    "") ;;
+    linux/amd64) digest="$amd64" ;;
+    linux/arm64) digest="$arm64" ;;
+    *) usage ;;
+  esac
   original="docker.io/${source%:*}@$digest"
   case "$source" in */*) ;; *) original="docker.io/library/${source%:*}@$digest" ;; esac
   copy="$copies@$digest"
@@ -64,15 +73,11 @@ first_that_works() {
   exit 1
 }
 
-held() {
-  [ "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$1" 2> /dev/null)" = "$2" ]
-}
-
 pull() {
   local name="$1" platform="$2" reference
-  read_image "$name"
+  read_image "$name" "$platform"
   for reference in "$copy" "$original"; do
-    if [ -n "$platform" ] && held "$reference" "$platform"; then
+    if docker image inspect "$reference" > /dev/null 2>&1; then
       echo "$reference"
       return
     fi
@@ -90,7 +95,7 @@ find_image() {
 # Only an answer that the copy, or the whole package (before the first copy), does not exist means
 # "not published": any other failure stops here rather than copy again.
 publish() {
-  local name answer
+  local name answer platform
   drop_hosted_login
   for name in $(awk '!/^#/ && NF { print $1 }' "$list"); do
     read_image "$name"
@@ -110,6 +115,19 @@ publish() {
         exit 1
       fi
     fi
+    if ! answer="$(docker buildx imagetools inspect --raw "$copy" 2>&1)"; then
+      say "cannot read $copy_tag on ghcr.io: $answer"
+      exit 1
+    fi
+    for platform in $platforms; do
+      case "$answer" in
+        *"$platform"*) ;;
+        *)
+          say "images/base/images.txt gives $name a platform digest that $source does not have: $platform"
+          exit 1
+          ;;
+      esac
+    done
   done
 }
 

@@ -196,8 +196,8 @@ workflow: add a package or a new apt step by calling the script. Its test,
 `sh scripts/ci/apt-install-test.sh`, runs it against a stub `apt-get` (first-try success, success on
 the third try, failure after five) and runs in the coverage job before the install.
 
-The images our own builds start from are listed in `images/base/images.txt`, each with its digest.
-`.github/workflows/base-images.yml` keeps a copy of each in the private package
+The images our own builds start from are listed in `images/base/images.txt`, each with its digests.
+`.github/workflows/base-images.yml` keeps a copy of each in the package
 `ghcr.io/tonypine/symphony-base-images`, and the scripts and workflows read them with
 `scripts/base-image.sh`, never from Docker Hub by name. It reads Docker Hub, by the same digest, only
 when ghcr.io does not give the copy: on a machine with no ghcr.io login, so a local build needs none,
