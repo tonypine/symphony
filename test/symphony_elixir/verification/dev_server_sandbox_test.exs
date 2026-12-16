@@ -6,7 +6,7 @@ defmodule SymphonyElixir.Verification.DevServerSandboxTest do
   alias SymphonyElixir.Verification.{DevServerSandbox, EgressProxy}
 
   setup do
-    root = Path.join(System.tmp_dir!(), "dev-server-sandbox-#{System.unique_integer([:positive])}")
+    root = Path.join(System.tmp_dir!(), "sandbox-#{System.unique_integer([:positive])}")
     workspace = Path.join(root, "workspace")
     tmp_dir = Path.join(root, "tmp")
     home = Path.join(root, "home")

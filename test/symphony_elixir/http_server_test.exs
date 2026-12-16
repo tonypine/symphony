@@ -12,7 +12,7 @@ defmodule SymphonyElixir.HttpServerTest do
     TestSupport.stop_default_http_server()
 
     tmp =
-      Path.join(System.tmp_dir!(), "symphony-http-server-test-#{System.unique_integer([:positive])}")
+      Path.join(System.tmp_dir!(), "http-#{System.unique_integer([:positive])}")
 
     File.mkdir_p!(tmp)
     allow_remote_bind = System.get_env(@allow_remote_bind_env)
