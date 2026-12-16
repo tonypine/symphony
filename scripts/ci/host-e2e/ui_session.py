@@ -140,7 +140,8 @@ def run_session(socket_path, tree, target, pass_id, picture_path, timeout=300, l
         started = session.call("start", {"target": target})
         log(f"start: {json.dumps(started)}")
         look = session.call("look", {"target": "window", "depth": 2})
-        log(f"look: {look.get('picture')} {look.get('width')}x{look.get('height')}")
+        size = look["picture_size"]
+        log(f"look: {look['picture']} {size['width']}x{size['height']} pixels, density {look['pixel_density']}")
         picture = fetch_evidence(socket_path, pass_id, look["picture"], timeout)
         if not picture.startswith(PNG_SIGNATURE):
             raise SessionFailed(f"the picture {look['picture']} read back is not a PNG: {picture[:16]!r}")
@@ -148,7 +149,7 @@ def run_session(socket_path, tree, target, pass_id, picture_path, timeout=300, l
             out.write(picture)
         log(f"picture: {len(picture)} bytes read back into {picture_path}")
         session.call("stop", {})
-        return look["width"], look["height"]
+        return size["width"], size["height"]
     finally:
         session.close()
 
@@ -167,7 +168,7 @@ def main(argv=None):
         target = {"bundle_id": arguments.bundle_id, "app_path": arguments.app_path}
         run_session(arguments.socket, arguments.tree, target, arguments.pass_id, arguments.picture, arguments.timeout)
     except (SessionFailed, OSError, ValueError, KeyError, AttributeError, TypeError) as error:
-        print(f"ui session: {error}", file=sys.stderr)
+        print(f"ui session: {type(error).__name__}: {error}", file=sys.stderr)
         return 1
     return 0
 
