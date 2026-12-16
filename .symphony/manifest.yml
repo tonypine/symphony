@@ -109,7 +109,7 @@ parts:
   - id: vm-sandbox
     kind: runtime
     platforms: [linux]
-    paths: [images/run]
+    paths: [images/run, images/base, scripts/base-image.sh]
     delivery: publish
     source: "images/run/Dockerfile"
   - id: host-agent

@@ -24,7 +24,8 @@ on:
 
 permissions:
   contents: read
-  # The run image is private: the host pulls it with this job's token.
+  # The run image and the images the builds start from (scripts/base-image.sh) are private: the host
+  # and the job pull them with this job's token.
   packages: read
 
 concurrency:
@@ -89,6 +90,12 @@ jobs:
 
       - name: Install dependencies
         run: mix deps.get
+
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
 
       # The run image is built from this tree by the script (a PR that changes images/run never
       # races its publish); the job's token is stored as the pull credential through the API, as a

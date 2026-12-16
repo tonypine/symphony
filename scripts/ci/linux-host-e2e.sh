@@ -230,7 +230,8 @@ run() {
   # 1. The release, with the host agents and this tree's runner (release.yml builds them the same way).
   if [ -z "${E2E_RELEASE:-}" ]; then
     (cd "$repo" && make host-agent >"$work/logs/host-agent-build.log" 2>&1)
-    "$repo/scripts/build-runner.sh" "linux-$(dpkg --print-architecture)" "$work/runner-dist" >"$work/logs/build-runner.log" 2>&1
+    "$repo/scripts/build-runner.sh" "linux-$(dpkg --print-architecture)" "$work/runner-dist" >"$work/logs/build-runner.log" 2>&1 \
+      || { log "the runner did not build:"; tail -20 "$work/logs/build-runner.log" >&2; exit 1; }
     (cd "$repo" && MIX_ENV=prod make release >"$work/logs/release-build.log" 2>&1)
     release="$repo/_build/prod/rel/symphony"
     runners="$(echo "$release"/lib/symphony_elixir-*/priv)/runner"
@@ -265,8 +266,9 @@ run() {
 
   # The run image of this tree, built here: the host finds it and pulls nothing.
   image="ghcr.io/tonypine/symphony-run:$(git -C "$repo" rev-parse HEAD:images/run)"
+  base="$("$repo/scripts/base-image.sh" pull debian "linux/$(dpkg --print-architecture)")"
   sudo docker image inspect "$image" >/dev/null 2>&1 \
-    || sudo docker build -t "$image" --build-arg "TARGETARCH=$(dpkg --print-architecture)" "$repo/images/run" \
+    || sudo docker build -t "$image" --build-arg "BASE=$base" --build-arg "TARGETARCH=$(dpkg --print-architecture)" "$repo/images/run" \
       >"$work/logs/run-image-build.log" 2>&1 \
     || { log "the run image did not build:"; tail -20 "$work/logs/run-image-build.log" >&2; exit 1; }
 

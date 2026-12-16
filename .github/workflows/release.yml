@@ -222,8 +222,10 @@ jobs:
       # arm64 builds under QEMU on this x86_64 runner.
       - name: Prepare the builders
         run: |
-          docker run --privileged --rm tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
-          docker buildx create --name adapter-images --driver docker-container --use
+          binfmt="$(scripts/base-image.sh pull binfmt)"
+          buildkit="$(scripts/base-image.sh pull buildkit)"
+          docker run --privileged --rm "$binfmt" --install arm64
+          docker buildx create --name adapter-images --driver docker-container --driver-opt "image=$buildkit" --use
 
       # One image per adapter, one manifest per platform. The image has no RUN step, so BuildKit
       # makes the darwin/arm64 manifest without a darwin builder.
@@ -279,6 +281,7 @@ jobs:
     runs-on: ${{ matrix.host }}
     permissions:
       contents: read
+      packages: read
     timeout-minutes: 30
 
     steps:
@@ -291,8 +294,15 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ runner.temp }}/runner-deps
-          key: runner-deps-${{ matrix.platform }}-${{ hashFiles('scripts/build-runner.sh') }}-${{ hashFiles('mix.lock') }}
-          restore-keys: runner-deps-${{ matrix.platform }}-${{ hashFiles('scripts/build-runner.sh') }}-
+          key: runner-deps-${{ matrix.platform }}-${{ hashFiles('scripts/build-runner.sh', 'images/base/images.txt') }}-${{ hashFiles('mix.lock') }}
+          restore-keys: runner-deps-${{ matrix.platform }}-${{ hashFiles('scripts/build-runner.sh', 'images/base/images.txt') }}-
+
+      # The image it builds in is our copy of it (scripts/base-image.sh), a private package.
+      - name: Log in to ghcr.io
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
 
       - name: Build the runner
         env:

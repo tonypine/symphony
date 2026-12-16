@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-#
 # The run image: the container a Linux host runs a remote run in (the host agent's Docker driver,
 # `host_agent/internal/sandbox/docker`). Base tools only: Debian slim with git, mise, Node and pnpm,
 # the libraries ERTS and headless Chromium need, and the Android SDK's emulator with one system
@@ -19,11 +17,15 @@
 #
 #   docker build images/run
 #
+# BASE is Docker Hub's image; our own builds pass the copy of it on ghcr.io (scripts/base-image.sh),
+# so building this image asks Docker Hub for nothing.
+#
 # The runner release links against Debian bookworm's libraries (scripts/build-runner.sh builds it
 # on bookworm): the base stays bookworm and keeps ERTS's libraries below.
 #
 # The image's default user is `runner`, not root: the driver writes the run's spec as it.
-FROM debian:bookworm-20261123-slim
+ARG BASE=debian:bookworm-20261123-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM ${BASE}
 
 ARG TARGETARCH
 ARG MISE_VERSION=2026.12.5

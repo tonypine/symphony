@@ -10,7 +10,8 @@
 #
 # The release is built from `git archive HEAD`, so it holds exactly the tree it is named after:
 # uncommitted changes to tracked files are refused. Linux releases build in Docker, in
-# $SYMPHONY_RUNNER_BUILDER (Debian bookworm, the run image's base, so ERTS links against the
+# $SYMPHONY_RUNNER_BUILDER, by default the `elixir` image of images/base/images.txt, read by
+# scripts/base-image.sh (Debian bookworm, the run image's base, so ERTS links against the
 # libraries the image holds), for the platform asked; macOS's builds natively, on an Apple silicon Mac, with the
 # Erlang and Elixir mise pins. The BEAM's JIT maps its code twice, which QEMU's emulation of
 # another architecture refuses (Erlang stops at boot with `nouser`): when Docker's own architecture
@@ -23,8 +24,6 @@
 # tree that changes no dependency compiles only Symphony's own code. Without it, every build starts
 # from nothing.
 set -euo pipefail
-
-builder="${SYMPHONY_RUNNER_BUILDER:-hexpm/elixir:1.19.5-erlang-28.5.0.5-debian-bookworm-20260824-slim}"
 
 usage() {
   echo "usage: scripts/build-runner.sh <linux-amd64|linux-arm64|darwin-arm64> [out dir]" >&2
@@ -58,6 +57,7 @@ echo "build-runner: runner tree $tree for $platform" >&2
 case "$platform" in
   linux-*)
     arch="${platform#linux-}"
+    builder="${SYMPHONY_RUNNER_BUILDER:-$("$repo/scripts/base-image.sh" pull elixir "linux/$arch")}"
     docker_args=(--rm -i --platform "linux/$arch")
     case "$(docker info --format '{{.Architecture}}')" in
       x86_64 | amd64) docker_arch=amd64 ;;
