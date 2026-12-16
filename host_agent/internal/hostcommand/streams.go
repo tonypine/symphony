@@ -65,10 +65,15 @@ func (p *pipes) close() {
 }
 
 // readOutput puts what pipe gives in output until its end. Once the command ended, a pipe a process it
-// left behind holds open is read until it gives nothing for drainFor.
-func readOutput(pipe *os.File, stream string, output *outbox, ended <-chan struct{}, drainFor time.Duration) {
+// left behind holds open is read until it gives nothing for drainFor, and once cut closes only what it
+// holds then: all the command wrote before it ended.
+func readOutput(pipe *os.File, stream string, output *outbox, ended, cut <-chan struct{}, drainFor time.Duration) {
 	buffer := make([]byte, 64<<10)
 	for {
+		if closed(cut) {
+			readWaiting(pipe, stream, output, buffer)
+			return
+		}
 		select {
 		case <-ended:
 			_ = pipe.SetReadDeadline(time.Now().Add(drainFor))
@@ -76,7 +81,7 @@ func readOutput(pipe *os.File, stream string, output *outbox, ended <-chan struc
 		}
 		n, err := pipe.Read(buffer)
 		output.put(stream, buffer[:n])
-		if os.IsTimeout(err) && n == 0 {
+		if os.IsTimeout(err) && n == 0 && !closed(cut) {
 			// The deadline set when the command ended passed while this reader waited for room: read
 			// on with a fresh one, and stop only when that passes too.
 			_ = pipe.SetReadDeadline(time.Now().Add(drainFor))
@@ -85,9 +90,18 @@ func readOutput(pipe *os.File, stream string, output *outbox, ended <-chan struc
 				continue
 			}
 		}
-		if err != nil {
+		if err != nil && !(os.IsTimeout(err) && closed(cut)) {
 			return
 		}
+	}
+}
+
+func closed(done <-chan struct{}) bool {
+	select {
+	case <-done:
+		return true
+	default:
+		return false
 	}
 }
 

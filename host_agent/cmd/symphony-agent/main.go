@@ -25,7 +25,9 @@
 // failed step on stderr when one fails. `symphony-agent provision-operator -authorized-key <public
 // key>` gives it, once, the user a person's SSH session opens as (macuser.Driver.ProvisionOperator),
 // and fails the same way. `symphony-agent carry-host-command <session file>` is the person's end of
-// `symphony host ssh <Linux host> -- <command>`, on the machine they type it on (hostcommandcli).
+// `symphony host ssh <Linux host> -- <command>`, on the machine they type it on (hostcommandcli);
+// `symphony-agent bound-host-command` is what the agent starts that command through on the host, which
+// ends it at its time limit even with the agent dead (hostcommand.Bound).
 package main
 
 import (
@@ -43,6 +45,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/apply"
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
 	"github.com/tonypine/symphony/host_agent/internal/hostcommandcli"
 	"github.com/tonypine/symphony/host_agent/internal/hyperv"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
@@ -90,6 +93,9 @@ func main() {
 	}
 	if len(os.Args) > 2 && os.Args[1] == "carry-host-command" {
 		os.Exit(carryHostCommand(os.Args[2]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == hostcommand.BoundSubcommand {
+		os.Exit(hostcommand.Bound(os.Args[2:]))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "tray" {
 		if err := tray.Run(windowsLogPath()); err != nil {
