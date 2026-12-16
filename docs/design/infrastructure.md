@@ -498,7 +498,12 @@ agent creates it, 0644, at start) that `scripts/ci/desktop-lock.sh` takes too (`
 a QA pass on that host holds it for its whole pass: the runner asks its sandbox's socket for a UI
 session (`/run/ui-session`), and the agent starts the product's UI adapter (`macos-appium`) as
 `symphony-desktop` in a desktop session that holds the lock until the pass ends
-(`host_agent/internal/desktop/session.go`). Desktop suites run only as desktop jobs. The agent answers the job's output and status. A macOS host runs no environments: a
+(`host_agent/internal/desktop/session.go`). The pass ends when the runner, its sessions closed and its
+result not yet told, asks `POST /run/ui-session/end {pass_id}`: the agent answers once each adapter's
+processes are gone and the desktop was swept and checked (`closed`, and `checked` when it looked
+itself), or names what still runs. A lost runner's connections drop, which ends its sessions the same
+way. A process that outlives its SIGKILL keeps the desktop: the agent tries again every 10 seconds,
+and the next pass or desktop job is refused by that process's name until it is gone. Desktop suites run only as desktop jobs. The agent answers the job's output and status. A macOS host runs no environments: a
 manifest that holds one is reported failed.
 
 **The README** holds: what the module is in one paragraph; the entity table with the code/data line stated

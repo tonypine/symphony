@@ -7,7 +7,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   alias SymphonyElixir.Runner.AppEnvironment.Keeper
   alias SymphonyElixir.Runner.{QaSteps, UiTools}
   alias SymphonyElixir.TicketEvents.Types
-  alias SymphonyElixir.UiDriver.{FakeAdapter, Protocol, Session}
+  alias SymphonyElixir.UiDriver.{Capabilities, FakeAdapter, Protocol, Session}
   alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
 
   @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
@@ -954,6 +954,122 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       call!(new_state(context, products, fakes, subjects: ["Two"]), "ui_start_app", %{"product" => "One"})
 
     assert detail == "This pass drives what the change reaches: Two; One is not one of them."
+  end
+
+  describe "the end of a pass whose app did not stop" do
+    defp unstoppable(context, opened \\ %{}) do
+      answer = fn
+        "hello", _params, state -> {{:result, FakeAdapter.hello()}, state}
+        "resize", size, state -> {{:result, size}, state}
+        "stop", _params, state -> {{:error, :adapter_fault, "dev.app is still running (pid 9)"}, state}
+        _method, _params, state -> {{:result, %{"state" => "running"}}, state}
+      end
+
+      fake = FakeAdapter.start(answer, nil)
+
+      open_session = fn _product ->
+        {:ok, session} = Session.open(fake.connect)
+        {:ok, Map.merge(%{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities}, opened)}
+      end
+
+      state = %{new_state(context, [web("Web")], %{}) | open_session: open_session}
+      {_started, true, state} = call!(state, "ui_start_app")
+      state
+    end
+
+    @unstopped "its app could not be stopped (adapter_fault): dev.app is still running (pid 9)"
+
+    test "ui_stop_app says so, and an app no one else looked for is a fault of the pass", context do
+      {%{"error" => %{"code" => "app_not_stopped", "detail" => detail}}, false, state} = call!(unstoppable(context), "ui_stop_app")
+      assert detail == "Web: #{@unstopped}"
+      assert UiTools.faults(state) == [], "the pass has not ended"
+
+      state = state |> UiTools.close() |> UiTools.settle_end(:not_asked)
+      assert [%{kind: "not_closed", product: "Web", detail: @unstopped}] = UiTools.faults(state)
+      assert {[%{kind: :fault, label: "Web: " <> @unstopped}], _state} = UiTools.take_evidence(state)
+    end
+
+    @on_host %{fetch_evidence: &__MODULE__.no_evidence/1}
+    def no_evidence(_name), do: {:error, :enoent}
+
+    defp notes_and_faults(state) do
+      {evidence, _state} = UiTools.take_evidence(state)
+      assert Enum.filter(evidence, &(&1.kind == :fault)) |> length() == length(UiTools.faults(state))
+      {for(%{kind: :note, label: label} <- evidence, do: label), Enum.map(UiTools.faults(state), & &1.detail)}
+    end
+
+    test "a host that looked and found it gone makes it a note; one that names what still runs, a fault with both", context do
+      closed = context |> unstoppable(@on_host) |> UiTools.close()
+      assert closed.relayed?
+
+      assert closed |> UiTools.settle_end(:closed) |> notes_and_faults() ==
+               {["Web did not stop when asked (#{@unstopped}); the host ended it and checked that it is gone"], []}
+
+      assert closed |> UiTools.settle_end({:not_checked, "a person's desktop"}) |> notes_and_faults() ==
+               {["whether the app is closed was not checked: a person's desktop"], [@unstopped]}
+
+      assert closed |> UiTools.settle_end({:not_closed, "Symphony (pid 7) still running"}) |> notes_and_faults() ==
+               {[], ["#{@unstopped}; Symphony (pid 7) still running"]}
+    end
+
+    test "an app that did not stop once and did later is not told at the pass's end", context do
+      {_error, false, state} = call!(unstoppable(context), "ui_stop_app")
+      assert Map.has_key?(state.unstopped, "Web")
+
+      fake = fixture(context)
+      open_session = fn _product -> {:ok, %{session: open_fake(fake), adapter: "web-fake", capabilities: Capabilities.parse(FakeAdapter.capabilities()) |> elem(1)}} end
+      {_started, true, state} = call!(%{state | open_session: open_session}, "ui_start_app")
+      {%{"state" => "stopped"}, true, state} = call!(state, "ui_stop_app")
+      assert state |> UiTools.close() |> UiTools.settle_end(:not_asked) |> notes_and_faults() == {[], []}
+    end
+
+    defp open_fake(fake), do: fake.connect |> Session.open() |> elem(1)
+
+    test "an adapter that was gone did not say whether its app stopped: only a host that looked closes it", context do
+      open = fn opened ->
+        answer = fn
+          "hello", _params, state -> {{:result, FakeAdapter.hello()}, state}
+          "resize", size, state -> {{:result, size}, state}
+          _method, _params, state -> {{:result, %{"state" => "running"}}, state}
+        end
+
+        fake = FakeAdapter.start(answer, nil)
+        {:ok, session} = Session.open(fake.connect)
+        entry = Map.merge(%{session: session, adapter: "web-fake", capabilities: Session.hello(session).capabilities}, opened)
+        state = %{new_state(context, [web("Web")], %{}) | open_session: fn _product -> {:ok, entry} end}
+        {_started, true, state} = call!(state, "ui_start_app")
+        Session.close(session)
+        state
+      end
+
+      gone = "its app could not be stopped (adapter_gone): the adapter's session has ended"
+      relayed = @on_host |> open.() |> UiTools.close()
+      assert {["Web did not stop when asked (" <> _why], []} = relayed |> UiTools.settle_end(:closed) |> notes_and_faults()
+
+      assert relayed |> UiTools.settle_end({:not_checked, "the host agent restarted"}) |> notes_and_faults() ==
+               {["whether the app is closed was not checked: Web: #{gone}; the host agent restarted"], []}
+
+      assert %{} |> open.() |> UiTools.close() |> UiTools.settle_end(:not_asked) |> notes_and_faults() == {["whether the app is closed was not checked: Web: #{gone}"], []}
+
+      # A session replaced because its adapter had ended leaves the app it had started as unknown.
+      {_started, false, state} = call!(%{open.(%{}) | open_session: fn _product -> {:error, {"gone", "no adapter"}} end}, "ui_start_app")
+
+      assert state |> UiTools.close() |> UiTools.settle_end(:not_asked) |> notes_and_faults() ==
+               {["whether the app is closed was not checked: Web: its adapter ended before it stopped the app"], []}
+    end
+
+    test "a pass ended in the middle of its work knows of no app that stopped", context do
+      open = unstoppable(context)
+      assert {["whether the app is closed was not checked: Web: cut"], []} = open |> UiTools.abandon("cut") |> UiTools.settle_end(:not_asked) |> notes_and_faults()
+      none = new_state(context, [web("Web")], %{})
+      assert {["whether the app is closed was not checked: the pass: cut"], []} = none |> UiTools.abandon("cut") |> UiTools.settle_end(:not_asked) |> notes_and_faults()
+    end
+
+    test "an app that stopped leaves nothing to say", context do
+      {_fake, state} = started(context)
+      state = state |> UiTools.close() |> UiTools.settle_end(:closed)
+      assert notes_and_faults(state) == {[], []}
+    end
   end
 
   test "a draw of a list is given time for each of its entries", context do

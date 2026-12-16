@@ -133,6 +133,7 @@ func main() {
 		driver, runners := sandboxes(proxy, logger, sandboxOptions{
 			DesktopUser: desktopUserOption(*desktopUser, *configDir),
 			CABundle:    caBundle(logger, symphonyTrust, *configDir),
+			StateDir:    *stateDir,
 		})
 		a := &agent.Agent{
 			ConfigDir:       *configDir,
@@ -167,6 +168,8 @@ type sandboxOptions struct {
 	DesktopUser string
 	// CABundle is the system's roots and Symphony's own CA as one file; empty for none.
 	CABundle string
+	// StateDir is the agent's state folder, where a Docker host keeps its unclosed passes.
+	StateDir string
 }
 
 // desktopUserOption is the desktop user the agent is told to use as it is: the -desktop-user flag,

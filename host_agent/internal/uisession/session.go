@@ -13,6 +13,9 @@
 // (EvidencePassHeader), and the runner reads each picture or report back with
 // GET EvidencePath?pass=<pass>&name=<relative path> on the same socket.
 //
+// Once the runner has closed a pass's sessions, POST EndPath asks whether all of it is closed
+// (end.go).
+//
 // The same socket starts a QA pass's app services beside the sandbox (ServicesPath, services.go).
 package uisession
 
@@ -100,7 +103,9 @@ type Process interface {
 	Stdin() io.WriteCloser
 	// Stdout is the adapter's standard output: the protocol's answers.
 	Stdout() io.Reader
-	// Stop ends the adapter and everything it started, and waits for it.
+	// Stop ends the adapter and everything it started, and waits for it. Its error names what it
+	// could not end (StillRunning, or any other error), and what it could not look for (NotChecked).
+	// Stopped again, it looks again: what is gone since is no error.
 	Stop() error
 	// Wait waits for the adapter to end on its own.
 	Wait() error
@@ -133,12 +138,18 @@ type Server struct {
 	mu       sync.Mutex
 	listener net.Listener
 	sessions sync.WaitGroup
+	// passes are the sessions of each pass the server had, live and ended, for its end (end.go).
+	passes map[string]*passSessions
 }
 
 // ServeHTTP opens a session: a POST to Path with a Request; anything else is refused.
 func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	if request.URL.Path == EvidencePath {
 		s.serveEvidence(writer, request)
+		return
+	}
+	if request.URL.Path == EndPath {
+		s.serveEnd(writer, request)
 		return
 	}
 	if request.URL.Path == ServicesPath {
@@ -181,22 +192,24 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		}
 		session.EvidenceDir = filepath.Join(s.EvidenceRoot, session.PassID)
 	}
+	ended := s.startOfSession(session.PassID)
 	// The launch may wait (for the desktop lock) as long as the request does; the adapter, once
 	// started, lives as long as the connection.
 	process, err := s.Launcher.Launch(request.Context(), folder, session)
 	if err != nil {
+		ended(nil, nil)
 		http.Error(writer, fmt.Sprintf("starting adapter %s: %v", asked.Adapter, err), http.StatusBadGateway)
 		return
 	}
 	hijacker, ok := writer.(http.Hijacker)
 	if !ok {
-		_ = process.Stop()
+		ended(process, process.Stop())
 		http.Error(writer, "this connection cannot carry a session", http.StatusInternalServerError)
 		return
 	}
 	connection, buffered, err := hijacker.Hijack()
 	if err != nil {
-		_ = process.Stop()
+		ended(process, process.Stop())
 		return
 	}
 	s.logf("ui session: adapter %s at %s started for pass %s", asked.Adapter, asked.Tree, session.PassID)
@@ -206,6 +219,7 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		defer s.sessions.Done()
 		end := relay(connection, buffered, process, s.switchHeaders(session))
 		s.logEnd(asked, session.PassID, time.Since(started), end)
+		ended(process, end.stopError)
 	}()
 }
 
@@ -222,6 +236,9 @@ func (s *Server) logEnd(asked Request, pass string, lasted time.Duration, end re
 	}
 	s.logf("ui session: adapter %s at %s for pass %s ended after %s: %s; it %s; stderr: %s",
 		asked.Adapter, asked.Tree, pass, lasted.Round(time.Millisecond), by, end.ended.Status, stderr)
+	if end.stopError != nil {
+		s.logf("ui session: adapter %s for pass %s: what it started was not all ended: %v", asked.Adapter, pass, end.stopError)
+	}
 	if end.inputError != nil {
 		s.logf("ui session: adapter %s for pass %s: relaying the runner's requests to the adapter failed: %v", asked.Adapter, pass, end.inputError)
 	}
@@ -256,6 +273,8 @@ type relayEnd struct {
 	byAdapter   bool
 	inputError  error
 	outputError error
+	// stopError is what stopping the adapter could not end.
+	stopError error
 }
 
 // relay copies the connection to the adapter's stdin and its stdout to the connection until either
@@ -267,8 +286,8 @@ func relay(connection net.Conn, buffered *bufio.ReadWriter, process Process, hea
 	_, _ = buffered.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + Upgrade + "\r\nConnection: Upgrade\r\n" + headers + "\r\n")
 	if err := buffered.Flush(); err != nil {
 		_ = connection.Close()
-		_ = process.Stop()
-		return relayEnd{ended: endOf(process), outputError: fmt.Errorf("writing the session's 101 answer: %w", err)}
+		stopError := process.Stop()
+		return relayEnd{ended: endOf(process), stopError: stopError, outputError: fmt.Errorf("writing the session's 101 answer: %w", err)}
 	}
 	input := make(chan error, 1)
 	output := make(chan error, 1)
@@ -285,7 +304,7 @@ func relay(connection net.Conn, buffered *bufio.ReadWriter, process Process, hea
 	select {
 	case end.outputError = <-output:
 		end.byAdapter = end.outputError == nil
-		_ = process.Stop()
+		end.stopError = process.Stop()
 		end.ended = endOf(process)
 		if end.byAdapter {
 			if _, err := connection.Write(endedLine(end.ended)); err != nil {
@@ -296,7 +315,7 @@ func relay(connection net.Conn, buffered *bufio.ReadWriter, process Process, hea
 		end.inputError = <-input
 	case end.inputError = <-input:
 		_ = connection.Close()
-		_ = process.Stop()
+		end.stopError = process.Stop()
 		end.outputError = <-output
 		end.ended = endOf(process)
 	}

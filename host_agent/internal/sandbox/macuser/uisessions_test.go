@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -171,8 +172,19 @@ func TestADesktopAppsUISessionRunsTheAdapterAsTheDesktopUserOnTheDesktopSocket(t
 		t.Fatalf("%d %q", response.StatusCode, body)
 	}
 
-	// Removing the sandbox removes its sessions' evidence; the pass's end closed the home.
+	// The pass's end answers once the host looked at what the desktop user still runs.
 	connection.Close()
+	ended, err := desktopClient(f).Post("http://agent"+uisession.EndPath, "application/json", strings.NewReader(`{"pass_id":"qa-1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ = io.ReadAll(ended.Body)
+	ended.Body.Close()
+	if strings.TrimSpace(string(body)) != `{"checked":true,"closed":true}` {
+		t.Fatalf("the pass's end: %s", body)
+	}
+
+	// Removing the sandbox removes its sessions' evidence; the pass's end closed the home.
 	deadline := time.Now().Add(5 * time.Second)
 	for !contains(f.argv(t), "chmod -a "+f.driver.desktopOpen()+" "+home) {
 		if time.Now().After(deadline) {
@@ -234,14 +246,40 @@ func TestAnAndroidUISessionRunsTheSameAdapterArtifactAsTheSandboxUserOffTheDeskt
 			t.Fatalf("env lacks %s:\n%s", want, env)
 		}
 	}
+	if !strings.Contains(string(env), uisession.SessionMark+"=") {
+		t.Fatalf("what the adapter starts carries no mark of its session:\n%s", env)
+	}
 	if strings.Contains(string(env), "PROXY") {
 		t.Fatalf("the adapter got the sandbox's proxy:\n%s", env)
 	}
 	if !marked(f, ticket) {
 		t.Fatal("the live session's sandbox is not marked")
 	}
+	// What the adapter started detached is ended with the session, by the mark it inherited.
+	var sessionMark string
+	for _, line := range strings.Split(string(env), "\n") {
+		if strings.HasPrefix(line, uisession.SessionMark+"=") {
+			sessionMark = line
+		}
+	}
+	listing, killed := filepath.Join(f.state, "ps"), make(chan int, 10)
+	f.driver.Signal = func(pid int, _ syscall.Signal) error {
+		killed <- pid
+		return os.Remove(listing)
+	}
+	if err := os.WriteFile(listing, []byte("71 1 S /tmp/detached "+sessionMark+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	// The relay ends with the connection: the session's emulator stops and the mark goes.
 	connection.Close()
+	select {
+	case pid := <-killed:
+		if pid != 71 {
+			t.Fatalf("killed %d", pid)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("what the adapter started detached still runs")
+	}
 	for deadline := time.Now().Add(10 * time.Second); marked(f, ticket); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the mark outlived the relay")
@@ -360,6 +398,42 @@ func TestAMacRunsOneAndroidSessionAtATimeAndReleasesItOnClose(t *testing.T) {
 	process, err = launchAndroid(f, other)
 	if err != nil {
 		t.Fatalf("another ticket after the first closed: %v", err)
+	}
+	_ = process.Stop()
+}
+
+// An emulator that outlives its KILL keeps the Mac's one Android session, and is named to its own
+// pass and to the next ticket, until it is gone.
+func TestAnEmulatorThatWillNotDieKeepsTheMacsAndroidSession(t *testing.T) {
+	within := killedWithin
+	killedWithin = 50 * time.Millisecond
+	t.Cleanup(func() { killedWithin = within })
+	f, other := androidFixture(t)
+	cachedAdapterNamed(t, f, "android-appium", `{"requires":{"android-emulator":true}}`)
+	process, err := launchAndroid(f, ticket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	processes := filepath.Join(f.state, "ps")
+	_ = os.WriteFile(processes, []byte("  88 R    /opt/symphony/android-sdk/emulator/qemu-system -avd qa\n  89 S    node adapter\n"), 0o644)
+	named := "pid 88 (/opt/symphony/android-sdk/emulator/qemu-system -avd qa) of " + user + " still running 50ms after SIGKILL"
+	if err := process.Stop(); err == nil || err.Error() != named {
+		t.Fatalf("stop %v", err)
+	}
+	if !marked(f, ticket) {
+		t.Fatal("the emulator still runs and its mark is gone")
+	}
+	if _, err := launchAndroid(f, other); err == nil || !strings.Contains(err.Error(), named) {
+		t.Fatalf("another ticket's session: %v", err)
+	}
+	_ = os.Remove(processes)
+	// Asked again, it is told as it is now.
+	if err := process.Stop(); err != nil || marked(f, ticket) {
+		t.Fatalf("once the emulator is gone: %v, marked %v", err, marked(f, ticket))
+	}
+	process, err = launchAndroid(f, other)
+	if err != nil {
+		t.Fatal(err)
 	}
 	_ = process.Stop()
 }

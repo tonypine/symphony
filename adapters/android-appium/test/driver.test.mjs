@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { createDriver, pngSize } from "../lib/driver.mjs";
-import { apksOf, installApks, packageOfLine, pushDownload, startedEarly } from "../lib/host.mjs";
+import { apksOf, endApp, installApks, packageOfLine, pushDownload, startedEarly } from "../lib/host.mjs";
 import { FIND_LIMIT } from "../lib/protocol.mjs";
 import { NATIVE_ATTRIBUTES, flatten, frameOf, parseSource, xpathOf } from "../lib/source_model.mjs";
 import { SOURCE } from "./source_model.test.mjs";
@@ -116,14 +116,21 @@ function fakeSession(world) {
 
 async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "android-appium-evidence-"));
-  const world = { source: SOURCE, executed: [], called: [], finds: [], keys: new Map(), sourceReads: 0, elementReads: 0, compact: false, ended: [], sessions: [], shell: [], stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {}, downloads: [], removedDownloads: [], settings: {}, settingsChanged: [], settingsIgnored: false, settingsFail: [], findsFromElementFail: false, wholeHierarchyFinds: 0, deviceLogs: [] };
+  const world = { source: SOURCE, executed: [], called: [], finds: [], keys: new Map(), sourceReads: 0, elementReads: 0, compact: false, ended: [], sessions: [], shell: [], stopped: [], uninstalled: [], preinstalled: [], installed: [], started: [], running: true, hang: false, serversStarted: 0, serversStopped: 0, answers: {}, downloads: [], removedDownloads: [], settings: {}, settingsChanged: [], settingsIgnored: false, settingsFail: [], findsFromElementFail: false, wholeHierarchyFinds: 0, deviceLogs: [], stages: [] };
   const emulator = { serial: "emulator-5556", adbServerPort: 41234 };
   const host = {
     appPid: async () => (world.running ? 4242 : null),
     forceStop: async (_emulator, appPackage) => {
+      if (world.forceStopFails) throw new Error("device offline");
       world.stopped.push(appPackage);
-      world.running = false;
+      if (!world.unstoppable) world.running = false;
     },
+    endApp: (_emulator, appPackage, limits) =>
+      endApp(_emulator, appPackage, { ...limits, adbTool: async (_device, args) => {
+        if (args.includes("force-stop")) return host.forceStop(_device, appPackage);
+        if (world.forceStopFails) throw new Error("device offline");
+        return `${world.running ? `4242 ${appPackage}\n` : ""}asked\n`;
+      } }),
     launcherActivity: async () => ".LauncherActivity",
     startActivity: async (_emulator, appPackage, appActivity) => {
       world.started.push(`${appPackage}/${appActivity}`);
@@ -152,7 +159,7 @@ async function fixture({ logsDirectory = null, revealWithinMs } = {}) {
     world.running = true;
     return fakeSession(world);
   };
-  const driver = createDriver({ servers, remote, evidenceDirectory, host, logsDirectory, actionTimeoutMs: 200, revealWithinMs });
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, logsDirectory, actionTimeoutMs: 200, revealWithinMs, appEndMs: 50, stage: (line) => world.stages.push(line) });
   return { driver, world, evidenceDirectory };
 }
 
@@ -651,7 +658,7 @@ test("an app that does not start, or a session Appium refuses, is reported as su
       throw new Error("Could not find a connected Android device");
     },
     evidenceDirectory: tmpdir(),
-    host: { appPid, forceStop: async () => {}, deviceShell: async () => {}, installedPackages: async () => new Set(), packageOfLine },
+    host: { appPid, endApp: async () => {}, deviceShell: async () => {}, installedPackages: async () => new Set(), packageOfLine },
   });
   await assert.rejects(refused.start({ target }), (error) => error.code === "environment_fault" && /Could not find a connected Android device/.test(error.detail));
 
@@ -659,7 +666,7 @@ test("an app that does not start, or a session Appium refuses, is reported as su
     servers: startedEarly(async () => ({ appiumPort: 1, emulator: {}, stop: () => {} })),
     remote: async () => ({ deleteSession: async () => {} }),
     evidenceDirectory: tmpdir(),
-    host: { appPid, forceStop: async () => {}, deviceShell: async () => {}, installedPackages: async () => new Set(), packageOfLine },
+    host: { appPid, endApp: async () => {}, deviceShell: async () => {}, installedPackages: async () => new Set(), packageOfLine },
   });
   await assert.rejects(silent.start({ target }), (error) => error.code === "app_crashed");
 });
@@ -713,6 +720,19 @@ test("close keeps a package the emulator held when the session started, and remo
   await fresh.driver.install({ build: "main" });
   await fresh.driver.close();
   assert.deepEqual(fresh.world.uninstalled, [target.app_package], "the package new to the session leaves with it");
+});
+
+test("a stop that leaves the app running, or that the device refuses, is an error naming it, its session ended all the same", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  world.unstoppable = true;
+  await assert.rejects(driver.stop(), (error) => error.code === "adapter_fault" && error.detail === `${target.app_package} (pid 4242) still running 0.05 s after ${target.app_package} was stopped`);
+  assert.equal(world.ended.length, 1);
+  world.forceStopFails = true;
+  await assert.rejects(driver.stop(), (error) => error.detail === `the device did not say whether ${target.app_package} runs: device offline`);
+  await driver.close();
+  assert.equal(world.serversStopped, 1, "close goes on");
+  assert.deepEqual(world.stages, [`close: the device did not say whether ${target.app_package} runs: device offline`]);
 });
 
 test("start installs the target's app_path once, and close uninstalls it", async () => {

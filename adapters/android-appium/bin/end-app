@@ -1,0 +1,5 @@
+#!/bin/sh
+# Ends the app a session left and asks the device whether it is gone (adapters/README.md): called with the
+# session's target once its adapter has ended, by the host agent in the run's sandbox or by the runner.
+here="$(cd "$(dirname "$0")" && pwd -P)"
+exec node "$here/end_app.mjs" "$1"

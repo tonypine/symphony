@@ -4,6 +4,7 @@ package macuser
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"os"
@@ -495,15 +496,26 @@ func TestOnlyADesktopUserTheAgentMadeHasItsLeftoverProcessesEnded(t *testing.T) 
 	persons := newFixture(t)
 	persons.driver.DesktopProcesses = listing
 	_ = os.Remove(filepath.Join(persons.state, "users", DesktopUser+".RealName"))
-	if got, err := persons.driver.sessions().Processes(context.Background()); err != nil || len(got) != 0 {
+	var unswept desktop.NotSwept
+	if got, err := persons.driver.sessions().Processes(context.Background()); !errors.As(err, &unswept) || len(got) != 0 || !strings.Contains(unswept.Why, "not one the agent knows it made") {
 		t.Fatalf("a person's account of the same name was swept: %+v %v", got, err)
 	}
 
 	existing := newFixture(t)
 	existing.driver.DesktopProcesses = listing
 	existing.driver.UseExistingDesktopUser("admin")
-	if existing.driver.sessions().Processes != nil {
-		t.Fatal("an existing desktop user is swept")
+	if got, err := existing.driver.sessions().Processes(context.Background()); !errors.As(err, &unswept) || len(got) != 0 || !strings.Contains(unswept.Why, "desktop user admin was given") {
+		t.Fatalf("an existing desktop user is swept: %+v %v", got, err)
+	}
+}
+
+func TestTheAgentsStartLooksForWhatADeadOneLeftOnTheDesktop(t *testing.T) {
+	f := newFixture(t)
+	listed := 0
+	f.driver.DesktopProcesses = func(context.Context) ([]desktop.Process, error) { listed++; return nil, nil }
+	f.driver.SweepDesktop(context.Background())
+	if listed == 0 {
+		t.Fatal("the desktop user's processes were not looked at")
 	}
 }
 

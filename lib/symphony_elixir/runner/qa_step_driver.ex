@@ -41,7 +41,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   `SymphonyElixir.Runner.QaSteps.pass_product/2`: the client the change reaches, or the
   manifest's one app with a UI that is no catalog; nil for none), `launch_settings` (the names the product declares), `target`
   (`{width, height}`, the size its window opens at; nil for a product with no window of its own), `appearance`, `catalog_draw_args` (its catalog's `draw_args`), `workspace`, `base_branch`, `open_base` (a function of the
-  base's checkout and its catalog's `draw_args` answering `{:ok, sessions}` or `{:error, reason}`) and `command` (a function of
+  base's checkout and its catalog's `draw_args` answering `{:ok, sessions}` or `{:error, reason}`), `close_base` (ends them; `UiSessions.close/1` by default) and `command` (a function of
   a program, its arguments and the directory, answering `{output, status}`; `System.cmd/3` by
   default).
   """
@@ -82,6 +82,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         workspace: Keyword.fetch!(options, :workspace),
         base_branch: Keyword.get(options, :base_branch, "main"),
         open_base: Keyword.fetch!(options, :open_base),
+        close_base: Keyword.get(options, :close_base, &UiSessions.close/1),
         command: Keyword.get(options, :command, &command/3),
         starts: 0,
         running: nil
@@ -483,8 +484,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
             {:error, {:qa_tool, code, detail}} -> gallery_failed("the base's catalog could not be drawn (#{code}: #{detail})")
           end
         after
-          _stopped = UiSessions.call_tool_unkept(sessions, "ui_stop_app", %{})
-          GenServer.stop(sessions)
+          # What it could not close is kept by the pass's own note (`QaSteps.driver_options/3`).
+          _result = state.close_base.(sessions)
         end
 
       {:error, reason} ->

@@ -25,6 +25,7 @@ The folder holds:
 | File | What it is |
 |---|---|
 | `bin/adapter` | The executable Symphony starts. It speaks the protocol on stdin and stdout: JSON-RPC 2.0, one object per line. Pictures and reports are files it writes under `$UI_EVIDENCE_DIR`, named by a path relative to it. Its stderr is not read. |
+| `bin/end-app` | Only for an adapter whose app outlives its processes (an app in an emulator, which stays). Once the session has ended, however it did, the host agent runs it with the session's target as its one argument and the environment `bin/adapter` had: it ends the app, asks the device whether one of its processes still runs, and prints `{"closed": true}` or `{"closed": false, "detail": "<what still runs>"}`. A device that does not answer is a non-zero exit with why on stderr, never `closed`. |
 | `bin/adapter.mjs` | The program `bin/adapter` runs (`entry` in `registry.yml`). |
 | `package.json`, `package-lock.json` | The adapter's packages, every version pinned, the driver's included (Playwright with its browser build, the Appium server with its driver). |
 | `capabilities.json` | What the adapter can do (`priv/ui_driver/capabilities.schema.json`). |
@@ -37,6 +38,10 @@ to `registry.yml`.
 
 - Of Symphony's environment, only `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_*` and `UI_EVIDENCE_DIR`. No
   token or secret ever reaches it; it needs none.
+- `SYMPHONY_UI_SESSION`, the session's mark. When the session ends the host ends every process that
+  carries it, so leave it in the environment of what you start (a browser, a driver's server), also in a
+  process group or session of its own. Take it out of what must outlive the session (the emulator and its
+  adb server).
 - `start {target}`: the product's `ui.target` (`base_url`, `bundle_id`, `app_package`, …). On the web,
   `target.test_id_attribute` (default `data-testid`) is the attribute `find {test_id}` reads.
 - `target.builds`: each of the product's `app.builds` with an artifact, by name, its absolute path
@@ -193,7 +198,11 @@ desktop and again before it gives it back, every `symphony-desktop` process outs
 (an executable outside the system's folders, by the path the kernel ran it from, never its argv[0],
 which a process sets itself; the agent's own process is never one) is ended, TERM then KILL: an app the adapter opened
 through Launch Services is not in the adapter's process group, and must not live on into the next
-ticket's home. While the pass holds the
+ticket's home. A launchd job the desktop user did not have when the pass took the desktop is unloaded
+first, its plist in the user's `Library/LaunchAgents` removed: it would start its app again. One that was
+there at the take is left, and so is every one when the take's record is lost. While
+something will not end, the desktop is given to no one and not offered to placement, and the host's
+status and its report name it. While the pass holds the
 desktop, `symphony-desktop` holds the sandbox's home, as it does for a desktop job, so the adapter
 reads the builds the run made there (`ui_install`); the home is closed again when the pass's last
 session ends. What it writes under
@@ -234,7 +243,8 @@ runs one Android session at a time. A session marks its sandbox once its adapter
 failed launch leaves no mark); while it lives, another ticket's session is refused and the host
 offers no `android-emulator`. When the session ends (closed, its adapter exited, or its relay
 ended), the agent stops that sandbox user's emulator and clears the mark, so `hvf` is offered again
-and the same ticket's next Android run qualifies. At start, before its first report, the agent
+and the same ticket's next Android run qualifies. On Linux, where the emulator stays, the pass's end has
+the app ended and asked for on the device (`bin/end-app`). At start, before its first report, the agent
 clears every mark no live session holds or whose sandbox user is gone, so a restart or a removal
 that failed halfway never leaves the Mac blocked (`host_agent/internal/sandbox/macuser/emulator.go`).
 

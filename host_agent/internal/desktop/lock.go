@@ -11,8 +11,11 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
 // DefaultLockPath is the host's desktop lock, shared with QA's runner on the host.
@@ -30,9 +33,37 @@ type Lock struct {
 	Path string
 	// Holder names who takes the lock, as the file says it while held.
 	Holder string
+
+	// Changed, when set, is told each time the desktop starts or stops being blocked, or is by another
+	// program; the same program under another pid is no change.
+	Changed func()
+
+	mu      sync.Mutex
+	blocked error
 }
 
-// Take waits for the lock until ctx ends, and answers the function that gives it back.
+// Block has every Take answer reason, those waiting included, until Unblock: what holds the desktop
+// is not a job that ends by itself.
+func (l *Lock) Block(reason error) {
+	l.mu.Lock()
+	before := l.blocked
+	l.blocked = reason
+	l.mu.Unlock()
+	if !uisession.SameHold(before, reason) && l.Changed != nil {
+		l.Changed()
+	}
+}
+
+// Unblock has Take wait for the lock again.
+func (l *Lock) Unblock() { l.Block(nil) }
+
+// BlockedBy is what the desktop is blocked by (Block), nil when nothing.
+func (l *Lock) BlockedBy() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.blocked
+}
+
 // Ensure makes the lock file when it is not there, readable by all (0644), so a QA pass that is not
 // root opens it and takes the same lock; a file there is kept as it is.
 func (l *Lock) Ensure() error {
@@ -47,6 +78,8 @@ func (l *Lock) Ensure() error {
 	return file.Chmod(0o644)
 }
 
+// Take waits for the lock until ctx ends, and answers the function that gives it back. It does not
+// wait while the desktop is blocked (Block): it answers why.
 func (l *Lock) Take(ctx context.Context) (release func(), err error) {
 	file, err := os.OpenFile(l.Path, os.O_RDWR|os.O_CREATE, 0o644)
 	writable := err == nil
@@ -58,6 +91,10 @@ func (l *Lock) Take(ctx context.Context) (release func(), err error) {
 		return nil, fmt.Errorf("the desktop lock: %w", err)
 	}
 	for {
+		if reason := l.BlockedBy(); reason != nil {
+			file.Close()
+			return nil, fmt.Errorf("the desktop is still held: %w", reason)
+		}
 		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
 			break

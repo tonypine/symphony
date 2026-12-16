@@ -8,6 +8,8 @@ ExUnit.start(assert_receive_timeout: 1_000)
 # the same in every VM, so the names tests make from it repeat across the processes
 # `mix cover.changed` and `scripts/test-parts.sh` run at once, and one would delete another's repo.
 # The OS pid tells them apart, and the name is short for the Unix sockets made under it.
+# What must outlive the run (the evidence CI reads after it) goes in the folder it was started with.
+Application.put_env(:symphony_elixir, :kept_tmp_dir, System.tmp_dir!())
 own_tmp_dir = Path.join(System.tmp_dir!(), "t#{System.pid()}")
 File.rm_rf!(own_tmp_dir)
 File.mkdir_p!(own_tmp_dir)

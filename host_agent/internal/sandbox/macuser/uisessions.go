@@ -99,7 +99,7 @@ func (l desktopLauncher) Launch(ctx context.Context, folder string, session uise
 	if err != nil {
 		return nil, err
 	}
-	return desktopProcess{stdio: stdio, stderr: stderr}, nil
+	return desktopProcess{stdio: stdio, stderr: stderr, sessions: d.sessions(), pass: l.ticket + "/" + session.PassID}, nil
 }
 
 // evidenceFolder makes a pass's evidence folder, user's alone, in its ticket's folder, root's,
@@ -176,8 +176,18 @@ func fileOwner(info os.FileInfo) (uid, gid string) {
 
 // desktopProcess is an adapter's desktop session as the relay drives it, and its stderr's end.
 type desktopProcess struct {
-	stdio  io.ReadWriteCloser
-	stderr *uisession.Tail
+	stdio    io.ReadWriteCloser
+	stderr   *uisession.Tail
+	sessions *desktop.Sessions
+	pass     string
+}
+
+// PassHold is the desktop, one for all the pass's sessions on it.
+func (p desktopProcess) PassHold() string { return "the desktop of this host" }
+
+// AwaitPassEnd waits until the pass's desktop sessions have ended and the desktop was given back.
+func (p desktopProcess) AwaitPassEnd(ctx context.Context) (unchecked string, err error) {
+	return p.sessions.AwaitEnd(ctx, p.pass)
 }
 
 func (p desktopProcess) Stdin() io.WriteCloser { return p.stdio }
@@ -197,9 +207,25 @@ func (d *Driver) sessions() *desktop.Sessions {
 	d.adaptersMu.Lock()
 	defer d.adaptersMu.Unlock()
 	if d.desktopSessions == nil {
-		d.desktopSessions = &desktop.Sessions{Lock: d.Desktop.Lock, User: d.desktopUserName(), Console: d.consoleName, Processes: d.leftoverDesktopProcesses(), Log: d.Log}
+		d.desktopSessions = &desktop.Sessions{
+			Lock: d.Desktop.Lock, User: d.desktopUserName(), Console: d.consoleName, Processes: d.leftoverDesktopProcesses, Log: d.Log,
+			RunFolders: []string{
+				// The sandboxes' homes and the desktop user's own, and the temporary folders.
+				filepath.Join(d.HomeRoot, userPrefix), filepath.Join(d.HomeRoot, d.desktopUserName()) + "/",
+				d.TempRoot + "/", "/private/tmp/", "/private/var/folders/",
+			},
+			Launchd: desktopLaunchd{driver: d},
+		}
+		// What holds the desktop is in the host's report (UnclosedPasses), which goes at once.
+		d.Desktop.Lock.Changed = func() { d.unclosedPasses().DesktopChanged() }
 	}
 	return d.desktopSessions
+}
+
+// SweepDesktop ends, at the agent's start, what a pass or a desktop job left on the desktop when the
+// agent before this one died, and says of the passes that agent had told what is so now.
+func (d *Driver) SweepDesktop(ctx context.Context) {
+	d.unclosedPasses().AgentStarted(d.sessions().SweepAtStart(ctx))
 }
 
 // consoleName is the name of the user at the desktop, "" when no one is.
@@ -221,8 +247,9 @@ func (d *Driver) adapterFetcher() *registryFetcher {
 }
 
 // desktopHandler is what the desktop socket answers: desktop jobs (/run/desktop), UI sessions
-// (uisession.Path, uisession.EvidencePath), runtime fills (uisession.RuntimePath, runtimes.go) and
+// (uisession.Path, uisession.EvidencePath, uisession.EndPath), runtime fills (uisession.RuntimePath, runtimes.go) and
 // the holder of a port (PortHolderPath, portholder.go).
+// The caller holds mu.
 func (d *Driver) desktopHandler(ticket string) http.Handler {
 	sessions := &uisession.Server{
 		Fetcher:      d.adapterFetcher(),
@@ -231,10 +258,15 @@ func (d *Driver) desktopHandler(ticket string) http.Handler {
 		Runtimes:     runtimeFiller{driver: d},
 		Log:          d.Log,
 	}
+	if d.uiSessions == nil {
+		d.uiSessions = map[string]*uisession.Server{}
+	}
+	d.uiSessions[ticket] = sessions
 	mux := http.NewServeMux()
 	mux.Handle("/run/desktop", desktop.Handler(d.Desktop, d.prepareDesktopJob(ticket)))
 	mux.Handle(uisession.Path, sessions)
 	mux.Handle(uisession.EvidencePath, sessions)
+	mux.Handle(uisession.EndPath, sessions)
 	mux.Handle(uisession.RuntimePath, sessions)
 	mux.HandleFunc(PortHolderPath, d.servePortHolder)
 	return mux
@@ -264,8 +296,11 @@ func (d *Driver) Capabilities() map[string]string {
 		}
 	}
 	// The desktop is offered while the desktop user is at it, past the lock screen: a desktop job or
-	// session is refused with anyone else there, no one, or the lock screen up.
-	if console, found, err := d.consoleUser(ctx); err == nil && found && console.name == d.desktopUserName() {
+	// session is refused with anyone else there, no one, or the lock screen up. Nor while something a pass
+	// left holds it: every one would be refused until it is gone.
+	if d.Desktop.Lock.BlockedBy() != nil {
+		// Said by UnclosedPasses.
+	} else if console, found, err := d.consoleUser(ctx); err == nil && found && console.name == d.desktopUserName() {
 		if locked, err := d.desktopLocked(ctx, console.uid); err == nil && !locked {
 			offered[CapabilityDesktop] = d.desktopUserName()
 		}

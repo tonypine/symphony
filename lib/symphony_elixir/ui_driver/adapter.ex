@@ -8,6 +8,8 @@ defmodule SymphonyElixir.UiDriver.Adapter do
 
   - `bin/adapter`, an executable that speaks the protocol on its stdin and stdout, one JSON
     object per line, and writes its pictures under `$UI_EVIDENCE_DIR`;
+  - `bin/end-app`, only when the adapter's app outlives its processes: the host agent ends it with this
+    once the session has ended (`adapters/README.md`);
   - `capabilities.json` (`SymphonyElixir.UiDriver.Capabilities`);
   - `conformance.json`, its fixture hookup: `{"fixtures": {"<name>": fixture}}`, where a fixture
     is the `target` its app starts from (the protocol's `app_target`), the `views` the
@@ -83,7 +85,8 @@ defmodule SymphonyElixir.UiDriver.Adapter do
   end
 
   @doc """
-  Starts the adapter's executable with `UI_EVIDENCE_DIR` set, its stdio the session's stream. The
+  Starts the adapter's executable with `UI_EVIDENCE_DIR` set, its stdio the session's stream, and
+  `temporary_directory` (Symphony's own, when none is given) as its `TMPDIR`. The
   adapter's stderr is not part of the stream. Of Symphony's environment the adapter gets only
   `PATH`, `HOME`, `TMPDIR`, `LANG` and the `LC_*` variables: no token or secret enters it.
 
@@ -118,13 +121,14 @@ defmodule SymphonyElixir.UiDriver.Adapter do
   exec /bin/cat >/dev/null
   """
 
-  @spec connect(Path.t(), Path.t()) :: Session.connect()
-  def connect(folder, evidence_directory) do
+  @spec connect(Path.t(), Path.t(), Path.t()) :: Session.connect()
+  def connect(folder, evidence_directory, temporary_directory \\ System.tmp_dir!()) do
     fn ->
       executable = executable(folder)
 
       if File.regular?(executable) do
-        environment = [{~c"UI_EVIDENCE_DIR", String.to_charlist(evidence_directory)} | unset_environment()]
+        set = [{~c"UI_EVIDENCE_DIR", String.to_charlist(evidence_directory)}, {~c"TMPDIR", String.to_charlist(temporary_directory)}]
+        environment = set ++ unset_environment()
         arguments = ["-c", @launcher, "ui-adapter", executable]
         {:ok, Port.open({:spawn_executable, "/bin/sh"}, [:binary, :exit_status, :use_stdio, cd: folder, env: environment, args: arguments])}
       else

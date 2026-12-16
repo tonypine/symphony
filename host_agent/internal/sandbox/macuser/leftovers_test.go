@@ -182,6 +182,31 @@ func TestAStartWaitsForTheLastRunnersEndToBeCleanedUp(t *testing.T) {
 	}
 }
 
+// A process of the sandbox user that outlives its KILL refuses the ticket's next runner, named; a
+// zombie does not.
+func TestAStartIsRefusedWhileAProcessOfTheLastRunnerStillRuns(t *testing.T) {
+	within := killedWithin
+	killedWithin = 50 * time.Millisecond
+	t.Cleanup(func() { killedWithin = within })
+	f := newFixture(t)
+	box, err := f.driver.Create(context.Background(), spec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	processes := filepath.Join(f.state, "ps")
+	_ = os.WriteFile(processes, []byte("  71 S    node server.js --port 80\n  72 Z    (sh)\n"), 0o644)
+	told := make(chan struct{}, 1)
+	err = f.driver.StartRunner(context.Background(), box, runStart(told))
+	if err == nil || !strings.HasSuffix(err.Error(), "pid 71 (node server.js --port 80) of "+user+" still running 50ms after SIGKILL") {
+		t.Fatalf("start %v", err)
+	}
+	_ = os.WriteFile(processes, []byte("  72 Z    (sh)\n"), 0o644)
+	if err := f.driver.StartRunner(context.Background(), box, runStart(told)); err != nil {
+		t.Fatal(err)
+	}
+	awaitTold(t, told)
+}
+
 func TestOnlyASandboxsUserHasItsProcessesStopped(t *testing.T) {
 	f := newFixture(t)
 	for _, other := range []account{{name: "admin", uid: "503"}, {name: userName(ticket), uid: "0"}, {name: userName(ticket)}} {

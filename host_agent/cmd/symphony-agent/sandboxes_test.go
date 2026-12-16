@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -60,5 +61,33 @@ func TestADesktopSettingThatCannotBeSetFailsTheProvisioning(t *testing.T) {
 	}
 	if _, err := logDesktopUser(log.New(io.Discard, "", 0), "symphony-desktop", ensure); err != nil {
 		t.Fatalf("the agent's start = %v", err)
+	}
+}
+
+// agentStart records what the agent's start asks of its driver, in order.
+type agentStart struct {
+	asked    []string
+	deadline bool
+}
+
+func (s *agentStart) CloseHomes(context.Context)        { s.asked = append(s.asked, "homes") }
+func (s *agentStart) SweepAndroidMarks(context.Context) { s.asked = append(s.asked, "android") }
+func (s *agentStart) DesktopUserName() string           { return "symphony-desktop" }
+func (s *agentStart) EnsureDesktopUser(context.Context) (macuser.DesktopState, error) {
+	s.asked = append(s.asked, "desktop user")
+	return macuser.DesktopState{}, errors.New("dscl failed")
+}
+func (s *agentStart) SweepDesktop(ctx context.Context) {
+	s.asked = append(s.asked, "desktop")
+	_, s.deadline = ctx.Deadline()
+}
+
+// The agent's start ends what the agent before it left on the desktop, whatever else failed, and waits for
+// a desktop another program holds no longer than its bound.
+func TestTheAgentsStartClearsWhatTheAgentBeforeLeft(t *testing.T) {
+	start := &agentStart{}
+	clearWhatAgentsLeft(context.Background(), start, log.New(io.Discard, "", 0))
+	if !slices.Equal(start.asked, []string{"homes", "android", "desktop user", "desktop"}) || !start.deadline {
+		t.Fatalf("%+v", start)
 	}
 }

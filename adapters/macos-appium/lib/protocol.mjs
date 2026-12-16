@@ -170,7 +170,8 @@ export function serve({ input, output, identity, driver, closeGraceMs = CLOSE_GR
 
   return new Promise((resolve) => {
     lines.on("close", async () => {
-      await Promise.resolve(driver.close?.()).catch(() => {});
+      // No call is left to answer it: the host agent logs what the adapter wrote on its stderr.
+      await Promise.resolve(driver.close?.()).catch((error) => process.stderr.write(`close: ${error?.detail ?? error?.message ?? error}\n`));
       let timer;
       const grace = new Promise((graceOver) => (timer = setTimeout(graceOver, closeGraceMs)));
       await Promise.race([Promise.allSettled([queue, ...atOnce]), grace]);

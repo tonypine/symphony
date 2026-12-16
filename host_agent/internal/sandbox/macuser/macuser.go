@@ -37,6 +37,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -57,6 +58,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
 	"github.com/tonypine/symphony/host_agent/internal/status"
+	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
 // Tools are the system's tools the driver runs, by absolute path.
@@ -198,6 +200,8 @@ type Driver struct {
 	// its login session when it takes the desktop and gives it back (desktop.Sessions.Processes):
 	// only for a desktop user the agent made, never an existing one (desktopuser.go).
 	DesktopProcesses func(ctx context.Context) ([]desktop.Process, error)
+	// Signal sends a process a signal; syscall.Kill when unset.
+	Signal func(pid int, signal syscall.Signal) error
 	// LoginWindowPreferences is loginwindow's preferences domain, whose autoLoginUser is the user
 	// macOS logs in at boot, and KcpasswordFile the password file that auto-login reads
 	// (desktopuser.go).
@@ -214,6 +218,13 @@ type Driver struct {
 	desktops map[string]*http.Server
 	// runnerEnds is how each ticket's last runner ended (RunnerEnd), until its next one starts.
 	runnerEnds map[string]sandbox.RunnerEnd
+	// uiSessions is each ticket's server of UI sessions, as long as its desktop socket (serveDesktop).
+	uiSessions map[string]*uisession.Server
+	// passesChanged tells the agent to report (RunStart.Ended, as the last start gave it); nil, the next
+	// heartbeat says it. unclosed are the passes ended for a gone runner that are not closed or not checked (unclosed.go).
+	passesChanged func()
+	unclosedMu    sync.Mutex
+	unclosed      *uisession.Unclosed
 	// runnerCleanups is closed once a ticket's runner that ended has had its user's processes
 	// stopped: the ticket's next StartRunner waits for it.
 	runnerCleanups map[string]chan struct{}
@@ -492,8 +503,9 @@ func (d *Driver) ownGroup(ctx context.Context, user account) (account, error) {
 // lookup is the user's ids, found false when there is no such user.
 func (d *Driver) lookup(ctx context.Context, name string) (account, bool, error) {
 	uid, err := d.run(ctx, d.Tools.ID, "-u", name)
-	var exit *exec.ExitError
-	if errors.As(err, &exit) {
+	// An id that failed any other way, as one ended by ctx, did not say the user is gone.
+	var failed *commandError
+	if errors.As(err, &failed) && strings.Contains(failed.stderr, "no such user") {
 		return account{}, false, nil
 	}
 	if err != nil {
@@ -793,6 +805,7 @@ func (d *Driver) stopDesktop(ticket string) {
 	if server := d.desktops[ticket]; server != nil {
 		server.Close()
 		delete(d.desktops, ticket)
+		delete(d.uiSessions, ticket)
 	}
 }
 
@@ -1088,7 +1101,8 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 				return append(argv, "-xctestrun", run), nil
 			},
 			Dir: cwd, Timeout: request.TimeoutDuration(),
-			Open: d.openDesktop(ticket, home),
+			Sweep: d.sessions().SweepForJob,
+			Open:  d.openDesktop(ticket, home),
 		}, nil
 	}
 }
@@ -1185,6 +1199,10 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		return fmt.Errorf("starting the runner: %w", err)
 	}
 	cleaned := d.startCleanup(ticket)
+	d.mu.Lock()
+	sessions := d.uiSessions[ticket]
+	d.passesChanged = start.Ended
+	d.mu.Unlock()
 	go func() {
 		err := command.Wait()
 		output.Close()
@@ -1211,6 +1229,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		if start.Ended != nil {
 			start.Ended()
 		}
+		d.unclosedPasses().End(sessions, sessions.Untold())
 	}()
 	return nil
 }
@@ -1275,13 +1294,13 @@ func (d *Driver) clearLeftovers(ctx context.Context, ticket string, user account
 }
 
 // stopUserProcesses kills every process of the ticket's sandbox user, and only that user's: what
-// its runner left, such as a QA pass's app server. pkill answers 1 when the user runs nothing. An
+// its runner left, such as a QA pass's app server. It fails while one still runs. An
 // Android mark no live session holds goes with them, as the emulator it marked does.
 func (d *Driver) stopUserProcesses(ctx context.Context, ticket string, user account) error {
 	if user.name != userName(ticket) || user.uid == "" || user.uid == "0" {
 		return fmt.Errorf("%q is not sandbox %s's user: its processes are never stopped", user.name, ticket)
 	}
-	if _, err := d.run(ctx, d.Tools.Pkill, "-KILL", "-U", user.uid); err != nil && exitCode(err) != 1 {
+	if err := d.killUserProcesses(ctx, user, ""); err != nil {
 		return err
 	}
 	d.androidMu.Lock()
@@ -1290,6 +1309,74 @@ func (d *Driver) stopUserProcesses(ctx context.Context, ticket string, user acco
 		_ = os.Remove(d.androidMark(ticket))
 	}
 	return nil
+}
+
+// killedWithin is how long a process has to be gone once it was sent KILL.
+var killedWithin = 5 * time.Second
+
+// killUserProcesses kills user's processes, those whose command starts with prefix alone when it is
+// not "", and checks they are gone: its error names each that still runs. One that started since is
+// another process (launchd starts a user's agents again) and is not waited for.
+func (d *Driver) killUserProcesses(ctx context.Context, user account, prefix string) error {
+	before, err := d.userProcesses(ctx, user, prefix)
+	if err != nil {
+		return err
+	}
+	argv := []string{"-KILL", "-U", user.uid}
+	if prefix != "" {
+		argv = append(argv, "-f", prefix)
+	}
+	// pkill answers 1 when nothing matched.
+	if _, err := d.run(ctx, d.Tools.Pkill, argv...); err != nil && exitCode(err) != 1 {
+		return err
+	}
+	deadline := time.Now().Add(killedWithin)
+	for len(before) > 0 {
+		running, err := d.userProcesses(ctx, user, prefix)
+		if err != nil {
+			return err
+		}
+		var still []string
+		for pid, command := range before {
+			if running[pid] == command {
+				still = append(still, "pid "+pid+" ("+command+")")
+			} else {
+				delete(before, pid)
+			}
+		}
+		if len(still) == 0 {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			sort.Strings(still)
+			return uisession.StillRunning{
+				Programs: slices.Collect(maps.Values(before)),
+				Detail:   fmt.Sprintf("%s of %s still running %s after SIGKILL", strings.Join(still, ", "), user.name, killedWithin),
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return nil
+}
+
+// userProcesses are user's live processes, pid to command, those whose command starts with prefix.
+// One that ended and waits for its parent (a zombie) runs nothing and is left out.
+func (d *Driver) userProcesses(ctx context.Context, user account, prefix string) (map[string]string, error) {
+	out, err := d.processList(ctx, user, "-ww", "pid=,stat=,command=")
+	if err != nil {
+		return nil, uisession.NotChecked{Why: err.Error()}
+	}
+	processes := map[string]string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || strings.HasPrefix(fields[1], "Z") {
+			continue
+		}
+		if command := strings.Join(fields[2:], " "); strings.HasPrefix(command, prefix) {
+			processes[fields[0]] = command
+		}
+	}
+	return processes, nil
 }
 
 // readFrom is the file's text from offset on, its last 64 KB at most; "" when it cannot be read.
@@ -1387,6 +1474,9 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 	if connection, err := d.dialControl(ctx, ticket); err == nil {
 		_ = write(connection, sandbox.ControlMessage{Type: sandbox.ControlCancel})
 	}
+	d.mu.Lock()
+	sessions := d.uiSessions[ticket]
+	d.mu.Unlock()
 	d.stopDesktop(ticket)
 	if port := d.proxyPort(ticket); port > 0 {
 		d.Proxy.CloseListener("127.0.0.1:" + strconv.Itoa(port))
@@ -1400,6 +1490,9 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 		if _, err := d.run(ctx, d.Tools.Pkill, "-KILL", "-U", user.uid); err != nil && exitCode(err) != 1 {
 			return err
 		}
+		// Its sessions' connections went with it. The runner's own end does the same, for one this agent
+		// started; an agent started since ends them here.
+		go d.unclosedPasses().End(sessions, sessions.Untold())
 		if err := d.deleteUser(ctx, user.name); err != nil {
 			return err
 		}
@@ -1471,6 +1564,27 @@ func exitCode(err error) int {
 		return exit.ExitCode()
 	}
 	return -1
+}
+
+// processList is ps's list of user's processes, in columns. ps refuses a uid that no account has: a user that
+// is gone runs nothing, as its processes are ended before it is deleted.
+func (d *Driver) processList(ctx context.Context, user account, flags, columns string) ([]byte, error) {
+	out, err := d.run(ctx, d.Tools.Ps, flags, "-U", user.uid, "-o", columns)
+	if err == nil || saysNothingRuns(err) {
+		return out, nil
+	}
+	_, found, lookupErr := d.lookup(ctx, user.name)
+	if lookupErr == nil && !found {
+		return nil, nil
+	}
+	return nil, fmt.Errorf("listing the processes of %s: %w", user.name, errors.Join(err, lookupErr))
+}
+
+// saysNothingRuns: ps answered 1 and nothing more, as it does for a user without processes. It answers 1 for a
+// call it refuses too, saying why: then no one looked.
+func saysNothingRuns(err error) bool {
+	var failed *commandError
+	return exitCode(err) == 1 && errors.As(err, &failed) && failed.stderr == ""
 }
 
 // run runs tool with args and answers its standard output. The error names the tool only: a

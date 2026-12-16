@@ -418,6 +418,13 @@ type capabilityOffering interface {
 	Capabilities() map[string]string
 }
 
+// passEnding is a sandbox driver that ends the QA passes of a runner that is gone and says which are not
+// closed.
+type passEnding interface {
+	UnclosedPasses() []manifest.UnclosedPass
+	UnclosedPassesReported()
+}
+
 // operatorReachable is a sandbox driver whose host a person reaches over SSH.
 type operatorReachable interface {
 	OperatorAccess() manifest.OperatorAccess
@@ -451,6 +458,9 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 			access := reachable.OperatorAccess()
 			report.OperatorAccess = &access
 		}
+		if ending, ok := a.Sandboxes.(passEnding); ok {
+			report.UnclosedPasses = ending.UnclosedPasses()
+		}
 		a.reportImages(ctx, report.Capacity)
 	}
 	report.AgentVersion = a.Version
@@ -464,6 +474,9 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	a.reportTaken()
 	if a.runs != nil {
 		a.runs.SetupStepsReported()
+	}
+	if ending, ok := a.Sandboxes.(passEnding); ok {
+		ending.UnclosedPassesReported()
 	}
 	if a.keepsClaudeCode() {
 		a.claudeCode.Want(answer.ClaudeCode)

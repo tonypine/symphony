@@ -17,6 +17,11 @@ defmodule SymphonyElixir.MixProject do
           "lib/symphony_elixir/prompt_builder.ex" => ["test/symphony_elixir/groomed_prompts_test.exs"],
           # The stepped QA pass (walk/1, HostAgent) runs in the walk's tests, which reach it without naming it.
           "lib/symphony_elixir/runner/qa_steps.ex" => ["test/symphony_elixir/runner/walk_test.exs"],
+          # The blocks of a pass's faults are read through its end, which names them by their cause.
+          "lib/symphony_elixir/remote_runs/host_faults.ex" => [
+            "test/symphony_elixir/remote_runs/qa_pass_test.exs",
+            "test/symphony_elixir/remote_runs/qa_pass_verdicts_test.exs"
+          ],
           # GitHub's report on a waiting run is decided from the watcher's ingest, which its tests drive.
           "lib/symphony_elixir/remote_runs/finished_run.ex" => ["test/symphony_elixir/pr_watch/ingest_test.exs"],
           # The code step's hold on failed tests runs in the run_tests tool's own tests.

@@ -2505,14 +2505,29 @@ whether an app started, and the faults: what the host could not give a product, 
 (`build`, the change's own code did not build: a `prepare` step or an `app.builds` entry exited
 non-zero, with the `command`, its `exit_status` and the end of its `output`; `app`, its app built
 but did not start, with its log; `secret`, the run holds no value for
-secrets its app names, listed; `grant`, naming it; `adapter`, `services`, `host`), every kind a
-product met. The evidence is found by the path the tool answered and by its artifact id, never by
+secrets its app names, listed; `grant`, naming it; `adapter`, `services`, `host`; `not_closed`, an app the pass started still runs), every kind a
+product met. A pass MUST close its apps and ask its host whether what they left is gone before its
+result is sent, however it ended (its result, a stop in the middle of a tool call, a crash), its base's apps
+with it, and MUST say one of three things, as they are then: closed and checked; still running, naming the app, a fault
+beside the verdict, which it does not change; or not checked, with why (a host agent that restarted or is older, a
+desktop account that is a person's, an Android device that does not answer, a look that ran out of time, a process whose
+environment the system hides and that nothing tells is another's, named), a note on the ticket that is no fault and no block's cause. It MUST NOT
+say an app is closed when no one looked. An app still running MUST keep the host's desktop from the next pass and from a desktop
+job until it is gone, one that starts again under another pid each time it is ended included; meanwhile the host MUST NOT
+offer its desktop to placement. A launchd job of the desktop user that was not loaded when the pass took the desktop MUST be
+unloaded at its end, and no other: one that was loaded then, or whose take is not known, is left wherever it is from. What an adapter started MUST be found by a mark of its session in its environment, never by its name; an
+app in an emulator, which stays, is ended and asked for on its device. A pass whose runner is gone before it asked (a
+cancelled run, a runner that crashed) MUST be ended and checked the same way by its host, of either kind, which reports what
+still runs, was not checked or is gone since (`unclosed_passes`), by the pass's name after its agent started again too: Symphony
+notes each on the ticket of the pass's run, says gone only when the host does, and the host's `status` reads `Desktop held: …`
+while something holds its desktop. The host MUST
+look for what is left when its agent starts and whenever a pass or a desktop job takes the desktop. The evidence is found by the path the tool answered and by its artifact id, never by
 a file name alone. Symphony applies it: pass, fail, blocked and inconclusive move the ticket; a run that ended without a verdict is a block naming why. A
 `build` fault MUST fail the pass to `Rework` with the build's command, status and output, whatever verdict the agent recorded (a `fail` keeps its own
 findings beside the build's), and MUST NOT become a fix ticket. A block
 the agent gave no cause of takes the run's fault as its cause, for the self-heal lane: an app that built but did not start files a `dev_server` fix ticket in
 the project's repository, with its log, and holds the ticket on it; an adapter, service or host
-fault files a `qa_environment` fix ticket in Symphony; a missing grant or secret takes the access
+fault, or an app still running on the host (`not_closed`), files a `qa_environment` fix ticket in Symphony; a missing grant or secret takes the access
 hold at once, its pause line naming the grant or the secrets, and files nothing. A block the agent
 gave without a cause keeps its own words beside the fault's. A run
 whose agent turn a provider's usage limit ended, or whose agent could not reach or sign in to the
@@ -5467,7 +5482,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `infrastructure.host_silent` (`host_id`, `last_reported_at`), recorded once (the host's
   `silent_at`); at the first report after that, `infrastructure.host_heard_again` (`host_id`,
   `silent_at`), which clears it; and at a report whose host VM state differs from the last one,
-  `infrastructure.host_vm_state_changed` (`machine_id`, `state`, `previous_state`).
+  `infrastructure.host_vm_state_changed` (`machine_id`, `state`, `previous_state`). A report that says
+  something else than the last one of what holds the host's desktop records
+  `infrastructure.host_desktop_changed` (`host_id`, and `held_by` while something does).
 - A person's SSH session on a macOS host VM (`symphony host ssh`) is recorded on the infrastructure
   stream before it opens, `infrastructure.operator_session_started` (`host_id`, `session_id`,
   `person`, `command`, which is `interactive` for a shell), and once it ends,
