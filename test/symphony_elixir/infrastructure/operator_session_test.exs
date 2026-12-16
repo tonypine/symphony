@@ -25,8 +25,15 @@ defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
   end
 
   defp host_vm!(machine, platform \\ "macos") do
-    {:ok, enrolled} = Infrastructure.enrol_host_vm(machine.id, platform: platform)
+    {:ok, enrolled} = Infrastructure.enrol_host_vm(machine.id, platform: platform, making: "create")
     enrolled
+  end
+
+  # A person's recreate, confirmed as shown.
+  defp recreate!(context) do
+    %{digest: shown} = Infrastructure.recreate_erasure(host!(context))
+    {:ok, host} = Infrastructure.recover_host_vm(context.host_vm.id, :recreate, "director", [], shown)
+    host
   end
 
   # What the VM's agent does first: it trades the script's token for its credential.
@@ -133,7 +140,7 @@ defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
     end
 
     report_machine!(context.machine)
-    {:ok, _host} = Infrastructure.recover_host_vm(context.host_vm.id, :recreate, "director", [], true)
+    recreate!(context)
     assert refusal("symphony-host") == "symphony-host (tony-mac) is being recreated: try again once it reports."
   end
 
@@ -206,8 +213,9 @@ defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
     report = &report_started!(context.host_vm, &1, &2, credential)
     report.(old_access, seconds_from_now(-600))
 
-    {:ok, _host} = Infrastructure.recover_host_vm(context.host_vm.id, :recreate, "director", [], true)
-    %{user_data: script} = host_vm!(context.machine)
+    %{recovery: %{"id" => step_id}} = recreate!(context)
+    asked = [platform: "macos", making: "recreate", step_id: step_id]
+    {:ok, %{user_data: script}} = Infrastructure.enrol_host_vm(context.machine.id, asked)
     report_machine!(context.machine, %{"last_command" => %{"type" => "vm.recreate", "ok" => false, "error" => "removing the host VM: busy"}})
     # Still the agent from before, or one that does not say when it started.
     for started_at <- [seconds_from_now(-600), "soon", nil] do

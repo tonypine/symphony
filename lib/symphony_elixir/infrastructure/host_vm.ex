@@ -234,18 +234,18 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   """
   @spec decide(map(), map(), DateTime.t()) :: decision()
   def decide(machine, host, %DateTime{} = now) do
-    recovery = Map.get(host, :recovery)
-
     cond do
       not reporting?(machine, now) or foreign(machine, host) != nil -> :none
       applying_settings?(machine) -> :none
       not silent?(host, now) -> :none
-      recovery == nil -> :restart
-      is_map_key(recovery, "kept") -> :none
-      recovery["step"] == "restart" and seconds_since(recovery["at"], now) >= @boot_seconds -> :recreate
-      true -> :none
+      true -> next_step(Map.get(host, :recovery), now)
     end
   end
+
+  defp next_step(nil, _now), do: :restart
+  defp next_step(%{"kept" => _why}, _now), do: :none
+  defp next_step(%{"step" => "restart", "at" => at}, now), do: if(seconds_since(at, now) >= @boot_seconds, do: :recreate, else: :none)
+  defp next_step(_recreate, _now), do: :none
 
   # The machine stops the VM to apply settings: its silence then is no reason to recover it.
   defp applying_settings?(machine), do: sent_unsettled?(Map.get(machine, :vm_settings_change))
@@ -725,7 +725,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   defp record_step(host, step, by, reason, now, events \\ [], confirmed \\ nil) do
-    recovery = %{"id" => Entity.new_id("vms", now), "step" => Atom.to_string(step), "at" => DateTime.to_iso8601(now), "by" => by, "reason" => reason}
+    recovery = %{"step" => Atom.to_string(step), "at" => DateTime.to_iso8601(now), "by" => by, "reason" => reason}
+    recovery = Map.put(recovery, "id", Entity.new_id("vms", now))
     recovery = if confirmed, do: Map.put(recovery, "confirmed", confirmed), else: recovery
     {:ok, host} = Store.update(Host, host.id, %{recovery: recovery}, now)
     payload = %{host_id: host.id, machine_id: host.machine_id, step: recovery["step"], by: by, reason: reason}
@@ -793,7 +794,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   @spec read_command(term()) :: command() | nil
   def read_command(%{} = host_vm) do
     case Map.get(host_vm, "last_command", Map.get(host_vm, :last_command)) do
-      %{} = command -> command(field(command, :type), field(command, :ok), field(command, :error), field(command, :step_id))
+      %{} = said -> command(field(said, :type), field(said, :ok), field(said, :error), field(said, :step_id))
       _none -> nil
     end
   end

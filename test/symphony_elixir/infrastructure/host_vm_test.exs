@@ -641,7 +641,10 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
     end
 
     test "takes the place of a host VM that never ran, and never of one that did" do
-      for {made, taken?} <- [{&Infrastructure.enrol_host_vm(&1.id, making: "create"), true}, {&{:ok, %{host: host_vm!(&1)}}, false}] do
+      never_ran = &Infrastructure.enrol_host_vm(&1.id, making: "create")
+      ran = &{:ok, %{host: host_vm!(&1)}}
+
+      for {made, taken?} <- [{never_ran, true}, {ran, false}] do
         old = machine!()
         host = host_vm!(old)
         new = machine!()
@@ -740,7 +743,9 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert HostVm.read_command(%{"last_command" => %{"type" => "vm.recreate", "ok" => false, "error" => "offline"}}) ==
                %{type: "vm.recreate", ok: false, error: "offline", step_id: nil}
 
-      assert HostVm.read_command(%{last_command: %{type: "vm.restart", ok: true, error: " "}}) == %{type: "vm.restart", ok: true, error: nil, step_id: nil}
+      assert HostVm.read_command(%{last_command: %{type: "vm.restart", ok: true, error: " "}}) ==
+               %{type: "vm.restart", ok: true, error: nil, step_id: nil}
+
       assert HostVm.read_command(%{"last_command" => %{"type" => "run.start", "ok" => false}}) == nil
       assert HostVm.read_command(%{"last_command" => %{"type" => "vm.restart", "ok" => "no"}}) == nil
       assert HostVm.read_command(%{"last_command" => "failed"}) == nil

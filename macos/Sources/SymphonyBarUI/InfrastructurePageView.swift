@@ -383,6 +383,7 @@ struct InfrastructureHostLine: View {
                                 .directorButton(.destructiveFilled)
                             // Return never erases.
                             Button("Cancel", role: .cancel) {}
+                                .directorButton(.quiet)
                                 .keyboardShortcut(.defaultAction)
                         } message: {
                             Text(erasure.message)

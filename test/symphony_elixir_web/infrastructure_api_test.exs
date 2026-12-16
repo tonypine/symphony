@@ -225,7 +225,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       enrolled = %{enrolled_at: DateTime.to_iso8601(DateTime.utc_now())}
       enrol = fn -> with {:ok, host} <- Store.update(Host, host.id, enrolled, DateTime.utc_now()), do: {:ok, host, []} end
       {:ok, _host, []} = Store.write(enrol)
-      # Its agent enrolled and has not said what lives on it: refused with what the person has to confirm, as the hosts say.
+      # Its agent enrolled and has not said what lives on it: refused with what the hosts say, to confirm.
       refused = "/hosts/#{host.id}/recreate" |> control(%{}) |> json_response(409)
       assert %{"error" => %{"code" => "recreate_erases", "message" => message}} = refused
       [shown] = for %{"recreate" => erases} when erases != nil <- json_response(get(build_conn(), "/api/v1/infrastructure/hosts"), 200)["hosts"], do: erases

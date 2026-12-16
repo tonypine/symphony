@@ -427,6 +427,10 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       post_json("/agent/report", contract("machine_report.json"), credential) |> json_response(200)
 
       %{"agent_credential" => vm} = post_json("/agent/enrol", %{token: token, name: "symphony-host", agent_version: "0.3.0"}) |> json_response(200)
+      # A VM whose agent has run is erased only for the recreate Symphony asks for now.
+      late = %{platform: "macos", making: "recreate", step_id: "vms_old"}
+      kept = post_json("/agent/host_vm/enrolment", late, credential) |> json_response(409)
+      assert %{"code" => "keep_host_vm", "message" => "The host VM is kept: Symphony no longer asks" <> _rest} = kept["error"]
       access = %{provisioned: true, authorized_key: public_key, host_key: "ssh-ed25519 AAAAhost"}
       report = %{status: "live", services: %{}, machine: %{}, agent_version: "0.3.0", agent_arch: "darwin-arm64"}
 

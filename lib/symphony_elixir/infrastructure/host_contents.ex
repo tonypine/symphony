@@ -24,7 +24,13 @@ defmodule SymphonyElixir.Infrastructure.HostContents do
   @known_for_seconds 15 * 60
 
   @typedoc "What a recreate erases: the words a person reads, and the digest that confirms them."
-  @type erasure :: %{holds: String.t(), title: String.t(), message: String.t(), digest: String.t(), cause: String.t() | nil}
+  @type erasure :: %{
+          holds: String.t(),
+          title: String.t(),
+          message: String.t(),
+          digest: String.t(),
+          cause: String.t() | nil
+        }
 
   @typedoc """
   What is known of a host VM beside its record: its machine's id and name, whether it is `new?` (no agent ever ran
