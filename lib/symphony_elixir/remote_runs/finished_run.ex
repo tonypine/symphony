@@ -477,12 +477,14 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   defp decided?(events, run_id), do: newest(events, "run.decided", run_id) != nil
 
-  # What comes after a waiting run was decided without it: a person or the Conductor moved, restarted
-  # or cancelled its ticket since the run was sent, or, since it waits, the ticket entered a phase
-  # (whoever moved it, a rule included) or a person started its next run. The run then holds the
-  # ticket no longer, and no bound parks it. A run whose end is not decided yet is never taken over:
-  # a move it ended under is what its decision reads. A decision that moved the ticket and waits on
-  # Linear for the rest records that wait after the move, so it stands.
+  # What comes after a waiting run was decided without it. Since it waits: the ticket entered a phase
+  # (whoever moved it, a rule included), or a person moved, restarted or cancelled it or started its
+  # next run. While it still worked: a person or the Conductor moved the ticket out of the phase the
+  # run was sent for (a move into that phase is the one that sent it, recorded late). The run then
+  # holds the ticket no longer, and no bound parks it. An Unblock that moves nothing decides nothing.
+  # A run whose end is not decided yet is never taken over: a move it ended under is what its decision
+  # reads. A decision that moved the ticket and waits on Linear for the rest records that wait after
+  # the move, so it stands.
   defp taken_over?(events, run_id) do
     case newest(events, "run.awaiting", run_id) do
       nil ->
@@ -490,11 +492,14 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
       waiting ->
         sent = newest(events, "run.dispatched", run_id) || newest(events, "run.finished", run_id)
-        Enum.any?(events, &((moved_by_hand?(&1) and &1.seq > sent.seq) or (&1.type in @starts and &1.seq > waiting.seq)))
+        Enum.any?(events, &(takes_over_wait?(&1, waiting) or moved_under?(&1, sent)))
     end
   end
 
-  defp moved_by_hand?(%{type: "person.action", payload: payload}), do: field(payload, :action) in ~w(move restart unblock)
+  defp takes_over_wait?(event, waiting), do: event.seq > waiting.seq and (event.type in @starts or moved_by_hand?(event))
+  defp moved_under?(event, sent), do: event.seq > sent.seq and moved_by_hand?(event) and field(event.payload, :to) != sent.phase
+
+  defp moved_by_hand?(%{type: "person.action", payload: payload}), do: field(payload, :action) in ~w(move restart)
   defp moved_by_hand?(%{type: type}), do: type in @moves
 
   defp newest(events, type, run_id), do: events |> Enum.filter(&(&1.type == type and field(&1.payload, :run_id) == run_id)) |> List.last()

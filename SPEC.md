@@ -1076,7 +1076,7 @@ On a host a pass works in the ticket's own clone, which keeps `qa-evidence/` aft
 Symphony's, never the ticket's work: every run MUST have the clone's git ignore it before its first
 step, so no commit or push takes it and no fact of the run's end counts it, and a pass
 of any kind MUST start with it cleared of all but the files the repository tracks there, so nothing of
-an earlier pass is its evidence.
+an earlier pass is its evidence; only a pass that resumes a lost runner's agent session keeps it.
 
 A QA pass keeps its files and records what it found. Before its worktree is removed, every regular
 file it wrote under `qa-evidence/` is copied into the artifact store (`screenshot` for PNG and JPEG,
@@ -5416,7 +5416,7 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   The status reads "Working on a host" or "Waiting on GitHub". A wait only the ticket's next run
   ends (`ends_on` `next_run`: CI passed or failed on the head, the pull request closed, review
   comments to answer) holds nothing: the ticket's phase dispatches that run. A move, restart or
-  cancel of the ticket by a person or the Conductor, while the run works or after, and any phase the
+  cancel of the ticket by a person or the Conductor, out of the run's phase while it works or any since, and any phase the
   ticket enters or run a person starts while the run's end waits, MUST end that wait: it neither holds
   the ticket nor parks it in the phase it moved to.
 - A host VM that is recreated ends every run whose spec named it with a `run.finished` of outcome

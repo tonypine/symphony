@@ -403,7 +403,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
       test "of a run whose ticket a person moved to #{state} while it worked never starts to hold it" do
         run_id = "run-moved-under"
         sent = %{run_id: run_id, host_id: "hst_1", kind: "implementation"}
-        {:ok, _event} = TicketEvents.record("default", "issue-progress", "run.dispatched", sent, run_id: run_id)
+        {:ok, _event} = TicketEvents.record("default", "issue-progress", "run.dispatched", sent, run_id: run_id, phase: "In Progress")
         record_event!(unquote(type), unquote(Macro.escape(payload)), %{kind: :person, name: "Director"})
 
         # Its end is still decided, as the run worked to its end.
@@ -413,6 +413,24 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
         assert HostRunHold.reason("issue-progress") == nil
         refute_receive {:memory_tracker_comment, "issue-progress", _note}, 600
       end
+    end
+
+    test "goes on through an Unblock in its phase and the move that sent the run, recorded late: its handoff is made once GitHub reports" do
+      run_id = "run-unblocked"
+      sent = %{run_id: run_id, host_id: "hst_1", kind: "implementation"}
+      {:ok, _event} = TicketEvents.record("default", "issue-progress", "run.dispatched", sent, run_id: run_id, phase: "In Progress")
+      director = %{kind: :person, name: "Director"}
+      record_event!("person.action", %{action: "restart", from: "Rework", to: "In Progress"}, director)
+      record_event!("person.action", %{action: "unblock", from: "In Progress", to: "In Progress"}, director)
+
+      pr_head("sha-old")
+      assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new", handoff: "sha-new", run_id: run_id) == :awaiting
+      record_event!("person.action", %{action: "unblock", from: "In Progress", to: "In Progress"}, director)
+      assert {_reason, :host_run_awaiting} = HostRunHold.reason("issue-progress")
+
+      pr_head("sha-new")
+      assert FinishedRun.redecide_reported(%{head: "sha-new", pr_urls: []}, github: ProgressGitHub) == :ok
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
     end
 
     test "ends when the ticket enters a phase by a rule, or a person starts its next run on this Mac" do

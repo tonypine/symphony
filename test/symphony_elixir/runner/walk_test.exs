@@ -966,6 +966,12 @@ defmodule SymphonyElixir.Runner.WalkTest do
     File.mkdir_p!(Path.dirname(evidence))
     File.write!(evidence, "a picture")
 
+    # A pass that goes on with a lost runner's session keeps what that session wrote.
+    resume = %{"entry_step" => "code", "answers" => [], "awaiting" => [], "session_id" => "session-1"}
+    resumed = fn "code", _prompt, session, _turn_options -> record_step(session, "code", %{outcome: "passed"}) end
+    assert run_walk(%{context | spec: Map.put(spec, "resume", resume)}, resumed) == {:done, :handed_off}
+    assert File.exists?(evidence)
+
     assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
     assert_received {:ui_sessions, ui_sessions}
     monitor = Process.monitor(ui_sessions)

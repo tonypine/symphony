@@ -127,6 +127,8 @@ defmodule SymphonyElixir.Runner.Walk do
     supervise(task, @prepare_step, context)
   end
 
+  # A pass that resumes a lost runner's agent session goes on with the files that session wrote.
+  defp clear_evidence(%{spec: %{"resume" => %{}}}), do: :ok
   defp clear_evidence(%{kind: "qa", workspace: workspace}), do: WorkspaceFacts.clear_evidence(workspace)
   defp clear_evidence(_context), do: :ok
 
