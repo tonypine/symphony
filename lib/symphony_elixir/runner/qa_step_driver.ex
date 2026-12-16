@@ -56,6 +56,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   alias SymphonyElixir.Png
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Product.Catalog
+  alias SymphonyElixir.Runner.SecretRedaction
   alias SymphonyElixir.Runner.UiSessions
   alias SymphonyElixir.Runner.UiTools
 
@@ -479,7 +480,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     reasons = Enum.sort_by(by_reason, fn {reason, names} -> {-length(names), reason} end)
     {shown, rest} = Enum.split(reasons, @undrawn_reasons_shown)
 
-    lines = for {reason, names} <- shown, do: "#{length(names)} (#{named_first(names)}): #{String.slice(to_string(reason), 0, @undrawn_reason_max)}"
+    lines = for {reason, names} <- shown, do: "#{length(names)} (#{named_first(names)}): #{reason |> to_string() |> SecretRedaction.first_characters(@undrawn_reason_max)}"
     left_out = for _some <- Enum.take(rest, 1), do: "#{rest |> Enum.map(&length(elem(&1, 1))) |> Enum.sum()} for #{length(rest)} other reasons"
     Enum.join(lines ++ left_out ++ ["#{length(undrawn)} of #{asked} entries were not drawn"], "\n")
   end

@@ -56,9 +56,14 @@ const (
 	RunnerEndBytes = 4000
 )
 
+// shortestSecret is the least a value is looked for by: a shorter word is in any text (the runner's
+// SymphonyElixir.Runner.SecretRedaction looks for the same).
+const shortestSecret = 6
+
 // OutputTail is the end of output, a runner's: its last RunnerEndLines lines, RunnerEndBytes at
 // most (whole lines when they fit), with each value of secrets (the variables the runner got)
-// replaced by its name, so no token leaves the host with it.
+// replaced by its name, so no token leaves the host with it: as it is, without the blanks around it, and line
+// by line when it has several.
 func OutputTail(output string, secrets map[string]string) string {
 	names := make([]string, 0, len(secrets))
 	for name := range secrets {
@@ -66,8 +71,11 @@ func OutputTail(output string, secrets map[string]string) string {
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		if value := secrets[name]; len(value) >= 8 {
-			output = strings.ReplaceAll(output, value, "["+name+"]")
+		value := strings.TrimSpace(secrets[name])
+		for _, part := range append([]string{value}, strings.Split(value, "\n")...) {
+			if part = strings.TrimSpace(part); len(part) >= shortestSecret {
+				output = strings.ReplaceAll(output, part, "["+name+"]")
+			}
 		}
 	}
 	lines := strings.Split(strings.TrimRight(output, "\n"), "\n")

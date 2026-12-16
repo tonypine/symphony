@@ -131,6 +131,16 @@ final class StepAnswerTests: XCTestCase {
         XCTAssertTrue(step.canUnfold)
     }
 
+    /// A QA step that passed may say why at length: its row is cut, and the whole unfolds, cause and all.
+    func testAPassedStepsLongReasonUnfoldsWhole() throws {
+        let payload = #"{"step_id":"walk_2","title":"Walk step 2","outcome":"passed","reason":"The app failed before this step: /a/long/pa…","reason_detail":"The app failed before this step: /a/long/path: it quit"}"#
+        let page = #"{"timeline":[{"kind":"run","run_id":"r-1","run_kind":"qa","status":"ended","events":[{"id":"e1","at":"2026-10-08T09:01:00Z","type":"step.completed","run_id":"r-1","payload":\#(payload),"artifacts":[],"children":[]}]}]}"#
+        let step = try XCTUnwrap(RunGroupModel.groups(try XCTUnwrap(TicketEventsPayload.decode(Data(page.utf8))), reference: reference).first?.steps.first)
+        XCTAssertEqual(step.state, .done)
+        XCTAssertEqual(step.reasonOutput, "The app failed before this step: /a/long/path: it quit")
+        XCTAssertTrue(step.canUnfold)
+    }
+
     // MARK: - On the step
 
     func testAStepThatCarriesAnAnswerCanUnfold() throws {

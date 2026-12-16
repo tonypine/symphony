@@ -52,6 +52,7 @@ defmodule SymphonyElixir.TestRunner do
   alias SymphonyElixir.ProjectFiles
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.Runner.SecretRedaction
   alias SymphonyElixir.TestRunner.{Adapter, ExitStatus, ExUnit, GoTest, Gradle, Jest}
   alias SymphonyElixir.TestRunner.{PythonUnittest, SwiftPackage, Vitest}
   alias SymphonyElixir.Workspace
@@ -781,7 +782,7 @@ defmodule SymphonyElixir.TestRunner do
   """
   @spec coverage_gap_lines(outcome(), pos_integer()) :: [String.t()]
   def coverage_gap_lines(%{errors: errors}, limit) do
-    errors |> Enum.filter(&Map.get(&1, :coverage_gap, false)) |> Enum.flat_map(& &1.lines) |> Enum.take(-limit) |> Enum.map(&String.slice(&1, 0, @name_max))
+    errors |> Enum.filter(&Map.get(&1, :coverage_gap, false)) |> Enum.flat_map(& &1.lines) |> Enum.take(-limit) |> Enum.map(&SecretRedaction.first_characters(&1, @name_max))
   end
 
   # What a command that ended with `results` says, before what is particular to how it ended.

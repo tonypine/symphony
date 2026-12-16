@@ -8,7 +8,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Report, SteppedQa, TicketContext}
   alias SymphonyElixir.Runner.{Answers, ControlSocket, QaEvidence, ReportBuffer, RunApiClient}
-  alias SymphonyElixir.Runner.{Runtimes, Steers, UiSessions, Walk}
+  alias SymphonyElixir.Runner.{Runtimes, SecretRedaction, Steers, UiSessions, Walk}
   alias SymphonyElixir.TestSupport.ReviewTrace
   alias SymphonyElixir.TicketEvents.{Event, VerdictFacts}
   alias SymphonyElixir.UiDriver.FakeAdapter
@@ -1153,7 +1153,13 @@ defmodule SymphonyElixir.Runner.WalkTest do
       unique = System.unique_integer([:positive])
       [token, flag] = names = ["WALK_TOKEN_#{unique}", "WALK_FLAG_#{unique}"]
       System.put_env(%{token => "tok-123456", flag => "true"})
-      on_exit(fn -> Enum.each(names, &System.delete_env/1) end)
+      SecretRedaction.hold(["tok-123456"])
+
+      on_exit(fn ->
+        SecretRedaction.hold([])
+        Enum.each(names, &System.delete_env/1)
+      end)
+
       spec = put_in(qa_spec(context, []), ["manifest", "toolchain", "secrets"], names)
       folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
       {:ok, {_name, trace}} = :zip.create(~c"trace.zip", [{~c"trace.txt", "token=tok-123456"}], [:memory, uncompress: :all])
@@ -2228,6 +2234,12 @@ defmodule SymphonyElixir.Runner.WalkTest do
     end
 
     test "a test command is refused and recorded, also from a script; any other call and run_tests reach the real program", context do
+      # A command too long to keep whole, cut where it holds a secret.
+      on_exit(fn -> SecretRedaction.hold([]) end)
+      SecretRedaction.hold(["Zq7Xv9Kw3Rt5"])
+      kept = String.duplicate("x", 1_983)
+      long = kept <> "Zq7Xv9Kw3Rt5"
+
       # What Claude Code does for the agent's Bash tool: its env file, then the command.
       executable!(Path.join(context.bin, "claude"), """
       #!/bin/sh
@@ -2238,6 +2250,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       }
       say '{"type":"system","subtype":"init","session_id":"s-1","cwd":"/tmp","tools":[],"mcp_servers":[],"model":"m","permissionMode":"default","apiKeySource":"env"}'
       agent_runs "suite test 'a b'"
+      agent_runs "suite test #{long}"
       agent_runs "suite build"
       agent_runs "printf 'suite test inner' >check.sh; bash check.sh; rm check.sh"
       say '{"type":"result","subtype":"success","duration_ms":5,"duration_api_ms":4,"is_error":false,"num_turns":1,"result":"Done.","session_id":"s-1","total_cost_usd":0,"usage":{"input_tokens":1,"output_tokens":1,"cache_creation_input_tokens":0,"cache_read_input_tokens":0}}'
@@ -2263,10 +2276,10 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert File.read!(Path.join(context.root, "suite-ran")) == "build\ntest README.md\n"
 
       journal = ReportBuffer.journal(context.names.buffer)
-      assert refused_commands(journal) == ["suite test 'a b'", "suite test inner"]
+      assert refused_commands(journal) == ["suite test 'a b'", "suite test " <> kept, "suite test inner"]
       # Each is told as the agent's command ended, before the tests it then ran with the tool.
       types = for %{"type" => type, "payload" => payload} <- journal, type in ["agent.event", "tests.ran"], payload["kind"] != "session", do: type
-      assert types == ["agent.event", "agent.event", "tests.ran"]
+      assert types == ["agent.event", "agent.event", "agent.event", "tests.ran"]
       # Symphony takes the report as it stands.
       reports = for %{"type" => "agent.event"} = report <- journal, do: report
       assert {:ok, _checked} = Report.validate("run-1", reports)

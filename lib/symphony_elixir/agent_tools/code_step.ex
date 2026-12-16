@@ -20,7 +20,7 @@ defmodule SymphonyElixir.AgentTools.CodeStep do
 
   alias SymphonyElixir.AgentTools.TicketRepo
   alias SymphonyElixir.{Config, TicketEvents, WorkspaceHead}
-  alias SymphonyElixir.Runner.ReportBuffer
+  alias SymphonyElixir.Runner.{ReportBuffer, SecretRedaction}
 
   @code_step "code"
 
@@ -102,7 +102,7 @@ defmodule SymphonyElixir.AgentTools.CodeStep do
     errors
     |> Enum.flat_map(&["#{&1.runner}: #{&1.reason}" | Enum.take(&1.lines, -max(kept - 1, 0))])
     |> Enum.take(@command_error_lines)
-    |> Enum.map(&String.slice(&1, 0, @command_error_line_max))
+    |> Enum.map(&SecretRedaction.first_characters(&1, @command_error_line_max))
   end
 
   @doc """

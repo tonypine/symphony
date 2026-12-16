@@ -231,7 +231,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
     app_options =
       [workspace: workspace, log_directory: QaEvidence.log_folder(evidence_directory), secrets: Keyword.get(options, :secrets, fn _name -> nil end), toolchain: Keyword.get(options, :toolchain)] ++
-        Keyword.get(options, :app_options, []) ++ [secret_values: secret_values(options)]
+        Keyword.get(options, :app_options, [])
 
     %__MODULE__{
       manifest: Keyword.fetch!(options, :manifest),
@@ -249,14 +249,6 @@ defmodule SymphonyElixir.Runner.UiTools do
       window_wait_ms: Keyword.get(options, :window_wait_ms, @window_wait_ms),
       redraw_wait_ms: Keyword.get(options, :redraw_wait_ms, @redraw_wait_ms)
     }
-  end
-
-  # The values of every secret the manifest names, a product's or a check's.
-  defp secret_values(options) do
-    manifest = Keyword.fetch!(options, :manifest)
-    of_apps = for %{app: %{secrets: secrets}} <- manifest.products, name <- secrets, do: name
-    of_checks = manifest.toolchains |> Enum.map(& &1.raw) |> RepoManifest.secret_names()
-    SecretRedaction.values(Enum.uniq(of_apps ++ of_checks), Keyword.get(options, :secrets, fn _name -> nil end))
   end
 
   @doc """
@@ -363,14 +355,14 @@ defmodule SymphonyElixir.Runner.UiTools do
   defp reported(key, value) when key in [:command, :output] and is_binary(value) do
     cond do
       String.trim(value) == "" -> []
-      key == :command -> [{key, String.slice(value, 0, @fault_text_caps.command)}]
+      key == :command -> [{key, SecretRedaction.first_characters(value, @fault_text_caps.command)}]
       true -> [{key, capped(value, @fault_text_caps.output)}]
     end
   end
 
   defp reported(key, value), do: [{key, value}]
 
-  defp capped(text, cap), do: if(String.length(text) > cap, do: String.slice(text, -cap, cap), else: text)
+  defp capped(text, cap), do: if(String.length(text) > cap, do: SecretRedaction.last_characters(text, cap), else: text)
 
   @doc "The evidence the pass gathered since the last take, oldest first, and the state without it."
   @spec take_evidence(t()) :: {[evidence()], t()}
@@ -1778,28 +1770,7 @@ defmodule SymphonyElixir.Runner.UiTools do
     end
   end
 
-  # Every file the pass keeps passes here, so no secret the run was given goes to the ticket in one.
-  defp keep(state, evidence), do: %{state | evidence: [without_secrets(evidence, Keyword.fetch!(state.app_options, :secret_values)) | state.evidence]}
-
-  defp without_secrets(evidence, []), do: evidence
-  defp without_secrets(%{bytes: bytes} = evidence, values), do: with_redacted(evidence, bytes, values)
-
-  defp without_secrets(%{kind: :report, path: path} = evidence, values) do
-    case File.read(path) do
-      {:ok, bytes} -> with_redacted(evidence, bytes, values)
-      {:error, _told_as_it_is_kept} -> evidence
-    end
-  end
-
-  defp without_secrets(evidence, _values), do: evidence
-
-  # A file that holds a secret no one can take out of it does not go: the ticket is told why.
-  defp with_redacted(evidence, bytes, values) do
-    case SecretRedaction.redact_file(bytes, values) do
-      {:ok, redacted} -> Map.put(evidence, :bytes, redacted)
-      {:error, why} -> evidence |> Map.delete(:bytes) |> Map.put(:lost, why)
-    end
-  end
+  defp keep(state, evidence), do: %{state | evidence: [evidence | state.evidence]}
 
   # A file the agent wrote, inside the evidence folder, the workspace or `$TMPDIR` and at most
   # `@kept_file_max_bytes`, kept as a picture (by its extension) or a report, labelled by its path in
@@ -1809,16 +1780,18 @@ defmodule SymphonyElixir.Runner.UiTools do
     with {:ok, label, root} <- agent_file(state, path),
          {:ok, %{bytes: bytes}} <- WorkspaceFile.read(root, label, @kept_file_max_bytes, "path") do
       kind = if String.downcase(Path.extname(label)) in @picture_extensions, do: :picture, else: :report
-      state = keep(state, %{kind: kind, label: label, bytes: bytes, source: Path.join(root, label), contents: :erlang.md5(bytes)})
-      {kept_answer(hd(state.evidence)), state}
+      file = %{kind: kind, label: label, bytes: bytes, source: Path.join(root, label), contents: :erlang.md5(bytes)}
+
+      case SecretRedaction.check_file(bytes) do
+        :ok -> {{:ok, %{"kept" => label, "kind" => Atom.to_string(kind)}}, keep(state, file)}
+        # The agent is told now, and the ticket as it is asked to keep the file.
+        {:error, why} -> {{:error, "invalid_params", "#{label} is not kept: #{why}"}, keep(state, file)}
+      end
     else
       {:error, detail} -> {{:error, "invalid_params", detail}, state}
       {:error, code, detail} -> {{:error, code, detail}, state}
     end
   end
-
-  defp kept_answer(%{lost: why, label: label}), do: {:error, "invalid_params", "#{label} is not kept: #{why}"}
-  defp kept_answer(%{kind: kind, label: label}), do: {:ok, %{"kept" => label, "kind" => Atom.to_string(kind)}}
 
   # A file under the evidence folder, the workspace or $TMPDIR, reached through no symbolic link below
   # that root: a link would let the path name a file outside them while it reads as inside.

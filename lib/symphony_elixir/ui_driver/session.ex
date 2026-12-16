@@ -40,6 +40,7 @@ defmodule SymphonyElixir.UiDriver.Session do
 
   require Logger
 
+  alias SymphonyElixir.Runner.SecretRedaction
   alias SymphonyElixir.UiDriver.{Capabilities, Protocol}
 
   @hello_timeout_ms 30_000
@@ -308,7 +309,7 @@ defmodule SymphonyElixir.UiDriver.Session do
   defp closed_detail(%{status: status, stderr: stderr}), do: "the adapter #{status}: #{stderr_end(stderr)}"
 
   defp stderr_end(stderr) do
-    if String.length(stderr) > @stderr_detail_max, do: "…" <> String.slice(stderr, -@stderr_detail_max, @stderr_detail_max), else: stderr
+    if String.length(stderr) > @stderr_detail_max, do: "…" <> SecretRedaction.last_characters(stderr, @stderr_detail_max), else: stderr
   end
 
   defp write(%{transport: :tcp, stream: socket}, line), do: :gen_tcp.send(socket, line)

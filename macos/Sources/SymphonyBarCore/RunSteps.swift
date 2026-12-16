@@ -344,11 +344,11 @@ public struct RunStep: Equatable, Identifiable {
 
     /// What the step answered, when Symphony recorded it on the step: shown above its lines.
     public var answer: StepAnswer?
-    /// Why the step failed, whole, as Symphony recorded it; the row shows it in one line and the opened step in full.
+    /// Why the step ended as it did, whole, as Symphony recorded it; the row shows it in one line and the opened step in full.
     public var reasonDetail: String?
 
-    /// What the failed step's runners reported, under its one-line reason: the failing tests, the findings. Raw, as
-    /// Symphony recorded it; shown when the step unfolds.
+    /// What stands behind the step's one-line reason, whatever its end: the failing tests, the findings, or the reason
+    /// whole when it was cut. Raw, as Symphony recorded it; shown when the step unfolds.
     public var reasonOutput: String?
 
     /// The reason is longer than the row shows: more than a line's worth, or on several lines.
@@ -870,10 +870,8 @@ public struct RunGroupModel: Equatable, Identifiable {
             (step.state, step.reason) = completion(event.payload)
             step.ranNothing = event.payload.outcome?.lowercased() == "empty"
             step.answer = event.payload.answer
-            if step.state == .failed {
-                step.reasonDetail = event.payload.reason?.trimmingWhitespace().nonEmpty
-                step.reasonOutput = event.payload.reasonDetail?.trimmingWhitespace().nonEmpty
-            }
+            step.reasonDetail = event.payload.reason?.trimmingWhitespace().nonEmpty
+            step.reasonOutput = event.payload.reasonDetail?.trimmingWhitespace().nonEmpty
             if let ms = event.payload.durationMs {
                 step.durationSeconds = ms / 1_000
             } else if let begun = startedAt[index], let at {

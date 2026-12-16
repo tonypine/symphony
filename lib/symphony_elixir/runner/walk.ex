@@ -265,7 +265,7 @@ defmodule SymphonyElixir.Runner.Walk do
       :ok
     else
       payload =
-        %{run_id: context.run_id, outcome: outcome, error: error && String.slice(error, 0, @error_max), usage_limit: Map.get(context, :usage_limit)}
+        %{run_id: context.run_id, outcome: outcome, error: error && SecretRedaction.first_characters(error, @error_max), usage_limit: Map.get(context, :usage_limit)}
         |> Map.merge(end_facts(context, outcome))
 
       _seq = ReportBuffer.append("run.finished", Map.reject(payload, fn {_key, value} -> is_nil(value) end), nil, server: context.report_buffer)
@@ -821,7 +821,7 @@ defmodule SymphonyElixir.Runner.Walk do
   end
 
   defp report_agent_event(kind, text, context) do
-    payload = %{run_id: context.run_id, kind: kind, text: String.slice(text, 0, @error_max)}
+    payload = %{run_id: context.run_id, kind: kind, text: SecretRedaction.first_characters(text, @error_max)}
     _seq = ReportBuffer.append("agent.event", payload, nil, server: context.report_buffer)
     :ok
   end
@@ -916,14 +916,14 @@ defmodule SymphonyElixir.Runner.Walk do
   # it to the run's entry (`RemoteRuns.HostRun.notify_activity/2`), so a run on a host shows its turns,
   # its last message and its live lines as a run on the Mac does.
   defp report_update(%{event: :agent_text, payload: %{params: %{msg: %{content: text}}}} = update, _owner, context) when is_binary(text),
-    do: report_activity(update, %{text: activity_text(text, context)}, context)
+    do: report_activity(update, %{text: SecretRedaction.first_characters(text, @activity_text_max)}, context)
 
   defp report_update(%{event: :tool_use, payload: %{params: %{tool: tool} = params}} = update, _owner, context) when is_binary(tool),
     do: report_activity(update, Map.merge(%{tool: tool}, Map.take(params, [:summary, :file | Transcript.row_keys()])), context)
 
   defp report_update(%{event: :tool_result, payload: %{params: %{text: text} = params}} = update, _owner, context) when is_binary(text) do
     record_refused_test_commands(context)
-    fields = %{text: activity_text(text, context)}
+    fields = %{text: SecretRedaction.first_characters(text, @activity_text_max)}
     report_activity(update, if(Map.get(params, :failed) == true, do: Map.put(fields, :failed, true), else: fields), context)
   end
 
@@ -943,11 +943,6 @@ defmodule SymphonyElixir.Runner.Walk do
     _seq = ReportBuffer.append("agent.activity", payload, nil, server: context.report_buffer)
     :ok
   end
-
-  # A secret is taken out before the text is cut, which could leave half of one.
-  defp activity_text(text, context), do: text |> SecretRedaction.redact(ReportBuffer.secret_values(context.report_buffer)) |> bound(@activity_text_max)
-
-  defp bound(text, max), do: if(String.length(text) > max, do: String.slice(text, 0, max), else: text)
 
   defp last_session_id(known) do
     receive do

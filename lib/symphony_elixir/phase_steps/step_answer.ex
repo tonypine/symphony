@@ -12,6 +12,8 @@ defmodule SymphonyElixir.PhaseSteps.StepAnswer do
     * `reason/1`: why a step ended `failed`, cut to the 300 characters the event takes.
   """
 
+  alias SymphonyElixir.Runner.SecretRedaction
+
   @max_entries 12
   @label 60
   @value 1_500
@@ -66,5 +68,5 @@ defmodule SymphonyElixir.PhaseSteps.StepAnswer do
 
   defp blank_to_none(text), do: if(String.trim(text) == "", do: @none, else: String.trim(text))
 
-  defp cut(text, max), do: if(String.length(text) > max, do: String.slice(text, 0, max - 1) <> "…", else: text)
+  defp cut(text, max), do: if(String.length(text) > max, do: SecretRedaction.first_characters(text, max - 1) <> "…", else: text)
 end

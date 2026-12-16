@@ -25,6 +25,7 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
 
   alias SymphonyElixir.PhaseSteps.EndToEndTests
   alias SymphonyElixir.RepoManifest.Scenario
+  alias SymphonyElixir.Runner.SecretRedaction
 
   @socket "desktop.sock"
   # The most of one suite's output the step's output keeps, its end.
@@ -95,7 +96,7 @@ defmodule SymphonyElixir.Runner.DesktopJobs do
   defp printed(%{"output" => output}) when is_binary(output), do: line_ended(output)
   defp printed(_result), do: ""
 
-  defp limit(output) when byte_size(output) > @output_limit, do: "…" <> binary_part(output, byte_size(output) - @output_limit, @output_limit)
+  defp limit(output) when byte_size(output) > @output_limit, do: "…" <> SecretRedaction.last_bytes(output, @output_limit)
   defp limit(output), do: output
 
   defp line_ended(""), do: ""

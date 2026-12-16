@@ -131,6 +131,7 @@ func (u *Unclosed) told(end UntoldEnd) {
 		now.HoldsDesktop = u.holdsDesktop(now.Programs)
 	case end.Unchecked != "":
 		now.State, now.Detail = manifest.PassNotChecked, end.Unchecked
+		now.HoldsDesktop = u.leftHold(end.Pass)
 	}
 	changed := u.say(now, last, known, false)
 	u.mu.Unlock()
@@ -170,6 +171,15 @@ func (u *Unclosed) holdsDesktop(programs []string) bool {
 	return held != nil && !slices.ContainsFunc(ProgramsOf(held), func(program string) bool { return !slices.Contains(programs, program) })
 }
 
+// leftHold: what holds the desktop was left by pass.
+func (u *Unclosed) leftHold(pass string) bool {
+	if u.HoldsDesktop == nil {
+		return false
+	}
+	by, held := u.HoldsDesktop()
+	return held != nil && by == pass
+}
+
 func (u *Unclosed) tell(changed bool) {
 	if changed && u.Changed != nil {
 		u.Changed()
@@ -204,12 +214,20 @@ func (u *Unclosed) DesktopChanged() {
 }
 
 func (u *Unclosed) asTheDesktopIs(pass manifest.UnclosedPass) manifest.UnclosedPass {
-	_, held := u.HoldsDesktop()
-	if held == nil {
+	by, held := u.HoldsDesktop()
+	if held == nil || by != "" && by != pass.PassID {
 		return manifest.UnclosedPass{PassID: pass.PassID, State: manifest.PassGone, Detail: "the host looked again"}
 	}
-	pass.Programs, pass.Detail = ProgramsOf(held), held.Error()
-	return pass
+	return holdOf(pass.PassID, held)
+}
+
+// holdOf is what is said of pass, or of no pass (""), that left held on the desktop.
+func holdOf(pass string, held error) manifest.UnclosedPass {
+	state := manifest.PassStillRunning
+	if errors.As(held, new(NotChecked)) {
+		state = manifest.PassNotChecked
+	}
+	return manifest.UnclosedPass{PassID: pass, State: state, HoldsDesktop: true, Programs: ProgramsOf(held), Detail: held.Error()}
 }
 
 func (u *Unclosed) settleBefore(settle func(manifest.UnclosedPass) manifest.UnclosedPass) {
@@ -217,7 +235,7 @@ func (u *Unclosed) settleBefore(settle func(manifest.UnclosedPass) manifest.Uncl
 	u.load()
 	changed := false
 	for _, pass := range slices.Clone(u.passes) {
-		if pass.before && pass.State == manifest.PassStillRunning {
+		if pass.before && pass.State != manifest.PassGone && (pass.State == manifest.PassStillRunning || pass.HoldsDesktop) {
 			changed = u.say(settle(pass.UnclosedPass), pass.UnclosedPass, true, true) || changed
 		}
 	}
@@ -233,9 +251,9 @@ func (u *Unclosed) Passes() []manifest.UnclosedPass {
 	defer u.mu.Unlock()
 	u.load()
 	hold := u.untoldHold()
-	if hold != nil && hold.PassID != "" && hold.State == manifest.PassStillRunning {
+	if hold != nil && hold.PassID != "" {
 		last, known := u.said[hold.PassID]
-		u.say(*hold, last, known, !known)
+		u.say(*hold, last, known, true)
 		hold = nil
 	}
 	var passes []manifest.UnclosedPass
@@ -249,29 +267,30 @@ func (u *Unclosed) Passes() []manifest.UnclosedPass {
 	return passes
 }
 
-// untoldHold is what holds the desktop, nil when nothing does or a pass says it. The caller holds mu.
+// untoldHold is what holds the desktop, nil when nothing does or the pass that left it says it (any pass that
+// holds the desktop, when none is known to have left it). The caller holds mu.
 func (u *Unclosed) untoldHold() *manifest.UnclosedPass {
-	if u.HoldsDesktop == nil || slices.ContainsFunc(u.passes, func(pass unclosedPass) bool { return pass.HoldsDesktop }) {
+	if u.HoldsDesktop == nil {
 		return nil
 	}
-	pass, held := u.HoldsDesktop()
-	if held == nil {
+	by, held := u.HoldsDesktop()
+	said := func(pass unclosedPass) bool { return pass.HoldsDesktop && (by == "" || pass.PassID == by) }
+	if held == nil || slices.ContainsFunc(u.passes, said) {
 		return nil
 	}
-	state := manifest.PassStillRunning
-	if errors.As(held, new(NotChecked)) {
-		state = manifest.PassNotChecked
-	}
-	return &manifest.UnclosedPass{PassID: pass, State: state, HoldsDesktop: true, Programs: ProgramsOf(held), Detail: held.Error()}
+	hold := holdOf(by, held)
+	return &hold
 }
 
-// Reported is told a report reached Symphony: what it carried is said once, but for what still runs, which
-// is said as long as it does.
+// Reported is told a report reached Symphony: what it carried is said once, but for what still runs or holds
+// the desktop, which is said as long as it does.
 func (u *Unclosed) Reported() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	before := len(u.passes)
-	u.passes = slices.DeleteFunc(u.passes, func(pass unclosedPass) bool { return pass.reported && pass.State != manifest.PassStillRunning })
+	u.passes = slices.DeleteFunc(u.passes, func(pass unclosedPass) bool {
+		return pass.reported && pass.State != manifest.PassStillRunning && !pass.HoldsDesktop
+	})
 	if len(u.passes) != before {
 		u.save()
 	}

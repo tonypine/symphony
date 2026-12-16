@@ -146,7 +146,7 @@ public struct TicketEventsPayload: Equatable {
         public var title: String?
         /// Why a step was skipped.
         public var reason: String?
-        /// A failed test or checks step's report, which its one-line `reason` sums up (`reason_detail`).
+        /// What a step's one-line `reason` sums up (`reason_detail`): a failed test step's report, or a long reason whole.
         public var reasonDetail: String?
         /// The step a failed step sends the run back to, and its title.
         public var returnsTo: String?

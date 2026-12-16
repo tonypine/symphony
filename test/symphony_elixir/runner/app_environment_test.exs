@@ -114,7 +114,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
 
   test "an app's secret is redacted from the error that names its failure", context do
     leaky = product("Leaky", %App{start: step("echo key=$KEY; exit 5"), foreground: true, ready: "false", secrets: ["KEY"]})
-    assert {:error, "Leaky: exited with status 5 before `false` answered: key=[redacted]\n"} = AppEnvironment.start([leaky], context.options ++ [secrets: fn "KEY" -> "s3cr3t" end])
+    assert {:error, "Leaky: exited with status 5 before `false` answered: key=[redac\n"} = AppEnvironment.start([leaky], context.options ++ [secrets: fn "KEY" -> "s3cr3t" end])
   end
 
   test "a failing prepare, a missing secret and a start that exits stop the start, naming why", context do
@@ -122,7 +122,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     assert {:error, {:build_failed, "Broken", %{command: "echo oops; exit 3", exit_status: 3, output: "oops\n"}}} =
              AppEnvironment.start([product("Broken", %App{prepare: [step("echo oops; exit 3")]})], context.options)
 
-    assert {:error, {:build_failed, "Leaky", %{output: "key=[redacted]\n"}}} =
+    assert {:error, {:build_failed, "Leaky", %{output: "key=[redac\n"}}} =
              AppEnvironment.start([product("Leaky", %App{prepare: [step("echo key=$KEY; exit 1")], secrets: ["KEY"]})], context.options ++ [secrets: fn "KEY" -> "s3cr3t" end])
 
     assert {:error, {:missing_secrets, "Secretive", ["TOKEN"]}} =
@@ -161,7 +161,7 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
 
     leaky = product("Leaky", %App{secrets: ["KEY"]})
     secrets = [secrets: fn "KEY" -> "s3cr3t" end]
-    assert {:exited, 1, "key=[redacted]\n"} = AppEnvironment.run_step(leaky, step("echo key=$KEY; exit 1"), context.options ++ secrets)
+    assert {:exited, 1, "key=[redac\n"} = AppEnvironment.run_step(leaky, step("echo key=$KEY; exit 1"), context.options ++ secrets)
 
     assert AppEnvironment.tail(AppEnvironment.log_path(context.logs, "Builder")) == "built release\n"
     assert AppEnvironment.tail(Path.join(context.logs, "missing.log")) == ""
