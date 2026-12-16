@@ -25,22 +25,37 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
   run's runtimes in front of each command (`SymphonyElixir.Runner.Runtimes`). So the folders are put
   first once more where each shell ends its start, by `path.sh`:
 
-    * Claude Code reads `CLAUDE_ENV_FILE` before each command: here `claude-env.sh`, the runtimes'
-      file, then `path.sh`;
+    * Claude Code, the harness a run on a host has, reads `CLAUDE_ENV_FILE` before each command: here
+      `claude-env.sh`, the runtimes' file, then `path.sh`;
     * `bash -lc` reads `BASH_ENV` after its profile, and `bash -c` reads it unless its input is a
       socket (bash takes that for a remote shell), when it keeps the PATH it is given;
     * zsh reads its startup files from `ZDOTDIR`: here files that read the user's own, then `path.sh`;
-    * `sh -c` reads nothing and keeps the PATH it is given.
+    * `sh -c` reads nothing and keeps the PATH it is given; `sh -lc`, which reads the profile and
+      nothing after it, is started by the wrapper of `sh`, which puts `path.sh` before its command.
 
   A wrapper is on the PATH only while its real program is, so `command -v mix` answers as it would
   without them: each has a folder of its own, which `path.sh` adds when it finds the program.
 
+  ## A program by its path
+
+  No shell looks `./gradlew` up on the PATH. For one the manifest names, `paths.sh`, which bash and zsh
+  read with `path.sh`, has a function of that name, and of the same file's path from the workspace's root and from
+  the root of the disk, that calls its wrapper. A function is found by its name alone, so no text of a
+  command is read.
+
   ## What goes past them
 
-  They keep an agent from running tests by habit; they are no security boundary. A program called by
-  its path (`/usr/bin/swift test`, `./gradlew test`), through `xcrun`, or from a `sh -lc` of the
-  agent's own reaches the real one, as does a test command `TestCommands` cannot tell.
-  `mise exec … -- <command>` is refused.
+  They keep an agent from running tests by habit; they are no security boundary. These reach the real
+  program:
+
+    * a program by a path the manifest does not name (`/usr/bin/swift test`, `../gradlew test`);
+    * a program by its path from a shell that has no such function: `sh -c './gradlew test'`, or after
+      `exec`, `env` or `command`;
+    * a login shell started by its own path, `/bin/sh -lc 'swift test'`, where the profile put the
+      system's folders first;
+    * a test command `TestCommands` cannot tell.
+
+  `mise exec … -- <command>` and `xcrun <command>` are refused as the command is.
 
   ## The record
 
@@ -55,18 +70,32 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
   @zsh_files ~w(.zshenv .zprofile .zshrc .zlogin)
 
   @doc """
-  Writes the wrappers of `commands` in `folder`, in place of whatever it held. With no command there
+  Writes the wrappers of `commands` in `folder`, in place of whatever it held, for an agent that works in
+  `workspace`. With no command there
   is nothing to refuse and nothing is written.
   """
-  @spec place(Path.t(), [TestCommands.command()]) :: :ok | {:error, String.t()}
-  def place(_folder, []), do: :ok
+  @spec place(Path.t(), [TestCommands.command()], Path.t()) :: :ok | {:error, String.t()}
+  def place(_folder, [], _workspace), do: :ok
 
-  def place(folder, commands) do
-    # `mise exec -- mix test`: mise puts the runtimes it starts the command with before the wrappers,
-    # so its own wrapper refuses that call.
-    programs = ["mise" | Enum.map(commands, & &1.program)] |> Enum.uniq()
-    wrappers = for program <- programs, do: {Path.join([folder, program, program]), wrapper(folder, program, commands)}
-    startup = [{path_file(folder), path_script(folder, programs)}, {claude_env_file(folder), claude_env_script(folder)}]
+  def place(folder, commands, workspace) do
+    {by_path, by_name} = Enum.split_with(commands, &TestCommands.by_path?(&1.program))
+    # `mise exec -- mix test` and `xcrun swift test` start the command past the wrappers, so their own
+    # refuse that call. `sh` has one for its login shell.
+    programs = (["mise", "xcrun", "sh"] ++ Enum.map(by_name, & &1.program)) |> Enum.uniq()
+    scripts = by_path |> Enum.group_by(&{&1.dir, &1.program}) |> Enum.sort() |> Enum.with_index()
+
+    wrappers =
+      for(program <- programs, do: {Path.join([folder, program, program]), wrapper(folder, program, by_name)}) ++
+        for {{_script, of_script}, index} <- scripts, do: {path_wrapper(folder, index), script_wrapper(folder, of_script)}
+
+    functions = for {{{dir, program}, _commands}, index} <- scripts, name <- spellings(program, dir, workspace), do: {name, path_wrapper(folder, index)}
+
+    startup = [
+      {path_file(folder), path_script(folder, programs)},
+      {paths_file(folder), paths_script(functions)},
+      {claude_env_file(folder), claude_env_script(folder)}
+    ]
+
     zsh = for name <- @zsh_files, do: {Path.join(zsh_folder(folder), name), zsh_script(folder, name)}
 
     _removed = File.rm_rf(folder)
@@ -88,7 +117,7 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
 
   @doc """
   What the harness's process starts with so the wrappers in `folder` come first in its agent's shell,
-  over `path`, the PATH it would have had (see the moduledoc). It is the same for every harness.
+  over `path`, the PATH it would have had (see the moduledoc).
   """
   @spec session_env(Path.t(), String.t()) :: %{String.t() => String.t()}
   def session_env(folder, path) do
@@ -126,6 +155,8 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
 
   defp refusals_folder(folder), do: Path.join(folder, "refusals")
   defp path_file(folder), do: Path.join(folder, "path.sh")
+  defp paths_file(folder), do: Path.join(folder, "paths.sh")
+  defp path_wrapper(folder, index), do: Path.join([folder, "paths", "#{index}"])
   defp claude_env_file(folder), do: Path.join(folder, "claude-env.sh")
   defp zsh_folder(folder), do: Path.join(folder, "zsh")
 
@@ -147,35 +178,100 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
     # commands, and becomes the real program for any other call. Its variables are prefixed: one of the
     # agent's own, exported, reaches the real program as the agent set it.
     symphony_program=#{quoted(program)}
+    #{shared_functions()}
+    runs_tests() {
+    #{started_command(program, commands)}  runs_tests_of_#{function_name(program)} "$@"
+    }
+    #{Enum.map_join(wrapped_by(program, commands), "\n", &tests_function(&1, commands))}
+    #{refuse(folder)}
+    #{login_shell(folder, program)}#{become(folder)}
+    """
+  end
+
+  # A program by its path is called with that path as its first argument, and is at that path.
+  defp script_wrapper(folder, [%{program: program} | _more] = commands) do
+    """
+    #!/bin/sh
+    # Symphony's stand-in for `#{program}` in a coding agent's shell, as the wrappers of the programs on PATH.
+    symphony_program=$1
+    shift
+    #{shared_functions()}
+    runs_tests() { runs_tests_of_#{function_name(program)} "$@"; }
+    #{tests_function(program, commands)}
+    #{refuse(folder)}
+    exec "$symphony_program" "$@"
+    """
+  end
+
+  defp shared_functions do
+    """
     is_script() { case "$1" in "$2" | */"$2") ;; *) false ;; esac; }
     asks_about() { case "$1" in --help | -h | --version) ;; *) false ;; esac; }
-    runs_tests() {
-    #{started_command(program, commands)}  while :; do
+    """
+  end
+
+  # The programs whose test commands the wrapper of `program` knows: its own, and those it may start.
+  defp wrapped_by(program, commands) when program in ["mise", "xcrun"], do: Enum.uniq([program | Enum.map(commands, & &1.program)])
+  defp wrapped_by(program, _commands), do: [program]
+
+  defp function_name(program), do: String.replace(program, ~r/\W/, "_")
+
+  # Holds when the arguments of a call of `program` are one of its test commands.
+  defp tests_function(program, commands) do
+    """
+    runs_tests_of_#{function_name(program)}() {
+    #{runs_nothing(TestCommands.options_that_run_nothing(program))}  while :; do
     #{for(%{program: ^program} = command <- commands, do: match_arguments(command.arguments) <> "\n")}    [ $# -gt 0 ] && ! asks_about "$1" || return 1
         case "$1" in
-    #{skip_valued(TestCommands.skipped_options(program).valued)}      -*) shift ;;
+    #{checks_only(program)}#{skip_valued(TestCommands.skipped_options(program).valued)}      -*) shift ;;
           *) return 1 ;;
         esac
       done
     }
-    #{refuse_or_become(folder)}
     """
   end
 
-  # The command `mise exec … -- <command>` starts, matched with its program as its first word.
+  defp runs_nothing([]), do: ""
+  defp runs_nothing(options), do: "  for symphony_word in \"$@\"; do case \"$symphony_word\" in #{Enum.map_join(options, " | ", &quoted/1)}) return 1 ;; esac; done\n"
+
+  # `sh -n script` reads the script and runs none of it. Its own options stand before the script's.
+  defp checks_only(shell) when shell in ["sh", "bash"], do: "      --*) shift; continue ;;\n      -*n*) return 1 ;;\n"
+  defp checks_only(_program), do: ""
+
+  # The command `mise exec … -- <command>` or `xcrun … <command>` starts.
   defp started_command("mise", commands) do
     """
       if case "${1-}" in exec | x) ;; *) false ;; esac; then
         while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done
         [ $# -gt 1 ] || return 1
         shift
-    #{Enum.map_join(commands, "\n", &match_arguments([&1.program | &1.arguments]))}
-        return 1
+    #{started_program(commands)}
       fi
     """
   end
 
+  defp started_command("xcrun", commands) do
+    """
+      while [ $# -gt 0 ]; do
+        case "$1" in
+          --sdk | -sdk | --toolchain | -toolchain) shift; [ $# -eq 0 ] || shift ;;
+          -f | --find | -find | -h | --help | --version | --show-*) return 1 ;;
+          -*) shift ;;
+          *) break ;;
+        esac
+      done
+      [ $# -gt 0 ] || return 1
+    #{started_program(commands)}
+    """
+  end
+
   defp started_command(_program, _commands), do: ""
+
+  defp started_program(commands) do
+    programs = commands |> Enum.map(& &1.program) |> Enum.uniq()
+    cases = Enum.map_join(programs, "\n", &"      #{quoted(&1)}) shift; runs_tests_of_#{function_name(&1)} \"$@\"; return ;;")
+    "    case \"$1\" in\n#{cases}\n    esac\n    return 1"
+  end
 
   # Holds when the call's arguments start with `arguments`, and the next asks no question.
   defp match_arguments(arguments) do
@@ -192,14 +288,52 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
   defp skip_valued([]), do: ""
   defp skip_valued(options), do: "      #{Enum.map_join(options, " | ", &quoted/1)}) shift; [ $# -eq 0 ] || shift ;;\n"
 
-  defp refuse_or_become(folder) do
+  defp refuse(folder) do
     """
     if runs_tests "$@"; then
       symphony_refusal=#{quoted(refusals_folder(folder))}/$$
       { printf '%s\\0' "$symphony_program" "$@" >"$symphony_refusal.part" && /bin/mv "$symphony_refusal.part" "$symphony_refusal.refused"; } 2>/dev/null
       printf '%s\\n' #{quoted(refusal_message())} >&2
       exit 1
+    fi\
+    """
+  end
+
+  # `sh -lc <command>` reads the system's profile, which puts the system's programs first, and nothing
+  # after it: `path.sh` goes before its command, which stays as it is. The command is the first word
+  # after the shell's options; the words after it are its own.
+  defp login_shell(folder, "sh") do
+    """
+    symphony_login= symphony_takes= symphony_skip= symphony_at=0 symphony_found=
+    for symphony_word in "$@"; do
+      symphony_at=$((symphony_at + 1))
+      if [ -n "$symphony_skip" ]; then symphony_skip=; continue; fi
+      case "$symphony_word" in
+        --login) symphony_login=1 ;;
+        --?*) ;;
+        [-+]?*)
+          case "$symphony_word" in -*l*) symphony_login=1 ;; esac
+          case "$symphony_word" in -*c*) symphony_takes=1 ;; esac
+          case "$symphony_word" in *[oO]) symphony_skip=1 ;; esac ;;
+        *) symphony_found=$symphony_at; break ;;
+      esac
+    done
+    if [ -n "$symphony_login" ] && [ -n "$symphony_takes" ] && [ -n "$symphony_found" ]; then
+      symphony_at=0
+      for symphony_word in "$@"; do
+        symphony_at=$((symphony_at + 1))
+        if [ $symphony_at -eq 1 ]; then set --; fi
+        if [ $symphony_at -eq "$symphony_found" ]; then symphony_word=#{quoted(". " <> quoted(path_file(folder)) <> "; ")}$symphony_word; fi
+        set -- "$@" "$symphony_word"
+      done
     fi
+    """
+  end
+
+  defp login_shell(_folder, _program), do: ""
+
+  defp become(folder) do
+    """
     symphony_rest=$PATH:
     while [ -n "$symphony_rest" ]; do
       symphony_folder=${symphony_rest%%:*}
@@ -227,7 +361,25 @@ defmodule SymphonyElixir.Runner.TestCommandWrappers do
         """
       end)
 
-    moves <> "unset symphony_wrapper\nexport PATH\n"
+    # A function named by a path is bash's and zsh's alone, and bash's only outside its POSIX mode (`sh`).
+    paths = quoted(paths_file(folder))
+
+    moves <>
+      "unset symphony_wrapper\nexport PATH\nif [ -n \"${ZSH_VERSION-}\" ]; then . #{paths}; elif [ -n \"${BASH_VERSION-}\" ]; then case \":${SHELLOPTS-}:\" in *:posix:*) ;; *) . #{paths} ;; esac; fi\n"
+  end
+
+  defp paths_script(functions) do
+    Enum.map_join(functions, fn {name, wrapper} -> "function #{name} { #{quoted(wrapper)} #{name} \"$@\"; }\n" end)
+  end
+
+  # How an agent writes the path of the manifest's `program`, called from `dir`: as the manifest does, from
+  # the workspace's root, and from the disk's. One with a character a shell would read is left out.
+  defp spellings(program, dir, workspace) do
+    inside = if dir, do: dir |> Path.join(program) |> Path.expand("/") |> Path.relative_to("/")
+    own = Path.relative_to(Path.expand(program, "/"), "/")
+    written = if Path.type(program) == :absolute, do: [program], else: [program, own, "./" <> own]
+    from_root = if inside && Path.type(program) != :absolute, do: [inside, "./" <> inside, Path.join(workspace, inside)], else: []
+    (written ++ from_root) |> Enum.uniq() |> Enum.filter(&(&1 =~ ~r{\A[\w.+@-]*/[\w./+@-]*\z}))
   end
 
   defp claude_env_script(folder) do

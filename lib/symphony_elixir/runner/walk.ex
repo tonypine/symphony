@@ -773,7 +773,7 @@ defmodule SymphonyElixir.Runner.Walk do
   defp with_test_command_wrappers(session_options, context) do
     commands = if session_options[:tool_scope] == nil, do: test_commands(context.manifest), else: []
 
-    with [_ | _] <- commands, :ok <- TestCommandWrappers.place(test_command_wrappers(context), commands) do
+    with [_ | _] <- commands, :ok <- TestCommandWrappers.place(test_command_wrappers(context), commands, context.workspace) do
       env = TestCommandWrappers.session_env(test_command_wrappers(context), System.get_env("PATH", ""))
       Keyword.update(session_options, :extra_env, env, &Map.merge(&1, env))
     else

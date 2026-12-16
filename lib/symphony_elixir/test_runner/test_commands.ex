@@ -19,6 +19,8 @@ defmodule SymphonyElixir.TestRunner.TestCommands do
   | `python3 -m unittest discover -s Tests` | `python3` | `-m unittest` |
   | `sh scripts/ci/retry-test.sh` | `sh` | `scripts/ci/retry-test.sh` |
   | `pytest -q {files}` | `pytest` | none: every call is a test |
+  | `./gradlew :app:test` | `./gradlew`, in the entry's `dir` | `:app:test` |
+  | `scripts/release/launcher_test.sh` | that script, in the entry's `dir` | none: its name says so |
 
   The arguments are the command's words up to its first option or placeholder, or up to the word that
   already says it is a test (a test framework's program, a test module of `-m`). Variables set in
@@ -29,15 +31,14 @@ defmodule SymphonyElixir.TestRunner.TestCommands do
   Refusing too much would stop work that is no test, so a command is left out (`:unknown`) when its
   words do not say what makes it one:
 
-    * a program named by a path (`./gradlew test`, `scripts/release/launcher_test.sh`): a shell looks
-      up no such program on PATH, so no wrapper can stand in for it. A test program it starts by name
-      is still refused;
+    * a program named by a path with no word that names a test (`./gradlew check`, `scripts/run.sh {files}`);
     * a general program with only files or options (`node {files}`, `uv run --frozen pytest`), or
       whose words end on a program that runs any other (`npx tsx {files}`, `npm run {files}`);
     * one whose first option may take the next word as its value (`xcodebuild -scheme App test`),
       unless it is an option known here (`skipped_options/1`).
   """
 
+  alias SymphonyElixir.ProjectFiles
   alias SymphonyElixir.RepoManifest.Toolchain
   alias SymphonyElixir.TestRunner
 
@@ -63,8 +64,20 @@ defmodule SymphonyElixir.TestRunner.TestCommands do
     "bash" => @shell_options
   }
 
-  @typedoc "A command that runs tests: a call of `program` whose arguments start with `arguments`, its options before them aside."
-  @type command :: %{program: String.t(), arguments: [String.t()]}
+  # The options with which a program runs nothing of what its other words name, anywhere among its arguments.
+  @runs_nothing %{
+    "make" => ~w(-n --dry-run --just-print --recon -q --question -sn -ns -kn -nk),
+    "go" => ~w(-n -list),
+    "pytest" => ~w(--collect-only --co),
+    "swift" => ~w(list --list-tests -l)
+  }
+
+  @typedoc """
+  A command that runs tests: a call of `program` whose arguments start with `arguments`, its options
+  before them aside. A program named by a path has the `dir` it is called from, relative to the
+  workspace; nil when only the running command knows it (a placeholder).
+  """
+  @type command :: %{required(:program) => String.t(), required(:arguments) => [String.t()], optional(:dir) => String.t() | nil}
 
   @doc "The commands that run the tests of the repository whose manifest has `toolchain` (see the moduledoc), each once."
   @spec list(Toolchain.t()) :: [command()]
@@ -73,10 +86,25 @@ defmodule SymphonyElixir.TestRunner.TestCommands do
         template <- [entry["run"], entry["related"] | known_by_reader(entry["tool"])],
         is_binary(template),
         {:ok, command} <- [parse_template(template)],
-        equivalent <- [command | package_script_twin(command)],
+        equivalent <- [command | package_script_twin(command) ++ shell_twins(command)],
         uniq: true,
-        do: equivalent
+        do: if(by_path?(equivalent.program), do: Map.put(equivalent, :dir, dir(entry)), else: equivalent)
   end
+
+  @doc "Whether a command's `program` is named by its path, so no shell looks it up on PATH."
+  @spec by_path?(String.t()) :: boolean()
+  def by_path?(program), do: String.contains?(program, "/")
+
+  defp dir(entry) do
+    case ProjectFiles.command_dir(entry) do
+      {:ok, dir} -> dir
+      {:error, _only_known_as_it_runs} -> nil
+    end
+  end
+
+  # `sh ./gradlew test` is the same script.
+  defp shell_twins(%{program: program, arguments: arguments}),
+    do: if(by_path?(program), do: for(shell <- ~w(sh bash), do: %{program: shell, arguments: [program | arguments]}), else: [])
 
   defp known_by_reader(tool) do
     adapter = TestRunner.adapter(tool)
@@ -96,7 +124,7 @@ defmodule SymphonyElixir.TestRunner.TestCommands do
     [fixed | _given] = Regex.split(~r/\S*\{/, template, parts: 2)
 
     case fixed |> OptionParser.split() |> without_prefix() do
-      [program | words] -> if String.contains?(program, "/"), do: :unknown, else: command(program, words)
+      [program | words] -> if by_path?(program), do: command_by_path(program, words), else: command(program, words)
       [] -> :unknown
     end
   rescue
@@ -115,6 +143,16 @@ defmodule SymphonyElixir.TestRunner.TestCommands do
 
   defp without_prefix([word | words] = all), do: if(word =~ ~r/\A[A-Za-z_]\w*=/, do: without_prefix(words), else: all)
   defp without_prefix([]), do: []
+
+  defp command_by_path(program, words) do
+    arguments = program |> leading(words, []) |> Enum.reverse()
+
+    cond do
+      Enum.any?(arguments, &names_tests?/1) -> {:ok, %{program: program, arguments: arguments}}
+      names_tests?(Path.basename(program)) -> {:ok, %{program: program, arguments: []}}
+      true -> :unknown
+    end
+  end
 
   defp command(program, _words) when program in @test_programs, do: {:ok, %{program: program, arguments: []}}
 
@@ -167,4 +205,8 @@ defmodule SymphonyElixir.TestRunner.TestCommands do
   def skipped_options(program) do
     if program =~ @python, do: @python_options, else: Map.get(@program_options, program, %{valued: [], flags: []})
   end
+
+  @doc "The options with which a call of `program` runs no test, wherever they stand: it prints or lists what it would run."
+  @spec options_that_run_nothing(String.t()) :: [String.t()]
+  def options_that_run_nothing(program), do: Map.get(@runs_nothing, program, [])
 end

@@ -31,6 +31,8 @@ defmodule SymphonyElixir.TestRunner.TestCommandsTest do
           {"UPDATE_SNAPSHOTS=1 mix test test/a_test.exs", "mix test"},
           {"env TZ=UTC mix test", "mix test"},
           {"mise exec elixir@1.19 -- mix test", "mix test"},
+          {"./gradlew :app:testDebugUnitTest --tests {files}", "./gradlew :app:testDebugUnitTest"},
+          {"scripts/release/launcher_test.sh", "scripts/release/launcher_test.sh"},
           {"docker compose run web pytest -q", "docker compose run web pytest"}
         ] do
       assert {template, parsed(template)} == {template, command}
@@ -39,8 +41,8 @@ defmodule SymphonyElixir.TestRunner.TestCommandsTest do
 
   test "a command whose words do not say what makes it a test is unknown, so its program is left alone" do
     for template <- [
-          "./gradlew :app:testDebugUnitTest",
-          "scripts/release/launcher_test.sh",
+          "./gradlew check",
+          "scripts/run.sh {files}",
           "node {files}",
           "python3 {files}",
           "npx tsx {files}",
@@ -68,7 +70,15 @@ defmodule SymphonyElixir.TestRunner.TestCommandsTest do
     }
 
     assert Enum.map(TestCommands.list(toolchain), &Enum.join([&1.program | &1.arguments], " ")) ==
-             ["mix cover.changed", "mix test", "npm test", "npm run test", "yarn run test", "yarn test", "gradle test"]
+             ["mix cover.changed", "mix test", "npm test", "npm run test", "yarn run test", "yarn test"] ++
+               ["./gradlew test", "sh ./gradlew test", "bash ./gradlew test", "gradle test"]
+
+    script = fn dir -> %{"tool" => "gradle", "run" => "./gradlew test", "dir" => dir} end
+
+    assert [%{program: "./gradlew", dir: "android"}, _sh, _bash, %{program: "gradle"} = by_name, %{program: "./gradlew", dir: nil}] =
+             TestCommands.list(%{toolchain | tests: [script.("./android/"), script.("{module_dir}")]})
+
+    refute Map.has_key?(by_name, :dir)
   end
 
   test "every tool Symphony reads names its framework's own commands, all of them told" do

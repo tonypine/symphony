@@ -11,7 +11,11 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
     %{program: "python3", arguments: ["-m", "unittest"]},
     %{program: "go", arguments: ["test"]},
     %{program: "pytest", arguments: []},
-    %{program: "sh", arguments: ["scripts/ci/retry-test.sh"]}
+    %{program: "sh", arguments: ["scripts/ci/retry-test.sh"]},
+    %{program: "make", arguments: ["smoke"]},
+    %{program: "./gradlew", arguments: ["test"], dir: "android"},
+    %{program: "scripts/launcher_test.sh", arguments: [], dir: "."},
+    %{program: "./{odd}", arguments: ["test"], dir: nil}
   ]
 
   setup do
@@ -24,7 +28,7 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
     on_exit(fn -> File.rm_rf(root) end)
 
     # The real programs: each says its arguments, one a line, what it read and the caller's own variable.
-    for program <- ~w(swift suite python3 go pytest mise) do
+    for program <- ~w(swift suite python3 go pytest mise make xcrun) do
       executable!(Path.join(bin, program), """
       #!/bin/sh
       echo "real #{program}"
@@ -33,7 +37,7 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
       """)
     end
 
-    :ok = TestCommandWrappers.place(folder, @commands)
+    :ok = TestCommandWrappers.place(folder, @commands, root)
     %{root: root, folder: folder, bin: bin, home: home, path: bin <> ":/usr/bin:/bin"}
   end
 
@@ -46,7 +50,7 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
   defp environment(ctx, path) do
     wrapped = ctx.folder |> TestCommandWrappers.session_env(path) |> Map.put("HOME", ctx.home)
     # `session_env/2` finds the programs on this process's PATH: here they are the test's own.
-    folders = for program <- ~w(swift suite python3 go pytest sh mise), do: Path.join(ctx.folder, program)
+    folders = for program <- ~w(swift suite python3 go pytest sh mise make xcrun), do: Path.join(ctx.folder, program)
     AgentEnv.build(%{"PATH" => path}, %{wrapped | "PATH" => Enum.join(folders ++ [path], ":")})
   end
 
@@ -95,7 +99,12 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
           "sh ./scripts/ci/retry-test.sh",
           "sh -x macos/scripts/ci/retry-test.sh",
           "mise exec swift@6 -- swift test",
-          "mise x -- sh scripts/ci/retry-test.sh"
+          "mise x -- sh scripts/ci/retry-test.sh",
+          "mise exec -- python3 -u -m unittest",
+          "xcrun swift test",
+          "xcrun --sdk macosx -v swift test --filter A",
+          "xcrun -r swift test",
+          "make -C macos smoke"
         ] do
       assert {command, run(ctx, ["/bin/sh", "-c", command]).status} == {command, 1}
       assert TestCommandWrappers.take_refusals(ctx.folder) == [command]
@@ -112,12 +121,86 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
           "pytest --version",
           "mise exec -- swift build",
           "mise exec swift",
-          "mise install"
+          "mise install",
+          "make -n smoke",
+          "make smoke --dry-run",
+          "make -C macos -sn smoke",
+          "go test -list . ./...",
+          "pytest --collect-only",
+          "swift test list",
+          "xcrun swift build",
+          "xcrun --find swift test",
+          "xcrun --show-sdk-path",
+          "xcrun simctl test",
+          "xcrun --sdk"
         ] do
       assert %{status: 0, output: "real " <> _rest} = run(ctx, ["/bin/sh", "-c", command]), command
     end
 
     assert run(ctx, ["/bin/sh", "-c", "sh -c 'echo plain shell'"]).output == "plain shell\n"
+    assert TestCommandWrappers.take_refusals(ctx.folder) == []
+  end
+
+  test "a shell that only checks a script runs none of it", ctx do
+    File.mkdir_p!(Path.join(ctx.root, "scripts/ci"))
+    executable!(Path.join(ctx.root, "scripts/ci/retry-test.sh"), "echo ran\n")
+    for flags <- ["-n", "-en", "-e -n", "--posix -n"], do: assert(%{status: 0, output: ""} = run(ctx, ["/bin/bash", "-c", "sh #{flags} scripts/ci/retry-test.sh"]), flags)
+    assert run(ctx, ["/bin/bash", "-c", "sh -e scripts/ci/retry-test.sh -n"]).status == 1
+    assert TestCommandWrappers.take_refusals(ctx.folder) == ["sh -e scripts/ci/retry-test.sh -n"]
+  end
+
+  # The system's own python3, which a login shell's profile puts before any wrapper.
+  if File.exists?("/usr/bin/python3") do
+    test "a login shell of `sh`, whose profile puts the system's programs first, refuses a test command too", ctx do
+      for start <- ["sh -lc", "sh -l -c", "sh --login -c", "sh -eu -o pipefail -lc", "sh -leo pipefail -c", "env sh -lc"] do
+        result = run(ctx, ["/bin/bash", "-c", "#{start} 'python3 -m unittest discover'"])
+        assert {start, result.status, TestCommandWrappers.take_refusals(ctx.folder)} == {start, 1, ["python3 -m unittest discover"]}
+      end
+
+      # The command is as it was given: its text, its name, its arguments, its status.
+      script = ~s(echo "$0|$1|$2"; # a 'note'\nexit 5)
+      assert %{output: "name|a b|-c\n", status: 5} = run(ctx, ["/bin/bash", "-c", ~s(sh -lc "$0" name 'a b' -c), script])
+      assert %{output: "a b\n", status: 0} = run(ctx, ["/bin/bash", "-c", "echo 'echo a b' | sh -l"])
+    end
+
+    test "bash and zsh given a socket as their input, as a harness does, refuse it in a login shell", ctx do
+      for shell <- ["/bin/bash", "/bin/zsh"], File.exists?(shell) do
+        # The child's input is one end of a socket pair.
+        harness = "import socket, subprocess, sys; a, b = socket.socketpair(); sys.exit(subprocess.run(sys.argv[1:], stdin=b).returncode)"
+        assert run(ctx, ["/usr/bin/python3", "-c", harness, shell, "-lc", "python3 -m unittest"]).status == 1, shell
+        assert TestCommandWrappers.take_refusals(ctx.folder) == ["python3 -m unittest"]
+      end
+    end
+  end
+
+  test "a program the manifest names by its path is refused however that path is written, and becomes itself otherwise", ctx do
+    File.mkdir_p!(Path.join(ctx.root, "android"))
+    File.mkdir_p!(Path.join(ctx.root, "scripts"))
+    for path <- ["android/gradlew", "scripts/launcher_test.sh"], do: executable!(Path.join(ctx.root, path), ~s(#!/bin/sh\necho "real $0 $*"\nexit 3\n))
+    shells = for [shell | flags] <- shells(), shell != "/bin/sh", do: [shell | flags]
+
+    for shell <- shells do
+      for {command, refused} <- [
+            {"cd android && ./gradlew test --tests 'A B'", "./gradlew test --tests 'A B'"},
+            {"android/gradlew test", "android/gradlew test"},
+            {"./android/gradlew -q test", "./android/gradlew -q test"},
+            {"(#{ctx.root}/android/gradlew test) | cat; exit 1", "#{ctx.root}/android/gradlew test"},
+            {"scripts/launcher_test.sh", "scripts/launcher_test.sh"},
+            {"./scripts/launcher_test.sh x", "./scripts/launcher_test.sh x"}
+          ] do
+        assert %{status: 1, output: "", errors: errors} = run(ctx, shell ++ [command])
+        assert errors =~ "run_tests"
+        assert TestCommandWrappers.take_refusals(ctx.folder) == [refused]
+      end
+
+      # The shell that becomes it may give it its whole path.
+      assert %{status: 3, output: output} = run(ctx, shell ++ ["cd android && ./gradlew assemble --info"])
+      assert output =~ ~r{^real \S+/gradlew assemble --info$}
+    end
+
+    # `sh` has no function of such a name, and goes on without: the program is the real one there.
+    assert %{status: 3, output: "real android/gradlew test\n"} = run(ctx, ["/bin/sh", "-c", "android/gradlew test"])
+    assert %{status: 3, errors: ""} = run(ctx, ["/bin/bash", "-c", "sh -lc 'android/gradlew test'"])
     assert TestCommandWrappers.take_refusals(ctx.folder) == []
   end
 
@@ -185,9 +268,9 @@ defmodule SymphonyElixir.Runner.TestCommandWrappersTest do
 
   test "no command writes nothing; a folder that cannot be written says why", ctx do
     none = Path.join(ctx.root, "none")
-    assert TestCommandWrappers.place(none, []) == :ok
+    assert TestCommandWrappers.place(none, [], ctx.root) == :ok
     refute File.exists?(none)
     File.write!(Path.join(ctx.root, "file"), "")
-    assert TestCommandWrappers.place(Path.join(ctx.root, "file/under"), @commands) == {:error, "not a directory"}
+    assert TestCommandWrappers.place(Path.join(ctx.root, "file/under"), @commands, ctx.root) == {:error, "not a directory"}
   end
 end
