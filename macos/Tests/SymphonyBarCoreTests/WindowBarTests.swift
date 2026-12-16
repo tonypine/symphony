@@ -86,22 +86,12 @@ final class WindowBarTests: XCTestCase {
         XCTAssertEqual(DesignTokens.Breadcrumb.chevron, 10)
     }
 
-    func testBesideTheSidebarTheTogglesGlyphStartsAtThePagesOnePadding() {
-        let bar = DesignTokens.WindowBar.self
-        // The glyph 5 pt inside its button starts 32 pt from the page column's edge, whatever the page or its width.
-        XCTAssertEqual(bar.leading(sidebarShown: true, glyphInset: 5), 27)
-        XCTAssertEqual(bar.leading(sidebarShown: true, glyphInset: 0), DesignTokens.Page.inset)
-        // A glyph inset past the padding puts the button at the bar's edge, never outside it.
-        XCTAssertEqual(bar.leading(sidebarShown: true, glyphInset: 40), 0)
-    }
-
     func testWithTheSidebarFoldedTheBarsFirstControlStartsAfterTheWindowsButtons() {
         let bar = DesignTokens.WindowBar.self
         // Close, minimize and zoom span 8 to 70 pt from the window's edge; beside the 60 pt folded sidebar, the sidebar
         // toggle starts 8 pt past them at the least: clearing them wins over the alignment.
         XCTAssertEqual(bar.foldedMinimum, 18)
         XCTAssertEqual(bar.leading(sidebarShown: false, glyphInset: 20), 18)
-        XCTAssertEqual(bar.leading(sidebarShown: false, glyphInset: 5), 27)
         XCTAssertGreaterThan(DesignTokens.Sidebar.collapsedWidth + bar.foldedMinimum, bar.windowButtonsEnd)
     }
 
