@@ -41,7 +41,7 @@ defmodule Mix.Tasks.UiPlaces.CheckTest do
       "paths" => ["src/**"],
       "delivery" => "deploy",
       "source" => "src/index.html",
-      "ui" => %{"web" => %{"adapter" => "web-playwright", "app_id" => "http://127.0.0.1:1", "places" => places}}
+      "ui" => %{"web" => %{"app_id" => "http://127.0.0.1:1", "places" => places}}
     }
 
     Jason.encode!(%{"version" => 7, "status" => "mapped", "facts_hash" => "0123456789abcdef", "parts" => [part], "toolchain" => %{"host" => "linux"}})

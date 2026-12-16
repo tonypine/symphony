@@ -3,6 +3,7 @@ defmodule Mix.Tasks.UiPlaces.Check do
 
   alias Mix.Tasks.UiAdapters.Conformance
   alias SymphonyElixir.{GitConfigCommands, RepoManifest}
+  alias SymphonyElixir.RemoteRuns.QaProducts
   alias SymphonyElixir.RepoManifest.{Places, Product}
   alias SymphonyElixir.UiDriver.Adapter
 
@@ -80,8 +81,7 @@ defmodule Mix.Tasks.UiPlaces.Check do
 
   defp product(manifest, name, adapter) do
     with %Product{} = product <- Enum.find(manifest.products, &(&1.name == name)),
-         {platform, _ui} <- Enum.find(product.ui_by_platform, fn {_platform, ui} -> ui.adapter == adapter end),
-         do: Product.get_on_platform(product, platform)
+         do: product.ui_by_platform |> Map.keys() |> Enum.map(&Product.get_on_platform(product, &1)) |> Enum.find(&(QaProducts.adapter_name(&1) == adapter))
   end
 
   defp changed_files(base) do

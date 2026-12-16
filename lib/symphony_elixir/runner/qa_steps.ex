@@ -21,7 +21,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
 
   alias SymphonyElixir.PhaseSteps.RemoteSink
   alias SymphonyElixir.QaAgent.{PassServices, Selection, Steps}
-  alias SymphonyElixir.RemoteRuns.SteppedQa
+  alias SymphonyElixir.RemoteRuns.{QaProducts, SteppedQa}
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, Reach}
   alias SymphonyElixir.Runner.{Mcp, Prepare, QaEvidence, QaStepDriver, QaTarget, UiSessions, UiTools, Walk}
@@ -63,7 +63,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
 
   @doc "What the pass's prompts say of the app it drives: its product, its platform, the adapter that drives it and its places; nil for no app."
   @spec driven_app(Product.t() | nil) :: %{product: String.t(), platform: atom(), adapter: String.t(), places: map()} | nil
-  def driven_app(%Product{ui: %Product.Ui{adapter: adapter}} = product), do: %{product: product.name, platform: product.platform, adapter: adapter, places: Places.declared(product)}
+  def driven_app(%Product{ui: %Product.Ui{}} = product), do: %{product: product.name, platform: product.platform, adapter: QaProducts.adapter_name(product), places: Places.declared(product)}
   def driven_app(_no_app), do: nil
 
   @doc """
