@@ -21,7 +21,7 @@ defmodule SymphonyElixir.Runner.MissingRuntimesTest do
       answer_of(command, have?, answer, missing)
     end
 
-    install = fn {tool, version} ->
+    install = fn {tool, version}, _timeout_ms ->
       send(test, {:installed, tool, version})
       Agent.update(added, &Map.put(&1, tool, version))
     end
@@ -74,33 +74,83 @@ defmodule SymphonyElixir.Runner.MissingRuntimesTest do
     refute_received {:installed, _tool, _version}
   end
 
-  test "a runtime the host cannot install leaves the command's own answer, and zsh's words name the program" do
+  test "a runtime the host cannot install leaves the command's own answer, is tried once in the run, and zsh's words name the program" do
     test = self()
     run = fn _command, _directory, _env, _timeout_ms -> {:ok, {"zsh: command not found: go\n", 127}} end
 
-    install = fn {tool, _version} ->
+    install = fn {tool, _version}, _timeout_ms ->
       send(test, {:installed, tool})
       {:error, "The host did not install go@latest (500): no"}
     end
 
-    runner = MissingRuntimes.command_runner(run, runtimes: fn -> %{} end, install: install, workspace: nil)
+    attempts = MissingRuntimes.start_attempts()
+    options = [runtimes: fn -> %{} end, install: install, attempts: attempts, workspace: nil]
+    runner = MissingRuntimes.command_runner(run, options)
 
     assert runner.("make test", "/tmp", %{}, 1_000) == {:ok, {"zsh: command not found: go\n", 127}}
     assert_received {:installed, "go"}
+
+    # Neither the next command's look before it runs nor its "not found" after tries again.
+    assert runner.("go test ./...", "/tmp", %{}, 1_000) == {:ok, {"zsh: command not found: go\n", 127}}
+    refute_received {:installed, _tool}
+
+    assert MissingRuntimes.notes(attempts, %{}, nil) == %{"runtimes_not_installed" => ["go: The host did not install go@latest (500): no"]}
   end
 
-  test "a command that failed for another reason runs once and installs nothing" do
+  test "an install that takes the command's time leaves it unrun, to be tried again at the next call" do
+    test = self()
+
+    run = fn
+      "command -v " <> _program, _directory, _env, _timeout_ms -> {:ok, {"", 1}}
+      command, _directory, _env, timeout_ms -> send(test, {:ran, command, timeout_ms}) && {:ok, {"", 0}}
+    end
+
+    slow = fn {_tool, _version}, timeout_ms ->
+      send(test, {:install_within, timeout_ms})
+      Process.sleep(timeout_ms + 5)
+      {:error, "The host agent could not be asked: :timeout"}
+    end
+
+    attempts = MissingRuntimes.start_attempts()
+    options = [runtimes: fn -> %{} end, install: slow, attempts: attempts, workspace: nil]
+    runner = MissingRuntimes.command_runner(run, options)
+
+    assert {:timeout, "Installing  for the command took its time" <> _rest} = runner.("node a.js", "/tmp", %{}, 20)
+    assert_received {:install_within, within} when within <= 20
+    refute_received {:ran, _command, _timeout}
+    assert MissingRuntimes.notes(attempts, %{}, nil) == %{}
+
+    # What is left of the time runs the command.
+    fast = fn {_tool, _version}, _timeout_ms -> Process.sleep(10) && :ok end
+    runner = MissingRuntimes.command_runner(run, runtimes: fn -> %{} end, install: fast, workspace: nil)
+    assert runner.("node a.js", "/tmp", %{}, 1_000) == {:ok, {"", 0}}
+    assert_received {:ran, "node a.js", left} when left < 1_000
+  end
+
+  test "a command that failed for another reason runs once and installs nothing; the shell's words are read past another's" do
     run = fn _command, _directory, _env, _timeout_ms -> {:ok, {"1 test, 1 failure\n", 1}} end
-    install = fn {_tool, _version} -> flunk("nothing is missing") end
+    install = fn {_tool, _version}, _timeout_ms -> flunk("nothing is missing") end
     runner = MissingRuntimes.command_runner(run, runtimes: fn -> %{} end, install: install, workspace: nil)
 
     assert runner.("make test", "/tmp", %{}, 1_000) == {:ok, {"1 test, 1 failure\n", 1}}
+
+    test = self()
+    {:ok, ran} = Agent.start_link(fn -> 0 end)
+
+    twice = fn _command, _directory, _env, _timeout_ms ->
+      if Agent.get_and_update(ran, &{&1, &1 + 1}) == 0, do: {:ok, {"Error: config: not found\nsh: 1: python3: not found\n", 127}}, else: {:ok, {"OK\n", 0}}
+    end
+
+    install = fn {tool, _version}, _timeout_ms -> send(test, {:installed, tool}) && :ok end
+    runner = MissingRuntimes.command_runner(twice, runtimes: fn -> %{} end, install: install, workspace: nil)
+    assert runner.("make test", "/tmp", %{}, 1_000) == {:ok, {"OK\n", 0}}
+    assert_received {:installed, "python"}
   end
 
   test "the programs a command starts, past the variables it sets and the folders it enters" do
     assert MissingRuntimes.programs("cd macos && FOO=1 env python3 -m unittest | tee out; npx jest || exit 1") == ["python3", "tee", "npx", "exit"]
-    assert MissingRuntimes.programs(~s('node' a.js)) == ["node"]
-    assert MissingRuntimes.runtime("/usr/bin/python3") == "python"
+    assert MissingRuntimes.programs(~S['node' a.js; .venv/bin/python -m pytest; $(go) x]) == []
+    assert MissingRuntimes.runtime("python3") == "python"
     assert MissingRuntimes.runtime("shellcheck") == nil
   end
 
@@ -108,12 +158,15 @@ defmodule SymphonyElixir.Runner.MissingRuntimesTest do
     assert MissingRuntimes.version("python", ctx.workspace) == "latest"
     File.write!(Path.join(ctx.workspace, ".nvmrc"), "v24.1\n")
     assert MissingRuntimes.version("node", ctx.workspace) == "24.1"
-    File.write!(Path.join(ctx.workspace, ".tool-versions"), "erlang 28\nnode 22\n")
+    File.write!(Path.join(ctx.workspace, ".tool-versions"), "erlang 28\nnodejs 22\n")
     assert MissingRuntimes.version("node", ctx.workspace) == "22"
-    File.write!(Path.join(ctx.workspace, "mise.toml"), "[tools]\nnode = \"20\"\n")
+    File.write!(Path.join(ctx.workspace, "mise.toml"), "[env]\nnode = \"18\"\n[tools]\nnode = \"20\"\n[settings]\ngo = \"9\"\n")
     assert MissingRuntimes.version("node", ctx.workspace) == "20"
-    File.write!(Path.join(ctx.workspace, ".ruby-version"), "$(reboot)\n")
-    assert MissingRuntimes.version("ruby", ctx.workspace) == "latest"
+    File.write!(Path.join(ctx.workspace, ".node-version"), "lts/*\n")
+    assert MissingRuntimes.version("go", ctx.workspace) == "latest"
+    File.write!(Path.join(ctx.workspace, ".python-version"), "$(reboot)\n")
+    assert MissingRuntimes.version("python", ctx.workspace) == "latest"
+    File.rm!(Path.join(ctx.workspace, ".python-version"))
     File.write!(Path.join(ctx.workspace, ".python-version"), "\n")
     assert MissingRuntimes.version("python", ctx.workspace) == "latest"
     assert MissingRuntimes.version("python", nil) == "latest"
@@ -131,5 +184,11 @@ defmodule SymphonyElixir.Runner.MissingRuntimesTest do
     File.write!(Path.join(ctx.workspace, ".symphony/manifest.yml"), "version: 99\ntoolchain:\n  runtimes:\n    go: \"1.26\"\n")
     assert MissingRuntimes.undeclared(added, ctx.workspace) == ["python 3.12"]
     assert MissingRuntimes.undeclared_message(["python 3.12"]) =~ "This run has python 3.12, which the repository's manifest does not declare"
+
+    attempts = MissingRuntimes.start_attempts()
+    assert %{"undeclared_runtimes" => ["python 3.12"]} = notes = MissingRuntimes.notes(attempts, added, ctx.workspace)
+    refute Map.has_key?(notes, "runtimes_not_installed")
+    assert MissingRuntimes.with_notes(%{"a" => 1}, fn -> notes end)["undeclared_runtimes"] == ["python 3.12"]
+    assert MissingRuntimes.with_notes(%{"a" => 1}, nil) == %{"a" => 1}
   end
 end

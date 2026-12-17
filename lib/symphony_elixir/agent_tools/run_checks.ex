@@ -54,7 +54,7 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
   Formats and checks the changed files for the session `context` (see the moduledoc). `opts`:
   `:checks_command_runner` replaces the command runner
   (`t:SymphonyElixir.TestRunner.command_runner/0`), for the changed-files listing too;
-  `:undeclared_runtimes` as `SymphonyElixir.AgentTools.RunTests.run/3` takes it.
+  `:runtime_notes` as `SymphonyElixir.AgentTools.RunTests.run/3` takes it.
   """
   @spec run(map(), keyword()) :: {:ok, map()} | {:error, error()}
   def run(context, opts \\ []) do
@@ -71,7 +71,7 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
         {:ok, Map.merge(%{"formatted" => [], "checks" => []}, nothing_ran(toolchain, files))}
       else
         answer = response(outcomes, @calls_per_round - calls - 1, record(outcomes, ticket, context, workspace))
-        {:ok, MissingRuntimes.with_undeclared(answer, Keyword.get(opts, :undeclared_runtimes))}
+        {:ok, MissingRuntimes.with_notes(answer, Keyword.get(opts, :runtime_notes))}
       end
     end
   end

@@ -159,7 +159,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
   end
 
   test "a run that has a runtime its manifest does not declare is asked to declare it", ctx do
-    assert {true, result} = call(session(ctx, undeclared_runtimes: fn -> ["python 3.12"] end))
+    assert {true, result} = call(session(ctx, runtime_notes: fn -> %{"undeclared_runtimes" => ["python 3.12"], "undeclared_runtimes_message" => "This run has python 3.12"} end))
     assert %{"undeclared_runtimes" => ["python 3.12"], "undeclared_runtimes_message" => "This run has python 3.12" <> _rest} = result
   end
 

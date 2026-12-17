@@ -137,8 +137,9 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   @doc """
   Runs `args`' `files` and `tests` for the session `context` (see the moduledoc). `opts`:
   `:test_command_runner` replaces the command runner (`t:SymphonyElixir.TestRunner.command_runner/0`);
-  `:undeclared_runtimes` (`(-> [String.t()])`) names the runtimes the run has that its manifest does
-  not declare, which the answer asks the agent to declare (`SymphonyElixir.Runner.MissingRuntimes`).
+  `:runtime_notes` (`(-> map)`) gives what the answer adds about the run's runtimes: the ones its
+  manifest does not declare, which it asks the agent to declare, and the ones not installed
+  (`SymphonyElixir.Runner.MissingRuntimes.notes/3`).
   """
   @spec run(map(), map(), keyword()) :: {:ok, map()} | {:error, error()}
   def run(context, args, opts \\ []) do
@@ -187,7 +188,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
        |> put_when(round.not_run != [], "not_run", round.not_run)
        |> put_when(skipped != [], "failed_then_skipped", skipped)
        |> put_when(skipped != [], "skipped_message", skipped_message(skipped))
-       |> MissingRuntimes.with_undeclared(Keyword.get(call.opts, :undeclared_runtimes))}
+       |> MissingRuntimes.with_notes(Keyword.get(call.opts, :runtime_notes))}
     end
   end
 

@@ -317,7 +317,7 @@ defmodule SymphonyElixir.Runner.McpTest do
       end
     end
 
-    install = fn {tool, version} ->
+    install = fn {tool, version}, _timeout_ms ->
       send(test, {:installed, tool, version})
       Agent.update(added, &Map.put(&1, tool, version))
     end
@@ -443,13 +443,14 @@ defmodule SymphonyElixir.Runner.McpTest do
     end
   end
 
-  test "the runner answers runtime_add itself, asking the host agent its sandbox has" do
-    %{call: call} = Mcp.session_options(@spec_map, "code")[:runner_tools]
+  test "the runner answers runtime_add itself, asking the host agent its sandbox has, and reports a runtime it could not add", context do
+    %{call: call} = Mcp.session_options(@spec_map, "code", report_buffer: context.buffer)[:runner_tools]
 
     answer = call.("runtime_add", %{"tool" => "node", "version" => "24"})
 
     assert answer["success"] == false
     assert answer["output"] =~ "runtime_not_installed"
+    assert [%{"type" => "runtime.not_added", "payload" => %{"runtime" => "node@24"}}] = ReportBuffer.journal(context.buffer)
   end
 
   test "session options name the manifest the workspace tools read, the host's sandbox and the run" do
