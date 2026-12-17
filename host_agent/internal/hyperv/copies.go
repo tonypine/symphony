@@ -22,12 +22,12 @@ const (
 	// copyNeedsGB is the free disk a VM made of a copy needs, and setUpNeedsGB one made of the image: the copy as well.
 	copyNeedsGB  = 20
 	setUpNeedsGB = 30
-	// setUpMinutes is how long a VM has to be set up.
+	// setUpMinutes is how long a set-up may take before it counts as one that hangs.
 	setUpMinutes = 30
 )
 
 func (v *VM) copyPath() string {
-	return filepath.Join(v.ImageDir, copyPrefix+v.Image.SHA256[:12]+"-"+hostvm.SetUpVersion()+".vhdx")
+	return filepath.Join(v.ImageDir, copyPrefix+v.Image.SHA256[:12]+"-"+hostvm.SetUpVersion("linux")+".vhdx")
 }
 
 func (v *VM) holdsCopy() bool {
@@ -40,8 +40,15 @@ func (v *VM) diskFromCopy() string {
 	return fmt.Sprintf("Copy-Item -Force -Path %s -Destination %s\n", quote(v.copyPath()), quote(v.disk()))
 }
 
+// setUpSaid is the file of the seed disk the set-up leaves its end in, before it turns the VM off: setUpDone, or the step
+// that failed and what it printed.
+const (
+	setUpSaid = "set-up.txt"
+	setUpDone = "done"
+)
+
 // setUp makes the VM's disk of the image and has a VM set it up with userData, Symphony's set-up, which turns that VM off
-// once it is whole. What is left is the disk, and a copy of it. A copy that can't be kept costs the next VM its
+// once it ended, well or not, and says which on the seed disk (setUpSaid). setUpMinutes are only for one that hangs. What is left is the disk, and a copy of it. A copy that can't be kept costs the next VM its
 // set-up, not this one.
 func (v *VM) setUp(ctx context.Context, userData string, settings Settings) error {
 	v.stage(hostvm.StageSetUp, 0, 0)
@@ -55,8 +62,13 @@ while ((Get-VM -Name %[1]s).State -ne 'Off') {
   if ((Get-Date) -gt $until) { throw "the VM's set-up did not end in %[2]d minutes" }
   Start-Sleep -Seconds 5
 }
+$drive = (Mount-VHD -Path %[3]s -ReadOnly -Passthru | Get-Disk | Get-Partition | Where-Object DriveLetter | Select-Object -First 1).DriveLetter
+$said = if ($drive) { Get-Content -Raw -ErrorAction SilentlyContinue -Path ($drive + ':\%[4]s') }
+Dismount-VHD -Path %[3]s
+if (-not $said) { throw 'the VM turned itself off and did not say how its set-up went' }
+if ($said.Trim() -ne '%[5]s') { throw $said.Trim() }
 # Its disk stays: the host VM is made of it.
-Remove-VM -Name %[1]s -Force`, quote(v.Name), setUpMinutes)
+Remove-VM -Name %[1]s -Force`, quote(v.Name), setUpMinutes, quote(v.seedDisk()), setUpSaid, setUpDone)
 	if _, err := v.Run.Run(ctx, script); err != nil {
 		return fmt.Errorf("setting up the host VM: %w", err)
 	}

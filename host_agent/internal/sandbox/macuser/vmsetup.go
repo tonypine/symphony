@@ -19,24 +19,29 @@ import (
 //   - the Xcode the repository pins, at /Applications/Xcode_<version>.app beside the image's own, from the archive in
 //     images, the machine's folder a person put it in;
 //   - the tools CI and the agent run (setUpTools), from Homebrew;
-//   - a certificate tests sign with, trusted for code signing in this VM only (TestSigningFolder);
-//   - the desktop user and what its sessions need (EnsureDesktopUser, ProvisionDesktop);
+//   - the desktop user and what its sessions need (EnsureDesktopUser, ProvisionDesktop), less what a VM has of its own;
 //   - no way in over the network that is not Symphony's: screen sharing off, and the image's administrator, whose
 //     password everyone knows, with a random one that is kept nowhere.
+//
+// The machine keeps a copy of the VM as it is then, so it leaves no secret in it that another VM made of the copy would
+// share: the desktop user's password goes, and its certificates are not made yet. Each VM makes its own when it becomes a
+// host's (`desktop-user` and `provision-desktop`, ProvisionOwnDesktop).
 func (d *Driver) SetUpVM(ctx context.Context, xcodeVersion, images string, progress io.Writer) error {
 	return runSteps(ctx, []provisioningStep{
-		{"Xcode " + xcodeVersion, func(ctx context.Context, progress io.Writer) error {
+		{name: "Xcode " + xcodeVersion, run: func(ctx context.Context, progress io.Writer) error {
 			return d.ensureXcode(ctx, xcodeVersion, images, progress)
 		}},
-		{"tools", d.ensureSetUpTools},
-		{"test certificate", d.ensureTestCertificate},
-		{"desktop user", func(ctx context.Context, _ io.Writer) error {
+		{name: "tools", run: d.ensureSetUpTools},
+		{name: "desktop user", run: func(ctx context.Context, _ io.Writer) error {
 			state, err := d.EnsureDesktopUser(ctx)
 			return errors.Join(err, state.Unset)
 		}},
-		{"desktop", d.ProvisionDesktop},
-		{"screen sharing", d.ensureScreenSharingOff},
-		{"administrator's password", d.ensureAdministratorPassword},
+		{name: "desktop", run: func(ctx context.Context, progress io.Writer) error {
+			return d.provisionDesktop(ctx, progress, func(step provisioningStep) bool { return !step.own })
+		}},
+		{name: "screen sharing", run: d.ensureScreenSharingOff},
+		{name: "administrator's password", run: d.ensureAdministratorPassword},
+		{name: "desktop user's password", run: d.forgetDesktopPassword},
 	}, progress)
 }
 
@@ -166,6 +171,15 @@ func (d *Driver) ensureScreenSharingOff(ctx context.Context, progress io.Writer)
 	// One that is not loaded has nothing to stop: the VM's check sees whether the port is closed.
 	_, _ = runStepCommand(ctx, stepCommand{tool: d.Tools.Launchctl, args: []string{"bootout", screenSharingJob}})
 	printInstalled(progress, "screen sharing off")
+	return nil
+}
+
+// forgetDesktopPassword removes the one copy of the desktop user's password, so each VM sets another (EnsureDesktopUser).
+func (d *Driver) forgetDesktopPassword(_ context.Context, progress io.Writer) error {
+	if err := removeFile(d.KcpasswordFile); err != nil {
+		return err
+	}
+	printInstalled(progress, "no password of the desktop user")
 	return nil
 }
 

@@ -5,10 +5,16 @@ package macuser
 import (
 	"bytes"
 	"context"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	hostagent "github.com/tonypine/symphony/host_agent"
 )
 
 // fakeSetUpTool stands in for what the set-up runs beside ProvisionDesktop's tools, recorded in the same argv.
@@ -202,5 +208,81 @@ func TestTheSetUpNamesTheStepThatFails(t *testing.T) {
 	err := f.driver.SetUpVM(context.Background(), "26.6", images, &bytes.Buffer{})
 	if err == nil || !strings.HasPrefix(err.Error(), "Xcode 26.6: ") || f.seen() != "" {
 		t.Fatalf("err = %v, argv %q", err, f.seen())
+	}
+}
+
+// The copy is what every VM is made of: no secret of it may be in two.
+func TestTheSetUpLeavesNoSecretInTheCopy(t *testing.T) {
+	f, _ := newSetUpFixture(t)
+	f.driver.KcpasswordFile = filepath.Join(f.root, "kcpassword")
+	if err := os.WriteFile(f.driver.KcpasswordFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.driver.forgetDesktopPassword(context.Background(), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(f.driver.KcpasswordFile); !os.IsNotExist(err) {
+		t.Fatalf("err = %v: the password is still there", err)
+	}
+	var names []string
+	_ = f.driver.provisionDesktop(context.Background(), &bytes.Buffer{}, func(step provisioningStep) bool {
+		if step.own {
+			names = append(names, step.name)
+		}
+		return false
+	})
+	if strings.Join(names, ", ") != "WebDriverAgentMac signature, TCC grants, grants file" {
+		t.Fatalf("a VM's own steps: %v", names)
+	}
+}
+
+// setUpPlumbing are the files the set-up's code calls into that run programs or read accounts, and install nothing.
+var setUpPlumbing = []string{"macuser.go", "operatoraccess.go", "launchdjobs.go"}
+
+// Every function the set-up reaches is in a file whose source names its version, or a change of it would leave the copies
+// of the old one in use.
+func TestTheSetUpsSourcesHoldAllItRuns(t *testing.T) {
+	packages, err := parser.ParseDir(token.NewFileSet(), ".", func(file os.FileInfo) bool { return !strings.HasSuffix(file.Name(), "_test.go") }, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, bodies := map[string]string{}, map[string]*ast.FuncDecl{}
+	for path, file := range packages["macuser"].Files {
+		for _, declared := range file.Decls {
+			if function, ok := declared.(*ast.FuncDecl); ok {
+				files[function.Name.Name], bodies[function.Name.Name] = filepath.Base(path), function
+			}
+		}
+	}
+	reached, next := map[string]bool{"SetUpVM": true}, []string{"SetUpVM"}
+	for len(next) > 0 {
+		name := next[0]
+		next = next[1:]
+		if slices.Contains(setUpPlumbing, files[name]) {
+			continue
+		}
+		if _, err := hostagent.MacSetUp.ReadFile("internal/sandbox/macuser/" + files[name]); err != nil {
+			t.Errorf("%s runs in the set-up and %s is not among its sources", name, files[name])
+		}
+		ast.Inspect(bodies[name], func(node ast.Node) bool {
+			used := ""
+			switch node := node.(type) {
+			case *ast.SelectorExpr:
+				if driver, ok := node.X.(*ast.Ident); ok && driver.Name == "d" {
+					used = node.Sel.Name
+				}
+			case *ast.CallExpr:
+				if function, ok := node.Fun.(*ast.Ident); ok {
+					used = function.Name
+				}
+			}
+			if bodies[used] != nil && !reached[used] {
+				reached[used], next = true, append(next, used)
+			}
+			return true
+		})
+	}
+	if !reached["ensureWebDriverAgentBuilt"] || !reached["setAutoLogin"] {
+		t.Fatal("the set-up's steps were not followed")
 	}
 }

@@ -34,6 +34,40 @@ defmodule SymphonyElixir.Infrastructure.VmSetUpTest do
     assert_in_delta DateTime.diff(expires_at, DateTime.utc_now()), 3 * 3_600, 60
   end
 
+  @tag :tmp_dir
+  test "a Linux VM says how its set-up went on the seed disk: done, or the step that failed and what it printed", %{tmp_dir: dir} do
+    {:ok, %{"write_files" => files}} = %{agent_url: "http://symphony.test"} |> then(&VmSetUp.script(nil, &1)) |> YamlElixir.read_from_string()
+    script = Enum.find(files, &(&1["path"] =~ "set-up.sh"))["content"]
+    bin = Path.join(dir, "bin")
+    File.mkdir_p!(bin)
+    File.write!(Path.join(dir, "url"), "http://symphony.test")
+    script = script |> String.replace("/etc/symphony-agent", dir) |> String.replace("/usr/local/bin", bin)
+
+    stand_in = fn name, text ->
+      File.write!(Path.join(bin, name), "#!/bin/sh\n" <> text)
+      File.chmod!(Path.join(bin, name), 0o755)
+    end
+
+    stand_in.("dpkg", "echo amd64")
+    stand_in.("mount", "echo \"$2 $3\" > #{dir}/mounted")
+    stand_in.("umount", "cp \"$1/set-up.txt\" #{dir}/said")
+
+    said = fn ->
+      {_printed, 0} = System.cmd("sh", ["-c", script], env: [{"PATH", bin <> ":/usr/bin:/bin"}], stderr_to_stdout: true)
+      File.read!(Path.join(dir, "said"))
+    end
+
+    stand_in.("curl", "echo 'curl: (6) no such host' >&2; exit 6")
+    assert said.() == "downloading the host agent\ncurl: (6) no such host"
+    assert File.read!(Path.join(dir, "mounted")) =~ "CIDATA "
+
+    agent = fn text -> stand_in.("curl", "while [ \"$1\" != -o ]; do shift; done; printf '#!/bin/sh\\n#{text}' > \"$2\"") end
+    agent.("echo error: Sysbox: no room >&2; exit 1")
+    assert said.() =~ "error: Sysbox: no room"
+    agent.("exit 0")
+    assert said.() == "done"
+  end
+
   test "both platforms download the agent from Symphony, trusting its own authority when it has one" do
     source = %{agent_url: "https://it's.symphony.test/agent", ca_pem: "-----BEGIN-----\nabc\n-----END-----\n"}
 
@@ -46,10 +80,13 @@ defmodule SymphonyElixir.Infrastructure.VmSetUpTest do
     refute VmSetUp.script("macos", %{source | ca_pem: nil}) =~ "ca.pem"
 
     assert {:ok, cloud_config} = source |> then(&VmSetUp.script(nil, &1)) |> YamlElixir.read_from_string()
-    assert [%{"path" => "/etc/symphony-agent/url", "content" => "https://it's.symphony.test/agent"}, %{"path" => "/etc/symphony-agent/ca.pem"}] = cloud_config["write_files"]
-    assert ["sh", "-c", "/usr/local/bin/symphony-agent set-up"] = List.last(cloud_config["runcmd"])
-    # Off once the set-up left its mark: a VM that stays on is one that is not whole.
-    assert cloud_config["power_state"] == %{"mode" => "poweroff", "condition" => "test -f /etc/symphony-agent/set-up"}
-    assert {:ok, %{"write_files" => [_url]}} = %{source | ca_pem: nil} |> then(&VmSetUp.script(nil, &1)) |> YamlElixir.read_from_string()
+
+    assert [%{"path" => "/etc/symphony-agent/url", "content" => "https://it's.symphony.test/agent"}, %{"path" => "/etc/symphony-agent/ca.pem"}, %{"path" => "/etc/symphony-agent/set-up.sh"}] =
+             cloud_config["write_files"]
+
+    assert cloud_config["runcmd"] == [["sh", "/etc/symphony-agent/set-up.sh"]]
+    # Off however it went: the machine waits for that, and reads what it says.
+    assert cloud_config["power_state"] == %{"mode" => "poweroff"}
+    assert {:ok, %{"write_files" => [_url, _script]}} = %{source | ca_pem: nil} |> then(&VmSetUp.script(nil, &1)) |> YamlElixir.read_from_string()
   end
 end

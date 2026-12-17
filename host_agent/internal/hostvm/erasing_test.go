@@ -41,6 +41,7 @@ var erasing = map[string]struct {
 	"internal/sandbox/macuser/screen.go":              {1, "a picture's temporary folder"},
 	"internal/sandbox/macuser/operatoraccess.go":      {1, "a temporary folder"},
 	"internal/sandbox/macuser/desktopprovisioning.go": {3, "temporary folders"},
+	"internal/linuxsetup/linuxsetup.go":               {1, "a temporary folder"},
 	"internal/sandbox/runtimecache/runtimecache.go":   {3, "fetched runtimes"},
 	"internal/runnerrelease/runnerrelease.go":         {6, "fetched runners"},
 }

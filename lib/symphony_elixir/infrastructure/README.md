@@ -403,13 +403,18 @@ answers (`GetSystemTimes`, `GlobalMemoryStatusEx`); the machine takes no run (no
 what every one of its platform has. On a Mac (`macuser.Driver.SetUpVM`): the Xcode `.xcode-version` names, at
 `/Applications/Xcode_<version>.app`, from the `.xip` a person put in `~/Library/Application Support/Symphony/images`
 (Apple gives it only to who signs in), which the guest reads while it is set up and not after; mise, shellcheck, minisign, socat, jq and
-xcodegen; a test certificate trusted for code signing in that VM only (`/opt/symphony/test-signing`, which
-`test/support/macos_release/signing.py` signs with); the desktop user and `provision-desktop`; screen sharing off; and the image's
-administrator with a random password kept nowhere. On Linux: Docker, and no machine id. The VM is then shut down and the
+xcodegen; the desktop user and what its sessions need; screen sharing off; and the image's
+administrator with a random password kept nowhere. On Linux (`linuxsetup`): Docker, Sysbox (a GitHub job's Docker runs under it), and no
+machine id. No secret is left that two VMs made of the copy would share: the desktop user's password is removed, and the
+certificates are not made. Each VM makes its own as it becomes a host's, with `desktop-user` and `provision-desktop`: the password, the
+certificate WebDriverAgentMac is signed with and the grants that name it, and the one tests sign with, trusted for code signing in that VM
+only (`/opt/symphony/test-signing`, which `test/support/macos_release/signing.py` reads). A set-up that fails is known
+at once, with its step and what it printed: on a Mac the command in the VM ends; a Linux VM writes it on its seed disk (`set-up.txt`) and turns
+itself off, and the machine reads it there. The 90 and 30 minutes are only for one that hangs. The VM is then shut down and the
 machine keeps a **copy** of it: the tart VM `symphony.set-up.<image>.<version>`, or
 `set-up-<image>-<version>.vhdx` beside the cloud image. `user_data` then makes the VM its host's, with the token. The next VM,
-and a recreate, start from the copy and need `user_data` only. The version is of what the set-up installs
-(`hostvm.SetUpVersion`): a copy of another one is not used, and is deleted when a new one is kept. Before anything is
+and a recreate, start from the copy and need `user_data` only. The version is a digest of the set-up's own source and the Xcode's version
+(`hostvm.SetUpVersion`, `host_agent/sources.go`), so any change of what it installs or how is another one: a copy of another one is not used, and is deleted when a new one is kept. Before anything is
 asked or erased the machine checks for the Xcode's file and for free disk (45 GB on a Mac and 30 GB on a PC without a copy, 20 GB
 with one), and says the file's name and folder, or the GB needed. While the machine makes a VM its report says so (`host_vms`' `making`):
 Symphony does not count it as silent, and the VM's first boot is counted from the last such report (`vm_making_at`). The

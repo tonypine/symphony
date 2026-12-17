@@ -46,34 +46,50 @@ defmodule SymphonyElixir.Infrastructure.VmSetUp do
     Enum.join(lines, "\n") <> "\n"
   end
 
-  # The VM turns itself off once it is whole, which is how the machine knows: one that is not stays on until the
-  # machine gives it up.
+  # The VM turns itself off once the script ended, however it did, which is how the machine knows: what failed is then on
+  # the seed disk, which the machine reads (`setUpSaid` in the agent's `internal/hyperv`).
   def script(_linux, %{agent_url: agent_url} = source) do
     ca_pem = source[:ca_pem]
     files = [{"#{@folder}/url", agent_url}] ++ if(ca_pem, do: [{"#{@folder}/ca.pem", ca_pem}], else: [])
 
-    commands = [
-      download(ca_pem, "/usr/local/bin/symphony-agent", "$(dpkg --print-architecture)"),
-      "chmod 0755 /usr/local/bin/symphony-agent",
-      "systemctl enable --now docker",
-      "/usr/local/bin/symphony-agent set-up"
-    ]
+    files = files ++ [{"#{@folder}/set-up.sh", linux_script(ca_pem)}]
 
     Enum.join(
       [
         "#cloud-config",
-        "package_update: true",
-        "packages: [docker.io, docker-compose-v2, curl]",
         "write_files:",
         Enum.map_join(files, "\n", fn {path, content} -> "  - path: #{path}\n    permissions: \"0644\"\n    content: #{Jason.encode!(content)}" end),
         "runcmd:",
-        Enum.map_join(commands, "\n", &"  - [sh, -c, #{Jason.encode!(&1)}]"),
+        "  - [sh, #{@folder}/set-up.sh]",
         "power_state:",
-        "  mode: poweroff",
-        "  condition: test -f #{@folder}/set-up"
+        "  mode: poweroff"
       ],
       "\n"
     ) <> "\n"
+  end
+
+  # `symphony-agent set-up` names the step that fails itself; a download that fails is told here.
+  defp linux_script(ca_pem) do
+    """
+    #!/bin/sh
+    # What every Symphony host VM on Linux has: nothing here is of one host.
+    umask 022
+    said=$(
+      exec 2>&1
+      set -e
+      echo "downloading the host agent"
+      #{download(ca_pem, "/usr/local/bin/symphony-agent", "$(dpkg --print-architecture)")}
+      chmod 0755 /usr/local/bin/symphony-agent
+      /usr/local/bin/symphony-agent set-up
+    )
+    ended=$?
+    printf '%s\\n' "$said"
+    [ "$ended" -eq 0 ] && said=done
+    seed=$(mktemp -d)
+    mount -L CIDATA "$seed"
+    printf '%s' "$said" | tail -c 2000 > "$seed/set-up.txt"
+    umount "$seed"
+    """
   end
 
   @doc "The command that downloads the host agent for `arch` to `path`, trusting Symphony's own authority when there is one."

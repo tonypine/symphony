@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"strings"
+	"io/fs"
+
+	hostagent "github.com/tonypine/symphony/host_agent"
 )
 
 // Provisioning is what Symphony answers for a VM to be made with, in two parts run one after the other: SetUp
@@ -16,14 +18,27 @@ type Provisioning struct{ SetUp, Identity string }
 // XcodeVersion is the Xcode every Mac VM has beside its image's own, the one .xcode-version names.
 const XcodeVersion = "26.6"
 
-// setUpParts are what a set-up VM is made of: the version of a saved copy changes with any of them. Revision is raised by
-// hand for a change of how the set-up does it.
-var setUpParts = []string{"revision 1", "xcode " + XcodeVersion}
+// SetUpVersion names what a VM of system (a GOOS) is set up with, and how: it is of the set-up's own source, so a copy
+// saved before any change of it is not used.
+func SetUpVersion(system string) string {
+	if system == "darwin" {
+		return versionOf(hostagent.MacSetUp, "xcode "+XcodeVersion)
+	}
+	return versionOf(hostagent.LinuxSetUp, "")
+}
 
-// SetUpVersion names what a VM is set up with: a copy saved by another version is not used.
-func SetUpVersion() string {
-	sum := sha256.Sum256([]byte(strings.Join(setUpParts, "\n")))
-	return hex.EncodeToString(sum[:])[:12]
+func versionOf(sources fs.FS, pinned string) string {
+	sum := sha256.New()
+	fmt.Fprintln(sum, pinned)
+	// Embedded files are always read.
+	_ = fs.WalkDir(sources, ".", func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			text, _ := fs.ReadFile(sources, path)
+			fmt.Fprintf(sum, "%s %d\n%s", path, len(text), text)
+		}
+		return err
+	})
+	return hex.EncodeToString(sum.Sum(nil))[:12]
 }
 
 // LowDiskError refuses to make a VM on a machine with too little free disk for it.

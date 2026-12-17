@@ -32,7 +32,7 @@ const imagesShare = "images"
 // copyName is the copy of this image and this set-up.
 func (v *VM) copyName() string {
 	image := v.Image[strings.LastIndexAny(v.Image, ":@")+1:]
-	return copyPrefix + image[:min(len(image), 12)] + "." + hostvm.SetUpVersion()
+	return copyPrefix + image[:min(len(image), 12)] + "." + hostvm.SetUpVersion("darwin")
 }
 
 func (v *VM) holdsCopy(ctx context.Context) (bool, error) {

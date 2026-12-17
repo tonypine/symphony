@@ -2,12 +2,10 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"os"
-	"os/exec"
+	"runtime"
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/hostvm"
@@ -25,12 +23,13 @@ func setUp(args []string, progress, failures io.Writer) error {
 	flags.SetOutput(failures)
 	configDir := flags.String("config-dir", "/etc/symphony-agent", "the agent's config folder")
 	images := flags.String("images", "/Volumes/My Shared Files/images", "macOS: the machine's folder with the Xcode's archive")
+	withoutSysbox := flags.Bool("without-sysbox", false, "Linux: leave Sysbox out, on a machine that can't have it")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), setUpTimeout)
 	defer cancel()
-	err := setUpPlatform(ctx, *images, progress)
+	err := setUpPlatform(ctx, *images, *withoutSysbox, progress)
 	if err == nil {
 		err = vmcheck.Mark(*configDir)
 	}
@@ -38,23 +37,6 @@ func setUp(args []string, progress, failures io.Writer) error {
 		fmt.Fprintf(failures, "error: %v\n", err)
 		return err
 	}
-	fmt.Fprintf(progress, "set up: %s\n", hostvm.SetUpVersion())
-	return nil
-}
-
-// setUpLinux ends the set-up of a Linux VM, whose packages cloud-init installed: Docker answers, and the VM has no
-// machine id, which systemd makes anew at the next start, so no two VMs made of the copy share one.
-func setUpLinux(ctx context.Context, machineIDPath string, progress io.Writer) error {
-	if output, err := exec.CommandContext(ctx, "docker", "compose", "version").CombinedOutput(); err != nil {
-		return fmt.Errorf("docker compose: %w: %s", err, output)
-	}
-	if output, err := exec.CommandContext(ctx, "docker", "info").CombinedOutput(); err != nil {
-		return fmt.Errorf("docker: %w: %s", err, output)
-	}
-	fmt.Fprintln(progress, "skipped: docker (installed)")
-	if err := os.Truncate(machineIDPath, 0); err != nil {
-		return errors.Join(errors.New("the machine id"), err)
-	}
-	fmt.Fprintln(progress, "installed: no machine id")
+	fmt.Fprintf(progress, "set up: %s\n", hostvm.SetUpVersion(runtime.GOOS))
 	return nil
 }

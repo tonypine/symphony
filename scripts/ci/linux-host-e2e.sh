@@ -494,7 +494,8 @@ YAML
   sudo install -m 0755 "$work/symphony-agent" /usr/local/bin/symphony-agent
   # The set-up of a new VM leaves it with no machine id, for the copy's sake; this machine goes on, and keeps its own.
   machine_id="$(cat /etc/machine-id)"
-  sudo /usr/local/bin/symphony-agent set-up
+  # Sysbox's package restarts Docker and wants no container running, as in a new VM: not on this machine.
+  sudo /usr/local/bin/symphony-agent set-up -without-sysbox
   [ ! -s /etc/machine-id ] || { log "the set-up left a machine id"; exit 1; }
   printf '%s\n' "$machine_id" | sudo tee /etc/machine-id >/dev/null
   start_agent

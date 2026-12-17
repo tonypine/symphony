@@ -5,6 +5,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func TestTheSetUpsXcodeIsTheRepositorys(t *testing.T) {
@@ -15,14 +16,20 @@ func TestTheSetUpsXcodeIsTheRepositorys(t *testing.T) {
 }
 
 func TestTheSetUpsVersionChangesWithAnyPartOfIt(t *testing.T) {
-	version := SetUpVersion()
-	if len(version) != 12 || version != SetUpVersion() {
-		t.Fatalf("version %q", version)
+	mac, linux := SetUpVersion("darwin"), SetUpVersion("linux")
+	if len(mac) != 12 || mac == linux || mac != SetUpVersion("darwin") {
+		t.Fatalf("versions %q and %q", mac, linux)
 	}
-	defer func(parts []string) { setUpParts = parts }(setUpParts)
-	setUpParts = append([]string{"another"}, setUpParts...)
-	if SetUpVersion() == version {
-		t.Fatal("another part, the same version")
+	source := func(text string) fstest.MapFS { return fstest.MapFS{"set/up.go": {Data: []byte(text)}} }
+	version := versionOf(source("install jq"), "xcode 1")
+	for what, other := range map[string]string{
+		"what it does": versionOf(source("install yq"), "xcode 1"),
+		"its Xcode":    versionOf(source("install jq"), "xcode 2"),
+		"another file": versionOf(fstest.MapFS{"set/up.go": {Data: []byte("install jq")}, "set/more.go": {}}, "xcode 1"),
+	} {
+		if other == version {
+			t.Errorf("%s changed, the version did not", what)
+		}
 	}
 }
 

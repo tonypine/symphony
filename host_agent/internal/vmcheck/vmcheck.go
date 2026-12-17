@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -45,7 +46,7 @@ func Mark(configDir string) error {
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(configDir, markName), []byte(hostvm.SetUpVersion()+"\n"), 0o644)
+	return os.WriteFile(filepath.Join(configDir, markName), []byte(hostvm.SetUpVersion(runtime.GOOS)+"\n"), 0o644)
 }
 
 // Checks runs a VM's checks until they pass, and knows how it stands with them.
@@ -121,7 +122,10 @@ func (c *Checks) tryAll(ctx context.Context) string {
 	return ""
 }
 
-func (c *Checks) isAsked() bool { return isThere(filepath.Join(c.ConfigDir, markName)) }
+func (c *Checks) isAsked() bool { return IsSetUp(c.ConfigDir) }
+
+// IsSetUp is whether the VM was set up (Mark), so made as a copy can be.
+func IsSetUp(configDir string) bool { return isThere(filepath.Join(configDir, markName)) }
 
 func (c *Checks) hasPassed() bool { return isThere(filepath.Join(c.StateDir, passedName)) }
 

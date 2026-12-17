@@ -20,7 +20,7 @@ func TestTheFirstVMIsSetUpAndCopiedBeforeItIsAHosts(t *testing.T) {
 		t.Fatalf("scripts:\n%s", run.all())
 	}
 	setUp, copied, made := run.scripts[0], run.scripts[1], run.scripts[2]
-	for _, want := range []string{"convert -O vhdx", "-SizeBytes 20GB", "State -ne 'Off'", "Remove-VM -Name 'symphony-host' -Force"} {
+	for _, want := range []string{"convert -O vhdx", "-SizeBytes 20GB", "State -ne 'Off'", "Mount-VHD -Path " + quote(vm.seedDisk()) + " -ReadOnly", "+ ':\\set-up.txt'", "throw $said.Trim()", "Remove-VM -Name 'symphony-host' -Force"} {
 		if !strings.Contains(setUp, want) {
 			t.Fatalf("missing %q in\n%s", want, setUp)
 		}

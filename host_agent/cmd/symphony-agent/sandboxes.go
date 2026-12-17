@@ -16,6 +16,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/hostvm"
+	"github.com/tonypine/symphony/host_agent/internal/linuxsetup"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/docker"
@@ -86,7 +87,11 @@ func provisionDesktop(args []string, progress, failures io.Writer) error {
 	if name := desktopUserOption(*named, *configDir); name != "" {
 		driver.UseExistingDesktopUser(name)
 	}
-	return runProvisioning(desktopProvisioningTimeout, driver.ProvisionDesktop, progress, failures)
+	provision := driver.ProvisionDesktop
+	if vmcheck.IsSetUp(*configDir) {
+		provision = driver.ProvisionOwnDesktop
+	}
+	return runProvisioning(desktopProvisioningTimeout, provision, progress, failures)
 }
 
 // provisionOperator is `symphony-agent provision-operator -authorized-key <public key>`, run once as
@@ -181,9 +186,9 @@ func logDesktopUser(logger *log.Logger, name string, ensure func(context.Context
 }
 
 // setUpPlatform gives a new host VM what every one of its platform has.
-func setUpPlatform(ctx context.Context, images string, progress io.Writer) error {
+func setUpPlatform(ctx context.Context, images string, withoutSysbox bool, progress io.Writer) error {
 	if runtime.GOOS != "darwin" {
-		return setUpLinux(ctx, "/etc/machine-id", progress)
+		return linuxsetup.SetUp{WithoutSysbox: withoutSysbox}.Run(ctx, progress)
 	}
 	driver, err := desktopUserDriver(log.New(progress, "", 0), "")
 	if err != nil {

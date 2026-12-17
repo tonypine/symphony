@@ -34,7 +34,7 @@ func provisionOperator([]string, io.Writer, io.Writer) error {
 }
 
 // setUpPlatform is a host VM's; a Windows machine is none.
-func setUpPlatform(context.Context, string, io.Writer) error {
+func setUpPlatform(context.Context, string, bool, io.Writer) error {
 	return errors.New("set-up runs in a host VM only")
 }
 

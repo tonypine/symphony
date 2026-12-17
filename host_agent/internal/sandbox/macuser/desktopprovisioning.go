@@ -60,20 +60,34 @@ import (
 // first step that fails ends it: its error names the step, the command, its exit status and the
 // tail of what the command said.
 func (d *Driver) ProvisionDesktop(ctx context.Context, progress io.Writer) error {
-	steps := []provisioningStep{
-		{"display size", d.ensureDisplaySize},
-		{"developer mode", d.ensureDeveloperMode},
-		{"Node " + provisionedNodeMajor, d.ensureSharedNode},
-		{"Automation Mode", d.ensureAutomationMode},
-		{"WebDriverAgentMac " + appiumMac2DriverVersion, d.ensureWebDriverAgentBuilt},
-		{"WebDriverAgentMac signature", d.ensureWebDriverAgentSigned},
-		{"TCC grants", d.ensureTCCGrants},
-		{"screenshots over SSH", d.ensureScreenshotsOverSSH},
-		{"wallpaper", d.ensureWallpaper},
-		{"desktop network (pf)", d.ensureDesktopNetwork},
-		// Last: the grants it records are offered only once everything else is in place.
-		{"grants file", d.writeGrantsFile},
+	return d.provisionDesktop(ctx, progress, func(provisioningStep) bool { return true })
+}
+
+// ProvisionOwnDesktop is ProvisionDesktop in a VM made of a copy (SetUpVM), and the certificate its tests sign with:
+// what each VM has of its own is made here.
+func (d *Driver) ProvisionOwnDesktop(ctx context.Context, progress io.Writer) error {
+	if err := d.ProvisionDesktop(ctx, progress); err != nil {
+		return err
 	}
+	return runSteps(ctx, []provisioningStep{{name: "test certificate", run: d.ensureTestCertificate}}, progress)
+}
+
+func (d *Driver) provisionDesktop(ctx context.Context, progress io.Writer, wanted func(provisioningStep) bool) error {
+	steps := slices.DeleteFunc([]provisioningStep{
+		{"display size", d.ensureDisplaySize, false},
+		{"developer mode", d.ensureDeveloperMode, false},
+		{"Node " + provisionedNodeMajor, d.ensureSharedNode, false},
+		{"Automation Mode", d.ensureAutomationMode, false},
+		{"WebDriverAgentMac " + appiumMac2DriverVersion, d.ensureWebDriverAgentBuilt, false},
+		{"WebDriverAgentMac signature", d.ensureWebDriverAgentSigned, true},
+		// They name the certificate that signed it.
+		{"TCC grants", d.ensureTCCGrants, true},
+		{"screenshots over SSH", d.ensureScreenshotsOverSSH, false},
+		{"wallpaper", d.ensureWallpaper, false},
+		{"desktop network (pf)", d.ensureDesktopNetwork, false},
+		// Last: the grants it records are offered only once everything else is in place.
+		{"grants file", d.writeGrantsFile, true},
+	}, func(step provisioningStep) bool { return !wanted(step) })
 	if err := runSteps(ctx, steps, progress); err != nil {
 		return fmt.Errorf("provisioning the desktop: %w", err)
 	}
@@ -84,6 +98,8 @@ func (d *Driver) ProvisionDesktop(ctx context.Context, progress io.Writer) error
 type provisioningStep struct {
 	name string
 	run  func(context.Context, io.Writer) error
+	// own: it makes a secret of the VM, or needs one, so a copy that other VMs are made of goes without it.
+	own bool
 }
 
 // runSteps runs each step in turn; the first that fails ends it, named.
