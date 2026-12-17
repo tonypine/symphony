@@ -101,7 +101,7 @@ shop_container() { sudo docker ps -aq --no-trunc --filter "label=com.docker.comp
 # All a dry run could change, with nothing in it that moves by itself.
 shop_state() {
   sudo docker ps -aq --no-trunc | sort | xargs sudo docker inspect \
-    | jq -S '[.[] | {Id, Started: .State.StartedAt, Restarts: .RestartCount, Mounts, Config, Networks: [.NetworkSettings.Networks[]? | .NetworkID]}]'
+    | jq -S '[.[] | {Id, Started: .State.StartedAt, Restarts: .RestartCount, Mounts: (.Mounts | sort_by(.Destination)), Config, Networks: ([.NetworkSettings.Networks[]? | .NetworkID] | sort)}]'
   sudo docker network ls -q --no-trunc | sort
   sudo docker volume ls -q | sort
   sudo find /opt/shop /var/lib/symphony-agent -type f -path '*shop*' -exec sha256sum {} + | sort
