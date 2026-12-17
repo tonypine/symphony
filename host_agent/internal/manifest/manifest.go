@@ -26,8 +26,12 @@ type Manifest struct {
 // Deploy is one version of an environment's app: its project, the images it runs by digest, pulled with a
 // credential Symphony hands over for this deploy alone, the project its data is in, which must be healthy
 // first, and the service whose container migrates the data once before the others start (empty for none).
+//
+// State is where Symphony has it: one that is DeployRunning is carried out, and any other is up and serving,
+// or may be: it is kept up whatever the host remembers of it, and never taken down while it is in the manifest.
 type Deploy struct {
 	ID        string   `json:"id"`
+	State     string   `json:"state"`
 	Project   Project  `json:"project"`
 	Images    []string `json:"images"`
 	Data      string   `json:"data"`
@@ -126,7 +130,13 @@ type ContainerFacts struct {
 	Networks  []string `json:"networks"`
 	Volumes   []string `json:"volumes"`
 	Secrets   []string `json:"secrets"`
+	// Check is ServesApp for a data service whose password file opens what a deploy would connect to,
+	// else why it does not; empty for any other container.
+	Check string `json:"check,omitempty"`
 }
+
+// ServesApp is the Check of a data service a deploy can connect to.
+const ServesApp = "ok"
 
 // FileFacts is one file: its path, size, mode (octal) and owner.
 type FileFacts struct {

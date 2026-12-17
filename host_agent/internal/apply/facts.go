@@ -1,6 +1,7 @@
 package apply
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -50,6 +52,18 @@ type inspected struct {
 	} `json:"NetworkSettings"`
 }
 
+// inspectFormat prints the fields of inspected, a line a container: what is not asked for, such as a container's
+// environment, is in no answer and so in no error.
+const inspectFormat = `{"Id":{{json .Id}},"Name":{{json .Name}},"Image":{{json .Image}},"State":{{json .State}},` +
+	`"Config":{"Image":{{json .Config.Image}},"Labels":{{json .Config.Labels}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Networks":{{json .NetworkSettings.Networks}}}}`
+
+// dataChecks open each data service as a deploy's app will: over its network, as the user and the database
+// Symphony's connection address names, with the password of its file. No password is in a command.
+var dataChecks = map[string]string{
+	"postgres": `PGPASSWORD="$(cat /run/secrets/postgres_password)" PGCONNECT_TIMEOUT=5 psql -h "$(hostname -i | cut -d' ' -f1)" -U app -d app -tAc 'select 1' 2>&1 | grep -v '^1$'; true`,
+	"redis":    `REDISCLI_AUTH="$(cat /run/secrets/redis_password)" timeout 5 redis-cli --no-auth-warning -h "$(hostname -i | cut -d' ' -f1)" ping 2>&1 | grep -v '^PONG$'; true`,
+}
+
 // ReadProjects is what each Compose project of names is on the host. It changes nothing.
 func (a Applier) ReadProjects(ctx context.Context, names []string) ([]manifest.ProjectFacts, error) {
 	facts := make([]manifest.ProjectFacts, 0, len(names))
@@ -75,6 +89,9 @@ func (a Applier) readProject(ctx context.Context, name string) (manifest.Project
 	folders := map[string]bool{}
 	for _, container := range containers {
 		facts := container.facts()
+		if check, known := dataChecks[facts.Service]; known && facts.State == "running" {
+			facts.Check = a.check(ctx, facts.ID, check)
+		}
 		project.Containers = append(project.Containers, facts)
 		if facts.Folder != "" {
 			folders[facts.Folder] = true
@@ -98,25 +115,50 @@ func (a Applier) readProject(ctx context.Context, name string) (manifest.Project
 	return project, nil
 }
 
+func (a Applier) check(ctx context.Context, id, script string) string {
+	output, err := a.Run(ctx, "", "exec", id, "sh", "-c", script)
+	said := strings.TrimSpace(string(output))
+	switch {
+	case said != "":
+		return said
+	case err != nil:
+		return err.Error()
+	default:
+		return manifest.ServesApp
+	}
+}
+
+// inspect is every container of the project name but the one-off ones.
 func (a Applier) inspect(ctx context.Context, name string) ([]inspected, error) {
-	listed, err := a.listed(ctx, name)
+	all, err := a.listed(ctx, name)
+	listed := serving(all)
 	if err != nil || len(listed) == 0 {
 		return nil, err
 	}
-	args := []string{"inspect"}
+	args := []string{"inspect", "--type", "container", "--format", inspectFormat}
 	for _, container := range listed {
 		args = append(args, container.id)
 	}
 	output, err := a.Run(ctx, "", args...)
 	if err != nil {
-		return nil, fmt.Errorf("docker inspect: %w: %s", err, strings.TrimSpace(string(output)))
+		return nil, fmt.Errorf("docker inspect: %w: %s", err, strings.Join(complaints(output), "; "))
 	}
 	var containers []inspected
-	if err := json.Unmarshal(output, &containers); err != nil {
-		// Never the output: it holds the containers' environment.
-		return nil, errors.New("docker inspect's answer does not read")
+	decoder := json.NewDecoder(bytes.NewReader(output))
+	for decoder.More() {
+		var container inspected
+		if err := decoder.Decode(&container); err != nil {
+			return nil, errors.New("docker inspect's answer does not read")
+		}
+		containers = append(containers, container)
 	}
 	return containers, nil
+}
+
+// complaints are the lines of a failed inspect's output that are no container.
+func complaints(output []byte) []string {
+	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
+	return slices.DeleteFunc(lines, func(line string) bool { return line == "" || strings.HasPrefix(line, "{") })
 }
 
 func (c inspected) facts() manifest.ContainerFacts {

@@ -37,7 +37,9 @@ func (a Applier) Health(ctx context.Context, projects map[string][]string) (map[
 			states[project+"/"+service] = Missing
 		}
 		for _, container := range containers {
-			states[project+"/"+container.Service] = container.state()
+			if !container.oneOff() {
+				states[project+"/"+container.Service] = container.state()
+			}
 		}
 	}
 	return states, nil
@@ -47,7 +49,11 @@ type container struct {
 	Service string `json:"Service"`
 	State   string `json:"State"`
 	Health  string `json:"Health"`
+	Labels  string `json:"Labels"`
 }
+
+// oneOff is a container of `docker compose run`: a command someone ran, not the service.
+func (c container) oneOff() bool { return strings.Contains(c.Labels, "com.docker.compose.oneoff=True") }
 
 // state is the container's health when it has a check, else whether it runs.
 func (c container) state() string {

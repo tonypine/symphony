@@ -21,7 +21,7 @@ import (
 // Deployer carries the host's deploys out: each is a Compose project of its own, started beside the one
 // it replaces, so a failure takes away only what it started. Its steps (pull, data, migrate, start) are
 // each safe to do again, and where a deploy stands is kept on disk: an agent that restarts goes on from
-// there. The migration is a container of the project, found again by its labels, so it is never run twice.
+// there. Whether one serves is Symphony's to say, in the manifest, so that a file lost here takes no site down. The migration is a container of the project, found again by its labels, so it is never run twice.
 type Deployer struct {
 	Applier Applier
 	// Dir keeps a file for each deploy.
@@ -66,15 +66,6 @@ func (d *Deployer) Reported() []manifest.DeployReport {
 	return reports
 }
 
-// Projects are the projects of the deploys the host holds.
-func (d *Deployer) Projects() []string {
-	var names []string
-	for _, report := range d.Reported() {
-		names = append(names, report.Project)
-	}
-	return names
-}
-
 // Converge brings the host to deploys, one after the other. projects is why the host's other projects
 // could not be brought up, nil when they were: a deploy not started yet fails with it, since it needs them.
 // The error is of a started deploy whose containers could not be kept up.
@@ -109,8 +100,16 @@ func (d *Deployer) converge(ctx context.Context, deploy manifest.Deploy, fetchSe
 		return err
 	}
 	report := d.report(deploy.ID)
-	if report.Project == "" {
-		d.change(deploy.ID, func(report *manifest.DeployReport) { report.Project = deploy.Project.Name })
+	serves := deploy.State != manifest.DeployRunning
+	if report.Project == "" || serves && report.State != manifest.DeployStarted {
+		// What the disk does not take now is kept in memory, and the manifest says it again.
+		_ = d.change(deploy.ID, func(report *manifest.DeployReport) {
+			report.Project = deploy.Project.Name
+			if serves {
+				report.State, report.Error, report.Output = manifest.DeployStarted, "", ""
+			}
+		})
+		report = d.report(deploy.ID)
 	}
 	switch report.State {
 	case manifest.DeployFailed:
@@ -126,7 +125,9 @@ func (d *Deployer) converge(ctx context.Context, deploy manifest.Deploy, fetchSe
 	}
 	err := d.start(ctx, deploy, projects)
 	if err == nil {
-		d.change(deploy.ID, func(report *manifest.DeployReport) { report.State = manifest.DeployStarted })
+		err = d.change(deploy.ID, func(report *manifest.DeployReport) { report.State = manifest.DeployStarted })
+	}
+	if err == nil {
 		return nil
 	}
 	if ctx.Err() != nil || d.unanswered(ctx, err) {
@@ -136,7 +137,7 @@ func (d *Deployer) converge(ctx context.Context, deploy manifest.Deploy, fetchSe
 	reason := &failure{reason: err.Error()}
 	errors.As(err, &reason)
 	redact := d.redactor(deploy.Project)
-	d.change(deploy.ID, func(report *manifest.DeployReport) {
+	_ = d.change(deploy.ID, func(report *manifest.DeployReport) {
 		report.State, report.Error, report.Output = manifest.DeployFailed, redact(reason.reason), redact(reason.output)
 		endStep(report, manifest.StepFailed)
 	})
@@ -260,10 +261,11 @@ func (d *Deployer) lastHealthCheck(ctx context.Context, project, service string)
 func (d *Deployer) healthy(ctx context.Context, name string, within time.Duration) error {
 	deadline := time.Now().Add(orDefault(within, 3*time.Minute))
 	for {
-		containers, err := d.Applier.listed(ctx, name)
+		all, err := d.Applier.listed(ctx, name)
 		if err != nil {
 			return err
 		}
+		containers := serving(all)
 		var waiting []string
 		for _, container := range containers {
 			if !strings.Contains(container.status, "(healthy)") {
@@ -320,27 +322,27 @@ func (d *Deployer) migrate(ctx context.Context, deploy manifest.Deploy) error {
 		return failed(printed, "The migration ended with status %s.", status)
 	}
 	redact := d.redactor(deploy.Project)
-	d.change(deploy.ID, func(report *manifest.DeployReport) { report.MigrationOutput = redact(printed) })
-	return nil
+	return d.change(deploy.ID, func(report *manifest.DeployReport) { report.MigrationOutput = redact(printed) })
 }
 
-// step runs do as the deploy's step name, unless it is done already.
+// step runs do as the deploy's step name, unless it is done already. One whose state can't be kept fails.
 func (d *Deployer) step(id, name string, do func() error) error {
 	for _, step := range d.report(id).Steps {
 		if step.Name == name && step.State == manifest.StepDone {
 			return nil
 		}
 	}
-	d.change(id, func(report *manifest.DeployReport) {
+	if err := d.change(id, func(report *manifest.DeployReport) {
 		if last := len(report.Steps) - 1; last < 0 || report.Steps[last].Name != name {
 			report.Steps = append(report.Steps, manifest.DeployStep{Name: name, State: manifest.StepRunning, StartedAt: time.Now().UTC()})
 		}
-	})
+	}); err != nil {
+		return err
+	}
 	if err := do(); err != nil {
 		return err
 	}
-	d.change(id, func(report *manifest.DeployReport) { endStep(report, manifest.StepDone) })
-	return nil
+	return d.change(id, func(report *manifest.DeployReport) { endStep(report, manifest.StepDone) })
 }
 
 func endStep(report *manifest.DeployReport, state string) {
@@ -369,8 +371,8 @@ func (d *Deployer) report(id string) manifest.DeployReport {
 	return manifest.DeployReport{ID: id, State: manifest.DeployRunning}
 }
 
-// change keeps the deploy id as edit leaves it, on disk first, and says it moved.
-func (d *Deployer) change(id string, edit func(*manifest.DeployReport)) {
+// change keeps the deploy id as edit leaves it and says it moved. Its error is of the disk: in memory it moved.
+func (d *Deployer) change(id string, edit func(*manifest.DeployReport)) error {
 	report := d.report(id)
 	report.Steps = append([]manifest.DeployStep(nil), report.Steps...)
 	edit(&report)
@@ -384,11 +386,13 @@ func (d *Deployer) change(id string, edit func(*manifest.DeployReport)) {
 	}
 	d.mu.Unlock()
 	if err != nil {
-		d.Log.Printf("deploy %s: where it stands was not kept: %v", id, err)
+		err = fmt.Errorf("where the deploy stands could not be kept: %w", err)
+		d.Log.Printf("deploy %s: %v", id, err)
 	}
 	if d.Changed != nil {
 		d.Changed()
 	}
+	return err
 }
 
 // load reads the deploys kept on disk, once; d.mu is held.

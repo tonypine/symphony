@@ -107,7 +107,7 @@ func (h *deployHost) deploy(id, command, migration string) manifest.Deploy {
 		"secrets": map[string]any{"database_url": map[string]any{"file": "./secrets/database_url"}},
 	})
 	return manifest.Deploy{
-		ID: id, Images: []string{testImage}, Migration: "migrate",
+		ID: id, State: manifest.DeployRunning, Images: []string{testImage}, Migration: "migrate",
 		Project: manifest.Project{
 			Name: h.prefix + "-" + id, Services: []string{"web"}, Files: map[string]string{"compose.yml": string(compose)},
 			Secrets: []manifest.Secret{{Name: "r/production/DATABASE_URL", File: "secrets/database_url"}},
@@ -322,6 +322,112 @@ func TestAMigrationTheAgentLostSightOfIsWaitedForNotRunAgain(t *testing.T) {
 	}
 }
 
+// forgetful is another agent on the same Docker whose disk kept nothing of the deploys.
+func (h *deployHost) forgetful(t *testing.T) *Deployer {
+	return &Deployer{Applier: h.Applier, Dir: filepath.Join(t.TempDir(), "deploys"), Log: h.Log, Pull: h.Pull, DataWithin: h.DataWithin, MigrateWithin: h.MigrateWithin, StartWithin: 3 * time.Second}
+}
+
+func TestWhatServesIsSymphonysToSayAndIsNeverTakenDownForWhatTheHostForgot(t *testing.T) {
+	h := newDeployHost(t)
+	ctx := context.Background()
+	// Healthy once, then never again: what an agent that starts over would find and fail.
+	deploy := h.deploy("live", "touch /tmp/ready; sleep 3; rm /tmp/ready; sleep 600", "echo x >> /ran/times; wc -l < /ran/times")
+	if err := h.Converge(ctx, []manifest.Deploy{deploy}, true, nil); err != nil || h.report("live").State != manifest.DeployStarted {
+		t.Fatalf("%v, %+v", err, h.report("live"))
+	}
+	before := h.containersOf(t, deploy.Project.Name)
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+		if health, _ := h.Applier.Health(ctx, map[string][]string{deploy.Project.Name: {"web"}}); health[deploy.Project.Name+"/web"] == Unhealthy {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("it stayed healthy")
+		}
+	}
+	same := func(what string) {
+		t.Helper()
+		after := h.containersOf(t, deploy.Project.Name)
+		if len(after) != len(before) {
+			t.Fatalf("%s: %v, then %v", what, before, after)
+		}
+		for i := range before {
+			if before[i].id != after[i].id {
+				t.Fatalf("%s: %v, then %v", what, before, after)
+			}
+		}
+	}
+	for _, state := range []string{manifest.DeployStarted, "live"} {
+		deploy.State = state
+		again := h.forgetful(t)
+		if err := again.Converge(ctx, []manifest.Deploy{deploy}, false, nil); err != nil || again.report("live").State != manifest.DeployStarted {
+			t.Fatalf("%v, %+v", err, again.report("live"))
+		}
+		same("forgotten while " + state)
+		_ = again.change("live", func(report *manifest.DeployReport) { report.State, report.Error = manifest.DeployFailed, "stale" })
+		if err := again.Converge(ctx, []manifest.Deploy{deploy}, false, nil); err != nil || again.report("live").Error != "" {
+			t.Fatalf("%v, %+v", err, again.report("live"))
+		}
+		same("failed on disk while " + state)
+	}
+
+	// Its container gone, it is made again, and what migrated once does not migrate again.
+	for _, container := range before {
+		if container.service == "web" {
+			_, _ = Docker(ctx, "", "rm", "-f", container.id)
+		}
+	}
+	if err := h.forgetful(t).Converge(ctx, []manifest.Deploy{deploy}, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if web, err := h.Applier.containerOf(ctx, deploy.Project.Name, "web"); err != nil || web.state != "running" {
+		t.Fatalf("web %+v, %v", web, err)
+	}
+	for _, run := range h.runs {
+		if strings.Contains(run, "down") {
+			t.Fatalf("ran %s", run)
+		}
+	}
+}
+
+func TestAFinishedMigrationIsNotRunAgainByAnAgentThatForgotIt(t *testing.T) {
+	h := newDeployHost(t)
+	ctx := context.Background()
+	deploy := h.deploy("once", ready, "echo x >> /ran/times; wc -l < /ran/times")
+	if err := h.Converge(ctx, []manifest.Deploy{deploy}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	again := h.forgetful(t)
+	again.StartWithin = 20 * time.Second
+	if err := again.Converge(ctx, []manifest.Deploy{deploy}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if report := again.report("once"); report.State != manifest.DeployStarted || report.MigrationOutput != "1" {
+		t.Fatalf("report %+v", report)
+	}
+	times, err := Docker(ctx, "", "run", "--rm", "-v", deploy.Project.Name+"_ran:/ran", testImage, "wc", "-l", "/ran/times")
+	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(times)), "1 ") {
+		t.Fatalf("migrated %s times, %v", times, err)
+	}
+}
+
+func TestADeployWhoseStateCanNotBeKeptFailsAtThatStep(t *testing.T) {
+	h := newDeployHost(t)
+	// A file where the folder of the states is to be.
+	if err := os.WriteFile(h.Dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	deploy := h.deploy("unkept", ready, "true")
+	if err := h.Converge(context.Background(), []manifest.Deploy{deploy}, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if report := h.report("unkept"); report.State != manifest.DeployFailed || !strings.Contains(report.Error, "where the deploy stands could not be kept") {
+		t.Fatalf("report %+v", report)
+	}
+	if left := h.containersOf(t, deploy.Project.Name); len(left) != 0 {
+		t.Fatalf("left %v", left)
+	}
+}
+
 func TestADeployWaitsForWhatDoesNotAnswerAndFailsOnARefusal(t *testing.T) {
 	h := newDeployHost(t)
 	ctx := context.Background()
@@ -365,7 +471,7 @@ func TestAProjectStartedByHandIsReadKeptJoinedAndRemovedWithoutMakingItAnew(t *t
 		t.Fatal(err)
 	}
 	name, network := h.prefix+"-hand", h.prefix+"-edge"
-	compose := `{"services":{"postgres":{"image":"` + testImage + `","init":true,"command":["sleep","600"],"environment":{"PLAIN":"never reported"},"volumes":["data:/data"],"secrets":["postgres_password"]}},
+	compose := `{"services":{"postgres":{"image":"` + testImage + `","init":true,"command":["sleep","600"],"environment":{"PLAIN":"never reported"},"volumes":["data:/data","/unnamed"],"secrets":["postgres_password"]}},
 "volumes":{"data":{}},"secrets":{"postgres_password":{"file":"./secrets/postgres_password"}}}`
 	if err := os.WriteFile(filepath.Join(folder, "compose.yml"), []byte(compose), 0o644); err != nil {
 		t.Fatal(err)
@@ -379,7 +485,7 @@ func TestAProjectStartedByHandIsReadKeptJoinedAndRemovedWithoutMakingItAnew(t *t
 	}
 	container := before[0].Containers[0]
 	if container.Service != "postgres" || container.Folder != folder || container.State != "running" || !reflect.DeepEqual(container.Secrets, []string{"postgres_password"}) ||
-		!reflect.DeepEqual(container.Volumes, []string{name + "_data"}) || !reflect.DeepEqual(before[0].Networks, []string{name + "_default"}) || len(before[1].Containers) != 0 {
+		len(container.Volumes) != 2 || !reflect.DeepEqual(before[0].Networks, []string{name + "_default"}) || len(before[1].Containers) != 0 {
 		t.Fatalf("facts %+v", before)
 	}
 	told, _ := json.Marshal(before)
@@ -388,6 +494,10 @@ func TestAProjectStartedByHandIsReadKeptJoinedAndRemovedWithoutMakingItAnew(t *t
 	}
 	if after, _ := h.Applier.ReadProjects(ctx, []string{name, h.prefix + "-none"}); !reflect.DeepEqual(before, after) {
 		t.Fatalf("reading changed it: %+v, then %+v", before, after)
+	}
+	// alpine has no psql: a data service that can't be opened says why, and no password.
+	if container.Check == "" || container.Check == manifest.ServesApp || strings.Contains(container.Check, "hunter2") {
+		t.Fatalf("check %q", container.Check)
 	}
 	passwords, err := h.Applier.ReadPasswords(ctx, name, map[string]string{"postgres": "postgres_password"})
 	if err != nil || passwords["postgres"] != "hunter2" {
@@ -414,6 +524,38 @@ func TestAProjectStartedByHandIsReadKeptJoinedAndRemovedWithoutMakingItAnew(t *t
 		t.Fatalf("joined %+v", now)
 	}
 
+	// A command someone ran on the service is not the service: it is never started again, joined or read.
+	if output, err := Docker(ctx, folder, "compose", "-p", name, "run", "--name", name+"-ran", "postgres", "sh", "-c", "echo ran >> /data/ran"); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	for range 2 {
+		if reports := h.Applier.Adopt(ctx, []manifest.Adopted{adopted}); reports[0].State != manifest.AdoptedKept {
+			t.Fatalf("reports %v", reports)
+		}
+	}
+	if times, err := Docker(ctx, "", "exec", container.ID, "cat", "/data/ran"); err != nil || string(times) != "ran\n" {
+		t.Fatalf("the command ran again: %s, %v", times, err)
+	}
+	if facts, err := h.Applier.ReadProjects(ctx, []string{name}); err != nil || len(facts[0].Containers) != 1 {
+		t.Fatalf("facts %+v, %v", facts, err)
+	}
+	_, _ = Docker(ctx, "", "stop", "-t", "0", container.ID)
+	if health, err := h.Applier.Health(ctx, map[string][]string{name: {"postgres"}}); err != nil || health[name+"/postgres"] != Stopped {
+		t.Fatalf("health %v, %v", health, err)
+	}
+	if reports := h.Applier.Adopt(ctx, []manifest.Adopted{adopted}); reports[0].State != manifest.AdoptedKept {
+		t.Fatalf("reports %v", reports)
+	}
+	if service, err := h.Applier.containerOf(ctx, name, "postgres"); err != nil || service.id != container.ID || service.state != "running" {
+		t.Fatalf("the service is %+v, %v", service, err)
+	}
+	if health, err := h.Applier.Health(ctx, map[string][]string{name: {"postgres"}}); err != nil || health[name+"/postgres"] != Running {
+		t.Fatalf("the ended command is taken for the service: %v, %v", health, err)
+	}
+	if _, err := Docker(ctx, "", "rm", name+"-ran"); err != nil {
+		t.Fatal(err)
+	}
+
 	// Stopped, it starts again; gone, it is made again on the same volume.
 	for _, args := range [][]string{{"stop", "-t", "0", container.ID}, {"rm", "-f", container.ID}} {
 		_, _ = Docker(ctx, "", args...)
@@ -430,7 +572,29 @@ func TestAProjectStartedByHandIsReadKeptJoinedAndRemovedWithoutMakingItAnew(t *t
 	if reports := h.Applier.Adopt(ctx, []manifest.Adopted{elsewhere}); reports[0].State != manifest.AdoptedFailed || len(h.containersOf(t, name)) != 1 {
 		t.Fatalf("another folder's project: %v", reports)
 	}
-	adopted.Remove = true
+	removed := adopted
+	removed.Remove = true
+	for _, both := range [][]manifest.Adopted{{adopted, removed}, {removed, adopted}} {
+		states := map[string]bool{}
+		for _, report := range h.Applier.Adopt(ctx, both) {
+			states[report.State] = true
+		}
+		if !states[manifest.AdoptedKept] || !states[manifest.AdoptedFailed] || len(h.containersOf(t, name)) != 1 {
+			t.Fatalf("a project to keep and to remove: %v", states)
+		}
+	}
+	unnamed := func() string {
+		output, _ := Docker(ctx, "", "volume", "ls", "-q", "--filter", "label=com.docker.volume.anonymous")
+		return string(output)
+	}
+	last, _ := h.Applier.ReadProjects(ctx, []string{name})
+	volumes := last[0].Containers[0].Volumes
+	t.Cleanup(func() {
+		for _, volume := range volumes {
+			_, _ = Docker(context.Background(), "", "volume", "rm", volume)
+		}
+	})
+	adopted = removed
 	if reports := h.Applier.Adopt(ctx, []manifest.Adopted{adopted}); reports[0].State != manifest.AdoptedRemoved {
 		t.Fatalf("reports %v", reports)
 	}
@@ -438,7 +602,76 @@ func TestAProjectStartedByHandIsReadKeptJoinedAndRemovedWithoutMakingItAnew(t *t
 	if len(gone[0].Containers) != 0 || len(gone[0].Networks) != 0 || !reflect.DeepEqual(gone[0].Volumes, []string{name + "_data"}) {
 		t.Fatalf("removed %+v", gone[0])
 	}
+	// A volume it never named is data too.
+	for _, volume := range volumes {
+		if volume != name+"_data" && !strings.Contains(unnamed(), volume) {
+			t.Fatalf("the volume %s went", volume)
+		}
+	}
 	if _, err := os.Stat(secret); err != nil {
 		t.Fatalf("its files went: %v", err)
+	}
+}
+
+// The way out of a container is the network whose name sorts first, unless a priority says otherwise.
+func TestAJoinedContainerKeepsItsWayOut(t *testing.T) {
+	h := newDeployHost(t)
+	ctx := context.Background()
+	own, edge, container := h.prefix+"-own", h.prefix+"-edge", h.prefix+"-c"
+	for _, network := range []string{own, edge} {
+		if err := h.Applier.EnsureNetworks(ctx, []string{network}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if output, err := Docker(ctx, "", "run", "-d", "--init", "--name", container, "--network", own, testImage, "sleep", "600"); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	route := func() string {
+		output, _ := Docker(ctx, "", "exec", container, "ip", "route", "show", "default")
+		way, _, _ := strings.Cut(string(output), "\n")
+		return way
+	}
+	before := route()
+	if err := h.Applier.join(ctx, listedContainer{id: container, name: container, networks: []string{own}}, manifest.Join{Network: edge, Alias: "site"}); err != nil {
+		t.Fatal(err)
+	}
+	if after := route(); before == "" || after != before {
+		t.Fatalf("the way out was %q, and is %q", before, after)
+	}
+}
+
+func TestADockerWithoutThePriorityIsAskedOnlyWhereTheWayOutStays(t *testing.T) {
+	var asked []string
+	a := Applier{Run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		asked = append(asked, strings.Join(args, " "))
+		if strings.Contains(asked[len(asked)-1], "gw-priority") {
+			return []byte("unknown flag: --gw-priority"), errors.New("exit status 125")
+		}
+		return nil, nil
+	}}
+	join := manifest.Join{Network: "edge"}
+	if err := a.join(context.Background(), listedContainer{id: "c", networks: []string{"app"}}, join); err != nil || asked[1] != "network connect edge c" {
+		t.Fatalf("%v, asked %v", err, asked)
+	}
+	asked = nil
+	if err := a.join(context.Background(), listedContainer{id: "c", name: "site-1", networks: []string{"own"}}, join); err == nil || !strings.Contains(err.Error(), "update it to 28") || len(asked) != 1 {
+		t.Fatalf("%v, asked %v", err, asked)
+	}
+}
+
+// A container gone between the list and the inspect fails it with the others' answers printed.
+func TestAFailedReadingSaysDockersWordsAndNothingOfTheContainers(t *testing.T) {
+	a := Applier{Run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if args[0] == "ps" {
+			return []byte("c1|db-1|db|/opt/data|running|Up|data_default|\nc2|old-1|old|/opt/data|running|Up|data_default|\n"), nil
+		}
+		if command := strings.Join(args, " "); strings.Contains(command, ".Config.Env") || !strings.Contains(command, "--format") {
+			t.Errorf("asked for the environment: %s", command)
+		}
+		return []byte("{\"Id\":\"c1\",\"Labels\":\"marker\"}\nError: No such container: c2"), errors.New("exit status 1")
+	}}
+	_, err := a.ReadProjects(context.Background(), []string{"data"})
+	if err == nil || err.Error() != "data: docker inspect: exit status 1: Error: No such container: c2" {
+		t.Fatalf("%v", err)
 	}
 }

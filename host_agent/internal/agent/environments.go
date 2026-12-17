@@ -52,7 +52,13 @@ func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool)
 	a.reservedMemoryMB.Store(int64(m.ReservedMemoryMB))
 	applier := a.applier
 	if m.Deploys == nil {
-		applier.Keep = a.deployer.Projects()
+		// A Symphony from before deploys: it has no word for what serves a site, so nothing is taken away.
+		present, err := applier.Projects()
+		if err != nil {
+			return err
+		}
+		applier.Keep = present
+		return applier.Apply(ctx, m, changed)
 	}
 	err := applier.EnsureNetworks(ctx, m.Networks)
 	if err == nil {
@@ -69,10 +75,23 @@ func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool)
 	if err == nil {
 		err = applier.Apply(ctx, m, changed)
 	}
-	if m.Deploys == nil {
-		return err
-	}
 	return errors.Join(err, a.deployer.Converge(ctx, m.Deploys, changed, err))
+}
+
+// leftAlone is why an update is declined, nil when it may come: a Symphony from before deploys serves an agent
+// from before them too, which would take down every project its manifest does not name, a live site's among them.
+func (a *Agent) leftAlone(ctx context.Context) error {
+	if a.EnvironmentsOff || a.deployer == nil || len(a.deployer.Reported()) == 0 {
+		return nil
+	}
+	m, err := a.client.Manifest(ctx)
+	if err != nil {
+		return fmt.Errorf("a site runs here, and what Symphony knows of it could not be read: %w", err)
+	}
+	if m.Deploys == nil {
+		return errors.New("a site runs here, and this Symphony is from before deploys: the agent it serves would take the site down")
+	}
+	return nil
 }
 
 // services are those whose health the host reports, by project: its own projects', the ones it keeps of a

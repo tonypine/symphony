@@ -15,6 +15,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
 )
 
 // siteHost is the docker of a host with the hand-made data project `data`, whose one container is healthy,
@@ -38,9 +39,9 @@ func (h *siteHost) run(_ context.Context, _ string, args ...string) ([]byte, err
 	case strings.HasPrefix(command, "image inspect"):
 		return []byte("No such image"), errors.New("exit status 1")
 	case strings.HasPrefix(command, "ps --all --no-trunc") && strings.Contains(command, "project=data "):
-		return []byte("c1|data-db-1|db|/opt/data|running|Up 2 hours (healthy)|data_default\n"), nil
+		return []byte("c1|data-db-1|db|/opt/data|running|Up 2 hours (healthy)|data_default|\n"), nil
 	case strings.HasPrefix(command, "inspect "):
-		return []byte(fmt.Sprintf(`[{"Id":"c1","Name":"/data-db-1","State":{"Status":"running"},"Config":{"Image":"postgres:17-alpine","Labels":{"com.docker.compose.service":"db"}},"Mounts":[{"Type":"bind","Source":%q,"Destination":"/run/secrets/password"}]}]`, h.secret)), nil
+		return []byte(fmt.Sprintf(`{"Id":"c1","Name":"/data-db-1","State":{"Status":"running"},"Config":{"Image":"postgres:17-alpine","Labels":{"com.docker.compose.service":"db"}},"Mounts":[{"Type":"bind","Source":%q,"Destination":"/run/secrets/password"}]}`, h.secret)), nil
 	case strings.Contains(command, " ps "):
 		return []byte(`{"Service":"web","State":"running","Health":"healthy"}`), nil
 	case strings.HasPrefix(command, "compose"), strings.HasPrefix(command, "network create"), strings.HasPrefix(command, "network connect"):
@@ -54,7 +55,7 @@ const image = "ghcr.io/example/web@sha256:0123456789abcdef0123456789abcdef012345
 const siteManifest = `{"id":"hmf_2","networks":["symphony_edge"],"reserved_memory_mb":4096,
 "projects":[{"name":"symphony_edge","services":["web"],"files":{"compose.yml":"{}"},"secrets":[]}],
 "adopted":[{"project":"data","folder":"/opt/data","services":["db"],"joins":[{"service":"db","network":"symphony_edge"}]}],
-"deploys":[{"id":"dep_1","project":{"name":"site-1","services":["web"],"files":{"compose.yml":"{}"},"secrets":[]},"images":["` + image + `"],"data":"data"}]}`
+"deploys":[{"id":"dep_1","state":"running","project":{"name":"site-1","services":["web"],"files":{"compose.yml":"{}"},"secrets":[]},"images":["` + image + `"],"data":"data"}]}`
 
 func siteAgent(t *testing.T, fake *symphony) (*Agent, *siteHost) {
 	t.Helper()
@@ -80,7 +81,7 @@ func TestAPassBringsUpTheNetworkTheKeptProjectTheHostsOwnThenTheDeploy(t *testin
 
 	want := []string{
 		"network create symphony_edge",
-		"network connect symphony_edge c1",
+		"network connect --gw-priority=-1 symphony_edge c1",
 		"network create symphony_edge",
 		"compose -p symphony_edge up -d --remove-orphans",
 		"compose -p site-1 up -d --wait --wait-timeout 300 --pull never",
@@ -114,14 +115,24 @@ func TestAManifestThatSaysNothingOfDeploysTakesNoneDown(t *testing.T) {
 	host.changes = nil
 	fake.manifest = `{"id":"hmf_3","projects":[]}`
 	a.Pass(context.Background())
-	if got := strings.Join(host.changes, "\n"); got != "compose -p symphony_edge --profile * down --remove-orphans" {
-		t.Fatalf("changes:\n%s", got)
+	if len(host.changes) != 0 {
+		t.Fatalf("changes:\n%s", strings.Join(host.changes, "\n"))
+	}
+	// Nor does it come down by the agent that Symphony serves, which knows no more of it.
+	a.Executable = filepath.Join(t.TempDir(), "agent")
+	served := update(t, selfupdate.Arch(), sha("an older build"))
+	if err := a.handleHostCommand(context.Background(), served); !declined(err) || !strings.Contains(err.Error(), "from before deploys") {
+		t.Fatalf("an update from it: %v", err)
+	}
+	fake.manifest = siteManifest
+	if err := a.leftAlone(context.Background()); err != nil {
+		t.Fatalf("an update from a Symphony that knows deploys: %v", err)
 	}
 
 	host.changes = nil
 	fake.manifest = `{"id":"hmf_4","projects":[],"deploys":[]}`
 	a.Pass(context.Background())
-	if got := strings.Join(host.changes, "\n"); got != "compose -p site-1 --profile * down --remove-orphans" {
+	if got := strings.Join(host.changes, "\n"); got != "compose -p site-1 --profile * down --remove-orphans\ncompose -p symphony_edge --profile * down --remove-orphans" {
 		t.Fatalf("changes:\n%s", got)
 	}
 }

@@ -14,12 +14,14 @@ import (
 type listedContainer struct {
 	id, name, service, folder, state, status string
 	networks                                 []string
+	// oneOff is a container of `docker compose run`: a command someone ran, not the service it is named after.
+	oneOff bool
 }
 
 // listed are the containers of the Compose project name, stopped ones too, whoever started them.
 func (a Applier) listed(ctx context.Context, name string) ([]listedContainer, error) {
 	output, err := a.Run(ctx, "", "ps", "--all", "--no-trunc", "--filter", "label=com.docker.compose.project="+name,
-		"--format", `{{.ID}}|{{.Names}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.State}}|{{.Status}}|{{.Networks}}`)
+		"--format", `{{.ID}}|{{.Names}}|{{.Label "com.docker.compose.service"}}|{{.Label "com.docker.compose.project.working_dir"}}|{{.State}}|{{.Status}}|{{.Networks}}|{{.Label "com.docker.compose.oneoff"}}`)
 	if err != nil {
 		return nil, fmt.Errorf("docker ps: %w: %s", err, strings.TrimSpace(string(output)))
 	}
@@ -29,17 +31,23 @@ func (a Applier) listed(ctx context.Context, name string) ([]listedContainer, er
 			continue
 		}
 		fields := strings.Split(line, "|")
-		if len(fields) != 7 {
+		if len(fields) != 8 {
 			return nil, fmt.Errorf("docker ps answered %q", line)
 		}
-		containers = append(containers, listedContainer{fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], strings.Split(fields[6], ",")})
+		containers = append(containers, listedContainer{fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], strings.Split(fields[6], ","), fields[7] == "True"})
 	}
 	return containers, nil
 }
 
+// serving are those of containers that are their service's own.
+func serving(containers []listedContainer) []listedContainer {
+	return slices.DeleteFunc(slices.Clone(containers), func(container listedContainer) bool { return container.oneOff })
+}
+
 // containerOf is the container of service in project name, the zero one when it has none.
 func (a Applier) containerOf(ctx context.Context, name, service string) (listedContainer, error) {
-	containers, err := a.listed(ctx, name)
+	all, err := a.listed(ctx, name)
+	containers := serving(all)
 	for _, container := range containers {
 		if container.service == service {
 			return container, err
@@ -62,14 +70,24 @@ func (a Applier) EnsureNetworks(ctx context.Context, names []string) error {
 	return nil
 }
 
-// Adopt brings each adopted project to what it says, and answers what became of it.
+// Adopt brings each adopted project to what it says, and answers what became of it. A project to keep is
+// never removed, whatever else names it.
 func (a Applier) Adopt(ctx context.Context, adopted []manifest.Adopted) []manifest.AdoptedReport {
 	var reports []manifest.AdoptedReport
+	kept := map[string]bool{}
+	for _, project := range adopted {
+		kept[project.Project] = kept[project.Project] || !project.Remove
+	}
 	for _, project := range adopted {
 		report := manifest.AdoptedReport{Project: project.Project, State: manifest.AdoptedKept}
 		adopt := a.keep
 		if project.Remove {
 			report.State, adopt = manifest.AdoptedRemoved, a.remove
+			if kept[project.Project] {
+				adopt = func(context.Context, manifest.Adopted) error {
+					return errors.New("it is also a project to keep, and stays")
+				}
+			}
 		}
 		if err := adopt(ctx, project); err != nil {
 			report.State, report.Error = manifest.AdoptedFailed, err.Error()
@@ -83,10 +101,11 @@ func (a Applier) Adopt(ctx context.Context, adopted []manifest.Adopted) []manife
 // project's own compose file, and puts its containers on the networks it must join. A container that is
 // there is never made anew, so its data's container never restarts for it.
 func (a Applier) keep(ctx context.Context, project manifest.Adopted) error {
-	containers, err := a.ofFolder(ctx, project)
+	all, err := a.ofFolder(ctx, project)
 	if err != nil {
 		return err
 	}
+	containers := serving(all)
 	for _, service := range project.Services {
 		at := slices.IndexFunc(containers, func(container listedContainer) bool { return container.service == service })
 		switch {
@@ -105,14 +124,34 @@ func (a Applier) keep(ctx context.Context, project manifest.Adopted) error {
 			if container.service != join.Service || slices.Contains(container.networks, join.Network) {
 				continue
 			}
-			args := []string{"network", "connect"}
-			if join.Alias != "" {
-				args = append(args, "--alias", join.Alias)
-			}
-			if output, err := a.Run(ctx, "", append(args, join.Network, container.id)...); err != nil {
-				return fmt.Errorf("%s on %s: %w: %s", join.Service, join.Network, err, strings.TrimSpace(string(output)))
+			if err := a.join(ctx, container, join); err != nil {
+				return fmt.Errorf("%s on %s: %w", join.Service, join.Network, err)
 			}
 		}
+	}
+	return nil
+}
+
+// join connects the container to the network, below its own for the way out: Docker else takes the default
+// route through the network whose name sorts first, and what the container has open to the outside is cut.
+// A Docker without the priority (before 28) is asked only where the name sorts after the container's own.
+func (a Applier) join(ctx context.Context, container listedContainer, join manifest.Join) error {
+	connect := func(options ...string) ([]byte, error) {
+		args := append([]string{"network", "connect"}, options...)
+		if join.Alias != "" {
+			args = append(args, "--alias", join.Alias)
+		}
+		return a.Run(ctx, "", append(args, join.Network, container.id)...)
+	}
+	output, err := connect("--gw-priority=-1")
+	if err != nil && strings.Contains(string(output), "gw-priority") {
+		if slices.Min(container.networks) > join.Network {
+			return fmt.Errorf("this Docker would move %s's way out to that network: update it to 28 or later", container.name)
+		}
+		output, err = connect()
+	}
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(output)))
 	}
 	return nil
 }

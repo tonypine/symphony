@@ -43,6 +43,10 @@ func (a *Agent) Update(ctx context.Context, command commands.Command, hold func(
 	if a.Executable == "" {
 		return commands.Decline("the agent does not know its own program's path")
 	}
+	if err := a.leftAlone(ctx); err != nil {
+		a.Log.Printf("agent.update from=%s to=%s outcome=declined reason=%q", a.Digest, fields.SHA256, err.Error())
+		return commands.Decline(err.Error())
+	}
 	if err := hold(ctx); err != nil {
 		a.Log.Printf("agent.update from=%s to=%s outcome=declined reason=%q", a.Digest, fields.SHA256, err.Error())
 		return err
