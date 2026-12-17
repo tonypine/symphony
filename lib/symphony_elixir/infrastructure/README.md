@@ -105,7 +105,7 @@ accept the other, the agent's tests decode the one and emit the other (`deploy_m
 | `GET /agent/runner/:tree/:platform` | the runner release tarball of runner tree `tree` for the platform `linux-amd64`, `linux-arm64` or `darwin-arm64`, with the agent credential: a host reports its `platform` in `capacity` (on Linux the Docker daemon's architecture), and `run.start` carries `runner`: `tree`, `platform`, `sha256` of that one tarball; the host checks it, caches it by tree and checks its cache against the digest again at each use; `run.start` also carries `claude_code`: `version`, `platform`, `sha256` of the Claude Code Symphony pins (`ClaudeCode.Release`), which the host fetches from Anthropic's native releases, checks and caches by version the same way; the host fetches the pinned version ahead of its runs (the report's answer names it, `claude_code`) and reports how it stands in `capacity.claude_code`, and a dispatch to it holds `No Claude Code` until that reads `ready` for the pinned version (`Claude Code checksum mismatch` on a mismatch); `404` when Symphony holds no such tarball, and a dispatch to a host whose platform has none holds: from a source checkout Symphony builds it itself (`scripts/build-runner.sh <platform>` into `_build/runner-dist`, one build per runner tree and platform, `RunnerBuild`), the hold reading `Building the runner` (since when) or `Runner build failed` (why in a plain sentence: uncommitted changes, Docker not running, past its 20-minute deadline, else "see the Symphony log", which has its output; tried again ten minutes later, at a restart, or once uncommitted changes are gone), and the build's end runs a dispatch cycle at once; a release builds none and holds `No runner in this build` ("Update Symphony") | `RunnerTarball.path/2`, `RunnerTarball.digest/2` |
 | `GET /agent/image_pull_credential?deploy_id=`, `POST …/refused` with `deploy_id` | as for a run, below: only for a deploy the caller's host is carrying out | `deploy_pull_credential/2`, `refuse_deploy_pull_credential/3` |
 | `POST /agent/readings/:id` | `projects`, `passwords` or `error` → `taken: true`: the answer to `host.read_projects` or `host.read_passwords` (`HostReading`), from the host that was asked, once | `HostReading.answer/3` |
-| `GET /agent/image_pull_credential?run_id=` | → `username`, `token`: the credential a host pulls the private run image (`ghcr.io/tonypine/symphony-run`) with, only for run `run_id` placed on the caller's host with a run image, asked when the image is not on the host; `404` `not_found` for any other run, `404` `no_pull_credential` when none is set, `409` `pull_credential_refused` once ghcr refused it; `set_at` names this credential for a refusal | `image_pull_credential/2` |
+| `GET /agent/image_pull_credential?run_id=` | → `username`, `token`: the credential a host pulls the private run image (`ghcr.io/tonypine/symphony-run`) with, only for run `run_id` placed on the caller's host with a run image, asked when the image is not on the host; `404` `not_found` for any other run, `404` `no_pull_credential` when none is set, `409` `pull_credential_refused` once ghcr refused it, `409` with the secret store's own sentence when it can't be read (`503` while it starts); `set_at` names this credential for a refusal | `image_pull_credential/2` |
 | `POST /agent/image_pull_credential/refused` | `run_id`, `set_at` → `refused: true`: ghcr refused the credential set at `set_at` for run `run_id`'s pull; Symphony records it on the secret (`refused_at`, event `infrastructure.secret_refused`), hands it out no more and holds the runs that need a pull (`Image pull credential refused`) until a person replaces it; one replaced since is left as it is | `refuse_image_pull_credential/3` |
 | `POST /agent/host_commands/:id/claim`, `GET …/input?offset=`, `POST …/output`, `GET …/stop`, `POST …/end` | a person's command on the caller's host, whose `host.command` gave its session id: taken once (`claim`; `409` after), its input by offset, its output in numbered pieces (`number`, `stream`, `data`; `503` with no room yet), whether to stop it, its end (`exit_status`, `cause`); `404` for another host's, or once Symphony gave it up | `HostCommand` |
 | `POST /agent/host_vm/enrolment` | `agent_url` (optional), `platform` (`macos` for a Mac's VM, else Linux), `making` (`create`, `replace`, `recreate`) and the recreate's `step_id`, a machine only → `host_id`, `allowed` (true: an agent erases nothing on an answer without it), `user_data`: the host VM's host (made once) and the cloud-init it boots with (a Mac's: the shell script that provisions its macOS guest, `macos_enrolment_script/2`), a fresh token each time; `422` `not_a_machine`, `409` `keep_host_vm` when the VM the machine has may not be erased (below) | `enrol_host_vm/2` |
@@ -204,17 +204,21 @@ a restart of Symphony goes on from the row:
 2. `host`: the agent pulls the images by digest with a credential handed to it for that deploy only, waits for the
    data to be healthy, runs the migration once in a container of its own, and starts the new version beside the old
    one, healthy. A host silent for 30 minutes fails it.
-3. `address`: the tunnel sends the address to the new version and the DNS record points at the tunnel. The deploy
+3. `address`: nothing is touched before the host's connector is connected to Cloudflare. What the DNS record was is
+   kept on the deploy, then the tunnel sends the address to the new version and the DNS record points at the tunnel. The deploy
    is live once the address, asked through public DNS, answered it three times in a row: a path only this deploy
-   has, then the service's health path (`/health` unless the environment's `rollout` names another). The host's
-   connector must be connected to Cloudflare by then, so that a person's own can go. After 10
-   minutes without it the deploy has failed, and the address goes back to the old version (`undo`) before the new
-   one is taken down. Until Cloudflare takes that, the new one stays up and no other deploy waits for it.
+   has, then the service's health path (`/health` unless the environment's `rollout` names another). After 10
+   minutes without it the deploy has failed, and the address goes back to the old version (`undo`), its DNS record as
+   it was before, or before an earlier failed deploy it took the address over from, and then the new one is taken down. Until Cloudflare takes that, the new one stays up and no other deploy waits for it.
 
 So a failure at any step leaves the live version serving. The old version is removed once the new one is live, and
 a changed address's old record once the new address answers. What is refused after a deploy ended (the address back,
 an old record or an app put up by hand removed) is its `trouble`: shown as the environment's `cause`, an
-`infrastructure.deploy_trouble` event, and tried again until it is done.
+`infrastructure.deploy_trouble` event, and tried again until it is done: after 5 seconds, then each time after twice
+as long, up to 5 minutes.
+
+A live version that breaks is what a fix is deployed for, so the agent's report says how every service is (`services`)
+whatever came of its pass, the connector's health first of all.
 
 The manifest gives each deploy's `state` to the host's agent: only a `running` one is the agent's to start, and to
 take down when that fails. Any other may be what the address reaches, so it is kept up whatever the agent's own files
@@ -232,7 +236,7 @@ what it would change and what is in the way: an app whose project holds data, da
 (its health check, its network, what its password file opens as the user and the database `app`), a tunnel with
 more than the address's one plain rule and the catch-all. `Adoption.adopt/3` does it only as it was read: it claims
 the environment and the host in one write, as a deploy of kind `adopted` that runs, and `DeployRunner` carries it out.
-Cut short it goes on from its row; refused it has failed with nothing that serves changed, and can be asked for again.
+Cut short it goes on from its row, and it waits up to 10 minutes for a host that is away; refused it has failed with nothing that serves changed, and can be asked for again.
 A host that has a tunnel of its own keeps it, and the first deploy moves the address to it. The data project keeps
 its containers, volumes and passwords, its memory limits are kept from the slots too, and no data service can be
 added to it; the passwords are read from the files its containers mount, straight into the

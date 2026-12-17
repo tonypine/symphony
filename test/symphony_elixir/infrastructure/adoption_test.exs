@@ -443,15 +443,30 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert DeployWorld.records(world) == %{@hostname => "tunhand.cfargotunnel.com"}
     assert {:ok, "postgres-marker"} = Infrastructure.application_secret_value("shop/production/POSTGRES_PASSWORD")
 
-    # A first deploy that fails at the address leaves the app by hand answering, through the host's tunnel now.
+    # A first deploy that fails at the address leaves the app by hand answering, through its own tunnel again.
     failed = DeployWorld.start!(world)
     DeployWorld.advance(failed)
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(failed, "started")]})
     DeployWorld.change(world, &%{&1 | down: true})
     DeployWorld.advance(failed)
+    assert DeployWorld.records(world) == %{@hostname => own <> ".cfargotunnel.com"}
     assert DeployWorld.advance(failed, DateTime.add(DateTime.utc_now(), 601)) == :ended
     DeployWorld.change(world, &%{&1 | down: false})
+    assert DeployWorld.records(world) == %{@hostname => "tunhand.cfargotunnel.com"}
+    assert %{"proxied" => true, "ttl" => 1, "comment" => "Symphony: shop/production"} = DeployWorld.outside(world).records["rec7"]
+
+    # So does one whose switch Cloudflare made and did not answer.
+    cut = DeployWorld.start!(world)
+    DeployWorld.advance(cut)
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(cut, "started")]})
+    made = fn -> DeployWorld.change(world, &put_in(&1, [:records, "rec7", "content"], own <> ".cfargotunnel.com")) end
+    DeployWorld.change(world, &Map.put(&1, :before, {"/accounts/a1/cfd_tunnel/#{own}/configurations", made}))
+    DeployWorld.refuse(world, "PATCH", "/zones/z1/dns_records/rec7", 500)
+    assert DeployWorld.advance(cut) == :wait
     assert DeployWorld.records(world) == %{@hostname => own <> ".cfargotunnel.com"}
+    DeployWorld.refuse(world, "PATCH", "/zones/z1/dns_records/rec7", nil)
+    assert DeployWorld.advance(cut, DateTime.add(DateTime.utc_now(), 10)) == :ended
+    assert DeployWorld.records(world) == %{@hostname => "tunhand.cfargotunnel.com"}
     assert %{"hostname" => @hostname, "service" => "http://site:3000"} = Enum.at(DeployWorld.outside(world).ingress[own], 1)
 
     DeployWorld.finish!(world, DeployWorld.start!(world))
@@ -522,6 +537,25 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     set_host!(world, %{})
     :ok = Store.write(fn -> {Store.delete(Host, world.host.id), []} |> then(fn {:ok, events} -> {:ok, :deleted, events} end) end) |> elem(0) |> then(fn :ok -> :ok end)
     assert refusal(world) == "The environment's host is gone: choose another."
+  end
+
+  test "one under way waits for a host that is away, as after a restart of Symphony, and not for ever", world do
+    {:ok, deploy} = claim(world)
+    stop_supervised!(Task)
+    for minutes <- [0, 9], do: assert(DeployWorld.advance(deploy, DateTime.add(DateTime.utc_now(), minutes * 60)) == :wait)
+    assert %{state: "running"} = DeployWorld.deploy(deploy.id)
+    {facts, host_id, test} = {world.facts, world.host.id, self()}
+    start_supervised!({Task, fn -> agent(host_id, facts, test) end})
+    assert_receive :connected
+    assert DeployWorld.advance(deploy) == :ended
+    assert %{state: "live"} = DeployWorld.deploy(deploy.id)
+  end
+
+  test "a host that stays away gives the adoption up with its cause", world do
+    {:ok, deploy} = claim(world)
+    stop_supervised!(Task)
+    assert DeployWorld.advance(deploy, DateTime.add(DateTime.utc_now(), 601)) == :ended
+    assert %{state: "failed", cause: "The host is not connected."} = DeployWorld.deploy(deploy.id)
   end
 
   test "an environment that is unknown or deployed already", world do

@@ -44,6 +44,8 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
   alias SymphonyElixir.TicketEvents
 
   @connector_image "cloudflare/cloudflared"
+  # How long an adoption waits for its host to be connected.
+  @away_seconds 10 * 60
   # What a data service's password file must open: `Compose` writes the addresses for this user and database.
   @opens %{"postgres" => "the user app and the database app", "redis" => "the default user"}
 
@@ -376,8 +378,9 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
   @doc """
   Carries out the adoption `adopt/3` claimed (`at` as `SymphonyElixir.Infrastructure.Deploys.advance/2` has it): the
   passwords and the tunnel's token to Symphony's secrets, the DNS record's comment, then the app as the live deploy.
+  It waits (`:wait`) for a host that is away, as after Symphony's own restart, for #{div(@away_seconds, 60)} minutes.
   """
-  @spec carry_out(%{deploy: Deploys.deploy(), environment: map(), host: map(), now: DateTime.t()}) :: :ended
+  @spec carry_out(%{deploy: Deploys.deploy(), environment: map(), host: map(), now: DateTime.t()}) :: :ended | :wait
   def carry_out(%{deploy: %{plan: %{"adopts" => adopts, "address" => address}}, environment: environment, host: host} = at) do
     with {:ok, passwords} <- passwords(host, adopts["data"]["project"], adopts["data"]["services"]),
          {:ok, input} <- Infrastructure.domain_account_access(address["domain_provider_account_id"]),
@@ -386,10 +389,16 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
          :ok <- mark(input, address, adopts["record"], DeployPlan.record_comment(environment)) do
       taken_over(at)
     else
+      {:away, sentence} -> if(away_too_long?(at), do: given_up(at, sentence), else: :wait)
       {:refused, sentence} -> given_up(at, sentence)
       {:error, {:cannot_adopt, sentences}} -> given_up(at, Enum.join(sentences, " "))
       {:error, reason} -> given_up(at, Infrastructure.refusal_message(reason))
     end
+  end
+
+  defp away_too_long?(%{deploy: deploy, now: now}) do
+    {:ok, since, _offset} = DateTime.from_iso8601(deploy.stage_at)
+    DateTime.diff(now, since) > @away_seconds
   end
 
   defp tunnel_token(_input, nil, _host), do: {:ok, []}
@@ -416,6 +425,7 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
          true <- Enum.all?(wanted, &(is_binary(passwords[&1]) and passwords[&1] != "")) do
       {:ok, Map.take(passwords, wanted)}
     else
+      {:away, sentence} -> {:away, sentence}
       {:error, sentence} -> refuse(sentence)
       false -> refuse("The host did not give every password.")
     end

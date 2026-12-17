@@ -22,13 +22,14 @@ defmodule SymphonyElixir.Infrastructure.HostReading do
   def projects(host_id, names) when is_binary(host_id) and is_list(names) do
     case ask(host_id, %{type: "host.read_projects", projects: names}) do
       {:ok, %{"projects" => projects}} when is_list(projects) -> {:ok, projects}
+      {:away, sentence} -> {:error, sentence}
       refused -> unread(refused)
     end
   end
 
-  @doc "The passwords of `project`'s services on `host_id`, by service: `secrets` names the file each one mounts."
+  @doc "The passwords of `project`'s services on `host_id`, by service: `secrets` names the file each one mounts. `:away` is a host that is not connected, or that left without answering."
   @spec passwords(String.t(), String.t(), %{String.t() => String.t()}) ::
-          {:ok, %{String.t() => String.t()}} | {:error, String.t()}
+          {:ok, %{String.t() => String.t()}} | {:away, String.t()} | {:error, String.t()}
   def passwords(host_id, project, secrets) when is_binary(host_id) and is_binary(project) and is_map(secrets) do
     case ask(host_id, %{type: "host.read_passwords", project: project, secrets: secrets}) do
       {:ok, %{"passwords" => passwords}} when is_map(passwords) -> {:ok, passwords}
@@ -36,7 +37,7 @@ defmodule SymphonyElixir.Infrastructure.HostReading do
     end
   end
 
-  defp unread({:error, sentence}), do: {:error, sentence}
+  defp unread({:away, sentence}), do: {:away, sentence}
   defp unread({:ok, %{"error" => error}}) when is_binary(error), do: {:error, "The host could not read it: #{error}."}
   defp unread({:ok, _other}), do: {:error, "The host's answer could not be read."}
 
@@ -57,7 +58,7 @@ defmodule SymphonyElixir.Infrastructure.HostReading do
       timer = Process.send_after(self(), {:unanswered, id}, @within_ms)
       {:noreply, Map.put(waiting, id, %{host_id: host_id, from: from, timer: timer, type: command.type})}
     else
-      {:reply, {:error, "The host is not connected."}, waiting}
+      {:reply, {:away, "The host is not connected."}, waiting}
     end
   end
 
@@ -79,7 +80,7 @@ defmodule SymphonyElixir.Infrastructure.HostReading do
 
     if asked do
       :ok = CommandStream.withdraw(asked.host_id, asked.type)
-      GenServer.reply(asked.from, {:error, "The host did not answer."})
+      GenServer.reply(asked.from, {:away, "The host did not answer."})
     end
 
     {:noreply, waiting}

@@ -14,7 +14,8 @@ defmodule SymphonyElixir.Infrastructure.Deploy do
   migration printed. `trouble` is what is still to be done after it ended and was refused, which is tried again: the address put back
   (a failed one in the stage `undo`, up until then), an old DNS record removed, an app by hand removed. An adoption
   that runs is in the stage `adopt`. `address` is what it did to the public address, `cleanup` the DNS records it left to
-  remove, and `finished_at` when it ended.
+  remove, `retry` how often what is left was refused and when it is tried next (`tries`, `at`), and `finished_at`
+  when it ended.
   """
 
   @behaviour SymphonyElixir.Infrastructure.Entity
@@ -28,7 +29,7 @@ defmodule SymphonyElixir.Infrastructure.Deploy do
   @impl true
   def fields do
     ~w(environment_id revision_id host_id from_host_id kind commit started_by plan state stage stage_at steps cause output
-       migration_output trouble address cleanup finished_at)a
+       migration_output trouble retry address cleanup finished_at)a
   end
 
   @impl true
