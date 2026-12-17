@@ -118,6 +118,19 @@ func TestAScreenshotIsTakenAsTheDesktopUser(t *testing.T) {
 		t.Fatalf("%s is left: %v", file, err)
 	}
 
+	// A second name of a file that is elsewhere is no picture.
+	other := filepath.Join(t.TempDir(), "other")
+	if err := os.WriteFile(other, []byte("not a picture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	picture.Reset()
+	if err := os.Symlink(other, filepath.Join(f.state, "capture-links")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.driver.Screenshot(context.Background(), &picture); err == nil || !strings.Contains(err.Error(), "desktop.png") || picture.Len() != 0 {
+		t.Fatalf("picture %q, %v", picture.String(), err)
+	}
+
 	f.write(t, "capture-fails", "could not create image from display\n")
 	picture.Reset()
 	err := f.driver.Screenshot(context.Background(), &picture)

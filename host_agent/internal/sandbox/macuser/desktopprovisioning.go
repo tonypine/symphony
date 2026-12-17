@@ -21,7 +21,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+
+	"github.com/tonypine/symphony/host_agent/internal/beneath"
 )
 
 // ProvisionDesktop gives a macOS host VM, once, at its provisioning (`symphony-agent
@@ -766,30 +769,43 @@ func (d *Driver) agentMadeDesktopUser(ctx context.Context) (user account, ours b
 }
 
 // ensureDesktopUserFile gives the desktop user the file at relative, in its Library, with its folders, and
-// says whether it was made now. Root writes in the user's home here, following its links: only for the
-// provisioning, which runs before anything has run as that user.
+// says whether it was made now. The home is that user's, so each folder is opened in the one before and
+// through no link, and the file is read, written and given away in the open one.
 func (d *Driver) ensureDesktopUserFile(ctx context.Context, user account, relative, content string) (made bool, err error) {
-	home := filepath.Join(d.HomeRoot, user.name)
-	file := filepath.Join(home, relative)
-	kept, err := os.ReadFile(file)
-	if made = err != nil || string(kept) != content; made {
-		if err := replaceFile(file, []byte(content), 0o600); err != nil {
+	steps := strings.Split(relative, "/")
+	name := steps[len(steps)-1]
+	folder, err := beneath.Open(d.HomeRoot, user.name)
+	if err != nil {
+		return false, err
+	}
+	defer func() { folder.Close() }()
+	give := func(file *os.File) error { return d.own(file, user) }
+	for _, step := range steps[:len(steps)-1] {
+		next, isNew, err := folder.Make(step)
+		if err != nil {
+			return false, err
+		}
+		folder.Close()
+		folder = next
+		// Library is macOS's, unless it was made now. The others are given again each time, for a run that
+		// was cut short before.
+		if step == "Library" && !isNew {
+			continue
+		}
+		if err := errors.Join(folder.File().Chmod(0o700), give(folder.File())); err != nil {
 			return false, err
 		}
 	}
-	// The file and its folders, below Library, are the user's: given again each time, for a run that was
-	// cut short before.
-	for path := file; path != filepath.Join(home, "Library"); path = filepath.Dir(path) {
-		if path != file {
-			if err := os.Chmod(path, 0o700); err != nil {
-				return false, err
-			}
-		}
-		if _, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Chown, args: []string{"-h", user.owner(), path}}); err != nil {
-			return false, err
+	kept, err := folder.Read(name, nil, int64(len(content)))
+	made = err != nil || string(kept) != content
+	if !made {
+		// Not given to the user yet by a run that was cut short: written anew.
+		uid, _ := strconv.Atoi(user.uid)
+		if _, err := folder.Read(name, []int{uid}, int64(len(content))); err == nil {
+			return false, nil
 		}
 	}
-	return made, nil
+	return made, folder.Replace(name, []byte(content), give)
 }
 
 // provisionedGrants are the grants ProvisionDesktop gives: each step before the grants file gave

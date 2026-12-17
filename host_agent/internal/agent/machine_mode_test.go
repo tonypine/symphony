@@ -210,8 +210,9 @@ func TestAMachineEnrolsAsOneCreatesItsVMReportsItAndRestartsItWhenSymphonySays(t
 	if fake.kind != "machine" || fake.vmEnrolments != 1 || vm.userData != "#cloud-config\n" || vm.settings != hyperv.Settings(chosen) {
 		t.Fatalf("kind %q, enrolments %d, user data %q, settings %+v", fake.kind, fake.vmEnrolments, vm.userData, vm.settings)
 	}
-	// The start's preparation runs beside the passes, whose inspections may come between its calls.
-	if !strings.Contains(strings.ReplaceAll(vm.seen(), " inspect inspect", " inspect"), "lockdown network inspect image") || strings.Count(vm.seen(), "create") != 1 {
+	// The start's preparation runs beside the passes, whose inspections may come between any two of its calls.
+	prepared := strings.ReplaceAll(vm.seen()+" ", "inspect ", "")
+	if !strings.Contains(prepared, "lockdown network image ") || strings.Count(vm.seen(), "create") != 1 {
 		t.Fatalf("calls = %s", vm.seen())
 	}
 	fake.mu.Lock()

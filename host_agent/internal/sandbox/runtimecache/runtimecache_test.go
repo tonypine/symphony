@@ -3,6 +3,7 @@ package runtimecache
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -155,10 +156,14 @@ func TestAMovedCacheRemovesTheFillsFolder(t *testing.T) {
 
 func TestAVersionListThatIsALinkIsNeverFollowed(t *testing.T) {
 	cache := newCache(t, true)
+	var logged strings.Builder
+	cache.Log = log.New(&logged, "", 0)
 	secret := filepath.Join(t.TempDir(), "secret")
 	_ = os.WriteFile(secret, []byte("not yours\n"), 0o600)
 	var asked []string
+	const second = "remote_versions-second.msgpack.z"
 	planted := fakeInstaller{asked: &asked, extra: func(fresh string) {
+		_ = os.Link(secret, filepath.Join(fresh, "cache", "node", second))
 		_ = os.Symlink(secret, filepath.Join(fresh, "cache", "node", "remote_versions-planted.msgpack.z"))
 	}}
 	if err := cache.Fill(context.Background(), planted, map[string]string{"node": "22"}); err != nil {
@@ -167,8 +172,16 @@ func TestAVersionListThatIsALinkIsNeverFollowed(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(cache.Versions(), "node", "remote_versions-planted.msgpack.z")); err == nil {
 		t.Fatal("a link the fill made was published")
 	}
+	if _, err := os.Lstat(filepath.Join(cache.Versions(), "node", second)); err == nil {
+		t.Fatal("a second name the fill made of another file was published")
+	}
 	if _, err := os.Stat(filepath.Join(cache.Versions(), "node", "remote_versions-fake.msgpack.z")); err != nil {
 		t.Fatalf("the version list is not published: %v", err)
+	}
+	for _, left := range []string{second + " has another name", "remote_versions-planted.msgpack.z"} {
+		if !strings.Contains(logged.String(), left) {
+			t.Errorf("the log does not say %q:\n%s", left, logged.String())
+		}
 	}
 }
 

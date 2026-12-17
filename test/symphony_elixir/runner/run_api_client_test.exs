@@ -172,7 +172,7 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     append(context)
     refute_receive {:request, _auth, _body}, 100
     send(client, :retry)
-    assert_receive {:request, _auth, %{"reports" => [_first, _second]}}, 1_000
+    assert_receive {:request, _auth, %{"reports" => [_first, _second]}}
   end
 
   test "422 is a defect: flushing stops and the runner is told why", context do

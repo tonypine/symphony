@@ -45,6 +45,7 @@ func (d *Driver) runtimeCache() *runtimecache.Cache {
 			Config:  filepath.Join(d.RuntimeRoot, "config"),
 			Filled:  filepath.Join(d.RuntimeRoot, "filled"),
 			Filling: filepath.Join(d.RuntimeRoot, "filling"),
+			Log:     d.Log,
 		}
 	}
 	return d.runtimes

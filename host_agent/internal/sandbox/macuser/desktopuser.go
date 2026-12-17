@@ -342,27 +342,7 @@ func writeKcpassword(path, password string) error {
 	return file.Close()
 }
 
-// removeLoginKeychain removes the user's login keychain, never through a link: the folders on the
-// way are the user's to swap.
+// removeLoginKeychain removes the login keychain of the user whose home is home.
 func removeLoginKeychain(home string) error {
-	keychains := home
-	for _, folder := range []string{"Library", "Keychains"} {
-		keychains = filepath.Join(keychains, folder)
-		info, err := os.Lstat(keychains)
-		if os.IsNotExist(err) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if !info.IsDir() {
-			return fmt.Errorf("%s is not a folder", keychains)
-		}
-	}
-	for _, name := range []string{"login.keychain-db", "login.keychain"} {
-		if err := os.Remove(filepath.Join(keychains, name)); err != nil && !os.IsNotExist(err) {
-			return err
-		}
-	}
-	return nil
+	return removeBeneath(filepath.Dir(home), []string{filepath.Base(home), "Library", "Keychains"}, "login.keychain-db", "login.keychain")
 }
