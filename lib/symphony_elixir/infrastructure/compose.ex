@@ -38,13 +38,13 @@ defmodule SymphonyElixir.Infrastructure.Compose do
 
   @typedoc "A rendered project: its name, its files by path, the secrets it reads, its services and images."
   @type project :: %{
-          name: String.t(),
-          files: %{String.t() => String.t()},
-          secrets: [%{name: String.t(), file: String.t()}],
-          services: [String.t()],
-          images: [String.t()],
-          memory_mb: pos_integer(),
-          keep_until_healthy: boolean()
+          :name => String.t(),
+          :files => %{String.t() => String.t()},
+          :secrets => [%{name: String.t(), file: String.t()}],
+          :services => [String.t()],
+          :images => [String.t()],
+          :memory_mb => pos_integer(),
+          optional(:keep_until_healthy) => boolean()
         }
 
   @typedoc """
