@@ -226,6 +226,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("run.prepared", payload, _event), do: {"Run prepared", [text(payload, :image)]}
   defp summary("run.setup_step", payload, _event), do: {text(payload, :step) || "Setup step", [text(payload, :state), text(payload, :error)]}
   defp summary("runtime.added", payload, _event), do: {"Runtime added", [text(payload, :runtime)]}
+  defp summary("runtime.not_added", payload, _event), do: {"Runtime not added", [text(payload, :runtime), text(payload, :error)]}
   defp summary("service.started", payload, _event), do: {"Service started", [text(payload, :image), started_by(text(payload, :by))]}
   defp summary("agent.event", %{kind: "test_command_refused"} = payload, _event), do: {"Test command refused in the agent's shell", [text(payload, :text)]}
   defp summary("agent.event", %{kind: "test_commands_not_wrapped"} = payload, _event), do: {"The agent's shell refuses no test command", [text(payload, :text)]}

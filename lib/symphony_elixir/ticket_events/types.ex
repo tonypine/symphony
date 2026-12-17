@@ -743,6 +743,15 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: :writer
     },
+    # A runtime the runner could not add for the run (`SymphonyElixir.Runner.Runtimes.install/4`), as
+    # `tool@version`, and why.
+    "runtime.not_added" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, runtime: {:string, 100}, error: {:string, 2_000}],
+      optional: @signal,
+      idempotency: :writer
+    },
     # A service started beside the run's sandbox (`SymphonyElixir.Runner.RunServices`): its name, its
     # image and who asked for it (`manifest`: the repository's manifest declares it; `agent`: the
     # run's agent, with `start_service`).

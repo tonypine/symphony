@@ -69,6 +69,51 @@ defmodule SymphonyElixir.Runner.RuntimesTest do
 
     assert File.read!(Runtimes.env_file(home)) == ~s[eval "$(mise env -s bash node@22 python@3.12 2>/dev/null)"\n]
     assert home |> Path.join(".config/symphony/runtimes.json") |> File.read!() |> Jason.decode!() == %{"node" => "22", "python" => "3.12"}
+    # What every command of the run reads (`Prepare.in_runtimes/3`).
+    assert Runtimes.added(home) == %{"node" => "22", "python" => "3.12"}
+  end
+
+  test "a run that added no runtime has none added, and an entry no runtime has never reaches a command", %{home: home} do
+    assert Runtimes.added(home) == %{}
+
+    File.mkdir_p!(Path.join(home, ".config/symphony"))
+    entries = %{"python" => "3.12", "x" => "1 -- true; #", "Go" => "1", "node" => 24, "-a" => "1"}
+    File.write!(Path.join(home, ".config/symphony/runtimes.json"), Jason.encode!(entries))
+    assert Runtimes.added(home) == %{"python" => "3.12"}
+  end
+
+  test "a name or version no runtime has is refused before the host is asked", %{workspace: workspace, home: home} do
+    answer = Runtimes.call(nil, workspace, %{"tool" => "node; reboot", "version" => "24"}, home: home)
+    assert decode(answer)["error"]["detail"] == ~s("node; reboot" "24" is not a runtime's name and version \(python 3.12, node latest\).)
+    assert decode(Runtimes.call(nil, workspace, nil, home: home))["error"]["detail"] =~ ~s("" "" is not a runtime's name)
+  end
+
+  test "latest is recorded as the version mise installed, and a runtime not added is reported with why", %{socket: socket, home: home, workspace: workspace} do
+    serve(socket, ok_answer())
+    buffer = :"runtimes_buffer_#{System.unique_integer([:positive])}"
+    start_supervised!({ReportBuffer, directory: Path.join(home, "buffer"), name: buffer}, id: buffer)
+    where = runner({:ok, {"installed\n/home/run/.local/share/mise/installs/python/3.13.1\n", 0}})
+
+    options = [command_runner: where, home: home, report_buffer: buffer, timeout_ms: 60_000]
+    assert Runtimes.install(socket, workspace, {"python", "latest"}, options) == :ok
+    assert_received {:ran, command, ^workspace, timeout_ms}
+    assert command =~ "mise where python@latest"
+    assert timeout_ms <= 60_000
+    assert Runtimes.added(home) == %{"python" => "3.13.1"}
+
+    File.rm(socket)
+    serve(socket, ok_answer())
+    options = [command_runner: runner({:ok, {"", 0}}), home: home, timeout_ms: 60_000]
+    assert Runtimes.install(socket, workspace, {"go", "latest"}, options) == :ok
+    assert Runtimes.added(home)["go"] == "latest"
+
+    assert {:error, _why} = Runtimes.install(nil, workspace, {"node", "24"}, home: home, report_buffer: buffer)
+
+    assert [
+             %{"type" => "runtime.added", "payload" => %{"runtime" => "python@latest"}},
+             %{"type" => "runtime.not_added", "payload" => %{"runtime" => "node@24", "error" => "The host agent could not be asked" <> _rest}}
+           ] =
+             ReportBuffer.journal(buffer)
   end
 
   test "the env file exports the run's variables after its runtimes, each set in place of the last", %{home: home} do
@@ -158,7 +203,7 @@ defmodule SymphonyElixir.Runner.RuntimesTest do
   end
 
   test "a sandbox with no host agent socket fails the call, before anything runs or is written", %{workspace: workspace} do
-    answer = Runtimes.call(nil, workspace, nil)
+    answer = Runtimes.call(nil, workspace, %{"tool" => "node", "version" => "24"})
 
     assert answer["success"] == false
     assert decode(answer)["error"]["detail"] =~ "The host agent could not be asked"

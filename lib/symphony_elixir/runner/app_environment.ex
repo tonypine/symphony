@@ -47,7 +47,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   alias SymphonyElixir.AgentEnv
   alias SymphonyElixir.RepoManifest.Product
   alias SymphonyElixir.RepoManifest.Product.App
-  alias SymphonyElixir.Runner.{PortHolder, Prepare, SecretRedaction, ToolHomes}
+  alias SymphonyElixir.Runner.{PortHolder, Prepare, Runtimes, SecretRedaction, ToolHomes}
 
   require Logger
 
@@ -603,7 +603,7 @@ defmodule SymphonyElixir.Runner.AppEnvironment do
   end
 
   defp spawn_options(step, started, options) do
-    command = Prepare.in_runtimes(step["run"], Keyword.get(options, :toolchain))
+    command = Prepare.in_runtimes(step["run"], Keyword.get(options, :toolchain), Keyword.get_lazy(options, :added_runtimes, &Runtimes.added/0))
     variables = Enum.map(step["env"] || %{}, fn {name, value} -> {String.to_charlist(name), String.to_charlist(value)} end)
     directory = Path.join(started.directory, step["dir"] || ".")
     environment = started.environment ++ variables

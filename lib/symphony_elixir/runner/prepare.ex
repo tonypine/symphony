@@ -245,14 +245,22 @@ defmodule SymphonyElixir.Runner.Prepare do
   defp commands(%Toolchain{prepare: prepare}, "prepare"), do: Enum.map(prepare, & &1["run"])
 
   @doc """
-  `command` run with the runtimes of the manifest `toolchain` (`mise exec <tool>@<version> … -- sh -c
-  <command>`), as every command of the run runs; `command` itself when it names none.
+  `command` run with the runtimes of the manifest `toolchain` and the ones `added` during the run
+  (`SymphonyElixir.Runner.Runtimes.added/1`; an added version wins) (`mise exec <tool>@<version> … --
+  sh -c <command>`), as every command of the run runs; `command` itself when there are none.
   """
-  @spec in_runtimes(String.t(), Toolchain.t() | nil) :: String.t()
-  def in_runtimes(command, %Toolchain{runtimes: runtimes}) when map_size(runtimes) > 0,
-    do: Enum.join(["mise", "exec" | tools(runtimes)] ++ ["--", "sh", "-c", shell_quote(command)], " ")
+  @spec in_runtimes(String.t(), Toolchain.t() | nil, %{optional(String.t()) => String.t()}) :: String.t()
+  def in_runtimes(command, toolchain, added \\ %{}) do
+    case Map.merge(runtimes_of(toolchain), added) do
+      runtimes when map_size(runtimes) > 0 -> Enum.join(["mise", "exec" | tools(runtimes)] ++ ["--", "sh", "-c", shell_quote(command)], " ")
+      _none -> command
+    end
+  end
 
-  def in_runtimes(command, _toolchain), do: command
+  @doc "The runtimes the manifest `toolchain` declares (name -> version); none without one."
+  @spec runtimes_of(Toolchain.t() | nil) :: %{optional(String.t()) => String.t()}
+  def runtimes_of(%Toolchain{runtimes: runtimes}), do: runtimes
+  def runtimes_of(_toolchain), do: %{}
 
   @typedoc "Runs a shell command as `SymphonyElixir.Workspace.run_step_command/5` does: command, directory, worker host, env, timeout."
   @type step_command :: (String.t(), Path.t(), nil, map(), pos_integer() -> Runtimes.command_result())
@@ -260,15 +268,18 @@ defmodule SymphonyElixir.Runner.Prepare do
   @doc """
   How every command the runner runs for the run runs, whoever asks for it (a machine step of the
   walk, the agent's `run_tests` and `run_checks`): in its directory with the runtimes of the
-  manifest `toolchain` (`in_runtimes/2`), as the setup steps run theirs, and with the agent's
+  manifest `toolchain` and the ones added during the run (`in_runtimes/3`, read at each command, so a
+  runtime added a moment ago is there), as the setup steps run theirs, and with the agent's
   environment plus the command's own `env` (`run`, `SymphonyElixir.Workspace.run_step_command/5`
   by default), so the tool homes (`SymphonyElixir.Runner.ToolHomes`) and the run's services'
   addresses reach it. Answers a runner of the shape `t:SymphonyElixir.TestRunner.command_runner/0`.
+  `added` reads the runtimes added so far (default `SymphonyElixir.Runner.Runtimes.added/1`).
   """
-  @spec command_runner(Toolchain.t() | nil, step_command()) :: SymphonyElixir.TestRunner.command_runner()
-  def command_runner(toolchain, run \\ &Workspace.run_step_command/5) do
+  @spec command_runner(Toolchain.t() | nil, step_command(), (-> %{optional(String.t()) => String.t()})) ::
+          SymphonyElixir.TestRunner.command_runner()
+  def command_runner(toolchain, run \\ &Workspace.run_step_command/5, added \\ &Runtimes.added/0) do
     fn command, directory, env, timeout_ms ->
-      run.(in_runtimes(command, toolchain), directory, nil, env, timeout_ms)
+      run.(in_runtimes(command, toolchain, added.()), directory, nil, env, timeout_ms)
     end
   end
 
