@@ -20,16 +20,16 @@ on the agent channel (`/agent/*`), fetches its manifest (`manifest_for_host/1`: 
 need, as Compose projects, `host_projects.ex`), reads its secrets, runs the projects with Docker Compose and
 reports (`report_host/2`): every report is the host's heartbeat, and says where its deploys stand. With a
 Tailscale account (a network provider), the machine joins the tailnet first, with a single-use key minted for it.
-A person deploys an environment at a commit (see "A deploy" below); nothing is deployed by itself.
+A person creates an environment, which starts nothing, deploys it at a commit, takes it back to a version that ran there
+and removes it (see "An environment", "A deploy" and "Removing an environment" below); nothing is deployed by itself.
 
 Not built yet: a driver's `sizes/0` (sizes and prices from a provider's API), `resources/1` (OpenTofu
 modules) and `user_data/1` (cloud-init) answer `{:error, :not_yet}`, and so does `create_host/2`, which needs
-OpenTofu. An environment can't move to another host once it is deployed, a deploy can't be rolled back, and
-a live site that goes down is said on its page only, with no alert. The Mac app's Settings › Infrastructure lists the accounts and hosts and adds, checks and
-removes accounts and mints enrolment tokens; the Repos page's Infrastructure section walks a repository from no
-environment to a saved revision (an account, a host, the services, the domain, the rollout) and saves it through the
-control API. Its Deploy… opens the plan and its Deploy starts it; an environment reads as what serves, with the deploy
-that runs or failed, and what is still refused after one, under it. An adoption is a control API call only. A new host
+OpenTofu. An environment can't move to another host once it is deployed, and a live site that goes down is said on its
+page only, with no alert. The Mac app's Settings › Infrastructure lists the accounts and hosts and adds, checks and
+removes accounts and mints enrolment tokens; the Repos page's Infrastructure section sets an environment up, shows its
+versions, services and what went wrong, and deploys, rolls back and removes it, all through the control API. An adoption
+is a control API call only. A new host
 can't be saved (the section says so).
 
 ## Ways in
@@ -46,6 +46,7 @@ agent-credential hash.
 | `GET /api/v1/infrastructure/providers` | `providers` and `domain_providers`, each with its `accounts` | `list_providers/0`, `list_provider_accounts/0`, `list_domain_providers/0`, `list_domain_provider_accounts/0` |
 | `GET /api/v1/infrastructure/hosts` | `hosts`, each with the `repositories` that have an environment on it | `list_hosts/0`, `repositories_on_host/1` |
 | `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision`, its running or failed deploy's `steps` and `cause`, the `health` of its services as its host last said it, the version that is `live`, the last `deploy` a person started, and the `adoption` its status is about (`running` or `failed`), each null for none, `host_silent`, when the `health` is an old one, and `address_unanswered`, when the live version has not answered at its address from outside for a minute, or at once while a failed deploy gives it back | `environments/1` (`:all`) |
+| `GET /api/v1/infrastructure/environments/:id` | `environment` (as above), `versions` (`problem`, `list`: newest first, each with its `state`, `migrations`, `images` and what can be done with it), `services` (each with its health, what it uses now, its last 24 hours, its limit and storage) | `environment/1`, `Versions.list/2`, `ServiceUsage.of_services/4` |
 | `GET /api/v1/infrastructure/image_pull_credential` | `set`: whether the image pull credential is set, `refused`: whether ghcr refused it (until it is replaced), never its value | `image_pull_credential_state/0` |
 | `GET /api/v1/infrastructure/claude` | `connected`, `expired`, `set_at`, `expires_at`: where Symphony's Claude connection stands, never the token | `claude_connection/1` |
 | `GET /api/v1/infrastructure/address` | `active`, `pending` (a switch under way, or the last one that failed), `retiring`, `choices` (each Tailscale network account with this Mac's name, each Cloudflare account with its zones), `funnel_ports` | `Address.view/1` |
@@ -75,9 +76,12 @@ still uses an account) is the message.
 | `POST …/hosts/ssh_sessions/:id/input` | `offset`, `data` (base64), `last` | `HostCommand.put_input/4`: a carried command's standard input; `503` `full` until the host read more, `409` once it ended |
 | `GET …/hosts/ssh_sessions/:id/output?after=` | none | `HostCommand.read_output/2` → `pieces` (`number`, `stream`, `data`), `ending` (`exit_status`, `cause`) or null |
 | `POST …/hosts/ssh_sessions/:id/keep_alive` | none | `HostCommand.keep_alive/1`: the CLI is still there; not heard for 15 s, the command is stopped |
-| `POST …/environments` | `repository_id`, `name`, `host_id`, `services`, `domain`, `rollout`, `saved_by`, `status` | `save_environment/3` |
-| `GET …/environments/:id/plan?commit=` | none | `plan_deploy/2` → `plan`: what a deploy of `commit` (its hash; the newest of the base branch when absent) would do, with `changes` (`what`, `from`, `to`), `live` (the deploy that is live: `id`, `commit`, `title`, `memory_mb`), `commits` (the newest `titles` between the two, neither one's own, and their `count`; null when not known), `migrations` (the new files; null when not known, as when the manifest's `deploy.migrate.files` does not say where they are), `revision_id`, and `unread` when the newest commit could not be read (git's `error`, and `fetched_at`, when the one it is of came); it changes nothing. What stands in the way is `422` `cannot_deploy`, a sentence a line |
-| `POST …/environments/:id/deploy` | `commit`, `by`, and optionally the plan's `revision_id` and `live_id` (its `live`'s `id`, null for none) | `start_deploy/2` → `deploy`: a person's Deploy. `409` `plan_outdated` when one of those that was sent is another by now; a caller that sends only the commit is not asked. The same press again answers the one that runs; `409` `deploy_running` while another one runs on the host |
+| `GET …/environments/setup?repository_id=&environment_id=` | none | `EnvironmentDraft.setup/2` → `setup`: the manifest's `services` (`kind`, `stack`, `needs`, `memory_mb`, `on`), the `domains` of the Cloudflare accounts, the memory steps, and what an existing environment has |
+| `POST …/environments/check` | a draft: `repository_id`, `environment_id` (an existing one's), `name`, `host_id`, `services` (by name, `memory_mb`; a web app that is not in it is off), `addresses` (by web app: `subdomain`, `domain`, `account_id`) | `EnvironmentDraft.check/1` → `check`: what is wrong with the name and each address, and each host with what is there, what this adds and what is left; it changes nothing |
+| `POST …/environments` | the draft, with `by`, and `takes_over` for a site put up by hand, whose address is not free | `EnvironmentDraft.save/2` → `environment`, `revision`: the same check, then a new environment or a new revision. `422` `cannot_save` with a sentence a line |
+| `GET …/environments/:id/plan?commit=&undo_migrations=` | none | `plan_deploy/3` → `plan`: what a deploy of `commit` (its hash; the newest of the base branch when absent) would do: its `kind` (`deploy`, or `rollback` to a version before the live one, which must have run there), `changes` (`what`, `from`, `to`), `live` (the deploy that is live: `id`, `commit`, `title`, `memory_mb`), `commits` (the newest `titles` between the two, neither one's own, and their `count`; null when not known), `migrations` (what the database does not have yet, or for a rollback what came after that version; null when not known), `undo` (whether these can be undone, and why not), `revision_id`, and `unread` when the newest commit could not be read (git's `error`, and `fetched_at`, when the one it is of came); it changes nothing. What stands in the way is `422` `cannot_deploy`, a sentence a line |
+| `POST …/environments/:id/deploy` | `commit`, `by`, `undo_migrations`, and optionally the plan's `revision_id` and `live_id` (its `live`'s `id`, null for none) | `start_deploy/2` → `deploy`: a person's Deploy or Roll Back. `409` `plan_outdated` when one of those that was sent is another by now; a caller that sends only the commit is not asked. The same press again answers the one that runs; `409` `deploy_running` while another one runs on the host |
+| `POST …/environments/:id/remove` | `name` (the environment's, as the person typed it), `by` | `EnvironmentRemoval.start/2` → `environment`, whose `removal` has the steps. Asked again after a failure, it goes on from there; `422` `cannot_remove` with why |
 | `GET …/environments/:id/adoption?project=` | none | `Adoption.read/2` → `adoption` (`adopts`, `changes`, `stays`, `blocked`, `digest`): what taking over the site a person put up in the Compose project `project` would do; it changes nothing |
 | `POST …/environments/:id/adoption` | `project`, `confirmed` (the `digest` read), `by` | `Adoption.adopt/3` → `deploy`, `running`: the environment's `status` says when it is `live`, or `failed` with its `cause`. The same asked again answers it; `422` `cannot_adopt` with what is in the way, or when anything changed since it was read |
 | `POST …/image_pull_credential` | `username`, `token` | `put_image_pull_credential/2`: the GitHub token (`read:packages`) hosts pull the private run image with, kept as the application secret `@symphony/image-pull:ghcr.io`; write-only, `GET /api/v1/infrastructure/image_pull_credential` answers only `set` and `refused`; a put clears a refusal and runs a dispatch cycle at once |
@@ -128,7 +132,7 @@ repository's environment. An environment's `repository_id` is the repository's k
 | --- | --- | --- |
 | `infrastructure_list_hosts` | the hosts the repository's environments run on (without the other repositories on them) | `hosts_for_repository/1` |
 | `infrastructure_get_environment` | one environment by `name`, with its current revision and host | `get_environment/2` |
-| `infrastructure_save_environment` | a new revision (`saved_by` `agent:<ticket>`), the same `infrastructure.environment_saved` event as the control API's | `save_environment/3` |
+| `infrastructure_save_environment` | creates an environment or saves a new revision (`saved_by` `agent:<ticket>`), through the control API's draft and its checks | `EnvironmentDraft.save/2` |
 | `infrastructure_status` | each environment's status, current and applied revision, host and its last report | `environments/1` |
 
 **Fixtures.** The design's scenario (section 3.2: the Magalu, Locaweb and Cloudflare accounts, the Owned
@@ -140,8 +144,9 @@ types. The Repos page's fixtures (`repos-infrastructure`, `-provisioning`, `-fai
 `macos/Tests/Fixtures/director-app/`) copy those reads and add an apply's steps, a failure's cause and the services'
 health a host's last report carries. The live QA seed (`priv/qa_seed/symphony/seed.json`) holds, under
 `infrastructure`, rows written as the providers are (`Infrastructure.seed/1`, `Seed.write/2`): a checked Magalu
-account with a host and a Cloudflare account with a zone, with no secret and no provider call, so the QA server can
-save an environment.
+account with a host, a Cloudflare account with a zone and two environments, one live and one never deployed, with no
+secret and no provider call. The states of an environment's page are `macos/Tests/Fixtures/repo-infrastructure/`, which
+`test/symphony_elixir_web/environment_fixtures_test.exs` holds to what the API answers.
 
 ## Entities
 
@@ -154,9 +159,11 @@ save an environment.
 | Domain provider | `domain_providers` | `domain_provider.ex` | `dpv_` | one company that owns DNS, tunnels and cache purges (Cloudflare) |
 | Domain provider account | `domain_provider_accounts` | `domain_provider_account.ex` | `dpa_` | our credentials there, the last credential check, and the zones it sees (set by a check that passes) |
 | Host | `hosts` | `host.ex` | `hst_` | a machine the agent runs on: who created it, region, size, ingress mode, the provider's resource ids, the agent's credential (its id and SHA-256 only) and last report. `kind` `machine` is a Windows PC whose agent owns a host VM and takes no run; the host VM is a `host` row with that machine's `machine_id`, and its `recovery` (`step`, `at`, `by`, `reason`) while Symphony restarts or recreates it; `start_refusal` (`reason`, `runner_tree`, `agent_started_at`, `run_id`, `at`) once its agent declined a run's start permanently |
-| Environment | `environments` | `environment.ex` | `env_` | where one repository runs: its host, its current and applied revision, its status, its running or failed deploy's `steps` and `cause`, and the data project it was adopted with (`adopted_data`) |
-| Environment revision | `environment_revisions` | `environment_revision.ex` | `enr_` | immutable: the services with sizes, the domain with its domain account, the rollout rule |
+| Environment | `environments` | `environment.ex` | `env_` | where one repository runs: its host, its current and applied revision, its status, its running or failed deploy's `steps` and `cause`, the data project it was adopted with (`adopted_data`), and its `removal` while or after a person removes it |
+| Environment revision | `environment_revisions` | `environment_revision.ex` | `enr_` | immutable: the memory limit of each service that is on, the address of each web app with its domain account, the rollout rule. `released_fields` is what a revision from before that held (`environment_records_migration.ex`) |
 | Deploy | `deploys` | `deploy.ex` | `dep_` | one version of an environment's app on a host: its commit, who started it, its frozen plan (images by digest, projects, address), its `state` (`running`, `live`, `failed`, `replaced`), its steps, and why it failed with what the failed part printed. `kind` `adopted` is an app a person put up by hand |
+| Published image | `published_images` | `published_image.ex` | `pim_` | whether the registry holds an image for a commit, and when that was read: once found it is never asked for again (`published_images.ex`) |
+| Service usage | `service_usage` | `service_usage.ex` | `sus_` | what the services of one environment used in one quarter of an hour, the highest kept; a day of them, 97 rows at most |
 | Host manifest | `host_manifests` | `host_manifest.ex` | `hmf_` | what one host must run, rendered from the deploys on it: its Compose projects, deploys, adopted projects and networks, and their digest. A new row only when the digest changes |
 | Host report | `host_reports` | `host_report.ex` | `hrp_` | append-only: what the agent said when it said something new (another manifest, status, services or error); every report, new or not, is the host's heartbeat (`last_reported_at`, `last_report`, with the run slots its agent reported as `capacity`: `host_kind`, `slots_total`, `slots_used`, `platform` (`linux-amd64`, `linux-arm64`, `darwin-arm64`), `run_images` (the run images it holds) and `claude_code` (how it stands with the pinned Claude Code: `version`, `state` (`fetching`, `ready`, `retrying`, `mismatch`), `error` and `next_attempt_at`), and the runs it reported as `runs`, which Symphony's startup checks again) |
 | Secret | `secrets` | `secret.ex` | `sec_` | the store's index (kind, owner or name, and `refused_at` once the service it is for refused it, cleared by the next put); values live only in the encrypted store |
@@ -182,6 +189,11 @@ Other pieces:
 - `deploy_plan.ex`, `deploys.ex`, `deploy_runner.ex`, `registry.ex`, `host_projects.ex`, `host_tunnel.ex` (the
   tunnel's rules and the DNS records), `address_keeper.ex` (both kept once a deploy ended): a deploy; `adoption.ex`,
   `host_reading.ex`: taking over a site put up by hand (see "A deploy" below).
+- `environment_services.ex` (the manifest's services, as a page shows them), `environment_draft.ex` (what is wrong with an
+  environment, for its page, its save and the agent tool), `host_memory.ex` (who was promised what of a host, for the host's
+  card, the save, the deploy's plan and the tickets' placement), `deploy_addresses.ex` (a deploy's several addresses).
+- `repository_history.ex` (what git says of the commits), `versions.ex` (what an environment can be taken to),
+  `database_migrations.ex` (what a database has, and how it is undone), `environment_removal.ex`: see below.
 - `agent_url.ex`: the address cloud-init gives the agent; `agent_binary.ex`: where the agent's binary is.
 - `host_vm.ex`: a machine's host VM (see "A machine and its host VM" below); `host_vm_settings.ex`: the
   host VM's cores, memory and disk, and the limits that keep the machine usable; `pairing.ex`: the codes a
@@ -189,6 +201,27 @@ Other pieces:
 - `operator_key.ex`: the one SSH key a person reaches Mac host VMs with; `operator_session.ex`: a person's
   session on a host, what it is refused for and its two ledger events; `host_command.ex`: the command of one on a
   Linux host, between the person's CLI and the host's agent (`host_command/carriers.ex`: its processes).
+
+## An environment
+
+An environment is made from the repository's manifest at the newest commit of its base branch, as Symphony's clone has it.
+The manifest says which services there are, each one's `stack` and what it `needs`; the environment says the rest: its name
+(free text of lowercase letters, numbers and hyphens, its own in the repository; nothing depends on what it is), its host,
+the memory limit of each service and the address of each web app that is on. Only a web app may be off, only when there is
+another, and not the last one. A part of the manifest that another service `needs` can't be off either.
+
+`EnvironmentDraft.check/1` is the one place that says what is wrong: the page asks it while a person types, the save and the
+agent's tool go through it. An address is refused when another environment has it, or a DNS record Symphony did not make.
+
+**Memory.** `HostMemory.promises/1` lists who was promised what of a host: each environment the sum of its limits (or
+what its live version was started with, while that is more), from the moment it is saved. The connector takes 256 MB and each ticket 4 GB. The
+host's card, the save, the deploy's plan and the tickets' placement read that one list, so what a card says is what is
+enforced. The limits are the containers' (`mem_limit`): 1 GB for postgres, 384 MB for redis and 512 MB for an app unless the environment
+says otherwise. A changed limit of postgres or redis starts its container again with the next deploy.
+
+**What it used.** The agent reads its containers every few seconds and reports quarters of an hour with the last and the
+highest value of each. `ServiceUsage` keeps a day of them. What is used now is the last report's, and nothing once the
+host is silent.
 
 ## A deploy
 
@@ -204,8 +237,8 @@ a restart of Symphony goes on from the row:
    name that Symphony has no record of making is refused. Its token is kept, and its connector (`symphony_edge`) runs on the host from then on.
    A release with another cloudflared starts it beside the one that runs, which goes once the new one is connected.
 2. `host`: the agent pulls the images by digest with a credential handed to it for that deploy only, waits for the
-   data to be healthy, runs the migration once in a container of its own, and starts the new version beside the old
-   one, healthy. A host silent for 30 minutes fails it.
+   data to be healthy, runs the migration once in a container of its own (a rollback runs none), and starts the new version
+   beside the old one, healthy. A host silent for 30 minutes fails it.
 3. `address`: nothing is touched before the host's connector is connected to Cloudflare, by a reading the host
    made since this step began (and, for the address to count as answered, since the switch): a repeated reading or a
    silent host's counts for nothing. What the DNS record was is
@@ -214,6 +247,26 @@ a restart of Symphony goes on from the row:
    has, then the service's health path (`/health` unless the environment's `rollout` names another). After 10
    minutes without it the deploy has failed, and the address goes back to the old version (`undo`), its DNS record as
    it was before, or before an earlier failed deploy it took the address over from, and then the new one is taken down. Until Cloudflare takes that, the new one stays up and no other deploy waits for it.
+
+4. `stop`: the new version is live, and its host removes the old one. The deploy has ended when the host says so; one that
+   has not after two minutes is said, and the version is live all the same.
+5. `undo_migrations`: only after a rollback a person asked that of (below).
+
+A version with several web apps has an address for each: they are switched one after the other, the deploy is live once
+every one answered, and a failure puts back all of them.
+
+**Versions.** The versions an environment can be taken to are the newest 20 commits of the base branch and those that ran
+there. A commit's images are the ones its own manifest names. The registry is asked for them once, by a process of its own:
+what it holds is kept for good, what it lacks is asked for again when that commit's CI ends, and otherwise at a look, at
+most once a minute in the commit's first day and once a day later. A look at a page never waits for it. What kept it
+from answering is said, and never reads as "no images".
+
+**Going back.** A deploy of a version before the live one is a rollback. Only a version that ran there can be gone back to,
+and its images are the very ones it ran with, by digest, from its deploy's row. Nothing of the database changes unless the person also asks to undo
+the migrations, which is offered when each one that came after that version has an undo script (`deploy.migrate.undo`
+in the manifest): once the older version is live and the newer one is gone, the newest version's image, which holds the
+scripts, runs the undo command with the names of the migrations, newest first. If that fails the older version stays live, and the environment says what was not undone.
+Which migrations a database has is what its deploys did to it (`DatabaseMigrations.applied/2`), so one a failed deploy ran counts.
 
 Cloudflare can do a write it never answered (a timeout, a closed connection, any error of its own, an answer that
 can't be read), and do it after a later one it did answer. Such a write is `unanswered`, never refused
@@ -278,6 +331,19 @@ its containers, volumes and passwords, its memory limits are kept from the slots
 added to it; the passwords are read from the files its containers mount, straight into the
 secret store. The app keeps serving as a live deploy of kind `adopted`, and goes once the first deploy is live, only
 while Symphony's own connector on the host is healthy: the app may hold the connector a person made.
+
+## Removing an environment
+
+A person removes an environment by typing its name (`EnvironmentRemoval`). `DeployRunner` does it a step at a time, each said on the page:
+
+1. **Take the address down**: the tunnel's rules and the DNS records of its addresses, only those that are as Symphony set them.
+2. **Remove it from a host**, for each host any of its deploys ran on: the host's manifest names its Compose projects under
+   `removals`, and the agent takes their containers, networks, volumes and files away and reports it. A project that the manifest also
+   runs is refused.
+3. **Forget it**: its secrets, then its deploys, revisions and usage, and the environment last.
+
+A step that fails keeps the environment, with why, and the same request goes on from that step; each one can be done twice. While it goes on,
+nothing of it is deployed, saved or put back. Its events stay.
 
 ## A machine and its host VM
 
@@ -633,12 +699,11 @@ the Mac app reads the view again on each notice. Nothing polls.
   by name, and only one of an environment on its host.
 - **OpenTofu creates provider resources only, and the agent applies manifests only.** OpenTofu never logs
   into a machine and never deploys; the agent never creates provider resources.
-- **A deploy is a person's.** Nothing in Symphony starts one, and an agent has no tool for one.
+- **A deploy is a person's**, and so are a rollback and a removal. Nothing in Symphony starts one, and an agent has no tool for one.
 - **No confirmation gate.** The author (a person in the app, or an agent through the control API) is the
-  authority. Only a data-losing change confirms: the Repos page's Infrastructure section names the data
-  (postgres or redis removed, a disk shrunk) in its Save sheet and posts the revision only after the
-  person confirms, sending nothing extra. A save changes nothing that runs, and no deploy removes a
-  volume. `save_environment/3` refuses another host while the environment is deployed: its data is there.
+  authority. What loses data confirms: an environment is removed by typing its name, which Symphony checks, and
+  a rollback undoes migrations only when asked to. A save changes nothing that runs, and no deploy removes a
+  volume. A save refuses another host once the environment is deployed: its data is there.
 - **A credential check never leaks the credential.** The check reads it from the secret store, hands it to
   the driver, and keeps only the result, its reason and its time on the account and in its
   `infrastructure.*_account_checked` event.
@@ -739,7 +804,7 @@ the credential.
   service. Every 30 seconds it pulls its manifest, writes each project under `/var/lib/symphony-agent/projects/`,
   runs `docker compose up -d --remove-orphans` and reports. A file the project no longer names (the secret
   of a service the environment dropped) is deleted once the project is up. A project the manifest dropped is taken down
-  without `-v`: its volumes, an environment's data, stay. `make host-agent` cross-compiles it into
+  without `-v`: its volumes, an environment's data, stay. Only one named under the manifest's `removals` goes with them. `make host-agent` cross-compiles it into
   `host_agent/dist/`; `make release` copies it into the release's `priv/host_agent/`, which the engine serves.
 - **A machine's agent:** the same binary, built for `windows/amd64`, as the `symphony-agent` Windows service
   with its tray icon (`fyne.io/systray`) and a read-only status page on `127.0.0.1:47100` only, which answers

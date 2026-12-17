@@ -478,7 +478,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp summary("infrastructure.environment_removing", payload, _event), do: {"Environment being removed", ["#{text(payload, :repository_id)} #{text(payload, :name)}"]}
   defp summary("infrastructure.environment_removed", payload, _event), do: {"Environment removed", ["#{text(payload, :repository_id)} #{text(payload, :name)}"]}
-  defp summary("infrastructure.published_images_read", payload, _event), do: {"Published images read", [text(payload, :problem)]}
+  defp summary("infrastructure.published_images_read", payload, _event), do: {"Published images read", [text(payload, :problem) || text(payload, :registry)]}
   defp summary("infrastructure.environment_adopted", payload, _event), do: {"Site taken over", ["#{text(payload, :repository_id)} #{text(payload, :name)}", text(payload, :project)]}
   defp summary("infrastructure.host_manifest_rendered", payload, _event), do: {"Host manifest rendered", [plural(length(list(field(payload, :environment_revision_ids))), "environment")]}
   defp summary("infrastructure.host_reported", payload, _event), do: {"Host reported", [text(payload, :status)]}

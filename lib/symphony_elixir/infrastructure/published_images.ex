@@ -172,7 +172,7 @@ defmodule SymphonyElixir.Infrastructure.PublishedImages do
 
   defp tell(payload) do
     {repo_key, issue_id} = TicketEvents.stream(:infrastructure)
-    {:ok, event} = TicketEvents.build(repo_key, issue_id, "infrastructure.published_images_read", payload, at: DateTime.utc_now())
+    {:ok, event} = TicketEvents.build(repo_key, issue_id, "infrastructure.published_images_read", Map.put(payload, :registry, "ghcr.io"), at: DateTime.utc_now())
     {:ok, :told, _events} = Store.write(fn -> {:ok, :told, [event]} end)
     :ok
   end

@@ -157,7 +157,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
              "cloudflared and site of shop-by-hand join the network symphony_edge, and Symphony's own connector starts beside them.",
              ~s(The comment of the DNS record shop.tp.dev.br becomes "Symphony: shop/production". It points where it did.),
              # postgres' own limit, and for what has none what Symphony gives a data service.
-             "2432 MB of pc's memory are kept for it, so fewer tickets run there at once.",
+             "3456 MB of pc's memory are kept for it, so fewer tickets run there at once.",
              "At the first deploy, the tunnel tunhand sends shop.tp.dev.br to the new version. Its rules for other names, and its last one for every name without a rule, stay as they are then.",
              "Once the first deploy is live, the containers and networks of shop-by-hand are removed."
            ]

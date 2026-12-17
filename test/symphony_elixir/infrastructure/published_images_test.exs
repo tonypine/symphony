@@ -33,7 +33,7 @@ defmodule SymphonyElixir.Infrastructure.PublishedImagesTest do
   test "a look waits for nothing; what is found is never asked for again", %{server: server} = world do
     assert {%{by_commit: %{"aaa1111" => "unknown"}, problem: nil}, %{by_commit: %{"aaa1111" => "published"}, problem: nil}} = read(server, wanted())
     assert asked(world) == [{"shop-site", "aaa1111"}, {"shop-api", "aaa1111"}]
-    assert told() == [%{}]
+    assert told() == [%{registry: "ghcr.io"}]
     read(server, wanted(), DateTime.add(DateTime.utc_now(), 30, :day))
     assert length(asked(world)) == 2
     assert PublishedImages.ci_finished("aaa1111", server) == :ok
@@ -57,13 +57,13 @@ defmodule SymphonyElixir.Infrastructure.PublishedImagesTest do
       assert length(asked(world)) == calls
     end
 
-    assert told() == [%{}]
+    assert told() == [%{registry: "ghcr.io"}]
 
     DeployWorld.change(world, &%{&1 | images: %{}})
     assert PublishedImages.ci_finished("aaa1111", server) == :ok
     assert settled(server)
     assert PublishedImages.read(wanted(), DateTime.utc_now(), server).by_commit == %{"aaa1111" => "published"}
-    assert told() == [%{}, %{}]
+    assert told() == [%{registry: "ghcr.io"}, %{registry: "ghcr.io"}]
     assert [%{published: true}, %{published: true}] = Store.read(fn -> Store.all(PublishedImage) end)
   end
 

@@ -1471,7 +1471,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
     "infrastructure.published_images_read" => %{
       writers: [:machine],
       run_kinds: [],
-      required: [],
+      required: [registry: :string],
       optional: [problem: :string] ++ @signal,
       idempotency: :writer
     },
