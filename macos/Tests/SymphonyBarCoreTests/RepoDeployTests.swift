@@ -77,8 +77,8 @@ final class RepoDeployTests: XCTestCase {
         let first = InfrastructureDeployPlan(
             commit: "b81e6f24c09d", title: nil, changes: [change("postgres", nil, "started"), change("migration", nil, "migrate"), change("address", nil, "a.br")], memoryMB: 1536
         )
-        XCTAssertEqual(first.lines.map(\.label), ["Version", "Services", "Memory", "Address"], "no migration is said where its files are not known")
-        XCTAssertEqual(first.lines.map(\.value), ["b81e6f2", "Postgres", "1.5 GB", "a.br"])
+        XCTAssertEqual(first.lines.map(\.label), ["Version", "Services", "Migrations", "Memory", "Address"])
+        XCTAssertEqual(first.lines.map(\.value), ["b81e6f2", "Postgres", "those not run yet", "1.5 GB", "a.br"], "that they run is said where their files are not known")
         XCTAssertEqual(first.commitLines, [])
 
         let later = InfrastructureDeployPlan(
@@ -92,6 +92,52 @@ final class RepoDeployTests: XCTestCase {
         let same = InfrastructureDeployPlan(commit: "b81e6f24c09d", title: "New", changes: [], from: .init(commit: "b81e6f24c09d", title: "New", memoryMB: 512), migrations: [], memoryMB: 512)
         XCTAssertEqual(same.lines.map(\.label), ["Version", "Migrations"])
         XCTAssertEqual(same.lines.last?.value, "none new")
+    }
+
+    /// A site put up by hand, as Symphony answers it once it took it over: no commit, no title, no steps, its images
+    /// named by tag.
+    func testASiteTakenOverIsLiveWithNoVersionAndItsFirstDeploysPlanSaysSo() async throws {
+        let adopted = #"{"id":"dep_1","kind":"adopted","commit":null,"title":null,"state":"live","steps":[],"cause":null,"output":null,"migration_output":null,"migration":null,"changes":[],"address":"shop.example.com","images":[{"service":"site","digest":"registry.example.com/shop/site:manual-1"}],"finished_at":"2026-12-03T05:15:00Z"}"#
+        let environment = { (status: String, live: String, adoption: String, cause: String) in
+            #"{"environments":[{"id":"env_01M8X6R","repository_id":"shop","name":"production","host_id":"hst_1","current_revision_id":"enr_1","applied_revision_id":"enr_1","status":"\#(status)","steps":null,"cause":\#(cause),"updated_at":"2026-12-03T05:15:00Z","current_revision":{"id":"enr_1","number":1,"services":{"site":{},"postgres":{}},"domain":{"name":"shop.example.com","proxied":true}},"health":{"site":"healthy","postgres":"healthy"},"live":\#(live),"deploy":null,"adoption":\#(adoption)}]}"#
+        }
+        let symphony = Symphony()
+        let model = model(symphony)
+        let read = { (body: String) async throws -> RepoInfrastructure in
+            symphony.answers["environments"] = (200, body)
+            await model.read()
+            return try XCTUnwrap(model.section)
+        }
+
+        let live = try await read(environment("live", adopted, "null", "null"))
+        XCTAssertEqual(live.situation("shop")?.word, "Live")
+        XCTAssertNil(live.situation("shop")?.age, "it served before Symphony took it over")
+        let row = try XCTUnwrap(live.rows("shop").first)
+        XCTAssertEqual([row.state, row.versionedState, row.deployTitle], ["Live", "Live", "Deploy…"])
+        XCTAssertEqual(row.status, .done)
+        XCTAssertFalse(row.deployFirst)
+        XCTAssertEqual(row.notes, [])
+        let featured = try XCTUnwrap(live.featured("shop"))
+        XCTAssertEqual(live.whereRows(featured).first, RepoInfrastructure.WhereRow(label: "Version", value: "put up by hand", detail: nil, mono: false, status: nil))
+        XCTAssertEqual(live.health(featured).count, 2)
+
+        symphony.answers["plan"] = (200, #"{"plan":{"commit":"b81e6f24c09d","title":"Publish decrees from the API","from":{"commit":null,"title":null,"memory_mb":3072},"commits":{"titles":[],"count":0},"migrations":null,"memory_mb":2432,"migration":"bin/migrate up","address":"shop.example.com","changes":[{"what":"api","from":"registry.example.com/shop/api:manual-1","to":"d4a96f1370be"},{"what":"site","from":"registry.example.com/shop/site:manual-1","to":"51c8e07d93ab"},{"what":"migration","from":null,"to":"bin/migrate up"}]}}"#)
+        await model.openDeploy(production)
+        let plan = try XCTUnwrap(model.deploySheet?.plan)
+        XCTAssertEqual(plan.lines.map(\.label), ["Live now", "New version", "Services", "Migrations", "Memory"])
+        XCTAssertEqual(plan.lines.map(\.value), ["put up by hand", "Publish decrees from the API · b81e6f2", "API and Site", "those not run yet", "3 GB → 2.4 GB"])
+        XCTAssertEqual(plan.commitLines, [])
+
+        // Being taken over, and refused: neither is a deploy.
+        let going = try await read(environment("applying", "null", #""running""#, "null"))
+        XCTAssertEqual(going.situation("shop")?.word, "Taking over")
+        XCTAssertEqual(going.rows("shop").map(\.state), ["Taking over"])
+        XCTAssertEqual(going.rows("shop").map(\.deployTitle), [nil])
+        let refused = try await read(environment("failed", "null", #""failed""#, #""The host is not connected.""#))
+        XCTAssertNil(refused.situation("shop"), "the site serves as it did")
+        let left = try XCTUnwrap(refused.rows("shop").first)
+        XCTAssertEqual([left.state, left.deployTitle], ["Not deployed yet", "Deploy…"])
+        XCTAssertEqual(left.notes, [.failed(title: "The site put up by hand was not taken over", age: "1 h ago", steps: [], cause: "The host is not connected.", output: nil)])
     }
 
     func testARefusalSaysEachReasonWithWhereItIsPutRight() async {

@@ -130,7 +130,8 @@ public struct InfrastructureDeployPlan: Equatable {
     /// The titles of the newest commits between the two versions, and how many there are.
     public var commits: [String]
     public var commitCount: Int
-    /// The new migrations' files; nil where the repository does not say where they are.
+    /// The new migrations' files; nil where they can't be known: the repository does not say where they are, or what
+    /// is live was put up by hand.
     public var migrations: [String]?
     public var memoryMB: Int?
 
@@ -203,7 +204,11 @@ public struct InfrastructureDeployPlan: Equatable {
         if !changed.isEmpty { lines.append(Line(label: "Services", value: RepoInfrastructure.and(changed))) }
         let removed = services.filter { $0.to == nil }.map { Self.name($0.what) }
         if !removed.isEmpty { lines.append(Line(label: "Removed", value: RepoInfrastructure.and(removed))) }
-        if let migrations { lines.append(Line(label: "Migrations", value: Self.migrations(migrations))) }
+        if let migrations {
+            lines.append(Line(label: "Migrations", value: Self.migrations(migrations)))
+        } else if changes.contains(where: { $0.what == "migration" }) {
+            lines.append(Line(label: "Migrations", value: "those not run yet"))
+        }
         if let memoryMB, memoryMB != from?.memoryMB {
             lines.append(Line(label: "Memory", value: [from?.memoryMB, memoryMB].compactMap { $0.map(Self.memory) }.joined(separator: " → ")))
         }

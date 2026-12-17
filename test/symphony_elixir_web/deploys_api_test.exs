@@ -130,12 +130,17 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     assert %{"error" => %{"code" => "cannot_adopt"}} = json_response(refused, 422)
     taken = answered(world, fn -> told(path, %{project: "by-hand", confirmed: digest, by: "tony"}) end)
     assert %{"deploy" => %{"id" => id, "kind" => "adopted", "state" => "running", "steps" => [], "trouble" => nil}} = json_response(taken, 200)
-    assert %{"status" => "applying", "live" => nil} = environment!()
+    assert %{"status" => "applying", "live" => nil, "deploy" => nil, "adoption" => "running"} = environment!()
     assert answered(world, fn -> DeployWorld.advance(%{id: id}) end) == :ended
-    assert %{"live" => %{"kind" => "adopted"}, "deploy" => nil} = environment!()
+    assert %{"status" => "live", "live" => live, "deploy" => nil, "adoption" => nil} = environment!()
+    assert %{"kind" => "adopted", "commit" => nil, "title" => nil, "steps" => [], "migration" => nil, "images" => [_ | _] = images} = live
+    refute Enum.any?(images, &(&1["digest"] =~ "@"))
     # An image a person started by its name has no digest to say.
     %{"plan" => plan} = asked(world.path <> "/plan") |> json_response(200)
     assert %{"from" => "site"} = Enum.find(plan["changes"], &(&1["what"] == "site"))
+    # Nobody knows which commit it is of, so neither what is in between nor which migrations it ran.
+    assert %{"from" => %{"commit" => nil, "title" => nil, "memory_mb" => _was}, "commits" => %{"titles" => [], "count" => 0}, "migrations" => nil} = plan
+    assert %{"from" => nil, "to" => "bin/migrate up"} = Enum.find(plan["changes"], &(&1["what"] == "migration"))
     assert {:ok, "marker"} = Infrastructure.application_secret_value("shop/production/REDIS_PASSWORD")
     assert %{"error" => %{"code" => "not_found"}} = agent_post(world, "/agent/readings/hrd_none", %{projects: []}) |> json_response(404)
   end

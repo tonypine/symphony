@@ -6,7 +6,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
       GET  /api/v1/infrastructure/providers     -> {"providers": [provider + accounts], "domain_providers": [domain provider + accounts]}
       GET  /api/v1/infrastructure/hosts         -> {"hosts": [host + repositories + status]}
-      GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision + health + live + deploy]}: the version that is live and the last deploy, nil for none
+      GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision + health + live + deploy + adoption]}: the version that is live, the last deploy and whether a site is being taken over, nil for none
       GET  /api/v1/infrastructure/image_pull_credential -> {"set": bool, "refused": bool}: never the credential; refused once ghcr refused it, until it is replaced
       GET  /api/v1/infrastructure/claude        -> {"connected": bool, "expired": bool, "set_at", "expires_at"}: never the token
       GET  /api/v1/infrastructure/address       -> {"active", "pending", "retiring", "choices", "funnel_ports"}: Symphony's public address (`SymphonyElixir.Infrastructure.Address.view/1`)

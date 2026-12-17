@@ -45,7 +45,7 @@ agent-credential hash.
 | --- | --- | --- |
 | `GET /api/v1/infrastructure/providers` | `providers` and `domain_providers`, each with its `accounts` | `list_providers/0`, `list_provider_accounts/0`, `list_domain_providers/0`, `list_domain_provider_accounts/0` |
 | `GET /api/v1/infrastructure/hosts` | `hosts`, each with the `repositories` that have an environment on it | `list_hosts/0`, `repositories_on_host/1` |
-| `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision`, its running or failed deploy's `steps` and `cause`, the `health` of its services as its host last said it, the version that is `live` and the last `deploy` a person started (null for none) | `environments/1` (`:all`) |
+| `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision`, its running or failed deploy's `steps` and `cause`, the `health` of its services as its host last said it, the version that is `live`, the last `deploy` a person started, and the `adoption` its status is about (`running` or `failed`), each null for none | `environments/1` (`:all`) |
 | `GET /api/v1/infrastructure/image_pull_credential` | `set`: whether the image pull credential is set, `refused`: whether ghcr refused it (until it is replaced), never its value | `image_pull_credential_state/0` |
 | `GET /api/v1/infrastructure/claude` | `connected`, `expired`, `set_at`, `expires_at`: where Symphony's Claude connection stands, never the token | `claude_connection/1` |
 | `GET /api/v1/infrastructure/address` | `active`, `pending` (a switch under way, or the last one that failed), `retiring`, `choices` (each Tailscale network account with this Mac's name, each Cloudflare account with its zones), `funnel_ports` | `Address.view/1` |

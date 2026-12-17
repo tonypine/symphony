@@ -57,7 +57,8 @@ defmodule SymphonyElixir.Infrastructure.Payload do
 
   @doc """
   An environment with its current revision (`SymphonyElixir.Infrastructure.environments/1`), the `health` of its
-  services as its host last said it, the version that is `live` and the last `deploy` a person started.
+  services as its host last said it, the version that is `live`, the last `deploy` a person started, and the
+  `adoption` its status is about: `running` or `failed`, else nil.
   """
   @spec environment(%{
           required(:environment) => map(),
@@ -73,7 +74,8 @@ defmodule SymphonyElixir.Infrastructure.Payload do
       "current_revision" => revision && revision(revision),
       "health" => Deploys.health(environment, live, view[:host]),
       "live" => live && deploy(live),
-      "deploy" => view[:deploy] && deploy(view[:deploy])
+      "deploy" => view[:deploy] && deploy(view[:deploy]),
+      "adoption" => view[:adoption]
     })
   end
 

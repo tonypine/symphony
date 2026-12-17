@@ -406,6 +406,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert {:ok, %{state: "failed", cause: cause}} = adopt(world)
     assert cause =~ "403"
     assert %{status: "failed", cause: ^cause, adopted_data: nil} = DeployWorld.environment(world)
+    assert [%{adoption: "failed", deploy: nil, live: nil}] = Infrastructure.environments("shop")
     assert DeployWorld.host(world).tunnel == nil
     assert Enum.any?(Infrastructure.events(), &(&1.type == "infrastructure.deploy_trouble" and &1.payload.cause == cause))
     DeployWorld.refuse(world, "PATCH", "/zones/z1/dns_records/rec7", nil)

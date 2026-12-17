@@ -36,6 +36,9 @@ let savedInfrastructureFixture = "repos-infrastructure saved"
 /// `repos-infrastructure` live, with the app put up by hand that its host can't remove.
 let refusedInfrastructureFixture = "repos-infrastructure refused"
 
+/// `repos-infrastructure` live with the site a person put up by hand, as Symphony took it over: no commit is known.
+let byHandInfrastructureFixture = "repos-infrastructure by hand"
+
 /// The fixture `name`'s three infrastructure reads, at the fixtures' clock.
 @MainActor
 func galleryRepoInfrastructure(_ name: String) -> RepoInfrastructure {
@@ -52,6 +55,12 @@ func galleryRepoInfrastructure(_ name: String) -> RepoInfrastructure {
         var environments = live.environments
         environments.environments[0].cause = "The old copy of the site could not be removed: Docker could not stop it: tried to kill container, but did not receive an exit event. Symphony tries again by itself."
         return RepoInfrastructure(providers: live.providers, hosts: live.hosts, environments: environments, now: repoInfrastructureNow)
+    }
+    if name == byHandInfrastructureFixture {
+        let live = galleryRepoInfrastructure("repos-infrastructure")
+        var production = live.environments.environments[0]
+        (production.live, production.deploy) = (InfrastructureDeploy(id: "dep_01M8X7A", commit: "", state: "live"), nil)
+        return RepoInfrastructure(providers: live.providers, hosts: live.hosts, environments: InfrastructureEnvironments(environments: [production]), now: repoInfrastructureNow)
     }
     let api = here.appendingPathComponent("../Tests/Fixtures/director-app/\(name)/api/v1/infrastructure").standardizedFileURL
     let read = { (file: String) in try! Data(contentsOf: api.appendingPathComponent("\(file).json")) }
@@ -76,7 +85,7 @@ func repoInfrastructureScreen(
     _ fixture: String, repo: String, flow: InfrastructureFlow? = nil, window: CGFloat
 ) -> some View {
     ReposPageView(
-        page: galleryRepoInfrastructurePage([savedInfrastructureFixture, refusedInfrastructureFixture].contains(fixture) ? "repos-infrastructure" : fixture), selection: repo, section: .infrastructure, actions: .none, scrolls: false,
+        page: galleryRepoInfrastructurePage([savedInfrastructureFixture, refusedInfrastructureFixture, byHandInfrastructureFixture].contains(fixture) ? "repos-infrastructure" : fixture), selection: repo, section: .infrastructure, actions: .none, scrolls: false,
         infrastructure: RepoInfrastructureContent(repository: repo, section: galleryRepoInfrastructure(fixture), flow: flow)
     )
         .inPageContainer()
@@ -97,6 +106,7 @@ let repoInfrastructureStates: [(name: String, fixture: String, repo: String, flo
     ("repos-infrastructure-environment", "repos-infrastructure", "docs-site", galleryInfrastructureFlow(.environment)),
     ("repos-infrastructure-saved", savedInfrastructureFixture, "mayor-profile", nil),
     ("repos-infrastructure-refused", refusedInfrastructureFixture, "mayor-profile", nil),
+    ("repos-infrastructure-by-hand", byHandInfrastructureFixture, "mayor-profile", nil),
     ("repos-infrastructure-provisioning", "repos-infrastructure-provisioning", "mayor-profile", nil),
     ("repos-infrastructure-live", "repos-infrastructure", "mayor-profile", nil),
     ("repos-infrastructure-failed", "repos-infrastructure-failed", "mayor-profile", nil),
@@ -133,7 +143,8 @@ func repoInfrastructureDeploySheets() -> [(name: String, sheet: InfrastructureDe
         migrations: ["0001_init.sql", "0002_news.sql", "0003_agenda.sql", "0007_decrees.sql"], memoryMB: 1024
     )
     let adopted = InfrastructureDeployPlan(
-        commit: commit, title: update.title, changes: update.changes, from: .init(commit: nil, title: nil, memoryMB: 768), migrations: ["0007_decrees.sql"], memoryMB: 1024
+        commit: commit, title: update.title, changes: update.changes + [change("migration", nil, "node dist/migrate.js")],
+        from: .init(commit: nil, title: nil, memoryMB: 768), memoryMB: 1024
     )
     let phases: [(String, InfrastructureDeploySheet.Phase)] = [
         ("reading", .reading), ("first", .ready(first)), ("by-hand", .ready(adopted)), ("update", .ready(update)), ("starting", .starting(update)),

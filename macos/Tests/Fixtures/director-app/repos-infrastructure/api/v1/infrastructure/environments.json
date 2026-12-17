@@ -157,7 +157,8 @@
         "images": [],
         "migration": "node dist/migrate.js",
         "changes": []
-      }
+      },
+      "adoption": null
     },
     {
       "id": "env_01M8X6T",
@@ -308,7 +309,8 @@
         "images": [],
         "migration": "node dist/migrate.js",
         "changes": []
-      }
+      },
+      "adoption": null
     }
   ]
 }

@@ -240,7 +240,8 @@ defmodule SymphonyElixir.Infrastructure do
           revision: record() | nil,
           host: record() | nil,
           live: record() | nil,
-          deploy: record() | nil
+          deploy: record() | nil,
+          adoption: String.t() | nil
         }
 
   # Providers
@@ -2106,9 +2107,14 @@ defmodule SymphonyElixir.Infrastructure do
       revision: environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id),
       host: environment.host_id && Store.get(Host, environment.host_id),
       live: Enum.find(Deploys.of_environment(environment.id), &(&1.state == "live")),
-      deploy: environment.id |> Deploys.of_environment() |> Enum.filter(&(&1.kind == "deploy")) |> List.last()
+      deploy: environment.id |> Deploys.of_environment() |> Enum.filter(&(&1.kind == "deploy")) |> List.last(),
+      adoption: environment.id |> Deploys.of_environment() |> List.last() |> adoption()
     }
   end
+
+  # A site being taken over, or that could not be: what the environment's status is then about.
+  defp adoption(%{kind: "adopted", state: state}) when state in ["running", "failed"], do: state
+  defp adoption(_last), do: nil
 
   defp save_revision(repository_id, name, attrs, now) do
     environment = Environment |> Store.where(:repository_id, repository_id) |> Enum.find(&(&1.name == name))

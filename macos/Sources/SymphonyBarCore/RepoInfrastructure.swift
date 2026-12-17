@@ -110,11 +110,18 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
     public var live: InfrastructureDeploy?
     /// The last deploy, whatever came of it.
     public var deploy: InfrastructureDeploy?
+    /// Whether its status is about a site put up by hand that Symphony takes over, or could not.
+    public var adoption: Adoption?
+
+    public enum Adoption: String, Equatable {
+        case running, failed
+    }
 
     public init(
         id: String, repositoryID: String, name: String, hostID: String?, currentRevisionID: String?, appliedRevisionID: String?,
         status: String, steps: [Step] = [], cause: String? = nil, updatedAt: Date? = nil, revision: InfrastructureRevision? = nil,
-        health: [String: String] = [:], live: InfrastructureDeploy? = nil, deploy: InfrastructureDeploy? = nil
+        health: [String: String] = [:], live: InfrastructureDeploy? = nil, deploy: InfrastructureDeploy? = nil,
+        adoption: Adoption? = nil
     ) {
         self.id = id
         self.repositoryID = repositoryID
@@ -130,13 +137,14 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
         self.health = health
         self.live = live
         self.deploy = deploy
+        self.adoption = adoption
     }
 
     /// A version of it serves, whatever its last deploy came to.
     public var serves: Bool { live != nil || status == "live" }
 
-    /// When the version that serves went live.
-    public var servesSince: Date? { serves ? live?.finishedAt ?? updatedAt : nil }
+    /// When the version that serves went live; nil for one put up by hand, which served before Symphony knew it.
+    public var servesSince: Date? { serves && live?.commit != "" ? live?.finishedAt ?? updatedAt : nil }
 
     /// Its current revision is the one applied.
     public var applied: Bool { currentRevisionID != nil && currentRevisionID == appliedRevisionID }
@@ -219,6 +227,7 @@ public struct InfrastructureEnvironments: Equatable {
             let health: [String: String]?
             let live: InfrastructureDeploy.Payload?
             let deploy: InfrastructureDeploy.Payload?
+            let adoption: String?
 
             var environment: InfrastructureEnvironment {
                 InfrastructureEnvironment(
@@ -228,7 +237,8 @@ public struct InfrastructureEnvironments: Equatable {
                         InfrastructureEnvironment.Step(title: $0.title, state: $0.state.flatMap(InfrastructureEnvironment.Step.State.init) ?? .pending, seconds: $0.seconds)
                     },
                     cause: cause, updatedAt: updatedAt.flatMap(SymphonyState.parseDate), revision: currentRevision?.revision,
-                    health: health ?? [:], live: live?.deploy, deploy: deploy?.deploy
+                    health: health ?? [:], live: live?.deploy, deploy: deploy?.deploy,
+                    adoption: adoption.flatMap(InfrastructureEnvironment.Adoption.init)
                 )
             }
         }
@@ -796,19 +806,20 @@ public struct RepoInfrastructure: Equatable {
             return Situation(status: .done, word: "Live", cause: one ? on(first) : Self.and(live.map(\.name)), age: one ? first.servesSince.map(age) : nil, live: true)
         }
         if let applying = environments.first(where: { $0.status == "applying" }) {
-            return Situation(status: .working, word: "Deploying", cause: on(applying), age: nil, live: true)
+            return Situation(status: .working, word: Self.applyingWord(applying), cause: on(applying), age: nil, live: true)
         }
-        return environments.first { $0.status == "failed" }.map { Situation(status: .problem, word: "Not live", cause: on($0), age: nil, live: false) }
+        // One that could not be taken over serves as it did, outside Symphony: its line says so.
+        return environments.first { $0.status == "failed" && $0.adoption == nil }.map { Situation(status: .problem, word: "Not live", cause: on($0), age: nil, live: false) }
     }
 
     public func rows(_ repository: String) -> [EnvironmentRow] {
         environments(of: repository).map { environment in
             let applying = environment.status == "applying"
-            let failed = environment.status == "failed"
+            let failed = environment.status == "failed" && environment.adoption == nil
             let age = environment.servesSince.map(age)
             let commit = environment.live.map { String($0.commit.prefix(7)) }.flatMap { $0.isEmpty ? nil : $0 }
             let (status, state): (DesignTokens.Status, String) =
-                if environment.serves { (.done, "Live") } else if applying { (.working, "Deploying") } else if failed { (.problem, "Not live") } else { (.you, "Not deployed yet") }
+                if environment.serves { (.done, "Live") } else if applying { (.working, Self.applyingWord(environment)) } else if failed { (.problem, "Not live") } else { (.you, "Not deployed yet") }
             return EnvironmentRow(
                 id: environment.id, name: environment.name, status: status, live: environment.serves || applying,
                 domain: environment.revision?.domain?.name, host: host(environment.hostID)?.name ?? environment.hostID ?? "No host",
@@ -820,12 +831,21 @@ public struct RepoInfrastructure: Equatable {
         }
     }
 
+    private static func applyingWord(_ environment: InfrastructureEnvironment) -> String {
+        environment.adoption == .running ? "Taking over" : "Deploying"
+    }
+
     private func notes(_ environment: InfrastructureEnvironment) -> [EnvironmentNote] {
         let version = environment.deploy?.version
         var notes: [EnvironmentNote] = []
         switch environment.status {
         case "applying":
             if !environment.steps.isEmpty { notes.append(.deploying(title: ["Deploying", version].compactMap { $0 }.joined(separator: " "), steps: environment.steps)) }
+        case "failed" where environment.adoption == .failed:
+            notes.append(.failed(
+                title: "The site put up by hand was not taken over", age: environment.updatedAt.map(age), steps: [],
+                cause: environment.cause ?? "Symphony has no cause for it.", output: nil
+            ))
         case "failed":
             let failed = environment.deploy.flatMap { $0.state == "failed" ? $0 : nil }
             notes.append(.failed(

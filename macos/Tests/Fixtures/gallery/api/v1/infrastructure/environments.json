@@ -157,7 +157,8 @@
           "drain_seconds": 15
         },
         "created_at": "2026-12-03T06:12:40Z"
-      }
+      },
+      "adoption": null
     },
     {
       "id": "env_01M8X6T",
@@ -308,7 +309,8 @@
           "drain_seconds": 5
         },
         "created_at": "2026-12-03T02:02:10Z"
-      }
+      },
+      "adoption": null
     }
   ]
 }
