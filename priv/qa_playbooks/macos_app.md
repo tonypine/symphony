@@ -7,7 +7,8 @@ change once per tree, starts the app's environment (the products it needs, from 
 manifest) and the app, in QA mode (private settings and secrets, never the real ones), with the
 window size (`window`) and the launch settings you name: `environment` (`fixture` or `live`), `api_fixtures` (a folder of
 `macos/Tests/Fixtures/director-app`), `appearance` (`light` or `dark`), `page` and `ticket`.
-`ui_look` takes a picture and the element tree (`app_report: true` merges the app's element report),
+`ui_open` with a `place` (and its `params`) takes the running app to one of its named places and
+answers once it shows; `ui_places` lists them. `ui_look` takes a picture and the element tree (`app_report: true` merges the app's element report),
 `ui_find` finds elements by role, name or test id, and `ui_click`, `ui_type`, `ui_key`, `ui_scroll`,
 `ui_hover`, `ui_context_menu` and `ui_drag` act on them. `ui_app_status` reports the app's health
 and crash reports, `ui_wait_for` waits for an element (a locator, with `state`, `absent` and
@@ -65,6 +66,9 @@ The window and its pages' section lists:
   is current.
 - `section-<title>`: a row of a page's section list (Settings' sections), such as
   `section-notifications`; `selected` while it is current.
+- `page-<id>`: a page of the window as it is drawn, such as `page-audit`; `page-overview` is Home.
+- `add-repo-sheet`: the Add Repo sheet, open over Repos.
+- `pause-sheet`: the Pause Dispatch sheet.
 
 The Inbox (Home's drawer) and every decision to answer:
 - `inbox-drawer`: the drawer; parts `title`, `close`.
@@ -110,7 +114,7 @@ starts them in order. Never write a stub of the project's own server or API.
 Fixtures or the live server. Every pass can show the app a state from fixtures (`api_fixtures`).
 When the pass is live, `ui_start_app` also starts the project's own server beside the app, over
 seeded data, and a start with `environment: "live"` reaches it. Each step runs in the setting its plan QA check gives (the fixture
-directory or the live server, the page, the window size and the appearance), which the step's
+directory or the live server, the place or the page, the window size and the appearance), which the step's
 brief carries: launch it as given. Only a step whose check carries no setting is chosen here, by
 what the step proves, and then on fixtures unless it needs the round trip:
 

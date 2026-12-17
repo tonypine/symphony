@@ -38,6 +38,7 @@ const ROLES = {
   "android.widget.RelativeLayout": "group",
   "android.view.ViewGroup": "group",
   "android.widget.TabWidget": "group",
+  "android.widget.RadioGroup": "group",
   "android.app.Dialog": "dialog",
   hierarchy: "window",
 };
@@ -46,6 +47,12 @@ const ROLES = {
 const MENU_ITEM_ID = "android:id/title";
 const TEXT_ROLES = new Set(["text", "heading", "listitem", "cell", "button", "link", "menuitem", "tab"]);
 const VALUE_ROLES = new Set(["textbox", "checkbox", "switch"]);
+// The controls that show which of their items is chosen, as the web's select does, each with what
+// tells that item's element within it: a spinner holds only the one chosen.
+const CHOOSERS = {
+  "android.widget.Spinner": { isChosen: (attributes) => Boolean(attributes.text), xpath: './/*[@text != ""]' },
+  "android.widget.RadioGroup": { isChosen: (attributes) => attributes.checked === "true", xpath: './/*[@checked="true"]' },
+};
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 
 function unescape(text) {
@@ -146,6 +153,19 @@ export function isVisible(node) {
 
 const blank = (text) => (text === undefined || text === "" ? null : text);
 
+// The XPath, from a control of CHOOSERS itself, of the item chosen in it; null for any other class.
+export function chosenItemXpathOf(attributes) {
+  return CHOOSERS[attributes.class ?? ""]?.xpath ?? null;
+}
+
+// The text of the item chosen in a control of CHOOSERS, from the page source's nodes.
+function chosenItemOf(node) {
+  const chooser = CHOOSERS[node.type];
+  if (!chooser) return null;
+  const [, ...within] = flatten(node);
+  return blank(within.find(({ attributes }) => chooser.isChosen(attributes))?.attributes.text);
+}
+
 // The protocol's element of one node, without its handle or children.
 export function describe(node) {
   const role = roleOf(node);
@@ -155,7 +175,7 @@ export function describe(node) {
   const name = blank(description) ?? (role === "textbox" ? blank(hint) : blank(shown));
   let elementText = null;
   if (TEXT_ROLES.has(role)) elementText = blank(shown) ?? blank(description);
-  let value = null;
+  let value = chosenItemOf(node);
   if (role === "textbox") value = shown ?? "";
   else if (VALUE_ROLES.has(role)) value = checked === "true";
   const states = [];

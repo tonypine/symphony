@@ -9,4 +9,7 @@
   <item type="id" name="copy" />
   <item type="id" name="other" />
   <item type="id" name="crowd" />
+  <item type="id" name="drawn" />
+  <item type="id" name="size" />
+  <item type="id" name="density" />
 </resources>

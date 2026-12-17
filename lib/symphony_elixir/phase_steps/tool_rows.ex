@@ -100,6 +100,7 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
     "ui_install" => {@app, "Installed the app"},
     "ui_update_feed" => {@app, "Served an update"},
     "ui_open" => {@app, "Opened a screen"},
+    "ui_places" => {"list.bullet", "Listed the app's places"},
     "ui_look" => {"eye", "Looked at the screen"},
     "ui_find" => {"scope", "Found on screen"},
     "ui_read" => {"text.viewfinder", "Read the screen"},

@@ -28,6 +28,7 @@
     { "tool_case": "ui_catalog_list", "old_tools": ["qa_gallery"], "conformance_case": "tool ui_catalog_list" },
     { "tool_case": "ui_catalog_draw", "old_tools": ["qa_gallery"], "conformance_case": "tool ui_catalog_draw" },
     { "tool_case": "ui_open.catalog", "old_tools": ["qa_gallery_open"], "conformance_case": "tool ui_open.catalog" },
+    { "tool_case": "ui_open.request", "old_tools": ["qa_launch_app"], "conformance_case": "tool ui_open.request" },
     { "tool_case": "ui_look.window", "old_tools": ["qa_screenshot"], "conformance_case": "tool ui_look.window" },
     { "tool_case": "ui_look.screen", "old_tools": ["qa_screenshot"], "conformance_case": "tool ui_look.screen" },
     { "tool_case": "ui_look.crop", "old_tools": ["qa_crop"], "conformance_case": "tool ui_look.crop" },

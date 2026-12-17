@@ -87,14 +87,29 @@ public struct QAElementReport: Codable, Equatable, Sendable {
         public var pageTitle: String?
         /// The ticket whose page is open over the page, nil for none.
         public var ticket: String?
+        /// The pull request whose page is open, as `<repo key>#<number>`, nil for none.
+        public var pullRequest: String?
+        /// The page's section or tab (a section of Settings, Shipped's tab), nil for a page with none.
+        public var tab: String?
+        /// What the page has selected (a repo's key, a provider's id, an initiative's ticket identifier), nil for none.
+        public var item: String?
+        /// The sheet over the window (`pause`, `add-repo`) or the Inbox's drawer (`inbox`), nil for none.
+        public var sheet: String?
         /// The named elements drawn selected, and those holding the keyboard focus.
         public var selected: [String]
         public var focused: [String]
 
-        public init(page: String? = nil, pageTitle: String? = nil, ticket: String? = nil, selected: [String] = [], focused: [String] = []) {
+        public init(
+            page: String? = nil, pageTitle: String? = nil, ticket: String? = nil, pullRequest: String? = nil, tab: String? = nil,
+            item: String? = nil, sheet: String? = nil, selected: [String] = [], focused: [String] = []
+        ) {
             self.page = page
             self.pageTitle = pageTitle
             self.ticket = ticket
+            self.pullRequest = pullRequest
+            self.tab = tab
+            self.item = item
+            self.sheet = sheet
             self.selected = selected
             self.focused = focused
         }
@@ -172,6 +187,12 @@ public enum QAElementNames {
     /// A row of a page's own section list (Settings' sections) by its title: `section-notifications`.
     public static func section(_ title: String) -> String { "section-" + slug(title) }
 
+    /// A page of the window as it is drawn, its content under its bar: `page-audit`, `page-overview` for Home.
+    public static func page(_ view: SymphonyView) -> String { "page-\(view.rawValue)" }
+    public static let pullRequestPage = "page-pull-request"
+    public static let addRepoSheet = "add-repo-sheet"
+    public static let pauseSheet = "pause-sheet"
+
     // The Inbox (Home's drawer).
     public static let inboxDrawer = "inbox-drawer"
     public static func inboxReview(_ ticket: String) -> String { "inbox-review-\(ticket)" }
@@ -248,6 +269,9 @@ public enum QAElementNames {
         Entry("epic-slot-done-<slot>", "An epic slot card's done sub-tickets"),
         Entry("sidebar-<title>", "A row of the window's sidebar by its title, such as sidebar-home; selected while it is current"),
         Entry("section-<title>", "A row of a page's section list (Settings' sections) by its title; selected while it is current"),
+        Entry("page-<id>", "A page of the window as it is drawn, such as page-audit; page-overview is Home"),
+        Entry(addRepoSheet, "The Add Repo sheet, open over Repos"),
+        Entry(pauseSheet, "The Pause Dispatch sheet"),
         Entry(inboxDrawer, "The Inbox drawer beside Home", parts: ["title", "close"]),
         Entry("inbox-review-<ticket>", "The Inbox item the drawer shows, by its ticket", parts: ["header", "badges", "title", "actions"]),
         Entry("inbox-action-<title>", "One of the Inbox item's action buttons by its title, such as inbox-action-send-decision"),
@@ -290,6 +314,9 @@ extension QAMode {
     public func elementsReport(pid: Int32) -> URL {
         root.appendingPathComponent(Self.elementsFolder, isDirectory: true).appendingPathComponent("\(pid).json")
     }
+
+    /// The file the running app reads what to open from (`QAOpenRequest`): `<QA root>/open.json`.
+    public var openRequestFile: URL { root.appendingPathComponent("open.json") }
 }
 
 /// Writes the element report a moment after the last change (`delay`), atomically, so a burst of layout changes (a

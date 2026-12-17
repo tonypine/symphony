@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { appendFile, mkdir, mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createDriver, pngSize } from "../lib/driver.mjs";
-import { shownEntry } from "../lib/catalog.mjs";
+import { awaitShown } from "../lib/app_requests.mjs";
 import { AdapterError } from "../lib/errors.mjs";
 import { checkScreenCapture, startedEarly } from "../lib/host.mjs";
 import { encodePng } from "../lib/png.mjs";
@@ -116,7 +116,7 @@ function fakeSession(world) {
   };
 }
 
-async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, actionTimeoutMs = 200, callBudgetMs = 20_000, changeWaitMs = 5, edgeRestMs = 5 } = {}) {
+async function fixture({ windows = null, recordedGrants = { "screen-capture": true }, actionTimeoutMs = 200, callBudgetMs = 20_000, changeWaitMs = 5, edgeRestMs = 5, reportedWithinMs = 150 } = {}) {
   const evidenceDirectory = await mkdtemp(join(tmpdir(), "macos-appium-evidence-"));
   const crashReports = await mkdtemp(join(tmpdir(), "macos-appium-crashes-"));
   const previousAppearanceFile = join(await mkdtemp(join(tmpdir(), "macos-appium-appearance-")), "appearance.json");
@@ -168,7 +168,7 @@ async function fixture({ windows = null, recordedGrants = { "screen-capture": tr
     return fakeSession(world);
   };
   const stages = [];
-  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs, callBudgetMs, changeWaitMs, edgeRestMs, previousAppearanceFile, crashReports, instancesEndMs: 50 });
+  const driver = createDriver({ servers, remote, evidenceDirectory, host, stage: (line) => stages.push(line), actionTimeoutMs, callBudgetMs, changeWaitMs, edgeRestMs, reportedWithinMs, previousAppearanceFile, crashReports, instancesEndMs: 50 });
   return { driver, world, stages, evidenceDirectory, crashReports, previousAppearanceFile };
 }
 
@@ -212,6 +212,82 @@ test("a target that names no QA root answers gap to look with app_report and to 
   await assert.rejects(driver.requests({}), (error) => error.code === "gap" && /names no request_logs/.test(error.message));
   await driver.start({ target: { ...target, qa_root: { env: "FIXTURE_QA_FOLDER" } } });
   await assert.rejects(driver.requests({}), (error) => error.code === "gap", "a QA root with no request logs has none to read");
+});
+
+// The app's side of the QA root: its report, written as the app writes it after a change, and its answers to requests.
+async function appWithQaRoot(qa_root) {
+  const made = await fixture();
+  const root = await mkdtemp(join(tmpdir(), "macos-appium-app-root-"));
+  await mkdir(join(root, "reports"), { recursive: true });
+  const report = (state, elements = []) => writeFile(join(root, "reports/4242.json"), JSON.stringify({ at: String(Math.random()), state, elements, windows: [] }));
+  await writeFile(join(root, "open.json"), JSON.stringify({ id: 1, page: "left by an earlier start" }));
+  await writeFile(join(root, "open.json.shown"), JSON.stringify({ id: 1, shown: true }));
+  await made.driver.start({ target: { ...target, qa_root: { ...qaRoot, ...qa_root }, environment: { [qaRoot.env]: root } } });
+  return { ...made, root, report };
+}
+
+test("an app that reads its requests from a file is asked through it, and what it answers is the call's answer", async () => {
+  const { driver, world, root } = await appWithQaRoot({ open_request: "open.json" });
+  const file = join(root, "open.json");
+  const opening = (answer) => {
+    const opened = driver.open({ request: { page: "tickets", ticket: "TP-1" } });
+    const answering = setInterval(async () => {
+      const request = await readFile(file, "utf8").then(JSON.parse, () => null);
+      if (!request) return;
+      await writeFile(`${file}.answer`, JSON.stringify(answer(request)));
+      await rename(`${file}.answer`, `${file}.shown`);
+    }, 20);
+    return opened.finally(() => clearInterval(answering));
+  };
+
+  assert.deepEqual(await opening(({ id }) => ({ id, shown: true })), {}, "the earlier start's answer is not this request's");
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")), { page: "tickets", ticket: "TP-1", id: 1 });
+  await assert.rejects(opening(({ id }) => ({ id, not_found: "no page is named tickets" })), (error) => error.code === "not_found" && error.message === "no page is named tickets");
+  assert.equal(world.executed.some(([method]) => method === "macos: deepLink"), false);
+
+  const { driver: asksNothing } = await appWithQaRoot({});
+  await assert.rejects(asksNothing.open({ request: { page: "tickets" } }), (error) => error.code === "gap" && /names no open_request/.test(error.message));
+});
+
+test("status says the report's own state, and an action whether the screen changed, with or without a report", async () => {
+  const { driver, world, report } = await appWithQaRoot({});
+  assert.deepEqual(await driver.status(), { state: "running" }, "the app wrote no report yet");
+  await report({ page: "home", ticket: null, selected: ["sidebar-home"] });
+  assert.deepEqual(await driver.status(), { state: "running", report: { page: "home", ticket: null } });
+
+  const changing = setTimeout(() => {
+    world.picture = png(2880, 1801);
+    report({ page: "tickets" });
+  }, 30);
+  assert.deepEqual(await driver.click({ target: { point: { x: 10, y: 10 } } }), { changed: true });
+  clearTimeout(changing);
+  assert.deepEqual(await driver.key({ key: "Escape" }), { changed: false });
+  assert.deepEqual(await driver.type({ text: "" }), { changed: false });
+
+  const { driver: silent } = await fixture();
+  await silent.start({ target });
+  assert.deepEqual(await silent.status(), { state: "running" });
+  assert.deepEqual(await silent.click({ target: { point: { x: 10, y: 10 } } }), { changed: false });
+});
+
+test("a click that quits the app is done, and says nothing of the screen", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  world.answers["macos: click"] = () => {
+    world.alive = false;
+    return null;
+  };
+  assert.deepEqual(await driver.click({ target: { point: { x: 10, y: 10 } } }), {});
+});
+
+test("a request of an earlier launch is gone before the app starts again", async () => {
+  const { driver, root } = await appWithQaRoot({ open_request: "open.json" });
+  const file = join(root, "open.json");
+  await writeFile(file, JSON.stringify({ id: 1, page: "audit" }));
+  await writeFile(`${file}.shown`, JSON.stringify({ id: 1, shown: true }));
+  await driver.relaunch({});
+  await assert.rejects(readFile(file), { code: "ENOENT" });
+  await assert.rejects(readFile(`${file}.shown`), { code: "ENOENT" });
 });
 
 // On ci-macos a copy of the fixture another build registered, opened by a deep link, outlived the
@@ -510,7 +586,7 @@ test("an action refused late is its caller's error, and one answered late is don
     await Promise.all(actions.map((act) => assert.rejects(act(), (error) => error.message === `${method} was refused`)));
   }
   world.answers["macos: click"] = late((resolve) => resolve(null));
-  assert.deepEqual(await driver.click({ target: at }), {});
+  assert.deepEqual(await driver.click({ target: at }), { changed: false });
 });
 
 test("an app that went away is crashed, with its crash reports kept", async () => {
@@ -1066,7 +1142,7 @@ test("an entry named with no size or no appearance is refused before the Mac is 
 });
 
 test("a gallery that stays open says what it could not show, and one that says nothing fails by name", async () => {
-  const answers = [["not_found", ({ id }) => ({ id, not_found: "no entry is named Nope" }), "no entry is named Nope"], ["adapter_fault", ({ id }) => ({ id, error: "its view drew nothing" }), "its view drew nothing"]];
+  const answers = [["not_found", ({ id }) => ({ id, not_found: "no entry is named Nope" }), "no entry is named Nope"], ["not_shown", ({ id }) => ({ id, error: "its view drew nothing" }), "its view drew nothing"]];
   for (const [code, answer, detail] of answers) {
     const { driver, done } = await openGallery(answer);
     await assert.rejects(driver.open({ component: "Nope", state: "x", window: { width: 1300, height: 850 }, appearance: "dark" }), (error) => error.code === code && error.message === detail);
@@ -1076,10 +1152,10 @@ test("a gallery that stays open says what it could not show, and one that says n
   const folder = await mkdtemp(join(tmpdir(), "gallery-request-"));
   const file = join(folder, "request.json");
   await writeFile(`${file}.shown`, JSON.stringify({ id: 1, shown: true }));
-  await assert.rejects(shownEntry(file, 2, { alive: () => true, within: 60 }), (error) => error.code === "timeout" && /did not show the entry/.test(error.message));
-  await assert.rejects(shownEntry(file, 2, { alive: () => false }), (error) => error.code === "app_crashed");
+  await assert.rejects(awaitShown(file, 2, { alive: () => true, within: 60, app: "the gallery", what: "the entry" }), (error) => error.code === "timeout" && /did not show the entry/.test(error.message));
+  await assert.rejects(awaitShown(file, 2, { alive: () => false }), (error) => error.code === "app_crashed");
   await writeFile(`${file}.shown`, "{");
-  await assert.rejects(shownEntry(file, 2, { alive: () => true }), (error) => error.code === "adapter_fault");
+  await assert.rejects(awaitShown(file, 2, { alive: () => true }), (error) => error.code === "adapter_fault");
 });
 
 test("a catalog is listed and drawn by its built program, with no app started", async () => {

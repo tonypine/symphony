@@ -1004,6 +1004,7 @@ struct DispatchSheetsPresenter: ViewModifier {
             .sheet(isPresented: $model.pauseSheetShown) {
                 PauseSheetView(working: model.dispatchInFlight, error: model.dispatchError, cancel: model.cancelDispatchSheet,
                                confirm: { model.confirmPause(reason: $0) })
+                .componentGroup(named: QAElementNames.pauseSheet)
                 .pointerButtons()
             }
     }

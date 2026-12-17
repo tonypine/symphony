@@ -1126,10 +1126,6 @@ struct SymphonyWindowView: View {
             }
             .onChange(of: model.inboxDrawerShown) { model.fitDrawer(windowWidth: windowWidth) }
             .onChange(of: model.presentsInboxDrawer) { model.fitDrawer(windowWidth: windowWidth) }
-            // QA mode's element report says which page and ticket show (TP-1677); nothing outside QA mode.
-            .onChange(of: "\(model.selection.rawValue) \(model.shownTicket ?? "")", initial: true) {
-                QAElementRecorder.current?.setPage(model.selection, ticket: model.shownTicket)
-            }
     }
 }
 
@@ -1212,10 +1208,10 @@ struct SymphonyDetail: View {
         if model.selection == .settings, !model.showsPage, let page = model.settingsPage {
             // The app's own settings, which the placeholder's Open Settings… leads to: shown whether Symphony answers
             // or not.
-            SettingsPageContent(page: page)
+            SettingsPageContent(page: page).componentGroup(named: QAElementNames.page(.settings))
         } else if model.selection == .repos, !model.showsPage, let host = model.reposPage {
             // The repos come from symphony.yml while Symphony doesn't answer, as they did in the Repos window (SY-4).
-            ReposContent(model: model, host: host)
+            ReposContent(model: model, host: host).componentGroup(named: QAElementNames.page(.repos))
         } else if let placeholder = model.state.placeholder {
             EmptyState(
                 title: placeholder.title,
@@ -1227,7 +1223,7 @@ struct SymphonyDetail: View {
             // The page observes its own store, not the window (TP-1480).
             TicketPageContent(model: model).equatable()
         } else if model.shownPullRequest != nil {
-            PullRequestPageContent(model: model)
+            PullRequestPageContent(model: model).componentGroup(named: QAElementNames.pullRequestPage)
         } else {
             VStack(spacing: 0) {
                 // Insights' tabs; Work's tabs are the window bar's switch (TP-1496). Each page draws its own control
@@ -1254,29 +1250,29 @@ struct SymphonyDetail: View {
         switch model.selection {
         case .inbox, .overview:
             // The Inbox is Home's drawer (TP-1454).
-            OverviewContent(model: model, client: client)
+            OverviewContent(model: model, client: client).componentGroup(named: QAElementNames.page(.overview))
         case .initiatives:
-            InitiativesContent(model: model, client: client)
+            InitiativesContent(model: model, client: client).componentGroup(named: QAElementNames.page(.initiatives))
         case .tickets:
-            TicketsContent(model: model, client: client)
+            TicketsContent(model: model, client: client).componentGroup(named: QAElementNames.page(.tickets))
         case .diagnostics:
-            DiagnosticsContent(model: model, client: client)
+            DiagnosticsContent(model: model, client: client).componentGroup(named: QAElementNames.page(.diagnostics))
         case .usage:
-            UsageContent(model: model, client: client)
+            UsageContent(model: model, client: client).componentGroup(named: QAElementNames.page(.usage))
         case .quality:
-            QualityContent(model: model)
+            QualityContent(model: model).componentGroup(named: QAElementNames.page(.quality))
         case .shipped:
-            ShippedContent(model: model)
+            ShippedContent(model: model).componentGroup(named: QAElementNames.page(.shipped))
         case .audit:
-            AuditContent(model: model)
+            AuditContent(model: model).componentGroup(named: QAElementNames.page(.audit))
         case .setup:
-            SetupContent(model: model)
+            SetupContent(model: model).componentGroup(named: QAElementNames.page(.setup))
         case .runs:
-            RunsContent(model: model)
+            RunsContent(model: model).componentGroup(named: QAElementNames.page(.runs))
         case .providers:
-            ProvidersContent(model: model, claude: model.claudeConnection)
+            ProvidersContent(model: model, claude: model.claudeConnection).componentGroup(named: QAElementNames.page(.providers))
         case .journal:
-            JournalContent(model: model)
+            JournalContent(model: model).componentGroup(named: QAElementNames.page(.journal))
         default:
             EmptyState(title: EndpointPlaceholder.updateSymphony, symbol: EndpointPlaceholder.updateSymbol)
         }

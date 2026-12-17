@@ -27,6 +27,11 @@ let package = Package(
             name: "SymphonyBarUITests",
             dependencies: ["SymphonyBarUI", "SymphonyBarCore"]
         ),
+        // What only the app itself holds, with no window shown: its stores are QA mode's, in a temporary folder.
+        .testTarget(
+            name: "SymphonyBarTests",
+            dependencies: ["SymphonyBar", "SymphonyBarCore"]
+        ),
     ],
     // Swift 6 tools with the Swift 5 language mode: the app predates strict concurrency checking.
     swiftLanguageModes: [.v5]

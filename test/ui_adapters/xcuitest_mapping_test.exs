@@ -51,6 +51,16 @@ defmodule SymphonyElixir.UiAdapters.XcuitestMappingTest do
     assert_raise ArgumentError, fn -> WindowChecks.run(context, "no such case") end
   end
 
+  test "a drag is one press, one release where it was aimed and several moves, however many AppKit merged in a frame" do
+    assert WindowChecks.one_drag?("Drag: down 1 moved 27 up 1 dx 120 dy 50", 120, 50)
+    assert WindowChecks.one_drag?("Drag: down 1 moved 30 up 1 dx 121 dy 49", 120, 50)
+
+    for label <- ["down 1 moved 1 up 1 dx 120 dy 50", "down 2 moved 27 up 1 dx 120 dy 50", "down 1 moved 27 up 0 dx 120 dy 50", "down 1 moved 27 up 1 dx 100 dy 50"],
+        do: refute(WindowChecks.one_drag?("Drag: " <> label, 120, 50))
+
+    refute WindowChecks.one_drag?("Drag: none", 120, 50)
+  end
+
   defp macos_adapter_window_pads do
     %{"fixtures" => fixtures} = @macos_adapter_conformance |> File.read!() |> Jason.decode!()
     Enum.flat_map(fixtures, fn {_name, fixture} -> fixture |> Map.get("window_pads", %{}) |> Map.keys() end)

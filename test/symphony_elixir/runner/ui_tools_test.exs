@@ -2,7 +2,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{Product, Toolchain}
+  alias SymphonyElixir.RepoManifest.{Places, Product, Toolchain}
   alias SymphonyElixir.RepoManifest.Product.{App, Catalog, Ui}
   alias SymphonyElixir.Runner.AppEnvironment.Keeper
   alias SymphonyElixir.Runner.{QaSteps, UiTools}
@@ -10,7 +10,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
   alias SymphonyElixir.UiDriver.{Capabilities, FakeAdapter, Protocol, Session}
   alias SymphonyElixir.UiDriver.FakeAdapter.FixtureApp
 
-  @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
+  @tool_names ~w(ui_start_app ui_stop_app ui_app_status ui_open ui_places ui_look ui_find ui_click ui_type ui_key ui_scroll ui_read
                  ui_wait_for ui_measure ui_drag ui_hover ui_context_menu ui_resize ui_appearance ui_catalog_list
                  ui_catalog_draw ui_requests ui_logs ui_relaunch ui_install ui_update_feed ui_menu_bar ui_write_workspace_file
                  ui_device ui_sample ui_keep_file ui_upload ui_dialog ui_select ui_tabs)
@@ -287,6 +287,221 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     assert ["hello", "start", "open", "resize", "look", "status", "catalog_list", "status", "open", "resize"] = methods(gallery_fake)
   end
 
+  describe "the app's named places" do
+    @fixture_places FixtureApp.fixture()["places"]
+
+    # The fixture app with its places, and one only a start in `data: busy` can open.
+    defp placed_app(extra \\ %{}) do
+      nowhere = %{"description" => "Nowhere", "open" => %{"url" => "/other"}, "proof" => %{"test_id" => "gone"}}
+      busy = %{"description" => "The other view, busy", "launch_settings" => %{"data" => "busy"}, "open" => %{"url" => "/other"}, "proof" => %{"test_id" => "title", "report" => %{"path" => "/other"}}}
+      documents = @fixture_places |> Map.take(["home", "other"]) |> Map.merge(%{"nowhere" => nowhere, "busy" => busy}) |> Map.merge(extra)
+      places = for {name, document} <- documents, into: %{}, do: {name, Places.from_document(name, document)}
+      data = %{description: "Its data", values: Map.new(["busy", "quiet"], &{&1, %{env: %{"DATA" => &1}, arguments: [], route: nil}}), pattern: nil, directory: nil, effect: nil}
+      web("Web", ui: %Ui{target: %{base_url: "http://fixture.test", test_id_attribute: "data-cy"}, places: places, launch_settings: %{"data" => data}})
+    end
+
+    defp placed(context, settings \\ %{}, product \\ placed_app()) do
+      fake = fixture(context)
+      state = new_state(context, [product], %{"Web" => fake}, place_shown_ms: 60)
+      {%{"app" => app}, true, state} = call!(state, "ui_start_app", %{"settings" => settings})
+      {fake, state, app}
+    end
+
+    defp starts(fake), do: Enum.count(methods(fake), &(&1 == "start"))
+
+    test "are told when it starts and listed with the one showing, and open by name with no start", context do
+      {fake, state, app} = placed(context)
+      assert %{"product" => "Web", "platform" => "web", "adapter" => "web-fake", "places" => listed} = app
+      assert Enum.map(listed, & &1["place"]) == ["busy", "home", "nowhere", "other"]
+
+      assert {%{"places" => ^listed, "showing" => [%{"place" => "home"}]}, true, state} = call!(state, "ui_places")
+      assert {%{"place" => "other"} = opened, true, state} = call!(state, "ui_open", %{"place" => "other"})
+      refute Map.has_key?(opened, "restarted")
+      assert {%{"showing" => shown}, true, _state} = call!(state, "ui_places")
+      assert "other" in Enum.map(shown, & &1["place"])
+      assert starts(fake) == 1
+    end
+
+    test "are refused before anything opens when the name, a param or the call is wrong, and need an app started", context do
+      {fake, state, _app} = placed(context)
+      opens = fn -> Enum.count(methods(fake), &(&1 == "open")) end
+      before = opens.()
+      assert {%{"error" => %{"code" => "invalid_params", "detail" => unknown}}, false, state} = call!(state, "ui_open", %{"place" => "cart"})
+      assert unknown =~ ~s("cart" is not a place of Web) and unknown =~ "`home`" and unknown =~ "Nothing was opened."
+      assert {%{"error" => %{"detail" => both}}, false, state} = call!(state, "ui_open", %{"place" => "home", "route" => "/"})
+      assert both =~ "ui_open takes `place` with `params` alone, not `route`"
+      assert {%{"error" => %{"detail" => param}}, false, _state} = call!(state, "ui_open", %{"place" => "home", "params" => %{"id" => "1"}})
+      assert param =~ "id"
+      assert opens.() == before
+
+      stopped = new_state(context, [placed_app()], %{"Web" => fake})
+
+      for {tool, arguments} <- [{"ui_open", %{"place" => "home"}}, {"ui_places", %{}}] do
+        assert {%{"error" => %{"code" => "no_session"}}, false, _state} = call!(stopped, tool, arguments)
+      end
+    end
+
+    test "one that needs a launch setting the app runs without starts it again in it, and says so, once", context do
+      {fake, state, _app} = placed(context, %{"data" => "quiet"})
+      assert {%{"place" => "busy", "restarted" => why}, true, state} = call!(state, "ui_open", %{"place" => "busy"})
+      assert why == "it ran without data busy, which the place needs"
+      assert starts(fake) == 2
+      assert ["quiet", "busy"] == for({"start", params} <- FakeAdapter.calls(fake), do: params["target"]["environment"]["DATA"])
+
+      assert {opened, true, _state} = call!(state, "ui_open", %{"place" => "busy"})
+      refute Map.has_key?(opened, "restarted")
+      assert starts(fake) == 2
+    end
+
+    test "one that needs a setting the product refuses, or whose app does not stop, says why", context do
+      wrong = put_in(@fixture_places["home"], ["launch_settings"], %{"data" => "none"})
+      {_fake, state, _app} = placed(context, %{}, placed_app(%{"wrong" => wrong}))
+      assert {%{"error" => %{"code" => "invalid_params", "detail" => "data takes " <> _values}}, false, _state} = call!(state, "ui_open", %{"place" => "wrong"})
+
+      {_fake, state, _app} = placed(context)
+      installed = %{state | installed: MapSet.new(["Web"])}
+      assert {%{"error" => %{"code" => "app_running", "detail" => detail}}, false, _state} = call!(installed, "ui_open", %{"place" => "busy"})
+      assert detail =~ "Web runs a build installed over the one it starts from, and it ran without data busy"
+    end
+
+    test "Symphony's own opening answers the place, or what shows with its picture, the pass's fault until that place opens", context do
+      {_fake, state, _app} = placed(context)
+      open = fn place, state -> with({%{"output" => output, "success" => true}, state} <- UiTools.open_place(%{"place" => place, "params" => %{}}, state), do: {Jason.decode!(output), state}) end
+
+      assert {%{"failed" => %{"code" => "place_not_shown", "detail" => detail, "picture" => picture}}, state} = open.("nowhere", state)
+      assert detail =~ "nowhere"
+      assert File.exists?(Path.join(context.evidence, Path.basename(picture)))
+      assert [%{kind: "place", product: "Web", detail: fault}] = UiTools.faults(state)
+      assert fault =~ "place_not_shown: " and fault =~ "Picture of what shows: #{picture}."
+
+      assert {%{"opened" => %{"place" => "other"}}, state} = open.("other", state)
+      assert [%{kind: "place"}] = UiTools.faults(state)
+
+      fixed = put_in(state.sessions["Web"].product.ui.places["nowhere"].proof, state.sessions["Web"].product.ui.places["other"].proof)
+      assert {%{"opened" => %{"place" => "nowhere"}}, state} = open.("nowhere", fixed)
+      assert UiTools.faults(state) == []
+
+      # One record's page that opens says nothing of another's.
+      row = %{"description" => "A row", "params" => %{"id" => %{"pattern" => ".+", "example" => "1"}}, "open" => %{"url" => "/"}, "proof" => %{"test_id" => "{id}"}}
+      {_fake, rows, _app} = placed(context, %{}, placed_app(%{"row" => row}))
+      open_row = fn id, state -> elem(UiTools.open_place(%{"place" => "row", "params" => %{"id" => id}}, state), 1) end
+      rows = open_row.("save", open_row.("none-such", rows))
+      assert [%{kind: "place", detail: none_such}] = UiTools.faults(rows)
+      assert none_such =~ "none-such"
+
+      # With no app to take a picture of, the failure stands without one.
+      stopped = new_state(context, [placed_app()], %{})
+      assert {%{"failed" => %{"code" => "no_session"} = failed}, _state} = open.("home", stopped)
+      refute Map.has_key?(failed, "picture")
+    end
+
+    test "Symphony's own check opens each in the settings it needs, one start for those alike, and names what failed", context do
+      fake = fixture(context)
+      state = new_state(context, [placed_app()], %{"Web" => fake}, place_shown_ms: 60)
+      checked = %{"product" => "Web", "window" => %{"width" => 1280, "height" => 800}}
+      check = fn names, state -> UiTools.check_places(Map.put(checked, "places", names), state) end
+      assert {%{"output" => output, "success" => true}, state} = check.(["home", "nowhere", "other"], state)
+      assert [%{"place" => "home"} = home, %{"place" => "nowhere", "problem" => problem}, %{"place" => "other", "problem" => shared}] = Jason.decode!(output)["checked"]
+      refute Map.has_key?(home, "problem")
+      assert is_integer(home["opened_ms"])
+      assert problem =~ "place_not_shown"
+      assert shared =~ "the proof of `busy` also holds on it"
+      assert starts(fake) == 1
+
+      assert {%{"output" => unknown, "success" => false}, state} = check.(["cart"], state)
+      assert unknown =~ "Web has no place named cart"
+      assert {%{"success" => false}, _state} = UiTools.check_places(%{"product" => "Shop", "places" => []}, state)
+
+      refused = %{"product" => "Web", "places" => ["home"], "window" => %{"width" => 1280, "height" => 800}, "settings" => %{"data" => "none"}}
+      assert {%{"output" => output, "success" => true}, _state} = UiTools.check_places(refused, state)
+      assert [%{"problem" => "the app did not start in " <> why} = not_started] = Jason.decode!(output)["checked"]
+      assert why =~ "data takes `busy`, `quiet`, not `none`"
+      refute Map.has_key?(not_started, "opened_ms")
+    end
+
+    test "Symphony's own check starts the app once for places that need no settings beside those that do", context do
+      fake = fixture(context)
+      state = new_state(context, [placed_app()], %{"Web" => fake}, place_shown_ms: 60)
+      checked = %{"product" => "Web", "window" => %{"width" => 1280, "height" => 800}}
+      check = fn names, state -> UiTools.check_places(Map.put(checked, "places", names), state) end
+      assert {%{"success" => true}, state} = check.(["home", "busy"], state)
+      assert starts(fake) == 1
+      assert {%{"success" => true}, _state} = check.(["busy"], state)
+      assert starts(fake) == 2
+    end
+
+    # An adapter that answers `answers` by method, each once and the last again, and else runs the app.
+    defp answering(context, answers, product \\ placed_app()) do
+      answer = fn method, _params, answers ->
+        case answers[method] do
+          nil when method == "hello" -> {{:result, FakeAdapter.hello()}, answers}
+          nil when method == "status" -> {{:result, %{"state" => "running", "report" => %{"path" => "/"}}}, answers}
+          nil when method == "resize" -> {{:result, %{"width" => 1280, "height" => 800}}, answers}
+          nil -> {{:result, %{"state" => "running"}}, answers}
+          [last] -> {last, answers}
+          [first | rest] -> {first, Map.put(answers, method, rest)}
+        end
+      end
+
+      fake = FakeAdapter.start(answer, answers)
+      state = new_state(context, [product], %{"Web" => fake}, place_shown_ms: 60)
+      {_started, true, state} = call!(state, "ui_start_app")
+      state
+    end
+
+    test "an app that does not stop, or not start again, in a place's settings fails its opening with why", context do
+      state = answering(context, %{"stop" => [{:error, :adapter_fault, "still running (pid 9)"}]})
+      assert {%{"error" => %{"code" => "adapter_fault", "detail" => "still running (pid 9)" <> _rest}}, false, _state} = call!(state, "ui_open", %{"place" => "busy"})
+      state = answering(context, %{"start" => [{:result, %{"state" => "running"}}, {:error, :app_crashed, "it quit"}]})
+      assert {%{"error" => %{"code" => "app_crashed", "detail" => "it quit" <> _rest}}, false, _state} = call!(state, "ui_open", %{"place" => "busy"})
+    end
+
+    test "a host that lacks what opening takes, or an adapter that opens no request, fails Symphony's own opening by name", context do
+      state = answering(context, %{"open" => [{:error, :environment_fault, "no display"}]})
+      assert {%{"output" => output, "success" => true}, _state} = UiTools.open_place(%{"place" => "other"}, state)
+      assert %{"failed" => %{"code" => "environment_fault", "detail" => fault}} = Jason.decode!(output)
+      assert fault =~ "no display"
+
+      # A hang is told by when it came: as the place was opened, or as the app was made ready for it.
+      failed = fn answers, place ->
+        assert {%{"output" => output, "success" => true}, _state} = UiTools.open_place(%{"place" => place}, answering(context, answers))
+        Jason.decode!(output)["failed"]
+      end
+
+      late = {:error, :timeout, "no answer"}
+      assert %{"code" => "timeout", "opening" => true} = failed.(%{"open" => [late]}, "other")
+      assert %{"code" => "app_crashed", "opening" => true} = failed.(%{"open" => [{:error, :app_crashed, "it quit"}]}, "other")
+      assert %{"code" => "timeout"} = making_ready = failed.(%{"stop" => [late]}, "busy")
+      refute is_map_key(making_ready, "opening")
+
+      asked = %{"description" => "By request", "open" => %{"request" => %{"view" => "other"}}, "proof" => %{"test_id" => "title"}}
+      capabilities = FakeAdapter.capabilities(%{"ui_open.request" => %{"status" => "unsupported", "reason" => "a page opens by its URL"}})
+      product = placed_app(%{"asked" => asked})
+      state = new_state(context, [product], %{"Web" => fixture(context, capabilities: capabilities)}, place_shown_ms: 60)
+      {_started, true, state} = call!(state, "ui_start_app")
+      assert {%{"output" => output, "success" => true}, _state} = UiTools.open_place(%{"place" => "asked"}, state)
+      assert %{"failed" => %{"code" => "gap", "detail" => "ui_open.request: a page opens by its URL"}} = Jason.decode!(output)
+    end
+
+    test "a name nothing matches keeps the adapter's words when the screen cannot be read", context do
+      missing = {:error, :not_found, "nothing is named Pay"}
+
+      state =
+        answering(context, %{"click" => [missing], "find" => [missing], "look" => [{:error, :adapter_fault, "no tree"}]})
+
+      assert {%{"error" => %{"code" => "not_found", "detail" => "nothing is named Pay" <> _rest}}, false, _state} = call!(state, "ui_click", %{"target" => %{"role" => "button", "name" => "Pay"}})
+    end
+
+    test "a name nothing matches answers the nearest on the screen, and the place it names", context do
+      {_fake, state, _app} = placed(context)
+      assert {%{"error" => %{"code" => "not_found", "detail" => near}}, false, state} = call!(state, "ui_click", %{"target" => %{"role" => "button", "name" => "Saved"}})
+      assert near =~ "Save"
+      assert {%{"error" => %{"code" => "not_found", "detail" => place}}, false, _state} = call!(state, "ui_click", %{"target" => %{"test_id" => "title-of-other"}})
+      assert is_binary(place)
+      assert {%{"changed" => true}, true, _state} = call!(state, "ui_click", %{"target" => %{"test_id" => "save"}})
+    end
+  end
+
   test "a reused app that names no appearance is put back in the one it was launched in", context do
     {:ok, desktop} = Agent.start_link(fn -> "dark" end)
     {fake, state} = started(context, web("Web"), desktop: desktop)
@@ -340,7 +555,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       gallery = %Catalog{kind: :gallery, product: "Gallery", launch_args: ["--follow", "{request}"]}
       fakes = %{"App" => fixture(context, [desktop: desktop] ++ app_options), "Gallery" => fixture(context, desktop: desktop)}
       state = new_state(context, [desktop("App", catalog: gallery), desktop("Gallery", kind: :catalog)], fakes)
-      {%{"state" => "running"}, true, state} = call!(%{state | redraw_wait_ms: 60}, "ui_start_app", %{"product" => "App"})
+      {%{"state" => "running"}, true, state} = call!(put_in(state.waits.redraw_ms, 60), "ui_start_app", %{"product" => "App"})
       {%{}, true, state} = call!(state, "ui_open", Map.merge(@opened, %{"component" => "Button", "state" => "default"}))
       assert Agent.get(desktop, & &1) == "dark"
       {desktop, fakes["App"], state}
@@ -365,7 +580,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
     test "that the app does not draw again fails each return to it, and the gallery stays the current one", context do
       {_desktop, _app, state} = app_and_gallery(context)
       # The app's window no longer changes with the desktop.
-      state = %{state | redraw_wait_ms: 0}
+      state = put_in(state.waits.redraw_ms, 0)
 
       for _return <- 1..2, reduce: state do
         state ->
@@ -1307,7 +1522,7 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
 
     test "is put back when the app does not draw it, so a second switch fails as the first did", context do
       {fake, state} = started(context, web("Web"), follows_appearance: false)
-      state = %{state | redraw_wait_ms: 30}
+      state = put_in(state.waits.redraw_ms, 30)
 
       state =
         for _switch <- 1..2, reduce: state do

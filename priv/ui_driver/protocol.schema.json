@@ -2,9 +2,9 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://symphony.local/ui-driver/protocol/1",
   "title": "Symphony UI driver protocol",
-  "description": "What a UI adapter and the QA tools say to each other. JSON-RPC 2.0, one object per line (UTF-8, ended by a newline) over a byte stream: the adapter process's stdin and stdout, relayed by the host agent. The first call is hello; a protocol outside oldest_protocol to protocol closes the session, the error naming the protocol needed (protocol 1 answered finds of any size; 2 caps them at the find limit, with more; 3 speaks pixels of the adapter's screenshot (units), where 2 spoke screen points, and puts a file into the device's Downloads with upload to downloads, where 2 had put_file; 4 speaks the px an app is laid out in, density apart (units), takes a target on every look, screen, window or crop, where 3 always took the whole screen, and answers the frame its picture shows, the file's picture_size and the pixel_density; 5 draws a list of catalog entries in one catalog_draw, where 4 drew one; 6 switches the platform's light or dark under the running app, takes the one to open in with start, and answers the one it was in, where 5 started the app again). Pictures are PNG files the adapter writes under $UI_EVIDENCE_DIR, named by a path relative to it: no image bytes on the stream. No vendor type, id or error crosses: an adapter's own message rides in an error's data.detail as plain text. The definitions <method>_params and <method>_result describe each method; ui_wait_for, ui_measure, ui_write_workspace_file and ui_keep_file have no method, since Symphony builds them from find and read frames and file reads and writes, so every wait is bounded by Symphony.",
-  "protocol": 6,
-  "oldest_protocol": 6,
+  "description": "What a UI adapter and the QA tools say to each other. JSON-RPC 2.0, one object per line (UTF-8, ended by a newline) over a byte stream: the adapter process's stdin and stdout, relayed by the host agent. The first call is hello; a protocol outside oldest_protocol to protocol closes the session, the error naming the protocol needed (protocol 1 answered finds of any size; 2 caps them at the find limit, with more; 3 speaks pixels of the adapter's screenshot (units), where 2 spoke screen points, and puts a file into the device's Downloads with upload to downloads, where 2 had put_file; 4 speaks the px an app is laid out in, density apart (units), takes a target on every look, screen, window or crop, where 3 always took the whole screen, and answers the frame its picture shows, the file's picture_size and the pixel_density; 5 draws a list of catalog entries in one catalog_draw, where 4 drew one; 6 switches the platform's light or dark under the running app, takes the one to open in with start, and answers the one it was in, where 5 started the app again; 7 asks an app that reads its requests from a file to open something (open's request), answers what the app says of itself with its health (status's report), and whether an action changed the screen (changed)). Pictures are PNG files the adapter writes under $UI_EVIDENCE_DIR, named by a path relative to it: no image bytes on the stream. No vendor type, id or error crosses: an adapter's own message rides in an error's data.detail as plain text. The definitions <method>_params and <method>_result describe each method; ui_wait_for, ui_measure, ui_write_workspace_file and ui_keep_file have no method, since Symphony builds them from find and read frames and file reads and writes, so every wait is bounded by Symphony.",
+  "protocol": 7,
+  "oldest_protocol": 7,
   "handshake": "hello",
   "call_budget_ms": 20000,
   "units": "Every coordinate, frame, size and distance on the wire (a frame, a point target, look's crop, scroll's x, y and moved, resize's width and height, catalog_draw's width) is in layout px, the px the app is laid out in, on every platform: a Mac's point, a browser's CSS px, Android's dp. It is counted from the screen's top left corner; on a headless browser, which has no screen, from the page's. Density is a fact of its own, never mixed in: a look's picture keeps the screen's full resolution, its pixel_density says how many of the screen's pixels one px takes each way, and its picture_size is the file's own. Coordinates come from frames, never from measuring the picture file.",
@@ -15,7 +15,7 @@
     "start": { "tool": "ui_start_app", "group": "core", "description": "Start the product's app from its ui.target and attach to it." },
     "stop": { "tool": "ui_stop_app", "group": "core", "description": "Stop the app and detach." },
     "status": { "tool": "ui_app_status", "group": "core", "description": "The app's health and its crash reports." },
-    "open": { "tool": "ui_open", "group": "core", "description": "Open a location (route, URL, deep link, screen), or a catalog entry by component and state." },
+    "open": { "tool": "ui_open", "group": "core", "description": "Open a location (route, URL, deep link, screen), what an app that reads requests from a file is asked for (request), or a catalog entry by component and state." },
     "look": { "tool": "ui_look", "group": "core", "description": "A picture of its target (screen, window or crop) and the normalized element tree of the current view, or of the subtree under a handle." },
     "find": { "tool": "ui_find", "group": "core", "description": "The elements matching a role, name, test id or text." },
     "click": { "tool": "ui_click", "group": "core", "description": "A real click on a handle or a point." },
@@ -53,6 +53,7 @@
     "ui_scroll.lines": { "method": "scroll", "param": "lines", "group": "scroll", "description": "scroll with lines: scroll by lines, as a mouse wheel's line steps do." },
     "ui_install.feed": { "method": "install", "param": "feed", "group": "lifecycle", "description": "install with feed: serve another build's update feed to the installed app's own updater." },
     "ui_relaunch.follow_update": { "method": "relaunch", "param": "follow_update", "group": "lifecycle", "description": "relaunch with follow_update: start the app the app's own update helper asks for." },
+    "ui_open.request": { "method": "open", "param": "request", "group": "requested_places", "description": "open with request: ask an app that reads its requests from a file (target.qa_root.open_request) to open something, and wait for its answer." },
     "ui_open.back": { "method": "open", "param": "back", "group": "navigation", "description": "open with back: go back to the previous page in the history." },
     "ui_upload.downloads": { "method": "upload", "param": "to", "group": "files", "description": "upload with to downloads: put the files into the device's shared Downloads, where the system file picker lists them, in place of a target." },
     "ui_appearance.reduced_motion": { "method": "appearance", "param": "reduced_motion", "group": "window", "description": "appearance with reduced_motion: ask for reduced motion (true) or none (false), as the system setting does." }
@@ -64,6 +65,7 @@
     "gap": { "number": -32004, "description": "The adapter declares this tool limited away or unsupported." },
     "environment_fault": { "number": -32005, "description": "The host lacks what the adapter needs, such as an OS grant; data.grant names a missing grant." },
     "app_crashed": { "number": -32006, "description": "The app is gone." },
+    "not_shown": { "number": -32007, "description": "The app answered that it did not show what it was asked for, and why." },
     "invalid_params": { "number": -32602, "description": "The params do not match the method's definition." },
     "adapter_fault": { "number": -32603, "description": "The adapter itself failed." }
   },
@@ -156,13 +158,14 @@
         },
         "qa_root": {
           "type": "object",
-          "description": "macos: the folder a QA-mode launch of the app writes its own reports in (the manifest's ui.target.qa_root). env: the variable the app reads the folder's path from, which the adapter sets to a folder of its own at each start (or the one environment already gives it); element_report: the app's element report in it, {pid} its process id, for look's app_report; request_logs: its request logs in it, one JSON line a request ({at, method, path}, a move's body, a read's query and status), for requests. A target with none: the app gets no variable, and look's app_report and requests answer gap.",
+          "description": "macos: the folder a QA-mode launch of the app writes its own reports in (the manifest's ui.target.qa_root). env: the variable the app reads the folder's path from, which the adapter sets to a folder of its own at each start (or the one environment already gives it); element_report: the app's element report in it, {pid} its process id, for look's app_report; request_logs: its request logs in it, one JSON line a request ({at, method, path}, a move's body, a read's query and status), for requests; open_request: the file the app reads what to open from, for open's request. A target with none: the app gets no variable, and look's app_report, requests and open's request answer gap.",
           "required": ["env"],
           "additionalProperties": false,
           "properties": {
             "env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
             "element_report": { "$ref": "#/definitions/relative_path" },
-            "request_logs": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/relative_path" } }
+            "request_logs": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/relative_path" } },
+            "open_request": { "$ref": "#/definitions/relative_path" }
           }
         },
         "builds": {
@@ -190,10 +193,22 @@
       "properties": {
         "state": { "enum": ["running", "not_responding", "crashed", "stopped"] },
         "crash_reports": { "type": "array", "items": { "$ref": "#/definitions/relative_path" } },
-        "detail": { "type": "string" }
+        "detail": { "type": "string" },
+        "report": {
+          "type": "object",
+          "additionalProperties": { "type": ["string", "number", "boolean", "null"] },
+          "description": "What the app says of itself now, when the platform has a cheap way to ask: web, the page's path (with its query) and title; macos, the state of the app's own element report (target.qa_root.element_report), its single values. A place's proof reads it. Left out by an app that says nothing."
+        }
       }
     },
     "acknowledgement": { "type": "object", "maxProperties": 0 },
+    "acted": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "changed": { "type": "boolean", "description": "Whether the screen changed after the action. False only when its picture is the one before, so a likely miss, or an action that changes nothing on the screen. Left out when the adapter does not know (what moves by itself, such as a caret or a clock, is no answer)." }
+      }
+    },
     "no_params": { "type": "object", "maxProperties": 0 },
     "error_data": {
       "type": "object",
@@ -260,6 +275,20 @@
           "required": ["location"],
           "additionalProperties": false,
           "properties": { "location": { "type": "string", "minLength": 1 } }
+        },
+        {
+          "type": "object",
+          "required": ["request"],
+          "additionalProperties": false,
+          "properties": {
+            "request": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": { "not": { "const": "id" } },
+              "additionalProperties": { "type": "string", "minLength": 1 },
+              "description": "What the app is asked to open, in its own words. The adapter writes it, with an id, to the file target.qa_root.open_request names, replaced whole, and answers once the app wrote {id, shown: true} to <file>.shown; {id, not_found: why} is not_found."
+            }
+          }
         },
         {
           "type": "object",
@@ -357,7 +386,7 @@
         "count": { "type": "integer", "minimum": 1, "maximum": 3 }
       }
     },
-    "click_result": { "$ref": "#/definitions/acknowledgement" },
+    "click_result": { "$ref": "#/definitions/acted" },
     "type_params": {
       "type": "object",
       "required": ["text"],
@@ -368,7 +397,7 @@
         "replace": { "type": "boolean" }
       }
     },
-    "type_result": { "$ref": "#/definitions/acknowledgement" },
+    "type_result": { "$ref": "#/definitions/acted" },
     "key_params": {
       "type": "object",
       "required": ["key"],
@@ -378,7 +407,7 @@
         "modifiers": { "type": "array", "uniqueItems": true, "items": { "enum": ["shift", "control", "alt", "meta"] } }
       }
     },
-    "key_result": { "$ref": "#/definitions/acknowledgement" },
+    "key_result": { "$ref": "#/definitions/acted" },
     "scroll_params": {
       "oneOf": [
         {

@@ -1014,7 +1014,7 @@ defmodule SymphonyElixir.QaAgentTest do
       assert flat =~ "with what was measured (`name`), the number (`value`), its `unit` and the number expected (`expected`) when there is one"
 
       # The stepped pass's walk and design-check prompts say the same, and its answer's measured values.
-      for {kind, step} <- [{"macos_app", "walk"}, {"macos_app", "design_check"}, {"cli", "walk"}] do
+      for {kind, step} <- [{"app", "walk"}, {"app", "design_check"}, {"cli", "walk"}] do
         text = Path.join([File.cwd!(), "priv", "qa_steps", kind, step <> ".md"]) |> File.read!() |> String.replace(~r/\s+/, " ")
         assert text =~ "`measures`", "#{kind}/#{step}"
         assert text =~ ~s("value"), "#{kind}/#{step}"

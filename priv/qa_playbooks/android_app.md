@@ -23,7 +23,8 @@ drive them), steps 1 to 5 below; (b) the `Design check` of every UI deliverable,
 and dark (step 6); (c) the device checks: back, the keyboard action and rotation (step 7).
 
 1. Start the app with `ui_start_app`. A change that should build and does not is a failing step;
-   quote the end of the output.
+   quote the end of the output. Then `ui_open` the place the step starts from (`place`, and its
+   `params`; `ui_places` lists them), when the app declares places.
 2. Follow the ticket's `## User walkthrough` step by step, then check the acceptance criteria.
    When there is no walkthrough, open each screen the change touches (from the acceptance
    criteria and the changed files) and use the controls it adds or changes. Find elements with

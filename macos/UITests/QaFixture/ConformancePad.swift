@@ -5,8 +5,9 @@ import AppKit
 // sets the status text (`status`) from Ready to Saved, a Name field (`name`), a list of 30 items (`items`) taller than
 // its scroll area, and a button (`hang`) that blocks the app for three seconds. Beside it, a
 // button (`rebuild`) the app builds again at each click, reading how many times it did (Rebuilt 0), as a SwiftUI list
-// does with a row; a pop-up button (`options`) whose menu holds Small and Large, the one picked
-// read in `status`; and a button (`ask`) that asks in a
+// does with a row; a segmented control (`density`), a slider (`volume`, at 4 of 10) and a stepper (`count`, at 2);
+// a pop-up button (`options`) whose menu holds Small and Large, the one picked
+// read in `status`; a checkbox (`agree`) the element report does not hold; and a button (`ask`) that asks in a
 // modal alert (OK, Cancel). At `qa-fixture://other`: another view.
 // A status-bar item (`qa-status-item`) and a main menu stand in for the menu bar, the window is resizable, and with
 // SYMPHONY_BAR_QA_ROOT set the app writes its element report (`<root>/elements/<pid>.json`, version 1, the shape
@@ -17,6 +18,9 @@ import AppKit
 // the global domain, past any argument), with the app's process, and is written again when the effective one changes as
 // the app runs. A text (`version`) reads the bundle's version and build, a button
 // (`check-update`) runs the fixture's updater (FixtureUpdater) and a text (`update-status`) reads what it did.
+// The report's state says the view open (`page`) and the status text. With the same folder set the app also opens the view
+// `<root>/open.json` names ({id, view}), each time the file is replaced, and answers in `open.json.shown` once its
+// report says so, as a QA-mode Symphony app does (target.qa_root.open_request).
 // A text (`catalog-entry`) names the gallery entry last asked for (`--follow <file>`, GalleryEntries), or none.
 final class ConformancePad: NSObject {
     let window: NSWindow
@@ -27,7 +31,11 @@ final class ConformancePad: NSObject {
     var rebuild = NSButton(title: "Rebuilt 0", target: nil, action: nil)
     var rebuilds = 0
     let options = NSPopUpButton(frame: .zero, pullsDown: false)
+    let density = NSSegmentedControl(labels: ["Regular", "Compact"], trackingMode: .selectOne, target: nil, action: nil)
+    let volume = NSSlider(value: 4, minValue: 0, maxValue: 10, target: nil, action: nil)
+    let count = NSStepper()
     let ask = NSButton(title: "Ask", target: nil, action: nil)
+    let agree = NSButton(checkboxWithTitle: "Agree", target: nil, action: nil)
     let items = NSScrollView()
     let appearance = NSTextField(labelWithString: "")
     let version = NSTextField(labelWithString: "version \(FixtureUpdater.ownVersion) build \(FixtureUpdater.ownBuild)")
@@ -39,6 +47,8 @@ final class ConformancePad: NSObject {
     var other: NSView!
     var statusItem: NSStatusItem?
     var reportTimer: Timer?
+    var reportFile: URL?
+    var openRequests: DispatchSourceFileSystemObject?
     var appearanceChanges: NSKeyValueObservation?
 
     override init() {
@@ -77,9 +87,17 @@ final class ConformancePad: NSObject {
         options.target = self
         options.action = #selector(picked(_:))
         options.setAccessibilityIdentifier("options")
+        density.selectedSegment = 0
+        density.setAccessibilityIdentifier("density")
+        volume.setAccessibilityIdentifier("volume")
+        volume.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        count.integerValue = 2
+        count.setAccessibilityIdentifier("count")
         ask.target = self
         ask.action = #selector(asked(_:))
         ask.setAccessibilityIdentifier("ask")
+
+        agree.setAccessibilityIdentifier("agree")
 
         let rows = NSStackView(views: (1...30).map { number in
             let row = NSTextField(labelWithString: "Item \(number)")
@@ -115,7 +133,7 @@ final class ConformancePad: NSObject {
         updateStatus.setAccessibilityIdentifier("update-status")
         updater = FixtureUpdater { [weak self] text in self?.updateStatus.stringValue = text }
 
-        let view = NSStackView(views: [save, status, name, NSStackView(views: [hang, rebuild, options, ask]), items, appearance, version, checkUpdate, updateStatus, catalogEntry])
+        let view = NSStackView(views: [save, status, name, NSStackView(views: [hang, rebuild, options, ask]), NSStackView(views: [density, volume, count, agree]), items, appearance, version, checkUpdate, updateStatus, catalogEntry])
         view.orientation = .vertical
         view.alignment = .leading
         view.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
@@ -200,11 +218,44 @@ final class ConformancePad: NSObject {
     // `qa-fixture://<view>`, the views an adapter opens with ui_open.
     @objc func openURL(_ event: NSAppleEventDescriptor, withReplyEvent reply: NSAppleEventDescriptor) {
         guard let text = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue, let url = URL(string: text) else { return }
-        switch url.host {
-        case "other": window.contentView = other
-        default: window.contentView = home
-        }
+        show(url.host == "other" ? other : home)
+    }
+
+    private func show(_ view: NSView) {
+        window.contentView = view
         window.makeKeyAndOrderFront(nil)
+    }
+
+    // MARK: - The open requests
+
+    private struct OpenRequest: Decodable { let id: Int; let view: String? }
+
+    private func followOpenRequests() {
+        guard let root = ProcessInfo.processInfo.environment["SYMPHONY_BAR_QA_ROOT"], !root.isEmpty else { return }
+        let file = URL(fileURLWithPath: root).appendingPathComponent("open.json")
+        let folder = open(root, O_EVTONLY)
+        guard folder >= 0 else { return }
+        let changes = DispatchSource.makeFileSystemObjectSource(fileDescriptor: folder, eventMask: .write, queue: .main)
+        changes.setEventHandler { [weak self] in self?.answerOpenRequest(in: file) }
+        changes.resume()
+        openRequests = changes
+        answerOpenRequest(in: file)
+    }
+
+    private func answerOpenRequest(in file: URL) {
+        let taken = file.path + ".taken"
+        guard rename(file.path, taken) == 0, let data = FileManager.default.contents(atPath: taken),
+            let request = try? JSONDecoder().decode(OpenRequest.self, from: data)
+        else { return }
+        var answer: [String: Any] = ["id": request.id, "shown": true]
+        switch request.view {
+        case "home": show(home)
+        case "other": show(other)
+        default: answer = ["id": request.id, "not_found": "no view is named \(request.view ?? "none")"]
+        }
+        window.displayIfNeeded()
+        if let reportFile { writeReport(to: reportFile) }
+        try? JSONSerialization.data(withJSONObject: answer).write(to: URL(fileURLWithPath: file.path + ".shown"), options: .atomic)
     }
 
     private func installMenus() {
@@ -231,7 +282,11 @@ final class ConformancePad: NSObject {
     private func startReporting() {
         guard let root = ProcessInfo.processInfo.environment["SYMPHONY_BAR_QA_ROOT"], !root.isEmpty else { return }
         let file = URL(fileURLWithPath: root).appendingPathComponent("elements").appendingPathComponent("\(getpid()).json")
-        reportTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.writeReport(to: file) }
+        reportFile = file
+        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.writeReport(to: file) }
+        // In every mode: a modal alert runs the loop in its own.
+        RunLoop.main.add(timer, forMode: .common)
+        reportTimer = timer
         writeReport(to: file)
     }
 
@@ -241,7 +296,7 @@ final class ConformancePad: NSObject {
         let report: [String: Any] = [
             "version": 1, "at": ISO8601DateFormatter().string(from: Date()), "pid": Int(getpid()),
             "windows": [["number": window.windowNumber, "title": window.title, "frame": rect(window.frame), "key": window.isKeyWindow]],
-            "state": ["page": window.contentView === other ? "other" : "home", "selected": [String](), "focused": [String]()],
+            "state": ["page": window.contentView === other ? "other" : "home", "status": status.stringValue, "value": name.stringValue, "selected": [String](), "focused": [String]()],
             "elements": elements, "names": [[String: Any]](),
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.sortedKeys]) else { return }
@@ -278,6 +333,7 @@ final class ConformancePad: NSObject {
         pad.window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         pad.startReporting()
+        pad.followOpenRequests()
         pad.showAppearance()
         pad.appearanceChanges = NSApp.observe(\.effectiveAppearance) { [weak pad] _, _ in
             DispatchQueue.main.async { pad?.showAppearance() }
