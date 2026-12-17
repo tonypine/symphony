@@ -17,7 +17,7 @@ defmodule SymphonyElixir.Infrastructure.DeployRunnerTest do
     start_supervised!({DeployRunner, name: __MODULE__.Runner, interval_ms: 5})
 
     eventually(fn ->
-      DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "started")], "services_age_seconds" => 0})
+      DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "started")], "services_age_ms" => 0})
       DeployWorld.deploy(deploy.id).state == "live"
     end)
   end

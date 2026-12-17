@@ -182,7 +182,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
   test "a connector counts only by what its host read of it since the address step, and since the switch", world do
     deploy = DeployWorld.start!(world)
     assert DeployWorld.advance(deploy) == :wait
-    said = &%{"deploys" => [DeployWorld.said(deploy, "started")], "services_age_seconds" => &1}
+    said = &%{"deploys" => [DeployWorld.said(deploy, "started")], "services_age_ms" => &1}
     move = fn -> Deploys.advance(deploy.id, DateTime.utc_now()) end
     DeployWorld.report!(world.host, said.(0))
     assert move.() == :again
@@ -192,7 +192,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     # agent that says no time.
     assert move.() == :wait
 
-    for old <- [said.(60), Map.delete(said.(0), "services_age_seconds")] do
+    for old <- [said.(60_000), Map.delete(said.(0), "services_age_ms")] do
       DeployWorld.report!(world.host, old)
       assert move.() == :wait
     end
@@ -200,7 +200,8 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert ingress(world) == nil
     DeployWorld.report!(world.host, said.(0))
     assert move.() == :again
-    {:ok, _pending} = CommandStream.connect(world.host.id, nil)
+    {:ok, pending} = CommandStream.connect(world.host.id, nil)
+    for %{id: id} <- pending, do: {:ok, _command} = CommandStream.ack(world.host.id, id)
     assert move.() == :wait
     assert ingress(world) != nil
     # The host is asked to read it again at once.
@@ -230,7 +231,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "started")]})
     assert Deploys.advance(deploy.id, DateTime.utc_now()) == :again
     {:ok, _long_there, []} = Store.write(fn -> with({:ok, deploy} <- Store.update(Deploy, deploy.id, %{stage_at: DateTime.to_iso8601(later(-700))}, later(0)), do: {:ok, deploy, []}) end)
-    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "started")], "services_age_seconds" => 3600})
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "started")], "services_age_ms" => 3_600_000})
     assert Deploys.advance(deploy.id, DateTime.utc_now()) == :ended
     assert %{state: "failed", cause: cause} = DeployWorld.deploy(deploy.id)
     assert cause == "shop.tp.dev.br was not switched to the new version: pc has not said how its connector to Cloudflare is."
@@ -322,7 +323,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(second, "started")]})
     # The host's stage ends, then, with the connector read since, the record of now is kept.
     assert Deploys.advance(second.id, DateTime.utc_now()) == :again
-    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(second, "started")], "services_age_seconds" => 0})
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(second, "started")], "services_age_ms" => 0})
     assert Deploys.advance(second.id, DateTime.utc_now()) == :again
     assert %{address: %{"before" => nil}} = DeployWorld.deploy(second.id)
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(second, "started")], "services" => %{}})
