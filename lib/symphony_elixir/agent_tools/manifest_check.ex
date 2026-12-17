@@ -169,7 +169,7 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
     toolchain = List.first(toolchains)
 
     %{
-      "toolchain" => toolchain && toolchain_json(toolchain),
+      "toolchain" => toolchain && toolchain_json(toolchain, raw),
       "steps" => steps_json(manifest),
       "run_checks" => toolchain && run_checks_json(toolchain),
       "run_tests" => toolchain && run_tests_json(toolchain),
@@ -202,10 +202,11 @@ defmodule SymphonyElixir.AgentTools.ManifestCheck do
     |> Map.reject(fn {_key, value} -> is_nil(value) end)
   end
 
-  defp toolchain_json(%Toolchain{} = toolchain) do
+  # The runtimes as the file writes them: one that names its platforms keeps them.
+  defp toolchain_json(%Toolchain{} = toolchain, raw) do
     %{
       "host" => Atom.to_string(toolchain.host),
-      "runtimes" => toolchain.runtimes,
+      "runtimes" => get_in(raw, ["toolchain", "runtimes"]) || toolchain.runtimes,
       "requires" => toolchain.requires,
       "secrets" => toolchain.secrets,
       "network" => toolchain.network,

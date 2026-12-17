@@ -1176,7 +1176,16 @@ defmodule SymphonyElixir.Conductor.Facts do
   defp put_failed_runs(facts, "after_run_failed", events), do: Map.put(facts, :failed_runs, failed_runs(events))
   defp put_failed_runs(facts, _junction, _events), do: facts
 
-  defp failed_runs(events) do
+  @doc "How many of the runs that failed in a row `failed_runs/1` reads."
+  @spec max_failed_runs() :: pos_integer()
+  def max_failed_runs, do: @max_failed_runs
+
+  @doc """
+  The runs that failed in a row up to the ticket's last one, from its `events` (oldest first), the
+  newest #{@max_failed_runs}, oldest first; none when the last run did not fail.
+  """
+  @spec failed_runs([Event.t()]) :: [map()]
+  def failed_runs(events) when is_list(events) do
     events
     |> Enum.filter(&(&1.type == "run.ended" and payload(&1, :run_kind) != "conductor"))
     |> Enum.reverse()

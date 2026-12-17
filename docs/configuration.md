@@ -3046,7 +3046,8 @@ conductor:
   new ones only when it adds them: a file that names no `junctions` runs every one.
 - `timeout_ms` (default `180000`): how long one turn may take. A turn that runs over, fails, answers
   outside its schema or whose provider is held with no free fallback is logged, records nothing for
-  the person, and the next run starts as if the Conductor were off.
+  the person, and the next run starts as if the Conductor were off (but after a failed run and at
+  Grooming, where the next run waits).
 - `grooming_timeout_ms` (default `600000`): how long the Grooming turn may take. It is longer than
   `timeout_ms` because that turn may read the code.
 - `final_check_rounds` (default `3`): how many rounds of sub-tickets a parent's final check may add
@@ -3265,10 +3266,12 @@ fails (its host declined it, a setup step failed, the agent crashed, went silent
 failing tool, the verification server never started), is read by the Conductor before another run
 starts. Its facts add `failed_runs`: the runs that failed in a row, each with its error and the setup
 step it failed in. The next run starts when the turn lets it; a turn that asks the person, files a
-ticket that blocks this one or moves the ticket keeps it from starting. While no provider can take the turn the
-next run waits with it, and a turn that itself fails or times out lets the run start, with the
-dispatch-loop guard as the last bound. A run a person or Symphony stopped, a hold, and a wait with a known end (a usage limit,
-a model API or Linear out of reach, CI still running, a build to come) are no failure. With the
+ticket that blocks this one or moves the ticket keeps it from starting. While no provider can take the turn, or Symphony is about to restart, the next run
+waits with it. The person is asked, with the failed run's error, when the turn failed or timed out
+twice, when what it decided could not be carried out (a fix ticket it may not file, a refused move),
+and when it would let the ticket try again after 5 failed runs in a row. A run cut off by a restart
+of Symphony is no failure, nor is one a person or Symphony stopped, a hold, or a wait with a known end (a usage limit,
+a model API or Linear out of reach, CI still running, a build to come). With the
 junction off, Symphony answers a failure by itself: it retries the run with backoff, holds the ticket
 of a run that repeated a failing tool, and gives a failed verification server to the self-heal lane.
 

@@ -308,6 +308,23 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       assert failed == %{"run-crash" => true, "run-breaker" => true, "run-ok" => nil, "run-linear" => nil}
     end
 
+    test "a run that fails on a head an earlier run handed off is a failure, and one that fails after its own handoff is not" do
+      put_observed_head!("sha-handed-off")
+      :ok = Handoff.emit(@repo_key, @issue_id, %{head: "sha-handed-off"})
+      pid = start_orchestrator(:DownAfterHandoff)
+      now = DateTime.utc_now()
+
+      send_down(pid, "run-qa", "In Progress", :boom, started_at: DateTime.add(now, 60, :second))
+      send_down(pid, "run-own", "In Progress", :boom, started_at: DateTime.add(now, -60, :second))
+      send_down(pid, "run-unknown-start", "In Progress", :boom, started_at: nil)
+
+      ended = for {"run.ended", payload} <- ticket_events(@repo_key, @issue_id, "run.ended"), into: %{}, do: {payload.run_id, payload}
+      assert %{failed: true, exit: "failed (" <> _} = ended["run-qa"]
+      assert %{failed: true, exit: "failed (" <> _} = ended["run-unknown-start"]
+      assert %{exit: "handoff"} = ended["run-own"]
+      refute Map.has_key?(ended["run-own"], :failed)
+    end
+
     test "with the Conductor on, a run it must read first is retried, never held or healed around it" do
       path = Workflow.symphony_file_path()
       File.write!(path, File.read!(path) <> "conductor:\n  enabled: true\n")

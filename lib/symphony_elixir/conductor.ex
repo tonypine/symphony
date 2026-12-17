@@ -277,6 +277,13 @@ defmodule SymphonyElixir.Conductor do
   @review_kinds ["code_review", "qa"]
   @blocked_qa "after_qa_blocked"
   @run_failed "after_run_failed"
+  # How a turn that wrote an answer ended.
+  @answered "answered"
+  # The turns on one failed run that may write nothing before the person is asked in their place.
+  @failure_read_tries 2
+  # The notes that count those turns (`refused/3`), and the one that says the person was asked.
+  @failure_try_key "conductor.try:after_run_failed:"
+  @failure_asked_key "conductor.failure_asked:"
   @routes ["rerun", "rework"]
   @max_rework_routes 2
   @max_passes_without_result 3
@@ -388,7 +395,7 @@ defmodule SymphonyElixir.Conductor do
 
   defp junction_after(last, next_kind, events) do
     if payload(last, :failed) == true,
-      do: {@run_failed, :ended},
+      do: {@run_failed, :read},
       else: junction_for(next_kind, payload(last, :run_kind), events)
   end
 
@@ -413,6 +420,7 @@ defmodule SymphonyElixir.Conductor do
   defp rework_after_qa(_blocked), do: {"after_qa_fail", {:during, @blocked_qa}}
 
   defp conducted?(:ended, events, last), do: conducted_since?(events, last)
+  defp conducted?(:read, events, last), do: failure_read?(events_after(events, last))
   defp conducted?({:during, junction}, events, last), do: conducted_since?(events, last) or conducted_during?(events, last, junction)
 
   @doc """
@@ -443,10 +451,20 @@ defmodule SymphonyElixir.Conductor do
   end
 
   # A Conductor turn started after `last` ended.
-  defp conducted_since?(events, %Event{} = last) do
-    events
-    |> Enum.drop_while(&(&1.id != last.id))
-    |> Enum.any?(&conductor_started?/1)
+  defp conducted_since?(events, %Event{} = last), do: events |> events_after(last) |> Enum.any?(&conductor_started?/1)
+
+  defp events_after(events, %Event{} = last), do: Enum.drop_while(events, &(&1.id != last.id))
+
+  # Whether the failed run these `events` follow was read: a turn at `after_run_failed` answered, or
+  # the person was asked once its turns failed. A turn at another junction never had the failure, and
+  # one that wrote nothing decided nothing.
+  defp failure_read?(events) do
+    turns = for event <- events, conductor_started?(event), payload(event, :junction) == @run_failed, into: MapSet.new(), do: payload(event, :run_id)
+
+    Enum.any?(events, fn event ->
+      (event.type == "run.ended" and payload(event, :exit) == @answered and MapSet.member?(turns, payload(event, :run_id))) or
+        (event.type == "note" and is_binary(event.idempotency) and String.starts_with?(event.idempotency, @failure_asked_key))
+    end)
   end
 
   # A Conductor turn at `junction` started while the run that `last` ended ran: the turn it held
@@ -472,19 +490,20 @@ defmodule SymphonyElixir.Conductor do
   `Config.conductor_settings/0`) and `events` (the ticket's events, default its record's, read
   with `read`, `Facts.read_events/1`: a read that failed never looks like a ticket with no events,
   which Grooming would take for a new one; before a ticket's first kind of run, where Grooming may be
-  due, it plans a turn that waits, and before any other none).
+  due, it plans a Grooming turn that waits, and before any other one at `after_run_failed` that waits).
   """
   @spec plan(Issue.t(), atom() | String.t(), String.t() | nil, keyword()) :: plan() | nil
   def plan(%Issue{id: issue_id}, next_kind, repo_key, opts \\ []) do
     with {:unplanned, why} <- try_plan(issue_id, repo_key, opts, &dispatch_junction(next_kind, &1)),
-         do: if(Grooming.due?(next_kind, []), do: waiting_grooming(issue_id, repo_key, why, opts))
+         do: waiting_unread(issue_id, repo_key, if(Grooming.due?(next_kind, []), do: @grooming, else: @run_failed), why, opts)
   end
 
-  # Grooming may be due and nothing says so: the run waits, so no failure starts one without a plan.
-  defp waiting_grooming(issue_id, repo_key, why, opts) do
+  # Grooming may be due, or the last run may have failed, and nothing says so: the run waits, so none
+  # starts without its plan or before the Conductor read the failure.
+  defp waiting_unread(issue_id, repo_key, junction, why, opts) do
     settings = Keyword.get_lazy(opts, :settings, &Config.conductor_settings/0)
-    plan = %{junction: @grooming, issue_id: issue_id, repo_key: repo_key, timeout_ms: timeout_ms(settings, @grooming)}
-    if @grooming in settings.junctions, do: Map.put(plan, :unavailable, why)
+    plan = %{junction: junction, issue_id: issue_id, repo_key: repo_key, timeout_ms: timeout_ms(settings, junction)}
+    if junction in settings.junctions, do: Map.put(plan, :unavailable, why)
   end
 
   @doc """
@@ -890,7 +909,7 @@ defmodule SymphonyElixir.Conductor do
   does not start either, and the ticket is dispatched again at once, in its new stage; `{:wait, why}`
   when a step of Grooming, or the turn after a failed run, could not run now: the run does not start, and the ticket is dispatched
   again later; `:ok`
-  otherwise, whatever happened, so a failed turn never holds the ticket up. Nil plans nothing. `opts`: `turn` (`(plan, issue, run_id, prompt) ->
+  otherwise, whatever happened, so a failed turn at any other junction never holds the ticket up. Nil plans nothing. `opts`: `turn` (`(plan, issue, run_id, prompt) ->
   {:ok, [String.t()], tokens} | {:error, reason, tokens}`, the turn's text candidates; default a
   harness session, whose launcher `agent_module` overrides), `facts` (the document, default
   `Facts.build/3` of the record) and `record`; for a Grooming turn also `Grooming.workspace/3`'s
@@ -901,6 +920,16 @@ defmodule SymphonyElixir.Conductor do
 
   # The failed run is read before another starts, so the next run waits with the turn.
   def run(%{junction: @run_failed, unavailable: why}, _issue, _opts), do: {:wait, why}
+
+  def run(%{junction: @run_failed} = plan, %Issue{} = issue, opts) do
+    {:ok, left} = exclusive(plan.issue_id, :wait, fn -> read_failure(plan, issue, opts) end)
+    left
+  rescue
+    error ->
+      Logger.warning("Conductor turn failed #{context(issue, plan)}: #{Exception.message(error)}; the next run waits")
+      refused(plan, "crashed-" <> Event.ulid(DateTime.utc_now()), "the turn failed")
+      {:wait, "the Conductor's turn failed"}
+  end
 
   def run(%{junction: @grooming} = plan, %Issue{} = issue, opts) do
     {:ok, left} = exclusive(plan.issue_id, :wait, fn -> groom(plan, issue, opts) end)
@@ -921,6 +950,73 @@ defmodule SymphonyElixir.Conductor do
     error ->
       Logger.warning("Conductor turn failed #{context(issue, plan)}: #{Exception.message(error)}; the next run starts without it")
       :ok
+  end
+
+  # The turn after a failed run. The next run starts only when the turn let it: one that could not run
+  # or wrote nothing is taken again, and the person is asked once it wrote nothing
+  # #{@failure_read_tries} times, when what it decided could not be carried out, or when it let the
+  # ticket try again after `Facts.max_failed_runs/0` runs failed in a row.
+  defp read_failure(plan, issue, opts) do
+    events = Facts.events(plan.issue_id)
+
+    if failure_tries(events) >= @failure_read_tries do
+      ask_about_failure("The Conductor could not read the failure: its turn failed #{@failure_read_tries} times.", plan, issue, events)
+    else
+      failure_decided(turn(plan, issue, opts), plan, issue, events)
+    end
+  end
+
+  defp failure_decided({{:waiting, why}, _held, _route}, _plan, _issue, _events), do: {:wait, why}
+  defp failure_decided({@closed, _held, _route}, _plan, _issue, _events), do: {:wait, "Symphony is about to restart"}
+  defp failure_decided({{:unstopped, why}, :ok, _route}, plan, issue, events), do: ask_about_failure(why, plan, issue, events)
+  defp failure_decided({_exit, :moved, _route}, _plan, _issue, _events), do: :again
+  defp failure_decided({_exit, :held, _route}, _plan, _issue, _events), do: :held
+
+  defp failure_decided({@answered, :ok, _route}, plan, issue, events) do
+    if length(Facts.failed_runs(events)) >= Facts.max_failed_runs(),
+      do: ask_about_failure("#{Facts.max_failed_runs()} runs or more failed in a row, and the Conductor would try again.", plan, issue, events),
+      else: :ok
+  end
+
+  defp failure_decided({exit, :ok, _route}, _plan, _issue, _events), do: {:wait, "the Conductor's turn on the failed run wrote nothing (#{exit})"}
+
+  # The turns on the last failed run that wrote nothing, read from the notes that say so.
+  defp failure_tries(events) do
+    events
+    |> events_after(Facts.last_run(events))
+    |> Enum.count(&(&1.type == "note" and is_binary(&1.idempotency) and String.starts_with?(&1.idempotency, @failure_try_key)))
+  end
+
+  # The person decides in the Conductor's place, with the failed run's own error in front of them.
+  # The next run waits while the question could not be asked.
+  defp ask_about_failure(why, plan, issue, events) do
+    run_id = "conductor-failure-" <> Event.ulid(DateTime.utc_now())
+
+    case ask_person(failure_question(why, List.last(Facts.failed_runs(events))), plan, issue, run_id) do
+      :held ->
+        record_event(plan, "note", %{text: "Symphony asked the person about the failed run: #{why}", status: true}, run_id, idempotency: @failure_asked_key <> run_id)
+        :held
+
+      :ok ->
+        {:wait, "the question about the failed run could not be asked"}
+    end
+  end
+
+  defp failure_question(why, failed) do
+    step = if step = failed[:failed_setup_step], do: " in its setup step \"#{step.step}\"", else: ""
+    cause = get_in(failed, [:failed_setup_step, :error]) || failed[:error] || failed[:exit] || "no error was recorded"
+
+    %{
+      title: "A failed run needs your decision",
+      question: "The last run failed#{step}: #{Facts.fit(to_string(cause), 800)}\n\n#{why} Start another run?",
+      why: "No run starts on this ticket until the failure is decided.",
+      if_unanswered: "The ticket stays paused.",
+      recommendation_reason: "Starting again helps once the cause is gone.",
+      options: [
+        %{label: "Run it again", effect: "Another run starts.", recommended: true, action: "continue"},
+        %{label: "Cancel the ticket", effect: "The ticket is cancelled.", recommended: false, action: "cancel"}
+      ]
+    }
   end
 
   # A dispatch at Grooming takes one step of the plan's loop (`PlanTrace.next_step/2`), and only a
@@ -1097,7 +1193,7 @@ defmodule SymphonyElixir.Conductor do
     record_run_started(plan, run_id, phase)
     outcome = plan |> bounded_texts(issue, run_id, prompt, turn_fun(opts)) |> read_answer(read)
     seen_usage_limit(outcome, issue, opts)
-    exit = if(match?({:error, _reason, _tokens}, outcome), do: exit_text(elem(outcome, 1)), else: "answered")
+    exit = if(match?({:error, _reason, _tokens}, outcome), do: exit_text(elem(outcome, 1)), else: @answered)
     record_run_ended(plan, issue, run_id, %{exit: exit, tokens: elem(outcome, 2), started_at: started_at, phase: phase})
     {outcome, run_id}
   end
@@ -1181,7 +1277,7 @@ defmodule SymphonyElixir.Conductor do
     end
   end
 
-  defp why_ungroomed("answered"), do: "its question could not be asked"
+  defp why_ungroomed(@answered), do: "its question could not be asked"
   defp why_ungroomed("timed out"), do: "the turn ran past its time limit"
   defp why_ungroomed("failed"), do: "the turn failed"
   defp why_ungroomed(exit), do: exit
@@ -1259,12 +1355,25 @@ defmodule SymphonyElixir.Conductor do
     held = moved(outcome, held, plan, issue, run_id, opts)
     # An answer to a held question, in the person's words, no longer holds the ticket once it is read.
     Message.settle(plan, outcome, held, issue, opts)
-    {left(outcome, exit, plan), held, route}
+    {left(outcome, exit, plan, {held, phase}), held, route}
   end
 
-  # How the turn ended, for its caller: a Grooming turn that could not run now says so (`waiting/1`).
-  defp left({:error, reason, _tokens}, exit, %{junction: @grooming}), do: if(why = waiting(reason), do: {:waiting, why}, else: exit)
-  defp left(_outcome, exit, _plan), do: exit
+  # How the turn ended, for its caller: a turn the next run waits for that could not run now says so
+  # (`waiting/1`), and so does one after a failed run that meant to stop the next run and did not.
+  defp left({:error, reason, _tokens}, exit, %{junction: junction}, _left) when junction in [@grooming, @run_failed],
+    do: if(why = waiting(reason), do: {:waiting, why}, else: exit)
+
+  defp left({:ok, answer, _tokens}, exit, %{junction: @run_failed}, {:ok, phase}), do: if(why = unstopped(answer, phase), do: {:unstopped, why}, else: exit)
+  defp left(_outcome, exit, _plan, _left), do: exit
+
+  # What the answer decided that would have stopped the next run, and Symphony could not carry out.
+  defp unstopped(%{ask_person: %{}}, _phase), do: "The Conductor wanted to ask you, and its question could not be asked."
+
+  defp unstopped(%{route: %{to: "ticket", relation: relation}}, _phase) when relation in ["blocks", "before"],
+    do: "The Conductor wanted to file a ticket to fix it first, and Symphony could not file it or wait on it."
+
+  defp unstopped(%{move: %{stage: stage}}, phase) when stage != phase, do: "The Conductor wanted to move the ticket to #{stage}, and the move was refused."
+  defp unstopped(_answer, _phase), do: nil
 
   defp turn_fun(opts), do: Keyword.get(opts, :turn, &harness_turn(&1, &2, &3, &4, Keyword.get(opts, :agent_module)))
 
@@ -1727,12 +1836,13 @@ defmodule SymphonyElixir.Conductor do
         "held=#{held == :held} route=#{if route, do: route.to, else: "none"}"
     )
 
-    {"answered", held, route}
+    {@answered, held, route}
   end
 
   defp record_outcome({:error, reason, _tokens}, plan, issue, run_id, _context) do
     Logger.warning("Conductor turn wrote nothing #{context(issue, plan)} run_id=#{run_id} junction=#{plan.junction}: #{inspect(reason)}; the next run starts without it")
-    refused(plan, run_id, why_unanswered(reason))
+    # A turn that only waits for its provider is no try of reading the failure.
+    if plan.junction != @run_failed or is_nil(waiting(reason)), do: refused(plan, run_id, why_unanswered(reason))
     {exit_text(reason), :ok, nil}
   end
 
@@ -2324,11 +2434,11 @@ defmodule SymphonyElixir.Conductor do
       issue_identifier: issue.identifier,
       title: issue.title,
       state: phase,
-      status: if(exit == "answered", do: "completed", else: "failed"),
+      status: if(exit == @answered, do: "completed", else: "failed"),
       attempt: 1,
       started_at: started_at,
       ended_at: ended_at,
-      error: if(exit != "answered", do: exit),
+      error: if(exit != @answered, do: exit),
       tokens: %{total_tokens: tokens},
       run_kind: "conductor",
       model: profile.model,

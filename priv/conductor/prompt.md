@@ -123,7 +123,8 @@ At `after_run_failed`, the ticket's last run failed, and no other run starts bef
 - When the same run would fail the same way (a tool that does not exist on the host's platform, a
   broken setup command, a setting), or it already failed twice for one cause, do not let it start:
   file the fix as a ticket that blocks this one (`{"to": "ticket", "relation": "blocks", ...}`), or
-  move the ticket to the stage that can fix it.
+  move the ticket to the stage that can fix it. When this ticket may file none (`filings.open` is
+  false), ask.
 - Ask the person only for what only a person can do. Name the cause and the failed step in the
   question, never only that the run failed.
 - In the update, say what failed, why, and what happens next.

@@ -6521,9 +6521,21 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp run_exit(reason, repo_key, issue_id, head, running_entry) do
     cond do
-      is_binary(head) and Handoff.emitted?(repo_key, issue_id, head) -> @handoff_exit
+      handed_off?(reason, repo_key, issue_id, head, running_entry) -> @handoff_exit
       reason == :normal -> "ended normally"
       true -> "failed (#{run_end_sentence(running_entry, reason)})"
+    end
+  end
+
+  # Whether the run ends as a handoff. One that failed does only when it handed the head off itself:
+  # a QA pass, a review or a rework that fails before its push runs on a head an earlier run handed off.
+  defp handed_off?(_reason, _repo_key, _issue_id, head, _running_entry) when not is_binary(head), do: false
+
+  defp handed_off?(reason, repo_key, issue_id, head, running_entry) do
+    case {failure?(reason), Map.get(running_entry, :started_at)} do
+      {false, _started_at} -> Handoff.emitted?(repo_key, issue_id, head)
+      {true, %DateTime{} = started_at} -> Handoff.emitted_since?(repo_key, issue_id, head, started_at)
+      {true, _unknown} -> false
     end
   end
 
