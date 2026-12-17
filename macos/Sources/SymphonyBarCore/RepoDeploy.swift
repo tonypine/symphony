@@ -146,8 +146,9 @@ public struct InfrastructureDeployPlan: Equatable {
     public var revisionID: String?
     /// Why it is not of the repository's newest commit, and when Symphony last had one; nil when it is.
     public var unread: Unread?
-    /// The titles of the newest commits between the two versions, neither one's own, and how many there are.
-    public var commits: [String]
+    /// The titles of the newest commits between the two versions, neither one's own, and how many there are; nil
+    /// when they are not known, as for what was put up by hand.
+    public var commits: [String]?
     public var commitCount: Int
     /// The new migrations' files; nil where they can't be known: the repository does not say where they are, or what
     /// is live was put up by hand.
@@ -171,7 +172,7 @@ public struct InfrastructureDeployPlan: Equatable {
     }
 
     public init(
-        commit: String, title: String?, changes: [InfrastructureChange], live: Live? = nil, commits: [String] = [], commitCount: Int? = nil,
+        commit: String, title: String?, changes: [InfrastructureChange], live: Live? = nil, commits: [String]? = [], commitCount: Int? = nil,
         migrations: [String]? = nil, memoryMB: Int? = nil, revisionID: String? = nil, unread: Unread? = nil
     ) {
         self.commit = commit
@@ -181,7 +182,7 @@ public struct InfrastructureDeployPlan: Equatable {
         self.revisionID = revisionID
         self.unread = unread
         self.commits = commits
-        self.commitCount = commitCount ?? commits.count
+        self.commitCount = commitCount ?? commits?.count ?? 0
         self.migrations = migrations
         self.memoryMB = memoryMB
     }
@@ -230,7 +231,7 @@ public struct InfrastructureDeployPlan: Equatable {
             commit: plan.commit, title: plan.title,
             changes: (plan.changes ?? []).map { InfrastructureChange(what: $0.what, from: $0.from, to: $0.to) },
             live: plan.live.map { Live(id: $0.id, commit: $0.commit, title: $0.title, memoryMB: $0.memoryMb) },
-            commits: plan.commits?.titles ?? [], commitCount: plan.commits?.count, migrations: plan.migrations, memoryMB: plan.memoryMb,
+            commits: plan.commits?.titles, commitCount: plan.commits?.count, migrations: plan.migrations, memoryMB: plan.memoryMb,
             revisionID: plan.revisionId, unread: plan.unread.map { Unread(error: $0.error, fetchedAt: $0.fetchedAt.flatMap(SymphonyState.parseDate)) }
         )
     }
@@ -242,6 +243,7 @@ public struct InfrastructureDeployPlan: Equatable {
         if let live, live.commit != commit {
             lines.append(Line(label: "Live now", value: live.commit.map { Self.version($0, live.title) } ?? "put up by hand"))
             lines.append(Line(label: "New version", value: new))
+            if commits == nil { lines.append(Line(label: Self.commitsTitle, value: "not known")) }
         } else {
             lines.append(Line(label: "Version", value: new))
         }
@@ -266,7 +268,8 @@ public struct InfrastructureDeployPlan: Equatable {
 
     /// The commits between the two versions, a line each, then how many more there are.
     public var commitLines: [String] {
-        commitCount > commits.count ? commits + ["and \(commitCount - commits.count) more"] : commits
+        guard let commits else { return [] }
+        return commitCount > commits.count ? commits + ["and \(commitCount - commits.count) more"] : commits
     }
 
     public static let commitsTitle = "Commits in between"

@@ -122,8 +122,6 @@ final class RepoInfrastructureViewTests: XCTestCase {
         }
     }
 
-    /// The host step's cards sit two across at the page's widest, as the prototype's `minmax(290px, 1fr)` host grid
-    /// does, never narrower than 290 pt (QA saw three 250 pt cards cutting their text).
     /// Return pressed twice on Check Again must not deploy the plan that came in between.
     func testReturnChecksAgainAndNeverDeploys() throws {
         let plan = InfrastructureDeployPlan(commit: "b81e6f2", title: nil, changes: [])
@@ -148,6 +146,8 @@ final class RepoInfrastructureViewTests: XCTestCase {
         XCTAssertEqual(pressed, ["check"])
     }
 
+    /// The host step's cards sit two across at the page's widest, as the prototype's `minmax(290px, 1fr)` host grid
+    /// does, never narrower than 290 pt (QA saw three 250 pt cards cutting their text).
     func testTheCardGridTakesThePrototypesColumns() {
         let cards = InfrastructureCardGrid(minWidth: DesignTokens.RepoInfrastructure.cardMinWidth)
         XCTAssertEqual(cards.columns(DesignTokens.ReposPage.contentMaxWidth).count, 2)

@@ -126,8 +126,8 @@ final class RepoDeployTests: XCTestCase {
         symphony.answers["plan"] = (200, #"{"plan":{"commit":"b81e6f24c09d","title":"Publish decrees from the API","live":{"id":"dep_1","commit":null,"title":null,"memory_mb":3072},"commits":null,"migrations":null,"memory_mb":2432,"migration":"bin/migrate up","address":"shop.example.com","changes":[{"what":"api","from":"registry.example.com/shop/api:manual-1","to":"d4a96f1370be"},{"what":"site","from":"registry.example.com/shop/site:manual-1","to":"51c8e07d93ab"},{"what":"migration","from":null,"to":"bin/migrate up"}]}}"#)
         await model.openDeploy(production)
         let plan = try XCTUnwrap(model.deploySheet?.plan)
-        XCTAssertEqual(plan.lines.map(\.label), ["Live now", "New version", "Services", "Migrations", "Memory"])
-        XCTAssertEqual(plan.lines.map(\.value), ["put up by hand", "Publish decrees from the API · b81e6f2", "API and Site", "those not run yet", "3 GB → 2.4 GB"])
+        XCTAssertEqual(plan.lines.map(\.label), ["Live now", "New version", "Commits in between", "Services", "Migrations", "Memory"])
+        XCTAssertEqual(plan.lines.map(\.value), ["put up by hand", "Publish decrees from the API · b81e6f2", "not known", "API and Site", "those not run yet", "3 GB → 2.4 GB"])
         XCTAssertEqual(plan.commitLines, [])
 
         // Being taken over, and refused: neither is a deploy.
@@ -180,6 +180,18 @@ final class RepoDeployTests: XCTestCase {
         XCTAssertEqual(plan.commitLines, ["Sort decrees by date", "Show a decree's number"])
         XCTAssertEqual([plan.live?.id, plan.revisionID], ["dep_live", "enr_plan"])
         XCTAssertNil(plan.unread)
+    }
+
+    /// Symphony's clone no longer holds the live version: what is in between is not known, which is not "none".
+    func testAPlanSaysThatTheCommitsInBetweenAreNotKnown() throws {
+        let lines = { (live: String, commits: String) throws -> [InfrastructureDeployPlan.Line] in
+            let body = #"{"plan":{"commit":"b81e6f2","title":"New","live":\#(live),"commits":\#(commits),"migrations":null,"changes":[]}}"#
+            return try XCTUnwrap(InfrastructureDeployPlan.decode(Data(body.utf8))).lines
+        }
+        let live = #"{"id":"d","commit":"3f9c1d7","title":"Old","memory_mb":null}"#
+        XCTAssertEqual(try lines(live, "null").first { $0.label == "Commits in between" }?.value, "not known")
+        XCTAssertNil(try lines(live, #"{"titles":[],"count":0}"#).first { $0.label == "Commits in between" })
+        XCTAssertNil(try lines("null", "null").first { $0.label == "Commits in between" }, "nothing is live to compare with")
     }
 
     func testAPlanSaysWhenItIsNotOfTheNewestCommit() throws {

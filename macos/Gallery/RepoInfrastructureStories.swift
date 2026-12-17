@@ -184,13 +184,16 @@ func repoInfrastructureDeploySheets() -> [(name: String, sheet: InfrastructureDe
     )
     let adopted = InfrastructureDeployPlan(
         commit: commit, title: update.title, changes: update.changes + [change("migration", nil, "node dist/migrate.js")],
-        live: .init(commit: nil, title: nil, memoryMB: 768), memoryMB: 1024
+        live: .init(commit: nil, title: nil, memoryMB: 768), commits: nil, memoryMB: 1024
     )
     var unread = update
     unread.unread = .init(error: "Could not read from remote repository", fetchedAt: repoInfrastructureNow.addingTimeInterval(-3 * 3600))
+    var unknown = update
+    (unknown.commits, unknown.commitCount, unknown.migrations) = (nil, 0, nil)
+    unknown.changes.append(change("migration", nil, "node dist/migrate.js"))
     let phases: [(String, InfrastructureDeploySheet.Phase)] = [
         ("reading", .reading), ("first", .ready(first)), ("by-hand", .ready(adopted)), ("update", .ready(update)), ("starting", .starting(update)),
-        ("unanswered", .unanswered(update)), ("unread", .ready(unread)),
+        ("unanswered", .unanswered(update)), ("unread", .ready(unread)), ("unknown", .ready(unknown)),
         ("refused", .refused([
             InfrastructureProblem("The API's image is not published for b81e6f2 yet: wait for the repository's build."),
             InfrastructureProblem("Symphony has no image pull credential: add one in Settings.", fix: .settings),

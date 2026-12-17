@@ -414,7 +414,6 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(section.situation("mayor-profile")?.status, .done)
     }
 
-    /// Red is for an environment nothing serves.
     private func production(_ change: (inout InfrastructureEnvironment) -> Void) throws -> (section: RepoInfrastructure, environment: InfrastructureEnvironment) {
         var environment = try section().environments.environments[0]
         change(&environment)
@@ -475,6 +474,7 @@ final class RepoInfrastructureTests: XCTestCase {
         }
     }
 
+    /// Red is for an environment nothing serves.
     func testAnEnvironmentIsRedOnlyWhenNothingServes() throws {
         var environments = try section("repos-infrastructure-failed").environments
         environments.environments = [environments.environments[0]]
