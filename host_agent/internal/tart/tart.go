@@ -68,6 +68,10 @@ func (Exec) Run(ctx context.Context, stdin, program string, args ...string) (str
 	if stdin != "" {
 		command.Stdin = strings.NewReader(stdin)
 	}
+	if _, limited := ctx.Deadline(); limited {
+		// What it started may keep its output open past its end.
+		command.WaitDelay = time.Second
+	}
 	output, err := command.CombinedOutput()
 	if err != nil {
 		return string(output), fmt.Errorf("%s %s: %w: %s", filepath.Base(program), strings.Join(firstArguments(args), " "), err, tail(string(output), failedOutputTailSize))
@@ -108,6 +112,8 @@ type VM struct {
 	Run          Runner
 	// GuestWait is how long Create waits for the guest's agent to answer after the VM starts.
 	GuestWait time.Duration
+	// AnswerWithin is how long the guest has to end a short command: one that hangs answers none.
+	AnswerWithin time.Duration
 	// Sleep waits between tries (time.Sleep).
 	Sleep func(time.Duration)
 	// Stage, when set, hears the step of making the VM the driver is at.
@@ -131,6 +137,7 @@ func New(dir, tartPath string) *VM {
 		UID:          os.Getuid(),
 		Run:          Exec{},
 		GuestWait:    10 * time.Minute,
+		AnswerWithin: 10 * time.Second,
 		Sleep:        time.Sleep,
 	}
 }
@@ -419,7 +426,7 @@ func (v *VM) disk(ctx context.Context) (int, error) {
 func (v *VM) awaitGuest(ctx context.Context) error {
 	deadline := time.Now().Add(v.GuestWait)
 	for {
-		_, err := v.Run.Run(ctx, "", v.Tart, "exec", v.Name, "/usr/bin/true")
+		err := v.inGuest(ctx, "/usr/bin/true")
 		if err == nil {
 			return nil
 		}
@@ -436,16 +443,20 @@ func (v *VM) stage(name string, done, total int64) {
 	}
 }
 
+// inGuest runs a short command in the guest, at most AnswerWithin.
+func (v *VM) inGuest(ctx context.Context, args ...string) error {
+	ctx, cancel := context.WithTimeout(ctx, v.AnswerWithin)
+	defer cancel()
+	_, err := v.Run.Run(ctx, "", v.Tart, append([]string{"exec", v.Name}, args...)...)
+	return err
+}
+
 // Restart has the guest shut down, when it still answers, and starts the VM again. tart has no clean stop of its
 // own, so the guest is told, and given a minute to end what runs in it before the VM is stopped.
 func (v *VM) Restart(ctx context.Context) error {
-	inGuest := func(args ...string) error {
-		_, err := v.Run.Run(ctx, "", v.Tart, append([]string{"exec", v.Name}, args...)...)
-		return err
-	}
-	if inGuest("/bin/sync") == nil {
-		_ = inGuest("/usr/bin/sudo", "-n", "/sbin/shutdown", "-h", "now")
-		for wait := 0; wait < 12 && inGuest("/usr/bin/true") == nil; wait++ {
+	if v.inGuest(ctx, "/bin/sync") == nil {
+		_ = v.inGuest(ctx, "/usr/bin/sudo", "-n", "/sbin/shutdown", "-h", "now")
+		for wait := 0; wait < 12 && v.inGuest(ctx, "/usr/bin/true") == nil; wait++ {
 			v.Sleep(5 * time.Second)
 		}
 		// Its agent ends before its disks are closed.
@@ -543,10 +554,15 @@ func (v *VM) Reconfigure(ctx context.Context, settings hostvm.Settings) error {
 		return fmt.Errorf("reconfiguring the host VM: %w", startErr)
 	}
 	if settings.DiskGB > size && v.awaitGuest(ctx) == nil {
-		_, _ = v.Run.Run(ctx, growDisk, v.Tart, "exec", "-i", v.Name, "/usr/bin/sudo", "-n", "/bin/sh", "-s")
+		growing, cancel := context.WithTimeout(ctx, growWithin)
+		defer cancel()
+		_, _ = v.Run.Run(growing, growDisk, v.Tart, "exec", "-i", v.Name, "/usr/bin/sudo", "-n", "/bin/sh", "-s")
 	}
 	return nil
 }
+
+// growWithin is how long the guest has to take a grown disk: it repairs the disk first.
+const growWithin = 10 * time.Minute
 
 // growDisk gives the guest's APFS container the disk's free space (tart's FAQ).
 const growDisk = `yes | diskutil repairDisk disk0 >/dev/null 2>&1 || true

@@ -370,8 +370,10 @@ func (v *VM) stage(name string, done, total int64) {
 	}
 }
 
-// shutdownSeconds is how long a guest has to shut down by itself before it is turned off.
-const shutdownSeconds = 90
+// shutdownSeconds is how long a guest has to shut down by itself before it is turned off: systemd gives each of
+// its services 90 s, Docker with a database in it among them. Symphony counts it in the VM's boot
+// window (HostVm's @boot_seconds).
+const shutdownSeconds = 180
 
 // Restart has the guest shut down, when it still answers (its heartbeat, or a ping), and starts the VM
 // again. One that does not answer, or does not end in time, is turned off: what runs on it recovers as from a
@@ -380,7 +382,10 @@ func (v *VM) Restart(ctx context.Context) error {
 	script := fmt.Sprintf(`$vm = Get-VM -Name %[1]s
 $answers = "$($vm.Heartbeat)" -like 'Ok*' -or (Test-Connection -ComputerName %[2]s -Count 1 -Quiet -ErrorAction SilentlyContinue)
 if ($vm.State -eq 'Running' -and $answers) { Stop-VM -Name %[1]s -Force -AsJob | Wait-Job -Timeout %[3]d | Out-Null }
-if ((Get-VM -Name %[1]s).State -ne 'Off') { Stop-VM -Name %[1]s -TurnOff -Force -ErrorAction SilentlyContinue }
+if ((Get-VM -Name %[1]s).State -ne 'Off') {
+  try { Stop-VM -Name %[1]s -TurnOff -Force -ErrorAction Stop }
+  catch { if ((Get-VM -Name %[1]s).State -ne 'Off') { throw "the VM did not shut down and could not be turned off: $_" } }
+}
 Start-VM -Name %[1]s`, quote(v.Name), quote(GuestAddress), shutdownSeconds)
 	if _, err := v.Run.Run(ctx, script); err != nil {
 		return fmt.Errorf("restarting the host VM: %w", err)

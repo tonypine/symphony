@@ -498,6 +498,49 @@ func TestRestartStopsTheJobSetsTheScreenAndStartsTheJobAgain(t *testing.T) {
 	}
 }
 
+// hungGuest is a guest that takes a command and never ends it.
+type hungGuest struct{ *fakeRunner }
+
+func (h hungGuest) Run(ctx context.Context, stdin, program string, args ...string) (string, error) {
+	output, err := h.fakeRunner.Run(ctx, stdin, program, args...)
+	if args[0] == "exec" {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	return output, err
+}
+
+// A VM whose guest hangs is stopped and started again: no command waits for it without end.
+func TestAHungGuestIsRestarted(t *testing.T) {
+	run := &fakeRunner{}
+	vm := testVM(t, run)
+	vm.Run, vm.AnswerWithin = hungGuest{run}, 10*time.Millisecond
+	restarted := make(chan error, 1)
+	go func() { restarted <- vm.Restart(context.Background()) }()
+	select {
+	case err := <-restarted:
+		if err != nil || !strings.Contains(run.seen(), "tart exec symphony-host /bin/sync\nlaunchctl bootout") || !strings.Contains(run.seen(), "launchctl bootstrap") {
+			t.Fatalf("err = %v, commands:\n%s", err, run.seen())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the restart waits for the hung guest; commands:\n%s", run.seen())
+	}
+	vm.GuestWait = 0
+	if err := vm.awaitGuest(context.Background()); err == nil {
+		t.Fatal("a hung guest never answered")
+	}
+}
+
+// A program past its limit is over, though what it started keeps its output open.
+func TestALimitedProgramEndsWithItsOutputHeldOpen(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	if _, err := (Exec{}).Run(ctx, "", "/bin/sh", "-c", "sleep 8 & wait"); err == nil || time.Since(started) > 5*time.Second {
+		t.Fatalf("err = %v after %s", err, time.Since(started))
+	}
+}
+
 func TestRecreateRemovesTheVMAndItsOwnerThenCreatesIt(t *testing.T) {
 	run := &fakeRunner{answers: map[string]string{listLocal: oneVM, get: imageDisk}}
 	vm := testVM(t, run)

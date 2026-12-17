@@ -438,8 +438,9 @@ func TestRestartTurnsTheVMOffAndOn(t *testing.T) {
 	at := -1
 	for _, want := range []string{
 		`"$($vm.Heartbeat)" -like 'Ok*' -or (Test-Connection -ComputerName '192.168.231.10'`,
-		"-and $answers) { Stop-VM -Name 'symphony-host' -Force -AsJob | Wait-Job -Timeout 90",
-		"if ((Get-VM -Name 'symphony-host').State -ne 'Off') { Stop-VM -Name 'symphony-host' -TurnOff -Force",
+		"-and $answers) { Stop-VM -Name 'symphony-host' -Force -AsJob | Wait-Job -Timeout 180",
+		"if ((Get-VM -Name 'symphony-host').State -ne 'Off') {\n  try { Stop-VM -Name 'symphony-host' -TurnOff -Force -ErrorAction Stop }",
+		"-ne 'Off') { throw \"the VM did not shut down and could not be turned off: $_\" }",
 		"\nStart-VM -Name 'symphony-host'",
 	} {
 		next := strings.Index(run.scripts[0], want)

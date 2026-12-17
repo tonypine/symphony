@@ -48,7 +48,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
   # Its machine has reported all the while.
   defp silent!(host, recovery, seconds \\ 900) do
     set!(%{id: host.machine_id}, %{last_reported_at: before_now(30), heard_since: before_now(7_200)})
-    recovery = if recovery, do: %{"step" => recovery, "at" => before_now(301), "by" => "symphony"}
+    recovery = if recovery, do: %{"step" => recovery, "at" => before_now(481), "by" => "symphony"}
     set!(host, %{last_reported_at: before_now(seconds), recovery: recovery})
   end
 
@@ -241,7 +241,10 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
     end
 
     test "still silent after the boot window, it is recreated once, then Symphony waits" do
-      {machine, host} = pair(10, 900, %{"step" => "restart", "at" => ago(301)})
+      # The guest has 180 s of it to shut down, and the rest to boot.
+      {machine, host} = pair(10, 900, %{"step" => "restart", "at" => ago(470)})
+      assert HostVm.decide(machine, host, @now) == :none
+      {machine, host} = pair(10, 900, %{"step" => "restart", "at" => ago(481)})
       assert HostVm.decide(machine, host, @now) == :recreate
 
       {machine, host} = pair(10, 9_000, %{"step" => "recreate", "at" => ago(3_000)})
@@ -327,7 +330,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       ticket = %{repo_key: "default", issue_id: "issue-lost", identifier: "SY-1"}
       :ok = RunStore.put_run_spec("run-lost-ticket", %{run_id: "run-lost-ticket", host_id: host.id, kind: "implementation", ticket: ticket})
       {:ok, _event} = TicketEvents.record("default", "issue-lost", "run.dispatched", %{run_id: "run-lost-ticket", host_id: host.id, kind: "implementation"}, run_id: "run-lost-ticket")
-      set!(host, %{recovery: %{"step" => "restart", "at" => DateTime.utc_now() |> DateTime.add(-301) |> DateTime.to_iso8601(), "by" => "symphony"}})
+      set!(host, %{recovery: %{"step" => "restart", "at" => DateTime.utc_now() |> DateTime.add(-481) |> DateTime.to_iso8601(), "by" => "symphony"}})
       {:ok, _} = Infrastructure.report_host(machine.id, machine_report())
       assert_receive {CommandStream, :command, %{type: "vm.recreate", host_id: ^host_id}}
       assert Infrastructure.host_status(get(host)) == "Recreating host"
@@ -919,7 +922,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
                Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.host_vm_step_failed"))
 
       # A failed restart is still followed by the recreate.
-      set!(host, %{recovery: Map.put(get(host).recovery, "at", DateTime.utc_now() |> DateTime.add(-301) |> DateTime.to_iso8601())})
+      set!(host, %{recovery: Map.put(get(host).recovery, "at", DateTime.utc_now() |> DateTime.add(-481) |> DateTime.to_iso8601())})
       {:ok, _} = Infrastructure.report_host(machine.id, machine_report())
       assert_receive {CommandStream, :command, %{type: "vm.recreate"}}
       assert Infrastructure.host_status(get(host)) == "Recreating host"

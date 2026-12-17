@@ -80,8 +80,9 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   # The VM's name on the machine and its host's name in Symphony.
   @host_vm_name "symphony-host"
-  # How long a restarted VM has to boot and report before it is recreated.
-  @boot_seconds 300
+  # How long a restarted VM has to shut down by itself (the agent gives it 180 s), boot and report before it is
+  # recreated.
+  @boot_seconds 480
   # A machine's agent reports every 30 seconds: past this, reports were missed.
   @heard_gap_seconds 90
   # How long a VM that never reported has for its first boot: cloud-init installs Docker and the agent.
