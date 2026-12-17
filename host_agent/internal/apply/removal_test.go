@@ -1,0 +1,140 @@
+package apply
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
+)
+
+// twoEnvironments has shop-pre, its deploy and one project a person started elsewhere, beside shop-preview, whose name
+// shop-pre begins, and the network every site shares.
+func twoEnvironments(t *testing.T) (*dockerDouble, Applier) {
+	t.Helper()
+	docker := &dockerDouble{fails: map[string]string{}, held: map[string]string{}}
+	a := docker.applier(t.TempDir())
+	for _, project := range []string{"shop-pre", "shop-pre-abc", "shop-preview", "shop-preview-abc"} {
+		docker.containers = append(docker.containers,
+			thing{id: project + "-web-1", project: project, folder: filepath.Join(a.Root, project), state: "running"},
+			thing{id: project + "-migrate-1", project: project, folder: filepath.Join(a.Root, project), state: "exited"})
+		docker.networks = append(docker.networks, thing{id: project + "_default", project: project})
+		docker.volumes = append(docker.volumes, thing{id: project + "_data", project: project})
+		if err := os.MkdirAll(filepath.Join(a.Root, project, "secrets"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	docker.networks = append(docker.networks, thing{id: "symphony_edge"})
+	return docker, a
+}
+
+func ids(things []thing) (ids []string) {
+	for _, one := range things {
+		ids = append(ids, one.id)
+	}
+	return ids
+}
+
+func removalOf(projects ...string) manifest.Manifest {
+	return manifest.Manifest{Deploys: []manifest.Deploy{}, Removals: []manifest.Removal{{ID: "env_1", Projects: projects}}}
+}
+
+func TestARemovalTakesExactlyTheProjectsItNamesAndCanBeRepeated(t *testing.T) {
+	docker, a := twoEnvironments(t)
+	done := []manifest.RemovalReport{{ID: "env_1", State: manifest.RemovalDone}}
+	if reports := a.Remove(context.Background(), removalOf("shop-pre", "shop-pre-abc")); !reflect.DeepEqual(reports, done) {
+		t.Fatalf("reports %+v", reports)
+	}
+	for what, test := range map[string]struct {
+		left []thing
+		want []string
+	}{
+		"containers": {docker.containers, []string{"shop-preview-web-1", "shop-preview-migrate-1", "shop-preview-abc-web-1", "shop-preview-abc-migrate-1"}},
+		"networks":   {docker.networks, []string{"shop-preview_default", "shop-preview-abc_default", "symphony_edge"}},
+		"volumes":    {docker.volumes, []string{"shop-preview_data", "shop-preview-abc_data"}},
+	} {
+		if !reflect.DeepEqual(ids(test.left), test.want) {
+			t.Errorf("%s left %v", what, ids(test.left))
+		}
+	}
+	if projects, _ := a.Projects(); !reflect.DeepEqual(projects, []string{"shop-preview", "shop-preview-abc"}) {
+		t.Fatalf("projects %v", projects)
+	}
+	// A project's network is free only once the containers of all are gone.
+	if kinds := strings.Join(docker.changes, "\n"); strings.LastIndex(kinds, "rm -f -v") > strings.Index(kinds, "network rm") || strings.LastIndex(kinds, "network rm") > strings.Index(kinds, "volume rm") {
+		t.Fatalf("order:\n%s", kinds)
+	}
+
+	docker.changes = nil
+	if reports := a.Remove(context.Background(), removalOf("shop-pre", "shop-pre-abc")); !reflect.DeepEqual(reports, done) || len(docker.changes) != 0 {
+		t.Fatalf("again: %+v, %v", reports, docker.changes)
+	}
+}
+
+func TestAProjectStartedByHandLosesItsContainersAndKeepsItsFiles(t *testing.T) {
+	docker, a := twoEnvironments(t)
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, "compose.yml"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	docker.containers = append(docker.containers, thing{id: "by-hand-db-1", project: "by-hand", folder: folder, state: "running"})
+	docker.volumes = append(docker.volumes, thing{id: "by-hand_data", project: "by-hand"})
+	// shop-pre's folder went before its containers did.
+	if err := os.RemoveAll(filepath.Join(a.Root, "shop-pre")); err != nil {
+		t.Fatal(err)
+	}
+	if reports := a.Remove(context.Background(), removalOf("by-hand", "shop-pre")); reports[0].State != manifest.RemovalDone {
+		t.Fatalf("reports %+v", reports)
+	}
+	for _, left := range append(ids(docker.containers), ids(docker.volumes)...) {
+		if strings.HasPrefix(left, "by-hand") || strings.HasPrefix(left, "shop-pre-web") || left == "shop-pre_data" {
+			t.Errorf("%s is left", left)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(folder, "compose.yml")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestARemovalThatFailsSaysWhyAndGoesOnFromThere(t *testing.T) {
+	docker, a := twoEnvironments(t)
+	docker.held["shop-pre_data"] = "volume is in use"
+	m := removalOf("shop-pre", "shop-pre-abc", "../shop-preview", "shop-preview")
+	m.Projects = []manifest.Project{{Name: "shop-preview"}}
+	report := a.Remove(context.Background(), m)[0]
+	for _, said := range []string{"shop-pre: its volumes could not be removed: exit status 1: volume is in use", `"../shop-preview" is not a folder name`, "shop-preview: it is also a project to keep, and stays"} {
+		if report.State != manifest.RemovalFailed || !strings.Contains(report.Error, said) {
+			t.Fatalf("report %+v lacks %q", report, said)
+		}
+	}
+	if projects, _ := a.Projects(); !reflect.DeepEqual(projects, []string{"shop-pre", "shop-preview", "shop-preview-abc"}) || !slices.Contains(ids(docker.volumes), "shop-preview_data") {
+		t.Fatalf("projects %v", projects)
+	}
+
+	delete(docker.held, "shop-pre_data")
+	docker.fails["ps"] = "Cannot connect to the Docker daemon"
+	if report := a.Remove(context.Background(), removalOf("shop-pre"))[0]; !strings.Contains(report.Error, "its containers could not be read: exit status 1: Cannot connect") {
+		t.Fatalf("report %+v", report)
+	}
+	delete(docker.fails, "ps")
+	if report := a.Remove(context.Background(), removalOf("shop-pre"))[0]; report.State != manifest.RemovalDone {
+		t.Fatalf("report %+v", report)
+	}
+	if projects, _ := a.Projects(); !reflect.DeepEqual(projects, []string{"shop-preview", "shop-preview-abc"}) {
+		t.Fatalf("projects %v", projects)
+	}
+}
+
+func TestUnnamedAreTheProjectsAManifestDropped(t *testing.T) {
+	_, a := twoEnvironments(t)
+	m := removalOf("shop-pre")
+	m.Projects = []manifest.Project{{Name: "shop-preview"}}
+	m.Deploys = []manifest.Deploy{{Project: manifest.Project{Name: "shop-preview-abc"}}}
+	if unnamed, err := a.Unnamed(m); err != nil || !reflect.DeepEqual(unnamed, []string{"shop-pre-abc"}) {
+		t.Fatalf("unnamed %v, %v", unnamed, err)
+	}
+}
