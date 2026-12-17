@@ -25,6 +25,12 @@ public struct RepoInfrastructureActions {
     public var dismissDataLoss: () -> Void
     /// Settings › Infrastructure, where accounts and machines are added.
     public var openSettings: () -> Void
+    /// Deploy… and Try Again… on an environment, by its id: the plan's sheet.
+    public var openDeploy: (String) -> Void = { _ in }
+    public var confirmDeploy: () -> Void = {}
+    public var dismissDeploy: () -> Void = {}
+    /// The live version's address, in the browser.
+    public var openURL: (URL) -> Void = { _ in }
 
     public init(
         add: @escaping () -> Void = {}, edit: @escaping (InfrastructureEnvironment) -> Void = { _ in }, cancel: @escaping () -> Void = {},
@@ -61,10 +67,11 @@ public struct RepoInfrastructureContent: Equatable {
     public var saving: Bool
     public var saveError: String?
     public var dataLoss: InfrastructureDataLoss?
+    public var deploySheet: InfrastructureDeploySheet?
 
     public init(
         repository: String, section: RepoInfrastructure?, readError: InfrastructureReadError? = nil, flow: InfrastructureFlow? = nil,
-        saving: Bool = false, saveError: String? = nil, dataLoss: InfrastructureDataLoss? = nil
+        saving: Bool = false, saveError: String? = nil, dataLoss: InfrastructureDataLoss? = nil, deploySheet: InfrastructureDeploySheet? = nil
     ) {
         self.repository = repository
         self.section = section
@@ -73,6 +80,7 @@ public struct RepoInfrastructureContent: Equatable {
         self.saving = saving
         self.saveError = saveError
         self.dataLoss = dataLoss
+        self.deploySheet = deploySheet
     }
 
     /// The same content, for the repository `key`.
@@ -117,6 +125,10 @@ public struct RepoInfrastructureView: View {
         .qaSection(QAElementNames.repoInfrastructure)
         .sheet(item: Binding(get: { content.dataLoss }, set: { if $0 == nil { actions.dismissDataLoss() } })) { loss in
             InfrastructureDataLossSheet(loss: loss, confirm: actions.confirmDataLoss, cancel: actions.dismissDataLoss)
+                .pointerButtons()
+        }
+        .sheet(item: Binding(get: { content.deploySheet }, set: { if $0 == nil { actions.dismissDeploy() } })) { sheet in
+            InfrastructureDeploySheetView(sheet: sheet, confirm: actions.confirmDeploy, cancel: actions.dismissDeploy)
                 .pointerButtons()
         }
     }
@@ -645,22 +657,8 @@ struct InfrastructureEnvironmentsView: View {
                 situation: section.situation(repository), editable: featured ?? section.environments(of: repository).first,
                 actions: actions
             )
-            if let (_, cause) = section.failure(repository) {
-                SettingsGroup {
-                    SettingsLine {
-                        HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
-                            Image(systemName: DesignTokens.Status.problem.symbol)
-                                .foregroundStyle(DesignTokens.Status.problem.tint)
-                                .accessibilityHidden(true)
-                            Text(cause)
-                                .textStyle(.body)
-                                .foregroundStyle(DesignTokens.TextColor.primary.color)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
-                        }
-                    }
-                }
-                .qaName(QAElementNames.infrastructureFailure)
+            if let (environment, cause) = section.failure(repository) {
+                InfrastructureFailureView(environment: environment, cause: cause)
             }
             if let applying = section.applying(repository) {
                 SettingsGroup {
@@ -674,21 +672,31 @@ struct InfrastructureEnvironmentsView: View {
                 ZoneTitle(RepoInfrastructure.environmentsTitle)
                 SettingsGroup {
                     ForEach(section.rows(repository)) { row in
-                        InfrastructureEnvironmentLine(row: row)
+                        InfrastructureEnvironmentLine(row: row, deploy: { actions.openDeploy(row.id) })
                     }
                 }
             }
             if let featured {
                 SettingsGroup("Where \(featured.name) runs") {
                     ForEach(section.whereRows(featured)) { row in
-                        SettingsRow(row.label, help: row.detail) {
+                        SettingsRow(row.label, help: row.detail, labelMinWidth: DesignTokens.RepoInfrastructure.planLabelWidth) {
                             HStack(spacing: DesignTokens.Space.s2) {
                                 if let status = row.status { StatusDot(status) }
-                                Text(row.value)
-                                    .textStyle(row.mono ? .mono : .body)
-                                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                                    .fixedSize()
-                                    .textSelection(.enabled)
+                                if let url = row.url {
+                                    Button { actions.openURL(url) } label: {
+                                        Text(row.value).textStyle(.mono).lineLimit(1).truncationMode(.middle)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(DesignTokens.ColorToken.accent.color)
+                                    .qaPart("open-address")
+                                } else {
+                                    Text(row.value)
+                                        .textStyle(row.mono ? .mono : .body)
+                                        .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .textSelection(.enabled)
+                                }
                             }
                         }
                     }
@@ -851,22 +859,29 @@ struct InfrastructureApplyStep: View {
     var body: some View {
         SettingsLine {
             HStack(spacing: DesignTokens.Space.s3) {
-                switch step.state {
-                case .done:
-                    Image(systemName: DesignTokens.Status.done.symbol)
-                        .foregroundStyle(DesignTokens.Status.done.tint)
-                        .accessibilityHidden(true)
-                case .current:
-                    StatusDot(.working, live: true)
-                case .pending:
-                    StatusDot(.idle)
+                Group {
+                    switch step.state {
+                    case .done:
+                        Image(systemName: DesignTokens.Status.done.symbol)
+                            .foregroundStyle(DesignTokens.Status.done.tint)
+                            .accessibilityHidden(true)
+                    case .current:
+                        StatusDot(.working, live: true)
+                    case .failed:
+                        Image(systemName: DesignTokens.Status.problem.symbol)
+                            .foregroundStyle(DesignTokens.Status.problem.tint)
+                            .accessibilityHidden(true)
+                    case .pending:
+                        StatusDot(.idle)
+                    }
                 }
+                .frame(width: DesignTokens.RepoInfrastructure.stepMark)
                 Text(step.title)
                     .textStyle(.body)
                     .foregroundStyle(step.state == .pending ? DesignTokens.TextColor.secondary.color : DesignTokens.TextColor.primary.color)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: DesignTokens.Space.s2)
-                Text(step.state == .done ? step.seconds.map { "\($0) s" } ?? "" : step.state == .current ? "now" : "")
+                Text(step.state == .current ? "now" : step.seconds.map { "\($0) s" } ?? "")
                     .textStyle(.secondary)
                     .foregroundStyle(DesignTokens.TextColor.secondary.color)
                     .monospacedDigit()
@@ -878,10 +893,67 @@ struct InfrastructureApplyStep: View {
     }
 }
 
-/// An environment on one line: its dot and name, its domain, its host, its revision, its state, and Try again on a
-/// failed one, off with its reason.
+/// What a failed deploy left: the steps up to the one that failed, why, and what that step said.
+struct InfrastructureFailureView: View {
+    let environment: InfrastructureEnvironment
+    let cause: String
+
+    @Environment(\.offscreenSnapshot) private var offscreenSnapshot
+
+    var body: some View {
+        let steps = environment.steps.filter { $0.state != .pending }
+        SettingsGroup {
+            ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                InfrastructureApplyStep(step: step)
+            }
+            SettingsLine {
+                VStack(alignment: .leading, spacing: DesignTokens.Space.s3) {
+                    HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
+                        if steps.isEmpty {
+                            Image(systemName: DesignTokens.Status.problem.symbol)
+                                .foregroundStyle(DesignTokens.Status.problem.tint)
+                                .accessibilityHidden(true)
+                        }
+                        Text(cause)
+                            .textStyle(.body)
+                            .foregroundStyle(DesignTokens.TextColor.primary.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                    if environment.deploy?.state == "failed", let said = environment.deploy?.output {
+                        output(said)
+                    }
+                }
+            }
+        }
+        .qaName(QAElementNames.infrastructureFailure)
+    }
+
+    /// Its end first: what failed is said last. A long one scrolls.
+    @ViewBuilder private func output(_ said: String) -> some View {
+        let tokens = DesignTokens.RepoInfrastructure.self
+        let text = Text(said)
+            .textStyle(.mono)
+            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        if said.split(separator: "\n", omittingEmptySubsequences: false).count <= tokens.outputLines {
+            text.fixedSize(horizontal: false, vertical: true).textSelection(.enabled).qaPart("output")
+        } else if offscreenSnapshot {
+            text.lineLimit(tokens.outputLines).truncationMode(.head)
+        } else {
+            ScrollView { text.textSelection(.enabled) }
+                .defaultScrollAnchor(.bottom)
+                .frame(height: tokens.outputMaxHeight)
+                .qaPart("output")
+        }
+    }
+}
+
+/// An environment on one line: its dot and name, its domain, its host, its revision, its state, and Deploy…, or Try
+/// Again… on a failed one; neither while a deploy runs.
 struct InfrastructureEnvironmentLine: View {
     let row: RepoInfrastructure.EnvironmentRow
+    var deploy: () -> Void = {}
 
     var body: some View {
         SettingsLine {
@@ -918,27 +990,121 @@ struct InfrastructureEnvironmentLine: View {
                 .foregroundStyle(DesignTokens.TextColor.primary.color)
                 .fixedSize()
                 .layoutPriority(1)
-            Text(row.revision)
-                .textStyle(.body)
-                .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                .fixedSize()
-                .layoutPriority(1)
+            if let revision = row.revision {
+                Text(revision)
+                    .textStyle(.body)
+                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                    .fixedSize()
+                    .layoutPriority(1)
+            }
             Spacer(minLength: DesignTokens.Space.s2)
             Text(row.state)
                 .textStyle(.body)
                 .foregroundStyle(row.status == .problem ? DesignTokens.Status.problem.text : DesignTokens.TextColor.secondary.color)
                 .fixedSize()
                 .layoutPriority(1)
-            if row.tryAgain {
-                Button(RepoInfrastructure.tryAgainTitle) {}
-                    .directorButton(.primary, size: DesignTokens.ReposPage.rowControl, disabledReason: RepoInfrastructure.tryAgainReason)
-                    .help(RepoInfrastructure.tryAgainReason)
+            if let title = row.deployTitle {
+                Button(title, action: deploy)
+                    .directorButton(row.status == .done ? .secondary : .primary, size: DesignTokens.ReposPage.rowControl)
                     .fixedSize()
-                    .qaPart("try-again")
+                    .qaPart("deploy")
             }
         }
         .lineLimit(1)
     }
+}
+
+// MARK: - The deploy's sheet
+
+/// What a deploy would change, then Deploy or Cancel; or why it can't be deployed. Nothing changes before Deploy.
+public struct InfrastructureDeploySheetView: View {
+    let sheet: InfrastructureDeploySheet
+    let confirm: () -> Void
+    let cancel: () -> Void
+
+    public init(sheet: InfrastructureDeploySheet, confirm: @escaping () -> Void, cancel: @escaping () -> Void) {
+        self.sheet = sheet
+        self.confirm = confirm
+        self.cancel = cancel
+    }
+
+    public var body: some View {
+        let tokens = DesignTokens.RepoInfrastructure.self
+        VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
+            Text(sheet.title)
+                .textStyle(.sentence)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .accessibilityAddTraits(.isHeader)
+            switch sheet.phase {
+            case .reading:
+                SettingsGroup {
+                    SettingsLine {
+                        HStack(spacing: DesignTokens.Space.s2) {
+                            InfrastructureWorkingMark()
+                            Text("Reading the repository and the images")
+                                .textStyle(.body)
+                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                        }
+                    }
+                }
+            case let .ready(plan), let .starting(plan):
+                SettingsGroup {
+                    ForEach(plan.lines) { line in
+                        SettingsRow(line.label, labelMinWidth: tokens.planLabelWidth) {
+                            Text(line.value)
+                                .textStyle(line.mono ? .mono : .body)
+                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .help(line.value)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            case let .refused(sentences):
+                SettingsGroup {
+                    ForEach(sentences, id: \.self) { sentence in
+                        SettingsLine {
+                            HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
+                                Image(systemName: DesignTokens.Status.problem.symbol)
+                                    .foregroundStyle(DesignTokens.Status.problem.tint)
+                                    .accessibilityHidden(true)
+                                Text(sentence)
+                                    .textStyle(.body)
+                                    .foregroundStyle(DesignTokens.TextColor.primary.color)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                }
+            }
+            HStack(spacing: DesignTokens.Space.s3) {
+                Spacer(minLength: 0)
+                if starting { InfrastructureWorkingMark() }
+                Button(refused ? InfrastructureDeploySheet.closeTitle : InfrastructureDeploySheet.cancelTitle, action: cancel)
+                    .directorButton(.secondary)
+                    .keyboardShortcut(.cancelAction)
+                    .fixedSize()
+                    .disabled(starting)
+                if !refused {
+                    Button(InfrastructureDeploySheet.confirmTitle, action: confirm)
+                        .directorButton(.primary)
+                        .keyboardShortcut(.defaultAction)
+                        .fixedSize()
+                        .disabled(sheet.plan == nil || starting)
+                        .qaPart("confirm-deploy")
+                }
+            }
+        }
+        .padding(tokens.sheetPadding)
+        .frame(width: tokens.planWidth)
+        .interactiveDismissDisabled(starting)
+        .qaSection(QAElementNames.infrastructureDeploy)
+    }
+
+    private var refused: Bool { if case .refused = sheet.phase { true } else { false } }
+    private var starting: Bool { if case .starting = sheet.phase { true } else { false } }
 }
 
 // MARK: - The Save sheet

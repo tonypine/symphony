@@ -4,7 +4,7 @@ import SymphonyBarUI
 
 // The Repos page's Infrastructure section (SY-9), from the fixtures QA walks and the app draws: `repos-infrastructure`
 // (mayor-profile with production on br-se1-a and staging on windows-vm, both live; docs-site and billing-api with no
-// environment), `repos-infrastructure-provisioning` (production mid-apply) and `repos-infrastructure-failed`
+// environment), `repos-infrastructure-provisioning` (production mid-deploy) and `repos-infrastructure-failed`
 // (production's deploy failed). Each story is one state of the prototype's section
 // (`docs/design/prototypes/repos-infrastructure`, Page = Repos, Section = Infrastructure): none, provider, host,
 // environment, provisioning, live, failed, and the Save sheet of a revision that loses data.
@@ -30,9 +30,20 @@ func galleryRepoInfrastructurePage(_ name: String) -> ReposPage {
     return ReposPage(window: window, queued: ReposPage.queuedCounts(OverviewState.decode(stateData)?.slotWaiting ?? []))
 }
 
+/// `repos-infrastructure` before its first deploy: production alone, saved.
+let savedInfrastructureFixture = "repos-infrastructure saved"
+
 /// The fixture `name`'s three infrastructure reads, at the fixtures' clock.
 @MainActor
 func galleryRepoInfrastructure(_ name: String) -> RepoInfrastructure {
+    guard name != savedInfrastructureFixture else {
+        let live = galleryRepoInfrastructure("repos-infrastructure")
+        var production = live.environments.environments[0]
+        (production.status, production.appliedRevisionID, production.live, production.deploy) = ("draft", nil, nil, nil)
+        production.revision?.number = 1
+        production.health = [:]
+        return RepoInfrastructure(providers: live.providers, hosts: live.hosts, environments: InfrastructureEnvironments(environments: [production]), now: repoInfrastructureNow)
+    }
     let api = here.appendingPathComponent("../Tests/Fixtures/director-app/\(name)/api/v1/infrastructure").standardizedFileURL
     let read = { (file: String) in try! Data(contentsOf: api.appendingPathComponent("\(file).json")) }
     guard let providers = InfrastructureProviders.decode(read("providers")), let hosts = InfrastructureHosts.decode(read("hosts")),
@@ -56,7 +67,7 @@ func repoInfrastructureScreen(
     _ fixture: String, repo: String, flow: InfrastructureFlow? = nil, window: CGFloat
 ) -> some View {
     ReposPageView(
-        page: galleryRepoInfrastructurePage(fixture), selection: repo, section: .infrastructure, actions: .none, scrolls: false,
+        page: galleryRepoInfrastructurePage(fixture == savedInfrastructureFixture ? "repos-infrastructure" : fixture), selection: repo, section: .infrastructure, actions: .none, scrolls: false,
         infrastructure: RepoInfrastructureContent(repository: repo, section: galleryRepoInfrastructure(fixture), flow: flow)
     )
         .inPageContainer()
@@ -75,6 +86,7 @@ let repoInfrastructureStates: [(name: String, fixture: String, repo: String, flo
     ("repos-infrastructure-host", "repos-infrastructure", "docs-site", galleryInfrastructureFlow(.host)),
     ("repos-infrastructure-host-new", "repos-infrastructure", "docs-site", galleryInfrastructureFlow(.host, newHost: true)),
     ("repos-infrastructure-environment", "repos-infrastructure", "docs-site", galleryInfrastructureFlow(.environment)),
+    ("repos-infrastructure-saved", savedInfrastructureFixture, "mayor-profile", nil),
     ("repos-infrastructure-provisioning", "repos-infrastructure-provisioning", "mayor-profile", nil),
     ("repos-infrastructure-live", "repos-infrastructure", "mayor-profile", nil),
     ("repos-infrastructure-failed", "repos-infrastructure-failed", "mayor-profile", nil),
@@ -90,4 +102,25 @@ func repoInfrastructureDataLossSheet() -> some View {
         confirm: {}, cancel: {}
     )
     .background(DesignTokens.Surface.window.color)
+}
+
+/// The deploy's sheet of production, in each of its states, with the plan the fixture QA walks answers.
+@MainActor
+func repoInfrastructureDeploySheets() -> [(name: String, sheet: InfrastructureDeploySheet)] {
+    let digest = InfrastructureChange.init(what:from:to:)
+    let commit = "b81e6f24c09d7a3355e6f7a8b9c0d1e2f3a4b5c6"
+    let update = InfrastructureDeployPlan(commit: commit, title: "Publish decrees from the API", changes: [
+        digest("api", "51c8e07d93ab", "d4a96f1370be"), digest("site", "0c7be21f5a84", "7e35b9d8c162"),
+        digest("worker", "aa10f4c36e57", "18fd62b7e093"), digest("migration", nil, "node dist/migrate.js"),
+    ])
+    let first = InfrastructureDeployPlan(commit: commit, title: update.title, changes: [
+        digest("api", nil, "d4a96f1370be"), digest("site", nil, "7e35b9d8c162"), digest("worker", nil, "18fd62b7e093"),
+        digest("postgres", nil, "started"), digest("redis", nil, "started"), digest("migration", nil, "node dist/migrate.js"),
+        digest("address", nil, "mayor.com.br"),
+    ])
+    let phases: [(String, InfrastructureDeploySheet.Phase)] = [
+        ("reading", .reading), ("first", .ready(first)), ("update", .ready(update)), ("starting", .starting(update)),
+        ("refused", .refused(["ghcr.io/tonypine/mayor-profile-api has no image for b81e6f2.", "Symphony has no image pull credential."])),
+    ]
+    return phases.map { ("repos-infrastructure-deploy-\($0.0)", InfrastructureDeploySheet(environmentID: "env_01M8X6R", name: "production", phase: $0.1)) }
 }

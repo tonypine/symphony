@@ -111,8 +111,8 @@ final class RepoInfrastructureViewTests: XCTestCase {
     /// windows-vm · o… and staging….com.br).
     func testAnEnvironmentLineKeepsItsCellsWholeAtTheLaptopWidth() {
         let row = RepoInfrastructure.EnvironmentRow(
-            id: "env_staging", name: "staging", status: .done, live: true, domain: "staging.mayor.com.br", host: "windows-vm · owned",
-            revision: "r2", state: "Live · 4 h ago", tryAgain: false
+            id: "env_staging", name: "staging", status: .done, live: true, domain: "staging.mayor.com.br", host: "windows-vm",
+            revision: nil, state: "Live · 4 h 12 min ago", deployTitle: "Deploy…"
         )
         let oneLine = fittingSize(InfrastructureEnvironmentLine(row: row).frame(width: 1200))
         for width in stride(from: 520.0, through: 1200.0, by: 40.0) {

@@ -1730,6 +1730,14 @@ public enum DesignTokens {
         public static let nameWidth: Double = 110
         public static let sheetWidth: Double = 460
         public static let sheetPadding = Space.s6
+        /// The plan's sheet, wide enough for two digests and the arrow between them; its labels.
+        public static let planWidth: Double = 520
+        public static let planLabelWidth: Double = 80
+        /// A step's mark, so that the titles of done and failed ones start at one edge.
+        public static let stepMark: Double = 14
+        /// What a failed step said: as tall as ten lines, then it scrolls.
+        public static let outputMaxHeight: Double = 160
+        public static let outputLines = 10
         /// A service of the live state (`.svc`): a capsule as tall as a small control, its glyph, name and dot 6 pt
         /// apart, 8 pt of room before the glyph and 10 pt after the dot, the chips 8 pt apart (`.svcs`).
         public static let serviceHeight = Control.small.height

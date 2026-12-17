@@ -78,7 +78,7 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
     /// A step of an apply under way.
     public struct Step: Equatable {
         public enum State: String, Equatable {
-            case done, current, pending
+            case done, current, failed, pending
         }
 
         public var title: String
@@ -98,16 +98,23 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
     public var hostID: String?
     public var currentRevisionID: String?
     public var appliedRevisionID: String?
-    /// `draft` (saved, never applied), `provisioning`, `live` or `failed`.
+    /// `draft` (saved, never deployed), `applying` (a deploy runs), `live` or `failed`.
     public var status: String
     public var steps: [Step]
     public var cause: String?
     public var updatedAt: Date?
     public var revision: InfrastructureRevision?
+    /// Each service's health as its host last said it, of the version that is live and its data.
+    public var health: [String: String]
+    /// The version that is live, nil before the first deploy.
+    public var live: InfrastructureDeploy?
+    /// The last deploy, whatever came of it.
+    public var deploy: InfrastructureDeploy?
 
     public init(
         id: String, repositoryID: String, name: String, hostID: String?, currentRevisionID: String?, appliedRevisionID: String?,
-        status: String, steps: [Step] = [], cause: String? = nil, updatedAt: Date? = nil, revision: InfrastructureRevision? = nil
+        status: String, steps: [Step] = [], cause: String? = nil, updatedAt: Date? = nil, revision: InfrastructureRevision? = nil,
+        health: [String: String] = [:], live: InfrastructureDeploy? = nil, deploy: InfrastructureDeploy? = nil
     ) {
         self.id = id
         self.repositoryID = repositoryID
@@ -120,6 +127,9 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
         self.cause = cause
         self.updatedAt = updatedAt
         self.revision = revision
+        self.health = health
+        self.live = live
+        self.deploy = deploy
     }
 
     /// Its current revision is the one applied.
@@ -200,6 +210,9 @@ public struct InfrastructureEnvironments: Equatable {
             let cause: String?
             let updatedAt: String?
             let currentRevision: Revision?
+            let health: [String: String]?
+            let live: InfrastructureDeploy.Payload?
+            let deploy: InfrastructureDeploy.Payload?
 
             var environment: InfrastructureEnvironment {
                 InfrastructureEnvironment(
@@ -208,7 +221,8 @@ public struct InfrastructureEnvironments: Equatable {
                     steps: (steps ?? []).map {
                         InfrastructureEnvironment.Step(title: $0.title, state: $0.state.flatMap(InfrastructureEnvironment.Step.State.init) ?? .pending, seconds: $0.seconds)
                     },
-                    cause: cause, updatedAt: updatedAt.flatMap(SymphonyState.parseDate), revision: currentRevision?.revision
+                    cause: cause, updatedAt: updatedAt.flatMap(SymphonyState.parseDate), revision: currentRevision?.revision,
+                    health: health ?? [:], live: live?.deploy, deploy: deploy?.deploy
                 )
             }
         }
@@ -461,9 +475,8 @@ public struct RepoInfrastructure: Equatable {
     public static let saveTitle = "Save"
     public static let servicesTitle = "Services"
     public static let environmentsTitle = "Environments"
-    public static let tryAgainTitle = "Try again"
-    /// Why Try again is off: nothing applies an environment before the apply ticket.
-    public static let tryAgainReason = "Symphony can't apply an environment yet."
+    public static let deployTitle = "Deploy…"
+    public static let tryAgainTitle = "Try Again…"
     /// Why Save is off on a new host: nothing creates a host before the apply ticket.
     public static let newHostReason = "Symphony can't create a host yet."
     public static let proxiedOn = "Cloudflare in front: TLS, cache, DDoS absorbed"
@@ -728,10 +741,10 @@ public struct RepoInfrastructure: Equatable {
         public let live: Bool
         public let domain: String?
         public let host: String
-        public let revision: String
+        public let revision: String?
         public let state: String
-        /// Try again, off with its reason, on a failed environment.
-        public let tryAgain: Bool
+        /// What its button says, which opens the plan; nil while a deploy runs.
+        public let deployTitle: String?
     }
 
     /// A service and its health from the host's last report.
@@ -750,14 +763,16 @@ public struct RepoInfrastructure: Equatable {
         public let detail: String?
         public let mono: Bool
         public let status: DesignTokens.Status?
+        /// Where a click on the value goes.
+        public var url: URL? = nil
     }
 
     /// The head's line: an apply under way, a failure, a revision not applied yet, or live.
     public func situation(_ repository: String) -> Situation? {
         let environments = environments(of: repository)
         guard !environments.isEmpty else { return nil }
-        if let applying = environments.first(where: { $0.status == "provisioning" }) {
-            return Situation(status: .working, word: "Applying", cause: on(applying), age: nil, live: true)
+        if let applying = environments.first(where: { $0.status == "applying" }) {
+            return Situation(status: .working, word: "Deploying", cause: on(applying), age: nil, live: true)
         }
         if let failed = environments.first(where: { $0.status == "failed" }) {
             return Situation(status: .problem, word: "Deploy failed", cause: on(failed), age: failed.updatedAt.map { InfrastructurePage.ago($0, now: now) }, live: false)
@@ -776,49 +791,44 @@ public struct RepoInfrastructure: Equatable {
     public func rows(_ repository: String) -> [EnvironmentRow] {
         environments(of: repository).map { environment in
             let host = host(environment.hostID)
-            let owned = host?.createdBy == "person"
-            let revision: String = switch (environment.revision?.number, environment.applied) {
-            case let (number?, true): "r\(number)"
-            case let (number?, false): "r\(number) · not applied yet"
-            case (nil, _): "No revision"
-            }
+            // A revision is told while it waits for a deploy; before the first one the state says so.
+            let waiting = environment.live != nil && !environment.applied && environment.status != "applying" ? environment.revision.map { "r\($0.number) · not applied yet" } : nil
             let age = environment.updatedAt.map { InfrastructurePage.ago($0, now: now) }
             let (status, live, state): (DesignTokens.Status, Bool, String) = switch environment.status {
             case "live": (.done, true, ["Live", age].compactMap { $0 }.joined(separator: " · "))
             case "failed": (.problem, false, ["Failed", age].compactMap { $0 }.joined(separator: " · "))
-            case "provisioning": (.working, true, "Applying")
-            default: (.you, false, "Not applied yet")
+            case "applying": (.working, true, "Deploying")
+            default: (.you, false, "Not deployed yet")
             }
             return EnvironmentRow(
                 id: environment.id, name: environment.name, status: status, live: live, domain: environment.revision?.domain?.name,
-                host: (host?.name ?? environment.hostID ?? "No host") + (owned ? " · owned" : ""), revision: revision, state: state,
-                tryAgain: environment.status == "failed"
+                host: host?.name ?? environment.hostID ?? "No host", revision: waiting, state: state,
+                deployTitle: environment.status == "applying" ? nil : environment.status == "failed" ? Self.tryAgainTitle : Self.deployTitle
             )
         }
     }
 
-    /// The apply's steps, of the environment being provisioned.
+    /// The environment whose deploy runs, with its steps.
     public func applying(_ repository: String) -> InfrastructureEnvironment? {
-        environments(of: repository).first { $0.status == "provisioning" && !$0.steps.isEmpty }
+        environments(of: repository).first { $0.status == "applying" && !$0.steps.isEmpty }
     }
 
     /// The failed environment and its cause.
     public func failure(_ repository: String) -> (environment: InfrastructureEnvironment, cause: String)? {
         guard let failed = environments(of: repository).first(where: { $0.status == "failed" }) else { return nil }
-        return (failed, failed.cause ?? "The apply failed.")
+        return (failed, failed.cause ?? "The deploy failed.")
     }
 
-    /// The environment "Where … runs" is about: production, else the first live or failed one.
+    /// The environment "Where … runs" is about: production, else the first that is live, failed or has a live version.
     public func featured(_ repository: String) -> InfrastructureEnvironment? {
-        let shown = environments(of: repository).filter { $0.status == "live" || $0.status == "failed" }
+        let shown = environments(of: repository).filter { $0.status == "live" || $0.status == "failed" || $0.live != nil }
         return shown.first { $0.name == "production" } ?? shown.first
     }
 
-    /// Each service of `environment`'s revision with its health from its host's last report.
+    /// Each service of `environment`'s revision with its health as its host last said it.
     public func health(_ environment: InfrastructureEnvironment) -> [ServiceHealth] {
-        let report = host(environment.hostID)?.services ?? [:]
-        return InfrastructureCatalogue.allCases.filter { environment.revision?.services[$0.rawValue] != nil }.map { service in
-            let health = report[service.rawValue]
+        InfrastructureCatalogue.allCases.filter { environment.revision?.services[$0.rawValue] != nil }.map { service in
+            let health = environment.health[service.rawValue]
             let status: DesignTokens.Status = switch health {
             case "healthy"?, "running"?: .done
             case nil: .idle
@@ -833,9 +843,12 @@ public struct RepoInfrastructure: Equatable {
         environment.revision?.domain.flatMap { URL(string: "https://\($0.name)") }
     }
 
-    /// "Where production runs": its provider, its host, its agent, its domain and its rollout. Its services are drawn apart.
+    /// "Where production runs": its live version, its provider, its host, its agent, its domain and its rollout. Its services are drawn apart.
     public func whereRows(_ environment: InfrastructureEnvironment) -> [WhereRow] {
         var rows: [WhereRow] = []
+        if let live = environment.live {
+            rows.append(WhereRow(label: "Version", value: InfrastructureDeployPlan.version(live.commit, live.title), detail: nil, mono: false, status: nil))
+        }
         let host = host(environment.hostID)
         if let host, let (provider, account) = account(host.accountID) {
             let status = InfrastructurePage.checkStatus(account).status
@@ -857,7 +870,7 @@ public struct RepoInfrastructure: Equatable {
         if let domain = environment.revision?.domain, let url = url(environment) {
             let account = domainAccount(domain.accountID)?.name
             let detail = [account, domain.proxied ? "proxied" : nil].compactMap { $0 }.joined(separator: ", ")
-            rows.append(WhereRow(label: "Domain", value: url.absoluteString, detail: detail.isEmpty ? nil : detail, mono: true, status: nil))
+            rows.append(WhereRow(label: "Domain", value: url.absoluteString, detail: detail.isEmpty ? nil : detail, mono: true, status: nil, url: url))
         }
         if let rollout = environment.revision?.rollout {
             let parts = [rollout.healthPath.map { "health \($0)" }, rollout.drainSeconds.map { "drain \($0) s" }].compactMap { $0 }
@@ -926,6 +939,13 @@ public final class RepoInfrastructureModel: ObservableObject {
     @Published public private(set) var saving = false
     /// Why the last Save failed, shown under its button.
     @Published public private(set) var saveError: String?
+    /// The plan of the deploy being considered, nil when none is.
+    @Published public private(set) var deploySheet: InfrastructureDeploySheet?
+    /// Bumped by each plan opened or closed, so an answer to an earlier one changes nothing.
+    private var planGeneration = 0
+    /// Bumped by each read, so a read that answers after a later one changes nothing.
+    private var readGeneration = 0
+    private lazy var liveReads = InfrastructureLiveReads { [weak self] in await self?.read() }
 
     private let api: InfrastructureAPI
     private let clock: () -> Date
@@ -940,10 +960,13 @@ public final class RepoInfrastructureModel: ObservableObject {
 
     /// Reads the three lists again and shows what they answer; a failed read shows why, and no earlier read.
     public func read() async {
+        readGeneration += 1
+        let generation = readGeneration
         async let providers = api.read(InfrastructureProviders.path)
         async let hosts = api.read(InfrastructureHosts.path)
         async let environments = api.read(InfrastructureEnvironments.path)
         let (providersRead, hostsRead, environmentsRead) = await (providers, hosts, environments)
+        guard generation == readGeneration else { return }
         switch (providersRead, hostsRead, environmentsRead) {
         case let (.success(providersData), .success(hostsData), .success(environmentsData)):
             guard let providers = InfrastructureProviders.decode(providersData), let hosts = InfrastructureHosts.decode(hostsData),
@@ -959,6 +982,56 @@ public final class RepoInfrastructureModel: ObservableObject {
             section = nil
             readError = error
         }
+    }
+
+    /// The section came on screen: it reads, and Symphony's notices read it again until it leaves.
+    public func appeared() async { await liveReads.appeared() }
+
+    public func disappeared() { liveReads.disappeared() }
+
+    public func listen(to stream: EventStream) { liveReads.listen(to: stream) }
+
+    @discardableResult
+    func noticed(_ notice: EventStreamNotice) -> Task<Void, Never>? { liveReads.noticed(notice) }
+
+    @discardableResult
+    func channelChanged(_ state: EventStreamState) -> Task<Void, Never>? { liveReads.channelChanged(state) }
+
+    // MARK: Deploy
+
+    /// Deploy… and Try Again…: the sheet opens and Symphony works out what a deploy of the newest commit would change.
+    public func openDeploy(_ environmentID: String) async {
+        guard let environment = section?.environments.environments.first(where: { $0.id == environmentID }) else { return }
+        planGeneration += 1
+        let generation = planGeneration
+        deploySheet = InfrastructureDeploySheet(environmentID: environmentID, name: environment.name)
+        let answer = await api.send(.planDeploy(environmentID: environmentID))
+        guard generation == planGeneration else { return }
+        deploySheet?.phase = switch answer {
+        case let .done(data): InfrastructureDeployPlan.decode(data).map { .ready($0) } ?? .refused(["Symphony's plan couldn't be read."])
+        case let .refused(message), let .failed(message): .refused(InfrastructureDeploySheet.sentences(message))
+        }
+    }
+
+    /// Deploy on the sheet: the commit the plan showed. Its steps show on the section once Symphony took it.
+    public func confirmDeploy() async {
+        guard let sheet = deploySheet, case let .ready(plan) = sheet.phase else { return }
+        let generation = planGeneration
+        deploySheet?.phase = .starting(plan)
+        let answer = await api.send(.deploy(environmentID: sheet.environmentID, commit: plan.commit, by: person()))
+        if generation == planGeneration {
+            switch answer {
+            case .done: deploySheet = nil
+            case let .refused(message), let .failed(message): deploySheet?.phase = .refused(InfrastructureDeploySheet.sentences(message))
+            }
+        }
+        await read()
+    }
+
+    /// Cancel and Close: nothing was deployed.
+    public func dismissDeploy() {
+        planGeneration += 1
+        deploySheet = nil
     }
 
     /// The walk on `repository`, nil when another repository's (or none) is under way.
@@ -991,6 +1064,7 @@ public final class RepoInfrastructureModel: ObservableObject {
         flow = nil
         dataLoss = nil
         saveError = nil
+        dismissDeploy()
     }
 
     /// Picks the account `id`; a refused one, or Owned with no machine, can't be picked.
