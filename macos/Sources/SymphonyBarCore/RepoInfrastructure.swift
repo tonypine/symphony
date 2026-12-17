@@ -112,6 +112,8 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
     public var deploy: InfrastructureDeploy?
     /// Whether its status is about a site put up by hand that Symphony takes over, or could not.
     public var adoption: Adoption?
+    /// Its host has not been heard: what it last said of the services is old.
+    public var hostSilent: Bool
 
     public enum Adoption: String, Equatable {
         case running, failed
@@ -121,7 +123,7 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
         id: String, repositoryID: String, name: String, hostID: String?, currentRevisionID: String?, appliedRevisionID: String?,
         status: String, steps: [Step] = [], cause: String? = nil, updatedAt: Date? = nil, revision: InfrastructureRevision? = nil,
         health: [String: String] = [:], live: InfrastructureDeploy? = nil, deploy: InfrastructureDeploy? = nil,
-        adoption: Adoption? = nil
+        adoption: Adoption? = nil, hostSilent: Bool = false
     ) {
         self.id = id
         self.repositoryID = repositoryID
@@ -138,6 +140,7 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
         self.live = live
         self.deploy = deploy
         self.adoption = adoption
+        self.hostSilent = hostSilent
     }
 
     /// A version of it serves, whatever its last deploy came to.
@@ -145,6 +148,17 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
 
     /// When the version that serves went live; nil for one put up by hand, which served before Symphony knew it.
     public var servesSince: Date? { serves && live?.commit != "" ? live?.finishedAt ?? updatedAt : nil }
+
+    /// The services that run: the live version's own, else those saved.
+    public var runningServices: Set<String> { Set(live?.services ?? revision.map { Array($0.services.keys) } ?? []) }
+
+    /// The address that is served: the live version's own, else the one saved.
+    public var address: String? { live == nil ? revision?.domain?.name : live?.address }
+
+    /// The services whose host last said they are not well.
+    public var unwell: [String] {
+        health.filter { runningServices.contains($0.key) && !["healthy", "running", "starting"].contains($0.value) }.keys.sorted()
+    }
 
     /// Its current revision is the one applied.
     public var applied: Bool { currentRevisionID != nil && currentRevisionID == appliedRevisionID }
@@ -228,6 +242,7 @@ public struct InfrastructureEnvironments: Equatable {
             let live: InfrastructureDeploy.Payload?
             let deploy: InfrastructureDeploy.Payload?
             let adoption: String?
+            let hostSilent: Bool?
 
             var environment: InfrastructureEnvironment {
                 InfrastructureEnvironment(
@@ -238,7 +253,7 @@ public struct InfrastructureEnvironments: Equatable {
                     },
                     cause: cause, updatedAt: updatedAt.flatMap(SymphonyState.parseDate), revision: currentRevision?.revision,
                     health: health ?? [:], live: live?.deploy, deploy: deploy?.deploy,
-                    adoption: adoption.flatMap(InfrastructureEnvironment.Adoption.init)
+                    adoption: adoption.flatMap(InfrastructureEnvironment.Adoption.init), hostSilent: hostSilent ?? false
                 )
             }
         }
@@ -781,6 +796,8 @@ public struct RepoInfrastructure: Equatable {
         public let service: InfrastructureCatalogue
         public let health: String?
         public let status: DesignTokens.Status
+        /// Its container's health, by its host: nobody asked the public address.
+        public var said: String { health.map { "\($0) on its host" } ?? "not reported" }
     }
 
     /// A row of "Where production runs".
@@ -803,6 +820,10 @@ public struct RepoInfrastructure: Equatable {
         if let first = live.first {
             // Each of several has its own age, on its line.
             let one = live.count == 1
+            if let unsure = live.first(where: { serving($0).status == .problem }) ?? live.first(where: { serving($0).status != .done }) {
+                let (status, word) = serving(unsure)
+                return Situation(status: status, word: word, cause: on(unsure), age: nil, live: false)
+            }
             return Situation(status: .done, word: "Live", cause: one ? on(first) : Self.and(live.map(\.name)), age: one ? first.servesSince.map(age) : nil, live: true)
         }
         if let applying = environments.first(where: { $0.status == "applying" }) {
@@ -816,19 +837,29 @@ public struct RepoInfrastructure: Equatable {
         environments(of: repository).map { environment in
             let applying = environment.status == "applying"
             let failed = environment.status == "failed" && environment.adoption == nil
-            let age = environment.servesSince.map(age)
+            let well = serving(environment).status == .done
+            let age = well ? environment.servesSince.map(age) : nil
             let commit = environment.live.map { String($0.commit.prefix(7)) }.flatMap { $0.isEmpty ? nil : $0 }
             let (status, state): (DesignTokens.Status, String) =
-                if environment.serves { (.done, "Live") } else if applying { (.working, Self.applyingWord(environment)) } else if failed { (.problem, "Not live") } else { (.you, "Not deployed yet") }
+                if environment.serves { serving(environment) } else if applying { (.working, Self.applyingWord(environment)) } else if failed { (.problem, "Not live") } else { (.you, "Not deployed yet") }
             return EnvironmentRow(
-                id: environment.id, name: environment.name, status: status, live: environment.serves || applying,
-                domain: environment.revision?.domain?.name, host: host(environment.hostID)?.name ?? environment.hostID ?? "No host",
+                id: environment.id, name: environment.name, status: status, live: applying || (environment.serves && well),
+                domain: environment.address, host: host(environment.hostID)?.name ?? environment.hostID ?? "No host",
                 state: [state, age].compactMap { $0 }.joined(separator: " · "),
                 versionedState: [state, commit, age].compactMap { $0 }.joined(separator: " · "),
                 deployTitle: applying ? nil : failed ? Self.tryAgainTitle : Self.deployTitle,
-                deployFirst: failed || !environment.serves, notes: notes(environment)
+                deployFirst: failed || (!environment.serves && environment.adoption == nil), notes: notes(environment)
             )
         }
+    }
+
+    /// How what serves is: "Live" only while its host is heard and says every service is well.
+    private func serving(_ environment: InfrastructureEnvironment) -> (status: DesignTokens.Status, word: String) {
+        if environment.hostSilent { return (.you, "Host silent") }
+        let unwell = environment.unwell
+        guard let first = unwell.first else { return (.done, "Live") }
+        guard unwell.count == 1 else { return (.problem, "\(unwell.count) services not healthy") }
+        return (.problem, "\(InfrastructureCatalogue(rawValue: first)?.title ?? first) \(environment.health[first] ?? "not healthy")")
     }
 
     private static func applyingWord(_ environment: InfrastructureEnvironment) -> String {
@@ -872,12 +903,13 @@ public struct RepoInfrastructure: Equatable {
         return live.first { $0.name == "production" } ?? live.first
     }
 
-    /// Each service of `environment`'s revision with its health as its host last said it.
+    /// Each service that runs with its health as its host last said it, which a silent host no longer says.
     public func health(_ environment: InfrastructureEnvironment) -> [ServiceHealth] {
-        InfrastructureCatalogue.allCases.filter { environment.revision?.services[$0.rawValue] != nil }.map { service in
-            let health = environment.health[service.rawValue]
+        InfrastructureCatalogue.allCases.filter { environment.runningServices.contains($0.rawValue) }.map { service in
+            let health = environment.hostSilent ? nil : environment.health[service.rawValue]
             let status: DesignTokens.Status = switch health {
             case "healthy"?, "running"?: .done
+            case "starting"?: .working
             case nil: .idle
             default: .problem
             }
@@ -887,7 +919,7 @@ public struct RepoInfrastructure: Equatable {
 
     /// The environment's address: its domain over HTTPS.
     public func url(_ environment: InfrastructureEnvironment) -> URL? {
-        environment.revision?.domain.flatMap { URL(string: "https://\($0.name)") }
+        environment.address.flatMap { URL(string: "https://\($0)") }
     }
 
     /// "Where production runs": its live version, its provider, its host, its agent, its domain and its rollout. Its services are drawn apart.
@@ -913,12 +945,13 @@ public struct RepoInfrastructure: Equatable {
                 label: "Agent", value: [host.agentVersion, heartbeat].compactMap { $0 }.joined(separator: " · "), detail: nil, mono: false, status: nil
             ))
         }
-        if let domain = environment.revision?.domain, let url = url(environment) {
-            let account = domainAccount(domain.accountID)?.name
-            let detail = [account, domain.proxied ? "proxied" : nil].compactMap { $0 }.joined(separator: ", ")
+        if let url = url(environment) {
+            // What is said of a domain is of the one saved, which may be another than the one served.
+            let domain = environment.revision?.domain.flatMap { $0.name == environment.address ? $0 : nil }
+            let detail = [domain.flatMap { domainAccount($0.accountID)?.name }, domain?.proxied == true ? "proxied" : nil].compactMap { $0 }.joined(separator: ", ")
             rows.append(WhereRow(label: "Domain", value: url.absoluteString, detail: detail.isEmpty ? nil : detail, mono: true, status: nil, url: url))
         }
-        if let rollout = environment.revision?.rollout {
+        if environment.live == nil || environment.applied, let rollout = environment.revision?.rollout {
             let parts = [rollout.healthPath.map { "health \($0)" }, rollout.drainSeconds.map { "drain \($0) s" }].compactMap { $0 }
             if !parts.isEmpty { rows.append(WhereRow(label: "Rollout", value: parts.joined(separator: " · "), detail: nil, mono: false, status: nil)) }
         }
@@ -991,6 +1024,8 @@ public final class RepoInfrastructureModel: ObservableObject {
     private var planGeneration = 0
     /// Bumped by each read, so a read that answers after a later one changes nothing.
     private var readGeneration = 0
+    /// The environment's last deploy when Deploy was pressed: another one after it is the one that started.
+    private var deployBefore: String?
     private lazy var liveReads = InfrastructureLiveReads { [weak self] in await self?.read() }
 
     private let api: InfrastructureAPI
@@ -1024,6 +1059,7 @@ public final class RepoInfrastructureModel: ObservableObject {
             }
             section = RepoInfrastructure(providers: providers, hosts: hosts, environments: environments, now: clock())
             readError = nil
+            settleDeploy()
         case let (.failure(error), _, _), let (_, .failure(error), _), let (_, _, .failure(error)):
             section = nil
             readError = error
@@ -1050,7 +1086,7 @@ public final class RepoInfrastructureModel: ObservableObject {
         guard let environment = section?.environments.environments.first(where: { $0.id == environmentID }) else { return }
         planGeneration += 1
         let generation = planGeneration
-        deploySheet = InfrastructureDeploySheet(environmentID: environmentID, name: environment.name)
+        deploySheet = InfrastructureDeploySheet(environmentID: environmentID, name: environment.name, readAt: clock())
         let answer = await api.sendDeploy(.planDeploy(environmentID: environmentID))
         guard generation == planGeneration else { return }
         deploySheet?.phase = switch answer {
@@ -1063,18 +1099,28 @@ public final class RepoInfrastructureModel: ObservableObject {
     public func confirmDeploy() async {
         guard let sheet = deploySheet, case let .ready(plan) = sheet.phase else { return }
         let generation = planGeneration
+        deployBefore = section?.environments.environments.first { $0.id == sheet.environmentID }?.deploy?.id
         deploySheet?.phase = .starting(plan)
-        let answer = await api.sendDeploy(.deploy(environmentID: sheet.environmentID, commit: plan.commit, by: person()))
+        let answer = await api.sendDeploy(.deploy(environmentID: sheet.environmentID, plan: plan, by: person()))
         if generation == planGeneration {
             switch answer {
             case .success: deploySheet = nil
+            case let .failure(refusal) where refusal.unanswered: deploySheet?.phase = .unanswered(plan)
             case let .failure(refusal): deploySheet?.phase = .refused(refusal.problems)
             }
         }
         await read()
     }
 
-    /// Cancel and Close: nothing was deployed.
+    /// An unanswered Deploy that did start shows on its environment's line: its sheet has no more to say.
+    private func settleDeploy() {
+        guard let sheet = deploySheet, case .unanswered = sheet.phase,
+            let deploy = section?.environments.environments.first(where: { $0.id == sheet.environmentID })?.deploy, deploy.id != deployBefore
+        else { return }
+        dismissDeploy()
+    }
+
+    /// Cancel and Close.
     public func dismissDeploy() {
         planGeneration += 1
         deploySheet = nil

@@ -99,7 +99,14 @@
         "address": "mayor.com.br",
         "images": [],
         "migration": "node dist/migrate.js",
-        "changes": []
+        "changes": [],
+        "services": [
+          "api",
+          "site",
+          "worker",
+          "postgres",
+          "redis"
+        ]
       },
       "deploy": {
         "id": "dep_01M8X7D",
@@ -173,6 +180,13 @@
             "from": null,
             "to": "node dist/migrate.js"
           }
+        ],
+        "services": [
+          "api",
+          "site",
+          "worker",
+          "postgres",
+          "redis"
         ]
       },
       "created_at": "2026-12-03T06:12:20Z",
@@ -210,7 +224,8 @@
         },
         "created_at": "2026-12-03T06:12:40Z"
       },
-      "adoption": null
+      "adoption": null,
+      "host_silent": false
     },
     {
       "id": "env_01M8X6T",
@@ -278,7 +293,12 @@
         "address": "staging.mayor.com.br",
         "images": [],
         "migration": "node dist/migrate.js",
-        "changes": []
+        "changes": [],
+        "services": [
+          "api",
+          "site",
+          "postgres"
+        ]
       },
       "deploy": {
         "id": "dep_01M8X7C",
@@ -331,7 +351,12 @@
         "address": "staging.mayor.com.br",
         "images": [],
         "migration": "node dist/migrate.js",
-        "changes": []
+        "changes": [],
+        "services": [
+          "api",
+          "site",
+          "postgres"
+        ]
       },
       "created_at": "2026-12-03T01:45:00Z",
       "updated_at": "2026-12-03T02:02:10Z",
@@ -362,7 +387,8 @@
         },
         "created_at": "2026-12-03T02:02:10Z"
       },
-      "adoption": null
+      "adoption": null,
+      "host_silent": false
     }
   ]
 }

@@ -3,7 +3,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{DeployWorld, Infrastructure}
-  alias SymphonyElixir.Infrastructure.{Deploy, DeployPlan, Host, Secret, Store}
+  alias SymphonyElixir.Infrastructure.{Deploy, DeployPlan, Environment, Host, Secret, Store}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
 
   setup {Req.Test, :set_req_test_to_shared}
@@ -64,7 +64,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     add.("journal.json")
     first = DeployWorld.commit!(world.upstream, manifest, "With migrations")
     # Before anything is live every migration is new, and no version is there to compare with.
-    assert {:ok, %{"from" => nil, "commits" => %{"count" => 0}, "migrations" => ["0001_first.sql"], "memory_mb" => 2432}} = plan(world)
+    assert {:ok, %{"live" => nil, "commits" => nil, "migrations" => ["0001_first.sql"], "memory_mb" => 2432}} = plan(world)
     DeployWorld.finish!(world, DeployWorld.start!(world))
 
     assert {:ok, %{"commit" => ^first, "commits" => %{"titles" => [], "count" => 0}, "migrations" => [], "changes" => [%{"what" => "migration"}]}} = plan(world)
@@ -74,15 +74,59 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     DeployWorld.commit!(world.upstream, manifest, "Publish decrees")
     assert {:ok, plan} = plan(world)
     assert plan["title"] == "Publish decrees"
-    assert plan["from"] == %{"commit" => first, "title" => "With migrations", "memory_mb" => 2432}
+    assert plan["live"] == %{"id" => Store.read(fn -> live_id(world.environment_id) end), "commit" => first, "title" => "With migrations", "memory_mb" => 2432}
     assert plan["commits"] == %{"titles" => for(number <- 7..3//-1, do: "Change #{number}"), "count" => 7}
     assert plan["migrations"] == ["0002_decrees.sql"]
 
-    # Going back adds nothing, and a live version that is gone from the clone has no history.
+    # What a live version that is gone from the clone has in between, and which migrations it ran, is not known.
     {:ok, _live, []} =
       Store.write(fn -> with({:ok, live} <- Store.update(Deploy, DeployWorld.environment(world).id |> live_id(), %{commit: String.duplicate("0", 40)}, DateTime.utc_now()), do: {:ok, live, []}) end)
 
-    assert {:ok, %{"commits" => %{"count" => 0}, "migrations" => []}} = plan(world)
+    assert {:ok, %{"commits" => nil, "migrations" => nil, "changes" => changes}} = plan(world)
+    assert Enum.any?(changes, &(&1["what"] == "migration"))
+  end
+
+  test "a site live since the release before this one is planned, read and deployed over, whatever its plan lacks", world do
+    saved = "../../fixtures/previous_release/deploy_plans.json" |> Path.expand(__DIR__) |> File.read!() |> Jason.decode!()
+    deploy = DeployWorld.start!(world)
+    DeployWorld.finish!(world, deploy)
+
+    live = fn kind, plan, adopted ->
+      {:ok, _set, []} =
+        Store.write(fn ->
+          {:ok, _environment} = Store.update(Environment, world.environment_id, %{adopted_data: adopted}, DateTime.utc_now())
+          changes = %{plan: plan, kind: kind, commit: if(kind == "deploy", do: deploy.commit)}
+          with({:ok, deploy} <- Store.update(Deploy, deploy.id, changes, DateTime.utc_now()), do: {:ok, deploy, []})
+        end)
+
+      [view] = Infrastructure.environments("shop")
+      assert %{"live" => %{"services" => ["api", "site", "postgres", "redis"], "address" => "shop.tp.dev.br"}, "host_silent" => false} = Infrastructure.Payload.environment(view)
+      assert {:ok, plan} = plan(world)
+      assert Infrastructure.Payload.deploy_plan(plan)["live"] == plan["live"]
+      plan["live"]["memory_mb"]
+    end
+
+    data = saved["adopted"]["adopts"]["data"]
+    assert live.("deploy", saved["deploy"], nil) == 1024 + 1408
+    assert live.("deploy", saved["over"], data) == 1024 + data["memory_mb"]
+    assert live.("adopted", saved["adopted"], data) == saved["adopted"]["adopted"]["memory_mb"] + data["memory_mb"]
+  end
+
+  test "a newest commit that could not be read is said, with git's reason and when the last one came", world do
+    DeployWorld.commit!(world.upstream, "Second version")
+    assert {:ok, %{"unread" => nil, "commit" => second}} = plan(world)
+    File.rename!(world.upstream, world.upstream <> "-gone")
+    assert {:ok, %{"unread" => %{"error" => error, "fetched_at" => fetched_at}, "commit" => ^second}} = plan(world)
+    assert error != ""
+    {:ok, fetched_at, _offset} = DateTime.from_iso8601(fetched_at)
+    assert abs(DateTime.diff(DateTime.utc_now(), fetched_at)) < 60
+    # A commit asked for by its hash is that commit, whatever the newest is.
+    assert {:ok, %{"unread" => nil}} = plan(world, second)
+
+    newest = %{commit: nil, by: "tony"}
+    assert {:error, {:cannot_deploy, [%{message: message}]}} = Infrastructure.start_deploy(world.environment_id, newest)
+    assert message =~ "The newest commit could not be read: "
+    assert {:ok, %{commit: ^second}} = Infrastructure.start_deploy(world.environment_id, %{commit: second, by: "tony"})
   end
 
   defp live_id(environment_id), do: Deploy |> Store.all() |> Enum.find(&(&1.environment_id == environment_id and &1.state == "live")) |> Map.fetch!(:id)

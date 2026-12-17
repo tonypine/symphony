@@ -415,6 +415,66 @@ final class RepoInfrastructureTests: XCTestCase {
     }
 
     /// Red is for an environment nothing serves.
+    private func production(_ change: (inout InfrastructureEnvironment) -> Void) throws -> (section: RepoInfrastructure, environment: InfrastructureEnvironment) {
+        var environment = try section().environments.environments[0]
+        change(&environment)
+        return (try section(of: InfrastructureEnvironments(environments: [environment])), environment)
+    }
+
+    func testWhatRunsIsTheLiveVersionsOwnWhateverWasSavedSince() throws {
+        let (section, environment) = try production {
+            $0.revision?.domain?.name = "new.example.com"
+            $0.revision?.services["redis"] = nil
+            $0.live?.services.removeAll { $0 == "worker" }
+            $0.appliedRevisionID = "enr_before"
+        }
+        XCTAssertEqual(section.rows("mayor-profile").first?.domain, "mayor.com.br")
+        XCTAssertEqual(section.url(environment)?.absoluteString, "https://mayor.com.br")
+        let rows = section.whereRows(environment)
+        XCTAssertEqual(rows.first { $0.label == "Domain" }?.value, "https://mayor.com.br")
+        XCTAssertNil(rows.first { $0.label == "Domain" }?.detail, "its account is the saved domain's")
+        XCTAssertNil(rows.first { $0.label == "Rollout" }, "the one saved is not the one that runs")
+        XCTAssertEqual(Set(section.health(environment).map(\.service.rawValue)), ["site", "api", "postgres", "redis"], "Worker is saved, Redis still runs")
+        XCTAssertEqual(section.rows("mayor-profile").first?.notes.count, 1, "what is saved is said as not deployed")
+    }
+
+    func testItIsLiveInGreenOnlyWhileItsHostIsHeardAndSaysEveryServiceIsWell() throws {
+        let unwell = try production { $0.health["api"] = "unhealthy" }
+        let row = try XCTUnwrap(unwell.section.rows("mayor-profile").first)
+        XCTAssertEqual([row.state, row.versionedState], ["API unhealthy", "API unhealthy · 3f9c1d7"])
+        XCTAssertEqual(row.status, .problem)
+        XCTAssertFalse(row.live)
+        XCTAssertEqual(unwell.section.situation("mayor-profile")?.word, "API unhealthy")
+        XCTAssertEqual(unwell.section.situation("mayor-profile")?.cause, "production on linux-vm")
+
+        let several = try production { ($0.health["api"], $0.health["site"]) = ("unhealthy", "missing") }
+        XCTAssertEqual(several.section.rows("mayor-profile").first?.state, "2 services not healthy")
+
+        let silent = try production { $0.hostSilent = true }
+        XCTAssertEqual(silent.section.rows("mayor-profile").first?.state, "Host silent")
+        XCTAssertEqual(silent.section.situation("mayor-profile")?.status, .you)
+        XCTAssertEqual(Set(silent.section.health(silent.environment).map(\.said)), ["not reported"], "what it said before is not how it is")
+
+        let starting = try production { $0.health["api"] = "starting" }
+        XCTAssertEqual(starting.section.situation("mayor-profile")?.word, "Live")
+        XCTAssertEqual(starting.section.health(starting.environment).first { $0.service == .api }?.status, .working)
+        XCTAssertEqual(starting.section.health(starting.environment).first { $0.service == .site }?.said, "healthy on its host")
+
+        // What is still to be done after a deploy is said under one that is live.
+        let cause = try production { $0.cause = "The address is elsewhere." }
+        XCTAssertEqual(cause.section.rows("mayor-profile").first?.notes, [.attention("The address is elsewhere.")])
+    }
+
+    func testOnlyWhatTheFailedStepPrintedIsShownUnderIt() throws {
+        let said = { (output: String) in
+            #"{"environments":[{"id":"e","repository_id":"shop","name":"production","host_id":"h","status":"failed","cause":"It does not answer.","steps":[],"live":null,"deploy":{"id":"d","commit":"b81e6f2","state":"failed","output":\#(output),"migration_output":"1 migration ran"}}]}"#
+        }
+        for (output, shown) in [("null", nil), (#""exit 1""#, "exit 1")] as [(String, String?)] {
+            let environment = try XCTUnwrap(InfrastructureEnvironments.decode(Data(said(output).utf8))?.environments.first)
+            XCTAssertEqual(environment.deploy?.output, shown)
+        }
+    }
+
     func testAnEnvironmentIsRedOnlyWhenNothingServes() throws {
         var environments = try section("repos-infrastructure-failed").environments
         environments.environments = [environments.environments[0]]

@@ -102,9 +102,38 @@ defmodule SymphonyElixir.RemoteRuns.RepoClone do
   """
   @spec fetch_base(Path.t(), String.t()) :: :ok
   def fetch_base(clone, base_branch) when is_binary(clone) and is_binary(base_branch) do
-    refspec = "+refs/heads/#{base_branch}:refs/remotes/origin/#{base_branch}"
-    _fetched = Fetcher.fetch(clone, fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", refspec]) end)
+    _fetched = fetch_newest(clone, base_branch)
     :ok
+  end
+
+  @doc """
+  `fetch_base/2` for a caller that says whether it read the newest commit: `{:error, unread}` with what git said
+  last (`error`) and when the clone last fetched a commit of the branch (`fetched_at`, nil when it has no record).
+  """
+  @spec fetch_newest(Path.t(), String.t()) :: :ok | {:error, %{error: String.t(), fetched_at: String.t() | nil}}
+  def fetch_newest(clone, base_branch) when is_binary(clone) and is_binary(base_branch) do
+    refspec = "+refs/heads/#{base_branch}:refs/remotes/origin/#{base_branch}"
+
+    case Fetcher.fetch(clone, fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", refspec]) end) do
+      {_output, 0} -> :ok
+      {output, _status} -> {:error, %{error: last_line(output), fetched_at: fetched_at(clone, base_branch)}}
+    end
+  end
+
+  # A remote's URL may carry a person's credential.
+  defp last_line(output) do
+    line = output |> String.split("\n", trim: true) |> List.last() || "git gave no reason"
+    line |> String.replace(~r{//[^/@\s]+@}, "//") |> String.replace_prefix("fatal: ", "") |> String.trim_trailing(".")
+  end
+
+  defp fetched_at(clone, base_branch) do
+    reflog = ["-C", clone, "log", "-g", "-1", "--format=%gd", "--date=iso-strict", "refs/remotes/origin/#{base_branch}", "--"]
+    {entry, _status} = Workspace.safe_git(reflog)
+
+    case Regex.run(~r/@\{(\d{4}-.+)\}/, entry) do
+      [_entry, at] -> at
+      nil -> nil
+    end
   end
 
   @doc """

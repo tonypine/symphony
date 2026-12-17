@@ -471,8 +471,8 @@ public enum InfrastructureControl: Equatable {
     case saveEnvironment(InfrastructureEnvironmentSave)
     /// Reads what a deploy of the environment's newest commit would change (`GET`): nothing changes.
     case planDeploy(environmentID: String)
-    /// Deploys `commit` to the environment, as `by` pressed it.
-    case deploy(environmentID: String, commit: String, by: String)
+    /// Deploys `plan`'s commit to the environment, as `by` pressed it; refused when what the plan was read with changed.
+    case deploy(environmentID: String, plan: InfrastructureDeployPlan, by: String)
     /// Has the machine restart its host VM, a Director move the host's ledger records.
     case restartHost(hostID: String)
     /// Has the machine recreate its host VM from its image. `confirmed` is the digest of what the person was shown it
@@ -534,8 +534,10 @@ public enum InfrastructureControl: Equatable {
             return save.draft.body(savedBy: save.savedBy)
         case let .recreateHost(_, confirmed):
             return ["confirmed": confirmed]
-        case let .deploy(_, commit, by):
-            return ["commit": commit, "by": by]
+        case let .deploy(_, plan, by):
+            var body: [String: Any] = ["commit": plan.commit, "by": by, "live_id": plan.live?.id ?? NSNull()]
+            body["revision_id"] = plan.revisionID
+            return body
         case .restartHost, .planDeploy, .startClaudeLogin, .disconnectClaude, .networkChanged:
             return [:]
         case let .setImagePullCredential(username, token):
@@ -714,6 +716,7 @@ public struct InfrastructureAPI {
         return (answer, status)
     }
 
+    /// The body is nil when the request never reached Symphony, and empty when it may have and no answer came.
     private func exchange(_ control: InfrastructureControl) async -> (answer: InfrastructureAnswer, status: Int?, body: Data?) {
         guard let endpoint = endpoint() else { return (.failed("\(control.failurePrefix): Symphony isn't answering"), nil, nil) }
         guard let token = endpoint.token else { return (.failed("\(control.failurePrefix): no control token"), nil, nil) }
@@ -725,8 +728,13 @@ public struct InfrastructureAPI {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if control.method != "GET" { request.httpBody = try? JSONSerialization.data(withJSONObject: control.body, options: [.sortedKeys]) }
-        guard let (data, response) = try? await transport(request) else {
-            return (.failed("\(control.failurePrefix): nothing answered at \(endpoint.base.absoluteString)"), nil, nil)
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await transport(request)
+        } catch {
+            let never: [URLError.Code] = [.cannotConnectToHost, .cannotFindHost, .notConnectedToInternet]
+            let reached = !never.contains((error as? URLError)?.code ?? .unknown)
+            return (.failed("\(control.failurePrefix): nothing answered at \(endpoint.base.absoluteString)"), nil, reached ? Data() : nil)
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 200 { return (.done(data), status, data) }
@@ -739,6 +747,8 @@ public struct InfrastructureAPI {
         let (answer, _, body) = await exchange(control)
         switch answer {
         case let .done(data): return .success(data)
+        case let .failed(message) where body != nil:
+            return .failure(InfrastructureDeployRefusal(problems: [InfrastructureProblem(message)], unanswered: true))
         case let .refused(message), let .failed(message):
             let problems = body.flatMap(InfrastructureDeployRefusal.problems) ?? []
             return .failure(InfrastructureDeployRefusal(problems: problems.isEmpty ? [InfrastructureProblem(message)] : problems))

@@ -12,6 +12,7 @@ final class RepoDeployTests: XCTestCase {
     private final class Symphony {
         var requests: [URLRequest] = []
         var answers: [String: (Int, String)] = [:]
+        var fails: [String: URLError.Code] = [:]
         /// Runs before a request is answered.
         var before: (String) async -> Void = { _ in }
     }
@@ -30,6 +31,7 @@ final class RepoDeployTests: XCTestCase {
                     let answer = { (status: Int, body: Data) in
                         (body, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)! as URLResponse)
                     }
+                    if let code = symphony.fails[name] { throw URLError(code) }
                     if let (status, body) = symphony.answers[name] { return answer(status, Data(body.utf8)) }
                     if name == "deploy" { return answer(200, Data("{}".utf8)) }
                     let file = String(path.drop { $0 == "/" }) + ".json"
@@ -56,7 +58,7 @@ final class RepoDeployTests: XCTestCase {
         ])
         XCTAssertEqual(plan.commitLines, [
             "Sort decrees by their date of publication", "Keep the agenda's week when a filter changes", "Show a decree's number in the search",
-        ], "the new version's own is said once")
+        ])
         let read = try XCTUnwrap(symphony.requests.last)
         XCTAssertEqual(read.httpMethod, "GET")
         XCTAssertNil(read.httpBody)
@@ -68,7 +70,7 @@ final class RepoDeployTests: XCTestCase {
         let sent = symphony.requests[0]
         XCTAssertEqual(sent.url?.path, "/api/v1/control/infrastructure/environments/env_01M8X6R/deploy")
         let body = try XCTUnwrap(JSONSerialization.jsonObject(with: XCTUnwrap(sent.httpBody)) as? [String: String])
-        XCTAssertEqual(body, ["commit": plan.commit, "by": "someone"])
+        XCTAssertEqual(body, ["commit": plan.commit, "by": "someone", "revision_id": "enr_01M8X6S", "live_id": "dep_01M8X7B"], "what the plan was read with goes along")
         XCTAssertEqual(symphony.requests.count, 4, "then the section's three reads")
     }
 
@@ -83,13 +85,13 @@ final class RepoDeployTests: XCTestCase {
 
         let later = InfrastructureDeployPlan(
             commit: "b81e6f24c09d", title: "New", changes: [change("api", "aa", "bb"), change("mailer", "aa", nil), change("address", "a.br", "b.br")],
-            from: .init(commit: nil, title: nil, memoryMB: 512), commits: ["one", "two"], commitCount: 9, migrations: ["1.sql", "2.sql", "3.sql"], memoryMB: 1024
+            live: .init(commit: nil, title: nil, memoryMB: 512), commits: ["one", "two"], commitCount: 9, migrations: ["1.sql", "2.sql", "3.sql"], memoryMB: 1024
         )
         XCTAssertEqual(later.lines.map(\.value), ["put up by hand", "New · b81e6f2", "API", "Mailer", "1.sql and 2 more", "512 MB → 1 GB", "a.br → b.br"])
-        XCTAssertEqual(later.commitLines, ["two", "and 7 more"])
+        XCTAssertEqual(later.commitLines, ["one", "two", "and 7 more"])
 
         // Only its settings change: one version is said.
-        let same = InfrastructureDeployPlan(commit: "b81e6f24c09d", title: "New", changes: [], from: .init(commit: "b81e6f24c09d", title: "New", memoryMB: 512), migrations: [], memoryMB: 512)
+        let same = InfrastructureDeployPlan(commit: "b81e6f24c09d", title: "New", changes: [], live: .init(commit: "b81e6f24c09d", title: "New", memoryMB: 512), migrations: [], memoryMB: 512)
         XCTAssertEqual(same.lines.map(\.label), ["Version", "Migrations"])
         XCTAssertEqual(same.lines.last?.value, "none new")
     }
@@ -97,7 +99,7 @@ final class RepoDeployTests: XCTestCase {
     /// A site put up by hand, as Symphony answers it once it took it over: no commit, no title, no steps, its images
     /// named by tag.
     func testASiteTakenOverIsLiveWithNoVersionAndItsFirstDeploysPlanSaysSo() async throws {
-        let adopted = #"{"id":"dep_1","kind":"adopted","commit":null,"title":null,"state":"live","steps":[],"cause":null,"output":null,"migration_output":null,"migration":null,"changes":[],"address":"shop.example.com","images":[{"service":"site","digest":"registry.example.com/shop/site:manual-1"}],"finished_at":"2026-12-03T05:15:00Z"}"#
+        let adopted = #"{"id":"dep_1","kind":"adopted","commit":null,"title":null,"state":"live","steps":[],"cause":null,"output":null,"migration_output":null,"migration":null,"changes":[],"address":"shop.example.com","services":["site","postgres"],"images":[{"service":"site","digest":"registry.example.com/shop/site:manual-1"}],"finished_at":"2026-12-03T05:15:00Z"}"#
         let environment = { (status: String, live: String, adoption: String, cause: String) in
             #"{"environments":[{"id":"env_01M8X6R","repository_id":"shop","name":"production","host_id":"hst_1","current_revision_id":"enr_1","applied_revision_id":"enr_1","status":"\#(status)","steps":null,"cause":\#(cause),"updated_at":"2026-12-03T05:15:00Z","current_revision":{"id":"enr_1","number":1,"services":{"site":{},"postgres":{}},"domain":{"name":"shop.example.com","proxied":true}},"health":{"site":"healthy","postgres":"healthy"},"live":\#(live),"deploy":null,"adoption":\#(adoption)}]}"#
         }
@@ -121,7 +123,7 @@ final class RepoDeployTests: XCTestCase {
         XCTAssertEqual(live.whereRows(featured).first, RepoInfrastructure.WhereRow(label: "Version", value: "put up by hand", detail: nil, mono: false, status: nil))
         XCTAssertEqual(live.health(featured).count, 2)
 
-        symphony.answers["plan"] = (200, #"{"plan":{"commit":"b81e6f24c09d","title":"Publish decrees from the API","from":{"commit":null,"title":null,"memory_mb":3072},"commits":{"titles":[],"count":0},"migrations":null,"memory_mb":2432,"migration":"bin/migrate up","address":"shop.example.com","changes":[{"what":"api","from":"registry.example.com/shop/api:manual-1","to":"d4a96f1370be"},{"what":"site","from":"registry.example.com/shop/site:manual-1","to":"51c8e07d93ab"},{"what":"migration","from":null,"to":"bin/migrate up"}]}}"#)
+        symphony.answers["plan"] = (200, #"{"plan":{"commit":"b81e6f24c09d","title":"Publish decrees from the API","live":{"id":"dep_1","commit":null,"title":null,"memory_mb":3072},"commits":null,"migrations":null,"memory_mb":2432,"migration":"bin/migrate up","address":"shop.example.com","changes":[{"what":"api","from":"registry.example.com/shop/api:manual-1","to":"d4a96f1370be"},{"what":"site","from":"registry.example.com/shop/site:manual-1","to":"51c8e07d93ab"},{"what":"migration","from":null,"to":"bin/migrate up"}]}}"#)
         await model.openDeploy(production)
         let plan = try XCTUnwrap(model.deploySheet?.plan)
         XCTAssertEqual(plan.lines.map(\.label), ["Live now", "New version", "Services", "Migrations", "Memory"])
@@ -137,6 +139,7 @@ final class RepoDeployTests: XCTestCase {
         XCTAssertNil(refused.situation("shop"), "the site serves as it did")
         let left = try XCTUnwrap(refused.rows("shop").first)
         XCTAssertEqual([left.state, left.deployTitle], ["Not deployed yet", "Deploy…"])
+        XCTAssertFalse(left.deployFirst)
         XCTAssertEqual(left.notes, [.failed(title: "The site put up by hand was not taken over", age: "1 h ago", steps: [], cause: "The host is not connected.", output: nil)])
     }
 
@@ -166,6 +169,59 @@ final class RepoDeployTests: XCTestCase {
         XCTAssertEqual(model.deploySheet?.phase, .refused([InfrastructureProblem("A deploy runs on br-se1-a.")]))
         model.dismissDeploy()
         XCTAssertNil(model.deploySheet)
+    }
+
+    /// The plan as Symphony's own code writes it (`SymphonyElixirWeb.DeploysApiTest`).
+    func testAPlanOfSymphonysReadsWholeWithEveryCommitThatWouldBeDeployed() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let written = try String(contentsOf: root.appendingPathComponent("test/fixtures/api/infrastructure_deploy_plan.json"), encoding: .utf8)
+        let plan = try XCTUnwrap(InfrastructureDeployPlan.decode(Data("{\"plan\":\(written)}".utf8)))
+        XCTAssertEqual(plan.lines.map(\.value), ["Show the agenda by week · 1111111", "Publish decrees · 2222222", "API and Site", "0002_decrees.sql"])
+        XCTAssertEqual(plan.commitLines, ["Sort decrees by date", "Show a decree's number"])
+        XCTAssertEqual([plan.live?.id, plan.revisionID], ["dep_live", "enr_plan"])
+        XCTAssertNil(plan.unread)
+    }
+
+    func testAPlanSaysWhenItIsNotOfTheNewestCommit() throws {
+        let body = { (at: String) in Data(#"{"plan":{"commit":"b81e6f2","title":"x","unread":{"error":"no route","fetched_at":\#(at)}}}"#.utf8) }
+        let now = ISO8601DateFormatter().date(from: "2026-12-03T06:15:00Z")!
+        let dated = try XCTUnwrap(InfrastructureDeployPlan.decode(body(#""2026-12-03T06:05:00+00:00""#)))
+        XCTAssertEqual(dated.unread?.sentence(now: now), "The newest commit could not be read (no route): this is the newest Symphony has, from 10 min ago.")
+        let undated = try XCTUnwrap(InfrastructureDeployPlan.decode(body("null")))
+        XCTAssertEqual(undated.unread?.sentence(now: now), "The newest commit could not be read (no route): this is the newest Symphony has.")
+    }
+
+    /// Symphony may have started it: the sheet says it does not know until the environment's own line shows another deploy.
+    func testADeployWithNoAnswerIsNotSaidRefusedAndItsEnvironmentSettlesIt() async throws {
+        let symphony = Symphony()
+        let model = model(symphony)
+        await model.read()
+        await model.openDeploy(production)
+        let plan = try XCTUnwrap(model.deploySheet?.plan)
+        symphony.fails["deploy"] = .timedOut
+        await model.confirmDeploy()
+        XCTAssertEqual(model.deploySheet?.phase, .unanswered(plan))
+        await model.read()
+        XCTAssertEqual(model.deploySheet?.phase, .unanswered(plan), "the last deploy is still the one of before")
+        let path = Self.fixture.appendingPathComponent("repos-infrastructure-provisioning/api/v1/infrastructure/environments.json")
+        symphony.answers["environments"] = (200, try String(contentsOf: path, encoding: .utf8))
+        await model.read()
+        XCTAssertNil(model.deploySheet)
+        XCTAssertEqual(model.section?.rows("mayor-profile").first?.notes.count, 1, "its steps say it")
+
+        // An error page of something in between is no answer either; a Symphony that isn't there never had it.
+        symphony.answers["environments"] = nil
+        await model.read()
+        for (status, fails) in [(502, nil), (200, URLError.Code.cannotConnectToHost)] as [(Int, URLError.Code?)] {
+            (symphony.fails["deploy"], symphony.answers["deploy"]) = (fails, status == 200 ? nil : (status, "<html>"))
+            await model.openDeploy(production)
+            await model.confirmDeploy()
+            if fails == nil {
+                XCTAssertEqual(model.deploySheet?.phase, .unanswered(plan))
+            } else if case .refused = model.deploySheet?.phase {} else {
+                XCTFail("\(String(describing: model.deploySheet?.phase))")
+            }
+        }
     }
 
     func testAPlanThatAnswersAfterItsSheetClosedOpensNothing() async {

@@ -124,6 +124,30 @@ final class RepoInfrastructureViewTests: XCTestCase {
 
     /// The host step's cards sit two across at the page's widest, as the prototype's `minmax(290px, 1fr)` host grid
     /// does, never narrower than 290 pt (QA saw three 250 pt cards cutting their text).
+    /// Return pressed twice on Check Again must not deploy the plan that came in between.
+    func testReturnChecksAgainAndNeverDeploys() throws {
+        let plan = InfrastructureDeployPlan(commit: "b81e6f2", title: nil, changes: [])
+        var pressed: [String] = []
+        for phase in [InfrastructureDeploySheet.Phase.refused([InfrastructureProblem("No image.")]), .ready(plan)] {
+            let sheet = InfrastructureDeploySheetView(
+                sheet: InfrastructureDeploySheet(environmentID: "e", name: "production", phase: phase), confirm: { pressed.append("deploy") },
+                cancel: {}, checkAgain: { pressed.append("check") }
+            )
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: sheet)
+            window.contentView?.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            let key = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: true, keyCode: 36
+            ))
+            _ = window.performKeyEquivalent(with: key)
+            window.close()
+        }
+        XCTAssertEqual(pressed, ["check"])
+    }
+
     func testTheCardGridTakesThePrototypesColumns() {
         let cards = InfrastructureCardGrid(minWidth: DesignTokens.RepoInfrastructure.cardMinWidth)
         XCTAssertEqual(cards.columns(DesignTokens.ReposPage.contentMaxWidth).count, 2)

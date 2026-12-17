@@ -9,7 +9,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   (`macos/Tests/Fixtures/director-app/_base/api/v1/infrastructure/`) have this shape, kept true by a test.
   """
 
-  alias SymphonyElixir.Infrastructure.Deploys
+  alias SymphonyElixir.Infrastructure.{DeployPlan, Deploys}
 
   @provider ~w(id name driver role api_url credential_fields regions sizes prices_as_of created_at updated_at)a
   @provider_account ~w(id provider_id name default_region credential_secret_id credential_check credential_check_reason credential_checked_at created_at updated_at)a
@@ -75,7 +75,8 @@ defmodule SymphonyElixir.Infrastructure.Payload do
       "health" => Deploys.health(environment, live, view[:host]),
       "live" => live && deploy(live),
       "deploy" => view[:deploy] && deploy(view[:deploy]),
-      "adoption" => view[:adoption]
+      "adoption" => view[:adoption],
+      "host_silent" => live != nil and DeployPlan.silent?(view[:host] || %{})
     })
   end
 
@@ -87,6 +88,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
     |> Map.merge(%{
       "steps" => if(deploy.kind == "deploy", do: Deploys.steps(deploy), else: []),
       "title" => plan["title"],
+      "services" => plan["services"] ++ plan["data_services"],
       "address" => get_in(plan, ["address", "hostname"]),
       "images" => plan["images"],
       "migration" => plan["migration"],
@@ -97,7 +99,9 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   @doc "A plan, as a person reads it before they deploy."
   @spec deploy_plan(map()) :: json()
   def deploy_plan(plan) do
-    plan |> Map.take(~w(commit title from commits migrations memory_mb host_id services data_services images migration changes)) |> Map.put("address", get_in(plan, ["address", "hostname"]))
+    plan
+    |> Map.take(~w(commit title live commits migrations memory_mb unread revision_id host_id services data_services images migration changes))
+    |> Map.put("address", get_in(plan, ["address", "hostname"]))
   end
 
   @doc "An environment revision."

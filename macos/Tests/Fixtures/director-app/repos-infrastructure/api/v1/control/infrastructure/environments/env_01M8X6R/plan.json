@@ -37,23 +37,25 @@
       }
     ],
     "address": "mayor.com.br",
-    "from": {
-      "commit": "3f9c1d7ab2e84560c1d2e3f4a5b6c7d8e9f0a1b2",
-      "title": "Show the mayor's agenda by week",
-      "memory_mb": 1024
-    },
     "commits": {
       "titles": [
-        "Publish decrees from the API",
         "Sort decrees by their date of publication",
         "Keep the agenda's week when a filter changes",
         "Show a decree's number in the search"
       ],
-      "count": 4
+      "count": 3
     },
     "migrations": [
       "0007_decrees.sql"
     ],
-    "memory_mb": 1024
+    "memory_mb": 1024,
+    "live": {
+      "id": "dep_01M8X7B",
+      "commit": "3f9c1d7ab2e84560c1d2e3f4a5b6c7d8e9f0a1b2",
+      "title": "Show the mayor's agenda by week",
+      "memory_mb": 1024
+    },
+    "revision_id": "enr_01M8X6S",
+    "unread": null
   }
 }

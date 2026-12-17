@@ -1,0 +1,61 @@
+{
+  "address": "shop.tp.dev.br",
+  "changes": [
+    {
+      "from": "1a1a1a1a1a1a",
+      "to": "2a2a2a2a2a2a",
+      "what": "api"
+    },
+    {
+      "from": "1b1b1b1b1b1b",
+      "to": "2b2b2b2b2b2b",
+      "what": "site"
+    },
+    {
+      "from": null,
+      "to": "bin/migrate up",
+      "what": "migration"
+    }
+  ],
+  "commit": "2222222222222222222222222222222222222222",
+  "commits": {
+    "count": 2,
+    "titles": [
+      "Sort decrees by date",
+      "Show a decree's number"
+    ]
+  },
+  "data_services": [
+    "postgres",
+    "redis"
+  ],
+  "host_id": "hst_pc",
+  "images": [
+    {
+      "digest": "ghcr.io/acme/shop-api@sha256:2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a",
+      "service": "api"
+    },
+    {
+      "digest": "ghcr.io/acme/shop-site@sha256:2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b",
+      "service": "site"
+    }
+  ],
+  "live": {
+    "commit": "1111111111111111111111111111111111111111",
+    "id": "dep_live",
+    "memory_mb": 2432,
+    "title": "Show the agenda by week"
+  },
+  "memory_mb": 2432,
+  "migration": "bin/migrate up",
+  "migrations": [
+    "0002_decrees.sql"
+  ],
+  "revision_id": "enr_plan",
+  "services": [
+    "api",
+    "site"
+  ],
+  "title": "Publish decrees",
+  "unread": null
+}

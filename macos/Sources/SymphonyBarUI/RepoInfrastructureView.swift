@@ -857,8 +857,8 @@ struct InfrastructureServiceChip: View {
         .overlay(Capsule().strokeBorder(DesignTokens.Surface.separator.color, lineWidth: tokens.edge))
         .fixedSize()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(service.service.title), \(service.health ?? "not reported")")
-        .help(named ? service.health ?? "Not reported" : "\(service.service.title): \(service.health ?? "not reported")")
+        .accessibilityLabel("\(service.service.title), \(service.said)")
+        .help(named ? service.said : "\(service.service.title): \(service.said)")
         .qaName(QAElementNames.infrastructureService(service.service.rawValue))
     }
 }
@@ -878,15 +878,12 @@ struct InfrastructureNoteView: View {
                 head(title) { StatusDot(.working, live: true) }
                 list(steps)
             case let .failed(title, age, steps, cause, output):
-                head(title, age: age) { mark(.problem) }
+                head(title, age: age) { failureMark }
                 list(steps)
-                words(cause)
-                if let output { said(output) }
+                causeText(cause)
+                if let output { outputText(output) }
             case let .attention(sentence):
-                HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
-                    mark(.you).frame(width: tokens.stepMark)
-                    words(sentence).padding(.leading, 0)
-                }
+                InfrastructureAttention(sentence: sentence)
             }
         }
         .padding(.leading, DesignTokens.SettingsRow.horizontalPadding + tokens.noteInset)
@@ -920,14 +917,13 @@ struct InfrastructureNoteView: View {
         ForEach(Array(steps.enumerated()), id: \.offset) { _, step in InfrastructureApplyStep(step: step) }
     }
 
-    /// The triangle, in red for what failed and amber for what is not done yet.
-    private func mark(_ status: DesignTokens.Status) -> some View {
+    private var failureMark: some View {
         Image(systemName: DesignTokens.Status.problem.symbol)
-            .foregroundStyle(status.tint)
+            .foregroundStyle(DesignTokens.Status.problem.tint)
             .accessibilityHidden(true)
     }
 
-    private func words(_ sentence: String) -> some View {
+    private func causeText(_ sentence: String) -> some View {
         Text(sentence)
             .textStyle(.body)
             .foregroundStyle(DesignTokens.TextColor.primary.color)
@@ -936,7 +932,7 @@ struct InfrastructureNoteView: View {
     }
 
     /// What the step printed, its end first: what failed is said last. A long one scrolls.
-    @ViewBuilder private func said(_ output: String) -> some View {
+    @ViewBuilder private func outputText(_ output: String) -> some View {
         let tokens = DesignTokens.RepoInfrastructure.self
         let text = Text(output)
             .textStyle(.mono)
@@ -951,6 +947,25 @@ struct InfrastructureNoteView: View {
                 .defaultScrollAnchor(.bottom)
                 .frame(height: tokens.outputMaxHeight)
                 .qaPart("output")
+        }
+    }
+}
+
+/// What a person should know, behind the amber triangle.
+struct InfrastructureAttention: View {
+    let sentence: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
+            Image(systemName: DesignTokens.Status.problem.symbol)
+                .foregroundStyle(DesignTokens.Status.you.tint)
+                .accessibilityHidden(true)
+                .frame(width: DesignTokens.RepoInfrastructure.stepMark)
+            Text(sentence)
+                .textStyle(.body)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
         }
     }
 }
@@ -1103,7 +1118,16 @@ public struct InfrastructureDeploySheetView: View {
                         }
                     }
                 }
+            case .unanswered:
+                SettingsGroup {
+                    SettingsLine {
+                        InfrastructureAttention(sentence: InfrastructureDeploySheet.unansweredSentence)
+                    }
+                }
             case let .ready(plan), let .starting(plan):
+                if let unread = plan.unread {
+                    InfrastructureAttention(sentence: unread.sentence(now: sheet.readAt))
+                }
                 SettingsGroup {
                     ForEach(plan.lines) { line in
                         SettingsRow(line.label, labelMinWidth: tokens.planLabelWidth) {
@@ -1160,7 +1184,7 @@ public struct InfrastructureDeploySheetView: View {
                 Spacer(minLength: 0)
                 // Once Deploy is pressed there is nothing left to cancel.
                 if !starting {
-                    Button(refused ? InfrastructureDeploySheet.closeTitle : InfrastructureDeploySheet.cancelTitle, action: cancel)
+                    Button(refused || unanswered ? InfrastructureDeploySheet.closeTitle : InfrastructureDeploySheet.cancelTitle, action: cancel)
                         .directorButton(.secondary)
                         .keyboardShortcut(.cancelAction)
                         .fixedSize()
@@ -1171,10 +1195,10 @@ public struct InfrastructureDeploySheetView: View {
                         .keyboardShortcut(.defaultAction)
                         .fixedSize()
                         .qaPart("check-again")
-                } else if sheet.plan != nil {
+                } else if sheet.plan != nil, !unanswered {
+                    // Return never presses it: one pressed again on Check Again would deploy a plan nobody read.
                     Button(InfrastructureDeploySheet.confirmTitle, action: confirm)
                         .directorButton(.primary, disabledReason: starting ? InfrastructureDeploySheet.startingReason : nil)
-                        .keyboardShortcut(.defaultAction)
                         .fixedSize()
                         .qaPart("confirm-deploy")
                 }
@@ -1187,6 +1211,7 @@ public struct InfrastructureDeploySheetView: View {
     }
 
     private var refused: Bool { if case .refused = sheet.phase { true } else { false } }
+    private var unanswered: Bool { if case .unanswered = sheet.phase { true } else { false } }
     private var starting: Bool { if case .starting = sheet.phase { true } else { false } }
 }
 

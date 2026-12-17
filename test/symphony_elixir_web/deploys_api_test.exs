@@ -71,6 +71,51 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     assert {id, commit} == {deploy["id"], plan["commit"]}
   end
 
+  # `test/fixtures/api/infrastructure_deploy_plan.json` is what the Mac app's own tests decode.
+  test "a plan is what the Mac app reads: the live version, the commits in between without the new one's, the new migrations", world do
+    manifest = String.replace(DeployWorld.manifest(), "command: [bin/migrate, up]", ~s(command: [bin/migrate, up], files: "db/*.sql"))
+    first = DeployWorld.commit!(world.upstream, manifest, "Show the agenda by week")
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    for title <- ["Show a decree's number", "Sort decrees by date"], do: DeployWorld.commit!(world.upstream, manifest, title)
+    File.mkdir_p!(Path.join(world.upstream, "db"))
+    File.write!(Path.join(world.upstream, "db/0002_decrees.sql"), "")
+    second = DeployWorld.commit!(world.upstream, manifest, "Publish decrees")
+    %{"plan" => plan} = asked(world.path <> "/plan") |> json_response(200)
+
+    named =
+      for {commit, name} <- [{first, "1"}, {second, "2"}], image <- ["shop-api", "shop-site"], reduce: Jason.encode!(plan) do
+        json ->
+          "sha256:" <> digest = image |> DeployWorld.digest(commit) |> String.split("@") |> List.last()
+          made = String.duplicate(name <> if(image == "shop-api", do: "a", else: "b"), 32)
+          json |> String.replace(digest, made) |> String.replace(String.slice(digest, 0, 12), String.slice(made, 0, 12)) |> String.replace(commit, String.duplicate(name, 40))
+      end
+
+    ids = [{plan["live"]["id"], "dep_live"}, {plan["revision_id"], "enr_plan"}, {plan["host_id"], "hst_pc"}]
+    named = Enum.reduce(ids, named, fn {id, name}, json -> String.replace(json, id, name) end)
+    assert Jason.decode!(named) == "../fixtures/api/infrastructure_deploy_plan.json" |> Path.expand(__DIR__) |> File.read!() |> Jason.decode!()
+  end
+
+  test "a deploy asked with another revision or live deploy than there is starts nothing: the plan is to be read again", world do
+    path = world.path <> "/deploy"
+    %{"plan" => %{"commit" => commit, "revision_id" => revision_id, "live" => nil}} = asked(world.path <> "/plan") |> json_response(200)
+    planned = %{commit: commit, revision_id: revision_id, live_id: nil}
+    assert %{"error" => %{"code" => "invalid_field"}} = told(path, %{planned | revision_id: 7}) |> json_response(422)
+    DeployWorld.save!(world, %{rollout: %{"health_path" => "/ready"}})
+
+    assert %{"error" => %{"code" => "plan_outdated", "message" => "production's settings or its live version changed since this plan was read: read the plan again."}} =
+             told(path, planned) |> json_response(409)
+
+    assert environment!()["deploy"] == nil
+    %{"plan" => %{"revision_id" => saved}} = asked(world.path <> "/plan") |> json_response(200)
+    %{"deploy" => %{"id" => id}} = told(path, %{planned | revision_id: saved}) |> json_response(200)
+    # The same press again is the same deploy; once it is live, the plan it was pressed on is an old one.
+    assert %{"deploy" => %{"id" => ^id}} = told(path, %{planned | revision_id: saved}) |> json_response(200)
+    DeployWorld.finish!(world, DeployWorld.deploy(id))
+    assert %{"error" => %{"code" => "plan_outdated"}} = told(path, %{planned | revision_id: saved}) |> json_response(409)
+    # A caller that says only the commit is asked nothing more.
+    assert %{"deploy" => %{"commit" => ^commit}} = told(path, %{commit: commit}) |> json_response(200)
+  end
+
   test "the agent is given the deploy in the contract's shape, pulls with its credential and is refused another's", world do
     deploy = DeployWorld.start!(world)
     DeployWorld.advance(deploy)
@@ -139,7 +184,7 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     %{"plan" => plan} = asked(world.path <> "/plan") |> json_response(200)
     assert %{"from" => "site"} = Enum.find(plan["changes"], &(&1["what"] == "site"))
     # Nobody knows which commit it is of, so neither what is in between nor which migrations it ran.
-    assert %{"from" => %{"commit" => nil, "title" => nil, "memory_mb" => _was}, "commits" => %{"titles" => [], "count" => 0}, "migrations" => nil} = plan
+    assert %{"live" => %{"commit" => nil, "title" => nil, "memory_mb" => _was}, "commits" => nil, "migrations" => nil} = plan
     assert %{"from" => nil, "to" => "bin/migrate up"} = Enum.find(plan["changes"], &(&1["what"] == "migration"))
     assert {:ok, "marker"} = Infrastructure.application_secret_value("shop/production/REDIS_PASSWORD")
     assert %{"error" => %{"code" => "not_found"}} = agent_post(world, "/agent/readings/hrd_none", %{projects: []}) |> json_response(404)

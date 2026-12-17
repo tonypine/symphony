@@ -42,6 +42,8 @@ public struct InfrastructureProblem: Equatable {
 
 public struct InfrastructureDeployRefusal: Error, Equatable {
     public var problems: [InfrastructureProblem]
+    /// Symphony may have had the request and gave no answer: what came of it is not known.
+    public var unanswered = false
 
     static func problems(_ data: Data) -> [InfrastructureProblem]? {
         struct Payload: Decodable {
@@ -67,16 +69,25 @@ public struct InfrastructureDeploy: Equatable {
     public var commit: String
     public var title: String?
     public var state: String
+    /// What the step that failed printed.
     public var output: String?
     public var finishedAt: Date?
+    /// The address it is reached at, and the services it runs with its data's: its own, whatever was saved since.
+    public var address: String?
+    public var services: [String]
 
-    public init(id: String, commit: String, title: String? = nil, state: String, output: String? = nil, finishedAt: Date? = nil) {
+    public init(
+        id: String, commit: String, title: String? = nil, state: String, output: String? = nil, finishedAt: Date? = nil,
+        address: String? = nil, services: [String] = []
+    ) {
         self.id = id
         self.commit = commit
         self.title = title
         self.state = state
         self.output = output
         self.finishedAt = finishedAt
+        self.address = address
+        self.services = services
     }
 
     /// "Show the mayor's agenda · f39d56d"; nil for what a person put up by hand.
@@ -88,13 +99,15 @@ public struct InfrastructureDeploy: Equatable {
         let title: String?
         let state: String?
         let output: String?
-        let migrationOutput: String?
         let finishedAt: String?
+        let address: String?
+        let services: [String]?
 
         var deploy: InfrastructureDeploy {
-            let said = [output, migrationOutput].compactMap { $0?.trimmingWhitespace() }.first { !$0.isEmpty }
+            let printed = output?.trimmingWhitespace()
             return InfrastructureDeploy(
-                id: id, commit: commit ?? "", title: title, state: state ?? "", output: said, finishedAt: finishedAt.flatMap(SymphonyState.parseDate)
+                id: id, commit: commit ?? "", title: title, state: state ?? "", output: printed.flatMap { $0.isEmpty ? nil : $0 },
+                finishedAt: finishedAt.flatMap(SymphonyState.parseDate), address: address, services: services ?? []
             )
         }
     }
@@ -111,11 +124,13 @@ public struct InfrastructureDeployPlan: Equatable {
 
     /// The version that is live: no commit for one a person put up by hand.
     public struct Live: Equatable {
+        public var id: String
         public var commit: String?
         public var title: String?
         public var memoryMB: Int?
 
-        public init(commit: String?, title: String?, memoryMB: Int?) {
+        public init(id: String = "", commit: String?, title: String?, memoryMB: Int?) {
+            self.id = id
             self.commit = commit
             self.title = title
             self.memoryMB = memoryMB
@@ -126,8 +141,12 @@ public struct InfrastructureDeployPlan: Equatable {
     public var title: String?
     public var changes: [InfrastructureChange]
     /// Nil before the first deploy.
-    public var from: Live?
-    /// The titles of the newest commits between the two versions, and how many there are.
+    public var live: Live?
+    /// The revision of the environment it was read with.
+    public var revisionID: String?
+    /// Why it is not of the repository's newest commit, and when Symphony last had one; nil when it is.
+    public var unread: Unread?
+    /// The titles of the newest commits between the two versions, neither one's own, and how many there are.
     public var commits: [String]
     public var commitCount: Int
     /// The new migrations' files; nil where they can't be known: the repository does not say where they are, or what
@@ -135,14 +154,32 @@ public struct InfrastructureDeployPlan: Equatable {
     public var migrations: [String]?
     public var memoryMB: Int?
 
+    public struct Unread: Equatable {
+        public var error: String
+        public var fetchedAt: Date?
+
+        public init(error: String, fetchedAt: Date?) {
+            self.error = error
+            self.fetchedAt = fetchedAt
+        }
+
+        /// "The newest commit could not be read (…): this is the newest Symphony has, from 3 h ago."
+        public func sentence(now: Date) -> String {
+            let age = fetchedAt.map { ", from \(InfrastructurePage.ago($0, now: now))" } ?? ""
+            return "The newest commit could not be read (\(error)): this is the newest Symphony has\(age)."
+        }
+    }
+
     public init(
-        commit: String, title: String?, changes: [InfrastructureChange], from: Live? = nil, commits: [String] = [], commitCount: Int? = nil,
-        migrations: [String]? = nil, memoryMB: Int? = nil
+        commit: String, title: String?, changes: [InfrastructureChange], live: Live? = nil, commits: [String] = [], commitCount: Int? = nil,
+        migrations: [String]? = nil, memoryMB: Int? = nil, revisionID: String? = nil, unread: Unread? = nil
     ) {
         self.commit = commit
         self.title = title
         self.changes = changes
-        self.from = from
+        self.live = live
+        self.revisionID = revisionID
+        self.unread = unread
         self.commits = commits
         self.commitCount = commitCount ?? commits.count
         self.migrations = migrations
@@ -158,9 +195,15 @@ public struct InfrastructureDeployPlan: Equatable {
             }
 
             struct Live: Decodable {
+                let id: String
                 let commit: String?
                 let title: String?
                 let memoryMb: Int?
+            }
+
+            struct Unread: Decodable {
+                let error: String
+                let fetchedAt: String?
             }
 
             struct Commits: Decodable {
@@ -172,7 +215,9 @@ public struct InfrastructureDeployPlan: Equatable {
                 let commit: String
                 let title: String?
                 let changes: [Change]?
-                let from: Live?
+                let live: Live?
+                let revisionId: String?
+                let unread: Unread?
                 let commits: Commits?
                 let migrations: [String]?
                 let memoryMb: Int?
@@ -184,8 +229,9 @@ public struct InfrastructureDeployPlan: Equatable {
         return InfrastructureDeployPlan(
             commit: plan.commit, title: plan.title,
             changes: (plan.changes ?? []).map { InfrastructureChange(what: $0.what, from: $0.from, to: $0.to) },
-            from: plan.from.map { Live(commit: $0.commit, title: $0.title, memoryMB: $0.memoryMb) },
-            commits: plan.commits?.titles ?? [], commitCount: plan.commits?.count, migrations: plan.migrations, memoryMB: plan.memoryMb
+            live: plan.live.map { Live(id: $0.id, commit: $0.commit, title: $0.title, memoryMB: $0.memoryMb) },
+            commits: plan.commits?.titles ?? [], commitCount: plan.commits?.count, migrations: plan.migrations, memoryMB: plan.memoryMb,
+            revisionID: plan.revisionId, unread: plan.unread.map { Unread(error: $0.error, fetchedAt: $0.fetchedAt.flatMap(SymphonyState.parseDate)) }
         )
     }
 
@@ -193,8 +239,8 @@ public struct InfrastructureDeployPlan: Equatable {
     public var lines: [Line] {
         let new = Self.version(commit, title)
         var lines: [Line] = []
-        if let from, from.commit != commit {
-            lines.append(Line(label: "Live now", value: from.commit.map { Self.version($0, from.title) } ?? "put up by hand"))
+        if let live, live.commit != commit {
+            lines.append(Line(label: "Live now", value: live.commit.map { Self.version($0, live.title) } ?? "put up by hand"))
             lines.append(Line(label: "New version", value: new))
         } else {
             lines.append(Line(label: "Version", value: new))
@@ -209,8 +255,8 @@ public struct InfrastructureDeployPlan: Equatable {
         } else if changes.contains(where: { $0.what == "migration" }) {
             lines.append(Line(label: "Migrations", value: "those not run yet"))
         }
-        if let memoryMB, memoryMB != from?.memoryMB {
-            lines.append(Line(label: "Memory", value: [from?.memoryMB, memoryMB].compactMap { $0.map(Self.memory) }.joined(separator: " → ")))
+        if let memoryMB, memoryMB != live?.memoryMB {
+            lines.append(Line(label: "Memory", value: [live?.memoryMB, memoryMB].compactMap { $0.map(Self.memory) }.joined(separator: " → ")))
         }
         if let address = changes.first(where: { $0.what == "address" }) {
             lines.append(Line(label: "Address", value: [address.from, address.to ?? "none"].compactMap { $0 }.joined(separator: " → ")))
@@ -218,11 +264,9 @@ public struct InfrastructureDeployPlan: Equatable {
         return lines
     }
 
-    /// The commits between the two versions, a line each, then how many more there are. The newest is the new version's
-    /// own, which its line says.
+    /// The commits between the two versions, a line each, then how many more there are.
     public var commitLines: [String] {
-        let between = Array(commits.dropFirst())
-        return commitCount > commits.count ? between + ["and \(commitCount - commits.count) more"] : between
+        commitCount > commits.count ? commits + ["and \(commitCount - commits.count) more"] : commits
     }
 
     public static let commitsTitle = "Commits in between"
@@ -257,6 +301,8 @@ public struct InfrastructureDeploySheet: Equatable, Identifiable {
         case ready(InfrastructureDeployPlan)
         /// Deploy was pressed: Symphony has not answered yet.
         case starting(InfrastructureDeployPlan)
+        /// Deploy was pressed and no answer came: the environment's own line settles whether it started.
+        case unanswered(InfrastructureDeployPlan)
         /// Why it can't be deployed.
         case refused([InfrastructureProblem])
     }
@@ -265,8 +311,11 @@ public struct InfrastructureDeploySheet: Equatable, Identifiable {
     public let environmentID: String
     public let name: String
     public var phase: Phase
+    /// When its plan was asked for.
+    public let readAt: Date
 
-    public init(environmentID: String, name: String, phase: Phase = .reading) {
+    public init(environmentID: String, name: String, phase: Phase = .reading, readAt: Date = Date()) {
+        self.readAt = readAt
         self.environmentID = environmentID
         self.name = name
         self.phase = phase
@@ -278,10 +327,11 @@ public struct InfrastructureDeploySheet: Equatable, Identifiable {
     public static let closeTitle = "Close"
     public static let checkAgainTitle = "Check Again"
     public static let startingReason = "Starting…"
+    public static let unansweredSentence = "Symphony gave no answer, so whether the deploy started is not known yet. This closes by itself if it did."
 
     public var plan: InfrastructureDeployPlan? {
         switch phase {
-        case let .ready(plan), let .starting(plan): plan
+        case let .ready(plan), let .starting(plan), let .unanswered(plan): plan
         case .reading, .refused: nil
         }
     }

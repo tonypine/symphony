@@ -39,6 +39,21 @@ let refusedInfrastructureFixture = "repos-infrastructure refused"
 /// `repos-infrastructure` live with the site a person put up by hand, as Symphony took it over: no commit is known.
 let byHandInfrastructureFixture = "repos-infrastructure by hand"
 
+/// `repos-infrastructure` with production's API unhealthy, and with a domain saved that is not deployed.
+let unhealthyInfrastructureFixture = "repos-infrastructure unhealthy"
+
+/// `repos-infrastructure` with production's host not heard.
+let silentInfrastructureFixture = "repos-infrastructure silent"
+
+/// `repos-infrastructure` while a site put up by hand is taken over, and when it was not.
+let takingOverInfrastructureFixture = "repos-infrastructure taking over"
+let notTakenOverInfrastructureFixture = "repos-infrastructure not taken over"
+
+private let infrastructureVariants = [
+    savedInfrastructureFixture, refusedInfrastructureFixture, byHandInfrastructureFixture, unhealthyInfrastructureFixture,
+    silentInfrastructureFixture, takingOverInfrastructureFixture, notTakenOverInfrastructureFixture,
+]
+
 /// The fixture `name`'s three infrastructure reads, at the fixtures' clock.
 @MainActor
 func galleryRepoInfrastructure(_ name: String) -> RepoInfrastructure {
@@ -56,10 +71,31 @@ func galleryRepoInfrastructure(_ name: String) -> RepoInfrastructure {
         environments.environments[0].cause = "The old copy of the site could not be removed: Docker could not stop it: tried to kill container, but did not receive an exit event. Symphony tries again by itself."
         return RepoInfrastructure(providers: live.providers, hosts: live.hosts, environments: environments, now: repoInfrastructureNow)
     }
+    if [unhealthyInfrastructureFixture, silentInfrastructureFixture, takingOverInfrastructureFixture, notTakenOverInfrastructureFixture].contains(name) {
+        let live = galleryRepoInfrastructure("repos-infrastructure")
+        var production = live.environments.environments[0]
+        var hosts = live.hosts
+        switch name {
+        case unhealthyInfrastructureFixture:
+            production.health["api"] = "unhealthy"
+            production.revision?.domain?.name = "new.mayor.com.br"
+            production.appliedRevisionID = "enr_01M8X6Q"
+        case silentInfrastructureFixture:
+            production.hostSilent = true
+            if let host = hosts.hosts.firstIndex(where: { $0.id == production.hostID }) {
+                hosts.hosts[host].lastReportedAt = repoInfrastructureNow.addingTimeInterval(-40 * 60)
+            }
+        default:
+            (production.live, production.deploy, production.appliedRevisionID, production.health) = (nil, nil, nil, [:])
+            (production.status, production.adoption) = name == takingOverInfrastructureFixture ? ("applying", .running) : ("failed", .failed)
+            if production.adoption == .failed { production.cause = "The host is not connected." }
+        }
+        return RepoInfrastructure(providers: live.providers, hosts: hosts, environments: InfrastructureEnvironments(environments: [production]), now: repoInfrastructureNow)
+    }
     if name == byHandInfrastructureFixture {
         let live = galleryRepoInfrastructure("repos-infrastructure")
         var production = live.environments.environments[0]
-        (production.live, production.deploy) = (InfrastructureDeploy(id: "dep_01M8X7A", commit: "", state: "live"), nil)
+        (production.live, production.deploy) = (InfrastructureDeploy(id: "dep_01M8X7A", commit: "", state: "live", address: "mayor.com.br", services: ["api", "site", "worker", "postgres", "redis"]), nil)
         return RepoInfrastructure(providers: live.providers, hosts: live.hosts, environments: InfrastructureEnvironments(environments: [production]), now: repoInfrastructureNow)
     }
     let api = here.appendingPathComponent("../Tests/Fixtures/director-app/\(name)/api/v1/infrastructure").standardizedFileURL
@@ -85,7 +121,7 @@ func repoInfrastructureScreen(
     _ fixture: String, repo: String, flow: InfrastructureFlow? = nil, window: CGFloat
 ) -> some View {
     ReposPageView(
-        page: galleryRepoInfrastructurePage([savedInfrastructureFixture, refusedInfrastructureFixture, byHandInfrastructureFixture].contains(fixture) ? "repos-infrastructure" : fixture), selection: repo, section: .infrastructure, actions: .none, scrolls: false,
+        page: galleryRepoInfrastructurePage(infrastructureVariants.contains(fixture) ? "repos-infrastructure" : fixture), selection: repo, section: .infrastructure, actions: .none, scrolls: false,
         infrastructure: RepoInfrastructureContent(repository: repo, section: galleryRepoInfrastructure(fixture), flow: flow)
     )
         .inPageContainer()
@@ -107,6 +143,10 @@ let repoInfrastructureStates: [(name: String, fixture: String, repo: String, flo
     ("repos-infrastructure-saved", savedInfrastructureFixture, "mayor-profile", nil),
     ("repos-infrastructure-refused", refusedInfrastructureFixture, "mayor-profile", nil),
     ("repos-infrastructure-by-hand", byHandInfrastructureFixture, "mayor-profile", nil),
+    ("repos-infrastructure-unhealthy", unhealthyInfrastructureFixture, "mayor-profile", nil),
+    ("repos-infrastructure-silent", silentInfrastructureFixture, "mayor-profile", nil),
+    ("repos-infrastructure-taking-over", takingOverInfrastructureFixture, "mayor-profile", nil),
+    ("repos-infrastructure-not-taken-over", notTakenOverInfrastructureFixture, "mayor-profile", nil),
     ("repos-infrastructure-provisioning", "repos-infrastructure-provisioning", "mayor-profile", nil),
     ("repos-infrastructure-live", "repos-infrastructure", "mayor-profile", nil),
     ("repos-infrastructure-failed", "repos-infrastructure-failed", "mayor-profile", nil),
@@ -131,11 +171,11 @@ func repoInfrastructureDeploySheets() -> [(name: String, sheet: InfrastructureDe
     let commit = "b81e6f24c09d7a3355e6f7a8b9c0d1e2f3a4b5c6"
     let update = InfrastructureDeployPlan(
         commit: commit, title: "Publish decrees from the API", changes: ["api", "site", "worker"].map { change($0, "51c8e07d93ab", "d4a96f1370be") },
-        from: .init(commit: "3f9c1d7ab2e84560c1d2e3f4a5b6c7d8e9f0a1b2", title: "Show the mayor's agenda by week", memoryMB: 1024),
+        live: .init(commit: "3f9c1d7ab2e84560c1d2e3f4a5b6c7d8e9f0a1b2", title: "Show the mayor's agenda by week", memoryMB: 1024),
         commits: [
-            "Publish decrees from the API", "Sort decrees by their date of publication", "Keep the agenda's week when a filter changes",
+            "Sort decrees by their date of publication", "Keep the agenda's week when a filter changes",
             "Show a decree's number in the search", "Say when a decree was last changed",
-        ], commitCount: 12, migrations: ["0007_decrees.sql"], memoryMB: 1024
+        ], commitCount: 11, migrations: ["0007_decrees.sql"], memoryMB: 1024
     )
     let first = InfrastructureDeployPlan(
         commit: commit, title: update.title,
@@ -144,15 +184,18 @@ func repoInfrastructureDeploySheets() -> [(name: String, sheet: InfrastructureDe
     )
     let adopted = InfrastructureDeployPlan(
         commit: commit, title: update.title, changes: update.changes + [change("migration", nil, "node dist/migrate.js")],
-        from: .init(commit: nil, title: nil, memoryMB: 768), memoryMB: 1024
+        live: .init(commit: nil, title: nil, memoryMB: 768), memoryMB: 1024
     )
+    var unread = update
+    unread.unread = .init(error: "Could not read from remote repository", fetchedAt: repoInfrastructureNow.addingTimeInterval(-3 * 3600))
     let phases: [(String, InfrastructureDeploySheet.Phase)] = [
         ("reading", .reading), ("first", .ready(first)), ("by-hand", .ready(adopted)), ("update", .ready(update)), ("starting", .starting(update)),
+        ("unanswered", .unanswered(update)), ("unread", .ready(unread)),
         ("refused", .refused([
             InfrastructureProblem("The API's image is not published for b81e6f2 yet: wait for the repository's build."),
             InfrastructureProblem("Symphony has no image pull credential: add one in Settings.", fix: .settings),
             InfrastructureProblem("The API needs Redis, which is off: turn it on.", fix: .environment),
         ])),
     ]
-    return phases.map { ("repos-infrastructure-deploy-\($0.0)", InfrastructureDeploySheet(environmentID: "env_01M8X6R", name: "production", phase: $0.1)) }
+    return phases.map { ("repos-infrastructure-deploy-\($0.0)", InfrastructureDeploySheet(environmentID: "env_01M8X6R", name: "production", phase: $0.1, readAt: repoInfrastructureNow)) }
 }

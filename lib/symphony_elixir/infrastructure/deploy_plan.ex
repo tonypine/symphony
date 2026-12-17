@@ -50,7 +50,8 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
 
   def build(subject, %{id: id, commit: commit}) do
     with {:ok, platform} <- host_platform(subject.host),
-         {:ok, clone, sha, title} <- commit(subject.environment.repository_id, commit),
+         {:ok, clone, newest} <- fetched(subject.environment.repository_id),
+         {:ok, sha, title} <- commit(clone, subject.environment.repository_id, commit),
          {:ok, deploy} <- deploy_block(clone, sha, subject.environment.repository_id),
          {:ok, services, data} <- services(deploy, subject.revision),
          :ok <- taken_over(subject.environment, data) do
@@ -60,7 +61,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
       found = Map.merge(version, %{services: services, data: data, images: images, address: address})
 
       case image_problems ++ address_problems do
-        [] -> {:ok, subject |> plan(found) |> Map.merge(since(clone, subject.live, found))}
+        [] -> {:ok, subject |> plan(found) |> Map.merge(compared_with_live(clone, subject, found)) |> Map.put("unread", unread(newest, commit))}
         problems -> refuse(problems)
       end
     end
@@ -89,12 +90,14 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     end
   end
 
-  defp silent?(%{last_reported_at: at}) when is_binary(at) do
+  @doc "Whether the host has not been heard for longer than a working agent stays quiet."
+  @spec silent?(map()) :: boolean()
+  def silent?(%{last_reported_at: at}) when is_binary(at) do
     {:ok, at, _offset} = DateTime.from_iso8601(at)
     DateTime.diff(DateTime.utc_now(), at) > Placement.silent_after_seconds()
   end
 
-  defp silent?(_host), do: true
+  def silent?(_host), do: true
 
   defp platform(_host, %{"capacity" => %{"platform" => "linux-" <> _arch = platform}}), do: platform
   defp platform(%{agent_arch: arch}, _report) when arch in ["amd64", "arm64"], do: "linux-" <> arch
@@ -102,24 +105,25 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
 
   # The commit and what its manifest says
 
-  defp commit(repository_id, asked) do
+  defp fetched(repository_id) do
     case RepoClone.path(repository_id) do
-      {:ok, clone} ->
-        base = Config.base_branch(repository_id)
-        :ok = RepoClone.fetch_base(clone, base)
-        resolve(clone, asked || "origin/#{base}", asked)
-
-      {:error, _no_clone} ->
-        refuse("Symphony has no clone of #{repository_id}: check its Source.")
+      {:ok, clone} -> {:ok, clone, RepoClone.fetch_newest(clone, Config.base_branch(repository_id))}
+      {:error, _no_clone} -> refuse("Symphony has no clone of #{repository_id}: check its Source.")
     end
   end
+
+  # What kept the newest commit from being read, when the plan is of the newest: nil when it was read.
+  defp unread({:error, %{error: error, fetched_at: fetched_at}}, nil), do: %{"error" => error, "fetched_at" => fetched_at}
+  defp unread(_read, _asked), do: nil
+
+  defp commit(clone, repository_id, asked), do: resolve(clone, asked || "origin/#{Config.base_branch(repository_id)}", asked)
 
   # A commit is asked for by its hash only: a branch's name, or an option of git's, is no commit.
   defp resolve(clone, revision, asked) do
     with true <- asked == nil or asked =~ ~r/\A[0-9a-f]{7,40}\z/,
          {found, 0} <- Workspace.safe_git(["-C", clone, "log", "-1", "--format=%H%n%s", revision, "--"]),
          [sha, title | _rest] <- String.split(found, "\n") do
-      {:ok, clone, sha, title}
+      {:ok, sha, title}
     else
       _none -> refuse("There is no commit #{asked || revision}.")
     end
@@ -297,40 +301,48 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
 
   # What a person reads of the version that is live: how the new one differs from it, by the repository's own history.
 
-  # `from` is the version that is live, with no commit when a person started it; `commits` are those between the two,
+  # `live` is the deploy that is live, with no commit when a person started it; `commits` are those between the two,
   # and `migrations` the files the new version adds, nil where the manifest does not say where they are or what ran
   # can't be known.
-  defp since(clone, live, found) do
+  defp compared_with_live(clone, %{live: live, environment: environment}, found) do
     from = live && Map.get(live, :commit)
 
     %{
-      "from" => live && %{"commit" => from, "title" => live.plan["title"], "memory_mb" => memory_mb(live.plan)},
+      "live" => live && %{"id" => live.id, "commit" => from, "title" => live.plan["title"], "memory_mb" => memory_mb(live.plan, environment)},
       "commits" => commits(clone, from, found.commit),
       "migrations" => if(live == nil or from, do: migrations(clone, from || @empty_tree, found))
     }
   end
 
-  defp memory_mb(%{"memory_mb" => memory_mb}), do: memory_mb
-  defp memory_mb(%{"adopted" => app, "adopts" => %{"data" => data}}), do: app["memory_mb"] + data["memory_mb"]
+  # A deploy saved before plans said their memory says each project's.
+  defp memory_mb(%{"memory_mb" => memory_mb}, _environment), do: memory_mb
+
+  defp memory_mb(plan, environment) do
+    app = plan["adopted"] || plan["app"]["project"]
+    data = get_in(plan, ["adopts", "data"]) || plan["data_project"] || Map.get(environment, :adopted_data) || %{}
+    (app["memory_mb"] || 0) + (data["memory_mb"] || 0)
+  end
 
   # The new version's own commit is the first, and is named apart.
-  defp commits(_clone, nil, _commit), do: %{"titles" => [], "count" => 0}
+  defp commits(_clone, nil, _commit), do: nil
 
   defp commits(clone, from, commit) do
-    between = clone |> lines(["log", "--first-parent", "--format=%s", "#{from}..#{commit}", "--"]) |> Enum.drop(1)
-    %{"titles" => Enum.take(between, @named_commits), "count" => length(between)}
+    with titles when is_list(titles) <- git_lines(clone, ["log", "--first-parent", "--format=%s", "#{from}..#{commit}", "--"]) do
+      between = Enum.drop(titles, 1)
+      %{"titles" => Enum.take(between, @named_commits), "count" => length(between)}
+    end
   end
 
   defp migrations(clone, from, %{deploy: %{migrate: %{files: files}}, commit: commit}) when is_binary(files),
-    do: clone |> lines(["diff", "--name-only", "--no-renames", "--diff-filter=A", from, commit, "--", ":(glob)" <> files]) |> Enum.map(&Path.basename/1)
+    do: with(names when is_list(names) <- git_lines(clone, ["diff", "--name-only", "--no-renames", "--diff-filter=A", from, commit, "--", ":(glob)" <> files]), do: Enum.map(names, &Path.basename/1))
 
   defp migrations(_clone, _from, _found), do: nil
 
-  # A live version the clone no longer holds has no history to read.
-  defp lines(clone, arguments) do
+  # Nil when git can't say, as of a live version the clone no longer holds: not known, which is not "none".
+  defp git_lines(clone, arguments) do
     case Workspace.safe_git(["-C", clone | arguments]) do
       {said, 0} -> String.split(said, "\n", trim: true)
-      _unknown -> []
+      _unknown -> nil
     end
   end
 
