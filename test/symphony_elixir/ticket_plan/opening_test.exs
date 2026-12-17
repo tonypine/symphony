@@ -40,12 +40,14 @@ defmodule SymphonyElixir.TicketPlan.OpeningTest do
     assert [elsewhere] = unknown(%{place: %{name: "home"}, fixture: "seed/busy"})
     assert elsewhere =~ "is not a folder app can be started on: those are in fixtures"
 
-    # Nor one the change adds where no launch setting reads it, or any of an app that takes none.
+    # Nor one the change adds where no launch setting reads it.
     added = %{walked_on: [%{path: "seed/busy/state.json", holds: "added"}]}
     assert unknown(%{place: %{name: "home"}, fixture: "seed/busy"}, added) == [elsewhere]
-    none = put_in(app().ui.launch_settings, %{})
-    assert [refused] = unknown(%{place: %{name: "home"}, fixture: "fixtures/busy"}, %{}, none)
-    assert refused =~ "is not a folder app can be started on: it declares no launch setting that takes one, so the check's source is `live`"
+
+    # An app that takes no folder at launch has its data another way: its server seeds it.
+    for settings <- [%{}, Map.delete(app().ui.launch_settings, "data")] do
+      assert unknown(%{place: %{name: "home"}, fixture: "seed/busy"}, %{}, put_in(app().ui.launch_settings, settings)) == []
+    end
   end
 
   test "a check set on other data than its place opens in is refused" do

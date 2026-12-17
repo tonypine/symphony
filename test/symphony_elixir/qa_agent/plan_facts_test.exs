@@ -20,13 +20,14 @@ defmodule SymphonyElixir.QaAgent.PlanFactsTest do
 
   test "a worktree with no fixtures says so", ctx do
     assert PlanFacts.fixtures(ctx.worktree, ["macos/Tests/Fixtures"]) == "- Fixtures: this worktree holds no fixture directory under `macos/Tests/Fixtures`."
-    assert PlanFacts.fixtures(ctx.worktree, []) == "- Fixtures: the app declares no folder of fixtures."
+    assert PlanFacts.fixtures(ctx.worktree, []) == ""
   end
 
-  test "names the launch setting each folder of fixtures goes in, and nothing for an app with none" do
+  test "names the launch setting each folder of fixtures goes in when it is not the one the prompts name, and nothing for an app with none" do
     folder = %{description: "x", values: nil, pattern: nil, directory: "fixtures", effect: nil}
     settings = %{"data" => folder, "texts" => %{folder | directory: "texts"}, "page" => %{folder | directory: nil, pattern: ".+"}}
-    assert PlanFacts.fixture_settings(settings) == "- The launch setting that starts the app on a fixture: `data` (a folder of `fixtures`), `texts` (a folder of `texts`)."
+    assert PlanFacts.fixture_settings(settings) == "Where these instructions say `api_fixtures`, this app takes `data` (a folder of `fixtures`), `texts` (a folder of `texts`)."
+    assert PlanFacts.fixture_settings(%{"api_fixtures" => folder}) == ""
     assert PlanFacts.fixture_settings(%{}) == ""
   end
 
@@ -79,7 +80,7 @@ defmodule SymphonyElixir.QaAgent.PlanFactsTest do
              "- The Component Gallery's entries, as the built app's gallery lists them:\n" <>
                "  - button (component): button-primary, button-plain\n  - home\n  - \"odd\""
 
-    assert PlanFacts.gallery(:no_catalog) == "- The Component Gallery: the app has none."
+    assert PlanFacts.gallery(:no_catalog) == ""
     assert PlanFacts.gallery({:ok, %{"entries" => []}}) == "- The Component Gallery: the built app's gallery lists no entry."
     assert PlanFacts.gallery({:error, {:qa_tool, "qa_no_build", "Run qa_build first."}}) =~ "(qa_no_build: Run qa_build first.)"
     assert PlanFacts.gallery({:error, :timeout}) =~ "could not be listed (:timeout)"

@@ -87,16 +87,14 @@ defmodule SymphonyElixir.TicketPlan.Opening do
     fixture = String.trim_trailing(fixture, "/")
 
     cond do
-      check.id in kept_ids or fixture in directories -> []
+      # An app that takes no folder at launch has its data another way: its server seeds it.
+      check.id in kept_ids or directories == [] or fixture in directories -> []
       directory = Enum.find(directories, &(Path.dirname(fixture) == &1)) -> if added?(check, fixture), do: [], else: missing_folder(check, fixture, folders.(directory))
-      true -> ["check #{check.id}'s `setting.fixture` #{fixture} is not a folder #{product.name} can be started on: #{startable_on(directories)}"]
+      true -> ["check #{check.id}'s `setting.fixture` #{fixture} is not a folder #{product.name} can be started on: those are in #{Enum.join(directories, ", ")}"]
     end
   end
 
   defp unknown_fixture(_check, _setting, _product, _kept_ids, _folders), do: []
-
-  defp startable_on([]), do: "it declares no launch setting that takes one, so the check's source is `live`"
-  defp startable_on(directories), do: "those are in #{Enum.join(directories, ", ")}"
 
   defp missing_folder(_check, _fixture, nil), do: []
 

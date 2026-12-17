@@ -92,36 +92,36 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
   @doc """
   The launch settings that put an app on the data a check's `setting` names (`source`, `fixture`), by
   the names the app declares them by: `environment` when it has one, and the directory setting that
-  holds the fixture's folder, whatever its name. Refused with why when no one setting holds it: an app
-  started without it would show its default data in the fixture's place.
+  holds the fixture's folder, whatever its name. Refused with why when the app has such settings and no
+  one of them holds it: started without it, it would show its default data in the fixture's place. An app
+  that has none is started as it is, its data held another way (its server seeds it).
   """
   @spec for_data(declared(), map()) :: {:ok, %{optional(String.t()) => String.t()}} | {:error, String.t()}
   def for_data(settings, %{source: source} = setting) do
     environment = if is_map_key(settings, "environment"), do: %{"environment" => source}, else: %{}
 
     case Map.get(setting, :fixture) do
-      fixture when is_binary(fixture) and source == "fixture" -> with {:ok, name} <- fixture_setting(settings, fixture), do: {:ok, Map.put(environment, name, fixture)}
+      fixture when is_binary(fixture) and source == "fixture" -> with {:ok, named} <- fixture_setting(directory_settings(settings), fixture), do: {:ok, Map.merge(environment, named)}
       _live_or_none -> {:ok, environment}
     end
   end
 
-  @doc "The name of the directory setting of `settings` that holds the folder `fixture`, given by its path or, when the app has one such setting, by its name."
-  @spec fixture_setting(declared(), String.t()) :: {:ok, String.t()} | {:error, String.t()}
-  def fixture_setting(settings, fixture) do
+  # The directory setting of `all` that holds the folder `fixture`, given by its path or, when the app
+  # has one such setting, by its name; none for an app with no such setting.
+  defp fixture_setting([], _fixture), do: {:ok, %{}}
+
+  defp fixture_setting(all, fixture) do
     folder = String.trim_trailing(fixture, "/")
-    all = directory_settings(settings)
     holding = for {name, directory} <- all, folder == directory or Path.dirname(folder) == directory, do: name
 
     by_name? = Path.basename(folder) == folder
 
     case {holding, all} do
-      {[name], _all} -> {:ok, name}
-      {[], [{name, _directory}]} when by_name? -> {:ok, name}
+      {[name], _all} -> {:ok, %{name => fixture}}
+      {[], [{name, _directory}]} when by_name? -> {:ok, %{name => fixture}}
       {_none_or_several, _all} -> {:error, not_held(folder, all)}
     end
   end
-
-  defp not_held(folder, []), do: "the app declares no launch setting that takes a folder of fixtures, so it cannot be started on `#{folder}`"
 
   defp not_held(folder, all),
     do: "no one launch setting of the app holds the fixture `#{folder}`: " <> Enum.map_join(all, ", ", fn {name, directory} -> "`#{name}` takes a folder of `#{directory}`" end)

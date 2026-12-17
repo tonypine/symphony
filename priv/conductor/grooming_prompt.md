@@ -143,8 +143,8 @@ How to groom, in order:
      out. `place` is where the walk starts: one of the `places` the client's part lists on the
      `map`, by its `name`, with its `params` (leave `params` out when it takes none), such as
      `{"name": "ticket", "params": {"id": "SHOP-410"}}`. A param names something the check's state
-     holds (with a fixture, something the fixture serves). Symphony opens the app there before the
-     walk, so the `action` starts from that place and says no way to it. A screen this change itself
+     holds (with a fixture, something the fixture serves). The walk starts with the app on it, so the
+     `action` starts from that place and says no way to it. A screen this change itself
      adds has no place yet: name the place it is reached from, and let the `action` say the way.
      Only for a client whose part lists no `places`, give `page` in its stead: `{"view": "<a page of
      the window>"}`, `{"ticket": "<identifier>"}`, or both. `window` is the size

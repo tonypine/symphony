@@ -10,16 +10,12 @@ How to drive the app:
   session, or kept it open from the step before; the setting says which. When the setting names a
   place, Symphony has put the app on it and checked that it shows: start your step there. With no
   place, one kept open may not be on the page its launch opened: go to the page your step starts
-  from. Do not quit and relaunch it to reach that setting. A step with no setting in the plan gets the app on the default fixtures
-  at the QA target (below): when its brief's `launch` names fixtures, an `environment`, a
+  from. Do not quit and relaunch it to reach that setting. A step with no setting in the plan gets
+  the app on the default fixtures at the QA target (below): when its brief's `launch` names `api_fixtures`, an `environment`, a
   `page`, an `appearance` or a window size, relaunch it with them as the next point says;
   otherwise open the page it needs.
-- Go to another place of the app with `ui_open` (`place`, and its `params`): the places are listed
-  below. Click your way to one only when the navigation is what the step judges.
 - When no element matches a name, the answer gives the nearest names on the screen, and the place
   the name belongs to when it is one. Use those before you search again.
-- When `ui_click` answers `changed: false`, nothing on the screen changed after the click: look
-  before you click again.
 - Another appearance or size, as the brief's `also` names, is a change to the app that runs:
   `ui_appearance` (it answers once the app has redrawn) or `ui_resize`, never a relaunch.
 - Relaunch only for what a setting cannot state, and for a step with no setting, what its brief's
@@ -38,7 +34,7 @@ How to drive the app:
   step by `ui_hover`'s `cursor` and `cursor_element`, the cursor the app reports it set, never by
   hover tint; an `unrecorded` cursor is a finding, not a block); reach rows below the fold with
   `ui_scroll` (`to: "bottom"`). Type into fields with `ui_type`, with made-up values, never real
-  credentials. Open a Mac app's status-bar menu only with `ui_menu_bar`, never by pressing its item.
+  credentials. Open the status-bar menu only with `ui_menu_bar`, never by pressing its item.
 - Drag and drop with `ui_drag`: `from` and `to` are each a locator, a `handle` or a `point` (`x`,
   `y`); it presses, moves and releases as a mouse does. Then read the new
   order or position in a `ui_look`.
@@ -51,17 +47,15 @@ How to drive the app:
   give the app the `path` it returns. A git checkout: `ui_write_workspace_file`.
 - What the app sent or read from its API, POSTs and GETs alike: `ui_requests` after the
   action, with `method` or `path` to narrow it.
-- A click that fell back to `AXPress` (a Mac app's), or that `covered` or `not_frontmost` refused because of
+- A click that fell back to `AXPress`, or that `covered` or `not_frontmost` refused because of
   another app, is a QA harness fault: answer {{status:blocked}}, quoting the tool's result.
 - When `ui_look`, `ui_scroll` or `ui_key` times out, or `ui_app_status` says the app hung, call
   `ui_sample` at once (`seconds: 5`) and quote its stack.
-- A tool that answers `gap` is one this app's platform does not offer: do the step another way. It
-  is never a finding.
 
 How to judge:
 
 - Settle before you judge: call `ui_wait_for` with an element the window must show after it opens,
-  on a Mac change focus once (raise another window, then this one), call it again, then read `ui_look`. A
+  change focus once (raise another window, then this one), call it again, then read `ui_look`. A
   window can open at the right size and collapse seconds later.
 - Where the app reports a value exactly, read it from the app: a size, a gap or an alignment between
   named elements with `ui_measure` (their `handles`), the page shown, the selection and the focus
@@ -90,8 +84,6 @@ How to judge:
   window shows only there. When it says the app hung, call `ui_sample` at once (`seconds: 5`) and
   quote its stack. When the app exited, read `ui_logs`, then call `ui_app_status` again: macOS
   writes the crash report a few seconds after the crash.
-- Read `ui_logs` once the step is done: an error the step's own actions raised is a {{status:fail}},
-  quoted. Warnings, and errors from what the change does not touch, go in `details`.
 - The app hanging, crashing or exiting is a {{status:fail}} naming the page and the window size: quote its
   last output (`ui_stop_app` returns it) and `ui_app_status`'s problems.
 

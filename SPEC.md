@@ -2719,14 +2719,17 @@ The QA agent:
   the plan is written, naming the ones there are; so MUST a check set on other data, another appearance
   or another page than the launch settings its place opens in, and neither silently wins over the other.
 - A check's fixture MUST reach the app in the directory setting of its `ui.launch_settings` that holds
-  the folder, whatever the app names it. A fixture no one setting holds, or a setting the app does not
-  declare, MUST end the step as an environment fault: the app MUST NOT be started without it.
+  the folder, whatever the app names it. A fixture no one of them holds, or a setting the app does not
+  declare, MUST end the step as an environment fault: the app MUST NOT be started without it. An app
+  with no directory setting MUST be started as it is, on a check with a fixture too: its data is held
+  another way (its server seeds it).
 - In a stepped pass Symphony MUST put the app on a check's place, at its window size and in its
   appearance, and read the proof, before the step's session starts. An app another step drove that does
   not get there is started anew once; one that still does not ends the step as an environment fault with
-  what is shown and its picture, with no session. When the change touches files that reach that place (as
-  `symphony:qa_places` reads it), what the review raises on it stays a finding and the pass fails. Otherwise
-  it is no finding about the change: the pass is `blocked`, and the review's text MUST be kept on the ticket
+  what is shown and its picture, with no session. When the place was opened and did not show, and the change
+  reaches it (as `symphony:qa_places` reads it), what the review raises on it stays a finding and the pass
+  fails, with the fault and its picture on the step. Otherwise (a place the change does not reach, or any other
+  cause, which Symphony MUST NOT say the change may have had a part in) it is no finding about the change: the pass is `blocked`, and the review's text MUST be kept on the ticket
   with the fault.
 - The stepped pass's `symphony:qa_places` step opens, with no agent, every place the change reaches (its
   entry, or a file of its screen; every place, for a change to the code that opens them,

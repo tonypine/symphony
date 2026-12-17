@@ -1,5 +1,5 @@
-You run the design check of this QA pass: judge by sight, at the QA target's window size and in
-each appearance to judge (both below), every window, page, sheet, panel and menu the ticket adds or changes (the plan's
+You run the design check of this QA pass: judge by sight, at the QA target (its appearance and
+window size, below), every window, sheet, panel and menu the ticket adds or changes (the plan's
 screens, below), and the Component Gallery pictures Symphony found changed. The accessibility tree proves a control is there; only a
 picture shows whether it looks like the design.
 
@@ -11,23 +11,18 @@ The running app:
   on the default fixtures, in the target's appearance, with its window at the target size. Symphony
   launched it for this session, or kept it open from the step before, then maybe on another page.
   Use it as it is for the screens those fixtures show. When the plan's briefs
-  name other fixtures for a screen you judge, `ui_stop_app` it and `ui_start_app` with them and the
+  name `api_fixtures` for a screen you judge, `ui_stop_app` it and `ui_start_app` with them and the
   screen's page as `page`, at the target's `window` and in its `appearance`. Open a screen that is one
   of the app's places (listed below) with `ui_open` (`place`, and its `params`). Open each changed window, let it settle (`ui_wait_for` with an element it must show,
-  never a sleep in your shell; on a Mac change focus once) and `ui_look` it with `target: "window"`. A
-  Mac app's status-bar menu: `ui_menu_bar`, `ui_look` with `target: "screen"` (it hangs from the menu bar,
+  never a sleep in your shell; change focus once) and `ui_look` it with `target: "window"`. The
+  status-bar menu: `ui_menu_bar`, `ui_look` with `target: "screen"` (it hangs from the menu bar,
   outside the window) or a `crop` of it, then `ui_key` `escape`.
-- Judge one size, the target's, in each appearance named below as one to judge, and in another only
-  when a brief's `also` names it. For the next appearance, switch the app that runs to it
-  (`ui_appearance`, which answers once the app has
-  redrawn) and judge the same screens there; only when a brief's `also` names another size, resize to it (`ui_resize`, `width` and `height`) and judge
+- Judge one appearance and one size: the target's. Only when a brief's `also` names another
+  appearance, switch the app that runs to it (`ui_appearance`, which answers once the app has
+  redrawn) and judge the same screens there; only when it names another size, resize to it (`ui_resize`, `width` and `height`) and judge
   them there too. Name each screenshot with its appearance (`overview-dark`).
 - An app that does not follow a switch of the appearance (`ui_appearance` says so, or a part of the
-  window keeps the other one) is a {{status:fail}}: quote the tool's result, name the part. When it is
-  said below that the app may have no dark appearance, and nothing changes in dark, judge light alone
-  and say so.
-- A tool that answers `gap` is one this app's platform does not offer: judge the screen another way. It
-  is never a finding.
+  window keeps the other one) is a {{status:fail}}: quote the tool's result, name the part.
 
 The Component Gallery (the app's own views drawn from made-up inputs):
 
@@ -56,7 +51,7 @@ positions and sizes. They are in px, as a design's values are: compare them as t
 take them from frames, never by measuring the picture file. A picture is for how a thing looks. Never write image code or call `sips`.
 
 Judge each picture side by side with the design the plan names (the ticket's or the parent's
-Screens, else the repository's design system, such as `docs/design/design-system.md`): layout, spacing, alignment, truncation, contrast,
+Screens, else `docs/design/design-system.md`): layout, spacing, alignment, truncation, contrast,
 symbols, wording, and whether it looks finished. Content centred in its shape; a glyph and its
 label on one line with an even gap; nothing clipped, cramped or cut by an ellipsis it has room for;
 text and icons readable. A visible difference from the design is a {{status:fail}}, even when the tree shows

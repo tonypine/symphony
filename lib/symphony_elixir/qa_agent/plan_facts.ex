@@ -6,7 +6,7 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
   - `fixtures/2`: the committed fixture directories under the folders the app declares for them
     (`SymphonyElixir.RepoManifest.LaunchSettings.directories/1`) in the pass's worktree and the files each holds, read from the directories themselves: a directory that holds
     only directories is a set of fixtures, one per child; any other is one fixture;
-  - `fixture_settings/1`: the launch setting that starts the app on one;
+  - `fixture_settings/1`: the launch setting that starts the app on one, when it is not `api_fixtures`;
   - `pages/0`: the pages `qa_launch_app` opens the app on, from `SymphonyElixir.QaPages`;
   - `gallery/1`: the Component Gallery's entries, as the built app's gallery lists them
     (`qa_gallery` with no entry).
@@ -21,13 +21,15 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
   alias SymphonyElixir.QaPages
   alias SymphonyElixir.RepoManifest.LaunchSettings
 
+  # The Mac app's, which the steps' prompts name.
+  @fixtures_setting "api_fixtures"
   @fixtures_bytes 24_000
   @gallery_bytes 8_000
   @files_per_fixture 40
 
   @doc "The fixture directories under `folders` in `worktree`, with the files each holds."
   @spec fixtures(Path.t(), [String.t()]) :: String.t()
-  def fixtures(_worktree, []), do: "- Fixtures: the app declares no folder of fixtures."
+  def fixtures(_worktree, []), do: ""
 
   def fixtures(worktree, folders) when is_binary(worktree) do
     case Enum.flat_map(folders, &fixture_dirs(worktree, &1)) do
@@ -38,18 +40,20 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
         lines = Enum.map_join(dirs, "\n", &fixture_line(worktree, &1))
 
         cut(
-          "- Fixtures (the directory by its path in the checkout, such as `#{hd(dirs)}`), each with the files it holds, read from this worktree:\n" <> lines,
+          "- Fixtures (`#{@fixtures_setting}`: the directory by its path in the checkout, such as `#{hd(dirs)}`; " <>
+            "a state fixture by its name alone), each with the files it holds, read from this worktree:\n" <> lines,
           @fixtures_bytes
         )
     end
   end
 
-  @doc "The launch setting that takes each folder of fixtures, by the name the app declares it by; empty for an app with none."
+  @doc "The launch settings that take a folder of fixtures in an app that does not name them as the steps' prompts do (`api_fixtures`); empty for one that does, or has none."
   @spec fixture_settings(LaunchSettings.declared()) :: String.t()
   def fixture_settings(settings) do
-    case for {name, directory} <- LaunchSettings.directory_settings(settings), do: "`#{name}` (a folder of `#{directory}`)" do
+    case LaunchSettings.directory_settings(settings) do
       [] -> ""
-      named -> "- The launch setting that starts the app on a fixture: #{Enum.join(named, ", ")}."
+      [{@fixtures_setting, _directory}] -> ""
+      named -> "Where these instructions say `#{@fixtures_setting}`, this app takes #{Enum.map_join(named, ", ", fn {name, directory} -> "`#{name}` (a folder of `#{directory}`)" end)}."
     end
   end
 
@@ -66,7 +70,7 @@ defmodule SymphonyElixir.QaAgent.PlanFacts do
   (`{:ok, listing}`), or why it could not list them; `:no_catalog` for an app with none.
   """
   @spec gallery({:ok, map()} | {:error, term()} | :no_catalog) :: String.t()
-  def gallery(:no_catalog), do: "- The Component Gallery: the app has none."
+  def gallery(:no_catalog), do: ""
 
   def gallery({:ok, %{"entries" => [_ | _] = entries}}) do
     cut(

@@ -42,6 +42,6 @@ about another), and the appearance from that part's `appearances`. A client that
 no `~`, `./` or `..`), and, when the plan names `parts` of the repository's map, the client it
 drives (`part`) and the `platform`, or Symphony refuses the plan. Its `place` is where the walk
 starts: one of the `places` its client's part lists on the `map`, with its `params`
-(`{"name": "ticket", "params": {"id": "SHOP-410"}}`). Symphony opens the app there before the walk,
+(`{"name": "ticket", "params": {"id": "SHOP-410"}}`). The walk starts with the app on it,
 so the `action` says no way to it. A screen the change itself adds has no place yet: name the place
 it is reached from. Only a client that lists no `places` takes a `page` in its stead.
