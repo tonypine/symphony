@@ -5,7 +5,8 @@ defmodule SymphonyElixir.Infrastructure.Environment do
   its `steps` (each `title`, `state` `done`, `current` or `pending`, and `seconds` once done), and
   once one failed, its `cause`. `adopted_data` is the Compose project a person started that holds its
   data, once Symphony took it over (`project`, `folder`, `services`;
-  `SymphonyElixir.Infrastructure.Adoption`): its containers are kept as they are.
+  `SymphonyElixir.Infrastructure.Adoption`): its containers are kept as they are. `removal` is how far its removal is, once a person asked for it
+  (`SymphonyElixir.Infrastructure.EnvironmentRemoval`).
   """
 
   @behaviour SymphonyElixir.Infrastructure.Entity
@@ -17,7 +18,7 @@ defmodule SymphonyElixir.Infrastructure.Environment do
   def prefix, do: "env"
 
   @impl true
-  def fields, do: ~w(repository_id name host_id current_revision_id applied_revision_id status steps cause adopted_data)a
+  def fields, do: ~w(repository_id name host_id current_revision_id applied_revision_id status steps cause adopted_data removal)a
 
   @impl true
   def append_only?, do: false

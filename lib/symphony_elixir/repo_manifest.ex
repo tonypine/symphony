@@ -118,6 +118,10 @@ defmodule SymphonyElixir.RepoManifest do
   # loaded `Toolchain` yet, as in a test run that reads a manifest first.
   @toolchain_fields Map.new(@toolchain_keys, &{&1, String.to_atom(&1)})
 
+  @doc "Where a repository keeps its manifest."
+  @spec manifest_path() :: String.t()
+  def manifest_path, do: @manifest_path
+
   @doc """
   The manifest of `commit` in the clone at `clone_path`. A v5 one is upgraded with the end-to-end tests
   the same commit declares (`macos/Tests/window-tests.json`), read only for a v5 manifest.

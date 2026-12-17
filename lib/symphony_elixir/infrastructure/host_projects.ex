@@ -8,9 +8,13 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
 
   A failed deploy is in no host's projects: its agent then takes it down, and what it stood beside never stopped.
   A replaced one stays while its old address is still being removed, which may reach it until then.
+
+  Nothing runs of an environment that is being removed from the host: `removals` names its projects, which the agent takes
+  away with their data (`SymphonyElixir.Infrastructure.EnvironmentRemoval`). `reserved_memory_mb` is what every environment saved
+  on the host may use, deployed or not (`SymphonyElixir.Infrastructure.HostMemory`).
   """
 
-  alias SymphonyElixir.Infrastructure.{Compose, Deploy, Entity, Environment, EnvironmentRevision, Host, Store}
+  alias SymphonyElixir.Infrastructure.{Compose, Deploy, Entity, Environment, EnvironmentRemoval, EnvironmentRevision, Host, HostMemory, Store}
 
   @typedoc "What a host's manifest is made of, `projects` each with the revision it renders when a report of it settles that."
   @type rendered :: %{
@@ -19,6 +23,7 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
           deploys: [map()],
           adopted: [map()],
           networks: [String.t()],
+          removals: [map()],
           reserved_memory_mb: non_neg_integer()
         }
 
@@ -32,15 +37,16 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
   end
 
   defp render_host(host) do
-    deploys = Store.where(Deploy, :host_id, host.id)
+    removals = EnvironmentRemoval.on_host(host.id)
+    removing = Enum.map(removals, & &1["id"])
+    deploys = Deploy |> Store.where(:host_id, host.id) |> Enum.reject(&(&1.environment_id in removing))
     addressed = addressed(deploys)
     up = Enum.filter(deploys, &(&1.kind == "deploy" and (up?(&1) or &1.id in addressed)))
-    legacy = legacy(host, Enum.map(deploys, & &1.environment_id))
+    legacy = legacy(host, removing ++ Enum.map(deploys, & &1.environment_id))
     data = for deploy <- newest(up), project = deploy.plan["data_project"], do: project
     edge = if tunnel(host), do: [Entity.data(Compose.edge(tunnel_secret(host.id)))], else: []
     projects = Enum.sort_by(data ++ edge ++ Enum.map(legacy, &elem(&1, 0)), & &1["name"])
     adopted = adopted(deploys, addressed, edge != [])
-    apps = for deploy <- up, do: deploy.plan["app"]["project"]
 
     %{
       projects: projects,
@@ -48,7 +54,8 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
       deploys: Enum.map(up, &deploy/1),
       adopted: adopted,
       networks: networks(up ++ adopted ++ edge),
-      reserved_memory_mb: (projects ++ apps ++ adopted) |> Enum.map(&(&1["memory_mb"] || 0)) |> Enum.sum()
+      removals: removals,
+      reserved_memory_mb: HostMemory.reserved_mb(Enum.reject(HostMemory.promises(host.id), &(&1.environment_id in removing)))
     }
   end
 
@@ -89,7 +96,7 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
       "project" => manifest_project(app["project"]),
       "images" => images |> Enum.map(& &1["digest"]) |> Enum.uniq()
     }
-    |> Map.merge(Map.take(app, ["data", "migration"]) |> Map.reject(fn {_key, value} -> value == nil end))
+    |> Map.merge(Map.take(app, ["data", "migration" | if(state == "live", do: ["undo"], else: [])]) |> Map.reject(fn {_key, value} -> value == nil end))
   end
 
   @doc "The part of a project its host's agent is given."

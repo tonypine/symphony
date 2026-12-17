@@ -154,10 +154,10 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
     Map.merge(project, %{"containers" => containers, "volumes" => project["volumes"] || []})
   end
 
-  defp address(%{revision: revision}) when revision.domain in [nil, %{}], do: refuse("The environment has no address.")
+  defp address(%{revision: %{addresses: addresses}}) when map_size(addresses) != 1, do: refuse("The environment must have one address, the site's.")
 
-  defp address(%{revision: %{domain: domain}}) do
-    hostname = domain["name"] |> to_string() |> String.trim() |> String.downcase()
+  defp address(%{revision: %{addresses: addresses}}) do
+    [%{"name" => hostname} = domain] = Map.values(addresses)
 
     with {:ok, input} <- Infrastructure.domain_account_access(domain["domain_provider_account_id"]),
          {:ok, zone} <- Cloudflare.zone_of(input, hostname),

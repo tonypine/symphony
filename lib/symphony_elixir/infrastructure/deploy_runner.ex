@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.Infrastructure.DeployRunner do
   @moduledoc """
-  Moves the running deploys on (`SymphonyElixir.Infrastructure.Deploys.advance/2`): at start, since a restart
+  Moves the running deploys on (`SymphonyElixir.Infrastructure.Deploys.advance/2`), and the removals of environments
+  (`SymphonyElixir.Infrastructure.EnvironmentRemoval.advance/2`): at start, since a restart
   may have come in the middle of one, when one starts or its host said something new (`wake/1`), and every few
   seconds while one is not done. It also looks at the addresses of a host
   (`SymphonyElixir.Infrastructure.AddressKeeper`) at start, as the host reports (`keep_addresses/2`) and, by the same
@@ -12,7 +13,7 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
 
   require Logger
 
-  alias SymphonyElixir.Infrastructure.{AddressKeeper, Deploys}
+  alias SymphonyElixir.Infrastructure.{AddressKeeper, Deploys, EnvironmentRemoval}
 
   @interval_ms 5_000
   # A host reports every 30 seconds: what came while the runner was busy is one check.
@@ -62,7 +63,9 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
 
   defp run(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
-    waiting? = Deploys.unfinished() |> Enum.map(&advance(&1.id)) |> Enum.any?(&(&1 == :wait))
+    deploys = Enum.map(Deploys.unfinished(), &advance(Deploys, &1.id))
+    removals = Enum.map(EnvironmentRemoval.unfinished(), &advance(EnvironmentRemoval, &1.id))
+    waiting? = :wait in (deploys ++ removals)
     host_ids = AddressKeeper.host_ids()
     state = host_ids |> Enum.reject(&checked_within?(state, &1, state.silent_interval_ms)) |> Enum.reduce(state, &check(&2, &1))
 
@@ -92,15 +95,15 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
 
   defp checked(state, host_id), do: put_in(state, [:checked, host_id], System.monotonic_time(:millisecond))
 
-  defp advance(deploy_id) do
-    case Deploys.advance(deploy_id, DateTime.utc_now()) do
-      :again -> advance(deploy_id)
+  defp advance(what, id) do
+    case what.advance(id, DateTime.utc_now()) do
+      :again -> advance(what, id)
       moved -> moved
     end
   rescue
-    # One deploy's defect stops neither the others nor its own next try.
+    # One's defect stops neither the others nor its own next try.
     exception ->
-      Logger.error("Deploy could not be moved on deploy_id=#{deploy_id} reason=#{Exception.format(:error, exception, __STACKTRACE__)}")
+      Logger.error("#{inspect(what)} could not be moved on id=#{id} reason=#{Exception.format(:error, exception, __STACKTRACE__)}")
       :wait
   end
 end

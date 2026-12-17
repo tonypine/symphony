@@ -1452,6 +1452,29 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: :writer
     },
+    # An environment is going away, a step at a time; `failed` says why it stopped, with what is left still there.
+    "infrastructure.environment_removing" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [environment_id: :string, repository_id: :string, name: :string, state: {:enum, ~w(running failed)}],
+      optional: [cause: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.environment_removed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [environment_id: :string, repository_id: :string, name: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    # Which commits have their images in the registry changed, or whether it could be asked: the versions are read again.
+    "infrastructure.published_images_read" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [],
+      optional: [problem: :string] ++ @signal,
+      idempotency: :writer
+    },
     "infrastructure.deploy_started" => %{
       writers: [:machine],
       run_kinds: [],

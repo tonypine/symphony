@@ -12,7 +12,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
   A host takes runs of the kind its agent last reported (`last_report["capacity"]["host_kind"]`,
   `linux` or `macos`) while it reports: a host whose last report is older than three minutes (six
-  of the agent's 30-second passes) is silent, and takes no run. Its used slots are the larger of
+  of the agent's 30-second passes) is silent, and takes no run. It takes as many at once as its agent says, and no more
+  than the memory promised to the environments saved on it leaves (`SymphonyElixir.Infrastructure.HostMemory`). Its used slots are the larger of
   what it reported and the runs Symphony keeps a spec for on it
   (`SymphonyElixir.RunStore.list_run_specs/0`): a spec lives until its run finished, so a ticket
   waiting on a question keeps its slot. A dispatch's pick reserves its host's slot (`reserve_for`)
@@ -23,6 +24,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   require Logger
 
   alias SymphonyElixir.{Infrastructure, RunStore, TicketEvents}
+  alias SymphonyElixir.Infrastructure.{HostMemory, Store}
 
   # Where a dispatch's pick reserves its host's slot until its run's spec is kept: the registry the
   # remote runs' tasks register in, whose entries go with the process that made them.
@@ -271,8 +273,17 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     if free > 0, do: {:ok, host.id}, else: {:error, :no_free_slot}
   end
 
-  defp free_slots(%{id: id, last_report: %{"capacity" => capacity}}, live),
-    do: capacity["slots_total"] - max(capacity["slots_used"], Map.get(live, id, 0))
+  defp free_slots(%{id: id, last_report: %{"capacity" => capacity}} = host, live),
+    do: slots(host) - max(capacity["slots_used"], Map.get(live, id, 0))
+
+  @doc "The runs `host` takes at once: what its agent says, and no more than the memory its environments are promised leaves."
+  @spec slots(map()) :: non_neg_integer()
+  def slots(%{id: id} = host) do
+    case Store.read(fn -> HostMemory.promises(id) end) do
+      promises when is_list(promises) -> HostMemory.tickets_at_once(host, promises)
+      {:error, _unread} -> HostMemory.most_tickets(host)
+    end
+  end
 
   # The runs on each host: those Symphony keeps a spec for, and the slots dispatches reserved for
   # runs whose spec is not kept yet. A run store that can't be read counts no spec: each host's own
