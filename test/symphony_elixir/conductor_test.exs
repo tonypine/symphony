@@ -184,6 +184,56 @@ defmodule SymphonyElixir.ConductorTest do
       assert Conductor.run_end_junction(:qa, %{ctx.record | phase: "Merging"}, events) == nil
     end
 
+    test "a failed run of any kind meets the Conductor before whatever run starts next, once", ctx do
+      for kind <- ~w(implementation qa code_review rework ci_fix), next <- [kind, "rework"] do
+        ran!(ctx.issue_id, kind, exit: "failed (its host declined to start the run.)", failed: true)
+        assert Conductor.dispatch_junction(next, Facts.events(ctx.issue_id)) == "after_run_failed"
+      end
+
+      ran!(ctx.issue_id, "conductor", counted: false)
+      assert Conductor.dispatch_junction(:implementation, Facts.events(ctx.issue_id)) == nil
+
+      # The next failure is read again; a run that ended well is not.
+      ran!(ctx.issue_id, "implementation", failed: true)
+      assert Conductor.dispatch_junction(:implementation, Facts.events(ctx.issue_id)) == "after_run_failed"
+      ran!(ctx.issue_id, "implementation")
+      assert Conductor.dispatch_junction(:implementation, Facts.events(ctx.issue_id)) == nil
+    end
+
+    test "no run starts after a failed one while no provider can take the Conductor's turn", ctx do
+      ran!(ctx.issue_id, "implementation", failed: true)
+      plan = Conductor.plan(ctx.issue, :implementation, "default", settings: @on, available?: fn _profile -> false end)
+
+      assert %{junction: "after_run_failed", unavailable: why} = plan
+      assert Conductor.run(plan, ctx.issue, []) == {:wait, why}
+      assert events(ctx.issue_id, "run.started") |> Enum.filter(&(&1.payload.run_kind == "conductor")) == []
+    end
+
+    test "a question the turn after a failed run asks keeps the next run from starting", ctx do
+      ran!(ctx.issue_id, "implementation", failed: true)
+      plan = Conductor.plan(ctx.issue, :implementation, "default", settings: @on)
+      assert plan.junction == "after_run_failed"
+      assert Conductor.prompt("after_run_failed", %{}) =~ "The junction now: after_run_failed (the last run failed; you decide what happens before another one starts)"
+
+      question = %{
+        acting_question()
+        | "title" => "The run needs xcodegen, which does not exist on Linux",
+          "options" => [
+            %{"label" => "Run it again", "effect" => "Another run starts.", "recommended" => true, "action" => "continue"},
+            %{"label" => "Cancel it", "effect" => "The ticket is cancelled.", "action" => "cancel"}
+          ]
+      }
+
+      asked = {:ok, [answer(%{"instructions" => nil, "ask_person" => question})], 10}
+      assert Conductor.run(plan, ctx.issue, turn: turn(asked), facts: %{}) == :held
+    end
+
+    test "failed runs go to the Conductor only while it is on and has the junction" do
+      assert Conductor.reads_failed_runs?(@on)
+      refute Conductor.reads_failed_runs?(%{@on | junctions: ["after_coding"]})
+      refute Conductor.reads_failed_runs?(%{@on | enabled: false})
+    end
+
     test "a Conductor turn since the last run ended means the junction is met", ctx do
       ran!(ctx.issue_id, "implementation")
       ran!(ctx.issue_id, "conductor", counted: false)
@@ -383,7 +433,7 @@ defmodule SymphonyElixir.ConductorTest do
     end
 
     test "every turn's prompt says it may move its ticket to a stage, and how to write the move (TP-1656)", _ctx do
-      junctions = ~w(grooming message child_message sub_ticket_ended final_check after_coding after_qa_fail after_qa_blocked after_rework before_merge during_run)
+      junctions = ~w(grooming message child_message sub_ticket_ended final_check after_coding after_qa_fail after_qa_blocked after_rework after_run_failed before_merge during_run)
 
       for junction <- junctions do
         prompt = Conductor.prompt(junction, %{})
@@ -395,7 +445,7 @@ defmodule SymphonyElixir.ConductorTest do
     end
 
     test "every turn's prompt gives the whole form of a plan, once, and how a kept check is written", _ctx do
-      for junction <- ~w(message child_message sub_ticket_ended final_check after_coding after_qa_fail after_qa_blocked after_rework before_merge during_run) do
+      for junction <- ~w(message child_message sub_ticket_ended final_check after_coding after_qa_fail after_qa_blocked after_rework after_run_failed before_merge during_run) do
         prompt = Conductor.prompt(junction, %{})
         for field <- ~w(setting walked_on window appearance part platform needs action expect search), do: assert(prompt =~ ~s("#{field}": ), "#{junction} does not give `#{field}`")
         assert length(String.split(prompt, "The form of a plan:")) == 2, junction
@@ -427,7 +477,7 @@ defmodule SymphonyElixir.ConductorTest do
     end
 
     test "every turn but Grooming's may look at the code, at most 5 times, and says what it could not check", _ctx do
-      for junction <- ~w(message child_message sub_ticket_ended final_check after_coding after_qa_fail after_qa_blocked after_rework before_merge during_run) do
+      for junction <- ~w(message child_message sub_ticket_ended final_check after_coding after_qa_fail after_qa_blocked after_rework after_run_failed before_merge during_run) do
         {instructions, _facts} = junction |> Conductor.prompt(%{}) |> SymphonyElixir.PromptBuilder.split()
         assert instructions =~ "the repository's code (`code_search`,\n`code_read`, at most 5 lookups in this turn)", junction
         assert instructions =~ "say what you could not check", junction

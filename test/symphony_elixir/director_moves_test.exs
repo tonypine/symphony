@@ -2403,7 +2403,7 @@ defmodule SymphonyElixir.DirectorMovesTest do
     test "a move is carried out at every junction the Conductor has a turn at, and the run it came before does not start", %{opts: opts} do
       issue = conducted!("Rework")
 
-      junctions = ~w(after_coding after_qa_fail after_qa_blocked after_rework before_merge during_run sub_ticket_ended child_message)
+      junctions = ~w(after_coding after_qa_fail after_qa_blocked after_rework after_run_failed before_merge during_run sub_ticket_ended child_message)
 
       Enum.reduce(junctions, "Rework", fn junction, from ->
         to = if from == "QA", do: "In Progress", else: "QA"

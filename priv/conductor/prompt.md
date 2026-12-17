@@ -112,6 +112,22 @@ inconclusive. Your job is to get this ticket a real QA result without the person
   cause already came back blocked. Then leave `route` null: asking holds the ticket, and Symphony
   asks no question of its own. Never ask what you can decide from the facts.
 
+At `after_run_failed`, the ticket's last run failed, and no other run starts before you answer.
+- Read why: `failed_runs` holds each run that failed in a row, with the `error` it ended with and the
+  `failed_setup_step` when it failed before its agent started. Name the cause in your own words, from
+  the error and, when it points at the repository (its manifest, a script, a test), from the code.
+- Another run of the same kind starts once you answer, unless you hold the ticket. Let it start only
+  when the next try can end differently: the cause passes by itself (a network error, a service that
+  was restarting), or your instructions make the agent avoid it. A run that fails before its agent
+  starts reads no instructions.
+- When the same run would fail the same way (a tool that does not exist on the host's platform, a
+  broken setup command, a setting), or it already failed twice for one cause, do not let it start:
+  file the fix as a ticket that blocks this one (`{"to": "ticket", "relation": "blocks", ...}`), or
+  move the ticket to the stage that can fix it.
+- Ask the person only for what only a person can do. Name the cause and the failed step in the
+  question, never only that the run failed.
+- In the update, say what failed, why, and what happens next.
+
 What the facts say about the walkthrough:
 - `ticket.proved_steps` lists the walkthrough steps recorded as proved by a test (the step's
   number and the test). Such a step is proved as recorded, CI runs its test on the pull request,

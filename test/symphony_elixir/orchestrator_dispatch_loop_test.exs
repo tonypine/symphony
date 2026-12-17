@@ -3,6 +3,7 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
 
   alias SymphonyElixir.AgentRunner.RunFailedError
   alias SymphonyElixir.{Artifacts, CiWait, ClaudeCode, Codex, DispatchLoop, Handoff, InstructionsHold, Paths}
+  alias SymphonyElixir.Config.Cache
   alias SymphonyElixir.Inbox.Item
   alias SymphonyElixir.{Pauses, Questions, TicketEvents, TicketSignals, TicketState}
 
@@ -288,6 +289,42 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       assert raised =~ "Run changes read failed issue_id=#{@issue_id} issue_identifier=#{@identifier} run_id=run-2: git is gone"
       assert ticket_events(@repo_key, @issue_id, "run.changed") == []
       assert [{"run.ended", %{run_id: "run-1"}}, {"run.ended", %{run_id: "run-2"}}] = ticket_events(@repo_key, @issue_id, "run.ended")
+    end
+
+    test "only an end that is a failure says so" do
+      pid = start_orchestrator(:DownFailedMark)
+
+      ends = [
+        {"run-crash", :boom},
+        {"run-breaker", {:tool_failure_circuit_breaker, %{count: 5}}},
+        {"run-ok", :normal},
+        {"run-linear", {:linear_unavailable, :timeout}}
+      ]
+
+      for {run_id, reason} <- ends, do: send_down(pid, run_id, "In Progress", reason)
+
+      ended = ticket_events(@repo_key, @issue_id, "run.ended")
+      failed = Map.new(ended, fn {"run.ended", payload} -> {payload.run_id, payload[:failed]} end)
+      assert failed == %{"run-crash" => true, "run-breaker" => true, "run-ok" => nil, "run-linear" => nil}
+    end
+
+    test "with the Conductor on, a run it must read first is retried, never held or healed around it" do
+      path = Workflow.symphony_file_path()
+      File.write!(path, File.read!(path) <> "conductor:\n  enabled: true\n")
+      Cache.clear()
+      pid = start_orchestrator(:DownConductorReads)
+
+      breaker = {:tool_failure_circuit_breaker, %{count: 5}}
+      setup_block = {:setup_block, {:verification_failed, :health_timeout}}
+
+      for reason <- [breaker, setup_block] do
+        log = send_down(pid, "run-#{elem(reason, 0)}", "In Progress", reason)
+        state = :sys.get_state(pid)
+
+        assert log =~ "the Conductor reads it before the next run"
+        assert Map.has_key?(state.retry_attempts, @issue_id)
+        assert Pauses.why({:ticket, @repo_key, @issue_id}) == []
+      end
     end
 
     test "a failure is recorded with its reason" do
@@ -640,11 +677,11 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
 
     test "is tried again later as a failed run is, and leaves no run" do
       pid = start_orchestrator(:GroomWait)
-      log = send_down(pid, "run-groomed", "Todo", {:shutdown, {:groom_wait, "the Conductor's model API could not be reached"}}, conductor_turn: true)
+      log = send_down(pid, "run-groomed", "Todo", {:shutdown, {:conductor_wait, "the Conductor's model API could not be reached"}}, conductor_turn: true)
       state = :sys.get_state(pid)
 
-      assert log =~ "Grooming waits for issue_id=#{@issue_id}: the Conductor's model API could not be reached"
-      assert %{attempt: 1, error: "Its plan waits: the Conductor's model API could not be reached."} = state.retry_attempts[@issue_id]
+      assert log =~ "The Conductor's turn before the run waits for issue_id=#{@issue_id}: the Conductor's model API could not be reached"
+      assert %{attempt: 1, error: "The Conductor's turn before the next run waits: the Conductor's model API could not be reached."} = state.retry_attempts[@issue_id]
       assert ticket_events(@repo_key, @issue_id, "run.ended") == []
       assert ticket_dispatches(@issue_id) == []
     end

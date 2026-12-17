@@ -25,6 +25,9 @@ defmodule SymphonyElixir.Conductor.Facts do
       severity, description, evidence, its resolution, and how many times its class was recorded on
       this ticket (`class_count`);
     * `verdicts`: the newest verdicts;
+    * `failed_runs` (at `after_run_failed` only): the runs that failed in a row up to the last one,
+      oldest first (the newest 5), each with its `exit`, the `error` its host or its runner gave and
+      the `failed_setup_step` (its name and error) when it failed before its agent started;
     * `qa_passes` (at `after_qa_blocked` only): the ticket's QA verdicts, oldest first, each with
       its outcome, head and reason, whether it was a block on CI, and the steps of its pass that
       ended blocked: a stepped pass's step answers (`status`, `expected`, `actual`) and the steps
@@ -118,6 +121,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   @max_conductor 10
   @max_files 40
   @max_qa_passes 10
+  @max_failed_runs 5
   @max_blocked_steps 4
   @step_text_max 500
   @coding_kinds ["implementation", "rework", "review_feedback"]
@@ -202,6 +206,8 @@ defmodule SymphonyElixir.Conductor.Facts do
     "after_qa_blocked" =>
       "QA could not judge the change: its newest pass ended blocked or inconclusive. You decide how the ticket gets a real QA result; `qa_passes` holds every pass and why each was blocked.",
     "after_rework" => "The rework run handed off; Code Review or QA judges it again next.",
+    "after_run_failed" =>
+      "The ticket's last run failed. `failed_runs` holds each run that failed in a row, with its error and the setup step it failed in. You decide what happens next: another run starts unless you hold the ticket, move it, or ask.",
     "before_merge" =>
       "QA passed or was skipped; the pull request merges next. When checks of the plan are still open (`open_checks`), prove each one the record of a QA pass already proves (`prove`, naming the QA event it rests on), and say in your instructions what is still missing for the others: the ticket goes to Rework with them.",
     "before_park" =>
@@ -450,6 +456,7 @@ defmodule SymphonyElixir.Conductor.Facts do
     }
     |> put_family(record, opts)
     |> put_qa_passes(junction, events)
+    |> put_failed_runs(junction, events)
     |> put_checks(events)
     |> put_open_checks(junction)
     |> put_qa_pass(junction, events)
@@ -1164,6 +1171,50 @@ defmodule SymphonyElixir.Conductor.Facts do
   # Every QA verdict with the steps of its pass that ended blocked, read from the events its run
   # recorded: a stepped pass's `step.completed` answers, and the `evidence` of each step the pass's
   # verdict named.
+  # After a failed run, the runs that failed in a row up to it, oldest first, so a turn sees whether
+  # the same thing failed again.
+  defp put_failed_runs(facts, "after_run_failed", events), do: Map.put(facts, :failed_runs, failed_runs(events))
+  defp put_failed_runs(facts, _junction, _events), do: facts
+
+  defp failed_runs(events) do
+    events
+    |> Enum.filter(&(&1.type == "run.ended" and payload(&1, :run_kind) != "conductor"))
+    |> Enum.reverse()
+    |> Enum.take_while(&(payload(&1, :failed) == true))
+    |> Enum.take(@max_failed_runs)
+    |> Enum.reverse()
+    |> Enum.map(&failed_run(&1, events))
+  end
+
+  defp failed_run(ended, events) do
+    run_id = payload(ended, :run_id)
+
+    %{
+      event_id: ended.id,
+      run_id: run_id,
+      kind: payload(ended, :run_kind),
+      ended_at: ended.at,
+      exit: payload(ended, :exit),
+      duration_ms: payload(ended, :duration_ms),
+      error: events |> newest_of_run("run.finished", run_id, fn _finished -> true end) |> error_text(),
+      failed_setup_step: failed_setup_step(events, run_id)
+    }
+    |> drop_nil()
+  end
+
+  defp failed_setup_step(events, run_id) do
+    case newest_of_run(events, "run.setup_step", run_id, &(to_string(payload(&1, :state)) == "failed")) do
+      nil -> nil
+      step -> drop_nil(%{event_id: step.id, step: payload(step, :step), error: error_text(step), host_id: payload(step, :host_id)})
+    end
+  end
+
+  defp newest_of_run(events, type, run_id, keep?),
+    do: events |> Enum.filter(&(&1.type == type and payload(&1, :run_id) == run_id and keep?.(&1))) |> List.last()
+
+  defp error_text(nil), do: nil
+  defp error_text(event), do: cut(payload(event, :error), @text_max)
+
   defp put_qa_passes(facts, @qa_blocked, events), do: Map.put(facts, :qa_passes, qa_passes(events))
   defp put_qa_passes(facts, _junction, _events), do: facts
 

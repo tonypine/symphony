@@ -10,7 +10,7 @@ defmodule SymphonyElixir.ConductorConfigTest do
     "runs" => %{"default" => %{"harness" => "codex", "provider" => "openai", "model" => "gpt-test"}}
   }
 
-  @junctions ~w(grooming after_coding after_qa_fail after_qa_blocked after_rework before_merge message sub_ticket_ended final_check child_message)
+  @junctions ~w(grooming after_coding after_qa_fail after_qa_blocked after_rework after_run_failed before_merge message sub_ticket_ended final_check child_message)
 
   test "is off, at every junction, for three minutes, when the section is missing" do
     assert {:ok, %{conductor: conductor}} = SystemSchema.parse(@base)

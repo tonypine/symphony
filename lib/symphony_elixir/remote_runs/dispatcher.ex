@@ -942,9 +942,11 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     if URI.parse(url).scheme == "https", do: {:ok, url}, else: {:held, {:symphony_not_https, url}}
   end
 
+  # The run is given the manifest of its host's platform (`RepoManifest.for_platform/2`): the host
+  # installs the spec's runtimes and the runner runs its commands, whatever other platforms need.
   defp spec(ticket, kind, place, caches, opts) do
     ticket
-    |> RunSpec.build(kind, place.manifest,
+    |> RunSpec.build(kind, RepoManifest.for_platform(place.manifest, place.host_kind),
       run_id: opts[:run_id],
       git_url: opts[:git_url],
       api_url: opts[:api_url],

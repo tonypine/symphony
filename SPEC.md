@@ -692,6 +692,9 @@ with its pull request as it is, `accept_without_qa`, which records the `qa` verd
 to Merging, and `cancel`), which the decision path performs; a ticket waits on one open question
 about its stage at a time, the Conductor's or QA's own "could not finish its check", and answering
 one withdraws any other open in the same phase as `superseded`; `docs/configuration.md#conductor`;
+a ticket run that failed, of any kind (its `run.ended` says `failed`), is read by the Conductor before
+another run starts (the junction `after_run_failed`), and is retried, held, moved or asked about as the
+turn decides; only with that junction off does Symphony retry, hold or self-heal a failure by itself;
 at every junction the answer may move the ticket to a stage (`move`, with its reason), which
 Symphony makes through the Director's free move and its guards, asking nothing, and a turn before a
 run that moved the ticket keeps that run from starting;

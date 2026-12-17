@@ -255,7 +255,10 @@ a run's push on a host) is refused with the same problems while the file fails t
 push that leaves the manifest alone is refused only when its tree breaks the map (a new file no
 entry owns, a removed path a part still claims).
 
-- `toolchain`: the runtimes (mise tools and versions), the `install` and `prepare` commands, and the
+- `toolchain`: the runtimes (mise tools and versions), the `install` and `prepare` commands (a runtime
+  or a command that exists only on some platforms names them, `linux` or `macos`:
+  `xcodegen: {version: "2.49.0", platforms: [macos]}`, `platforms: [macos]` on the command; a run on
+  another platform is given neither, so it never tries to install the tool), and the
   boxes of checks (`format`, `lint`, `types`, `generated`, `tests`, `wider`), each entry scoped by
   globs and a `cost` (`fast` runs in the code loop); the `secrets` the run needs, by name; the extra
   hosts its runs reach (`network`).
@@ -2984,7 +2987,7 @@ setting has a control in the Mac app's Settings, under Conductor.
 ```yaml
 conductor:
   enabled: false
-  junctions: [grooming, after_coding, after_qa_fail, after_qa_blocked, after_rework, before_merge, message, sub_ticket_ended, final_check, child_message]
+  junctions: [grooming, after_coding, after_qa_fail, after_qa_blocked, after_rework, after_run_failed, before_merge, message, sub_ticket_ended, final_check, child_message]
   timeout_ms: 180000
   grooming_timeout_ms: 600000
   final_check_rounds: 3
@@ -3007,8 +3010,9 @@ conductor:
   failed, Code Review asked for changes, Symphony's own check before QA, a CI fix's substantive
   repair, a person's move), `after_qa_blocked` (a QA pass could
   not judge the change, before Symphony retries it or asks the person; below), `after_rework` (a
-  rework run handed off, before Code Review or QA again) and `before_merge` (QA passed or was
-  skipped, before Merging). `after_coding`, `after_qa_fail` and `after_rework` run in the next
+  rework run handed off, before Code Review or QA again), `after_run_failed` (the ticket's last run
+  failed, before another one starts; below) and `before_merge` (QA passed or was
+  skipped, before Merging). `after_coding`, `after_qa_fail`, `after_rework` and `after_run_failed` run in the next
   run's own task before its agent starts, and that run's start is recorded once the turn is done, so
   the turn sits between the two runs on the timeline; `after_qa_blocked` runs inside the QA run, once
   its verdict is recorded and its report published; `before_merge` runs as the QA or Code Review run
@@ -3255,6 +3259,18 @@ exactly as before.
   (`ticket.filed`), so a split that stopped half way creates none of them twice.
 - Both turns run on `priv/conductor/tree_prompt.md`. A question either one asks holds the ticket,
   and its operations are not carried out: the person decides first.
+
+**After a failed run** (`after_run_failed`). Every ticket run that fails, of any kind and wherever it
+fails (its host declined it, a setup step failed, the agent crashed, went silent or repeated a
+failing tool, the verification server never started), is read by the Conductor before another run
+starts. Its facts add `failed_runs`: the runs that failed in a row, each with its error and the setup
+step it failed in. The next run starts when the turn lets it; a turn that asks the person, files a
+ticket that blocks this one or moves the ticket keeps it from starting. While no provider can take the turn the
+next run waits with it, and a turn that itself fails or times out lets the run start, with the
+dispatch-loop guard as the last bound. A run a person or Symphony stopped, a hold, and a wait with a known end (a usage limit,
+a model API or Linear out of reach, CI still running, a build to come) are no failure. With the
+junction off, Symphony answers a failure by itself: it retries the run with backoff, holds the ticket
+of a run that repeated a failing tool, and gives a failed verification server to the self-heal lane.
 
 **After a blocked QA** (`after_qa_blocked`). A QA pass that ended `blocked` or `inconclusive` on the
 QA agent's own account (not a head CI rejects, not a block the self-heal lane takes, not one whose

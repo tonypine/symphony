@@ -977,7 +977,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert rule =~ "Never waive a check for the person to verify later"
       assert rule =~ "it is proved another way now (a test, or what the record shows) or the plan no longer holds it"
 
-      for junction <- ~w(message after_coding after_rework before_merge sub_ticket_ended final_check during_run) do
+      for junction <- ~w(message after_coding after_rework after_run_failed before_merge sub_ticket_ended final_check during_run) do
         prompt = Conductor.prompt(junction, %{})
         assert prompt =~ rule, "#{junction}'s prompt lacks the waiver rule"
         refute prompt =~ "{{waive_rule}}"
@@ -1837,7 +1837,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
     end
 
     test "the prompt of every turn on such a ticket states the form, in the same words; Grooming and a ticket without them do not" do
-      junctions = ~w(message child_message sub_ticket_ended final_check after_coding after_qa_fail after_qa_blocked after_rework before_merge during_run)
+      junctions = ~w(message child_message sub_ticket_ended final_check after_coding after_qa_fail after_qa_blocked after_rework after_run_failed before_merge during_run)
       family = %{sub_tickets: [%{identifier: "MT-2", state: "Todo"}]}
 
       for junction <- junctions do

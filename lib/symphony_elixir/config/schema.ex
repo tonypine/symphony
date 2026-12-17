@@ -1982,7 +1982,7 @@ defmodule SymphonyElixir.Config.Schema do
     @moduledoc """
     `symphony.yml`'s `conductor` section (`SymphonyElixir.Conductor`): whether Symphony runs the
     Conductor's short turn at a ticket's junctions (`enabled`, off by default), at which junctions
-    (`junctions`: `grooming`, `after_coding`, `after_qa_fail`, `after_qa_blocked`, `after_rework`,
+    (`junctions`: `grooming`, `after_coding`, `after_qa_fail`, `after_qa_blocked`, `after_rework`, `after_run_failed`,
     `before_merge`, `message`, `sub_ticket_ended`, `final_check`, `child_message`; every one by
     default) and how long one turn may take before the next run starts without it (`timeout_ms`,
     three minutes by default; `grooming_timeout_ms`, ten minutes, for the Grooming turn, which may
@@ -1999,7 +1999,7 @@ defmodule SymphonyElixir.Config.Schema do
     @type t :: %__MODULE__{}
 
     @primary_key false
-    @junctions ~w(grooming after_coding after_qa_fail after_qa_blocked after_rework before_merge message sub_ticket_ended final_check child_message)
+    @junctions ~w(grooming after_coding after_qa_fail after_qa_blocked after_rework after_run_failed before_merge message sub_ticket_ended final_check child_message)
     @fields ~w(enabled junctions timeout_ms grooming_timeout_ms final_check_rounds file_tickets max_filed_tickets)a
 
     defmodule Watch do
