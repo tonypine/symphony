@@ -1304,6 +1304,7 @@ reached with Tab.
   build/SymphonyGallery --shot button --width 1440 --appearance light --out /tmp/shots # a component's board
   build/SymphonyGallery --shot ticket-page --variation ticket-page-waiting --width 2460 --appearance dark --out /tmp/shots
   build/SymphonyGallery --shot-list list.json          # every picture a list names, in one run (Gallery/DrawingList.swift)
+  build/SymphonyGallery --shot home --variation home-queue --width 2460 --scale 2 --appearance dark --out /tmp/shots # two pixels a point
   build/SymphonyGallery --open home --variation home-queue --width 1440 --height 900 --appearance dark
   ```
 

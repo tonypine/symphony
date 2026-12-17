@@ -177,7 +177,7 @@ func runGallery() {
     if let id = value(after: "--shot") {
         let written = report(shoot(
             entry(id), only: value(after: "--variation").map { variation($0, of: entry(id)).id }, width: points("--width", for: "--shot"),
-            appearance: appearance(for: "--shot"), into: needOut("--shot")
+            appearance: appearance(for: "--shot"), scale: value(after: "--scale").map { _ in points("--scale", for: "--shot") }, into: needOut("--shot")
         ))
         if !written { exit(1) }
         return
@@ -398,9 +398,10 @@ func report(_ pictures: [Result<URL, GalleryPictureFailure>]) -> Bool {
 /// board is drawn at twice its size, and cut between cells into a few pictures when it is taller than a picture is
 /// worth reading. A screen's variations are drawn one to a picture (`only`: that one), each at its true size: one that
 /// follows its window's width at `width`, as a window that wide shows it, cut at the window's height from the top.
+/// `scale` is the pixels a point is drawn with; without one, twice its size while it is narrow.
 @MainActor
 func shoot(
-    _ entry: GalleryEntry, only: String? = nil, width: CGFloat, appearance: ColorScheme, into folder: URL
+    _ entry: GalleryEntry, only: String? = nil, width: CGFloat, appearance: ColorScheme, scale: CGFloat? = nil, into folder: URL
 ) -> [Result<URL, GalleryPictureFailure>] {
     let suffix = appearance == .dark ? "dark" : "light"
     let own = variations(of: entry).filter { only == nil || $0.id == only }
@@ -409,7 +410,7 @@ func shoot(
             let name = variation.sized == nil ? variation.id : "\(variation.id)-\(Int(width))"
             let view = variation.sized?(width) ?? variation.view
             // A wide screen is already a large picture: twice the size only when it is narrow.
-            let scale: CGFloat = autoreleasepool { NSHostingView(rootView: view).fittingSize.width } > 1600 ? 1 : 2
+            let scale: CGFloat = scale ?? autoreleasepool { NSHostingView(rootView: view).fittingSize.width } > 1600 ? 1 : 2
             let shown = bounded(view, height: variation.sized == nil ? nil : variation.height ?? GalleryWidth.height(width))
             return write(shown, scheme: appearance, scale: scale, to: folder.appendingPathComponent("\(name)-\(suffix).png"))
         }
