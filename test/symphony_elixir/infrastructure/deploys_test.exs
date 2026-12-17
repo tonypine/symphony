@@ -1147,6 +1147,9 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert trouble == "0001_a.sql, 0002_b.sql were not undone: The undo ended with status 1."
     assert %{status: "live", cause: ^trouble} = DeployWorld.environment(world)
     assert List.last(states(back)) == {"Undo the migrations", "failed"}
+    # The host is told no more to run it, and still which container it is.
+    assert [%{"undo_service" => ^service} = given] = for(given <- manifest(world).deploys, given["id"] == back.id, do: given)
+    refute Map.has_key?(given, "undo")
     # They are in the database all the same, and it is over with the next version.
     assert {:ok, %{"kind" => "deploy", "migrations" => []}} = Deploys.plan(world.environment_id)
     DeployWorld.finish!(world, DeployWorld.start!(world))

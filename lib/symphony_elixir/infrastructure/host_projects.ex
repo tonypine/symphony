@@ -104,9 +104,12 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
       "id" => id,
       "state" => if(state == "running" and stage == "host", do: "running", else: "started"),
       "project" => manifest_project(app["project"]),
-      "images" => images |> Enum.map(& &1["digest"]) |> Enum.uniq()
+      "images" => images |> Enum.map(& &1["digest"]) |> Enum.uniq(),
+      # Its undo's container, which is no service of the site whether it runs or not: apart from `undo`, which runs it.
+      "undo_service" => app["undo"]
     }
     |> Map.merge(Map.take(app, ["data", "migration" | if(undoes?(deploy, up), do: ["undo"], else: [])]) |> Map.reject(fn {_key, value} -> value == nil end))
+    |> Map.reject(fn {key, value} -> key == "undo_service" and value == nil end)
   end
 
   # The undo goes to the host only once Symphony found the version before stopped, and no other deploy of the

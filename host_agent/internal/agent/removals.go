@@ -82,11 +82,14 @@ func sharesData(m manifest.Manifest) bool {
 	return false
 }
 
-// leaveOutUndos takes the undos out of services: one that failed is the deploy's to say, and the site is not down for it.
+// leaveOutUndos takes the undos out of services, those that ended too: one that failed is the deploy's to say, and the
+// site is not down for it.
 func leaveOutUndos(m manifest.Manifest, services map[string]string) {
 	for _, deploy := range m.Deploys {
-		if deploy.Undo != "" {
-			delete(services, deploy.Project.Name+"/"+deploy.Undo)
+		for _, undo := range []string{deploy.Undo, deploy.UndoService} {
+			if undo != "" {
+				delete(services, deploy.Project.Name+"/"+undo)
+			}
 		}
 	}
 }

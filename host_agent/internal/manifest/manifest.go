@@ -42,6 +42,8 @@ type Deploy struct {
 	// Undo is the service, in the Compose profile undo, whose container undoes migrations once, when the deploy serves
 	// and nothing of the version it replaced is left; empty for none.
 	Undo string `json:"undo"`
+	// UndoService is the undo's service whether it is to run or not: its container is never one of the site's.
+	UndoService string `json:"undo_service,omitempty"`
 }
 
 // Adopted is a Compose project started by hand from Folder. With Remove its containers and networks go,

@@ -101,6 +101,15 @@ func TestTheUndoWaitsForAnotherDeployOfTheSameData(t *testing.T) {
 	}
 }
 
+// An undo that ended is no longer to run, and its stopped container still says nothing of the site.
+func TestAnUndoThatEndedIsNoServiceOfTheSite(t *testing.T) {
+	services := map[string]string{"site-2/web": "healthy", "site-2/undo-2": "stopped"}
+	leaveOutUndos(manifest.Manifest{Deploys: []manifest.Deploy{{Project: manifest.Project{Name: "site-2"}, UndoService: "undo-2"}}}, services)
+	if status, cause := Status(services); status != manifest.StatusLive {
+		t.Fatalf("%s: %s", status, cause)
+	}
+}
+
 // A version a person put up by hand is the replaced one too: the undo waits until it went.
 func TestTheUndoWaitsForTheProjectStartedByHand(t *testing.T) {
 	adopted := `,"adopted":[{"project":"data","folder":"/elsewhere","services":[],"joins":[],"remove":true}]`
