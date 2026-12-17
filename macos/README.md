@@ -1375,7 +1375,9 @@ The app starts with empty settings, so Settings opens. It doesn't see a Symphony
 mode, so Stop, Restart, Pause and Resume can't reach it, unless `SYMPHONY_STATE_ROOT` is set too, which wins
 over `state/`. Until its own Symphony has written a control URL, the app doesn't look for one on the default
 port 4000 either, where the Symphony a normal launch runs answers. `SYMPHONY_LOGS_ROOT` set in
-the environment wins over `symphony-logs/` the same way. Saving
+the environment wins over `symphony-logs/` the same way. The Symphony it starts serves hosts on a free port, not
+on 4443, where another Symphony on the same Mac may serve its own (`SYMPHONY_HOSTS_PORT` set in the environment
+wins). Saving
 Settings leaves `~/Library/Application Support/symphony/release/secrets.json` and the login Keychain as they
 were.
 
