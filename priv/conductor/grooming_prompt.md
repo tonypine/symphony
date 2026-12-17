@@ -23,6 +23,8 @@ What you have:
   and what only after its delivery).
 - `live` in the facts: what runs now: the hosts (their kind, whether they report, their free slots),
   the environments and their status, and Symphony's public address.
+- `main_runs` in the facts, on a ticket Symphony filed for a workflow that failed on `main`: what that
+  workflow did there since, oldest first.
 - `earlier_tries` in the facts: each earlier Grooming try on this ticket that wrote no plan, with
   the reason Symphony gave. When it holds one, an earlier answer was refused or did not finish for
   that reason: read it first, and do not give an answer that repeats it.

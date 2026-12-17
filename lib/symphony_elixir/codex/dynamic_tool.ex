@@ -20,6 +20,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   alias SymphonyElixir.AgentTools.Infrastructure, as: InfrastructureTools
   alias SymphonyElixir.ErrorSentence
+  alias SymphonyElixir.GitHub.CiRuns
   alias SymphonyElixir.Linear.Usage, as: LinearUsage
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
@@ -530,6 +531,28 @@ defmodule SymphonyElixir.Codex.DynamicTool do
           "failed_only" => %{"type" => "boolean", "description" => "Only failed jobs and their failed steps (default true)."}
         }
       }
+    },
+    %{
+      "name" => "github_ci_runs",
+      "description" =>
+        "Read the GitHub Actions workflow runs of this run's repository, on any branch, main included. It only reads. " <>
+          "With no run_id or artifact_id it lists runs, newest first, each with its result and its earlier attempts; filter them by workflow, on_branch, commit and result. " <>
+          "With run_id it returns that run's attempts, the jobs of each (github_ci_log reads a job's log by its job_id) and its artifacts. " <>
+          "With artifact_id it returns the artifact's text files, the last lines of each, and names the ones left out for size; pass `file` to read one alone.",
+      "inputSchema" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "properties" => %{
+          "workflow" => %{"type" => ["integer", "string"], "description" => "A workflow's name, file (release.yml) or id."},
+          "on_branch" => %{"type" => "string", "description" => "The branch the runs ran on, such as main."},
+          "commit" => %{"type" => "string", "description" => "A commit id the runs ran on, whole or short."},
+          "result" => %{"type" => "string", "enum" => CiRuns.results(), "description" => "Only runs with this result."},
+          "limit" => %{"type" => "integer", "minimum" => 1, "maximum" => CiRuns.max_runs(), "description" => "How many runs to list (default 10)."},
+          "run_id" => %{"type" => ["integer", "string"], "description" => "One workflow run, as in .../actions/runs/<run_id>."},
+          "artifact_id" => %{"type" => ["integer", "string"], "description" => "One artifact, by the id its run lists."},
+          "file" => %{"type" => "string", "description" => "With artifact_id: the one file of the artifact to read."}
+        }
+      }
     }
   ]
 
@@ -605,6 +628,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     "github_list_pr_reviews" => [],
     "github_get_failed_run_log" => [],
     "github_ci_log" => ["run_id", "job_id", "pr_number", "failed_only"],
+    "github_ci_runs" => CiRuns.arguments(),
     "run_tests" => ["files", "tests", "repeat"],
     "list_tests" => ["files"],
     "run_e2e_tests" => ["scenario", "tests"],
@@ -650,6 +674,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
                      "github_list_pr_reviews",
                      "github_get_failed_run_log",
                      "github_ci_log",
+                     "github_ci_runs",
                      "manifest_check"
                    ])
 
@@ -666,6 +691,11 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   @qa_get_document_description "Without arguments, list the documents this issue's runs created (`documents`) and the ones its parent's runs created " <>
                                  "(`parentDocuments`, such as the plan's Screens document), with id, title and url. " <>
                                  "Pass `document_id` to read one of them in full. Any other document is refused."
+
+  # What the reviewer of a plan's draft (`SymphonyElixir.Conductor.PlanTrace`) reads with: the
+  # repository, its CI and its services. The ticket's record and the pull request's comments are
+  # not among them, since they would tell it of the rounds before.
+  @plan_trace_tools MapSet.new(["linear_get_document", "github_ci_log", "github_ci_runs", "manifest_check", "services" | @code_lookup_tools])
 
   @spec execute(String.t() | nil, term(), keyword()) :: map()
   def execute(tool, arguments, opts \\ []) do
@@ -714,9 +744,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   # Symphony (it has no file tool of its own).
   def tool_specs(:conductor), do: Enum.filter(@tool_schemas, &(Map.get(&1, "name") in @read_only_tools)) ++ @ticket_tool_schemas ++ @code_lookup_schemas ++ [@services_schema]
 
-  # The reviewer of a plan's draft (`SymphonyElixir.Conductor.PlanTrace`) has none: the ticket's record
-  # would tell it of the rounds before.
-  def tool_specs(:plan_trace), do: []
+  def tool_specs(:plan_trace), do: Enum.filter(tool_specs(:conductor), &(&1["name"] in @plan_trace_tools))
 
   def tool_specs(:qa) do
     @tool_schemas
@@ -837,7 +865,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
 
   defp authorize_tool_scope(tool, opts) when tool in @code_lookup_tools or tool == @services_tool do
     case Keyword.get(opts, :tool_scope) do
-      :conductor -> :ok
+      scope when scope in [:conductor, :plan_trace] -> :ok
       scope -> {:error, {:tool_scope_rejected, scope, tool}}
     end
   end
@@ -858,7 +886,10 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     if MapSet.member?(@qa_tools, tool) or MapSet.member?(@ticket_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, :qa, tool}}
   end
 
-  defp scope_allows(:plan_trace, tool), do: {:error, {:tool_scope_rejected, :plan_trace, tool}}
+  defp scope_allows(:plan_trace, tool) do
+    if MapSet.member?(@plan_trace_tools, tool), do: :ok, else: {:error, {:tool_scope_rejected, :plan_trace, tool}}
+  end
+
   defp scope_allows(_scope, _tool), do: :ok
 
   defp execute_linear_tool("linear_update_state", context, args, opts) do
@@ -967,6 +998,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp execute_github_tool("github_list_pr_reviews", context, _args, opts), do: GitHub.list_pr_reviews(context, opts)
   defp execute_github_tool("github_get_failed_run_log", context, _args, opts), do: GitHub.get_failed_run_log(context, opts)
   defp execute_github_tool("github_ci_log", context, args, opts), do: GitHub.ci_log(context, args, opts)
+  defp execute_github_tool("github_ci_runs", context, args, opts), do: GitHub.ci_runs(context, args, opts)
 
   defp normalize_tool_name(tool) when is_binary(tool), do: Map.get(@legacy_tool_aliases, tool, tool)
   defp normalize_tool_name(tool), do: tool
@@ -1158,6 +1190,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
   defp tool_error_payload({:manifest_check, error}), do: %{"error" => error}
   defp tool_error_payload({:code_lookup, error}), do: %{"error" => error}
   defp tool_error_payload({:services, error}), do: %{"error" => error}
+  defp tool_error_payload({:ci_runs, error}), do: %{"error" => error}
   defp tool_error_payload({:infrastructure, error}), do: %{"error" => error}
 
   defp tool_error_payload(:invalid_arguments) do
@@ -1284,7 +1317,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{
       "error" => %{
         "code" => "tool_scope_rejected",
-        "message" => "The trace of a plan reads the plan and the code; #{tool} is not available to it.",
+        "message" => "The trace of a plan reads the plan, the code and its CI; #{tool} is not available to it.",
         "tool" => tool,
         "scope" => "plan_trace"
       }

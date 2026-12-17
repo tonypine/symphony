@@ -1030,7 +1030,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert_received {:turn, prompt}
       assert prompt =~ "The repository is checked out in your working directory."
 
-      # The reviewer's session is the same, with none of Symphony's tools.
+      # The reviewer's session is the same, in its own tool scope.
       assert step.() == :again
       assert_received {:session, ^workspace, session_opts}
       assert session_opts[:tool_scope] == :plan_trace and session_opts[:read_only] == true

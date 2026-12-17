@@ -1,0 +1,550 @@
+[
+  {
+    "segments": [
+      {
+        "id": "p1",
+        "name": "Failure report: what failed and where",
+        "where": "GitHub run 49898993273, job 153780679981; lib/symphony_elixir/github/ci_log.ex (github_ci_log tool)",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": null
+      },
+      {
+        "id": "p2",
+        "name": "Workflow step 'Run a ticket to Done on this host'",
+        "where": "symphony .github/workflows/linux-host-e2e.yml",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": "linux-host-e2e workflow"
+      },
+      {
+        "id": "p3",
+        "name": "Script setup: runner build at the failing commit",
+        "where": "symphony scripts/ci/linux-host-e2e.sh @1b9ba45a1, scripts/build-runner.sh @1b9ba45a1",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": null,
+        "tested_by": "linux-host-e2e workflow"
+      },
+      {
+        "id": "p4",
+        "name": "Script stages after the runner build (incl. #1276's 'test command refused in each of its shells')",
+        "where": "symphony scripts/ci/linux-host-e2e.sh:480-531",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": "linux-host-e2e workflow"
+      },
+      {
+        "id": "p5",
+        "name": "Test command wrappers in the sandbox",
+        "where": "symphony lib/symphony_elixir/runner/test_command_wrappers.ex",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "c1",
+        "tested_by": "test/symphony_elixir/runner/test_command_wrappers_test.exs (only if the cause is here)"
+      },
+      {
+        "id": "p6",
+        "name": "Host agent ↔ infrastructure, host agent ↔ runner, runner ↔ remote-runs",
+        "where": "host_agent/, lib/symphony_elixir/runner/, lib/symphony_elixir/remote_runs/",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": "linux-host-e2e, mac-host-e2e"
+      },
+      {
+        "id": "p7",
+        "name": "Main since the failure",
+        "where": "symphony origin/main (ef6dcd356)",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": null,
+        "tested_by": null
+      },
+      {
+        "id": "p8",
+        "name": "Proof on the branch: the e2e run on the PR or a manual run on a Linux host",
+        "where": "linux-host-e2e on the PR; 'symphony-host (tonypine-m2)'",
+        "exists": "partly",
+        "evidence": "Read.",
+        "owner": null,
+        "tested_by": null
+      },
+      {
+        "id": "p9",
+        "name": "The next linux-host-e2e run on main after the merge",
+        "where": "GitHub Actions on main",
+        "exists": "partly",
+        "evidence": "Read.",
+        "owner": null,
+        "tested_by": null
+      }
+    ],
+    "gaps": [
+      {
+        "segment": "p3",
+        "missing": "The plan's only lead is that #1276's wrappers or walk caused it. It never weighs the strongest candidate the code shows. At 1b9ba45a1 the unguarded `scripts/build-runner.sh` line ran `docker run hexpm/elixir:...` from Docker Hub. A pull failure gives exactly exit 125 with no log line. #1277, the very next commit, removed that dependency and guarded the line.",
+        "would_cause": "The agent is primed to look for, and 'fix', a wrapper or walk bug that cannot produce exit 125. It may change test_command_wrappers.ex or walk.ex without need, to satisfy c1.",
+        "suggested_fix": "Say in the plan that the first thing to confirm is build-runner.log in the linux-host-e2e-logs artifact, the docker run of the Docker Hub builder at build-runner.sh:75 @1b9ba45a1. Say that #1277 (42b0ab50c) already moved that build off Docker Hub and added the 'the runner did not build' guard. Make the wrappers only a fallback lead.",
+        "severity": "major",
+        "needs_director": false
+      },
+      {
+        "segment": "p7",
+        "missing": "There is no outcome for the case the evidence points to: the cause was external (a Docker Hub pull) and is already fixed on main by #1277, and later linux-host-e2e runs on main are green. c1 demands 'an automated test covers the cause, fails without the fix and passes with it', and no code change is owed in that case.",
+        "would_cause": "The run cannot satisfy c1 honestly. Either the handoff is refused (check unproved), or the agent invents a change and a test to have something to prove. The ticket stalls or ships a needless change.",
+        "suggested_fix": "Add a branch. If the logs show the Docker Hub builder pull and linux-host-e2e on main has passed since #1277, the result is a PR, or a closing note on the ticket, that cites the failed log line and the green main run IDs. c1 then becomes a check that this evidence was recorded, or c1 is made conditional on a cause still present on main.",
+        "severity": "major",
+        "needs_director": false
+      },
+      {
+        "segment": "p8",
+        "missing": "The fallback proof, running scripts/ci/linux-host-e2e.sh on the Linux symphony-host, cannot be done from a coding run. The script needs sudo, docker on the host, and installing and starting a systemd host agent, and the sandbox has none of them. A PR that does not reach the scenario skips the e2e job, so step 4's primary proof may also not exist.",
+        "would_cause": "The agent cannot produce the acceptance's 'step's command passing on the branch, with its output'. The run stalls or claims a proof it does not have.",
+        "suggested_fix": "Use evidence the run can read. If the fix touches a covered part, linux-host-e2e on the PR is the proof. If not, the proof is the green linux-host-e2e runs on main after #1277, read with github_ci_log and cited by run ID. Drop the 'run it on the Linux host' option.",
+        "severity": "major",
+        "needs_director": false
+      },
+      {
+        "segment": "p9",
+        "missing": "The acceptance item 'after the merge, the next linux-host-e2e run on main passes' can only be shown after delivery. The plan's limits are empty.",
+        "would_cause": "The plan implies everything is proved inside the ticket, but this cannot be.",
+        "suggested_fix": "Add to limits: 'not provable before release: the next linux-host-e2e run on main passing, because it runs only after the merge to main'.",
+        "severity": "minor",
+        "needs_director": false
+      },
+      {
+        "segment": "p3",
+        "missing": "Other setup commands in the script still fail silently under set -eu: `make host-agent` and `make release` send their output to log files with no guard. #1277 guarded only the runner build and the run-image build.",
+        "would_cause": "The next setup failure again shows only a bare exit code in the job log, and the failure-ticket extractor gets nothing to read.",
+        "suggested_fix": "Optionally guard these lines as build-runner.sh is guarded (log the step and the tail of its log). This is a check defect in the same family, so it fits the 'fix the check' acceptance item.",
+        "severity": "minor",
+        "needs_director": false
+      }
+    ]
+  },
+  {
+    "segments": [
+      {
+        "id": "p1",
+        "name": "Failure report: what failed and where",
+        "where": "GitHub run 49898993273, job 153780679981; lib/symphony_elixir/github/ci_log.ex (github_ci_log tool)",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": null
+      },
+      {
+        "id": "p2",
+        "name": "Workflow step 'Run a ticket to Done on this host'",
+        "where": "symphony .github/workflows/linux-host-e2e.yml",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": "linux-host-e2e workflow"
+      },
+      {
+        "id": "p3",
+        "name": "Script setup: runner build at the failing commit (the cause)",
+        "where": "symphony scripts/ci/linux-host-e2e.sh @1b9ba45a1, scripts/build-runner.sh @1b9ba45a1",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "c2",
+        "tested_by": "linux-host-e2e workflow on the PR"
+      },
+      {
+        "id": "p4",
+        "name": "Script stages after setup (incl. #1276's stage)",
+        "where": "symphony scripts/ci/linux-host-e2e.sh stage() at 106-125",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": "linux-host-e2e workflow"
+      },
+      {
+        "id": "p5",
+        "name": "Unguarded setup commands on main",
+        "where": "symphony scripts/ci/linux-host-e2e.sh:341, 344 (and others writing to $work/logs)",
+        "exists": "partly",
+        "evidence": "Read.",
+        "owner": "c2",
+        "tested_by": "new scripts/ci/*-test.sh for the guard helper (c2); linux-host-e2e on the PR"
+      },
+      {
+        "id": "p6",
+        "name": "Guard helper and its shell test",
+        "where": "scripts/ci/linux-host-e2e.sh or scripts/ci/host-e2e/<helper>.sh; scripts/ci/<name>-test.sh; .symphony/manifest.yml tests",
+        "exists": "no",
+        "evidence": "Read.",
+        "owner": "c2",
+        "tested_by": "the new shell test (c2), via run_tests in the run"
+      },
+      {
+        "id": "p7",
+        "name": "Main since the failure",
+        "where": "symphony origin/main (ef6dcd356)",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "c2",
+        "tested_by": null
+      },
+      {
+        "id": "p8",
+        "name": "Proof on the branch: linux-host-e2e on the PR",
+        "where": ".symphony/manifest.yml:451-455; .github/workflows/linux-host-e2e.yml",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": "linux-host-e2e on the PR"
+      },
+      {
+        "id": "p9",
+        "name": "The next linux-host-e2e run on main after the merge",
+        "where": "GitHub Actions on main",
+        "exists": "partly",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": null
+      }
+    ],
+    "gaps": [
+      {
+        "segment": "p6",
+        "missing": "The plan registers the new guard-helper test in .symphony/manifest.yml but does not wire it into a CI workflow step. Every sibling scripts/ci/*-test.sh has a `run:` line in backend-ci.yml or macos-checks.yml, and its manifest entry's `source` names that step.",
+        "would_cause": "The test runs only inside Symphony runs that change the helper, never in CI. The manifest entry's `source` would point at a step that does not exist.",
+        "suggested_fix": "Add a step running the new test to backend-ci.yml (next to 'Test the apt install retry'), and point the manifest entry's `source` at it, with a `when:` on the helper's path.",
+        "severity": "minor",
+        "needs_director": false
+      },
+      {
+        "segment": "p6",
+        "missing": "The plan leaves open whether the helper is inline in linux-host-e2e.sh or a sourced file under scripts/ci/host-e2e/. A standalone shell test can only call the helper cleanly if the helper lives in a file it can source without running the whole e2e script.",
+        "would_cause": "If the helper is inline, the test copies it or greps for it, and then tests a copy rather than the code the script runs.",
+        "suggested_fix": "Decide on the sourced helper under scripts/ci/host-e2e/. linux-host-e2e.sh and the test then both source it, and the helper sits under the scenario's test_files.",
+        "severity": "minor",
+        "needs_director": false
+      }
+    ]
+  },
+  {
+    "segments": [
+      {
+        "id": "p1",
+        "name": "Failure report: what failed and where",
+        "where": "GitHub run 49898993273, job 153780679981; lib/symphony_elixir/github/ci_log.ex (github_ci_log tool)",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": null
+      },
+      {
+        "id": "p2",
+        "name": "Workflow step 'Run a ticket to Done on this host'",
+        "where": "symphony .github/workflows/linux-host-e2e.yml",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": "linux-host-e2e workflow"
+      },
+      {
+        "id": "p3",
+        "name": "Script setup: runner build at the failing commit (the cause)",
+        "where": "symphony scripts/ci/linux-host-e2e.sh @1b9ba45a1:232-234, scripts/build-runner.sh @1b9ba45a1",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "c3",
+        "tested_by": "linux-host-e2e on the PR"
+      },
+      {
+        "id": "p4",
+        "name": "Script stages after setup (incl. #1276's stage)",
+        "where": "symphony scripts/ci/linux-host-e2e.sh stage() (main:105-125)",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": "linux-host-e2e workflow"
+      },
+      {
+        "id": "p5",
+        "name": "Unguarded setup commands on main",
+        "where": "symphony scripts/ci/linux-host-e2e.sh:341, 344 (and others writing to $work/logs)",
+        "exists": "partly",
+        "evidence": "Read.",
+        "owner": "c3",
+        "tested_by": "the new helper test; linux-host-e2e on the PR"
+      },
+      {
+        "id": "p6",
+        "name": "Guard helper (sourced) and its shell test, wired into CI and the manifest",
+        "where": "scripts/ci/host-e2e/run_logged.sh (new); scripts/ci/host-e2e-run-logged-test.sh (new); .github/workflows/backend-ci.yml:326; .symphony/manifest.yml tests (~646)",
+        "exists": "no",
+        "evidence": "Read.",
+        "owner": "c3",
+        "tested_by": "scripts/ci/host-e2e-run-logged-test.sh in backend-ci and through run_tests"
+      },
+      {
+        "id": "p7",
+        "name": "Main since the failure",
+        "where": "symphony origin/main (ef6dcd356)",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "c3",
+        "tested_by": null
+      },
+      {
+        "id": "p8",
+        "name": "Proof on the branch: linux-host-e2e on the PR",
+        "where": ".symphony/manifest.yml:452-455; .github/workflows/linux-host-e2e.yml",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": "linux-host-e2e on the PR"
+      },
+      {
+        "id": "p9",
+        "name": "The next linux-host-e2e run on main after the merge",
+        "where": "GitHub Actions on main",
+        "exists": "partly",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": null
+      }
+    ],
+    "gaps": [
+      {
+        "segment": "p5",
+        "missing": "c3 is about the script: every setup command that writes to a log names itself on failure. The planned test only exercises the helper in isolation. The PR's e2e run only takes the success path. Nothing fails if a setup command in linux-host-e2e.sh is left unwrapped, now or when one is added later.",
+        "would_cause": "c3 can be recorded as proved while line 341 or 344, or a future setup line, still ends with a bare exit code.",
+        "suggested_fix": "Have the helper test also scan linux-host-e2e.sh and fail on any foreground command that redirects to \"$work/logs/...\" without going through the helper or an `|| {` guard. Leave background (`&`) stub lines out of the scan.",
+        "severity": "minor",
+        "needs_director": false
+      },
+      {
+        "segment": "p6",
+        "missing": "The plan doesn't say the helper must be POSIX sh. linux-host-e2e.sh is `#!/bin/sh` (dash on the ubuntu runner), and the sibling test runs with `sh`.",
+        "would_cause": "A bash-only helper (pipefail, arrays, `local`) would break when sourced, or behave differently in the script than in its test.",
+        "suggested_fix": "State that run_logged.sh is POSIX sh and that its test runs with `sh`, as apt-install-test.sh does.",
+        "severity": "minor",
+        "needs_director": false
+      }
+    ]
+  },
+  {
+    "segments": [
+      {
+        "id": "p1",
+        "name": "Failure report: what failed and where",
+        "where": "GitHub run 49898993273, job 153780679981; lib/symphony_elixir/github/ci_log.ex (github_ci_log tool)",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": null
+      },
+      {
+        "id": "p2",
+        "name": "Workflow step 'Run a ticket to Done on this host'",
+        "where": "symphony .github/workflows/linux-host-e2e.yml",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": "linux-host-e2e workflow"
+      },
+      {
+        "id": "p3",
+        "name": "Script setup: runner build at the failing commit (the cause)",
+        "where": "symphony scripts/ci/linux-host-e2e.sh @1b9ba45a1:232-234, scripts/build-runner.sh @1b9ba45a1",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "c4",
+        "tested_by": "linux-host-e2e on the PR"
+      },
+      {
+        "id": "p4",
+        "name": "Script stages after setup (incl. #1276's stage)",
+        "where": "symphony scripts/ci/linux-host-e2e.sh stage() (main:105-125)",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": "linux-host-e2e workflow"
+      },
+      {
+        "id": "p5",
+        "name": "Unguarded setup commands on main",
+        "where": "symphony scripts/ci/linux-host-e2e.sh:341, 344, 342-343, 381-384",
+        "exists": "partly",
+        "evidence": "Read.",
+        "owner": "c4",
+        "tested_by": "scripts/ci/host-e2e-run-logged-test.sh (a)-(d); linux-host-e2e on the PR"
+      },
+      {
+        "id": "p6",
+        "name": "Guard helper (sourced) and its shell test, wired into CI and the manifest",
+        "where": "scripts/ci/host-e2e/run_logged.sh (new); scripts/ci/host-e2e-run-logged-test.sh (new); .github/workflows/backend-ci.yml:326; .symphony/manifest.yml tests (~646)",
+        "exists": "no",
+        "evidence": "Read.",
+        "owner": "c5",
+        "tested_by": "scripts/ci/host-e2e-run-logged-test.sh in backend-ci and through run_tests"
+      },
+      {
+        "id": "p7",
+        "name": "Main since the failure",
+        "where": "symphony origin/main (ef6dcd356)",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": null
+      },
+      {
+        "id": "p8",
+        "name": "Proof on the branch: linux-host-e2e on the PR",
+        "where": ".symphony/manifest.yml:452-455; .github/workflows/linux-host-e2e.yml",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": "linux-host-e2e on the PR"
+      },
+      {
+        "id": "p9",
+        "name": "The next linux-host-e2e run on main after the merge",
+        "where": "GitHub Actions on main",
+        "exists": "partly",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": null
+      }
+    ],
+    "gaps": [
+      {
+        "segment": "p5",
+        "missing": "The scan rule in test (d) leaves out only 'lines ending in `&` and reads of logs'. On main, line 171 (`>>\"$work/logs/engine.log\" 2>&1`) is the tail of the exec inside a `( ... ) &` subshell. The line does not end in `&` and has no `|| {` guard, but it is a background start that curl checks at 175. Line 569 writes `>'$work/logs/cloudflare.log'` inside a quoted `sudo sh -c \"... &\"`. A guard placed on a continuation line (343, 384) also sits on a different line from its redirect.",
+        "would_cause": "As written, the scan either flags line 171 and the test fails on correct code, or the agent invents its own exclusion. An agent could also wrap the engine's `exec` in the helper and break the background start.",
+        "suggested_fix": "Name the exclusions in the plan. A command inside a backgrounded subshell or `sh -c '... &'` (the engine start at 171, the Cloudflare stub at 569) is excluded. A redirect whose `|| {` guard is on a `\\` continuation line counts as guarded, or the plan states that those lines move to the helper.",
+        "severity": "minor",
+        "needs_director": false
+      },
+      {
+        "segment": "p3",
+        "missing": "Check c3 was removed. No check now covers step 1 and step 4: reading the artifact or main runs, citing them by run ID, and stating in the PR that #1276 did not cause the failure. Step 4 alone requires it.",
+        "would_cause": "The cause statement the ask requires is still owned by step 4's PR text, so this is unlikely to be missed. Nothing in the plan's checks records it, though.",
+        "suggested_fix": "Optionally add a check stating that the PR body names the cause, with the run ID and log line or the code at 1b9ba45a1 plus 42b0ab50c, and says whether #1276 caused it.",
+        "severity": "minor",
+        "needs_director": false
+      }
+    ]
+  },
+  {
+    "segments": [
+      {
+        "id": "p1",
+        "name": "Workflow step that runs the e2e script",
+        "where": "symphony .github/workflows/linux-host-e2e.yml",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": "linux-host-e2e workflow on the PR"
+      },
+      {
+        "id": "p2",
+        "name": "Cause at 1b9ba45a1: an unguarded runner build pulling its builder from Docker Hub",
+        "where": "symphony scripts/ci/linux-host-e2e.sh@1b9ba45a1:233, scripts/build-runner.sh@1b9ba45a1",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": null
+      },
+      {
+        "id": "p3",
+        "name": "Reading the CI evidence (run 49898993273 log/artifact, later main runs)",
+        "where": "GitHub Actions via the github_ci_log tool",
+        "exists": "partly",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": null
+      },
+      {
+        "id": "p4",
+        "name": "Unguarded foreground setup commands on main",
+        "where": "symphony scripts/ci/linux-host-e2e.sh (origin/main)",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "c4",
+        "tested_by": "scripts/ci/host-e2e-run-logged-test.sh (new) + linux-host-e2e on the PR"
+      },
+      {
+        "id": "p5",
+        "name": "run_logged helper (POSIX sh, sourced)",
+        "where": "symphony scripts/ci/host-e2e/run_logged.sh (new)",
+        "exists": "no",
+        "evidence": "Read.",
+        "owner": "c4",
+        "tested_by": "scripts/ci/host-e2e-run-logged-test.sh assertions (a)-(c)"
+      },
+      {
+        "id": "p6",
+        "name": "Scan test for unguarded log redirects",
+        "where": "symphony scripts/ci/host-e2e-run-logged-test.sh (new)",
+        "exists": "no",
+        "evidence": "Read.",
+        "owner": "c5",
+        "tested_by": "itself, run by backend-ci and run_tests"
+      },
+      {
+        "id": "p7",
+        "name": "CI wiring of the new test",
+        "where": "symphony .github/workflows/backend-ci.yml",
+        "exists": "partly",
+        "evidence": "Read.",
+        "owner": "c5",
+        "tested_by": "backend-ci"
+      },
+      {
+        "id": "p8",
+        "name": "Manifest test entry and scenario reach",
+        "where": "symphony .symphony/manifest.yml",
+        "exists": "partly",
+        "evidence": "Read.",
+        "owner": "c5",
+        "tested_by": "manifest_check / push guards"
+      },
+      {
+        "id": "p9",
+        "name": "PR's own linux-host-e2e run on the branch build",
+        "where": "GitHub Actions, self-hosted/ubuntu runner",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "c4",
+        "tested_by": "linux-host-e2e (workflow) on the PR"
+      },
+      {
+        "id": "p10",
+        "name": "Next main run after merge",
+        "where": "GitHub Actions on main, observed via lib/symphony_elixir/main_workflows.ex",
+        "exists": "yes",
+        "evidence": "Read.",
+        "owner": "none needed",
+        "tested_by": null
+      }
+    ],
+    "gaps": [
+      {
+        "segment": "p4",
+        "missing": "Lines 341 and 344 are subshells `(cd \"$repo\" && make ...)`. A helper that takes \"a command\" as arguments cannot take a subshell, and the plan does not say how to pass these in, for example as `make -C \"$repo\" host-agent` or with `env MIX_ENV=prod make -C \"$repo\" release`.",
+        "would_cause": "The agent has to guess. If it wraps them in `sh -c`, quoting can break, or the scan may fail to see these lines as guarded.",
+        "suggested_fix": "Say that the helper runs \"$@\" after the name and log path, and that callers needing a directory use `make -C \"$repo\"` (and `env MIX_ENV=prod`) instead of a subshell `cd`.",
+        "severity": "minor",
+        "needs_director": false
+      },
+      {
+        "segment": "p6",
+        "missing": "The test sits at scripts/ci/host-e2e-run-logged-test.sh, outside `scripts/ci/host-e2e/**`, so it is not one of linux-host-e2e's test_files. The manifest `when` list must include the helper, the test and linux-host-e2e.sh, or run_tests and the changed-tests step will not pick it up when the script changes later.",
+        "would_cause": "A later edit to linux-host-e2e.sh that drops a guard could skip the scan in a coding run's test step.",
+        "suggested_fix": "The plan already lists `when` with all three. Keep that explicitly, or place the test under scripts/ci/host-e2e/.",
+        "severity": "minor",
+        "needs_director": false
+      }
+    ]
+  }
+]

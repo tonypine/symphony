@@ -2329,8 +2329,8 @@ defmodule SymphonyElixir.Conductor do
   # and its repository; it carries no issue copy. A step of Grooming (`@reads_code`) runs
   # in the ticket's workspace when it has one, which is kept, with
   # Claude's own tools too, and is not held to one model turn, so it can read the code before it
-  # answers. The reviewer's has none of Symphony's tools: the ticket's record would tell it of the
-  # rounds before.
+  # answers. The reviewer's reads the repository, its CI and its services with Symphony's tools, and not
+  # the ticket's record, which would tell it of the rounds before.
   defp harness_turn(plan, issue, run_id, prompt, agent_module) do
     settings = plan.repo_key |> Config.settings_for_repo!() |> Config.for_run(plan.run_profile)
     reads_code? = plan.junction in @reads_code

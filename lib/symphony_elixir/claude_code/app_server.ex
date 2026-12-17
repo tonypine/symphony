@@ -8,7 +8,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   alias SymphonyElixir.{AgentEnv, AgentMcp, AgentSandboxConfig, Config, McpServer, PathSafety, SSH}
   alias SymphonyElixir.{AgentPriority, AgentProcesses}
   alias SymphonyElixir.AgentProviders
-  alias SymphonyElixir.ClaudeCode.{AppLaunchHook, McpConfig}
+  alias SymphonyElixir.ClaudeCode.{AppLaunchHook, GitHubCliHook, McpConfig}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.Execution
   alias SymphonyElixir.Harnesses.{EventStream, ToolSession}
@@ -765,7 +765,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
     settings_json =
       network_access
       |> build_claude_settings(allow_read_paths, allow_write_paths, deny_write_paths, session_opts)
-      |> Map.put("hooks", AppLaunchHook.settings(settings_dir))
+      |> Map.put("hooks", Map.merge(AppLaunchHook.settings(settings_dir), GitHubCliHook.settings(settings_dir), fn _event, launch, cli -> launch ++ cli end))
       |> without_host_sandbox(sandbox)
 
     settings_path = Path.join(settings_dir, "settings.json")
@@ -783,7 +783,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
          # SKILL.md bodies are markdown, not JSON, so they bypass the JSON encoder and are written
          # verbatim alongside the encoded settings files.
          runtime_files =
-           encoded_json_files ++ AppLaunchHook.files(settings_dir) ++ SharedSkills.claude_plugin_files(plugin_dir),
+           encoded_json_files ++ AppLaunchHook.files(settings_dir) ++ GitHubCliHook.files(settings_dir) ++ SharedSkills.claude_plugin_files(plugin_dir),
          :ok <- write_runtime_files(settings_dir, runtime_files, worker_host) do
       {:ok, %{settings_path: settings_path, mcp_config_path: mcp_config_path, plugin_dir: plugin_dir}}
     end
