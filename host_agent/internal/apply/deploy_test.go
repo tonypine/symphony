@@ -471,7 +471,7 @@ func TestAProjectStartedByHandIsReadKeptJoinedAndRemovedWithoutMakingItAnew(t *t
 		t.Fatal(err)
 	}
 	name, network := h.prefix+"-hand", h.prefix+"-edge"
-	compose := `{"services":{"postgres":{"image":"` + testImage + `","init":true,"command":["sleep","600"],"environment":{"PLAIN":"never reported"},"volumes":["data:/data","/unnamed"],"secrets":["postgres_password"]}},
+	compose := `{"services":{"postgres":{"image":"` + testImage + `","init":true,"mem_limit":"64m","command":["sleep","600"],"environment":{"PLAIN":"never reported"},"volumes":["data:/data","/unnamed"],"secrets":["postgres_password"]}},
 "volumes":{"data":{}},"secrets":{"postgres_password":{"file":"./secrets/postgres_password"}}}`
 	if err := os.WriteFile(filepath.Join(folder, "compose.yml"), []byte(compose), 0o644); err != nil {
 		t.Fatal(err)
@@ -484,7 +484,7 @@ func TestAProjectStartedByHandIsReadKeptJoinedAndRemovedWithoutMakingItAnew(t *t
 		t.Fatal(err)
 	}
 	container := before[0].Containers[0]
-	if container.Service != "postgres" || container.Folder != folder || container.State != "running" || !reflect.DeepEqual(container.Secrets, []string{"postgres_password"}) ||
+	if container.Service != "postgres" || container.MemoryMB != 64 || container.Folder != folder || container.State != "running" || !reflect.DeepEqual(container.Secrets, []string{"postgres_password"}) ||
 		len(container.Volumes) != 2 || !reflect.DeepEqual(before[0].Networks, []string{name + "_default"}) || len(before[1].Containers) != 0 {
 		t.Fatalf("facts %+v", before)
 	}

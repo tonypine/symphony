@@ -1035,6 +1035,11 @@ there is nothing to skip. To install an older release than the previous
 one, quit the app and run the install script with `SYMPHONY_RELEASE_TAG` set to that release's tag (see
 [With the install script](#with-the-install-script)).
 
+**A site Symphony deployed, or took over, keeps running when you go back to a version from before deploys.** The agent
+on its host takes nothing down for that version and refuses the older agent it offers, so the host shows as
+out of date until you update Symphony again. Don't install an older agent on the host by hand: it would take the site
+and its connection to Cloudflare down.
+
 ## The Symphony window
 
 **Open Symphony** (⌘O) opens one window, **Symphony**, next to the menu bar item. It has a sidebar of views and,

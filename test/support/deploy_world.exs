@@ -61,7 +61,7 @@ defmodule SymphonyElixir.DeployWorld do
       File.rm_rf(root)
     end)
 
-    _put = Infrastructure.put_image_pull_credential("puller", @password)
+    :ok = Infrastructure.put_image_pull_credential("puller", @password)
     {:ok, account} = Infrastructure.add_domain_provider_account("dpv_cloudflare", %{name: "main", credentials: %{api_token: "cf-marker-token"}})
     {host, credential} = enrolled!("pc")
     world = %{root: root, outside: outside, host: host, credential: credential, account: account}
@@ -209,6 +209,8 @@ defmodule SymphonyElixir.DeployWorld do
     body = if raw == "", do: nil, else: Jason.decode!(raw)
     path = String.replace_prefix(conn.request_path, @api, "")
 
+    held(outside, path)
+
     {status, result} =
       Agent.get_and_update(outside, fn state ->
         state = %{state | calls: state.calls ++ [{conn.method, path}]}
@@ -216,6 +218,17 @@ defmodule SymphonyElixir.DeployWorld do
       end)
 
     conn |> Plug.Conn.put_status(status) |> Req.Test.json(%{"success" => status < 300, "result" => result})
+  end
+
+  # The function under `before` is run once, before the answer of its path.
+  defp held(outside, path) do
+    hold = Agent.get_and_update(outside, fn state -> Map.pop(state, :before, {nil, nil}) end)
+
+    case hold do
+      {^path, hold} -> hold.()
+      {nil, nil} -> :ok
+      other -> Agent.update(outside, &Map.put(&1, :before, other))
+    end
   end
 
   defp registry(%{request_path: "/token"} = conn, _authorization, _images), do: Req.Test.json(conn, %{"token" => "bearer"})
@@ -258,7 +271,9 @@ defmodule SymphonyElixir.DeployWorld do
   end
 
   defp cloudflare(state, "GET", ["accounts", "a1", "cfd_tunnel", id, "token"], _query, _body), do: {{200, "token-of-" <> id}, state}
-  defp cloudflare(state, "GET", ["accounts", "a1", "cfd_tunnel", id, "configurations"], _query, _body), do: {{200, %{"config" => %{"ingress" => state.ingress[id]}}}, state}
+
+  defp cloudflare(state, "GET", ["accounts", "a1", "cfd_tunnel", id, "configurations"], _query, _body),
+    do: {{200, %{"config" => Map.put(state[:settings] || %{}, "ingress", state.ingress[id])}}, state}
 
   defp cloudflare(state, "PUT", ["accounts", "a1", "cfd_tunnel", id, "configurations"], _query, body),
     do: {{200, %{}}, %{state | ingress: Map.put(state.ingress, id, body["config"]["ingress"])}}

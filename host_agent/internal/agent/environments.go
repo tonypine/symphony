@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -78,18 +79,25 @@ func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool)
 	return errors.Join(err, a.deployer.Converge(ctx, m.Deploys, changed, err))
 }
 
-// leftAlone is why an update is declined, nil when it may come: a Symphony from before deploys serves an agent
-// from before them too, which would take down every project its manifest does not name, a live site's among them.
-func (a *Agent) leftAlone(ctx context.Context) error {
-	if a.EnvironmentsOff || a.deployer == nil || len(a.deployer.Reported()) == 0 {
+// spares is why an update is declined, nil when it may come: a Symphony from before deploys serves an agent from
+// before them too, which takes down every project its manifest does not name, a live site and its connector first.
+func (a *Agent) spares(ctx context.Context) error {
+	if a.EnvironmentsOff {
 		return nil
 	}
-	m, err := a.client.Manifest(ctx)
-	if err != nil {
-		return fmt.Errorf("a site runs here, and what Symphony knows of it could not be read: %w", err)
+	present, err := a.applier.Projects()
+	if err != nil || len(present) == 0 {
+		return err
 	}
-	if m.Deploys == nil {
-		return errors.New("a site runs here, and this Symphony is from before deploys: the agent it serves would take the site down")
+	m, err := a.client.Manifest(ctx)
+	if err != nil || m.Deploys != nil {
+		return err
+	}
+	for _, project := range m.Projects {
+		present = slices.DeleteFunc(present, func(name string) bool { return name == project.Name })
+	}
+	if len(present) > 0 {
+		return fmt.Errorf("this Symphony is from before deploys, and the agent it serves would take down %s", strings.Join(present, ", "))
 	}
 	return nil
 }

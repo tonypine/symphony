@@ -33,7 +33,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert DeployWorld.advance(deploy) == :wait
     assert_receive {CommandStream, :command, %{type: "environments.changed"}}
     assert DeployWorld.host(world).tunnel == %{"id" => "tun1", "account_id" => "a1", "domain_provider_account_id" => world.account.id}
-    assert DeployWorld.outside(world).tunnels == %{"tun1" => "symphony-host-pc"}
+    assert DeployWorld.outside(world).tunnels == %{"tun1" => "symphony-host-#{world.host.id}"}
 
     given = manifest(world)
     assert Enum.map(given.projects, & &1["name"]) == ["shop-production", "symphony_edge"]
@@ -41,6 +41,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert given.reserved_memory_mb > 0
     assert [%{"id" => id, "data" => "shop-production", "images" => [_api, _site], "migration" => "migrate-" <> _, "project" => %{"name" => "shop-production-" <> _}}] = given.deploys
     assert id == deploy.id
+    assert hd(given.deploys)["state"] == "running"
     assert Infrastructure.agent_secret(world.host.id, "@symphony/tunnel:#{world.host.id}") == {:ok, "token-of-tun1"}
     {:ok, password} = Infrastructure.agent_secret(world.host.id, "shop/production/POSTGRES_PASSWORD")
     assert Infrastructure.agent_secret(world.host.id, "shop/production/DATABASE_URL") == {:ok, "postgres://app:#{password}@postgres:5432/app"}
@@ -61,6 +62,11 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert DeployWorld.advance(deploy) == :wait
     assert DeployWorld.records(world) == %{@hostname => "tun1.cfargotunnel.com"}
     assert services(world) == [upstream(deploy)]
+    # The address may reach it from here on: the host is never to take it down.
+    assert [%{"state" => "started"}] = manifest(world).deploys
+    # The tunnel knew the address before any name pointed at it.
+    written = for {method, path} when method != "GET" <- DeployWorld.outside(world).calls, do: {method, path |> String.split("/") |> List.last()}
+    assert Enum.take(written, -2) == [{"PUT", "configurations"}, {"POST", "dns_records"}]
 
     # Three answers in a row, and one that fails starts the count again.
     assert DeployWorld.advance(deploy) == :wait
@@ -165,12 +171,21 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     # Cloudflare does not take the way back at once: the new version stays up until it does.
     DeployWorld.refuse(world, "PUT", "/accounts/a1/cfd_tunnel/tun1/configurations", 500)
     assert DeployWorld.advance(second, later(601)) == :wait
-    assert %{state: "running", stage: "undo"} = DeployWorld.deploy(second.id)
-    assert length(manifest(world).deploys) == 2
+    assert %{state: "failed", stage: "undo", trouble: "The address is not back yet: " <> refused} = DeployWorld.deploy(second.id)
+    assert refused =~ "500"
+    assert DeployWorld.advance(second, later(605)) == :wait
+    assert %{status: "failed", cause: cause} = DeployWorld.environment(world)
+    assert cause == "shop.tp.dev.br does not answer the new version: it answered 502. The address is not back yet: " <> refused
+    assert [%{payload: %{cause: "The address is not back yet: " <> _, deploy_state: "failed"}}] = events("deploy_trouble")
+    assert [%{id: id}] = Deploys.unfinished()
+    assert id == second.id
+    assert [%{"state" => "started"}, %{"state" => "started"}] = manifest(world).deploys
     DeployWorld.refuse(world, "PUT", "/accounts/a1/cfd_tunnel/tun1/configurations", nil)
     assert DeployWorld.advance(second, later(610)) == :ended
 
-    assert %{state: "failed", cause: "shop.tp.dev.br does not answer the new version: it answered 502."} = DeployWorld.deploy(second.id)
+    assert %{state: "failed", stage: nil, trouble: nil, cause: "shop.tp.dev.br does not answer the new version: it answered 502." = cause} = DeployWorld.deploy(second.id)
+    assert %{status: "failed", cause: ^cause} = DeployWorld.environment(world)
+    assert Enum.map(manifest(world).deploys, & &1["id"]) == [first.id]
     assert services(world) == [upstream(first)]
     assert DeployWorld.records(world) == %{@hostname => "tun1.cfargotunnel.com"}
     assert states(second) |> List.last() == {"Switch the address", "failed"}
@@ -249,14 +264,101 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
 
     DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", 500)
     for _answer <- 1..3, do: assert(DeployWorld.advance(second) == :wait)
-    assert %{state: "live", cleanup: [_old]} = DeployWorld.deploy(second.id)
+    assert %{state: "live", cleanup: [_old], trouble: "The old address is not removed yet: " <> refused = trouble} = DeployWorld.deploy(second.id)
+    assert refused =~ "500"
+    assert %{status: "live", cause: ^trouble} = DeployWorld.environment(world)
+    assert [%{payload: %{cause: ^trouble}}] = events("deploy_trouble")
     assert [%{id: id}] = Deploys.unfinished()
     assert id == second.id
     DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", nil)
     assert DeployWorld.advance(second) == :ended
     assert Map.keys(DeployWorld.records(world)) == ["new.tp.dev.br"]
     assert services(world) == [upstream(second)]
+    assert %{status: "live", cause: nil} = DeployWorld.environment(world)
     assert DeployWorld.advance(second) == :ended
+  end
+
+  test "an address that can't be put back keeps no other deploy waiting, and is not taken from the next one", world do
+    first = DeployWorld.start!(world)
+    assert DeployWorld.advance(first) == :wait
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(first, "started")]})
+    DeployWorld.change(world, &%{&1 | down: true})
+    assert DeployWorld.advance(first) == :wait
+    DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", 500)
+    assert DeployWorld.advance(first, later(601)) == :wait
+    assert %{state: "failed", stage: "undo"} = DeployWorld.deploy(first.id)
+
+    DeployWorld.change(world, &%{&1 | down: false})
+    DeployWorld.commit!(world.upstream, "Works")
+    second = DeployWorld.start!(world)
+    assert DeployWorld.advance(second) == :wait
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(second, "started")]})
+    assert DeployWorld.advance(second) == :wait
+    DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", nil)
+    assert DeployWorld.advance(first) == :ended
+    assert DeployWorld.records(world) == %{@hostname => "tun1.cfargotunnel.com"}
+    assert services(world) == [upstream(second)]
+    assert %{status: "applying"} = DeployWorld.environment(world)
+    for _answer <- 1..3, do: DeployWorld.advance(second)
+    assert %{state: "live"} = DeployWorld.deploy(second.id)
+  end
+
+  test "the way back with the domain account's credential gone is said and tried again", world do
+    deploy = DeployWorld.start!(world)
+    assert DeployWorld.advance(deploy) == :wait
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "started")]})
+    Vault.delete(world.account.credential_secret_id)
+    assert DeployWorld.advance(deploy) == :wait
+    assert %{state: "failed", stage: "undo", cause: cause, trouble: "The address is not back yet: " <> cause} = DeployWorld.deploy(deploy.id)
+  end
+
+  test "what a failed step printed is kept when the runner reads the host's report before the deploy is brought to it", world do
+    deploy = DeployWorld.start!(world)
+    assert DeployWorld.advance(deploy) == :wait
+    steps = [%{"name" => "pull", "state" => "done", "seconds" => 1}, %{"name" => "data", "state" => "failed", "seconds" => 2}]
+    said = %{"id" => deploy.id, "state" => "failed", "steps" => steps, "error" => "the data is not healthy", "output" => "disk full"}
+
+    {:ok, _host, []} =
+      Store.write(fn -> with({:ok, host} <- Store.update(Infrastructure.Host, world.host.id, %{last_report: %{"deploys" => [said]}}, later(0)), do: {:ok, host, []}) end)
+
+    assert DeployWorld.advance(deploy) == :ended
+    assert %{state: "failed", cause: "the data is not healthy", output: "disk full"} = DeployWorld.deploy(deploy.id)
+    assert {"Check the data", "failed"} in states(deploy)
+  end
+
+  test "a failure the host gives no reason for says so", world do
+    deploy = DeployWorld.start!(world)
+    assert DeployWorld.advance(deploy) == :wait
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "failed")]})
+    assert DeployWorld.advance(deploy) == :ended
+    assert %{cause: "pc gave no reason."} = DeployWorld.deploy(deploy.id)
+  end
+
+  test "two hosts of one name have a tunnel each, and one Symphony did not make is not taken", world do
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    twin = DeployWorld.host!("pc")
+    domain = %{"name" => "twin.tp.dev.br", "domain_provider_account_id" => world.account.id}
+    {:ok, revision} = Infrastructure.save_environment("shop", "twin", %{DeployWorld.settings(world) | host_id: twin.id, domain: domain})
+    name = "symphony-host-#{twin.id}"
+    DeployWorld.change(world, &put_in(&1, [:tunnels, "tunx"], name))
+
+    refused = DeployWorld.start!(%{world | environment_id: revision.environment_id})
+    assert DeployWorld.advance(refused) == :ended
+    assert DeployWorld.deploy(refused.id).cause == "Cloudflare has a tunnel named #{name} that Symphony has no record of making: delete it or rename it."
+
+    # Made, its answer lost: it is the host's own at the next deploy.
+    DeployWorld.change(world, &%{&1 | tunnels: Map.delete(&1.tunnels, "tunx")})
+    DeployWorld.refuse(world, "POST", "/accounts/a1/cfd_tunnel", 502)
+    cut = DeployWorld.start!(%{world | environment_id: revision.environment_id})
+    assert DeployWorld.advance(cut) == :ended
+    assert %{deploys: [], networks: []} = elem(Infrastructure.manifest_for_host(twin.id), 1)
+    DeployWorld.refuse(world, "POST", "/accounts/a1/cfd_tunnel", nil)
+    DeployWorld.change(world, &put_in(&1, [:tunnels, "tuny"], name))
+    again = DeployWorld.start!(%{world | environment_id: revision.environment_id})
+    assert DeployWorld.advance(again) == :wait
+    assert DeployWorld.host(%{host: twin}).tunnel["id"] == "tuny"
+    assert DeployWorld.host(world).tunnel["id"] == "tun1"
+    DeployWorld.refuse(world, "GET", "/accounts/a1/cfd_tunnel", nil)
   end
 
   test "pressed twice it is one deploy; another commit on the same host waits for it to end", world do

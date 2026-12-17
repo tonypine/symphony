@@ -19,7 +19,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
            enrolled_at agent_credential_id agent_version last_reported_at last_report kind machine_id recovery vm_settings vm_settings_change
            created_at updated_at)a
   @environment ~w(id repository_id name host_id current_revision_id applied_revision_id status steps cause created_at updated_at)a
-  @deploy ~w(id environment_id revision_id host_id from_host_id kind commit started_by state cause output migration_output created_at finished_at)a
+  @deploy ~w(id environment_id revision_id host_id from_host_id kind commit started_by state cause output migration_output trouble created_at finished_at)a
   @revision ~w(id environment_id number saved_by services domain rollout created_at)a
 
   @typedoc "A record's JSON: string keys."

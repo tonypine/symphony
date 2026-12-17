@@ -160,6 +160,9 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
        state: "failed",
        cause: "the migration ended with status 1"
      }, [], %{title: "Deploy failed", detail: "mayor-profile production at 8c1f2ab · the migration ended with status 1"}},
+    {"infrastructure.deploy_trouble",
+     %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", deploy_state: "live", cause: "Cloudflare answered 500."}, [],
+     %{title: "Deploy needs a look", detail: "mayor-profile production · Cloudflare answered 500."}},
     {"infrastructure.environment_adopted", %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", project: "by-hand"}, [],
      %{title: "Site taken over", detail: "mayor-profile production · by-hand"}},
     {"infrastructure.host_manifest_rendered", %{host_manifest_id: "hmf_1", host_id: "hst_1", environment_revision_ids: ["enr_1", "enr_2"]}, [],
@@ -834,6 +837,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
        %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", commit: "8c1f2ab9d3e4f5a6b7c8", state: "running"}},
       {"infrastructure.deploy_finished",
        %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", commit: "8c1f2ab9d3e4f5a6b7c8", state: "live"}},
+      {"infrastructure.deploy_trouble",
+       %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", deploy_state: "live", cause: "Cloudflare answered 500."}},
       {"infrastructure.environment_adopted", %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", project: "by-hand"}},
       {"infrastructure.host_manifest_rendered", %{host_manifest_id: "hmf_1", host_id: "hst_1", environment_revision_ids: []}},
       {"infrastructure.host_reported", %{host_report_id: "hrp_1", host_id: "hst_1", status: "failed"}},

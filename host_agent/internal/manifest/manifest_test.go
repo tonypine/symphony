@@ -54,7 +54,7 @@ func TestTheContractManifestOfADeployDecodes(t *testing.T) {
 		t.Fatalf("adopted = %#v", m.Adopted)
 	}
 	d := m.Deploys[0]
-	if d.ID != "dep_contract" || d.Data != m.Projects[0].Name || d.Migration != "migrate-contract00" || len(d.Images) != 2 {
+	if d.ID != "dep_contract" || d.State != DeployRunning || d.Data != m.Projects[0].Name || d.Migration != "migrate-contract00" || len(d.Images) != 2 {
 		t.Fatalf("deploy = %+v", d)
 	}
 	for _, text := range []string{d.Migration, d.Project.Services[0], "shop-production_default", "DATABASE_URL_FILE"} {

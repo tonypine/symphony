@@ -4,6 +4,7 @@
     {
       "data": "shop-production",
       "id": "dep_contract",
+      "state": "running",
       "images": [
         "ghcr.io/acme/shop-api@sha256:0000000000000000000000000000000000000000000000000000000000000000",
         "ghcr.io/acme/shop-site@sha256:0000000000000000000000000000000000000000000000000000000000000000"

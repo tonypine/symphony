@@ -41,7 +41,8 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     with {:ok, platform} <- host_platform(subject.host),
          {:ok, clone, sha, title} <- commit(subject.environment.repository_id, commit),
          {:ok, deploy} <- deploy_block(clone, sha, subject.environment.repository_id),
-         {:ok, services, data} <- services(deploy, subject.revision) do
+         {:ok, services, data} <- services(deploy, subject.revision),
+         :ok <- taken_over(subject.environment, data) do
       {images, image_problems} = images(deploy, services, sha, platform)
       {address, address_problems} = address(subject, deploy, services)
       version = %{id: id, commit: sha, title: title, deploy: deploy}
@@ -134,6 +135,16 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
       {[], _problems} -> refuse(["No app service is on."])
       {app, []} -> {:ok, app, data}
       {_app, problems} -> refuse(problems)
+    end
+  end
+
+  # The data a person started is that of its adoption: nothing starts another service beside it.
+  defp taken_over(environment, data) do
+    with %{"project" => project, "services" => there} <- Map.get(environment, :adopted_data),
+         [_one | _more] = absent <- data -- there do
+      refuse(for name <- absent, do: "#{name} is on, and #{project}, the data that was taken over, has none: turn it off.")
+    else
+      _runs_it -> :ok
     end
   end
 

@@ -179,8 +179,9 @@ deploys() {
   log "stage: the adoption"
   digest="$(printf '%s' "$reading" | jq -r .adoption.digest)"
   adopted="$(shop_call POST adoption -d "{\"project\":\"shop-by-hand\",\"confirmed\":\"$digest\",\"by\":\"e2e\"}")"
-  printf '%s' "$adopted" | jq -e '.deploy | .kind == "adopted" and .state == "live"' >/dev/null || shop_failed "the adoption: $adopted"
-  shop_stage "taken over: healthy, with Symphony's connector" '.status == "live" and .health.site == "healthy" and .health.postgres == "healthy"'
+  printf '%s' "$adopted" | jq -e '.deploy | .kind == "adopted" and .state == "running"' >/dev/null || shop_failed "the adoption: $adopted"
+  shop_stage "taken over: healthy, with Symphony's connector" \
+    '.status == "live" and .live.kind == "adopted" and .health.site == "healthy" and .health.postgres == "healthy"' '.status == "failed"'
   for _ in $(seq 60); do [ -n "$(sudo docker ps -q --filter label=com.docker.compose.project=symphony_edge)" ] && break; sleep 1; done
   [ -n "$(sudo docker ps -q --filter label=com.docker.compose.project=symphony_edge)" ] || shop_failed "Symphony's connector does not run"
   shop_says "site by-hand, api by-hand: $notes"

@@ -46,13 +46,14 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
       deploys: Enum.map(up, &deploy/1),
       adopted: adopted,
       networks: if(up != [] or adopted != [] or edge != [], do: [Compose.edge_network()], else: []),
-      reserved_memory_mb: (projects ++ apps) |> Enum.map(&(&1["memory_mb"] || 0)) |> Enum.sum()
+      reserved_memory_mb: (projects ++ apps ++ adopted) |> Enum.map(&(&1["memory_mb"] || 0)) |> Enum.sum()
     }
   end
 
-  @doc "Whether `host` has a tunnel its environments are reached through."
+  @doc "The tunnel the environments of `host` are reached through, nil before it has one."
   @spec tunnel(map()) :: map() | nil
-  def tunnel(host), do: Map.get(host, :tunnel)
+  def tunnel(%{tunnel: %{"id" => _id} = tunnel}), do: tunnel
+  def tunnel(_none_or_being_made), do: nil
 
   @doc "The application secret that holds the token of the host's tunnel."
   @spec tunnel_secret(String.t()) :: String.t()
@@ -61,13 +62,21 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
   # A deploy whose tunnel is not there yet starts nothing on the host.
   defp up?(%{state: "live"}), do: true
   defp up?(%{state: "running", stage: stage}), do: stage != "tunnel"
+  # It failed past the address, which may still reach it.
+  defp up?(%{state: "failed", stage: "undo"}), do: true
   defp up?(_ended), do: false
 
   # The last deploy of each environment: the one whose data project holds.
   defp newest(deploys), do: deploys |> Enum.group_by(& &1.environment_id) |> Enum.map(fn {_id, own} -> List.last(own) end)
 
-  defp deploy(%{id: id, plan: %{"app" => app, "images" => images}}) do
-    %{"id" => id, "project" => manifest_project(app["project"]), "images" => images |> Enum.map(& &1["digest"]) |> Enum.uniq()}
+  # Only one its host is still to start is `running` there: the address may reach any other.
+  defp deploy(%{id: id, state: state, stage: stage, plan: %{"app" => app, "images" => images}}) do
+    %{
+      "id" => id,
+      "state" => if(state == "running" and stage == "host", do: "running", else: "started"),
+      "project" => manifest_project(app["project"]),
+      "images" => images |> Enum.map(& &1["digest"]) |> Enum.uniq()
+    }
     |> Map.merge(Map.take(app, ["data", "migration"]) |> Map.reject(fn {_key, value} -> value == nil end))
   end
 

@@ -8,13 +8,17 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
 
   `read/2` says what would be taken over and what would change, and changes nothing: not the host, not Cloudflare,
   not Symphony's store. Its `digest` is of all it found. `adopt/3` needs that digest, reads again and refuses when
-  anything is different. Then:
+  anything is different. It then only claims the environment and its host, in one write that looks once more at what
+  Symphony itself holds, as a deploy of the kind `adopted` that runs: of several at once, one does it. The deploys'
+  runner carries it out (`carry_out/1`), each step safe to do again, so one cut short goes on from its row; a
+  refusal ends it as failed, with nothing that serves changed, and it can be asked for again. Once it is done:
 
   - the data's containers, volumes and files stay as they are, kept up by the host's agent;
-  - its passwords are copied from the host's files to Symphony's secret store, and its tunnel's token;
+  - its passwords are copied from the host's files to Symphony's secret store, and its tunnel's token. A host that
+    has a tunnel of its own already keeps that one, and the first deploy moves the address to it;
   - Symphony's connector runs beside the person's, both able to reach the app;
   - the DNS record is marked as Symphony's, its content unchanged;
-  - the app is a deploy of the kind `adopted`, live, which the first real deploy replaces. Only then are its
+  - the app is that deploy, live, which the first real deploy replaces. Only then are its
     containers and networks removed, never a volume or a file.
   """
 
@@ -25,6 +29,7 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
     Compose,
     Deploy,
     DeployPlan,
+    DeployRunner,
     Deploys,
     Entity,
     Environment,
@@ -39,6 +44,8 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
   alias SymphonyElixir.TicketEvents
 
   @connector_image "cloudflare/cloudflared"
+  # What a data service's password file must open: `Compose` writes the addresses for this user and database.
+  @opens %{"postgres" => "the user app and the database app", "redis" => "the default user"}
 
   @typedoc """
   What was read: `adopts`, `changes` and `stays` are a person's lines, `blocked` why it can't be done (empty when
@@ -56,41 +63,63 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
   @spec read(String.t(), String.t()) :: {:ok, reading()} | {:error, term()}
   def read(environment_id, app_project) when is_binary(environment_id) and is_binary(app_project) do
     with {:ok, subject} <- subject(environment_id),
-         {:ok, found} <- look(subject, app_project),
-         do: {:ok, reading(subject, found)}
-  end
-
-  @doc "Adopts what `read/2` read, when `confirmed` is its digest and nothing changed since. `by` is who asked."
-  @spec adopt(String.t(), String.t(), %{confirmed: String.t(), by: String.t() | nil}) :: {:ok, Deploys.deploy()} | {:error, term()}
-  def adopt(environment_id, app_project, %{confirmed: confirmed, by: by}) do
-    with {:ok, subject} <- subject(environment_id),
-         {:ok, found} <- look(subject, app_project),
-         %{blocked: [], digest: ^confirmed} <- reading(subject, found) do
-      take_over(subject, found, by)
+         {:ok, found} <- look(subject, app_project) do
+      {:ok, reading(subject, found)}
     else
-      %{blocked: [_ | _] = sentences} -> {:error, {:cannot_adopt, sentences}}
-      %{blocked: []} -> {:error, {:cannot_adopt, ["What is there changed since it was read: read it again."]}}
+      {:error, {:going, _deploy}} -> refuse("The environment is being taken over already.")
       {:error, reason} -> {:error, reason}
     end
   end
 
-  defp subject(environment_id) do
-    Store.read(fn ->
-      with %{} = environment <- Store.get(Environment, environment_id) || {:error, {:not_found, environment_id}},
-           %{} = revision <- (environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id)) || refuse("Save the environment first."),
-           %{} = host <- Store.get(Host, environment.host_id) || refuse("The environment's host is gone: choose another."),
-           [] <- Enum.reject(Deploys.of_environment(environment_id), &(&1.state == "failed")) do
-        {:ok, %{environment: environment, revision: revision, host: host, data_project: Compose.project_name(environment.repository_id, environment.name)}}
-      else
-        {:error, reason} -> {:error, reason}
-        _deployed -> refuse("The environment is deployed already.")
-      end
-    end)
+  @doc """
+  Has what `read/2` read adopted, when `confirmed` is its digest and nothing changed since, and answers the deploy
+  that does it; the same asked again answers it too. `by` is who asked.
+  """
+  @spec adopt(String.t(), String.t(), %{confirmed: String.t(), by: String.t() | nil}) :: {:ok, Deploys.deploy()} | {:error, term()}
+  def adopt(environment_id, app_project, %{confirmed: confirmed, by: by}) do
+    with {:ok, subject} <- subject(environment_id),
+         {:ok, found} <- look(subject, app_project),
+         %{blocked: [], digest: ^confirmed} <- reading(subject, found),
+         {:ok, deploy, _events} <- Store.write(fn -> claim(subject, found, confirmed, by) end) do
+      :ok = DeployRunner.wake()
+      {:ok, deploy}
+    else
+      %{blocked: [_ | _] = sentences} -> {:error, {:cannot_adopt, sentences}}
+      %{blocked: []} -> changed_since()
+      {:error, {:going, %{plan: %{"adopts" => %{"digest" => ^confirmed}}} = deploy}} -> {:ok, deploy}
+      {:error, {:going, _another}} -> refuse("The environment is being taken over already.")
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp changed_since, do: refuse("What is there changed since it was read: read it again.")
+
+  defp subject(environment_id), do: Store.read(fn -> stored_subject(environment_id) end)
+
+  defp stored_subject(environment_id) do
+    with %{} = environment <- Store.get(Environment, environment_id) || {:error, {:not_found, environment_id}},
+         %{} = revision <- (environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id)) || refuse("Save the environment first."),
+         %{} = host <- Store.get(Host, environment.host_id) || refuse("The environment's host is gone: choose another."),
+         [] <- Enum.reject(Deploys.of_environment(environment_id), &(&1.state == "failed")),
+         nil <- Enum.find(Store.where(Deploy, :host_id, host.id), &(&1.state == "running")) do
+      data_project = Compose.project_name(environment.repository_id, environment.name)
+      names = Enum.map(Compose.rendered_services(), &password_name(environment, &1))
+      held = Enum.filter(names, &Infrastructure.application_secret?/1)
+      {:ok, %{environment: environment, revision: revision, host: host, data_project: data_project, held: held}}
+    else
+      {:error, reason} -> {:error, reason}
+      [%{kind: "adopted", state: "running"} = going | _others] -> {:error, {:going, going}}
+      [_deployed | _others] -> refuse("The environment is deployed already.")
+      %{state: "running"} -> refuse("Another deploy is running on this host: wait for it to end.")
+    end
   end
 
   defp refuse(sentence), do: {:error, {:cannot_adopt, [sentence]}}
 
   # Looking: the host first, then Cloudflare, each only read.
+
+  defp look(%{data_project: project}, project),
+    do: refuse("#{project} holds the site's data: taking over its app there would remove the database. The app must be in a project of its own.")
 
   defp look(subject, app_project) do
     with :ok <- carries_deploys(subject.host),
@@ -131,7 +160,7 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
          {:ok, zone} <- Cloudflare.zone_of(input, hostname),
          {:ok, records} <- Cloudflare.records(input, zone.zone_id, hostname),
          {:ok, record, tunnel_id} <- tunnel_record(records, hostname),
-         {:ok, ingress} <- Cloudflare.ingress(input, zone.account_id, tunnel_id) do
+         {:ok, configuration} <- Cloudflare.configuration(input, zone.account_id, tunnel_id) do
       {:ok,
        %{
          hostname: hostname,
@@ -140,7 +169,8 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
          domain_provider_account_id: domain["domain_provider_account_id"],
          record: Map.take(record, ["id", "name", "type", "content", "proxied", "ttl", "comment"]),
          tunnel_id: tunnel_id,
-         ingress: ingress
+         ingress: configuration["ingress"] || [],
+         settings: configuration |> Map.delete("ingress") |> Map.reject(fn {_name, value} -> value in [nil, %{}, %{"enabled" => false}] end)
        }}
     else
       {:refused, sentence} -> refuse(sentence)
@@ -162,7 +192,6 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
 
   defp reading(subject, %{facts: facts, address: address, app_project: app_project} = found) do
     blocked = blocked(subject, found)
-    upstream = upstream(address)
     volumes = facts.data["volumes"]
 
     %{
@@ -171,22 +200,54 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
           Enum.map(volumes, &"volume #{&1}") ++
           for(container <- running(facts.app), do: "#{container["service"]} in #{app_project} (#{short(container["image"])}, #{state(container)})") ++
           ["tunnel #{address.tunnel_id}", "DNS record #{address.hostname}, to that tunnel"],
-      changes: [
-        "#{Enum.map_join(data_services(subject), " and ", &password_name(subject.environment, &1))} are copied from the host's files to Symphony's secrets.",
-        "#{Enum.join(joining(facts.app, upstream), " and ")} of #{app_project} join the network #{Compose.edge_network()}, and Symphony's own connector starts beside them.",
-        "The comment of the DNS record #{address.hostname} becomes \"#{DeployPlan.record_comment(subject.environment)}\". It points where it did.",
-        "Once the first deploy is live, the containers and networks of #{app_project} are removed."
-      ],
+      changes: changes(subject, found),
       stays: ["No container of #{facts.data["name"]} is restarted or made again.", "Every volume, and every file in #{folders(facts)}."],
       blocked: blocked,
       digest: digest(subject, found)
     }
   end
 
+  defp changes(%{environment: environment, host: host} = subject, %{facts: facts, address: address, app_project: app_project}) do
+    names = for service <- data_services(subject), do: password_name(environment, service)
+    moved = moved_to(host, address)
+    edge = Compose.edge_network()
+
+    [
+      "#{Enum.join(names, " and ")} are copied from the host's files to Symphony's secrets.",
+      for(name <- names, name in subject.held, do: "The #{name} Symphony already holds is replaced by the host's."),
+      if(moved, do: [], else: "The token of the tunnel #{address.tunnel_id} is copied from Cloudflare to Symphony's secrets."),
+      "#{Enum.join(joining(facts.app, upstream(address)), " and ")} of #{app_project} join the network #{edge}, and Symphony's own connector starts beside them.",
+      "The comment of the DNS record #{address.hostname} becomes \"#{DeployPlan.record_comment(environment)}\". It points where it did.",
+      "#{memory_mb(subject, facts.data) + memory_mb(subject, facts.app)} MB of #{host.name}'s memory are kept for it, so fewer tickets run there at once.",
+      if(moved, do: "At the first deploy, #{address.hostname} moves to #{moved}, the tunnel #{host.name} has. #{address.tunnel_id} stays at Cloudflare with nothing connected to it.", else: []),
+      "At the first deploy, the rules of the tunnel #{moved || address.tunnel_id} are rewritten: #{address.hostname} to the new version, and no answer for a name Symphony did not deploy.",
+      "Once the first deploy is live, the containers and networks of #{app_project} are removed."
+    ]
+    |> List.flatten()
+  end
+
+  # The tunnel the host has already, when it is another than the site's.
+  defp moved_to(host, %{tunnel_id: tunnel_id}) do
+    case HostProjects.tunnel(host) do
+      %{"id" => id} when id != tunnel_id -> id
+      _none_or_this -> nil
+    end
+  end
+
+  # What the project's containers may use: their limits, and for a data service without one what Symphony gives it.
+  defp memory_mb(%{environment: environment}, project) do
+    Enum.sum_by(running(project), fn container ->
+      case container["memory_mb"] do
+        limit when is_integer(limit) and limit > 0 -> limit
+        _none -> (Compose.project(environment.repository_id, environment.name, %{container["service"] => %{}}) || %{memory_mb: 0}).memory_mb
+      end
+    end)
+  end
+
   # A container's state is part of it, its start is not: a restart in between changes nothing taken over.
   defp digest(subject, %{facts: facts, address: address, app_project: app_project}) do
     projects = for project <- [facts.data, facts.app], do: Map.update!(project, "containers", &Enum.map(&1, fn container -> Map.drop(container, ["started_at", "health"]) end))
-    seen = {subject.environment.id, subject.revision.id, subject.host.id, app_project, projects, address}
+    seen = {subject.environment.id, subject.revision.id, subject.host.id, HostProjects.tunnel(subject.host), subject.held, app_project, projects, address}
     :sha256 |> :crypto.hash(:erlang.term_to_binary(seen, [:deterministic])) |> Base.encode16(case: :lower)
   end
 
@@ -194,26 +255,63 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
     upstream = upstream(address)
     wanted = data_services(subject)
     data = facts.data["containers"]
-    connectors = Enum.filter(running(facts.app), &String.starts_with?(&1["image"], @connector_image))
+    app = facts.app["containers"]
+    other_data = services(Enum.filter(app, &data_container?/1))
 
-    [
+    sentences([
       {data == [], "There is no project #{facts.data["name"]} on #{host.name}."},
       {running(facts.app) == [], "Nothing of the project #{app_project} runs on #{host.name}."},
+      {other_data != [], "#{app_project} holds data too (#{Enum.join(other_data, ", ")}), which would be removed with it."},
       {wanted == [], "The environment has no data service on."},
       {one_folder(data) == nil and data != [], "The containers of #{facts.data["name"]} were not started from one folder."},
-      {one_folder(facts.app["containers"]) == nil and facts.app["containers"] != [], "The containers of #{app_project} were not started from one folder."},
-      {upstream == nil, "The tunnel has no rule that sends #{address.hostname} to a service over HTTP."},
+      {one_folder(app) == nil and app != [], "The containers of #{app_project} were not started from one folder."},
       {upstream != nil and upstream.service not in services(running(facts.app)), "The tunnel sends #{address.hostname} to #{upstream && upstream.service}, which #{app_project} does not run."},
-      {connectors == [], "#{app_project} runs no connector of the tunnel."},
-      {other_hostnames(address) != [], "The tunnel also serves #{Enum.join(other_hostnames(address), ", ")}, which Symphony would cut off."},
-      {match?(%{"id" => id} when id != address.tunnel_id, HostProjects.tunnel(host)), "#{host.name} has another tunnel already."}
-      | for service <- wanted do
-          {not Enum.any?(data, &(&1["service"] == service and &1["state"] == "running" and secret_file(service) in &1["secrets"])),
-           "#{service} does not run in #{facts.data["name"]} with its password in the file /run/secrets/#{secret_file(service)}."}
-        end
-    ]
-    |> Enum.flat_map(fn {blocks?, sentence} -> if blocks?, do: [sentence], else: [] end)
+      {connectors(facts.app) == [], "#{app_project} runs no connector of the tunnel."}
+    ]) ++ tunnel_blocks(host, address, upstream) ++ Enum.flat_map(wanted, &data_blocks(subject, &1, data))
   end
+
+  # The first deploy writes the tunnel's rules: one that is more than a service for the address would be lost.
+  defp tunnel_blocks(host, address, upstream) do
+    tunnel = HostProjects.tunnel(host)
+
+    sentences([
+      {upstream == nil, "The tunnel has no rule that sends #{address.hostname} to a service over HTTP."},
+      {other_hostnames(address) != [], "The tunnel also serves #{Enum.join(other_hostnames(address), ", ")}, which Symphony would cut off."},
+      {upstream != nil and other_hostnames(address) == [] and not plain?(address),
+       "The tunnel has rules or settings Symphony would not keep: it must have one rule for #{address.hostname}, with a service only, and the one for everything else."},
+      {tunnel != nil and tunnel["account_id"] != address.account_id, "#{host.name} has a tunnel in another Cloudflare account."}
+    ])
+  end
+
+  defp plain?(%{ingress: rules, settings: settings}) do
+    bare = for rule <- rules, do: rule |> Map.reject(fn {_name, value} -> value in [nil, "", %{}] end) |> Map.keys() |> Enum.sort()
+    settings == %{} and bare == [["hostname", "service"], ["service"]] and match?("http_status:" <> _status, List.last(rules)["service"])
+  end
+
+  # What a deploy will need of the data, so that it is found here and not by the first one.
+  defp data_blocks(%{data_project: project}, service, containers) do
+    case Enum.find(containers, &(&1["service"] == service and &1["state"] == "running" and secret_file(service) in &1["secrets"])) do
+      nil ->
+        ["#{service} does not run in #{project} with its password in the file /run/secrets/#{secret_file(service)}."]
+
+      container ->
+        sentences([
+          {container["health"] != "healthy", "#{service} in #{project} is not healthy by a health check of its own, which every deploy waits for."},
+          {"#{project}_default" not in (container["networks"] || []), "#{service} is not on the network #{project}_default, where a deploy reaches it."},
+          {container["check"] != "ok", "#{service} does not open with its password for #{@opens[service]}, as a deploy connects: #{container["check"] || "the host did not say"}."}
+        ])
+    end
+  end
+
+  defp sentences(blocks), do: for({true, sentence} <- blocks, do: sentence)
+
+  # By its name or by what it runs: a database in the app's project would go with it.
+  defp data_container?(%{"service" => service, "image" => image}) do
+    name = image |> String.split("@") |> hd() |> String.split("/") |> List.last() |> String.split(":") |> hd()
+    service in Compose.rendered_services() or name in Compose.rendered_services()
+  end
+
+  defp connectors(project), do: services(Enum.filter(running(project), &String.starts_with?(&1["image"], @connector_image)))
 
   # `http://site:3000`, the rule of the address: the service of the app's project it reaches, and where.
   defp upstream(address) do
@@ -256,29 +354,64 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
   defp secret_file(service), do: "#{service}_password"
   defp password_name(environment, service), do: "#{environment.repository_id}/#{environment.name}/#{String.upcase(service)}_PASSWORD"
 
-  # Taking over: what can be refused comes first, and changes nothing that serves.
+  # Taking over: the claim first, then what it says, each step of which can be done again.
 
-  defp take_over(%{environment: environment, host: host} = subject, %{facts: facts, address: address} = found, by) do
-    wanted = data_services(subject)
+  # What Symphony holds is as it was looked at, or nothing is claimed.
+  defp claim(%{environment: environment, revision: revision, host: host} = subject, found, digest, by) do
+    now = DateTime.utc_now()
 
-    with {:ok, passwords} <- passwords(host, facts.data["name"], wanted),
-         {:ok, input} <- Infrastructure.domain_account_access(address.domain_provider_account_id),
-         {:ok, token} <- Cloudflare.tunnel_token(input, address.account_id, address.tunnel_id),
-         :ok <- put_secrets([{HostProjects.tunnel_secret(host.id), token} | for(service <- wanted, do: {password_name(environment, service), passwords[service]})]),
-         :ok <- Cloudflare.mark_cname(input, address.zone_id, address.record, DeployPlan.record_comment(environment)),
-         {:ok, deploy, _events} <- Store.write(fn -> insert(subject, found, by, DateTime.utc_now()) end) do
-      {:ok, _id} = CommandStream.send(host.id, %{type: "environments.changed", host_id: host.id})
-      {:ok, deploy}
+    with {:ok, %{environment: %{current_revision_id: current}} = again} <- subject(environment.id),
+         true <- current == revision.id and again.host.id == host.id and HostProjects.tunnel(again.host) == HostProjects.tunnel(host) do
+      deploy = adopted_deploy(subject, found, digest, %{by: by, now: now})
+      :ok = Store.insert(Deploy, deploy)
+      :ok = Deploys.show(environment.id, now)
+      {:ok, deploy, []}
     else
-      {:refused, sentence} -> refuse(sentence)
-      {:error, reason} -> {:error, reason}
+      false -> changed_since()
+      going_or_refused -> going_or_refused
+    end
+  end
+
+  @doc """
+  Carries out the adoption `adopt/3` claimed (`at` as `SymphonyElixir.Infrastructure.Deploys.advance/2` has it): the
+  passwords and the tunnel's token to Symphony's secrets, the DNS record's comment, then the app as the live deploy.
+  """
+  @spec carry_out(%{deploy: Deploys.deploy(), environment: map(), host: map(), now: DateTime.t()}) :: :ended
+  def carry_out(%{deploy: %{plan: %{"adopts" => adopts, "address" => address}}, environment: environment, host: host} = at) do
+    with {:ok, passwords} <- passwords(host, adopts["data"]["project"], adopts["data"]["services"]),
+         {:ok, input} <- Infrastructure.domain_account_access(address["domain_provider_account_id"]),
+         {:ok, token} <- tunnel_token(input, adopts["tunnel"], host),
+         :ok <- put_secrets(token ++ Enum.map(passwords, fn {service, password} -> {password_name(environment, service), password} end)),
+         :ok <- mark(input, address, adopts["record"], DeployPlan.record_comment(environment)) do
+      taken_over(at)
+    else
+      {:refused, sentence} -> given_up(at, sentence)
+      {:error, {:cannot_adopt, sentences}} -> given_up(at, Enum.join(sentences, " "))
+      {:error, reason} -> given_up(at, Infrastructure.refusal_message(reason))
+    end
+  end
+
+  defp tunnel_token(_input, nil, _host), do: {:ok, []}
+
+  defp tunnel_token(input, tunnel, host) do
+    with {:ok, token} <- Cloudflare.tunnel_token(input, tunnel["account_id"], tunnel["id"]), do: {:ok, [{HostProjects.tunnel_secret(host.id), token}]}
+  end
+
+  # The record is marked only as it was read, its comment aside: marking it writes it whole.
+  defp mark(input, address, record, comment) do
+    with {:ok, records} <- Cloudflare.records(input, address["zone_id"], address["hostname"]) do
+      case Enum.map(records, &Map.take(&1, Map.keys(record))) do
+        [%{"comment" => ^comment}] -> :ok
+        [found] when found == record -> Cloudflare.mark_cname(input, address["zone_id"], record, comment)
+        _changed -> {:refused, "The DNS record #{address["hostname"]} changed since it was read."}
+      end
     end
   end
 
   defp passwords(host, project, wanted) do
     with {:ok, passwords} <- HostReading.passwords(host.id, project, Map.new(wanted, &{&1, secret_file(&1)})),
          true <- Enum.all?(wanted, &(is_binary(passwords[&1]) and passwords[&1] != "")) do
-      {:ok, passwords}
+      {:ok, Map.take(passwords, wanted)}
     else
       {:error, sentence} -> refuse(sentence)
       false -> refuse("The host did not give every password.")
@@ -294,13 +427,15 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
     end)
   end
 
-  defp insert(%{environment: environment, revision: revision, host: host} = subject, %{facts: facts, address: address, app_project: app_project}, by, now) do
+  defp adopted_deploy(%{environment: environment, revision: revision, host: host} = subject, %{facts: facts, address: address, app_project: app_project}, digest, %{by: by, now: now}) do
     upstream = upstream(address)
-    connectors = services(Enum.filter(running(facts.app), &String.starts_with?(&1["image"], @connector_image)))
+    connectors = connectors(facts.app)
     edge = Compose.edge_network()
     joins = for service <- connectors, do: %{"service" => service, "network" => edge}
     apps = services(running(facts.app)) -- connectors
-    place = Map.take(address, [:hostname, :zone_id, :account_id, :domain_provider_account_id])
+    account = %{"account_id" => address.account_id, "domain_provider_account_id" => address.domain_provider_account_id}
+    place = Map.merge(account, %{"hostname" => address.hostname, "zone_id" => address.zone_id})
+    tunnel = Map.put(account, "id", address.tunnel_id)
 
     plan = %{
       "revision_id" => revision.id,
@@ -314,38 +449,72 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
         "project" => app_project,
         "folder" => one_folder(facts.app["containers"]),
         "services" => apps ++ connectors,
-        "joins" => [%{"service" => upstream.service, "network" => edge, "alias" => upstream.service} | joins]
+        "joins" => [%{"service" => upstream.service, "network" => edge, "alias" => upstream.service} | joins],
+        "memory_mb" => memory_mb(subject, facts.app)
+      },
+      "adopts" => %{
+        "digest" => digest,
+        "record" => address.record,
+        "tunnel" => if(moved_to(host, address), do: nil, else: tunnel),
+        "data" => %{
+          "project" => facts.data["name"],
+          "folder" => one_folder(facts.data["containers"]),
+          "services" => data_services(subject),
+          "memory_mb" => memory_mb(subject, facts.data)
+        }
       }
     }
 
-    deploy =
-      Entity.new(
-        Deploy,
-        %{
-          environment_id: environment.id,
-          revision_id: revision.id,
-          host_id: host.id,
-          kind: "adopted",
-          started_by: by,
-          plan: plan,
-          state: "live",
-          steps: [],
-          cleanup: [],
-          address: Map.merge(place, %{"record_id" => address.record["id"], "target" => address.record["content"]}),
-          finished_at: DateTime.to_iso8601(now)
-        },
-        now
-      )
+    Entity.new(
+      Deploy,
+      %{
+        environment_id: environment.id,
+        revision_id: revision.id,
+        host_id: host.id,
+        kind: "adopted",
+        started_by: by,
+        plan: plan,
+        state: "running",
+        stage: "adopt",
+        stage_at: DateTime.to_iso8601(now),
+        steps: [],
+        cleanup: [],
+        address: Map.merge(place, %{"record_id" => address.record["id"], "target" => address.record["content"]})
+      },
+      now
+    )
+  end
 
-    data = %{"project" => facts.data["name"], "folder" => one_folder(facts.data["containers"]), "services" => data_services(subject)}
-    tunnel = %{"id" => address.tunnel_id, "account_id" => address.account_id, "domain_provider_account_id" => address.domain_provider_account_id}
+  defp taken_over(%{deploy: %{plan: %{"adopts" => adopts, "adopted" => app}} = deploy, environment: environment, host: host, now: now}) do
+    {:ok, _deploy, _events} =
+      Store.write(fn ->
+        {:ok, live} = Store.update(Deploy, deploy.id, %{state: "live", stage: nil, finished_at: DateTime.to_iso8601(now)}, now)
+        {:ok, _host} = Store.update(Host, host.id, if(adopts["tunnel"], do: %{tunnel: adopts["tunnel"]}, else: %{}), now)
+        {:ok, _environment} = Store.update(Environment, environment.id, %{adopted_data: adopts["data"], applied_revision_id: deploy.revision_id}, now)
+        :ok = Deploys.show(environment.id, now)
+        {:ok, live, [event("infrastructure.environment_adopted", deploy, environment, now, %{project: app["project"]})]}
+      end)
 
-    :ok = Store.insert(Deploy, deploy)
-    {:ok, _host} = Store.update(Host, host.id, %{tunnel: tunnel}, now)
-    {:ok, _environment} = Store.update(Environment, environment.id, %{adopted_data: data, applied_revision_id: revision.id, status: "live", cause: nil, steps: nil}, now)
+    {:ok, _id} = CommandStream.send(host.id, %{type: "environments.changed", host_id: host.id})
+    :ended
+  end
+
+  # Nothing that serves changed: it is left as it was, and can be taken over again.
+  defp given_up(%{deploy: deploy, environment: environment, now: now}, cause) do
+    {:ok, _deploy, _events} =
+      Store.write(fn ->
+        {:ok, failed} = Store.update(Deploy, deploy.id, %{state: "failed", stage: nil, cause: cause, finished_at: DateTime.to_iso8601(now)}, now)
+        :ok = Deploys.show(environment.id, now)
+        {:ok, failed, [event("infrastructure.deploy_trouble", deploy, environment, now, %{deploy_state: "failed", cause: cause})]}
+      end)
+
+    :ended
+  end
+
+  defp event(type, deploy, environment, now, more) do
     {repo_key, issue_id} = TicketEvents.stream(:infrastructure)
-    payload = %{deploy_id: deploy.id, environment_id: environment.id, repository_id: environment.repository_id, name: environment.name, host_id: host.id, project: app_project}
-    {:ok, event} = TicketEvents.build(repo_key, issue_id, "infrastructure.environment_adopted", payload, at: now)
-    {:ok, deploy, [event]}
+    payload = %{deploy_id: deploy.id, environment_id: environment.id, repository_id: environment.repository_id, name: environment.name, host_id: deploy.host_id}
+    {:ok, event} = TicketEvents.build(repo_key, issue_id, type, Map.merge(payload, more), at: now)
+    event
   end
 end

@@ -1473,6 +1473,23 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [cause: :string] ++ @signal,
       idempotency: :writer
     },
+    # What is left to do of a deploy or an adoption that ended, and was refused: it is tried again. Of an
+    # adoption that failed, why.
+    "infrastructure.deploy_trouble" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        deploy_id: :string,
+        environment_id: :string,
+        repository_id: :string,
+        name: :string,
+        host_id: :string,
+        deploy_state: {:enum, ~w(running live failed replaced removed)},
+        cause: :string
+      ],
+      optional: @signal,
+      idempotency: :writer
+    },
     "infrastructure.environment_adopted" => %{
       writers: [:machine],
       run_kinds: [],

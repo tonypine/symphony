@@ -121,11 +121,11 @@ func TestAManifestThatSaysNothingOfDeploysTakesNoneDown(t *testing.T) {
 	// Nor does it come down by the agent that Symphony serves, which knows no more of it.
 	a.Executable = filepath.Join(t.TempDir(), "agent")
 	served := update(t, selfupdate.Arch(), sha("an older build"))
-	if err := a.handleHostCommand(context.Background(), served); !declined(err) || !strings.Contains(err.Error(), "from before deploys") {
+	if err := a.handleHostCommand(context.Background(), served); !declined(err) || !strings.Contains(err.Error(), "would take down site-1, symphony_edge") {
 		t.Fatalf("an update from it: %v", err)
 	}
 	fake.manifest = siteManifest
-	if err := a.leftAlone(context.Background()); err != nil {
+	if err := a.spares(context.Background()); err != nil {
 		t.Fatalf("an update from a Symphony that knows deploys: %v", err)
 	}
 

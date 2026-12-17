@@ -115,7 +115,7 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
       &%{
         &1
         | records: %{"rec7" => %{"name" => DeployWorld.hostname(), "type" => "CNAME", "content" => "tunhand.cfargotunnel.com"}},
-          ingress: %{"tunhand" => [%{"hostname" => DeployWorld.hostname(), "service" => "http://site:3000"}]}
+          ingress: %{"tunhand" => [%{"hostname" => DeployWorld.hostname(), "service" => "http://site:3000"}, %{"service" => "http_status:404"}]}
       }
     )
 
@@ -127,7 +127,9 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     refused = answered(world, fn -> told(path, %{project: "by-hand", confirmed: "other"}) end)
     assert %{"error" => %{"code" => "cannot_adopt"}} = json_response(refused, 422)
     taken = answered(world, fn -> told(path, %{project: "by-hand", confirmed: digest, by: "tony"}) end)
-    assert %{"deploy" => %{"kind" => "adopted", "state" => "live", "steps" => []}} = json_response(taken, 200)
+    assert %{"deploy" => %{"id" => id, "kind" => "adopted", "state" => "running", "steps" => [], "trouble" => nil}} = json_response(taken, 200)
+    assert %{"status" => "applying", "live" => nil} = environment!()
+    assert answered(world, fn -> DeployWorld.advance(%{id: id}) end) == :ended
     assert %{"live" => %{"kind" => "adopted"}, "deploy" => nil} = environment!()
     # An image a person started by its name has no digest to say.
     %{"plan" => plan} = asked(world.path <> "/plan") |> json_response(200)
@@ -164,8 +166,12 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     running = %{state: "running", folder: "/opt/shop"}
     container = fn service, image, secrets -> Map.merge(running, %{service: service, image: image, secrets: secrets}) end
 
+    data =
+      for {service, image} <- [{"postgres", "postgres:17-alpine"}, {"redis", "redis:7-alpine"}],
+          do: Map.merge(container.(service, image, [service <> "_password"]), %{health: "healthy", check: "ok", networks: ["shop-production_default"]})
+
     [
-      %{name: "shop-production", containers: [container.("postgres", "postgres:17-alpine", ["postgres_password"]), container.("redis", "redis:7-alpine", ["redis_password"])]},
+      %{name: "shop-production", containers: data},
       %{name: "by-hand", containers: [container.("site", "site", []), container.("cloudflared", "cloudflare/cloudflared:1", [])]}
     ]
   end

@@ -11,7 +11,9 @@ defmodule SymphonyElixir.Infrastructure.Deploy do
   is live. While it runs, `stage` is what Symphony does: `tunnel`, `host` (its agent carries it out), `address`,
   or `undo` after a failure past the address. `steps` are what a person follows (`name`, `state`, `started_at`,
   `seconds`), `cause` and `output` why it failed and what the failed part printed, `migration_output` what the
-  migration printed. `address` is what it did to the public address, `cleanup` the DNS records it left to
+  migration printed. `trouble` is what is still to be done after it ended and was refused, which is tried again: the address put back
+  (a failed one in the stage `undo`, up until then), an old DNS record removed, an app by hand removed. An adoption
+  that runs is in the stage `adopt`. `address` is what it did to the public address, `cleanup` the DNS records it left to
   remove, and `finished_at` when it ended.
   """
 
@@ -26,7 +28,7 @@ defmodule SymphonyElixir.Infrastructure.Deploy do
   @impl true
   def fields do
     ~w(environment_id revision_id host_id from_host_id kind commit started_by plan state stage stage_at steps cause output
-       migration_output address cleanup finished_at)a
+       migration_output trouble address cleanup finished_at)a
   end
 
   @impl true

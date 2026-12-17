@@ -37,6 +37,9 @@ type inspected struct {
 			Status string `json:"Status"`
 		} `json:"Health"`
 	} `json:"State"`
+	HostConfig struct {
+		Memory int64 `json:"Memory"`
+	} `json:"HostConfig"`
 	Config struct {
 		Image  string            `json:"Image"`
 		Labels map[string]string `json:"Labels"`
@@ -55,7 +58,7 @@ type inspected struct {
 // inspectFormat prints the fields of inspected, a line a container: what is not asked for, such as a container's
 // environment, is in no answer and so in no error.
 const inspectFormat = `{"Id":{{json .Id}},"Name":{{json .Name}},"Image":{{json .Image}},"State":{{json .State}},` +
-	`"Config":{"Image":{{json .Config.Image}},"Labels":{{json .Config.Labels}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Networks":{{json .NetworkSettings.Networks}}}}`
+	`"HostConfig":{"Memory":{{json .HostConfig.Memory}}},"Config":{"Image":{{json .Config.Image}},"Labels":{{json .Config.Labels}}},"Mounts":{{json .Mounts}},"NetworkSettings":{"Networks":{{json .NetworkSettings.Networks}}}}`
 
 // dataChecks open each data service as a deploy's app will: over its network, as the user and the database
 // Symphony's connection address names, with the password of its file. No password is in a command.
@@ -117,7 +120,7 @@ func (a Applier) readProject(ctx context.Context, name string) (manifest.Project
 
 func (a Applier) check(ctx context.Context, id, script string) string {
 	output, err := a.Run(ctx, "", "exec", id, "sh", "-c", script)
-	said := strings.TrimSpace(string(output))
+	said := strings.ReplaceAll(strings.TrimSpace(string(output)), "\n", "; ")
 	switch {
 	case said != "":
 		return said
@@ -166,6 +169,7 @@ func (c inspected) facts() manifest.ContainerFacts {
 		ID: c.ID, Name: strings.TrimPrefix(c.Name, "/"), Service: c.Config.Labels["com.docker.compose.service"],
 		Folder: c.Config.Labels["com.docker.compose.project.working_dir"], Image: c.Config.Image, ImageID: c.Image,
 		State: c.State.Status, StartedAt: c.State.StartedAt, Networks: []string{}, Volumes: []string{}, Secrets: []string{},
+		MemoryMB: int(c.HostConfig.Memory >> 20),
 	}
 	if c.State.Health != nil {
 		facts.Health = c.State.Health.Status

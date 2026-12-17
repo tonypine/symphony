@@ -422,11 +422,11 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
       record = %{"id" => "r1", "name" => "shop.tp.dev.br", "type" => "CNAME", "content" => "t1.cfargotunnel.com", "proxied" => true, "ttl" => 1, "comment" => "mine"}
       rules = [%{"hostname" => "shop.tp.dev.br", "service" => "http://site:3000"}]
 
-      configured = {200, %{"config" => %{"ingress" => rules}}}
+      configured = {200, %{"config" => %{"ingress" => rules, "warp-routing" => %{"enabled" => true}}}}
       changed = {200, %{"id" => "r1"}}
       api(%{{"GET", records} => {200, [record]}, {"GET", configuration} => configured, {"PATCH", records <> "/r1"} => changed})
       assert Cloudflare.records(input(), "z1", "shop.tp.dev.br") == {:ok, [record]}
-      assert Cloudflare.ingress(input(), "a1", "t1") == {:ok, rules}
+      assert Cloudflare.configuration(input(), "a1", "t1") == {:ok, %{"ingress" => rules, "warp-routing" => %{"enabled" => true}}}
       assert Cloudflare.mark_cname(input(), "z1", record, "ours") == :ok
       path = records <> "/r1"
       assert_received {:api, "PATCH", ^path, _query, body, _auth}
@@ -434,11 +434,11 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
 
       api(%{{"GET", records} => {200, %{}}, {"GET", configuration} => {200, %{"config" => nil}}})
       assert Cloudflare.records(input(), "z1", "shop.tp.dev.br") == {:refused, "The provider's answer could not be read."}
-      assert Cloudflare.ingress(input(), "a1", "t1") == {:ok, []}
+      assert Cloudflare.configuration(input(), "a1", "t1") == {:ok, %{}}
 
       api(%{{"GET", records} => {403, nil}, {"GET", configuration} => {403, nil}})
       assert Cloudflare.records(input(), "z1", "shop.tp.dev.br") == {:refused, "The API token may not read the DNS records of shop.tp.dev.br (403)."}
-      assert Cloudflare.ingress(input(), "a1", "t1") == {:refused, "The API token may not read the tunnel's configuration (403)."}
+      assert Cloudflare.configuration(input(), "a1", "t1") == {:refused, "The API token may not read the tunnel's configuration (403)."}
     end
 
     test "the zone of an address is the longest one the token sees" do

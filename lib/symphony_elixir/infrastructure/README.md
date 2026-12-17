@@ -78,7 +78,7 @@ still uses an account) is the message.
 | `GET …/environments/:id/plan?commit=` | none | `plan_deploy/2` → `plan`: what a deploy of `commit` (its hash; the newest of the base branch when absent) would do, with `changes` (`what`, `from`, `to`); it changes nothing. What stands in the way is `422` `cannot_deploy`, a sentence a line |
 | `POST …/environments/:id/deploy` | `commit`, `by` | `start_deploy/2` → `deploy`: a person's Deploy. The same press again answers the one that runs; `409` `deploy_running` while another one runs on the host |
 | `GET …/environments/:id/adoption?project=` | none | `Adoption.read/2` → `adoption` (`adopts`, `changes`, `stays`, `blocked`, `digest`): what taking over the site a person put up in the Compose project `project` would do; it changes nothing |
-| `POST …/environments/:id/adoption` | `project`, `confirmed` (the `digest` read), `by` | `Adoption.adopt/3` → `deploy`; `422` `cannot_adopt` with what is in the way, or when anything changed since it was read |
+| `POST …/environments/:id/adoption` | `project`, `confirmed` (the `digest` read), `by` | `Adoption.adopt/3` → `deploy`, `running`: the environment's `status` says when it is `live`, or `failed` with its `cause`. The same asked again answers it; `422` `cannot_adopt` with what is in the way, or when anything changed since it was read |
 | `POST …/image_pull_credential` | `username`, `token` | `put_image_pull_credential/2`: the GitHub token (`read:packages`) hosts pull the private run image with, kept as the application secret `@symphony/image-pull:ghcr.io`; write-only, `GET /api/v1/infrastructure/image_pull_credential` answers only `set` and `refused`; a put clears a refusal and runs a dispatch cycle at once |
 | `POST …/claude/login` | none | `start_claude_login/0` → `login_id`, `url`: Connect Claude. `ClaudeLogin` starts Claude Code's own `claude setup-token` (`claude` on Symphony's `PATH`) in a pseudo-terminal it owns (`script`), with `BROWSER` set to `true` so it opens no browser and prints the sign-in address instead; the person opens `url` and signs in. One login at a time: a new one ends the one before it. Claude Code missing is `422` `claude_code_not_found` |
 | `POST …/claude/login/:id/code` | `code` | `submit_claude_login_code/2`: the code the sign-in page showed is typed into the login; the long-lived token Claude Code prints is kept as the application secret `@symphony/CLAUDE_CODE_OAUTH_TOKEN` with `expires_at` a year after it is put (`put_claude_token/1`), and the answer is the connection; a dispatch cycle runs at once. A wrong code, Claude Code exiting, or no code for 10 minutes ends the login with its reason (`422`) and stores nothing; a login that ended or never was is `404` `unknown_login`. Reading Claude Code's output is confined to `ClaudeLogin.Output`; the token is in no log, event, answer or error |
@@ -98,7 +98,7 @@ accept the other, the agent's tests decode the one and emit the other (`deploy_m
 | Route | Body or answer | Context |
 | --- | --- | --- |
 | `POST /agent/enrol` | `token`, `name`, `agent_version`, `kind` (`machine` for a Windows PC's or a Mac's machine agent) → `host_id`, `agent_credential` (once) | `enrol_host/2` |
-| `GET /agent/manifest` | → `id`, `projects` (each `name`, `services`, `files`, `secrets` as `{name, file}`, and `keep_until_healthy` when the containers it no longer names stay until its own are healthy), `deploys` (each its `id`, its `project`, its `images` by digest, the `data` project it waits for and the `migration` service it runs once), `adopted` (a person's projects: `project`, `folder`, `services`, `joins`, `remove`), `networks` and `reserved_memory_mb` (what the projects may use, kept from the slots for runs) | `manifest_for_host/1` |
+| `GET /agent/manifest` | → `id`, `projects` (each `name`, `services`, `files`, `secrets` as `{name, file}`, and `keep_until_healthy` when the containers it no longer names stay until its own are healthy), `deploys` (each its `id`, its `state` (`running` for one the host is to start, `started` for one to keep up), its `project`, its `images` by digest, the `data` project it waits for and the `migration` service it runs once), `adopted` (a person's projects: `project`, `folder`, `services`, `joins`, `remove`), `networks` and `reserved_memory_mb` (what the projects may use, kept from the slots for runs) | `manifest_for_host/1` |
 | `GET /agent/secrets?name=` | → `name`, `value`: only a secret the caller's last manifest names, else `404`; `…/DATABASE_URL` and `…/REDIS_URL` are made from the password when they are asked for | `agent_secret/2` |
 | `GET /agent/secrets?name=&run_id=` | → `name`, `value`: a credential or manifest secret the spec of run `run_id`, placed on the caller's host, names; the value is the application secret `<repository>/<name>`, for a credential else Symphony's own `@symphony/<name>`; `CLAUDE_CODE_OAUTH_TOKEN`, which every run on a host names, is the token Connect Claude stored (`@symphony/CLAUDE_CODE_OAUTH_TOKEN`) when the repository has none of its own; a dispatch holds `Claude not connected` while there is none and `Claude connection expired` once it is past `expires_at`; else `404` | `run_secret/3` |
 | `POST /agent/report` | `status` (`live`, `applying`, `failed`), `host_manifest_id`, `services`, `machine`, `agent_version`, `agent_digest` and `agent_arch` (the SHA-256 of the agent's program and the architecture it was built for: `AgentUpdate`), `host_commands` (true from an agent that runs a person's commands), `contents` (what lives on the host beside its runs: `projects`, each with its `name`, `containers` and `volumes`, and `age_seconds`, how long before the report the agent read it; `no_docker` from a Mac with none; or the `error` that kept it from reading it: `HostContents`), `error`, `agent_started_at`, a machine's `hardware_id`; a host with sandboxes also `runs` (each run being started, `starting`, and each sandbox's latest started run: `run_id`, `starting`, `runner_gone`, and `runner_end` when the host saw the runner's process end: its exit `status` and the end of its `output`, which become the lost run's reason; a starting run is never lost; a run whose runner is gone, or that the host does not list past its start's grace, ends `lost`: `RemoteRuns.RunnerLoss`) and, when there are any, `unclosed_passes` (the QA passes it ended for a runner that is gone, and what holds its desktop: `pass_id`, `state` (`still_running`, `not_checked`, `gone`), `holds_desktop`, `programs`, `detail`: `RemoteRuns.UnclosedPasses`); a machine's also `host_vm` (`state`, `owner_machine_id` and `owner_host_id` for a VM another pairing made (`Foreign`), `heartbeat`, `guest_reachable`, `address`, the VM's `cpu_cores`, `memory_gb` and `disk_gb`, and on a Mac `image_disk_gb`, the least disk a VM made now has) → `host_id`, `reported_at`, a host's `claude_code` (the Claude Code Symphony pins for its reported platform: `version`, `platform`, `sha256`, or null), a machine's `host_vm` (its host, `status`, `last_reported_at`, `slots_used`, `recreate`: what a recreate erases) and, for a Windows machine, `installer_sha256` (the program it keeps to uninstall with) | `report_host/2`, `claude_code_pin/1`, `host_vm_summary/1` |
@@ -198,7 +198,8 @@ refused credential, a DNS record someone else made, a host that is silent or who
 frozen in the deploy's row. `DeployRunner` then moves it on, a stage at a time, each of which can be done again, so
 a restart of Symphony goes on from the row:
 
-1. `tunnel`: the host has one Cloudflare tunnel, and its connector (`symphony_edge`) runs on the host from then on.
+1. `tunnel`: the host has one Cloudflare tunnel, named by the host's id (`symphony-host-<id>`); one found by that
+   name that Symphony has no record of making is refused. Its token is kept, and its connector (`symphony_edge`) runs on the host from then on.
    A release with another cloudflared starts it beside the one that runs, which goes once the new one is connected.
 2. `host`: the agent pulls the images by digest with a credential handed to it for that deploy only, waits for the
    data to be healthy, runs the migration once in a container of its own, and starts the new version beside the old
@@ -207,10 +208,18 @@ a restart of Symphony goes on from the row:
    is live once the address, asked through public DNS, answered it three times in a row: a path only this deploy
    has, then the service's health path (`/health` unless the environment's `rollout` names another). The host's
    connector must be connected to Cloudflare by then, so that a person's own can go. After 10
-   minutes without it the address goes back to the old version (`undo`) before the new one is taken down.
+   minutes without it the deploy has failed, and the address goes back to the old version (`undo`) before the new
+   one is taken down. Until Cloudflare takes that, the new one stays up and no other deploy waits for it.
 
 So a failure at any step leaves the live version serving. The old version is removed once the new one is live, and
-a changed address's old record once the new address answers. The migration must work for both versions: the old one
+a changed address's old record once the new address answers. What is refused after a deploy ended (the address back,
+an old record or an app put up by hand removed) is its `trouble`: shown as the environment's `cause`, an
+`infrastructure.deploy_trouble` event, and tried again until it is done.
+
+The manifest gives each deploy's `state` to the host's agent: only a `running` one is the agent's to start, and to
+take down when that fails. Any other may be what the address reaches, so it is kept up whatever the agent's own files
+say. Under a Symphony from before deploys, whose manifest has no `deploys`, the agent takes no project away and
+declines the older agent that Symphony serves, which would. The migration must work for both versions: the old one
 serves while it runs. One deploy runs on a host at a time.
 
 The site is kept from the tickets' sandboxes: its containers are on networks no sandbox joins, no port is published
@@ -219,8 +228,14 @@ containers, images or volumes. A recreate of its VM is refused unless a person c
 
 **Taking over a site put up by hand** (`adoption.ex`). `Adoption.read/2` is the dry run: it reads the host (its
 agent answers `host.read_projects` with facts, never a file's content) and Cloudflare, and says what it would adopt,
-what it would change and what is in the way. `Adoption.adopt/3` does it only as it was read. The data project keeps
-its containers, volumes and passwords; the passwords are read from the files its containers mount, straight into the
+what it would change and what is in the way: an app whose project holds data, data a deploy could not connect to
+(its health check, its network, what its password file opens as the user and the database `app`), a tunnel with
+more than the address's one plain rule and the catch-all. `Adoption.adopt/3` does it only as it was read: it claims
+the environment and the host in one write, as a deploy of kind `adopted` that runs, and `DeployRunner` carries it out.
+Cut short it goes on from its row; refused it has failed with nothing that serves changed, and can be asked for again.
+A host that has a tunnel of its own keeps it, and the first deploy moves the address to it. The data project keeps
+its containers, volumes and passwords, its memory limits are kept from the slots too, and no data service can be
+added to it; the passwords are read from the files its containers mount, straight into the
 secret store. The app keeps serving as a live deploy of kind `adopted`, and goes once the first deploy is live.
 
 ## A machine and its host VM

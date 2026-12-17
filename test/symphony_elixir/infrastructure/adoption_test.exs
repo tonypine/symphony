@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{DeployWorld, Infrastructure}
-  alias SymphonyElixir.Infrastructure.{Adoption, CommandStream, Deploy, Deploys, Host, HostReading, Store}
+  alias SymphonyElixir.Infrastructure.{Adoption, CommandStream, Deploy, Deploys, Environment, Host, HostReading, Store}
 
   @app "shop-by-hand"
   @data "shop-production"
@@ -47,7 +47,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
         HostReading.answer(host_id, command.request_id, %{"projects" => if(is_list(known), do: known, else: for(name <- names, do: known[name] || %{"name" => name}))})
 
       {CommandStream, :command, %{type: "host.read_passwords", project: @data, secrets: secrets} = command} ->
-        %{"postgres" => "postgres_password", "redis" => "redis_password"} = secrets
+        for {service, file} <- secrets, do: ^file = "#{service}_password"
         HostReading.answer(host_id, command.request_id, Agent.get(facts, & &1.passwords) |> answered())
 
       {CommandStream, :command, %{type: "environments.changed"}} ->
@@ -65,13 +65,13 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
   end
 
   defp facts do
-    data = %{"folder" => "/opt/shop/data", "health" => "healthy"}
+    data = %{"folder" => "/opt/shop/data", "health" => "healthy", "networks" => ["shop-production_default"], "check" => "ok"}
 
     %{
       @data => %{
         "name" => @data,
         "containers" => [
-          container("postgres", "postgres:17-alpine", Map.put(data, "secrets", ["postgres_password"])),
+          container("postgres", "postgres:17-alpine", Map.merge(data, %{"secrets" => ["postgres_password"], "memory_mb" => 2048})),
           container("redis", "redis:7-alpine", Map.put(data, "secrets", ["redis_password"]))
         ],
         "volumes" => ["shop-production_postgres_data", "shop-production_redis_data"]
@@ -93,7 +93,21 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     reading
   end
 
-  defp adopt(world, digest \\ nil), do: Adoption.adopt(world.environment_id, @app, %{confirmed: digest || read!(world).digest, by: "tony"})
+  defp claim(world, digest \\ nil), do: Adoption.adopt(world.environment_id, @app, %{confirmed: digest || read!(world).digest, by: "tony"})
+
+  # Claimed and carried out, as the runner would.
+  defp adopt(world, digest \\ nil) do
+    with {:ok, %{state: "running"} = deploy} <- claim(world, digest) do
+      :ended = DeployWorld.advance(deploy)
+      {:ok, DeployWorld.deploy(deploy.id)}
+    end
+  end
+
+  defp secrets, do: Store.read(fn -> for(%{kind: "application_secret", name: name} <- Store.all(Infrastructure.Secret), do: name) end) |> Enum.sort()
+
+  defp service!(world, project, service, attrs),
+    do: change_facts(world, [project, "containers"], Enum.map(containers(world, project), &if(&1["service"] == service, do: Map.merge(&1, attrs), else: &1)))
+
   defp change_facts(world, path, value), do: Agent.update(world.facts, &put_in(&1, [:projects | path], value))
   defp containers(world, project), do: Agent.get(world.facts, & &1.projects[project]["containers"])
   defp without(world, project, service), do: change_facts(world, [project, "containers"], Enum.reject(containers(world, project), &(&1["service"] == service)))
@@ -127,8 +141,12 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
 
     assert reading.changes == [
              "shop/production/POSTGRES_PASSWORD and shop/production/REDIS_PASSWORD are copied from the host's files to Symphony's secrets.",
+             "The token of the tunnel tunhand is copied from Cloudflare to Symphony's secrets.",
              "cloudflared and site of shop-by-hand join the network symphony_edge, and Symphony's own connector starts beside them.",
              ~s(The comment of the DNS record shop.tp.dev.br becomes "Symphony: shop/production". It points where it did.),
+             # postgres' own limit, and for what has none what Symphony gives a data service.
+             "2432 MB of pc's memory are kept for it, so fewer tickets run there at once.",
+             "At the first deploy, the rules of the tunnel tunhand are rewritten: shop.tp.dev.br to the new version, and no answer for a name Symphony did not deploy.",
              "Once the first deploy is live, the containers and networks of shop-by-hand are removed."
            ]
 
@@ -156,6 +174,8 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert applied == world.revision.id
 
     {:ok, manifest} = Infrastructure.manifest_for_host(world.host.id)
+    # Symphony's connector, and what the data may use.
+    assert manifest.reserved_memory_mb == 256 + 2432
     # No project of Symphony's takes the data's name: an `up` of it would make its containers again.
     assert Enum.map(manifest.projects, & &1["name"]) == ["symphony_edge"]
 
@@ -207,6 +227,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     DeployWorld.advance(deploy)
     assert DeployWorld.advance(deploy, DateTime.add(DateTime.utc_now(), 601)) == :ended
     assert DeployWorld.deploy(adopted.id).state == "live"
+    assert DeployWorld.advance(DeployWorld.deploy(deploy.id)) == :ended
     assert [%{"service" => "http_status:204"}, %{"hostname" => @hostname, "service" => "http://site:3000"}, _none] = DeployWorld.outside(world).ingress["tunhand"]
     assert DeployWorld.records(world) == %{@hostname => "tunhand.cfargotunnel.com"}
   end
@@ -245,22 +266,217 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert blocked(world) == ["The tunnel also serves other.tp.dev.br, which Symphony would cut off."]
     DeployWorld.change(world, &put_in(&1, [:ingress, "tunhand"], nil))
     assert blocked(world) == ["The tunnel has no rule that sends shop.tp.dev.br to a service over HTTP."]
-    DeployWorld.change(world, &put_in(&1, [:ingress, "tunhand"], [%{"hostname" => @hostname, "service" => "http://site:3000"}]))
+    DeployWorld.change(world, &put_in(&1, [:ingress, "tunhand"], [%{"hostname" => @hostname, "service" => "http://site:3000"}, %{"service" => "http_status:404"}]))
 
-    set_host!(world, %{tunnel: %{"id" => "tunother"}})
-    assert blocked(world) == ["pc has another tunnel already."]
+    set_host!(world, %{tunnel: %{"id" => "tunother", "account_id" => "a2"}})
+    assert blocked(world) == ["pc has a tunnel in another Cloudflare account."]
     set_host!(world, %{tunnel: nil})
     DeployWorld.save!(world, %{services: %{"site" => %{}}})
     assert blocked(world) == ["The environment has no data service on."]
+  end
+
+  test "an app whose project holds data is not taken over: its removal would take the data", world do
+    alone = {:error, {:cannot_adopt, ["shop-production holds the site's data: taking over its app there would remove the database. The app must be in a project of its own."]}}
+    assert Adoption.read(world.environment_id, @data) == alone
+    assert Adoption.adopt(world.environment_id, @data, %{confirmed: "any", by: "tony"}) == alone
+
+    change_facts(world, [@app, "containers"], [container("postgres", "postgres:17", %{"state" => "exited"}) | containers(world, @app)])
+    assert blocked(world) == ["shop-by-hand holds data too (postgres), which would be removed with it."]
+    change_facts(world, [@app], facts()[@app])
+    change_facts(world, [@app, "containers"], [container("cache", "docker.io/library/redis:7@sha256:#{String.duplicate("d", 64)}") | containers(world, @app)])
+    assert blocked(world) == ["shop-by-hand holds data too (cache), which would be removed with it."]
+  end
+
+  test "a tunnel with more than one plain rule and the catch-all is not taken over: the first deploy would lose the rest", world do
+    plain = %{"hostname" => @hostname, "service" => "http://site:3000"}
+    none = %{"service" => "http_status:404"}
+    lost = ["The tunnel has rules or settings Symphony would not keep: it must have one rule for shop.tp.dev.br, with a service only, and the one for everything else."]
+
+    for rules <- [
+          [Map.put(plain, "path", "^/api"), none],
+          [Map.put(plain, "originRequest", %{"httpHostHeader" => "x"}), none],
+          [plain, %{"service" => "http://other:80"}],
+          [plain, %{"path" => "^/x", "service" => "http://other:80"}, none],
+          [%{"path" => "^/x", "service" => "http://other:80"}, plain, none],
+          [plain]
+        ] do
+      DeployWorld.change(world, &put_in(&1, [:ingress, "tunhand"], rules))
+      assert blocked(world) == lost
+    end
+
+    DeployWorld.change(world, &put_in(&1, [:ingress, "tunhand"], [Map.put(plain, "originRequest", %{}), none]))
+    DeployWorld.change(world, &Map.put(&1, :settings, %{"originRequest" => %{"connectTimeout" => 5}}))
+    assert blocked(world) == lost
+    DeployWorld.change(world, &Map.put(&1, :settings, %{"warp-routing" => %{"enabled" => true}}))
+    assert blocked(world) == lost
+    DeployWorld.change(world, &Map.put(&1, :settings, %{"warp-routing" => %{"enabled" => false}, "originRequest" => %{}}))
+    assert read!(world).blocked == []
+  end
+
+  test "the data is what a deploy needs, or is not taken over: its health, its network and what its password opens", world do
+    service!(world, @data, "postgres", %{"health" => nil, "networks" => ["mine"], "check" => ~s(FATAL: database "app" does not exist)})
+
+    assert blocked(world) == [
+             "postgres in shop-production is not healthy by a health check of its own, which every deploy waits for.",
+             "postgres is not on the network shop-production_default, where a deploy reaches it.",
+             ~s(postgres does not open with its password for the user app and the database app, as a deploy connects: FATAL: database "app" does not exist.)
+           ]
+
+    change_facts(world, [@data], facts()[@data])
+    service!(world, @data, "redis", %{"check" => nil})
+    assert blocked(world) == ["redis does not open with its password for the default user, as a deploy connects: the host did not say."]
+  end
+
+  test "asked four times at once it is one adoption, and nothing else starts on the host meanwhile", world do
+    digest = read!(world).digest
+    answers = 1..4 |> Enum.map(fn _nth -> Task.async(fn -> claim(world, digest) end) end) |> Task.await_many(30_000)
+    assert [{:ok, %{id: id, state: "running", stage: "adopt"} = deploy}] = Enum.uniq_by(answers, fn {:ok, deploy} -> deploy.id end)
+    assert [%{id: ^id}] = Store.read(fn -> Store.all(Deploy) end)
+
+    assert %{status: "applying", steps: nil} = DeployWorld.environment(world)
+    assert refusal(world, "other") == "The environment is being taken over already."
+    assert {:error, {:deploy_running, _sentence}} = Deploys.start(world.environment_id, %{commit: nil, by: nil})
+    # Nothing of it is the host's yet.
+    assert {:ok, %{adopted: [], projects: []}} = Infrastructure.manifest_for_host(world.host.id)
+    assert [%{id: ^id}] = Deploys.unfinished()
+    assert DeployWorld.advance(deploy) == :ended
+    assert length(for event <- Infrastructure.events(), event.type == "infrastructure.environment_adopted", do: event) == 1
+    assert refusal(world, digest) == "The environment is deployed already."
+  end
+
+  test "what changes between the check and the write is not claimed", world do
+    %{digest: digest} = read!(world)
+    test = self()
+    # The last thing read before the write; the environment is saved again while it is answered.
+    DeployWorld.change(world, &Map.put(&1, :before, {"/accounts/a1/cfd_tunnel/tunhand/configurations", fn -> send(test, {:held, self()}) && receive(do: (:go -> :ok)) end}))
+    asked = Task.async(fn -> claim(world, digest) end)
+    assert_receive {:held, held}, 5_000
+    DeployWorld.save!(world, %{services: %{"site" => %{}, "postgres" => %{}}})
+    send(held, :go)
+    assert Task.await(asked) == {:error, {:cannot_adopt, ["What is there changed since it was read: read it again."]}}
+    assert Store.read(fn -> Store.all(Deploy) end) == []
+  end
+
+  test "cut short at any step, it goes on from its row to the same end", world do
+    {:ok, deploy} = claim(world)
+    claimed = DeployWorld.outside(world)
+
+    # After the record was marked, and before Symphony wrote that it is live: the same again.
+    assert DeployWorld.advance(deploy) == :ended
+    after_first = DeployWorld.outside(world)
+
+    {:ok, _deploy, []} =
+      Store.write(fn ->
+        {:ok, _environment} = Store.update(Environment, world.environment_id, %{adopted_data: nil}, DateTime.utc_now())
+        {:ok, _host} = Store.update(Host, world.host.id, %{tunnel: nil}, DateTime.utc_now())
+        with {:ok, deploy} <- Store.update(Deploy, deploy.id, %{state: "running", stage: "adopt"}, DateTime.utc_now()), do: {:ok, deploy, []}
+      end)
+
+    assert DeployWorld.advance(deploy) == :ended
+    assert %{state: "live"} = DeployWorld.deploy(deploy.id)
+    assert DeployWorld.host(world).tunnel["id"] == "tunhand"
+    assert DeployWorld.environment(world).adopted_data["project"] == @data
+    assert DeployWorld.outside(world).records == after_first.records
+    # The record was marked once.
+    assert Enum.count(DeployWorld.outside(world).calls -- claimed.calls, &(elem(&1, 0) == "PATCH")) == 1
+    assert secrets() -- ["@symphony/image-pull:ghcr.io"] == ["@symphony/tunnel:#{world.host.id}", "shop/production/POSTGRES_PASSWORD", "shop/production/REDIS_PASSWORD"]
+  end
+
+  test "refused halfway it has failed with its cause, changed nothing that serves, and can be asked for again", world do
+    DeployWorld.refuse(world, "PATCH", "/zones/z1/dns_records/rec7", 403)
+    assert {:ok, %{state: "failed", cause: cause}} = adopt(world)
+    assert cause =~ "403"
+    assert %{status: "failed", cause: ^cause, adopted_data: nil} = DeployWorld.environment(world)
+    assert DeployWorld.host(world).tunnel == nil
+    assert Enum.any?(Infrastructure.events(), &(&1.type == "infrastructure.deploy_trouble" and &1.payload.cause == cause))
+    DeployWorld.refuse(world, "PATCH", "/zones/z1/dns_records/rec7", nil)
+
+    # The passwords are there by now, and reading says they are replaced.
+    assert "The shop/production/POSTGRES_PASSWORD Symphony already holds is replaced by the host's." in read!(world).changes
+    {:ok, deploy} = claim(world)
+    DeployWorld.change(world, &put_in(&1, [:records, "rec7", "content"], "elsewhere.cfargotunnel.com"))
+    assert DeployWorld.advance(deploy) == :ended
+    assert DeployWorld.deploy(deploy.id).cause == "The DNS record shop.tp.dev.br changed since it was read."
+    assert DeployWorld.records(world) == %{@hostname => "elsewhere.cfargotunnel.com"}
+    DeployWorld.change(world, &put_in(&1, [:records, "rec7", "content"], "tunhand.cfargotunnel.com"))
+
+    {:ok, deploy} = claim(world)
+    Infrastructure.Secrets.Store.delete(world.account.credential_secret_id)
+    assert DeployWorld.advance(deploy) == :ended
+    assert %{state: "failed", cause: cause} = DeployWorld.deploy(deploy.id)
+    assert is_binary(cause)
+  end
+
+  test "a deploy pressed before it, which the host refuses, does not stand in its way; nor does the tunnel that one made", world do
+    DeployWorld.change(world, &put_in(&1, [:records, "rec7", "comment"], "Symphony: shop/production"))
+    early = DeployWorld.start!(world)
+    assert DeployWorld.advance(early) == :wait
+    own = DeployWorld.host(world).tunnel["id"]
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(early, "failed", %{"error" => "shop-production: containers the agent did not start have this project's name"})]})
+    assert DeployWorld.advance(early) == :ended
+
+    reading = read!(world)
+    assert reading.blocked == []
+    assert "At the first deploy, shop.tp.dev.br moves to #{own}, the tunnel pc has. tunhand stays at Cloudflare with nothing connected to it." in reading.changes
+    refute Enum.any?(reading.changes, &(&1 =~ "token"))
+    {:ok, %{state: "live"}} = adopt(world)
+    assert DeployWorld.host(world).tunnel["id"] == own
+    assert DeployWorld.records(world) == %{@hostname => "tunhand.cfargotunnel.com"}
+    assert {:ok, "postgres-marker"} = Infrastructure.application_secret_value("shop/production/POSTGRES_PASSWORD")
+
+    # A first deploy that fails at the address leaves the app by hand answering, through the host's tunnel now.
+    failed = DeployWorld.start!(world)
+    DeployWorld.advance(failed)
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(failed, "started")]})
+    DeployWorld.change(world, &%{&1 | down: true})
+    DeployWorld.advance(failed)
+    assert DeployWorld.advance(failed, DateTime.add(DateTime.utc_now(), 601)) == :ended
+    DeployWorld.change(world, &%{&1 | down: false})
+    assert DeployWorld.records(world) == %{@hostname => own <> ".cfargotunnel.com"}
+    assert %{"hostname" => @hostname, "service" => "http://site:3000"} = Enum.at(DeployWorld.outside(world).ingress[own], 1)
+
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    assert DeployWorld.records(world) == %{@hostname => own <> ".cfargotunnel.com"}
+  end
+
+  test "an app by hand the host can't remove, or data it can't keep, is said on the environment until it can", world do
+    {:ok, adopted} = adopt(world)
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    assert %{status: "live", cause: nil} = DeployWorld.environment(world)
+
+    kept = %{"project" => @data, "state" => "kept"}
+    for _pass <- 1..2, do: DeployWorld.report!(world.host, %{"adopted" => [%{"project" => @app, "state" => "failed", "error" => "site: no such signal."}, kept]})
+    assert %{status: "live", cause: "shop-by-hand: site: no such signal."} = DeployWorld.environment(world)
+    assert %{state: "replaced", trouble: "shop-by-hand: site: no such signal."} = DeployWorld.deploy(adopted.id)
+    assert [%{payload: %{cause: "shop-by-hand: site: no such signal.", deploy_state: "replaced"}}] = Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.deploy_trouble"))
+
+    DeployWorld.report!(world.host, %{"adopted" => [%{"project" => @app, "state" => "removed"}, kept]})
+    assert %{status: "live", cause: nil} = DeployWorld.environment(world)
+    DeployWorld.report!(world.host, %{"adopted" => [%{"project" => @data, "state" => "failed"}]})
+    assert DeployWorld.environment(world).cause == "shop-production: the host gave no reason."
+    DeployWorld.report!(world.host, %{"adopted" => [kept]})
+    assert DeployWorld.environment(world).cause == nil
+  end
+
+  test "a data service switched on that was not taken over is not deployed: nothing runs it", world do
+    without(world, @data, "redis")
+    DeployWorld.save!(world, %{services: %{"site" => %{}, "api" => %{}, "postgres" => %{}}})
+    manifest = String.replace(DeployWorld.manifest(), "[postgres, redis]", "[postgres]")
+    DeployWorld.commit!(world.upstream, manifest, "Without redis")
+    {:ok, _adopted} = adopt(world)
+    DeployWorld.save!(world, %{services: %{"site" => %{}, "api" => %{}, "postgres" => %{}, "redis" => %{}}})
+
+    assert Deploys.plan(world.environment_id) ==
+             {:error, {:cannot_deploy, ["redis is on, and shop-production, the data that was taken over, has none: turn it off."]}}
   end
 
   defp set_host!(world, changes) do
     {:ok, _host, []} = Store.write(fn -> with({:ok, host} <- Store.update(Host, world.host.id, changes, DateTime.utc_now()), do: {:ok, host, []}) end)
   end
 
-  defp refusal(world) do
+  defp refusal(world, digest \\ "any") do
     assert {:error, {:cannot_adopt, [sentence]}} = Adoption.read(world.environment_id, @app)
-    assert adopt(world, "any") == {:error, {:cannot_adopt, [sentence]}}
+    assert claim(world, digest) == {:error, {:cannot_adopt, [sentence]}}
     sentence
   end
 
@@ -299,21 +515,21 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     digest = read!(world).digest
     before = DeployWorld.outside(world).records
     Agent.update(world.facts, &%{&1 | passwords: {:error, "no file"}})
-    assert adopt(world, digest) == {:error, {:cannot_adopt, ["The host could not read it: no file."]}}
+    assert world |> adopt(digest) |> gave_up() == "The host could not read it: no file."
     Agent.update(world.facts, &%{&1 | passwords: %{"postgres" => "x"}})
-    assert adopt(world, digest) == {:error, {:cannot_adopt, ["The host did not give every password."]}}
+    assert world |> adopt(digest) |> gave_up() == "The host did not give every password."
     Agent.update(world.facts, &%{&1 | passwords: @passwords})
     DeployWorld.refuse(world, "GET", "/accounts/a1/cfd_tunnel/tunhand/token", 403)
-    assert {:error, {:cannot_adopt, [sentence]}} = adopt(world, digest)
-    assert sentence =~ "403"
+    assert world |> adopt(digest) |> gave_up() =~ "403"
     assert DeployWorld.outside(world).records == before
     assert DeployWorld.host(world).tunnel == nil
-    assert Store.read(fn -> Store.all(Deploy) end) == []
 
     DeployWorld.refuse(world, "GET", "/accounts/a1/cfd_tunnel/tunhand/token", nil)
     on_exit(fn -> :mnesia.change_table_access_mode(Infrastructure.Secret.table(), :read_write) end)
     {:atomic, :ok} = :mnesia.change_table_access_mode(Infrastructure.Secret.table(), :read_only)
-    assert {:error, _not_stored} = adopt(world, digest)
+    assert world |> adopt(digest) |> gave_up() |> is_binary()
     assert DeployWorld.outside(world).records == before
   end
+
+  defp gave_up({:ok, %{state: "failed", cause: cause}}), do: cause
 end

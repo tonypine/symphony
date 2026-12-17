@@ -116,9 +116,14 @@ control() {
     -H 'content-type: application/json' "$engine/api/v1/control/$path" "$@"
 }
 
-# The agent says it removed the ticket's sandbox, all of it: its user goes in the middle of that.
+# The agent says it removed the sandbox of a run of this ticket, all of it: its user goes in the middle of that.
+# The agent's log outlives a job and a sandbox's name comes again, so a removal counts by its run.
 sandbox_removed() {
-  sudo grep -q "run\.remove for run .* done in sandbox ${sandbox_user#symphony-run-}\$" /var/log/symphony-agent.log
+  runs="$(python3 -I "$repo/scripts/ci/host-e2e/ticket_events.py" "$engine/api/v1/repos/$repo_key/tickets/$ticket/events" 2>/dev/null | jq -r '[.events[].run_id // empty] | unique[]')"
+  for run in $runs; do
+    ! sudo grep -qF "run.remove for run $run done in sandbox ${sandbox_user#symphony-run-}" /var/log/symphony-agent.log || return 0
+  done
+  return 1
 }
 
 # Fails naming what is missing, with the ticket, its events and the agent's log.

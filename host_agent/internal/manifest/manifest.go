@@ -130,6 +130,8 @@ type ContainerFacts struct {
 	Networks  []string `json:"networks"`
 	Volumes   []string `json:"volumes"`
 	Secrets   []string `json:"secrets"`
+	// MemoryMB is its limit, 0 for none.
+	MemoryMB int `json:"memory_mb,omitempty"`
 	// Check is ServesApp for a data service whose password file opens what a deploy would connect to,
 	// else why it does not; empty for any other container.
 	Check string `json:"check,omitempty"`

@@ -173,9 +173,19 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
   @spec ensure_tunnel(input(), String.t(), String.t()) ::
           {:ok, %{id: String.t(), created: boolean()}} | {:refused, String.t()}
   def ensure_tunnel(input, account_id, name) do
+    case find_tunnel(input, account_id, name) do
+      {:ok, nil} -> create_tunnel(input, account_id, name)
+      {:ok, id} -> {:ok, %{id: id, created: false}}
+      refused -> refused
+    end
+  end
+
+  @doc "The id of the account's tunnel `name`, nil when it has none."
+  @spec find_tunnel(input(), String.t(), String.t()) :: {:ok, String.t() | nil} | {:refused, String.t()}
+  def find_tunnel(input, account_id, name) do
     case call(input, :get, "/accounts/#{account_id}/cfd_tunnel", params: [name: name, is_deleted: false]) do
-      {:ok, [%{"id" => id} | _rest]} -> {:ok, %{id: id, created: false}}
-      {:ok, list} when is_list(list) -> create_tunnel(input, account_id, name)
+      {:ok, [%{"id" => id} | _rest]} -> {:ok, id}
+      {:ok, []} -> {:ok, nil}
       {:ok, _other} -> Driver.unreadable()
       {:error, status} -> refused(status, "read the account's tunnels")
     end
@@ -387,12 +397,12 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
     end
   end
 
-  @doc "The ingress rules of the tunnel, in their order."
-  @spec ingress(input(), String.t(), String.t()) :: {:ok, [map()]} | {:refused, String.t()}
-  def ingress(input, account_id, tunnel_id) do
+  @doc "The whole configuration of the tunnel: its `ingress` rules in their order, and what else is set of it."
+  @spec configuration(input(), String.t(), String.t()) :: {:ok, map()} | {:refused, String.t()}
+  def configuration(input, account_id, tunnel_id) do
     case call(input, :get, "/accounts/#{account_id}/cfd_tunnel/#{tunnel_id}/configurations") do
-      {:ok, %{"config" => %{"ingress" => rules}}} when is_list(rules) -> {:ok, rules}
-      {:ok, _none} -> {:ok, []}
+      {:ok, %{"config" => %{} = config}} -> {:ok, config}
+      {:ok, _none} -> {:ok, %{}}
       {:error, status} -> refused(status, "read the tunnel's configuration")
     end
   end
