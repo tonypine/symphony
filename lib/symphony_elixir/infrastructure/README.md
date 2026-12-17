@@ -16,22 +16,20 @@ Built so far: the entities and their tables, the seeded providers, the secret st
 their credential checks, and the context's functions over them. An account's credential is checked when the
 account is added and on `check_provider_account/1` / `check_domain_provider_account/1`. A machine you own
 enrols itself: cloud-init installs the host agent (`host_agent/`, Go), which trades its token for a credential
-on the agent channel (`/agent/*`), fetches its manifest (`manifest_for_host/1`: one Compose project per
-environment on the host, postgres and redis so far, `compose.ex`), reads its secrets, runs the projects with
-Docker Compose and reports (`report_host/2`): every report is the host's heartbeat, and settles the
-environments it applied (live, applying, failed with its cause). With a Tailscale account (a network provider),
-the machine joins the tailnet first, with a single-use key minted for it.
+on the agent channel (`/agent/*`), fetches its manifest (`manifest_for_host/1`: what the deploys on the host
+need, as Compose projects, `host_projects.ex`), reads its secrets, runs the projects with Docker Compose and
+reports (`report_host/2`): every report is the host's heartbeat, and says where its deploys stand. With a
+Tailscale account (a network provider), the machine joins the tailnet first, with a single-use key minted for it.
+A person deploys an environment at a commit (see "A deploy" below); nothing is deployed by itself.
 
 Not built yet: a driver's `sizes/0` (sizes and prices from a provider's API), `resources/1` (OpenTofu
-modules) and `user_data/1` (cloud-init) answer `{:error, :not_yet}`, and so do the context's functions that
-need OpenTofu, a plan, an apply or a deploy (`create_host/2`, `plan_environment/1`, `apply_environment/1`,
-`publish_deploy/2`). A manifest renders postgres and redis only; an environment's other services (site, api,
-worker) render nothing yet. The Mac app's Settings › Infrastructure lists the accounts and hosts and adds, checks and
+modules) and `user_data/1` (cloud-init) answer `{:error, :not_yet}`, and so does `create_host/2`, which needs
+OpenTofu. An environment can't move to another host once it is deployed, a deploy can't be rolled back, and
+nothing watches a live site. The Mac app's Settings › Infrastructure lists the accounts and hosts and adds, checks and
 removes accounts and mints enrolment tokens; the Repos page's Infrastructure section walks a repository from no
 environment to a saved revision (an account, a host, the services, the domain, the rollout) and saves it through the
-control API, and draws an environment's apply steps, its services' health and its failure's cause from the reads. There
-is no route or tool for a plan, an apply or a deploy, so nothing yet writes an environment's `steps` or `cause`, and a
-new host can't be saved (the section says so).
+control API, and draws a deploy's steps, its services' health and its failure's cause from the reads. It has no Deploy
+button yet: a deploy and an adoption are control API calls. A new host can't be saved (the section says so).
 
 ## Ways in
 
@@ -46,7 +44,7 @@ agent-credential hash.
 | --- | --- | --- |
 | `GET /api/v1/infrastructure/providers` | `providers` and `domain_providers`, each with its `accounts` | `list_providers/0`, `list_provider_accounts/0`, `list_domain_providers/0`, `list_domain_provider_accounts/0` |
 | `GET /api/v1/infrastructure/hosts` | `hosts`, each with the `repositories` that have an environment on it | `list_hosts/0`, `repositories_on_host/1` |
-| `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision`, its apply's `steps` and its failure's `cause` (null until the apply ticket) | `environments/1` (`:all`) |
+| `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision`, its running or failed deploy's `steps` and `cause`, the `health` of its services as its host last said it, the version that is `live` and the last `deploy` a person started (null for none) | `environments/1` (`:all`) |
 | `GET /api/v1/infrastructure/image_pull_credential` | `set`: whether the image pull credential is set, `refused`: whether ghcr refused it (until it is replaced), never its value | `image_pull_credential_state/0` |
 | `GET /api/v1/infrastructure/claude` | `connected`, `expired`, `set_at`, `expires_at`: where Symphony's Claude connection stands, never the token | `claude_connection/1` |
 | `GET /api/v1/infrastructure/address` | `active`, `pending` (a switch under way, or the last one that failed), `retiring`, `choices` (each Tailscale network account with this Mac's name, each Cloudflare account with its zones), `funnel_ports` | `Address.view/1` |
@@ -77,6 +75,10 @@ still uses an account) is the message.
 | `GET …/hosts/ssh_sessions/:id/output?after=` | none | `HostCommand.read_output/2` → `pieces` (`number`, `stream`, `data`), `ending` (`exit_status`, `cause`) or null |
 | `POST …/hosts/ssh_sessions/:id/keep_alive` | none | `HostCommand.keep_alive/1`: the CLI is still there; not heard for 15 s, the command is stopped |
 | `POST …/environments` | `repository_id`, `name`, `host_id`, `services`, `domain`, `rollout`, `saved_by`, `status` | `save_environment/3` |
+| `GET …/environments/:id/plan?commit=` | none | `plan_deploy/2` → `plan`: what a deploy of `commit` (its hash; the newest of the base branch when absent) would do, with `changes` (`what`, `from`, `to`); it changes nothing. What stands in the way is `422` `cannot_deploy`, a sentence a line |
+| `POST …/environments/:id/deploy` | `commit`, `by` | `start_deploy/2` → `deploy`: a person's Deploy. The same press again answers the one that runs; `409` `deploy_running` while another one runs on the host |
+| `GET …/environments/:id/adoption?project=` | none | `Adoption.read/2` → `adoption` (`adopts`, `changes`, `stays`, `blocked`, `digest`): what taking over the site a person put up in the Compose project `project` would do; it changes nothing |
+| `POST …/environments/:id/adoption` | `project`, `confirmed` (the `digest` read), `by` | `Adoption.adopt/3` → `deploy`; `422` `cannot_adopt` with what is in the way, or when anything changed since it was read |
 | `POST …/image_pull_credential` | `username`, `token` | `put_image_pull_credential/2`: the GitHub token (`read:packages`) hosts pull the private run image with, kept as the application secret `@symphony/image-pull:ghcr.io`; write-only, `GET /api/v1/infrastructure/image_pull_credential` answers only `set` and `refused`; a put clears a refusal and runs a dispatch cycle at once |
 | `POST …/claude/login` | none | `start_claude_login/0` → `login_id`, `url`: Connect Claude. `ClaudeLogin` starts Claude Code's own `claude setup-token` (`claude` on Symphony's `PATH`) in a pseudo-terminal it owns (`script`), with `BROWSER` set to `true` so it opens no browser and prints the sign-in address instead; the person opens `url` and signs in. One login at a time: a new one ends the one before it. Claude Code missing is `422` `claude_code_not_found` |
 | `POST …/claude/login/:id/code` | `code` | `submit_claude_login_code/2`: the code the sign-in page showed is typed into the login; the long-lived token Claude Code prints is kept as the application secret `@symphony/CLAUDE_CODE_OAUTH_TOKEN` with `expires_at` a year after it is put (`put_claude_token/1`), and the answer is the connection; a dispatch cycle runs at once. A wrong code, Claude Code exiting, or no code for 10 minutes ends the login with its reason (`422`) and stores nothing; a login that ended or never was is `404` `unknown_login`. Reading Claude Code's output is confined to `ClaudeLogin.Output`; the token is in no log, event, answer or error |
@@ -91,16 +93,18 @@ Serve publishes `/agent` to the tailnet only, never to the internet: Symphony ha
 `/join` and `/run-api` at every start (`agent_url.ex`, `AgentUrl.publish/2`). A refusal is `{"error": {"code",
 "message"}}`. The contract the Go agent and these routes share is a pair of fixtures,
 `test/support/fixtures/host_agent/manifest.json` and `report.json`: the server's tests render the one and
-accept the other, the agent's tests decode the one and emit the other.
+accept the other, the agent's tests decode the one and emit the other (`deploy_manifest.json` is a host's with a deploy).
 
 | Route | Body or answer | Context |
 | --- | --- | --- |
 | `POST /agent/enrol` | `token`, `name`, `agent_version`, `kind` (`machine` for a Windows PC's or a Mac's machine agent) → `host_id`, `agent_credential` (once) | `enrol_host/2` |
-| `GET /agent/manifest` | → `id`, `projects` (each `name`, `services`, `files`, `secrets` as `{name, file}`) | `manifest_for_host/1` |
-| `GET /agent/secrets?name=` | → `name`, `value`: only a secret of an environment on the caller's host, else `404` | `agent_secret/2` |
+| `GET /agent/manifest` | → `id`, `projects` (each `name`, `services`, `files`, `secrets` as `{name, file}`), `deploys` (each its `id`, its `project`, its `images` by digest, the `data` project it waits for and the `migration` service it runs once), `adopted` (a person's projects: `project`, `folder`, `services`, `joins`, `remove`), `networks` and `reserved_memory_mb` (what the projects may use, kept from the slots for runs) | `manifest_for_host/1` |
+| `GET /agent/secrets?name=` | → `name`, `value`: only a secret the caller's last manifest names, else `404`; `…/DATABASE_URL` and `…/REDIS_URL` are made from the password when they are asked for | `agent_secret/2` |
 | `GET /agent/secrets?name=&run_id=` | → `name`, `value`: a credential or manifest secret the spec of run `run_id`, placed on the caller's host, names; the value is the application secret `<repository>/<name>`, for a credential else Symphony's own `@symphony/<name>`; `CLAUDE_CODE_OAUTH_TOKEN`, which every run on a host names, is the token Connect Claude stored (`@symphony/CLAUDE_CODE_OAUTH_TOKEN`) when the repository has none of its own; a dispatch holds `Claude not connected` while there is none and `Claude connection expired` once it is past `expires_at`; else `404` | `run_secret/3` |
 | `POST /agent/report` | `status` (`live`, `applying`, `failed`), `host_manifest_id`, `services`, `machine`, `agent_version`, `agent_digest` and `agent_arch` (the SHA-256 of the agent's program and the architecture it was built for: `AgentUpdate`), `host_commands` (true from an agent that runs a person's commands), `contents` (what lives on the host beside its runs: `projects`, each with its `name`, `containers` and `volumes`, and `age_seconds`, how long before the report the agent read it; `no_docker` from a Mac with none; or the `error` that kept it from reading it: `HostContents`), `error`, `agent_started_at`, a machine's `hardware_id`; a host with sandboxes also `runs` (each run being started, `starting`, and each sandbox's latest started run: `run_id`, `starting`, `runner_gone`, and `runner_end` when the host saw the runner's process end: its exit `status` and the end of its `output`, which become the lost run's reason; a starting run is never lost; a run whose runner is gone, or that the host does not list past its start's grace, ends `lost`: `RemoteRuns.RunnerLoss`) and, when there are any, `unclosed_passes` (the QA passes it ended for a runner that is gone, and what holds its desktop: `pass_id`, `state` (`still_running`, `not_checked`, `gone`), `holds_desktop`, `programs`, `detail`: `RemoteRuns.UnclosedPasses`); a machine's also `host_vm` (`state`, `owner_machine_id` and `owner_host_id` for a VM another pairing made (`Foreign`), `heartbeat`, `guest_reachable`, `address`, the VM's `cpu_cores`, `memory_gb` and `disk_gb`, and on a Mac `image_disk_gb`, the least disk a VM made now has) → `host_id`, `reported_at`, a host's `claude_code` (the Claude Code Symphony pins for its reported platform: `version`, `platform`, `sha256`, or null), a machine's `host_vm` (its host, `status`, `last_reported_at`, `slots_used`, `recreate`: what a recreate erases) and, for a Windows machine, `installer_sha256` (the program it keeps to uninstall with) | `report_host/2`, `claude_code_pin/1`, `host_vm_summary/1` |
 | `GET /agent/runner/:tree/:platform` | the runner release tarball of runner tree `tree` for the platform `linux-amd64`, `linux-arm64` or `darwin-arm64`, with the agent credential: a host reports its `platform` in `capacity` (on Linux the Docker daemon's architecture), and `run.start` carries `runner`: `tree`, `platform`, `sha256` of that one tarball; the host checks it, caches it by tree and checks its cache against the digest again at each use; `run.start` also carries `claude_code`: `version`, `platform`, `sha256` of the Claude Code Symphony pins (`ClaudeCode.Release`), which the host fetches from Anthropic's native releases, checks and caches by version the same way; the host fetches the pinned version ahead of its runs (the report's answer names it, `claude_code`) and reports how it stands in `capacity.claude_code`, and a dispatch to it holds `No Claude Code` until that reads `ready` for the pinned version (`Claude Code checksum mismatch` on a mismatch); `404` when Symphony holds no such tarball, and a dispatch to a host whose platform has none holds: from a source checkout Symphony builds it itself (`scripts/build-runner.sh <platform>` into `_build/runner-dist`, one build per runner tree and platform, `RunnerBuild`), the hold reading `Building the runner` (since when) or `Runner build failed` (why in a plain sentence: uncommitted changes, Docker not running, past its 20-minute deadline, else "see the Symphony log", which has its output; tried again ten minutes later, at a restart, or once uncommitted changes are gone), and the build's end runs a dispatch cycle at once; a release builds none and holds `No runner in this build` ("Update Symphony") | `RunnerTarball.path/2`, `RunnerTarball.digest/2` |
+| `GET /agent/image_pull_credential?deploy_id=`, `POST …/refused` with `deploy_id` | as for a run, below: only for a deploy the caller's host is carrying out | `deploy_pull_credential/2`, `refuse_deploy_pull_credential/3` |
+| `POST /agent/readings/:id` | `projects`, `passwords` or `error` → `taken: true`: the answer to `host.read_projects` or `host.read_passwords` (`HostReading`), from the host that was asked, once | `HostReading.answer/3` |
 | `GET /agent/image_pull_credential?run_id=` | → `username`, `token`: the credential a host pulls the private run image (`ghcr.io/tonypine/symphony-run`) with, only for run `run_id` placed on the caller's host with a run image, asked when the image is not on the host; `404` `not_found` for any other run, `404` `no_pull_credential` when none is set, `409` `pull_credential_refused` once ghcr refused it; `set_at` names this credential for a refusal | `image_pull_credential/2` |
 | `POST /agent/image_pull_credential/refused` | `run_id`, `set_at` → `refused: true`: ghcr refused the credential set at `set_at` for run `run_id`'s pull; Symphony records it on the secret (`refused_at`, event `infrastructure.secret_refused`), hands it out no more and holds the runs that need a pull (`Image pull credential refused`) until a person replaces it; one replaced since is left as it is | `refuse_image_pull_credential/3` |
 | `POST /agent/host_commands/:id/claim`, `GET …/input?offset=`, `POST …/output`, `GET …/stop`, `POST …/end` | a person's command on the caller's host, whose `host.command` gave its session id: taken once (`claim`; `409` after), its input by offset, its output in numbered pieces (`number`, `stream`, `data`; `503` with no room yet), whether to stop it, its end (`exit_status`, `cause`); `404` for another host's, or once Symphony gave it up | `HostCommand` |
@@ -149,9 +153,10 @@ save an environment.
 | Domain provider | `domain_providers` | `domain_provider.ex` | `dpv_` | one company that owns DNS, tunnels and cache purges (Cloudflare) |
 | Domain provider account | `domain_provider_accounts` | `domain_provider_account.ex` | `dpa_` | our credentials there, the last credential check, and the zones it sees (set by a check that passes) |
 | Host | `hosts` | `host.ex` | `hst_` | a machine the agent runs on: who created it, region, size, ingress mode, the provider's resource ids, the agent's credential (its id and SHA-256 only) and last report. `kind` `machine` is a Windows PC whose agent owns a host VM and takes no run; the host VM is a `host` row with that machine's `machine_id`, and its `recovery` (`step`, `at`, `by`, `reason`) while Symphony restarts or recreates it; `start_refusal` (`reason`, `runner_tree`, `agent_started_at`, `run_id`, `at`) once its agent declined a run's start permanently |
-| Environment | `environments` | `environment.ex` | `env_` | where one repository runs: its host, its current and applied revision, its status, and while an apply runs its `steps`, once one failed its `cause` |
+| Environment | `environments` | `environment.ex` | `env_` | where one repository runs: its host, its current and applied revision, its status, its running or failed deploy's `steps` and `cause`, and the data project it was adopted with (`adopted_data`) |
 | Environment revision | `environment_revisions` | `environment_revision.ex` | `enr_` | immutable: the services with sizes, the domain with its domain account, the rollout rule |
-| Host manifest | `host_manifests` | `host_manifest.ex` | `hmf_` | what one host must run, rendered from the revisions on it: its Compose projects and their digest. A new row only when the digest changes |
+| Deploy | `deploys` | `deploy.ex` | `dep_` | one version of an environment's app on a host: its commit, who started it, its frozen plan (images by digest, projects, address), its `state` (`running`, `live`, `failed`, `replaced`), its steps, and why it failed with what the failed part printed. `kind` `adopted` is an app a person put up by hand |
+| Host manifest | `host_manifests` | `host_manifest.ex` | `hmf_` | what one host must run, rendered from the deploys on it: its Compose projects, deploys, adopted projects and networks, and their digest. A new row only when the digest changes |
 | Host report | `host_reports` | `host_report.ex` | `hrp_` | append-only: what the agent said when it said something new (another manifest, status, services or error); every report, new or not, is the host's heartbeat (`last_reported_at`, `last_report`, with the run slots its agent reported as `capacity`: `host_kind`, `slots_total`, `slots_used`, `platform` (`linux-amd64`, `linux-arm64`, `darwin-arm64`), `run_images` (the run images it holds) and `claude_code` (how it stands with the pinned Claude Code: `version`, `state` (`fetching`, `ready`, `retrying`, `mismatch`), `error` and `next_attempt_at`), and the runs it reported as `runs`, which Symphony's startup checks again) |
 | Secret | `secrets` | `secret.ex` | `sec_` | the store's index (kind, owner or name, and `refused_at` once the service it is for refused it, cleared by the next put); values live only in the encrypted store |
 
@@ -171,8 +176,10 @@ Other pieces:
 - `secrets/`: the secret store (`store.ex`) and the sources of its key (`key_source.ex`, `keychain.ex`,
   `key_file.ex`, `memory_key.ex`).
 - `drivers/`: the driver behaviour (`driver.ex`) and the five drivers (see "Drivers" below).
-- `compose.ex`: renders an environment's services into one Compose project (postgres and redis, each reading
-  its password from a file).
+- `compose.ex`: renders the Compose projects: an environment's data (postgres and redis, each reading its
+  password from a file), a deploy of its app, and a host's connector to Cloudflare.
+- `deploy_plan.ex`, `deploys.ex`, `deploy_runner.ex`, `registry.ex`, `host_projects.ex`: a deploy; `adoption.ex`,
+  `host_reading.ex`: taking over a site put up by hand (see "A deploy" below).
 - `agent_url.ex`: the address cloud-init gives the agent; `agent_binary.ex`: where the agent's binary is.
 - `host_vm.ex`: a machine's host VM (see "A machine and its host VM" below); `host_vm_settings.ex`: the
   host VM's cores, memory and disk, and the limits that keep the machine usable; `pairing.ex`: the codes a
@@ -180,6 +187,39 @@ Other pieces:
 - `operator_key.ex`: the one SSH key a person reaches Mac host VMs with; `operator_session.ex`: a person's
   session on a host, what it is refused for and its two ledger events; `host_command.ex`: the command of one on a
   Linux host, between the person's CLI and the host's agent (`host_command/carriers.ex`: its processes).
+
+## A deploy
+
+`Deploys.start/2` deploys one commit of an environment's repository. `DeployPlan.build/2` finds everything first
+and refuses, with sentences and before anything changes, what it can know to fail: no `deploy` block in the
+repository's manifest (`SymphonyElixir.RepoManifest.Deploy`) at that commit, a service that is on and not declared
+or whose need is off, an image the registry does not hold for the commit or for the host's platform, a missing or
+refused credential, a DNS record someone else made, a host that is silent or whose agent is too old. The plan is
+frozen in the deploy's row. `DeployRunner` then moves it on, a stage at a time, each of which can be done again, so
+a restart of Symphony goes on from the row:
+
+1. `tunnel`: the host has one Cloudflare tunnel, and its connector (`symphony_edge`) runs on the host from then on.
+2. `host`: the agent pulls the images by digest with a credential handed to it for that deploy only, waits for the
+   data to be healthy, runs the migration once in a container of its own, and starts the new version beside the old
+   one, healthy. A host silent for 30 minutes fails it.
+3. `address`: the tunnel sends the address to the new version and the DNS record points at the tunnel. The deploy
+   is live once the address, asked through public DNS, answered it three times in a row: a path only this deploy
+   has, then the service's health path (`/health` unless the environment's `rollout` names another). After 10
+   minutes without it the address goes back to the old version (`undo`) before the new one is taken down.
+
+So a failure at any step leaves the live version serving. The old version is removed once the new one is live, and
+a changed address's old record once the new address answers. The migration must work for both versions: the old one
+serves while it runs. One deploy runs on a host at a time.
+
+The site is kept from the tickets' sandboxes: its containers are on networks no sandbox joins, no port is published
+on the host, its memory limits are kept from the slots (`reserved_memory_mb`), and no cleanup of runs removes its
+containers, images or volumes. A recreate of its VM is refused unless a person confirms what it erases.
+
+**Taking over a site put up by hand** (`adoption.ex`). `Adoption.read/2` is the dry run: it reads the host (its
+agent answers `host.read_projects` with facts, never a file's content) and Cloudflare, and says what it would adopt,
+what it would change and what is in the way. `Adoption.adopt/3` does it only as it was read. The data project keeps
+its containers, volumes and passwords; the passwords are read from the files its containers mount, straight into the
+secret store. The app keeps serving as a live deploy of kind `adopted`, and goes once the first deploy is live.
 
 ## A machine and its host VM
 
@@ -535,11 +575,12 @@ the Mac app reads the view again on each notice. Nothing polls.
   by name, and only one of an environment on its host.
 - **OpenTofu creates provider resources only, and the agent applies manifests only.** OpenTofu never logs
   into a machine and never deploys; the agent never creates provider resources.
+- **A deploy is a person's.** Nothing in Symphony starts one, and an agent has no tool for one.
 - **No confirmation gate.** The author (a person in the app, or an agent through the control API) is the
   authority. Only a data-losing change confirms: the Repos page's Infrastructure section names the data
   (postgres or redis removed, a disk shrunk) in its Save sheet and posts the revision only after the
-  person confirms, sending nothing extra. The engine has no data-loss guard yet: `save_environment/3`
-  takes no `confirm_data_loss` flag, and its guard comes with the plan and apply ticket.
+  person confirms, sending nothing extra. A save changes nothing that runs, and no deploy removes a
+  volume. `save_environment/3` refuses another host while the environment is deployed: its data is there.
 - **A credential check never leaks the credential.** The check reads it from the secret store, hands it to
   the driver, and keeps only the result, its reason and its time on the account and in its
   `infrastructure.*_account_checked` event.
@@ -574,8 +615,8 @@ Four kinds, one store: `provider_credential`, `enrolment_token`, `application_se
 - An enrolment token is single use and expires in an hour; it is the only secret cloud-init will carry. The
   agent trades it for its own credential, which Symphony keeps as a SHA-256 only.
 - An application secret is named `<repository>/<environment>/<NAME>` (`mayor-profile/staging/POSTGRES_PASSWORD`).
-  A manifest that needs one that does not exist yet generates it (32 random bytes) when it renders. Only the
-  host the environment is on reads it, over the agent channel (`agent_secret/2`); the agent writes it to the
+  The first deploy that needs one makes it (32 random bytes), once; a database taken over keeps its own. Only a
+  host whose manifest names it reads it, over the agent channel (`agent_secret/2`); the agent writes it to the
   project's `secrets/` folder (its root's alone, 0700) as the file Compose mounts.
 - Losing the Mac loses the store: an export the person keeps elsewhere is a later ticket.
 
