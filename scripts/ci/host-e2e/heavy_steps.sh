@@ -10,8 +10,9 @@ heavy_steps_failed() {
   exit 1
 }
 
+# Its ask is what the scripted model knows it by (--script-for).
 file_ticket() {
-  control POST tickets -d "{\"repo\":\"$repo_key\",\"title\":\"$1\",\"ask\":\"Run the greeting's tests.\",\"priority\":\"urgent\"}" | jq -r .issue_identifier
+  control POST tickets -d "{\"repo\":\"$repo_key\",\"title\":\"$1\",\"ask\":\"$1\",\"priority\":\"urgent\"}" | jq -r .issue_identifier
 }
 
 sandbox_of() { sudo docker ps --filter "label=symphony.ticket=$1" --format '{{.Names}}' | head -1; }
@@ -21,7 +22,7 @@ heavy_steps_take_turns() {
     -d '{"places":2,"tickets":2,"github_jobs":0,"kept_for_github":0,"heavy_steps":1}' >/dev/null \
     || heavy_steps_failed "the host's limits were refused"
 
-  holding="$(file_ticket "Hold the greeting's tests")"
+  holding="$(file_ticket "Run the greeting's tests and hold them.")"
   ticket="$holding"
   printf '%s' "$holding" >"$work/ticket"
   log "stage: the first ticket's tests run"
@@ -33,7 +34,7 @@ heavy_steps_take_turns() {
   [ -n "$held" ] && sudo docker exec "$held" test -e /tmp/e2e-tests-held || heavy_steps_failed "the first ticket's tests run"
   log "stage passed: the first ticket's tests run"
 
-  waiting="$(file_ticket "Run the greeting's tests beside")"
+  waiting="$(file_ticket "Run the greeting's tests beside them.")"
   ticket="$waiting"
   printf '%s' "$waiting" >"$work/second-ticket"
   stage "the second ticket waits for the first one's tests" \

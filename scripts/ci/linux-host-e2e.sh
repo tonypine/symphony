@@ -467,8 +467,8 @@ YAML
     -days 2 -extfile "$work/model.ext" -out "$work/model.pem" 2>/dev/null
   mkdir -p "$work/signals"
   python3 -I "$repo/scripts/ci/host-e2e/scripted_model.py" --script "$repo/scripts/ci/host-e2e/linux-run.json" \
-    --script-for "Hold the greeting's tests=$repo/scripts/ci/host-e2e/linux-run-tests-slow.json" \
-    --script-for "Run the greeting's tests beside=$repo/scripts/ci/host-e2e/linux-run-tests.json" \
+    --script-for "Run the greeting's tests and hold them=$repo/scripts/ci/host-e2e/linux-run-tests-slow.json" \
+    --script-for "Run the greeting's tests beside them=$repo/scripts/ci/host-e2e/linux-run-tests.json" \
     --signals "$work/signals" --log "$work/logs/model-requests.jsonl" --host "$address" --tls-cert "$work/model.pem" --tls-key "$work/model-key.pem" \
     >"$work/logs/model.log" 2>&1 &
   echo $! >"$work/model.pid"

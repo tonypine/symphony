@@ -13,7 +13,7 @@ prints `scripted model listening on <scheme>://<host>:<port>` once it listens. A
 it only through its egress proxy, which tunnels HTTPS and nothing else: the job serves it over TLS
 (`--tls-cert`, `--tls-key`, a certificate the sandbox trusts) on an address the host reaches.
 
-A request whose conversation says <text>, a ticket's title, is answered from that ticket's own script
+A request whose conversation says <text>, a ticket's ask, is answered from that ticket's own script
 (`--script-for`), any other from `--script`.
 
 The script is a JSON list of replies; each reply is a list of content blocks as the Messages API
