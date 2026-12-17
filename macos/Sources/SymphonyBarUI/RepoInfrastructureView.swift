@@ -686,15 +686,20 @@ struct InfrastructureEnvironmentsView: View {
                             HStack(spacing: DesignTokens.Space.s2) {
                                 if let status = row.status { StatusDot(status) }
                                 if let url = row.url {
-                                    Button { actions.openURL(url) } label: {
-                                        Text(row.value).font(DesignTokens.TypeStyle.mono.font).lineLimit(1).truncationMode(.middle)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .foregroundStyle(DesignTokens.ColorToken.accent.color)
+                                    Text(AttributedString(row.value, attributes: AttributeContainer().link(url)))
+                                        .font(DesignTokens.TypeStyle.mono.font)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    .environment(\.openURL, OpenURLAction { url in
+                                        actions.openURL(url)
+                                        return .handled
+                                    })
+                                    .buttonPointer()
+                                    .tint(DesignTokens.ColorToken.accent.color)
                                     .qaPart("open-address")
                                 } else {
                                     Text(row.value)
-                                        .font((row.mono ? DesignTokens.TypeStyle.mono : .body).font)
+                                        .font((row.mono ? DesignTokens.TypeStyle.mono : DesignTokens.TypeStyle.body).font)
                                         .foregroundStyle(DesignTokens.TextColor.secondary.color)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
@@ -1151,26 +1156,26 @@ public struct InfrastructureDeploySheetView: View {
                     }
                 }
             }
-            HStack(spacing: DesignTokens.Space.s3) {
+            HStack(alignment: .top, spacing: DesignTokens.Space.s3) {
                 Spacer(minLength: 0)
-                if starting { InfrastructureWorkingMark() }
-                Button(refused ? InfrastructureDeploySheet.closeTitle : InfrastructureDeploySheet.cancelTitle, action: cancel)
-                    .directorButton(.secondary)
-                    .keyboardShortcut(.cancelAction)
-                    .fixedSize()
-                    .disabled(starting)
+                // Once Deploy is pressed there is nothing left to cancel.
+                if !starting {
+                    Button(refused ? InfrastructureDeploySheet.closeTitle : InfrastructureDeploySheet.cancelTitle, action: cancel)
+                        .directorButton(.secondary)
+                        .keyboardShortcut(.cancelAction)
+                        .fixedSize()
+                }
                 if refused {
                     Button(InfrastructureDeploySheet.checkAgainTitle, action: checkAgain)
                         .directorButton(.primary)
                         .keyboardShortcut(.defaultAction)
                         .fixedSize()
                         .qaPart("check-again")
-                } else {
+                } else if sheet.plan != nil {
                     Button(InfrastructureDeploySheet.confirmTitle, action: confirm)
-                        .directorButton(.primary)
+                        .directorButton(.primary, disabledReason: starting ? InfrastructureDeploySheet.startingReason : nil)
                         .keyboardShortcut(.defaultAction)
                         .fixedSize()
-                        .disabled(sheet.plan == nil || starting)
                         .qaPart("confirm-deploy")
                 }
             }

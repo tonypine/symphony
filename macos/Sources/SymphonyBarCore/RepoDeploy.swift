@@ -277,6 +277,7 @@ public struct InfrastructureDeploySheet: Equatable, Identifiable {
     public static let cancelTitle = "Cancel"
     public static let closeTitle = "Close"
     public static let checkAgainTitle = "Check Again"
+    public static let startingReason = "Starting…"
 
     public var plan: InfrastructureDeployPlan? {
         switch phase {
