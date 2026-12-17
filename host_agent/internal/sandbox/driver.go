@@ -43,6 +43,14 @@ type RunnerEnds interface {
 	RunnerEnd(sandbox Sandbox) (RunnerEnd, bool)
 }
 
+// MemoryKills is a driver whose sandboxes are each held to their memory, and who knows when the system killed a process
+// of one for using all of it.
+type MemoryKills interface {
+	// MemoryKilledAt is the memory the sandbox is held to, in MB, when the system killed a process of it for using all
+	// of that since its last runner was started; zero when it did not, or it can't be known.
+	MemoryKilledAt(ctx context.Context, sandbox Sandbox) int
+}
+
 // RunnerEnd is how a runner's process ended: its exit status as the system says it ("exit status
 // 1", "signal: killed") and the end of what it printed, standard output and error (OutputTail).
 type RunnerEnd struct {
@@ -247,10 +255,12 @@ type Ticket struct {
 	IssueID string `json:"issue_id"`
 }
 
-// Limits are a sandbox's share of the host.
+// Limits are a sandbox's share of the host: the most it may use, and MemoryReservationMB, the memory it keeps when the
+// host runs short; zero from a Symphony that reserves none.
 type Limits struct {
-	CPUs     float64 `json:"cpus"`
-	MemoryMB int     `json:"memory_mb"`
+	CPUs                float64 `json:"cpus"`
+	MemoryMB            int     `json:"memory_mb"`
+	MemoryReservationMB int     `json:"memory_reservation_mb"`
 }
 
 // Toolchain is what the repository manifest's toolchain says a sandbox needs.
@@ -286,6 +296,9 @@ func ParseSpec(data []byte) (Spec, error) {
 		if !IsVariableName(name) {
 			return Spec{}, fmt.Errorf("the run spec's secret %q is not a variable name", name)
 		}
+	}
+	if spec.Limits.MemoryReservationMB < 0 || spec.Limits.MemoryReservationMB > spec.Limits.MemoryMB {
+		return Spec{}, fmt.Errorf("the run spec reserves %d MB of memory of the %d MB it may use", spec.Limits.MemoryReservationMB, spec.Limits.MemoryMB)
 	}
 	return spec, nil
 }

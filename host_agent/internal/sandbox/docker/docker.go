@@ -101,6 +101,10 @@ type Driver struct {
 	// the servers whose runner is watched (unclosed.go).
 	passesChanged func()
 	watched       map[*uisession.Server]bool
+	// limits are each ticket's, as its last run's spec says them (agentMu holds them, as its images).
+	limits map[string]sandbox.Limits
+	// memoryKills are each ticket's count when its last runner was started (MemoryKilledAt).
+	memoryKills map[string]int
 
 	unclosedOnce sync.Once
 	unclosed     *uisession.Unclosed
@@ -141,6 +145,7 @@ func New(proxy *egress.Proxy) *Driver {
 var (
 	_ sandbox.Driver      = (*Driver)(nil)
 	_ sandbox.ImagePruner = (*Driver)(nil)
+	_ sandbox.MemoryKills = (*Driver)(nil)
 )
 
 func containerName(ticket string) string { return "symphony-sbx-" + ticket }
@@ -335,12 +340,13 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 		// A browser a test drives (Chromium, Playwright) keeps its pages in /dev/shm: Docker's
 		// 64 MB crashes it. It counts against the memory limit, as any tmpfs does.
 		"--shm-size", sharedMemory,
-		"--cpus", strconv.FormatFloat(spec.Limits.CPUs, 'f', -1, 64),
-		"--memory", strconv.Itoa(spec.Limits.MemoryMB) + "m",
-		"--network", networkName(ticket),
-		"--mount", "type=volume,src=" + volumeName(ticket) + ",dst=" + workDir,
-		"--mount", "type=bind,src=" + control + ",dst=" + controlDir,
 	}
+	args = append(args, limitArgs(spec.Limits)...)
+	args = append(args,
+		"--network", networkName(ticket),
+		"--mount", "type=volume,src="+volumeName(ticket)+",dst="+workDir,
+		"--mount", "type=bind,src="+control+",dst="+controlDir,
+	)
 	if err := os.MkdirAll(d.AdapterRoot, 0o755); err != nil {
 		return err
 	}
@@ -440,6 +446,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		// The runner before this one is gone: its passes are taken before this one opens any.
 		go d.unclosedPasses().End(before, before.Untold())
 	}
+	d.startCountingMemoryKills(ctx, box.Key)
 	container := containerName(box.Key)
 	written, err := run(ctx, nil, start.Spec, "exec", "-i", container, "sh", "-c", `umask 077 && f=$(mktemp) && cat > "$f" && echo "$f"`)
 	if err != nil {

@@ -993,6 +993,33 @@ func TestARunWhoseRunnerTheDriverSawEndIsGoneAtOnceAndSaysHowItEnded(t *testing.
 	}
 }
 
+// killingDriver is a driver whose sandboxes' processes were killed for their memory (sandbox.MemoryKills).
+type killingDriver struct {
+	*sandboxes
+	killedAt int
+}
+
+func (d *killingDriver) MemoryKilledAt(context.Context, sandbox.Sandbox) int { return d.killedAt }
+
+func TestARunWhoseRunnerIsGoneSaysItsSandboxRanOutOfMemory(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	runs.Sandboxes = &killingDriver{sandboxes: driver, killedAt: 4096}
+	// A build that was killed leaves a runner that still runs: the step says it, not the host.
+	driver.state = sandbox.StateRunning
+	later := time.Now().Add(RunnerStartGrace)
+	if got := runs.Reported(ctx, later); !sameRuns(got, []manifest.Run{{RunID: "run-1"}}) {
+		t.Fatalf("running: %+v", got)
+	}
+	driver.state = sandbox.StateIdle
+	if got := runs.Reported(ctx, later); !sameRuns(got, []manifest.Run{{RunID: "run-1", RunnerGone: true, OutOfMemoryMB: 4096}}) {
+		t.Fatalf("gone: %+v", got)
+	}
+}
+
 // sameRuns says whether got are the runs want, their setup steps aside (setupsteps_test.go).
 func sameRuns(got, want []manifest.Run) bool {
 	for index := range got {

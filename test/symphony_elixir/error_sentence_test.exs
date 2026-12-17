@@ -39,6 +39,7 @@ defmodule SymphonyElixir.ErrorSentenceTest do
       assert ErrorSentence.describe({:host_run_ended, "stopped", nil}, @host) == "The run on symphony-host was stopped."
       assert ErrorSentence.describe({:host_run_ended, nil, nil}, @host) == "The run on symphony-host ended without passing."
 
+      assert lost("out_of_memory") == "The run on symphony-host used all of its memory, and the system ended it."
       assert lost("host_full") == "Symphony-host had no place left for the run."
       stopped_silent = Map.put(@host, :run_finished, %{"ended_because" => "host_silent"})
       assert ErrorSentence.describe({:host_run_ended, "stopped", nil}, stopped_silent) == "Symphony-host stopped reporting, so the run was stopped."

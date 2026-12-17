@@ -290,11 +290,14 @@ type OperatorAccess struct {
 // (SetupSteps), until a report carried them once its start ended. A run whose runner the agent saw
 // end says how (RunnerEnd), and its runner is gone at once.
 type Run struct {
-	RunID      string      `json:"run_id"`
-	Starting   bool        `json:"starting"`
-	RunnerGone bool        `json:"runner_gone"`
-	RunnerEnd  *RunnerEnd  `json:"runner_end,omitempty"`
-	SetupSteps []SetupStep `json:"setup_steps,omitempty"`
+	RunID      string     `json:"run_id"`
+	Starting   bool       `json:"starting"`
+	RunnerGone bool       `json:"runner_gone"`
+	RunnerEnd  *RunnerEnd `json:"runner_end,omitempty"`
+	// OutOfMemoryMB is the memory the sandbox was held to when the system killed a process of it for using all of that
+	// while this run, whose runner is gone, was in it.
+	OutOfMemoryMB int         `json:"out_of_memory_mb,omitempty"`
+	SetupSteps    []SetupStep `json:"setup_steps,omitempty"`
 }
 
 // RunnerEnd is how a run's runner process ended: its exit status as the system says it ("exit

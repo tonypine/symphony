@@ -2086,7 +2086,8 @@ defmodule SymphonyElixir.Infrastructure do
   defp capabilities(_capabilities), do: %{}
 
   # The runs the host holds, each saying whether it is starting and whether its runner is gone, how
-  # a runner its host saw end ended (`runner_end/1`), and the setup steps of its start
+  # a runner its host saw end ended (`runner_end/1`), the memory its sandbox was held to when the system killed a
+  # process of it for using all of that (`out_of_memory_mb`), and the setup steps of its start
   # (`SetupSteps.read/1`); an entry that is not one is dropped. nil when the report has none: an
   # agent before it says nothing of its runs.
   defp runs(runs) when is_list(runs) do
@@ -2094,6 +2095,7 @@ defmodule SymphonyElixir.Infrastructure do
       reported =
         %{"run_id" => run_id, "starting" => attr(run, :starting) == true, "runner_gone" => attr(run, :runner_gone) == true}
         |> put_present("runner_end", runner_end(attr(run, :runner_end)))
+        |> put_present("out_of_memory_mb", megabytes(attr(run, :out_of_memory_mb)))
 
       case SetupSteps.read(attr(run, :setup_steps)) do
         [_ | _] = steps -> Map.put(reported, "setup_steps", steps)
@@ -2103,6 +2105,9 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   defp runs(_runs), do: nil
+
+  defp megabytes(megabytes) when is_integer(megabytes) and megabytes > 0, do: megabytes
+  defp megabytes(_none), do: nil
 
   # How a run's runner process ended, as its host saw it: its exit `status` ("exit status 1") and
   # the end of what it printed (`output`, the agent's last lines of it, kept to

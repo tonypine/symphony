@@ -765,6 +765,9 @@ func (r *Runs) Reported(ctx context.Context, now time.Time) []manifest.Run {
 		if !run.RunnerGone && now.Sub(started.ModTime()) >= RunnerStartGrace {
 			state, err := r.Sandboxes.Health(ctx, box)
 			run.RunnerGone = err == nil && state != sandbox.StateRunning
+			if kills, ok := r.Sandboxes.(sandbox.MemoryKills); ok && run.RunnerGone {
+				run.OutOfMemoryMB = kills.MemoryKilledAt(ctx, box)
+			}
 		}
 		reported = append(reported, run)
 	}

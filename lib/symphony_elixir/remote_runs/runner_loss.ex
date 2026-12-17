@@ -65,7 +65,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   require Logger
 
   alias SymphonyElixir.{Infrastructure, RunStore, TicketEvents}
-  alias SymphonyElixir.Infrastructure.CommandStream
+  alias SymphonyElixir.Infrastructure.{CommandStream, VmLimits}
   alias SymphonyElixir.RemoteRuns.{Control, Placement, RefusedReports, Report}
 
   # How long a run may be on its way to its host (its run.start taken, its runner started) before a
@@ -342,6 +342,11 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
         room = @reason_max - String.length(said)
         {said <> String.slice(output, -room, room), opts}
     end
+  end
+
+  defp loss(spec, %{"runner_gone" => true, "out_of_memory_mb" => megabytes}, host, _reported_at) do
+    gone = "The runner of run #{spec.run_id} on host #{host_name(host)} is gone, and the system killed a process of its sandbox"
+    {gone <> ", which had used all of its #{VmLimits.gigabytes(megabytes)} GB of memory.", [ended_because: "out_of_memory"]}
   end
 
   defp loss(spec, %{"runner_gone" => true}, host, _reported_at),

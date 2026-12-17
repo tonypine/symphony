@@ -31,7 +31,7 @@ defmodule SymphonyElixir.Runner.Prepare do
 
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Toolchain
-  alias SymphonyElixir.Runner.{Git, ReportBuffer, Runtimes, SecretRedaction}
+  alias SymphonyElixir.Runner.{Git, MemoryKills, ReportBuffer, Runtimes, SecretRedaction}
   alias SymphonyElixir.Workspace
 
   @command_timeout_ms 1_800_000
@@ -238,7 +238,8 @@ defmodule SymphonyElixir.Runner.Prepare do
   defp failure_output({:timeout, output}), do: output
   defp failure_output({:error, reason}), do: inspect(reason)
 
-  defp run_command(command, workspace, timeout_ms), do: Workspace.run_step_command(command, workspace, nil, %{}, timeout_ms)
+  defp run_command(command, workspace, timeout_ms),
+    do: MemoryKills.run(fn -> Workspace.run_step_command(command, workspace, nil, %{}, timeout_ms) end)
 
   defp commands(nil, _box), do: []
   defp commands(%Toolchain{install: install}, "install"), do: Enum.map(install, & &1["run"])
@@ -263,12 +264,12 @@ defmodule SymphonyElixir.Runner.Prepare do
   manifest `toolchain` (`in_runtimes/2`), as the setup steps run theirs, and with the agent's
   environment plus the command's own `env` (`run`, `SymphonyElixir.Workspace.run_step_command/5`
   by default), so the tool homes (`SymphonyElixir.Runner.ToolHomes`) and the run's services'
-  addresses reach it. Answers a runner of the shape `t:SymphonyElixir.TestRunner.command_runner/0`.
+  addresses reach it; one that failed for the sandbox's memory says so (`SymphonyElixir.Runner.MemoryKills`). Answers a runner of the shape `t:SymphonyElixir.TestRunner.command_runner/0`.
   """
   @spec command_runner(Toolchain.t() | nil, step_command()) :: SymphonyElixir.TestRunner.command_runner()
   def command_runner(toolchain, run \\ &Workspace.run_step_command/5) do
     fn command, directory, env, timeout_ms ->
-      run.(in_runtimes(command, toolchain), directory, nil, env, timeout_ms)
+      MemoryKills.run(fn -> run.(in_runtimes(command, toolchain), directory, nil, env, timeout_ms) end)
     end
   end
 
