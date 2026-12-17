@@ -68,7 +68,8 @@ still uses an account) is the message.
 | `POST …/hosts/enrolment_tokens` | `owner_id`, `agent_url` | `mint_enrolment_token/2` (the token, answered once, with the cloud-init `user_data` that carries it: `enrolment_user_data/2`). The agent's address is `agent_url`, else `:host_agent` `url` (`SYMPHONY_AGENT_URL`), else this Mac's tailnet name, else Symphony's own HTTPS listener on the machine's network address (`agent_url.ex`, `hosts_listener.ex`); with none, `422` `no_agent_url`. An address on that listener answers its CA too (`ca_pem`, else null), and the `user_data` writes it to `/etc/symphony-agent/ca.pem`. With a Tailscale account, the `user_data` also carries a single-use auth key and joins the tailnet before it downloads the agent; a key Tailscale refuses is `422` `credential_refused` and no token is minted |
 | `POST …/hosts/enrol` | `token`, `name`, `ingress_mode`, `agent_version` | `enrol_host/2` (the agent credential, answered once) |
 | `POST …/hosts/:id/restart` | none | `recover_host_vm/3` (`:restart`, by `director`): a machine's host VM restarted, the step on the host's ledger; `422` `unknown_host` or `no_machine` for a host that is not a host VM |
-| `POST …/hosts/:id/recreate` | none | `recover_host_vm/3` (`:recreate`, by `director`): the host VM recreated from its image, the sandboxes it held recorded as lost, each run ended as `lost` |
+| `POST …/hosts/:id/recreate` | `confirmed` (the `digest` of what the person was shown it erases) | `recover_host_vm/5` (`:recreate`, by `director`): the host VM recreated from its image; `409` `recreate_erases`, saying what it erases, when the VM holds something, or may, and `confirmed` is not that digest. A machine's id recreates the VM it holds that another pairing made |
+| `POST …/hosts/:id/attach_vm` | none | `attach_host_vm/2` (by `director`): the VM machine `:id` holds, which its earlier pairing made, is its own, as a person says: its host is the machine's from then on; `422` `no_vm_to_attach` |
 | `GET …/hosts/ssh_sessions` | none | `list_operator_sessions/0`: each session a person opened on a host, the latest first; `end_recorded` false when the ledger holds no end (open, or its launcher was killed) |
 | `POST …/hosts/ssh_sessions` | `host` (id or name), `command` (optional), `person`, `time_limit_seconds` (optional, a Linux host's) | `start_operator_session/4`: recorded as started, then answered with a Mac's VM's address, its host key and the key's path, never the key; on a Linux host the command starts (`HostCommand`) and the answer says `carried`; `422` `operator_session_refused` with why |
 | `POST …/hosts/ssh_sessions/:id/end` | `exit_status` | `finish_operator_session/2`, once; for a command Symphony carries, the CLI is gone: one still going is stopped |
@@ -98,12 +99,12 @@ accept the other, the agent's tests decode the one and emit the other.
 | `GET /agent/manifest` | → `id`, `projects` (each `name`, `services`, `files`, `secrets` as `{name, file}`) | `manifest_for_host/1` |
 | `GET /agent/secrets?name=` | → `name`, `value`: only a secret of an environment on the caller's host, else `404` | `agent_secret/2` |
 | `GET /agent/secrets?name=&run_id=` | → `name`, `value`: a credential or manifest secret the spec of run `run_id`, placed on the caller's host, names; the value is the application secret `<repository>/<name>`, for a credential else Symphony's own `@symphony/<name>`; `CLAUDE_CODE_OAUTH_TOKEN`, which every run on a host names, is the token Connect Claude stored (`@symphony/CLAUDE_CODE_OAUTH_TOKEN`) when the repository has none of its own; a dispatch holds `Claude not connected` while there is none and `Claude connection expired` once it is past `expires_at`; else `404` | `run_secret/3` |
-| `POST /agent/report` | `status` (`live`, `applying`, `failed`), `host_manifest_id`, `services`, `machine`, `agent_version`, `agent_digest` and `agent_arch` (the SHA-256 of the agent's program and the architecture it was built for: `AgentUpdate`), `host_commands` (true from an agent that runs a person's commands), `error`, `agent_started_at`; a host with sandboxes also `runs` (each run being started, `starting`, and each sandbox's latest started run: `run_id`, `starting`, `runner_gone`, and `runner_end` when the host saw the runner's process end: its exit `status` and the end of its `output`, which become the lost run's reason; a starting run is never lost; a run whose runner is gone, or that the host does not list past its start's grace, ends `lost`: `RemoteRuns.RunnerLoss`) and, when there are any, `unclosed_passes` (the QA passes it ended for a runner that is gone, and what holds its desktop: `pass_id`, `state` (`still_running`, `not_checked`, `gone`), `holds_desktop`, `programs`, `detail`: `RemoteRuns.UnclosedPasses`); a machine's also `host_vm` (`state`, `heartbeat`, `guest_reachable`, `address`, the VM's `cpu_cores`, `memory_gb` and `disk_gb`, and on a Mac `image_disk_gb`, the least disk a VM made now has) → `host_id`, `reported_at`, a host's `claude_code` (the Claude Code Symphony pins for its reported platform: `version`, `platform`, `sha256`, or null), a machine's `host_vm` (its host, `status`, `last_reported_at`, `slots_used`) | `report_host/2`, `claude_code_pin/1`, `host_vm_summary/1` |
+| `POST /agent/report` | `status` (`live`, `applying`, `failed`), `host_manifest_id`, `services`, `machine`, `agent_version`, `agent_digest` and `agent_arch` (the SHA-256 of the agent's program and the architecture it was built for: `AgentUpdate`), `host_commands` (true from an agent that runs a person's commands), `contents` (what lives on the host beside its runs: `projects`, each with its `name`, `containers` and `volumes`, and `age_seconds`, how long before the report the agent read it; `no_docker` from a Mac with none; or the `error` that kept it from reading it: `HostContents`), `error`, `agent_started_at`, a machine's `hardware_id`; a host with sandboxes also `runs` (each run being started, `starting`, and each sandbox's latest started run: `run_id`, `starting`, `runner_gone`, and `runner_end` when the host saw the runner's process end: its exit `status` and the end of its `output`, which become the lost run's reason; a starting run is never lost; a run whose runner is gone, or that the host does not list past its start's grace, ends `lost`: `RemoteRuns.RunnerLoss`) and, when there are any, `unclosed_passes` (the QA passes it ended for a runner that is gone, and what holds its desktop: `pass_id`, `state` (`still_running`, `not_checked`, `gone`), `holds_desktop`, `programs`, `detail`: `RemoteRuns.UnclosedPasses`); a machine's also `host_vm` (`state`, `owner_machine_id` and `owner_host_id` for a VM another pairing made (`Foreign`), `heartbeat`, `guest_reachable`, `address`, the VM's `cpu_cores`, `memory_gb` and `disk_gb`, and on a Mac `image_disk_gb`, the least disk a VM made now has) → `host_id`, `reported_at`, a host's `claude_code` (the Claude Code Symphony pins for its reported platform: `version`, `platform`, `sha256`, or null), a machine's `host_vm` (its host, `status`, `last_reported_at`, `slots_used`, `recreate`: what a recreate erases) and, for a Windows machine, `installer_sha256` (the program it keeps to uninstall with) | `report_host/2`, `claude_code_pin/1`, `host_vm_summary/1` |
 | `GET /agent/runner/:tree/:platform` | the runner release tarball of runner tree `tree` for the platform `linux-amd64`, `linux-arm64` or `darwin-arm64`, with the agent credential: a host reports its `platform` in `capacity` (on Linux the Docker daemon's architecture), and `run.start` carries `runner`: `tree`, `platform`, `sha256` of that one tarball; the host checks it, caches it by tree and checks its cache against the digest again at each use; `run.start` also carries `claude_code`: `version`, `platform`, `sha256` of the Claude Code Symphony pins (`ClaudeCode.Release`), which the host fetches from Anthropic's native releases, checks and caches by version the same way; the host fetches the pinned version ahead of its runs (the report's answer names it, `claude_code`) and reports how it stands in `capacity.claude_code`, and a dispatch to it holds `No Claude Code` until that reads `ready` for the pinned version (`Claude Code checksum mismatch` on a mismatch); `404` when Symphony holds no such tarball, and a dispatch to a host whose platform has none holds: from a source checkout Symphony builds it itself (`scripts/build-runner.sh <platform>` into `_build/runner-dist`, one build per runner tree and platform, `RunnerBuild`), the hold reading `Building the runner` (since when) or `Runner build failed` (why in a plain sentence: uncommitted changes, Docker not running, past its 20-minute deadline, else "see the Symphony log", which has its output; tried again ten minutes later, at a restart, or once uncommitted changes are gone), and the build's end runs a dispatch cycle at once; a release builds none and holds `No runner in this build` ("Update Symphony") | `RunnerTarball.path/2`, `RunnerTarball.digest/2` |
 | `GET /agent/image_pull_credential?run_id=` | → `username`, `token`: the credential a host pulls the private run image (`ghcr.io/tonypine/symphony-run`) with, only for run `run_id` placed on the caller's host with a run image, asked when the image is not on the host; `404` `not_found` for any other run, `404` `no_pull_credential` when none is set, `409` `pull_credential_refused` once ghcr refused it; `set_at` names this credential for a refusal | `image_pull_credential/2` |
 | `POST /agent/image_pull_credential/refused` | `run_id`, `set_at` → `refused: true`: ghcr refused the credential set at `set_at` for run `run_id`'s pull; Symphony records it on the secret (`refused_at`, event `infrastructure.secret_refused`), hands it out no more and holds the runs that need a pull (`Image pull credential refused`) until a person replaces it; one replaced since is left as it is | `refuse_image_pull_credential/3` |
 | `POST /agent/host_commands/:id/claim`, `GET …/input?offset=`, `POST …/output`, `GET …/stop`, `POST …/end` | a person's command on the caller's host, whose `host.command` gave its session id: taken once (`claim`; `409` after), its input by offset, its output in numbered pieces (`number`, `stream`, `data`; `503` with no room yet), whether to stop it, its end (`exit_status`, `cause`); `404` for another host's, or once Symphony gave it up | `HostCommand` |
-| `POST /agent/host_vm/enrolment` | `agent_url` (optional), `platform` (`macos` for a Mac's VM, else Linux), a machine only → `host_id`, `user_data`: the host VM's host (made once) and the cloud-init it boots with (a Mac's: the shell script that provisions its macOS guest, `macos_enrolment_script/2`), a fresh token each time; `422` `not_a_machine` | `enrol_host_vm/2` |
+| `POST /agent/host_vm/enrolment` | `agent_url` (optional), `platform` (`macos` for a Mac's VM, else Linux), `making` (`create`, `replace`, `recreate`) and the recreate's `step_id`, a machine only → `host_id`, `allowed` (true: an agent erases nothing on an answer without it), `user_data`: the host VM's host (made once) and the cloud-init it boots with (a Mac's: the shell script that provisions its macOS guest, `macos_enrolment_script/2`), a fresh token each time; `422` `not_a_machine`, `409` `keep_host_vm` when the VM the machine has may not be erased (below) | `enrol_host_vm/2` |
 | `POST /agent/pairing` | `code`, `name`, `agent_version`, `cpu_cores`, `memory_gb`, `disk_free_gb`, no credential → `host_id`, `agent_credential` (once), `vm_settings`; `422` `expired`/`used`/`unknown`, `429` `too_many_attempts` | `Pairing.redeem/3` |
 | `PUT /agent/vm_settings` | `cpu_cores`, `memory_gb`, `disk_gb`, a machine only → `vm_settings` (`current`, `wanted`, `failed`, `limits`, `suggested`); `422` outside the limits or while a change is sent | `change_host_vm_settings/3` (`by` `machine_page`) |
 | `GET /agent/binary/:arch` | the agent for Linux `amd64` or `arm64`, macOS `darwin-arm64` or Windows `windows-amd64`, no credential (`agent_binary.ex`) | none |
@@ -226,7 +227,12 @@ and leaves the agent as it was. The server row shows Symphony's address without 
 and the code row is shown only while a code is wanted. The uninstall (Add/Remove Programs) stops and deletes the
 service, the tray icon and any window opened from the Start menu, and removes the agent's files, its
 shortcut and its entry; the host VM, its disks and network stay unless the person ticks "Also remove the
-host VM". It is built (`scripts/build-agent-installer.sh`) and tested for its logic, never run here.
+host VM", and the window then says what that erases (`recreate` of the report's answer, below), on a
+button that says Erase, unless the agent said there is no VM or Symphony that it holds nothing; until one does, it
+says it can't tell. The elevated step asks Hyper-V itself when the person was shown no VM, and removes nothing when
+there is one. The installed copy of the installer, which the entry runs, follows the one Symphony serves: the agent fetches
+it from `/join/windows/installer.exe` when the report's answer names another program (`installer_sha256`), checks it as
+its own update is checked, and tries again after a failure (`agent/setupprogram.go`). It is built (`scripts/build-agent-installer.sh`) and tested for its logic, never run here.
 
 On the installer's window (or the setup page) the person types the **pairing code** Settings › Infrastructure shows (Add a machine…,
 `POST /api/v1/control/infrastructure/pairing_codes`): `Pairing` keeps only its hash, in memory, 10 minutes,
@@ -250,11 +256,14 @@ the machine `.1`, the guest `.10` static) and NAT, never the Default Switch, sta
 folder (`C:\ProgramData\Symphony\agent\vm` by default) is locked down to SYSTEM and administrators, the
 switch, the NAT and the auto start are asserted again at every agent start. The VM's Hyper-V notes name the
 enrolment it was made for (`symphony-machine=<the machine's host id> symphony-host=<the host VM's host id>`);
-at every start a VM of that name whose notes name another machine, or none (an earlier pairing, another
-Symphony, one made by hand, or one made by an agent from before owners were written: upgrading such a machine
-replaces its VM once, and its runs end `lost`), is replaced: once the settings are chosen the agent enrols the
-host VM and recreates the VM with the fresh cloud-init, as a `vm.recreate` would. Until then the machine
-reports that VM's `state` as `Foreign`, with none of its figures. A `vm.recreate` that arrived before the VM
+written last, so a VM that names its owner is whole; a VM of that name with any other notes or none, whatever its state, and a disk with no VM, are kept: what lives on
+them is not known. The agent writes a note beside the VM's disk before it makes one (`hostvm.Making`,
+`symphony-host.making`) and removes it once the VM is whole: it replaces only a VM or a disk that has that note, once
+the settings are chosen and Symphony says nothing lives on it. A VM that isn't this pairing's is reported as `Foreign`,
+with whose it is and none of its figures. When Symphony knows its host, that host's old machine is silent and both
+are the same hardware (`hardware_id`), or a person says so (`attach_vm`), the host
+becomes this machine's, with all that is on it (`infrastructure.host_vm_attached`), and the agent writes this pairing
+into the VM's notes; else Recreate… on the machine's row erases it, confirmed as any other. A `vm.recreate` that arrived before the VM
 was made leaves the new VM as it is. A machine whose identity names no host prepares no VM. The cloud-init seed carries the
 host's enrolment token and tailnet key: its files are removed once the seed disk is built, and the seed disk
 is detached and deleted once the host has reported after the VM was made. Each Hyper-V step is one
@@ -293,8 +302,8 @@ the machine's `tart exec` error keeps (its last 8000 bytes) and reports as the s
 before the script's writes are synced (its settings, its start, the script) removes the VM and its launchd
 job, so the machine prepares it again by itself, as it does a VM that is missing; one whose restart fails
 after that keeps the VM, whose agent starts at its next boot. The owner file is written only once the
-script's writes are synced: a creation cut short (the agent ended, the Mac lost power) leaves a VM with no
-owner, which the next prepare replaces; until then the agent reports the VM it is creating as its own.
+script's writes are synced: a creation cut short (the agent ended, the Mac lost power) leaves a VM with the
+making's note, which the next prepare replaces; until then the agent reports the VM it is creating as its own.
 Creations that fail in a row are tried again after 5 minutes, then twice as long after each failure, at
 most 6 hours (`PrepareRetry`, `MaxCreationRetry`), the error saying which try in the row it was; one that
 works starts the count again, and new settings (in a report's answer or a `vm.reconfigure`) while the VM
@@ -313,21 +322,51 @@ Settings › Infrastructure, and the same recovery decisions apply.
 the step's event), never the agent:
 
 - the machine reports but its host VM has been silent past the staleness window (Placement's 180 s; 900 s for
-  a VM that never reported, its first boot) → `vm.restart` on the machine's command stream;
-- still silent 300 s after the restart → `vm.recreate` once, the run sandboxes the host held recorded as lost
-  (`lost_run_ids`), each run ended with a `run.finished` of outcome `lost`, as its runner's own end would be;
+  a VM that never reported, its first boot) → `vm.restart` on the machine's command stream. Silence counts from when the
+  machine's reports came without a gap of 90 s (`heard_since`): back from an update, or from its Mac's sleep, Symphony
+  waits a whole window before it decides. The machine has a guest that still answers shut down by itself, and turns it
+  off only when it doesn't within 180 s (a Mac's guest within a minute, and 10 s for each thing it is asked);
+- still silent 480 s after the restart → `vm.recreate` once, only when nothing but runs lives on it;
+- something else lives on it, or Symphony can't tell → the VM is kept
+  (`infrastructure.host_vm_kept`, once, with what it holds) and reads `Silent after restart`;
 - then nothing more until the host reports from an agent started after the step (`agent_started_at`), which
-  ends the episode (`infrastructure.host_recovered`).
+  ends the episode (`infrastructure.host_recovered`); any report ends a step Symphony decided (a recreate until it said
+  yes to it), and a VM kept.
 
 Each step is an `infrastructure.host_vm_recovery` event on the host's ledger (`by` `symphony` or `director`,
 with the reason). The machine's agent acks a command when it takes it and reports how it ended with its next
 report (`host_vm.last_command`: `type`, `ok`, `error`); a step it could not carry out is recorded on the host
 (`recovery.failed`) and its ledger (`infrastructure.host_vm_step_failed`). A failed restart is still followed by
 the recreate; after a failed recreate Symphony waits, and the machine prepares the VM again by itself. The
-host's `status` in the hosts read is `Restarting host`, `Recreating host`, `Restart failed`, `Recreate failed`,
+host's `status` in the hosts read is `Restarting host`, `Recreating host`, `Restart failed`, `Recreate failed`, `Silent after restart`,
 `Desktop held: …`, naming it, while something a QA pass left holds a macOS host's desktop, or `Machine offline` when the machine itself is silent. The Director's Restart and Recreate… on the host VM's
 row are Director moves (`DirectorMoves.recover_host/3`): the same step, with a `director_move` audit record and
 a `person.action` (`restart_host`, `recreate_host`) on the infrastructure stream in the step's transaction.
+
+**What a recreate erases** (`HostContents.erasure/2`, `HostVm.erasure/1`): the environments Symphony has on the
+host, and every container and volume its agent reports (`contents`), whoever started them, a volume without a name
+counted with the container that has it; a ticket's sandbox is named apart. It holds `nothing`, `something` or
+`unknown`. Nothing is said, never assumed: by the agent within the last 15 minutes, or because no agent ever ran on
+the VM as it is now; any report since it was made ends that. A Mac's VM with no docker, on PATH or in the usual places,
+holds nothing as long as it never reported a container or a volume; docker that doesn't answer leaves it `unknown`,
+and so does one the agent won't run: as root it runs only a docker that root alone can write, or an administrator in
+Homebrew's folder, never one in a user's home, where a ticket's run could have put it. What was
+last known of an unknown one is listed, with its time. The hosts read gives it
+as `recreate` (`holds`, `title`, `message`, `digest`), on the machine's row too when it holds another pairing's VM, as
+does a machine's report answer. The Mac app's dialog and the uninstaller show its words, and the API's refusal says
+them.
+
+**Symphony's yes** (`HostVm.enrol/2`): an existing VM is erased only on Symphony's answer to
+`POST /agent/host_vm/enrolment`, which the agent asks as the last thing before it removes the VM, with the step its
+command named (`step_id`). Yes when that recreate is still the host's current step and the VM holds nothing, or exactly
+what the person confirmed (its digest: every project, container count and volume name); else `409` `keep_host_vm` with why, which is the step's outcome. What such a step left half made may be replaced until the step ends.
+Symphony's own recreate is judged by what is known when the machine asks. A newer step withdraws the earlier ones. At the yes the runs whose sandboxes go end with a `run.finished` of outcome `lost`
+(`infrastructure.host_vm_erase_allowed`, `lost_run_ids`). An agent from before the question asks with neither field and is
+answered by the same rule; a new agent whose command names no step keeps the VM. Every place that can erase is listed,
+with why it can't take an environment's data, in `host_agent/internal/hostvm/erasing_test.go` and
+`test/symphony_elixir/infrastructure/host_vm_test.exs`: a new one fails there.
+The agent's apply removes only containers started from its own project folders: a project whose name someone
+else's containers have is not brought up, and the report names them. `vm.reconfigure` keeps the disk, so it erases nothing.
 
 ## The agent's own build
 

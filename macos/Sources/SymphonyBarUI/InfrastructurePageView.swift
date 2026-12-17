@@ -17,7 +17,7 @@ public struct InfrastructurePageActions {
     public var addMachine: () -> Void
     /// Restart and Recreate on a machine's host VM, by the host's id.
     public var restartHost: (String) -> Void
-    public var recreateHost: (String) -> Void
+    public var recreateHost: (String, _ confirmed: String) -> Void
     /// VM settings… on a machine, by the machine's id.
     public var vmSettings: (String) -> Void
     /// Set… or Replace… beside the run image's pull credential.
@@ -27,7 +27,7 @@ public struct InfrastructurePageActions {
         select: @escaping (String) -> Void, add: @escaping (InfrastructureKind) -> Void,
         check: @escaping (String, InfrastructureKind) -> Void, remove: @escaping (String, InfrastructureKind) -> Void,
         addMachine: @escaping () -> Void, restartHost: @escaping (String) -> Void = { _ in },
-        recreateHost: @escaping (String) -> Void = { _ in }, vmSettings: @escaping (String) -> Void = { _ in },
+        recreateHost: @escaping (String, _ confirmed: String) -> Void = { _, _ in }, vmSettings: @escaping (String) -> Void = { _ in },
         setPullCredential: @escaping () -> Void = {}
     ) {
         self.select = select
@@ -307,7 +307,7 @@ struct InfrastructureDetailView: View {
 /// A host on one line: its heartbeat dot (live while it reports), its name, what the machine is and the repositories
 /// on it, then its price or when it enrolled, the engine's status, and its heartbeat or that it has none. A machine
 /// shows its host VM's settings with VM settings…; its host VM is drawn under it, indented, with Restart and Recreate…
-/// (confirmed: its sandboxes are lost).
+/// (confirmed: its sandboxes are lost, and what else the engine says lives on it).
 struct InfrastructureHostLine: View {
     let host: InfrastructurePage.HostRow
     /// A Restart or Recreate is on its way for it.
@@ -362,28 +362,36 @@ struct InfrastructureHostLine: View {
                         .accessibilityLabel("VM settings of \(host.name)")
                         .qaPart("edit-vm-settings")
                 }
+                if host.hostVM || host.recreate != nil, acting {
+                    InfrastructureWorkingMark()
+                }
                 if host.hostVM {
-                    if acting {
-                        InfrastructureWorkingMark()
-                    }
                     Button(InfrastructurePage.restartHostTitle) { actions.restartHost(host.id) }
                         .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
                         .fixedSize()
                         .accessibilityLabel("Restart \(host.name)")
                         .qaPart("restart")
+                }
+                if let erasure = host.recreate {
                     Button(InfrastructurePage.recreateHostTitle) { confirmingRecreate = true }
                         .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
                         .fixedSize()
                         .accessibilityLabel("Recreate \(host.name)")
                         .qaPart("recreate")
-                        .confirmationDialog(InfrastructurePage.recreateConfirmation, isPresented: $confirmingRecreate) {
-                            Button("Recreate", role: .destructive) { actions.recreateHost(host.id) }
+                        .confirmationDialog(erasure.title, isPresented: $confirmingRecreate, titleVisibility: .visible) {
+                            Button(erasure.action, role: .destructive) { actions.recreateHost(host.id, erasure.digest) }
                                 .directorButton(.destructiveFilled)
+                            // Return never erases.
+                            Button("Cancel", role: .cancel) {}
+                                .directorButton(.quiet)
+                                .keyboardShortcut(.defaultAction)
+                        } message: {
+                            Text(erasure.message)
                         }
                 }
             }
         }
-        .accessibilityElement(children: host.hostVM || host.vmSettingsEditable ? .contain : .combine)
+        .accessibilityElement(children: host.hostVM || host.recreate != nil || host.vmSettingsEditable ? .contain : .combine)
         .qaName("infrastructure-host-" + QAElementNames.slug(host.name))
     }
 }

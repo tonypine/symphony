@@ -279,20 +279,26 @@ func hostCommandPath(sessionID, part string) string {
 // tens of megabytes, past the client's timeout: the download is bounded by ctx and by its progress,
 // cancelled once no byte came for RunnerStall (download.Guarded).
 func (c *Client) Runner(ctx context.Context, tree, platform string, out io.Writer) error {
-	return c.stream(ctx, "/runner/"+url.PathEscape(tree)+"/"+url.PathEscape(platform), "the runner download", out)
+	return c.stream(ctx, c.base()+"/runner/"+url.PathEscape(tree)+"/"+url.PathEscape(platform), "the runner download", out)
 }
 
 // AgentBinary writes the agent's binary for arch (amd64, arm64, windows-amd64: as Symphony serves
 // it, GET /agent/binary/<arch>) to out, bounded as Runner's download is.
 func (c *Client) AgentBinary(ctx context.Context, arch string, out io.Writer) error {
-	return c.stream(ctx, "/binary/"+url.PathEscape(arch), "the agent's download", out)
+	return c.stream(ctx, c.base()+"/binary/"+url.PathEscape(arch), "the agent's download", out)
 }
 
-// stream writes what GET path answers to out: bounded by ctx and by its progress, cancelled once no
+// WindowsInstaller writes the Windows installer to out, as Symphony's onboarding page serves it beside the
+// agent channel (GET /join/windows/installer.exe), bounded as Runner's download is.
+func (c *Client) WindowsInstaller(ctx context.Context, out io.Writer) error {
+	return c.stream(ctx, strings.TrimSuffix(c.base(), "/agent")+"/join/windows/installer.exe", "the installer's download", out)
+}
+
+// stream writes what GET address answers to out: bounded by ctx and by its progress, cancelled once no
 // byte came for RunnerStall (download.Guarded).
-func (c *Client) stream(ctx context.Context, path, what string, out io.Writer) error {
+func (c *Client) stream(ctx context.Context, address, what string, out io.Writer) error {
 	return download.Guarded(ctx, c.RunnerStall, what, func(ctx context.Context, moved func()) error {
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base()+path, nil)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 		if err != nil {
 			return err
 		}
@@ -305,7 +311,7 @@ func (c *Client) stream(ctx context.Context, path, what string, out io.Writer) e
 		defer response.Body.Close()
 		if response.StatusCode/100 != 2 {
 			data, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
-			return refusal(http.MethodGet, path, response.StatusCode, data)
+			return refusal(http.MethodGet, strings.TrimPrefix(address, c.base()), response.StatusCode, data)
 		}
 		_, err = io.Copy(out, download.Progress{Reader: response.Body, Moved: moved})
 		return err
@@ -320,6 +326,9 @@ type ReportAnswer struct {
 	// ClaudeCode is the Claude Code Symphony pins, for the platform the host reported: the host
 	// fetches it ahead of its runs. Nil when the host reported no platform Symphony pins one for.
 	ClaudeCode *ClaudeCodePin `json:"claude_code"`
+	// InstallerSHA256 is the digest of the installer Symphony serves, without the address after it, which a
+	// Windows machine keeps to uninstall with; empty for any other and from a Symphony that has none.
+	InstallerSHA256 string `json:"installer_sha256"`
 }
 
 // ClaudeCodePin is a Claude Code version, the platform it is for and its binary's SHA-256.
@@ -331,13 +340,29 @@ type ClaudeCodePin struct {
 
 // HostVMSummary is the machine's host VM as Symphony sees it: its host, its status beside its
 // heartbeat ("Restarting host", "Recreating host"; empty when none), when its agent last reported
-// and the run slots it holds.
+// and the run slots it holds, and what a recreate would erase.
 type HostVMSummary struct {
 	HostID         string `json:"host_id"`
 	Name           string `json:"name"`
 	Status         string `json:"status"`
 	LastReportedAt string `json:"last_reported_at"`
 	SlotsUsed      int    `json:"slots_used"`
+	// Recreate is what a recreate, or the VM's removal, erases; nil from a Symphony that does not say.
+	Recreate *Erasure `json:"recreate"`
+}
+
+// What a VM holds (Erasure.Holds).
+const (
+	HoldsNothing   = "nothing"
+	HoldsSomething = "something"
+	HoldsUnknown   = "unknown"
+)
+
+// Erasure is what erasing the host VM deletes, in Symphony's words: the question, and what it holds.
+type Erasure struct {
+	Holds   string `json:"holds"`
+	Title   string `json:"title"`
+	Message string `json:"message"`
 }
 
 // Report sends one pass's report.
@@ -353,15 +378,52 @@ func (c *Client) Report(ctx context.Context, report manifest.Report) (ReportAnsw
 type HostVMEnrolment struct {
 	HostID   string `json:"host_id"`
 	UserData string `json:"user_data"`
+	// Allowed says Symphony looked at what the VM holds: an older one answers any ask.
+	Allowed bool `json:"allowed"`
 }
 
-// HostVMEnrolment mints the host VM's enrolment (a machine's agent only), for a new VM or a
-// recreated one that runs platform (hostvm.PlatformLinux: cloud-init; hostvm.PlatformMacOS: a
-// provisioning script).
-func (c *Client) HostVMEnrolment(ctx context.Context, platform string) (HostVMEnrolment, error) {
+// ErrNoYes is an answer of a Symphony that does not say whether the VM may be erased.
+var ErrNoYes = errors.New("the host VM is kept: this Symphony can't say whether it may be erased")
+
+// What a machine is about to do when it asks for its host VM's enrolment (Making.What).
+const (
+	// MakingNew: there is no VM and no disk of one.
+	MakingNew = "create"
+	// MakingOver: there is one whose making never ended, which the new one replaces.
+	MakingOver = "replace"
+	// MakingAgain: the VM is erased and made again, as the step Symphony sent says.
+	MakingAgain = "recreate"
+)
+
+// Making is what a machine is about to do to its host VM, and for MakingAgain the step it carries out.
+type Making struct{ What, StepID string }
+
+// HostVMEnrolment mints the host VM's enrolment (a machine's agent only), for a VM that runs platform
+// (hostvm.PlatformLinux: cloud-init; hostvm.PlatformMacOS: a provisioning script). It is also Symphony's yes
+// to erase the VM there is, so it is asked right before: KeepsHostVM reads its no, and an answer that is neither
+// is ErrNoYes.
+func (c *Client) HostVMEnrolment(ctx context.Context, platform string, making Making) (HostVMEnrolment, error) {
 	var enrolment HostVMEnrolment
-	err := c.do(ctx, http.MethodPost, "/host_vm/enrolment", map[string]string{"platform": platform}, true, &enrolment)
-	return enrolment, err
+	body := map[string]string{"platform": platform, "making": making.What}
+	if making.StepID != "" {
+		body["step_id"] = making.StepID
+	}
+	if err := c.do(ctx, http.MethodPost, "/host_vm/enrolment", body, true, &enrolment); err != nil {
+		return enrolment, err
+	}
+	if making.What != MakingNew && !enrolment.Allowed {
+		return enrolment, ErrNoYes
+	}
+	return enrolment, nil
+}
+
+// KeepsHostVM is why Symphony has the machine keep its host VM when err is that answer; empty when not.
+func KeepsHostVM(err error) string {
+	var refused *RefusedError
+	if errors.As(err, &refused) && refused.Code == "keep_host_vm" {
+		return refused.Message
+	}
+	return ""
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any, authorized bool, answer any) error {

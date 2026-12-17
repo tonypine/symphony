@@ -232,16 +232,32 @@ defmodule SymphonyElixir.DirectorMoves do
 
   @doc """
   The Director's Restart (`:restart`) or Recreate (`:recreate`) of host VM `host_id` (see the
-  moduledoc). `opts`: `:audit_log`, the audit log's options.
+  moduledoc). `opts`: `:audit_log`, the audit log's options; `:confirmed`, the digest of
+  what the Recreate erases, as the Director was shown it.
   """
   @spec recover_host(String.t(), :restart | :recreate, keyword()) :: {:ok, map()} | {:error, term()}
-  def recover_host(host_id, step, opts \\ []) when is_binary(host_id) and step in [:restart, :recreate] do
+  def recover_host(host_id, step, opts) when is_binary(host_id) and step in [:restart, :recreate] do
     move = "#{step}_host"
     {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
     {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", %{action: move, host_id: host_id}, actor: @director)
 
-    with {:ok, host} <- Infrastructure.recover_host_vm(host_id, step, "director", [action]) do
+    with {:ok, host} <- Infrastructure.recover_host_vm(host_id, step, "director", [action], Keyword.get(opts, :confirmed)) do
       record_host_audit(move, host, opts)
+      {:ok, host}
+    end
+  end
+
+  @doc """
+  The Director's word that the VM machine `machine_id` holds, which an earlier pairing made, is its own
+  (`SymphonyElixir.Infrastructure.attach_host_vm/2`): recorded as `recover_host/3` is. `opts`: `:audit_log`.
+  """
+  @spec attach_host_vm(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def attach_host_vm(machine_id, opts \\ []) when is_binary(machine_id) do
+    {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
+    {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", %{action: "attach_host_vm", host_id: machine_id}, actor: @director)
+
+    with {:ok, host} <- Infrastructure.attach_host_vm(machine_id, [action]) do
+      record_host_audit("attach_host_vm", host, opts)
       {:ok, host}
     end
   end

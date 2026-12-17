@@ -418,7 +418,7 @@ func TestCreateGivesASandboxItFindsItsSlotBackAndRemovesLeftOverServices(t *test
 	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
 		t.Fatal(err)
 	}
-	if removed := f.linesStarting(t, "rm -f "); len(removed) != 1 || removed[0] != "rm -f symphony-svc-formbricks-SY-1-postgres" {
+	if removed := f.linesStarting(t, "rm -f "); len(removed) != 1 || removed[0] != "rm -f -v symphony-svc-formbricks-SY-1-postgres" {
 		t.Fatalf("removed %q", removed)
 	}
 	if updates := f.linesStarting(t, "update "); len(updates) != 1 || updates[0] != "update --cpus 2 --memory 4096m symphony-sbx-formbricks-SY-1" {
@@ -466,7 +466,7 @@ func TestRemoveUpdatesNoLimitsAndRemovesTheRestWhenAServiceWillNotGo(t *testing.
 	if updates := f.linesStarting(t, "update "); len(updates) != 0 {
 		t.Fatalf("a removal resized the sandbox: %q", updates)
 	}
-	for _, want := range []string{"rm -f symphony-sbx-formbricks-SY-1", "network rm symphony-sbx-formbricks-SY-1-net", "volume rm "} {
+	for _, want := range []string{"rm -f -v symphony-sbx-formbricks-SY-1", "network rm symphony-sbx-formbricks-SY-1-net", "volume rm "} {
 		if len(f.linesStarting(t, want)) != 1 {
 			t.Fatalf("no %q in %q", want, f.commandLines(t))
 		}
@@ -662,7 +662,7 @@ func TestRemoveCancelsTheRunnerAndDeletesTheContainerNetworkVolumeAndFolder(t *t
 		t.Fatalf("line %s", line)
 	}
 	for _, want := range []string{
-		"rm -f symphony-sbx-formbricks-SY-1",
+		"rm -f -v symphony-sbx-formbricks-SY-1",
 		"network rm symphony-sbx-formbricks-SY-1-net",
 		"volume rm symphony-sbx-formbricks-SY-1-work",
 	} {

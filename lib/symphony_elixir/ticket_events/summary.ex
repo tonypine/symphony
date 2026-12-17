@@ -471,6 +471,12 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.host_vm_added", payload, _event), do: {"Host VM added", [text(payload, :name)]}
   defp summary("infrastructure.host_vm_recovery", payload, _event), do: {host_vm_step_title(text(payload, :step), text(payload, :by)), [text(payload, :reason)]}
   defp summary("infrastructure.host_vm_step_failed", payload, _event), do: {host_vm_failure_title(text(payload, :step)), [text(payload, :error)]}
+  defp summary("infrastructure.host_vm_kept", payload, _event), do: {"Host silent after its restart, and not recreated", [text(payload, :reason)]}
+
+  defp summary("infrastructure.host_vm_erase_allowed", payload, _event),
+    do: {"Host VM erased to be made again", [suffix("Ended as lost: ", plural(length(list(field(payload, :lost_run_ids))), "run"))]}
+
+  defp summary("infrastructure.host_vm_attached", payload, _event), do: {"Host VM kept through a new pairing", [text(payload, :name)]}
   defp summary("infrastructure.host_recovered", _payload, _event), do: {"Host reporting again", []}
   defp summary("infrastructure.operator_session_started", payload, _event), do: {"SSH session by #{text(payload, :person)}", [text(payload, :command)]}
   defp summary("infrastructure.operator_session_ended", payload, _event), do: {"SSH session ended", ["Exit status #{count(payload, :exit_status)}"]}
@@ -778,6 +784,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp person_action("restart", _to), do: "The Director restarted the ticket"
   defp person_action("restart_host", _to), do: "The Director asked to restart the host"
   defp person_action("recreate_host", _to), do: "The Director asked to recreate the host"
+  defp person_action("attach_host_vm", _to), do: "The Director gave the machine its earlier host VM"
   defp person_action("change_host_vm_settings", _to), do: "The Director changed the host VM's settings"
   defp person_action("add_blocker", blocker), do: "The Director added " <> (blocker || "a ticket") <> " as a blocker"
   defp person_action("add_dependency", on), do: "The Director made the ticket depend on " <> (on || "a ticket")

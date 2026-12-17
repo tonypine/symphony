@@ -157,6 +157,12 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
      %{title: "Host restart asked by Symphony", detail: "The host has not reported for 3 minutes while its machine does."}},
     {"infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", error: "the cloud image: offline"}, [],
      %{title: "Host recreate failed", detail: "the cloud image: offline"}},
+    {"infrastructure.host_vm_kept", %{host_id: "hst_2", machine_id: "hst_1", reason: "symphony-host holds app (1 container)."}, [],
+     %{title: "Host silent after its restart, and not recreated", detail: "symphony-host holds app (1 container)."}},
+    {"infrastructure.host_vm_erase_allowed", %{host_id: "hst_2", machine_id: "hst_1", lost_run_ids: ["run-1", "run-2"]}, [],
+     %{title: "Host VM erased to be made again", detail: "Ended as lost: 2 runs"}},
+    {"infrastructure.host_vm_attached", %{host_id: "hst_2", machine_id: "hst_1", previous_machine_id: "hst_0", name: "symphony-host"}, [],
+     %{title: "Host VM kept through a new pairing", detail: "symphony-host"}},
     {"infrastructure.host_recovered", %{host_id: "hst_2", step: "restart"}, [], %{title: "Host reporting again", detail: nil}},
     {"infrastructure.agent_update",
      %{
@@ -478,6 +484,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("person.action", %{action: "move"}).title == "The Director moved the ticket"
       assert render("person.action", %{action: "restart_host", host_id: "hst_2"}) == %{title: "The Director asked to restart the host", detail: nil}
       assert render("person.action", %{action: "recreate_host", host_id: "hst_2"}).title == "The Director asked to recreate the host"
+      assert render("person.action", %{action: "attach_host_vm", host_id: "hst_1"}).title == "The Director gave the machine its earlier host VM"
       assert render("person.action", %{action: "change_host_vm_settings", host_id: "hst_1", by: "mac_app", cpu_cores: 8}).title == "The Director changed the host VM's settings"
 
       assert render("infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "restart", error: "Start-VM failed"}) ==
@@ -810,6 +817,9 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.host_vm_added", %{host_id: "hst_2", machine_id: "hst_1", name: "symphony-host"}},
       {"infrastructure.host_vm_recovery", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", by: "director", reason: "The Director asked to recreate the host."}},
       {"infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", error: "the cloud image: offline"}},
+      {"infrastructure.host_vm_kept", %{host_id: "hst_2", machine_id: "hst_1", reason: "symphony-host holds app (1 container)."}},
+      {"infrastructure.host_vm_erase_allowed", %{host_id: "hst_2", machine_id: "hst_1", lost_run_ids: []}},
+      {"infrastructure.host_vm_attached", %{host_id: "hst_2", machine_id: "hst_1", previous_machine_id: "hst_0", name: "symphony-host"}},
       {"infrastructure.host_recovered", %{host_id: "hst_2", step: "recreate"}},
       {"infrastructure.agent_update",
        %{

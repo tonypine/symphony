@@ -236,6 +236,9 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var vmSettingsWanted: InfrastructureVMSettings?
     public var vmSettingsFailed: String?
     public var vmSettingsLimits: InfrastructureVMSettingsLimits?
+    /// What a Recreate erases, in the engine's words; nil for a host nothing recreates. A machine has one only while it
+    /// holds a VM another pairing made.
+    public var recreate: InfrastructureErasure?
 
     public init(
         id: String, name: String, accountID: String, createdBy: String? = nil, sizeID: String? = nil, enrolledAt: Date? = nil,
@@ -243,7 +246,7 @@ public struct InfrastructureHost: Equatable, Identifiable {
         ramUsedMB: Double? = nil, diskUsedGB: Double? = nil, services: [String: String] = [:], kind: String = "host",
         machineID: String? = nil, status: String? = nil, hostVMState: String? = nil, vmSettings: InfrastructureVMSettings? = nil,
         vmSettingsWanted: InfrastructureVMSettings? = nil, vmSettingsFailed: String? = nil,
-        vmSettingsLimits: InfrastructureVMSettingsLimits? = nil
+        vmSettingsLimits: InfrastructureVMSettingsLimits? = nil, recreate: InfrastructureErasure? = nil
     ) {
         self.id = id
         self.name = name
@@ -266,6 +269,7 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.vmSettingsWanted = vmSettingsWanted
         self.vmSettingsFailed = vmSettingsFailed
         self.vmSettingsLimits = vmSettingsLimits
+        self.recreate = recreate
     }
 
     /// A Windows PC or a Mac whose agent owns a host VM.
@@ -308,7 +312,8 @@ public struct InfrastructureHosts: Equatable {
                 diskUsedGB: host.lastReport?.diskUsedGb, services: host.lastReport?.services ?? [:], kind: host.kind ?? "host",
                 machineID: host.machineId, status: host.status, hostVMState: host.lastReport?.hostVm?.state,
                 vmSettings: host.vmSettings?.settings, vmSettingsWanted: host.vmSettingsChange?.wanted?.settings,
-                vmSettingsFailed: host.vmSettingsChange?.failed, vmSettingsLimits: host.vmSettingsLimits?.limits
+                vmSettingsFailed: host.vmSettingsChange?.failed, vmSettingsLimits: host.vmSettingsLimits?.limits,
+                recreate: host.recreate
             )
         })
     }
@@ -378,10 +383,31 @@ public struct InfrastructureHosts: Equatable {
             let vmSettings: Settings?
             let vmSettingsChange: SettingsChange?
             let vmSettingsLimits: Limits?
+            let recreate: InfrastructureErasure?
         }
 
         let hosts: [Host]?
     }
+}
+
+/// What a Recreate of a host VM erases, as the engine says it and a person confirms it: the `digest` changes with what is
+/// on the VM, so a confirmation is of what was shown.
+public struct InfrastructureErasure: Equatable, Decodable, Sendable {
+    /// `nothing`, `something` or `unknown`.
+    public let holds: String
+    public let title: String
+    public let message: String
+    public let digest: String
+
+    public init(holds: String, title: String, message: String, digest: String) {
+        self.holds = holds
+        self.title = title
+        self.message = message
+        self.digest = digest
+    }
+
+    /// The button that confirms it.
+    public var action: String { holds == "nothing" ? "Recreate" : "Erase and Recreate" }
 }
 
 /// What a machine gives its host VM: cores, memory and disk in GB.
@@ -445,8 +471,9 @@ public enum InfrastructureControl: Equatable {
     case saveEnvironment(InfrastructureEnvironmentSave)
     /// Has the machine restart its host VM, a Director move the host's ledger records.
     case restartHost(hostID: String)
-    /// Has the machine recreate its host VM from its image; the sandboxes on it are lost.
-    case recreateHost(hostID: String)
+    /// Has the machine recreate its host VM from its image. `confirmed` is the digest of what the person was shown it
+    /// erases: the engine refuses another.
+    case recreateHost(hostID: String, confirmed: String)
     /// Stores the one credential hosts pull the private run image with: kept in Symphony's store, never read back.
     case setImagePullCredential(username: String, token: String)
     /// Starts Connect Claude: Symphony runs Claude Code's own login and answers its id and the sign-in address.
@@ -473,7 +500,7 @@ public enum InfrastructureControl: Equatable {
         case let .changeVMSettings(id, _): Self.prefix + "hosts/\(id)/vm_settings"
         case .saveEnvironment: Self.prefix + "environments"
         case let .restartHost(id): Self.prefix + "hosts/\(id)/restart"
-        case let .recreateHost(id): Self.prefix + "hosts/\(id)/recreate"
+        case let .recreateHost(id, _): Self.prefix + "hosts/\(id)/recreate"
         case .setImagePullCredential: Self.prefix + "image_pull_credential"
         case .startClaudeLogin: Self.prefix + "claude/login"
         case let .submitClaudeLoginCode(loginID, _): Self.prefix + "claude/login/\(loginID)/code"
@@ -499,7 +526,9 @@ public enum InfrastructureControl: Equatable {
             return ["cpu_cores": settings.cpuCores, "memory_gb": settings.memoryGB, "disk_gb": settings.diskGB]
         case let .saveEnvironment(save):
             return save.draft.body(savedBy: save.savedBy)
-        case .restartHost, .recreateHost, .startClaudeLogin, .disconnectClaude, .networkChanged:
+        case let .recreateHost(_, confirmed):
+            return ["confirmed": confirmed]
+        case .restartHost, .startClaudeLogin, .disconnectClaude, .networkChanged:
             return [:]
         case let .setImagePullCredential(username, token):
             return ["username": username, "token": token]

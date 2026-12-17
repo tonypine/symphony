@@ -9,7 +9,7 @@ import (
 
 // docker is started with no window on a Windows machine's screen.
 func TestDockerStartsWithNoWindow(t *testing.T) {
-	command := dockerCommand(context.Background(), "/srv/project", "compose", "up", "-d")
+	command := dockerCommand(context.Background(), "docker", "/srv/project", "compose", "up", "-d")
 	if !console.Hidden(command) || command.Dir != "/srv/project" {
 		t.Fatalf("command = %+v", command)
 	}

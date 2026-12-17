@@ -18,11 +18,11 @@ const (
 )
 
 // Invocation is a run of the installer: its mode, and for an elevated step the events file and
-// whether the host VM goes too.
+// whether the host VM goes too, and as what the person was told it is.
 type Invocation struct {
 	Mode   Mode
 	Events string
-	WithVM bool
+	VM     VMRemoval
 }
 
 // ParseArgs is the invocation args (the arguments after the program) ask for; anything else opens
@@ -39,7 +39,18 @@ func ParseArgs(args []string) Invocation {
 	case args[0] == ArgElevatedInstall && len(args) >= 2:
 		return Invocation{Mode: ModeElevatedInstall, Events: args[1]}
 	case args[0] == ArgElevatedUninstall && len(args) >= 2:
-		return Invocation{Mode: ModeElevatedUninstall, Events: args[1], WithVM: len(args) >= 3 && args[2] == ArgWithVM}
+		return Invocation{Mode: ModeElevatedUninstall, Events: args[1], VM: vmRemoval(args[2:])}
 	}
 	return Invocation{Mode: ModeInstall}
+}
+
+// vmRemoval reads the host VM's removal from what follows the events file; anything else keeps the VM.
+func vmRemoval(args []string) VMRemoval {
+	if len(args) >= 2 && args[0] == ArgWithVM {
+		switch removal := VMRemoval(args[1]); removal {
+		case RemoveNoVM, RemoveEmptyVM, EraseVM:
+			return removal
+		}
+	}
+	return KeepVM
 }

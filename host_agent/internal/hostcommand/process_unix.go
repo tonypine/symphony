@@ -25,6 +25,16 @@ func signalGroup(command *exec.Cmd, kill bool) {
 	_ = syscall.Kill(-command.Process.Pid, signal)
 }
 
+// endedBySignal says whether err is the end of a process that a signal ended.
+func endedBySignal(err error) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	return ok && status.Signaled()
+}
+
 // exitStatus is the status a shell gives a command that ended with err: its own, or 128 and the signal
 // that ended it.
 func exitStatus(err error) int {

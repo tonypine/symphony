@@ -17,9 +17,16 @@ type fake struct {
 	fail    string
 	ps      map[string]string
 	fetched []string
+	// containers is what docker ps lists of a project: a line each of name|folder.
+	containers string
+	// psErr is docker ps's failure.
+	psErr error
 }
 
 func (f *fake) run(_ context.Context, dir string, args ...string) ([]byte, error) {
+	if args[0] == "ps" {
+		return []byte(f.containers), f.psErr
+	}
 	call := filepath.Base(dir) + ": " + strings.Join(args, " ")
 	f.calls = append(f.calls, call)
 	if f.fail != "" && strings.Contains(call, f.fail) {
@@ -190,5 +197,51 @@ func TestHealthReadsBothShapesOfComposePs(t *testing.T) {
 	f.fail = "ps"
 	if _, err := a.Health(context.Background(), map[string][]string{"lines": {"x"}}); err == nil {
 		t.Fatal("failed ps answered")
+	}
+}
+
+// Compose knows a project by its name alone: containers someone started by hand under it stay, and no
+// project is brought up over them.
+func TestContainersTheAgentDidNotStartStay(t *testing.T) {
+	a, f := applier(t)
+	if err := a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{staging}}, true); err != nil {
+		t.Fatal(err)
+	}
+	own := "own-redis-1|" + filepath.Join(a.Root, "mayor-profile-staging") + "\n"
+	f.calls, f.containers = nil, own+"by-hand-site-1|/opt/site\nplain|\n"
+	err := a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{staging}}, false)
+	if err == nil || !strings.Contains(err.Error(), "are kept: by-hand-site-1, plain") || len(f.calls) != 0 {
+		t.Fatalf("err = %v, calls = %v", err, f.calls)
+	}
+	if err := a.Apply(context.Background(), manifest.Manifest{}, false); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"mayor-profile-staging: rm -f own-redis-1"}; !reflect.DeepEqual(f.calls, want) {
+		t.Fatalf("calls = %v", f.calls)
+	}
+
+	// With its own containers only, Compose does both.
+	f.calls, f.containers = nil, own
+	_ = a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{staging}}, true)
+	_ = a.Apply(context.Background(), manifest.Manifest{}, false)
+	if len(f.calls) != 2 || !strings.Contains(f.calls[0], "up -d") || !strings.Contains(f.calls[1], "down") {
+		t.Fatalf("calls = %v", f.calls)
+	}
+}
+
+// While docker can't say whose containers a project's name has, nothing is started over them nor removed.
+func TestContainersThatCantBeListedStay(t *testing.T) {
+	a, f := applier(t)
+	if err := a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{staging}}, true); err != nil {
+		t.Fatal(err)
+	}
+	f.calls, f.containers, f.psErr = nil, "Cannot connect to the Docker daemon", errors.New("exit status 1")
+	for name, wanted := range map[string]manifest.Manifest{"up": {Projects: []manifest.Project{staging}}, "down": {}} {
+		if err := a.Apply(context.Background(), wanted, true); err == nil || !strings.Contains(err.Error(), "docker ps: exit status 1: Cannot connect") {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(a.Root, "mayor-profile-staging")); len(f.calls) != 0 || err != nil {
+		t.Fatalf("calls = %v, folder %v", f.calls, err)
 	}
 }
