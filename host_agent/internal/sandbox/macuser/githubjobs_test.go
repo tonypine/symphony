@@ -1,0 +1,204 @@
+//go:build darwin
+
+package macuser
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"io"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
+	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
+)
+
+// newGitHubJobs is a host's with stand-ins for macOS's tools; the job's program is run, a shell script. Each home is one the
+// test's own user keeps.
+func newGitHubJobs(t *testing.T, program string) (*GitHubJobs, *fixture) {
+	t.Helper()
+	f := newFixture(t)
+	bin := filepath.Dir(f.driver.Tools.ID)
+	for name, body := range map[string]string{
+		"launchctl":  `while [ "$1" != -- ]; do shift; done; shift; exec "$@"`,
+		"taskpolicy": `shift 2; exec "$@"`,
+		"pfctl":      `echo "pfctl $*" >> ` + f.state + `/argv; [ "$3" = -f ] && cat > ` + f.state + `/rules; exit 0`,
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.driver.Tools.Pfctl, f.driver.Tools.Sysctl = filepath.Join(bin, "pfctl"), filepath.Join(bin, "sysctl")
+	root := filepath.Dir(f.state)
+	jobs := &GitHubJobs{Driver: f.driver, Root: filepath.Join(root, "github"), Programs: &runnerrelease.Cache{Root: filepath.Join(root, "programs")}, Log: log.New(io.Discard, "", 0)}
+	// In the cache already, as it is after its first fetch (TestTheProgramIsGitHubsOwnAndChecked).
+	folder := filepath.Join(jobs.Programs.Root, githubrunner.Version)
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"run.sh": "#!/bin/sh\n" + program, ".sha256": githubrunner.MacDigest} {
+		if err := os.WriteFile(filepath.Join(folder, name), []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return jobs, f
+}
+
+func ended(t *testing.T, jobs *GitHubJobs, id string) githubrunner.Found {
+	t.Helper()
+	for range 500 {
+		found, err := jobs.List(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, runner := range found {
+			if runner.ID == id && !runner.Running {
+				return runner
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%s did not end", id)
+	return githubrunner.Found{}
+}
+
+func TestAJobRunsInItsOwnAccountAndLeavesOnlyItsCaches(t *testing.T) {
+	jobs, f := newGitHubJobs(t, `echo "configuration $ACTIONS_RUNNER_INPUT_JITCONFIG in $PWD"
+mkdir _work && chmod 500 _work && echo kept > "$HOME/cache" && echo x > "$TMPDIR/t"
+while [ ! -f `+"\"$HOME/go\""+` ]; do sleep 0.02; done
+exit 4`)
+	ctx := context.Background()
+	if err := jobs.Prepare(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"rnr_1", "rnr_2"} {
+		if err := jobs.Start(ctx, githubrunner.Start{ID: id, Repository: "web", Configuration: "secret"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Two at once are two accounts, and another agent knows that they run.
+	after := &GitHubJobs{Driver: f.driver, Root: jobs.Root, Programs: jobs.Programs, Log: jobs.Log}
+	if found, err := after.List(ctx); err != nil || len(found) != 2 || !found[0].Running || !found[1].Running {
+		t.Fatalf("found %+v, err = %v", found, err)
+	}
+	first, second := filepath.Join(f.driver.HomeRoot, "symphony-gh-web-1"), filepath.Join(f.driver.HomeRoot, "symphony-gh-web-2")
+	for _, home := range []string{first, second} {
+		if info, err := os.Stat(home); err != nil || info.Mode().Perm() != 0o700 {
+			t.Fatalf("%s: %v, %v", home, info, err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "go"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runner := ended(t, after, "rnr_1")
+	if runner.Status != 4 || runner.Why == "" || !strings.Contains(runner.Output, "configuration secret in "+first+"/runner") {
+		t.Fatalf("ended %+v", runner)
+	}
+	ended(t, after, "rnr_2")
+	if argv := strings.Join(f.argv(t), "\n"); strings.Contains(argv, "secret") || !strings.Contains(argv, "pkill -KILL -U 501") {
+		t.Fatalf("argv\n%s", argv)
+	}
+	if rules, _ := os.ReadFile(filepath.Join(f.state, "rules")); !strings.Contains(string(rules), "192.168.0.0/16") || !strings.Contains(string(rules), "user { 501 501 }") {
+		t.Fatalf("rules\n%s", rules)
+	}
+	for range 2 {
+		if err := after.Remove(ctx, "rnr_1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(first, "runner")); !os.IsNotExist(err) {
+		t.Fatal("the work folder is left")
+	}
+	if kept, _ := os.ReadFile(filepath.Join(first, "cache")); string(kept) != "kept\n" {
+		t.Fatal("the cache is gone")
+	}
+	// Its place is free again.
+	if place, err := after.freePlace(); err != nil || place != 1 {
+		t.Fatalf("place %d, err = %v", place, err)
+	}
+}
+
+func TestAJobTheVMsRestartEndedBroke(t *testing.T) {
+	jobs, _ := newGitHubJobs(t, "exit 0")
+	if found, err := jobs.List(context.Background()); err != nil || len(found) != 0 {
+		t.Fatalf("found %+v, err = %v", found, err)
+	}
+	folder := jobs.folder("rnr_1")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, githubRecord), []byte(`{"account":"symphony-gh-web-1","place":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if runner := ended(t, jobs, "rnr_1"); runner.Status == 0 || runner.Why != "The VM started again in the middle of it." {
+		t.Fatalf("ended %+v", runner)
+	}
+	if err := jobs.Remove(context.Background(), "rnr_1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNoOtherAccountsProcessesAreEnded(t *testing.T) {
+	jobs, f := newGitHubJobs(t, "exit 0")
+	for _, user := range []account{{name: "admin", uid: "503"}, {name: "symphony-run-x", uid: "501"}, {name: githubPrefix + "web-1", uid: "0"}} {
+		if jobs.killProcesses(context.Background(), user) == nil {
+			t.Errorf("ended %+v", user)
+		}
+	}
+	if strings.Contains(strings.Join(f.argv(t), "\n"), "pkill") {
+		t.Fatal("pkill ran")
+	}
+}
+
+func TestAHostWithoutXcodeOrThatIsNoVMRunsNoJobs(t *testing.T) {
+	jobs, f := newGitHubJobs(t, "exit 0")
+	if err := jobs.Ready(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	jobs.Driver.Tools.Xcodebuild = "/nowhere/xcodebuild"
+	if jobs.Ready(context.Background()) == nil {
+		t.Fatal("ready")
+	}
+	jobs.Driver.Tools.Xcodebuild = f.driver.Tools.ID
+	f.write(t, "not-vm", "")
+	if err := jobs.Ready(context.Background()); err == nil || !strings.Contains(err.Error(), "VM only") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestTheProgramIsGitHubsOwnAndChecked(t *testing.T) {
+	jobs, _ := newGitHubJobs(t, "exit 0")
+	if err := os.RemoveAll(jobs.Programs.Root); err != nil {
+		t.Fatal(err)
+	}
+	jobs.Download = func(_ context.Context, version, _ string, out io.Writer) error {
+		var packed bytes.Buffer
+		zipped := gzip.NewWriter(&packed)
+		writer := tar.NewWriter(zipped)
+		_ = writer.WriteHeader(&tar.Header{Name: "run.sh", Mode: 0o755})
+		_ = writer.Close()
+		_ = zipped.Close()
+		_, err := out.Write(packed.Bytes())
+		return err
+	}
+	if err := jobs.Prepare(context.Background()); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// pf reads the rules as they are written; -n loads nothing and needs no root.
+func TestPfReadsTheFence(t *testing.T) {
+	rules := fenceRules([]string{"501", "502"}, DefaultProxyPorts, PortRange{First: 80, Last: 80})
+	command := exec.Command("/sbin/pfctl", "-n", "-f", "-")
+	command.Stdin = strings.NewReader(rules)
+	if said, err := command.CombinedOutput(); err != nil && !strings.Contains(string(said), "Permission denied") {
+		t.Fatalf("%v: %s\n%s", err, said, rules)
+	}
+}

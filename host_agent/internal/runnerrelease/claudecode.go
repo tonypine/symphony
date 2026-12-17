@@ -38,21 +38,25 @@ func ClaudeCodeDownload(releases string, client *http.Client, stall time.Duratio
 			return fmt.Errorf("Anthropic publishes no Claude Code for %s", platform)
 		}
 		address := releases + "/" + url.PathEscape(version) + "/" + name + "/claude"
-		return download.Guarded(ctx, stall, "the Claude Code download", func(ctx context.Context, moved func()) error {
-			request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-			if err != nil {
-				return err
-			}
-			response, err := client.Do(request)
-			if err != nil {
-				return err
-			}
-			defer response.Body.Close()
-			if response.StatusCode/100 != 2 {
-				return fmt.Errorf("GET %s: %s", address, response.Status)
-			}
-			_, err = io.Copy(out, download.Progress{Reader: response.Body, Moved: moved})
-			return err
-		})
+		return downloadAddress(ctx, client, stall, "the Claude Code download", address, out)
 	}
+}
+
+func downloadAddress(ctx context.Context, client *http.Client, stall time.Duration, what, address string, out io.Writer) error {
+	return download.Guarded(ctx, stall, what, func(ctx context.Context, moved func()) error {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+		if err != nil {
+			return err
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			return err
+		}
+		defer response.Body.Close()
+		if response.StatusCode/100 != 2 {
+			return fmt.Errorf("GET %s: %s", address, response.Status)
+		}
+		_, err = io.Copy(out, download.Progress{Reader: response.Body, Moved: moved})
+		return err
+	})
 }

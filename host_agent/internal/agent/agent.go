@@ -22,6 +22,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/apply"
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
@@ -60,6 +61,8 @@ type Agent struct {
 	// (runnerrelease.ClaudeCodeDownload from Anthropic's releases when nil).
 	Runners            *runnerrelease.Cache
 	DownloadClaudeCode runnerrelease.Download
+	// GitHubJobs is where the host runs GitHub jobs; nil for a host that runs none.
+	GitHubJobs githubrunner.Machine
 	// VMChecks are what a new host VM passes before it takes work; nil for none.
 	VMChecks *vmcheck.Checks
 	// MaxSlots is the most tickets the host takes at once (capacity.Slots) until Symphony sends its limits (Runs.SetLimits).
@@ -106,6 +109,7 @@ type Agent struct {
 	hostID        string
 	commandStream *commands.Stream
 	runs          *Runs
+	githubRunners *githubrunner.Runners
 	// hostCommands runs the commands a person gives the host (symphony host ssh).
 	hostCommands hostcommand.Runner
 	// dataCopier carries a site's data to or from another host. converging is held by a pass that brings the host to its
@@ -267,6 +271,9 @@ func (a *Agent) Start(ctx context.Context) error {
 		Sandboxes: a.Sandboxes, Runners: a.Runners, DownloadRunner: a.client.Runner, DownloadClaudeCode: downloadClaudeCode,
 		PullCredential: a.client.ImagePullCredential, PullRefused: a.client.RefuseImagePullCredential, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log,
 		PinnedClaudeCode: a.claudeCode.Folder, Changed: a.askReport,
+	}
+	if a.GitHubJobs != nil {
+		a.githubRunners = &githubrunner.Runners{Machine: a.GitHubJobs, Configure: a.client.GitHubRunnerConfiguration, MemoryMB: a.runs.PlaceMaxMB, Changed: a.askReport, Log: a.Log}
 	}
 	a.hostCommands.Symphony, a.hostCommands.Log = a.client, a.Log
 	a.hostCommands.Scopes = hostcommand.SystemdScopes(filepath.Join(a.StateDir, "host-commands"))
@@ -558,6 +565,10 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	if a.VMChecks != nil {
 		report.VMCheck = a.VMChecks.Report()
 	}
+	if a.githubRunners != nil {
+		report.GitHubRunner = a.githubRunners.Readiness(ctx)
+		report.GitHubRunners = a.githubRunners.Reported(ctx)
+	}
 	report.AgentVersion = a.Version
 	report.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
 	a.putBuild(&report)
@@ -567,6 +578,9 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		return
 	}
 	a.reportTaken()
+	if a.githubRunners != nil {
+		a.githubRunners.Taken(ctx, report.GitHubRunners)
+	}
 	if a.runs != nil {
 		a.runs.SetupStepsReported()
 		a.runs.SetLimits(answer.VMLimits)

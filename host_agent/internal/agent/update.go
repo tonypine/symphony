@@ -10,6 +10,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/apply"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
 	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
 )
@@ -163,6 +164,11 @@ func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command)
 			return commands.Decline("environments are off on this host")
 		}
 		return a.dataCopier.Start(ctx, command)
+	case githubrunner.StartType, githubrunner.StopType:
+		if a.githubRunners == nil {
+			return commands.Decline("this host runs no GitHub jobs")
+		}
+		return a.githubRunners.Handle(ctx, command)
 	case hostcommand.Type:
 		if !hostcommand.Supported {
 			return commands.Decline("only a Linux host takes a person's commands from Symphony")
@@ -182,7 +188,17 @@ func (a *Agent) holdForUpdate(ctx context.Context) error {
 		a.hostCommands.ReleaseUpdateHold()
 		return err
 	}
+	if a.githubRunners != nil {
+		if err := a.githubRunners.HoldForUpdate(ctx); err != nil {
+			a.hostCommands.ReleaseUpdateHold()
+			a.dataCopier.ReleaseUpdateHold()
+			return err
+		}
+	}
 	if err := a.runs.HoldForUpdate(ctx); err != nil {
+		if a.githubRunners != nil {
+			a.githubRunners.ReleaseUpdateHold()
+		}
 		a.hostCommands.ReleaseUpdateHold()
 		a.dataCopier.ReleaseUpdateHold()
 		return err
@@ -194,4 +210,7 @@ func (a *Agent) releaseUpdateHold() {
 	a.hostCommands.ReleaseUpdateHold()
 	a.dataCopier.ReleaseUpdateHold()
 	a.runs.ReleaseUpdateHold()
+	if a.githubRunners != nil {
+		a.githubRunners.ReleaseUpdateHold()
+	}
 }

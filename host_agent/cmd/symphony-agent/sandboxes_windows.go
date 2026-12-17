@@ -7,6 +7,7 @@ import (
 	"log"
 
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/vmcheck"
@@ -40,6 +41,9 @@ func setUpPlatform(context.Context, string, bool, io.Writer) error {
 
 // vmChecks is a host VM's; a Windows machine is none.
 func vmChecks(sandbox.Driver, string) []vmcheck.Check { return nil }
+
+// githubJobs is a host VM's; a Windows machine is none.
+func githubJobs(sandbox.Driver, *log.Logger) githubrunner.Machine { return nil }
 
 // screenshot is macOS's; a Windows machine's desktop is a person's.
 func screenshot(io.Writer, io.Writer) error { return errors.New("screenshot runs on macOS only") }

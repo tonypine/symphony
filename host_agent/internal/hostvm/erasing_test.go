@@ -34,6 +34,8 @@ var erasing = map[string]struct {
 	"internal/sandbox/docker/vmchecks.go":             {1, "the image of a new VM's check, by its name"},
 	"internal/sandbox/docker/adapters.go":             {3, "the container an adapter's image was copied from, and the copy"},
 	"internal/sandbox/macuser/macuser.go":             {1, "a ticket's folders"},
+	"internal/githubrunner/containers.go":             {3, "an ended GitHub job's container and network, by its runner's id, its caches stay; and older images of the runner"},
+	"internal/sandbox/macuser/githubjobs.go":          {1, "an ended GitHub job's record; its account empties its own work folder"},
 	"internal/sandbox/macuser/vmsetup.go":             {2, "temporary folders of a new VM's set-up"},
 	"internal/sandbox/macuser/vmchecks.go":            {1, "a temporary folder"},
 	"internal/sandbox/macuser/adapters.go":            {3, "a fetched adapter"},

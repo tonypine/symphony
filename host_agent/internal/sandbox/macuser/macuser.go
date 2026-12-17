@@ -112,6 +112,8 @@ type Tools struct {
 	Kickstart string
 	Swiftc    string
 	Plutil    string
+	// Sysctl says whether the host is a VM (githubjobs.go).
+	Sysctl string
 }
 
 // SystemTools are macOS's own.
@@ -159,6 +161,7 @@ func SystemTools() Tools {
 		Kickstart: "/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart",
 		Swiftc:    "/usr/bin/swiftc",
 		Plutil:    "/usr/bin/plutil",
+		Sysctl:    "/usr/sbin/sysctl",
 	}
 }
 

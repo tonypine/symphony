@@ -15,6 +15,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 	"github.com/tonypine/symphony/host_agent/internal/linuxsetup"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
@@ -195,6 +196,17 @@ func setUpPlatform(ctx context.Context, images string, withoutSysbox bool, progr
 		return err
 	}
 	return driver.SetUpVM(ctx, hostvm.XcodeVersion, images, progress)
+}
+
+// githubJobs is where the host's GitHub jobs run; nil where there are no sandboxes either.
+func githubJobs(driver sandbox.Driver, logger *log.Logger) githubrunner.Machine {
+	switch driver := driver.(type) {
+	case *docker.Driver:
+		return &githubrunner.Containers{Firewall: driver.Firewall}
+	case *macuser.Driver:
+		return macuser.NewGitHubJobs(driver, logger)
+	}
+	return nil
 }
 
 // vmChecks are what a new host VM passes before it takes work.

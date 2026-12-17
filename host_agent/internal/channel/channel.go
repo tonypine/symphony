@@ -218,6 +218,16 @@ func (c *Client) ImagePullCredential(ctx context.Context, runID string) (sandbox
 	return credential, err
 }
 
+// GitHubRunnerConfiguration is what the runner id starts with, made for this call: it works once, and a second call undoes the
+// first (GET /agent/github_runners/:id/configuration).
+func (c *Client) GitHubRunnerConfiguration(ctx context.Context, id string) (string, error) {
+	var answer struct {
+		Configuration string `json:"configuration"`
+	}
+	err := c.do(ctx, http.MethodGet, "/github_runners/"+url.PathEscape(id)+"/configuration", nil, true, &answer)
+	return answer.Configuration, err
+}
+
 // RefuseImagePullCredential tells Symphony the registry refused the image pull credential set at
 // setAt, for run runID's pull (POST /agent/image_pull_credential/refused): Symphony stops handing
 // it out and holds the runs that need a pull until a person replaces it.

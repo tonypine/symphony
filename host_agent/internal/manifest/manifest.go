@@ -261,6 +261,10 @@ type Report struct {
 	// list, as lost. Only a host with a sandbox driver sends it; an agent before it sends none, and
 	// says nothing of its runs.
 	Runs []Run `json:"runs"`
+	// GitHubRunner is whether the host can run GitHub jobs, and GitHubRunners the runners it has: Symphony takes one that is
+	// left out for gone, and null for a list the agent could not read.
+	GitHubRunner  *GitHubRunnerReadiness `json:"github_runner,omitempty"`
+	GitHubRunners []GitHubRunner         `json:"github_runners"`
 	// VMCheck is how a host VM stands with the checks a new one passes before it takes work; a host with none to pass,
 	// such as one made before them, sends none.
 	VMCheck *VMCheck `json:"vm_check,omitempty"`
@@ -281,6 +285,28 @@ type Report struct {
 	MovesSites bool             `json:"moves_sites,omitempty"`
 	SiteData   []SiteDataReport `json:"site_data,omitempty"`
 	Error      string           `json:"error,omitempty"`
+}
+
+// The states of a GitHubRunner.
+const (
+	GitHubRunnerStarting = "starting"
+	GitHubRunnerRunning  = "running"
+	GitHubRunnerEnded    = "ended"
+)
+
+// GitHubRunnerReadiness is whether a host can run GitHub jobs, or why not, in a person's words.
+type GitHubRunnerReadiness struct {
+	Ready   bool   `json:"ready"`
+	Problem string `json:"problem,omitempty"`
+}
+
+// GitHubRunner is a runner on the host. One that ended says why when it did not end by itself (Broke), and the last it printed.
+type GitHubRunner struct {
+	ID     string `json:"id"`
+	State  string `json:"state"`
+	Broke  bool   `json:"broke,omitempty"`
+	Why    string `json:"why,omitempty"`
+	Output string `json:"output,omitempty"`
 }
 
 // UnclosedPass is a QA pass (PassID, its run's id, or "" for what no pass this agent knows left) and what

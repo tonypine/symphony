@@ -173,6 +173,7 @@ func main() {
 			Digest:          digest,
 			OnTrial:         onTrial,
 			Trust:           symphonyTrust,
+			GitHubJobs:      githubJobs(driver, logger),
 			VMChecks:        &vmcheck.Checks{ConfigDir: *configDir, StateDir: *stateDir, Of: vmChecks(driver, executable), Logf: logger.Printf, Sleep: vmcheck.Sleep},
 		}
 		if runtime.GOOS == "darwin" {

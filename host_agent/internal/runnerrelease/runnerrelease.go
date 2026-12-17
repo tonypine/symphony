@@ -138,6 +138,14 @@ func (c *Cache) FetchClaudeCode(ctx context.Context, version, platform, digest s
 	return c.fetch(ctx, claudeCode, ClaudeCodeFolder(version), version, platform, digest, download)
 }
 
+// FetchGitHubRunner answers the folder of version of GitHub's runner program, fetched and checked as Fetch does a release.
+func (c *Cache) FetchGitHubRunner(ctx context.Context, version, platform, digest string, download Download) (string, error) {
+	program := artifact{what: "GitHub's runner " + version, executable: "run.sh", settle: func(tarball *os.File, partial string) error {
+		return unpack(tarball, partial)
+	}}
+	return c.fetch(ctx, program, version, version, platform, digest, download)
+}
+
 // fetch answers the folder name of item in the cache, fetching key for platform with download when
 // the folder is not what digest says (see Fetch).
 func (c *Cache) fetch(ctx context.Context, item artifact, name, key, platform, digest string, download Download) (string, error) {

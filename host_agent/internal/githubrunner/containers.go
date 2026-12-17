@@ -1,0 +1,300 @@
+package githubrunner
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+)
+
+//go:embed Dockerfile
+var dockerfile []byte
+
+//go:embed start.sh
+var startScript []byte
+
+const (
+	// runnerLabel holds a container's and a network's runner, and placeLabel a container's place (Containers).
+	runnerLabel = "symphony.github-runner"
+	placeLabel  = "symphony.github-place"
+	// sysbox is the runtime a job's container has a Docker under with no privilege on the VM (package linuxsetup).
+	sysbox = "sysbox-runc"
+)
+
+// privateNetworks are what a job does not reach: the VM's other containers, the machines of the network the VM is in, the
+// tailnet. The internet it does.
+var privateNetworks = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"}
+
+// Containers runs a Linux host's jobs, each in a container of an image the host makes itself (Dockerfile), on a network of its own. It holds neither the VM's Docker nor anything else
+// of the VM. What its Docker and its tools fetched stays in two volumes of the repository and the place, the lowest number
+// no other runner of the host has: two jobs at once never share them.
+type Containers struct {
+	// Firewall is the host's iptables.
+	Firewall string
+	// Runtime, Options and Program are sysbox's, none and GitHub's runner's, but in a test.
+	Runtime string
+	Options []string
+	Program []string
+
+	// starting is one at a time: two would take the same place.
+	starting sync.Mutex
+}
+
+func (c *Containers) runtime() string {
+	if c.Runtime != "" {
+		return c.Runtime
+	}
+	return sysbox
+}
+
+func containerName(id string) string { return "symphony-github-" + id }
+
+func image() string {
+	sum := sha256.Sum256(append(append([]byte{}, dockerfile...), startScript...))
+	return "symphony-github-runner:" + hex.EncodeToString(sum[:])[:12]
+}
+
+// Ready is Machine.
+func (c *Containers) Ready(ctx context.Context) error {
+	said, err := run(ctx, nil, "docker", "info", "--format", "{{json .Runtimes}}")
+	if err != nil {
+		return errors.New("its Docker does not answer")
+	}
+	if !strings.Contains(said, `"`+c.runtime()+`"`) {
+		return errors.New("it was made before GitHub jobs: recreate it to run them")
+	}
+	return nil
+}
+
+// Prepare makes the image the containers are of, once for each version of it, and removes the older ones.
+func (c *Containers) Prepare(ctx context.Context) error {
+	if _, err := run(ctx, nil, "docker", "image", "inspect", image()); err == nil {
+		return nil
+	}
+	folder, err := archive(map[string][]byte{"Dockerfile": dockerfile, "start.sh": startScript})
+	if err != nil {
+		return err
+	}
+	if _, err := run(ctx, folder, "docker", "build", "--quiet", "--tag", image(), "-"); err != nil {
+		return fmt.Errorf("making the runner's image: %w", err)
+	}
+	older, _ := run(ctx, nil, "docker", "images", "--format", "{{.Repository}}:{{.Tag}}", "symphony-github-runner")
+	for _, name := range strings.Fields(older) {
+		if name != image() {
+			// One a runner still uses stays until the next.
+			_, _ = run(ctx, nil, "docker", "image", "rm", name)
+		}
+	}
+	return nil
+}
+
+// Start is Machine.
+func (c *Containers) Start(ctx context.Context, start Start) error {
+	c.starting.Lock()
+	defer c.starting.Unlock()
+	place, err := c.freePlace(ctx)
+	if err != nil {
+		return err
+	}
+	name := containerName(start.ID)
+	if _, err := run(ctx, nil, "docker", "network", "create", "--label", runnerLabel+"="+start.ID, name); err != nil {
+		return err
+	}
+	if err := c.fence(ctx, name); err != nil {
+		return fmt.Errorf("fencing it in: %w", err)
+	}
+	volumes := "symphony-github-" + start.Repository + "-" + strconv.Itoa(place)
+	args := []string{"create", "--name", name, "--label", runnerLabel + "=" + start.ID, "--label", placeLabel + "=" + strconv.Itoa(place),
+		"--runtime", c.runtime(), "--network", name, "--init", "--shm-size", "1g",
+		// The VM's own name servers are on the private network the fence closes.
+		"--dns", "1.1.1.1", "--dns", "8.8.8.8",
+		"--mount", "type=volume,src=" + volumes + "-docker,dst=/var/lib/docker",
+		"--mount", "type=volume,src=" + volumes + "-cache,dst=/opt/cache"}
+	if start.MemoryMB > 0 {
+		limit := strconv.Itoa(start.MemoryMB) + "m"
+		args = append(args, "--memory", limit, "--memory-swap", limit)
+	}
+	args = append(append(args, c.Options...), image())
+	program := c.Program
+	if program == nil {
+		program = []string{"/home/runner/run.sh"}
+	}
+	if _, err := run(ctx, nil, "docker", append(args, program...)...); err != nil {
+		return err
+	}
+	configuration, err := archive(map[string][]byte{"symphony/configuration": []byte(start.Configuration)})
+	if err != nil {
+		return err
+	}
+	if _, err := run(ctx, configuration, "docker", "cp", "-", name+":/run"); err != nil {
+		return err
+	}
+	_, err = run(ctx, nil, "docker", "start", name)
+	return err
+}
+
+func (c *Containers) freePlace(ctx context.Context) (int, error) {
+	said, err := run(ctx, nil, "docker", "ps", "--all", "--filter", "label="+runnerLabel, "--format", `{{.Label "`+placeLabel+`"}}`)
+	if err != nil {
+		return 0, err
+	}
+	taken := map[string]bool{}
+	for _, place := range strings.Fields(said) {
+		taken[place] = true
+	}
+	place := 1
+	for taken[strconv.Itoa(place)] {
+		place++
+	}
+	return place, nil
+}
+
+// fenceRules keep what comes from subnet out of the VM itself (INPUT) and out of every private network (DOCKER-USER, which
+// Docker passes what it forwards through first). Each has the runner's name as its comment.
+func fenceRules(name, subnet string) [][]string {
+	rule := func(chain string, match ...string) []string {
+		return append(append([]string{chain, "-s", subnet}, match...), "-m", "comment", "--comment", name, "-j", "DROP")
+	}
+	rules := [][]string{rule("INPUT")}
+	for _, network := range privateNetworks {
+		rules = append(rules, rule("DOCKER-USER", "-d", network))
+	}
+	return rules
+}
+
+func (c *Containers) fence(ctx context.Context, name string) error {
+	subnet, err := run(ctx, nil, "docker", "network", "inspect", "--format", "{{(index .IPAM.Config 0).Subnet}}", name)
+	if err != nil {
+		return err
+	}
+	for _, rule := range fenceRules(name, strings.TrimSpace(subnet)) {
+		if _, err := run(ctx, nil, c.Firewall, append([]string{"-w", "-I"}, rule...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Containers) unfence(ctx context.Context, name string) error {
+	for _, chain := range []string{"INPUT", "DOCKER-USER"} {
+		listed, err := run(ctx, nil, c.Firewall, "-w", "-S", chain)
+		if err != nil {
+			return err
+		}
+		for _, line := range strings.Split(listed, "\n") {
+			fields := strings.Fields(strings.ReplaceAll(line, `"`, ""))
+			if len(fields) < 2 || fields[0] != "-A" || !strings.Contains(" "+strings.Join(fields, " ")+" ", " --comment "+name+" ") {
+				continue
+			}
+			if _, err := run(ctx, nil, c.Firewall, append([]string{"-w", "-D"}, fields[1:]...)...); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// List is Machine.
+func (c *Containers) List(ctx context.Context) ([]Found, error) {
+	ids, err := run(ctx, nil, "docker", "ps", "--all", "--quiet", "--filter", "label="+runnerLabel)
+	if err != nil {
+		return nil, err
+	}
+	found := []Found{}
+	for _, container := range strings.Fields(ids) {
+		said, err := run(ctx, nil, "docker", "container", "inspect", container)
+		if err != nil {
+			// Removed since it was listed.
+			if strings.Contains(err.Error(), "No such") {
+				continue
+			}
+			return nil, err
+		}
+		var inspected []struct {
+			Config struct{ Labels map[string]string }
+			State  struct {
+				Status    string
+				ExitCode  int
+				OOMKilled bool
+			}
+		}
+		if err := json.Unmarshal([]byte(said), &inspected); err != nil || len(inspected) != 1 {
+			return nil, errors.New("docker container inspect: unreadable")
+		}
+		state := inspected[0].State
+		runner := Found{ID: inspected[0].Config.Labels[runnerLabel], Running: state.Status != "exited" && state.Status != "dead", Status: state.ExitCode}
+		if state.Status == "created" {
+			// Its start goes on, or the agent ended in the middle of it.
+			runner.Running, runner.Why = false, "It was made and never started."
+		} else if !runner.Running {
+			runner.Output, _ = run(ctx, nil, "docker", "logs", "--tail", "60", container)
+			runner.Output = runner.Output[max(0, len(runner.Output)-OutputBytes):]
+			switch {
+			case state.ExitCode != 0 && state.OOMKilled:
+				runner.Why = "It used all the memory it may."
+			case state.ExitCode != 0:
+				runner.Why = fmt.Sprintf("Its container ended with status %d.", state.ExitCode)
+			}
+		}
+		found = append(found, runner)
+	}
+	return found, nil
+}
+
+// Remove is Machine. The volumes stay: the repository's next job starts from them.
+func (c *Containers) Remove(ctx context.Context, id string) error {
+	name := containerName(id)
+	if _, err := run(ctx, nil, "docker", "rm", "--force", name); err != nil && !strings.Contains(err.Error(), "No such") {
+		return err
+	}
+	if err := c.unfence(ctx, name); err != nil {
+		return err
+	}
+	if _, err := run(ctx, nil, "docker", "network", "rm", name); err != nil && !strings.Contains(err.Error(), "not found") {
+		return err
+	}
+	return nil
+}
+
+// archive is files as a tar, for root alone.
+func archive(files map[string][]byte) ([]byte, error) {
+	var packed bytes.Buffer
+	writer := tar.NewWriter(&packed)
+	for path, text := range files {
+		if err := writer.WriteHeader(&tar.Header{Name: path, Mode: 0o600, Size: int64(len(text))}); err != nil {
+			return nil, err
+		}
+		if _, err := writer.Write(text); err != nil {
+			return nil, err
+		}
+	}
+	return packed.Bytes(), writer.Close()
+}
+
+// run runs a program and answers what it printed. Its error holds the last of what it said, never its arguments.
+func run(ctx context.Context, stdin []byte, program string, args ...string) (string, error) {
+	command := exec.CommandContext(ctx, program, args...)
+	if stdin != nil {
+		command.Stdin = bytes.NewReader(stdin)
+	}
+	var output, failures bytes.Buffer
+	command.Stdout, command.Stderr = &output, &failures
+	// What a container printed is in both.
+	if len(args) > 0 && args[0] == "logs" {
+		command.Stderr = &output
+	}
+	if err := command.Run(); err != nil {
+		said := strings.TrimSpace(failures.String())
+		return output.String(), fmt.Errorf("%s %s: %w: %s", program, args[0], err, said[max(0, len(said)-2000):])
+	}
+	return output.String(), nil
+}
