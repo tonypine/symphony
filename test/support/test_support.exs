@@ -1,5 +1,6 @@
 defmodule SymphonyElixir.TestSupport do
   alias SymphonyElixir.Config.Cache
+  alias SymphonyElixir.Infrastructure.Secrets.Store, as: SecretStore
 
   @workflow_prompt "You are an agent for this repository."
   @supervised_child_wait_ms 5_000
@@ -329,6 +330,20 @@ defmodule SymphonyElixir.TestSupport do
   @doc "Puts back the application env `key` as it was: `previous` when it was set, else nothing."
   def restore_app_env(key, nil), do: Application.delete_env(:symphony_elixir, key)
   def restore_app_env(key, previous), do: Application.put_env(:symphony_elixir, key, previous)
+
+  @doc "Makes the file of the secret store one it can't read, until the test ends."
+  def unreadable_secrets! do
+    file = :sys.get_state(SecretStore).file || SecretStore.default_file()
+    kept = File.read(file)
+    File.write!(file, "no store")
+
+    ExUnit.Callbacks.on_exit(fn ->
+      case kept do
+        {:ok, content} -> File.write!(file, content)
+        _none -> File.rm(file)
+      end
+    end)
+  end
 
   def restore_env(key, nil), do: System.delete_env(key)
   def restore_env(key, value), do: System.put_env(key, value)

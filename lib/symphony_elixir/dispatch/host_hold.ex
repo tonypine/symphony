@@ -56,6 +56,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
           | :claude_code_mismatch
           | :no_pull_credential
           | :pull_credential_refused
+          | :pull_credential_unreadable
           | :symphony_not_https
           | :claude_not_connected
           | :claude_connection_expired
@@ -124,6 +125,8 @@ defmodule SymphonyElixir.Dispatch.HostHold do
 
   defp line(:pull_credential_refused),
     do: {"ghcr.io refused the image pull credential; replace it in Settings › Infrastructure › Run image", :pull_credential_refused}
+
+  defp line({:pull_credential_unreadable, why}), do: {"Symphony can't pull the run image: #{why}", :pull_credential_unreadable}
 
   defp line({:symphony_not_https, url}),
     do: {"Symphony's configured address for hosts, #{url}, is not https; a sandbox reaches Symphony only over HTTPS", :symphony_not_https}

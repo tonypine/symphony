@@ -508,6 +508,18 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       refute_received {CommandStream, :command, %{type: "run.start"}}
     end
 
+    test "a secret store that can't be read holds the run and says so" do
+      host_id = host!("linux", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      SymphonyElixir.TestSupport.unreadable_secrets!()
+
+      assert Dispatcher.hold(@ticket) == {:pull_credential_unreadable, "Symphony can't read its saved secrets."}
+      issue = %Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}
+
+      assert HostHold.reason(issue, "web", host_kinds: [:implementation]) ==
+               {"Symphony can't pull the run image: Symphony can't read its saved secrets.", :pull_credential_unreadable}
+    end
+
     @tag manifest: "symphony"
     test "a macOS run needs no image pull credential" do
       host_id = host!("macos", 2, 0)

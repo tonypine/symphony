@@ -289,6 +289,14 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert :ok = Infrastructure.put_image_pull_credential("puller", "fake-pull-token")
       assert %{"token" => "fake-pull-token"} = agent_get("/agent/image_pull_credential", credential, %{run_id: "run-1"}) |> json_response(200)
 
+      # A store that is not up yet is asked again; one that can't be read is the answer, and why.
+      :ok = Supervisor.terminate_child(SymphonyElixir.Supervisor, SymphonyElixir.Infrastructure.Secrets.Store)
+      unstarted = agent_get("/agent/image_pull_credential", credential, %{run_id: "run-1"})
+      {:ok, _store} = Supervisor.restart_child(SymphonyElixir.Supervisor, SymphonyElixir.Infrastructure.Secrets.Store)
+      assert %{"error" => %{"message" => "Symphony's secret store isn't running."}} = json_response(unstarted, 503)
+      SymphonyElixir.TestSupport.unreadable_secrets!()
+      assert %{"error" => %{"message" => "Symphony can't read its saved secrets."}} = agent_get("/agent/image_pull_credential", credential, %{run_id: "run-1"}) |> json_response(409)
+
       for run_id <- ~w(run-2 run-3 run-4 run-9) do
         assert %{"error" => %{"code" => "not_found"}} = agent_get("/agent/image_pull_credential", credential, %{run_id: run_id}) |> json_response(404)
       end

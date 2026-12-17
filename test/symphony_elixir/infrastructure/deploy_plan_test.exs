@@ -148,6 +148,12 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     assert refused(world) == ["Symphony has no image pull credential."]
   end
 
+  test "a secret store that can't be read is said, not taken for no credential", world do
+    SymphonyElixir.TestSupport.unreadable_secrets!()
+    assert refused(world) |> hd() == "Symphony can't read its saved secrets."
+    assert {:error, {:pull_credential_unreadable, _why}} = Infrastructure.stored_image_pull_credential()
+  end
+
   test "a DNS record someone else made, a name in no zone, an account with no credential and another Cloudflare account", world do
     DeployWorld.change(world, &put_in(&1, [:records, "rec9"], %{"name" => DeployWorld.hostname(), "type" => "A", "content" => "192.0.2.1"}))
     assert [sentence] = refused(world)

@@ -107,6 +107,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | {:no_claude_code, claude_code_status()}
           | :no_pull_credential
           | :pull_credential_refused
+          | {:pull_credential_unreadable, String.t()}
           | {:symphony_not_https, String.t()}
           | :claude_not_connected
           | :claude_connection_expired
@@ -124,6 +125,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | {:no_claude_code, claude_code_status()}
           | :no_pull_credential
           | :pull_credential_refused
+          | {:pull_credential_unreadable, String.t()}
           | {:symphony_not_https, String.t()}
           | :claude_not_connected
           | :claude_connection_expired
@@ -216,7 +218,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   `{:no_claude_code, status}` (the placed host does not hold the pinned Claude Code yet, and how
   it reported it stands: fetching, retrying, a checksum mismatch, or nothing) or
   `:no_pull_credential` (the run has a run image and no credential to pull it can be handed
-  over) or `:pull_credential_refused` (ghcr refused the one set), or
+  over) `:pull_credential_refused` (ghcr refused the one set) or `{:pull_credential_unreadable, why}` (the secret store can't be read), or
   `:claude_not_connected` or `:claude_connection_expired` once it would go but Symphony has no
   Claude token to hand it, or only an expired one (`SymphonyElixir.Infrastructure.claude_connection/0`), or
   `{:symphony_not_https, url}` once it would go but the address the caller read for the poll
@@ -648,6 +650,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   defp pull_credential(:set), do: :ok
   defp pull_credential(:refused), do: {:held, :pull_credential_refused}
   defp pull_credential(:not_set), do: {:held, :no_pull_credential}
+  defp pull_credential({:unreadable, sentence}), do: {:held, {:pull_credential_unreadable, sentence}}
 
   # A repository whose clone is not named, or not on this Mac, holds its runs until it is. Only a
   # dispatch makes a missing clone (`clone_if_missing`); the gate (`hold/2`) runs in the

@@ -882,6 +882,10 @@ defmodule SymphonyElixir.Situation do
     base("paused_by_rule", "Image pull credential refused", skip_cause(skip), "It starts once the image pull credential is replaced in Settings › Infrastructure.", skip[:since])
   end
 
+  defp skipped(:pull_credential_unreadable, skip, _ctx) do
+    base("paused_by_rule", "Saved secrets unreadable", skip_cause(skip), "It starts once Symphony can read its saved secrets.", skip[:since])
+  end
+
   defp skipped(:symphony_not_https, skip, _ctx) do
     base("paused_by_rule", "Symphony not on HTTPS", skip_cause(skip), "It starts once Symphony's configured address for hosts is an https one.", skip[:since])
   end

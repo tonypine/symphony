@@ -155,6 +155,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
       {:ok, credential} -> resolve_images(deploy, services, sha, platform, credential)
       {:error, :pull_credential_refused} -> {[], ["#{Registry.host()} refused Symphony's image pull credential: put another."]}
       {:error, :no_pull_credential} -> {[], ["Symphony has no image pull credential."]}
+      {:error, unreadable} -> {[], [Infrastructure.refusal_message(unreadable)]}
     end
   end
 

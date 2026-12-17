@@ -195,6 +195,9 @@ defmodule SymphonyElixir.Infrastructure do
     checked: "infrastructure.domain_provider_account_checked"
   }
 
+  @typedoc "Why no pull credential is handed out: none is set, ghcr refused it, or the secret store can't be read."
+  @type pull_refusal :: :no_pull_credential | :pull_credential_refused | {:pull_credential_unreadable, term()}
+
   @typedoc "A record of one of the module's entities (`SymphonyElixir.Infrastructure.Entity`)."
   @type record :: Entity.record()
 
@@ -907,6 +910,8 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message(:unknown), do: "Symphony knows no such code."
   def refusal_message(:too_many_attempts), do: "Too many wrong codes: try again in 10 minutes."
 
+  def refusal_message({:pull_credential_unreadable, reason}), do: refusal_message(reason)
+
   def refusal_message({:secret_store_unreadable, :decrypt_failed}),
     do: "Symphony can't read its saved secrets: the key it keeps them with has changed."
 
@@ -1342,16 +1347,17 @@ defmodule SymphonyElixir.Infrastructure do
   Where the image pull credential stands: `:not_set`, `:set`, or `:refused` once a host said ghcr
   refused it (`refuse_image_pull_credential/3`), until a person puts another
   (`put_image_pull_credential/2`). It reads as a host's ask does (`image_pull_credential/2`): one
-  whose value the secret store cannot hand over (its value gone, another shape, the store
-  unavailable) is not set, so the dispatch gate holds a run that needs a pull rather than send it
+  whose value is gone or has another shape is not set, and one the secret store cannot read now is
+  `{:unreadable, sentence}`, so the dispatch gate holds a run that needs a pull rather than send it
   to a host whose ask would find none.
   """
-  @spec image_pull_credential_state() :: :not_set | :set | :refused
+  @spec image_pull_credential_state() :: :not_set | :set | :refused | {:unreadable, String.t()}
   def image_pull_credential_state do
     case stored_pull_credential() do
       {:ok, _credential} -> :set
       {:error, :pull_credential_refused} -> :refused
       {:error, :no_pull_credential} -> :not_set
+      {:error, {:pull_credential_unreadable, _reason} = unreadable} -> {:unreadable, refusal_message(unreadable)}
     end
   end
 
@@ -1396,7 +1402,7 @@ defmodule SymphonyElixir.Infrastructure do
   `:no_pull_credential` when none is set.
   """
   @spec image_pull_credential(String.t(), String.t()) ::
-          {:ok, %{String.t() => String.t()}} | {:error, :not_found | :no_pull_credential | :pull_credential_refused}
+          {:ok, %{String.t() => String.t()}} | {:error, :not_found | pull_refusal()}
   def image_pull_credential(host_id, run_id) when is_binary(host_id) and is_binary(run_id) do
     with {:ok, _image} <- run_image_of(host_id, run_id), do: stored_pull_credential()
   end
@@ -1413,12 +1419,12 @@ defmodule SymphonyElixir.Infrastructure do
 
   @doc "The image pull credential itself, for Symphony's own questions to the registry (`SymphonyElixir.Infrastructure.Registry`)."
   @spec stored_image_pull_credential() ::
-          {:ok, %{String.t() => String.t()}} | {:error, :no_pull_credential | :pull_credential_refused}
+          {:ok, %{String.t() => String.t()}} | {:error, pull_refusal()}
   def stored_image_pull_credential, do: stored_pull_credential()
 
   @doc "`image_pull_credential/2` for the images of the deploy `deploy_id`, while `host_id` carries it out."
   @spec deploy_pull_credential(String.t(), String.t()) ::
-          {:ok, %{String.t() => String.t()}} | {:error, :not_found | :no_pull_credential | :pull_credential_refused}
+          {:ok, %{String.t() => String.t()}} | {:error, :not_found | pull_refusal()}
   def deploy_pull_credential(host_id, deploy_id) when is_binary(host_id) and is_binary(deploy_id),
     do: if(Deploys.pulling?(host_id, deploy_id), do: stored_pull_credential(), else: {:error, :not_found})
 
@@ -1448,6 +1454,8 @@ defmodule SymphonyElixir.Infrastructure do
   defp pull_credential_value({:ok, %{"username" => username, "token" => token}}, set_at),
     do: {:ok, %{"username" => username, "token" => token, "set_at" => set_at}}
 
+  # A value that is gone or has another shape is none; a store that can't be read says so itself.
+  defp pull_credential_value({:error, reason}, _set_at) when reason != :not_found, do: {:error, {:pull_credential_unreadable, reason}}
   defp pull_credential_value(_none, _set_at), do: {:error, :no_pull_credential}
 
   defp run_application_secret(repo_key, name, spec) do

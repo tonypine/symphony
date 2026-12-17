@@ -241,6 +241,9 @@ defmodule SymphonyElixirWeb.AgentChannelController do
     case answer do
       {:ok, credential} -> json(conn, credential)
       {:error, :pull_credential_refused} -> refuse(conn, 409, :pull_credential_refused)
+      # A store that is only starting is asked again by the agent; one that can't be read fails the pull with why.
+      {:error, {:pull_credential_unreadable, :secret_store_not_started} = reason} -> refuse(conn, 503, reason)
+      {:error, {:pull_credential_unreadable, _why} = reason} -> refuse(conn, 409, reason)
       {:error, reason} -> refuse(conn, 404, reason)
     end
   end
