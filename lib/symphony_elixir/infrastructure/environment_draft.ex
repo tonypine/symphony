@@ -182,12 +182,12 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
   end
 
   defp limits(given, manifest, saved) when is_map(given) do
-    known = Enum.map(EnvironmentServices.list(manifest), & &1.name)
-    given = Entity.data(given)
+    # What the page lists: the live version's data too, which the manifest may no longer need.
+    known = Enum.map(EnvironmentServices.list(manifest, saved.live), & &1.name)
+    # One put up by hand keeps the limit it has: what is sent for it is not read.
+    given = given |> Entity.data() |> Map.reject(fn {name, _service} -> by_hand?(saved.environment, name) end)
     unknown = Enum.sort(Map.keys(given) -- known)
     current = if saved.revision, do: saved.revision.services, else: %{}
-    # One put up by hand keeps the limit it has: what is sent for it is not read.
-    given = Map.reject(given, fn {name, _service} -> by_hand?(saved.environment, name) end)
     wrong = for {name, service} <- Enum.sort(given), not limit?(service, Compose.memory_mb(name, current)), do: name
 
     cond do

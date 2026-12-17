@@ -222,6 +222,17 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
     assert %{memory_mb: 3456} = check!(draft)
   end
 
+  test "an edit sends back the limit of the live version's data, which the manifest no longer needs", world do
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    merge!(world, String.replace(DeployWorld.manifest(), "needs: [postgres, redis]", "needs: [postgres]"))
+    {:ok, %{services: services}} = EnvironmentDraft.setup("shop", world.environment_id)
+    sent = Map.new(services, &{&1.name, %{"memory_mb" => &1.memory_mb}})
+    assert Map.has_key?(sent, "redis")
+    draft = %{DeployWorld.draft(world, "production") | services: sent}
+    assert %{can_save: true} = check!(draft)
+    assert {:ok, _saved} = EnvironmentDraft.save(draft, "tony")
+  end
+
   test "an edit sends back the odd limit of data put up by hand, and is saved; the value is not read", world do
     row!(Environment, world.environment_id, %{adopted_data: %{"project" => "by-hand", "services" => ["postgres"], "memory_mb" => 768}})
     DeployWorld.report!(world.host, %{"usage" => %{"now" => %{"by-hand/postgres" => %{"memory_mb" => 60, "limit_mb" => 768}}}})
