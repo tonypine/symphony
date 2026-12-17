@@ -14,7 +14,9 @@ defmodule SymphonyElixir.Infrastructure.DatabaseMigrations do
   alias SymphonyElixir.RepoManifest
 
   @typedoc "How migrations would be undone: the command of the `service` whose `image` ran them, or why they can't be."
-  @type undo :: %{service: RepoManifest.Deploy.Service.t(), image: String.t(), command: [String.t()]} | {:impossible, String.t()}
+  @type undo ::
+          %{service: RepoManifest.Deploy.Service.t(), image: String.t(), command: [String.t()]}
+          | {:impossible, String.t()}
 
   @doc """
   The file names of the migrations the database of `deploys`, an environment's, oldest first, has: nil when that is not
@@ -64,9 +66,7 @@ defmodule SymphonyElixir.Infrastructure.DatabaseMigrations do
     with %{} = last <- deploys |> Enum.filter(&migrated?/1) |> List.last(),
          {:ok, %{deploy: %{migrate: %{undo: %{} = undo, service: name}, services: services}}} <- RepoManifest.read(clone, last.commit),
          %{"digest" => image} <- Enum.find(last.plan["images"], &(&1["service"] == name)) do
-      scripts = RepositoryHistory.files(clone, last.commit, undo.files) || []
-
-      case Enum.reject(files, fn file -> Enum.any?(scripts, &script?(&1, file)) end) do
+      case without_script(files, RepositoryHistory.files(clone, last.commit, undo.files) || []) do
         [] -> %{service: services[name], image: image, command: undo.command ++ Enum.sort(files, :desc)}
         without -> {:impossible, no_script(without)}
       end
@@ -74,6 +74,8 @@ defmodule SymphonyElixir.Infrastructure.DatabaseMigrations do
       _no_command -> {:impossible, no_script(files)}
     end
   end
+
+  defp without_script(files, scripts), do: Enum.reject(files, fn file -> Enum.any?(scripts, &script?(&1, file)) end)
 
   defp no_script([file]), do: "#{file} has no undo script"
   defp no_script(files), do: "#{Enum.join(Enum.drop(files, -1), ", ")} and #{List.last(files)} have no undo script"

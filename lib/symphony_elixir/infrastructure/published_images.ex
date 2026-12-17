@@ -37,7 +37,13 @@ defmodule SymphonyElixir.Infrastructure.PublishedImages do
   @spec read([wanted()], DateTime.t(), GenServer.server()) :: %{by_commit: %{String.t() => String.t()}, problem: String.t() | nil}
   def read(wanted, now \\ DateTime.utc_now(), server \\ __MODULE__) do
     kept = Store.read(fn -> Map.new(Store.all(PublishedImage), &{{&1.image, &1.commit}, &1}) end)
-    due = for %{commit: commit, images: images} = version <- wanted, image <- images, due?(kept[{image, commit}], version, now), do: {image, commit}
+
+    due =
+      for %{commit: commit, images: images} = version <- wanted,
+          image <- images,
+          due?(kept[{image, commit}], version, now),
+          do: {image, commit}
+
     problem = GenServer.call(server, {:ask, due})
     by_commit = Map.new(wanted, fn %{commit: commit, images: images} -> {commit, state(Enum.map(images, &kept[{&1, commit}]))} end)
     %{by_commit: by_commit, problem: if(Enum.any?(by_commit, &match?({_commit, "unknown"}, &1)) or due != [], do: problem)}
@@ -69,10 +75,14 @@ defmodule SymphonyElixir.Infrastructure.PublishedImages do
   @doc "A workflow run or a check suite on `commit` ended: what was not published for it is asked for again now."
   @spec ci_finished(String.t(), GenServer.server()) :: :ok
   def ci_finished(commit, server \\ __MODULE__) when is_binary(commit) do
-    case Store.read(fn -> for row <- Store.where(PublishedImage, :commit, commit), not row.published, do: {row.image, commit} end) do
+    case Store.read(fn -> missing(commit) end) do
       [_one | _more] = missing -> GenServer.cast(server, {:ask_again, missing})
       _none_or_unread -> :ok
     end
+  end
+
+  defp missing(commit) do
+    for %{published: false, image: image} <- Store.where(PublishedImage, :commit, commit), do: {image, commit}
   end
 
   # The one who asks

@@ -14,7 +14,17 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
   on the host may use, deployed or not (`SymphonyElixir.Infrastructure.HostMemory`).
   """
 
-  alias SymphonyElixir.Infrastructure.{Compose, Deploy, Entity, Environment, EnvironmentRemoval, EnvironmentRevision, Host, HostMemory, Store}
+  alias SymphonyElixir.Infrastructure.{
+    Compose,
+    Deploy,
+    Entity,
+    Environment,
+    EnvironmentRemoval,
+    EnvironmentRevision,
+    Host,
+    HostMemory,
+    Store
+  }
 
   @typedoc "What a host's manifest is made of, `projects` each with the revision it renders when a report of it settles that."
   @type rendered :: %{

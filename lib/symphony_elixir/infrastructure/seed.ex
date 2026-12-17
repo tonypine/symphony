@@ -12,7 +12,18 @@ defmodule SymphonyElixir.Infrastructure.Seed do
   with and that no provider is called for.
   """
 
-  alias SymphonyElixir.Infrastructure.{Deploy, DomainProvider, DomainProviderAccount, Entity, Environment, EnvironmentRevision, Host, Provider, ProviderAccount, ServiceUsage}
+  alias SymphonyElixir.Infrastructure.{
+    Deploy,
+    DomainProvider,
+    DomainProviderAccount,
+    Entity,
+    Environment,
+    EnvironmentRevision,
+    Host,
+    Provider,
+    ProviderAccount,
+    ServiceUsage
+  }
 
   @seed_path Path.join([__DIR__, "..", "..", "..", "priv", "infrastructure", "seed.json"])
   @external_resource @seed_path

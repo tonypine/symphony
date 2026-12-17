@@ -148,17 +148,17 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
              "cloudflared in shop-by-hand (cloudflare/cloudflared:2026.12.0, running)",
              "site in shop-by-hand (ghcr.io/acme/shop-site@bbbbbbbbbbbb, running)",
              "tunnel tunhand",
-             "DNS record shop.tp.dev.br, to the tunnel tunhand"
+             "DNS record shop.example.com, to the tunnel tunhand"
            ]
 
     assert reading.changes == [
              "shop/production/POSTGRES_PASSWORD and shop/production/REDIS_PASSWORD are copied from the host's files to Symphony's secrets.",
              "The token of the tunnel tunhand is copied from Cloudflare to Symphony's secrets.",
              "cloudflared and site of shop-by-hand join the network symphony_edge, and Symphony's own connector starts beside them.",
-             ~s(The comment of the DNS record shop.tp.dev.br becomes "Symphony: shop/production". It points where it did.),
+             ~s(The comment of the DNS record shop.example.com becomes "Symphony: shop/production". It points where it did.),
              # postgres' own limit, and for what has none what Symphony gives a data service.
              "3456 MB of pc's memory are kept for it, so fewer tickets run there at once.",
-             "At the first deploy, the tunnel tunhand sends shop.tp.dev.br to the new version. Its rules for other names, and its last one for every name without a rule, stay as they are then.",
+             "At the first deploy, the tunnel tunhand sends shop.example.com to the new version. Its rules for other names, and its last one for every name without a rule, stay as they are then.",
              "Once the first deploy is live, the containers and networks of shop-by-hand are removed."
            ]
 
@@ -325,7 +325,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     eventually(fn -> is_map(Map.get(DeployWorld.deploy(adopted.id), :address_check)) end)
     assert [%{"service" => "http_status:204"}, %{"hostname" => @hostname, "service" => "http://site:3000"}, %{"service" => "http_status:404"}] = DeployWorld.outside(world).ingress["tunhand"]
     assert DeployWorld.records(world) == %{@hostname => "tunhand.cfargotunnel.com"}
-    assert DeployWorld.environment(world).cause =~ "the tunnel sent shop.tp.dev.br to #{gone}, which is not what Symphony set: Symphony put it back."
+    assert DeployWorld.environment(world).cause =~ "the tunnel sent shop.example.com to #{gone}, which is not what Symphony set: Symphony put it back."
     DeployWorld.finish!(world, DeployWorld.start!(world))
     assert %{status: "live", cause: nil} = DeployWorld.environment(world)
   end
@@ -359,7 +359,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     without(world, @app, "cloudflared")
     assert blocked(world) == ["shop-by-hand runs no connector of the tunnel."]
     without(world, @app, "site")
-    assert "The tunnel sends shop.tp.dev.br to site, which shop-by-hand does not run." in blocked(world)
+    assert "The tunnel sends shop.example.com to site, which shop-by-hand does not run." in blocked(world)
     change_facts(world, [@app, "containers"], [])
     assert "Nothing of the project shop-by-hand runs on pc." in blocked(world)
     change_facts(world, [@app], facts()[@app])
@@ -371,10 +371,10 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert blocked(world) == ["The containers of shop-production were not started from one folder."]
     change_facts(world, [@data], facts()[@data])
 
-    DeployWorld.change(world, &put_in(&1, [:ingress, "tunhand"], [%{"hostname" => @hostname, "service" => "http://site:3000"}, %{"hostname" => "other.tp.dev.br", "service" => "http://x"}]))
-    assert blocked(world) == ["The tunnel also serves other.tp.dev.br, which Symphony would cut off."]
+    DeployWorld.change(world, &put_in(&1, [:ingress, "tunhand"], [%{"hostname" => @hostname, "service" => "http://site:3000"}, %{"hostname" => "other.example.com", "service" => "http://x"}]))
+    assert blocked(world) == ["The tunnel also serves other.example.com, which Symphony would cut off."]
     DeployWorld.change(world, &put_in(&1, [:ingress, "tunhand"], nil))
-    assert blocked(world) == ["The tunnel has no rule that sends shop.tp.dev.br to a service over HTTP."]
+    assert blocked(world) == ["The tunnel has no rule that sends shop.example.com to a service over HTTP."]
     DeployWorld.change(world, &put_in(&1, [:ingress, "tunhand"], [%{"hostname" => @hostname, "service" => "http://site:3000"}, %{"service" => "http_status:404"}]))
 
     set_host!(world, %{tunnel: %{"id" => "tunother", "account_id" => "a2"}})
@@ -399,7 +399,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
   test "a tunnel with more than one plain rule and the catch-all is not taken over: the first deploy would lose the rest", world do
     plain = %{"hostname" => @hostname, "service" => "http://site:3000"}
     none = %{"service" => "http_status:404"}
-    lost = ["The tunnel has rules or settings Symphony would not keep: it must have one rule for shop.tp.dev.br, with a service only, and the one for everything else."]
+    lost = ["The tunnel has rules or settings Symphony would not keep: it must have one rule for shop.example.com, with a service only, and the one for everything else."]
 
     for rules <- [
           [Map.put(plain, "path", "^/api"), none],
@@ -523,7 +523,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     # Marked as Symphony's already or not, one that points elsewhere by now is not what was read.
     DeployWorld.change(world, &update_in(&1, [:records, "rec7"], fn record -> Map.merge(record, %{"content" => "elsewhere.cfargotunnel.com", "comment" => "Symphony: shop/production"}) end))
     assert DeployWorld.advance(deploy) == :ended
-    assert DeployWorld.deploy(deploy.id).cause == "The DNS record shop.tp.dev.br changed since it was read."
+    assert DeployWorld.deploy(deploy.id).cause == "The DNS record shop.example.com changed since it was read."
     assert DeployWorld.records(world) == %{@hostname => "elsewhere.cfargotunnel.com"}
     DeployWorld.change(world, &put_in(&1, [:records, "rec7", "content"], "tunhand.cfargotunnel.com"))
 
@@ -553,7 +553,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
 
     reading = read!(world)
     assert reading.blocked == []
-    assert "At the first deploy, shop.tp.dev.br moves to #{own}, the tunnel pc has. tunhand stays at Cloudflare with nothing connected to it." in reading.changes
+    assert "At the first deploy, shop.example.com moves to #{own}, the tunnel pc has. tunhand stays at Cloudflare with nothing connected to it." in reading.changes
     refute Enum.any?(reading.changes, &(&1 =~ "token"))
     refute "tunnel tunhand" in reading.adopts
     {:ok, %{state: "live"}} = adopt(world)
@@ -656,9 +656,9 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
 
   test "an address that is not on a tunnel, or that Cloudflare does not say", world do
     DeployWorld.change(world, &put_in(&1, [:records, "rec7", "content"], "elsewhere.example"))
-    assert refusal(world) == "shop.tp.dev.br points at elsewhere.example, not at a Cloudflare tunnel."
+    assert refusal(world) == "shop.example.com points at elsewhere.example, not at a Cloudflare tunnel."
     DeployWorld.change(world, &%{&1 | records: %{}})
-    assert refusal(world) == "shop.tp.dev.br has no CNAME to a Cloudflare tunnel."
+    assert refusal(world) == "shop.example.com has no CNAME to a Cloudflare tunnel."
     DeployWorld.refuse(world, "GET", "/zones/z1/dns_records", 403)
     assert refusal(world) =~ "403"
     Infrastructure.Secrets.Store.delete(world.account.credential_secret_id)

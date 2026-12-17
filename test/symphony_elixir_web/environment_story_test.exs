@@ -1,7 +1,7 @@
 defmodule SymphonyElixirWeb.EnvironmentStoryTest do
   # An environment's whole life as a person and the Mac app live it, through the API: set up from the repository's
   # manifest, deployed, taken to a newer version, rolled back with its migrations undone, kept up through a deploy that
-  # fails, and removed. Cloudflare, the registry and the public address are stand-ins (`SymphonyElixir.DeployWorld`), and
+  # fails, and removed. Cloudflare, the registry and the address are stand-ins (`SymphonyElixir.DeployWorld`), and
   # the test speaks for the host's agent. Another environment is live on the same host all along and must not notice.
   use SymphonyElixir.TestSupport
   import Phoenix.ConnTest
@@ -122,22 +122,22 @@ defmodule SymphonyElixirWeb.EnvironmentStoryTest do
            ]
 
     assert %{"stack" => ["Next.js", "React"], "needs" => ["api"]} = hd(setup["services"])
-    assert [%{"name" => "tp.dev.br", "account_id" => account_id}] = setup["domains"]
+    assert [%{"name" => "example.com", "account_id" => account_id}] = setup["domains"]
 
-    address = &%{subdomain: &1, domain: "tp.dev.br", account_id: account_id}
+    address = &%{subdomain: &1, domain: "example.com", account_id: account_id}
 
     draft = %{
       repository_id: "shop",
       name: "preview",
       host_id: world.host.id,
-      services: %{site: %{memory_mb: 256}, admin: %{memory_mb: 512}, api: %{memory_mb: 512}, postgres: %{memory_mb: 1024}, redis: %{memory_mb: 384}},
+      services: Map.new([site: 256, admin: 512, api: 512, postgres: 1024, redis: 384], fn {name, memory_mb} -> {name, %{memory_mb: memory_mb}} end),
       addresses: %{site: address.("preview"), admin: address.("shop")}
     }
 
     %{"check" => check} = told(world, "/check", draft)
     assert %{"can_save" => false, "fits" => true, "memory_mb" => 2688, "service_count" => 5, "addresses" => %{"admin" => "Used by production", "site" => nil}} = check
     assert [%{"environments" => [%{"label" => "shop, production", "memory_mb" => 2432}], "adds_mb" => 2688}] = check["hosts"]
-    assert %{"error" => %{"code" => "cannot_save", "message" => "shop.tp.dev.br: Used by production."}} = told(world, "", draft, 422)
+    assert %{"error" => %{"code" => "cannot_save", "message" => "shop.example.com: Used by production."}} = told(world, "", draft, 422)
 
     draft = %{draft | addresses: %{site: address.("preview"), admin: address.("admin")}}
     assert %{"check" => %{"can_save" => true}} = told(world, "/check", draft)
@@ -154,11 +154,11 @@ defmodule SymphonyElixirWeb.EnvironmentStoryTest do
 
     # The first deploy.
     %{"plan" => plan} = asked(world, "/#{preview}/plan", %{})
-    assert %{"kind" => "deploy", "commit" => ^first, "migrations" => ["0001_first.sql"], "live" => nil, "undo" => nil, "commits" => [], "address" => "preview.tp.dev.br and admin.tp.dev.br"} = plan
+    assert %{"kind" => "deploy", "commit" => ^first, "migrations" => ["0001_first.sql"], "live" => nil, "undo" => nil, "commits" => [], "address" => "preview.example.com and admin.example.com"} = plan
     %{"deploy" => %{"id" => one}} = told(world, "/#{preview}/deploy", %{commit: first, revision_id: plan["revision_id"], live_id: nil})
     DeployWorld.finish!(world, row(one))
-    assert %{"environment" => %{"addresses" => ["preview.tp.dev.br", "admin.tp.dev.br"], "status" => "live", "behind" => 0, "changes_waiting" => false}} = page(preview)
-    assert Map.keys(DeployWorld.records(world)) == ["admin.tp.dev.br", "preview.tp.dev.br", "shop.tp.dev.br"]
+    assert %{"environment" => %{"addresses" => ["preview.example.com", "admin.example.com"], "status" => "live", "behind" => 0, "changes_waiting" => false}} = page(preview)
+    assert Map.keys(DeployWorld.records(world)) == ["admin.example.com", "preview.example.com", "shop.example.com"]
     limits = for {name, container} <- Jason.decode!(row(one).plan["app"]["project"]["files"]["compose.yml"])["services"], do: {name |> String.split("-") |> hd(), container["mem_limit"]}
     assert {"site", "256m"} in limits and {"admin", "512m"} in limits
     assert neighbour(world) == untouched
@@ -202,7 +202,7 @@ defmodule SymphonyElixirWeb.EnvironmentStoryTest do
     DeployWorld.advance(row(broken))
     assert DeployWorld.advance(row(broken), DateTime.add(DateTime.utc_now(), 601)) == :ended
     DeployWorld.change(world, &%{&1 | down: false})
-    assert %{"status" => "failed", "live" => %{"id" => ^back}, "cause" => "preview.tp.dev.br does not answer the new version: it answered 502."} = page(preview)["environment"]
+    assert %{"status" => "failed", "live" => %{"id" => ^back}, "cause" => "preview.example.com does not answer the new version: it answered 502."} = page(preview)["environment"]
     assert {"Search looks at the tags of a product too", "failed", "deploy"} = hd(versions(preview))
     assert Enum.map(manifest(world).deploys, & &1["id"]) |> Enum.sort() == Enum.sort([back, hd(untouched.deploys)["id"]])
     assert Deploys.unfinished() == []
@@ -214,7 +214,7 @@ defmodule SymphonyElixirWeb.EnvironmentStoryTest do
     assert Enum.map(steps, & &1["title"]) == ["Take the address down", "Remove it from pc", "Forget it"]
     assert %{"error" => %{"code" => "environment_removing"}} = told(world, "/#{preview}/deploy", %{commit: first}, 409)
     assert removed(preview) == :wait
-    assert DeployWorld.records(world) == %{"shop.tp.dev.br" => "tun1.cfargotunnel.com"}
+    assert DeployWorld.records(world) == %{"shop.example.com" => "tun1.cfargotunnel.com"}
     assert [%{"id" => ^preview, "projects" => projects}] = manifest(world).removals
     assert Enum.sort(projects) == Enum.sort(["shop-preview" | for(id <- [one, two, back, broken], do: row(id).plan["app"]["project"]["name"])])
     assert neighbour(world) == untouched

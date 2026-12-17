@@ -51,7 +51,7 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     assert %{"live" => nil, "deploy" => nil, "health" => %{}} = environment!()
 
     %{"plan" => plan} = asked(world.path <> "/plan") |> json_response(200)
-    assert %{"address" => "shop.tp.dev.br", "title" => "First version", "migration" => "bin/migrate up", "changes" => [_ | _]} = plan
+    assert %{"address" => "shop.example.com", "title" => "First version", "migration" => "bin/migrate up", "changes" => [_ | _]} = plan
     refute Map.has_key?(plan, "app")
 
     assert %{"error" => %{"message" => "There is no commit nope.", "problems" => [%{"message" => "There is no commit nope.", "fix" => nil}]}} =
@@ -60,7 +60,7 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     assert %{"error" => %{"code" => "invalid_field"}} = told(world.path <> "/deploy", %{commit: 7}) |> json_response(422)
 
     %{"deploy" => deploy} = told(world.path <> "/deploy", %{commit: plan["commit"], by: "tony"}) |> json_response(200)
-    assert %{"state" => "running", "started_by" => "tony", "address" => "shop.tp.dev.br", "steps" => [%{"title" => "Make the host reachable", "state" => "current"} | _rest]} = deploy
+    assert %{"state" => "running", "started_by" => "tony", "address" => "shop.example.com", "steps" => [%{"title" => "Make the host reachable", "state" => "current"} | _rest]} = deploy
     assert environment!()["deploy"]["id"] == deploy["id"]
 
     DeployWorld.commit!(world.upstream, "Other")
@@ -92,7 +92,8 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
 
     ids = [{plan["live"]["id"], "dep_live"}, {plan["revision_id"], "enr_plan"}, {plan["host_id"], "hst_pc"}]
     named = Enum.reduce(ids, named, fn {id, name}, json -> String.replace(json, id, name) end)
-    named = for %{"commit" => commit} <- plan["commits"], commit not in [first, second], reduce: named, do: (json -> String.replace(json, commit, String.duplicate("c", 40)))
+    others = for %{"commit" => commit} <- plan["commits"], commit not in [first, second], do: commit
+    named = String.replace(named, others, String.duplicate("c", 40))
     named = String.replace(named, ~r/"committed_at":"[^"]+"/, ~s("committed_at":"2026-12-16T10:00:00Z"))
     if path = System.get_env("WRITE_PLAN"), do: File.write!(path, Jason.encode!(Jason.decode!(named), pretty: true) <> "\n")
     assert Jason.decode!(named) == "../fixtures/api/infrastructure_deploy_plan.json" |> Path.expand(__DIR__) |> File.read!() |> Jason.decode!()

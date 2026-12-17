@@ -215,7 +215,11 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   # The hostnames whose rules are Symphony's to take away when no deploy serves them: those with the path only its
   # deploys answer, and the one of a site taken over that was removed since, as its person had set it.
   defp gone(host, found) do
-    removed = for %{kind: "adopted", state: state} = deploy <- on_host(host), state in ["replaced", "removed"] or deploy.removing?, is_map(deploy.address), do: deploy
+    removed =
+      for %{kind: "adopted", state: state, address: %{}} = deploy <- on_host(host),
+          state in ["replaced", "removed"] or deploy.removing?,
+          do: deploy
+
     reached = fn %{address: address, plan: plan} -> service(found, address["hostname"]) == plan["public"]["upstream"] end
     by_hand = for deploy <- removed, reached.(deploy), do: deploy.address["hostname"]
     marked = for %{"path" => "^" <> _ = path} = rule <- found, String.starts_with?(path, marker_rule("")), do: rule["hostname"]

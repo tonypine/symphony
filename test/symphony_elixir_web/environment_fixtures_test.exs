@@ -1,14 +1,15 @@
 defmodule SymphonyElixirWeb.EnvironmentFixturesTest do
   # The Mac app draws an environment's page from `macos/Tests/Fixtures/repo-infrastructure/`, in its Gallery and its
   # tests. Here each field of those files is held to what the API answers: at the same place, of the same type, so that
-  # neither side changes alone. A field the app does not draw may be left out of them. Symphony is taken through the states the files show (`SymphonyElixir.DeployWorld`).
+  # neither side changes alone. A field the app does not draw may be left out of them.
+  # Symphony is taken through the states the files show (`SymphonyElixir.DeployWorld`).
   use SymphonyElixir.TestSupport
 
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, json_response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.{ControlToken, DeployWorld}
-  alias SymphonyElixir.Infrastructure.{Compose, Deploy, Store, Versions}
+  alias SymphonyElixir.Infrastructure.{Compose, Deploy, Entity, Environment, EnvironmentRevision, Store, Versions}
   alias SymphonyElixir.RemoteRuns.RepoClone
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -41,8 +42,8 @@ defmodule SymphonyElixirWeb.EnvironmentFixturesTest do
   defp shape(json), do: json |> places([]) |> Enum.group_by(&elem(&1, 0), &elem(&1, 1)) |> Map.new(fn {place, types} -> {place, types |> Enum.uniq() |> List.delete(:null) |> Enum.sort()} end)
 
   defp places(%{} = map, at) do
-    named? = List.first(at) in @named
-    [{Enum.reverse(at), :object} | Enum.flat_map(map, fn {key, value} -> places(value, [if(named?, do: "*", else: key) | at]) end)]
+    place = if List.first(at) in @named, do: fn _name -> "*" end, else: & &1
+    [{Enum.reverse(at), :object} | Enum.flat_map(map, fn {key, value} -> places(value, [place.(key) | at]) end)]
   end
 
   defp places(list, at) when is_list(list), do: [{Enum.reverse(at), :array} | Enum.flat_map(list, &places(&1, ["[]" | at]))]
@@ -57,12 +58,29 @@ defmodule SymphonyElixirWeb.EnvironmentFixturesTest do
   defp differences(api, folder) do
     api = shape(api)
 
-    for {place, types} <- shape(fixtures(folder)), seen = api[place], seen == nil or (seen != [] and types != [] and seen != types) do
-      "#{folder}: #{Enum.join(place, ".")} is #{inspect(types)} in the app's files, and #{inspect(seen)} in the API"
+    for {place, types} <- shape(fixtures(folder)), differs?(types, api[place]) do
+      "#{folder}: #{Enum.join(place, ".")} is #{inspect(types)} in the app's files, and #{inspect(api[place])} in the API"
     end
   end
 
+  # Nothing but nulls says nothing of a type; a place the API does not have is a difference.
+  defp differs?(_types, nil), do: true
+  defp differs?(types, seen), do: seen != [] and types != [] and seen != types
+
   test "each file is what the API answers", world do
+    # As an environment saved before the page had no path for its health.
+    environment = DeployWorld.environment(world)
+
+    {:ok, _revision, _events} =
+      Store.write(fn ->
+        saved = Store.get(EnvironmentRevision, environment.current_revision_id)
+        attrs = saved |> Map.take([:environment_id, :services, :addresses, :saved_by]) |> Map.merge(%{number: saved.number + 1, rollout: %{"health_path" => "/up"}})
+        revision = Entity.new(EnvironmentRevision, attrs, DateTime.utc_now())
+        :ok = Store.insert(EnvironmentRevision, revision)
+        {:ok, _environment} = Store.update(Environment, environment.id, %{current_revision_id: revision.id}, DateTime.utc_now())
+        {:ok, revision, []}
+      end)
+
     manifest = DeployWorld.manifest() |> String.replace("command: [bin/migrate, up]", ~s(command: [bin/migrate, up], files: "db/*.sql"))
     File.mkdir_p!(Path.join(world.upstream, "db"))
     File.write!(Path.join(world.upstream, "db/0001_products.sql"), "")

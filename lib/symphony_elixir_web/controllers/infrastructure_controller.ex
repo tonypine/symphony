@@ -60,7 +60,21 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   alias Plug.Conn
   alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
-  alias SymphonyElixir.Infrastructure.{Address, Adoption, AgentUrl, EnvironmentDraft, EnvironmentRemoval, EnvironmentServices, HostsListener, HostsTls, HostVmSettings, Payload, Versions}
+
+  alias SymphonyElixir.Infrastructure.{
+    Address,
+    Adoption,
+    AgentUrl,
+    EnvironmentDraft,
+    EnvironmentRemoval,
+    EnvironmentServices,
+    HostsListener,
+    HostsTls,
+    HostVmSettings,
+    Payload,
+    Versions
+  }
+
   alias SymphonyElixirWeb.AgentCommandStreamController
 
   @kinds %{

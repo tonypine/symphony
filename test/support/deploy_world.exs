@@ -16,7 +16,7 @@ defmodule SymphonyElixir.DeployWorld do
   alias SymphonyElixir.Infrastructure.{Environment, Host, Registry, Store}
 
   @repository "shop"
-  @hostname "shop.tp.dev.br"
+  @hostname "shop.example.com"
   @password "registry-marker-token"
   @api "/client/v4"
 
@@ -131,8 +131,8 @@ defmodule SymphonyElixir.DeployWorld do
   @doc "Saves the environment's revision as `attrs` has it, without the checks a draft goes through."
   def save_unchecked!(world, attrs), do: SavedEnvironments.save!(@repository, "production", Map.merge(%{host_id: world.host.id, addresses: saved_address(world, "shop")}, attrs))
 
-  @doc "A revision's addresses with the site at `<subdomain>.tp.dev.br`."
-  def saved_address(world, subdomain), do: %{"site" => %{"name" => subdomain <> ".tp.dev.br", "domain_provider_account_id" => world.account.id}}
+  @doc "A revision's addresses with the site at `<subdomain>.example.com`."
+  def saved_address(world, subdomain), do: %{"site" => %{"name" => subdomain <> ".example.com", "domain_provider_account_id" => world.account.id}}
 
   @doc "The draft of the world's environment `name` as it is saved, or of a new one."
   def draft(world, name) do
@@ -148,10 +148,10 @@ defmodule SymphonyElixir.DeployWorld do
     }
   end
 
-  @doc "A draft's address `<subdomain>.tp.dev.br`."
-  def address(world, subdomain), do: %{"subdomain" => subdomain, "domain" => "tp.dev.br", "account_id" => world.account.id}
+  @doc "A draft's address `<subdomain>.example.com`."
+  def address(world, subdomain), do: %{"subdomain" => subdomain, "domain" => "example.com", "account_id" => world.account.id}
 
-  @doc "Another site on the world's host, `name` at `<name>.tp.dev.br`: the world with it for its environment."
+  @doc "Another site on the world's host, `name` at `<name>.example.com`: the world with it for its environment."
   def another_site!(world, name) do
     {:ok, %{revision: revision}} = world |> draft(name) |> Map.put(:addresses, %{"site" => address(world, name)}) |> EnvironmentDraft.save("tony")
     %{world | environment_id: revision.environment_id, revision: revision}
@@ -324,9 +324,15 @@ defmodule SymphonyElixir.DeployWorld do
     state = Agent.get(outside, & &1)
 
     case {Map.get(state.images, image, 200), asked} do
-      {200, "sha256:" <> _ = digest} -> if(body = state.manifests[digest], do: Plug.Conn.send_resp(conn, 200, body), else: Plug.Conn.send_resp(conn, 404, "{}"))
-      {200, commit} -> Plug.Conn.send_resp(conn, 200, published(outside, "#{image}-#{commit}"))
-      {status, _asked} -> Plug.Conn.send_resp(conn, status, "{}")
+      {200, "sha256:" <> _ = digest} ->
+        body = state.manifests[digest]
+        Plug.Conn.send_resp(conn, if(body, do: 200, else: 404), body || "{}")
+
+      {200, commit} ->
+        Plug.Conn.send_resp(conn, 200, published(outside, "#{image}-#{commit}"))
+
+      {status, _asked} ->
+        Plug.Conn.send_resp(conn, status, "{}")
     end
   end
 
@@ -344,13 +350,13 @@ defmodule SymphonyElixir.DeployWorld do
   end
 
   defp cloudflare(state, "GET", ["user", "tokens", "verify"], _query, _body), do: {{200, %{"status" => "active"}}, state}
-  defp cloudflare(state, "GET", ["zones"], %{"name" => "tp.dev.br" = name}, _body), do: {{200, [%{"id" => "z1", "name" => name, "account" => %{"id" => "a1"}}]}, state}
+  defp cloudflare(state, "GET", ["zones"], %{"name" => "example.com" = name}, _body), do: {{200, [%{"id" => "z1", "name" => name, "account" => %{"id" => "a1"}}]}, state}
 
   defp cloudflare(%{other_zone: name} = state, "GET", ["zones"], %{"name" => name}, _body),
     do: {{200, [%{"id" => "z2", "name" => name, "account" => %{"id" => "a2"}}]}, state}
 
   defp cloudflare(state, "GET", ["zones"], %{"name" => _other}, _body), do: {{200, []}, state}
-  defp cloudflare(state, "GET", ["zones"], _query, _body), do: {{200, [%{"id" => "z1", "name" => "tp.dev.br", "account" => %{"id" => "a1"}}]}, state}
+  defp cloudflare(state, "GET", ["zones"], _query, _body), do: {{200, [%{"id" => "z1", "name" => "example.com", "account" => %{"id" => "a1"}}]}, state}
 
   # The driver's question whether the token may write: an empty body is refused as invalid.
   defp cloudflare(state, "POST", _path, _query, body) when body in [nil, %{}], do: {{400, nil}, state}
@@ -461,7 +467,7 @@ defmodule SymphonyElixir.DeployWorld do
     :wait = advance(deploy)
     report!(world.host, %{"deploys" => [said(deploy, "started")]})
     # Each address answers three times.
-    Enum.find(1..12, fn _answer -> advance(deploy) == :ended or deploy(deploy.id).state != "running" end)
+    true = Enum.any?(1..12, fn _answer -> advance(deploy) == :ended or deploy(deploy.id).state != "running" end)
     %{state: "live"} = deploy(deploy.id)
   end
 

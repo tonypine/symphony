@@ -3,8 +3,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
   # (SymphonyElixir.Infrastructure.HostVm), and the machine's agent carries it out.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{AuditLog, DirectorMoves, Infrastructure, TicketEvents}
-  alias SymphonyElixir.SavedEnvironments
+  alias SymphonyElixir.{AuditLog, DirectorMoves, Infrastructure, SavedEnvironments, TicketEvents}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostContents, HostVm, OperatorKey, Secret, Store}
   alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, Placement}
 
@@ -393,14 +392,14 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
     end
 
     @by_hand [
-      %{"name" => "mayor-profile-production", "containers" => 2, "volumes" => ["postgres_data", "redis_data"]},
-      %{"name" => "quatro-anos-app", "containers" => 5},
+      %{"name" => "storefront-production", "containers" => 2, "volumes" => ["postgres_data", "redis_data"]},
+      %{"name" => "other-app", "containers" => 5},
       %{"name" => "kept-volume", "containers" => 0, "volumes" => ["kept-volume"]}
     ]
     @holds """
     Everything on this VM is deleted, data included:
-    mayor-profile-production: 2 containers, 2 volumes
-    quatro-anos-app: 5 containers
+    storefront-production: 2 containers, 2 volumes
+    other-app: 5 containers
     kept-volume: 1 volume\
     """
     @unknown "Symphony can't tell what is on this VM. Everything on it is deleted, data included."
@@ -454,7 +453,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       %{"read_at" => read_at} = get(host).last_report["contents"]
       {:ok, read_at, 0} = DateTime.from_iso8601(read_at)
       at = Calendar.strftime(read_at, "%-d %b %Y, %H:%M UTC")
-      listed = "mayor-profile-production: 2 containers, 2 volumes\nquatro-anos-app: 5 containers\nkept-volume: 1 volume"
+      listed = "storefront-production: 2 containers, 2 volumes\nother-app: 5 containers\nkept-volume: 1 volume"
 
       for contents <- [nil, %{"error" => "docker ps: exit status 1"}, nil] do
         {:ok, _} = Infrastructure.report_host(host.id, vm_report(contents))
@@ -603,7 +602,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
             {"nothing there", [], fn _host -> :ok end, :yes},
             {"what was confirmed", @by_hand, fn _host -> :ok end, :yes},
             {"more since it was confirmed", @by_hand, &report!(&1, @by_hand ++ [%{"name" => "new", "containers" => 1}]), "new: 1 container"},
-            {"something since it was empty", [], &report!(&1, @by_hand), "quatro-anos-app: 5 containers"},
+            {"something since it was empty", [], &report!(&1, @by_hand), "other-app: 5 containers"},
             {"unreadable since", [], &report!(&1, %{"error" => "docker ps"}), "docker ps"},
             {"a Restart after it", [], &({:ok, _} = Infrastructure.recover_host_vm(&1.id, :restart, "director")), "no longer asks"},
             {"another Recreate after it", [], &({:ok, _} = Infrastructure.recover_host_vm(&1.id, :recreate, "director")), "no longer asks"},

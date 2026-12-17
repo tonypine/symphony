@@ -4,7 +4,16 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRecordsMigrationTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{DeployWorld, Infrastructure}
-  alias SymphonyElixir.Infrastructure.{Compose, Deploy, EnvironmentRecordsMigration, EnvironmentRevision, HostProjects, Payload, Store}
+
+  alias SymphonyElixir.Infrastructure.{
+    Compose,
+    Deploy,
+    EnvironmentRecordsMigration,
+    EnvironmentRevision,
+    HostProjects,
+    Payload,
+    Store
+  }
 
   setup {Req.Test, :set_req_test_to_shared}
   setup {DeployWorld, :start}
@@ -35,7 +44,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRecordsMigrationTest do
 
     migrated = migrate!(row.id)
     assert migrated.services == %{"site" => %{"memory_mb" => 512}, "api" => %{"memory_mb" => 512}, "postgres" => %{"memory_mb" => 1024}, "redis" => %{"memory_mb" => 384}}
-    assert migrated.addresses == %{"site" => %{"name" => "shop.tp.dev.br", "domain_provider_account_id" => "dpa_before"}}
+    assert migrated.addresses == %{"site" => %{"name" => "shop.example.com", "domain_provider_account_id" => "dpa_before"}}
     assert migrated.rollout == %{"health_path" => "/healthz"}
     assert migrated.released_fields == Map.take(@before["live"], ~w(services domain rollout))
     refute Map.has_key?(migrated, :domain)
@@ -44,14 +53,14 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRecordsMigrationTest do
     assert DeployWorld.deploy(live.id) == live
     assert DeployWorld.records(world) == records
     assert {:ok, view} = Infrastructure.environment(world.environment_id)
-    assert %{"status" => "live", "changes_waiting" => false, "addresses" => ["shop.tp.dev.br"], "live" => %{"steps" => steps}} = Payload.environment(view)
+    assert %{"status" => "live", "changes_waiting" => false, "addresses" => ["shop.example.com"], "live" => %{"steps" => steps}} = Payload.environment(view)
     assert Enum.all?(steps, &(&1["state"] == "done"))
     # Run again at every start, it changes nothing.
     assert migrate!(row.id) == migrated
   end
 
   test "one never deployed has its address on the site, or on its only app", world do
-    assert %{addresses: %{"site" => %{"name" => "preview.tp.dev.br"}}} = migrate!(write_before!(world.revision, "saved").id)
+    assert %{addresses: %{"site" => %{"name" => "preview.example.com"}}} = migrate!(write_before!(world.revision, "saved").id)
     assert %{addresses: %{"web" => _}, rollout: rollout} = migrate!(write_before!(world.revision, "another_app").id)
     assert rollout == %{}
   end

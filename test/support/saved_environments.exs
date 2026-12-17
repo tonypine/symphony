@@ -18,7 +18,16 @@ defmodule SymphonyElixir.SavedEnvironments do
         environment = Environment |> Store.where(:repository_id, repository_id) |> Enum.find(&(&1.name == name))
         environment_id = if environment, do: environment.id, else: Entity.new_id(Environment.prefix(), now)
         number = length(Store.where(EnvironmentRevision, :environment_id, environment_id)) + 1
-        fields = %{environment_id: environment_id, number: number, saved_by: "person", services: services(attrs[:services] || []), addresses: attrs[:addresses] || %{}, rollout: %{}}
+
+        fields = %{
+          environment_id: environment_id,
+          number: number,
+          saved_by: "person",
+          services: services(attrs[:services] || []),
+          addresses: attrs[:addresses] || %{},
+          rollout: %{}
+        }
+
         revision = Entity.new(EnvironmentRevision, fields, now)
         :ok = Store.insert(EnvironmentRevision, revision)
         changes = %{host_id: host_id, current_revision_id: revision.id, status: attrs[:status] || (environment && environment.status) || "draft"}

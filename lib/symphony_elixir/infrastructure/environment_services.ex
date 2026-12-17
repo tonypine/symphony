@@ -5,8 +5,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentServices do
   only, from the deploy block or, without one, the framework of the part of the same id.
   """
 
-  alias SymphonyElixir.Infrastructure.DeployPlan
   alias SymphonyElixir.{Config, RepoManifest}
+  alias SymphonyElixir.Infrastructure.DeployPlan
   alias SymphonyElixir.RemoteRuns.RepoClone
 
   @data_kinds %{"postgres" => "database", "redis" => "cache"}

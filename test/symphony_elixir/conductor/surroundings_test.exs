@@ -2,10 +2,10 @@ defmodule SymphonyElixir.Conductor.SurroundingsTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Conductor.Surroundings
-  alias SymphonyElixir.SavedEnvironments
   alias SymphonyElixir.Config.Cache
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{Environment, Host, Store}
+  alias SymphonyElixir.SavedEnvironments
 
   setup do
     :ok = RunStore.clear()

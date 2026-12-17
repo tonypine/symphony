@@ -1,8 +1,7 @@
 defmodule SymphonyElixir.Infrastructure.AgentChannelTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{DeployWorld, Infrastructure}
-  alias SymphonyElixir.SavedEnvironments
+  alias SymphonyElixir.{DeployWorld, Infrastructure, SavedEnvironments}
   alias SymphonyElixir.Infrastructure.Drivers.Driver
   alias SymphonyElixir.Infrastructure.{Environment, Host, HostManifest, HostReport, Secret, Store}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
@@ -127,33 +126,33 @@ defmodule SymphonyElixir.Infrastructure.AgentChannelTest do
     test "keeps an environment applied before deploys as it was applied, and a save changes only the memory kept for it" do
       %{host: host} = enrolled!()
       services = ["postgres", "redis", "site"]
-      staging = SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id, services: services})
-      only_site = SavedEnvironments.save!("mayor-profile", "preview", %{host_id: host.id, services: ["site"]})
+      staging = SavedEnvironments.save!("storefront", "staging", %{host_id: host.id, services: services})
+      only_site = SavedEnvironments.save!("storefront", "preview", %{host_id: host.id, services: ["site"]})
       SavedEnvironments.save!("cycle", "dev", %{host_id: host.id, services: services})
       for revision <- [staging, only_site], do: DeployWorld.applied_before_deploys!(revision)
 
       assert {:ok, manifest} = Infrastructure.manifest_for_host(host.id)
-      assert [%{"name" => "mayor-profile-staging", "services" => ["postgres", "redis"], "files" => %{"compose.yml" => compose}, "secrets" => secrets}] = manifest.projects
+      assert [%{"name" => "storefront-staging", "services" => ["postgres", "redis"], "files" => %{"compose.yml" => compose}, "secrets" => secrets}] = manifest.projects
       assert manifest.environment_revision_ids == [staging.id]
       assert manifest.images == ["postgres:17-alpine", "redis:7-alpine"]
-      assert manifest.secret_names == ["mayor-profile/staging/POSTGRES_PASSWORD", "mayor-profile/staging/REDIS_PASSWORD"]
+      assert manifest.secret_names == ["storefront/staging/POSTGRES_PASSWORD", "storefront/staging/REDIS_PASSWORD"]
       assert Enum.map(secrets, & &1["file"]) == ["secrets/postgres_password", "secrets/redis_password"]
       assert %{"services" => %{"postgres" => _, "redis" => _}} = Jason.decode!(compose)
       assert %{deploys: [], adopted: [], networks: []} = manifest
 
-      {:ok, password} = Infrastructure.agent_secret(host.id, "mayor-profile/staging/POSTGRES_PASSWORD")
+      {:ok, password} = Infrastructure.agent_secret(host.id, "storefront/staging/POSTGRES_PASSWORD")
       assert byte_size(password) >= 32
       refute compose =~ password
 
       assert manifest.reserved_memory_mb == 256 + 1920 + 512 + 1920
       assert {:ok, ^manifest} = Infrastructure.manifest_for_host(host.id)
-      SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id, services: ["postgres"]})
+      SavedEnvironments.save!("storefront", "staging", %{host_id: host.id, services: ["postgres"]})
       assert {:ok, saved} = Infrastructure.manifest_for_host(host.id)
       assert saved.reserved_memory_mb == 256 + 1024 + 512 + 1920
       unchanged = ~w(projects deploys adopted networks removals images secret_names environment_revision_ids)a
       assert Map.take(saved, unchanged) == Map.take(manifest, unchanged)
-      assert :ok = Infrastructure.generate_passwords(["mayor-profile/staging/POSTGRES_PASSWORD"])
-      assert {:ok, ^password} = Infrastructure.agent_secret(host.id, "mayor-profile/staging/POSTGRES_PASSWORD")
+      assert :ok = Infrastructure.generate_passwords(["storefront/staging/POSTGRES_PASSWORD"])
+      assert {:ok, ^password} = Infrastructure.agent_secret(host.id, "storefront/staging/POSTGRES_PASSWORD")
       assert Enum.count(event_types(), &(&1 == "infrastructure.host_manifest_rendered")) == 2
     end
 
@@ -189,7 +188,7 @@ defmodule SymphonyElixir.Infrastructure.AgentChannelTest do
   describe "reports" do
     setup do
       %{host: host} = enrolled!()
-      revision = SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id, services: ["postgres"]})
+      revision = SavedEnvironments.save!("storefront", "staging", %{host_id: host.id, services: ["postgres"]})
       DeployWorld.applied_before_deploys!(revision)
       {:ok, manifest} = Infrastructure.manifest_for_host(host.id)
       %{host: host, revision: revision, manifest: manifest}
@@ -200,7 +199,7 @@ defmodule SymphonyElixir.Infrastructure.AgentChannelTest do
         %{
           "status" => "live",
           "host_manifest_id" => manifest.id,
-          "services" => %{"mayor-profile-staging/postgres" => "healthy"},
+          "services" => %{"storefront-staging/postgres" => "healthy"},
           "machine" => %{"vcpu" => 4, "ram_gb" => 8, "disk_gb" => 60, "cpu_percent" => 3.5, "ram_used_mb" => 900, "disk_used_gb" => 7.2, "gpu" => 1, "label" => "x"},
           "agent_version" => "0.2.0"
         },
@@ -224,7 +223,7 @@ defmodule SymphonyElixir.Infrastructure.AgentChannelTest do
                "cpu_percent" => 3.5,
                "ram_used_mb" => 900,
                "disk_used_gb" => 7.2,
-               "services" => %{"mayor-profile-staging/postgres" => "healthy"},
+               "services" => %{"storefront-staging/postgres" => "healthy"},
                "status" => "live",
                "host_manifest_id" => manifest.id,
                "deploys" => [],
@@ -271,7 +270,7 @@ defmodule SymphonyElixir.Infrastructure.AgentChannelTest do
 
     test "an environment moved to another host is not settled by the old host's report", %{host: host, revision: revision, manifest: manifest} do
       %{host: other} = enrolled!("other")
-      SavedEnvironments.save!("mayor-profile", "staging", %{host_id: other.id, services: ["postgres"]})
+      SavedEnvironments.save!("storefront", "staging", %{host_id: other.id, services: ["postgres"]})
 
       {:ok, _host} = Infrastructure.report_host(host.id, report(manifest, %{}))
       assert %{status: status} = environment(revision)

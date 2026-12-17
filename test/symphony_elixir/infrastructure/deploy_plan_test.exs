@@ -44,7 +44,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     assert plan["title"] == "First version"
     assert plan["images"] == [%{"service" => "api", "digest" => DeployWorld.digest("shop-api", commit)}, %{"service" => "site", "digest" => DeployWorld.digest("shop-site", commit)}]
     assert plan["public"]["health_path"] == DeployPlan.health_path()
-    assert plan["address"]["hostname"] == "shop.tp.dev.br"
+    assert plan["address"]["hostname"] == "shop.example.com"
 
     assert for(change <- plan["changes"], do: {change["what"], change["from"]}) ==
              [{"api", nil}, {"site", nil}, {"postgres", nil}, {"redis", nil}, {"migration", nil}, {"address", nil}]
@@ -101,7 +101,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
         end)
 
       [view] = Infrastructure.environments("shop")
-      assert %{"live" => %{"services" => ["api", "site", "postgres", "redis"], "address" => "shop.tp.dev.br"}, "host_silent" => false} = Infrastructure.Payload.environment(view)
+      assert %{"live" => %{"services" => ["api", "site", "postgres", "redis"], "address" => "shop.example.com"}, "host_silent" => false} = Infrastructure.Payload.environment(view)
       assert {:ok, plan} = plan(world)
       assert Infrastructure.Payload.deploy_plan(plan)["live"] == plan["live"]
       plan["live"]["memory_mb"]
@@ -243,15 +243,15 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     DeployWorld.change(world, &put_in(&1, [:records, "rec9"], %{"name" => DeployWorld.hostname(), "type" => "A", "content" => "192.0.2.1"}))
     assert [sentence] = refused(world)
     assert sentence =~ "already has an A record Symphony didn't make"
-    DeployWorld.save_unchecked!(world, %{services: ["site"], addresses: %{"site" => %{"name" => "shop.example.com", "domain_provider_account_id" => world.account.id}}})
-    assert refused(world) == ["The API token sees no zone shop.example.com is in."]
+    DeployWorld.save_unchecked!(world, %{services: ["site"], addresses: %{"site" => %{"name" => "shop.example.net", "domain_provider_account_id" => world.account.id}}})
+    assert refused(world) == ["The API token sees no zone shop.example.net is in."]
     DeployWorld.change(world, &%{&1 | records: %{}})
     DeployWorld.save!(world)
     # One Symphony was only about to make holds the host to no account.
     set_host!(world, %{tunnel: %{"making" => "symphony-host-x", "account_id" => "a2"}})
     assert {:ok, _plan} = Infrastructure.plan_deploy(world.environment_id)
     set_host!(world, %{tunnel: %{"id" => "tun1", "account_id" => "a2"}})
-    assert refused(world) == ["tp.dev.br is in another Cloudflare account than the tunnel of pc: choose another domain or host."]
+    assert refused(world) == ["example.com is in another Cloudflare account than the tunnel of pc: choose another domain or host."]
     Vault.delete(world.account.credential_secret_id)
     assert refused(world) == ["The environment's domain account has no credential: add it again in Settings."]
     assert Infrastructure.domain_account_access(nil) == {:error, {:unknown_domain_provider_account, nil}}

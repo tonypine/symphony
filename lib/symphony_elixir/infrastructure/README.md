@@ -136,7 +136,7 @@ repository's environment. An environment's `repository_id` is the repository's k
 | `infrastructure_status` | each environment's status, current and applied revision, host and its last report | `environments/1` |
 
 **Fixtures.** The design's scenario (section 3.2: the Magalu, Locaweb and Cloudflare accounts, the Owned
-Windows VM enrolled, mayor-profile's production and staging) is the read API's answer in
+Windows VM enrolled, storefront's production and staging) is the read API's answer in
 `macos/Tests/Fixtures/director-app/_base/api/v1/infrastructure/` (so every Director fixture answers it) and in
 `macos/Tests/Fixtures/gallery/api/v1/infrastructure/`. `test/symphony_elixir_web/infrastructure_api_test.exs`
 builds the scenario through the control API and fails when the fixtures stop having the read API's fields and
@@ -737,7 +737,7 @@ Four kinds, one store: `provider_credential`, `enrolment_token`, `application_se
   the value is taken back out of the store (or the id gets its previous value back).
 - An enrolment token is single use and expires in an hour; it is the only secret cloud-init will carry. The
   agent trades it for its own credential, which Symphony keeps as a SHA-256 only.
-- An application secret is named `<repository>/<environment>/<NAME>` (`mayor-profile/staging/POSTGRES_PASSWORD`).
+- An application secret is named `<repository>/<environment>/<NAME>` (`storefront/staging/POSTGRES_PASSWORD`).
   The first deploy that needs one makes it (32 random bytes), once; a database taken over keeps its own. Only a
   host whose manifest names it reads it, over the agent channel (`agent_secret/2`); the agent writes it to the
   project's `secrets/` folder (its root's alone, 0700) as the file Compose mounts.

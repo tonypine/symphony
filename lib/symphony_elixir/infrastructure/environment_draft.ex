@@ -88,7 +88,9 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
   end
 
   defp manifest(repository_id) do
-    with {:error, sentence} <- EnvironmentServices.read_manifest(repository_id), do: {:error, {:cannot_save, [sentence]}}
+    with {:error, sentence} <- EnvironmentServices.read_manifest(repository_id) do
+      {:error, {:cannot_save, [sentence]}}
+    end
   end
 
   defp saved(repository_id, environment_id), do: Store.read(fn -> read_saved(repository_id, environment_id) end)
@@ -131,7 +133,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     %{"name" => hostname, "domain_provider_account_id" => account_id} = addresses[name]
     of_account = Enum.filter(domains, &(&1.account_id == account_id and (hostname == &1.name or String.ends_with?(hostname, "." <> &1.name))))
     domain = of_account |> Enum.map(& &1.name) |> Enum.max_by(&String.length/1, fn -> hostname end)
-    %{subdomain: hostname |> String.trim_trailing(domain) |> String.trim_trailing("."), domain: domain, account_id: account_id}
+    subdomain = hostname |> String.trim_trailing(domain) |> String.trim_trailing(".")
+    %{subdomain: subdomain, domain: domain, account_id: account_id}
   end
 
   defp setup_address(_new, _name, domains) do
@@ -165,7 +168,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
          {:ok, services} <- services(manifest.deploy, limits, saved) do
       name = if saved.environment, do: saved.environment.name, else: draft.name
       hostnames = for web_app <- manifest.deploy.public, is_map_key(services, web_app), into: %{}, do: {web_app, address((draft[:addresses] || %{})[web_app])}
-      {:ok, %{draft: draft, name: name, saved: saved, services: services, hostnames: hostnames, host_id: draft[:host_id]}}
+      resolved = %{draft: draft, name: name, saved: saved, services: services, hostnames: hostnames}
+      {:ok, Map.put(resolved, :host_id, draft[:host_id])}
     end
   end
 
@@ -202,7 +206,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
   end
 
   defp limit(name, limits, saved) do
-    if by_hand?(saved.environment, name), do: Compose.memory_mb(name, saved.revision.services), else: Compose.memory_mb(name, limits)
+    limits = if by_hand?(saved.environment, name), do: saved.revision.services, else: limits
+    Compose.memory_mb(name, limits)
   end
 
   defp address(%{} = address) do
@@ -256,16 +261,24 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
   defp address_problem(_resolved, _web_app, %{hostname: "", domain: _none}), do: "Choose a domain"
 
   defp address_problem(%{saved: saved, draft: draft, hostnames: hostnames}, web_app, %{hostname: hostname} = address) do
-    twin = Enum.find_value(hostnames, fn {name, other} -> if name < web_app and other.hostname == hostname, do: name end)
-
     cond do
-      not (hostname =~ ~r/\A([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}\z/) -> "Not a valid address"
+      not hostname?(hostname) -> "Not a valid address"
       Store.get(DomainProviderAccount, address.account_id || "") == nil -> "Choose a domain"
-      twin -> "Used by #{twin}"
-      user = user_of(hostname, saved.environment) -> "Used by #{if user.repository_id == draft.repository_id, do: user.name, else: "#{user.repository_id}, #{user.name}"}"
+      twin = twin_of(web_app, hostname, hostnames) -> "Used by #{twin}"
+      user = user_of(hostname, saved.environment) -> "Used by #{user_label(user, draft.repository_id)}"
       true -> nil
     end
   end
+
+  defp hostname?(text), do: text =~ ~r/\A([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}\z/
+
+  # The web app of this environment, before `web_app` by name, that has the same address.
+  defp twin_of(web_app, hostname, hostnames) do
+    Enum.find_value(hostnames, fn {name, other} -> if name < web_app and other.hostname == hostname, do: name end)
+  end
+
+  defp user_label(%{repository_id: repository_id, name: name}, repository_id), do: name
+  defp user_label(%{repository_id: repository_id, name: name}, _another), do: "#{repository_id}, #{name}"
 
   # The other environment that is saved with the address, or still served at it.
   defp user_of(hostname, environment) do
@@ -288,7 +301,11 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     own = if saved.live, do: DeployAddresses.hostnames(saved.live), else: []
     comment = DeployPlan.record_comment(%{repository_id: resolved.draft.repository_id, name: resolved.name})
 
-    for {web_app, %{hostname: hostname} = address} <- hostnames, hostname not in own, problem = record_problem(address, comment), into: %{}, do: {web_app, problem}
+    for {web_app, %{hostname: hostname} = address} <- hostnames,
+        hostname not in own,
+        problem = record_problem(address, comment),
+        into: %{},
+        do: {web_app, problem}
   end
 
   defp record_problem(%{hostname: "" <> _rest = hostname} = address, comment) do
@@ -340,7 +357,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     end
   end
 
-  # A machine runs its host VM, a Mac's VM runs no Linux containers, and one that never said its memory can't be counted on.
+  # A machine runs its host VM, a Mac's VM runs no Linux containers, and one that never said its memory can't be counted
+  # on.
   defp takes_environments?(host), do: host.kind != "machine" and get_in(host, [:last_report, "capacity", "host_kind"]) != "macos" and HostMemory.reported_mb(host) != nil
 
   defp system(machine, host) do
@@ -366,10 +384,10 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
   def save(draft, by) do
     now = DateTime.utc_now()
 
-    with {:ok, resolved} <- resolve(draft) do
-      by_others = records_by_others(resolved)
-
-      with {:ok, saved, _events} <- Store.write(fn -> write(resolved, by_others, by, now) end), do: {:ok, saved}
+    with {:ok, resolved} <- resolve(draft),
+         by_others = records_by_others(resolved),
+         {:ok, saved, _events} <- Store.write(fn -> write(resolved, by_others, by, now) end) do
+      {:ok, saved}
     end
   end
 
@@ -403,21 +421,33 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
   defp host_problem(card), do: "#{card.name} is #{DeployPlan.gigabytes(card.missing_mb)} short of memory for it."
 
   defp put(%{saved: %{environment: environment, revision: revision}} = resolved, by, now) do
-    addresses = for {web_app, address} <- resolved.hostnames, into: %{}, do: {web_app, %{"name" => address.hostname, "domain_provider_account_id" => address.account_id}}
-    same? = revision != nil and revision.services == resolved.services and revision.addresses == addresses and environment.host_id == resolved.host_id
+    fields = %{
+      saved_by: by,
+      services: resolved.services,
+      addresses: Map.new(resolved.hostnames, fn {web_app, address} -> {web_app, stored_address(address)} end)
+    }
 
-    if same? do
+    if same?(environment, revision, resolved.host_id, fields) do
       {:ok, %{environment: environment, revision: revision}, []}
     else
       environment_id = if environment, do: environment.id, else: Entity.new_id(Environment.prefix(), now)
-      number = if revision, do: revision.number + 1, else: 1
-      fields = %{environment_id: environment_id, number: number, saved_by: by, services: resolved.services, addresses: addresses, rollout: (revision && revision.rollout) || %{}}
-      new = Entity.new(EnvironmentRevision, fields, now)
+      new = Entity.new(EnvironmentRevision, fields |> Map.merge(following(revision)) |> Map.put(:environment_id, environment_id), now)
       :ok = Store.insert(EnvironmentRevision, new)
       environment = put_environment(environment, environment_id, resolved, new, now)
       {:ok, %{environment: environment, revision: new}, [event(environment, new, now)]}
     end
   end
+
+  defp stored_address(address), do: %{"name" => address.hostname, "domain_provider_account_id" => address.account_id}
+
+  defp same?(_environment, nil, _host_id, _fields), do: false
+
+  defp same?(environment, revision, host_id, fields),
+    do: Map.take(revision, [:services, :addresses]) == Map.take(fields, [:services, :addresses]) and environment.host_id == host_id
+
+  # What a revision after `revision` has from it.
+  defp following(nil), do: %{number: 1, rollout: %{}}
+  defp following(revision), do: %{number: revision.number + 1, rollout: revision.rollout || %{}}
 
   defp put_environment(nil, id, resolved, revision, now) do
     fields = %{id: id, repository_id: resolved.draft.repository_id, name: resolved.name, host_id: resolved.host_id, current_revision_id: revision.id, status: "draft"}

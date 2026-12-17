@@ -59,7 +59,8 @@ defmodule SymphonyElixir.Infrastructure.ServiceUsageTest do
 
     {:ok, view} = Infrastructure.environment(world.environment_id)
     shown = ServiceUsage.of_services(view.usage, view.environment, live, host)
-    assert %{cpu: %{now: 1.5, highest: 14, points: [%{value: 14}]}, memory: %{now_mb: 53, highest_mb: 60, limit_mb: 1024}, storage_mb: 48} = shown["postgres"]
+    assert %{cpu: %{now: 1.5, highest: 14, points: [%{value: 14}]}, storage_mb: 48} = shown["postgres"]
+    assert %{now_mb: 53, highest_mb: 60, limit_mb: 1024} = shown["postgres"].memory
     assert %{cpu: nil, memory: %{now_mb: nil, points: []}, storage_mb: nil} = shown["redis"]
 
     {:ok, silent, []} = Store.write(fn -> with({:ok, host} <- Store.update(Host, host.id, %{last_reported_at: "2026-01-01T00:00:00Z"}, DateTime.utc_now()), do: {:ok, host, []}) end)

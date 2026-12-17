@@ -66,7 +66,8 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
   defp undo(%{"command" => command, "files" => files}), do: %{command: command, files: files}
 
   defp service(name, %{"image" => image, "port" => port} = service) do
-    %Service{name: name, image: image, port: port, env: service["env"] || %{}, needs: service["needs"] || [], stack: service["stack"] || []}
+    given = %Service{name: name, image: image, port: port, env: service["env"] || %{}}
+    %{given | needs: service["needs"] || [], stack: service["stack"] || []}
   end
 
   @doc "What is wrong with a document's `deploy` block beyond its schema (see the moduledoc), each naming its place."

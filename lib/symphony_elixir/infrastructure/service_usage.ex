@@ -47,8 +47,17 @@ defmodule SymphonyElixir.Infrastructure.ServiceUsage do
 
   defp bucket(services) do
     for {at, %{} = read} <- services, is_binary(at), into: %{} do
-      {at, for(key <- ~w(cpu memory_mb), %{} = value <- [read[key]], numbers = numbers(value, ~w(last highest highest_seconds_ago)), map_size(numbers) == 3, into: %{}, do: {key, numbers})}
+      {at, values(read)}
     end
+  end
+
+  defp values(read) do
+    for key <- ~w(cpu memory_mb),
+        %{} = value <- [read[key]],
+        numbers = numbers(value, ~w(last highest highest_seconds_ago)),
+        map_size(numbers) == 3,
+        into: %{},
+        do: {key, numbers}
   end
 
   defp numbers(map, keys), do: map |> Map.take(keys) |> numbers()
@@ -134,8 +143,7 @@ defmodule SymphonyElixir.Infrastructure.ServiceUsage do
   """
   @spec of_services([map()], map(), map() | nil, map() | nil) :: %{String.t() => map()}
   def of_services(rows, environment, live, host) do
-    reported = (live && host && host.last_report["usage"]) || %{}
-    now = if host && DeployPlan.silent?(host), do: %{}, else: reported["now"] || %{}
+    {now, storage} = reported(live, host)
     at = if live, do: Map.new(names(environment, live), fn {at, name} -> {name, at} end), else: %{}
     rows = Enum.sort_by(rows, & &1.quarter)
     names = Enum.uniq(Map.keys(at) ++ Enum.flat_map(rows, &Map.keys(&1.services)))
@@ -149,15 +157,31 @@ defmodule SymphonyElixir.Infrastructure.ServiceUsage do
        %{
          cpu: if(cpu.points != [] or used["cpu_percent"], do: Map.put(cpu, :now, used["cpu_percent"])),
          memory: %{now_mb: used["memory_mb"], highest_mb: memory.highest, highest_at: memory.highest_at, limit_mb: used["limit_mb"], points: memory.points},
-         storage_mb: reported["storage_mb"][at[name]]
+         storage_mb: storage[at[name]]
        }}
     end)
+  end
+
+  @doc "What a service nothing is known of used, as `of_services/4` has it."
+  @spec none() :: map()
+  def none do
+    memory = %{now_mb: nil, highest_mb: nil, highest_at: nil, limit_mb: nil, points: []}
+    %{cpu: nil, memory: memory, storage_mb: nil}
+  end
+
+  # What the host last said is used now, and of its disk; what is used now is not known of a silent host.
+  defp reported(live, host) when live == nil or host == nil, do: {%{}, %{}}
+
+  defp reported(_live, host) do
+    usage = host.last_report["usage"] || %{}
+    {if(DeployPlan.silent?(host), do: %{}, else: usage["now"] || %{}), usage["storage_mb"] || %{}}
   end
 
   # Each quarter by its highest, so that the line shows the spike the maximum names.
   defp line(rows, name, key) do
     read = for %{quarter: quarter, services: %{^name => %{^key => value}}} <- rows, do: {quarter, value}
     {_quarter, highest} = Enum.max_by(read, fn {_quarter, value} -> value["highest"] end, fn -> {nil, %{}} end)
-    %{highest: highest["highest"], highest_at: highest["highest_at"], points: for({quarter, value} <- read, do: %{at: quarter, value: value["highest"]})}
+    points = for {quarter, value} <- read, do: %{at: quarter, value: value["highest"]}
+    %{highest: highest["highest"], highest_at: highest["highest_at"], points: points}
   end
 end

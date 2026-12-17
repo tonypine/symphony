@@ -1467,7 +1467,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: :writer
     },
-    # Which commits have their images in the registry changed, or whether it could be asked: the versions are read again.
+    # Which commits have their images in the registry changed, or whether it could be asked: versions are read again.
     "infrastructure.published_images_read" => %{
       writers: [:machine],
       run_kinds: [],

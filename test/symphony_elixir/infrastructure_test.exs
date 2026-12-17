@@ -176,7 +176,7 @@ defmodule SymphonyElixir.InfrastructureTest do
     test "every record carries id, created_at and updated_at" do
       host = owned_host!()
       account = magalu_account!()
-      revision = SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id, services: ["site"]})
+      revision = SavedEnvironments.save!("storefront", "staging", %{host_id: host.id, services: ["site"]})
 
       records =
         read(fn -> Enum.flat_map(@entities, &Store.all/1) end)
@@ -199,7 +199,7 @@ defmodule SymphonyElixir.InfrastructureTest do
 
     test "an environment revision or a host report cannot be changed once written" do
       host = owned_host!()
-      revision = SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id})
+      revision = SavedEnvironments.save!("storefront", "staging", %{host_id: host.id})
       now = DateTime.utc_now()
       report = Entity.new(HostReport, %{host_id: host.id, status: "live", services: %{site: "healthy"}}, now)
       {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(HostReport, report), []} end)
@@ -283,10 +283,10 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert Infrastructure.refusal_message(in_use) == "windows-vm still uses this account."
 
       domain = cloudflare_account!()
-      SavedEnvironments.save!("mayor-profile", "production", %{host_id: host.id, addresses: %{"site" => %{"name" => "shop.example.com", "domain_provider_account_id" => domain.id}}})
-      assert {:error, {:account_in_use, ["mayor-profile production"]}} = Infrastructure.remove_domain_provider_account(domain.id)
+      SavedEnvironments.save!("storefront", "production", %{host_id: host.id, addresses: %{"site" => %{"name" => "shop.example.com", "domain_provider_account_id" => domain.id}}})
+      assert {:error, {:account_in_use, ["storefront production"]}} = Infrastructure.remove_domain_provider_account(domain.id)
 
-      SavedEnvironments.save!("mayor-profile", "production", %{host_id: host.id})
+      SavedEnvironments.save!("storefront", "production", %{host_id: host.id})
       assert {:ok, %{id: removed}} = Infrastructure.remove_domain_provider_account(domain.id)
       assert removed == domain.id
 
@@ -564,7 +564,7 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert {:error, :invalid_enrolment_token} = Infrastructure.enrol_host(secret_id <> ".wrong", %{name: "x"})
       assert {:error, :missing_name} = Infrastructure.enrol_host(token, %{})
 
-      {:ok, application} = Infrastructure.put_secret("application_secret", "mayor-profile/DATABASE_URL", "postgres://x")
+      {:ok, application} = Infrastructure.put_secret("application_secret", "storefront/DATABASE_URL", "postgres://x")
       assert {:error, :invalid_enrolment_token} = Infrastructure.enrol_host(application <> ".postgres://x", %{name: "x"})
 
       past = DateTime.utc_now() |> DateTime.add(-1) |> DateTime.to_iso8601()
@@ -585,12 +585,12 @@ defmodule SymphonyElixir.InfrastructureTest do
       other = owned_host!("lab")
       refute Enum.any?(Host.fields(), &(&1 in [:repository_id, :repository, :repositories]))
 
-      SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id})
+      SavedEnvironments.save!("storefront", "staging", %{host_id: host.id})
       SavedEnvironments.save!("cycle", "staging", %{host_id: host.id})
       SavedEnvironments.save!("cycle", "production", %{host_id: host.id})
       SavedEnvironments.save!("blog", "staging", %{host_id: other.id})
 
-      assert Infrastructure.repositories_on_host(host.id) == ["cycle", "mayor-profile"]
+      assert Infrastructure.repositories_on_host(host.id) == ["cycle", "storefront"]
       assert Infrastructure.repositories_on_host(other.id) == ["blog"]
       assert Infrastructure.repositories_on_host("hst_none") == []
     end
@@ -649,22 +649,23 @@ defmodule SymphonyElixir.InfrastructureTest do
       revision = SavedEnvironments.save!("cycle", "dev", %{host_id: host.id, services: ["redis"]})
       assert [%{id: id, name: "dev"}] = Infrastructure.list_environments("cycle")
       assert Infrastructure.list_environments("shop") == []
-      assert {:ok, %{environment: %{id: ^id}, revision: ^revision, deploys: [], usage: [], memory_mb: 384}} = Infrastructure.environment(id)
+      assert {:ok, %{environment: %{id: ^id}, revision: ^revision} = view} = Infrastructure.environment(id)
+      assert %{deploys: [], usage: [], memory_mb: 384} = view
       assert Infrastructure.environment("env_none") == {:error, {:not_found, "env_none"}}
     end
   end
 
   describe "secrets" do
     test "put_secret keeps the value in the store under one id per owner or name, and the index holds no value" do
-      assert {:ok, id} = Infrastructure.put_secret("application_secret", "mayor-profile/DATABASE_URL", "postgres://u:p4ss@db/mayor")
-      assert {:ok, ^id} = Infrastructure.put_secret(:application_secret, "mayor-profile/DATABASE_URL", "postgres://u:n3w@db/mayor")
+      assert {:ok, id} = Infrastructure.put_secret("application_secret", "storefront/DATABASE_URL", "postgres://u:p4ss@db/mayor")
+      assert {:ok, ^id} = Infrastructure.put_secret(:application_secret, "storefront/DATABASE_URL", "postgres://u:n3w@db/mayor")
       assert {:ok, "postgres://u:n3w@db/mayor"} = Vault.fetch(id)
 
       assert {:ok, state_id} = Infrastructure.put_secret("opentofu_state", "hst_1", %{"resources" => ["tunnel"], "token" => "tun-9"})
       assert {:ok, credential_id} = Infrastructure.put_secret("provider_credential", "pac_x", %{"api_key" => "k"})
 
       assert [
-               %{kind: "application_secret", name: "mayor-profile/DATABASE_URL", owner_id: nil},
+               %{kind: "application_secret", name: "storefront/DATABASE_URL", owner_id: nil},
                %{kind: "opentofu_state", owner_id: "hst_1"},
                %{kind: "provider_credential", owner_id: "pac_x"}
              ] = read(fn -> Store.all(Secret) end)
@@ -868,14 +869,14 @@ defmodule SymphonyElixir.InfrastructureTest do
     test "secret_names_for_host names the application secrets of the repositories on that host" do
       host = owned_host!()
       other = owned_host!("lab")
-      SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id})
+      SavedEnvironments.save!("storefront", "staging", %{host_id: host.id})
       SavedEnvironments.save!("blog", "staging", %{host_id: other.id})
 
-      for name <- ["mayor-profile/REDIS_URL", "mayor-profile/DATABASE_URL", "blog/DATABASE_URL", "mayor-profile-old/KEY"] do
+      for name <- ["storefront/REDIS_URL", "storefront/DATABASE_URL", "blog/DATABASE_URL", "storefront-old/KEY"] do
         {:ok, _} = Infrastructure.put_secret("application_secret", name, "value of " <> name)
       end
 
-      assert Infrastructure.secret_names_for_host(host.id) == ["mayor-profile/DATABASE_URL", "mayor-profile/REDIS_URL"]
+      assert Infrastructure.secret_names_for_host(host.id) == ["storefront/DATABASE_URL", "storefront/REDIS_URL"]
       assert Infrastructure.secret_names_for_host("hst_none") == []
     end
 
@@ -904,7 +905,7 @@ defmodule SymphonyElixir.InfrastructureTest do
     end
 
     test "a row write that fails takes its value back out of the secret store, and the account, token or secret is not kept" do
-      {:ok, kept_id} = Infrastructure.put_secret("application_secret", "mayor-profile/KEY", "old value")
+      {:ok, kept_id} = Infrastructure.put_secret("application_secret", "storefront/KEY", "old value")
       before = Infrastructure.events()
       values_before = decrypted_store()
 
@@ -918,8 +919,8 @@ defmodule SymphonyElixir.InfrastructureTest do
 
       read_only!(Secret)
       assert {:error, _reason} = Infrastructure.mint_enrolment_token("pac_owned")
-      assert {:error, _reason} = Infrastructure.put_secret("application_secret", "mayor-profile/NEW", "new value")
-      assert {:error, _reason} = Infrastructure.put_secret("application_secret", "mayor-profile/KEY", "changed value")
+      assert {:error, _reason} = Infrastructure.put_secret("application_secret", "storefront/NEW", "new value")
+      assert {:error, _reason} = Infrastructure.put_secret("application_secret", "storefront/KEY", "changed value")
 
       read_write!([ProviderAccount, DomainProviderAccount, Secret])
       assert [%{id: ^kept_id}] = read(fn -> Store.all(Secret) end)
@@ -939,8 +940,8 @@ defmodule SymphonyElixir.InfrastructureTest do
           magalu_account!()
           cloudflare_account!()
           host = owned_host!()
-          SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id})
-          {:ok, _} = Infrastructure.put_secret("application_secret", "mayor-profile/DATABASE_URL", "postgres://u:p4ss-91d@db")
+          SavedEnvironments.save!("storefront", "staging", %{host_id: host.id})
+          {:ok, _} = Infrastructure.put_secret("application_secret", "storefront/DATABASE_URL", "postgres://u:p4ss-91d@db")
           {:ok, _} = Infrastructure.put_secret("opentofu_state", host.id, %{"tunnel_token" => "tun-55e1"})
         end)
 

@@ -61,7 +61,10 @@ defmodule SymphonyElixir.Infrastructure.VersionsTest do
     live = merge!(world, "Live")
     DeployWorld.finish!(world, DeployWorld.start!(world))
     merge!(world, "Newer")
-    assert [%{action: "deploy"}, %{commit: ^live, state: "live"}, %{title: "Between", action: nil}, %{commit: ^bare, images: "none", action: nil}, _first] = list(world).list
+    assert [newer, %{commit: ^live, state: "live"}, between, without, _first] = list(world).list
+    assert %{commit: ^bare, images: "none", action: nil} = without
+    assert %{action: "deploy"} = newer
+    assert %{title: "Between", action: nil} = between
     assert %{behind: 1} = Versions.standing("shop", Enum.find(deploys(world), &(&1.state == "live")))
   end
 

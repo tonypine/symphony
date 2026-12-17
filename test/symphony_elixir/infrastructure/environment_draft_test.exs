@@ -50,7 +50,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
              {"postgres", "database", ["PostgreSQL"], []}
            ]
 
-    assert %{name: "", name_fixed: false, host_id: nil, host_fixed: false, domains: [%{name: "tp.dev.br"}]} = setup
+    assert %{name: "", name_fixed: false, host_id: nil, host_fixed: false, domains: [%{name: "example.com"}]} = setup
     assert Map.keys(setup.addresses) == ["admin", "web"]
     assert EnvironmentServices.kind("api", nil) == "service"
   end
@@ -63,7 +63,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
     refute Map.has_key?(revision.services, "admin")
     assert {:ok, %{services: services, addresses: addresses, name_fixed: true, host_fixed: false}} = EnvironmentDraft.setup("shop", id)
     assert %{on: false} = Enum.find(services, &(&1.name == "admin"))
-    assert addresses["web"] == %{subdomain: "preview", domain: "tp.dev.br", account_id: world.account.id}
+    assert addresses["web"] == %{subdomain: "preview", domain: "example.com", account_id: world.account.id}
 
     assert EnvironmentDraft.check(new(world, %{services: %{}})) == {:error, {:cannot_save, ["No web app is on."]}}
     merge!(world, String.replace(@two, "needs: [postgres]", "needs: [postgres, admin]"))
@@ -95,27 +95,28 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
     assert problem.(at.(%{"subdomain" => "a b"})) == "Not a valid address"
     assert problem.(at.(%{"account_id" => "dpa_none"})) == "Choose a domain"
     assert problem.(at.(%{"subdomain" => " Shop "})) == "Used by production"
-    assert problem.(at.(%{"domain" => "example.com"})) == "The API token sees no zone preview.example.com is in"
+    assert problem.(at.(%{"domain" => "example.net"})) == "The API token sees no zone preview.example.net is in"
     # No subdomain is the domain itself.
     assert problem.(at.(%{"subdomain" => ""})) == nil
 
     SavedEnvironments.save!("blog", "live", %{host_id: world.host.id, addresses: DeployWorld.saved_address(world, "blog")})
     assert problem.(at.(%{"subdomain" => "blog"})) == "Used by blog, live"
 
-    DeployWorld.change(world, &put_in(&1, [:records, "rec9"], %{"name" => "preview.tp.dev.br", "type" => "A", "content" => "192.0.2.1"}))
+    DeployWorld.change(world, &put_in(&1, [:records, "rec9"], %{"name" => "preview.example.com", "type" => "A", "content" => "192.0.2.1"}))
     assert problem.(at.(%{})) == "Has a DNS record (A) Symphony did not make"
-    assert {:error, {:cannot_save, ["preview.tp.dev.br: Has a DNS record (A) Symphony did not make."]}} = EnvironmentDraft.save(new(world), "tony")
+    assert {:error, {:cannot_save, ["preview.example.com: Has a DNS record (A) Symphony did not make."]}} = EnvironmentDraft.save(new(world), "tony")
     # A site put up by hand has its record, and is taken over at it.
     assert {:ok, _saved} = EnvironmentDraft.save(new(world, %{takes_over: true}), "tony")
 
     Infrastructure.Secrets.Store.delete(world.account.credential_secret_id)
-    assert problem.(at.(%{"subdomain" => "other"})) == "Symphony has no such record"
+    assert problem.(at.(%{"subdomain" => "other"})) == "The domain's account has no credential"
   end
 
   test "two web apps can't share an address", world do
     merge!(world, @two)
     same = DeployWorld.address(world, "preview")
-    assert %{addresses: %{"admin" => nil, "web" => "Used by admin"}} = check!(new(world, %{services: %{"web" => %{}, "admin" => %{}}, addresses: %{"web" => same, "admin" => same}}))
+    both = new(world, %{services: %{"web" => %{}, "admin" => %{}}, addresses: %{"web" => same, "admin" => same}})
+    assert %{addresses: %{"admin" => nil, "web" => "Used by admin"}} = check!(both)
   end
 
   test "each host says what is there, what this adds and what it leaves; too little can't be chosen, and names what is missing", world do
@@ -205,7 +206,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
 
     # An address of an account that no longer sees its domain is shown whole.
     row!(Infrastructure.DomainProviderAccount, world.account.id, %{zones: [%{"name" => "example.org"}]})
-    assert {:ok, %{addresses: %{"site" => %{subdomain: "", domain: "shop.tp.dev.br"}}, domains: [%{name: "example.org"}]}} = EnvironmentDraft.setup("shop", world.environment_id)
+    assert {:ok, %{addresses: %{"site" => %{subdomain: "", domain: "shop.example.com"}}, domains: [%{name: "example.org"}]}} = EnvironmentDraft.setup("shop", world.environment_id)
     row!(Infrastructure.DomainProviderAccount, world.account.id, %{zones: nil})
     assert {:ok, %{addresses: %{"site" => %{domain: "", account_id: nil}}, domains: []}} = EnvironmentDraft.setup("shop", nil)
   end

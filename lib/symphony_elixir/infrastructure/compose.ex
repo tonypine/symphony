@@ -178,7 +178,12 @@ defmodule SymphonyElixir.Infrastructure.Compose do
   end
 
   @doc "The project of one deploy of the app (see the moduledoc). Its `migration`, when it has one, is the service that migrates, and its `undo` the one that undoes migrations."
-  @spec app(app()) :: %{required(:project) => project(), required(:migration) => String.t() | nil, required(:data) => String.t() | nil, optional(:undo) => String.t()}
+  @spec app(app()) :: %{
+          required(:project) => project(),
+          required(:migration) => String.t() | nil,
+          required(:data) => String.t() | nil,
+          optional(:undo) => String.t()
+        }
   def app(%{deploy: deploy} = app) do
     running = Map.new(app.services, &{app_service(&1, app.id), app_container(deploy.services[&1], app)})
     migration = migration(app)

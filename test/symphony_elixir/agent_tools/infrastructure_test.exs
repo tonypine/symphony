@@ -2,9 +2,8 @@ defmodule SymphonyElixir.AgentTools.InfrastructureTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.AgentTools.Infrastructure, as: InfrastructureTools
-  alias SymphonyElixir.SavedEnvironments
   alias SymphonyElixir.Codex.DynamicTool
-  alias SymphonyElixir.Infrastructure
+  alias SymphonyElixir.{Infrastructure, SavedEnvironments}
 
   @tools ~w(infrastructure_list_hosts infrastructure_get_environment infrastructure_save_environment infrastructure_status)
 
@@ -117,7 +116,7 @@ defmodule SymphonyElixir.AgentTools.InfrastructureSaveTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Codex.DynamicTool
-  alias SymphonyElixir.{DeployWorld, Infrastructure}
+  alias SymphonyElixir.{DeployWorld, Infrastructure, SavedEnvironments}
 
   setup {Req.Test, :set_req_test_to_shared}
   setup {DeployWorld, :start}
@@ -139,7 +138,7 @@ defmodule SymphonyElixir.AgentTools.InfrastructureSaveTest do
     }
 
     assert {false, %{"error" => %{"reason" => "cannot_save", "message" => message}}} = save.(args)
-    assert message =~ "shop.tp.dev.br: Used by production."
+    assert message =~ "shop.example.com: Used by production."
 
     args = %{args | "addresses" => %{"site" => DeployWorld.address(world, "preview")}}
     assert {true, %{"environment" => "preview", "revision" => %{"number" => 1, "saved_by" => by, "services" => services}}} = save.(args)

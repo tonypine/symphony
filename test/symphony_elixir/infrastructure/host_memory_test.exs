@@ -2,8 +2,8 @@ defmodule SymphonyElixir.Infrastructure.HostMemoryTest do
   # One calculation behind what a host's card says, what is let through and where a ticket may go.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.Infrastructure.{Deploy, Entity, Environment, HostMemory, Store}
   alias SymphonyElixir.{Infrastructure, SavedEnvironments}
+  alias SymphonyElixir.Infrastructure.{Deploy, Entity, Environment, HostMemory, Store}
   alias SymphonyElixir.RemoteRuns.Placement
 
   setup do

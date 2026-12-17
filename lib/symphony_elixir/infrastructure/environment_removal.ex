@@ -47,7 +47,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
   # Asking for it
 
   @doc "Removes the environment `environment_id`, whose `name` the person typed. One that failed goes on from where it did."
-  @spec start(String.t(), %{required(:name) => String.t() | nil, required(:by) => String.t() | nil}) :: {:ok, map()} | refusal()
+  @spec start(String.t(), %{required(:name) => String.t() | nil, required(:by) => String.t() | nil}) ::
+          {:ok, map()} | refusal()
   def start(environment_id, %{name: name, by: by}) when is_binary(environment_id) do
     now = DateTime.utc_now()
 
@@ -80,7 +81,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
       else: :ok
   end
 
-  # The hosts with anything of it, each once: where it is saved, when something was applied there, and where its deploys ran.
+  # The hosts with anything of it, each once: where it is saved, if anything was applied there, and where its deploys
+  # ran.
   defp hosts(environment, deploys) do
     applied = if environment.applied_revision_id, do: [environment.host_id], else: []
     ids = Enum.uniq(applied ++ Enum.map(deploys, & &1.host_id))
@@ -192,18 +194,9 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
   end
 
   defp take("host:" <> host_id, step, at) do
-    host = Store.read(fn -> Store.get(Host, host_id) end)
-    said = host && Enum.find(host.last_report["removals"] || [], &(&1["id"] == at.environment.id))
-    # What was said before this step began is of an earlier try.
-    heard? = host != nil and host.last_reported_at > step["started_at"]
-    waited = DateTime.diff(at.now, elem(DateTime.from_iso8601(step["started_at"]), 1))
-
-    cond do
-      host == nil -> done(at)
-      heard? and said["state"] == "done" -> done(at)
-      heard? and said["state"] == "failed" -> failed(at, said["error"] || "#{host.name} gave no reason.")
-      waited > @host_seconds or (waited > 0 and DeployPlan.silent?(host)) -> failed(at, "#{host.name} did not answer.")
-      true -> :wait
+    case Store.read(fn -> Store.get(Host, host_id) end) do
+      nil -> done(at)
+      host -> host |> answer(step, at.environment.id) |> follow(host, step, at)
     end
   end
 
@@ -235,6 +228,21 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
     end
   end
 
+  # What the host said of the removal in this step; nil while it said nothing. What it said before is of an earlier try.
+  defp answer(host, step, environment_id) do
+    if host.last_reported_at > step["started_at"], do: Enum.find(host.last_report["removals"] || [], &(&1["id"] == environment_id))
+  end
+
+  defp follow(%{"state" => "done"}, _host, _step, at), do: done(at)
+  defp follow(%{"state" => "failed"} = said, host, _step, at), do: failed(at, said["error"] || "#{host.name} gave no reason.")
+
+  defp follow(_not_ended, host, step, at) do
+    {:ok, started_at, _offset} = DateTime.from_iso8601(step["started_at"])
+    waited = DateTime.diff(at.now, started_at)
+    silent? = waited > 0 and DeployPlan.silent?(host)
+    if silent? or waited > @host_seconds, do: failed(at, "#{host.name} did not answer."), else: :wait
+  end
+
   defp each(items, remove) do
     Enum.reduce_while(items, :ok, fn item, :ok ->
       case remove.(item) do
@@ -246,7 +254,9 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
   end
 
   defp forget_record(%{address: address, host_id: host_id}, at) do
-    with {:ok, input} <- access(address), do: HostTunnel.forget_record(input, address, at.environment, tunnel_at(host_id, at))
+    with {:ok, input} <- access(address) do
+      HostTunnel.forget_record(input, address, at.environment, tunnel_at(host_id, at))
+    end
   end
 
   defp forget_rules(host, at), do: with({:ok, input} <- access(host.tunnel), do: HostTunnel.keep_rules(input, %{host: host, now: at.now}))
@@ -254,7 +264,9 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
   defp tunnel_at(host_id, at), do: %{host: Store.read(fn -> Store.get(Host, host_id) end), now: at.now}
 
   defp access(%{"domain_provider_account_id" => account_id}) do
-    with {:error, reason} <- Infrastructure.domain_account_access(account_id), do: {:refused, Infrastructure.refusal_message(reason)}
+    with {:error, reason} <- Infrastructure.domain_account_access(account_id) do
+      {:refused, Infrastructure.refusal_message(reason)}
+    end
   end
 
   defp done(at), do: keep(at, "done", "running", nil)
@@ -274,10 +286,12 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
     steps = if state == "running", do: start_next(steps, now), else: steps
     removal = Map.merge(environment.removal, %{"state" => state, "steps" => steps, "cause" => cause})
 
+    said = if cause, do: %{state: state, cause: cause}, else: %{state: state}
+
     {:ok, _environment, _events} =
       Store.write(fn ->
         {:ok, environment} = Store.update(Environment, environment.id, %{removal: removal}, now)
-        {:ok, environment, [event("infrastructure.environment_removing", environment, if(cause, do: %{state: state, cause: cause}, else: %{state: state}), now)]}
+        {:ok, environment, [event("infrastructure.environment_removing", environment, said, now)]}
       end)
 
     for %{"name" => "host:" <> host_id, "state" => "running"} <- steps, do: tell(host_id)

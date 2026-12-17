@@ -41,7 +41,8 @@ defmodule SymphonyElixir.Infrastructure.Versions do
       live = Enum.find(deploys, &(&1.state == "live"))
       at = %{clone: clone, live: live, live_place: place(commits, live), last: List.last(deploys), ran: MapSet.new(ran, & &1.commit), latest: latest["commit"]}
       migrations = migrations(clone, base, commits, deploy_blocks)
-      list = for {commit, place} <- Enum.with_index(commits), do: version(commit, place, migrations, images.by_commit, at)
+      numbered = Enum.with_index(commits)
+      list = for {commit, place} <- numbered, do: version(commit, place, migrations, images.by_commit, at)
       %{problem: images.problem && "The images could not be read: #{images.problem}", list: list}
     else
       _unread -> %{problem: "Symphony has no clone of #{repository_id}.", list: []}
@@ -81,7 +82,13 @@ defmodule SymphonyElixir.Infrastructure.Versions do
 
   defp migrations(clone, base, commits, blocks) do
     globs = for {_commit, %{migrate: %{files: glob}}} when is_binary(glob) <- blocks, uniq: true, do: glob
-    newest = for glob <- globs, {commit, files} <- RepositoryHistory.added_files(clone, base, @shown, glob), into: %{}, do: {commit, files}
+
+    newest =
+      for glob <- globs,
+          added <- RepositoryHistory.added_files(clone, base, @shown, glob),
+          into: %{},
+          do: added
+
     older = for glob <- globs, %{"commit" => commit} <- Enum.drop(commits, @shown), {^commit, files} <- RepositoryHistory.added_files(clone, commit, 1, glob), into: %{}, do: {commit, files}
     Map.merge(older, newest)
   end

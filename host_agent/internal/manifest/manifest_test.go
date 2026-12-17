@@ -28,7 +28,7 @@ func TestTheContractManifestDecodes(t *testing.T) {
 		t.Fatalf("manifest = %+v", m)
 	}
 	p := m.Projects[0]
-	if p.Name != "mayor-profile-staging" || !reflect.DeepEqual(p.Services, []string{"postgres", "redis"}) {
+	if p.Name != "storefront-staging" || !reflect.DeepEqual(p.Services, []string{"postgres", "redis"}) {
 		t.Fatalf("project = %+v", p)
 	}
 	if !strings.Contains(p.Files["compose.yml"], "postgres_password") {
@@ -38,8 +38,8 @@ func TestTheContractManifestDecodes(t *testing.T) {
 		t.Fatalf("removals = %+v", m.Removals)
 	}
 	want := []Secret{
-		{Name: "mayor-profile/staging/POSTGRES_PASSWORD", File: "secrets/postgres_password"},
-		{Name: "mayor-profile/staging/REDIS_PASSWORD", File: "secrets/redis_password"},
+		{Name: "storefront/staging/POSTGRES_PASSWORD", File: "secrets/postgres_password"},
+		{Name: "storefront/staging/REDIS_PASSWORD", File: "secrets/redis_password"},
 	}
 	if !reflect.DeepEqual(p.Secrets, want) {
 		t.Fatalf("secrets = %+v", p.Secrets)
@@ -79,8 +79,8 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 		Status:         StatusLive,
 		HostManifestID: "hmf_contract",
 		Services: map[string]string{
-			"mayor-profile-staging/postgres": "healthy",
-			"mayor-profile-staging/redis":    "healthy",
+			"storefront-staging/postgres": "healthy",
+			"storefront-staging/redis":    "healthy",
 		},
 		Machine: Machine{VCPU: 4, RAMGB: 8, DiskGB: 60, CPUPercent: 3.5, RAMUsedMB: 912, DiskUsedGB: 7.2, VMPlatform: "hyperv"},
 		Capacity: &Capacity{
@@ -112,16 +112,16 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 		Removals: []RemovalReport{{ID: "env_contract", State: RemovalDone}, {ID: "env_stuck", State: RemovalFailed, Error: "shop-old: volume is in use"}},
 		Stopping: &[]string{"shop-production-old"},
 		Usage: &Usage{
-			Now:       map[string]ServiceUsage{"mayor-profile-staging/postgres": {CPUPercent: &cpu, MemoryMB: 53, LimitMB: 1024}, "mayor-profile-staging/redis": {MemoryMB: 9}},
-			StorageMB: map[string]int{"mayor-profile-staging/postgres": 48},
+			Now:       map[string]ServiceUsage{"storefront-staging/postgres": {CPUPercent: &cpu, MemoryMB: 53, LimitMB: 1024}, "storefront-staging/redis": {MemoryMB: 9}},
+			StorageMB: map[string]int{"storefront-staging/postgres": 48},
 			Buckets: []UsageBucket{{SecondsAgo: 420, Services: map[string]BucketServiceUsage{
-				"mayor-profile-staging/postgres": {CPUPercent: &UsageRange{Last: 1.2, Highest: 14, HighestSecondsAgo: 300}, MemoryMB: UsageRange{Last: 53, Highest: 88, HighestSecondsAgo: 310}},
-				"mayor-profile-staging/redis":    {MemoryMB: UsageRange{Last: 9, Highest: 9, HighestSecondsAgo: 415}},
+				"storefront-staging/postgres": {CPUPercent: &UsageRange{Last: 1.2, Highest: 14, HighestSecondsAgo: 300}, MemoryMB: UsageRange{Last: 53, Highest: 88, HighestSecondsAgo: 310}},
+				"storefront-staging/redis":    {MemoryMB: UsageRange{Last: 9, Highest: 9, HighestSecondsAgo: 415}},
 			}}},
 		},
 		Contents: &HostContents{Projects: []ProjectContents{
 			{Name: "by-hand", Containers: 1},
-			{Name: "mayor-profile-staging", Containers: 2, Volumes: []string{"mayor-profile-staging_postgres_data", "mayor-profile-staging_redis_data"}},
+			{Name: "storefront-staging", Containers: 2, Volumes: []string{"storefront-staging_postgres_data", "storefront-staging_redis_data"}},
 		}},
 	}
 	encoded, err := json.Marshal(report)

@@ -91,7 +91,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
   # The scenario of section 3.2, through the control API: a Magalu account (its check passes), a
   # Locaweb account (refused: its provider row has no address yet), a Cloudflare account, a host under
-  # Magalu and the Windows VM under Owned, and mayor-profile's production and staging.
+  # Magalu and the Windows VM under Owned, and storefront's production and staging.
   defp scenario! do
     magalu = magalu!()
 
@@ -109,13 +109,13 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
     %{"host" => vm, "agent_credential" => vm_agent} = enrolled!("pac_owned", "windows-vm")
 
     production =
-      SavedEnvironments.save!("mayor-profile", "production", %{
+      SavedEnvironments.save!("storefront", "production", %{
         host_id: magalu_host["id"],
         services: ~w(site api worker postgres redis),
         addresses: %{"site" => %{"name" => "mayor.com.br", "domain_provider_account_id" => cloudflare["id"]}}
       })
 
-    staging = SavedEnvironments.save!("mayor-profile", "staging", %{host_id: vm["id"], services: ["site"]})
+    staging = SavedEnvironments.save!("storefront", "staging", %{host_id: vm["id"], services: ["site"]})
 
     %{
       magalu: magalu,
@@ -148,7 +148,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert is_binary(reason)
 
       %{"hosts" => hosts} = read!("hosts")
-      assert hosts |> Enum.map(&{&1["name"], &1["repositories"]}) |> Enum.sort() == [{"br-se1-a", ["mayor-profile"]}, {"windows-vm", ["mayor-profile"]}]
+      assert hosts |> Enum.map(&{&1["name"], &1["repositories"]}) |> Enum.sort() == [{"br-se1-a", ["storefront"]}, {"windows-vm", ["storefront"]}]
 
       for host <- hosts do
         refute Map.has_key?(host, "agent_credential_hash")
@@ -158,7 +158,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       %{"environments" => environments} = read!("environments")
 
       assert environments |> Enum.map(&{&1["repository_id"], &1["name"], &1["current_revision"]["id"]}) |> Enum.sort() ==
-               [{"mayor-profile", "production", s.production.id}, {"mayor-profile", "staging", s.staging.id}]
+               [{"storefront", "production", s.production.id}, {"storefront", "staging", s.staging.id}]
 
       production = Enum.find(environments, &(&1["name"] == "production"))
       assert production["host_id"] == s.magalu_host["id"]
@@ -329,9 +329,9 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
         {"/hosts/enrolment_tokens", %{owner_id: "pac_nothing"}, 404, "unknown_owner"},
         {"/hosts/enrolment_tokens", %{}, 422, "missing_field"},
         {"/hosts/enrol", %{token: "sec_nothing.value"}, 422, "invalid_enrolment_token"},
-        {"/environments", %{repository_id: "mayor-profile", name: "preview", host_id: "hst_nothing", services: %{}, addresses: %{}}, 422, "cannot_save"},
-        {"/environments", %{repository_id: "mayor-profile", host_id: s.vm["id"], domain: %{}}, 422, "invalid_field"},
-        {"/environments", %{repository_id: "mayor-profile", host_id: s.vm["id"], services: ["site"]}, 422, "invalid_field"},
+        {"/environments", %{repository_id: "storefront", name: "preview", host_id: "hst_nothing", services: %{}, addresses: %{}}, 422, "cannot_save"},
+        {"/environments", %{repository_id: "storefront", host_id: s.vm["id"], domain: %{}}, 422, "invalid_field"},
+        {"/environments", %{repository_id: "storefront", host_id: s.vm["id"], services: ["site"]}, 422, "invalid_field"},
         {"/environments/check", %{name: "preview"}, 422, "missing_field"}
       ]
 
@@ -351,7 +351,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert %{"error" => %{"code" => "account_in_use", "message" => "br-se1-a still uses this account."}} =
                "/provider_accounts/#{s.magalu["id"]}/remove" |> control(%{kind: "host"}) |> json_response(409)
 
-      assert %{"error" => %{"code" => "account_in_use", "message" => "mayor-profile production still uses this account."}} =
+      assert %{"error" => %{"code" => "account_in_use", "message" => "storefront production still uses this account."}} =
                "/provider_accounts/#{s.cloudflare["id"]}/remove" |> control(%{kind: "domain"}) |> json_response(409)
 
       before = Infrastructure.list_provider_accounts()

@@ -135,7 +135,7 @@ func noAnswer(context.Context) (*status.Snapshot, error) {
 // With the VM ticked the window says what its removal deletes, and its button says Erase, unless the VM is
 // said to hold nothing: what nobody said is not known, from the moment the window opens.
 func TestTheUninstallWindowSaysWhatTheVMsRemovalDeletes(t *testing.T) {
-	holds := "Everything on this VM is deleted, data included:\nquatro-anos-app: 5 containers"
+	holds := "Everything on this VM is deleted, data included:\nother-app: 5 containers"
 	there := status.VM{Looked: true, Exists: true, State: "Running"}
 	said := func(holds, message string, reachable bool) *status.Snapshot {
 		return &status.Snapshot{SymphonyReachable: reachable, VM: there, HostVM: &status.HostVM{Recreate: &channel.Erasure{Holds: holds, Message: message}}}

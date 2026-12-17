@@ -4,7 +4,18 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemovalTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{DeployWorld, Infrastructure, SavedEnvironments}
-  alias SymphonyElixir.Infrastructure.{AddressKeeper, Deploy, Deploys, Entity, Environment, EnvironmentRemoval, Host, Secret, Store}
+
+  alias SymphonyElixir.Infrastructure.{
+    AddressKeeper,
+    Deploy,
+    Deploys,
+    Entity,
+    Environment,
+    EnvironmentRemoval,
+    Host,
+    Secret,
+    Store
+  }
 
   setup {Req.Test, :set_req_test_to_shared}
   setup {DeployWorld, :start}
@@ -92,7 +103,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemovalTest do
     Infrastructure.Secrets.Store.delete(world.account.credential_secret_id)
     {:ok, _environment} = EnvironmentRemoval.start(world.environment_id, @asked)
     assert advance(world) == :ended
-    assert %{"state" => "failed", "cause" => "Symphony has no such record."} = removal(world)
+    assert %{"state" => "failed", "cause" => "The domain's account has no credential."} = removal(world)
   end
 
   test "what the host could not remove is its own words; the next try waits for a new answer", world do
@@ -167,10 +178,9 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemovalTest do
   end
 
   test "a report's removals are read, and what does not read is left out" do
-    assert EnvironmentRemoval.read_report([%{"id" => "env_1", "state" => "done", "x" => 1}, %{"id" => 1, "state" => "done"}, %{"id" => "env_2", "state" => "odd"}]) == [
-             %{"id" => "env_1", "state" => "done"}
-           ]
-
+    done = %{"id" => "env_1", "state" => "done"}
+    unreadable = [%{"id" => 1, "state" => "done"}, %{"id" => "env_2", "state" => "odd"}]
+    assert EnvironmentRemoval.read_report([Map.put(done, "x", 1) | unreadable]) == [done]
     assert EnvironmentRemoval.read_report(nil) == []
   end
 

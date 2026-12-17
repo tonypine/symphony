@@ -591,8 +591,11 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   # Whichever of the address's steps it was at.
   defp fail_address(steps, now) do
     Enum.map(steps, fn
-      %{"name" => name, "state" => "running"} = step when name in @address_steps -> %{step | "state" => "failed", "seconds" => seconds_since(step["started_at"], now)}
-      step -> step
+      %{"name" => name, "state" => "running"} = step when name in @address_steps ->
+        %{step | "state" => "failed", "seconds" => seconds_since(step["started_at"], now)}
+
+      step ->
+        step
     end)
   end
 
@@ -841,7 +844,12 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   end
 
   defp removed(address, environment, at, :ok) do
-    case with({:ok, input} <- access(address), do: in_place(HostTunnel.remove_record(input, address, environment, at))) do
+    removed =
+      with {:ok, input} <- access(address) do
+        in_place(HostTunnel.remove_record(input, address, environment, at))
+      end
+
+    case removed do
       :ok -> {:cont, :ok}
       refused -> {:halt, refused}
     end
@@ -849,8 +857,8 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   # After it is live
 
-  # The version before has gone once the host runs a manifest without it and nothing of it is left there. One that another
-  # deploy replaced meanwhile has nothing to wait for.
+  # The version before has gone once the host runs a manifest without it and nothing of it is left there. One that
+  # another deploy replaced meanwhile has nothing to wait for.
   defp stop(%{deploy: %{state: "replaced"} = deploy, now: now}) do
     {:ok, _deploy, _events} = Store.write(fn -> with({:ok, deploy} <- Store.update(Deploy, deploy.id, %{stage: nil}, now), do: {:ok, deploy, []}) end)
     :ended
@@ -893,14 +901,27 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     report = host.last_report || %{}
 
     Store.read(fn ->
-      old = for %{kind: "deploy", state: "replaced", host_id: host_id, plan: plan} <- of_environment(deploy.environment_id), host_id == host.id, do: plan["app"]["project"]["name"]
-      manifest = report["host_manifest_id"] && Store.get(HostManifest, report["host_manifest_id"])
-      run = if manifest, do: Enum.map(manifest.deploys || [], & &1["project"]["name"])
-      # An agent from before it said what is stopping has stopped it when its pass ended well.
-      left = report["stopping"] || if(report["status"] == "live", do: [], else: old)
+      old = for %{kind: "deploy", state: "replaced"} = replaced <- of_environment(deploy.environment_id), replaced.host_id == host.id, do: project_name(replaced.plan)
+      run = projects_run(report["host_manifest_id"])
+      left = projects_left(report, old)
       run != nil and Enum.all?(old, &(&1 not in run and &1 not in left))
     end)
   end
+
+  defp project_name(plan), do: plan["app"]["project"]["name"]
+
+  # The deploys' projects that the manifest `id` has; nil for no such manifest.
+  defp projects_run(id) do
+    case id && Store.get(HostManifest, id) do
+      nil -> nil
+      manifest -> Enum.map(manifest.deploys || [], & &1["project"]["name"])
+    end
+  end
+
+  # An agent from before it said what is stopping has stopped it when its pass ended well.
+  defp projects_left(%{"stopping" => left}, _old) when is_list(left), do: left
+  defp projects_left(%{"status" => "live"}, _old), do: []
+  defp projects_left(_report, old), do: old
 
   # Moves a live deploy on past `stop`; `trouble` is what could not be done.
   defp rested(%{deploy: deploy, environment: environment, now: now}, changes, trouble \\ nil) do
@@ -935,7 +956,9 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
         # A project a person started is stopped by what took it over, which says its own trouble.
         stops? = Enum.any?(before, &(&1.kind == "deploy"))
         steps = if stops?, do: changes.steps ++ [running("stop", now)], else: changes.steps
-        ended = %{state: "live", stage: if(stops?, do: "stop"), stage_at: at, steps: steps, cause: nil, output: nil, cleanup: left, finished_at: at}
+        stage = if stops?, do: "stop"
+        ended = %{state: "live", stage: stage, stage_at: at, steps: steps, cleanup: left, finished_at: at}
+        ended = Map.merge(ended, %{cause: nil, output: nil})
         {:ok, deploy} = Store.update(Deploy, deploy.id, Map.merge(changes, ended), now)
         {:ok, environment} = Store.update(Environment, environment.id, %{applied_revision_id: deploy.revision_id}, now)
         :ok = show(environment.id, now)
@@ -1012,7 +1035,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   @spec steps(deploy()) :: [%{String.t() => term()}]
   def steps(%{plan: plan, steps: steps} = deploy) do
     first? = deploy.from_host_id == nil
-    ended? = Enum.any?(steps, &(&1["state"] == "failed")) or (deploy.state in ["live", "replaced"] and deploy.stage == nil)
+    ended? = ended?(deploy)
 
     {rows, _current?} =
       Enum.map_reduce(expected(deploy, first?), ended?, fn name, current? ->
@@ -1022,14 +1045,21 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
           %{"state" => "done", "seconds" => seconds} -> {row(title, "done", seconds), current?}
           %{"state" => "failed", "seconds" => seconds} -> {row(title, "failed", seconds), true}
           # One from before there was this step went live without it.
-          _not_ended when deploy.state in ["live", "replaced"] and ended? -> {row(title, "done", nil), true}
+          _not_ended when ended? and deploy.state in ["live", "replaced"] -> {row(title, "done", nil), true}
           _not_ended when current? -> {row(title, "pending", nil), true}
-          _not_ended -> {row(Enum.join([title | if(name == "answers", do: List.wrap(waits(deploy)), else: [])], ". "), "current", nil), true}
+          _not_ended -> {row(current_title(name, title, deploy), "current", nil), true}
         end
       end)
 
     rows
   end
+
+  defp current_title("answers", title, deploy), do: Enum.join([title | List.wrap(waits(deploy))], ". ")
+  defp current_title(_name, title, _deploy), do: title
+
+  # Whether nothing more comes: a step failed, or the version is live with nothing left to do.
+  defp ended?(%{state: state, stage: nil}) when state in ["live", "replaced"], do: true
+  defp ended?(%{steps: steps}), do: Enum.any?(steps, &(&1["state"] == "failed"))
 
   defp expected(%{plan: plan, steps: steps} = deploy, first?) do
     address? = plan["address"] != nil
@@ -1092,18 +1122,24 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     refused = for %{trouble: trouble} when is_binary(trouble) <- deploys, do: trouble
     trouble = refused ++ AddressKeeper.sentences(standing)
 
-    changes =
-      case List.last(deploys) do
-        %{state: "running", kind: "adopted"} -> %{status: "applying", steps: nil, cause: nil}
-        %{state: "running"} = deploy -> %{status: "applying", steps: steps(deploy), cause: nil}
-        %{state: "failed", kind: kind} = deploy -> %{status: "failed", steps: if(kind == "deploy", do: steps(deploy)), cause: Enum.join([deploy.cause | trouble], " ")}
-        %{state: "live", stage: stage} = deploy when stage in ["stop", "undo_migrations"] and trouble == [] -> %{status: "applying", steps: steps(deploy), cause: nil}
-        _live -> %{status: "live", steps: nil, cause: if(trouble != [], do: Enum.join(trouble, " "))}
-      end
-
-    {:ok, _environment} = Store.update(Environment, environment_id, changes, now)
+    {:ok, _environment} = Store.update(Environment, environment_id, shown(List.last(deploys), trouble), now)
     :ok
   end
+
+  # What the environment's row says of its last deploy, and of what is refused.
+  defp shown(%{state: "running", kind: "adopted"}, _trouble), do: %{status: "applying", steps: nil, cause: nil}
+  defp shown(%{state: "running"} = deploy, _trouble), do: %{status: "applying", steps: steps(deploy), cause: nil}
+
+  defp shown(%{state: "failed"} = deploy, trouble) do
+    %{status: "failed", steps: if(deploy.kind == "deploy", do: steps(deploy)), cause: Enum.join([deploy.cause | trouble], " ")}
+  end
+
+  defp shown(%{state: "live", stage: stage} = deploy, []) when stage in ["stop", "undo_migrations"] do
+    %{status: "applying", steps: steps(deploy), cause: nil}
+  end
+
+  defp shown(_live, []), do: %{status: "live", steps: nil, cause: nil}
+  defp shown(_live, trouble), do: %{status: "live", steps: nil, cause: Enum.join(trouble, " ")}
 
   @doc "The event of `trouble`, what is wrong with `deploy` or its address, for the infrastructure stream."
   @spec trouble_event(deploy(), map(), String.t(), DateTime.t()) :: TicketEvents.Event.t()

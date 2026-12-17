@@ -9,7 +9,16 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   (`macos/Tests/Fixtures/director-app/_base/api/v1/infrastructure/`) have this shape, kept true by a test.
   """
 
-  alias SymphonyElixir.Infrastructure.{AddressKeeper, Compose, DeployAddresses, DeployPlan, Deploys, EnvironmentRemoval, EnvironmentServices, ServiceUsage}
+  alias SymphonyElixir.Infrastructure.{
+    AddressKeeper,
+    Compose,
+    DeployAddresses,
+    DeployPlan,
+    Deploys,
+    EnvironmentRemoval,
+    EnvironmentServices,
+    ServiceUsage
+  }
 
   @provider ~w(id name driver role api_url credential_fields regions sizes prices_as_of created_at updated_at)a
   @provider_account ~w(id provider_id name default_region credential_secret_id credential_check credential_check_reason credential_checked_at created_at updated_at)a
@@ -94,7 +103,8 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   An environment's page: the environment, the `versions` it can be taken to (`SymphonyElixir.Infrastructure.Versions`) and its
   services, each with its kind, its health and what it used in the last day. `manifest` is the repository's, or nil.
   """
-  @spec environment_page(map(), %{problem: String.t() | nil, list: [map()]}, SymphonyElixir.RepoManifest.t() | nil) :: json()
+  @spec environment_page(map(), %{problem: String.t() | nil, list: [map()]}, SymphonyElixir.RepoManifest.t() | nil) ::
+          json()
   def environment_page(%{environment: environment, revision: revision, live: live, host: host} = view, versions, manifest) do
     shown = environment(view)
     used = ServiceUsage.of_services(view.usage, environment, live, host)
@@ -105,7 +115,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
 
     services =
       for name <- Enum.sort_by(names, &{Enum.find_index(order, fn known -> known == &1 end), &1}) do
-        used = used[name] || %{cpu: nil, memory: %{now_mb: nil, highest_mb: nil, highest_at: nil, limit_mb: nil, points: []}, storage_mb: nil}
+        used = used[name] || ServiceUsage.none()
         limit_mb = used.memory.limit_mb || Compose.memory_mb(name, limits)
         health = if shown["host_silent"], do: nil, else: shown["health"][name]
         %{name: name, kind: EnvironmentServices.kind(name, manifest), health: health, cpu: used.cpu, memory: %{used.memory | limit_mb: limit_mb}, storage_mb: used.storage_mb}

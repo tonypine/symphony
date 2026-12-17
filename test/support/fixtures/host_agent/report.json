@@ -2,8 +2,8 @@
   "status": "live",
   "host_manifest_id": "hmf_contract",
   "services": {
-    "mayor-profile-staging/postgres": "healthy",
-    "mayor-profile-staging/redis": "healthy"
+    "storefront-staging/postgres": "healthy",
+    "storefront-staging/redis": "healthy"
   },
   "services_age_ms": 2000,
   "machine": {
@@ -32,7 +32,7 @@
   "contents": {
     "projects": [
       {"name": "by-hand", "containers": 1},
-      {"name": "mayor-profile-staging", "containers": 2, "volumes": ["mayor-profile-staging_postgres_data", "mayor-profile-staging_redis_data"]}
+      {"name": "storefront-staging", "containers": 2, "volumes": ["storefront-staging_postgres_data", "storefront-staging_redis_data"]}
     ],
     "age_seconds": 0
   },
@@ -69,19 +69,19 @@
   "stopping": ["shop-production-old"],
   "usage": {
     "now": {
-      "mayor-profile-staging/postgres": {"cpu_percent": 1.2, "memory_mb": 53, "limit_mb": 1024},
-      "mayor-profile-staging/redis": {"memory_mb": 9}
+      "storefront-staging/postgres": {"cpu_percent": 1.2, "memory_mb": 53, "limit_mb": 1024},
+      "storefront-staging/redis": {"memory_mb": 9}
     },
-    "storage_mb": {"mayor-profile-staging/postgres": 48},
+    "storage_mb": {"storefront-staging/postgres": 48},
     "buckets": [
       {
         "seconds_ago": 420,
         "services": {
-          "mayor-profile-staging/postgres": {
+          "storefront-staging/postgres": {
             "cpu": {"last": 1.2, "highest": 14.0, "highest_seconds_ago": 300},
             "memory_mb": {"last": 53, "highest": 88, "highest_seconds_ago": 310}
           },
-          "mayor-profile-staging/redis": {"memory_mb": {"last": 9, "highest": 9, "highest_seconds_ago": 415}}
+          "storefront-staging/redis": {"memory_mb": {"last": 9, "highest": 9, "highest_seconds_ago": 415}}
         }
       }
     ]

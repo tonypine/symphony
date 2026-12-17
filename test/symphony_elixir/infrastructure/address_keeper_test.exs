@@ -67,7 +67,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     check(world, 140)
     assert ingress(world) == set
 
-    sent = "the tunnel sent shop.tp.dev.br to #{second.plan["public"]["upstream"]}, which is not what Symphony set: Symphony put it back."
+    sent = "the tunnel sent shop.example.com to #{second.plan["public"]["upstream"]}, which is not what Symphony set: Symphony put it back."
     assert cause(world) =~ sent
     assert Enum.count(troubles(), &(&1 =~ sent)) == 1
     assert %{state: "live", address_check: %{"corrected" => _said}} = DeployWorld.deploy(first.id)
@@ -82,7 +82,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     live!(world)
     set = [_marker, serving, _none] = ingress(world)
 
-    for {found, seconds, said} <- [{[@catch_all], 0, "the tunnel sent shop.tp.dev.br nowhere"}, {[serving, @catch_all], 30, "the tunnel had other rules for shop.tp.dev.br"}] do
+    for {found, seconds, said} <- [{[@catch_all], 0, "the tunnel sent shop.example.com nowhere"}, {[serving, @catch_all], 30, "the tunnel had other rules for shop.example.com"}] do
       DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], found))
       check(world, seconds)
       assert ingress(world) == set
@@ -96,17 +96,17 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     DeployWorld.change(world, &%{&1 | records: %{}})
     check(world, 0)
     assert DeployWorld.records(world) == %{@hostname => "tun1.cfargotunnel.com"}
-    assert cause(world) =~ "the DNS record of shop.tp.dev.br was gone, which is not what Symphony set: Symphony put it back."
+    assert cause(world) =~ "the DNS record of shop.example.com was gone, which is not what Symphony set: Symphony put it back."
 
     DeployWorld.change(world, &%{&1 | records: %{id => %{record | "content" => "old.cfargotunnel.com"}}})
     check(world, 30)
     assert DeployWorld.records(world) == %{@hostname => "tun1.cfargotunnel.com"}
-    assert cause(world) =~ "the DNS record of shop.tp.dev.br pointed at old.cfargotunnel.com"
+    assert cause(world) =~ "the DNS record of shop.example.com pointed at old.cfargotunnel.com"
 
     DeployWorld.change(world, &%{&1 | records: %{"rec9" => %{"name" => @hostname, "type" => "A", "content" => "192.0.2.1"}}})
     for seconds <- [90, 151], do: check(world, seconds)
     assert DeployWorld.records(world) == %{@hostname => "192.0.2.1"}
-    assert cause(world) =~ "Symphony can't check that the address is as it set it: shop.tp.dev.br already has an A record Symphony didn't make"
+    assert cause(world) =~ "Symphony can't check that the address is as it set it: shop.example.com already has an A record Symphony didn't make"
   end
 
   test "a record a failed first deploy's lost write makes in the end goes again", world do
@@ -123,7 +123,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     assert ingress(world) == [@catch_all]
     assert %{status: "failed", cause: cause} = DeployWorld.environment(world)
     assert cause =~ "403"
-    assert cause =~ "the DNS record of shop.tp.dev.br pointed at tun1.cfargotunnel.com, which is not what Symphony set"
+    assert cause =~ "the DNS record of shop.example.com pointed at tun1.cfargotunnel.com, which is not what Symphony set"
   end
 
   test "an address that is being switched, or the old one that is being removed, is left to its deploy", world do
@@ -146,7 +146,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     set = ingress(world)
     DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], [%{"hostname" => @hostname, "service" => "http://old:3000"}, @catch_all]))
     check(world, 122)
-    assert ingress(world) -- [%{"hostname" => @hostname, "service" => "http://old:3000"}] == Enum.filter(set, &(&1["hostname"] in [nil, "new.tp.dev.br"]))
+    assert ingress(world) -- [%{"hostname" => @hostname, "service" => "http://old:3000"}] == Enum.filter(set, &(&1["hostname"] in [nil, "new.example.com"]))
     assert map_size(DeployWorld.records(world)) == 2
   end
 
@@ -164,18 +164,18 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     DeployWorld.change(world, &%{&1 | down: false})
 
     set = ingress(world)
-    DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], Enum.reject(set, fn rule -> rule["hostname"] == "blog.tp.dev.br" end)))
+    DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], Enum.reject(set, fn rule -> rule["hostname"] == "blog.example.com" end)))
     check(world, 605)
     assert Enum.sort(ingress(world)) == Enum.sort(set)
     assert List.last(ingress(world)) == @catch_all
-    assert cause(other) =~ "the tunnel sent blog.tp.dev.br nowhere"
+    assert cause(other) =~ "the tunnel sent blog.example.com nowhere"
     refute cause(world) =~ "which is not what Symphony set"
   end
 
   test "what a person added to the tunnel stays, and what Symphony sent an address of its own nobody has now goes", world do
     live!(world)
     [marker, serving, _none] = ingress(world)
-    theirs = [%{"hostname" => "b.tp.dev.br", "path" => "^/x", "service" => "http://b:80"}, %{"hostname" => "a.tp.dev.br", "service" => "http://a:80", "originRequest" => %{"noTLSVerify" => true}}]
+    theirs = [%{"hostname" => "b.example.com", "path" => "^/x", "service" => "http://b:80"}, %{"hostname" => "a.example.com", "service" => "http://a:80", "originRequest" => %{"noTLSVerify" => true}}]
     last = %{"service" => "http_status:503"}
     settings = %{"warp-routing" => %{"enabled" => true}}
     found = fn rules -> DeployWorld.change(world, &(&1 |> put_in([:ingress, "tun1"], rules) |> Map.put(:settings, settings))) end
@@ -185,19 +185,19 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     check(world, 0)
     assert writes(world) == writes
 
-    old = for rule <- [marker, serving], do: %{rule | "hostname" => "old.tp.dev.br"}
+    old = for rule <- [marker, serving], do: %{rule | "hostname" => "old.example.com"}
     found.([hd(theirs)] ++ old ++ [%{serving | "service" => "http://gone:3000"}, List.last(theirs), last])
     check(world, 30)
     assert ingress(world) == [marker, serving] ++ theirs ++ [last]
     assert DeployWorld.outside(world).settings == settings
-    assert cause(world) =~ "the tunnel sent shop.tp.dev.br to http://gone:3000, which is not what Symphony set"
+    assert cause(world) =~ "the tunnel sent shop.example.com to http://gone:3000, which is not what Symphony set"
 
     # One of theirs that takes every name comes after the address, or it would take it.
-    every = %{"hostname" => "*.tp.dev.br", "service" => "http://every:80"}
+    every = %{"hostname" => "*.example.com", "service" => "http://every:80"}
     found.([every, marker, serving, last])
     check(world, 3700)
     assert ingress(world) == [marker, serving, every, last]
-    assert cause(world) =~ "the tunnel sent shop.tp.dev.br to http://every:80"
+    assert cause(world) =~ "the tunnel sent shop.example.com to http://every:80"
   end
 
   test "a last rule for every name, written with a star, stays the last and only one", world do
@@ -231,7 +231,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     refute cause(world) =~ "Something else keeps changing"
     for seconds <- 90..1800//30, do: change.() && check(world, seconds)
     assert (puts.() - before) in 5..7
-    assert cause(world) =~ ~r/Something else keeps changing shop\.tp\.dev\.br: Symphony put it back \d+ times since \d\d:\d\d UTC, and looks again at \d\d:\d\d UTC\./
+    assert cause(world) =~ ~r/Something else keeps changing shop\.example\.com: Symphony put it back \d+ times since \d\d:\d\d UTC, and looks again at \d\d:\d\d UTC\./
     assert Enum.count(troubles(), &(&1 =~ "Something else keeps changing")) == 1
 
     # Left alone for an hour after the last time, it is over.
@@ -258,7 +258,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     end
 
     assert (puts.() - before) in 5..7
-    assert cause(world) =~ "Something else keeps changing shop.tp.dev.br"
+    assert cause(world) =~ "Something else keeps changing shop.example.com"
   end
 
   test "an address with no rule or no record, which reaches nobody, is put back within a minute, however often it was changed", world do
@@ -330,7 +330,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
       end
 
       assert (length(writes(world)) - before) in 5..7
-      assert cause(world) =~ "the tunnel sent shop.tp.dev.br to http://every:80, which is not what Symphony set"
+      assert cause(world) =~ "the tunnel sent shop.example.com to http://every:80, which is not what Symphony set"
     end
   end
 
@@ -463,21 +463,21 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     assert cause(world) == nil
     refute unanswered?()
     check(world, 61)
-    assert cause(world) == "shop.tp.dev.br answers 502 from outside."
+    assert cause(world) == "shop.example.com answers 502 from outside."
     assert unanswered?()
     check(world, 91)
-    assert troubles() == ["shop.tp.dev.br answers 502 from outside."]
+    assert troubles() == ["shop.example.com answers 502 from outside."]
     DeployWorld.change(world, &%{&1 | down: false})
     check(world, 121)
     assert %{status: "live", cause: nil} = DeployWorld.environment(world)
-    assert troubles() == ["shop.tp.dev.br answers 502 from outside."]
+    assert troubles() == ["shop.example.com answers 502 from outside."]
     refute unanswered?()
     # The page reads again on an event only.
     assert outcomes() == ["put_right"]
 
     Application.put_env(:symphony_elixir, :address, reachability: [resolve: fn _name -> [] end])
     for seconds <- [130, 200], do: check(world, seconds)
-    assert cause(world) == "shop.tp.dev.br does not answer from outside: No DNS record yet."
+    assert cause(world) == "shop.example.com does not answer from outside: No DNS record yet."
   end
 
   test "an address a failed deploy gives back is asked at once, so that what was found before it does not stay", world do

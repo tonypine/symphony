@@ -110,6 +110,7 @@ defmodule SymphonyElixir.Infrastructure do
     not_yet: "Symphony can't do that yet.",
     unreachable: "The provider could not be reached.",
     unauthorized: "That isn't allowed.",
+    no_domain_credential: "The domain's account has no credential.",
     no_pull_credential: "Symphony has no credential to pull the run image.",
     pull_credential_refused: "The registry refused Symphony's credential to pull the run image.",
     not_built: "That build isn't available.",
@@ -307,13 +308,15 @@ defmodule SymphonyElixir.Infrastructure do
   @spec remove_domain_provider_account(String.t()) :: {:ok, record()} | error()
   def remove_domain_provider_account(account_id) when is_binary(account_id) do
     remove_account(DomainProviderAccount, :domain_provider_id, account_id, "infrastructure.domain_provider_account_removed", fn ->
-      Environment
-      |> Store.all()
-      |> Enum.filter(fn environment ->
-        revision = environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id)
-        Enum.any?((revision && revision.addresses) || %{}, fn {_web_app, address} -> address["domain_provider_account_id"] == account_id end)
-      end)
+      Environment |> Store.all() |> Enum.filter(&addressed_through?(&1, account_id))
     end)
+  end
+
+  # Whether the environment is saved with an address in a domain of the account.
+  defp addressed_through?(environment, account_id) do
+    revision = environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id)
+    addresses = (revision && revision.addresses) || %{}
+    Enum.any?(addresses, fn {_web_app, address} -> address["domain_provider_account_id"] == account_id end)
   end
 
   @doc """
@@ -1090,6 +1093,7 @@ defmodule SymphonyElixir.Infrastructure do
          {:ok, credentials} <- stored_credentials(account.credential_secret_id) do
       {:ok, %{credentials: credentials, provider: provider}}
     else
+      {:error, :not_found} -> {:error, :no_domain_credential}
       {:error, reason} -> {:error, reason}
       _none -> {:error, {:unknown_domain_provider_account, account_id}}
     end

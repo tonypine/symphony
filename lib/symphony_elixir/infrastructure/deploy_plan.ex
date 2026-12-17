@@ -17,7 +17,17 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   """
 
   alias SymphonyElixir.{Config, Infrastructure, RepoManifest}
-  alias SymphonyElixir.Infrastructure.{Compose, DatabaseMigrations, HostMemory, HostProjects, Registry, RepositoryHistory, Store}
+
+  alias SymphonyElixir.Infrastructure.{
+    Compose,
+    DatabaseMigrations,
+    HostMemory,
+    HostProjects,
+    Registry,
+    RepositoryHistory,
+    Store
+  }
+
   alias SymphonyElixir.Infrastructure.Drivers.Cloudflare
   alias SymphonyElixir.RemoteRuns.{Placement, RepoClone}
 
@@ -28,7 +38,11 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   @type subject :: %{environment: map(), revision: map() | nil, host: map() | nil, live: map() | nil, deploys: [map()]}
 
   @typedoc "What is asked: the commit (nil: the newest of the repository's base branch) and, of a rollback, whether migrations are undone too."
-  @type asked :: %{required(:id) => String.t(), required(:commit) => String.t() | nil, optional(:undo_migrations) => boolean()}
+  @type asked :: %{
+          required(:id) => String.t(),
+          required(:commit) => String.t() | nil,
+          optional(:undo_migrations) => boolean()
+        }
 
   @typedoc "A plan: what a deploy freezes, with `changes`, what differs from the live version."
   @type t :: %{String.t() => term()}
@@ -118,7 +132,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   defp unread({:error, %{error: error, fetched_at: fetched_at}}, nil), do: %{"error" => error, "fetched_at" => fetched_at}
   defp unread(_read, _asked), do: nil
 
-  # The deploy of this commit that a rollback goes back to, nil for a deploy of a newer commit, or of the live one again.
+  # The deploy of this commit that a rollback goes back to, nil for a deploy of a newer commit or of the live one again.
   defp version_before(_clone, %{live: live}, _commit) when live == nil or live.commit == nil, do: {:ok, nil}
 
   defp version_before(clone, %{live: live, deploys: deploys, environment: environment}, commit) do
@@ -209,7 +223,8 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     problems =
       for {asked, {:error, reason}} <- Enum.sort(answers) do
         services = for name <- names, asked(name, deploy, ran, commit) == asked, do: name
-        sentence = Registry.reason_message(reason, %{services: services, commit: commit, platform: platform, ran?: before != nil})
+        asked = %{services: services, commit: commit, platform: platform, ran?: before != nil}
+        sentence = Registry.reason_message(reason, asked)
         problem(sentence, if(match?({:refused, _status}, reason), do: "settings"))
       end
 
@@ -293,9 +308,14 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   # manifest does not say where they are, or what the database has is not known.
   defp database(clone, %{deploys: deploys, host: host}, %{before: before, version: %{"commit" => commit}}) do
     case {DatabaseMigrations.applied(clone, deploys), DatabaseMigrations.files(clone, commit), before} do
-      {applied, files, _before} when applied == nil or files == nil -> %{migrations: nil, undo: before && {:impossible, nil}}
-      {applied, files, nil} -> %{migrations: Enum.reject(files, &(&1 in applied)), undo: nil}
-      {applied, files, _before} -> applied |> MapSet.difference(MapSet.new(files)) |> Enum.sort() |> newer_migrations(clone, deploys, host)
+      {applied, files, _before} when applied == nil or files == nil ->
+        %{migrations: nil, undo: before && {:impossible, nil}}
+
+      {applied, files, nil} ->
+        %{migrations: Enum.reject(files, &(&1 in applied)), undo: nil}
+
+      {applied, files, _before} ->
+        applied |> MapSet.difference(MapSet.new(files)) |> Enum.sort() |> newer_migrations(clone, deploys, host)
     end
   end
 
@@ -315,9 +335,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   # The plan
 
   defp plan(%{environment: environment, revision: revision, host: host, live: live}, found) do
-    digests = Map.new(found.images, &{&1["service"], &1["digest"]})
     adopted = Map.get(environment, :adopted_data)
-    data_project = adopted["project"] || Compose.project_name(environment.repository_id, environment.name)
     # A rollback goes back to a version the database was made ready for already.
     deploy = if found.before, do: %{found.deploy | migrate: nil}, else: found.deploy
 
@@ -327,16 +345,15 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
       name: environment.name,
       deploy: deploy,
       services: found.services,
-      images: digests,
+      images: Map.new(found.images, &{&1["service"], &1["digest"]}),
       data: found.data,
-      data_project: data_project,
+      data_project: adopted["project"] || Compose.project_name(environment.repository_id, environment.name),
       limits: revision.services,
       undo: found.undo && Map.delete(found.undo, :files)
     }
 
     rendered = Compose.app(app)
-    data = if(adopted, do: nil, else: Compose.project(environment.repository_id, environment.name, Map.new(found.data, &{&1, revision.services[&1] || %{}})))
-    web_apps = web_apps(found, revision)
+    {data, data_memory_mb} = data_project(environment, revision, found.data)
 
     plan = %{
       "kind" => if(found.before, do: "rollback", else: "deploy"),
@@ -352,14 +369,24 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
       "undo" => found.undo && %{"files" => found.undo.files},
       "app" => rendered,
       "data_project" => data,
-      "memory_mb" => rendered.project.memory_mb + if(data, do: data.memory_mb, else: adopted["memory_mb"] || 0),
-      "public" => web_apps |> List.first(%{}) |> Map.get("public"),
-      "address" => web_apps |> List.first(%{}) |> Map.get("address"),
-      "more_addresses" => Enum.drop(web_apps, 1)
+      "memory_mb" => rendered.project.memory_mb + data_memory_mb
     }
 
+    plan = Map.merge(plan, found |> web_apps(revision) |> planned_addresses())
     Map.put(plan, "changes", changes(plan, live && live.plan))
   end
+
+  # The project of the environment's data with its memory. Data a person put up has none that Symphony renders.
+  defp data_project(%{adopted_data: %{} = adopted}, _revision, _data), do: {nil, adopted["memory_mb"] || 0}
+
+  defp data_project(environment, revision, data) do
+    limits = Map.new(data, &{&1, revision.services[&1] || %{}})
+    project = Compose.project(environment.repository_id, environment.name, limits)
+    {project, if(project, do: project.memory_mb, else: 0)}
+  end
+
+  defp planned_addresses([]), do: %{"public" => nil, "address" => nil, "more_addresses" => []}
+  defp planned_addresses([first | more]), do: Map.put(first, "more_addresses", more)
 
   defp web_apps(%{deploy: deploy, id: id, addresses: addresses}, revision) do
     path = (revision.rollout || %{})["health_path"] || @health_path
