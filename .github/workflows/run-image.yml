@@ -7,7 +7,7 @@ name: run-image
 # built again, so most pushes build nothing.
 #
 # It runs on a push to any branch, so a branch's runs find the image of its own tree, and the
-# release (release.yml's `run-image` job) calls it so no released app names an image that is not
+# release (release-publish.yml's `run-image` job) calls it so no released app names an image that is not
 # there. The package stays private: hosts pull it with the credential set in the Mac app (Settings ›
 # Infrastructure › Run image), which Symphony hands to a host only for the pull it needs. A push
 # keeps the package's visibility; it never sets it.

@@ -36,8 +36,10 @@ on:
 permissions:
   contents: read
 
+# A newer push replaces the run before it. One started by hand, a release's included, is alone in its
+# group: nothing cancels it.
 concurrency:
-  group: ui-adapters-ci-${{ github.ref }}-${{ github.event_name }}
+  group: ui-adapters-ci-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:

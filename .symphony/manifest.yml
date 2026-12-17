@@ -923,9 +923,9 @@ ci:
     trigger: "push: main and v* tags"
     boxes: [none]
     parts: [mac-app]
-    workflow: .github/workflows/release.yml
+    workflow: .github/workflows/release-publish.yml
     job: release
-    source: ".github/workflows/release.yml release"
+    source: ".github/workflows/release-publish.yml release"
   - name: run-image
     trigger: "push: every branch (builds once per tree)"
     boxes: [none]

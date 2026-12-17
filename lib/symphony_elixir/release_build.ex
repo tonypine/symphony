@@ -9,16 +9,17 @@ defmodule SymphonyElixir.ReleaseBuild do
   Symphony watches the run as the PR watcher's R19 watches a PR's checks
   (`docs/pr-ci-decisions.md`):
 
-    * a run GitHub cancelled before any job started while a newer `release` run on `main` exists was
-      replaced by that run (the workflow's concurrency group cancels an older pending run when a
-      newer push queues): it is `:superseded`, never rerun, never asked about;
+    * a run GitHub cancelled while a newer `release` run on `main` exists was replaced by that run (a
+      newer merge cancels the checks an older run has not done, `.github/workflows/release.yml`),
+      whether or not a job had started: it is `:superseded`, never rerun, never asked about, with no
+      fix ticket. A run with a job that failed on its own is a failure, whatever came after it;
     * a run GitHub cancelled before any job started (no machine to run it) is rerun by Symphony, at
       most twice, whether GitHub ended it as `cancelled` or as `failure` (TP-1368): whether a job
       ran a step decides it, not the conclusion, with no attempt spent; cancelled again, it asks a person on the first held
       ticket through the one decision path (`SymphonyElixir.DecisionRequest`): keep retrying, or
       wait, as R19a asks;
     * a run that failed for a real reason (a build or signing step failed, it ran out of time, or it
-      was cancelled once a job had started) asks a person on the first held ticket, naming the job
+      was cancelled once a job had started and no newer run exists) asks a person on the first held ticket, naming the job
       and step that failed when the run says: rerun the build, or wait for a fix. While a held ticket waits on it, it also puts an `:environment` reason on
       Symphony's pause with the failure (`waits_on: %{condition: "release_build:<repo key>:<sha>"}`).
       The reason clears once the build is rerun, a person chose to wait, or no held ticket waits on
@@ -99,7 +100,7 @@ defmodule SymphonyElixir.ReleaseBuild do
   @typedoc """
   What the build's run is at: `:not_started` (no run yet), `:queued`, `:running`, `:built`,
   `:cancelled` (cancelled for lack of a machine, its rerun not sent yet), `:superseded` (cancelled
-  before it started because a newer `release` run on `main` queued behind it; never rerun), `:asked`
+  while a newer `release` run on `main` exists, which replaced it; never rerun), `:asked`
   (cancelled again after its reruns, a person asked), `:waiting` (a person chose to wait) or `:failed`.
   """
   @type state :: :not_started | :queued | :running | :built | :cancelled | :superseded | :asked | :waiting | :failed
@@ -571,25 +572,28 @@ defmodule SymphonyElixir.ReleaseBuild do
   # (`SymphonyElixir.MainWorkflows.failure/1`).
   defp unsuccessful(record, run) do
     case github(record).attempt_jobs(record.repo, run.id, run.attempt, gh_opts(record)) do
-      {:ok, jobs} ->
-        if run.conclusion in @starved_conclusions and not Enum.any?(jobs, &(&1.steps != [])),
-          do: starved(record, run),
-          else: failed(Map.put(record, :failure, MainWorkflows.failure(jobs)), run)
-
-      {:error, _reason} ->
-        record
+      {:ok, jobs} -> if cancelled?(jobs, run), do: cancelled(record, run, jobs), else: failed_at(record, run, jobs)
+      {:error, _reason} -> record
     end
   end
 
-  defp starved(record, run) do
+  # No job failed on its own: what did not pass was cancelled. A cancelled job's cleanup steps may
+  # fail, so the jobs' conclusions say it, never their steps'.
+  defp cancelled?(jobs, run), do: run.conclusion in @starved_conclusions and (starved?(jobs) or Enum.all?(jobs, &(&1.conclusion != "FAILURE")))
+
+  defp starved?(jobs), do: not Enum.any?(jobs, &(&1.steps != []))
+
+  defp cancelled(record, run, jobs) do
     case superseded?(record, run) do
-      false -> starved_alone(record, run)
       true -> %{record | state: :superseded}
       :unknown -> record
+      false -> if starved?(jobs), do: starved(record, run), else: failed_at(record, run, jobs)
     end
   end
 
-  defp starved_alone(record, run) do
+  defp failed_at(record, run, jobs), do: failed(Map.put(record, :failure, MainWorkflows.failure(jobs)), run)
+
+  defp starved(record, run) do
     cond do
       answered?(record, :cancelled, run.attempt) -> %{record | state: :waiting}
       record.reruns < @max_reruns -> rerun(record, run, &%{&1 | reruns: &1.reruns + 1})
@@ -598,10 +602,9 @@ defmodule SymphonyElixir.ReleaseBuild do
     end
   end
 
-  # A newer `release` run on `main`: with the workflow's concurrency group, GitHub cancels an older
-  # run still pending when a newer push queues, before any job of it starts. That run was replaced,
-  # not starved of a machine: rerunning it would cancel the newer one in turn and could publish an
-  # older build after a newer one.
+  # A newer `release` run on `main`: its checks cancel those an older run has not done
+  # (`.github/workflows/release.yml`). That run was replaced, not starved of a machine: rerunning it
+  # would cancel the newer one in turn and could publish an older build after a newer one.
   defp superseded?(record, run) do
     case github(record).branch_workflow_run(record.repo, @branch, @workflow, gh_opts(record.opts)) do
       {:ok, %{number: newest}} when is_integer(newest) and is_integer(run.number) ->

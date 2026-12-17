@@ -33,13 +33,6 @@ on:
 permissions:
   contents: read
 
-# One release's run and one by hand at most (github.workflow is the caller's: `release`, or this
-# one). GitHub keeps one pending job per group and cancels the one a newer job replaces, so with no
-# more than two runs in the job's own group below, a run by hand never cancels a release's.
-concurrency:
-  group: macos-e2e-${{ github.workflow }}
-  cancel-in-progress: false
-
 jobs:
   changes:
     name: changes
@@ -83,9 +76,12 @@ jobs:
     if: ${{ needs.changes.outputs.reached == 'true' }}
     runs-on: [self-hosted, macOS, tahoe]
     timeout-minutes: 100
-    # One at a time across the whole repository (see the top). While it waits it holds no runner.
+    # One at a time across the whole repository (see the top), the others in line: `queue: max`, since
+    # by default a job that comes to wait cancels the one already waiting, and a run by hand would
+    # cancel a release's. While it waits it holds no runner.
     concurrency:
       group: macos-e2e
+      queue: max
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -107,8 +103,12 @@ jobs:
             exit 1
           }
 
+      # A job cancelled by a newer merge has five minutes to clean up, then GitHub kills it, so what one
+      # left is removed here and never fails this one. What can't be removed does.
       - name: Nothing left by an earlier job
-        run: scripts/ci/macos-host-leftovers.sh
+        run: |
+          scripts/ci/macos-e2e.sh --teardown "$RUNNER_TEMP/macos-e2e"
+          scripts/ci/macos-host-leftovers.sh --remove || scripts/ci/macos-host-leftovers.sh
 
       # A step that runs out of time fails, where a job that does reads cancelled: the gate's fix ticket
       # is filed and the teardown below still has its time.
@@ -124,10 +124,10 @@ jobs:
         if: always()
         run: scripts/ci/macos-host-leftovers.sh
 
-      # A failed job removes what it left, so the next job starts on a clean machine; this job stays
-      # red and the step names each leftover.
-      - name: Remove what a failed job left
-        if: failure()
+      # A failed or cancelled job removes what it left, so the next job starts on a clean machine; a
+      # failed one stays red and the step names each leftover.
+      - name: Remove what a failed or cancelled job left
+        if: failure() || cancelled()
         run: scripts/ci/macos-host-leftovers.sh --remove || true
 
       - name: Logs

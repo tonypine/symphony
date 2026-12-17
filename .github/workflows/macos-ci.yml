@@ -56,7 +56,8 @@ jobs:
           # HEAD is the pull request merged into its base, so HEAD^1 is the base.
           git diff --name-only HEAD^1 HEAD > changed.txt
           cat changed.txt
-          run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release --branch main --event push --limit 1 --json databaseId,conclusion --jq '.[0] | "\(.databaseId // "") \(.conclusion // "")"' || true)"
+          # A run still going, or cancelled by a newer merge, says nothing: the last one that passed or failed does.
+          run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release --branch main --event push --limit 20 --json databaseId,conclusion --jq '[.[] | select(.conclusion == "success" or .conclusion == "failure")][0] | "\(.databaseId // "") \(.conclusion // "")"' || true)"
           gate="${run#* }"
           echo "the release gate's last run on main: ${gate:-unknown}"
           if [ "$gate" = failure ]; then
