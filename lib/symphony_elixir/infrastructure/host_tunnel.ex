@@ -36,14 +36,17 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
           optional(atom()) => term()
         }
 
-  @typedoc "What was changed at Cloudflare: the `hostname`, and `was`, what it had instead (`the tunnel sent ...`)."
-  @type change :: %{hostname: String.t(), was: String.t()}
+  @typedoc """
+  What was changed at Cloudflare: the `hostname`, `was`, what it had instead (`the tunnel sent ...`), and `symphonys?`,
+  whether that is something Symphony itself had set for the address, as a late write of its own leaves it.
+  """
+  @type change :: %{hostname: String.t(), was: String.t(), symphonys?: boolean()}
 
   @typedoc """
-  How keeping something went: `undone` when it was changed, and is not as it was set when it is read again, with the
-  hostnames that are not.
+  How keeping something went: `undone` when it was changed, and is not as it was set when it is read again, with what
+  there is instead.
   """
-  @type kept :: :ok | {:changed, [change()]} | {:undone, String.t(), [String.t()]} | Cloudflare.failure()
+  @type kept :: :ok | {:changed, [change()]} | {:undone, String.t(), [change()]} | Cloudflare.failure()
 
   # Writes that may have no answer
 
@@ -110,10 +113,10 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
 
   @doc """
   Has the host's tunnel send each address to the version that is live, or that it was switched to. The rules of the
-  hostnames in `leave` stay as they are found. `back` is one whose failed deploy waits for it: refused when the site
+  hostnames in `leave` stay as they are found, and those in `rest` unless what is found is Symphony's own. `back` is one whose failed deploy waits for it: refused when the site
   by hand it goes back to can't be reached there.
   """
-  @spec keep_rules(Cloudflare.input(), at(), leave: [String.t()], back: String.t()) :: kept()
+  @spec keep_rules(Cloudflare.input(), at(), leave: [String.t()], rest: [String.t()], back: String.t()) :: kept()
   def keep_rules(input, at, options \\ []), do: read_again(fn -> put_rules(input, nil, at, options) end)
 
   defp put_rules(input, switching, %{host: %{tunnel: %{"account_id" => account_id, "id" => tunnel_id}} = host} = at, options \\ []) do
@@ -122,8 +125,9 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
          served = served(host, switching),
          nameless = for({hostname, deploy} <- served, nameless?(host, deploy), do: hostname),
          nil <- stranded(served[options[:back]], nameless, found),
-         wanted = rules(found, served, gone(host, found), nameless ++ Keyword.get(options, :leave, [])),
-         [_one | _more] = changes <- rule_changes(found, wanted),
+         rest = Enum.reject(Keyword.get(options, :rest, []), &symphonys?(host, found, &1)),
+         wanted = rules(found, served, gone(host, found), nameless ++ rest ++ Keyword.get(options, :leave, [])),
+         [_one | _more] = changes <- rule_changes(host, found, wanted),
          configuration = Map.put(configuration, "ingress", wanted),
          put = fn -> Cloudflare.put_configuration(input, account_id, tunnel_id, configuration) end,
          :ok <- write_marking_unanswered(at, put) do
@@ -155,7 +159,7 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   end
 
   defp own?(rule, hostnames, leave), do: rule["hostname"] in hostnames and rule["hostname"] not in leave
-  defp catch_all?(rule), do: rule |> plain() |> Map.keys() == ["service"]
+  defp catch_all?(rule), do: rule["hostname"] in [nil, "", "*"] and not is_map_key(plain(rule), "path")
 
   # With what else is set of it.
   defp found_rule(found, rule), do: Enum.find(found, rule, &(plain(&1) == rule))
@@ -183,11 +187,19 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   defp plain(rule), do: rule |> Map.take(["hostname", "path", "service"]) |> Map.reject(fn {_name, value} -> value in [nil, ""] end)
 
   # What differs for an address, not for the list: where a rule stands counts only when it is met.
-  defp rule_changes(found, wanted) do
+  defp rule_changes(host, found, wanted) do
     for hostname <- Enum.uniq(for(%{"hostname" => hostname} <- wanted ++ found, is_binary(hostname), not String.contains?(hostname, "*"), hostname != "", do: hostname)),
         met(found, hostname) != met(wanted, hostname) do
-      %{hostname: hostname, was: rules_were(hostname, service(found, hostname), service(wanted, hostname))}
+      was = rules_were(hostname, service(found, hostname), service(wanted, hostname))
+      %{hostname: hostname, was: was, symphonys?: symphonys?(host, found, hostname)}
     end
+  end
+
+  # Whether the address is sent to a version of its own, whichever. Symphony's path beside another service says nothing:
+  # a person who edits where the address goes leaves it there.
+  defp symphonys?(host, found, hostname) do
+    service = service(found, hostname)
+    Enum.any?(on_host(host), &(&1.address["hostname"] == hostname and &1.plan["public"]["upstream"] == service))
   end
 
   defp rules_were(hostname, service, service), do: "the tunnel had other rules for #{hostname}"
@@ -245,12 +257,20 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
     write_marking_unanswered(at, fn -> Cloudflare.claim_cname(input, zone_id, hostname, target, comment) end)
   end
 
-  @doc "Has the record of `deploy`, which serves its address, point where the deploy left it; one someone else made is refused."
-  @spec keep_record(Cloudflare.input(), map(), map(), at()) :: kept()
-  def keep_record(input, %{address: %{"target" => target} = address}, environment, at) do
+  @doc """
+  Has the record of `deploy`, which serves its address, point where the deploy left it; one someone else made is
+  refused. With `rest?` it is left as it is found unless it points where Symphony itself had it.
+  """
+  @spec keep_record(Cloudflare.input(), map(), map(), at(), boolean()) :: kept()
+  def keep_record(input, %{address: %{"target" => target} = address}, environment, at, rest?) do
     change_record(input, address, environment, fn record ->
-      if record["content"] != target, do: claim(input, address, environment, at)
+      if record["content"] != target and not (rest? and not sent?(address, record)), do: claim(input, address, environment, at)
     end)
+  end
+
+  # Whether a deploy of the address had its record point there.
+  defp sent?(address, record) do
+    Enum.any?(same_address(%{address: address}), &(record["content"] in [&1.address["target"] | &1.address["targets"] || []]))
   end
 
   @doc """
@@ -284,13 +304,17 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   defp change_record(input, address, environment, change) do
     read_again(fn ->
       with {:ok, record} <- find_environment_record(input, address, environment),
-           do: changed(change.(record), address["hostname"], record)
+           do: changed(change.(record), address, record)
     end)
   end
 
-  defp changed(nil, _hostname, _record), do: :ok
-  defp changed({kind, _sentence} = failure, _hostname, _record) when kind in [:refused, :unanswered], do: failure
-  defp changed(_done, hostname, record), do: {:changed, [%{hostname: hostname, was: record_was(hostname, record)}]}
+  defp changed(nil, _address, _record), do: :ok
+  defp changed({kind, _sentence} = failure, _address, _record) when kind in [:refused, :unanswered], do: failure
+
+  defp changed(_done, %{"hostname" => hostname} = address, record) do
+    symphonys? = record != nil and sent?(address, record)
+    {:changed, [%{hostname: hostname, was: record_was(hostname, record), symphonys?: symphonys?}]}
+  end
 
   defp record_was(hostname, nil), do: "the DNS record of #{hostname} was gone"
   defp record_was(hostname, record), do: "the DNS record of #{hostname} pointed at #{record["content"]}"
@@ -302,7 +326,7 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
 
       case keep.() do
         :ok -> {:changed, changes}
-        {:changed, again} -> {:undone, "Cloudflare took what Symphony set for the address, and has something else.", Enum.map(again, & &1.hostname)}
+        {:changed, again} -> {:undone, "Cloudflare took what Symphony set for the address, and has something else.", again}
         failure -> failure
       end
     end

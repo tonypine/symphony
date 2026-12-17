@@ -499,7 +499,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   end
 
   defp in_place({:changed, _changes}), do: :ok
-  defp in_place({:undone, sentence, _hostnames}), do: {:refused, sentence}
+  defp in_place({:undone, sentence, _changes}), do: {:refused, sentence}
   defp in_place(kept_or_failure), do: kept_or_failure
 
   # Nothing is left to do, and the version that stayed for it goes; not while a write Cloudflare never answered may

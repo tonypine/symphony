@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{DeployWorld, Infrastructure}
-  alias SymphonyElixir.Infrastructure.{AddressKeeper, Deploys, Host, Store}
+  alias SymphonyElixir.Infrastructure.{AddressKeeper, Deploy, Deploys, Host, Store}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
 
   @hostname DeployWorld.hostname()
@@ -22,6 +22,8 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
   defp troubles, do: for(%{type: "infrastructure.deploy_trouble", payload: payload} <- Infrastructure.events(), do: payload.cause)
   defp writes(world), do: Enum.reject(DeployWorld.outside(world).calls, &(elem(&1, 0) == "GET"))
   defp live_check(world), do: hd(for(%{state: "live"} = deploy <- Store.read(fn -> Deploys.of_environment(world.environment_id) end), do: deploy)).address_check
+  defp upstream(deploy), do: deploy.plan["public"]["upstream"]
+  defp address_of(deploy), do: DeployWorld.deploy(deploy.id).address
   defp live!(world), do: DeployWorld.finish!(world, DeployWorld.start!(world))
 
   # The deploy started, its host up with it and the address about to be switched.
@@ -198,6 +200,15 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     assert cause(world) =~ "the tunnel sent shop.tp.dev.br to http://every:80"
   end
 
+  test "a last rule for every name, written with a star, stays the last and only one", world do
+    live!(world)
+    [marker, serving, _none] = ingress(world)
+    last = %{"hostname" => "*", "service" => "http_status:503"}
+    DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], [marker, %{serving | "service" => "http://gone:3000"}, last]))
+    check(world, 0)
+    assert ingress(world) == [marker, serving, last]
+  end
+
   test "rules Cloudflare gives back with what was not set of them are the same rules", world do
     live!(world)
     given = for {rule, id} <- Enum.with_index(ingress(world)), do: Map.merge(%{"hostname" => "", "path" => "", "id" => "#{id}", "originRequest" => %{}}, rule)
@@ -233,6 +244,60 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     change.()
     check(world, 7100)
     assert ingress(world) != taken
+  end
+
+  test "a late write of Symphony's own is put back at once, however often a person changed the address before", world do
+    live!(world)
+    first_rules = ingress(world)
+    DeployWorld.commit!(world.upstream, "Second version")
+    second = live!(world)
+    set = ingress(world)
+    assert set != first_rules
+    put = fn rules -> DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], rules)) end
+
+    # A person edits the service alone, and Symphony's other rule stays: that is theirs, and waits longer each time.
+    edited = Enum.map(set, &if(&1["service"] == upstream(second), do: %{&1 | "service" => "http://theirs:80"}, else: &1))
+    for seconds <- 60..900//30, do: put.(edited) && check(world, seconds)
+    check(world, 930)
+    assert ingress(world) == edited
+
+    put.(first_rules)
+    check(world, 960)
+    assert ingress(world) == set
+    put.(edited)
+    check(world, 970)
+    assert ingress(world) == edited
+    put.(set)
+
+    # So with the record: one at a tunnel of this address's own is Symphony's, any other waits.
+    [{id, record}] = Map.to_list(DeployWorld.outside(world).records)
+    point = fn content -> DeployWorld.change(world, &put_in(&1, [:records, id], %{record | "content" => content})) end
+    point.("theirs.example")
+    check(world, 980)
+    assert DeployWorld.records(world) == %{@hostname => "theirs.example"}
+
+    {:ok, _deploy, []} =
+      Store.write(fn -> with({:ok, deploy} <- Store.update(Deploy, second.id, %{address: %{address_of(second) | "targets" => ["old.cfargotunnel.com"]}}, later(0)), do: {:ok, deploy, []}) end)
+
+    point.("old.cfargotunnel.com")
+    check(world, 990)
+    assert DeployWorld.records(world) == %{@hostname => "tun1.cfargotunnel.com"}
+  end
+
+  test "many late writes of Symphony's own, a minute apart, are each put back at the next check", world do
+    live!(world)
+    old = ingress(world)
+    DeployWorld.commit!(world.upstream, "Second version")
+    live!(world)
+    set = ingress(world)
+
+    for minute <- 3..9 do
+      DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], old))
+      check(world, minute * 60)
+      assert ingress(world) == set
+    end
+
+    refute cause(world) =~ "Something else keeps changing"
   end
 
   test "a deploy's own switch that something else keeps changing is put back less and less often too", world do

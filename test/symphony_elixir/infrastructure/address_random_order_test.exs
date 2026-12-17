@@ -10,6 +10,8 @@ defmodule SymphonyElixir.Infrastructure.AddressRandomOrderTest do
   @rules "/accounts/a1/cfd_tunnel/tun1/configurations"
   @records "/zones/z1/dns_records"
   @steps 60
+  @events ~w(lose lose lose lose refuse accept land land land down up up deploy deploy deploy move)a ++
+            ~w(edit edit long_late long_late)a
   # How long a write without an answer may still be done: two minutes, less the moves between two looks at it.
   @late_seconds 100
 
@@ -28,20 +30,21 @@ defmodule SymphonyElixir.Infrastructure.AddressRandomOrderTest do
     test "in the order of seed #{seed}", %{seed: seed} = world do
       :rand.seed(:exsss, {seed, seed, seed})
       DeployWorld.finish!(world, DeployWorld.start!(world))
-      state = Enum.reduce(1..@steps, %{world: world, second: 0, late_since: nil, done: []}, &step/2)
+      state = Enum.reduce(1..@steps, %{world: world, second: 0, late_since: nil, sent: [], done: []}, &step/2)
       settle(state)
     end
   end
 
   defp step(_number, state) do
     state = %{state | second: state.second + Enum.random([5, 5, 5, 15, 30])} |> land_in_time()
-    event = Enum.random(~w(lose lose lose lose refuse accept land land land down up up deploy deploy deploy move)a)
+    event = Enum.random(@events)
     state = %{state | done: ["#{state.second} s: #{event}" | state.done]}
-    happen(event, state)
+    moved = happen(event, state)
     report(state.world)
-    # Before anything puts it right: what a visitor meets.
-    sees(state, "it")
-    move_all(state)
+    # Before anything puts it right: what a visitor meets. A write done long after the two minutes is the check's.
+    if moved != :put_back_by_the_check, do: sees(state, "it")
+    state = move_all(state)
+    %{state | sent: Enum.uniq([DeployWorld.outside(state.world).ingress["tun1"] | state.sent])}
   end
 
   # What its late writes are done at the latest.
@@ -74,6 +77,21 @@ defmodule SymphonyElixir.Infrastructure.AddressRandomOrderTest do
     _started_or_refused = Deploys.start(world.environment_id, %{commit: nil, by: nil})
   end
 
+  # A person has the address sent elsewhere.
+  defp happen(:edit, %{world: world}) do
+    theirs = fn rules -> Enum.map(rules, &if(String.starts_with?(&1["service"], "http://"), do: %{&1 | "service" => "http://theirs:80"}, else: &1)) end
+    DeployWorld.change(world, &update_in(&1, [:ingress, "tun1"], theirs))
+  end
+
+  # Rules of any time before, once no deploy holds its version for them, and Cloudflare takes what is written.
+  defp happen(:long_late, %{world: world, sent: [_one | _more] = sent}) do
+    if Deploys.unfinished() == [] do
+      DeployWorld.change(world, &%{put_in(&1, [:ingress, "tun1"], Enum.random(sent)) | refuse: %{}, lose: %{}})
+      :put_back_by_the_check
+    end
+  end
+
+  defp happen(:long_late, _nothing_sent), do: :ok
   defp happen(:move, _state), do: :ok
 
   # The host starts what it was given.
@@ -117,7 +135,7 @@ defmodule SymphonyElixir.Infrastructure.AddressRandomOrderTest do
   defp sees(%{world: world} = state, what) do
     {:ok, %{deploys: deploys}} = Infrastructure.manifest_for_host(world.host.id)
     up = for %{"id" => id} <- deploys, do: DeployWorld.deploy(id).plan["public"]["upstream"]
-    gone = for {hostname, service} <- sent(world), service not in up, do: "#{hostname} to #{service}"
+    gone = for {hostname, service} <- sent(world), service not in ["http://theirs:80" | up], do: "#{hostname} to #{service}"
     assert gone == [], "after #{what}, sent to a version that is down: #{inspect(gone)}\n#{state.done |> Enum.reverse() |> Enum.join("\n")}"
   end
 

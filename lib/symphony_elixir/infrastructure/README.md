@@ -232,9 +232,10 @@ host, at Symphony's start, and by `DeployRunner`'s timer when the host has said 
 tunnel's rules (one request for a host) and each address's DNS record (one each), puts back what is not as the last
 deploy left it, and asks the address from outside. What it put back is the environment's `cause` for a day, or until
 the next deploy is live, and an `infrastructure.deploy_trouble` event; so is, after a minute of it, an address that
-answers errors or that Cloudflare does not let it check. An address changed again within the hour is put back a minute
+answers errors or that Cloudflare does not let it check. An address that someone else changed again within the hour is put back a minute
 later, then each time twice as long after, up to 15 minutes, and from the third time on the environment says that
-something else keeps changing it. What the person who put a site up has at Cloudflare stays as it is until a deploy
+something else keeps changing it. One found on a version or a record target Symphony itself had set, as a late write
+leaves it, is put back at once and does not count. What the person who put a site up has at Cloudflare stays as it is until a deploy
 first comes to the switch.
 
 A site put up by hand is reached by its service's name on the network `symphony_edge`. The agent says whether the
