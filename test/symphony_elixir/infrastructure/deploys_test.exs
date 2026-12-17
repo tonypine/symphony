@@ -388,22 +388,15 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert %{status: "failed", cause: cause} = DeployWorld.environment(world)
     assert cause == "shop.tp.dev.br does not answer the new version: it answered 502. The address is not put back yet: " <> refused <> " shop.tp.dev.br answers 502 from outside."
 
-    assert [%{payload: %{cause: "shop.tp.dev.br answers 502 from outside."}}, %{payload: %{cause: "The address is not put back yet: " <> _, deploy_state: "failed"}}] =
-             events("deploy_trouble")
+    # The next try is kept before the address is asked, which may take its time.
+    assert ["The address is not put back yet: " <> _, "shop.tp.dev.br answers 502 from outside."] = for(%{payload: payload} <- events("deploy_trouble"), do: payload.cause)
 
     assert [%{id: id}] = Deploys.unfinished()
     assert id == second.id
-    # The old version is live, and its visitors get the one that failed: what they get is asked at each step, as it
-    # waits to ask Cloudflare again too, and said as it is.
+    # The old version is live, and its visitors get the one that failed.
     assert unanswered?()
     assert events("deploy_trouble_over") == []
-
-    for down? <- [false, true, false] do
-      DeployWorld.change(world, &%{&1 | down: down?})
-      assert DeployWorld.advance(second, later(605)) == :wait
-      assert unanswered?() == down?
-    end
-
+    DeployWorld.change(world, &%{&1 | down: false})
     assert [%{"state" => "started"}, %{"state" => "started"}] = manifest(world).deploys
     DeployWorld.refuse(world, "PUT", "/accounts/a1/cfd_tunnel/tun1/configurations", nil)
     assert DeployWorld.advance(second, later(610)) == :ended
@@ -520,6 +513,32 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
         pass(world, second, 120..130)
         assert %{stage: nil, trouble: nil} = DeployWorld.deploy(second.id)
         assert Enum.map(manifest(world).deploys, & &1["id"]) == [first.id]
+      end
+    end
+
+    # How often it is to change, in seconds: at each step, and at the worst moments, each time it is asked.
+    for changes_every <- [5, 30] do
+      @changes_every changes_every
+      test "a site that comes and goes every #{changes_every} s while the way back is refused is asked every 30 s, and says little", %{second: second} = world do
+        DeployWorld.change(world, &%{&1 | down: true})
+        assert DeployWorld.advance(second, later(0)) == :wait
+        DeployWorld.refuse(world, "PUT", @rules, 400)
+        assert DeployWorld.advance(second, later(601)) == :wait
+        said = fn -> length(events("deploy_trouble")) + length(events("deploy_trouble_over")) end
+        asked_at = fn -> DeployWorld.deploy(second.id).address["asked_at"] end
+        before = said.()
+
+        asked =
+          for seconds <- 5..300//5, reduce: [asked_at.()] do
+            asked ->
+              DeployWorld.change(world, &%{&1 | down: rem(div(seconds, @changes_every), 2) == 0})
+              assert DeployWorld.advance(second, later(601 + seconds)) == :wait
+              Enum.uniq([asked_at.() | asked])
+          end
+
+        # Never later than a try that comes between.
+        assert length(asked) == 11
+        assert said.() - before <= 10
       end
     end
 

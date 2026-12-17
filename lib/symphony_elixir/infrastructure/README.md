@@ -249,8 +249,9 @@ an old record or an app put up by hand removed) is its `trouble`: shown as the e
 `infrastructure.deploy_trouble` event, and tried again until it is done: after 5 seconds, then each time after twice
 as long, up to 5 minutes. When what was said is no more, an `infrastructure.deploy_trouble_over` event has the page read
 again; it reads "Address put back" for a failed deploy's, and "Deploy put right" only when nothing else is wrong.
-While a deploy gives the address back, the live version's is asked from outside at each step, and `address_unanswered`
-is that answer.
+While a deploy gives the address back, the live version's is asked from outside every 30 seconds, and
+`address_unanswered` is that answer. A question from outside takes 10 seconds at most, public DNS included
+(`reachability.ex`): one process does the deploys of every host.
 
 A live version that breaks is what a fix is deployed for, so the agent's report says how every service is (`services`)
 whatever came of its pass, the connector's health first of all.

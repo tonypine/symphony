@@ -59,6 +59,8 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   @switch_seconds 2 * 60
   # What is refused after a deploy ended is tried again after 5 seconds, then each time after twice as long.
   @retry_seconds 5
+  # How often the address is asked from outside while a failed deploy puts it back.
+  @ask_seconds 30
   @longest_retry_seconds 5 * 60
   # How long a host may say nothing of a deploy it was given.
   @host_seconds 30 * 60
@@ -525,11 +527,12 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     case with({:ok, input} <- access(deploy.address), do: HostTunnel.put_back(input, deploy, environment, at)) do
       {:ok, moved?} ->
         moved = at |> given_back(moved?) |> settled(%{stage: nil}, "The address is back", "the failed version")
-        ask_live(at, moved == :wait)
+        # Just back, Cloudflare may take a moment to send it there: what it answers then is said as ever.
+        ask_live(at, moved == :wait and deploy.address["back"] == true)
         moved
 
       {:not_back, failure, true} ->
-        not_back(%{at | deploy: save_address(deploy, Map.delete(deploy.address, "back"), at.now)}, failure)
+        not_back(%{at | deploy: taken_away(deploy, at.now)}, failure)
 
       {:not_back, failure, false} ->
         not_back(at, failure)
@@ -539,11 +542,18 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     end
   end
 
-  # One that was read as back, and can't be read now, is not said to be elsewhere.
+  # One that was read as back, and can't be read now, is not said to be elsewhere. The next try is kept before the
+  # address is asked, which may take its time.
   defp not_back(%{deploy: deploy} = at, refused) do
+    unread = deploy.address["back"] && "The address is back, and can't be checked again"
+    waits = troubled(at, unread || "The address is not put back yet", refused)
     ask_live(at, true)
-    troubled(at, if(deploy.address["back"], do: "The address is back, and can't be checked again", else: "The address is not put back yet"), refused)
+    waits
   end
+
+  # Away again, it is asked at once.
+  defp taken_away(%{address: %{"back" => true} = address} = deploy, now), do: save_address(deploy, Map.drop(address, ["back", "asked_at"]), now)
+  defp taken_away(deploy, _now), do: deploy
 
   defp given_back(%{deploy: %{address: %{"back" => true}}} = at, false), do: at
 
@@ -564,11 +574,25 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     deploy
   end
 
-  # The version that is live at the address `deploy` came to switch, if one is.
-  defp ask_live(%{deploy: %{address: %{"hostname" => hostname}} = deploy, environment: environment, now: now}, at_once?) do
-    live = Store.read(fn -> deploy.environment_id |> of_environment() |> Enum.find(&(&1.state == "live" and &1.address["hostname"] == hostname)) end)
-    if live, do: AddressKeeper.ask(live, environment, now, at_once?), else: :ok
+  # Asks the version that is live at the address the deploy came to switch, if one is. While the deploy waits that is
+  # not at each step: `at_once?` is then how the answer is said.
+  defp ask_live(%{deploy: %{id: id}, environment: environment, now: now}, at_once?) do
+    {%{address: address} = deploy, live} =
+      Store.read(fn ->
+        deploy = Store.get(Deploy, id)
+        {deploy, Enum.find(of_environment(environment.id), &(&1.state == "live" and &1.address["hostname"] == deploy.address["hostname"]))}
+      end)
+
+    if live == nil or (at_once? and asked_just_now?(address, now)) do
+      :ok
+    else
+      save_address(deploy, Map.put(address, "asked_at", DateTime.to_iso8601(now)), now)
+      AddressKeeper.ask(live, environment, now, at_once?)
+    end
   end
+
+  defp asked_just_now?(%{"asked_at" => at}, now), do: seconds_since(at, now) < @ask_seconds
+  defp asked_just_now?(_never, _now), do: false
 
   defp in_place({:changed, _changes}), do: :ok
   defp in_place({:undone, sentence, _changes}), do: {:refused, sentence}

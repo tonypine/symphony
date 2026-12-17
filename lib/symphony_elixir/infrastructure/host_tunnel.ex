@@ -288,8 +288,11 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
     reached? = service(found, hostname) == plan["public"]["upstream"]
     here? = address["target"] == target(Store.read(fn -> Store.get(Host, deploy.host_id) end))
 
-    if hostname in nameless and here? and not reached?,
-      do: {:refused, "#{plan["public"]["service"]} of #{plan["adopted"]["project"]} has no name on Symphony's network, where the address would look for it."}
+    if hostname in nameless and here? and not reached? do
+      why = "#{plan["public"]["service"]} of #{plan["adopted"]["project"]} has no name on Symphony's network, where the address would look for it."
+      was = rules_were(hostname, found_service(found, hostname), plan["public"]["upstream"])
+      {:unwritten, {:refused, why}, [%{hostname: hostname, was: was, symphonys?: false}]}
+    end
   end
 
   defp stranded(nil, _nameless, _found), do: nil
