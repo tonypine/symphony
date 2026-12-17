@@ -25,12 +25,12 @@ defmodule SymphonyElixir.Infrastructure.VersionsTest do
 
   defp deploys(world), do: Store.read(fn -> Deploys.of_environment(world.environment_id) end)
 
-  defp list(world, tries \\ 200) do
-    %{list: list} = versions = Versions.list("shop", deploys(world))
+  defp list(world, tries \\ 200, revision \\ nil) do
+    %{list: list} = versions = Versions.list("shop", deploys(world), revision)
 
     if Enum.any?(list, &(&1.images == "unknown")) and tries > 0 do
       Process.sleep(10)
-      list(world, tries - 1)
+      list(world, tries - 1, revision)
     else
       versions
     end
@@ -53,6 +53,21 @@ defmodule SymphonyElixir.Infrastructure.VersionsTest do
     assert %{title: "First version", ran: true, state: nil, action: "roll_back"} = List.last(list(world).list)
     assert %{latest_commit: latest, behind: 0} = Versions.standing("shop", Enum.find(deploys(world), &(&1.state == "live")))
     assert latest == hd(list).commit
+  end
+
+  test "only what runs needs its images: a web app that is off needs none, and one that ran here needs no tag", world do
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    two = manifest() |> String.replace("public: site", "public: [site, admin]") |> String.replace(~r/^    api: \{/m, "    admin: {image: ghcr.io/acme/shop-admin, port: 3002}\n    api: {")
+    merge!(world, "Admin", nil, two)
+    DeployWorld.change(world, &%{&1 | images: Map.put(&1.images, "shop-admin", 404)})
+    revision = DeployWorld.environment(world).current_revision_id |> then(&Store.read(fn -> Store.get(Infrastructure.EnvironmentRevision, &1) end))
+    assert %{images: "published", action: "deploy"} = hd(list(world, 200, revision).list)
+
+    # The tags of what ran are gone: it is rolled back to by its digests.
+    merge!(world, "Newer")
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    DeployWorld.change(world, &%{&1 | images: Map.merge(&1.images, %{"shop-site" => 404, "shop-api" => 404})})
+    assert %{title: "First version", ran: true, images: "published", action: "roll_back"} = List.last(list(world, 200, revision).list)
   end
 
   test "a version between two others that did not run there can't be rolled back to, nor one without images", world do

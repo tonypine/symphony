@@ -137,7 +137,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   @spec environment(Conn.t(), map()) :: Conn.t()
   def environment(conn, %{"id" => id}) do
     with {:ok, %{environment: %{repository_id: repository_id}} = view} <- Infrastructure.environment(id) do
-      {:ok, view |> standing() |> Payload.environment_page(Versions.list(repository_id, view.deploys), EnvironmentServices.manifest(repository_id))}
+      {:ok, view |> standing() |> Payload.environment_page(Versions.list(repository_id, view.deploys, view.revision), EnvironmentServices.manifest(repository_id))}
     end
     |> answer(conn)
   end

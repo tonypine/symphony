@@ -28,16 +28,23 @@ defmodule SymphonyElixir.Infrastructure.Versions do
           action: String.t() | nil
         }
 
-  @doc "The versions of the repository for the environment whose deploys are `deploys`, oldest first, newest version first; with what kept the images from being read."
-  @spec list(String.t(), [map()]) :: %{problem: String.t() | nil, list: [version()]}
-  def list(repository_id, deploys) do
+  @doc """
+  The versions of the repository for the environment whose deploys are `deploys` and whose saved `revision` says which
+  web apps are on, newest first; with what kept the images from being read. A version needs the images of what runs of
+  it, a web app that is off needs none; one that ran here before is deployed again by its digests, and needs no tag.
+  """
+  @spec list(String.t(), [map()], map() | nil) :: %{problem: String.t() | nil, list: [version()]}
+  def list(repository_id, deploys, revision \\ nil) do
     with {:ok, clone} <- RepoClone.path(repository_id),
          base = "origin/" <> Config.base_branch(repository_id),
          [latest | _older] = newest <- RepositoryHistory.commits(clone, ["-n", "#{@shown}", base]) do
       ran = deploys |> Enum.filter(&(&1.state in ["live", "replaced"] and is_binary(&1.commit))) |> Enum.uniq_by(& &1.commit)
       commits = newest ++ older(clone, newest, ran)
       deploy_blocks = deploy_blocks(clone, base, commits)
-      images = PublishedImages.read(for commit <- commits, do: wanted(commit, deploy_blocks[commit["commit"]]))
+      ran_commits = MapSet.new(ran, & &1.commit)
+      asked = for commit <- commits, commit["commit"] not in ran_commits, do: wanted(commit, deploy_blocks[commit["commit"]], revision)
+      images = PublishedImages.read(asked)
+      images = %{images | by_commit: Map.merge(images.by_commit, Map.new(ran_commits, &{&1, "published"}))}
       live = Enum.find(deploys, &(&1.state == "live"))
       at = %{clone: clone, live: live, live_place: place(commits, live), last: List.last(deploys), ran: MapSet.new(ran, & &1.commit), latest: latest["commit"]}
       migrations = migrations(clone, base, commits, deploy_blocks)
@@ -77,8 +84,12 @@ defmodule SymphonyElixir.Infrastructure.Versions do
     end
   end
 
-  defp wanted(%{"commit" => commit, "committed_at" => at}, deploy),
-    do: %{commit: commit, committed_at: at, images: if(deploy, do: deploy.services |> Map.values() |> Enum.map(& &1.image) |> Enum.uniq(), else: [])}
+  defp wanted(%{"commit" => commit, "committed_at" => at}, deploy, revision),
+    do: %{commit: commit, committed_at: at, images: if(deploy, do: deploy |> running(revision) |> Enum.map(& &1.image) |> Enum.uniq(), else: [])}
+
+  # The services of `deploy` that run with `revision`: every one but a web app it has off.
+  defp running(deploy, nil), do: Map.values(deploy.services)
+  defp running(deploy, revision), do: for({name, service} <- deploy.services, name not in (deploy.public -- Map.keys(revision.services || %{})), do: service)
 
   defp migrations(clone, base, commits, blocks) do
     globs = for {_commit, %{migrate: %{files: glob}}} when is_binary(glob) <- blocks, uniq: true, do: glob
