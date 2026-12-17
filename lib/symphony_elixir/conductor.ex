@@ -453,6 +453,7 @@ defmodule SymphonyElixir.Conductor do
   # A Conductor turn started after `last` ended.
   defp conducted_since?(events, %Event{} = last), do: events |> events_after(last) |> Enum.any?(&conductor_started?/1)
 
+  defp events_after(_events, nil), do: []
   defp events_after(events, %Event{} = last), do: Enum.drop_while(events, &(&1.id != last.id))
 
   # Whether the failed run these `events` follow was read: a turn at `after_run_failed` answered, or
@@ -1840,7 +1841,7 @@ defmodule SymphonyElixir.Conductor do
   end
 
   defp record_outcome({:error, reason, _tokens}, plan, issue, run_id, _context) do
-    Logger.warning("Conductor turn wrote nothing #{context(issue, plan)} run_id=#{run_id} junction=#{plan.junction}: #{inspect(reason)}; the next run starts without it")
+    Logger.warning("Conductor turn wrote nothing #{context(issue, plan)} run_id=#{run_id} junction=#{plan.junction}: #{inspect(reason)}")
     # A turn that only waits for its provider is no try of reading the failure.
     if plan.junction != @run_failed or is_nil(waiting(reason)), do: refused(plan, run_id, why_unanswered(reason))
     {exit_text(reason), :ok, nil}
