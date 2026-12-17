@@ -33,13 +33,17 @@ struct ReposContent: View {
             ),
             actions: Self.actions(repos),
             infrastructure: RepoInfrastructureContent(
-                repository: repos.selection ?? "", section: infrastructure.section, readError: infrastructure.readError,
-                flow: infrastructure.flow, saving: infrastructure.saving, saveError: infrastructure.saveError, dataLoss: infrastructure.dataLoss,
-                deploySheet: infrastructure.deploySheet
+                repository: repository ?? "", section: infrastructure.section, readError: infrastructure.readError,
+                pickedID: infrastructure.environment?.id, detail: infrastructure.detail, detailError: infrastructure.detailError,
+                form: infrastructure.form, deploySheet: infrastructure.deploySheet, removalSheet: infrastructure.removalSheet,
+                retrying: infrastructure.retrying, retryProblems: infrastructure.retryProblems
             ),
             infrastructureActions: Self.infrastructureActions(infrastructure, repos: repos, openSettings: host.openInfrastructureSettings)
         )
-        // The Infrastructure section reads each time it shows (SY-9), and on Symphony's notices while it does.
+        .task(id: repository) { await infrastructure.show(repository: repository) }
+        .onChange(of: place, initial: true) { model.repoInfrastructurePlace = place }
+        .onDisappear { model.repoInfrastructurePlace = nil }
+        // The Infrastructure section reads each time it shows, and on Symphony's notices while it does.
         .task(id: repos.section) {
             if repos.section == .infrastructure { await infrastructure.appeared() } else { infrastructure.disappeared() }
         }
@@ -47,6 +51,14 @@ struct ReposContent: View {
         .onAppear { host.enter() }
         .onDisappear { host.leave() }
         .modifier(ReposSheets(model: repos))
+    }
+
+    /// The repository shown: the one picked, else the first.
+    private var repository: String? { repos.selected?.key ?? repos.window.repos.first?.key }
+
+    private var place: RepoInfrastructurePlace? {
+        guard repos.section == .infrastructure, let repository else { return nil }
+        return RepoInfrastructurePlace(repository: repository, formTitle: infrastructure.form?.title)
     }
 
     /// What the page's controls do: the old window's actions, through its model.
@@ -72,27 +84,34 @@ struct ReposContent: View {
     static func infrastructureActions(
         _ infrastructure: RepoInfrastructureModel, repos: ReposViewModel, openSettings: @escaping () -> Void
     ) -> RepoInfrastructureActions {
-        var actions = RepoInfrastructureActions(
-            add: { [weak infrastructure, weak repos] in
-                guard let key = repos?.selected?.key ?? repos?.window.repos.first?.key else { return }
-                infrastructure?.add(key)
-            },
-            edit: { [weak infrastructure] in infrastructure?.edit($0) },
-            cancel: { [weak infrastructure] in infrastructure?.cancel() },
-            back: { [weak infrastructure] in infrastructure?.back() },
-            next: { [weak infrastructure] in infrastructure?.next() },
-            chooseAccount: { [weak infrastructure] in infrastructure?.choose(account: $0) },
-            chooseHost: { [weak infrastructure] in infrastructure?.choose(host: $0) },
-            chooseNewHost: { [weak infrastructure] region, size in infrastructure?.chooseNewHost(region: region, size: size) },
-            update: { [weak infrastructure] change in infrastructure?.update(change) },
-            save: { [weak infrastructure] in Task { await infrastructure?.save() } },
-            confirmDataLoss: { [weak infrastructure] in Task { await infrastructure?.confirmDataLoss() } },
-            dismissDataLoss: { [weak infrastructure] in infrastructure?.dismissDataLoss() },
-            openSettings: openSettings
-        )
-        actions.openDeploy = { [weak infrastructure] id in Task { await infrastructure?.openDeploy(id) } }
-        actions.confirmDeploy = { [weak infrastructure] in Task { await infrastructure?.confirmDeploy() } }
+        let run = { [weak infrastructure] (work: @escaping @MainActor (RepoInfrastructureModel) async -> Void) in
+            guard let infrastructure else { return }
+            Task { await work(infrastructure) }
+        }
+        var actions = RepoInfrastructureActions()
+        actions.selectSection = { [weak repos] in repos?.section = $0 }
+        actions.pick = { id in run { await $0.pick(id) } }
+        actions.openNewForm = { [weak repos] in
+            guard let key = repos?.selected?.key ?? repos?.window.repos.first?.key else { return }
+            run { await $0.openNewForm(in: key) }
+        }
+        actions.openEditForm = { id in run { await $0.openEditForm(id) } }
+        actions.closeForm = { [weak infrastructure] in infrastructure?.closeForm() }
+        actions.changeForm = { [weak infrastructure] change in infrastructure?.changeForm(change) }
+        actions.askAgain = { run { await $0.askAgain() } }
+        actions.saveForm = { run { await $0.saveForm() } }
+        actions.openDeploy = { id, commit in run { await $0.openDeploy(id, commit: commit) } }
+        actions.chooseVersion = { commit in run { await $0.chooseVersion(commit) } }
+        actions.chooseUndo = { undo in run { await $0.chooseUndo(undo) } }
+        actions.confirmDeploy = { run { await $0.confirmDeploy() } }
+        actions.checkDeployAgain = { run { await $0.plan() } }
         actions.dismissDeploy = { [weak infrastructure] in infrastructure?.dismissDeploy() }
+        actions.retryDeploy = { id in run { await $0.retryDeploy(id) } }
+        actions.openRemoval = { id in run { await $0.openRemoval(id) } }
+        actions.typeRemovalName = { [weak infrastructure] in infrastructure?.typeRemovalName($0) }
+        actions.confirmRemoval = { run { await $0.confirmRemoval() } }
+        actions.dismissRemoval = { [weak infrastructure] in infrastructure?.dismissRemoval() }
+        actions.openSettings = openSettings
         actions.openURL = { URLOpener.open($0) }
         return actions
     }

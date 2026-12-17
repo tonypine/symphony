@@ -468,11 +468,17 @@ public enum InfrastructureControl: Equatable {
     /// Gives a machine's host VM new settings: kept at once, applied once the VM holds no run (`PUT`).
     case changeVMSettings(hostID: String, settings: InfrastructureVMSettings)
     /// Saves an environment's next revision (the Repos page's Infrastructure section, SY-9).
-    case saveEnvironment(InfrastructureEnvironmentSave)
+    case saveEnvironment(EnvironmentDraft)
+    /// What a new environment of a repository starts with, or the one `environmentID` names.
+    case setUpEnvironment(repositoryID: String, environmentID: String?)
+    /// Whether a draft can be saved, and what it leaves on each host; nothing is written.
+    case checkEnvironment(EnvironmentDraft)
+    /// Takes an environment away with its data; `name` is what the person typed.
+    case removeEnvironment(environmentID: String, name: String, by: String)
     /// Reads what a deploy of the environment's newest commit would change (`GET`): nothing changes.
-    case planDeploy(environmentID: String)
+    case planDeploy(environmentID: String, commit: String?, undoMigrations: Bool)
     /// Deploys `plan`'s commit to the environment, as `by` pressed it; refused when what the plan was read with changed.
-    case deploy(environmentID: String, plan: InfrastructureDeployPlan, by: String)
+    case deploy(environmentID: String, order: DeployOrder, by: String)
     /// Has the machine restart its host VM, a Director move the host's ledger records.
     case restartHost(hostID: String)
     /// Has the machine recreate its host VM from its image. `confirmed` is the digest of what the person was shown it
@@ -503,7 +509,10 @@ public enum InfrastructureControl: Equatable {
         case .mintPairingCode: Self.prefix + "pairing_codes"
         case let .changeVMSettings(id, _): Self.prefix + "hosts/\(id)/vm_settings"
         case .saveEnvironment: Self.prefix + "environments"
-        case let .planDeploy(id): Self.prefix + "environments/\(id)/plan"
+        case .setUpEnvironment: Self.prefix + "environments/setup"
+        case .checkEnvironment: Self.prefix + "environments/check"
+        case let .removeEnvironment(id, _, _): Self.prefix + "environments/\(id)/remove"
+        case let .planDeploy(id, _, _): Self.prefix + "environments/\(id)/plan"
         case let .deploy(id, _, _): Self.prefix + "environments/\(id)/deploy"
         case let .restartHost(id): Self.prefix + "hosts/\(id)/restart"
         case let .recreateHost(id, _): Self.prefix + "hosts/\(id)/recreate"
@@ -530,15 +539,18 @@ public enum InfrastructureControl: Equatable {
             return ["owner_id": ownerID]
         case let .changeVMSettings(_, settings):
             return ["cpu_cores": settings.cpuCores, "memory_gb": settings.memoryGB, "disk_gb": settings.diskGB]
-        case let .saveEnvironment(save):
-            return save.draft.body(savedBy: save.savedBy)
+        case let .saveEnvironment(draft), let .checkEnvironment(draft):
+            return draft.body
+        case let .removeEnvironment(_, name, by):
+            return ["name": name, "by": by]
         case let .recreateHost(_, confirmed):
             return ["confirmed": confirmed]
-        case let .deploy(_, plan, by):
-            var body: [String: Any] = ["commit": plan.commit, "by": by, "live_id": plan.live?.id ?? NSNull()]
-            body["revision_id"] = plan.revisionID
+        case let .deploy(_, order, by):
+            var body: [String: Any] = ["commit": order.commit, "by": by, "live_id": order.liveID ?? NSNull()]
+            body["revision_id"] = order.revisionID
+            if order.undoMigrations { body["undo_migrations"] = true }
             return body
-        case .restartHost, .planDeploy, .startClaudeLogin, .disconnectClaude, .networkChanged:
+        case .restartHost, .planDeploy, .setUpEnvironment, .startClaudeLogin, .disconnectClaude, .networkChanged:
             return [:]
         case let .setImagePullCredential(username, token):
             return ["username": username, "token": token]
@@ -552,11 +564,22 @@ public enum InfrastructureControl: Equatable {
         }
     }
 
+    /// What a `GET` asks with, in its address.
+    public var query: [URLQueryItem] {
+        switch self {
+        case let .setUpEnvironment(repositoryID, environmentID):
+            [URLQueryItem(name: "repository_id", value: repositoryID)] + (environmentID.map { [URLQueryItem(name: "environment_id", value: $0)] } ?? [])
+        case let .planDeploy(_, commit, undoMigrations):
+            (commit.map { [URLQueryItem(name: "commit", value: $0)] } ?? []) + (undoMigrations ? [URLQueryItem(name: "undo_migrations", value: "true")] : [])
+        default: []
+        }
+    }
+
     /// The request's method: a settings change replaces them, a plan reads, every other one is a `POST`.
     public var method: String {
         switch self {
         case .changeVMSettings: "PUT"
-        case .planDeploy: "GET"
+        case .planDeploy, .setUpEnvironment: "GET"
         default: "POST"
         }
     }
@@ -584,6 +607,9 @@ public enum InfrastructureControl: Equatable {
         case .mintPairingCode: "Couldn't make a pairing code"
         case .changeVMSettings: "Couldn't change the host VM's settings"
         case .saveEnvironment: "Couldn't save the environment"
+        case .setUpEnvironment: "Couldn't read what an environment needs"
+        case .checkEnvironment: "Couldn't check the environment"
+        case .removeEnvironment: "Couldn't remove the environment"
         case .planDeploy: "Couldn't plan the deploy"
         case .deploy: "Couldn't deploy"
         case .restartHost: "Couldn't restart the host"
@@ -720,8 +746,9 @@ public struct InfrastructureAPI {
     private func exchange(_ control: InfrastructureControl) async -> (answer: InfrastructureAnswer, status: Int?, body: Data?) {
         guard let endpoint = endpoint() else { return (.failed("\(control.failurePrefix): Symphony isn't answering"), nil, nil) }
         guard let token = endpoint.token else { return (.failed("\(control.failurePrefix): no control token"), nil, nil) }
+        let address = endpoint.base.appendingPathComponent(control.path)
         var request = URLRequest(
-            url: endpoint.base.appendingPathComponent(control.path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: control.timeout
+            url: control.query.isEmpty ? address : address.appending(queryItems: control.query), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: control.timeout
         )
         request.httpMethod = control.method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")

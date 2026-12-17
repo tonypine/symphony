@@ -1,86 +1,78 @@
 import SwiftUI
 import SymphonyBarCore
 
-// The Repos page's Infrastructure section (SY-9), as the prototype draws it (`docs/design/prototypes/repos-infrastructure`,
-// Page = Repos, Section = Infrastructure): with no environment, the empty block and Add an Environment; then the three
-// steps (the pool's accounts as List cards, the account's hosts or a new one with its region and size, the environment
-// with its service tiles, its domain, its rollout and what it costs), each replacing the last; with environments, the
-// head's Situation line, what an apply left (its steps, or its failure's cause), the environments one a line, and where
-// production runs with its services' health. Built from the shared List card, Settings group, row and line, Button,
-// Switch, Pop-up, Text field and Status dot. `RepoInfrastructure` (SymphonyBarCore) says what each holds.
+// The Repos page's Infrastructure section: the repository's environments in a table, and under it, of the one picked,
+// what needs attention, a deploy or a removal under way, its versions, and what its services use. Add an Environment…
+// and Edit… open the page that makes or edits one (`EnvironmentFormView`); the deploy and the removal are sheets
+// (`InfrastructureSheets`). `RepoInfrastructure` (SymphonyBarCore) says what each row holds.
 
 /// What the section asks of whoever holds it.
 public struct RepoInfrastructureActions {
-    public var add: () -> Void
-    public var edit: (InfrastructureEnvironment) -> Void
-    public var cancel: () -> Void
-    public var back: () -> Void
-    public var next: () -> Void
-    public var chooseAccount: (String) -> Void
-    public var chooseHost: (String) -> Void
-    public var chooseNewHost: (_ region: String?, _ size: String?) -> Void
-    public var update: ((inout InfrastructureDraft) -> Void) -> Void
-    public var save: () -> Void
-    public var confirmDataLoss: () -> Void
-    public var dismissDataLoss: () -> Void
-    /// Settings › Infrastructure, where accounts and machines are added.
-    public var openSettings: () -> Void
-    /// Deploy… and Try Again… on an environment, by its id: the plan's sheet.
-    public var openDeploy: (String) -> Void = { _ in }
+    /// Another section of the repository.
+    public var selectSection: (RepoSection) -> Void = { _ in }
+    public var pick: (_ environmentID: String) -> Void = { _ in }
+    public var openNewForm: () -> Void = {}
+    public var openEditForm: (_ environmentID: String) -> Void = { _ in }
+    public var closeForm: () -> Void = {}
+    public var changeForm: ((inout EnvironmentForm) -> Void) -> Void = { _ in }
+    /// Asks Symphony again what it did not answer.
+    public var askAgain: () -> Void = {}
+    public var saveForm: () -> Void = {}
+    /// Deploy…, Roll Back… and Deploy Latest…: the sheet on a version.
+    public var openDeploy: (_ environmentID: String, _ commit: String) -> Void = { _, _ in }
+    public var chooseVersion: (_ commit: String) -> Void = { _ in }
+    public var chooseUndo: (Bool) -> Void = { _ in }
     public var confirmDeploy: () -> Void = {}
+    public var checkDeployAgain: () -> Void = {}
     public var dismissDeploy: () -> Void = {}
-    /// The live version's address, in the browser.
+    public var retryDeploy: (_ environmentID: String) -> Void = { _ in }
+    public var openRemoval: (_ environmentID: String) -> Void = { _ in }
+    public var typeRemovalName: (String) -> Void = { _ in }
+    public var confirmRemoval: () -> Void = {}
+    public var dismissRemoval: () -> Void = {}
+    /// Settings › Infrastructure, where hosts and accounts are added.
+    public var openSettings: () -> Void = {}
+    /// An environment's address, in the browser.
     public var openURL: (URL) -> Void = { _ in }
 
-    public init(
-        add: @escaping () -> Void = {}, edit: @escaping (InfrastructureEnvironment) -> Void = { _ in }, cancel: @escaping () -> Void = {},
-        back: @escaping () -> Void = {}, next: @escaping () -> Void = {}, chooseAccount: @escaping (String) -> Void = { _ in },
-        chooseHost: @escaping (String) -> Void = { _ in }, chooseNewHost: @escaping (String?, String?) -> Void = { _, _ in },
-        update: @escaping ((inout InfrastructureDraft) -> Void) -> Void = { _ in }, save: @escaping () -> Void = {},
-        confirmDataLoss: @escaping () -> Void = {}, dismissDataLoss: @escaping () -> Void = {}, openSettings: @escaping () -> Void = {}
-    ) {
-        self.add = add
-        self.edit = edit
-        self.cancel = cancel
-        self.back = back
-        self.next = next
-        self.chooseAccount = chooseAccount
-        self.chooseHost = chooseHost
-        self.chooseNewHost = chooseNewHost
-        self.update = update
-        self.save = save
-        self.confirmDataLoss = confirmDataLoss
-        self.dismissDataLoss = dismissDataLoss
-        self.openSettings = openSettings
-    }
+    public init() {}
 
     /// Actions that do nothing, for a still picture.
     public static var none: RepoInfrastructureActions { RepoInfrastructureActions() }
 }
 
-/// What the section draws for one repository: the last read, the walk under way, and the last Save's state.
+/// What the section draws for one repository.
 public struct RepoInfrastructureContent: Equatable {
     public var repository: String
     public var section: RepoInfrastructure?
     public var readError: InfrastructureReadError?
-    public var flow: InfrastructureFlow?
-    public var saving: Bool
-    public var saveError: String?
-    public var dataLoss: InfrastructureDataLoss?
+    /// The environment picked; the first when nil.
+    public var pickedID: String?
+    public var detail: EnvironmentDetail?
+    public var detailError: InfrastructureReadError?
+    public var form: EnvironmentForm?
     public var deploySheet: InfrastructureDeploySheet?
+    public var removalSheet: EnvironmentRemovalSheet?
+    public var retrying: String?
+    public var retryProblems: [String: [InfrastructureProblem]]
 
     public init(
-        repository: String, section: RepoInfrastructure?, readError: InfrastructureReadError? = nil, flow: InfrastructureFlow? = nil,
-        saving: Bool = false, saveError: String? = nil, dataLoss: InfrastructureDataLoss? = nil, deploySheet: InfrastructureDeploySheet? = nil
+        repository: String, section: RepoInfrastructure?, readError: InfrastructureReadError? = nil, pickedID: String? = nil,
+        detail: EnvironmentDetail? = nil, detailError: InfrastructureReadError? = nil, form: EnvironmentForm? = nil,
+        deploySheet: InfrastructureDeploySheet? = nil, removalSheet: EnvironmentRemovalSheet? = nil, retrying: String? = nil,
+        retryProblems: [String: [InfrastructureProblem]] = [:]
     ) {
         self.repository = repository
         self.section = section
         self.readError = readError
-        self.flow = flow
-        self.saving = saving
-        self.saveError = saveError
-        self.dataLoss = dataLoss
+        self.pickedID = pickedID
+        self.detail = detail
+        self.detailError = detailError
+        self.form = form
         self.deploySheet = deploySheet
+        self.removalSheet = removalSheet
+        self.retrying = retrying
+        self.retryProblems = retryProblems
     }
 
     /// The same content, for the repository `key`.
@@ -89,65 +81,120 @@ public struct RepoInfrastructureContent: Equatable {
         content.repository = key
         return content
     }
+
+    var environment: InfrastructureEnvironment? {
+        let own = section?.environments(of: repository) ?? []
+        return own.first { $0.id == pickedID } ?? own.first
+    }
 }
 
-/// The section: the walk while one is under way, else the environments, else the empty block.
+/// What a still picture shows as if the pointer were there, or a menu open.
+public struct RepoInfrastructureStill: Equatable {
+    public enum OpenMenu: Equatable {
+        case environment(String), memoryLimit(String), domain(String), version
+    }
+
+    public var openMenu: OpenMenu?
+    /// The service whose switch says why it is off; the sheet's undo switch when empty.
+    public var reasonTip: String?
+    public var hoveredService: String?
+    public var hoveredHost: String?
+    /// A button under the pointer, by its title.
+    public var hoveredButton: String?
+
+    public init(
+        openMenu: OpenMenu? = nil, reasonTip: String? = nil, hoveredService: String? = nil, hoveredHost: String? = nil, hoveredButton: String? = nil
+    ) {
+        self.openMenu = openMenu
+        self.reasonTip = reasonTip
+        self.hoveredService = hoveredService
+        self.hoveredHost = hoveredHost
+        self.hoveredButton = hoveredButton
+    }
+}
+
+extension EnvironmentValues {
+    @Entry public var repoInfrastructureStill = RepoInfrastructureStill()
+}
+
+// MARK: - The page
+
+/// The section across the page: the repository's name over the section menu and the environments, or the page that makes
+/// or edits one.
 public struct RepoInfrastructureView: View {
     let content: RepoInfrastructureContent
     let actions: RepoInfrastructureActions
+    /// Snapshots draw it unscrolled, at its whole height: a picture renderer draws a scroll view empty.
+    let scrolls: Bool
 
-    public init(content: RepoInfrastructureContent, actions: RepoInfrastructureActions) {
+    public init(content: RepoInfrastructureContent, actions: RepoInfrastructureActions, scrolls: Bool = true) {
         self.content = content
         self.actions = actions
+        self.scrolls = scrolls
     }
 
     public var body: some View {
+        let tokens = DesignTokens.RepoInfrastructure.self
         Group {
-            if let section = content.section {
-                if let flow = content.flow, flow.repository == content.repository {
-                    InfrastructureWalkView(section: section, flow: flow, content: content, actions: actions)
-                } else if section.environments(of: content.repository).isEmpty {
-                    InfrastructureNoneView(add: actions.add)
-                } else {
-                    InfrastructureEnvironmentsView(section: section, repository: content.repository, actions: actions)
-                }
-            } else if let error = content.readError {
-                SettingsGroup {
-                    SettingsLine {
-                        Text(Self.title(error))
-                            .textStyle(.body)
-                            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+            if let form = content.form {
+                EnvironmentFormView(form: form, actions: actions, scrolls: scrolls)
+            } else {
+                VStack(alignment: .leading, spacing: tokens.pageGap) {
+                    InfrastructurePageHead(title: content.repository) {
+                        InfrastructureButton(RepoInfrastructure.addTitle, glyph: "plus", action: actions.openNewForm)
+                            .qaPart("add-environment")
+                    }
+                    HStack(alignment: .top, spacing: tokens.columnGap) {
+                        SectionList(ReposPageView.sectionEntries, current: .infrastructure, select: actions.selectSection)
+                            .padding(.top, -DesignTokens.SectionList.inset)
+                            .frame(width: tokens.menuWidth, alignment: .topLeading)
+                        InfrastructureColumn(scrolls: scrolls) { blocks }
                     }
                 }
             }
         }
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(maxWidth: tokens.pageMaxWidth, maxHeight: scrolls ? .infinity : nil, alignment: .topLeading)
+        .frame(maxWidth: .infinity)
+        .floatingLayer()
         .qaSection(QAElementNames.repoInfrastructure)
-        .sheet(item: Binding(get: { content.dataLoss }, set: { if $0 == nil { actions.dismissDataLoss() } })) { loss in
-            InfrastructureDataLossSheet(loss: loss, confirm: actions.confirmDataLoss, cancel: actions.dismissDataLoss)
+        .sheet(item: Binding(get: { content.deploySheet }, set: { if $0 == nil { actions.dismissDeploy() } })) { sheet in
+            InfrastructureDeploySheetView(sheet: sheet, section: content.section, actions: actions, fix: { fix($0, of: sheet.environmentID) })
+                .floatingLayer()
                 .pointerButtons()
         }
-        .sheet(item: Binding(get: { content.deploySheet }, set: { if $0 == nil { actions.dismissDeploy() } })) { sheet in
-            InfrastructureDeploySheetView(
-                sheet: sheet, confirm: actions.confirmDeploy, cancel: actions.dismissDeploy, fix: { fix($0, of: sheet.environmentID) },
-                checkAgain: { actions.openDeploy(sheet.environmentID) }
-            )
+        .sheet(item: Binding(get: { content.removalSheet }, set: { if $0 == nil { actions.dismissRemoval() } })) { sheet in
+            EnvironmentRemovalSheetView(sheet: sheet, actions: actions)
                 .pointerButtons()
         }
     }
 
-    /// Leaves the sheet for where a problem of the deploy is put right.
+    @ViewBuilder private var blocks: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.RepoInfrastructure.pageGap) {
+            if let section = content.section {
+                let rows = section.rows(content.repository)
+                if rows.isEmpty {
+                    InfrastructureCard { InfrastructureQuietRow(text: RepoInfrastructure.noEnvironmentTitle) }
+                } else if let environment = content.environment {
+                    EnvironmentsBlock(rows: rows, pickedID: environment.id, actions: actions)
+                    EnvironmentBlocks(section: section, environment: environment, content: content, actions: actions, fix: { fix($0, of: environment.id) })
+                }
+            } else if let error = content.readError {
+                InfrastructureCard { InfrastructureProblemRow(message: Self.sentence(error)) }
+            }
+        }
+    }
+
+    /// Leaves for where a problem of a deploy is put right.
     private func fix(_ fix: InfrastructureProblem.Fix, of environmentID: String) {
         actions.dismissDeploy()
         switch fix {
         case .settings: actions.openSettings()
-        case .environment:
-            if let environment = content.section?.environments.environments.first(where: { $0.id == environmentID }) { actions.edit(environment) }
+        case .environment: actions.openEditForm(environmentID)
         }
     }
 
-    /// Why the section can't be drawn.
-    static func title(_ error: InfrastructureReadError) -> String {
+    /// Why something can't be drawn.
+    static func sentence(_ error: InfrastructureReadError) -> String {
         switch error {
         case .unsupported: EndpointPlaceholder.updateSymphony
         case .unreachable: "Symphony isn't answering."
@@ -156,1170 +203,708 @@ public struct RepoInfrastructureView: View {
     }
 }
 
-// MARK: - No environment
-
-/// The empty block: the cloud, "No environment", what Add an Environment starts.
-struct InfrastructureNoneView: View {
-    let add: () -> Void
+/// The page's title, with its buttons at the right.
+struct InfrastructurePageHead<Buttons: View>: View {
+    let title: String
+    @ViewBuilder let buttons: Buttons
 
     var body: some View {
-        VStack(spacing: DesignTokens.Space.s3) {
-            Image(systemName: "cloud")
+        HStack(spacing: DesignTokens.Space.s4) {
+            Text(title)
                 .textStyle(.title)
-                .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                .accessibilityHidden(true)
-            Text(RepoInfrastructure.noEnvironmentTitle)
-                .textStyle(.sentence)
                 .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
-            Text(RepoInfrastructure.noEnvironmentLine)
-                .textStyle(.body)
-                .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: DesignTokens.Measure.reading)
-                .fixedSize(horizontal: false, vertical: true)
-            Button(RepoInfrastructure.addEnvironmentTitle, action: add)
-                .directorButton(.primary, glyph: "plus")
-                .fixedSize()
-                .qaPart("add-environment")
-        }
-        .padding(DesignTokens.RepoInfrastructure.emptyPadding)
-        .frame(maxWidth: .infinity)
-        .background(
-            RoundedRectangle(cornerRadius: DesignTokens.RepoInfrastructure.tileRadius, style: .continuous)
-                .strokeBorder(
-                    DesignTokens.Surface.separator.color,
-                    style: StrokeStyle(lineWidth: DesignTokens.RepoInfrastructure.edge, dash: DesignTokens.RepoInfrastructure.dash)
-                )
-        )
-    }
-}
-
-// MARK: - The walk
-
-/// The three steps, each replacing the last, under the stepper.
-struct InfrastructureWalkView: View {
-    let section: RepoInfrastructure
-    let flow: InfrastructureFlow
-    let content: RepoInfrastructureContent
-    let actions: RepoInfrastructureActions
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupsGap) {
-            if !flow.draft.editing {
-                InfrastructureStepper(current: flow.step)
-            }
-            switch flow.step {
-            case .provider: provider
-            case .host: host
-            case .environment: environment
-            }
-        }
-    }
-
-    /// The accounts' and the hosts' cards (`.pgrid`, `.hgrid`): as many columns as fit cards 290 pt wide.
-    private var cardGrid: InfrastructureCardGrid { InfrastructureCardGrid(minWidth: DesignTokens.RepoInfrastructure.cardMinWidth) }
-
-    // MARK: Provider
-
-    private var provider: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupsGap) {
-            VStack(alignment: .leading, spacing: ZoneTitle.gap) {
-                ZoneTitle(RepoInfrastructure.hostsTitle)
-                cardGrid {
-                    ForEach(section.accountCards) { card in
-                        ListCard(
-                            ListCardContent(title: card.title, fact: card.from, status: card.status, statusLine: card.line, live: card.live),
-                            selected: card.id == flow.draft.accountID,
-                            wraps: true,
-                            action: { actions.chooseAccount(card.id) }
-                        )
-                        .help(card.disabledReason == nil ? "\(card.hosts) · \(card.driver)" : "")
-                        .disabledReason(card.disabledReason)
-                        .qaName(QAElementNames.infrastructureAccount(card.id), selected: card.id == flow.draft.accountID)
-                    }
-                    ListCard(
-                        ListCardContent(
-                            title: RepoInfrastructure.addProviderTitle, status: .idle, statusLine: RepoInfrastructure.settingsPath
-                        ),
-                        wraps: true,
-                        action: actions.openSettings
-                    )
-                    .qaName(QAElementNames.infrastructureAccount("add"))
-                }
-            }
-            foot(back: nil) {
-                Button(RepoInfrastructure.chooseHostTitle, action: actions.next)
-                    .directorButton(.primary, disabledReason: section.chooseHostReason(flow.draft.accountID))
-                    .fixedSize()
-                    .qaPart("next")
-            }
-        }
-    }
-
-    // MARK: Host
-
-    private var host: some View {
-        let accountID = flow.draft.accountID ?? ""
-        let account = section.account(accountID)?.account.name ?? ""
-        let newHost = section.newHost(accountID)
-        let isNew: Bool = if case .new? = flow.draft.host { true } else { false }
-        return VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupsGap) {
-            VStack(alignment: .leading, spacing: ZoneTitle.gap) {
-                ZoneTitle("Hosts on \(account)")
-                cardGrid {
-                    ForEach(section.hostCards(accountID)) { card in
-                        ListCard(
-                            ListCardContent(
-                                title: card.name, fact: card.price, status: card.reporting ? .done : .idle, statusLine: card.line, live: card.reporting
-                            ),
-                            selected: flow.draft.existingHostID == card.id,
-                            wraps: true,
-                            action: { actions.chooseHost(card.id) }
-                        )
-                        .help(card.heartbeat)
-                        .qaName(QAElementNames.infrastructureHost(card.id), selected: flow.draft.existingHostID == card.id)
-                    }
-                    if let newHost {
-                        ListCard(
-                            ListCardContent(title: newHost.title, fact: newPrice(newHost), status: .idle, statusLine: newHost.line),
-                            selected: isNew,
-                            wraps: true,
-                            action: { actions.chooseNewHost(nil, nil) }
-                        )
-                        .qaName(QAElementNames.infrastructureHost("new"), selected: isNew)
-                    } else {
-                        ListCard(
-                            ListCardContent(
-                                title: RepoInfrastructure.addMachineTitle, status: .idle, statusLine: RepoInfrastructure.ownedSettingsPath
-                            ),
-                            wraps: true,
-                            action: actions.openSettings
-                        )
-                        .qaName(QAElementNames.infrastructureHost("add-machine"))
-                    }
-                }
-            }
-            if let newHost, case let .new(region, size)? = flow.draft.host {
-                SettingsGroup(newHost.title) {
-                    if !newHost.regions.isEmpty {
-                        SettingsRow("Region") {
-                            PopUp(
-                                nil, selection: Binding(get: { region ?? newHost.defaultRegion ?? "" }, set: { actions.chooseNewHost($0, size) }),
-                                choices: newHost.regions.map { PopUpChoice($0, $0) }, size: .small, accessibilityLabel: "Region"
-                            )
-                            .fixedSize()
-                        }
-                    }
-                    if !newHost.sizes.isEmpty {
-                        SettingsRow("Size", help: newHost.sizes.first { $0.id == size }.flatMap(\.spec)) {
-                            PopUp(
-                                nil, selection: Binding(get: { size ?? "" }, set: { actions.chooseNewHost(region, $0) }),
-                                choices: newHost.sizes.map { PopUpChoice($0.id, [$0.id, $0.price].compactMap { $0 }.joined(separator: " · ")) },
-                                size: .small, accessibilityLabel: "Size"
-                            )
-                            .fixedSize()
-                        }
-                    }
-                    SettingsLine {
-                        Text(newHost.line)
-                            .textStyle(.secondary)
-                            .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-            foot(back: RepoInfrastructure.backTitle) {
-                Button(RepoInfrastructure.describeTitle, action: actions.next)
-                    .directorButton(.primary, disabledReason: section.describeReason(flow.draft))
-                    .fixedSize()
-                    .qaPart("next")
-            }
-        }
-    }
-
-    /// The new host's price: the size picked, else the cheapest.
-    private func newPrice(_ newHost: RepoInfrastructure.NewHost) -> String? {
-        if case let .new(_, size?)? = flow.draft.host { return newHost.sizes.first { $0.id == size }?.price }
-        return newHost.sizes.compactMap(\.price).first.map { "from \($0)" }
-    }
-
-    // MARK: Environment
-
-    private var environment: some View {
-        let draft = flow.draft
-        return VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupsGap) {
-            SettingsGroup("Environment") {
-                SettingsRow("Name") {
-                    if draft.editing {
-                        Text(draft.name)
-                            .textStyle(.body)
-                            .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                    } else {
-                        PopUp(
-                            nil, selection: binding(\.name), choices: section.names(for: flow.repository).map { PopUpChoice($0, $0) }, size: .small,
-                            accessibilityLabel: "Name"
-                        )
-                        .fixedSize()
-                    }
-                }
-            }
-            VStack(alignment: .leading, spacing: ZoneTitle.gap) {
-                ZoneTitle(RepoInfrastructure.servicesTitle)
-                InfrastructureCardGrid(minWidth: DesignTokens.RepoInfrastructure.tileMinWidth) {
-                    ForEach(InfrastructureCatalogue.allCases) { service in
-                        InfrastructureServiceTile(service: service, draft: draft.services[service] ?? .init(on: false)) { change in
-                            actions.update { draft in
-                                var tile = draft.services[service] ?? .init(on: false)
-                                change(&tile)
-                                draft.services[service] = tile
-                            }
-                        }
-                    }
-                }
-            }
-            domain(draft)
-            SettingsGroup("Rollout") {
-                SettingsRow("Health path") {
-                    DirectorTextField(nil, text: binding(\.healthPath), size: .small, mono: true)
-                        .frame(width: DesignTokens.RepoInfrastructure.fieldWidth)
-                }
-                SettingsRow("Drain", help: RepoInfrastructure.drainLine) {
-                    HStack(spacing: DesignTokens.Space.s2) {
-                        DirectorTextField(nil, text: binding(\.drainSeconds), size: .small, mono: true)
-                            .frame(width: DesignTokens.RepoInfrastructure.shortFieldWidth)
-                        Text("s")
-                            .textStyle(.body)
-                            .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                    }
-                }
-            }
-            if let cost = section.cost(draft) {
-                SettingsGroup {
-                    SettingsLine { InfrastructureCostLine(cost: cost) }
-                }
-                .qaName(QAElementNames.infrastructureCost)
-            }
-            foot(back: RepoInfrastructure.backTitle) {
-                Button(RepoInfrastructure.saveTitle, action: actions.save)
-                    .directorButton(.primary, disabledReason: content.saving ? "Saving…" : section.saveReason(draft))
-                    .fixedSize()
-                    .qaPart("save")
-            }
-            if let error = content.saveError {
-                FieldFootnote(footnote: .error(error))
-                    .textSelection(.enabled)
-                    .qaPart("save-error")
-            }
-        }
-    }
-
-    private func domain(_ draft: InfrastructureDraft) -> some View {
-        SettingsGroup("Domain") {
-            SettingsRow("Domain") {
-                DirectorTextField(
-                    nil, text: binding(\.domainName), placeholder: section.domainAccount(draft.domainAccountID)?.zones.first ?? "", size: .small
-                )
-                .frame(width: DesignTokens.RepoInfrastructure.domainWidth)
-            }
-            if !section.domainAccounts.isEmpty {
-                SettingsRow("Domain provider") {
-                    InfrastructureDomainProvider(
-                        check: section.domainCheck(draft.domainAccountID),
-                        selection: Binding(get: { draft.domainAccountID ?? "" }, set: { id in actions.update { $0.domainAccountID = id } }),
-                        choices: section.domainAccounts.map { PopUpChoice($0.id, $0.name) }
-                    )
-                }
-            }
-            SettingsRow("Proxied", help: draft.proxied ? RepoInfrastructure.proxiedOn : RepoInfrastructure.proxiedOff) {
-                DirectorSwitch(isOn: Binding(get: { draft.proxied }, set: { on in actions.update { $0.proxied = on } }))
-            }
-        }
-    }
-
-    private func binding(_ path: WritableKeyPath<InfrastructureDraft, String>) -> Binding<String> {
-        Binding(get: { flow.draft[keyPath: path] }, set: { value in actions.update { $0[keyPath: path] = value } })
-    }
-
-    /// Back (Cancel on the first step and on an edit), then the step's own button at the end.
-    private func foot<Next: View>(back: String?, @ViewBuilder next: () -> Next) -> some View {
-        HStack(spacing: DesignTokens.Space.s3) {
-            if let back, !flow.draft.editing {
-                Button(back, action: actions.back)
-                    .directorButton(.quiet)
-                    .fixedSize()
-                    .qaPart("back")
-            } else {
-                Button(RepoInfrastructure.cancelTitle, action: actions.cancel)
-                    .directorButton(.quiet)
-                    .fixedSize()
-                    .keyboardShortcut(.cancelAction)
-                    .qaPart("cancel")
-            }
             Spacer(minLength: 0)
-            next()
+            buttons
+        }
+        .frame(height: DesignTokens.RepoInfrastructure.headHeight)
+    }
+}
+
+/// What is under the head, scrolling on its own.
+struct InfrastructureColumn<Content: View>: View {
+    let scrolls: Bool
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let padded = content.padding(.bottom, DesignTokens.ReposPage.bottom).frame(maxWidth: .infinity, alignment: .topLeading)
+        if scrolls {
+            ScrollView { padded }
+                .scrollClipDisabled()
+                .clipShape(ColumnClip())
+        } else {
+            padded
         }
     }
 }
 
-/// The domain provider's pop-up, then its check's dot and line (`Checked 5 min ago`), drawn whole: the row's label
-/// gives way before the line is cut.
-struct InfrastructureDomainProvider: View {
-    let check: (status: DesignTokens.Status, line: String)?
-    let selection: Binding<String>
-    let choices: [PopUpChoice<String>]
+/// A button of the section; a still picture draws the one named under the pointer.
+struct InfrastructureButton: View {
+    let title: String
+    var kind: ButtonKind
+    var size: DesignTokens.Control
+    var glyph: String?
+    var fillsWidth: Bool
+    /// Why it is off, said beside it on the page.
+    var offReason: String?
+    let action: () -> Void
+    @Environment(\.repoInfrastructureStill) private var still
+
+    init(
+        _ title: String, kind: ButtonKind = .secondary, size: DesignTokens.Control = .medium, glyph: String? = nil, fillsWidth: Bool = false,
+        offReason: String? = nil, action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.kind = kind
+        self.size = size
+        self.glyph = glyph
+        self.fillsWidth = fillsWidth
+        self.offReason = offReason
+        self.action = action
+    }
 
     var body: some View {
-        HStack(spacing: DesignTokens.Space.s2) {
-            PopUp(nil, selection: selection, choices: choices, size: .small, accessibilityLabel: "Domain provider")
-                .fixedSize()
-            if let check {
-                StatusDot(check.status)
-                Text(check.line)
-                    .textStyle(.secondary)
-                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+        let label = Text(title).frame(maxWidth: fillsWidth ? .infinity : nil)
+        if still.hoveredButton == title {
+            ButtonFace(label: label, kind: kind, size: size, glyph: glyph, state: DesignTokens.Interaction(hovered: true), reduceMotion: true)
+                .fixedSize(horizontal: !fillsWidth, vertical: true)
+        } else {
+            Button(action: action) { label }
+                .directorButton(kind, size: size, glyph: glyph, disabledReason: offReason, drawsReason: false)
+                .fixedSize(horizontal: !fillsWidth, vertical: true)
+        }
+    }
+}
+
+// MARK: - Blocks
+
+/// A block's title over its card, with its button at the right.
+struct InfrastructureBlock<Content: View, Trail: View>: View {
+    let title: String
+    /// Whether `trail` draws a button now: the card then sits lower, clear of it.
+    let hasButton: Bool
+    @ViewBuilder let trail: Trail
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let tokens = DesignTokens.RepoInfrastructure.self
+        VStack(alignment: .leading, spacing: tokens.titleGap) {
+            HStack(spacing: DesignTokens.Space.s3) {
+                Text(title)
+                    .textStyle(.heading)
+                    .foregroundStyle(DesignTokens.TextColor.primary.color)
                     .lineLimit(1)
-                    .fixedSize()
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.leading, tokens.titleInset)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                Spacer(minLength: 0)
+                trail.padding(.trailing, DesignTokens.Space.s1)
             }
+            .frame(height: tokens.titleHeight)
+            .padding(.bottom, hasButton ? tokens.titleButtonGap : 0)
+            InfrastructureCard { content }
         }
     }
 }
 
-/// The cards or the tiles of a step in rows (`repeat(auto-fill, minmax(min, 1fr))`): as many columns as fit cells
-/// `minWidth` wide, the columns sharing the width, and every cell of a row as tall as the row's tallest, so the
-/// bottom edges line up.
-struct InfrastructureCardGrid: Layout {
-    var minWidth: Double
-    var spacing: Double = DesignTokens.Space.s3
-
-    /// How many columns, and how wide each, for `width`.
-    func columns(_ width: Double) -> (count: Int, width: Double) {
-        let count = max(1, Int(((width + spacing) / (minWidth + spacing)).rounded(.down)))
-        return (count, max(0, (width - spacing * Double(count - 1)) / Double(count)))
-    }
-
-    private func rows(_ subviews: Subviews, width: Double) -> (columns: (count: Int, width: Double), heights: [Double]) {
-        let columns = columns(width)
-        let heights = stride(from: 0, to: subviews.count, by: columns.count).map { start in
-            subviews[start ..< min(start + columns.count, subviews.count)]
-                .map { Double($0.sizeThatFits(ProposedViewSize(width: columns.width, height: nil)).height) }
-                .max() ?? 0
-        }
-        return (columns, heights)
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache _: inout ()) -> CGSize {
-        let width = Double(proposal.width ?? (minWidth * 2 + spacing))
-        let heights = rows(subviews, width: width).heights
-        let height = heights.reduce(0, +) + spacing * Double(max(0, heights.count - 1))
-        return CGSize(width: width, height: height)
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal _: ProposedViewSize, subviews: Subviews, cache _: inout ()) {
-        let (columns, heights) = rows(subviews, width: Double(bounds.width))
-        var y = Double(bounds.minY)
-        for (row, height) in heights.enumerated() {
-            for column in 0 ..< columns.count {
-                let index = row * columns.count + column
-                guard index < subviews.count else { break }
-                let x = Double(bounds.minX) + Double(column) * (columns.width + spacing)
-                subviews[index].place(
-                    at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(width: columns.width, height: height)
-                )
-            }
-            y += height + spacing
-        }
+extension InfrastructureBlock where Trail == EmptyView {
+    init(title: String, @ViewBuilder content: () -> Content) {
+        self.init(title: title, hasButton: false, trail: { EmptyView() }, content: content)
     }
 }
 
-/// Provider, Host, Environment: the steps passed, the one now and those next.
-struct InfrastructureStepper: View {
-    let current: InfrastructureStep
+/// A card that holds rows from edge to edge.
+struct InfrastructureCard<Content: View>: View {
+    @ViewBuilder let content: Content
 
     var body: some View {
-        let index = InfrastructureStep.allCases.firstIndex(of: current) ?? 0
-        HStack(alignment: .top, spacing: DesignTokens.Space.s3) {
-            ForEach(Array(InfrastructureStep.allCases.enumerated()), id: \.offset) { position, step in
-                let state: (DesignTokens.Status?, String) = position < index ? (.done, "Chosen") : position == index ? (.working, "Now") : (nil, "Next")
-                VStack(alignment: .leading, spacing: DesignTokens.Space.s1) {
-                    HStack(spacing: DesignTokens.Space.s1) {
-                        if position < index {
-                            Image(systemName: "checkmark")
-                                .foregroundStyle(DesignTokens.Status.done.tint)
-                                .accessibilityHidden(true)
-                        }
-                        Text(step.title)
-                            .textStyle(.rowTitle)
-                            .foregroundStyle(position > index ? DesignTokens.TextColor.secondary.color : DesignTokens.TextColor.primary.color)
-                    }
-                    Capsule()
-                        .fill(state.0?.tint ?? DesignTokens.Surface.separator.color)
-                        .frame(height: DesignTokens.RepoInfrastructure.stepBar)
-                    Text(state.1)
-                        .textStyle(.secondary)
-                        .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                }
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.RepoInfrastructure.radius, style: .continuous)
+        VStack(alignment: .leading, spacing: 0) { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DesignTokens.Surface.content.color)
+            .clipShape(shape)
+            .edgeHighlight(shape)
+            .elevation(.level1, in: shape)
+    }
+}
+
+/// A word in a row of its own, quiet.
+struct InfrastructureQuietRow: View {
+    let text: String
+
+    var body: some View {
+        let tokens = DesignTokens.RepoInfrastructure.self
+        Text(text)
+            .lineStyle(.body)
+            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+            .padding(.horizontal, tokens.leadingPadding)
+            .frame(maxWidth: .infinity, minHeight: tokens.rowHeight, alignment: .leading)
+    }
+}
+
+/// Something that is not right, in a row: its mark, the sentence, and the button that puts it right.
+struct InfrastructureProblemRow: View {
+    let message: String
+    var status: DesignTokens.Status = .problem
+    var padding = DesignTokens.RepoInfrastructure.leadingPadding
+    var button: (title: String, part: String, action: () -> Void)?
+
+    var body: some View {
+        let tokens = DesignTokens.RepoInfrastructure.self
+        HStack(alignment: .center, spacing: tokens.stepGap) {
+            InfrastructureMark(.settled(false, status))
+            Text(message)
+                .textStyle(.body)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(step.title), \(state.1)")
+            if let button {
+                InfrastructureButton(button.title, size: .small, action: button.action).qaPart(button.part)
             }
         }
-        .qaName(QAElementNames.infrastructureStepper)
+        .padding(.horizontal, padding)
+        .padding(.vertical, tokens.stepsPadding)
+        .frame(minHeight: tokens.rowHeight)
+        .accessibilityElement(children: .contain)
     }
 }
 
-/// A service of the catalogue as a tile: its glyph, its name and what it is with its switch, then its settings while it
-/// is on.
-struct InfrastructureServiceTile: View {
-    let service: InfrastructureCatalogue
-    let draft: InfrastructureDraft.ServiceDraft
-    let change: ((inout InfrastructureDraft.ServiceDraft) -> Void) -> Void
+/// What stands in the way of a deploy, each with where it is put right.
+struct InfrastructureProblemRows: View {
+    let problems: [InfrastructureProblem]
+    var padding = DesignTokens.RepoInfrastructure.leadingPadding
+    let fix: (InfrastructureProblem.Fix) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Space.s3) {
-            HStack(alignment: .top, spacing: DesignTokens.Space.s3) {
-                Image(systemName: service.symbol)
-                    .textStyle(.sentence)
-                    .foregroundStyle(draft.on ? DesignTokens.ColorToken.accent.color : DesignTokens.TextColor.secondary.color)
-                    .frame(width: DesignTokens.RepoInfrastructure.tileGlyph)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: DesignTokens.Space.s1) {
-                    Text(service.title)
-                        .textStyle(.rowTitle)
-                        .foregroundStyle(DesignTokens.TextColor.primary.color)
-                    Text(service.what)
-                        .textStyle(.secondary)
-                        .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer(minLength: DesignTokens.Space.s2)
-                DirectorSwitch(service.title, isOn: Binding(get: { draft.on }, set: { on in change { $0.on = on } }))
-            }
-            if draft.on, service.sized || service.hasDisk || service == .api {
-                HStack(spacing: DesignTokens.Space.s3) {
-                    if service.sized {
-                        PopUp(
-                            "Size", selection: Binding(get: { draft.size }, set: { size in change { $0.size = size } }),
-                            choices: InfrastructureCatalogue.sizes.map { PopUpChoice($0.id, $0.title) }, size: .small,
-                            accessibilityLabel: "\(service.title) size"
-                        )
-                        .fixedSize()
-                    }
-                    if service == .api {
-                        HStack(spacing: DesignTokens.Space.s2) {
-                            Text("Public cache")
-                                .textStyle(.secondary)
-                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                                .fixedSize()
-                            DirectorSwitch("Public cache", isOn: Binding(get: { draft.publicCache }, set: { on in change { $0.publicCache = on } }))
-                        }
-                    }
-                    if service.hasDisk {
-                        HStack(spacing: DesignTokens.Space.s2) {
-                            Text("Disk")
-                                .textStyle(.secondary)
-                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                                .fixedSize()
-                            DirectorTextField(
-                                nil,
-                                text: Binding(get: { String(draft.diskGB) }, set: { text in if let gb = Int(text) { change { $0.diskGB = gb } } }),
-                                size: .small, mono: true
-                            )
-                            .frame(width: DesignTokens.RepoInfrastructure.shortFieldWidth)
-                            Text("GB")
-                                .textStyle(.secondary)
-                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                                .fixedSize()
-                        }
-                    }
-                }
+        ForEach(Array(problems.enumerated()), id: \.offset) { index, problem in
+            if index > 0 { RowSeparator() }
+            InfrastructureProblemRow(message: problem.message, padding: padding, button: problem.fix.map { place in
+                (place.title, "fix-\(place.rawValue)", { fix(place) })
+            })
+        }
+    }
+}
+
+/// A row's mark: a question or a step that is settled or not, the step now, or one to come.
+struct InfrastructureMark: View {
+    enum Kind: Equatable {
+        case settled(Bool, DesignTokens.Status = .problem)
+        case now, toCome
+    }
+
+    let kind: Kind
+
+    init(_ kind: Kind) { self.kind = kind }
+
+    var body: some View {
+        let tokens = DesignTokens.RepoInfrastructure.self
+        Group {
+            switch kind {
+            case let .settled(settled, status):
+                StatusMark(status: settled ? .done : status, size: tokens.stepGlyph)
+            case .now:
+                SpinnerMark()
+            case .toCome:
+                Circle().fill(DesignTokens.Surface.strong.color).frame(width: tokens.stepDot, height: tokens.stepDot)
             }
         }
-        .padding(DesignTokens.RepoInfrastructure.tilePadding)
-        .frame(maxWidth: .infinity, minHeight: DesignTokens.RepoInfrastructure.tileMinHeight, maxHeight: .infinity, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: DesignTokens.RepoInfrastructure.tileRadius, style: .continuous)
-                .fill(DesignTokens.Surface.content.color)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: DesignTokens.RepoInfrastructure.tileRadius, style: .continuous)
-                .strokeBorder(
-                    draft.on ? DesignTokens.ColorToken.accent.color : DesignTokens.Surface.separator.color,
-                    lineWidth: draft.on ? DesignTokens.RepoInfrastructure.onEdge : DesignTokens.RepoInfrastructure.edge
-                )
-        )
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(service.title)
-        .qaName(QAElementNames.infrastructureTile(service.rawValue), selected: draft.on)
+        .frame(width: tokens.stepMarkWidth)
+        .accessibilityHidden(true)
+    }
+}
+
+/// A status' glyph, the check and the exclamation mark in white.
+struct StatusMark: View {
+    let status: DesignTokens.Status
+    let size: Double
+
+    var body: some View {
+        Image(systemName: status.symbol)
+            .resizable()
+            .scaledToFit()
+            .symbolRenderingMode(status == .done || status == .problem ? .palette : .monochrome)
+            .foregroundStyle(status == .done || status == .problem ? DesignTokens.ColorToken.textOnAccent.color : status.tint, status.tint)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A step, or a question, on one line, with its time.
+struct InfrastructureStepRow: View {
+    let mark: InfrastructureMark.Kind
+    let title: String
+    var time: String?
+    var padding = DesignTokens.RepoInfrastructure.leadingPadding
+
+    var body: some View {
+        let tokens = DesignTokens.RepoInfrastructure.self
+        HStack(spacing: tokens.stepGap) {
+            InfrastructureMark(mark)
+            Text(title)
+                .lineStyle(.body)
+                .fontWeight(mark == .now ? .semibold : nil)
+                .foregroundStyle(color)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let time {
+                Text(time)
+                    .lineStyle(.secondary)
+                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                    .monospacedDigit()
+            }
+        }
+        .padding(.horizontal, padding)
+        .frame(minHeight: tokens.stepHeight)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(spoken)
+    }
+
+    private var color: Color {
+        switch mark {
+        case .settled(false, _): DesignTokens.Status.problem.text
+        case .toCome: DesignTokens.TextColor.tertiary.color
+        default: DesignTokens.TextColor.primary.color
+        }
+    }
+
+    private var spoken: String {
+        switch mark {
+        case .settled(true, _): "done"
+        case .settled(false, _): "problem"
+        case .now: "now"
+        case .toCome: "to come"
+        }
+    }
+}
+
+/// What a command printed, its end first: what failed is said last. A long one scrolls.
+struct CommandOutput: View {
+    let output: String
+    @Environment(\.offscreenSnapshot) private var offscreenSnapshot
+
+    var body: some View {
+        let tokens = DesignTokens.RepoInfrastructure.self
+        let text = Text(output)
+            .font(DesignTokens.TypeStyle.monoFont(size: tokens.outputSize, weight: DesignTokens.TypeStyle.body.weight))
+            .lineHeight(.exact(points: tokens.outputLineHeight))
+            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            if output.split(separator: "\n", omittingEmptySubsequences: false).count <= tokens.outputLines {
+                text.fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            } else if offscreenSnapshot {
+                text.lineLimit(tokens.outputLines).truncationMode(.head)
+            } else {
+                ScrollView { text.textSelection(.enabled) }
+                    .defaultScrollAnchor(.bottom)
+                    .frame(height: Double(tokens.outputLines) * tokens.outputLineHeight)
+            }
+        }
+        .padding(.vertical, DesignTokens.Space.s3)
+        .padding(.horizontal, DesignTokens.Space.s4)
+        .qaPart("output")
     }
 }
 
 // MARK: - The environments
 
-/// The head's line with Edit… and Add an Environment…, the environments, each with what its last deploy came to, and
-/// where production runs.
-struct InfrastructureEnvironmentsView: View {
-    let section: RepoInfrastructure
-    let repository: String
-    let actions: RepoInfrastructureActions
-
-    var body: some View {
-        let featured = section.featured(repository)
-        VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupsGap) {
-            InfrastructureHeadLine(
-                situation: section.situation(repository), editable: featured ?? section.environments(of: repository).first,
-                actions: actions
-            )
-            let rows = section.rows(repository)
-            SettingsGroup(RepoInfrastructure.environmentsTitle) {
-                ForEach(rows) { row in
-                    VStack(alignment: .leading, spacing: 0) {
-                        InfrastructureEnvironmentLine(row: row, rows: rows, deploy: { actions.openDeploy(row.id) })
-                        ForEach(Array(row.notes.enumerated()), id: \.offset) { _, note in InfrastructureNoteView(note: note) }
-                    }
-                }
-            }
-            if let featured {
-                SettingsGroup("Where \(featured.name) runs") {
-                    ForEach(section.whereRows(featured)) { row in
-                        SettingsRow(row.label, help: row.detail, labelMinWidth: DesignTokens.RepoInfrastructure.planLabelWidth) {
-                            HStack(spacing: DesignTokens.Space.s2) {
-                                if let status = row.status { StatusDot(status) }
-                                if let url = row.url {
-                                    Text(AttributedString(row.value, attributes: AttributeContainer().link(url)))
-                                        .font(DesignTokens.TypeStyle.mono.font)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    .environment(\.openURL, OpenURLAction { url in
-                                        actions.openURL(url)
-                                        return .handled
-                                    })
-                                    .buttonPointer()
-                                    .tint(DesignTokens.ColorToken.accent.color)
-                                    .qaPart("open-address")
-                                } else {
-                                    Text(row.value)
-                                        .font((row.mono ? DesignTokens.TypeStyle.mono : DesignTokens.TypeStyle.body).font)
-                                        .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                        .textSelection(.enabled)
-                                }
-                            }
-                        }
-                    }
-                    let health = section.health(featured)
-                    if !health.isEmpty {
-                        SettingsRow("Services", labelMinWidth: DesignTokens.RepoInfrastructure.servicesLabelWidth) {
-                            InfrastructureServicesLine(health: health)
-                        }
-                    }
-                }
-                .qaName(QAElementNames.infrastructureWhere)
-            }
-        }
-    }
-}
-
-/// The head: where the environments stand, then Edit… and Add an Environment…. One layout whatever the situation
-/// says: beside the buttons, cut short where it is long, or above them where the page is too narrow for both.
-struct InfrastructureHeadLine: View {
-    let situation: RepoInfrastructure.Situation?
-    let editable: InfrastructureEnvironment?
-    let actions: RepoInfrastructureActions
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: DesignTokens.Space.s3) {
-                line.frame(idealWidth: DesignTokens.RepoInfrastructure.situationWidth, maxWidth: .infinity, alignment: .leading)
-                buttons
-            }
-            VStack(alignment: .leading, spacing: DesignTokens.Space.s3) {
-                line
-                HStack(spacing: DesignTokens.Space.s3) {
-                    Spacer(minLength: 0)
-                    buttons
-                }
-            }
-        }
-    }
-
-    private var line: some View {
-        ZStack {
-            if let situation {
-                InfrastructureSituationLine(situation: situation)
-                    .qaPart("situation")
-            }
-        }
-    }
-
-    @ViewBuilder private var buttons: some View {
-        if let editable {
-            Button(RepoInfrastructure.editTitle) { actions.edit(editable) }
-                .directorButton(.secondary, size: DesignTokens.ReposPage.rowControl)
-                .fixedSize()
-                .help("Edit \(editable.name)")
-                .accessibilityLabel("Edit \(editable.name)")
-                .qaPart("edit-environment")
-        }
-        Button(RepoInfrastructure.addAnotherTitle, action: actions.add)
-            .directorButton(.secondary, size: DesignTokens.ReposPage.rowControl, glyph: "plus")
-            .fixedSize()
-            .qaPart("add-environment")
-    }
-}
-
-/// The situation on one line: its glyph and word, where (cut short first when the line is narrow), then who and when,
-/// which always show.
-struct InfrastructureSituationLine: View {
-    let situation: RepoInfrastructure.Situation
-
-    var body: some View {
-        let tokens = DesignTokens.ProvidersPage.self
-        let state = situation.state
-        HStack(alignment: .firstTextBaseline, spacing: tokens.situationGap) {
-            Image(systemName: state.status.symbol)
-                .resizable()
-                .scaledToFit()
-                .frame(width: tokens.glyph, height: tokens.glyph)
-                .foregroundStyle(state.status.tint)
-                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + tokens.glyph / 4 }
-            Text(state.word)
-                .fontWeight(.semibold)
-                .foregroundStyle(state.status.text)
-                .fixedSize()
-            if let cause = situation.cause, !cause.isEmpty {
-                Text(cause)
-                    .foregroundStyle(DesignTokens.TextColor.primary.color)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
-            if let age = situation.age {
-                Text(age)
-                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                    .fixedSize()
-                    .layoutPriority(1)
-            }
-        }
-        .textStyle(.body)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(state.spoken)
-    }
-}
-
-/// The services of the live state on one line, each a whole chip: its glyph, its name and its health dot. Where the
-/// line is too narrow for the names, each chip keeps its glyph and its dot, its name in its help and its spoken label;
-/// a name never breaks.
-struct InfrastructureServicesLine: View {
-    let health: [RepoInfrastructure.ServiceHealth]
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            chips(named: true)
-            chips(named: false)
-        }
-    }
-
-    private func chips(named: Bool) -> some View {
-        HStack(spacing: DesignTokens.RepoInfrastructure.servicesGap) {
-            ForEach(health) { service in
-                InfrastructureServiceChip(service: service, named: named)
-            }
-        }
-        .fixedSize()
-    }
-}
-
-/// One service of the live state (`.svc`): a raised capsule with the service's glyph, its name and its health dot.
-struct InfrastructureServiceChip: View {
-    let service: RepoInfrastructure.ServiceHealth
-    var named = true
-
-    var body: some View {
-        let tokens = DesignTokens.RepoInfrastructure.self
-        HStack(spacing: tokens.serviceGap) {
-            Image(systemName: service.service.symbol)
-                .textStyle(.label)
-                .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                .accessibilityHidden(true)
-            if named {
-                Text(service.service.title)
-                    .textStyle(.label)
-                    .foregroundStyle(DesignTokens.TextColor.primary.color)
-                    .lineLimit(1)
-            }
-            StatusDot(service.status)
-        }
-        .padding(.leading, tokens.serviceLeading)
-        .padding(.trailing, tokens.serviceTrailing)
-        .frame(height: tokens.serviceHeight)
-        .background(DesignTokens.Surface.raised.color, in: Capsule())
-        .overlay(Capsule().strokeBorder(DesignTokens.Surface.separator.color, lineWidth: tokens.edge))
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(service.service.title), \(service.said)")
-        .help(named ? service.said : "\(service.service.title): \(service.said)")
-        .qaName(QAElementNames.infrastructureService(service.service.rawValue))
-    }
-}
-
-/// What is said under an environment's line: a deploy's steps while it runs, what a failed one left, or what is not
-/// done yet.
-struct InfrastructureNoteView: View {
-    let note: RepoInfrastructure.EnvironmentNote
-
-    @Environment(\.offscreenSnapshot) private var offscreenSnapshot
-
-    var body: some View {
-        let tokens = DesignTokens.RepoInfrastructure.self
-        VStack(alignment: .leading, spacing: DesignTokens.Space.s2) {
-            switch note {
-            case let .deploying(title, steps):
-                head(title) { StatusDot(.working, live: true) }
-                list(steps)
-            case let .failed(title, age, steps, cause, output):
-                head(title, age: age) { failureMark }
-                list(steps)
-                causeText(cause)
-                if let output { outputText(output) }
-            case let .attention(sentence):
-                InfrastructureAttention(sentence: sentence)
-            }
-        }
-        .padding(.leading, DesignTokens.SettingsRow.horizontalPadding + tokens.noteInset)
-        .padding(.trailing, DesignTokens.SettingsRow.horizontalPadding)
-        .padding(.bottom, DesignTokens.SettingsRow.verticalPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .qaName(qaName)
-    }
-
-    private var qaName: String {
-        switch note {
-        case .deploying: QAElementNames.infrastructureSteps
-        case .failed, .attention: QAElementNames.infrastructureFailure
-        }
-    }
-
-    private func head(_ title: String, age: String? = nil, @ViewBuilder mark: () -> some View) -> some View {
-        HStack(spacing: DesignTokens.Space.s2) {
-            mark().frame(width: DesignTokens.RepoInfrastructure.stepMark)
-            Text(title)
-                .foregroundStyle(DesignTokens.TextColor.primary.color)
-                .truncationMode(.middle)
-            Spacer(minLength: DesignTokens.Space.s2)
-            if let age { Text(age).foregroundStyle(DesignTokens.TextColor.secondary.color).fixedSize() }
-        }
-        .font(DesignTokens.TypeStyle.body.font)
-        .lineLimit(1)
-    }
-
-    private func list(_ steps: [InfrastructureEnvironment.Step]) -> some View {
-        ForEach(Array(steps.enumerated()), id: \.offset) { _, step in InfrastructureApplyStep(step: step) }
-    }
-
-    private var failureMark: some View {
-        Image(systemName: DesignTokens.Status.problem.symbol)
-            .foregroundStyle(DesignTokens.Status.problem.tint)
-            .accessibilityHidden(true)
-    }
-
-    private func causeText(_ sentence: String) -> some View {
-        Text(sentence)
-            .textStyle(.body)
-            .foregroundStyle(DesignTokens.TextColor.primary.color)
-            .fixedSize(horizontal: false, vertical: true)
-            .textSelection(.enabled)
-    }
-
-    /// What the step printed, its end first: what failed is said last. A long one scrolls.
-    @ViewBuilder private func outputText(_ output: String) -> some View {
-        let tokens = DesignTokens.RepoInfrastructure.self
-        let text = Text(output)
-            .textStyle(.mono)
-            .foregroundStyle(DesignTokens.TextColor.secondary.color)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        if output.split(separator: "\n", omittingEmptySubsequences: false).count <= tokens.outputLines {
-            text.fixedSize(horizontal: false, vertical: true).textSelection(.enabled).qaPart("output")
-        } else if offscreenSnapshot {
-            text.lineLimit(tokens.outputLines).truncationMode(.head)
-        } else {
-            ScrollView { text.textSelection(.enabled) }
-                .defaultScrollAnchor(.bottom)
-                .frame(height: tokens.outputMaxHeight)
-                .qaPart("output")
-        }
-    }
-}
-
-/// What a person should know, behind the amber triangle.
-struct InfrastructureAttention: View {
-    let sentence: String
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
-            Image(systemName: DesignTokens.Status.problem.symbol)
-                .foregroundStyle(DesignTokens.Status.you.tint)
-                .accessibilityHidden(true)
-                .frame(width: DesignTokens.RepoInfrastructure.stepMark)
-            Text(sentence)
-                .textStyle(.body)
-                .foregroundStyle(DesignTokens.TextColor.primary.color)
-                .fixedSize(horizontal: false, vertical: true)
-                .textSelection(.enabled)
-        }
-    }
-}
-
-/// A step of a deploy on one line: done with its time, the one now, the one that failed, or one to come. One that
-/// says what it waits for takes the lines it needs.
-struct InfrastructureApplyStep: View {
-    let step: InfrastructureEnvironment.Step
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
-            Group {
-                switch step.state {
-                case .done:
-                    Image(systemName: "checkmark").foregroundStyle(DesignTokens.Status.done.tint)
-                case .failed:
-                    Image(systemName: "xmark").foregroundStyle(DesignTokens.Status.problem.tint)
-                case .current:
-                    StatusDot(.working)
-                case .pending:
-                    StatusDot(.idle)
-                }
-            }
-            .accessibilityHidden(true)
-            .frame(width: DesignTokens.RepoInfrastructure.stepMark)
-            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + DesignTokens.RepoInfrastructure.stepMark / 4 }
-            Text(step.title)
-                .foregroundStyle(step.state == .current || step.state == .failed ? DesignTokens.TextColor.primary.color : DesignTokens.TextColor.secondary.color)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: DesignTokens.Space.s2)
-            Text(step.state == .current ? "now" : step.seconds.map { "\($0) s" } ?? "")
-                .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                .monospacedDigit()
-                .fixedSize()
-        }
-        .font(DesignTokens.TypeStyle.secondary.font)
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(step.state.rawValue)
-    }
-}
-
-/// An environment on one line: its dot and name, its domain, its host, what serves, and Deploy…, or Try Again… after
-/// a failed deploy; neither while one runs. The columns of `rows`, the lines it is among, start at one edge each, the
-/// button's as wide in every state; a domain alone is cut short, in its middle, when the line is too narrow. The
-/// version that serves is said where there is room.
-struct InfrastructureEnvironmentLine: View {
-    let row: RepoInfrastructure.EnvironmentRow
+struct EnvironmentsBlock: View {
     let rows: [RepoInfrastructure.EnvironmentRow]
-    var deploy: () -> Void = {}
+    let pickedID: String
+    let actions: RepoInfrastructureActions
 
     var body: some View {
-        SettingsLine {
-            ViewThatFits(in: .horizontal) {
-                cells(\.versionedState)
-                cells(\.state)
-            }
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(row.name)
-        .qaName(QAElementNames.infrastructureEnvironment(row.name))
-    }
-
-    /// `content` as wide as the widest of `texts`, which it is one of.
-    private func column(_ texts: [String], _ style: DesignTokens.TypeStyle, @ViewBuilder content: () -> some View) -> some View {
-        ZStack(alignment: .leading) {
-            ForEach(Array(Set(texts)).sorted(), id: \.self) { Text($0).textStyle(style).hidden().accessibilityHidden(true) }
-            content()
-        }
-    }
-
-    private func button(_ title: String, _ action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .directorButton(row.deployFirst ? .primary : .secondary, size: DesignTokens.ReposPage.rowControl)
-            .fixedSize()
-    }
-
-    private func cells(_ state: KeyPath<RepoInfrastructure.EnvironmentRow, String>) -> some View {
-        HStack(spacing: DesignTokens.Space.s3) {
-            HStack(spacing: DesignTokens.Space.s2) {
-                StatusDot(row.status, live: row.live)
-                column(rows.map(\.name), .rowTitle) {
-                    Text(row.name).textStyle(.rowTitle).foregroundStyle(DesignTokens.TextColor.primary.color)
-                }
-                .fixedSize()
-            }
-            if rows.contains(where: { $0.domain != nil }) {
-                column(rows.compactMap(\.domain), .mono) {
-                    Text(row.domain ?? "").textStyle(.mono).foregroundStyle(DesignTokens.TextColor.secondary.color)
-                }
-                .truncationMode(.middle)
-            }
-            column(rows.map(\.host), .body) {
-                Text(row.host).textStyle(.body).foregroundStyle(DesignTokens.TextColor.primary.color)
-            }
-            .fixedSize()
-            .layoutPriority(1)
-            Spacer(minLength: DesignTokens.Space.s2)
-            ZStack(alignment: .trailing) {
-                ForEach(Array(Set(rows.map { $0[keyPath: state] })).sorted(), id: \.self) { Text($0).hidden().accessibilityHidden(true) }
-                Text(row[keyPath: state])
-                    .foregroundStyle(row.status == .problem ? DesignTokens.Status.problem.text : DesignTokens.TextColor.secondary.color)
-            }
-            .textStyle(.body)
-            .fixedSize()
-            .layoutPriority(1)
-            ZStack(alignment: .trailing) {
-                button(RepoInfrastructure.tryAgainTitle, {}).hidden().accessibilityHidden(true)
-                if let title = row.deployTitle { button(title, deploy).qaPart("deploy") }
-            }
-        }
-        .lineLimit(1)
-    }
-}
-
-// MARK: - The deploy's sheet
-
-/// What a deploy would change, then Deploy or Cancel; or why it can't be deployed. Nothing changes before Deploy.
-public struct InfrastructureDeploySheetView: View {
-    let sheet: InfrastructureDeploySheet
-    let confirm: () -> Void
-    let cancel: () -> Void
-    let fix: (InfrastructureProblem.Fix) -> Void
-    let checkAgain: () -> Void
-
-    public init(
-        sheet: InfrastructureDeploySheet, confirm: @escaping () -> Void, cancel: @escaping () -> Void,
-        fix: @escaping (InfrastructureProblem.Fix) -> Void = { _ in }, checkAgain: @escaping () -> Void = {}
-    ) {
-        self.sheet = sheet
-        self.confirm = confirm
-        self.cancel = cancel
-        self.fix = fix
-        self.checkAgain = checkAgain
-    }
-
-    public var body: some View {
         let tokens = DesignTokens.RepoInfrastructure.self
-        VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
-            Text(sheet.title)
-                .textStyle(.sentence)
-                .foregroundStyle(DesignTokens.TextColor.primary.color)
-                .accessibilityAddTraits(.isHeader)
-            switch sheet.phase {
-            case .reading:
-                SettingsGroup {
-                    SettingsLine {
-                        HStack(spacing: DesignTokens.Space.s2) {
-                            InfrastructureWorkingMark()
-                            Text("Reading the repository and the images")
-                                .textStyle(.body)
-                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                        }
-                    }
-                }
-            case .unanswered:
-                SettingsGroup {
-                    SettingsLine {
-                        InfrastructureAttention(sentence: InfrastructureDeploySheet.unansweredSentence)
-                    }
-                }
-            case let .ready(plan), let .starting(plan):
-                if let unread = plan.unread {
-                    InfrastructureAttention(sentence: unread.sentence(now: sheet.readAt))
-                }
-                SettingsGroup {
-                    ForEach(plan.lines) { line in
-                        SettingsRow(line.label, labelMinWidth: tokens.planLabelWidth) {
-                            Text(line.value)
-                                .font(DesignTokens.TypeStyle.body.font)
-                                .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .help(line.value)
-                                .textSelection(.enabled)
-                        }
-                    }
-                }
-                if !plan.commitLines.isEmpty {
-                    SettingsGroup(InfrastructureDeployPlan.commitsTitle) {
-                        ForEach(Array(plan.commitLines.enumerated()), id: \.offset) { _, title in
-                            SettingsLine {
-                                Text(title)
-                                    .font(DesignTokens.TypeStyle.body.font)
-                                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .help(title)
-                            }
-                        }
-                    }
-                }
-            case let .refused(problems):
-                SettingsGroup {
-                    ForEach(Array(problems.enumerated()), id: \.offset) { _, problem in
-                        SettingsLine {
-                            HStack(spacing: DesignTokens.Space.s3) {
-                                Image(systemName: DesignTokens.Status.problem.symbol)
-                                    .foregroundStyle(DesignTokens.Status.problem.tint)
-                                    .accessibilityHidden(true)
-                                Text(problem.message)
-                                    .textStyle(.body)
-                                    .foregroundStyle(DesignTokens.TextColor.primary.color)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                if let place = problem.fix {
-                                    Button(place.title) { fix(place) }
-                                        .directorButton(.secondary, size: DesignTokens.ReposPage.rowControl)
-                                        .fixedSize()
-                                        .qaPart("fix-\(place.rawValue)")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            HStack(alignment: .top, spacing: DesignTokens.Space.s3) {
-                Spacer(minLength: 0)
-                // Once Deploy is pressed there is nothing left to cancel.
-                if !starting {
-                    Button(refused || unanswered ? InfrastructureDeploySheet.closeTitle : InfrastructureDeploySheet.cancelTitle, action: cancel)
-                        .directorButton(.secondary)
-                        .keyboardShortcut(.cancelAction)
-                        .fixedSize()
-                }
-                if refused {
-                    Button(InfrastructureDeploySheet.checkAgainTitle, action: checkAgain)
-                        .directorButton(.primary)
-                        .keyboardShortcut(.defaultAction)
-                        .fixedSize()
-                        .qaPart("check-again")
-                } else if sheet.plan != nil, !unanswered {
-                    // Return never presses it: one pressed again on Check Again would deploy a plan nobody read.
-                    Button(InfrastructureDeploySheet.confirmTitle, action: confirm)
-                        .directorButton(.primary, disabledReason: starting ? InfrastructureDeploySheet.startingReason : nil)
-                        .fixedSize()
-                        .qaPart("confirm-deploy")
-                }
+        InfrastructureBlock(title: RepoInfrastructure.environmentsTitle) {
+            ColumnsHeader(["Name", "Address", "Host", "Live version", ""], columns: tokens.environmentColumns)
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                if index > 0 { RowSeparator() }
+                EnvironmentRowView(row: row, picked: row.id == pickedID, actions: actions)
             }
         }
-        .padding(tokens.sheetPadding)
-        .frame(width: tokens.planWidth)
-        .interactiveDismissDisabled(starting)
-        .qaSection(QAElementNames.infrastructureDeploy)
-    }
-
-    private var refused: Bool { if case .refused = sheet.phase { true } else { false } }
-    private var unanswered: Bool { if case .unanswered = sheet.phase { true } else { false } }
-    private var starting: Bool { if case .starting = sheet.phase { true } else { false } }
-}
-
-// MARK: - The Save sheet
-
-/// Save on a revision that loses data: the data named, then Save and Remove the Data or Cancel. Nothing is sent before
-/// the confirmation.
-public struct InfrastructureDataLossSheet: View {
-    let loss: InfrastructureDataLoss
-    let confirm: () -> Void
-    let cancel: () -> Void
-
-    public init(loss: InfrastructureDataLoss, confirm: @escaping () -> Void, cancel: @escaping () -> Void) {
-        self.loss = loss
-        self.confirm = confirm
-        self.cancel = cancel
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
-            Text(loss.title)
-                .textStyle(.sentence)
-                .foregroundStyle(DesignTokens.TextColor.primary.color)
-                .accessibilityAddTraits(.isHeader)
-            SettingsGroup {
-                ForEach(loss.lines, id: \.self) { line in
-                    SettingsLine {
-                        HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
-                            Image(systemName: DesignTokens.Status.problem.symbol)
-                                .foregroundStyle(DesignTokens.Status.problem.tint)
-                                .accessibilityHidden(true)
-                            Text(line)
-                                .textStyle(.body)
-                                .foregroundStyle(DesignTokens.TextColor.primary.color)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                }
-            }
-            HStack(spacing: DesignTokens.Space.s3) {
-                Spacer(minLength: 0)
-                Button(InfrastructureDataLoss.cancelTitle, action: cancel)
-                    .directorButton(.secondary)
-                    .keyboardShortcut(.cancelAction)
-                    .fixedSize()
-                Button(InfrastructureDataLoss.confirmTitle, action: confirm)
-                    .directorButton(.destructiveFilled)
-                    .fixedSize()
-                    .qaPart("confirm-data-loss")
-            }
-        }
-        .padding(DesignTokens.RepoInfrastructure.sheetPadding)
-        .frame(width: DesignTokens.RepoInfrastructure.sheetWidth)
-        .qaSection(QAElementNames.infrastructureDataLoss)
     }
 }
 
-/// What the environment costs, under its rollout: "On a new cloud-bs1.small host on Magalu · main" with the price
-/// and its date at the end, on one line as the prototype's shape state has it. Each part is drawn whole: where the
-/// content is too narrow for both, the price goes under the host, whole (QA saw "· main" break onto a second line).
-/// The glyph is 15 pt wide as the prototype's, and the gaps are set once (no stack spacing around the spacer), so the
-/// line fits the laptop's content width.
-struct InfrastructureCostLine: View {
-    let cost: RepoInfrastructure.CostLine
+private struct EnvironmentRowView: View {
+    let row: RepoInfrastructure.EnvironmentRow
+    let picked: Bool
+    let actions: RepoInfrastructureActions
+    @State private var hovered = false
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 0) {
-                glyph
-                    .padding(.trailing, DesignTokens.Space.s2)
-                host
-                Spacer(minLength: DesignTokens.Space.s3)
-                price
-            }
-            VStack(alignment: .leading, spacing: DesignTokens.Space.s1) {
-                HStack(spacing: DesignTokens.Space.s2) {
-                    glyph
-                    host
+        let tokens = DesignTokens.RepoInfrastructure.self
+        ColumnsRow(columns: tokens.environmentColumns) {
+            BareButton { actions.pick(row.id) } label: { DotName(status: row.status, name: row.name) }
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(row.hostnames, id: \.self) { hostname in
+                    HStack(spacing: DesignTokens.Space.s2) {
+                        Text(hostname)
+                            .lineStyle(.mono)
+                            .foregroundStyle(DesignTokens.TextColor.primary.color)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                        if row.opens, let url = URL(string: "https://\(hostname)") {
+                            IconButton("arrow.up.right.square", help: "Open \(hostname)", size: .small) { actions.openURL(url) }
+                        }
+                    }
                 }
-                price
+            }
+            CellText(row.host ?? "")
+            serving
+            EnvironmentMenuButton(row: row, actions: actions)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .background {
+            if picked {
+                DesignTokens.ColorToken.accentTint.color
+            } else if hovered {
+                DesignTokens.StateSurface.hover.fill
             }
         }
-        .accessibilityElement(children: .combine)
+        .contentShape(Rectangle())
+        .onTapGesture { actions.pick(row.id) }
+        .onHover { hovered = $0 }
+        .buttonPointer(enabled: !picked)
+        .accessibilityElement(children: .contain)
+        .qaName(QAElementNames.infrastructureEnvironment(row.name), selected: picked)
     }
 
-    private var glyph: some View {
-        Image(systemName: "server.rack")
-            .textStyle(.label)
-            .foregroundStyle(DesignTokens.TextColor.secondary.color)
-            .accessibilityHidden(true)
-    }
-
-    private var host: some View {
-        Text("On \(Text(cost.host).fontWeight(.semibold))")
-            .textStyle(.body)
-            .foregroundStyle(DesignTokens.TextColor.primary.color)
+    @ViewBuilder private var serving: some View {
+        switch row.serving {
+        case let .word(word): CellText(word, quiet: true)
+        case let .version(hash, behind):
+            HStack(spacing: DesignTokens.Space.s2) {
+                Text(hash).lineStyle(.mono).foregroundStyle(DesignTokens.TextColor.primary.color).textSelection(.enabled)
+                if let behind {
+                    Text(RepoInfrastructure.standing(behind))
+                        .lineStyle(.body)
+                        .fontWeight(behind > 0 ? .semibold : nil)
+                        .foregroundStyle(behind > 0 ? DesignTokens.Status.you.text : DesignTokens.TextColor.secondary.color)
+                }
+            }
             .lineLimit(1)
-            .fixedSize()
+        }
+    }
+}
+
+/// An environment's menu: Edit… and Remove….
+private struct EnvironmentMenuButton: View {
+    let row: RepoInfrastructure.EnvironmentRow
+    let actions: RepoInfrastructureActions
+    @Environment(\.repoInfrastructureStill) private var still
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let width = DesignTokens.RepoInfrastructure.environmentMenuWidth
+        let label = "More for \(row.name)"
+        let open = still.openMenu == .environment(row.name)
+        MenuTrigger(
+            content: .menu(title: label, glyph: nil), size: .small, quiet: true, alignment: .trailing, label: label, drawnOpen: open,
+            face: { state, open in
+                var state = state
+                state.hovered = state.hovered || open
+                return AnyView(IconButtonFace("ellipsis", size: .small, state: state, reduceMotion: reduceMotion))
+            },
+            menuMinWidth: width
+        ) { (items, nil) }
+        .help(label)
+        .floating(open, .underTrailing) { MenuList(items: items, minWidth: width) }
     }
 
-    private var price: some View {
-        Text(cost.cost)
-            .textStyle(.secondary)
-            .monospacedDigit()
-            .foregroundStyle(DesignTokens.TextColor.secondary.color)
+    private var items: [MenuItem] {
+        [
+            MenuItem(RepoInfrastructure.editTitle, disabledReason: row.editReason) { actions.openEditForm(row.id) },
+            .separator,
+            MenuItem(RepoInfrastructure.removeTitle, destructive: true, disabledReason: row.removeReason) { actions.openRemoval(row.id) },
+        ]
+    }
+}
+
+// MARK: - The environment picked
+
+/// Everything under the table: of one environment.
+private struct EnvironmentBlocks: View {
+    let section: RepoInfrastructure
+    let environment: InfrastructureEnvironment
+    let content: RepoInfrastructureContent
+    let actions: RepoInfrastructureActions
+    let fix: (InfrastructureProblem.Fix) -> Void
+
+    private var detail: EnvironmentDetail? { content.detail.flatMap { $0.environmentID == environment.id ? $0 : nil } }
+
+    var body: some View {
+        let attention = section.attention(environment)
+        if !attention.isEmpty {
+            InfrastructureBlock(title: RepoInfrastructure.attentionTitle) {
+                ForEach(Array(attention.enumerated()), id: \.offset) { index, item in
+                    if index > 0 { RowSeparator() }
+                    InfrastructureProblemRow(message: item.sentence, status: item.status)
+                    if let output = item.output {
+                        RowSeparator()
+                        CommandOutput(output: output)
+                    }
+                }
+            }
+            .qaSection(QAElementNames.infrastructureAttention)
+        }
+        if let progress = section.progress(environment, detail: detail) {
+            ProgressBlock(
+                progress: progress, problems: content.retryProblems[environment.id] ?? [], retrying: content.retrying == environment.id, retry: {
+                    switch progress.retry {
+                    case .deployAgain?: actions.retryDeploy(environment.id)
+                    case .removeAgain?: actions.openRemoval(environment.id)
+                    case nil: break
+                    }
+                }, fix: fix
+            )
+        }
+        if environment.removal == nil {
+            if let detail {
+                VersionsBlock(
+                    environment: environment, rows: section.versionRows(detail, of: environment), problem: detail.versionsProblem,
+                    latest: section.latestOffer(environment), actions: actions
+                )
+                let services = section.serviceRows(detail, of: environment)
+                if !services.isEmpty { ServicesBlock(title: "Services of \(environment.name)", rows: services) }
+            } else if let error = content.detailError {
+                InfrastructureBlock(title: "Versions on \(environment.name)") {
+                    InfrastructureProblemRow(message: RepoInfrastructureView.sentence(error))
+                }
+            }
+        }
+    }
+}
+
+/// A deploy, a rollback or a removal, step by step, or where it stopped with what its step printed.
+private struct ProgressBlock: View {
+    let progress: RepoInfrastructure.Progress
+    let problems: [InfrastructureProblem]
+    let retrying: Bool
+    let retry: () -> Void
+    let fix: (InfrastructureProblem.Fix) -> Void
+
+    var body: some View {
+        let tokens = DesignTokens.RepoInfrastructure.self
+        InfrastructureBlock(title: progress.title, hasButton: progress.retry != nil) {
+            switch progress.retry {
+            case .deployAgain?:
+                InfrastructureButton(
+                    RepoInfrastructure.tryAgainTitle, kind: .primary, size: .small, offReason: retrying ? RepoInfrastructure.deployingReason : nil, action: retry
+                )
+                .qaPart("try-again")
+            case .removeAgain?:
+                InfrastructureButton(RepoInfrastructure.removeTitle, kind: .destructive, size: .small, action: retry).qaPart("remove-again")
+            case nil: EmptyView()
+            }
+        } content: {
+            if !problems.isEmpty {
+                InfrastructureProblemRows(problems: problems, fix: fix)
+                RowSeparator()
+            }
+            if !progress.steps.isEmpty {
+                VStack(spacing: 0) {
+                    ForEach(Array(progress.steps.enumerated()), id: \.offset) { _, step in
+                        InfrastructureStepRow(mark: Self.mark(step.state), title: step.title, time: step.state == .done ? step.seconds.map { "\($0) s" } : nil)
+                    }
+                }
+                .padding(.vertical, tokens.stepsPadding)
+            }
+            if let cause = progress.cause {
+                if !progress.steps.isEmpty { RowSeparator() }
+                Text(cause)
+                    .textStyle(.body)
+                    .foregroundStyle(DesignTokens.TextColor.primary.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(.vertical, DesignTokens.Space.s3)
+                    .padding(.horizontal, tokens.leadingPadding)
+            }
+            if let output = progress.output {
+                RowSeparator()
+                CommandOutput(output: output)
+            }
+        }
+        .qaSection(QAElementNames.infrastructureSteps)
+    }
+
+    private static func mark(_ state: InfrastructureEnvironment.Step.State) -> InfrastructureMark.Kind {
+        switch state {
+        case .done: .settled(true)
+        case .failed: .settled(false)
+        case .current: .now
+        case .pending: .toCome
+        }
+    }
+}
+
+// MARK: - The versions
+
+private struct VersionsBlock: View {
+    let environment: InfrastructureEnvironment
+    let rows: [RepoInfrastructure.VersionRow]
+    let problem: String?
+    let latest: (commit: String, primary: Bool)?
+    let actions: RepoInfrastructureActions
+
+    var body: some View {
+        let columns = DesignTokens.RepoInfrastructure.versionColumns
+        InfrastructureBlock(title: "Versions on \(environment.name)", hasButton: latest != nil) {
+            if let latest {
+                InfrastructureButton(RepoInfrastructure.deployLatestTitle, kind: latest.primary ? .primary : .secondary, size: .small) {
+                    actions.openDeploy(environment.id, latest.commit)
+                }
+                .qaPart("deploy-latest")
+            }
+        } content: {
+            ColumnsHeader(["Version", "Merged", "Migration", "", ""], columns: columns)
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                if index > 0 { RowSeparator() }
+                ColumnsRow(columns: columns) {
+                    VersionLine(hash: row.hash, title: row.title)
+                    CellText(row.merged, quiet: true)
+                    Text(row.migrations.first.map { row.migrations.count > 1 ? "\($0) +\(row.migrations.count - 1)" : $0 } ?? "")
+                        .lineStyle(.mono)
+                        .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(row.migrations.joined(separator: "\n"))
+                    VersionStanding(standing: row.standing)
+                    Group {
+                        if let action = row.action {
+                            InfrastructureButton(action == .deploy ? RepoInfrastructure.deployTitle : RepoInfrastructure.rollBackTitle, size: .small) {
+                                actions.openDeploy(environment.id, row.commit)
+                            }
+                            .accessibilityLabel(action == .deploy ? "Deploy \(row.hash)…" : "Roll back to \(row.hash)…")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+                .qaName(QAElementNames.infrastructureVersion(row.hash))
+            }
+            if let problem {
+                RowSeparator()
+                InfrastructureProblemRow(message: problem)
+            }
+        }
+    }
+}
+
+private struct VersionStanding: View {
+    let standing: RepoInfrastructure.VersionRow.Standing?
+
+    var body: some View {
+        let tokens = DesignTokens.RepoInfrastructure.self
+        switch standing {
+        case let .state(status, word)?:
+            HStack(spacing: tokens.stateGap) {
+                StatusMark(status: status, size: tokens.stateGlyph)
+                Text(word).lineStyle(.body).fontWeight(.semibold).foregroundStyle(status.text)
+            }
             .lineLimit(1)
-            .fixedSize()
+        case let .word(word)?: CellText(word)
+        case let .quiet(word)?: CellText(word, quiet: true)
+        case nil: Color.clear.frame(width: 0, height: 0)
+        }
+    }
+}
+
+/// A version in a line: its hash and its title, cut to what is left.
+struct VersionLine: View {
+    let hash: String
+    let title: String
+    var day: String?
+
+    var body: some View {
+        HStack(spacing: DesignTokens.Space.s2) {
+            Text(hash)
+                .lineStyle(.mono)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .fixedSize()
+                .textSelection(.enabled)
+            Text(title)
+                .lineStyle(.body)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(title)
+            if let day {
+                Spacer(minLength: 0)
+                Text(day)
+                    .lineStyle(.body)
+                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                    .monospacedDigit()
+                    .fixedSize()
+                    .padding(.leading, DesignTokens.Space.s2)
+            }
+        }
+    }
+}
+
+// MARK: - The services
+
+private struct ServicesBlock: View {
+    let title: String
+    let rows: [RepoInfrastructure.ServiceRow]
+
+    var body: some View {
+        let columns = DesignTokens.RepoInfrastructure.serviceColumns
+        InfrastructureBlock(title: title) {
+            ColumnsHeader(["Service", "CPU, last 24 h", "Max CPU", "Memory, last 24 h", "Max memory", "Storage"], columns: columns)
+            ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
+                if index > 0 { RowSeparator() }
+                ColumnsRow(columns: columns) {
+                    DotName(status: row.status, name: row.name).help(row.health ?? "").accessibilityValue(row.health ?? "health not known")
+                    UsageCell(usage: row.cpu)
+                    CellText(row.cpu?.highestText ?? "")
+                    UsageCell(usage: row.memory)
+                    CellText(row.memory?.highestText ?? "")
+                    CellText(row.storage ?? "")
+                }
+                .qaName(QAElementNames.infrastructureService(row.name))
+            }
+        }
+    }
+}
+
+/// A service's day in a line, with its value now; empty while its host has told nothing.
+private struct UsageCell: View {
+    let usage: RepoInfrastructure.ServiceRow.Usage?
+
+    var body: some View {
+        if let usage {
+            HStack(spacing: DesignTokens.Space.s2) {
+                UsageLine(line: usage.usage.line(top: usage.top)).help(usage.peakHelp).accessibilityLabel(usage.peakHelp)
+                CellText(usage.nowText)
+            }
+        } else {
+            Color.clear.frame(width: 0, height: 0)
+        }
+    }
+}
+
+struct UsageLine: View {
+    /// From the left to the right and from the bottom to the top, each from 0 to 1.
+    let line: [(x: Double, y: Double)]
+
+    var body: some View {
+        let tokens = DesignTokens.RepoInfrastructure.self
+        Canvas { context, size in
+            let height = size.height - tokens.lineTop - tokens.lineBottom
+            let points = line.map { CGPoint(x: $0.x * size.width, y: size.height - tokens.lineBottom - $0.y * height) }
+            guard let first = points.first, let last = points.last else { return }
+            var stroke = Path()
+            stroke.addLines(points)
+            var area = stroke
+            area.addLine(to: CGPoint(x: last.x, y: size.height))
+            area.addLine(to: CGPoint(x: first.x, y: size.height))
+            area.closeSubpath()
+            context.fill(area, with: .color(DesignTokens.ColorToken.tintWorking.color))
+            context.stroke(stroke, with: .color(DesignTokens.ColorToken.statusWorking.color), style: StrokeStyle(lineWidth: tokens.lineStroke, lineJoin: .round))
+        }
+        .frame(width: tokens.lineWidth, height: tokens.lineHeight)
+        .contentShape(Rectangle())
     }
 }

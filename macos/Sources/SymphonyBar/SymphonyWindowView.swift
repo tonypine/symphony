@@ -214,6 +214,8 @@ final class SymphonyWindowModel: ObservableObject {
     @Published var ticketEpic: EpicChip?
     /// Whether the page's context is to be set again once the window's change in flight is made.
     var ticketContextDue = false
+    /// How far into a repository's Infrastructure the Repos page is, for the breadcrumb and Back; nil elsewhere.
+    @Published var repoInfrastructurePlace: RepoInfrastructurePlace?
     /// What the pull request page shown read from its endpoint, nil while it reads (D15).
     @Published var pullRequestResult: PullRequestPageResult?
     var readingPullRequest = false

@@ -93,17 +93,25 @@ extension SymphonyWindowModel {
         showPlace()
     }
 
-    /// ⌘[: the peek's page before, while the Inbox shows one; else the place before.
+    /// ⌘[: the peek's page before, while the Inbox shows one; the environments from the page of one; else the place
+    /// before.
     func goBack() {
         if peekCanGoBack {
             peek.goBack()
+            return
+        }
+        if environmentFormShown {
+            reposPage?.infrastructure.closeForm()
             return
         }
         guard history.goBack() != nil else { return }
         showPlace()
     }
 
-    var canGoBack: Bool { peekCanGoBack || history.canGoBack }
+    var canGoBack: Bool { peekCanGoBack || environmentFormShown || history.canGoBack }
+
+    /// The Repos page shows the page that makes or edits an environment.
+    private var environmentFormShown: Bool { !showsPage && selection == .repos && repoInfrastructurePlace?.formTitle != nil }
 
     /// ⌘[ in the drawer's peek returns to the page under it first.
     private var peekCanGoBack: Bool { inboxDrawerShown && peek.canGoBack }

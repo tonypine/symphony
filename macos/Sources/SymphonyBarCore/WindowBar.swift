@@ -9,6 +9,23 @@ public enum CrumbTarget: Hashable {
     case view(SymphonyView)
     /// Initiatives, on the epic of this identifier.
     case initiative(String)
+    /// The Repos page's list, on the repository shown.
+    case repos
+    /// The repository's Infrastructure section, from the page of an environment.
+    case repoInfrastructure
+}
+
+/// Where the Repos page is past its list: a repository's Infrastructure section, or the page that makes or edits an
+/// environment there.
+public struct RepoInfrastructurePlace: Equatable {
+    public var repository: String
+    /// The title of the environment's page; nil on the section.
+    public var formTitle: String?
+
+    public init(repository: String, formTitle: String? = nil) {
+        self.repository = repository
+        self.formTitle = formTitle
+    }
 }
 
 /// One part of the breadcrumb: its words, its glyph when it has one (the epic's), and where it goes. The last part is
@@ -41,11 +58,19 @@ public struct WindowBreadcrumb: Equatable {
 
     /// The breadcrumb at `place`, over the sidebar's page `shownFrom` (a page pushed over a view keeps it), with the
     /// ticket's `epic` when its page knows one.
-    public init(place: WindowPlace, shownFrom: SymphonyView, epic: EpicChip? = nil) {
+    /// On the Repos page `repoInfrastructure` says how far in it is: "Factory › Repos › shop › Infrastructure".
+    public init(place: WindowPlace, shownFrom: SymphonyView, epic: EpicChip? = nil, repoInfrastructure: RepoInfrastructurePlace? = nil) {
         let origin = Crumb(shownFrom.toolbarTitle, target: .view(shownFrom))
         switch place {
         case let .view(view):
             crumbs = [Crumb(view.toolbarTitle)]
+            if view == .repos, let repoInfrastructure {
+                crumbs = [
+                    Crumb(Destination.factory.title, target: .repos), Crumb(view.toolbarTitle, target: .repos),
+                    Crumb(repoInfrastructure.repository, target: repoInfrastructure.formTitle == nil ? .repos : .repoInfrastructure),
+                    Crumb(repoInfrastructure.formTitle ?? RepoSection.infrastructure.title),
+                ]
+            }
         case let .ticket(identifier):
             let epicCrumb = epic.map {
                 Crumb($0.shortName, symbol: DesignTokens.Breadcrumb.epicSymbol, target: .initiative($0.identifier), help: $0.fullTitle)
