@@ -10,9 +10,133 @@
       "status": "live",
       "steps": null,
       "cause": null,
-      "health": {},
-      "live": null,
-      "deploy": null,
+      "health": {
+        "site": "healthy",
+        "api": "healthy",
+        "worker": "running",
+        "postgres": "healthy",
+        "redis": "healthy"
+      },
+      "live": {
+        "id": "dep_01M8X7B",
+        "environment_id": "env_01M8X6R",
+        "revision_id": "enr_01M8X6S",
+        "host_id": "hst_01M8X6G",
+        "from_host_id": null,
+        "kind": "deploy",
+        "commit": "3f9c1d7ab2e84560c1d2e3f4a5b6c7d8e9f0a1b2",
+        "started_by": "tony",
+        "state": "live",
+        "cause": null,
+        "output": null,
+        "migration_output": null,
+        "created_at": "2026-12-03T06:11:40Z",
+        "finished_at": "2026-12-03T06:12:40Z",
+        "steps": [
+          {
+            "title": "Make the host reachable",
+            "state": "done",
+            "seconds": 0
+          },
+          {
+            "title": "Download the new version",
+            "state": "done",
+            "seconds": 14
+          },
+          {
+            "title": "Connect to the data",
+            "state": "done",
+            "seconds": 1
+          },
+          {
+            "title": "Update the database",
+            "state": "done",
+            "seconds": 3
+          },
+          {
+            "title": "Start the new version",
+            "state": "done",
+            "seconds": 9
+          },
+          {
+            "title": "Send visitors to the new version",
+            "state": "done",
+            "seconds": 4
+          }
+        ],
+        "title": "Show the mayor's agenda by week",
+        "address": "mayor.com.br",
+        "images": [],
+        "migration": "node dist/migrate.js",
+        "changes": [],
+        "services": [
+          "api",
+          "site",
+          "worker",
+          "postgres",
+          "redis"
+        ]
+      },
+      "deploy": {
+        "id": "dep_01M8X7B",
+        "environment_id": "env_01M8X6R",
+        "revision_id": "enr_01M8X6S",
+        "host_id": "hst_01M8X6G",
+        "from_host_id": null,
+        "kind": "deploy",
+        "commit": "3f9c1d7ab2e84560c1d2e3f4a5b6c7d8e9f0a1b2",
+        "started_by": "tony",
+        "state": "live",
+        "cause": null,
+        "output": null,
+        "migration_output": null,
+        "created_at": "2026-12-03T06:11:40Z",
+        "finished_at": "2026-12-03T06:12:40Z",
+        "steps": [
+          {
+            "title": "Make the host reachable",
+            "state": "done",
+            "seconds": 0
+          },
+          {
+            "title": "Download the new version",
+            "state": "done",
+            "seconds": 14
+          },
+          {
+            "title": "Connect to the data",
+            "state": "done",
+            "seconds": 1
+          },
+          {
+            "title": "Update the database",
+            "state": "done",
+            "seconds": 3
+          },
+          {
+            "title": "Start the new version",
+            "state": "done",
+            "seconds": 9
+          },
+          {
+            "title": "Send visitors to the new version",
+            "state": "done",
+            "seconds": 4
+          }
+        ],
+        "title": "Show the mayor's agenda by week",
+        "address": "mayor.com.br",
+        "images": [],
+        "migration": "node dist/migrate.js",
+        "changes": [],
+        "services": [
+          "api",
+          "site",
+          "worker",
+          "postgres",
+          "redis"
+        ]
+      },
       "created_at": "2026-12-03T06:12:20Z",
       "updated_at": "2026-12-03T06:12:40Z",
       "current_revision": {
@@ -47,7 +171,10 @@
           "drain_seconds": 15
         },
         "created_at": "2026-12-03T06:12:40Z"
-      }
+      },
+      "adoption": null,
+      "host_silent": false,
+      "address_unanswered": false
     },
     {
       "id": "env_01M8X6T",
@@ -59,9 +186,127 @@
       "status": "live",
       "steps": null,
       "cause": null,
-      "health": {},
-      "live": null,
-      "deploy": null,
+      "health": {
+        "site": "healthy",
+        "api": "healthy",
+        "postgres": "healthy"
+      },
+      "live": {
+        "id": "dep_01M8X7C",
+        "environment_id": "env_01M8X6T",
+        "revision_id": "enr_01M8X6U",
+        "host_id": "hst_01M8X6M",
+        "from_host_id": null,
+        "kind": "deploy",
+        "commit": "3f9c1d7ab2e84560c1d2e3f4a5b6c7d8e9f0a1b2",
+        "started_by": "tony",
+        "state": "live",
+        "cause": null,
+        "output": null,
+        "migration_output": null,
+        "created_at": "2026-12-03T02:01:10Z",
+        "finished_at": "2026-12-03T02:02:10Z",
+        "steps": [
+          {
+            "title": "Make the host reachable",
+            "state": "done",
+            "seconds": 2
+          },
+          {
+            "title": "Download the new version",
+            "state": "done",
+            "seconds": 21
+          },
+          {
+            "title": "Connect to the data",
+            "state": "done",
+            "seconds": 6
+          },
+          {
+            "title": "Update the database",
+            "state": "done",
+            "seconds": 3
+          },
+          {
+            "title": "Start the new version",
+            "state": "done",
+            "seconds": 9
+          },
+          {
+            "title": "Send visitors to the new version",
+            "state": "done",
+            "seconds": 12
+          }
+        ],
+        "title": "Show the mayor's agenda by week",
+        "address": "staging.mayor.com.br",
+        "images": [],
+        "migration": "node dist/migrate.js",
+        "changes": [],
+        "services": [
+          "api",
+          "site",
+          "postgres"
+        ]
+      },
+      "deploy": {
+        "id": "dep_01M8X7C",
+        "environment_id": "env_01M8X6T",
+        "revision_id": "enr_01M8X6U",
+        "host_id": "hst_01M8X6M",
+        "from_host_id": null,
+        "kind": "deploy",
+        "commit": "3f9c1d7ab2e84560c1d2e3f4a5b6c7d8e9f0a1b2",
+        "started_by": "tony",
+        "state": "live",
+        "cause": null,
+        "output": null,
+        "migration_output": null,
+        "created_at": "2026-12-03T02:01:10Z",
+        "finished_at": "2026-12-03T02:02:10Z",
+        "steps": [
+          {
+            "title": "Make the host reachable",
+            "state": "done",
+            "seconds": 2
+          },
+          {
+            "title": "Download the new version",
+            "state": "done",
+            "seconds": 21
+          },
+          {
+            "title": "Connect to the data",
+            "state": "done",
+            "seconds": 6
+          },
+          {
+            "title": "Update the database",
+            "state": "done",
+            "seconds": 3
+          },
+          {
+            "title": "Start the new version",
+            "state": "done",
+            "seconds": 9
+          },
+          {
+            "title": "Send visitors to the new version",
+            "state": "done",
+            "seconds": 12
+          }
+        ],
+        "title": "Show the mayor's agenda by week",
+        "address": "staging.mayor.com.br",
+        "images": [],
+        "migration": "node dist/migrate.js",
+        "changes": [],
+        "services": [
+          "api",
+          "site",
+          "postgres"
+        ]
+      },
       "created_at": "2026-12-03T01:45:00Z",
       "updated_at": "2026-12-03T02:02:10Z",
       "current_revision": {
@@ -90,7 +335,10 @@
           "drain_seconds": 5
         },
         "created_at": "2026-12-03T02:02:10Z"
-      }
+      },
+      "adoption": null,
+      "host_silent": false,
+      "address_unanswered": false
     }
   ]
 }

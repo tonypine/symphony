@@ -267,7 +267,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert DeployWorld.advance(deploy, later.(0)) == :wait
     assert DeployWorld.advance(deploy, later.(601)) == :wait
     assert upstreams.() == [deploy.plan["public"]["upstream"]]
-    assert %{stage: "undo", trouble: "The address is not back yet: site of shop-by-hand has no name" <> _} = DeployWorld.deploy(deploy.id)
+    assert %{stage: "undo", trouble: "The address is not put back yet: site of shop-by-hand has no name" <> _} = DeployWorld.deploy(deploy.id)
 
     DeployWorld.report!(world.host, reported.(%{"site" => true}))
     assert DeployWorld.deploy(adopted.id).trouble == nil
@@ -490,6 +490,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert {:ok, %{state: "failed", cause: cause}} = adopt(world)
     assert cause =~ "403"
     assert %{status: "failed", cause: ^cause, adopted_data: nil} = DeployWorld.environment(world)
+    assert [%{adoption: "failed", deploy: nil, live: nil}] = Infrastructure.environments("shop")
     assert DeployWorld.host(world).tunnel == nil
     assert Enum.any?(Infrastructure.events(), &(&1.type == "infrastructure.deploy_trouble" and &1.payload.cause == cause))
     DeployWorld.refuse(world, "PATCH", "/zones/z1/dns_records/rec7", nil)
@@ -595,14 +596,16 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
 
     kept = %{"project" => @data, "state" => "kept"}
     for _pass <- 1..2, do: DeployWorld.report!(world.host, %{"adopted" => [%{"project" => @app, "state" => "failed", "error" => "site: no such signal."}, kept]})
-    assert %{status: "live", cause: "shop-by-hand: site: no such signal."} = DeployWorld.environment(world)
-    assert %{state: "replaced", trouble: "shop-by-hand: site: no such signal."} = DeployWorld.deploy(adopted.id)
-    assert [%{payload: %{cause: "shop-by-hand: site: no such signal.", deploy_state: "replaced"}}] = Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.deploy_trouble"))
+    assert %{status: "live", cause: "The old copy of the site could not be removed: site: no such signal. Symphony tries again by itself."} = DeployWorld.environment(world)
+    assert %{state: "replaced", trouble: "The old copy of the site could not be removed: site: no such signal. Symphony tries again by itself."} = DeployWorld.deploy(adopted.id)
+
+    assert [%{payload: %{cause: "The old copy of the site could not be removed: site: no such signal. Symphony tries again by itself.", deploy_state: "replaced"}}] =
+             Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.deploy_trouble"))
 
     DeployWorld.report!(world.host, %{"adopted" => [%{"project" => @app, "state" => "removed"}, kept]})
     assert %{status: "live", cause: nil} = DeployWorld.environment(world)
     DeployWorld.report!(world.host, %{"adopted" => [%{"project" => @data, "state" => "failed"}]})
-    assert DeployWorld.environment(world).cause == "shop-production: the host gave no reason."
+    assert DeployWorld.environment(world).cause == "The data that was taken over could not be started: the host gave no reason. Symphony tries again by itself."
     DeployWorld.report!(world.host, %{"adopted" => [kept]})
     assert DeployWorld.environment(world).cause == nil
   end
@@ -616,7 +619,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     DeployWorld.save!(world, %{services: %{"site" => %{}, "api" => %{}, "postgres" => %{}, "redis" => %{}}})
 
     assert Deploys.plan(world.environment_id) ==
-             {:error, {:cannot_deploy, ["redis is on, and shop-production, the data that was taken over, has none: turn it off."]}}
+             {:error, {:cannot_deploy, [%{message: "redis is on, and shop-production, the data that was taken over, has none: turn it off.", fix: "environment"}]}}
   end
 
   defp set_host!(world, changes) do

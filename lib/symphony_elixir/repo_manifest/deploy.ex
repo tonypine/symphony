@@ -4,7 +4,8 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
   (`SymphonyElixir.Infrastructure.Deploys`). It names each app service (its image without a tag,
   the port it listens on, its plain environment and what it `needs`), the service the
   environment's address reaches (`public`) and the migration run once before a new version starts
-  (`migrate`: the service whose image holds it, and its command). Symphony knows nothing else of
+  (`migrate`: the service whose image holds it, its command, and the glob its files are at, which a plan
+  names the new ones of). Symphony knows nothing else of
   the repository: not its language, not its framework.
 
   `problems/1` holds what the JSON schema cannot say: every service named is declared, what
@@ -37,7 +38,7 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
   @type t :: %__MODULE__{
           services: %{String.t() => Service.t()},
           public: String.t() | nil,
-          migrate: %{service: String.t(), command: [String.t()]} | nil
+          migrate: %{service: String.t(), command: [String.t()], files: String.t() | nil} | nil
         }
 
   @doc "The `deploy` block of a validated manifest document; nil when it has none."
@@ -46,11 +47,14 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
     %__MODULE__{
       services: Map.new(services, fn {name, service} -> {name, service(name, service)} end),
       public: deploy["public"],
-      migrate: with(%{"service" => service, "command" => command} <- deploy["migrate"], do: %{service: service, command: command})
+      migrate: migrate(deploy["migrate"])
     }
   end
 
   def from_document(_document), do: nil
+
+  defp migrate(nil), do: nil
+  defp migrate(%{"service" => service, "command" => command} = migrate), do: %{service: service, command: command, files: migrate["files"]}
 
   defp service(name, %{"image" => image, "port" => port} = service) do
     %Service{name: name, image: image, port: port, env: service["env"] || %{}, needs: service["needs"] || []}

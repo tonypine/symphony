@@ -1,0 +1,61 @@
+{
+  "plan": {
+    "commit": "b81e6f24c09d7a3355e6f7a8b9c0d1e2f3a4b5c6",
+    "title": "Publish decrees from the API",
+    "host_id": "hst_01M8X6M",
+    "services": [
+      "api",
+      "site",
+      "worker"
+    ],
+    "data_services": [
+      "postgres",
+      "redis"
+    ],
+    "images": [],
+    "migration": "node dist/migrate.js",
+    "changes": [
+      {
+        "what": "api",
+        "from": "51c8e07d93ab",
+        "to": "d4a96f1370be"
+      },
+      {
+        "what": "site",
+        "from": "0c7be21f5a84",
+        "to": "7e35b9d8c162"
+      },
+      {
+        "what": "worker",
+        "from": "aa10f4c36e57",
+        "to": "18fd62b7e093"
+      },
+      {
+        "what": "migration",
+        "from": null,
+        "to": "node dist/migrate.js"
+      }
+    ],
+    "address": "mayor.com.br",
+    "commits": {
+      "titles": [
+        "Sort decrees by their date of publication",
+        "Keep the agenda's week when a filter changes",
+        "Show a decree's number in the search"
+      ],
+      "count": 3
+    },
+    "migrations": [
+      "0007_decrees.sql"
+    ],
+    "memory_mb": 1024,
+    "live": {
+      "id": "dep_01M8X7B",
+      "commit": "3f9c1d7ab2e84560c1d2e3f4a5b6c7d8e9f0a1b2",
+      "title": "Show the mayor's agenda by week",
+      "memory_mb": 1024
+    },
+    "revision_id": "enr_01M8X6S",
+    "unread": null
+  }
+}

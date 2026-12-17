@@ -65,12 +65,12 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   @output_bytes 8_192
   @step_names ~w(pull data migrate start)
   @titles %{
-    "tunnel" => "Set up the tunnel",
-    "pull" => "Pull the images",
-    "data" => "Check the data",
-    "migrate" => "Migrate the database",
+    "tunnel" => "Make the host reachable",
+    "pull" => "Download the new version",
+    "data" => "Connect to the data",
+    "migrate" => "Update the database",
     "start" => "Start the new version",
-    "address" => "Switch the address"
+    "address" => "Send visitors to the new version"
   }
 
   @typedoc "A deploy's record."
@@ -78,7 +78,10 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   @typedoc "Why a deploy was refused: nothing changed."
   @type refusal ::
-          {:error, {:not_found, String.t()} | {:cannot_deploy, [String.t()]} | {:deploy_running, String.t()} | term()}
+          {:error,
+           {:not_found | :deploy_running | :plan_outdated, String.t()}
+           | {:cannot_deploy, [DeployPlan.problem()]}
+           | term()}
 
   # Asking for a deploy
 
@@ -90,21 +93,32 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   @doc """
   Deploys `commit` (nil: the newest of the base branch) to the environment, started by `by`. The same press
-  again answers the deploy that is running; another one on the same host is refused until it ends.
+  again answers the deploy that is running; another one on the same host is refused until it ends. With `planned`,
+  the `revision_id` and the `live_id` (nil: none was live) of the plan a person read, it is refused when either is
+  another by now.
   """
-  @spec start(String.t(), %{commit: String.t() | nil, by: String.t() | nil}) :: {:ok, deploy()} | refusal()
-  def start(environment_id, %{commit: commit, by: by}) when is_binary(environment_id) do
+  @spec start(String.t(), %{
+          required(:commit) => String.t() | nil,
+          required(:by) => String.t() | nil,
+          optional(:planned) => %{optional(:revision_id) => String.t() | nil, optional(:live_id) => String.t() | nil}
+        }) :: {:ok, deploy()} | refusal()
+  def start(environment_id, %{commit: commit, by: _by} = asked) when is_binary(environment_id) do
     now = now()
     id = Entity.new_id(Deploy.prefix(), now)
 
     with {:ok, subject} <- read(environment_id),
          {:ok, plan} <- DeployPlan.build(subject, %{id: id, commit: commit}),
+         :ok <- newest_read(plan),
          :ok <- passwords(subject.environment, plan),
-         {:ok, deploy, _events} <- Store.write(fn -> insert(subject, id, plan, by, now) end) do
+         {:ok, deploy, _events} <- Store.write(fn -> insert(subject, id, plan, Map.put_new(asked, :planned, %{}), now) end) do
       :ok = DeployRunner.wake()
       {:ok, deploy}
     end
   end
+
+  # A plan says it is not of the newest commit; a deploy of "the newest" that is another is refused.
+  defp newest_read(%{"unread" => nil}), do: :ok
+  defp newest_read(%{"unread" => %{"error" => error}}), do: {:error, {:cannot_deploy, [DeployPlan.problem("The newest commit could not be read: #{error}. Name the commit, or try again.")]}}
 
   defp read(environment_id) do
     Store.read(fn ->
@@ -127,6 +141,8 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     end)
   end
 
+  defp live_id(live), do: live && live.id
+
   defp live(environment_id), do: Deploy |> Store.where(:environment_id, environment_id) |> Enum.filter(&(&1.state == "live")) |> List.last()
 
   # The data's passwords are made once. A database a person started keeps its own, which its adoption brought.
@@ -135,17 +151,22 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
     case Enum.reject(names, &Infrastructure.application_secret?/1) do
       [] -> :ok
-      missing -> {:error, {:cannot_deploy, ["Symphony no longer holds #{Enum.join(missing, " and ")}."]}}
+      missing -> {:error, {:cannot_deploy, [DeployPlan.problem("Symphony no longer holds #{Enum.join(missing, " and ")}.")]}}
     end
   end
 
   defp passwords(_environment, %{"data_project" => nil}), do: :ok
   defp passwords(_environment, %{"data_project" => project}), do: Infrastructure.generate_passwords(Enum.map(project.secrets, & &1.name))
 
-  defp insert(%{environment: environment, live: live}, id, plan, by, now) do
+  defp insert(%{environment: environment, live: live}, id, plan, %{by: by, planned: planned}, now) do
     {commit, revision_id} = {plan["commit"], plan["revision_id"]}
+    current = %{revision_id: Store.get(Environment, environment.id).current_revision_id, live_id: live_id(live(environment.id))}
+    outdated? = current != Map.merge(%{revision_id: revision_id, live_id: live_id(live)}, planned)
 
     case Enum.find(Store.where(Deploy, :host_id, plan["host_id"]), &(&1.state == "running")) do
+      nil when outdated? ->
+        {:error, {:plan_outdated, "#{environment.name}'s settings or its live version changed since this plan was read: read the plan again."}}
+
       nil ->
         deploy =
           Entity.new(
@@ -272,14 +293,17 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   # The projects of the adoption the host could not keep or remove, in its words.
   defp adopted_trouble(deploy, adopted, now) do
-    projects = [deploy.plan["adopted"]["project"], deploy.plan["adopts"]["data"]["project"]]
+    unfinished = %{
+      deploy.plan["adopted"]["project"] => "The old copy of the site could not be removed",
+      deploy.plan["adopts"]["data"]["project"] => "The data that was taken over could not be started"
+    }
 
-    case for(%{"project" => project} = report <- adopted, project in projects, do: report) do
+    case for(%{"project" => project} = report <- adopted, is_map_key(unfinished, project), do: report) do
       [] ->
         []
 
       reports ->
-        failed = for %{"state" => "failed"} = report <- reports, do: "#{report["project"]}: #{String.trim_trailing(report["error"] || "the host gave no reason", ".")}."
+        failed = for %{"state" => "failed"} = report <- reports, do: unfinished_message(unfinished[report["project"]], report["error"] || "the host gave no reason")
         sentences = failed ++ nameless(reports)
         trouble(deploy, if(sentences != [], do: Enum.join(sentences, " ")), now)
     end
@@ -292,6 +316,9 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     end
   end
 
+  # What is not done yet, why, and that nobody has to do anything: everything that ends here is tried again.
+  defp unfinished_message(what, cause), do: "#{what}: #{String.trim_trailing(cause, ".")}. Symphony tries again by itself."
+
   # Keeps what is still to be done of `deploy` and was refused, nil for nothing, and shows it. Said once, not at
   # each try. Runs inside a transaction.
   defp trouble(deploy, trouble, now) do
@@ -302,7 +329,9 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
       %{environment_id: environment_id} ->
         {:ok, deploy} = Store.update(Deploy, deploy.id, %{trouble: trouble}, now)
         :ok = show(environment_id, now)
-        if trouble, do: [trouble_event(deploy, Store.get(Environment, environment_id), trouble, now)], else: []
+        environment = Store.get(Environment, environment_id)
+        over = fn -> trouble_over_event(deploy, environment, now) end
+        [if(trouble, do: trouble_event(deploy, environment, trouble, now), else: over.())]
     end
   end
 
@@ -492,11 +521,46 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     with {:ok, input} <- access(deploy.address),
          :ok <- in_place(HostTunnel.put_record_back(input, deploy, environment, at)),
          :ok <- in_place(HostTunnel.keep_rules(input, at, back: deploy.address["hostname"])) do
+      at = given_back(at, true)
+      for live <- List.wrap(live_at(deploy)), do: :ok = AddressKeeper.ask_again(live, environment, at.now)
       settled(at, %{stage: nil}, "The address is back", "the failed version")
     else
-      refused -> troubled(at, "The address is not back yet", refused)
+      refused -> at |> given_back(false) |> troubled("The address is not put back yet", refused)
     end
   end
+
+  # Whether the address was last seen as it was before the deploy: until then its visitors get the version that failed.
+  defp given_back(%{deploy: %{address: address} = deploy, now: now} = at, back?) do
+    if (address["back"] || false) == back?, do: at, else: %{at | deploy: save_address(deploy, Map.put(address, "back", back?), now)}
+  end
+
+  defp save_address(deploy, address, now) do
+    {:ok, deploy, []} =
+      Store.write(fn ->
+        {:ok, deploy} = Store.update(Deploy, deploy.id, %{address: address}, now)
+        {:ok, deploy, []}
+      end)
+
+    deploy
+  end
+
+  # The live version of the environment whose address `deploy` came to switch.
+  defp live_at(%{address: %{"hostname" => hostname}} = deploy) do
+    Store.read(fn -> deploy.environment_id |> of_environment() |> Enum.find(&(&1.state == "live" and &1.address["hostname"] == hostname)) end)
+  end
+
+  @doc """
+  Whether visitors of the `live` version of an environment, whose `deploys` are given, do not get it: its address does
+  not answer from outside, or is still on a version that failed and has not been put back.
+  """
+  @spec address_unanswered?(deploy() | nil, [deploy()]) :: boolean()
+  def address_unanswered?(nil, _deploys), do: false
+  def address_unanswered?(live, deploys), do: AddressKeeper.unanswered?(live) or Enum.any?(deploys, &holds_address?(&1, live))
+
+  defp holds_address?(%{state: "failed", stage: "undo", address: %{"switched" => true, "hostname" => hostname} = address} = deploy, live),
+    do: address["back"] != true and live.address["hostname"] == hostname and not HostTunnel.taken?(deploy)
+
+  defp holds_address?(_deploy, _live), do: false
 
   defp in_place({:changed, _changes}), do: :ok
   defp in_place({:undone, sentence, _changes}), do: {:refused, sentence}
@@ -528,12 +592,15 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   defp settled(%{deploy: deploy, now: now}, changes) do
     {:ok, _deploy, _events} =
       Store.write(fn ->
-        {:ok, deploy} = Store.update(Deploy, deploy.id, Map.put(changes, :retry, nil), now)
-        {:ok, deploy, trouble(deploy, nil, now)}
+        {:ok, settled} = Store.update(Deploy, deploy.id, Map.put(changes, :retry, nil), now)
+        # An address just put back was said to be on the failed version, with or without a trouble.
+        put_back? = is_map_key(changes, :stage) and deploy.trouble == nil
+        over = if put_back?, do: [trouble_over_event(settled, Store.get(Environment, deploy.environment_id), now)], else: []
+        {:ok, settled, over ++ trouble(settled, nil, now)}
       end)
   end
 
-  defp troubled(%{deploy: deploy, now: now}, undone, refused) do
+  defp troubled(%{deploy: deploy, now: now}, what, refused) do
     tries = (deploy.retry || %{"tries" => 0})["tries"] + 1
     seconds = min(@retry_seconds * 2 ** min(tries - 1, 10), @longest_retry_seconds)
     retry = %{"tries" => tries, "at" => now |> DateTime.add(seconds) |> DateTime.to_iso8601()}
@@ -541,7 +608,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     {:ok, _deploy, _events} =
       Store.write(fn ->
         {:ok, deploy} = Store.update(Deploy, deploy.id, %{retry: retry}, now)
-        {:ok, deploy, trouble(deploy, "#{undone}: #{String.trim_trailing(sentence(refused), ".")}. Symphony keeps trying.", now)}
+        {:ok, deploy, trouble(deploy, unfinished_message(what, sentence(refused)), now)}
       end)
 
     :wait
@@ -796,6 +863,10 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   @doc "The event of `trouble`, what is wrong with `deploy` or its address, for the infrastructure stream."
   @spec trouble_event(deploy(), map(), String.t(), DateTime.t()) :: TicketEvents.Event.t()
   def trouble_event(deploy, environment, trouble, now), do: event("infrastructure.deploy_trouble", deploy, environment, now, %{deploy_state: deploy.state, cause: trouble})
+
+  @doc "The event of nothing being wrong any more with `deploy` or its address, for the infrastructure stream."
+  @spec trouble_over_event(deploy(), map(), DateTime.t()) :: TicketEvents.Event.t()
+  def trouble_over_event(deploy, environment, now), do: event("infrastructure.deploy_trouble_over", deploy, environment, now, %{})
 
   defp event(type, %{state: "failed"} = deploy, environment, now), do: event(type, deploy, environment, now, %{commit: deploy.commit, state: "failed", cause: deploy.cause})
   defp event(type, deploy, environment, now), do: event(type, deploy, environment, now, %{commit: deploy.commit, state: deploy.state})

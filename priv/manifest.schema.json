@@ -1893,6 +1893,11 @@
               "items": {
                 "type": "string"
               }
+            },
+            "files": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The migrations' files, as a glob from the repository's root (db/migrations/*.sql): a plan then names the new ones."
             }
           }
         }
