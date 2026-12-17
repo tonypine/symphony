@@ -267,18 +267,21 @@ func TestAProjectKeptUntilHealthyIsReplacedWithoutAMomentUnanswered(t *testing.T
 		_, _ = Docker(context.Background(), "", "rm", "-f", name+"-asker")
 		_ = h.Applier.Apply(context.Background(), manifest.Manifest{}, false)
 	})
-	// It waits for the first answer, then counts each ask that no address of the name answered.
-	ask := `any() { for at in $(nslookup connector 2> /dev/null | sed -n 's/^Address: \([0-9.]*\)$/\1/p'); do echo | nc -w 1 "$at" 8080 2> /dev/null | grep -q ok && return 0; done; return 1; }
+	// It waits for the first answer, then counts each ask that no address of the name answered. Where the host's
+	// DNS has a search domain, as GitHub's runners do, nslookup asks for the name in it only; getent does not.
+	ask := `any() { for at in $(getent ahostsv4 connector | cut -d ' ' -f 1 | sort -u); do echo | nc -w 1 "$at" 8080 2> /dev/null | grep -q ok && return 0; done; return 1; }
 until any; do sleep 0.1; done; echo begun; while true; do if any; then echo answered; else echo none; fi; done`
-	if output, err := Docker(ctx, "", "run", "-d", "--init", "--name", name+"-asker", "--network", name+"_default", testImage, "sh", "-c", ask); err != nil {
+	if output, err := Docker(ctx, "", "run", "-d", "--init", "--name", name+"-asker", "--network", name+"_default", "--dns-search", "search.test", testImage, "sh", "-c", ask); err != nil {
 		t.Fatalf("%v: %s", err, output)
 	}
 	asked := func() string {
 		output, _ := Docker(ctx, "", "logs", name+"-asker")
 		return string(output)
 	}
-	for !strings.Contains(asked(), "answered") {
-		time.Sleep(100 * time.Millisecond)
+	for deadline := time.Now().Add(30 * time.Second); !strings.Contains(asked(), "answered"); time.Sleep(100 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("nothing answered: %s", asked())
+		}
 	}
 
 	until(version("broken", "sleep 600"), "broken", "one")
