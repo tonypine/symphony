@@ -1,0 +1,120 @@
+import XCTest
+@testable import SymphonyBarCore
+
+/// The page that makes an environment or edits one: what its fields fill, what its switches and its hosts say, and when
+/// its button is on. Every fact about a name, an address or memory is Symphony's answer.
+final class EnvironmentFormTests: XCTestCase {
+    private func form(_ setup: String, edits: Bool = false) throws -> EnvironmentForm {
+        EnvironmentForm(
+            repositoryID: "shop", environmentID: edits ? "env_01M8X6R" : nil, environmentName: edits ? "production" : nil,
+            setup: try XCTUnwrap(EnvironmentSetup.decode(RepoInfrastructureTests.data("setup/\(setup)")))
+        )
+    }
+
+    private func check(_ name: String) throws -> EnvironmentCheck { try XCTUnwrap(EnvironmentCheck.decode(RepoInfrastructureTests.data("check/\(name)"))) }
+
+    func testTheNameFillsTheSubdomainUntilASubdomainIsWritten() throws {
+        var form = try form("new")
+        XCTAssertEqual(form.title, "New environment")
+        XCTAssertEqual(form.saveTitle, "Create Environment")
+        form.write(name: "staging")
+        XCTAssertEqual(form.addresses["site"]?.subdomain, "staging")
+        form.write(subdomain: "next", of: "site")
+        form.write(name: "beta")
+        XCTAssertEqual(form.name, "beta")
+        XCTAssertEqual(form.addresses["site"]?.subdomain, "next")
+    }
+
+    func testEachWebAppThatIsOnHasAnAddress() throws {
+        var form = try form("two-web-apps")
+        XCTAssertEqual(form.servedWebApps.map { form.addressLabel($0.name) }, ["Address of site", "Address of admin"])
+        form.toggle(webApp: "admin")
+        XCTAssertEqual(form.servedWebApps.map { form.addressLabel($0.name) }, ["Address"])
+        let draft = try XCTUnwrap(form.draft)
+        XCTAssertEqual(Set(draft.memoryLimitsMB.keys), ["site", "api", "worker", "postgres", "redis"])
+        XCTAssertEqual(Set(draft.addresses.keys), ["site"])
+        form.toggle(webApp: "site")
+        XCTAssertEqual(form.servedWebApps.map(\.name), ["site"], "at least one web app stays")
+    }
+
+    func testASwitchThatCannotMoveSaysWhy() throws {
+        var form = try form("new")
+        XCTAssertEqual(form.switchReason("site"), "The only web app")
+        XCTAssertEqual(form.switchReason("api"), "site depends on it")
+        XCTAssertEqual(form.switchReason("postgres"), "api depends on it")
+        XCTAssertEqual(form.switchReason("worker"), "Always deployed")
+        form = try self.form("two-web-apps")
+        XCTAssertNil(form.switchReason("admin"))
+        XCTAssertEqual(form.switchReason("api"), "site and admin depend on it")
+        form.toggle(webApp: "admin")
+        XCTAssertNil(form.switchReason("admin"), "it can be turned on again")
+        XCTAssertEqual(form.switchReason("site"), "At least one web app")
+    }
+
+    func testAServicesKinAreWhatItNeedsAndWhatNeedsIt() throws {
+        let form = try form("new")
+        XCTAssertEqual(form.kin(of: "api"), ["site", "postgres"])
+        XCTAssertEqual(form.kin(of: "redis"), ["worker"])
+    }
+
+    func testTheButtonIsOnOnlyForAnAnswerAboutTheDraftShown() throws {
+        var form = try form("new")
+        XCTAssertFalse(form.canSave, "nothing is answered yet")
+        form.answered(try check("new"), about: try XCTUnwrap(form.draft))
+        XCTAssertTrue(form.canSave)
+        XCTAssertEqual(form.verdicts.map(\.sentence), ["Name is free", "Address is free", "Fits on sites"])
+        form.choose(memoryMB: 1024, of: "api")
+        XCTAssertFalse(form.canSave, "the answer is of the draft before")
+        form.choose(memoryMB: 512, of: "api")
+        XCTAssertTrue(form.canSave)
+        form.saving = true
+        XCTAssertFalse(form.canSave)
+    }
+
+    func testARefusedAnswerIsSaidBesideItsFieldAndInTheSummary() throws {
+        var form = try form("new")
+        form.answered(try check("name-taken"), about: try XCTUnwrap(form.draft))
+        XCTAssertEqual(form.nameProblem, "Already used")
+        XCTAssertEqual(form.verdicts.map(\.settled), [false, true, true])
+        XCTAssertEqual(form.verdicts[0].sentence, "Name: already used")
+        XCTAssertFalse(form.canSave)
+        form.answered(try check("address-taken"), about: try XCTUnwrap(form.draft))
+        XCTAssertEqual(form.addressProblem("site"), "Used by production")
+        XCTAssertEqual(form.verdicts[1].sentence, "Address: used by production")
+        form.answered(try check("not-enough-room"), about: try XCTUnwrap(form.draft))
+        XCTAssertEqual(form.verdicts[2].sentence, "sites is 0.4 GB short")
+        XCTAssertFalse(form.canSave)
+    }
+
+    func testAHostsCardSaysWhoseItsMemoryIs() throws {
+        let hosts = try check("new").hosts
+        XCTAssertEqual(hosts.map(\.name), ["sites", "apps"])
+        XCTAssertEqual(hosts[0].parts.map(\.label), ["This environment", "Left to spare"], "no ticket runs there")
+        XCTAssertEqual(hosts[1].parts.map(\.label), ["shop, production", "This environment", "Tickets, 3 at once instead of 4", "Left to spare"])
+        XCTAssertEqual(hosts[1].parts.map(\.amount), ["3.4 GB", "2.9 GB", "12.0 GB", "1.2 GB of 19.5 GB"])
+        XCTAssertTrue(hosts[1].parts[2].fewerTickets)
+        XCTAssertEqual(hosts[0].share(hosts[0].parts[0]), 2944.0 / 4096, accuracy: 0.001)
+        let short = try check("not-enough-room").hosts[0]
+        XCTAssertFalse(short.fits)
+        XCTAssertEqual(short.parts.map(\.label), ["This environment", "Missing"])
+        XCTAssertEqual(short.parts.last?.amount, "0.4 GB")
+    }
+
+    func testEditKeepsTheNameTheHostAndALimitThatCannotChange() throws {
+        var form = try form("edit", edits: true)
+        XCTAssertEqual(form.title, "Edit production")
+        XCTAssertEqual(form.saveTitle, "Save")
+        form.write(name: "other")
+        form.choose(host: "hst_other")
+        XCTAssertEqual(form.name, "production")
+        XCTAssertEqual(form.hostID, "hst_01M8X6M")
+        XCTAssertNotNil(form.services.first { $0.name == "postgres" }?.memoryFixedReason)
+        XCTAssertEqual(form.draft?.body["environment_id"] as? String, "env_01M8X6R")
+    }
+
+    func testMemoryReadsInTheUnitItIsWrittenIn() {
+        XCTAssertEqual([128, 512, 1024, 1536, 4096].map(MemoryText.limit), ["128 MB", "512 MB", "1 GB", "1.5 GB", "4 GB"])
+        XCTAssertEqual([2944, 19968].map(MemoryText.gigabytes), ["2.9 GB", "19.5 GB"])
+        XCTAssertEqual(MemoryText.used(1229, of: 2048), "1.2 GB of 2 GB")
+    }
+}
