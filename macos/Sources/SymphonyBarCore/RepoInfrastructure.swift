@@ -114,6 +114,8 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
     public var adoption: Adoption?
     /// Its host has not been heard: what it last said of the services is old.
     public var hostSilent: Bool
+    /// What serves does not answer at its address, asked from outside.
+    public var addressUnanswered: Bool
 
     public enum Adoption: String, Equatable {
         case running, failed
@@ -123,7 +125,7 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
         id: String, repositoryID: String, name: String, hostID: String?, currentRevisionID: String?, appliedRevisionID: String?,
         status: String, steps: [Step] = [], cause: String? = nil, updatedAt: Date? = nil, revision: InfrastructureRevision? = nil,
         health: [String: String] = [:], live: InfrastructureDeploy? = nil, deploy: InfrastructureDeploy? = nil,
-        adoption: Adoption? = nil, hostSilent: Bool = false
+        adoption: Adoption? = nil, hostSilent: Bool = false, addressUnanswered: Bool = false
     ) {
         self.id = id
         self.repositoryID = repositoryID
@@ -141,6 +143,7 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
         self.deploy = deploy
         self.adoption = adoption
         self.hostSilent = hostSilent
+        self.addressUnanswered = addressUnanswered
     }
 
     /// A version of it serves, whatever its last deploy came to.
@@ -243,6 +246,7 @@ public struct InfrastructureEnvironments: Equatable {
             let deploy: InfrastructureDeploy.Payload?
             let adoption: String?
             let hostSilent: Bool?
+            let addressUnanswered: Bool?
 
             var environment: InfrastructureEnvironment {
                 InfrastructureEnvironment(
@@ -253,7 +257,8 @@ public struct InfrastructureEnvironments: Equatable {
                     },
                     cause: cause, updatedAt: updatedAt.flatMap(SymphonyState.parseDate), revision: currentRevision?.revision,
                     health: health ?? [:], live: live?.deploy, deploy: deploy?.deploy,
-                    adoption: adoption.flatMap(InfrastructureEnvironment.Adoption.init), hostSilent: hostSilent ?? false
+                    adoption: adoption.flatMap(InfrastructureEnvironment.Adoption.init), hostSilent: hostSilent ?? false,
+                    addressUnanswered: addressUnanswered ?? false
                 )
             }
         }
@@ -853,8 +858,9 @@ public struct RepoInfrastructure: Equatable {
         }
     }
 
-    /// How what serves is: "Live" only while its host is heard and says every service is well.
+    /// How what serves is: "Live" only while its address answers, and its host is heard and says every service is well.
     private func serving(_ environment: InfrastructureEnvironment) -> (status: DesignTokens.Status, word: String) {
+        if environment.addressUnanswered { return (.problem, "Not answering") }
         if environment.hostSilent { return (.you, "Host silent") }
         let unwell = environment.unwell
         guard let first = unwell.first else { return (.done, "Live") }

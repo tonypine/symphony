@@ -437,7 +437,7 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(section.rows("mayor-profile").first?.notes.count, 1, "what is saved is said as not deployed")
     }
 
-    func testItIsLiveInGreenOnlyWhileItsHostIsHeardAndSaysEveryServiceIsWell() throws {
+    func testItIsLiveInGreenOnlyWhileItsAddressAnswersAndItsHostIsHeardAndSaysEveryServiceIsWell() throws {
         let unwell = try production { $0.health["api"] = "unhealthy" }
         let row = try XCTUnwrap(unwell.section.rows("mayor-profile").first)
         XCTAssertEqual([row.state, row.versionedState], ["API unhealthy", "API unhealthy · 3f9c1d7"])
@@ -453,6 +453,17 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(silent.section.rows("mayor-profile").first?.state, "Host silent")
         XCTAssertEqual(silent.section.situation("mayor-profile")?.status, .you)
         XCTAssertEqual(Set(silent.section.health(silent.environment).map(\.said)), ["not reported"], "what it said before is not how it is")
+
+        // The visitors' side first: it is known, whatever the host says or no longer says.
+        let unanswered = try production { ($0.addressUnanswered, $0.hostSilent, $0.cause) = (true, true, "mayor.com.br answers 502 from outside.") }
+        let down = try XCTUnwrap(unanswered.section.rows("mayor-profile").first)
+        XCTAssertEqual(down.state, "Not answering")
+        XCTAssertEqual(down.status, .problem)
+        XCTAssertFalse(down.live)
+        XCTAssertEqual(down.notes, [.attention("mayor.com.br answers 502 from outside.")])
+        XCTAssertEqual(unanswered.section.situation("mayor-profile")?.word, "Not answering")
+        let said = #"{"environments":[{"id":"e","repository_id":"shop","name":"production","host_id":"h","status":"live","steps":null,"address_unanswered":true}]}"#
+        XCTAssertEqual(InfrastructureEnvironments.decode(Data(said.utf8))?.environments.first?.addressUnanswered, true)
 
         let starting = try production { $0.health["api"] = "starting" }
         XCTAssertEqual(starting.section.situation("mayor-profile")?.word, "Live")

@@ -9,7 +9,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   (`macos/Tests/Fixtures/director-app/_base/api/v1/infrastructure/`) have this shape, kept true by a test.
   """
 
-  alias SymphonyElixir.Infrastructure.{DeployPlan, Deploys}
+  alias SymphonyElixir.Infrastructure.{AddressKeeper, DeployPlan, Deploys}
 
   @provider ~w(id name driver role api_url credential_fields regions sizes prices_as_of created_at updated_at)a
   @provider_account ~w(id provider_id name default_region credential_secret_id credential_check credential_check_reason credential_checked_at created_at updated_at)a
@@ -76,7 +76,8 @@ defmodule SymphonyElixir.Infrastructure.Payload do
       "live" => live && deploy(live),
       "deploy" => view[:deploy] && deploy(view[:deploy]),
       "adoption" => view[:adoption],
-      "host_silent" => live != nil and DeployPlan.silent?(view[:host] || %{})
+      "host_silent" => live != nil and DeployPlan.silent?(view[:host] || %{}),
+      "address_unanswered" => live != nil and AddressKeeper.unanswered?(live)
     })
   end
 

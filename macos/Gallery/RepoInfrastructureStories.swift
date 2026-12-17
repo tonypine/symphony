@@ -45,6 +45,12 @@ let unhealthyInfrastructureFixture = "repos-infrastructure unhealthy"
 /// `repos-infrastructure` with production's host not heard.
 let silentInfrastructureFixture = "repos-infrastructure silent"
 
+/// `repos-infrastructure` with production's address answering an error, put back on its version a while ago, and with a
+/// switch that waits for what Cloudflare may still do.
+let unansweredInfrastructureFixture = "repos-infrastructure unanswered"
+let correctedInfrastructureFixture = "repos-infrastructure corrected"
+let lateInfrastructureFixture = "repos-infrastructure late"
+
 /// `repos-infrastructure` while a site put up by hand is taken over, and when it was not.
 let takingOverInfrastructureFixture = "repos-infrastructure taking over"
 let notTakenOverInfrastructureFixture = "repos-infrastructure not taken over"
@@ -52,6 +58,7 @@ let notTakenOverInfrastructureFixture = "repos-infrastructure not taken over"
 private let infrastructureVariants = [
     savedInfrastructureFixture, refusedInfrastructureFixture, byHandInfrastructureFixture, unhealthyInfrastructureFixture,
     silentInfrastructureFixture, takingOverInfrastructureFixture, notTakenOverInfrastructureFixture,
+    unansweredInfrastructureFixture, correctedInfrastructureFixture, lateInfrastructureFixture,
 ]
 
 /// The fixture `name`'s three infrastructure reads, at the fixtures' clock.
@@ -69,6 +76,23 @@ func galleryRepoInfrastructure(_ name: String) -> RepoInfrastructure {
         let live = galleryRepoInfrastructure("repos-infrastructure")
         var environments = live.environments
         environments.environments[0].cause = "The old copy of the site could not be removed: Docker could not stop it: tried to kill container, but did not receive an exit event. Symphony tries again by itself."
+        return RepoInfrastructure(providers: live.providers, hosts: live.hosts, environments: environments, now: repoInfrastructureNow)
+    }
+    if name == lateInfrastructureFixture {
+        let deploying = galleryRepoInfrastructure("repos-infrastructure-provisioning")
+        var environments = deploying.environments
+        var steps = environments.environments[0].steps.map { InfrastructureEnvironment.Step(title: $0.title, state: .done, seconds: $0.seconds ?? 6) }
+        let last = steps.removeLast()
+        steps.append(.init(title: "\(last.title). Cloudflare gave no answer to a change of the address, and may still make it: the version before stays up until 14:50 UTC", state: .current))
+        environments.environments[0].steps = steps
+        return RepoInfrastructure(providers: deploying.providers, hosts: deploying.hosts, environments: environments, now: repoInfrastructureNow)
+    }
+    if [unansweredInfrastructureFixture, correctedInfrastructureFixture].contains(name) {
+        let live = galleryRepoInfrastructure("repos-infrastructure")
+        var environments = live.environments
+        let putBack = "At 14:32 UTC the tunnel sent mayor.com.br to http://site-old:3000, which is not what Symphony set: Symphony put it back."
+        environments.environments[0].addressUnanswered = name == unansweredInfrastructureFixture
+        environments.environments[0].cause = name == unansweredInfrastructureFixture ? "mayor.com.br answers 502 from outside." : putBack
         return RepoInfrastructure(providers: live.providers, hosts: live.hosts, environments: environments, now: repoInfrastructureNow)
     }
     if [unhealthyInfrastructureFixture, silentInfrastructureFixture, takingOverInfrastructureFixture, notTakenOverInfrastructureFixture].contains(name) {
@@ -145,6 +169,9 @@ let repoInfrastructureStates: [(name: String, fixture: String, repo: String, flo
     ("repos-infrastructure-by-hand", byHandInfrastructureFixture, "mayor-profile", nil),
     ("repos-infrastructure-unhealthy", unhealthyInfrastructureFixture, "mayor-profile", nil),
     ("repos-infrastructure-silent", silentInfrastructureFixture, "mayor-profile", nil),
+    ("repos-infrastructure-unanswered", unansweredInfrastructureFixture, "mayor-profile", nil),
+    ("repos-infrastructure-corrected", correctedInfrastructureFixture, "mayor-profile", nil),
+    ("repos-infrastructure-late", lateInfrastructureFixture, "mayor-profile", nil),
     ("repos-infrastructure-taking-over", takingOverInfrastructureFixture, "mayor-profile", nil),
     ("repos-infrastructure-not-taken-over", notTakenOverInfrastructureFixture, "mayor-profile", nil),
     ("repos-infrastructure-provisioning", "repos-infrastructure-provisioning", "mayor-profile", nil),

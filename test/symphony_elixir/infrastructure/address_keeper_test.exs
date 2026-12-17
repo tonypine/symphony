@@ -315,20 +315,29 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     assert (puts.() - before) in 2..4
   end
 
+  # As the read API says it to the page.
+  defp unanswered? do
+    [view] = Infrastructure.environments(:all)
+    Infrastructure.Payload.environment(view)["address_unanswered"]
+  end
+
   test "an address that answers errors from outside is said after a minute, until it answers again", world do
     live!(world)
     DeployWorld.change(world, &%{&1 | down: true})
     check(world, 0)
     check(world, 30)
     assert cause(world) == nil
+    refute unanswered?()
     check(world, 61)
     assert cause(world) == "shop.tp.dev.br answers 502 from outside."
+    assert unanswered?()
     check(world, 91)
     assert troubles() == ["shop.tp.dev.br answers 502 from outside."]
     DeployWorld.change(world, &%{&1 | down: false})
     check(world, 121)
     assert %{status: "live", cause: nil} = DeployWorld.environment(world)
     assert troubles() == ["shop.tp.dev.br answers 502 from outside."]
+    refute unanswered?()
 
     Application.put_env(:symphony_elixir, :address, reachability: [resolve: fn _name -> [] end])
     for seconds <- [130, 200], do: check(world, seconds)

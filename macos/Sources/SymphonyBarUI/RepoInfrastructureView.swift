@@ -970,12 +970,13 @@ struct InfrastructureAttention: View {
     }
 }
 
-/// A step of a deploy on one line: done with its time, the one now, the one that failed, or one to come.
+/// A step of a deploy on one line: done with its time, the one now, the one that failed, or one to come. One that
+/// says what it waits for takes the lines it needs.
 struct InfrastructureApplyStep: View {
     let step: InfrastructureEnvironment.Step
 
     var body: some View {
-        HStack(spacing: DesignTokens.Space.s2) {
+        HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
             Group {
                 switch step.state {
                 case .done:
@@ -990,8 +991,10 @@ struct InfrastructureApplyStep: View {
             }
             .accessibilityHidden(true)
             .frame(width: DesignTokens.RepoInfrastructure.stepMark)
+            .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + DesignTokens.RepoInfrastructure.stepMark / 4 }
             Text(step.title)
                 .foregroundStyle(step.state == .current || step.state == .failed ? DesignTokens.TextColor.primary.color : DesignTokens.TextColor.secondary.color)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: DesignTokens.Space.s2)
             Text(step.state == .current ? "now" : step.seconds.map { "\($0) s" } ?? "")
                 .foregroundStyle(DesignTokens.TextColor.secondary.color)
@@ -999,7 +1002,6 @@ struct InfrastructureApplyStep: View {
                 .fixedSize()
         }
         .font(DesignTokens.TypeStyle.secondary.font)
-        .lineLimit(1)
         .accessibilityElement(children: .combine)
         .accessibilityValue(step.state.rawValue)
     }

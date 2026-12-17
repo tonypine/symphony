@@ -253,6 +253,10 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
     (sentences(deploy) -- kept_changing) ++ Enum.map(kept_changing, &hd(String.split(&1, ": ")))
   end
 
+  @doc "Whether the address of `deploy` has not answered from outside as it should for long enough to be said."
+  @spec unanswered?(map()) :: boolean()
+  def unanswered?(deploy), do: match?(%{"unanswered" => %{"said" => true}}, checked(deploy))
+
   @doc "What its page says is wrong with the address `deploy` stands for, or was and was put back."
   @spec sentences(map()) :: [String.t()]
   def sentences(deploy) do
