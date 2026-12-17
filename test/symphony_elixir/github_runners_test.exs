@@ -139,6 +139,14 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       look!()
       assert length(Runners.unended()) == 2
       assert Map.values(GitHubRunners.waits()) |> Enum.uniq() == ["Every VM is full."]
+
+      # The look its own timer brings sees a place freed meanwhile.
+      [first | _second] = Runners.unended()
+      {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(Runner, first.id, %{state: "ended"}, DateTime.utc_now()), do: {:ok, row, []}) end)
+      send(GitHubRunners, :look)
+      _state = :sys.get_state(GitHubRunners)
+      assert length(Runners.unended()) == 2
+      assert length(commands(host)) == 3
     end
 
     test "a runner that got the other job leaves the first job a runner of its own", %{github: github} = world do
