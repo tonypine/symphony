@@ -485,7 +485,7 @@ does or has done to it never touches another:
 - **Memory is shared**: a VM's limit is what the machine has for VMs less what its others have, and a Mac has two
   macOS VMs at most.
 - **Stop** shuts a VM down, and it stays so whatever restarts: nothing recovers it, no run is placed on it, and no
-  deploy goes there until **Start**. It waits for no run: it is refused while one is there, and asks first when an
+  deploy goes there until **Start**. It is refused while a run or a deploy is there, and asks first when an
   environment goes offline.
 
 The machine's row keeps its first VM's size too (`vm_settings`, `vm_settings_change`), so a Symphony from before several

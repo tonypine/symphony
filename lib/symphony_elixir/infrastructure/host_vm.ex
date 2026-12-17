@@ -1024,7 +1024,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp record_stop(host, host_id, asked, now, events, confirmed) do
     with {:ok, host, []} <- recovered_host(host, host_id, :stop, now),
          :ok <- knows_stops(machine_of(host)),
-         :ok <- if(sent_unsettled?(host.vm_size_change), do: {:error, :settings_being_applied}, else: :ok),
+         :ok <- if(sent_unsettled?(Map.get(host, :vm_size_change)), do: {:error, :settings_being_applied}, else: :ok),
          :ok <- if(match?(%{"allowed_at" => _at}, host.recovery), do: {:error, :vm_being_made}, else: :ok),
          :ok <- no_runs(host),
          :ok <- no_deploy(host),
