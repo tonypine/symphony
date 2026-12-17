@@ -367,7 +367,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert %{"host" => %{"vm_limits" => %{"places" => 4}}} = changed |> limits.(control_token()) |> json_response(200)
       assert %{"places" => 4, "tickets" => 3, "github_jobs" => 2, "kept_for_github" => 1, "heavy_steps" => 2, "place_reserve_mb" => 2048} = read.()
 
-      assert %{"error" => %{"code" => "invalid_settings", "message" => "Tickets can't be more than the places."}} =
+      assert %{"error" => %{"code" => "invalid_settings", "message" => "Tickets can't be more than what runs at once."}} =
                %{tickets: 5} |> limits.(control_token()) |> json_response(422)
     end
 

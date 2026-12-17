@@ -853,7 +853,7 @@ defmodule SymphonyElixir.Situation do
   defp skipped(:no_free_slot, skip, _ctx), do: base("waiting_for_slot", "Host full", skip_cause(skip), "It starts when a run on its host ends.", skip[:since])
 
   defp skipped(:place_kept_for_github, skip, _ctx),
-    do: base("waiting_for_slot", "Place kept for GitHub", skip_cause(skip), "It starts when a run on its host ends.", skip[:since])
+    do: base("waiting_for_slot", "Room kept for GitHub jobs", skip_cause(skip), "It starts when a run on its host ends.", skip[:since])
 
   defp skipped(:low_memory, skip, _ctx), do: base("waiting_for_slot", "Host low on memory", skip_cause(skip), "It starts once its host has the memory free.", skip[:since])
 

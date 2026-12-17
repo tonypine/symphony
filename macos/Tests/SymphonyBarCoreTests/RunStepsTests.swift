@@ -214,15 +214,15 @@ final class RunStepsTests: XCTestCase {
         }
         let run = TicketEventsPayload.Run(runID: "r", runKind: "implementation", runNumber: 1, status: "running", exit: nil, verdict: nil,
                                           startedAt: nil, endedAt: nil, head: nil)
-        let waiting = event("3", "heavy_step.waiting", summary: "Waiting for a heavy step: SY-12's build")
+        let waiting = event("3", "heavy_step.waiting", summary: "Waiting for SY-12's build")
         let events = [
-            event("1", "heavy_step.waiting", summary: "Waiting for a heavy step: SY-12's build"), event("2", "step.started", .init(stepID: "build", title: "Build")), waiting,
+            event("1", "heavy_step.waiting", summary: "Waiting for SY-12's build"), event("2", "step.started", .init(stepID: "build", title: "Build")), waiting,
         ]
         let held = RunGroupModel.group(run, events: events, reference: reference)
         XCTAssertEqual(held.steps.map(\.title), ["Build"])
-        XCTAssertEqual(held.steps.first?.reason, "Waiting for a heavy step: SY-12's build")
+        XCTAssertEqual(held.steps.first?.reason, "Waiting for SY-12's build")
         XCTAssertEqual(held.steps.first?.state, .current)
-        let started = RunGroupModel.group(run, events: events + [event("4", "heavy_step.started", summary: "The heavy step started")], reference: reference)
+        let started = RunGroupModel.group(run, events: events + [event("4", "heavy_step.started", summary: "Started after waiting")], reference: reference)
         XCTAssertNil(started.steps.first?.reason)
     }
 

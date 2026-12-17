@@ -39,7 +39,7 @@ One line per piece: yes, no or unused (in the code, never used), what it is here
 - **Orchestrator:** yes. One process picks the next ticket and starts its run. `lib/symphony_elixir/orchestrator.ex`
 - **Dispatch queue:** yes. One stored order of open tickets across all repositories, set by the Director. It orders tickets, not jobs. `lib/symphony_elixir/dispatch/queue.ex`
 - **Slots:** yes. How many tickets are worked at once (`execution.concurrency.max_total`). A ticket holds its slot until it is done, also while it waits on a person or on another ticket. `lib/symphony_elixir/dispatch/slots.ex`
-- **Places:** yes. How much work each host VM takes at once, set per VM in the app (Takes…): places shared by tickets and GitHub jobs, the most of each, places kept for GitHub, heavy steps at once, and a place's memory. `lib/symphony_elixir/infrastructure/vm_limits.ex`, `lib/symphony_elixir/remote_runs/places.ex`
+- **Places:** yes. How much work each host VM takes at once, set per VM in the app (Limits…): places shared by tickets and GitHub jobs, the most of each, places kept for GitHub, heavy steps at once, and a place's memory. `lib/symphony_elixir/infrastructure/vm_limits.ex`, `lib/symphony_elixir/remote_runs/places.ex`
 - **Job queue:** no. Work owed is a mark on the ticket's record, tried again at the next event, poll or start.
 - **Event ledger:** yes. One append-only, typed event stream per ticket. `lib/symphony_elixir/ticket_events.ex`
 - **Pub/sub:** yes, in-process and best-effort. A notice follows each stored event. `lib/symphony_elixir_web/observability_pubsub.ex`

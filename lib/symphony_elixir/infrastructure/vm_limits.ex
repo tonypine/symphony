@@ -118,12 +118,12 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
   def check(%__MODULE__{} = limits, size) do
     errors =
       for {true, error} <- [
-            {limits.tickets > limits.places, "Tickets can't be more than the places."},
-            {limits.github_jobs > limits.places, "GitHub jobs can't be more than the places."},
-            {limits.kept_for_github > limits.github_jobs, "The places kept for GitHub can't be more than its jobs."},
-            {limits.places > 0 and limits.heavy_steps == 0, "At least one heavy step must run at a time."},
-            {limits.place_reserve_mb == 0, "A place needs memory."},
-            {limits.place_max_mb < limits.place_reserve_mb, "A place can't use less memory than is reserved for it."},
+            {limits.tickets > limits.places, "Tickets can't be more than what runs at once."},
+            {limits.github_jobs > limits.places, "GitHub jobs can't be more than what runs at once."},
+            {limits.kept_for_github > limits.github_jobs, "Can't keep more for GitHub jobs than it takes."},
+            {limits.places > 0 and limits.heavy_steps == 0, "At least one build or test step must run at a time."},
+            {limits.place_reserve_mb == 0, "Each ticket or job needs memory."},
+            {limits.place_max_mb < limits.place_reserve_mb, "The most each may use can't be less than what is reserved for it."},
             {memory_mb(size) != nil and needed_mb(limits) > memory_mb(size), too_little_memory(limits, size)}
           ],
           do: error
@@ -135,7 +135,7 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
   defp needed_mb(limits), do: limits.places * limits.place_reserve_mb + limits.free_memory_floor_mb
 
   defp too_little_memory(limits, size),
-    do: "#{limits.places} places and the memory kept free take #{gigabytes(needed_mb(limits))} GB, and the VM has #{gigabytes(memory_mb(size) || 0)}."
+    do: "#{limits.places} at once and the memory left free take #{gigabytes(needed_mb(limits))} GB, and the VM has #{gigabytes(memory_mb(size) || 0)}."
 
   @doc "Megabytes as a person reads gigabytes: 3, 1.8."
   @spec gigabytes(number()) :: String.t()
@@ -147,12 +147,12 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
   defp memory_mb(%{"memory_gb" => memory}) when is_number(memory), do: trunc(memory * 1024)
   defp memory_mb(_unknown), do: nil
 
-  defp label(:places), do: "Places"
+  defp label(:places), do: "Tickets and GitHub jobs at once"
   defp label(:tickets), do: "Tickets"
   defp label(:github_jobs), do: "GitHub jobs"
-  defp label(:kept_for_github), do: "The places kept for GitHub"
-  defp label(:heavy_steps), do: "Heavy steps"
-  defp label(:place_reserve_mb), do: "The memory reserved for a place"
-  defp label(:place_max_mb), do: "The most memory of a place"
-  defp label(:free_memory_floor_mb), do: "The memory kept free"
+  defp label(:kept_for_github), do: "What is kept for GitHub jobs"
+  defp label(:heavy_steps), do: "Builds and test steps at once"
+  defp label(:place_reserve_mb), do: "The memory reserved for each"
+  defp label(:place_max_mb), do: "The most memory each may use"
+  defp label(:free_memory_floor_mb), do: "The memory left free"
 end

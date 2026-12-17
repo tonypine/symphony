@@ -2386,9 +2386,10 @@ MainActor.assumeIsolated {
             to: "infrastructure-vm-settings-refused-\(suffix).png"
         )
         render(infrastructureWorkLimitsSheet(), scheme, to: "infrastructure-work-limits-\(suffix).png")
+        render(infrastructureWorkLimitsSheet(atOnce: 6), scheme, to: "infrastructure-work-limits-memory-\(suffix).png")
         render(infrastructureWorkLimitsSheet(macOS: true), scheme, to: "infrastructure-work-limits-macos-\(suffix).png")
         render(
-            infrastructureWorkLimitsSheet(refused: "6 places and the memory kept free take 13 GB, and the VM has 11."), scheme,
+            infrastructureWorkLimitsSheet(refused: "Can't keep more for GitHub jobs than it takes."), scheme,
             to: "infrastructure-work-limits-refused-\(suffix).png"
         )
         // Move to… (TP-1328): the move's sheet, also with a refusal.

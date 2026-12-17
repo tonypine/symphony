@@ -129,7 +129,7 @@ public struct InfrastructurePage: Equatable {
     public static let moreTitle = "More"
     public static let recreateHostTitle = "Recreate…"
     public static let vmSettingsTitle = "VM settings…"
-    public static let workLimitsTitle = "Takes…"
+    public static let workLimitsTitle = "Limits…"
 
     /// One row of Access: a credential field, the default region, or the last check.
     public struct AccessRow: Equatable, Identifiable {
@@ -323,11 +323,11 @@ public struct InfrastructurePage: Equatable {
         )
     }
 
-    /// "6 cores · 11 GB · 100 GB", with the places of a host VM that takes runs after it.
+    /// "6 cores · 11 GB · 100 GB", with how much a host VM takes at once after it.
     static func spec(of host: InfrastructureHost) -> String? {
         let size = (host.machineID == nil ? nil : host.vmSettings?.line) ?? host.machine.map(spec)
         guard host.machineID != nil, let places = host.workLimits?.places, places > 0 else { return size }
-        return [size, places == 1 ? "1 place" : "\(places) places"].compactMap { $0 }.joined(separator: " · ")
+        return [size, "\(places) at once"].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// The memory a machine gives each of its VMs, of what they may have together: "VMs 11 + 11 + 4 of 27 GB". What one
@@ -579,8 +579,8 @@ public struct InfrastructureVMSettingsDraft: Equatable {
     }
 }
 
-/// How much work a host VM takes at once, as Takes… edits it: the limits it works by, the ones chosen, and whether the
-/// change is on its way or was refused. The engine says which limits don't agree or don't fit the VM.
+/// How much work a host VM takes at once, as Limits… edits it: the limits it works by, the ones chosen, and whether the
+/// change is on its way or was refused. The engine says which limits don't agree.
 public struct InfrastructureWorkLimitsDraft: Equatable {
     public enum Phase: Equatable {
         case editing
@@ -588,46 +588,27 @@ public struct InfrastructureWorkLimitsDraft: Equatable {
         case refused(String)
     }
 
-    /// A row of the sheet: a limit, with the least and the most its field takes.
-    public struct Row: Identifiable {
-        public let label: String
-        public let value: WritableKeyPath<InfrastructureWorkLimits, Int>
-        public let range: ClosedRange<Int>
-        public var id: String { label }
-    }
-
     public let hostID: String
     public let machineName: String
     public let vmName: String
     /// A macOS VM holds its runs to no memory of their own, so it has no memory limits to set.
     public let holdsMemoryPerPlace: Bool
+    /// The memory the VM has, in GB; nil while it is not known.
+    public let vmMemoryGB: Int?
     public let current: InfrastructureWorkLimits
     public var chosen: InfrastructureWorkLimits
     public var phase: Phase = .editing
 
     public static let saveTitle = "Save"
     public static let savingTitle = "Saving…"
-    public static let countsTitle = "Takes"
-    public static let memoryTitle = "Memory"
-    public static let counts: [Row] = [
-        Row(label: "Places", value: \.places, range: 0...32),
-        Row(label: "Tickets at most", value: \.tickets, range: 0...32),
-        Row(label: "GitHub jobs at most", value: \.githubJobs, range: 0...32),
-        Row(label: "Kept for GitHub", value: \.keptForGithub, range: 0...32),
-        Row(label: "Heavy steps at once", value: \.heavySteps, range: 0...32),
-    ]
-    public static let memory: [Row] = [
-        Row(label: "Reserved per place", value: \.placeReserveMb, range: 1...64),
-        Row(label: "Most per place", value: \.placeMaxMb, range: 1...64),
-        Row(label: "Kept free", value: \.freeMemoryFloorMb, range: 0...64),
-    ]
-    static let megabytesPerGigabyte = 1024
-
-    public init(hostID: String, machineName: String, vmName: String, holdsMemoryPerPlace: Bool, current: InfrastructureWorkLimits) {
+    public init(
+        hostID: String, machineName: String, vmName: String, holdsMemoryPerPlace: Bool, vmMemoryGB: Int? = nil, current: InfrastructureWorkLimits
+    ) {
         self.hostID = hostID
         self.machineName = machineName
         self.vmName = vmName
         self.holdsMemoryPerPlace = holdsMemoryPerPlace
+        self.vmMemoryGB = vmMemoryGB
         self.current = current
         chosen = current
     }
@@ -635,18 +616,10 @@ public struct InfrastructureWorkLimitsDraft: Equatable {
     /// "android · tony-pc".
     public var title: String { "\(vmName) · \(machineName)" }
 
-    /// A memory limit in the gigabytes its field shows. One set to a part of a gigabyte elsewhere stays as it is until changed.
-    public func gigabytes(_ limit: KeyPath<InfrastructureWorkLimits, Int>) -> Int {
-        Int((Double(chosen[keyPath: limit]) / Double(Self.megabytesPerGigabyte)).rounded())
-    }
-
-    public mutating func setGigabytes(_ gigabytes: Int, of limit: WritableKeyPath<InfrastructureWorkLimits, Int>) {
-        if gigabytes != self.gigabytes(limit) { chosen[keyPath: limit] = gigabytes * Self.megabytesPerGigabyte }
-    }
-
-    /// Why Save is off: nothing changed, or the change on its way.
+    /// Why Save is off: nothing changed, more memory than the VM has, or the change on its way.
     public var waitReason: String? {
         if phase == .saving { return "Saving" }
+        if holdsMemoryPerPlace, chosen.missingMemory(ofVM: vmMemoryGB) != nil { return "Too much memory" }
         return chosen == current ? "Nothing changed" : nil
     }
 
@@ -1013,13 +986,14 @@ public final class InfrastructureSettings: ObservableObject {
 
     // MARK: What a host VM takes
 
-    /// Takes… on a host VM: the sheet with the limits it works by.
+    /// Limits… on a host VM: the sheet with the limits it works by.
     public func openWorkLimits(_ hostID: String) {
         guard let host = page?.hosts.hosts.first(where: { $0.id == hostID }), let limits = host.workLimits,
             let machine = page?.hosts.hosts.first(where: { $0.id == host.machineID })
         else { return }
         sheet = .workLimits(InfrastructureWorkLimitsDraft(
-            hostID: hostID, machineName: machine.name, vmName: host.name, holdsMemoryPerPlace: host.system != "macos", current: limits
+            hostID: hostID, machineName: machine.name, vmName: host.name, holdsMemoryPerPlace: host.system != "macos",
+            vmMemoryGB: host.vmSettings?.memoryGB ?? host.machine.map { Int($0.ramGB) }, current: limits
         ))
     }
 

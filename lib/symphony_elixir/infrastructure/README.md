@@ -494,7 +494,7 @@ VMs reads it. `VmRecordsMigration` runs at every start and writes only where the
 
 ### What a VM takes at once
 
-`VmLimits` (`vm_limits` on the host's row, set with `PUT …/hosts/:id/limits` or Takes… in the app): `places`, which tickets
+`VmLimits` (`vm_limits` on the host's row, set with `PUT …/hosts/:id/limits` or Limits… in the app): `places`, which tickets
 and GitHub jobs share; `tickets` and `github_jobs`, the most of each; `kept_for_github`, the places tickets never take;
 `heavy_steps`, how many run at the same time; and the memory of a place (`place_reserve_mb`, `place_max_mb`) with what
 stays free (`free_memory_floor_mb`). They hold at once and restart nothing: Symphony places by them (`RemoteRuns.Places`,

@@ -219,7 +219,7 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     limits!(low, %{"github_jobs" => 1, "kept_for_github" => 1})
     assert Placement.pick_in_order(@ticket, order) == {:ok, low, :linux}
     assert Placement.pick_in_order(%{@ticket | issue_id: "issue-3"}, order) == {:error, {:kept_for_github, "linux-1"}}
-    assert HostHold.describe({:kept_for_github, "linux-1"}) == "linux-1 keeps its free places for GitHub jobs"
+    assert HostHold.describe({:kept_for_github, "linux-1"}) == "linux-1 keeps its free room for GitHub jobs"
   end
 
   defp report_places!(host_id, sandboxes, available_mb) do

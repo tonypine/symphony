@@ -192,7 +192,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
     test "keep the memory the VM's work was given", %{machine: machine, second: second} = context do
       report!(machine, both(context))
       {:ok, _} = Infrastructure.change_host_limits(second.id, VmLimits.to_map(VmLimits.default(:linux, @size)))
-      sentence = "5 places and the memory kept free take 11 GB, and the VM has 8."
+      sentence = "5 at once and the memory left free take 11 GB, and the VM has 8."
       assert {:error, {:invalid_settings, [^sentence]}} = Infrastructure.change_host_vm_settings(second.id, %{@size | "memory_gb" => 8}, "mac_app")
       {:ok, _} = Infrastructure.change_host_limits(second.id, %{"places" => 3, "tickets" => 2})
       assert {:ok, _} = Infrastructure.change_host_vm_settings(second.id, %{@size | "memory_gb" => 8}, "mac_app")

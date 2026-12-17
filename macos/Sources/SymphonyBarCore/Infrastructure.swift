@@ -506,6 +506,82 @@ public struct InfrastructureWorkLimits: Equatable, Decodable, Sendable {
         ("free_memory_floor_mb", \.freeMemoryFloorMb),
     ]
 
+    /// A row of a sheet that sets the limits: one of them, with the least and the most its field takes.
+    public struct Row: Identifiable {
+        public let label: String
+        public let value: WritableKeyPath<InfrastructureWorkLimits, Int>
+        public let range: ClosedRange<Int>
+        public var id: String { label }
+    }
+
+    public static let countsTitle = "Takes"
+    public static let counts: [Row] = [
+        Row(label: "Tickets and GitHub jobs at once", value: \.places, range: 0...32),
+        Row(label: "Tickets at most", value: \.tickets, range: 0...32),
+        Row(label: "GitHub jobs at most", value: \.githubJobs, range: 0...32),
+        Row(label: "Always kept for GitHub jobs", value: \.keptForGithub, range: 0...32),
+        Row(label: "Builds and test steps at once", value: \.heavySteps, range: 0...32),
+    ]
+    public static let memoryTitle = "Memory"
+    /// In GB.
+    public static let memory: [Row] = [
+        Row(label: "Reserved for each", value: \.placeReserveMb, range: 1...64),
+        Row(label: "Most each may use", value: \.placeMaxMb, range: 1...64),
+        Row(label: "Always left free on the VM", value: \.freeMemoryFloorMb, range: 0...64),
+    ]
+    public static let memorySumLabel = "Needed"
+    static let megabytesPerGigabyte = 1024
+
+    /// `limit` set to `count`. Lowering how many run at once lowers the others with it: none can be more.
+    public func setting(_ limit: WritableKeyPath<InfrastructureWorkLimits, Int>, to count: Int) -> InfrastructureWorkLimits {
+        var limits = self
+        limits[keyPath: limit] = count
+        guard limit == \.places, count < places else { return limits }
+        for other in [\.tickets, \.githubJobs, \.keptForGithub, \.heavySteps] as [WritableKeyPath<InfrastructureWorkLimits, Int>] {
+            limits[keyPath: other] = min(limits[keyPath: other], count)
+        }
+        return limits
+    }
+
+    /// A memory limit in the gigabytes its field shows.
+    public func gigabytes(_ limit: KeyPath<InfrastructureWorkLimits, Int>) -> Int {
+        Int((Double(self[keyPath: limit]) / Double(Self.megabytesPerGigabyte)).rounded())
+    }
+
+    /// `limit` set to `gigabytes`. One set to a part of a gigabyte elsewhere stays as it is while its field says the same.
+    public func setting(_ limit: WritableKeyPath<InfrastructureWorkLimits, Int>, toGigabytes gigabytes: Int) -> InfrastructureWorkLimits {
+        var limits = self
+        if gigabytes != self.gigabytes(limit) { limits[keyPath: limit] = gigabytes * Self.megabytesPerGigabyte }
+        return limits
+    }
+
+    private var neededMb: Int { places == 0 ? 0 : places * placeReserveMb + freeMemoryFloorMb }
+
+    /// "5 × 2 GB + 1 GB free = 11 of 11 GB": what is reserved and left free, of the memory the VM has, nil for unknown.
+    public func memorySum(ofVM memoryGB: Int?) -> String {
+        let have = memoryGB.map { "\(Self.spoken(neededMb)) of \($0) GB" } ?? "\(Self.spoken(neededMb)) GB"
+        guard places > 0 else { return have }
+        return "\(places) × \(Self.spoken(placeReserveMb)) GB + \(Self.spoken(freeMemoryFloorMb)) GB free = \(have)"
+    }
+
+    /// "2 GB more than the VM has."; nil while it fits, or what the VM has is not known.
+    public func missingMemory(ofVM memoryGB: Int?) -> String? {
+        guard let memoryGB else { return nil }
+        let missing = neededMb - memoryGB * Self.megabytesPerGigabyte
+        return missing > 0 ? "\(Self.spoken(missing)) GB more than the VM has." : nil
+    }
+
+    /// Megabytes as a person reads gigabytes: "3", "1.8".
+    static func spoken(_ megabytes: Int) -> String {
+        let tenths = Int((Double(megabytes) * 10 / Double(megabytesPerGigabyte)).rounded())
+        return tenths % 10 == 0 ? "\(tenths / 10)" : "\(tenths / 10).\(tenths % 10)"
+    }
+
+    /// The first row, of the ones shown, whose limit is no longer `current`'s: what a refusal is about.
+    public static func changedRow(_ chosen: InfrastructureWorkLimits, from current: InfrastructureWorkLimits, memory: Bool) -> Row? {
+        (counts + (memory ? Self.memory : [])).first { chosen[keyPath: $0.value] != current[keyPath: $0.value] }
+    }
+
     /// The limits that differ from `current`, by the control API's names: the engine keeps the others as they are.
     public func changes(from current: InfrastructureWorkLimits) -> [String: Int] {
         Self.names.reduce(into: [:]) { changes, limit in

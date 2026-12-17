@@ -515,7 +515,7 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       pid = start_orchestrator(:HostPlaceHeld)
 
       for {hold, run_id, words} <- [
-            {{:kept_for_github, "linux-1"}, "run-kept", "linux-1 keeps its free places for GitHub jobs"},
+            {{:kept_for_github, "linux-1"}, "run-kept", "linux-1 keeps its free room for GitHub jobs"},
             {{:low_memory, "linux-1", 1843, 3072}, "run-low", "linux-1 is low on memory"}
           ] do
         assert send_down(pid, run_id, "In Progress", {:shutdown, {:host_held, hold}}) =~ words

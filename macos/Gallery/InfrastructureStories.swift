@@ -52,19 +52,20 @@ func infrastructureVMSettingsSheet(refused: String? = nil) -> some View {
         .background(DesignTokens.Surface.window.color)
 }
 
-/// Takes… on the fixture's android VM (Linux, 5 places) or on a Mac's VM, or refused.
+/// Limits… on the fixture's android VM (Linux, 5 at once) or on a Mac's VM; with more than its memory holds, or refused.
 @MainActor
-func infrastructureWorkLimitsSheet(macOS: Bool = false, refused: String? = nil) -> some View {
+func infrastructureWorkLimitsSheet(macOS: Bool = false, atOnce: Int? = nil, refused: String? = nil) -> some View {
     let vm = galleryInfrastructurePage("infrastructure-vms").hosts.hosts.first { $0.name == "android" }!
     var draft = InfrastructureWorkLimitsDraft(
-        hostID: vm.id, machineName: macOS ? "tony-mac" : "tony-pc", vmName: macOS ? "mac-1" : vm.name, holdsMemoryPerPlace: !macOS, current: vm.workLimits!
+        hostID: vm.id, machineName: macOS ? "tony-mac" : "tony-pc", vmName: macOS ? "mac-1" : vm.name, holdsMemoryPerPlace: !macOS,
+        vmMemoryGB: vm.vmSettings?.memoryGB, current: vm.workLimits!
     )
     if macOS {
-        draft.chosen.places = 3
-        draft.chosen.tickets = 2
+        draft.chosen = draft.chosen.setting(\.places, to: 3).setting(\.tickets, to: 2)
     }
+    if let atOnce { draft.chosen = draft.chosen.setting(\.places, to: atOnce) }
     if let refused {
-        draft.chosen.places = 6
+        draft.chosen.keptForGithub = 3
         draft.phase = .refused(refused)
     }
     return InfrastructureWorkLimitsSheet(draft: draft, edit: { _ in }, submit: {}, cancel: {})

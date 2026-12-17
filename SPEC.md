@@ -2459,7 +2459,7 @@ reach, the end-to-end scenarios that will run and, for a rework, the hosts of th
 failed (a backend-only change goes to Linux; a branch with no change, plan parts or failed pass
 takes the repository's placement, `placement/2`): no host of the first place's kind holds
 it ("no enrolled host takes linux runs"), hosts whose free places are all kept for GitHub jobs hold it as
-"Place kept for GitHub" and hosts with too little free memory for one more place as "Host low on memory"
+"Room kept for GitHub jobs" and hosts with too little free memory for one more place as "Host low on memory"
 (`SymphonyElixir.Infrastructure.VmLimits`, the limits a person set on each host), one that lacks a capability its products need holds it as "No host
 with <capability>". Its spec carries the head its verdict binds to (kept in Symphony's clone on
 the run's branch `qa/<identifier>`), the products' UI adapters, the agent steps of `phases.qa`

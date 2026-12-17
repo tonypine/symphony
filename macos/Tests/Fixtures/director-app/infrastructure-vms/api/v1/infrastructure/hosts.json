@@ -213,7 +213,7 @@
         "vcpu": 6,
         "ram_gb": 16,
         "disk_gb": 100,
-        "cpu_percent": 0,
+        "cpu_percent": 14,
         "ram_used_mb": 2100,
         "disk_used_gb": 12,
         "capacity": {
@@ -298,7 +298,7 @@
         "vcpu": 6,
         "ram_gb": 16,
         "disk_gb": 100,
-        "cpu_percent": 0,
+        "cpu_percent": 14,
         "ram_used_mb": 2100,
         "disk_used_gb": 12,
         "capacity": {
@@ -383,7 +383,7 @@
         "vcpu": 6,
         "ram_gb": 16,
         "disk_gb": 100,
-        "cpu_percent": 0,
+        "cpu_percent": 14,
         "ram_used_mb": 2100,
         "disk_used_gb": 12,
         "capacity": {

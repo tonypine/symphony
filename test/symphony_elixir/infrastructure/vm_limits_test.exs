@@ -33,13 +33,13 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsTest do
     limits = VmLimits.default(:linux, @eleven)
 
     for {changes, sentence} <- [
-          {%{places: 6}, "6 places and the memory kept free take 13 GB, and the VM has 11."},
-          {%{tickets: 6}, "Tickets can't be more than the places."},
-          {%{github_jobs: 6}, "GitHub jobs can't be more than the places."},
-          {%{kept_for_github: 3}, "The places kept for GitHub can't be more than its jobs."},
-          {%{heavy_steps: 0}, "At least one heavy step must run at a time."},
-          {%{place_reserve_mb: 0}, "A place needs memory."},
-          {%{place_max_mb: 1024}, "A place can't use less memory than is reserved for it."}
+          {%{places: 6}, "6 at once and the memory left free take 13 GB, and the VM has 11."},
+          {%{tickets: 6}, "Tickets can't be more than what runs at once."},
+          {%{github_jobs: 6}, "GitHub jobs can't be more than what runs at once."},
+          {%{kept_for_github: 3}, "Can't keep more for GitHub jobs than it takes."},
+          {%{heavy_steps: 0}, "At least one build or test step must run at a time."},
+          {%{place_reserve_mb: 0}, "Each ticket or job needs memory."},
+          {%{place_max_mb: 1024}, "The most each may use can't be less than what is reserved for it."}
         ] do
       assert VmLimits.check(struct!(limits, changes), @eleven) == {:error, [sentence]}
     end
@@ -98,8 +98,8 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsTest do
 
       # What the VM was given stands before what its agent measures of it.
       small = host!(%{vm_size: %{"cpu_cores" => 4, "memory_gb" => 8, "disk_gb" => 100}})
-      assert {:error, {:invalid_settings, ["3 places and the memory kept free take 12 GB, and the VM has 8."]}} = Infrastructure.change_host_limits(small.id, %{"places" => 3})
-      assert {:error, {:invalid_settings, ["Places must be a whole number."]}} = Infrastructure.change_host_limits(small.id, %{"places" => "3"})
+      assert {:error, {:invalid_settings, ["3 at once and the memory left free take 12 GB, and the VM has 8."]}} = Infrastructure.change_host_limits(small.id, %{"places" => 3})
+      assert {:error, {:invalid_settings, ["Tickets and GitHub jobs at once must be a whole number."]}} = Infrastructure.change_host_limits(small.id, %{"places" => "3"})
     end
   end
 end

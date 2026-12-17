@@ -24,7 +24,7 @@ public struct InfrastructurePageActions {
     public var startHost: (String) -> Void
     /// VM settings… on a host VM, or on a machine before its first is made, by its id.
     public var vmSettings: (String) -> Void
-    /// Takes… on a host VM, by its id.
+    /// Limits… on a host VM, by its id.
     public var workLimits: (String) -> Void
     /// Set… or Replace… beside the run image's pull credential.
     public var setPullCredential: () -> Void
@@ -768,16 +768,10 @@ public struct InfrastructureVMSettingsSheet: View {
                         .controlLabel("Disk in GB")
                 }
             }
-            HStack(spacing: DesignTokens.Space.s3) {
-                Spacer()
-                Button("Cancel", action: cancel)
-                    .keyboardShortcut(.cancelAction)
-                    .directorButton(.quiet)
-                Button(draft.phase == .saving ? InfrastructureVMSettingsDraft.savingTitle : InfrastructureVMSettingsDraft.saveTitle, action: submit)
-                    .keyboardShortcut(.defaultAction)
-                    .directorButton(.primary, disabledReason: draft.waitReason)
-                    .qaName("infrastructure-vm-settings-save")
-            }
+            SheetButtons(
+                draft.phase == .saving ? InfrastructureVMSettingsDraft.savingTitle : InfrastructureVMSettingsDraft.saveTitle,
+                waitReason: draft.waitReason, saveName: "infrastructure-vm-settings-save", save: submit, cancel: cancel
+            )
         }
         .padding(DesignTokens.Space.s6)
         .frame(width: Self.width, alignment: .leading)
@@ -789,8 +783,7 @@ public struct InfrastructureVMSettingsSheet: View {
     }
 }
 
-/// Takes… on a host VM: how many places it has and who takes them, the heavy steps that run together, the memory of a place
-/// on a VM that holds its runs to it, the engine's refusal, and Save.
+/// Limits… on a host VM: how much work it takes at once, the memory of each on a VM that holds its runs to it, and Save.
 public struct InfrastructureWorkLimitsSheet: View {
     let draft: InfrastructureWorkLimitsDraft
     let edit: ((inout InfrastructureWorkLimitsDraft) -> Void) -> Void
@@ -815,51 +808,103 @@ public struct InfrastructureWorkLimitsSheet: View {
                 .textStyle(.sentence)
                 .foregroundStyle(DesignTokens.TextColor.primary.color)
                 .accessibilityAddTraits(.isHeader)
-            SettingsGroup(InfrastructureWorkLimitsDraft.countsTitle) {
-                ForEach(InfrastructureWorkLimitsDraft.counts) { row in
-                    SettingsRow(row.label, error: draft.holdsMemoryPerPlace ? nil : refusal(under: row, of: InfrastructureWorkLimitsDraft.counts)) {
-                        NumberField(value: count(row.value), in: row.range, size: .small)
-                            .controlLabel(row.label)
-                    }
-                }
-            }
-            if draft.holdsMemoryPerPlace {
-                SettingsGroup(InfrastructureWorkLimitsDraft.memoryTitle) {
-                    ForEach(InfrastructureWorkLimitsDraft.memory) { row in
-                        SettingsRow(row.label, error: refusal(under: row, of: InfrastructureWorkLimitsDraft.memory)) {
-                            NumberField(value: gigabytes(row.value), in: row.range, unit: "GB", size: .small)
-                                .controlLabel("\(row.label) in GB")
-                        }
-                    }
-                }
-            }
-            HStack(spacing: DesignTokens.Space.s3) {
-                Spacer()
-                Button("Cancel", action: cancel)
-                    .keyboardShortcut(.cancelAction)
-                    .directorButton(.quiet)
-                Button(draft.phase == .saving ? InfrastructureWorkLimitsDraft.savingTitle : InfrastructureWorkLimitsDraft.saveTitle, action: submit)
-                    .keyboardShortcut(.defaultAction)
-                    .directorButton(.primary, disabledReason: draft.waitReason)
-                    .qaName("infrastructure-work-limits-save")
-            }
+            InfrastructureWorkLimitsGroups(
+                limits: Binding(get: { draft.chosen }, set: { limits in edit { $0.chosen = limits } }), showsMemory: draft.holdsMemoryPerPlace,
+                vmMemoryGB: draft.vmMemoryGB, refusal: draft.refusal,
+                refused: InfrastructureWorkLimits.changedRow(draft.chosen, from: draft.current, memory: draft.holdsMemoryPerPlace)
+            )
+            SheetButtons(
+                draft.phase == .saving ? InfrastructureWorkLimitsDraft.savingTitle : InfrastructureWorkLimitsDraft.saveTitle,
+                waitReason: draft.waitReason, saveName: "infrastructure-work-limits-save", save: submit, cancel: cancel
+            )
         }
         .padding(DesignTokens.Space.s6)
         .frame(width: Self.width, alignment: .leading)
         .qaName("infrastructure-work-limits-sheet")
     }
+}
 
-    /// The refusal goes under the last row.
-    private func refusal(under row: InfrastructureWorkLimitsDraft.Row, of rows: [InfrastructureWorkLimitsDraft.Row]) -> String? {
-        row.id == rows.last?.id ? draft.refusal : nil
+/// The limits of a host VM's work, a row each: what it takes at once and, on a VM that holds its runs to a memory of their
+/// own, the memory of each with what they need together of what the VM has. `refusal`, the engine's, goes under the row
+/// `refused`.
+struct InfrastructureWorkLimitsGroups: View {
+    @Binding var limits: InfrastructureWorkLimits
+    let showsMemory: Bool
+    let vmMemoryGB: Int?
+    var refusal: String?
+    var refused: InfrastructureWorkLimits.Row?
+
+    var body: some View {
+        SettingsGroup(InfrastructureWorkLimits.countsTitle) {
+            ForEach(InfrastructureWorkLimits.counts) { row in
+                SettingsRow(row.label, error: error(row)) {
+                    NumberField(
+                        value: Binding(get: { limits[keyPath: row.value] }, set: { limits = limits.setting(row.value, to: $0) }), in: row.range, size: .small
+                    )
+                    .controlLabel(row.label)
+                }
+            }
+        }
+        if showsMemory {
+            SettingsGroup(InfrastructureWorkLimits.memoryTitle) {
+                ForEach(InfrastructureWorkLimits.memory) { row in
+                    SettingsRow(row.label, error: error(row)) {
+                        NumberField(
+                            value: Binding(get: { limits.gigabytes(row.value) }, set: { limits = limits.setting(row.value, toGigabytes: $0) }),
+                            in: row.range, unit: "GB", size: .small
+                        )
+                        .controlLabel("\(row.label) in GB")
+                    }
+                }
+                SettingsRow(InfrastructureWorkLimits.memorySumLabel, error: limits.missingMemory(ofVM: vmMemoryGB)) {
+                    Text(limits.memorySum(ofVM: vmMemoryGB))
+                        .textStyle(.secondary)
+                        .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize()
+                        .qaName("infrastructure-work-limits-memory")
+                }
+            }
+        }
     }
 
-    private func count(_ limit: WritableKeyPath<InfrastructureWorkLimits, Int>) -> Binding<Int> {
-        Binding(get: { draft.chosen[keyPath: limit] }, set: { value in edit { $0.chosen[keyPath: limit] = value } })
+    private func error(_ row: InfrastructureWorkLimits.Row) -> String? { row.id == refused?.id ? refusal : nil }
+}
+
+/// The end of a sheet that saves: why it can't yet at the leading edge, then Cancel and the button that saves, all on one
+/// line.
+struct SheetButtons: View {
+    let title: String
+    let waitReason: String?
+    let saveName: String
+    let save: () -> Void
+    let cancel: () -> Void
+
+    init(_ title: String, waitReason: String?, saveName: String, save: @escaping () -> Void, cancel: @escaping () -> Void) {
+        self.title = title
+        self.waitReason = waitReason
+        self.saveName = saveName
+        self.save = save
+        self.cancel = cancel
     }
 
-    private func gigabytes(_ limit: WritableKeyPath<InfrastructureWorkLimits, Int>) -> Binding<Int> {
-        Binding(get: { draft.gigabytes(limit) }, set: { value in edit { $0.setGigabytes(value, of: limit) } })
+    var body: some View {
+        HStack(spacing: DesignTokens.Space.s3) {
+            if let waitReason { Refusal(reason: waitReason) }
+            Spacer(minLength: 0)
+            Button("Cancel", action: cancel)
+                .keyboardShortcut(.cancelAction)
+                .directorButton(.quiet)
+            Button(title, action: save)
+                .keyboardShortcut(.defaultAction)
+                .directorButton(.primary)
+                .disabled(waitReason != nil)
+                .notAllowedPointer(waitReason != nil)
+                .help(waitReason ?? "")
+                .accessibilityHint(waitReason ?? "")
+                .qaName(saveName)
+        }
     }
 }
 
@@ -900,19 +945,10 @@ public struct InfrastructurePullCredentialSheet: View {
                     .frame(width: DesignTokens.SettingsRow.fieldWidth)
                 }
             }
-            HStack(spacing: DesignTokens.Space.s3) {
-                Spacer()
-                Button("Cancel", action: cancel)
-                    .keyboardShortcut(.cancelAction)
-                    .directorButton(.quiet)
-                Button(
-                    draft.phase == .saving ? InfrastructurePullCredentialDraft.savingTitle : InfrastructurePullCredentialDraft.saveTitle,
-                    action: submit
-                )
-                .keyboardShortcut(.defaultAction)
-                .directorButton(.primary, disabledReason: draft.waitReason)
-                .qaName("infrastructure-pull-credential-save")
-            }
+            SheetButtons(
+                draft.phase == .saving ? InfrastructurePullCredentialDraft.savingTitle : InfrastructurePullCredentialDraft.saveTitle,
+                waitReason: draft.waitReason, saveName: "infrastructure-pull-credential-save", save: submit, cancel: cancel
+            )
         }
         .padding(DesignTokens.Space.s6)
         .frame(width: Self.width, alignment: .leading)

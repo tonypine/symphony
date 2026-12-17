@@ -27,7 +27,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   a sandbox reaches Symphony only through its egress proxy, which tunnels HTTPS), and while Symphony has
   no Claude token to hand to the run (`:claude_not_connected`) or only an expired one
   (`:claude_connection_expired`, `SymphonyElixir.Infrastructure.claude_connection/0`). The status reads the gate (`SymphonyElixir.Situation`): "No clone", "Clone missing", "No manifest", "Invalid manifest",
-  "No host for linux", "No host with android-emulator", "Host full", "Place kept for GitHub", "Host low on memory", "Host refuses runs", "Host stopped", "No host platform", "Building the runner", "Runner build
+  "No host for linux", "No host with android-emulator", "Host full", "Room kept for GitHub jobs", "Host low on memory", "Host refuses runs", "Host stopped", "No host platform", "Building the runner", "Runner build
   failed", "No runner in this build", "No Claude
   Code", "Claude Code checksum mismatch", "No image pull credential", "Image pull
   credential refused", "Symphony not on HTTPS", "Claude not connected", "Claude connection expired". A run of any other kind starts on the Mac and is never held here.
@@ -109,7 +109,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   defp line({:no_host, :macos}), do: {"no enrolled host takes macos runs", :no_macos_host}
   defp line({:missing, capabilities}), do: {Placement.missing_status(capabilities), :no_capable_host}
   defp line(:no_free_slot), do: {"every host that takes its runs is full", :no_free_slot}
-  defp line({:kept_for_github, host}), do: {"#{host} keeps its free places for GitHub jobs", :place_kept_for_github}
+  defp line({:kept_for_github, host}), do: {"#{host} keeps its free room for GitHub jobs", :place_kept_for_github}
 
   defp line({:low_memory, host, free, needed}),
     do: {"#{host} is low on memory (#{VmLimits.gigabytes(max(free, 0))} GB free, a run needs #{VmLimits.gigabytes(needed)})", :low_memory}
