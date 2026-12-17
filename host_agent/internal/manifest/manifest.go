@@ -19,8 +19,11 @@ type Manifest struct {
 	Adopted []Adopted `json:"adopted"`
 	// Networks are the Docker networks made before any project: the projects name them, none owns them.
 	Networks []string `json:"networks"`
-	// ReservedMemoryMB is what the projects may use at most, kept from the host's slots for runs.
+	// ReservedMemoryMB is what the host's environments may use at most, those not deployed yet included, kept from the
+	// host's slots for runs.
 	ReservedMemoryMB int `json:"reserved_memory_mb"`
+	// Removals are the environments to take off the host for good.
+	Removals []Removal `json:"removals"`
 }
 
 // Deploy is one version of an environment's app: its project, the images it runs by digest, pulled with a
@@ -36,6 +39,9 @@ type Deploy struct {
 	Images    []string `json:"images"`
 	Data      string   `json:"data"`
 	Migration string   `json:"migration"`
+	// Undo is the service, in the Compose profile undo, whose container undoes migrations once, when the deploy serves
+	// and nothing of the version it replaced is left; empty for none.
+	Undo string `json:"undo"`
 }
 
 // Adopted is a Compose project started by hand from Folder. With Remove its containers and networks go,
@@ -85,6 +91,7 @@ type DeployReport struct {
 	Error           string       `json:"error,omitempty"`
 	Output          string       `json:"output,omitempty"`
 	MigrationOutput string       `json:"migration_output,omitempty"`
+	Undo            *UndoReport  `json:"undo,omitempty"`
 }
 
 // DeployStep is a step reached: running, done or failed, and how long it took once it ended.
@@ -231,7 +238,16 @@ type Report struct {
 	CarriesDeploys bool            `json:"carries_deploys,omitempty"`
 	Deploys        []DeployReport  `json:"deploys,omitempty"`
 	Adopted        []AdoptedReport `json:"adopted,omitempty"`
-	Error          string          `json:"error,omitempty"`
+	// CarriesUndo and CarriesRemovals say the host runs a deploy's undo and takes environments away.
+	CarriesUndo     bool            `json:"carries_undo,omitempty"`
+	CarriesRemovals bool            `json:"carries_removals,omitempty"`
+	Removals        []RemovalReport `json:"removals,omitempty"`
+	// Stopping are the projects under the agent's root that the manifest HostManifestID does not name and that are still
+	// there: empty for none, nil when that is not known.
+	Stopping *[]string `json:"stopping,omitempty"`
+	// Usage is nil when it could not be read, and on a host that runs no environments.
+	Usage *Usage `json:"usage,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 // UnclosedPass is a QA pass (PassID, its run's id, or "" for what no pass this agent knows left) and what

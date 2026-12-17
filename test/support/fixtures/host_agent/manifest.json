@@ -21,5 +21,8 @@
         "redis"
       ]
     }
+  ],
+  "removals": [
+    {"id": "env_contract", "projects": ["shop-preview", "shop-preview-abc"]}
   ]
 }

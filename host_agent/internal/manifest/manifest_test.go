@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func contract(t *testing.T, name string) []byte {
@@ -32,6 +33,9 @@ func TestTheContractManifestDecodes(t *testing.T) {
 	}
 	if !strings.Contains(p.Files["compose.yml"], "postgres_password") {
 		t.Fatalf("compose.yml = %q", p.Files["compose.yml"])
+	}
+	if !reflect.DeepEqual(m.Removals, []Removal{{ID: "env_contract", Projects: []string{"shop-preview", "shop-preview-abc"}}}) {
+		t.Fatalf("removals = %+v", m.Removals)
 	}
 	want := []Secret{
 		{Name: "mayor-profile/staging/POSTGRES_PASSWORD", File: "secrets/postgres_password"},
@@ -69,7 +73,8 @@ func TestTheContractManifestOfADeployDecodes(t *testing.T) {
 }
 
 func TestAReportEncodesAsTheContractReport(t *testing.T) {
-	age := 2000
+	age, cpu := 2000, 1.2
+	started := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
 	report := Report{
 		Status:         StatusLive,
 		HostManifestID: "hmf_contract",
@@ -98,6 +103,22 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 		AgentDigest:  "5f2b000000000000000000000000000000000000000000000000000000000000",
 		AgentArch:    "amd64",
 		HostCommands: true,
+		// The whole contract of what an environment's page reads.
+		CarriesDeploys: true, CarriesUndo: true, CarriesRemovals: true,
+		Deploys: []DeployReport{{
+			ID: "dep_contract", Project: "shop-production-abc", State: DeployStarted, Steps: []DeployStep{{Name: DeployStepPull, State: StepDone, StartedAt: started, Seconds: 4}},
+			Undo: &UndoReport{State: StepFailed, StartedAt: started, Seconds: 3, Error: "The undo ended with status 1.", Output: "relation does not exist"},
+		}},
+		Removals: []RemovalReport{{ID: "env_contract", State: RemovalDone}, {ID: "env_stuck", State: RemovalFailed, Error: "shop-old: volume is in use"}},
+		Stopping: &[]string{"shop-production-old"},
+		Usage: &Usage{
+			Now:       map[string]ServiceUsage{"mayor-profile-staging/postgres": {CPUPercent: &cpu, MemoryMB: 53, LimitMB: 1024}, "mayor-profile-staging/redis": {MemoryMB: 9}},
+			StorageMB: map[string]int{"mayor-profile-staging/postgres": 48},
+			Buckets: []UsageBucket{{SecondsAgo: 420, Services: map[string]BucketServiceUsage{
+				"mayor-profile-staging/postgres": {CPUPercent: &UsageRange{Last: 1.2, Highest: 14, HighestSecondsAgo: 300}, MemoryMB: UsageRange{Last: 53, Highest: 88, HighestSecondsAgo: 310}},
+				"mayor-profile-staging/redis":    {MemoryMB: UsageRange{Last: 9, Highest: 9, HighestSecondsAgo: 415}},
+			}}},
+		},
 		Contents: &HostContents{Projects: []ProjectContents{
 			{Name: "by-hand", Containers: 1},
 			{Name: "mayor-profile-staging", Containers: 2, Volumes: []string{"mayor-profile-staging_postgres_data", "mayor-profile-staging_redis_data"}},
@@ -146,5 +167,18 @@ func TestAMachineReportEncodesAsTheContractMachineReport(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("report = %s", encoded)
+	}
+}
+
+// An agent that knows what is stopping says so when nothing is, apart from one that does not know.
+func TestNothingStoppingIsSaidApartFromNotKnown(t *testing.T) {
+	for want, stopping := range map[string]*[]string{`"stopping":[]`: {}, "": nil} {
+		encoded, err := json.Marshal(Report{Stopping: stopping})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want != "" && !strings.Contains(string(encoded), want) || want == "" && strings.Contains(string(encoded), "stopping") {
+			t.Fatalf("report = %s", encoded)
+		}
 	}
 }
