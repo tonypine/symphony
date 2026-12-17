@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ type deployHost struct {
 	pulled  []string
 	pullErr error
 	runs    []string
+	mu      sync.Mutex // guards runs
 }
 
 func newDeployHost(t *testing.T) *deployHost {
@@ -48,7 +50,9 @@ func newDeployHost(t *testing.T) *deployHost {
 	}
 	host := &deployHost{prefix: fmt.Sprintf("symphony-test-%d", time.Now().UnixNano())}
 	run := func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+		host.mu.Lock()
 		host.runs = append(host.runs, strings.Join(args, " "))
+		host.mu.Unlock()
 		return Docker(ctx, dir, args...)
 	}
 	host.Deployer = &Deployer{
