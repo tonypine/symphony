@@ -345,6 +345,10 @@ defmodule SymphonyElixir.DeployWorld do
 
   defp cloudflare(state, "GET", ["user", "tokens", "verify"], _query, _body), do: {{200, %{"status" => "active"}}, state}
   defp cloudflare(state, "GET", ["zones"], %{"name" => "tp.dev.br" = name}, _body), do: {{200, [%{"id" => "z1", "name" => name, "account" => %{"id" => "a1"}}]}, state}
+
+  defp cloudflare(%{other_zone: name} = state, "GET", ["zones"], %{"name" => name}, _body),
+    do: {{200, [%{"id" => "z2", "name" => name, "account" => %{"id" => "a2"}}]}, state}
+
   defp cloudflare(state, "GET", ["zones"], %{"name" => _other}, _body), do: {{200, []}, state}
   defp cloudflare(state, "GET", ["zones"], _query, _body), do: {{200, [%{"id" => "z1", "name" => "tp.dev.br", "account" => %{"id" => "a1"}}]}, state}
 
@@ -366,6 +370,8 @@ defmodule SymphonyElixir.DeployWorld do
 
   defp cloudflare(state, "PUT", ["accounts", "a1", "cfd_tunnel", id, "configurations"], _query, body),
     do: {{200, %{}}, state |> put_in([:ingress, id], body["config"]["ingress"]) |> Map.put(:settings, Map.delete(body["config"], "ingress"))}
+
+  defp cloudflare(state, "GET", ["zones", "z2", "dns_records"], _query, _body), do: {{200, []}, state}
 
   defp cloudflare(state, "GET", ["zones", "z1", "dns_records"], %{"name" => name}, _body),
     do: {{200, for({id, %{"name" => ^name} = record} <- state.records, do: Map.put(record, "id", id))}, state}
@@ -431,7 +437,8 @@ defmodule SymphonyElixir.DeployWorld do
     :ok
   end
 
-  defp heard!(host_id, now) do
+  @doc "The host's agent read its services at `now`."
+  def heard!(host_id, now) do
     at = DateTime.to_iso8601(now)
 
     {:ok, _host, []} =

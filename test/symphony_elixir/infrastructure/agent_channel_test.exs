@@ -124,9 +124,9 @@ defmodule SymphonyElixir.Infrastructure.AgentChannelTest do
   end
 
   describe "the manifest" do
-    test "keeps an environment applied before deploys as it was applied, and is rewritten only on a change: a save is none" do
+    test "keeps an environment applied before deploys as it was applied, and a save changes only the memory kept for it" do
       %{host: host} = enrolled!()
-      services = %{"postgres" => %{}, "redis" => %{}, "site" => %{}}
+      services = ["postgres", "redis", "site"]
       staging = SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id, services: services})
       only_site = SavedEnvironments.save!("mayor-profile", "preview", %{host_id: host.id, services: ["site"]})
       SavedEnvironments.save!("cycle", "dev", %{host_id: host.id, services: services})
@@ -145,11 +145,16 @@ defmodule SymphonyElixir.Infrastructure.AgentChannelTest do
       assert byte_size(password) >= 32
       refute compose =~ password
 
-      SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id, services: ["postgres"]})
+      assert manifest.reserved_memory_mb == 256 + 1920 + 512 + 1920
       assert {:ok, ^manifest} = Infrastructure.manifest_for_host(host.id)
+      SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id, services: ["postgres"]})
+      assert {:ok, saved} = Infrastructure.manifest_for_host(host.id)
+      assert saved.reserved_memory_mb == 256 + 1024 + 512 + 1920
+      unchanged = ~w(projects deploys adopted networks removals images secret_names environment_revision_ids)a
+      assert Map.take(saved, unchanged) == Map.take(manifest, unchanged)
       assert :ok = Infrastructure.generate_passwords(["mayor-profile/staging/POSTGRES_PASSWORD"])
       assert {:ok, ^password} = Infrastructure.agent_secret(host.id, "mayor-profile/staging/POSTGRES_PASSWORD")
-      assert Enum.count(event_types(), &(&1 == "infrastructure.host_manifest_rendered")) == 1
+      assert Enum.count(event_types(), &(&1 == "infrastructure.host_manifest_rendered")) == 2
     end
 
     test "a host with nothing to run gets an empty manifest; an unknown host none" do
@@ -221,8 +226,10 @@ defmodule SymphonyElixir.Infrastructure.AgentChannelTest do
                "disk_used_gb" => 7.2,
                "services" => %{"mayor-profile-staging/postgres" => "healthy"},
                "status" => "live",
+               "host_manifest_id" => manifest.id,
                "deploys" => [],
-               "adopted" => []
+               "adopted" => [],
+               "removals" => []
              }
 
       assert %{applied_revision_id: applied, status: "live", cause: nil} = environment(revision)
@@ -283,7 +290,7 @@ defmodule SymphonyElixir.Infrastructure.AgentChannelTest do
     test "a report with atom keys and no version keeps the host's version", %{host: host, manifest: manifest} do
       {:ok, reported} = Infrastructure.report_host(host.id, %{status: "applying", host_manifest_id: manifest.id, services: %{web: "running"}})
       assert reported.agent_version == "0.1.0"
-      assert reported.last_report == %{"services" => %{"web" => "running"}, "status" => "applying", "deploys" => [], "adopted" => []}
+      assert reported.last_report == %{"services" => %{"web" => "running"}, "status" => "applying", "host_manifest_id" => manifest.id, "deploys" => [], "adopted" => [], "removals" => []}
       assert read(fn -> Store.get(HostManifest, manifest.id) end)
     end
   end

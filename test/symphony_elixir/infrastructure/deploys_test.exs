@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{DeployWorld, Infrastructure}
-  alias SymphonyElixir.Infrastructure.{CommandStream, Compose, Deploy, Deploys, EnvironmentDraft, HostTunnel, Secret, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Compose, Deploy, DeployAddresses, Deploys, EnvironmentDraft, HostTunnel, Secret, Store}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
 
   @hostname DeployWorld.hostname()
@@ -1025,5 +1025,166 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
 
     assert {:error, {:cannot_deploy, [%{message: "Symphony no longer holds shop/production/POSTGRES_PASSWORD and shop/production/REDIS_PASSWORD."}]}} =
              Deploys.start(world.environment_id, %{commit: nil, by: nil})
+  end
+
+  describe "after it is live" do
+    setup world do
+      first = DeployWorld.finish!(world, DeployWorld.start!(world))
+      DeployWorld.commit!(world.upstream, "Second version")
+      second = DeployWorld.start!(world)
+      DeployWorld.advance(second)
+      DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(second, "started")]})
+      for _answer <- 1..3, do: assert(step(second) == :wait)
+      assert step(second) == :wait
+      assert %{state: "live", stage: "stop"} = DeployWorld.deploy(second.id)
+      Map.merge(world, %{first: first, second: second})
+    end
+
+    # As the runner moves it, the host having said no more than it did.
+    defp step(deploy, now \\ DateTime.utc_now()) do
+      if DeployWorld.deploy(deploy.id).stage == "address", do: DeployWorld.heard!(deploy.host_id, now)
+
+      case Deploys.advance(deploy.id, now) do
+        :again -> step(deploy, now)
+        moved -> moved
+      end
+    end
+
+    defp tell!(world, report), do: DeployWorld.report!(world.host, Map.put(report, "host_manifest_id", manifest(world).id))
+
+    test "the old version is stopped only once its host says so, and one that stays is said", %{first: first, second: second} = world do
+      old = first.plan["app"]["project"]["name"]
+      assert %{status: "applying", steps: steps} = DeployWorld.environment(world)
+      assert %{"title" => "Stop the old version", "state" => "current"} = List.last(steps)
+      tell!(world, %{"stopping" => [old]})
+      assert step(second) == :wait
+      assert step(second, later(121)) == :wait
+      assert %{status: "live", cause: "pc has not stopped the version before yet."} = DeployWorld.environment(world)
+      tell!(world, %{"stopping" => []})
+      assert step(second) == :ended
+      assert %{status: "live", cause: nil, steps: nil} = DeployWorld.environment(world)
+      assert List.last(states(second)) == {"Stop the old version", "done"}
+    end
+
+    test "an agent from before it said what stops has stopped it when its pass ended well", %{second: second} = world do
+      tell!(world, %{"status" => "applying"})
+      assert step(second) == :wait
+      tell!(world, %{})
+      assert step(second) == :ended
+    end
+
+    test "a next version that is live before that takes over what is left to stop", %{second: second} = world do
+      DeployWorld.commit!(world.upstream, "Third version")
+      third = DeployWorld.finish!(world, DeployWorld.start!(world))
+      assert %{state: "replaced", stage: "stop"} = DeployWorld.deploy(second.id)
+      assert step(second) == :ended
+      assert %{state: "replaced", stage: nil} = DeployWorld.deploy(second.id)
+      assert %{state: "live", stage: nil} = DeployWorld.deploy(third.id)
+    end
+  end
+
+  test "a migration that could not be undone is said with what it printed; the older version stays live", world do
+    manifest = String.replace(DeployWorld.manifest(), "command: [bin/migrate, up]", ~s(command: [bin/migrate, up], files: "db/*.sql", undo: {command: [bin/undo], files: "db/*.sql"}))
+    first = DeployWorld.commit!(world.upstream, manifest, "First")
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    File.mkdir_p!(Path.join(world.upstream, "db"))
+    for file <- ["0001_a.sql", "0002_b.sql"], do: File.write!(Path.join(world.upstream, "db/#{file}"), "")
+    DeployWorld.commit!(world.upstream, manifest, "Second")
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+
+    {:ok, back} = Deploys.start(world.environment_id, %{commit: first, by: "tony", undo_migrations: true})
+    DeployWorld.finish!(world, back)
+    assert DeployWorld.advance(back) == :wait
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(back, "started", %{"undo" => %{"state" => "running"}})]})
+    assert DeployWorld.advance(back) == :wait
+    undo = %{"state" => "failed", "error" => "The undo ended with status 1.", "output" => "relation does not exist", "seconds" => 3}
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(back, "started", %{"undo" => undo})]})
+    assert DeployWorld.advance(back) == :ended
+
+    assert %{state: "live", stage: nil, output: "relation does not exist", trouble: trouble} = DeployWorld.deploy(back.id)
+    assert trouble == "0001_a.sql, 0002_b.sql were not undone: The undo ended with status 1."
+    assert %{status: "live", cause: ^trouble} = DeployWorld.environment(world)
+    assert List.last(states(back)) == {"Undo the migrations", "failed"}
+    # They are in the database all the same, and it is over with the next version.
+    assert {:ok, %{"kind" => "deploy", "migrations" => []}} = Deploys.plan(world.environment_id)
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    assert %{cause: nil} = DeployWorld.environment(world)
+  end
+
+  describe "a version with two web apps" do
+    setup world do
+      two =
+        DeployWorld.manifest()
+        |> String.replace("public: site", "public: [site, admin]")
+        |> String.replace(~r/^    api: \{/m, "    admin: {image: ghcr.io/acme/shop-admin, port: 3002, needs: [api]}\n    api: {")
+
+      DeployWorld.commit!(world.upstream, two, "Two web apps")
+      :ok = SymphonyElixir.RemoteRuns.RepoClone.fetch_newest(Path.join(world.root, "clone"), "main")
+      addresses = %{"site" => DeployWorld.address(world, "shop"), "admin" => DeployWorld.address(world, "admin")}
+      DeployWorld.save!(world, %{services: %{"site" => %{}, "admin" => %{}}, addresses: addresses})
+      Map.put(world, :two, two)
+    end
+
+    test "both are switched, then both must answer; a failure puts both back", world do
+      first = DeployWorld.finish!(world, DeployWorld.start!(world))
+      assert Enum.sort(Map.keys(DeployWorld.records(world))) == ["admin.tp.dev.br", @hostname]
+      ports = fn deploy -> for service <- ["site:3000", "admin:3002"], [name, port] = String.split(service, ":"), do: "http://#{Compose.app_service(name, deploy.id)}:#{port}" end
+      assert Enum.sort(services(world)) == Enum.sort(ports.(first))
+      assert DeployAddresses.hostnames(DeployWorld.deploy(first.id)) == [@hostname, "admin.tp.dev.br"]
+
+      DeployWorld.commit!(world.upstream, world.two, "Down")
+      second = DeployWorld.start!(world)
+      DeployWorld.advance(second)
+      DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(second, "started")]})
+      DeployWorld.change(world, &%{&1 | down: true})
+      DeployWorld.advance(second)
+      assert Enum.sort(services(world)) == Enum.sort(ports.(second))
+      assert DeployWorld.advance(second, later(601)) == :ended
+      assert %{state: "failed", stage: nil} = DeployWorld.deploy(second.id)
+      assert Enum.sort(services(world)) == Enum.sort(ports.(first))
+      assert [%{live: %{id: live}}] = Infrastructure.environments("shop")
+      assert live == first.id
+    end
+
+    test "an address that stops answering is looked at and said by its own name", world do
+      first = DeployWorld.finish!(world, DeployWorld.start!(world))
+      DeployWorld.change(world, &%{&1 | records: Map.reject(&1.records, fn {_id, record} -> record["name"] == "admin.tp.dev.br" end)})
+      for seconds <- [60, 120, 180], do: Infrastructure.AddressKeeper.keep(world.host.id, later(seconds))
+      assert %{"admin.tp.dev.br" => _, @hostname => _} = DeployWorld.records(world)
+      assert DeployWorld.environment(world).cause =~ "admin.tp.dev.br"
+      assert %{more_addresses: [%{"address_check" => %{}, "public" => %{"service" => "admin"}}]} = DeployWorld.deploy(first.id)
+    end
+
+    test "one that is turned off gives its address up", world do
+      DeployWorld.finish!(world, DeployWorld.start!(world))
+      DeployWorld.save!(world, %{services: %{"site" => %{}}})
+      DeployWorld.finish!(world, DeployWorld.start!(world))
+      assert Map.keys(DeployWorld.records(world)) == [@hostname]
+      assert length(services(world)) == 1
+    end
+
+    test "domains of two Cloudflare accounts are refused: a host is reached through one tunnel", world do
+      DeployWorld.save_unchecked!(world, %{
+        services: ["site", "admin"],
+        addresses: Map.merge(DeployWorld.saved_address(world, "shop"), %{"admin" => %{"name" => "admin.other.example", "domain_provider_account_id" => world.account.id}})
+      })
+
+      DeployWorld.change(world, &Map.put(&1, :other_zone, "other.example"))
+      assert {:error, {:cannot_deploy, [%{message: message}]}} = Deploys.plan(world.environment_id)
+      assert message == "#{@hostname} and admin.other.example are in two Cloudflare accounts: choose domains of one."
+    end
+  end
+
+  test "a host with too little memory for a version that may use more than the live one refuses it", world do
+    small = fn ram -> DeployWorld.report!(world.host, %{"machine" => %{"ram_gb" => ram}}) end
+    small.(2)
+    assert {:error, {:cannot_deploy, [%{message: "pc is 0.6 GB short of memory for it.", fix: "environment"}]}} = Deploys.plan(world.environment_id)
+    small.(32)
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    small.(2)
+    # What runs there already may go on running there.
+    assert {:ok, _plan} = Deploys.plan(world.environment_id)
+    DeployWorld.save_unchecked!(world, %{services: %{"site" => %{"memory_mb" => 1024}, "api" => %{"memory_mb" => 1024}}})
+    assert {:error, {:cannot_deploy, [%{message: "pc is " <> _}]}} = Deploys.plan(world.environment_id)
   end
 end

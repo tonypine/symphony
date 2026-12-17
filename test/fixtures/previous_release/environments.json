@@ -1,0 +1,20 @@
+{
+  "live": {
+    "services": {"site": {"size": "s", "public_cache": true}, "api": {"size": "s"}, "postgres": {"disk_gb": 20}, "redis": {}},
+    "domain": {"name": "Shop.tp.dev.br ", "domain_provider_account_id": "dpa_before", "proxied": true},
+    "rollout": {"health_path": "/healthz", "drain_seconds": 15}
+  },
+  "saved": {
+    "services": {"site": {"size": "m"}, "api": {}, "postgres": {}},
+    "domain": {"name": "preview.tp.dev.br", "domain_provider_account_id": "dpa_before"},
+    "rollout": null
+  },
+  "another_app": {
+    "services": {"web": {}, "postgres": {}},
+    "domain": {"name": "web.tp.dev.br", "domain_provider_account_id": "dpa_before"},
+    "rollout": null
+  },
+  "no_domain": {"services": {"site": {}}, "domain": null, "rollout": null},
+  "empty_domain": {"services": {"site": {}}, "domain": {"name": " ", "domain_provider_account_id": null}, "rollout": null},
+  "only_data": {"services": {"postgres": {}}, "domain": {"name": "data.tp.dev.br", "domain_provider_account_id": "dpa_before"}, "rollout": null}
+}

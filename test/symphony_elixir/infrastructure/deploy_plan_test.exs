@@ -182,7 +182,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
   end
 
   test "every service of the manifest runs but a web app that is off, which nothing that runs may need", world do
-    two = deploy_block([{"public: site", "public: [site, admin]"}, {~r/^      api: \{/m, "      admin: {image: ghcr.io/acme/shop-admin, port: 3002, needs: [api]}\n      api: {"}])
+    two = deploy_block([{"public: site", "public: [site, admin]"}, {~r/^    api: \{/m, "    admin: {image: ghcr.io/acme/shop-admin, port: 3002}\n    api: {"}])
     DeployWorld.commit!(world.upstream, two, "A second web app")
     assert {:ok, %{"services" => ["api", "site"], "data_services" => ["postgres", "redis"], "more_addresses" => []}} = plan(world)
 

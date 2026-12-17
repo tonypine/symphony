@@ -1,8 +1,7 @@
 defmodule SymphonyElixir.InfrastructureTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{AgentEnv, Infrastructure}
-  alias SymphonyElixir.SavedEnvironments
+  alias SymphonyElixir.{AgentEnv, Infrastructure, SavedEnvironments}
 
   alias SymphonyElixir.Infrastructure.{
     ClaudeLogin,
@@ -821,7 +820,7 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert Infrastructure.refusal_message({:invalid_field, "default_region"}) == "The default region isn't valid."
       assert Infrastructure.refusal_message({:missing_credential_fields, ["api_key", :secret_key]}) == "Enter the api key, secret key."
       assert Infrastructure.refusal_message({:unknown_credential_fields, ["token"]}) == "This provider takes no token."
-      assert Infrastructure.refusal_message({:unknown_services, ["cache"]}) == "An environment's services are site, api, worker, postgres, redis."
+      assert Infrastructure.refusal_message({:cannot_save, ["One.", "Two."]}) == "One.\nTwo."
       assert Infrastructure.refusal_message({:unknown_host, "hst_1"}) == "Symphony knows no such host."
       assert Infrastructure.refusal_message(:not_found) == "Symphony has no such record."
     end

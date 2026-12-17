@@ -88,10 +88,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
   end
 
   defp manifest(repository_id) do
-    case EnvironmentServices.manifest(repository_id) do
-      nil -> {:error, {:cannot_save, ["#{repository_id}'s .symphony/manifest.yml has no deploy block on its base branch."]}}
-      manifest -> {:ok, manifest}
-    end
+    with {:error, sentence} <- EnvironmentServices.read_manifest(repository_id), do: {:error, {:cannot_save, [sentence]}}
   end
 
   defp saved(repository_id, environment_id), do: Store.read(fn -> read_saved(repository_id, environment_id) end)

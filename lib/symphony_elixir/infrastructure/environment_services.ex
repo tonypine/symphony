@@ -15,14 +15,26 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentServices do
   @typedoc "A service as a page shows it."
   @type service :: %{name: String.t(), kind: String.t(), stack: [String.t()], needs: [String.t()]}
 
-  @doc "The manifest on the repository's base branch as Symphony's clone has it, read without fetching; nil for none, or one without a deploy block."
-  @spec manifest(String.t()) :: RepoManifest.t() | nil
-  def manifest(repository_id) do
+  @doc "The manifest on the repository's base branch as Symphony's clone has it, read without fetching; or why nothing can be deployed from it."
+  @spec read_manifest(String.t()) :: {:ok, RepoManifest.t()} | {:error, String.t()}
+  def read_manifest(repository_id) do
     with {:ok, clone} <- RepoClone.path(repository_id),
          {:ok, %{deploy: %RepoManifest.Deploy{}} = manifest} <- RepoManifest.read(clone, "origin/" <> Config.base_branch(repository_id)) do
-      manifest
+      {:ok, manifest}
     else
-      _none -> nil
+      {:ok, _no_deploy_block} -> {:error, "#{repository_id}'s .symphony/manifest.yml has no deploy block."}
+      {:error, :no_manifest} -> {:error, "#{repository_id} has no .symphony/manifest.yml."}
+      {:error, {kind, detail}} when kind in [:invalid, :git] -> {:error, "#{repository_id}'s .symphony/manifest.yml is refused: #{detail |> List.wrap() |> Enum.join("; ")}."}
+      {:error, _no_clone} -> {:error, "Symphony has no clone of #{repository_id}."}
+    end
+  end
+
+  @doc "The manifest of `read_manifest/1`, nil when there is none to deploy from."
+  @spec manifest(String.t()) :: RepoManifest.t() | nil
+  def manifest(repository_id) do
+    case read_manifest(repository_id) do
+      {:ok, manifest} -> manifest
+      {:error, _why} -> nil
     end
   end
 
