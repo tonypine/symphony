@@ -18,9 +18,9 @@ var erasing = map[string]struct {
 	places int
 	why    string
 }{
-	"internal/hyperv/hyperv.go":                       {7, "Create goes over a VM or a disk only with the making's note; Recreate runs only from agent.recreate and prepareVM, on Symphony's yes; the rest is the seed"},
+	"internal/hyperv/hyperv.go":                       {7, "Create goes over a VM or a disk only with the making's note; Recreate runs only from machineVM.recreate and machineVM.make, on Symphony's yes for the VM they name; each VM's disk and seed are in its own folder; the rest is the seed"},
 	"internal/tart/tart.go":                           {3, "as hyperv.go; a failed provisioning deletes the VM it was making"},
-	"internal/installui/removevm.go":                  {1, "the uninstaller's: the person was shown what it deletes, or that there is none, which the elevated step asks Hyper-V again"},
+	"internal/installui/removevm.go":                  {1, "the uninstaller's: the person was shown what it deletes of each VM, or that there is none, and the elevated step stops at one they were not shown"},
 	"internal/installui/worker_windows.go":            {2, "the uninstall's folders, after the VM's removal was agreed"},
 	"internal/installer/installer.go":                 {4, "the installer's own download, program and CA file"},
 	"internal/apply/apply.go":                         {3, "the agent's own containers and folders of a project, never with volumes"},
@@ -71,13 +71,24 @@ func TestEveryPlaceThatCanEraseIsKnown(t *testing.T) {
 	}
 }
 
-// Only the agent's two ways to a new VM call Recreate, and both hold Symphony's answer.
+// Only the agent's two ways to a new VM call Recreate, and both hold Symphony's answer for the VM they name.
 func TestOnlyTheAgentsTwoPathsRecreateTheVM(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "agent", "machine_mode.go"))
-	if err != nil {
-		t.Fatal(err)
+	sources, err := filepath.Glob(filepath.Join("..", "agent", "*.go"))
+	if err != nil || len(sources) == 0 {
+		t.Fatalf("the agent's sources: %d, %v", len(sources), err)
 	}
-	if calls := strings.Count(string(data), "a.VM.Recreate("); calls != 2 {
-		t.Fatalf("%d calls of Recreate, 2 known (prepareVM for a VM never finished, recreate for a step of Symphony's): each needs its yes", calls)
+	calls := 0
+	for _, source := range sources {
+		if strings.HasSuffix(source, "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls += strings.Count(string(data), ".Recreate(")
+	}
+	if calls != 2 {
+		t.Fatalf("%d calls of Recreate, 2 known (make for a VM never finished, recreate for a step of Symphony's): each needs its yes", calls)
 	}
 }

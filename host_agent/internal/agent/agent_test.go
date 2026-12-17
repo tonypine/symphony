@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/apply"
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
@@ -44,8 +45,11 @@ type symphony struct {
 	acks           []string
 	// kind is what the agent enrolled as; hostVM is the report's answer for a machine, and
 	// vmEnrolments counts the host VM's enrolments.
-	kind         string
-	hostVM       string
+	kind   string
+	hostVM string
+	// hostVMs is the report's answer for a machine with several VMs, and enrolledVMs the VM each enrolment named.
+	hostVMs      string
+	enrolledVMs  []string
 	vmEnrolments int
 	// vmPlatform is the platform the last host VM enrolment was asked for.
 	vmPlatform string
@@ -138,6 +142,11 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "keep_host_vm", "message": s.keepVM}})
 			return
 		}
+		s.enrolledVMs = append(s.enrolledVMs, body["name"]+" "+body["host_id"])
+		if body["name"] != hostvm.FirstName {
+			_, _ = fmt.Fprintf(w, `{"host_id":%q,"user_data":%q,"allowed":true}`, "hst_"+body["name"], "#for "+body["name"])
+			return
+		}
 		_, _ = fmt.Fprintf(w, `{"host_id":"hst_vm","user_data":"#cloud-config\n","allowed":%t}`, !s.beforeTheQuestion)
 	case "/agent/image_pull_credential":
 		s.pulls = append(s.pulls, "asked for "+r.URL.Query().Get("deploy_id"))
@@ -164,6 +173,8 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&report)
 		s.reports = append(s.reports, report)
 		switch {
+		case s.hostVMs != "":
+			_, _ = w.Write([]byte(`{"host_vms":` + s.hostVMs + `}`))
 		case s.hostVM != "":
 			_, _ = w.Write([]byte(`{"host_vm":` + s.hostVM + `}`))
 		case s.vmSettings != "":

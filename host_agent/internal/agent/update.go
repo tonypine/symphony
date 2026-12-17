@@ -182,12 +182,3 @@ func (a *Agent) releaseUpdateHold() {
 	a.hostCommands.ReleaseUpdateHold()
 	a.runs.ReleaseUpdateHold()
 }
-
-// holdMachineForUpdate takes the host VM's change lock for the update, declined while a change of
-// the VM (a restart, a recreate, its settings) is going; it stays held until the agent exits.
-func (a *Agent) holdMachineForUpdate(context.Context) error {
-	if !a.machine.changing.TryLock() {
-		return commands.Decline("a change of the host VM is going")
-	}
-	return nil
-}

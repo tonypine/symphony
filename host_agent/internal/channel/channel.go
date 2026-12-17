@@ -164,13 +164,18 @@ func (c *Client) Pair(ctx context.Context, code string, facts MachineFacts) (Pai
 	return pairing, err
 }
 
-// ChangeVMSettings asks Symphony to give the host VM settings (a machine's agent only), as a person
-// on the machine's page did: Symphony keeps them and applies them once the VM has no run.
-func (c *Client) ChangeVMSettings(ctx context.Context, settings Settings) (VMSettings, error) {
+// ChangeVMSettings asks Symphony to give the machine's host VM hostID settings (a machine's agent only), as a person
+// on the machine's page did: Symphony keeps them and applies them once the VM has no run. An empty hostID is the first
+// VM, whose host is not made yet.
+func (c *Client) ChangeVMSettings(ctx context.Context, hostID string, settings Settings) (VMSettings, error) {
 	var answer struct {
 		VMSettings VMSettings `json:"vm_settings"`
 	}
-	err := c.do(ctx, http.MethodPut, "/vm_settings", settings, true, &answer)
+	body := struct {
+		HostID string `json:"host_id,omitempty"`
+		Settings
+	}{hostID, settings}
+	err := c.do(ctx, http.MethodPut, "/vm_settings", body, true, &answer)
 	return answer.VMSettings, err
 }
 
@@ -346,9 +351,11 @@ func (c *Client) stream(ctx context.Context, address, what string, out io.Writer
 }
 
 // ReportAnswer is Symphony's answer to a report. A machine's carries what Symphony knows of its
-// host VM (nil before the VM's host is made) and its settings.
+// first host VM (nil before the VM's host is made) and its settings, and of every one it has (none from a Symphony
+// that knows one for each machine).
 type ReportAnswer struct {
 	HostVM     *HostVMSummary `json:"host_vm"`
+	HostVMs    []HostVMAnswer `json:"host_vms"`
 	VMSettings *VMSettings    `json:"vm_settings"`
 	// ClaudeCode is the Claude Code Symphony pins, for the platform the host reported: the host
 	// fetches it ahead of its runs. Nil when the host reported no platform Symphony pins one for.
@@ -376,6 +383,14 @@ type HostVMSummary struct {
 	SlotsUsed      int    `json:"slots_used"`
 	// Recreate is what a recreate, or the VM's removal, erases; nil from a Symphony that does not say.
 	Recreate *Erasure `json:"recreate"`
+}
+
+// HostVMAnswer is one of the machine's VMs in host_vms: what Symphony knows of it, its settings, and its fixed address on
+// the machine; empty for the first one's and where the machine gives none.
+type HostVMAnswer struct {
+	HostVMSummary
+	Address    string      `json:"address"`
+	VMSettings *VMSettings `json:"vm_settings"`
 }
 
 // What a VM holds (Erasure.Holds).
@@ -422,8 +437,9 @@ const (
 	MakingAgain = "recreate"
 )
 
-// Making is what a machine is about to do to its host VM, and for MakingAgain the step it carries out.
-type Making struct{ What, StepID string }
+// Making is what a machine is about to do to a host VM, for MakingAgain the step it carries out, and which VM: its name on
+// the machine, and its host when the machine knows it.
+type Making struct{ What, StepID, HostID, Name string }
 
 // HostVMEnrolment mints the host VM's enrolment (a machine's agent only), for a VM that runs platform
 // (hostvm.PlatformLinux: cloud-init; hostvm.PlatformMacOS: a provisioning script). It is also Symphony's yes
@@ -434,6 +450,12 @@ func (c *Client) HostVMEnrolment(ctx context.Context, platform string, making Ma
 	body := map[string]string{"platform": platform, "making": making.What}
 	if making.StepID != "" {
 		body["step_id"] = making.StepID
+	}
+	if making.HostID != "" {
+		body["host_id"] = making.HostID
+	}
+	if making.Name != "" {
+		body["name"] = making.Name
 	}
 	if err := c.do(ctx, http.MethodPost, "/host_vm/enrolment", body, true, &enrolment); err != nil {
 		return enrolment, err

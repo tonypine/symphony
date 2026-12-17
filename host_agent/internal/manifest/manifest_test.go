@@ -120,6 +120,10 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 }
 
 func TestAMachineReportEncodesAsTheContractMachineReport(t *testing.T) {
+	first := HostVM{
+		Name: "symphony-host", State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true, Address: "192.168.231.10",
+		LastCommand: &HostVMCommand{Type: "vm.restart", Error: "Start-VM: The virtual machine could not be started."},
+	}
 	report := Report{
 		Status:         StatusLive,
 		Services:       map[string]string{},
@@ -128,10 +132,11 @@ func TestAMachineReportEncodesAsTheContractMachineReport(t *testing.T) {
 		AgentDigest:    "9c1d000000000000000000000000000000000000000000000000000000000000",
 		AgentArch:      "windows-amd64",
 		AgentStartedAt: "2026-12-07T09:00:00Z",
-		HostVM: &HostVM{
-			State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true, Address: "192.168.231.10",
-			LastCommand: &HostVMCommand{Type: "vm.restart", Error: "Start-VM: The virtual machine could not be started."},
-		},
+		HostVM:         &first,
+		HostVMs: []HostVM{first, {
+			HostID: "hst_second", Name: "android", Stopped: true, State: "Off", Heartbeat: "NoContact", Address: "192.168.231.11",
+			CPUCores: 4, MemoryGB: 4, DiskGB: 100,
+		}},
 	}
 	encoded, err := json.Marshal(report)
 	if err != nil {

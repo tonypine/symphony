@@ -51,6 +51,8 @@ type State struct {
 	Unfinished bool `json:"-"`
 	// LeftDisk is the path of a disk that is there with no VM that has it; empty for none.
 	LeftDisk string `json:"-"`
+	// Stopped: a person stopped the VM, and it stays so until they start it (Stop).
+	Stopped bool `json:"-"`
 	// Owner is the enrolment the VM was made for: zero for a VM that names none (one made before
 	// owners were written, or by hand).
 	Owner Owner `json:"-"`

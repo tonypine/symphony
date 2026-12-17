@@ -34,6 +34,8 @@ type fakeVM struct {
 	// unfinished: its making never ended; leftDisk is a disk with no VM.
 	unfinished bool
 	leftDisk   string
+	// stopped: it was stopped on purpose (Stop).
+	stopped bool
 	// hardware is the machine's, or why it can't be read.
 	hardware    string
 	hardwareErr error
@@ -76,11 +78,11 @@ func (f *fakeVM) Inspect(context.Context) (hyperv.State, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if !f.exists {
-		return hyperv.State{ImageDiskGB: f.imageDisk, Unfinished: f.unfinished, LeftDisk: f.leftDisk}, nil
+		return hyperv.State{ImageDiskGB: f.imageDisk, Unfinished: f.unfinished, LeftDisk: f.leftDisk, Stopped: f.stopped}, nil
 	}
 	return hyperv.State{
 		Exists: true, State: f.state, Heartbeat: "OkApplicationsUnknown", GuestReachable: true, Address: f.address,
-		CPUCores: f.settings.CPUCores, MemoryGB: f.settings.MemoryGB, DiskGB: f.settings.DiskGB, Owner: f.owner, ImageDiskGB: f.imageDisk, Unfinished: f.unfinished,
+		CPUCores: f.settings.CPUCores, MemoryGB: f.settings.MemoryGB, DiskGB: f.settings.DiskGB, Owner: f.owner, ImageDiskGB: f.imageDisk, Unfinished: f.unfinished, Stopped: f.stopped,
 	}, nil
 }
 func (f *fakeVM) Create(_ context.Context, userData string, settings hyperv.Settings, owner hyperv.Owner) error {
@@ -134,6 +136,24 @@ func (f *fakeVM) Restart(context.Context) error {
 	}
 	return f.call("restart")
 }
+func (f *fakeVM) Stop(context.Context) error {
+	if err := f.call("stop"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.state, f.stopped = "Off", true
+	return nil
+}
+func (f *fakeVM) Start(context.Context) error {
+	if err := f.call("start"); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.state, f.stopped = "Running", false
+	return nil
+}
 func (f *fakeVM) Recreate(_ context.Context, userData string, settings hyperv.Settings, owner hyperv.Owner) error {
 	if err := f.call("recreate"); err != nil {
 		return err
@@ -151,14 +171,14 @@ var madeForThisMachine = hyperv.Owner{MachineID: "hst_1", HostID: "hst_vm"}
 var chosen = channel.Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 60}
 
 // machineAgent is a machine's agent whose host VM's settings are chosen.
-func machineAgent(t *testing.T, fake *symphony, vm *fakeVM) *Agent {
+func machineAgent(t *testing.T, fake *symphony, vm VM) *Agent {
 	t.Helper()
 	a, _ := setup(t, fake, &docker{})
 	a.VM = vm
 	a.Board = status.NewBoard("0.3.0")
 	a.Kind = machineKind
 	current := chosen
-	a.keepSettings(&channel.VMSettings{Current: &current})
+	a.firstVM().keepSettings(&channel.VMSettings{Current: &current})
 	return a
 }
 
@@ -230,7 +250,7 @@ func TestAnExistingVMHasItsNetworkAndAutoStartAssertedAtStart(t *testing.T) {
 	if err := a.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	a.PrepareVM(context.Background())
+	_ = a.firstVM().prepare(context.Background())
 	if vm.seen() != "lockdown network inspect autostart" || fake.vmEnrolments != 0 {
 		t.Fatalf("calls = %s, enrolments %d", vm.seen(), fake.vmEnrolments)
 	}
@@ -249,7 +269,7 @@ func TestAVMThatCannotBePreparedIsReportedAndTriedAgainLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	PrepareRetry = time.Hour
-	a.PrepareVM(context.Background())
+	_ = a.firstVM().prepare(context.Background())
 	a.MachinePass(context.Background())
 	if strings.Count(vm.seen(), "create") != 1 {
 		t.Fatalf("tried again too soon: %s", vm.seen())
@@ -265,7 +285,7 @@ func TestAVMThatCannotBePreparedIsReportedAndTriedAgainLater(t *testing.T) {
 
 	PrepareRetry = 0
 	vm.fail = nil
-	a.PrepareVM(context.Background())
+	_ = a.firstVM().prepare(context.Background())
 	a.MachinePass(context.Background())
 	if strings.Count(vm.seen(), "create") != 2 || fake.reports[len(fake.reports)-1].Error != "" || a.Board.Snapshot().VMError != "" {
 		t.Fatalf("calls = %s, report %+v", vm.seen(), fake.reports[len(fake.reports)-1])
@@ -290,10 +310,10 @@ func TestACreationThatKeepsFailingBacksOffUntilOneWorks(t *testing.T) {
 	wait := func() time.Duration {
 		a.machine.mu.Lock()
 		defer a.machine.mu.Unlock()
-		return time.Until(a.machine.nextPrepare).Round(time.Minute)
+		return time.Until(a.machine.first.nextPrepare).Round(time.Minute)
 	}
 	for try, want := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute} {
-		a.PrepareVM(context.Background())
+		_ = a.firstVM().prepare(context.Background())
 		if got := wait(); got != want {
 			t.Fatalf("try %d: next in %s, want %s", try+1, got, want)
 		}
@@ -302,17 +322,17 @@ func TestACreationThatKeepsFailingBacksOffUntilOneWorks(t *testing.T) {
 		}
 	}
 	vm.fail = nil
-	a.PrepareVM(context.Background())
+	_ = a.firstVM().prepare(context.Background())
 	vm.mu.Lock()
 	vm.exists, vm.owner = false, hyperv.Owner{}
 	vm.fail = map[string]error{"create": errors.New("xcodebuild failed")}
 	vm.mu.Unlock()
-	a.PrepareVM(context.Background())
+	_ = a.firstVM().prepare(context.Background())
 	if got := wait(); got != time.Minute || !strings.Contains(a.Board.Snapshot().VMError, "(try 1 in a row that failed") {
 		t.Fatalf("after a creation that worked: next in %s, %q", got, a.Board.Snapshot().VMError)
 	}
 	vm.fail = map[string]error{"network": errors.New("New-NetNat failed")}
-	a.PrepareVM(context.Background())
+	_ = a.firstVM().prepare(context.Background())
 	if got := wait(); got != time.Minute || strings.Contains(a.Board.Snapshot().VMError, "in a row") {
 		t.Fatalf("a network failure: next in %s, %q", got, a.Board.Snapshot().VMError)
 	}
@@ -353,7 +373,7 @@ func TestTheMachineReportsTheVMItIsCreatingAllTheWhile(t *testing.T) {
 		vm.mu.Lock()
 		owned := vm.owner == madeForThisMachine
 		vm.mu.Unlock()
-		return owned && !a.isCreating() && lastReport().HostVM.State == "Running"
+		return owned && !a.firstVM().isCreating() && lastReport().HostVM.State == "Running"
 	})
 	cancel()
 	if err := <-done; err != nil {
@@ -384,18 +404,18 @@ func TestNewSettingsForAVMNotMadeHaveItMadeAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	failTwice := func() {
-		a.PrepareVM(context.Background())
-		a.PrepareVM(context.Background())
+		_ = a.firstVM().prepare(context.Background())
+		_ = a.firstVM().prepare(context.Background())
 		a.machine.mu.Lock()
 		defer a.machine.mu.Unlock()
-		if a.machine.failedCreations != 2 || time.Until(a.machine.nextPrepare) < time.Hour {
-			t.Fatalf("failed %d, next in %s", a.machine.failedCreations, time.Until(a.machine.nextPrepare))
+		if a.machine.first.failedCreations != 2 || time.Until(a.machine.first.nextPrepare) < time.Hour {
+			t.Fatalf("failed %d, next in %s", a.machine.first.failedCreations, time.Until(a.machine.first.nextPrepare))
 		}
 	}
 	isDueNow := func() bool {
 		a.machine.mu.Lock()
 		defer a.machine.mu.Unlock()
-		return a.machine.failedCreations == 0 && a.machine.nextPrepare.IsZero()
+		return a.machine.first.failedCreations == 0 && a.machine.first.nextPrepare.IsZero()
 	}
 	drainWake := func() bool {
 		select {
@@ -409,12 +429,12 @@ func TestNewSettingsForAVMNotMadeHaveItMadeAtOnce(t *testing.T) {
 	failTwice()
 	drainWake()
 	current := chosen
-	a.keepSettings(&channel.VMSettings{Current: &current})
+	a.firstVM().keepSettings(&channel.VMSettings{Current: &current})
 	if isDueNow() || drainWake() {
 		t.Fatal("the same settings again made the VM due")
 	}
 	smaller := channel.Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 40}
-	a.keepSettings(&channel.VMSettings{Current: &smaller})
+	a.firstVM().keepSettings(&channel.VMSettings{Current: &smaller})
 	if !isDueNow() || !drainWake() {
 		t.Fatal("new settings in an answer did not make the VM due")
 	}
@@ -429,9 +449,9 @@ func TestNewSettingsForAVMNotMadeHaveItMadeAtOnce(t *testing.T) {
 
 	// The VM made, new settings wake nothing: the reconfigure applies them.
 	vm.fail = nil
-	a.PrepareVM(context.Background())
+	_ = a.firstVM().prepare(context.Background())
 	drainWake()
-	a.keepSettings(&channel.VMSettings{Current: &current})
+	a.firstVM().keepSettings(&channel.VMSettings{Current: &current})
 	if drainWake() {
 		t.Fatal("new settings of a made VM woke the agent")
 	}
@@ -447,19 +467,19 @@ func TestSettingsThatChangeDuringAFailedCreationAreTriedAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	smaller := channel.Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 40}
-	vm.provisioning = func() { a.keepSettings(&channel.VMSettings{Current: &smaller}) }
-	a.PrepareVM(context.Background())
+	vm.provisioning = func() { a.firstVM().keepSettings(&channel.VMSettings{Current: &smaller}) }
+	_ = a.firstVM().prepare(context.Background())
 	a.machine.mu.Lock()
-	failed, next, lastError := a.machine.failedCreations, a.machine.nextPrepare, a.machine.lastError
+	failed, next, lastError := a.machine.first.failedCreations, a.machine.first.nextPrepare, a.machine.first.lastError
 	a.machine.mu.Unlock()
 	if failed != 0 || !next.IsZero() || !strings.Contains(lastError, "no room for the disk (the settings changed meanwhile; next try now, with them)") {
 		t.Fatalf("failed %d, next %s, error %q", failed, next, lastError)
 	}
 
 	vm.provisioning = nil
-	a.PrepareVM(context.Background())
+	_ = a.firstVM().prepare(context.Background())
 	a.machine.mu.Lock()
-	failed, next = a.machine.failedCreations, a.machine.nextPrepare
+	failed, next = a.machine.first.failedCreations, a.machine.first.nextPrepare
 	a.machine.mu.Unlock()
 	if failed != 1 || !next.After(time.Now()) {
 		t.Fatalf("the new settings failing: failed %d, next %s", failed, next)
@@ -479,7 +499,7 @@ func TestAReconfigureThatMakesAMissingVMDueHasItMadeAtOnce(t *testing.T) {
 	if err := a.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	a.PrepareVM(ctx)
+	_ = a.firstVM().prepare(ctx)
 	vm.mu.Lock()
 	vm.fail = nil
 	vm.mu.Unlock()
@@ -530,7 +550,7 @@ func TestAVMThatCannotBeReadIsReportedUnknown(t *testing.T) {
 	if err := a.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	a.PrepareVM(context.Background())
+	_ = a.firstVM().prepare(context.Background())
 	a.MachinePass(context.Background())
 	if report := fake.reports[len(fake.reports)-1]; report.HostVM.State != "Unknown" || !strings.Contains(report.Error, "Hyper-V is not running") {
 		t.Fatalf("report = %+v", report)
@@ -638,7 +658,7 @@ func TestACommandsOutcomeGoesWithTheNextReportAndAFailedRecreateIsPreparedAgain(
 	if err := a.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	a.PrepareVM(ctx)
+	_ = a.firstVM().prepare(ctx)
 	PrepareRetry = 0
 	_ = a.HandleVM(ctx, commands.Command{Type: "vm.recreate", Data: []byte(`{"step_id":"vms_1","reason":"still silent"}`)})
 	a.machine.work.Wait()
@@ -685,7 +705,7 @@ func TestTheSeedIsRemovedOnceTheHostHasReported(t *testing.T) {
 	if err := a.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	a.PrepareVM(ctx)
+	_ = a.firstVM().prepare(ctx)
 	a.MachinePass(ctx)
 	a.MachinePass(ctx)
 	if strings.Contains(vm.seen(), "seed") {
@@ -720,9 +740,9 @@ func TestTheSeedIsRemovedOnceTheHostHasReported(t *testing.T) {
 	fake.mu.Lock()
 	fake.hostVM = `{"host_id":"hst_vm","name":"symphony-host","status":null,"last_reported_at":"2026-12-07T09:20:00Z","slots_used":0}`
 	fake.mu.Unlock()
-	a.machine.changing.Lock()
+	a.machine.first.changing.Lock()
 	a.MachinePass(ctx)
-	a.machine.changing.Unlock()
+	a.machine.first.changing.Unlock()
 	if strings.Count(vm.seen(), "seed") != 2 {
 		t.Fatalf("a change in progress holds the VM: %s", vm.seen())
 	}
@@ -748,7 +768,7 @@ func TestTheBoardSaysTheHostVMReportedOnlyAfterTheVMWasMade(t *testing.T) {
 	if err := a.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	a.PrepareVM(ctx)
+	_ = a.firstVM().prepare(ctx)
 	a.MachinePass(ctx)
 	a.MachinePass(ctx)
 	if a.Board.Snapshot().HostVMReported {
@@ -786,15 +806,15 @@ func TestARecreateAskedBeforeTheVMWasMadeLeavesTheNewVM(t *testing.T) {
 	if err := a.Start(ctx); err != nil {
 		t.Fatal(err)
 	}
-	a.machine.changing.Lock()
+	a.machine.first.changing.Lock()
 	_ = a.HandleVM(ctx, commands.Command{Type: "vm.recreate", Data: []byte(`{"step_id":"vms_1"}`)})
-	a.PrepareVM(ctx)
-	a.machine.changing.Unlock()
+	_ = a.firstVM().prepare(ctx)
+	a.machine.first.changing.Unlock()
 	a.machine.work.Wait()
 	if strings.Count(vm.seen(), "recreate") != 1 || fake.vmEnrolments != 1 {
 		t.Fatalf("calls = %s, enrolments %d", vm.seen(), fake.vmEnrolments)
 	}
-	if command := a.machine.lastCommand; command == nil || command.Type != "vm.recreate" || !command.OK {
+	if command := a.machine.first.lastCommand; command == nil || command.Type != "vm.recreate" || !command.OK {
 		t.Fatalf("outcome = %+v", command)
 	}
 
@@ -811,7 +831,7 @@ func TestAForeignVMIsReportedAsForeignAndAnIdentityWithNoHostPreparesNothing(t *
 	fake := &symphony{}
 	vm := &fakeVM{exists: true, state: "Running", owner: hyperv.Owner{MachineID: "hst_old"}}
 	a := machineAgent(t, fake, vm)
-	a.machine.settings = nil
+	a.machine.first.settings = nil
 	ctx := context.Background()
 	if err := a.Start(ctx); err != nil {
 		t.Fatal(err)
@@ -829,9 +849,9 @@ func TestAForeignVMIsReportedAsForeignAndAnIdentityWithNoHostPreparesNothing(t *
 	a.hostID = ""
 	a.machine.mu.Unlock()
 	before := vm.seen()
-	a.PrepareVM(ctx)
-	if vm.seen() != before || a.machine.prepared || a.machine.lastError != errNoMachineID.Error() {
-		t.Fatalf("calls = %s, error %q", vm.seen(), a.machine.lastError)
+	_ = a.firstVM().prepare(ctx)
+	if vm.seen() != before || a.machine.first.prepared || a.machine.first.lastError != errNoMachineID.Error() {
+		t.Fatalf("calls = %s, error %q", vm.seen(), a.machine.first.lastError)
 	}
 }
 
@@ -842,7 +862,7 @@ func TestAFolderThatCannotBeLockedDownStopsThePreparation(t *testing.T) {
 	if err := a.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	a.PrepareVM(context.Background())
+	_ = a.firstVM().prepare(context.Background())
 	a.MachinePass(context.Background())
 	if strings.Contains(vm.seen(), "create") || !strings.Contains(fake.reports[0].Error, "icacls") {
 		t.Fatalf("calls = %s, report %+v", vm.seen(), fake.reports[0])
@@ -1051,7 +1071,7 @@ func TestReconfigureGivesTheVMItsSettings(t *testing.T) {
 
 	// Without settings a recreate is refused, and so is the VM's creation.
 	a.machine.mu.Lock()
-	a.machine.settings = nil
+	a.machine.first.settings = nil
 	a.machine.mu.Unlock()
 	vm.mu.Lock()
 	vm.fail = nil
@@ -1081,8 +1101,8 @@ func TestAVMMadeForAnotherEnrolmentIsKept(t *testing.T) {
 			if err := a.Start(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			a.PrepareVM(context.Background())
-			if vm.seen() != "lockdown network inspect" || fake.vmEnrolments != 0 || a.machine.prepared {
+			_ = a.firstVM().prepare(context.Background())
+			if vm.seen() != "lockdown network inspect" || fake.vmEnrolments != 0 || a.machine.first.prepared {
 				t.Fatalf("calls = %s, enrolments %d", vm.seen(), fake.vmEnrolments)
 			}
 			a.MachinePass(context.Background())
@@ -1105,7 +1125,7 @@ func TestAVMNeverFinishedIsReplacedAtStart(t *testing.T) {
 			if err := a.Start(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			a.PrepareVM(context.Background())
+			_ = a.firstVM().prepare(context.Background())
 			if vm.seen() != "lockdown network inspect image recreate" || fake.vmEnrolments != 1 {
 				t.Fatalf("calls = %s, enrolments %d", vm.seen(), fake.vmEnrolments)
 			}
@@ -1116,7 +1136,7 @@ func TestAVMNeverFinishedIsReplacedAtStart(t *testing.T) {
 			if last := events[len(events)-1]; last.Text != "Replaced the host VM" {
 				t.Fatalf("events = %+v", events)
 			}
-			if !a.machine.prepared || !a.machine.seedPending {
+			if !a.machine.first.prepared || !a.machine.first.seedPending {
 				t.Fatal("the replaced VM is prepared and its seed is removed once its host reports")
 			}
 
@@ -1126,7 +1146,7 @@ func TestAVMNeverFinishedIsReplacedAtStart(t *testing.T) {
 			if err := again.Start(context.Background()); err != nil {
 				t.Fatal(err)
 			}
-			again.PrepareVM(context.Background())
+			_ = again.firstVM().prepare(context.Background())
 			if vm.seen() != "lockdown network inspect image recreate lockdown network inspect autostart" || fake.vmEnrolments != 1 {
 				t.Fatalf("calls = %s, enrolments %d", vm.seen(), fake.vmEnrolments)
 			}
@@ -1141,20 +1161,20 @@ func TestAVMNeverFinishedWaitsForItsSettingsAndIsTriedAgain(t *testing.T) {
 	fake := &symphony{}
 	vm := &fakeVM{exists: true, state: "Running", unfinished: true, fail: map[string]error{"recreate": errors.New("Remove-VM failed")}}
 	a := machineAgent(t, fake, vm)
-	a.machine.settings = nil
+	a.machine.first.settings = nil
 	if err := a.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	a.PrepareVM(context.Background())
-	if vm.seen() != "lockdown network inspect" || fake.vmEnrolments != 0 || a.machine.prepared {
+	_ = a.firstVM().prepare(context.Background())
+	if vm.seen() != "lockdown network inspect" || fake.vmEnrolments != 0 || a.machine.first.prepared {
 		t.Fatalf("calls = %s, enrolments %d", vm.seen(), fake.vmEnrolments)
 	}
 	current := chosen
-	a.keepSettings(&channel.VMSettings{Current: &current})
+	a.firstVM().keepSettings(&channel.VMSettings{Current: &current})
 	PrepareRetry = time.Hour
-	a.PrepareVM(context.Background())
-	if !strings.HasSuffix(vm.seen(), "recreate") || a.machine.prepared || a.machine.lastError != "Remove-VM failed (try 1 in a row that failed; next try in 1h0m0s)" {
-		t.Fatalf("calls = %s, error %q", vm.seen(), a.machine.lastError)
+	_ = a.firstVM().prepare(context.Background())
+	if !strings.HasSuffix(vm.seen(), "recreate") || a.machine.first.prepared || a.machine.first.lastError != "Remove-VM failed (try 1 in a row that failed; next try in 1h0m0s)" {
+		t.Fatalf("calls = %s, error %q", vm.seen(), a.machine.first.lastError)
 	}
 }
 
@@ -1199,16 +1219,15 @@ func TestALeftoverHyperVVMIsRecreatedForThisEnrolment(t *testing.T) {
 	vm.Fetch = func(_ context.Context, _ hyperv.Image, path string) error {
 		return os.WriteFile(path, []byte("qcow2"), 0o600)
 	}
-	a := machineAgent(t, fake, &fakeVM{})
-	a.VM = vm
+	a := machineAgent(t, fake, vm)
 	if err := a.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	a.PrepareVM(context.Background())
+	_ = a.firstVM().prepare(context.Background())
 	all := run.all()
 	if fake.vmEnrolments != 1 || !strings.Contains(all, "Remove-VM -VM $_ -Force") ||
-		!strings.Contains(all, "-Notes 'symphony-machine=hst_1 symphony-host=hst_vm'") || a.machine.lastError != "" {
-		t.Fatalf("enrolments %d, error %q, scripts:\n%s", fake.vmEnrolments, a.machine.lastError, all)
+		!strings.Contains(all, "-Notes 'symphony-machine=hst_1 symphony-host=hst_vm'") || a.machine.first.lastError != "" {
+		t.Fatalf("enrolments %d, error %q, scripts:\n%s", fake.vmEnrolments, a.machine.first.lastError, all)
 	}
 
 	// At the next start the VM's notes name this enrolment: it is kept.
@@ -1216,7 +1235,7 @@ func TestALeftoverHyperVVMIsRecreatedForThisEnrolment(t *testing.T) {
 	run.scripts = nil
 	run.vm = `{"exists":true,"state":"Running","notes":"symphony-machine=hst_1 symphony-host=hst_vm"}`
 	run.mu.Unlock()
-	a.PrepareVM(context.Background())
+	_ = a.firstVM().prepare(context.Background())
 	if all := run.all(); fake.vmEnrolments != 1 || strings.Contains(all, "Remove-VM") || !strings.Contains(all, "-AutomaticStartAction Start") {
 		t.Fatalf("enrolments %d, scripts:\n%s", fake.vmEnrolments, all)
 	}
@@ -1243,25 +1262,24 @@ func TestARecreateThatIsNotReadyLeavesTheVMAndIsTriedAgainWithinTheCommand(t *te
 		if err := a.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		a.changeVM(context.Background(), "vm.recreate", "vms_1", "", channel.Settings{})
+		a.firstVM().change(context.Background(), "vm.recreate", "vms_1", "", channel.Settings{})
 		if strings.Contains(vm.seen(), "recreate") || (failing == "network" && strings.Count(vm.seen(), "network") < 2) {
 			t.Fatalf("%s: calls = %s", failing, vm.seen())
 		}
-		if last := a.machine.lastCommand; last.OK || last.Error != want || a.machine.failedCreations != 0 {
-			t.Fatalf("%s: outcome %+v, failed creations %d", failing, last, a.machine.failedCreations)
+		if last := a.machine.first.lastCommand; last.OK || last.Error != want || a.machine.first.failedCreations != 0 {
+			t.Fatalf("%s: outcome %+v, failed creations %d", failing, last, a.machine.first.failedCreations)
 		}
 	}
 
 	tryToRecreateQuickly(t, time.Minute)
 	vm := &recoveringVM{fakeVM: fakeVM{exists: true, state: "Running"}, refusals: 2}
-	a := machineAgent(t, &symphony{}, &fakeVM{})
-	a.VM = vm
+	a := machineAgent(t, &symphony{}, vm)
 	if err := a.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	a.changeVM(context.Background(), "vm.recreate", "vms_1", "", channel.Settings{})
-	if vm.seen() != "image recreate" || !a.machine.lastCommand.OK {
-		t.Fatalf("calls = %s, outcome %+v", vm.seen(), a.machine.lastCommand)
+	a.firstVM().change(context.Background(), "vm.recreate", "vms_1", "", channel.Settings{})
+	if vm.seen() != "inspect image recreate" || !a.machine.first.lastCommand.OK {
+		t.Fatalf("calls = %s, outcome %+v", vm.seen(), a.machine.first.lastCommand)
 	}
 }
 
@@ -1272,7 +1290,7 @@ func TestTheAgentsStopEndsARecreatesWait(t *testing.T) {
 	vm := &fakeVM{exists: true, fail: map[string]error{"network": errors.New("Hyper-V cannot answer")}}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := machineAgent(t, &symphony{}, vm).readyToRecreate(ctx, "vms_1"); err == nil || strings.Contains(vm.seen(), "recreate") {
+	if _, err := machineAgent(t, &symphony{}, vm).firstVM().readyToRecreate(ctx, "vms_1"); err == nil || strings.Contains(vm.seen(), "recreate") {
 		t.Fatalf("%v, calls = %s", err, vm.seen())
 	}
 }
@@ -1304,25 +1322,25 @@ func TestTheImageIsFetchedBeforeTheEnrolmentWhichNamesTheVMsPlatform(t *testing.
 		t.Fatal(err)
 	}
 	PrepareRetry = 0
-	a.PrepareVM(context.Background())
+	_ = a.firstVM().prepare(context.Background())
 	a.MachinePass(context.Background())
 	if fake.vmEnrolments != 0 || strings.Contains(vm.seen(), "create") || !strings.Contains(fake.reports[len(fake.reports)-1].Error, "tart pull: offline") {
 		t.Fatalf("calls = %s, enrolments %d, report %+v", vm.seen(), fake.vmEnrolments, fake.reports[len(fake.reports)-1])
 	}
 
 	vm.fail = nil
-	a.PrepareVM(context.Background())
+	_ = a.firstVM().prepare(context.Background())
 	if fake.vmEnrolments != 1 || fake.vmPlatform != "macos" || !strings.HasSuffix(vm.seen(), "image create") {
 		t.Fatalf("calls = %s, enrolments %d, platform %q", vm.seen(), fake.vmEnrolments, fake.vmPlatform)
 	}
 
 	vm.fail = map[string]error{"image": errors.New("tart pull: offline")}
-	if err := a.recreate(context.Background(), "vms_1"); err == nil || fake.vmEnrolments != 1 {
+	if err := a.firstVM().recreate(context.Background(), "vms_1"); err == nil || fake.vmEnrolments != 1 {
 		t.Fatalf("err = %v, enrolments %d", err, fake.vmEnrolments)
 	}
 	vm.fail = nil
 	fake.vmPlatform = ""
-	if err := a.recreate(context.Background(), "vms_1"); err != nil || fake.vmEnrolments != 2 || fake.vmPlatform != "macos" {
+	if err := a.firstVM().recreate(context.Background(), "vms_1"); err != nil || fake.vmEnrolments != 2 || fake.vmPlatform != "macos" {
 		t.Fatalf("err = %v, enrolments %d, platform %q", err, fake.vmEnrolments, fake.vmPlatform)
 	}
 }
@@ -1366,9 +1384,9 @@ func TestAHostVMsDiskWithNoVMIsKept(t *testing.T) {
 	if err := a.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	a.PrepareVM(context.Background())
-	if fake.vmEnrolments != 0 || strings.Contains(vm.seen(), "create") || !strings.Contains(a.machine.lastError, `C:\vm\symphony-host.vhdx`) {
-		t.Fatalf("calls = %s, error %q", vm.seen(), a.machine.lastError)
+	_ = a.firstVM().prepare(context.Background())
+	if fake.vmEnrolments != 0 || strings.Contains(vm.seen(), "create") || !strings.Contains(a.machine.first.lastError, `C:\vm\symphony-host.vhdx`) {
+		t.Fatalf("calls = %s, error %q", vm.seen(), a.machine.first.lastError)
 	}
 }
 
@@ -1385,7 +1403,7 @@ func TestARecreateErasesOnlyOnSymphonysYes(t *testing.T) {
 	ask := func(body string) *manifest.HostVMCommand {
 		_ = a.HandleVM(context.Background(), commands.Command{Type: "vm.recreate", Data: []byte(body)})
 		a.machine.work.Wait()
-		return a.machine.lastCommand
+		return a.machine.first.lastCommand
 	}
 	if last := ask(`{"step_id":"vms_1"}`); last.OK || last.StepID != "vms_1" || last.Error != fake.keepVM || strings.Join(fake.vmMakings, ",") != "recreate vms_1" {
 		t.Fatalf("outcome %+v, asked %v", last, fake.vmMakings)
@@ -1427,7 +1445,7 @@ func TestANoteLeftOnAWholeVMErasesNothing(t *testing.T) {
 		if err := a.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		a.PrepareVM(context.Background())
+		_ = a.firstVM().prepare(context.Background())
 		if vm.seen() != c.calls || fake.vmEnrolments != 0 || vm.unfinished {
 			t.Fatalf("%s: calls = %s, enrolments %d", name, vm.seen(), fake.vmEnrolments)
 		}
@@ -1448,8 +1466,8 @@ func TestAVMNeverFinishedIsKeptWithoutSymphonysYes(t *testing.T) {
 		if err := a.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		a.PrepareVM(context.Background())
-		if strings.Contains(vm.seen(), "recreate") || a.machine.prepared || strings.Join(fake.vmMakings, ",") != "replace" {
+		_ = a.firstVM().prepare(context.Background())
+		if strings.Contains(vm.seen(), "recreate") || a.machine.first.prepared || strings.Join(fake.vmMakings, ",") != "replace" {
 			t.Fatalf("%s: calls = %s, asked %v", name, vm.seen(), fake.vmMakings)
 		}
 	}
@@ -1498,8 +1516,8 @@ func TestTheVMOfAnEarlierPairingIsAdopted(t *testing.T) {
 	}
 	fake.hostVM = `{"host_id":"hst_site","name":"symphony-host","status":"Live","slots_used":0}`
 	a.MachinePass(ctx)
-	a.PrepareVM(ctx)
-	if vm.owner != (hyperv.Owner{MachineID: "hst_1", HostID: "hst_site"}) || !a.machine.prepared || strings.Contains(vm.seen(), "create") {
+	_ = a.firstVM().prepare(ctx)
+	if vm.owner != (hyperv.Owner{MachineID: "hst_1", HostID: "hst_site"}) || !a.machine.first.prepared || strings.Contains(vm.seen(), "create") {
 		t.Fatalf("owner %+v, calls = %s", vm.owner, vm.seen())
 	}
 }

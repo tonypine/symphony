@@ -1,4 +1,4 @@
-// Package hyperv is a Windows machine's host VM, driven through Hyper-V's PowerShell cmdlets: the
+// Package hyperv is a Windows machine's host VMs, driven through Hyper-V's PowerShell cmdlets: the
 // machine's agent creates it from Ubuntu's cloud image with Symphony's cloud-init, gives it its own
 // internal switch with a fixed subnet and NAT (never the Default Switch, whose subnet changes at
 // every boot) and a static guest address, starts it with Windows, and restarts, recreates or
@@ -19,13 +19,14 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 )
 
-// The host VM's network: one fixed private /24 on the machine's own internal switch, NATed to the
-// machine's network. The machine holds the gateway; the guest always has the same address.
+// The machine's VM network: one fixed private /24 on its own internal switch, NATed to the machine's
+// network. The machine holds the gateway; each guest always has the same address, the first VM's GuestAddress.
 const (
 	Subnet         = "192.168.231.0/24"
 	GatewayAddress = "192.168.231.1"
@@ -78,14 +79,18 @@ var ParseOwner = hostvm.ParseOwner
 // system short.
 var ErrDiskShrink = hostvm.ErrDiskShrink
 
-// VM is the machine's host VM.
+// VM is one host VM of the machine: the first one (New), or another (Fleet.Open).
 type VM struct {
-	Name   string
-	Switch string
-	NAT    string
+	Name string
+	// Address is the guest's fixed address on the switch.
+	Address string
+	Switch  string
+	NAT     string
 	// Dir holds the cloud image, the VM's disk and its cloud-init seed, which carries the host's
 	// enrolment token and tailnet key: only SYSTEM and Administrators may read it (LockDown).
 	Dir string
+	// ImageDir holds the cloud image, which the machine's VMs share.
+	ImageDir string
 	// QemuImg converts the cloud image (qcow2) into a VHDX Hyper-V reads.
 	QemuImg string
 	Image   Image
@@ -98,20 +103,28 @@ type VM struct {
 	Stage func(stage string, done, total int64)
 	// Log, when set, hears what was repaired.
 	Log *log.Logger
+	// shared is held by one of the machine's VMs at a time, around what they share.
+	shared *sharedLocks
 }
+
+// sharedLocks guard what the machine's VMs share: their network (switch, gateway address, NAT) and the image.
+type sharedLocks struct{ network, image sync.Mutex }
 
 // New is the host VM `symphony-host` under dir, on its own switch.
 func New(dir string, run Runner) *VM {
 	return &VM{
-		Name:    "symphony-host",
-		Switch:  "Symphony host",
-		NAT:     "symphony-host-nat",
-		Dir:     dir,
-		QemuImg: `C:\Program Files\qemu\qemu-img.exe`,
-		Image:   Ubuntu,
-		Run:     run,
-		Fetch:   Download,
-		Now:     time.Now,
+		Name:     hostvm.FirstName,
+		Address:  GuestAddress,
+		Switch:   "Symphony host",
+		NAT:      "symphony-host-nat",
+		Dir:      dir,
+		ImageDir: dir,
+		QemuImg:  `C:\Program Files\qemu\qemu-img.exe`,
+		Image:    Ubuntu,
+		Run:      run,
+		Fetch:    Download,
+		Now:      time.Now,
+		shared:   &sharedLocks{},
 	}
 }
 
@@ -134,8 +147,8 @@ $nat = [bool]@(Get-NetNat | Where-Object { $_.Name -eq %s }).Count
 @{switches = $switches; address = $address; nat = $nat} | ConvertTo-Json -Compress`
 
 // removeDuplicateSwitches keeps, of the switches with the VM's switch's name, the one the gateway
-// address is on, puts the VM on it, removes the others and says which. An address on none of them is
-// an error: no switch is removed on a guess. With no such address, any one is kept.
+// address is on, puts the VM, and any other that is on one of them, on it, removes the others and says which. An
+// address on none of them is an error: no switch is removed on a guess. With no such address, any one is kept.
 const removeDuplicateSwitches = `$switches = @(Get-VMSwitch | Where-Object { $_.Name -eq %[1]s })
 $gateway = Get-NetIPAddress | Where-Object { $_.IPAddress -eq %[2]s } | Select-Object -First 1
 $keep = $switches[0]
@@ -145,7 +158,7 @@ if ($gateway) {
   $keep = $switches | Where-Object { $own -and ($_.Id -eq $own.SwitchId) } | Select-Object -First 1
   if (-not $keep) { throw "the gateway address is on interface $($gateway.InterfaceIndex) ($($gateway.InterfaceAlias)), which is on none of the switches: $($switches.Id -join ', ')" }
 }
-Get-VM | Where-Object { $_.Name -eq %[3]s } | Get-VMNetworkAdapter | Where-Object { $_.SwitchId -ne $keep.Id } | Connect-VMNetworkAdapter -VMSwitch $keep
+Get-VM | Get-VMNetworkAdapter | Where-Object { $_.SwitchId -ne $keep.Id -and ($_.VMName -eq %[3]s -or $switches.Id -contains $_.SwitchId) } | Connect-VMNetworkAdapter -VMSwitch $keep
 $removed = @($switches | Where-Object { $_.Id -ne $keep.Id })
 $removed | ForEach-Object { Remove-VMSwitch -VMSwitch $_ -Force }
 "kept $($keep.Id), removed $($removed.Id -join ', ')"`
@@ -161,6 +174,8 @@ New-NetIPAddress -IPAddress %[2]s -PrefixLength %[3]d -InterfaceIndex $adapter.I
 // EnsureNetwork makes what is missing of the VM's switch, the machine's gateway address on it and
 // the NAT of its subnet, removes a second switch of the same name, and leaves what exists.
 func (v *VM) EnsureNetwork(ctx context.Context) error {
+	v.shared.network.Lock()
+	defer v.shared.network.Unlock()
 	found, err := v.network(ctx)
 	if err != nil {
 		return err
@@ -254,7 +269,7 @@ if ($vm) {
 } else {
   '{"exists":false}'
 }`,
-		quote(v.Name), quote(GuestAddress), quote(v.disk())))
+		quote(v.Name), quote(v.Address), quote(v.disk())))
 	if err != nil {
 		return State{}, fmt.Errorf("the host VM's state: %w", err)
 	}
@@ -267,8 +282,9 @@ if ($vm) {
 	}
 	found.State.Owner = ParseOwner(found.Notes)
 	found.State.Unfinished = v.making().Unfinished()
+	found.State.Stopped = v.stop().Noted()
 	if found.State.Exists {
-		found.State.Address = GuestAddress
+		found.State.Address = v.Address
 	} else if _, err := os.Stat(v.disk()); !errors.Is(err, os.ErrNotExist) {
 		found.State.LeftDisk = v.disk()
 	}
@@ -286,7 +302,10 @@ func (v *VM) Create(ctx context.Context, userData string, settings Settings, own
 	if _, err := os.Stat(v.disk()); !errors.Is(err, os.ErrNotExist) && !v.making().Unfinished() {
 		return &hostvm.ErrKept{What: "a host VM's disk, " + v.disk() + ","}
 	}
-	if err := v.making().Begin(); err != nil {
+	if err := v.noteAddress(); err != nil {
+		return err
+	}
+	if err := errors.Join(v.making().Begin(), v.stop().Forget()); err != nil {
 		return err
 	}
 	if err := v.create(ctx, userData, settings, owner); err != nil {
@@ -345,11 +364,13 @@ Set-VM -Name %[7]s -Notes %[11]s`,
 // is kept. The machine fetches it before it asks Symphony for the VM's enrolment, so the host's
 // first boot is not timed while the image downloads.
 func (v *VM) FetchImage(ctx context.Context) error {
+	v.shared.image.Lock()
+	defer v.shared.image.Unlock()
 	image := v.imagePath()
 	if _, err := os.Stat(image); err == nil {
 		return nil
 	}
-	if err := os.MkdirAll(v.Dir, 0o700); err != nil {
+	if err := os.MkdirAll(v.ImageDir, 0o700); err != nil {
 		return fmt.Errorf("the host VM's folder: %w", err)
 	}
 	v.stage(StageImage, 0, 0)
@@ -359,7 +380,9 @@ func (v *VM) FetchImage(ctx context.Context) error {
 	return nil
 }
 
-func (v *VM) imagePath() string { return filepath.Join(v.Dir, "ubuntu-"+v.Image.SHA256[:12]+".img") }
+func (v *VM) imagePath() string {
+	return filepath.Join(v.ImageDir, "ubuntu-"+v.Image.SHA256[:12]+".img")
+}
 
 // GuestPlatform is the platform the VM runs: Ubuntu, Linux.
 func (v *VM) GuestPlatform() string { return hostvm.PlatformLinux }
@@ -375,22 +398,45 @@ func (v *VM) stage(name string, done, total int64) {
 // window (HostVm's @boot_seconds).
 const shutdownSeconds = 180
 
-// Restart has the guest shut down, when it still answers (its heartbeat, or a ping), and starts the VM
-// again. One that does not answer, or does not end in time, is turned off: what runs on it recovers as from a
-// power cut.
-func (v *VM) Restart(ctx context.Context) error {
-	script := fmt.Sprintf(`$vm = Get-VM -Name %[1]s
+// shutDown has the guest shut down, when it still answers (its heartbeat, or a ping). One that does not answer, or
+// does not end in time, is turned off: what runs on it recovers as from a power cut.
+func (v *VM) shutDown() string {
+	return fmt.Sprintf(`$vm = Get-VM -Name %[1]s
 $answers = "$($vm.Heartbeat)" -like 'Ok*' -or (Test-Connection -ComputerName %[2]s -Count 1 -Quiet -ErrorAction SilentlyContinue)
 if ($vm.State -eq 'Running' -and $answers) { Stop-VM -Name %[1]s -Force -AsJob | Wait-Job -Timeout %[3]d | Out-Null }
 if ((Get-VM -Name %[1]s).State -ne 'Off') {
   try { Stop-VM -Name %[1]s -TurnOff -Force -ErrorAction Stop }
   catch { if ((Get-VM -Name %[1]s).State -ne 'Off') { throw "the VM did not shut down and could not be turned off: $_" } }
+}`, quote(v.Name), quote(v.Address), shutdownSeconds)
 }
-Start-VM -Name %[1]s`, quote(v.Name), quote(GuestAddress), shutdownSeconds)
-	if _, err := v.Run.Run(ctx, script); err != nil {
+
+// Restart shuts the VM down (shutDown) and starts it again.
+func (v *VM) Restart(ctx context.Context) error {
+	if _, err := v.Run.Run(ctx, v.shutDown()+"\nStart-VM -Name "+quote(v.Name)); err != nil {
 		return fmt.Errorf("restarting the host VM: %w", err)
 	}
 	return nil
+}
+
+// Stop shuts the VM down (shutDown) and has it stay so when Windows starts. One that could not be stopped starts
+// with Windows again.
+func (v *VM) Stop(ctx context.Context) error {
+	script := fmt.Sprintf("Set-VM -Name %s -AutomaticStartAction Nothing\n%s", quote(v.Name), v.shutDown())
+	if _, err := v.Run.Run(ctx, script); err != nil {
+		return errors.Join(fmt.Errorf("stopping the host VM: %w", err), v.EnsureAutoStart(context.WithoutCancel(ctx)))
+	}
+	return v.stop().Note()
+}
+
+// Start starts a VM that was stopped, and has Windows start it again.
+func (v *VM) Start(ctx context.Context) error {
+	if err := v.EnsureAutoStart(ctx); err != nil {
+		return err
+	}
+	if _, err := v.Run.Run(ctx, fmt.Sprintf("if ((Get-VM -Name %[1]s).State -ne 'Running') { Start-VM -Name %[1]s }", quote(v.Name))); err != nil {
+		return fmt.Errorf("starting the host VM: %w", err)
+	}
+	return v.stop().Forget()
 }
 
 // SetOwner writes owner in the notes of the VM: one an earlier pairing made, which Symphony says is this
@@ -491,6 +537,8 @@ func (v *VM) disk() string { return filepath.Join(v.Dir, v.Name+".vhdx") }
 
 func (v *VM) making() hostvm.Making { return hostvm.MakingIn(v.Dir, v.Name) }
 
+func (v *VM) stop() hostvm.Stop { return hostvm.StopIn(v.Dir, v.Name) }
+
 func (v *VM) seedDir() string { return filepath.Join(v.Dir, "seed") }
 
 func (v *VM) seedDisk() string { return filepath.Join(v.Dir, "seed.vhdx") }
@@ -502,7 +550,7 @@ func (v *VM) writeSeed(userData string) error {
 	files := map[string]string{
 		"user-data":      userData,
 		"meta-data":      metaData,
-		"network-config": NetworkConfig(),
+		"network-config": NetworkConfig(v.Address),
 	}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(v.seedDir(), name), []byte(content), 0o600); err != nil {
@@ -514,7 +562,7 @@ func (v *VM) writeSeed(userData string) error {
 
 // NetworkConfig is cloud-init's network config (version 2): the guest's static address on the VM's
 // switch, the machine as its gateway.
-func NetworkConfig() string {
+func NetworkConfig(address string) string {
 	return fmt.Sprintf(`version: 2
 ethernets:
   primary:
@@ -527,7 +575,7 @@ ethernets:
         via: %s
     nameservers:
       addresses: [1.1.1.1, 8.8.8.8]
-`, GuestAddress, PrefixLength, GatewayAddress)
+`, address, PrefixLength, GatewayAddress)
 }
 
 // quote is a PowerShell single-quoted string: a quote inside is doubled.

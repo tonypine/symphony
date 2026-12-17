@@ -273,17 +273,17 @@ func TestOnlyAnInstalledUpdateEndsTheAgent(t *testing.T) {
 
 func TestAMachineDeclinesTheUpdateWhileItsVMChanges(t *testing.T) {
 	a, _, _, exits, _ := updating(t)
-	a.machine.changing.Lock()
+	a.machine.first.changing.Lock()
 	err := a.HandleVM(context.Background(), update(t, selfupdate.Arch(), sha(newBuild)))
 	if !declined(err) || !strings.Contains(err.Error(), "a change of the host VM is going") {
 		t.Fatalf("err = %v", err)
 	}
-	a.machine.changing.Unlock()
+	a.machine.first.changing.Unlock()
 	// Idle, it updates, and holds the VM unchanged until it exits.
 	if err := a.HandleVM(context.Background(), update(t, selfupdate.Arch(), sha(newBuild))); err != nil {
 		t.Fatal(err)
 	}
-	if program(t, a) != newBuild || a.machine.changing.TryLock() {
+	if program(t, a) != newBuild || a.machine.first.changing.TryLock() {
 		t.Fatal("the machine did not update holding its VM")
 	}
 	a.restartAfterUpdate(update(t, selfupdate.Arch(), sha(newBuild)), nil)
@@ -297,7 +297,7 @@ func TestAMachineReleasesItsVMWhenTheUpdateFails(t *testing.T) {
 	if err := a.HandleVM(context.Background(), update(t, selfupdate.Arch(), sha("another build"))); !declined(err) {
 		t.Fatalf("err = %v", err)
 	}
-	if !a.machine.changing.TryLock() {
+	if !a.machine.first.changing.TryLock() {
 		t.Fatal("the VM stayed held")
 	}
 }

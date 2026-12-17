@@ -625,7 +625,7 @@ func TestReconfigureRefusesAShrinkAndStartsTheVMWhateverFails(t *testing.T) {
 }
 
 func TestJobEscapesItsStrings(t *testing.T) {
-	job := Job("/a&b/tart", "<vm>", "/l")
+	job := Job("/a&b/tart", "<vm>", "l", "/l")
 	if !strings.Contains(job, "<string>/a&amp;b/tart</string>") || !strings.Contains(job, "<string>&lt;vm&gt;</string>") {
 		t.Fatalf("job %s", job)
 	}

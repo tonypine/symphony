@@ -175,14 +175,17 @@ func TestChangeVMSettingsPutsThemWithTheCredential(t *testing.T) {
 		if r.Method != http.MethodPut || r.URL.Path != "/agent/vm_settings" || r.Header.Get("Authorization") != "Bearer agc_1.secret" {
 			t.Errorf("request = %s %s", r.Method, r.URL.Path)
 		}
-		var body Settings
+		var body struct {
+			HostID string `json:"host_id"`
+			Settings
+		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if body != (Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 100}) {
+		if body.HostID != "hst_vm" || body.Settings != (Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 100}) {
 			t.Errorf("body = %+v", body)
 		}
 		_, _ = w.Write([]byte(`{"vm_settings":{"current":{"cpu_cores":4,"memory_gb":8,"disk_gb":100}}}`))
 	})
-	view, err := client.ChangeVMSettings(context.Background(), Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 100})
+	view, err := client.ChangeVMSettings(context.Background(), "hst_vm", Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 100})
 	if err != nil || view.Current == nil || *view.Current != (Settings{CPUCores: 4, MemoryGB: 8, DiskGB: 100}) {
 		t.Fatalf("view = %+v, %v", view, err)
 	}

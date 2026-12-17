@@ -70,8 +70,10 @@ type Agent struct {
 	// Kind is what the agent enrols as: "machine" for a machine's agent, which owns the host VM
 	// (VM) and takes no run itself; empty for a host's.
 	Kind string
-	// VM is the host VM a machine's agent owns; set, the agent runs as a machine (RunMachine).
-	VM VM
+	// VM is the first host VM a machine's agent owns; set, the agent runs as a machine (RunMachine). Fleet is the VMs
+	// beside it; nil for a machine that keeps none.
+	VM    VM
+	Fleet Fleet
 	// Trust is what the agent's calls to Symphony trust (trust.Load of ConfigDir when nil): the
 	// system's roots, and Symphony's own CA when the config folder holds one.
 	Trust *trust.Trust

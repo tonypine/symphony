@@ -202,8 +202,10 @@ type Report struct {
 	// AgentStartedAt is when the agent started (RFC 3339): Symphony ends a host's recovery on a
 	// report from an agent started after the step.
 	AgentStartedAt string `json:"agent_started_at,omitempty"`
-	// HostVM is a machine's host VM as Hyper-V shows it; only a machine's agent sends it.
-	HostVM *HostVM `json:"host_vm,omitempty"`
+	// HostVMs are a machine's host VMs as its hypervisor shows them, the first one first, and HostVM that one again, which
+	// a Symphony from before several VMs reads; only a machine's agent sends them.
+	HostVM  *HostVM  `json:"host_vm,omitempty"`
+	HostVMs []HostVM `json:"host_vms,omitempty"`
 	// HardwareID is which hardware a machine is, the same through a new pairing: Symphony gives a machine
 	// paired again the VM it made before.
 	HardwareID string `json:"hardware_id,omitempty"`
@@ -324,11 +326,16 @@ type SetupStep struct {
 	BytesTotal int64  `json:"bytes_total,omitempty"`
 }
 
-// HostVM is the state of the host VM a machine's agent owns: Hyper-V's state of it ("Running",
+// HostVM is the state of one host VM a machine's agent owns: its name on the machine and its host, when it was made for
+// this machine, Hyper-V's state of it ("Running",
 // "Off", or "Missing" when there is none), its heartbeat, whether the guest answers at its fixed
 // address, and that address; and how the last command Symphony sent for it ended, until a report
 // has carried it.
 type HostVM struct {
+	HostID string `json:"host_id,omitempty"`
+	Name   string `json:"name,omitempty"`
+	// Stopped: a person stopped it from Symphony, and it stays so until they start it.
+	Stopped        bool           `json:"stopped,omitempty"`
 	State          string         `json:"state"`
 	Heartbeat      string         `json:"heartbeat,omitempty"`
 	GuestReachable bool           `json:"guest_reachable"`
@@ -348,7 +355,7 @@ type HostVM struct {
 	OwnerHostID    string `json:"owner_host_id,omitempty"`
 }
 
-// HostVMCommand is how a vm.restart or vm.recreate ended: done, or the error that stopped it.
+// HostVMCommand is how a command for the VM ended, as vm.* whichever VM it was for: done, or the error that stopped it.
 type HostVMCommand struct {
 	Type  string `json:"type"`
 	OK    bool   `json:"ok"`

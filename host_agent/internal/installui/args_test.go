@@ -15,6 +15,7 @@ func TestTheArgumentsChooseTheMode(t *testing.T) {
 		{[]string{ArgElevatedInstall, `C:\Temp\a.events`}, Invocation{Mode: ModeElevatedInstall, Events: `C:\Temp\a.events`}},
 		{[]string{ArgElevatedUninstall, `C:\Temp\a.events`}, Invocation{Mode: ModeElevatedUninstall, Events: `C:\Temp\a.events`}},
 		{[]string{ArgElevatedUninstall, `C:\Temp\a.events`, ArgWithVM, "erase"}, Invocation{Mode: ModeElevatedUninstall, Events: `C:\Temp\a.events`, VM: EraseVM}},
+		{[]string{ArgElevatedUninstall, `C:\Temp\a.events`, ArgWithVM, "erase", "android,ios"}, Invocation{Mode: ModeElevatedUninstall, Events: `C:\Temp\a.events`, VM: VMRemoval{"erase", "android,ios"}}},
 		{[]string{ArgElevatedUninstall, `C:\Temp\a.events`, ArgWithVM, "none"}, Invocation{Mode: ModeElevatedUninstall, Events: `C:\Temp\a.events`, VM: RemoveNoVM}},
 		// What doesn't say how the VM may go keeps it.
 		{[]string{ArgElevatedUninstall, `C:\Temp\a.events`, ArgWithVM}, Invocation{Mode: ModeElevatedUninstall, Events: `C:\Temp\a.events`}},
