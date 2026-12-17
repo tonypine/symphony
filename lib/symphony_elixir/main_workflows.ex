@@ -34,7 +34,8 @@ defmodule SymphonyElixir.MainWorkflows do
   done means.
 
   One fix ticket is open per repo and workflow at a time. While it is, the workflow's next failure
-  adds its evidence to it as a comment instead of filing another; a redelivery of the run and
+  adds its evidence to it instead of filing another, as a comment and on the ticket's own history
+  (`SymphonyElixir.MainWorkflows.RunNote`), which writes a plan not yet finished again; a redelivery of the run and
   attempt already added adds nothing. The open tickets are kept in the run store under
   `{:main_workflow_fixes, repo_key}`, one per workflow, and one is forgotten once its record in
   Symphony (`SymphonyElixir.TicketRecord`) says it is terminal.
@@ -83,6 +84,7 @@ defmodule SymphonyElixir.MainWorkflows do
 
   alias SymphonyElixir.{BuildInfo, Config, DirectorQueue, ReleaseBuild, RepoManifest, RunStore, TicketRecord}
   alias SymphonyElixir.GitHub.{FailedJobs, PullRequest, Repo}
+  alias SymphonyElixir.MainWorkflows.RunNote
   alias SymphonyElixir.RemoteRuns.RepoClone
   alias SymphonyElixir.Repo.Status, as: RepoStatus
 
@@ -385,6 +387,7 @@ defmodule SymphonyElixir.MainWorkflows do
 
   defp tell_passed(identifier, run, fix, opts) do
     with true <- open?(identifier, opts),
+         note(identifier, run, :passed, passed_comment(run, fix), opts),
          {:error, reason} <- fixer(opts).attach(identifier, passed_comment(run, fix), opts) do
       Logger.warning("Could not tell #{identifier} that #{String.downcase(what(run))} passed again: #{inspect(reason)}")
     end
@@ -396,6 +399,8 @@ defmodule SymphonyElixir.MainWorkflows do
   # the end of the queue, where a new ticket goes. Each step that fails is logged; the others go on.
   defp tell_flaky(identifier, run, fix, opts) do
     if open?(identifier, opts) do
+      note(identifier, run, :passed, flaky_comment(run, fix), opts)
+
       with {:error, reason} <- fixer(opts).attach(identifier, flaky_comment(run, fix), opts),
            do: Logger.warning("Could not tell #{identifier} that #{String.downcase(what(run))} is flaky: #{inspect(reason)}")
 
@@ -592,8 +597,14 @@ defmodule SymphonyElixir.MainWorkflows do
     end
   end
 
+  # What a run did, on the fix ticket's own history; nothing when its record cannot be read.
+  defp note(identifier, run, outcome, text, opts) do
+    with {:ok, issue} <- read(identifier, opts), do: RunNote.record(issue, run, outcome, text)
+  end
+
   defp attach(scope, %{identifier: identifier} = fix, run, opts) do
     evidence = evidence(scope, run, opts)
+    note(identifier, run, :failed, failed_again(run, evidence), opts)
 
     case fixer(opts).attach(identifier, comment(run, evidence), opts) do
       :ok ->
@@ -796,37 +807,16 @@ defmodule SymphonyElixir.MainWorkflows do
 
   defp goal(run) do
     if release?(run),
-      do: "## Goal\n\nThe release gate passes on `main` again and a release is published.",
-      else: "## Goal\n\nThe workflow `#{run.workflow}` passes on `main` again."
+      do: "## Goal\n\nWhat made the release gate fail is fixed, so it no longer stops a release.",
+      else: "## Goal\n\nWhat made the workflow `#{run.workflow}` fail is fixed."
   end
 
   @never_loosened "* The fix repairs what broke, or the check when the check is wrong for a reason the pull request states. The step is " <>
                     "never skipped, loosened or removed to get it green. A check that fails at random is a defect in the check: fix it there."
 
-  defp acceptance(run) do
-    after_merge =
-      if release?(run),
-        do: "the `release` run on `main` is green through the job `#{ReleaseBuild.gate_job()}` and publishes a build",
-        else: "the next `#{run.workflow}` run on `main` passes"
-
-    "* #{proof_before_merge(run)}\n* After the merge, #{after_merge}.\n" <> @never_loosened
-  end
-
-  defp proof_before_merge(run) do
-    cond do
-      macos_e2e?(run) ->
-        "The pull request states the cause and proves what it can of the fix with the tests nearest to it. #{step_words(run)} is part of " <>
-          "the macOS end-to-end test, which runs only in a release and by hand: no check of the pull request runs it, so wait for none."
-
-      release?(run) ->
-        "#{step_words(run)} passes on this ticket's pull request. While the gate is red on `main`, every pull request's " <>
-          "`macos-ci` check runs the whole gate, so the pull request proves the fix before the merge."
-
-      true ->
-        "#{step_words(run)} passes on this ticket's pull request when `#{run.workflow}` runs on pull requests; when it does not, " <>
-          "the pull request shows the step's command passing on the branch, with its output."
-    end
-  end
+  # Only what the work itself makes true. Whether CI passes, on the pull request or on `main`, is
+  # Symphony's to watch, and a ticket that asked for it would plan for what no run of it can prove.
+  defp acceptance(run), do: "* What made #{run |> step_words() |> String.replace_prefix("The ", "the ")} fail is fixed at its cause.\n" <> @never_loosened
 
   # The macOS end-to-end test failed, in a release or run by hand.
   defp macos_e2e?(run), do: ReleaseBuild.macos_e2e_failure?(run) or run.workflow == "macos-e2e"
@@ -842,13 +832,13 @@ defmodule SymphonyElixir.MainWorkflows do
   defp macos_e2e_to_look_at do
     "* The test is `.github/workflows/macos-e2e.yml` and `scripts/ci/macos-e2e.sh`. Its run keeps the logs of Symphony, the host agent and " <>
       "the run in the artifact `macos-e2e-logs`.\n" <>
-      "* It installs a host agent as root on a Mac, so it cannot run inside an agent's sandbox.\n" <>
+      "* It installs a host agent as root on a Mac, so it cannot run inside an agent's sandbox, and it runs only in a release and by hand: no pull request shows it.\n" <>
       not_this_commit()
   end
 
   defp gate_to_look_at do
-    "* The gate's steps are the job `#{ReleaseBuild.gate_job()}` in `.github/workflows/release.yml`. The failed step's `run:` line is the command that reproduces it.\n" <>
-      "* A step that drives the app's window cannot run inside an agent's sandbox. Run everything else before pushing, and read that step's result on the pull request's `macos-ci` check.\n" <>
+    "* The gate's steps are the job `#{ReleaseBuild.gate_job()}` in `.github/workflows/release-checks.yml`. The failed step's `run:` line is the command that reproduces it.\n" <>
+      "* A step that drives the app's window cannot run inside an agent's sandbox. Run everything else before pushing. While the gate is red on `main`, every pull request's `macos-ci` check runs the whole gate.\n" <>
       not_this_commit()
   end
 
@@ -858,13 +848,15 @@ defmodule SymphonyElixir.MainWorkflows do
   defp not_this_commit,
     do: "* When the commit above did not cause it (the failure is in something it did not touch), say so in the pull request, with the evidence."
 
-  defp comment(run, evidence) do
+  defp comment(run, evidence), do: [failed_again(run, evidence), log_sections(evidence.jobs)] |> Enum.reject(&is_nil/1) |> Enum.join("\n\n")
+
+  defp failed_again(run, evidence) do
     first =
       if release?(run),
         do: "The release gate failed again on `main`, on a later merge. The #{build_name(run)} was not published either.",
         else: "The workflow `#{run.workflow}` failed again on `main`. This ticket is back at the top of the queue."
 
-    Enum.join([first, what_failed(run, evidence), tests_section(evidence.jobs), log_sections(evidence.jobs)] |> Enum.reject(&is_nil/1), "\n\n")
+    Enum.join([first, what_failed(run, evidence), tests_section(evidence.jobs)] |> Enum.reject(&is_nil/1), "\n\n")
   end
 
   defp passed_comment(run, fix) do

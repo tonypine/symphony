@@ -48,7 +48,7 @@ defmodule SymphonyElixir.TraceRecordTest do
     test "is a major gap when it does not exist or only in part, whatever the reviewer called it" do
       segments = [
         segment(%{"id" => "s1", "exists" => "no", "owner" => nil}),
-        segment(%{"id" => "s2", "exists" => "partly", "owner" => "None needed."}),
+        segment(%{"id" => "s2", "exists" => "partly", "owner" => "Nobody."}),
         segment(%{"id" => "s3", "exists" => "no", "owner" => "c2"}),
         segment(%{"id" => "s4", "exists" => "yes", "owner" => nil})
       ]
@@ -57,6 +57,11 @@ defmodule SymphonyElixir.TraceRecordTest do
       assert [%{id: "g2", segment: "s1", missing: gone}, %{id: "g3", segment: "s2", missing: part}] = TraceRecord.majors(trace)
       assert gone =~ "does not exist"
       assert part =~ "only in part"
+    end
+
+    test "is no gap when the reviewer says it needs no owner" do
+      segments = [segment(%{"exists" => "partly", "owner" => "none needed"}), segment(%{"id" => "s2", "exists" => "no", "owner" => "None needed."})]
+      assert {:ok, %{gaps: []}} = TraceRecord.parse(answer(%{"segments" => segments, "gaps" => []}))
     end
 
     test "is not said twice when the reviewer found it" do

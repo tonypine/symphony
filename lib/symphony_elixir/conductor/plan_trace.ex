@@ -14,8 +14,9 @@ defmodule SymphonyElixir.Conductor.PlanTrace do
   1. The loop's question is open: `:wait`.
   2. Two steps failed since the last answer or the last step that worked, or two drafts were
      refused publishing since the last answer: `{:ask, :failing}`.
-  3. There is no draft, or what the draft rests on changed: an ask, a message or an answer in the
-     Director's own words came after the turn that wrote the newest draft began (one older than a
+  3. There is no draft, or what the draft rests on changed: an ask, a message, an answer in the
+     Director's own words or, on a red main's fix ticket, another run of its workflow
+     (`SymphonyElixir.MainWorkflows.RunNote`) came after the turn that wrote the newest draft began (one older than a
      "Go on with this plan" no longer counts), or the newest draft was refused: `:draft`.
   4. The Director said to go on with the newest draft: `:publish`.
   5. The newest draft has no trace, or the Director asked for another: `:trace`.
@@ -26,6 +27,7 @@ defmodule SymphonyElixir.Conductor.PlanTrace do
 
   alias SymphonyElixir.Conductor.Grooming
   alias SymphonyElixir.HumanActions.PlainWords
+  alias SymphonyElixir.MainWorkflows.RunNote
   alias SymphonyElixir.{Questions, TicketPlan, TraceRecord}
   alias SymphonyElixir.TicketEvents.Event
 
@@ -33,6 +35,7 @@ defmodule SymphonyElixir.Conductor.PlanTrace do
   @trace_again "Trace again"
   @try_again "Try again"
   @asker_prefix "plan-trace-"
+  @gaps_title "The plan still has gaps"
   @max_failed 2
   @max_traces 5
   @listed_gaps 6
@@ -67,25 +70,28 @@ defmodule SymphonyElixir.Conductor.PlanTrace do
   end
 
   # What the steps are decided from: the newest draft, the newest trace of it, the open majors of the newest trace of
-  # any draft, the counts of the traces since the last answer, and what the Director answered the loop.
+  # any draft, the counts of the traces since the last answer or run of the red workflow, and what the
+  # Director answered the loop.
   defp read(events, questions) do
     drafts = of_type(events, "plan.drafted")
     traces = of_type(events, "plan.traced")
     draft = List.last(drafts)
     answers = for %{state: :answered} = question <- questions, loop_question?(question), do: answer(question)
     answered_at = answers |> Enum.map(& &1.at) |> newest()
+    runs = Enum.filter(events, &RunNote.note?/1)
 
     %{
       asking?: Enum.any?(questions, &(&1.state == :open and loop_question?(&1))),
       draft: draft,
       trace: draft && Enum.find(Enum.reverse(traces), &(field(&1, :draft_id) == draft.id)),
       majors: open_majors(events),
-      counts: traces |> since(answered_at) |> Enum.map(&major_count/1),
+      # Traces of a plan for what was known before another run of the workflow say nothing of the next.
+      counts: traces |> since(newest(List.wrap(answered_at) ++ Enum.map(runs, & &1.at))) |> Enum.map(&major_count/1),
       answers: answers,
       refusals: of_type(events, "plan.publish_refused"),
       failed: failed(events, questions, drafts ++ traces),
       refused: events |> of_type("plan.publish_refused") |> since(answered_at) |> length(),
-      asked: for(%Event{type: type} = event <- events, type in ["ask.recorded", "message.sent"], do: event)
+      asked: for(%Event{type: type} = event <- events, type in ["ask.recorded", "message.sent"], do: event) ++ runs
     }
   end
 
@@ -203,6 +209,10 @@ defmodule SymphonyElixir.Conductor.PlanTrace do
   def loop_question?(%{asked_by: %{run_id: @asker_prefix <> _id}}), do: true
   def loop_question?(_question), do: false
 
+  @doc "Whether `question` is the loop's, asked because its traces did not converge."
+  @spec gaps_question?(map()) :: boolean()
+  def gaps_question?(question), do: loop_question?(question) and Map.get(question, :title) == @gaps_title
+
   @doc "The run id the loop asks its next question under, which `loop_question?/1` knows it by."
   @spec asker() :: String.t()
   def asker, do: @asker_prefix <> Event.ulid(DateTime.utc_now())
@@ -230,7 +240,7 @@ defmodule SymphonyElixir.Conductor.PlanTrace do
     listed = gaps |> Enum.take(@listed_gaps) |> Enum.map_join("\n", &("- " <> one_line(&1)))
 
     %{
-      title: "The plan still has gaps",
+      title: @gaps_title,
       question:
         "Symphony checked this ticket's plan #{length(counts)} times and serious gaps remain (found each time: #{Enum.join(counts, ", ")}). Go on with it, check it again, or say what to change?",
       why: said("The newest check says what is missing:\n", listed, "Each new version of the plan left as many gaps as the one before."),

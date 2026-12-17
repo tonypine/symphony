@@ -7,7 +7,7 @@ defmodule SymphonyElixir.TraceRecord do
     * `segments`: the path in order, from what feeds the change to who sees the result. Each has an
       `id`, its `name`, `where` it runs (a repository, a host, an external service), whether it
       `exists` (`yes`, `partly` or `no`), the `evidence`, its `owner` (a plan check, a sub-ticket
-      key, or `none needed`) and what it is `tested_by`.
+      key, `none needed`, or nil when it needs one and has none) and what it is `tested_by`.
     * `gaps`: what is missing. Each has an `id` Symphony gives (`g1`, `g2`, on), the `segment` it is
       on, what is `missing`, what it `would_cause`, a `suggested_fix`, its `severity` (`major` or
       `minor`) and `needs_director`, true when only the Director can settle it.
@@ -16,8 +16,9 @@ defmodule SymphonyElixir.TraceRecord do
 
   A major gap would stall a run or send it back, leave a segment nobody owns, build on a contract
   nobody decided, or leave the asked result unproved. `parse/2` adds Symphony's own rule: a segment
-  that does not exist, or only partly, and that nobody owns is a major gap, whatever the reviewer
-  called it.
+  that does not exist, or only partly, and that the reviewer found nobody to own is a major gap,
+  whatever the reviewer called it. One the reviewer says needs no owner (`none needed`) is none: a
+  limit of the plan covers it, or it is the pipeline's own, which Symphony watches.
 
   Nothing of a trace is cut: a string longer than its field holds, or a longer list, refuses the
   trace with why. A string that only explains (the evidence, the proof) may be left out, which reads
@@ -33,7 +34,7 @@ defmodule SymphonyElixir.TraceRecord do
   @id 200
   @short 1_000
   @long 5_000
-  @no_owner ~r/\A\s*(|-|none|none needed|not needed|nobody|no one|no owner|unowned|unknown|n\/a)\s*\.?\s*\z/i
+  @no_owner ~r/\A\s*(|-|none|null|nobody|no one|no owner|unowned|unknown)\s*\.?\s*\z/i
 
   @unread "The reviewer could not read it."
   # A field is how long its text may be, with what it reads as when it is left out, for one that may be.
@@ -76,7 +77,11 @@ defmodule SymphonyElixir.TraceRecord do
             "where" => %{"type" => "string", "description" => "The repository, host or external service it lives in."},
             "exists" => %{"type" => "string", "enum" => @exists, "description" => "Whether it exists today."},
             "evidence" => %{"type" => "string", "description" => "What you read that shows it: a file and line, or the fact you were given."},
-            "owner" => %{"type" => ["string", "null"], "description" => "Who makes it: a plan check's id, a sub-ticket's key, or `none needed` for a segment that exists. null when nobody does."},
+            "owner" => %{
+              "type" => ["string", "null"],
+              "description" =>
+                "Who makes it: a plan check's id, a sub-ticket's key, or `none needed` for a segment that exists, or that this work does not have to make. null when it needs one and has none."
+            },
             "tested_by" => %{"type" => ["string", "null"], "description" => "How it is proved, today or by the plan. null when nothing proves it."}
           }
         }
@@ -289,7 +294,7 @@ defmodule SymphonyElixir.TraceRecord do
     for(name <- @gap_fields, value = field(gap, name), into: %{}, do: {name, value}) |> Map.merge(mark)
   end
 
-  # Symphony's own rule: a segment that is not there and that nobody makes is a major gap.
+  # Symphony's own rule: a segment that is not there, that needs making and that nobody makes is a major gap.
   defp unowned(segments, gaps) do
     held = for gap <- gaps, gap.severity == "major", do: gap.segment
 
@@ -298,7 +303,7 @@ defmodule SymphonyElixir.TraceRecord do
         segment: segment.id,
         missing: "#{segment.name} #{if exists == "no", do: "does not exist", else: "exists only in part"}, and nothing in the plan makes it.",
         would_cause: "The work reaches this part of the path and cannot go on.",
-        suggested_fix: "Give it an owner: a check of the plan, or a sub-ticket.",
+        suggested_fix: "Say in the plan who makes it: the work of this ticket, or a sub-ticket. If it can only be seen after the delivery, state that in the plan's limits.",
         severity: "major",
         needs_director: false
       }
