@@ -41,6 +41,8 @@ public struct QAMode: Equatable {
     public static let openViewKey = "SYMPHONY_BAR_QA_OPEN_VIEW"
     /// Where Symphony writes its logs (`SymphonyElixir.Paths`).
     public static let symphonyLogsRootKey = "SYMPHONY_LOGS_ROOT"
+    /// The port where Symphony serves hosts (`SymphonyElixir.Infrastructure.HostsListener`).
+    public static let hostsPortKey = "SYMPHONY_HOSTS_PORT"
 
     public static let settingsFileName = "settings.plist"
     public static let secretsFileName = "secrets.json"
@@ -234,7 +236,8 @@ public struct AppStores {
     public let liveControl: QAMode.LiveControl?
     /// The app's environment. In QA mode `SYMPHONY_STATE_ROOT` and `SYMPHONY_LOGS_ROOT` default to folders
     /// under the QA root, so the app neither sees nor controls a Symphony started outside QA mode, and the
-    /// Symphony it starts keeps its state and logs there.
+    /// Symphony it starts keeps its state and logs there. `SYMPHONY_HOSTS_PORT` defaults to 0, a free port, so
+    /// that Symphony never holds the port where hosts reach another Symphony on the same machine.
     public let environment: [String: String]
 
     public init(
@@ -281,6 +284,9 @@ public struct AppStores {
             (QAMode.symphonyLogsRootKey, qaMode.symphonyLogsRoot),
         ] where environment[key]?.trimmingWhitespace().isEmpty ?? true {
             environment[key] = folder.path
+        }
+        if environment[QAMode.hostsPortKey]?.trimmingWhitespace().isEmpty ?? true {
+            environment[QAMode.hostsPortKey] = "0"
         }
         self.environment = environment
     }

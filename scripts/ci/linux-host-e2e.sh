@@ -59,7 +59,7 @@
 #      the restart in 6 only the new Symphony's monitor runs.
 #
 # Environment: E2E_RELEASE (a built release to use), E2E_ENGINE_PORT (the loopback HTTP port,
-# 4777), E2E_CLOUDFLARE_PORT (the Cloudflare stand-in's API, 4780), E2E_HOSTS_PORT (the hosts' HTTPS port, 4443), E2E_STAGE_TIMEOUT (seconds a stage may take,
+# 4777), E2E_CLOUDFLARE_PORT (the Cloudflare stand-in's API, 4780), E2E_HOSTS_PORT (the hosts' HTTPS port, a free one), E2E_STAGE_TIMEOUT (seconds a stage may take,
 # 300), E2E_REGISTRY_USER and E2E_REGISTRY_TOKEN (the run image's pull credential; unset, a
 # placeholder: the host already holds the image built from this tree).
 set -eu
@@ -148,6 +148,22 @@ address_stage() {
   exit 1
 }
 
+# A free port, chosen once for the run: the host keeps the address it enrolled with across Symphony's
+# restarts. Below the ports Linux gives outgoing connections (32768 and up), so none takes it meanwhile.
+free_port() {
+  python3 -I -c '
+import random, socket
+while True:
+    port = random.randint(20000, 29999)
+    with socket.socket() as probe:
+        try:
+            probe.bind(("", port))
+        except OSError:
+            continue
+        print(port)
+        break'
+}
+
 # A headless Symphony on the work dir's state, its output appended to logs/engine.log.
 start_engine() {
   (
@@ -160,7 +176,7 @@ start_engine() {
     SYMPHONY_STATE_ROOT="$work/state" SYMPHONY_LOGS_ROOT="$work/logs/symphony" \
     SYMPHONY_GITHUB_WEBHOOK_SECRET=e2e-github SYMPHONY_LINEAR_WEBHOOK_SECRET=e2e-linear \
     SYMPHONY_SECRETS_KEY_SOURCE=file SYMPHONY_THIS_MAC=off \
-    SYMPHONY_HOSTS_PORT="${E2E_HOSTS_PORT:-4443}" \
+    SYMPHONY_HOSTS_PORT="$hosts_port" \
     SYMPHONY_CLAUDE_TOKEN=e2e-scripted-model \
     TUNNEL_EDGE=127.0.0.1:7844 \
     ERL_AFLAGS="-symphony_elixir managed_clone_url_base '<<\"file://$work/origins/\">>' \
@@ -426,6 +442,7 @@ runs:
 YAML
   port="${E2E_ENGINE_PORT:-4777}"
   engine="http://127.0.0.1:$port"
+  hosts_port="${E2E_HOSTS_PORT:-$(free_port)}"
   cloudflare="http://127.0.0.1:${E2E_CLOUDFLARE_PORT:-4780}"
   start_engine
 

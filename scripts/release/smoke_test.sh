@@ -20,7 +20,8 @@
 # the desktop and takes the clicks of whatever runs there next. A process the
 # service started and left behind is ended, and fails the test.
 # The run uses its own epmd port, so a Symphony already running on this machine
-# neither blocks the service instance nor stands in for it.
+# neither blocks the service instance nor stands in for it, and its HTTPS listener for
+# hosts takes a free port, so it never holds the one another Symphony here serves hosts on.
 #
 # BINARY may also be the `mix escript.build` escript (bin/symphony), as PR CI
 # runs it. Only the release takes the node name, so for an escript step 3 runs
@@ -43,7 +44,7 @@ service_pid=""
 epmd=""
 ERL_EPMD_PORT="$((20000 + $$ % 20000))"
 export ERL_EPMD_PORT
-export SYMPHONY_SECRETS_KEY_SOURCE=file
+export SYMPHONY_SECRETS_KEY_SOURCE=file SYMPHONY_HOSTS_PORT=0
 # The worktree repos under HOME, as paths relative to it: `Projects/symphony`
 # for `repo: ~/Projects/symphony`.
 home_repos="$(sed -n 's|^[[:space:]]*repo:[[:space:]]*~/\([^[:space:]#]*\).*|\1|p' "$config")"
