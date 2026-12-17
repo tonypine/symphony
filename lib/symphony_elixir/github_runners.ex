@@ -149,7 +149,7 @@ defmodule SymphonyElixir.GitHubRunners do
   defp refresh(state, repositories, now) do
     monotonic = System.monotonic_time(:millisecond)
 
-    if state.refreshed_at == nil or monotonic - state.refreshed_at >= state.refresh_interval_ms do
+    if state.refreshed_at == nil or monotonic - state.refreshed_at >= state.refresh_interval_ms or Enum.any?(repositories, &(not :ets.member(state.refusals, &1.key))) do
       for repository <- repositories, do: repository |> Jobs.refresh(now, state.gh_opts) |> said(repository, "jobs")
       :ok = Jobs.forget_old(now)
       :ok = Runners.forget_old(now)
@@ -193,7 +193,6 @@ defmodule SymphonyElixir.GitHubRunners do
     case :ets.lookup(state.refusals, missing.repository_id) do
       [{_key, nil}] -> Enum.find_value(1..missing.count, fn _one -> start_one(missing, repository, now) end)
       [{_key, refusal}] -> refusal
-      [] -> "Symphony has not read the repository's settings yet."
     end
   end
 

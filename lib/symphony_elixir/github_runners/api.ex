@@ -8,7 +8,7 @@ defmodule SymphonyElixir.GitHubRunners.Api do
   for an empty one. `args` are more of `gh api`'s, such as a method. `opts` are `SymphonyElixir.GitHub.PullRequest.run_gh/2`'s.
   """
   @spec call(String.t(), String.t(), [String.t()], keyword()) :: {:ok, term()} | {:error, term()}
-  def call(github, path, args \\ [], opts \\ []) do
+  def call(github, path, args, opts) do
     suffix = if path == "", do: "", else: "/" <> path
 
     api =

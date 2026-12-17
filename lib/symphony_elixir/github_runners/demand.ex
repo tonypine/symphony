@@ -57,12 +57,13 @@ defmodule SymphonyElixir.GitHubRunners.Demand do
 
   defp outside(%{head_repository: nil}, _githubs), do: "Symphony has not read whose code it runs yet."
 
+  defp outside(%{repository_id: repository_id}, githubs) when not is_map_key(githubs, repository_id), do: "Symphony no longer has its repository."
+
   defp outside(%{head_repository: head, repository_id: repository_id}, githubs) do
     if same?(head, githubs[repository_id]), do: nil, else: "It runs the code of #{head}, not of this repository: cancel it on GitHub."
   end
 
   # `githubs` may name the GitHub host too.
-  defp same?(_head, nil), do: false
   defp same?(head, github), do: String.downcase(head) == github |> String.split("/") |> Enum.take(-2) |> Enum.join("/") |> String.downcase()
 
   @doc "Whether `job` is one of the release workflow's."

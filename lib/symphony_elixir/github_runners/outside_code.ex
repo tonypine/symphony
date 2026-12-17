@@ -13,7 +13,7 @@ defmodule SymphonyElixir.GitHubRunners.OutsideCode do
 
   @doc "Whether GitHub asks for an approval before it runs the workflows of any outside contributor of `github`: `:ok`, or why it gets no runner."
   @spec approval(String.t(), keyword()) :: :ok | {:error, String.t()}
-  def approval(github, opts \\ []) do
+  def approval(github, opts) do
     with {:ok, %{"private" => private?}} <- Api.call(github, "", [], opts),
          {:ok, %{} = policy} <- Api.call(github, policy_path(private?), [], opts) do
       if asked?(private?, policy), do: :ok, else: {:error, sentence(private?)}

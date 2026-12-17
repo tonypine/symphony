@@ -19,7 +19,7 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
 
   @doc "Reruns, or asks about, each job of `repositories` (key and GitHub name) that a broken runner had."
   @spec look([%{key: String.t(), github: String.t()}], keyword()) :: :ok
-  def look(repositories, opts \\ []) do
+  def look(repositories, opts) do
     lost = for %{lost: true, id: name} <- Runners.list(), into: MapSet.new(), do: name
     githubs = Map.new(repositories, &{&1.key, &1.github})
 

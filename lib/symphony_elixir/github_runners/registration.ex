@@ -13,7 +13,7 @@ defmodule SymphonyElixir.GitHubRunners.Registration do
 
   @doc "Registers `runner` (its row) under its id: GitHub's id of it and the configuration its program starts with."
   @spec create(map(), keyword()) :: {:ok, %{github_runner_id: pos_integer(), config: String.t()}} | {:error, term()}
-  def create(%{id: name, github: github, labels: labels} = runner, opts \\ []) do
+  def create(%{id: name, github: github, labels: labels} = runner, opts) do
     args =
       ["--method", "POST", "-f", "name=#{name}", "-F", "runner_group_id=#{@default_group}", "-f", "work_folder=_work"] ++
         Enum.flat_map(labels, &["-f", "labels[]=#{&1}"])
@@ -54,8 +54,6 @@ defmodule SymphonyElixir.GitHubRunners.Registration do
   Removes `runner`'s registration, so that GitHub gives it no job: `:ok` too for one that is gone already, as one whose job ended is.
   `:busy` when GitHub has given it a job.
   """
-  def delete(runner, opts \\ [])
-
   @spec delete(map(), keyword()) :: :ok | :busy | {:error, term()}
   def delete(%{github_runner_id: nil}, _opts), do: :ok
 

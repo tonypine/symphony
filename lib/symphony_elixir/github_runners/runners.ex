@@ -166,7 +166,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   @doc "Looks at each runner that has not ended: which job it got, and whether it waited, or said nothing, for too long."
   @spec look(DateTime.t(), keyword()) :: :ok
-  def look(now, opts \\ []) do
+  def look(now, opts) do
     jobs = for %{runner_name: name} = job when name != nil <- Jobs.list(), into: %{}, do: {name, job}
     hosts = Map.new(Store.read(fn -> Store.all(Host) end), &{&1.id, &1})
 

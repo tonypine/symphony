@@ -90,6 +90,11 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
       assert Jobs.refresh(@repository, DateTime.utc_now(), gh) == :ok
       assert Map.new(Jobs.list(), &{&1.github_job_id, {&1.state, &1.conclusion}}) == %{1 => {"completed", "success"}, 2 => {"completed", "gone"}, 3 => {"queued", nil}, 4 => {"in_progress", nil}}
+
+      # One that GitHub now says asks for another machine is none of Symphony's any more.
+      github!(github, [job(3, "completed", %{"labels" => ["ubuntu-latest"]}), job(4, "in_progress")])
+      assert Jobs.refresh(@repository, DateTime.utc_now(), gh) == :ok
+      assert %{state: "completed", conclusion: "gone"} = Enum.find(Jobs.list(), &(&1.github_job_id == 3))
     end
 
     test "an answer that fails says so and changes nothing", %{github: github, gh: gh} do
@@ -97,6 +102,9 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       fail!(github, "actions/jobs/1", "gh: Server Error (HTTP 500)")
       assert {:error, reason} = Jobs.refresh(@repository, DateTime.utc_now(), gh)
       assert Api.sentence(reason) == "GitHub answered: gh: Server Error (HTTP 500)"
+      unfail!(github)
+      garbled = fn args, opts -> if(Enum.at(args, 1) =~ "actions/jobs/", do: {"<html>", 0}, else: gh[:gh_runner].(args, opts)) end
+      assert Jobs.refresh(@repository, DateTime.utc_now(), gh_runner: garbled) == {:error, :unreadable_answer}
       fail!(github, "actions/runs?status=queued&per_page=100", "gh: Not Found (HTTP 404)")
       assert {:error, reason} = Jobs.refresh(@repository, DateTime.utc_now(), gh)
       assert Api.sentence(reason) =~ "needs admin access"
@@ -174,6 +182,9 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       github!(github, [job(1, "queued")])
       start!(world)
       [runner] = Runners.unended()
+      # A report from before the command reached the VM does not know it.
+      report!(host, [])
+      assert [%{state: "starting"}] = Runners.unended()
       ago!(Runner, runner.id, :state_at, 300)
       report!(host, [%{"id" => runner.id, "state" => "starting"}])
       look!()
@@ -317,6 +328,11 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       report!(host, [%{"id" => second.id, "state" => "running"}])
       assert %{state: "ended", lost: true, ended_why: "Its VM no longer runs it."} = row(first)
 
+      # A VM made again has not reported yet.
+      {:ok, _host, []} = Store.write(fn -> with({:ok, row} <- Store.update(Host, host, %{last_reported_at: nil}, DateTime.utc_now()), do: {:ok, row, []}) end)
+      look!()
+      assert [%{state: "waiting"}] = Runners.unended()
+
       ago!(Host, host, :last_reported_at, 601)
       look!()
       assert %{state: "ended", lost: true, ended_why: "linux-1 stopped answering."} = row(second)
@@ -388,6 +404,23 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert calls(github) == []
       assert GitHubRunners.waits() == %{}
       assert Runners.unended() == []
+    end
+
+    test "a repository added later has its runners at the next look, and the jobs of one that is gone wait for none", %{github: github} = world do
+      host!("linux-1")
+      repositories = start_supervised!({Agent, fn -> [] end}, id: :repositories)
+      start!(world, fn -> Agent.get(repositories, & &1) end)
+      github!(github, [job(1, "queued")])
+      Agent.update(repositories, fn [] -> [@repository] end)
+      look!()
+      assert [%{repository_id: "web"}] = Runners.unended()
+
+      record!(job(2, "queued"))
+      look!()
+      assert length(Runners.unended()) == 2
+      Agent.update(repositories, fn _web -> [] end)
+      look!()
+      assert GitHubRunners.waits() |> Map.values() |> Enum.uniq() == ["Symphony no longer has its repository."]
     end
 
     test "a VM that can't run one says why on the job", %{github: github} = world do
@@ -542,6 +575,18 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert {:ok, %{answered: true}} = DirectorMoves.decide_subject(%{question_id: question.id, picks: [%{question: question.title, answer: "1"}]})
       look!()
       assert [%{rerun: "asked"}] = Jobs.list()
+    end
+
+    test "a question about a release that can't be kept is said, and asked at the next look", %{github: github} = world do
+      Agent.update(github, &put_in(&1, [:heads, 10], {"acme/web", ".github/workflows/release.yml"}))
+      broken!(world, job(1, "queued"))
+      {:atomic, :ok} = :mnesia.change_table_access_mode(:symphony_run_store_pause, :read_only)
+      on_exit(fn -> :mnesia.change_table_access_mode(:symphony_run_store_pause, :read_write) end)
+      log = capture_log(fn -> look!() end)
+      {:atomic, :ok} = :mnesia.change_table_access_mode(:symphony_run_store_pause, :read_write)
+      assert log =~ "Could not ask about the release job github_job_id=1"
+      look!()
+      assert [_question] = Questions.open(:symphony)
     end
 
     test "the release of Symphony's own repository is left to the watch of its builds", %{github: github, gh: gh} = world do

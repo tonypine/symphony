@@ -112,7 +112,7 @@ defmodule SymphonyElixir.GitHubRunners.Jobs do
   `SymphonyElixir.GitHubRunners.Api.call/4`.
   """
   @spec refresh(%{key: String.t(), github: String.t()}, DateTime.t(), keyword()) :: :ok | {:error, term()}
-  def refresh(%{key: key, github: github}, now \\ DateTime.utc_now(), opts \\ []) do
+  def refresh(%{key: key, github: github}, now, opts) do
     with {:ok, queued} <- runs(github, "queued", opts),
          {:ok, running} <- runs(github, "in_progress", opts),
          {:ok, listed} <- each(Enum.uniq(queued ++ running), &jobs(github, &1, opts)),
@@ -149,7 +149,7 @@ defmodule SymphonyElixir.GitHubRunners.Jobs do
   workflow run. A job it could not be read of stays without, and so without a runner.
   """
   @spec read_heads(%{key: String.t(), github: String.t()}, keyword()) :: :ok | {:error, term()}
-  def read_heads(%{key: key, github: github}, opts \\ []) do
+  def read_heads(%{key: key, github: github}, opts) do
     unread = for %{repository_id: ^key, head_repository: nil} = job <- list("queued"), do: job
 
     with {:ok, _read} <- each(Enum.uniq_by(unread, & &1.run_id), &read_head(&1, unread, github, opts)), do: :ok
