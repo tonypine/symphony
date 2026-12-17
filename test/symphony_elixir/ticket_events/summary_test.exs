@@ -315,6 +315,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
   test "a host's desktop nothing holds any more reads as free" do
     assert %{title: "Host desktop free again"} = render("infrastructure.host_desktop_changed", %{host_id: "hst_1"})
+    assert %{title: "Host desktop in use", detail: "SY-61 QA"} = render("infrastructure.host_desktop_changed", %{host_id: "hst_1", turn: "SY-61 QA"})
   end
 
   test "a setup step with no name still reads as one" do

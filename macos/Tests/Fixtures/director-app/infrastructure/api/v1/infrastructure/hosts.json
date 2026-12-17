@@ -47,7 +47,8 @@
       "stop": null,
       "vm_limits": null,
       "new_vm": null,
-      "sites": []
+      "sites": [],
+      "desktop": null
     },
     {
       "id": "hst_01M8X6P",
@@ -87,7 +88,8 @@
       "stop": null,
       "vm_limits": null,
       "new_vm": null,
-      "sites": []
+      "sites": [],
+      "desktop": null
     },
     {
       "id": "hst_01M8X6M",
@@ -133,7 +135,8 @@
       "stop": null,
       "vm_limits": null,
       "new_vm": null,
-      "sites": []
+      "sites": [],
+      "desktop": null
     },
     {
       "id": "hst_01M8X7A",
@@ -232,7 +235,8 @@
           "free_memory_floor_mb": 1024
         }
       },
-      "sites": []
+      "sites": [],
+      "desktop": null
     },
     {
       "id": "hst_01M8X7C",
@@ -324,7 +328,8 @@
         "free_memory_floor_mb": 1024
       },
       "new_vm": null,
-      "sites": []
+      "sites": [],
+      "desktop": null
     }
   ]
 }

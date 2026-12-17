@@ -1721,7 +1721,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [host_id: :string],
-      optional: [held_by: {:string, 200}] ++ @signal,
+      optional: [held_by: {:string, 200}, turn: {:string, 200}] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.operator_session_started" => %{

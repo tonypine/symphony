@@ -99,6 +99,8 @@ public struct InfrastructurePage: Equatable {
         public var newVM: InfrastructureNewVMOffer? = nil
         /// The sites live on it, a line each.
         public var sites: [SiteLine] = []
+        /// What has its desktop and what comes next, "SY-61 QA, then macos checks (app)"; nil while nothing does.
+        public var desktop: String? = nil
         /// A host VM a person stopped: Start stands in Stop's place.
         public var isStopped: Bool = false
 
@@ -132,6 +134,7 @@ public struct InfrastructurePage: Equatable {
         }
     }
 
+    public static let desktopTitle = "Desktop"
     public static let machineOffline = "Machine offline"
     public static let restartFailed = "Restart failed"
     public static let recreateFailed = "Recreate failed"
@@ -349,7 +352,7 @@ public struct InfrastructurePage: Equatable {
             vmSettings: hostVM ? nil : Self.memoryLine(vms) ?? host.vmSettings.map { "VM \($0.line)" },
             vmSettingsEditable: (hostVM || host.isMachine && vms.isEmpty) && host.vmSettingsLimits != nil && !host.isStopped,
             workLimitsEditable: hostVM && host.workLimits != nil, recreate: host.isStopped ? nil : host.recreate, stop: host.stop, newVM: host.newVM,
-            sites: host.sites.map(SiteLine.init), isStopped: host.isStopped
+            sites: host.sites.map(SiteLine.init), desktop: host.desktop.flatMap(Self.desktopLine), isStopped: host.isStopped
         )
     }
 
@@ -358,6 +361,13 @@ public struct InfrastructurePage: Equatable {
         let size = (host.machineID == nil ? nil : host.vmSettings?.line) ?? host.machine.map(spec)
         guard host.machineID != nil, host.status == nil, let places = host.workLimits?.places, places > 0 else { return size }
         return [size, "\(places) at once"].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// "SY-61 QA, then SY-62 end-to-end test, macos checks (app)"; what waits for a desktop something left there holds, alone.
+    static func desktopLine(_ desktop: InfrastructureDesktop) -> String? {
+        let next = desktop.waiting.joined(separator: ", ")
+        guard let holder = desktop.holder else { return next.isEmpty ? nil : "Next \(next)" }
+        return next.isEmpty ? holder : "\(holder), then \(next)"
     }
 
     /// The memory a machine gives each of its VMs, of what they may have together: "VMs 11 + 11 + 4 of 27 GB". What one

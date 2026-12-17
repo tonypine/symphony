@@ -496,6 +496,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.host_silent", payload, _event), do: {"Host silent", [suffix("Last reported at ", text(payload, :last_reported_at))]}
   defp summary("infrastructure.host_heard_again", payload, _event), do: {"Host heard again", [suffix("Silent since ", text(payload, :silent_at))]}
   defp summary("infrastructure.host_desktop_changed", %{held_by: held_by}, _event), do: {"Host desktop held", [held_by]}
+  defp summary("infrastructure.host_desktop_changed", %{turn: turn}, _event), do: {"Host desktop in use", [turn]}
   defp summary("infrastructure.host_desktop_changed", _payload, _event), do: {"Host desktop free again", []}
   defp summary("infrastructure.host_vm_state_changed", payload, _event), do: {"Host VM " <> (text(payload, :state) || "changed"), [suffix("Was ", text(payload, :previous_state))]}
   defp summary("infrastructure.agent_update", payload, _event), do: {agent_update_title(text(payload, :outcome)), [text(payload, :error)]}

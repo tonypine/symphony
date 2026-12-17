@@ -56,6 +56,8 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   first VM's, and `new_vm`: what one more VM on it is offered (`SymphonyElixir.Infrastructure.HostVm.new_vm/1`), `refused` in words. A host VM nobody stopped carries `stop`: what stopping it takes offline, as `recreate` is what a recreate erases.
   A host carries `sites`, the environments live on it: `name`, `memory_mb` (what its services may use) and `data_bytes`
   (what its data held when the agent last measured it, nil before).
+  A macOS host whose desktop is in use carries `desktop`: the `holder` of the turn and who is `waiting` for the next, each with its `name`
+  and `since` (`SymphonyElixir.Infrastructure.DesktopTurns.named/1`); nil while it is nobody's.
   A pairing code is answered once, in the body, never in a URL or a log line. A Claude login that
   ended is `422` with why (the CLI's words for a refused code), `404` `unknown_login` for a login
   Symphony has no record of.
@@ -73,6 +75,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     Address,
     Adoption,
     AgentUrl,
+    DesktopTurns,
     EnvironmentMove,
     HostsListener,
     HostsTls,
@@ -126,6 +129,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
           vm_settings_limits: vm_settings_limits(host),
           new_vm: new_vm(host),
           sites: Infrastructure.sites_on_host(host),
+          desktop: DesktopTurns.named(host.last_report),
           recreate: Infrastructure.recreate_erasure(host),
           stop: Infrastructure.stop_outage(host)
         })

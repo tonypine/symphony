@@ -789,6 +789,20 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(try row(read("null", "Checking VM")).dot, .working)
     }
 
+    func testTheDesktopSaysWhoseTurnItIsAndWhatComesNext() throws {
+        func line(_ desktop: String) throws -> String? {
+            let host = #"{"id": "hst_2", "name": "mac", "provider_account_id": "pac_owned", "machine_id": "hst_1", "desktop": \#(desktop)}"#
+            let hosts = try XCTUnwrap(InfrastructureHosts.decode(Data(#"{"hosts": [\#(host)]}"#.utf8)))
+            return try hosts.hosts[0].desktop.flatMap(InfrastructurePage.desktopLine)
+        }
+        XCTAssertNil(try line("null"))
+        XCTAssertEqual(try line(#"{"holder": {"kind": "qa", "name": "SY-61 QA", "since": null}, "waiting": []}"#), "SY-61 QA")
+        let waiting = #"[{"name": "SY-62 end-to-end test"}, {"name": "macos checks (app)"}]"#
+        XCTAssertEqual(try line(#"{"holder": {"name": "SY-61 QA"}, "waiting": \#(waiting)}"#), "SY-61 QA, then SY-62 end-to-end test, macos checks (app)")
+        XCTAssertEqual(try line(#"{"holder": null, "waiting": \#(waiting)}"#), "Next SY-62 end-to-end test, macos checks (app)")
+        XCTAssertNil(InfrastructurePage.desktopLine(InfrastructureDesktop(holder: nil)))
+    }
+
     func testLimitsChangesOnlyTheOnesChosen() async throws {
         let rows = try XCTUnwrap(page("infrastructure-vms").detail("pac_owned")).hosts
         XCTAssertEqual(rows.map(\.workLimitsEditable), [false, false, true, true, true])

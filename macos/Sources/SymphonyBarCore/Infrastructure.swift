@@ -266,6 +266,8 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var newVM: InfrastructureNewVMOffer?
     /// The sites live on it.
     public var sites: [InfrastructureSite]
+    /// Whose turn it is at its desktop, a Mac's; nil while it is nobody's.
+    public var desktop: InfrastructureDesktop?
     /// Why the machine could not carry out the step for this VM (making, restarting, recreating…); nil when it could, or is at it.
     public var stepFailed: String?
 
@@ -277,7 +279,7 @@ public struct InfrastructureHost: Equatable, Identifiable {
         vmSettingsWanted: InfrastructureVMSettings? = nil, vmSettingsFailed: String? = nil,
         vmSettingsLimits: InfrastructureVMSettingsLimits? = nil, workLimits: InfrastructureWorkLimits? = nil, system: String? = nil,
         recreate: InfrastructureErasure? = nil, stop: InfrastructureErasure? = nil, isStopped: Bool = false,
-        newVM: InfrastructureNewVMOffer? = nil, sites: [InfrastructureSite] = [], stepFailed: String? = nil
+        newVM: InfrastructureNewVMOffer? = nil, sites: [InfrastructureSite] = [], desktop: InfrastructureDesktop? = nil, stepFailed: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -307,6 +309,7 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.isStopped = isStopped
         self.newVM = newVM
         self.sites = sites
+        self.desktop = desktop
         self.stepFailed = stepFailed
     }
 
@@ -353,7 +356,8 @@ public struct InfrastructureHosts: Equatable {
                 vmSettingsWanted: (host.vmSizeChange ?? host.vmSettingsChange)?.wanted?.settings,
                 vmSettingsFailed: (host.vmSizeChange ?? host.vmSettingsChange)?.failed, vmSettingsLimits: host.vmSettingsLimits?.limits,
                 workLimits: host.vmLimits, system: host.lastReport?.capacity?.hostKind, recreate: host.recreate, stop: host.stop, isStopped: host.stoppedBy != nil,
-                newVM: host.newVm?.offer, sites: (host.sites ?? []).map { InfrastructureSite(name: $0.name, memoryMB: $0.memoryMb, dataBytes: $0.dataBytes) }, stepFailed: host.recovery?.failed
+                newVM: host.newVm?.offer, sites: (host.sites ?? []).map { InfrastructureSite(name: $0.name, memoryMB: $0.memoryMb, dataBytes: $0.dataBytes) },
+                desktop: host.desktop.map { InfrastructureDesktop(holder: $0.holder?.name, waiting: $0.waiting.map(\.name)) }, stepFailed: host.recovery?.failed
             )
         })
     }
@@ -444,6 +448,16 @@ public struct InfrastructureHosts: Equatable {
             let newVm: NewVM?
             let sites: [Site]?
             let recovery: Recovery?
+            let desktop: Desktop?
+        }
+
+        struct Desktop: Decodable {
+            struct Turn: Decodable {
+                let name: String
+            }
+
+            let holder: Turn?
+            let waiting: [Turn]
         }
 
         struct NewVM: Decodable {
@@ -535,6 +549,17 @@ public enum InfrastructureNewVMOffer: Equatable {
     case refused(String)
 
     public var refusal: String? { if case let .refused(reason) = self { reason } else { nil } }
+}
+
+/// The turns at a Mac's desktop, one at a time: what has it now ("SY-61 QA"), and what waits, in order.
+public struct InfrastructureDesktop: Equatable, Sendable {
+    public let holder: String?
+    public let waiting: [String]
+
+    public init(holder: String?, waiting: [String] = []) {
+        self.holder = holder
+        self.waiting = waiting
+    }
 }
 
 /// How much work a host takes at once (the engine's `vm_limits`): the places its tickets and GitHub jobs share, the most of

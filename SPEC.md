@@ -2702,8 +2702,8 @@ The QA agent:
   `blocked`.
 - On a macOS host the sandbox's user MUST NOT reach the desktop: the host agent runs a pass's UI
   adapter as the desktop user (`symphony-desktop`), in a desktop session that holds the host's
-  desktop lock for the whole pass (`host_agent/internal/desktop`), so one pass or desktop job at a
-  time drives the screen. Screen Recording and Accessibility are granted to that user on the host
+  desktop lock for the whole pass (`host_agent/internal/desktop`), so one pass, desktop job or GitHub job's desktop step at a
+  time drives the screen, in the order they asked; the host reports who has the desktop and who waits (`desktop`). Screen Recording and Accessibility are granted to that user on the host
   only, never to Symphony or the agents it spawns on the Symphony host.
 - A pass opens the app for each QA check at the window size and in the appearance the check names,
   and anywhere no check says at its QA target: its first check's, else the app's `minimum` size when it
@@ -5567,8 +5567,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `silent_at`); at the first report after that, `infrastructure.host_heard_again` (`host_id`,
   `silent_at`), which clears it; and at a report whose host VM state differs from the last one,
   `infrastructure.host_vm_state_changed` (`machine_id`, `state`, `previous_state`). A report that says
-  something else than the last one of what holds the host's desktop records
-  `infrastructure.host_desktop_changed` (`host_id`, and `held_by` while something does).
+  something else than the last one of what holds the host's desktop, or of whose turn it is there and
+  who waits, records `infrastructure.host_desktop_changed` (`host_id`, `held_by` while something left
+  there holds it, and `turn`, the ticket or GitHub job that has it).
 - A person's SSH session on a macOS host VM (`symphony host ssh`) is recorded on the infrastructure
   stream before it opens, `infrastructure.operator_session_started` (`host_id`, `session_id`,
   `person`, `command`, which is `interactive` for a shell), and once it ends,

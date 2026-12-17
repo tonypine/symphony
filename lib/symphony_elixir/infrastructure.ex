@@ -41,6 +41,7 @@ defmodule SymphonyElixir.Infrastructure do
     Compose,
     DeployPlan,
     Deploys,
+    DesktopTurns,
     DomainProvider,
     DomainProviderAccount,
     Entity,
@@ -1920,6 +1921,7 @@ defmodule SymphonyElixir.Infrastructure do
          github_runners: Runners.read_report(attr(report, :github_runners), attr(report, :github_runner)),
          vm_check: VmCheck.read_report(attr(report, :vm_check)),
          unclosed_passes: UnclosedPasses.read(attr(report, :unclosed_passes)),
+         desktop: DesktopTurns.read(attr(report, :desktop)),
          carries_deploys: true_or_nil(attr(report, :carries_deploys)),
          moves_sites: true_or_nil(attr(report, :moves_sites)),
          site_data: EnvironmentMove.read_report(attr(report, :site_data)),
@@ -1968,6 +1970,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_present("runs", report.runs)
           |> put_present("github_runner", report.github_runner)
           |> put_present("unclosed_passes", report.unclosed_passes)
+          |> put_present("desktop", report.desktop)
           |> put_present("vm_check", report.vm_check)
           |> put_present("agent_started_at", report.agent_started_at)
           |> put_present("carries_deploys", report.carries_deploys)
@@ -2007,12 +2010,21 @@ defmodule SymphonyElixir.Infrastructure do
     end
   end
 
-  # A host whose desktop is held, held by another program or free again, since its last report: an event, so a
-  # client showing the host reads its status again. One that comes back under another pid is no change.
+  # A host whose desktop is held, held by another program or free again, or has another's turn or others
+  # waiting, since its last report: an event, so a client showing the host reads it again. A program that
+  # comes back under another pid is no change.
   defp desktop_events(host, last_report, now) do
-    if UnclosedPasses.holding_programs(Map.get(host, :last_report)) == UnclosedPasses.holding_programs(last_report),
-      do: [],
-      else: [event("infrastructure.host_desktop_changed", put_present(%{host_id: host.id}, :held_by, UnclosedPasses.held_by(last_report)), now)]
+    previous = Map.get(host, :last_report) || %{}
+    same_holders = UnclosedPasses.holding_programs(previous) == UnclosedPasses.holding_programs(last_report)
+
+    if same_holders and previous["desktop"] == last_report["desktop"] do
+      []
+    else
+      turn = get_in(DesktopTurns.named(last_report), ["holder", "name"])
+      held_by = UnclosedPasses.held_by(last_report)
+      payload = %{host_id: host.id} |> put_present(:held_by, held_by) |> put_present(:turn, turn)
+      [event("infrastructure.host_desktop_changed", payload, now)]
+    end
   end
 
   # A row and an event only when the report says something the last one did not.

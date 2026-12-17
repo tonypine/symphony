@@ -111,6 +111,19 @@ func infrastructureSitesPage() -> InfrastructurePage {
     return InfrastructurePage(providers: page.providers, hosts: hosts, now: infrastructureNow)
 }
 
+/// The page with a Mac's VM whose desktop a QA pass has, an end-to-end test and a GitHub job waiting.
+@MainActor
+func infrastructureDesktopPage() -> InfrastructurePage {
+    let page = galleryInfrastructurePage()
+    var hosts = page.hosts
+    let vm = hosts.hosts.firstIndex { $0.machineID != nil }!
+    let machine = hosts.hosts.firstIndex { $0.id == hosts.hosts[vm].machineID }!
+    hosts.hosts[machine].name = "tony-mac"
+    hosts.hosts[vm].status = nil
+    hosts.hosts[vm].desktop = InfrastructureDesktop(holder: "SY-61 QA", waiting: ["SY-62 end-to-end test", "macos checks (app)"])
+    return InfrastructurePage(providers: page.providers, hosts: hosts, now: infrastructureNow)
+}
+
 /// The page in a window `window` pt wide, beside the sidebar and the Settings section list, drawn unscrolled at its
 /// whole height.
 @MainActor
@@ -159,6 +172,7 @@ let infrastructureStates: [(name: String, page: InfrastructurePage, selection: S
     ("infrastructure-page-owned", galleryInfrastructurePage(), "pac_owned", nil),
     ("infrastructure-page-owned-vms", galleryInfrastructurePage("infrastructure-vms"), "pac_owned", nil),
     ("infrastructure-page-sites-vm", infrastructureSitesPage(), "pac_owned", nil),
+    ("infrastructure-page-desktop", infrastructureDesktopPage(), "pac_owned", nil),
     ("infrastructure-page-making-vm", infrastructureMakingPage(), "pac_owned", nil),
     ("infrastructure-page-making-vm-failed", infrastructureMakingPage(failed: "the disk is full"), "pac_owned", nil),
     (

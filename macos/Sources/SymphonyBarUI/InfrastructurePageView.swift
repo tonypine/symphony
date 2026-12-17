@@ -306,7 +306,14 @@ struct InfrastructureDetailView: View {
             VStack(alignment: .leading, spacing: 0) {
                 InfrastructureHostLine(host: host, acting: actingHost == host.id, actions: actions)
                 if let failure = host.failure { InfrastructureFailureLine(host: host.name, why: failure, inVM: host.hostVM) }
-                ForEach(host.sites) { InfrastructureSiteLine(site: $0, inVM: host.hostVM) }
+                if let desktop = host.desktop {
+                    InfrastructureHostDetailLine(glyph: "display", name: InfrastructurePage.desktopTitle, value: desktop, inVM: host.hostVM)
+                        .qaName("infrastructure-desktop-" + QAElementNames.slug(host.name))
+                }
+                ForEach(host.sites) { site in
+                    InfrastructureHostDetailLine(glyph: "globe", name: site.name, value: site.uses, inVM: host.hostVM)
+                        .qaName("infrastructure-site-" + QAElementNames.slug(site.name))
+                }
             }
         }
     }
@@ -348,30 +355,32 @@ struct InfrastructureFailureLine: View {
     }
 }
 
-/// A site under the host it is live on: its name, then the memory it is given and how much its data holds.
-struct InfrastructureSiteLine: View {
-    let site: InfrastructurePage.SiteLine
+/// What a host has, under it: a site live on it, with the memory it is given and how much its data holds, or its
+/// desktop, with whose turn it is.
+struct InfrastructureHostDetailLine: View {
+    let glyph: String
+    let name: String
+    let value: String
     let inVM: Bool
 
     var body: some View {
         SettingsLine {
             HStack(spacing: DesignTokens.Space.s3) {
-                Image(systemName: "globe")
+                Image(systemName: glyph)
                     .foregroundStyle(DesignTokens.TextColor.secondary.color)
                     .accessibilityHidden(true)
                     .padding(.leading, DesignTokens.Space.s6 * (inVM ? 2 : 1))
-                Text(site.name)
+                Text(name)
                     .foregroundStyle(DesignTokens.TextColor.primary.color)
+                    .layoutPriority(1)
                 Spacer(minLength: DesignTokens.Space.s2)
-                Text(site.uses)
+                Text(value)
                     .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                    .fixedSize()
             }
             .textStyle(.body)
             .lineLimit(1)
         }
         .accessibilityElement(children: .combine)
-        .qaName("infrastructure-site-" + QAElementNames.slug(site.name))
     }
 }
 
