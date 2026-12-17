@@ -16,3 +16,11 @@ func RemoveVMScript(name, vmSwitch, nat string) string {
 }
 Get-NetNat -Name ` + q(nat) + ` -ErrorAction SilentlyContinue | Remove-NetNat -Confirm:$false`
 }
+
+// FindVMScript answers "none" when Hyper-V has no VM called name and there is no disk file, "there" else. The
+// VM is picked from the list, so an error is never read as "no VM".
+func FindVMScript(name, disk string) string {
+	q := func(text string) string { return "'" + strings.ReplaceAll(text, "'", "''") + "'" }
+	return `$VM = if (Get-Command Get-VM -ErrorAction SilentlyContinue) { Get-VM | Where-Object { $_.Name -eq ` + q(name) + ` } }
+if ($VM -or (Test-Path -LiteralPath ` + q(disk) + `)) { 'there' } else { 'none' }`
+}

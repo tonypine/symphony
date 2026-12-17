@@ -282,8 +282,13 @@ and NAT, started with Windows. A second switch of the same name is removed, the 
 has the network, the image and the enrolment ready before it removes the old VM, trying for two minutes beyond the image's download; if it can't, the old
 VM stays and the recreate says why. The VM's agent enrols the VM's own host row (`machine_id` set), which takes
 runs; the machine takes none. The machine reports the VM's state; Symphony decides recovery from those reports:
-a host VM silent past 180 s while its machine reports is restarted (`vm.restart`), still silent 300 s later
-recreated once (`vm.recreate`, its sandboxes recorded lost), then left until it reports. Each step is on the
+a host VM silent past 180 s while its machine reports, counted from when Symphony could hear the machine, is restarted
+(`vm.restart`: a guest that answers shuts down by itself first), still silent 480 s later
+recreated once (`vm.recreate`, its sandboxes recorded lost), then left until it reports. One with more than runs on
+it, an environment or any container or volume its agent reports, or of which Symphony can't tell, is never recreated by
+Symphony: it reads `Silent after restart`, and a person's Recreate must confirm what it erases. The agent asks for
+Symphony's yes right before it removes a VM, whoever asked for the recreate, and replaces by itself only a VM or a
+disk it noted it was making. Each step is on the
 host's ledger, a step the machine could not carry out comes back with its next report and is recorded there
 too, and the host reads `Restarting host`, `Recreating host`, `Restart failed`, `Recreate failed` or
 `Machine offline`. The Director's Restart and Recreate are Director moves (audit record and `person.action`).
@@ -328,7 +333,7 @@ scope of its own, beside the agent's service and described in the journal by its
 background outlives the agent's restarts (not the host's: what must survive that is a container or a unit). An agent that died with a
 command running ends it when it starts; should it never start, the command's own parent on the host
 (`symphony-agent bound-host-command`) kills the group 10 s past the limit, and leaves alone what a command that ended left
-running. A command Symphony can't start is refused and its session ended on the ledger, as one that did not run. An update of the agent waits for the
+running. Killed itself, as when the host runs out of memory, it takes the command with it: the agent ends the group. A command Symphony can't start is refused and its session ended on the ledger, as one that did not run. An update of the agent waits for the
 commands going. The ledger holds who, when, the command's text, its exit status and why it was ended, and nothing of its input or
 output: a secret goes in on standard input, never in the command. There is no shell: asking for one is refused, as is an agent from before this.
 

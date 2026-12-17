@@ -48,6 +48,12 @@ func (f *fakeRunner) Run(_ context.Context, stdin, program string, args ...strin
 			return answer, nil
 		}
 	}
+	if line == listLocal {
+		if strings.Contains(strings.Join(f.lines, "\n"), "tart clone") {
+			return oneVM, nil
+		}
+		return noVM, nil
+	}
 	return "", nil
 }
 
@@ -223,6 +229,7 @@ func TestCreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
+		listLocal,
 		"launchctl bootout gui/501/" + Label,
 		"tart stop symphony-host",
 		"tart clone " + Image + " symphony-host",
@@ -308,6 +315,7 @@ func TestCreateReportsWhatFails(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 	vm := testVM(t, &fakeRunner{answers: map[string]string{get: imageDisk}})
+	os.MkdirAll(filepath.Join(vm.ownerPath(), "x"), 0o700)
 	if err := vm.Create(context.Background(), "x", settings, owner); err == nil || !strings.Contains(err.Error(), "creating the host VM") {
 		t.Fatalf("no folder for the owner: err = %v", err)
 	}
@@ -323,7 +331,7 @@ func TestCreateReportsWhatFails(t *testing.T) {
 // (a VM with this machine's owner is only started again); the error keeps the script's last words.
 func TestAFailedProvisioningRemovesTheVMSoTheNextPrepareMakesItAgain(t *testing.T) {
 	for _, step := range []string{"tart exec -i", "tart exec symphony-host /bin/sync", "tart exec symph", "tart set"} {
-		run := &fakeRunner{answers: map[string]string{get: imageDisk, listLocal: oneVM}, fail: map[string]int{step: -1, "launchctl print": -1}}
+		run := &fakeRunner{answers: map[string]string{get: imageDisk}, fail: map[string]int{step: -1, "launchctl print": -1}}
 		vm := testVM(t, run)
 		vm.LockDown(context.Background())
 		vm.GuestWait = 0
@@ -333,6 +341,9 @@ func TestAFailedProvisioningRemovesTheVMSoTheNextPrepareMakesItAgain(t *testing.
 		}
 		if !strings.HasSuffix(run.seen(), "launchctl bootout gui/501/"+Label+"\ntart stop symphony-host\ntart delete symphony-host") {
 			t.Fatalf("%s: commands:\n%s", step, run.seen())
+		}
+		if vm.making().Unfinished() {
+			t.Fatalf("%s: nothing is left, and it reads as half made", step)
 		}
 		if _, err := os.Stat(vm.ownerPath()); !os.IsNotExist(err) {
 			t.Fatalf("%s: the owner file is left: %v", step, err)
@@ -415,6 +426,17 @@ func (s silentAfterSync) Run(ctx context.Context, stdin, program string, args ..
 	return output, err
 }
 
+// goneAfterShutdown is a guest that answers until it was told to shut down.
+type goneAfterShutdown struct{ *fakeRunner }
+
+func (g goneAfterShutdown) Run(ctx context.Context, stdin, program string, args ...string) (string, error) {
+	output, err := g.fakeRunner.Run(ctx, stdin, program, args...)
+	if strings.HasSuffix(g.seen(), "symphony-host /usr/bin/true") {
+		return "", errors.New("no guest")
+	}
+	return output, err
+}
+
 // A provisioning that worked leaves its output in the machine's log: what it installed and skipped.
 func TestAProvisioningThatWorkedIsLogged(t *testing.T) {
 	run := &fakeRunner{answers: map[string]string{get: imageDisk, "tart exec -i": "installed: node 22\nskipped: pf anchor (in place)\n"}, fail: map[string]int{"launchctl print": -1}}
@@ -445,14 +467,26 @@ func TestEnsureAutoStartLoadsTheJobOnlyWhenItIsNot(t *testing.T) {
 // Restart gives a stopped VM its screen, which one made before has not; a tart that refuses it stops
 // no restart.
 func TestRestartStopsTheJobSetsTheScreenAndStartsTheJobAgain(t *testing.T) {
-	run := &fakeRunner{fail: map[string]int{"tart stop": -1, "tart set": -1}}
+	run := &fakeRunner{fail: map[string]int{"tart exec": -1, "tart stop": -1, "tart set": -1}}
 	vm := testVM(t, run)
 	if err := vm.Restart(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if run.seen() != "launchctl bootout gui/501/"+Label+"\ntart stop symphony-host\ntart set symphony-host --display 2560x1440\nlaunchctl bootstrap gui/501 "+filepath.Join(vm.LaunchAgents, Label+".plist") {
+	restarted := "launchctl bootout gui/501/" + Label + "\ntart stop symphony-host\ntart set symphony-host --display 2560x1440\nlaunchctl bootstrap gui/501 " + filepath.Join(vm.LaunchAgents, Label+".plist")
+	if run.seen() != "tart exec symphony-host /bin/sync\n"+restarted {
 		t.Fatalf("commands:\n%s", run.seen())
 	}
+
+	// A guest that answers shuts down by itself first.
+	answering := &fakeRunner{}
+	vm.Run = goneAfterShutdown{answering}
+	if err := vm.Restart(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if answering.seen() != "tart exec symphony-host /bin/sync\ntart exec symphony-host /usr/bin/sudo -n /sbin/shutdown -h now\ntart exec symphony-host /usr/bin/true\n"+restarted {
+		t.Fatalf("commands:\n%s", answering.seen())
+	}
+	vm.Run = run
 	run.fail = map[string]int{"launchctl bootstrap": -1}
 	if err := vm.Restart(context.Background()); err == nil || !strings.Contains(err.Error(), "restarting the host VM") {
 		t.Fatalf("err = %v", err)
@@ -461,6 +495,49 @@ func TestRestartStopsTheJobSetsTheScreenAndStartsTheJobAgain(t *testing.T) {
 	vm.LaunchAgents = filepath.Join(filepath.Dir(vm.LaunchAgents), "f", "x")
 	if err := vm.Restart(context.Background()); err == nil {
 		t.Fatal("a job that cannot be written is an error")
+	}
+}
+
+// hungGuest is a guest that takes a command and never ends it.
+type hungGuest struct{ *fakeRunner }
+
+func (h hungGuest) Run(ctx context.Context, stdin, program string, args ...string) (string, error) {
+	output, err := h.fakeRunner.Run(ctx, stdin, program, args...)
+	if args[0] == "exec" {
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	return output, err
+}
+
+// A VM whose guest hangs is stopped and started again: no command waits for it without end.
+func TestAHungGuestIsRestarted(t *testing.T) {
+	run := &fakeRunner{}
+	vm := testVM(t, run)
+	vm.Run, vm.AnswerWithin = hungGuest{run}, 10*time.Millisecond
+	restarted := make(chan error, 1)
+	go func() { restarted <- vm.Restart(context.Background()) }()
+	select {
+	case err := <-restarted:
+		if err != nil || !strings.Contains(run.seen(), "tart exec symphony-host /bin/sync\nlaunchctl bootout") || !strings.Contains(run.seen(), "launchctl bootstrap") {
+			t.Fatalf("err = %v, commands:\n%s", err, run.seen())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the restart waits for the hung guest; commands:\n%s", run.seen())
+	}
+	vm.GuestWait = 0
+	if err := vm.awaitGuest(context.Background()); err == nil {
+		t.Fatal("a hung guest never answered")
+	}
+}
+
+// A program past its limit is over, though what it started keeps its output open.
+func TestALimitedProgramEndsWithItsOutputHeldOpen(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	if _, err := (Exec{}).Run(ctx, "", "/bin/sh", "-c", "sleep 8 & wait"); err == nil || time.Since(started) > 5*time.Second {
+		t.Fatalf("err = %v after %s", err, time.Since(started))
 	}
 }
 
@@ -588,5 +665,53 @@ func TestAFailedProvisioningScriptsLastWordsReachTheError(t *testing.T) {
 	_, err := Exec{}.Run(context.Background(), "", program, "exec", "-i", "vm")
 	if err == nil || !strings.HasSuffix(err.Error(), "\n"+failure) || !strings.HasPrefix(err.Error(), "tart exec -i: exit status 1: ") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// tart's clone writes over a VM of that name: one there is kept, unless its making never ended.
+func TestCreateKeepsAVMThatIsThere(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{listLocal: oneVM, get: imageDisk}}
+	vm := testVM(t, run)
+	var kept *hostvm.ErrKept
+	if err := vm.Create(context.Background(), "x", settings, owner); !errors.As(err, &kept) || strings.Contains(run.seen(), "clone") || vm.making().Unfinished() {
+		t.Fatalf("err = %v, commands %s", err, run.seen())
+	}
+	if err := vm.making().Begin(); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := vm.Inspect(context.Background()); err != nil || !state.Unfinished {
+		t.Fatalf("state %+v, %v", state, err)
+	}
+	if err := vm.Create(context.Background(), "x", settings, owner); err != nil || vm.making().Unfinished() {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestAVMIsGivenToANewPairing(t *testing.T) {
+	vm := testVM(t, &fakeRunner{})
+	vm.LockDown(context.Background())
+	_ = vm.making().Begin()
+	if err := errors.Join(vm.SetOwner(context.Background(), owner), vm.Finished()); err != nil || vm.readOwner() != owner || vm.making().Unfinished() {
+		t.Fatalf("owner %+v, %v", vm.readOwner(), err)
+	}
+	vm.Dir = filepath.Join(vm.Dir, "none")
+	if err := vm.SetOwner(context.Background(), owner); err == nil {
+		t.Fatal("an owner that can't be kept is an error")
+	}
+}
+
+func TestHardwareIsTheMacsUUID(t *testing.T) {
+	ask := func(answer string, fail map[string]int) (string, error) {
+		return testVM(t, &fakeRunner{answers: map[string]string{"ioreg": answer}, fail: fail}).Hardware(context.Background())
+	}
+	id, err := ask(`    "IOPlatformUUID" = "AAAA-1"`, nil)
+	if err != nil || id == "" || strings.Contains(id, "AAAA") {
+		t.Fatalf("%q, %v", id, err)
+	}
+	if _, err := ask("+-o J614s", nil); err == nil {
+		t.Fatal("no UUID is an error")
+	}
+	if _, err := ask("", map[string]int{"ioreg": -1}); err == nil {
+		t.Fatal("no ioreg is an error")
 	}
 }

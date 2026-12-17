@@ -45,7 +45,11 @@ type Agent struct {
 	Version  string
 	Hostname func() (string, error)
 	Docker   apply.Runner
-	Machine  interface{ Read() machine.Figures }
+	// FindDocker is the path of the host's docker CLI, empty when it has none and so no container and no
+	// volume, and an error when it has one the agent may not run; nil on a host that has one for its
+	// sandboxes (Docker).
+	FindDocker func() (string, error)
+	Machine    interface{ Read() machine.Figures }
 	// Sandboxes is the sandbox driver of the host's kind; nil refuses every command of the
 	// stream (Symphony keeps what is refused, and sends it again at the agent's next start).
 	Sandboxes sandbox.Driver
@@ -87,6 +91,9 @@ type Agent struct {
 	OnTrial      bool
 	TrialTimeout time.Duration
 	Exit         func(code int)
+	// SetupProgram is the installer's copy on a Windows machine, kept on Symphony's build
+	// (keepSetupProgram); empty elsewhere.
+	SetupProgram string
 
 	client *channel.Client
 	// hostID is the agent's own host, from its identity: a machine's, which its host VM is made for.
@@ -123,7 +130,10 @@ type heartbeat struct {
 	known bool
 	// applying is the manifest a pass is applying now, empty between applies.
 	applying string
-	sentAt   time.Time
+	// contents is what the last pass saw on the host beside its runs, and when, which every report says.
+	contents   *manifest.HostContents
+	contentsAt time.Time
+	sentAt     time.Time
 }
 
 // Run enrols when the agent has no identity yet, then holds the command stream open and passes
@@ -440,7 +450,10 @@ type operatorReachable interface {
 
 // report sends a pass's report and keeps it as what the heartbeat repeats.
 func (a *Agent) report(ctx context.Context, report manifest.Report) {
+	readAt := time.Now()
+	contents := a.contents(ctx)
 	a.heartbeat.mu.Lock()
+	a.heartbeat.contents, a.heartbeat.contentsAt = contents, readAt
 	a.heartbeat.last, a.heartbeat.known = report, true
 	a.heartbeat.mu.Unlock()
 	a.send(ctx, report)
@@ -450,6 +463,11 @@ func (a *Agent) report(ctx context.Context, report manifest.Report) {
 func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	a.heartbeat.mu.Lock()
 	a.heartbeat.sentAt = time.Now()
+	if a.heartbeat.contents != nil {
+		contents := *a.heartbeat.contents
+		contents.AgeSeconds = int(time.Since(a.heartbeat.contentsAt).Seconds())
+		report.Contents = &contents
+	}
 	a.heartbeat.mu.Unlock()
 	figures := a.Machine.Read()
 	report.Machine = manifest.Machine(figures)

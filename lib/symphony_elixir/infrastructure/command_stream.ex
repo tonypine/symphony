@@ -72,6 +72,11 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   def ack(host_id, command_id, server \\ __MODULE__) when is_binary(host_id) and is_integer(command_id),
     do: GenServer.call(server, {:ack, host_id, command_id})
 
+  @doc "Forgets the commands of `type` `host_id`'s agent has not acked: they are no longer wanted."
+  @spec withdraw(String.t(), String.t(), GenServer.server()) :: :ok
+  def withdraw(host_id, type, server \\ __MODULE__) when is_binary(host_id) and is_binary(type),
+    do: GenServer.call(server, {:withdraw, host_id, type})
+
   @doc "Whether a command of `type` for run `run_id` waits for `host_id`'s agent to ack it."
   @spec pending?(String.t(), String.t(), String.t(), GenServer.server()) :: boolean()
   def pending?(host_id, run_id, type, server \\ __MODULE__) when is_binary(host_id) and is_binary(run_id) and is_binary(type),
@@ -121,6 +126,11 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
 
   def handle_call({:pending?, host_id, run_id, type}, _from, hosts),
     do: {:reply, Enum.any?(host(hosts, host_id).pending, &match?(%{type: ^type, run_id: ^run_id}, &1)), hosts}
+
+  def handle_call({:withdraw, host_id, type}, _from, hosts) do
+    host = host(hosts, host_id)
+    {:reply, :ok, Map.put(hosts, host_id, %{host | pending: Enum.reject(host.pending, &(&1.type == type))})}
+  end
 
   def handle_call({:ack, host_id, command_id}, _from, hosts) do
     host = host(hosts, host_id)

@@ -86,6 +86,8 @@ public struct InfrastructurePage: Equatable {
         public var vmSettings: String? = nil
         /// A machine whose host VM settings can be changed here: it said what it has.
         public var vmSettingsEditable: Bool = false
+        /// What Recreate… erases, and asks; nil for a row with no Recreate….
+        public var recreate: InfrastructureErasure? = nil
 
         /// A problem while its machine is offline or a step failed, working while the engine restarts, recreates or
         /// applies settings to it, done while it reports, else idle.
@@ -102,11 +104,12 @@ public struct InfrastructurePage: Equatable {
     public static let restartFailed = "Restart failed"
     public static let recreateFailed = "Recreate failed"
     public static let settingsFailed = "Settings failed"
+    /// The engine kept a silent host VM that holds more than sandboxes: a person acts.
+    public static let silentAfterRestart = "Silent after restart"
     /// The engine's statuses for a step that will not proceed: the row shows a problem, not a step under way.
-    public static let problemStatuses: Set<String> = [machineOffline, restartFailed, recreateFailed, settingsFailed]
+    public static let problemStatuses: Set<String> = [machineOffline, restartFailed, recreateFailed, settingsFailed, silentAfterRestart]
     public static let restartHostTitle = "Restart"
     public static let recreateHostTitle = "Recreate…"
-    public static let recreateConfirmation = "Recreate the host VM from its image? The sandboxes on it are lost."
     public static let vmSettingsTitle = "VM settings…"
 
     /// One row of Access: a credential field, the default region, or the last check.
@@ -290,7 +293,7 @@ public struct InfrastructurePage: Equatable {
             repositories: host.repositories.isEmpty ? nil : host.repositories.joined(separator: ", "),
             trail: [first, vm, statusValue(host), heartbeat].compactMap { $0 }.joined(separator: " · "), reporting: host.lastReportedAt != nil,
             status: host.status, hostVM: host.machineID != nil, vmSettings: host.vmSettings.map { "VM \($0.line)" },
-            vmSettingsEditable: host.isMachine && host.vmSettingsLimits != nil
+            vmSettingsEditable: host.isMachine && host.vmSettingsLimits != nil, recreate: host.recreate
         )
     }
 
@@ -872,9 +875,10 @@ public final class InfrastructureSettings: ObservableObject {
         await act(.restartHost(hostID: hostID), onHost: hostID)
     }
 
-    /// Recreate… on a host VM, once confirmed: the machine recreates it from its image, its sandboxes lost.
-    public func recreateHost(_ hostID: String) async {
-        await act(.recreateHost(hostID: hostID), onHost: hostID)
+    /// Recreate… on a host VM, once confirmed: the machine recreates it from its image. `confirmed` is the
+    /// digest of what the confirmation showed.
+    public func recreateHost(_ hostID: String, confirmed: String) async {
+        await act(.recreateHost(hostID: hostID, confirmed: confirmed), onHost: hostID)
     }
 
     /// An action on a host VM: its row shows the working mark until the read after it.

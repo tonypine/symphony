@@ -291,3 +291,26 @@ func TestTheScriptTrustsTheCAItCarriesAndWritesItForTheAgent(t *testing.T) {
 		t.Fatalf("bad CA: %v", err)
 	}
 }
+
+// The program's digest is its own, whatever address and authority Symphony serves after it.
+func TestTheProgramsDigestIsWithoutWhatFollowsIt(t *testing.T) {
+	bare := filepath.Join(t.TempDir(), "bare.exe")
+	if err := os.WriteFile(bare, []byte("MZ program"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want, err := ProgramDigest(bare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{served(t, "MZ program", "https://a.example/agent"), servedWithCA(t, "MZ program", "a certificate", "https://b.example/agent")} {
+		if got, err := ProgramDigest(path); err != nil || got != want {
+			t.Fatalf("%s, %v, not %s", got, err, want)
+		}
+	}
+	if got, _ := ProgramDigest(served(t, "MZ other", "https://a.example/agent")); got == want {
+		t.Fatal("another program has the same digest")
+	}
+	if _, err := ProgramDigest(bare + ".none"); err == nil {
+		t.Fatal("a file that is not there has no digest")
+	}
+}

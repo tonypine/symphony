@@ -12,7 +12,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       POST /agent/report         {status, host_manifest_id, services, machine, error?, agent_version?, agent_digest?, agent_arch?,
                                   agent_started_at?, host_vm?}
                                                                  -> {"host_id", "reported_at", "host_vm"?, "vm_settings"?, "claude_code"?}
-      POST /agent/host_vm/enrolment {agent_url?, platform?} (a machine) -> {"host_id", "user_data"}
+      POST /agent/host_vm/enrolment {agent_url?, platform?, making?, step_id?} (a machine) -> {"host_id", "user_data"}, its yes to make the VM; 409 `keep_host_vm`
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary
       GET  /agent/binary/:arch/sha256                           -> its SHA-256, lowercase hex (text)
       GET  /agent/runner/:tree/:platform  (linux-amd64, linux-arm64, darwin-arm64) -> the runner release's tarball
@@ -154,7 +154,8 @@ defmodule SymphonyElixirWeb.AgentChannelController do
           host_id: host.id,
           reported_at: host.last_reported_at,
           host_vm: Infrastructure.host_vm_summary(host.id),
-          vm_settings: Infrastructure.host_vm_settings(host.id)
+          vm_settings: Infrastructure.host_vm_settings(host.id),
+          installer_sha256: installer_sha256(host)
         })
 
       {:ok, host} ->
@@ -168,13 +169,25 @@ defmodule SymphonyElixirWeb.AgentChannelController do
     end
   end
 
+  # The installer a Windows machine keeps to uninstall with; another machine has none.
+  defp installer_sha256(%{agent_arch: "windows-amd64"}) do
+    case AgentBinary.installer_sha256() do
+      {:ok, digest} -> digest
+      {:error, _not_built} -> nil
+    end
+  end
+
+  defp installer_sha256(_host), do: nil
+
   @spec host_vm_enrolment(Conn.t(), map()) :: Conn.t()
   def host_vm_enrolment(conn, params) do
     opts = if is_binary(params["agent_url"]), do: [agent_url: params["agent_url"]], else: []
     opts = if params["platform"] == "macos", do: [{:platform, "macos"} | opts], else: opts
+    opts = [making: params["making"], step_id: params["step_id"]] ++ opts
 
     case Infrastructure.enrol_host_vm(conn.assigns.host.id, opts) do
-      {:ok, %{host: host, user_data: user_data}} -> json(conn, %{host_id: host.id, user_data: user_data})
+      {:ok, %{host: host, user_data: user_data}} -> json(conn, %{host_id: host.id, user_data: user_data, allowed: true})
+      {:error, {:keep_host_vm, _sentence} = reason} -> refuse(conn, 409, reason)
       {:error, reason} -> refuse(conn, 422, reason)
     end
   end

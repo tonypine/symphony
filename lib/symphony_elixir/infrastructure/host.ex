@@ -17,6 +17,8 @@ defmodule SymphonyElixir.Infrastructure.Host do
   agent declined a run's start permanently keeps `start_refusal` (`reason`, the `runner_tree` and
   `agent_started_at` it holds for, the `run_id` declined, `at`; `SymphonyElixir.Infrastructure.run_start_refusal/1`). A host knows no repository: the repositories on a
   host are a query over environments (`SymphonyElixir.Infrastructure.repositories_on_host/1`). A
+  machine's `heard_since` is since when its reports came without a gap (`SymphonyElixir.Infrastructure.HostVm.heard/2`),
+  and its `hardware_id` the hardware it is, as its agent says: the same after it is paired again. A
   machine Symphony enrolled itself (its own Mac) keeps the hardware it runs on (`machine_identity`),
   so enrolling it again finds it rather than making a second one. `reached_at` is the name and port
   its agent's command stream last connected at (`SymphonyElixir.Infrastructure.Address`), kept across
@@ -37,7 +39,7 @@ defmodule SymphonyElixir.Infrastructure.Host do
   @impl true
   def fields,
     do:
-      ~w(name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id enrolled_at agent_credential_id agent_credential_hash agent_version agent_digest agent_arch agent_update last_reported_at last_report kind machine_id recovery vm_settings vm_settings_change start_refusal machine_identity silent_at reached_at operator_access_token_id operator_access_minted_at)a
+      ~w(name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id enrolled_at agent_credential_id agent_credential_hash agent_version agent_digest agent_arch agent_update last_reported_at last_report kind machine_id recovery vm_settings vm_settings_change vm_making vm_made heard_since hardware_id start_refusal machine_identity silent_at reached_at operator_access_token_id operator_access_minted_at)a
 
   @impl true
   def append_only?, do: false

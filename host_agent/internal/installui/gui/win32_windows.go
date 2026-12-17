@@ -93,6 +93,7 @@ const (
 
 	idOK     = 1
 	idCancel = 2
+	idAction = 3
 
 	swHide = 0
 	swShow = 5

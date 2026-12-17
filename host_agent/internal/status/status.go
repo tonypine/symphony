@@ -44,16 +44,24 @@ type Event struct {
 
 // VM is the host VM as Hyper-V shows it.
 type VM struct {
+	// Looked: Hyper-V (or tart) answered. The rest says nothing when it did not.
+	Looked         bool   `json:"looked"`
 	Exists         bool   `json:"exists"`
 	State          string `json:"state"`
 	Heartbeat      string `json:"heartbeat"`
 	GuestReachable bool   `json:"guest_reachable"`
+	// LeftDisk: there is no VM, and a disk of one.
+	LeftDisk bool `json:"left_disk,omitempty"`
 }
 
 // ForeignVM is the State reported for a VM under the host VM's name that was not made for this
-// machine's pairing (its notes name another, or none): the agent replaces it and holds it as none
-// of its own meanwhile.
+// machine's pairing (its notes name another, which the agent keeps, or none, which it replaces): the
+// agent holds it as none of its own.
 const ForeignVM = "Foreign"
+
+// UnfinishedVM is the State reported for a VM this machine's agent began and never finished: it makes it
+// again.
+const UnfinishedVM = "Unfinished"
 
 // HostVM is what Symphony said of the host VM in its answer to the last report: the host's status
 // beside its heartbeat, when its agent last reported and the run slots it holds.
@@ -63,6 +71,8 @@ type HostVM struct {
 	Status         string `json:"status"`
 	LastReportedAt string `json:"last_reported_at"`
 	SlotsUsed      int    `json:"slots_used"`
+	// Recreate is what a recreate, or the VM's removal, erases; nil from a Symphony that does not say.
+	Recreate *channel.Erasure `json:"recreate"`
 }
 
 // Snapshot is the board at one moment, as /status.json answers it.

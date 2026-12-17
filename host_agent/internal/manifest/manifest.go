@@ -53,12 +53,18 @@ type Report struct {
 	AgentStartedAt string `json:"agent_started_at,omitempty"`
 	// HostVM is a machine's host VM as Hyper-V shows it; only a machine's agent sends it.
 	HostVM *HostVM `json:"host_vm,omitempty"`
+	// HardwareID is which hardware a machine is, the same through a new pairing: Symphony gives a machine
+	// paired again the VM it made before.
+	HardwareID string `json:"hardware_id,omitempty"`
 	// OperatorAccess is how a person's SSH session reaches the host (symphony host ssh); only a macOS
 	// host sends it.
 	OperatorAccess *OperatorAccess `json:"operator_access,omitempty"`
 	// HostCommands says the agent runs a person's commands on the host (symphony host ssh); only a
 	// Linux host's sends it, and an agent from before it sends none.
 	HostCommands bool `json:"host_commands,omitempty"`
+	// Contents is what lives on the host beside its runs, which a recreate of it would erase; nil while
+	// the agent has not looked yet, and from an agent before it.
+	Contents *HostContents `json:"contents,omitempty"`
 	// Runs are the runs the host started, one per sandbox (its latest), each saying whether its
 	// runner is gone. Symphony ends a run whose runner is gone, and a run of the host it does not
 	// list, as lost. Only a host with a sandbox driver sends it; an agent before it sends none, and
@@ -81,6 +87,25 @@ type UnclosedPass struct {
 	HoldsDesktop bool     `json:"holds_desktop,omitempty"`
 	Programs     []string `json:"programs,omitempty"`
 	Detail       string   `json:"detail"`
+}
+
+// HostContents is what lives on a host beside its runs, by Compose project; Error says why it could not
+// be read, and what lives there is then not known. AgeSeconds is how long before the report it was read.
+type HostContents struct {
+	Projects []ProjectContents `json:"projects"`
+	Error    string            `json:"error,omitempty"`
+	// AgeSeconds is counted on the host, so Symphony dates it by its own clock.
+	AgeSeconds int `json:"age_seconds"`
+	// NoDocker: a Mac with no docker anywhere, so no container and no volume (apply.FindMacDocker).
+	NoDocker bool `json:"no_docker,omitempty"`
+}
+
+// ProjectContents is one Compose project's containers and volumes, or those of one container or
+// volume outside any, under its own name.
+type ProjectContents struct {
+	Name       string   `json:"name"`
+	Containers int      `json:"containers"`
+	Volumes    []string `json:"volumes,omitempty"`
 }
 
 // The states of an UnclosedPass.
@@ -160,6 +185,10 @@ type HostVM struct {
 	// ImageDiskGB is the least disk a VM made now would have (a Mac's image's): Symphony keeps the
 	// disk setting from going below it. Omitted where there is no floor.
 	ImageDiskGB int `json:"image_disk_gb,omitempty"`
+	// The owner the notes of a VM that is another pairing's name (its machine's host and its own), so
+	// Symphony gives the VM to this machine when it knows that host.
+	OwnerMachineID string `json:"owner_machine_id,omitempty"`
+	OwnerHostID    string `json:"owner_host_id,omitempty"`
 }
 
 // HostVMCommand is how a vm.restart or vm.recreate ended: done, or the error that stopped it.
@@ -167,6 +196,8 @@ type HostVMCommand struct {
 	Type  string `json:"type"`
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
+	// StepID is the step the command carried, so how an earlier one ended is not taken for the current one's.
+	StepID string `json:"step_id,omitempty"`
 }
 
 // Machine is what the host is and how much of it is in use.

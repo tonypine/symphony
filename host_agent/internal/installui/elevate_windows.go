@@ -116,10 +116,10 @@ func ElevatedInstaller(self string) Installer {
 
 // ElevatedUninstaller is the uninstall the window runs: the installer at self, as administrator.
 func ElevatedUninstaller(self string) Uninstaller {
-	return func(ctx context.Context, withVM bool, report func(Event)) error {
+	return func(ctx context.Context, vm VMRemoval, report func(Event)) error {
 		var extra []string
-		if withVM {
-			extra = []string{ArgWithVM}
+		if vm != KeepVM {
+			extra = []string{ArgWithVM, string(vm)}
 		}
 		return elevated(ctx, self, ArgElevatedUninstall, extra, report)
 	}
