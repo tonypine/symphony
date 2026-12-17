@@ -164,7 +164,8 @@ merges that touch its paths, and the scheduled ones such as `sandbox-profile-che
 A run that fails there, whatever started it, files one Urgent fix ticket for that workflow, in
 Todo, through Symphony's record, with the commit, the workflow, job and step that failed, the first
 error line and the end of the step's log, and what done means. A later failure of the same
-workflow is added to that ticket while it is open; another workflow's failure files its own. A
+workflow is added to that ticket while it is open, as a comment and on its history, and a plan not
+yet written is drafted again with it; another workflow's failure files its own. A
 cancelled run, a run no machine took, and a pull request's run file nothing.
 
 A fix ticket holds nothing back: every other ticket is dispatched as usual. It is filed at the top

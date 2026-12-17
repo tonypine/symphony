@@ -14,7 +14,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   alias SymphonyElixir.CiPoller
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.GitHub.{CiLog, CommentMarker, PullRequest}
+  alias SymphonyElixir.GitHub.{CiLog, CiRuns, CommentMarker, PullRequest}
   alias SymphonyElixir.Handoff
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest
@@ -328,16 +328,36 @@ defmodule SymphonyElixir.AgentTools.GitHub do
 
   @doc """
   The failed jobs of a workflow run (`run_id`), one job (`job_id`) or a pull request's checks
-  (`pr_number`) in the session's `origin` repository only, with their failed steps, annotations and
+  (`pr_number`) in the session's repository only (its `origin`, else its ticket's), with their failed steps, annotations and
   the last lines of each log (`SymphonyElixir.GitHub.CiLog`). `failed_only` (default true) refuses a
   job that did not fail and reads only the failed steps' log.
   """
   @spec ci_log(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def ci_log(context, args, opts \\ []) when is_map(args) do
-    with {:ok, repo} <- origin_repo(context),
+    with {:ok, repo} <- ci_repo(context),
          {:ok, target} <- CiLog.target(args),
          {:ok, failed_only} <- failed_only(Map.get(args, "failed_only", true)) do
       CiLog.read(repo, target, [failed_only: failed_only] ++ Keyword.take(github_opts(context, opts), [:gh_runner, :cwd]))
+    end
+  end
+
+  @doc """
+  The workflow runs of the session's repository (its `origin`, else its ticket's), on any branch, or one run's attempts and
+  artifacts, or an artifact's text files (`SymphonyElixir.GitHub.CiRuns`). It only reads.
+  """
+  @spec ci_runs(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def ci_runs(context, args, opts) when is_map(args) do
+    with {:ok, repo} <- ci_repo(context), do: CiRuns.read(repo, args, Keyword.take(github_opts(context, opts), [:gh_runner, :cwd]))
+  end
+
+  # The repository whose CI a session reads: its checkout's `origin`, else the one its ticket's record
+  # names, for a Conductor turn that runs in an empty folder.
+  defp ci_repo(context) do
+    with {:error, _no_origin} = missing <- origin_repo(context) do
+      case TicketRepo.attributes(context, log: false) do
+        {:ok, %{"github_repository" => repo}} when is_binary(repo) -> {:ok, repo}
+        _no_ticket_repo -> missing
+      end
     end
   end
 

@@ -3102,17 +3102,21 @@ exactly as before.
   long, and records the plan as a draft, `plan.drafted`. A draft is not the ticket's plan: no run
   reads it, it files no sub-ticket, and the person gets no update yet.
 - **The trace.** Each draft is traced by a fresh session that has read none of the turn's reasoning,
-  with the same read-only tools and the turn's time limit, and with none of Symphony's own: it
+  with the same read-only tools and the turn's time limit. Of Symphony's own it has those that read the
+  code, its CI and its services, and none that reads the ticket's record or a pull request: it
   follows the path the result takes through the real parts, and lists its segments and its gaps
   (`plan.traced`). It is never told that there were drafts before. When the trace before left major
   gaps, a second session marks each one closed, partly closed or open. A draft with an open major gap is
   drafted again, reading the gaps and answering each; a gap only the person can settle is asked in one
-  question. One with none is published: it is recorded as `plan.written` (version 1, `by: grooming`) with
+  question. A segment that is not there and that nobody makes is always a major gap; one a limit of the plan
+  covers, or that is the pipeline's own (the next run on `main`, a published build), needs no owner.
+  A draft with none is published: it is recorded as `plan.written` (version 1, `by: grooming`) with
   the checks' ids it had, its update as a `conductor.update` (`junction: grooming`), and the run
   starts in the same dispatch.
 - Each step (a draft, a trace, the publishing) is one dispatch, and the next dispatch starts at once:
   a simple ticket takes a draft, a trace and its publishing. An ask or a message that comes meanwhile is
-  in the next draft, before anything is published. While it goes on the ticket reads "Tracing the plan", with
+  in the next draft, before anything is published. So is another run on `main` of the workflow a fix ticket was
+  filed for (`main_runs` in the facts), which also settles an open question about the plan's gaps. While it goes on the ticket reads "Tracing the plan", with
   the round, and the ticket's `trace` (`docs/control-api.md`) holds the draft, the segments and the gaps.
 - After 5 traces, or two in a row that left 2 or more major gaps and no fewer than the one before, the person is asked: go on
   with the plan as it stands, trace it again, or say what to change. Any answer starts the count again.
@@ -4267,6 +4271,7 @@ others to the implementation runs.
 | `github_list_pr_comments`, `github_list_pr_review_comments`, `github_list_pr_reviews` | Read its comments and reviews. |
 | `github_get_failed_run_log` | Reads the failed log of its latest failing run, clamped to `github.failed_run_log_max_bytes`. |
 | `github_ci_log` | Reads a failed job's log: pass `run_id` (a run's failed jobs), `job_id` (one job) or `pr_number` (a pull request's failed checks). Each job comes with its failed steps, its annotations and the last 400 lines of its failed steps' log, each line clipped, at most 10 jobs. `failed_only` (default true) refuses a job that did not fail; `false` reads every job and step. A run or job of another repository is refused. |
+| `github_ci_runs` | Reads the repository's workflow runs on any branch, `main` included, and changes nothing. Lists runs (`workflow`, `on_branch`, `commit`, `result`, `limit`), each with its earlier attempts; `run_id` gives one run's attempts, their jobs and its artifacts; `artifact_id` (and `file`) an artifact's text files. |
 | `github_fetch_origin`, `github_sync_base` | Fetch `origin`, and merge the base branch outside the sandbox. |
 | `github_create_pull_request`, `github_update_pull_request_body`, `github_add_pr_comment`, `github_reply_to_review_comment` | Open the pull request and write on it. |
 | `github_push_branch` | Pushes the branch (see [Push check](#push-check)). |
