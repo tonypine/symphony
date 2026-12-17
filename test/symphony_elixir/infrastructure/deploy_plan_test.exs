@@ -74,7 +74,9 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     DeployWorld.commit!(world.upstream, manifest, "Reviews")
     assert {:ok, plan} = plan(world)
     assert plan["title"] == "Reviews"
-    assert %{"commit" => ^first, "title" => "With migrations", "memory_mb" => 2432, "committed_at" => <<_at::binary-size(25)>>, "id" => id} = plan["live"]
+    assert %{"commit" => ^first, "title" => "With migrations", "memory_mb" => 2432, "committed_at" => committed_at, "id" => id} = plan["live"]
+    assert {:ok, _at, 0} = DateTime.from_iso8601(committed_at)
+    assert String.ends_with?(committed_at, "Z")
     assert id == Store.read(fn -> live_id(world.environment_id) end)
     assert for(commit <- plan["commits"], do: commit["title"]) == ["Reviews" | for(number <- 7..1//-1, do: "Change #{number}")]
     assert plan["migrations"] == ["0002_reviews.sql"]

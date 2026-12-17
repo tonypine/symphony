@@ -11,15 +11,21 @@ defmodule SymphonyElixir.Infrastructure.RepositoryHistory do
   @empty_tree "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
   @commit_format "--format=%H%x1f%cI%x1f%s"
 
-  @typedoc "A commit as a page shows it, `committed_at` in ISO 8601."
+  @typedoc "A commit as a page shows it, `committed_at` in ISO 8601 UTC (`…Z`), as Symphony's other times."
   @type commit :: %{String.t() => String.t()}
 
   @doc "The commits `arguments` of `git log` name, newest first, following first parents."
   @spec commits(Path.t(), [String.t()]) :: [commit()] | nil
   def commits(clone, arguments) do
     with lines when is_list(lines) <- lines(clone, ["log", "--first-parent", @commit_format | arguments] ++ ["--"]) do
-      for line <- lines, [commit, committed_at, title] <- [String.split(line, "\x1f", parts: 3)], do: %{"commit" => commit, "committed_at" => committed_at, "title" => title}
+      for line <- lines, [commit, committed_at, title] <- [String.split(line, "\x1f", parts: 3)], do: %{"commit" => commit, "committed_at" => utc(committed_at), "title" => title}
     end
+  end
+
+  # git gives strict ISO 8601 with the committer's own offset.
+  defp utc(at) do
+    {:ok, at, _offset} = DateTime.from_iso8601(at)
+    DateTime.to_iso8601(at)
   end
 
   @doc "The commit `revision` names, nil for none."
