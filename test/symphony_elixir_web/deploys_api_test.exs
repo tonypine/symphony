@@ -8,7 +8,7 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.{ControlToken, DeployWorld, Infrastructure}
-  alias SymphonyElixir.Infrastructure.CommandStream
+  alias SymphonyElixir.Infrastructure.{CommandStream, Host, Store}
 
   @endpoint SymphonyElixirWeb.Endpoint
   @contract Path.expand("../support/fixtures/host_agent/deploy_manifest.json", __DIR__)
@@ -112,8 +112,26 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     assert %{"deploy" => %{"id" => ^id}} = told(path, %{planned | revision_id: saved}) |> json_response(200)
     DeployWorld.finish!(world, DeployWorld.deploy(id))
     assert %{"error" => %{"code" => "plan_outdated"}} = told(path, %{planned | revision_id: saved}) |> json_response(409)
-    # A caller that says only the commit is asked nothing more.
+    # A caller that says only the commit is asked nothing more; what changes while it is planned is still refused.
+    save = fn -> DeployWorld.save!(world, %{rollout: %{"health_path" => "/well"}}) end
+    DeployWorld.change(world, &Map.put(&1, :before, {"/zones", save}))
+    assert %{"error" => %{"code" => "plan_outdated"}} = told(path, %{commit: commit}) |> json_response(409)
     assert %{"deploy" => %{"commit" => ^commit}} = told(path, %{commit: commit}) |> json_response(200)
+  end
+
+  test "a live environment says when its host is silent, and one that is not live says nothing of it", world do
+    heard = fn at ->
+      {:ok, _host, []} = Store.write(fn -> with {:ok, host} <- Store.update(Host, world.host.id, %{last_reported_at: at}, DateTime.utc_now()), do: {:ok, host, []} end)
+    end
+
+    long_ago = DateTime.utc_now() |> DateTime.add(-3600) |> DateTime.to_iso8601()
+    heard.(long_ago)
+    assert %{"host_silent" => false} = environment!()
+    heard.(DateTime.to_iso8601(DateTime.utc_now()))
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    assert %{"host_silent" => false} = environment!()
+    heard.(long_ago)
+    assert %{"host_silent" => true, "live" => %{"state" => "live"}} = environment!()
   end
 
   test "the agent is given the deploy in the contract's shape, pulls with its credential and is refused another's", world do

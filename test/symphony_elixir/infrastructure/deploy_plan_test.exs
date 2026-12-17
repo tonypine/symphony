@@ -117,7 +117,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     assert {:ok, %{"unread" => nil, "commit" => second}} = plan(world)
     File.rename!(world.upstream, world.upstream <> "-gone")
     assert {:ok, %{"unread" => %{"error" => error, "fetched_at" => fetched_at}, "commit" => ^second}} = plan(world)
-    assert error != ""
+    assert error == "'#{world.upstream}' does not appear to be a git repository"
     {:ok, fetched_at, _offset} = DateTime.from_iso8601(fetched_at)
     assert abs(DateTime.diff(DateTime.utc_now(), fetched_at)) < 60
     # A commit asked for by its hash is that commit, whatever the newest is.

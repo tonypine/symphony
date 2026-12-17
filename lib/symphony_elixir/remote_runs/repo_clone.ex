@@ -107,8 +107,8 @@ defmodule SymphonyElixir.RemoteRuns.RepoClone do
   end
 
   @doc """
-  `fetch_base/2` for a caller that says whether it read the newest commit: `{:error, unread}` with what git said
-  last (`error`) and when the clone last fetched a commit of the branch (`fetched_at`, nil when it has no record).
+  `fetch_base/2` for a caller that says whether it read the newest commit: `{:error, unread}` with why, as git
+  said it (`error`, `git_error/1`), and when the clone last fetched a commit of the branch (`fetched_at`, nil when it has no record).
   """
   @spec fetch_newest(Path.t(), String.t()) :: :ok | {:error, %{error: String.t(), fetched_at: String.t() | nil}}
   def fetch_newest(clone, base_branch) when is_binary(clone) and is_binary(base_branch) do
@@ -116,14 +116,19 @@ defmodule SymphonyElixir.RemoteRuns.RepoClone do
 
     case Fetcher.fetch(clone, fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", refspec]) end) do
       {_output, 0} -> :ok
-      {output, _status} -> {:error, %{error: last_line(output), fetched_at: fetched_at(clone, base_branch)}}
+      {output, _status} -> {:error, %{error: git_error(output), fetched_at: fetched_at(clone, base_branch)}}
     end
   end
 
-  # A remote's URL may carry a person's credential.
-  defp last_line(output) do
-    line = output |> String.split("\n", trim: true) |> List.last() || "git gave no reason"
-    line |> String.replace(~r{//[^/@\s]+@}, "//") |> String.replace_prefix("fatal: ", "") |> String.trim_trailing(".")
+  @doc """
+  Why a git command failed, from all it printed: the first line git or ssh ends on, since advice may follow it, else
+  the last one. A credential in a remote's URL is left out.
+  """
+  @spec git_error(String.t()) :: String.t()
+  def git_error(output) when is_binary(output) do
+    lines = String.split(output, "\n", trim: true)
+    line = Enum.find(lines, List.last(lines), &String.starts_with?(&1, ["fatal:", "ssh:"])) || "git gave no reason"
+    line |> String.replace(~r{//[^/\s]+@}, "//") |> String.replace_prefix("fatal: ", "") |> String.trim_trailing(".")
   end
 
   defp fetched_at(clone, base_branch) do
