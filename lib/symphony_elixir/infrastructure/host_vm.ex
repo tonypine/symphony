@@ -91,7 +91,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostContents}
-  alias SymphonyElixir.Infrastructure.{HostVmReports, HostVmSettings, OperatorSession, Secret, Store}
+  alias SymphonyElixir.Infrastructure.{HostVmReports, HostVmSettings, OperatorSession, Secret, Store, VmLimits}
   alias SymphonyElixir.RemoteRuns.{Placement, Report, UnclosedPasses}
   alias SymphonyElixir.{RunStore, TicketEvents}
 
@@ -613,6 +613,35 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     end
   end
 
+  @doc """
+  Changes how much work host `host_id` takes to what `params` names (`SymphonyElixir.Infrastructure.VmLimits`), the
+  others as they are, with `events` in the same transaction: it holds at once. Refused: a host that takes no run, or has
+  not said so yet (`:takes_no_runs`), and limits that do not fit it (`{:invalid_settings, reasons}`).
+  """
+  @spec change_limits(String.t(), map(), DateTime.t(), [TicketEvents.Event.t()]) :: {:ok, Entity.record()} | {:error, term()}
+  def change_limits(host_id, params, %DateTime{} = now, events) when is_binary(host_id) and is_map(params) do
+    with {:ok, host, _events} <- Store.write(fn -> record_limits(Store.get(Host, host_id), host_id, params, now, events) end), do: {:ok, host}
+  end
+
+  defp record_limits(nil, host_id, _params, _now, _events), do: {:error, {:unknown_host, host_id}}
+
+  defp record_limits(host, _host_id, params, now, events) do
+    with %VmLimits{} = limits <- VmLimits.of(host) || {:error, :takes_no_runs},
+         {:ok, wanted} <- valid(VmLimits.change(limits, params)),
+         :ok <- valid(VmLimits.check(wanted, memory_of(host))) do
+      fields = VmLimits.to_map(wanted)
+      {:ok, host} = Store.update(Host, host.id, %{vm_limits: fields}, now)
+      {:ok, host, [event("infrastructure.host_limits_changed", Map.put(atom_keys(fields), :host_id, host.id), now) | events]}
+    end
+  end
+
+  @doc "The memory `host` has, as a size: what it was given, else what its agent reports of it."
+  @spec memory_of(map()) :: VmLimits.size()
+  def memory_of(host), do: size(host) || %{"memory_gb" => get_in(host, [:last_report, "ram_gb"])}
+
+  defp valid({:error, reasons}), do: {:error, {:invalid_settings, reasons}}
+  defp valid(fits), do: fits
+
   defp read_size(params) do
     case HostVmSettings.new(params) do
       {:ok, size} -> {:ok, size}
@@ -626,7 +655,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
          %{} = facts <- size_facts(sized) || {:error, :no_machine_facts},
          current = HostVmSettings.read(size(sized)),
          :ok <- changeable(size_change(sized), now),
-         :ok <- validate(wanted, current, facts) do
+         :ok <- validate(wanted, current, facts),
+         :ok <- keeps_limits(sized, wanted) do
       fields = HostVmSettings.to_map(wanted)
       {:ok, sized} = put_size(sized, change(current, wanted, fields, by, now), now)
       payload = sized |> vm_payload() |> Map.put(:by, by) |> Map.merge(atom_keys(fields))
@@ -656,9 +686,14 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp past_deadline?(%{"sent_at" => sent_at}, now), do: seconds_since(sent_at, now) >= @settings_deadline_seconds
 
   defp validate(wanted, current, facts) do
-    case HostVmSettings.validate(wanted, current, facts) do
-      :ok -> :ok
-      {:error, reasons} -> {:error, {:invalid_settings, reasons}}
+    wanted |> HostVmSettings.validate(current, facts) |> valid()
+  end
+
+  # The work the VM was set to take has to fit the memory it would have.
+  defp keeps_limits(sized, wanted) do
+    case VmLimits.read(sized) do
+      nil -> :ok
+      limits -> limits |> VmLimits.check(HostVmSettings.to_map(wanted)) |> valid()
     end
   end
 

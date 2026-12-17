@@ -497,6 +497,10 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.machine_paired", payload, _event), do: {"Machine paired", [text(payload, :name)]}
   defp summary("infrastructure.machine_credential_reissued", payload, _event), do: {"Machine credential reissued", [text(payload, :name)]}
   defp summary("infrastructure.host_vm_settings_changed", payload, _event), do: {"Host VM settings changed", [vm_settings_line(payload)]}
+
+  defp summary("infrastructure.host_limits_changed", payload, _event),
+    do: {"Host limits changed", ["#{count(payload, :places)} places · #{count(payload, :tickets)} tickets · #{count(payload, :github_jobs)} GitHub jobs"]}
+
   defp summary("infrastructure.host_vm_settings_applied", payload, _event), do: {"Host VM settings applied", [vm_settings_line(payload)]}
   defp summary("infrastructure.host_vm_settings_failed", payload, _event), do: {"Host VM settings failed", [text(payload, :error)]}
   defp summary("infrastructure.environment_saved", payload, _event), do: {"Environment saved", [text(payload, :name), revision(count(payload, :number))]}
@@ -795,6 +799,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp person_action("start_host", _to), do: "The Director asked to start the host"
   defp person_action("attach_host_vm", _to), do: "The Director gave the machine its earlier host VM"
   defp person_action("change_host_vm_settings", _to), do: "The Director changed the host VM's settings"
+  defp person_action("change_host_limits", _to), do: "The Director changed how much work the host takes"
   defp person_action("add_blocker", blocker), do: "The Director added " <> (blocker || "a ticket") <> " as a blocker"
   defp person_action("add_dependency", on), do: "The Director made the ticket depend on " <> (on || "a ticket")
   defp person_action("remove_dependency", on), do: "The Director removed the ticket's dependency on " <> (on || "a ticket")

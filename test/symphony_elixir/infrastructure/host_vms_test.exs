@@ -5,7 +5,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
 
   alias SymphonyElixir.{DirectorMoves, Infrastructure}
   alias SymphonyElixir.Dispatch.HostHold
-  alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostVm, HostVmReports, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostVm, HostVmReports, Store, VmLimits}
   alias SymphonyElixir.RemoteRuns.{Control, Placement}
 
   # A 32 GB machine, as its agent reports it.
@@ -186,6 +186,15 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
       report!(machine, both(context, @size, figures))
       assert %{vm_size: ^bigger, vm_size_change: nil} = get(second)
       assert get(first).vm_size == @size
+    end
+
+    test "keep the memory the VM's work was given", %{machine: machine, second: second} = context do
+      report!(machine, both(context))
+      {:ok, _} = Infrastructure.change_host_limits(second.id, VmLimits.to_map(VmLimits.default(:linux, @size)))
+      sentence = "5 places and the memory kept free take 11 GB, and the VM has 8."
+      assert {:error, {:invalid_settings, [^sentence]}} = Infrastructure.change_host_vm_settings(second.id, %{@size | "memory_gb" => 8}, "mac_app")
+      {:ok, _} = Infrastructure.change_host_limits(second.id, %{"places" => 3, "tickets" => 2})
+      assert {:ok, _} = Infrastructure.change_host_vm_settings(second.id, %{@size | "memory_gb" => 8}, "mac_app")
     end
 
     test "share the machine's memory, and not its cores", %{machine: machine, first: first, second: second} = context do

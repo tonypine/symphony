@@ -347,6 +347,29 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert %{"vm_settings_limits" => nil} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == bare_id))
     end
 
+    test "the Mac app changes how much work a host takes, read back with the limits it works by" do
+      %{"host" => %{"id" => host_id}} = enrolled!("pac_owned", "linux-1")
+      capacity = %{host_kind: "linux", slots_total: 2, slots_used: 0}
+      {:ok, _} = Infrastructure.report_host(host_id, %{status: "live", services: %{}, machine: %{vcpu: 6, ram_gb: 10.8}, capacity: capacity})
+      read = fn -> Enum.find(read!("hosts")["hosts"], &(&1["id"] == host_id))["vm_limits"] end
+      assert %{"places" => 2, "tickets" => 2, "github_jobs" => 0} = read.()
+
+      limits = fn body, token ->
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> token)
+        |> put_req_header("content-type", "application/json")
+        |> put("/api/v1/control/infrastructure/hosts/#{host_id}/limits", Jason.encode!(body))
+      end
+
+      assert json_response(limits.(%{places: 1}, "wrong"), 401)
+      changed = %{places: 4, tickets: 3, github_jobs: 2, kept_for_github: 1, place_reserve_mb: 2048}
+      assert %{"host" => %{"vm_limits" => %{"places" => 4}}} = changed |> limits.(control_token()) |> json_response(200)
+      assert %{"places" => 4, "tickets" => 3, "github_jobs" => 2, "kept_for_github" => 1, "heavy_steps" => 2, "place_reserve_mb" => 2048} = read.()
+
+      assert %{"error" => %{"code" => "invalid_settings", "message" => "Tickets can't be more than the places."}} =
+               %{tickets: 5} |> limits.(control_token()) |> json_response(422)
+    end
+
     test "checks and removes a host provider's account and a domain provider's account, each through the context" do
       magalu = magalu!()
       cloudflare = cloudflare!()

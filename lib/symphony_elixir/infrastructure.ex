@@ -729,6 +729,18 @@ defmodule SymphonyElixir.Infrastructure do
     HostVm.change_size(host_id, settings, by, now(), [action])
   end
 
+  @doc """
+  Changes how much work host `host_id` takes at once to `limits` (`SymphonyElixir.Infrastructure.VmLimits`'s names; any
+  left out stays), with a `person.action` (`change_host_limits`) in the same transaction. It holds at once
+  (`SymphonyElixir.Infrastructure.HostVm.change_limits/4`).
+  """
+  @spec change_host_limits(String.t(), map()) :: {:ok, record()} | error()
+  def change_host_limits(host_id, limits) when is_binary(host_id) and is_map(limits) do
+    {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
+    {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", %{action: "change_host_limits", host_id: host_id}, actor: {:person, "the Director"})
+    HostVm.change_limits(host_id, limits, now(), [action])
+  end
+
   defp settings_fields(settings) do
     for field <- ~w(cpu_cores memory_gb disk_gb)a, value = attr(settings, field), is_integer(value) and value >= 0, into: %{}, do: {field, value}
   end
@@ -926,6 +938,7 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:account_in_use, [_ | _] = users}), do: "#{Enum.join(users, ", ")} still use this account."
   def refusal_message(:no_agent_url), do: "Symphony has no address a machine can reach it at: start Tailscale on this Mac, or set SYMPHONY_AGENT_URL."
   def refusal_message({:invalid_settings, reasons}) when is_list(reasons), do: Enum.join(reasons, " ")
+  def refusal_message(:takes_no_runs), do: "This host takes no runs, or its agent has not said so yet."
   def refusal_message(:name_the_vm), do: "This machine has several host VMs: say which one."
   def refusal_message({:one_vm_agent, machine}), do: "The agent on #{machine} is too old for a second VM: it updates itself within minutes."
   def refusal_message({:agent_too_old, machine}), do: "The agent on #{machine} is too old to stop a VM: it updates itself within minutes."

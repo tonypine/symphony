@@ -15,7 +15,8 @@ defmodule SymphonyElixir.Infrastructure.Host do
   `cpu_cores`, `memory_gb`, `disk_gb`) and, while a change waits or is applied, `vm_size_change`
   (`wanted`, `by`, `at`, `sent_at` once sent, `failed` with the reason when it failed), its fixed address on its
   machine's network (`vm_address`; nil for a machine's first VM, whose address is the network's own, and for a Mac's, which
-  gets one when it starts) and, while a person has it stopped, `stopped_by` (`by`, `why`, `at`). A machine keeps its first
+  gets one when it starts), how much work it takes (`vm_limits`, `SymphonyElixir.Infrastructure.VmLimits`; nil while nobody
+  set it) and, while a person has it stopped, `stopped_by` (`by`, `why`, `at`). A machine keeps its first
   VM's size and change too, as `vm_settings` and `vm_settings_change`, where the version before reads them
   (`SymphonyElixir.Infrastructure.VmRecordsMigration`). A host whose
   agent declined a run's start permanently keeps `start_refusal` (`reason`, the `runner_tree` and
@@ -45,7 +46,7 @@ defmodule SymphonyElixir.Infrastructure.Host do
   @impl true
   def fields,
     do:
-      ~w(name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id enrolled_at agent_credential_id agent_credential_hash agent_version agent_digest agent_arch agent_update last_reported_at last_report kind machine_id recovery vm_settings vm_settings_change vm_name vm_size vm_size_change vm_address stopped_by vm_making vm_made heard_since hardware_id start_refusal machine_identity silent_at reached_at operator_access_token_id operator_access_minted_at tunnel unanswered_write_at)a
+      ~w(name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id enrolled_at agent_credential_id agent_credential_hash agent_version agent_digest agent_arch agent_update last_reported_at last_report kind machine_id recovery vm_settings vm_settings_change vm_name vm_size vm_size_change vm_address vm_limits stopped_by vm_making vm_made heard_since hardware_id start_refusal machine_identity silent_at reached_at operator_access_token_id operator_access_minted_at tunnel unanswered_write_at)a
 
   @impl true
   def append_only?, do: false

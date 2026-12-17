@@ -376,7 +376,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
 
   @verdict_kinds ~w(code_review qa ci_fix epic_review)
   @host_vm_steps ~w(restart recreate stop start)
-  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label restart_host recreate_host stop_host start_host attach_host_vm change_host_vm_settings)
+  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label restart_host recreate_host stop_host start_host attach_host_vm change_host_vm_settings change_host_limits)
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}
   # A QA step's result and the environment it was proved in (`fixture`: the committed state
@@ -1613,6 +1613,23 @@ defmodule SymphonyElixir.TicketEvents.Types do
         disk_gb: :non_neg_integer
       ],
       optional: [host_id: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_limits_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        host_id: :string,
+        places: :non_neg_integer,
+        tickets: :non_neg_integer,
+        github_jobs: :non_neg_integer,
+        kept_for_github: :non_neg_integer,
+        heavy_steps: :non_neg_integer,
+        place_reserve_mb: :non_neg_integer,
+        place_max_mb: :non_neg_integer,
+        free_memory_floor_mb: :non_neg_integer
+      ],
+      optional: @signal,
       idempotency: :writer
     },
     "infrastructure.host_vm_settings_applied" => %{

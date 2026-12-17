@@ -44,7 +44,8 @@
       "vm_size_change": null,
       "vm_address": null,
       "stopped_by": null,
-      "stop": null
+      "stop": null,
+      "vm_limits": null
     },
     {
       "id": "hst_01M8X6P",
@@ -81,7 +82,8 @@
       "vm_size_change": null,
       "vm_address": null,
       "stopped_by": null,
-      "stop": null
+      "stop": null,
+      "vm_limits": null
     },
     {
       "id": "hst_01M8X6M",
@@ -124,7 +126,8 @@
       "vm_size_change": null,
       "vm_address": null,
       "stopped_by": null,
-      "stop": null
+      "stop": null,
+      "vm_limits": null
     },
     {
       "id": "hst_01M8X7A",
@@ -188,7 +191,8 @@
       "vm_size_change": null,
       "vm_address": null,
       "stopped_by": null,
-      "stop": null
+      "stop": null,
+      "vm_limits": null
     },
     {
       "id": "hst_01M8X7C",
@@ -258,7 +262,8 @@
         "message": "These go offline until it starts again:\ncycle-dev: 2 containers, 1 volume",
         "digest": "2b7de1c09a5f3348",
         "cause": null
-      }
+      },
+      "vm_limits": null
     },
     {
       "id": "hst_01M8X7E",
@@ -328,7 +333,8 @@
         "message": "",
         "digest": "91c4a07be2d35f16",
         "cause": null
-      }
+      },
+      "vm_limits": null
     },
     {
       "id": "hst_01M8X7G",
@@ -404,7 +410,8 @@
         "why": null,
         "at": "2026-12-03T05:40:00Z"
       },
-      "stop": null
+      "stop": null,
+      "vm_limits": null
     }
   ]
 }

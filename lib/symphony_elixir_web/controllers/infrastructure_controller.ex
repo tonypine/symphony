@@ -20,6 +20,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/hosts/enrol                  {token, name?, ingress_mode?, agent_version?, kind?} -> {"host": host, "agent_credential"}
       POST /api/v1/control/infrastructure/hosts/:id/restart            {} -> {"host": host}: the Director restarts a host VM through its machine
       POST /api/v1/control/infrastructure/hosts/:id/recreate           {"confirmed": digest, optional} -> {"host": host}: the Director recreates it, or (a machine's id) the VM another pairing left on it; 409 `recreate_erases`, what it erases, unless confirmed with the digest the hosts read gives (`recreate`: holds, title, message, digest, cause)
+      PUT  /api/v1/control/infrastructure/hosts/:id/limits             any of {places, tickets, github_jobs, kept_for_github, heavy_steps, place_reserve_mb, place_max_mb, free_memory_floor_mb} -> {"host": host}: how much work host `id` takes at once
       POST /api/v1/control/infrastructure/hosts/:id/stop               {by?, why?, "confirmed": digest, optional} -> {"host": host}: a person stops a host VM, which stays stopped; 422 `runs_on_vm` while a run is on it; 409 `stop_takes_offline`, what goes offline, unless confirmed with the digest the hosts read gives (`stop`)
       POST /api/v1/control/infrastructure/hosts/:id/start              {by?} -> {"host": host}: a person starts a host VM they stopped
       POST /api/v1/control/infrastructure/hosts/:id/attach_vm          {} -> {"host": host}: the Director says the VM machine `id` holds, which its earlier pairing made, is its own: its host is the machine's from then on; 422 `no_vm_to_attach`
@@ -44,6 +45,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   `credentials` go to the secret store through the context and are in no log line, event or answer. A
   refusal is `404` for an id nothing has, `409` for an account a host or an environment still uses, and
   `422` for the rest, as `{"error": {"code", "message"}}`; the message names ids and fields, never a value.
+  A host that takes runs carries the limits it works by (`vm_limits`: `SymphonyElixir.Infrastructure.VmLimits.of/1`).
   A host VM also carries `vm_settings_limits`: what its settings may be beside its machine's other VMs
   (`SymphonyElixir.Infrastructure.HostVmSettings.limits/1`), nil before the machine says what it has; a machine carries its
   first VM's. A host VM nobody stopped carries `stop`: what stopping it takes offline, as `recreate` is what a recreate erases.
@@ -59,7 +61,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   alias Plug.Conn
   alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
-  alias SymphonyElixir.Infrastructure.{Address, Adoption, AgentUrl, HostsListener, HostsTls, Payload}
+  alias SymphonyElixir.Infrastructure.{Address, Adoption, AgentUrl, HostsListener, HostsTls, Payload, VmLimits}
   alias SymphonyElixirWeb.AgentCommandStreamController
 
   @kinds %{
@@ -101,11 +103,19 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       for host <- Infrastructure.list_hosts() do
         host
         |> Payload.host(Infrastructure.repositories_on_host(host.id), Infrastructure.host_status(host))
-        |> Map.merge(%{vm_settings_limits: vm_settings_limits(host), recreate: Infrastructure.recreate_erasure(host), stop: Infrastructure.stop_outage(host)})
+        |> Map.merge(%{
+          "vm_limits" => work_limits(host),
+          vm_settings_limits: vm_settings_limits(host),
+          recreate: Infrastructure.recreate_erasure(host),
+          stop: Infrastructure.stop_outage(host)
+        })
       end
 
     json(conn, %{hosts: hosts})
   end
+
+  # The limits it works by, set or not.
+  defp work_limits(host), do: with(%VmLimits{} = limits <- VmLimits.of(host), do: VmLimits.to_map(limits))
 
   defp vm_settings_limits(host) do
     with %{limits: limits} <- Infrastructure.host_vm_settings(host.id), do: limits
@@ -194,6 +204,15 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   def change_host_vm_settings(conn, %{"id" => id} = params) do
     with {:ok, machine} <- DirectorMoves.change_host_vm_settings(id, Map.take(params, ~w(cpu_cores memory_gb disk_gb)), "mac_app") do
       {:ok, %{host: Payload.host(machine)}}
+    end
+    |> answer(conn)
+  end
+
+  # A person's change of how much work a host takes, a Director move too.
+  @spec change_host_limits(Conn.t(), map()) :: Conn.t()
+  def change_host_limits(conn, %{"id" => id} = params) do
+    with {:ok, host} <- DirectorMoves.change_host_limits(id, Map.take(params, Enum.map(VmLimits.fields(), &Atom.to_string/1))) do
+      {:ok, %{host: Payload.host(host)}}
     end
     |> answer(conn)
   end
