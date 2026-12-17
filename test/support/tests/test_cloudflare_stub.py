@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
 from pathlib import Path
@@ -21,6 +22,18 @@ def free_port(kind=socket.SOCK_STREAM):
     with socket.socket(socket.AF_INET, kind) as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
+
+
+STUB = Path(__file__).resolve().parents[1] / "stubs" / "cloudflare.py"
+
+
+def edge_certificate(directory):
+    """A self-signed certificate and key for *.e2e.test in `directory`."""
+    cert, key = Path(directory, "edge.pem"), Path(directory, "edge-key.pem")
+    subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
+                    "-subj", "/CN=e2e.test", "-addext", "subjectAltName=DNS:*.e2e.test", "-days", "1",
+                    "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
+    return cert, key
 
 
 def query(name, qtype=1):
@@ -199,10 +212,7 @@ class CloudflareStubTest(unittest.TestCase):
         self.bring_up("one.e2e.test", f"http://127.0.0.1:{upstream.server_address[1]}")
 
         with tempfile.TemporaryDirectory() as directory:
-            cert, key = Path(directory, "edge.pem"), Path(directory, "edge-key.pem")
-            subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-                            "-subj", "/CN=e2e.test", "-addext", "subjectAltName=DNS:*.e2e.test", "-days", "1",
-                            "-keyout", str(key), "-out", str(cert)], check=True, capture_output=True)
+            cert, key = edge_certificate(directory)
             port = free_port()
             serve_edge(self.cloudflare, port, str(cert), str(key))
             context = ssl.create_default_context(cafile=str(cert))
@@ -231,6 +241,83 @@ class CloudflareStubTest(unittest.TestCase):
             self.assertIn(" 404 ", get("two.e2e.test", "/api/v1/health"))
             # Only what was passed on is logged as the edge's.
             self.assertEqual([e for e in self.stub.requests if "edge" in e], [{"edge": "one.e2e.test", "path": "/api/v1/health"}])
+
+
+def hold(kind, host, port):
+    """A socket holding `host`:`port` as another program would: listening, for TCP."""
+    holder = socket.socket(socket.AF_INET, kind)
+    holder.bind((host, port))
+    if kind == socket.SOCK_STREAM:
+        holder.listen()
+    return holder
+
+
+class BindTest(unittest.TestCase):
+    """The stand-in run as the end-to-end script runs it, with one of its ports held by another program."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cert, self.key = edge_certificate(directory.name)
+        self.ports = {"api": free_port(), "edge": free_port(), "dns": free_port(socket.SOCK_DGRAM),
+                      "tunnel": free_port(socket.SOCK_DGRAM)}
+
+    def start(self, bind_wait):
+        process = subprocess.Popen(
+            [sys.executable, "-B", str(STUB), "--zone", "e2e.test", "--address", "127.0.0.1",
+             "--port", str(self.ports["api"]), "--dns-port", str(self.ports["dns"]), "--edge-port", str(self.ports["edge"]),
+             "--edge-cert", str(self.cert), "--edge-key", str(self.key),
+             "--tunnel-edge", f"127.0.0.1:{self.ports['tunnel']}", "--bind-wait", str(bind_wait)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process
+
+    def assert_ends_naming(self, kind, host, port):
+        with hold(kind, host, port):
+            began = time.monotonic()
+            process = self.start(bind_wait=0.5)
+            stdout, stderr = process.communicate(timeout=20)
+        self.assertNotEqual(process.returncode, 0)
+        self.assertGreaterEqual(time.monotonic() - began, 0.5)
+        self.assertIn(f"{host}:{port}", stderr)
+        self.assertIn("address already in use", stderr)
+        self.assertEqual(len(stderr.strip().splitlines()), 1, stderr)
+        self.assertNotIn("cloudflare stub on", stdout)
+
+    def test_a_held_edge_port_ends_it_with_an_error_naming_the_port(self):
+        self.assert_ends_naming(socket.SOCK_STREAM, "0.0.0.0", self.ports["edge"])
+
+    def test_a_held_dns_port_ends_it_with_an_error_naming_the_port(self):
+        self.assert_ends_naming(socket.SOCK_DGRAM, "127.0.0.1", self.ports["dns"])
+
+    def test_a_held_tunnel_edge_port_ends_it_with_an_error_naming_the_port(self):
+        self.assert_ends_naming(socket.SOCK_DGRAM, "127.0.0.1", self.ports["tunnel"])
+        self.assert_ends_naming(socket.SOCK_STREAM, "127.0.0.1", self.ports["tunnel"])
+
+    def test_its_api_never_answers_while_a_port_is_held(self):
+        with hold(socket.SOCK_STREAM, "0.0.0.0", self.ports["edge"]):
+            process = self.start(bind_wait=5)
+            threading.Event().wait(1)
+            with self.assertRaises(OSError):
+                urllib.request.urlopen(f"http://127.0.0.1:{self.ports['api']}/_stub/state", timeout=1)
+        self.assertIsNone(process.poll())
+
+    def test_an_edge_port_freed_within_the_wait_is_taken_and_serves_tls(self):
+        holder = hold(socket.SOCK_STREAM, "0.0.0.0", self.ports["edge"])
+        process = self.start(bind_wait=20)
+        threading.Event().wait(1)
+        self.assertIsNone(process.poll())
+        holder.close()
+        self.assertIn("cloudflare stub on", process.stdout.readline())
+
+        context = ssl.create_default_context(cafile=str(self.cert))
+        with socket.create_connection(("127.0.0.1", self.ports["edge"]), timeout=5) as connection:
+            with context.wrap_socket(connection, server_hostname="one.e2e.test") as tls:
+                tls.sendall(b"GET / HTTP/1.1\r\nHost: one.e2e.test\r\n\r\n")
+                self.assertIn(b" 404 ", tls.recv(4096))
+        with urllib.request.urlopen(f"http://127.0.0.1:{self.ports['api']}/_stub/state", timeout=5) as answer:
+            self.assertEqual(answer.status, 200)
 
 
 if __name__ == "__main__":
