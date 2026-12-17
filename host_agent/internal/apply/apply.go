@@ -49,6 +49,8 @@ type Applier struct {
 	Root   string
 	Run    Runner
 	Secret SecretSource
+	// Keep are projects Apply leaves as they are, though the manifest has none of them.
+	Keep []string
 }
 
 // Apply makes the networks, writes every project and brings it up, then takes down the projects the
@@ -63,6 +65,9 @@ func (a Applier) Apply(ctx context.Context, m manifest.Manifest, fetchSecrets bo
 		return err
 	}
 	wanted := map[string]bool{}
+	for _, name := range a.Keep {
+		wanted[name] = true
+	}
 	for _, deploy := range m.Deploys {
 		wanted[deploy.Project.Name] = true
 	}

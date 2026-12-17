@@ -218,6 +218,33 @@ func (c *Client) RefuseImagePullCredential(ctx context.Context, runID, setAt str
 	return c.do(ctx, http.MethodPost, "/image_pull_credential/refused", map[string]string{"run_id": runID, "set_at": setAt}, true, nil)
 }
 
+// DeployPullCredential is the registry login deploy deployID's images need, which Symphony hands over for a
+// deploy of this host that is going on only. It is used for those pulls and never kept.
+func (c *Client) DeployPullCredential(ctx context.Context, deployID string) (sandbox.RegistryCredential, error) {
+	var credential sandbox.RegistryCredential
+	query := url.Values{"deploy_id": {deployID}}
+	err := c.do(ctx, http.MethodGet, "/image_pull_credential?"+query.Encode(), nil, true, &credential)
+	return credential, err
+}
+
+// RefuseDeployPullCredential is RefuseImagePullCredential for deploy deployID's pull.
+func (c *Client) RefuseDeployPullCredential(ctx context.Context, deployID, setAt string) error {
+	return c.do(ctx, http.MethodPost, "/image_pull_credential/refused", map[string]string{"deploy_id": deployID, "set_at": setAt}, true, nil)
+}
+
+// HostReading is the answer to a reading Symphony asked of the host (host.read_projects,
+// host.read_passwords): the projects' facts or the passwords by service, or why neither.
+type HostReading struct {
+	Projects  []manifest.ProjectFacts `json:"projects,omitempty"`
+	Passwords map[string]string       `json:"passwords,omitempty"`
+	Error     string                  `json:"error,omitempty"`
+}
+
+// AnswerReading gives Symphony the reading requestID.
+func (c *Client) AnswerReading(ctx context.Context, requestID string, reading HostReading) error {
+	return c.do(ctx, http.MethodPost, "/readings/"+url.PathEscape(requestID), reading, true, nil)
+}
+
 // HostCommandInput is the next of a host command's standard input: Data from the offset asked for
 // (none when there was none in time) and whether its end comes right after it.
 type HostCommandInput struct {

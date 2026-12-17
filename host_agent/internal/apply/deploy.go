@@ -66,6 +66,15 @@ func (d *Deployer) Reported() []manifest.DeployReport {
 	return reports
 }
 
+// Projects are the projects of the deploys the host holds.
+func (d *Deployer) Projects() []string {
+	var names []string
+	for _, report := range d.Reported() {
+		names = append(names, report.Project)
+	}
+	return names
+}
+
 // Converge brings the host to deploys, one after the other. projects is why the host's other projects
 // could not be brought up, nil when they were: a deploy not started yet fails with it, since it needs them.
 // The error is of a started deploy whose containers could not be kept up.
@@ -99,7 +108,11 @@ func (d *Deployer) converge(ctx context.Context, deploy manifest.Deploy, fetchSe
 	if err := checkName(deploy.Project.Name); err != nil {
 		return err
 	}
-	switch d.report(deploy.ID).State {
+	report := d.report(deploy.ID)
+	if report.Project == "" {
+		d.change(deploy.ID, func(report *manifest.DeployReport) { report.Project = deploy.Project.Name })
+	}
+	switch report.State {
 	case manifest.DeployFailed:
 		if left, err := d.Applier.listed(ctx, deploy.Project.Name); err != nil || len(left) == 0 {
 			return err

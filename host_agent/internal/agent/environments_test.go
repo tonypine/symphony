@@ -1,0 +1,251 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/machine"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+)
+
+// siteHost is the docker of a host with the hand-made data project `data`, whose one container is healthy,
+// and where a deploy's project comes up healthy. It keeps the commands that change something.
+type siteHost struct {
+	mu      sync.Mutex
+	changes []string
+	// secret is the file the data project's password is mounted from; joinFails fails its network's join.
+	secret    string
+	joinFails bool
+}
+
+func (h *siteHost) run(_ context.Context, _ string, args ...string) ([]byte, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	command := strings.Join(args, " ")
+	if strings.HasPrefix(command, "network connect") && h.joinFails {
+		return []byte("no such network"), errors.New("exit status 1")
+	}
+	switch {
+	case strings.HasPrefix(command, "image inspect"):
+		return []byte("No such image"), errors.New("exit status 1")
+	case strings.HasPrefix(command, "ps --all --no-trunc") && strings.Contains(command, "project=data "):
+		return []byte("c1|data-db-1|db|/opt/data|running|Up 2 hours (healthy)|data_default\n"), nil
+	case strings.HasPrefix(command, "inspect "):
+		return []byte(fmt.Sprintf(`[{"Id":"c1","Name":"/data-db-1","State":{"Status":"running"},"Config":{"Image":"postgres:17-alpine","Labels":{"com.docker.compose.service":"db"}},"Mounts":[{"Type":"bind","Source":%q,"Destination":"/run/secrets/password"}]}]`, h.secret)), nil
+	case strings.Contains(command, " ps "):
+		return []byte(`{"Service":"web","State":"running","Health":"healthy"}`), nil
+	case strings.HasPrefix(command, "compose"), strings.HasPrefix(command, "network create"), strings.HasPrefix(command, "network connect"):
+		h.changes = append(h.changes, command)
+	}
+	return nil, nil
+}
+
+const image = "ghcr.io/example/web@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+const siteManifest = `{"id":"hmf_2","networks":["symphony_edge"],"reserved_memory_mb":4096,
+"projects":[{"name":"symphony_edge","services":["web"],"files":{"compose.yml":"{}"},"secrets":[]}],
+"adopted":[{"project":"data","folder":"/opt/data","services":["db"],"joins":[{"service":"db","network":"symphony_edge"}]}],
+"deploys":[{"id":"dep_1","project":{"name":"site-1","services":["web"],"files":{"compose.yml":"{}"},"secrets":[]},"images":["` + image + `"],"data":"data"}]}`
+
+func siteAgent(t *testing.T, fake *symphony) (*Agent, *siteHost) {
+	t.Helper()
+	a, _ := setup(t, fake, &docker{})
+	host := &siteHost{secret: filepath.Join(t.TempDir(), "password")}
+	a.Docker = host.run
+	a.PullDigest = func(context.Context, string, sandbox.RegistryCredential) error { return nil }
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	return a, host
+}
+
+func TestAPassBringsUpTheNetworkTheKeptProjectTheHostsOwnThenTheDeploy(t *testing.T) {
+	fake := &symphony{manifest: siteManifest}
+	a, host := siteAgent(t, fake)
+	var pulled []string
+	a.PullDigest = func(_ context.Context, image string, credential sandbox.RegistryCredential) error {
+		pulled = append(pulled, image+" as "+credential.Username)
+		return nil
+	}
+	a.Pass(context.Background())
+
+	want := []string{
+		"network create symphony_edge",
+		"network connect symphony_edge c1",
+		"network create symphony_edge",
+		"compose -p symphony_edge up -d --remove-orphans",
+		"compose -p site-1 up -d --wait --wait-timeout 300 --pull never",
+	}
+	if !reflect.DeepEqual(host.changes, want) {
+		t.Fatalf("changes:\n%s", strings.Join(host.changes, "\n"))
+	}
+	if !reflect.DeepEqual(pulled, []string{image + " as puller"}) || !reflect.DeepEqual(fake.pulls, []string{"asked for dep_1"}) {
+		t.Fatalf("pulled %v, asked %v", pulled, fake.pulls)
+	}
+	last := fake.reports[len(fake.reports)-1]
+	if !last.CarriesDeploys || len(last.Deploys) != 1 || last.Deploys[0].State != manifest.DeployStarted || last.Deploys[0].Project != "site-1" {
+		t.Fatalf("deploys %+v", last.Deploys)
+	}
+	if !reflect.DeepEqual(last.Adopted, []manifest.AdoptedReport{{Project: "data", State: manifest.AdoptedKept}}) {
+		t.Fatalf("adopted %+v", last.Adopted)
+	}
+	for _, service := range []string{"symphony_edge/web", "data/db", "site-1/web"} {
+		if _, ok := last.Services[service]; !ok {
+			t.Errorf("%s is not among the services %v", service, last.Services)
+		}
+	}
+}
+
+// A manifest that says nothing of deploys comes from a Symphony that knows none: the site stays.
+func TestAManifestThatSaysNothingOfDeploysTakesNoneDown(t *testing.T) {
+	fake := &symphony{manifest: siteManifest}
+	a, host := siteAgent(t, fake)
+	a.Pass(context.Background())
+
+	host.changes = nil
+	fake.manifest = `{"id":"hmf_3","projects":[]}`
+	a.Pass(context.Background())
+	if got := strings.Join(host.changes, "\n"); got != "compose -p symphony_edge --profile * down --remove-orphans" {
+		t.Fatalf("changes:\n%s", got)
+	}
+
+	host.changes = nil
+	fake.manifest = `{"id":"hmf_4","projects":[],"deploys":[]}`
+	a.Pass(context.Background())
+	if got := strings.Join(host.changes, "\n"); got != "compose -p site-1 --profile * down --remove-orphans" {
+		t.Fatalf("changes:\n%s", got)
+	}
+}
+
+func TestAProjectThatCanNotBeKeptStopsTheConnectorAndFailsTheDeploy(t *testing.T) {
+	fake := &symphony{manifest: siteManifest}
+	a, host := siteAgent(t, fake)
+	host.joinFails = true
+	a.Pass(context.Background())
+
+	for _, change := range host.changes {
+		if strings.HasPrefix(change, "compose -p symphony_edge up") || strings.HasPrefix(change, "compose -p site-1 up") {
+			t.Fatalf("ran %s", change)
+		}
+	}
+	last := fake.reports[len(fake.reports)-1]
+	if last.Status != manifest.StatusFailed || !strings.Contains(last.Error, "data: db on symphony_edge") {
+		t.Fatalf("report %+v", last)
+	}
+	if deploy := last.Deploys[0]; deploy.State != manifest.DeployFailed || !strings.Contains(deploy.Error, "data: db on symphony_edge") {
+		t.Fatalf("deploy %+v", deploy)
+	}
+}
+
+func TestARefusedPullIsToldToSymphonyAndAnUnansweredOneIsTriedAgain(t *testing.T) {
+	fake := &symphony{manifest: siteManifest, pullCredential: 503}
+	a, _ := siteAgent(t, fake)
+	a.Pass(context.Background())
+	if deploy := fake.reports[len(fake.reports)-1].Deploys[0]; deploy.State == manifest.DeployFailed {
+		t.Fatalf("failed for a Symphony that could not answer: %+v", deploy)
+	}
+
+	fake.pullCredential, fake.pulls = 0, nil
+	a.PullDigest = func(context.Context, string, sandbox.RegistryCredential) error { return sandbox.ErrPullRefused }
+	a.Pass(context.Background())
+	deploy := fake.reports[len(fake.reports)-1].Deploys[0]
+	if deploy.State != manifest.DeployFailed || !strings.Contains(deploy.Error, "refused the image pull credential") {
+		t.Fatalf("deploy %+v", deploy)
+	}
+	want := []string{"asked for dep_1", `refused {"deploy_id":"dep_1","set_at":"2026-12-08T09:00:00Z"}`}
+	if !reflect.DeepEqual(fake.pulls, want) {
+		t.Fatalf("pulls %v", fake.pulls)
+	}
+}
+
+func TestAPullCredentialSymphonyDoesNotHaveFailsTheDeployWithItsWords(t *testing.T) {
+	fake := &symphony{manifest: siteManifest, pullCredential: 404}
+	a, _ := siteAgent(t, fake)
+	a.Pass(context.Background())
+	if deploy := fake.reports[len(fake.reports)-1].Deploys[0]; deploy.State != manifest.DeployFailed || !strings.Contains(deploy.Error, "Symphony has no image pull credential.") {
+		t.Fatalf("deploy %+v", deploy)
+	}
+}
+
+func TestTheProjectsMemoryIsTakenOffTheSlotsButNeverTheLastOne(t *testing.T) {
+	a := &Agent{MaxSlots: 4}
+	figures := machine.Figures{VCPU: 8, RAMGB: 16}
+	whole := a.slots(figures)
+	a.reservedMemoryMB.Store(8192)
+	if less := a.slots(figures); less >= whole || less < 1 {
+		t.Fatalf("%d slots of %d with half the memory kept", less, whole)
+	}
+	a.reservedMemoryMB.Store(16384)
+	if last := a.slots(figures); last != 1 {
+		t.Fatalf("%d slots with all the memory kept", last)
+	}
+	a.MaxSlots = 0
+	if none := a.slots(figures); none != 0 {
+		t.Fatalf("%d slots on a host that takes no run", none)
+	}
+}
+
+// What Symphony asks over the command stream: a pass at once, the facts of projects and their passwords,
+// which are in no log.
+func TestTheCommandStreamAsksForAPassAndForReadings(t *testing.T) {
+	fake := &symphony{manifest: `{"id":"hmf_1","projects":[]}`, commands: strings.Join([]string{
+		`data: {"id":41,"type":"environments.changed"}`,
+		`data: {"id":42,"type":"host.read_projects","request_id":"hrd_1","projects":["data"]}`,
+		`data: {"id":43,"type":"host.read_passwords","request_id":"hrd_2","project":"data","secrets":{"db":"password"}}`,
+		`data: {"id":44,"type":"host.read_passwords","request_id":"hrd_3","project":"data","secrets":{"db":"another"}}`,
+		`data: {"id":45,"type":"host.read_projects"}`,
+	}, "\n\n") + "\n\n"}
+	a, logs := setup(t, fake, &docker{})
+	// Only what is asked for makes a second pass.
+	a.Interval = time.Hour
+	host := &siteHost{secret: filepath.Join(t.TempDir(), "password")}
+	if err := os.WriteFile(host.secret, []byte("hand-made-password\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.Docker = host.run
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	defer func() {
+		cancel()
+		<-done
+		if strings.Contains(logs.String(), "hand-made-password") {
+			t.Error("the password is in the log")
+		}
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		fake.mu.Lock()
+		passes, readings := 0, len(fake.readings)
+		for _, report := range fake.reports {
+			if report.Status == manifest.StatusLive {
+				passes++
+			}
+		}
+		facts, passwords, refused := fake.readings["hrd_1"], fake.readings["hrd_2"], fake.readings["hrd_3"]
+		fake.mu.Unlock()
+		if passes >= 2 && readings == 3 {
+			if !strings.Contains(facts, `"name":"data-db-1"`) || strings.Contains(facts, "hand-made-password") {
+				t.Fatalf("facts %s", facts)
+			}
+			if passwords != `{"passwords":{"db":"hand-made-password"}}` || refused != `{"error":"db has no file mounted at /run/secrets/another"}` {
+				t.Fatalf("passwords %s, refused %s", passwords, refused)
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d passes, %d readings", passes, readings)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

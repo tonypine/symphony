@@ -90,6 +90,21 @@ func (d *Driver) PullImage(ctx context.Context, image string, credential sandbox
 	if err := checkImage(image); err != nil {
 		return err
 	}
+	return d.pull(ctx, image, credential)
+}
+
+// PullDigest pulls image, named by its digest (<name>@sha256:…), with credential, as PullImage does: an
+// image of a deploy, which Symphony named and hands the credential over for.
+func (d *Driver) PullDigest(ctx context.Context, image string, credential sandbox.RegistryCredential) error {
+	if !imageByDigest.MatchString(image) {
+		return fmt.Errorf("%q does not name an image by its digest", image)
+	}
+	return d.pull(ctx, image, credential)
+}
+
+var imageByDigest = regexp.MustCompile(`^[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}$`)
+
+func (d *Driver) pull(ctx context.Context, image string, credential sandbox.RegistryCredential) error {
 	if credential.Username == "" || credential.Token == "" {
 		return errors.New("the image pull credential is incomplete")
 	}
@@ -102,7 +117,10 @@ func (d *Driver) PullImage(ctx context.Context, image string, credential sandbox
 	if err != nil {
 		return err
 	}
-	repository, tag := image[:strings.LastIndex(image, ":")], image[strings.LastIndex(image, ":")+1:]
+	repository, tag, byDigest := strings.Cut(image, "@")
+	if !byDigest {
+		repository, tag = image[:strings.LastIndex(image, ":")], image[strings.LastIndex(image, ":")+1:]
+	}
 	address := "http://docker/images/create?" + url.Values{"fromImage": {repository}, "tag": {tag}}.Encode()
 	client := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		var dialer net.Dialer

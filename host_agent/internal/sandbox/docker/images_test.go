@@ -292,3 +292,25 @@ func TestPullImageRefusesAnotherImageOrAnIncompleteCredential(t *testing.T) {
 		t.Fatalf("docker ran: %v", err)
 	}
 }
+
+func TestADeploysImageIsPulledByItsDigestOnly(t *testing.T) {
+	f := setup(t)
+	fake := &daemon{serve: func(w http.ResponseWriter) { progressLine(w, `{"status":"Status: Downloaded newer image"}`) }}
+	f.driver.DockerSocket = fake.listen(t)
+	credential := sandbox.RegistryCredential{Username: "puller", Token: fakeToken}
+	digest := "sha256:" + strings.Repeat("0a", 32)
+	if err := f.driver.PullDigest(context.Background(), "ghcr.io/example/web@"+digest, credential); err != nil {
+		t.Fatal(err)
+	}
+	if want := "POST /images/create?fromImage=" + url.QueryEscape("ghcr.io/example/web") + "&tag=" + url.QueryEscape(digest); !reflect.DeepEqual(fake.queries, []string{want}) {
+		t.Fatalf("queries %v", fake.queries)
+	}
+	for _, image := range []string{"ghcr.io/example/web:latest", "ghcr.io/example/web@sha256:abc", "--all@" + digest} {
+		if err := f.driver.PullDigest(context.Background(), image, credential); err == nil {
+			t.Errorf("pulled %s", image)
+		}
+	}
+	if len(fake.queries) != 1 {
+		t.Fatalf("queries %v", fake.queries)
+	}
+}

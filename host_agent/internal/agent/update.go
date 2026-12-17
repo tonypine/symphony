@@ -140,13 +140,19 @@ func (a *Agent) watchTrial(ctx context.Context) {
 
 // handleHostCommand takes one command of a host's stream: agent.update, held while a run is going
 // (Runs.HoldForUpdate) or a person's command (hostcommand.Runner.HoldForUpdate), agent.address
-// (MoveAddress), host.command (hostcommand.Runner.Start), or a run's command (Runs.Handle).
+// (MoveAddress), host.command (hostcommand.Runner.Start), what concerns the host's environments
+// (environments.go), or a run's command (Runs.Handle).
 func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command) error {
 	switch command.Type {
 	case commandAgentUpdate:
 		return a.Update(ctx, command, a.holdForUpdate, a.releaseUpdateHold)
 	case commandAgentAddress:
 		return a.MoveAddress(command)
+	case commandEnvironmentsChanged:
+		a.askPass()
+		return nil
+	case commandReadProjects, commandReadPasswords:
+		return a.read(ctx, command)
 	case hostcommand.Type:
 		if !hostcommand.Supported {
 			return commands.Decline("only a Linux host takes a person's commands from Symphony")

@@ -72,6 +72,7 @@ const (
 // what its migration printed.
 type DeployReport struct {
 	ID              string       `json:"id"`
+	Project         string       `json:"project"`
 	State           string       `json:"state"`
 	Steps           []DeployStep `json:"steps"`
 	Error           string       `json:"error,omitempty"`

@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/apply"
-	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
@@ -50,6 +49,8 @@ type Agent struct {
 	// sandboxes (Docker).
 	FindDocker func() (string, error)
 	Machine    interface{ Read() machine.Figures }
+	// PullDigest pulls a deploy's image; through the host's Docker daemon (docker.Driver.PullDigest) when nil.
+	PullDigest func(ctx context.Context, image string, credential sandbox.RegistryCredential) error
 	// Sandboxes is the sandbox driver of the host's kind; nil refuses every command of the
 	// stream (Symphony keeps what is refused, and sends it again at the agent's next start).
 	Sandboxes sandbox.Driver
@@ -106,6 +107,14 @@ type Agent struct {
 	lastManifest string
 	machine      machineState
 	heartbeat    heartbeat
+	// deployer carries the host's deploys out, and adopted is what the last pass made of the projects
+	// Symphony took over (environments.go).
+	deployer *apply.Deployer
+	adopted  adopted
+	// passNow asks for a pass at once (askPass).
+	passNow chan struct{}
+	// reservedMemoryMB is what the manifest keeps of the host's memory for its projects.
+	reservedMemoryMB atomic.Int64
 	// reportNow asks the heartbeat to report at once (askReport).
 	reportNow chan struct{}
 	// claudeCode fetches the Claude Code Symphony pins ahead of the host's runs.
@@ -180,6 +189,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case <-time.After(a.Interval):
+		case <-a.passNow:
 		}
 	}
 }
@@ -230,7 +240,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	if downloadClaudeCode == nil {
 		downloadClaudeCode = runnerrelease.ClaudeCodeDownload("", &http.Client{}, 0)
 	}
-	a.reportNow = make(chan struct{}, 1)
+	a.reportNow, a.passNow = make(chan struct{}, 1), make(chan struct{}, 1)
 	a.claudeCode = &ClaudeCodeKeeper{Cache: a.Runners, Download: downloadClaudeCode, Changed: a.askReport, Log: a.Log}
 	a.runs = &Runs{
 		Sandboxes: a.Sandboxes, Runners: a.Runners, DownloadRunner: a.client.Runner, DownloadClaudeCode: downloadClaudeCode,
@@ -241,6 +251,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.hostCommands.Scopes = hostcommand.SystemdScopes(filepath.Join(a.StateDir, "host-commands"))
 	a.hostCommands.Scopes.EndLeftovers(ctx, a.Log)
 	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
+	a.deployer = a.newDeployer()
 	a.Log.Printf("host %s, channel %s", enrolled.HostID, url)
 	return nil
 }
@@ -316,10 +327,7 @@ func (a *Agent) Pass(ctx context.Context) {
 		return
 	}
 	a.lastManifest = m.ID
-	services := map[string][]string{}
-	for _, project := range m.Projects {
-		services[project.Name] = project.Services
-	}
+	services := a.services(m)
 	report.Services, err = a.applier.Health(ctx, services)
 	if err != nil {
 		report.Status, report.Error = manifest.StatusFailed, err.Error()
@@ -341,7 +349,7 @@ func (a *Agent) apply(ctx context.Context, m manifest.Manifest, changed bool) er
 		a.heartbeat.applying = ""
 		a.heartbeat.mu.Unlock()
 	}()
-	return a.applier.Apply(ctx, m, changed)
+	return a.converge(ctx, m, changed)
 }
 
 // beat runs Heartbeat every Interval until ctx ends, and reports at once when asked (askReport).
@@ -358,13 +366,13 @@ func (a *Agent) beat(ctx context.Context) {
 	}
 }
 
-// askReport asks the heartbeat to report now: what the host reports changed between passes. A
-// request already waiting covers it.
 // keepsClaudeCode says whether the agent keeps the pinned Claude Code (ClaudeCodeKeeper): a host
 // with sandboxes and a runner cache to fetch it into. One without reports no Claude Code at all,
 // never a fetch that does not happen.
 func (a *Agent) keepsClaudeCode() bool { return a.Sandboxes != nil && a.Runners != nil }
 
+// askReport asks the heartbeat to report now: what the host reports changed between passes. A
+// request already waiting covers it.
 func (a *Agent) askReport() {
 	select {
 	case a.reportNow <- struct{}{}:
@@ -474,7 +482,7 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	// A host without a sandbox driver takes no run.
 	report.Capacity = &manifest.Capacity{HostKind: a.HostKind}
 	if a.Sandboxes != nil {
-		report.Capacity.SlotsTotal = capacity.Slots(a.MaxSlots, figures.VCPU, figures.RAMGB)
+		report.Capacity.SlotsTotal = a.slots(figures)
 		report.Capacity.SlotsUsed = a.runs.SlotsUsed()
 		report.Runs = a.runs.Reported(ctx, time.Now())
 		if offering, ok := a.Sandboxes.(capabilityOffering); ok {
@@ -489,6 +497,7 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		}
 		a.reportImages(ctx, report.Capacity)
 	}
+	a.putDeploys(&report)
 	report.AgentVersion = a.Version
 	report.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
 	a.putBuild(&report)
