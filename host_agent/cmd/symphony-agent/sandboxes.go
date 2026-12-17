@@ -204,7 +204,9 @@ func githubJobs(driver sandbox.Driver, logger *log.Logger) githubrunner.Machine 
 	case *docker.Driver:
 		return &githubrunner.Containers{Firewall: driver.Firewall}
 	case *macuser.Driver:
-		return macuser.NewGitHubJobs(driver, logger)
+		jobs := macuser.NewGitHubJobs(driver, logger)
+		jobs.ServeDesktops(context.Background())
+		return jobs
 	}
 	return nil
 }

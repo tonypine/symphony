@@ -43,11 +43,11 @@ var errScreenTooSmall = errors.New("the desktop's screen is too small")
 // It is not of the job's time, and is under what the runner waits past that.
 const screenTimeout = time.Minute
 
-// openDesktop readies the desktop for a job or a session of ticket's, which holds the desktop lock:
+// openDesktop readies the desktop for a job or a session of owner's (openHome), which holds the desktop lock:
 // it refuses a desktop behind the lock screen, covered by a first-login window or system dialog, which
-// no test gets past, or on a screen too small (checkDesktop), then opens the ticket's home (openHome).
-func (d *Driver) openDesktop(ticket, home string) func() (func(), error) {
-	open := d.openHome(ticket, home)
+// no test gets past, or on a screen too small (checkDesktop), then opens the home.
+func (d *Driver) openDesktop(owner, home string) func() (func(), error) {
+	open := d.openHome(owner, home)
 	return func() (func(), error) {
 		ctx, cancel := context.WithTimeout(context.Background(), screenTimeout)
 		defer cancel()

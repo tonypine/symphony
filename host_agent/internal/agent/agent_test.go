@@ -734,6 +734,10 @@ func (s offeringSandboxes) UnclosedPassesReported() {
 	}
 }
 
+func (offeringSandboxes) DesktopTurns() *manifest.Desktop {
+	return &manifest.Desktop{Holder: &manifest.DesktopTurn{Kind: manifest.DesktopTurnQA, Sandbox: "greet-SY-1"}, Waiting: []manifest.DesktopTurn{}}
+}
+
 // A host reports what its sandboxes offer, which places the runs that require it.
 func TestAHostReportsWhatItsSandboxesOffer(t *testing.T) {
 	fake := &symphony{manifest: `{"id":"hmf_1","projects":[]}`}
@@ -752,6 +756,10 @@ func TestAHostReportsWhatItsSandboxesOffer(t *testing.T) {
 	// And the passes whose apps it does not know to be closed, told once a report took them.
 	if len(last.UnclosedPasses) != 1 || last.UnclosedPasses[0].PassID != "run-1" || passesReported != len(fake.reports) {
 		t.Fatalf("unclosed %+v, %d taken of %d", last.UnclosedPasses, passesReported, len(fake.reports))
+	}
+	// And whose turn it is on its desktop.
+	if last.Desktop == nil || last.Desktop.Holder == nil || last.Desktop.Holder.Sandbox != "greet-SY-1" {
+		t.Fatalf("desktop %+v", last.Desktop)
 	}
 	// And how a person's SSH session reaches it.
 	if last.OperatorAccess == nil || !last.OperatorAccess.Provisioned || last.OperatorAccess.HostKey != "ssh-ed25519 AAAAhost" {

@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 )
 
 // Session is a UI adapter run on the desktop for a QA pass: a long-lived desktop job whose stdin
@@ -33,8 +35,10 @@ type Session struct {
 	Dir     string
 	Env     []string
 	Pass    string
-	Open    func() (close func(), err error)
-	Stderr  io.Writer
+	// Turn says whose pass it is (Lock.Turns).
+	Turn   manifest.DesktopTurn
+	Open   func() (close func(), err error)
+	Stderr io.Writer
 }
 
 // sessionStopGrace is how long a closed session's adapter has to end once its input ends, and then
@@ -134,7 +138,7 @@ func (s *Sessions) Start(ctx context.Context, session Session) (io.ReadWriteClos
 		}
 		return nil, fmt.Errorf("the desktop belongs to %q, not %s: a desktop session runs only as %s", console, s.User, s.User)
 	}
-	leave, err := s.hold(ctx, session.Pass, session.Open)
+	leave, err := s.hold(ctx, session.Pass, session.Turn, session.Open)
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +156,7 @@ const unnamed = "\x00"
 // hold joins pass's hold on the desktop lock, taking the lock for a pass that holds none (and
 // opening what open opens), and answers how to leave it: the last to leave closes it and gives the
 // lock back.
-func (s *Sessions) hold(ctx context.Context, pass string, open func() (func(), error)) (leave func(), err error) {
+func (s *Sessions) hold(ctx context.Context, pass string, turn manifest.DesktopTurn, open func() (func(), error)) (leave func(), err error) {
 	if pass == "" {
 		pass = unnamed + strconv.FormatInt(s.unnamed.Add(1), 10)
 	}
@@ -170,7 +174,7 @@ func (s *Sessions) hold(ctx context.Context, pass string, open func() (func(), e
 	s.mu.Unlock()
 
 	if first {
-		release, err := s.Lock.Take(ctx)
+		release, err := s.Lock.Take(ctx, turn)
 		if err == nil {
 			// What was left by anything that did not end its own (another program's run) is ended here.
 			var comeBack []Process

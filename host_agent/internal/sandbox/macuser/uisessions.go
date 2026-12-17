@@ -19,6 +19,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/heavy"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
@@ -94,7 +95,8 @@ func (l desktopLauncher) Launch(ctx context.Context, folder string, session uise
 		Dir:     folder,
 		Env:     d.adapterEnvironment(home, session.EvidenceDir),
 		Pass:    l.ticket + "/" + session.PassID,
-		Open:    d.rememberingAdapter(folder, session.Target, d.openDesktop(l.ticket, resolve(d.home(l.ticket)))),
+		Turn:    manifest.DesktopTurn{Kind: manifest.DesktopTurnQA, Sandbox: l.ticket},
+		Open:    d.rememberingAdapter(folder, session.Target, d.openDesktop(userName(l.ticket), resolve(d.home(l.ticket)))),
 		Stderr:  stderr,
 	})
 	if err != nil {
@@ -232,14 +234,15 @@ func (d *Driver) sessions() *desktop.Sessions {
 		d.desktopSessions = &desktop.Sessions{
 			Lock: d.Desktop.Lock, User: d.desktopUserName(), Console: d.consoleName, Processes: d.leftoverDesktopProcesses, Log: d.Log,
 			RunFolders: []string{
-				// The sandboxes' homes and the desktop user's own, and the temporary folders.
-				filepath.Join(d.HomeRoot, userPrefix), filepath.Join(d.HomeRoot, d.desktopUserName()) + "/",
+				// The sandboxes' homes, the GitHub jobs' and the desktop user's own, and the temporary folders.
+				filepath.Join(d.HomeRoot, userPrefix), filepath.Join(d.HomeRoot, githubPrefix), filepath.Join(d.HomeRoot, d.desktopUserName()) + "/",
 				d.TempRoot + "/", "/private/tmp/", "/private/var/folders/",
 			},
 			Launchd: desktopLaunchd{driver: d},
 			PutBack: d.putDesktopBack,
 		}
 		// What holds the desktop is in the host's report (UnclosedPasses), which goes at once.
+		d.Desktop.Lock.TurnsChanged = d.tellChanged
 		d.Desktop.Lock.Changed = func() { d.unclosedPasses().DesktopChanged() }
 	}
 	return d.desktopSessions

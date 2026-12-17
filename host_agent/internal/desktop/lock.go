@@ -10,11 +10,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
@@ -38,10 +40,83 @@ type Lock struct {
 	// program; the same program under another pid is no change.
 	Changed func()
 
+	// TurnsChanged, when set, is told each time whose turn it is, or who waits, changes (Turns).
+	TurnsChanged func()
+
 	mu      sync.Mutex
 	blocked error
 	// pass is the pass that left what the desktop is blocked by, "" when none is known to.
 	pass string
+	// holder is whose turn it is, nil for no one's of this process, and waiting who asked for one, the first one next.
+	holder  *manifest.DesktopTurn
+	waiting []*waiter
+}
+
+// waiter is a Take that waits. woken is told, without waiting for it, when it may be its turn.
+type waiter struct {
+	turn  manifest.DesktopTurn
+	woken chan struct{}
+}
+
+// Turns is whose turn it is and who waits. The agent's own sweep, a turn of no kind, is nobody's.
+func (l *Lock) Turns() *manifest.Desktop {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	turns := &manifest.Desktop{Waiting: []manifest.DesktopTurn{}}
+	if l.holder != nil && l.holder.Kind != "" {
+		turns.Holder = l.holder
+	}
+	for _, waits := range l.waiting {
+		if waits.turn.Kind != "" {
+			turns.Waiting = append(turns.Waiting, waits.turn)
+		}
+	}
+	return turns
+}
+
+func (l *Lock) join(turn manifest.DesktopTurn) *waiter {
+	turn.Since = time.Now().UTC().Format(time.RFC3339)
+	waits := &waiter{turn: turn, woken: make(chan struct{}, 1)}
+	l.mu.Lock()
+	l.waiting = append(l.waiting, waits)
+	l.mu.Unlock()
+	return waits
+}
+
+// leave takes waits off the line, as the holder from now on when it took the lock, and wakes the next one.
+func (l *Lock) leave(waits *waiter, took bool) {
+	l.mu.Lock()
+	l.waiting = slices.DeleteFunc(l.waiting, func(other *waiter) bool { return other == waits })
+	if took {
+		turn := waits.turn
+		turn.Since = time.Now().UTC().Format(time.RFC3339)
+		l.holder = &turn
+	}
+	l.wakeNext()
+	l.mu.Unlock()
+	l.tellTurnsChanged()
+}
+
+// wakeNext is called with mu held.
+func (l *Lock) wakeNext() {
+	if len(l.waiting) > 0 {
+		select {
+		case l.waiting[0].woken <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (l *Lock) isNext(waits *waiter) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.holder == nil && l.waiting[0] == waits
+}
+
+func (l *Lock) tellTurnsChanged() {
+	if l.TurnsChanged != nil {
+		l.TurnsChanged()
+	}
 }
 
 // Block has every Take answer reason, those waiting included, until Unblock: what holds the desktop
@@ -87,9 +162,10 @@ func (l *Lock) Ensure() error {
 	return file.Chmod(0o644)
 }
 
-// Take waits for the lock until ctx ends, and answers the function that gives it back. It does not
+// Take waits for the lock until ctx ends, and answers the function that gives it back. Those that ask in this process have
+// it in the order they asked; one of another program has it when the file is free. It does not
 // wait while the desktop is blocked (Block): it answers why.
-func (l *Lock) Take(ctx context.Context) (release func(), err error) {
+func (l *Lock) Take(ctx context.Context, turn manifest.DesktopTurn) (release func(), err error) {
 	file, err := os.OpenFile(l.Path, os.O_RDWR|os.O_CREATE, 0o644)
 	writable := err == nil
 	if errors.Is(err, os.ErrPermission) {
@@ -99,25 +175,9 @@ func (l *Lock) Take(ctx context.Context) (release func(), err error) {
 	if err != nil {
 		return nil, fmt.Errorf("the desktop lock: %w", err)
 	}
-	for {
-		if reason := l.BlockedBy(); reason != nil {
-			file.Close()
-			return nil, fmt.Errorf("the desktop is still held: %w", reason)
-		}
-		err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
-			file.Close()
-			return nil, fmt.Errorf("the desktop lock: %w", err)
-		}
-		select {
-		case <-ctx.Done():
-			file.Close()
-			return nil, ctx.Err()
-		case <-time.After(lockPoll):
-		}
+	if err := l.wait(ctx, file, turn); err != nil {
+		file.Close()
+		return nil, err
 	}
 	if writable {
 		holder := "runner=" + l.Holder + "\ncommand=desktop job\nstarted=" + strconv.FormatInt(time.Now().Unix(), 10) +
@@ -131,5 +191,43 @@ func (l *Lock) Take(ctx context.Context) (release func(), err error) {
 		}
 		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
 		file.Close()
+		l.mu.Lock()
+		l.holder = nil
+		l.wakeNext()
+		l.mu.Unlock()
+		l.tellTurnsChanged()
 	}, nil
+}
+
+// wait is until turn came: it is the next one, and no other program has it.
+func (l *Lock) wait(ctx context.Context, file *os.File, turn manifest.DesktopTurn) error {
+	waits := l.join(turn)
+	took, told := false, false
+	defer func() { l.leave(waits, took) }()
+	for {
+		if reason := l.BlockedBy(); reason != nil {
+			return fmt.Errorf("the desktop is still held: %w", reason)
+		}
+		if l.isNext(waits) {
+			err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+			if err == nil {
+				took = true
+				return nil
+			}
+			if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+				return fmt.Errorf("the desktop lock: %w", err)
+			}
+		}
+		if !told {
+			// Only of one that does wait: most have it at once.
+			told = true
+			l.tellTurnsChanged()
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-waits.woken:
+		case <-time.After(lockPoll):
+		}
+	}
 }

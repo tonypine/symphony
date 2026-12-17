@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os/exec"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 )
 
 // Request is what a runner asks for at POST /run/desktop: the command, the folder it runs in, how
@@ -36,10 +39,16 @@ type Result struct {
 // Job is a command as the host runs it: already wrapped to run as the desktop user
 // (sandbox/macuser), in Dir, with Env as its whole environment.
 type Job struct {
+	// Turn says whose job it is (Lock.Turns).
+	Turn    manifest.DesktopTurn
 	Argv    []string
 	Dir     string
 	Env     []string
 	Timeout time.Duration
+	// Wait, when set, is the longest the job waits for the desktop: ErrBusy past it.
+	Wait time.Duration
+	// Output, when set, is where the job's output goes as it comes, in the Result's place.
+	Output io.Writer
 	// Build, when set, runs first, in Dir with BuildEnv, before the job waits for the desktop lock:
 	// the part of the job that needs no desktop (an end-to-end test's build), so it never holds the lock
 	// while it builds. Its output comes back before the command's. A build that fails or runs past
@@ -86,6 +95,9 @@ type Jobs struct {
 	MaxOutput int
 }
 
+// ErrBusy is a job whose Wait was over before the desktop was free.
+var ErrBusy = errors.New("the desktop was not free in time")
+
 // Run runs job's build, if any, then waits for the desktop lock until ctx ends and runs job's
 // command holding it. Build and command together run at most the job's timeout (the wait for the
 // lock aside): past it the running one's process group is stopped. An error says the job did not
@@ -103,6 +115,7 @@ func (j *Jobs) Run(ctx context.Context, job Job) (Result, error) {
 		started := time.Now()
 		result, err := run(ctx, job.Build, job.Dir, job.BuildEnv, timeout, output)
 		if err != nil || result.Status != 0 {
+			result.Output = output.String()
 			return result, err
 		}
 		if timeout -= time.Since(started); timeout <= 0 {
@@ -117,7 +130,7 @@ func (j *Jobs) Run(ctx context.Context, job Job) (Result, error) {
 		}
 		job.Argv = argv
 	}
-	release, err := j.Lock.Take(ctx)
+	release, err := j.take(ctx, job)
 	if err != nil {
 		return Result{}, err
 	}
@@ -136,12 +149,30 @@ func (j *Jobs) Run(ctx context.Context, job Job) (Result, error) {
 		}
 		defer close()
 	}
-	return run(ctx, job.Argv, job.Dir, job.Env, timeout, output)
+	if job.Output != nil {
+		return run(ctx, job.Argv, job.Dir, job.Env, timeout, job.Output)
+	}
+	result, err := run(ctx, job.Argv, job.Dir, job.Env, timeout, output)
+	result.Output = output.String()
+	return result, err
+}
+
+func (j *Jobs) take(ctx context.Context, job Job) (release func(), err error) {
+	if job.Wait <= 0 {
+		return j.Lock.Take(ctx, job.Turn)
+	}
+	waiting, cancel := context.WithTimeout(ctx, job.Wait)
+	defer cancel()
+	release, err = j.Lock.Take(waiting, job.Turn)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		return nil, ErrBusy
+	}
+	return release, err
 }
 
 // run runs argv in dir with env, at most timeout, its output into output, and answers its result
 // (124 past its timeout, 128 + the signal when one ended it). An error says it did not run.
-func run(ctx context.Context, argv []string, dir string, env []string, timeout time.Duration, output *tail) (Result, error) {
+func run(ctx context.Context, argv []string, dir string, env []string, timeout time.Duration, output io.Writer) (Result, error) {
 	runContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	command := exec.CommandContext(runContext, argv[0], argv[1:]...)
@@ -169,7 +200,7 @@ func run(ctx context.Context, argv []string, dir string, env []string, timeout t
 	}
 	err := command.Wait()
 	close(waited)
-	result := Result{Output: output.String()}
+	var result Result
 	var exit *exec.ExitError
 	switch {
 	case runContext.Err() != nil && ctx.Err() == nil:

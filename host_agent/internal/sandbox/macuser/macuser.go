@@ -56,6 +56,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/heavy"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
@@ -600,10 +601,10 @@ func (d *Driver) desktopOpen() string {
 	return "user:" + d.desktopUserName() + " allow " + folderRights
 }
 
-// openHome gives the desktop user the sandbox's home for one desktop job, once the job holds the
+// openHome gives the desktop user owner's home, a sandbox's or a GitHub job's, for one desktop job, once the job holds the
 // desktop lock and the desktop user is still the one at the desktop, and answers how to take it
 // back, which the job does when it ends.
-func (d *Driver) openHome(ticket, home string) func() (func(), error) {
+func (d *Driver) openHome(owner, home string) func() (func(), error) {
 	return func() (func(), error) {
 		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 		defer cancel()
@@ -619,13 +620,13 @@ func (d *Driver) openHome(ticket, home string) func() (func(), error) {
 			ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 			defer cancel()
 			if _, err := d.run(ctx, d.Tools.Chmod, "-a", d.desktopOpen(), home); err != nil {
-				d.Log.Printf("sandbox %s: the desktop user keeps the home after its desktop job: %v", userName(ticket), err)
+				d.Log.Printf("%s: the desktop user keeps the home after its desktop job: %v", owner, err)
 			}
 		}, nil
 	}
 }
 
-// CloseHomes takes back from the desktop user every sandbox's home a desktop job had open when the
+// CloseHomes takes back from the desktop user every home a desktop job had open when the
 // agent last stopped (openHome), and the whole home sandboxes made before the job-only grant gave
 // it. The agent runs it at start, before it serves any desktop job.
 func (d *Driver) CloseHomes(ctx context.Context) {
@@ -635,7 +636,7 @@ func (d *Driver) CloseHomes(ctx context.Context) {
 		return
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), userPrefix) {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), userPrefix) && !strings.HasPrefix(entry.Name(), githubPrefix) {
 			continue
 		}
 		home := filepath.Join(d.HomeRoot, entry.Name())
@@ -1125,6 +1126,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		test := append([]string{d.Tools.Launchctl, "asuser", console.uid}, d.AsUser...)
 		test = append(test, console.uid, console.gid, "--")
 		return desktop.Job{
+			Turn:  manifest.DesktopTurn{Kind: manifest.DesktopTurnEndToEndTest, Sandbox: ticket},
 			Build: append(build, command.build...), BuildEnv: env(user),
 			Argv: append(test, command.test...), Env: env(console),
 			Built: func(argv []string) ([]string, error) {
@@ -1136,7 +1138,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 			},
 			Dir: cwd, Timeout: request.TimeoutDuration(),
 			Sweep: d.sessions().SweepForJob,
-			Open:  d.openDesktop(ticket, home),
+			Open:  d.openDesktop(userName(ticket), home),
 		}, nil
 	}
 }

@@ -27,7 +27,7 @@ func newGitHubJobs(t *testing.T, program string) (*GitHubJobs, *fixture) {
 	f := newFixture(t)
 	bin := filepath.Dir(f.driver.Tools.ID)
 	for name, body := range map[string]string{
-		"launchctl":  `while [ "$1" != -- ]; do shift; done; shift; exec "$@"`,
+		"launchctl":  `while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done; [ $# -gt 0 ] || exit 0; shift; exec "$@"`,
 		"taskpolicy": `shift 2; exec "$@"`,
 		"pfctl":      `echo "pfctl $*" >> ` + f.state + `/argv; [ "$3" = -f ] && cat > ` + f.state + `/rules; exit 0`,
 	} {
@@ -65,7 +65,7 @@ func ended(t *testing.T, jobs *GitHubJobs, id string) githubrunner.Found {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("%s did not end", id)
+	t.Fatalf("%s did not end: it printed\n%s", id, readFrom(filepath.Join(jobs.folder(id), githubLog), 0))
 	return githubrunner.Found{}
 }
 

@@ -45,6 +45,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/agent"
 	"github.com/tonypine/symphony/host_agent/internal/apply"
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
+	"github.com/tonypine/symphony/host_agent/internal/desktopstep"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
 	"github.com/tonypine/symphony/host_agent/internal/hostcommandcli"
@@ -105,6 +106,9 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == hostcommand.BoundSubcommand {
 		os.Exit(hostcommand.Bound(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == desktopstep.Subcommand {
+		os.Exit(desktopstep.Run(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "tray" {
 		if err := tray.Run(windowsLogPath()); err != nil {

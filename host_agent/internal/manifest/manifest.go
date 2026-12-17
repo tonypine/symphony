@@ -265,6 +265,8 @@ type Report struct {
 	// left out for gone, and null for a list the agent could not read.
 	GitHubRunner  *GitHubRunnerReadiness `json:"github_runner,omitempty"`
 	GitHubRunners []GitHubRunner         `json:"github_runners"`
+	// Desktop is the turns on the host's one desktop; nil for a host that has none to give.
+	Desktop *Desktop `json:"desktop,omitempty"`
 	// VMCheck is how a host VM stands with the checks a new one passes before it takes work; a host with none to pass,
 	// such as one made before them, sends none.
 	VMCheck *VMCheck `json:"vm_check,omitempty"`
@@ -307,6 +309,28 @@ type GitHubRunner struct {
 	Broke  bool   `json:"broke,omitempty"`
 	Why    string `json:"why,omitempty"`
 	Output string `json:"output,omitempty"`
+}
+
+// Desktop is whose turn it is on a macOS host's one desktop, nil for no one's, and who waits for one, the next first.
+type Desktop struct {
+	Holder  *DesktopTurn  `json:"holder"`
+	Waiting []DesktopTurn `json:"waiting"`
+}
+
+// The kinds of a DesktopTurn.
+const (
+	DesktopTurnQA           = "qa"
+	DesktopTurnEndToEndTest = "end_to_end_test"
+	DesktopTurnGitHubJob    = "github_job"
+)
+
+// DesktopTurn is work that has the desktop, or waits for it, since Since (RFC 3339): a ticket's, named by its Sandbox, or a
+// GitHub job's, named by its RunnerID.
+type DesktopTurn struct {
+	Kind     string `json:"kind"`
+	Sandbox  string `json:"sandbox,omitempty"`
+	RunnerID string `json:"runner_id,omitempty"`
+	Since    string `json:"since"`
 }
 
 // UnclosedPass is a QA pass (PassID, its run's id, or "" for what no pass this agent knows left) and what

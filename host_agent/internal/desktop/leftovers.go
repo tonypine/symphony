@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
@@ -263,7 +264,7 @@ func (s *Sessions) SweepForJob() (ended func(), err error) {
 // A lock held by another program (a CI job on this Mac) is left to it: the next take sweeps. It answers
 // whether it looked.
 func (s *Sessions) SweepAtStart(ctx context.Context) (looked bool) {
-	release, err := s.Lock.Take(ctx)
+	release, err := s.Lock.Take(ctx, manifest.DesktopTurn{})
 	if err != nil {
 		s.logf("desktop: not swept at the agent's start: %v", err)
 		return false

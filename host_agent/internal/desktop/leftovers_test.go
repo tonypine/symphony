@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 )
 
 func TestEachListedPidBecomesAProcessAtTheKernelsExecPathLeavingOutTheAgentAndTheEnded(t *testing.T) {
@@ -133,7 +135,7 @@ func TestAPassEndsTheDesktopUsersLeftoversWhenItTakesTheDesktopAndBeforeItGivesI
 	processes.lockFree = func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 		defer cancel()
-		release, err := (&Lock{Path: sessions.Lock.Path, Holder: "probe"}).Take(ctx)
+		release, err := (&Lock{Path: sessions.Lock.Path, Holder: "probe"}).Take(ctx, manifest.DesktopTurn{})
 		if err != nil {
 			return false
 		}
@@ -282,7 +284,7 @@ func TestALeftoverThatWillNotDieAtTheTakeRefusesThePass(t *testing.T) {
 	if _, err := sessions.Start(context.Background(), echoing("pass-1")); err == nil || !strings.Contains(err.Error(), "App (pid 4, /tmp/App) still running") {
 		t.Fatalf("start %v", err)
 	}
-	release, err := sessions.Lock.Take(context.Background())
+	release, err := sessions.Lock.Take(context.Background(), manifest.DesktopTurn{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +463,7 @@ func TestAnAgentsStartEndsNothingOfAPassThatStillLives(t *testing.T) {
 	}
 
 	_ = session.Close()
-	release, err := after.Lock.Take(context.Background())
+	release, err := after.Lock.Take(context.Background(), manifest.DesktopTurn{})
 	if err != nil {
 		t.Fatal(err)
 	}

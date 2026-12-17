@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/beneath"
+	"github.com/tonypine/symphony/host_agent/internal/desktopstep"
 	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 )
@@ -54,6 +55,10 @@ type GitHubJobs struct {
 
 	// starting is one at a time: two would take the same place.
 	starting sync.Mutex
+
+	mu sync.Mutex
+	// desktops are the runners' desktop sockets (serveDesktop).
+	desktops map[string]*http.Server
 }
 
 // NewGitHubJobs is driver's host's GitHub jobs, with the host's folders.
@@ -96,7 +101,9 @@ func (g *GitHubJobs) program(ctx context.Context) (string, error) {
 
 // jobScript is run as the account: in a copy of GitHub's program of its own, which that writes its work and its own later version
 // into, with nothing of the job before.
-const jobScript = clearScript + ` && mkdir .tmp && cp -cR "$1" runner && cd runner && exec ./run.sh`
+//
+// The folder is made before what goes in it: what mkdir makes takes the home's inherited rights (shareHome), a clone may not.
+const jobScript = clearScript + ` && mkdir -p .tmp runner ` + stepHome + ` ` + stepTemporary + ` && cp -cR "$1/." runner && cd runner && exec ./run.sh`
 
 const clearScript = `cd "$HOME" && umask 077 && { chmod -R u+rwX runner .tmp 2> /dev/null; rm -rf runner .tmp; }`
 
@@ -138,6 +145,13 @@ func (g *GitHubJobs) Start(ctx context.Context, start githubrunner.Start) error 
 	if err := g.killProcesses(ctx, user); err != nil {
 		return fmt.Errorf("ending what an earlier job left: %w", err)
 	}
+	if err := g.serveDesktop(ctx, start.ID, user); err != nil {
+		return fmt.Errorf("its way to the desktop: %w", err)
+	}
+	programs, err := g.putStepProgram()
+	if err != nil {
+		return err
+	}
 	lock, err := os.OpenFile(filepath.Join(folder, githubLock), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
@@ -158,7 +172,8 @@ func (g *GitHubJobs) Start(ctx context.Context, start githubrunner.Start) error 
 	command.Dir = "/"
 	command.Env = []string{
 		"HOME=" + home, "USER=" + name, "LOGNAME=" + name, "SHELL=/bin/sh", "LANG=en_US.UTF-8", "TMPDIR=" + filepath.Join(home, ".tmp") + "/",
-		"PATH=/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+		desktopstep.SocketVariable + "=" + filepath.Join(g.Driver.control(start.ID), desktopSocket),
+		"PATH=" + programs + ":/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
 		"RUNNER_TOOL_CACHE=" + filepath.Join(home, "tools"), "AGENT_TOOLSDIRECTORY=" + filepath.Join(home, "tools"),
 		// GitHub's program reads it from here and takes it out of what its jobs get.
 		"ACTIONS_RUNNER_INPUT_JITCONFIG=" + start.Configuration,
@@ -199,6 +214,13 @@ func (g *GitHubJobs) ensureAccount(ctx context.Context, name string) (account, e
 		return user, err
 	}
 	if _, err := d.ownedDir(user, d.HomeRoot, name); err != nil {
+		return user, err
+	}
+	// Anew each time, as no job of the account runs now: an entry given twice would be there twice.
+	if _, err := d.run(ctx, d.Tools.Chmod, "-N", g.home(name)); err != nil {
+		return user, err
+	}
+	if err := d.shareHome(ctx, g.home(name), user); err != nil {
 		return user, err
 	}
 	// sysadminctl makes a home others can look into.
@@ -304,6 +326,9 @@ func (g *GitHubJobs) Remove(ctx context.Context, id string) error {
 		if user, found, err = g.Driver.lookup(ctx, record.Account); err != nil {
 			return err
 		}
+	}
+	if err := g.stopDesktop(id); err != nil {
+		return err
 	}
 	if user.name != "" && found {
 		if err := g.killProcesses(ctx, user); err != nil {

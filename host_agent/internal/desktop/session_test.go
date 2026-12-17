@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 )
 
 // newSessions is a host whose console user is console, with its own desktop lock.
@@ -215,7 +217,7 @@ func TestASessionIsRefusedWhileTheConsoleUserIsNotTheDesktopUser(t *testing.T) {
 			t.Fatalf("console %q: %v", console, err)
 		}
 		// Refused before the lock: another pass is not held up by it.
-		release, err := sessions.Lock.Take(context.Background())
+		release, err := sessions.Lock.Take(context.Background(), manifest.DesktopTurn{})
 		if err != nil {
 			t.Fatal(err)
 		}

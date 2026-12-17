@@ -501,6 +501,11 @@ type passEnding interface {
 	UnclosedPassesReported()
 }
 
+// desktopSharing is a sandbox driver whose host has one desktop, which its work has in turn.
+type desktopSharing interface {
+	DesktopTurns() *manifest.Desktop
+}
+
 // operatorReachable is a sandbox driver whose host a person reaches over SSH.
 type operatorReachable interface {
 	OperatorAccess() manifest.OperatorAccess
@@ -558,6 +563,9 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		}
 		if ending, ok := a.Sandboxes.(passEnding); ok {
 			report.UnclosedPasses = ending.UnclosedPasses()
+		}
+		if sharing, ok := a.Sandboxes.(desktopSharing); ok {
+			report.Desktop = sharing.DesktopTurns()
 		}
 		a.reportImages(ctx, report.Capacity)
 	}
