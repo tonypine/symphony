@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 )
 
 func TestTheHostSaysWhatLivesOnItBesideItsRuns(t *testing.T) {
@@ -67,6 +69,39 @@ func TestEveryReportSaysWhatTheHostHolds(t *testing.T) {
 	a.Pass(context.Background())
 	if last := fake.reports[len(fake.reports)-1]; last.Contents == nil || !strings.Contains(last.Contents.Error, "executable file not found") {
 		t.Fatalf("a host with no docker: %+v", last.Contents)
+	}
+}
+
+// Each report says how much the sites' data holds, measured anew only when the last measure is old.
+func TestTheReportSaysHowMuchTheSitesDataHolds(t *testing.T) {
+	fake := &symphony{manifest: oneProject}
+	a, _ := setup(t, fake, &docker{})
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	a.heartbeat.dataBytes, a.heartbeat.dataBytesAt = nil, time.Time{}
+	measured, held := 0, "4096\n"
+	a.Docker = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if args[0] == "exec" {
+			measured++
+			return []byte(held), nil
+		}
+		return []byte("d1|shop|postgres|\nw1|shop|api|\nr1|a-run|postgres|SY-1\n"), nil
+	}
+	said := func() map[string]int64 {
+		a.report(context.Background(), manifest.Report{})
+		return fake.reports[len(fake.reports)-1].DataBytes
+	}
+	if got := said(); len(got) != 1 || got["shop"] != 4096 || measured != 1 {
+		t.Fatalf("%v, measured %d times", got, measured)
+	}
+	held = "8192\n"
+	if got := said(); got["shop"] != 4096 || measured != 1 {
+		t.Fatalf("a fresh measure: %v, measured %d times", got, measured)
+	}
+	a.heartbeat.dataBytesAt = time.Now().Add(-dataMeasuredEvery)
+	if got := said(); got["shop"] != 8192 || measured != 2 {
+		t.Fatalf("an old measure: %v, measured %d times", got, measured)
 	}
 }
 

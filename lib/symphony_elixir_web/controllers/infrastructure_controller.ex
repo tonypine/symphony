@@ -54,6 +54,8 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   A host VM also carries `vm_settings_limits`: what its settings may be beside its machine's other VMs
   (`SymphonyElixir.Infrastructure.HostVmSettings.limits/1`), nil before the machine says what it has; a machine carries its
   first VM's, and `new_vm`: what one more VM on it is offered (`SymphonyElixir.Infrastructure.HostVm.new_vm/1`), `refused` in words. A host VM nobody stopped carries `stop`: what stopping it takes offline, as `recreate` is what a recreate erases.
+  A host carries `sites`, the environments live on it: `name`, `memory_mb` (what its services may use) and `data_bytes`
+  (what its data held when the agent last measured it, nil before).
   A pairing code is answered once, in the body, never in a URL or a log line. A Claude login that
   ended is `422` with why (the CLI's words for a refused code), `404` `unknown_login` for a login
   Symphony has no record of.
