@@ -4,12 +4,15 @@ package macuser
 
 import (
 	"context"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
 // outside is a folder with the files named in it, and how to check that none was touched.
@@ -134,5 +137,48 @@ func TestALinkedLibraryLosesNothingBehindIt(t *testing.T) {
 			t.Errorf("%s: a keychain was removed through a link", linked)
 		}
 		untouched()
+	}
+}
+
+// What another user than the sandbox's listens on is told nothing.
+func TestNothingIsSaidToAnotherUsersSocket(t *testing.T) {
+	f := newFixture(t)
+	box, err := f.driver.Create(context.Background(), spec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := listen(t, f)
+	asked := 0
+	f.driver.DialControl = func(ctx context.Context, path string, user int) (net.Conn, error) {
+		asked = user
+		return sandbox.DialControl(ctx, path, os.Getuid()+1)
+	}
+	if err := f.driver.Deliver(context.Background(), box, sandbox.ControlMessage{Type: sandbox.ControlStop}); err == nil || !strings.Contains(err.Error(), "not by its sandbox's") {
+		t.Fatalf("err = %v", err)
+	}
+	if asked != 501 {
+		t.Fatalf("asked for user %d, not for the sandbox's", asked)
+	}
+	select {
+	case line := <-lines:
+		t.Fatalf("told %s", line)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
+// The desktop user's settings are written in that user's own Library, or not at all.
+func TestALinkedLibraryGetsNoSettingsBehindIt(t *testing.T) {
+	for _, linked := range []string{"Library", "Library/Application Support", "Library/Application Support/com.apple.wallpaper/Store"} {
+		f := newFixture(t)
+		elsewhere, untouched := outside(t, "Index.plist")
+		home := filepath.Join(f.driver.HomeRoot, DesktopUser)
+		link(t, elsewhere, filepath.Join(home, linked))
+		if _, err := f.driver.ensureDesktopUserFile(context.Background(), account{name: DesktopUser, uid: "502", gid: "20"}, wallpaperStore, "settings"); err == nil || !strings.Contains(err.Error(), "is not a folder") {
+			t.Fatalf("%s: err = %v", linked, err)
+		}
+		untouched()
+		if kept, _ := os.ReadFile(filepath.Join(elsewhere, "Index.plist")); string(kept) != "Index.plist" {
+			t.Fatalf("%s: the file outside holds %q", linked, kept)
+		}
 	}
 }

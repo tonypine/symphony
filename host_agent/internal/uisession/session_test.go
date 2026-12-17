@@ -402,6 +402,10 @@ func TestEvidenceIsReadOnlyFromInsideThePassesFolder(t *testing.T) {
 	if err := os.Symlink(filepath.Dir(outside), filepath.Join(pass, "folder")); err != nil {
 		t.Fatal(err)
 	}
+	// A second name of a file that is elsewhere.
+	if err := os.Link(outside, filepath.Join(pass, "second.png")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Mkdir(filepath.Join(pass, "looks"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -413,6 +417,7 @@ func TestEvidenceIsReadOnlyFromInsideThePassesFolder(t *testing.T) {
 	}{
 		{"pass=qa-7&name=link.png", http.StatusNotFound},
 		{"pass=qa-7&name=folder/secret", http.StatusNotFound},
+		{"pass=qa-7&name=second.png", http.StatusNotFound},
 		{"pass=qa-7&name=looks", http.StatusNotFound},
 		{"pass=qa-7&name=missing.png", http.StatusNotFound},
 		{"pass=qa-7&name=../qa-7/link.png", http.StatusBadRequest},
@@ -423,6 +428,9 @@ func TestEvidenceIsReadOnlyFromInsideThePassesFolder(t *testing.T) {
 		status, body := get(t, socket, EvidencePath+"?"+test.query)
 		if status != test.status || strings.Contains(body, "secret\n") || body == "secret" {
 			t.Fatalf("%s: status %d (want %d), body %q", test.query, status, test.status, body)
+		}
+		if strings.Contains(test.query, "second.png") && !strings.Contains(body, "second.png has another name") {
+			t.Fatalf("the refusal does not name the file: %q", body)
 		}
 	}
 	request, _ := http.NewRequest(http.MethodPost, "http://agent"+EvidencePath+"?pass=qa-7&name=x", nil)

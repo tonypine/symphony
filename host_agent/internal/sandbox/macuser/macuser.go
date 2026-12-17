@@ -203,6 +203,8 @@ type Driver struct {
 	DesktopProcesses func(ctx context.Context) ([]desktop.Process, error)
 	// Fchown gives an open file or folder to a user; os.File.Chown when unset.
 	Fchown func(file *os.File, uid, gid int) error
+	// DialControl connects to a sandbox's control socket, answered by its user; sandbox.DialControl when unset.
+	DialControl func(ctx context.Context, path string, user int) (net.Conn, error)
 	// Signal sends a process a signal; syscall.Kill when unset.
 	Signal func(pid int, signal syscall.Signal) error
 	// LoginWindowPreferences is loginwindow's preferences domain, whose autoLoginUser is the user
@@ -1448,7 +1450,22 @@ func (d *Driver) Deliver(ctx context.Context, box sandbox.Sandbox, message sandb
 func (d *Driver) dialControl(ctx context.Context, ticket string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
-	return sandbox.DialControl(ctx, filepath.Join(d.control(ticket), controlSocket))
+	user, found, err := d.lookup(ctx, userName(ticket))
+	if err == nil && !found {
+		err = fmt.Errorf("sandbox %s has no user", ticket)
+	}
+	if err != nil {
+		return nil, err
+	}
+	uid, err := strconv.Atoi(user.uid)
+	if err != nil {
+		return nil, fmt.Errorf("the user of sandbox %s: %w", ticket, err)
+	}
+	dial := d.DialControl
+	if dial == nil {
+		dial = sandbox.DialControl
+	}
+	return dial(ctx, filepath.Join(d.control(ticket), controlSocket), uid)
 }
 
 func write(connection net.Conn, message sandbox.ControlMessage) error {

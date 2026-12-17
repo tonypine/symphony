@@ -8,7 +8,10 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 // folders are root, with the folder mine in it and elsewhere beside it, under a path short enough for a socket's.
@@ -195,5 +198,79 @@ func TestAListenerTakesThePlaceOfTheLastAndLeavesNothing(t *testing.T) {
 	}
 	if _, err := Listen(filepath.Join(root, "none", "a.sock"), func(string) error { return nil }); err == nil {
 		t.Fatal("a folder that is not there has a socket")
+	}
+}
+
+// A name in the folder is read only when it is a plain file, the owner's, with no other name.
+func TestOnlyAPlainFileOfTheOwnersIsRead(t *testing.T) {
+	root, mine, elsewhere := folders(t)
+	for path, text := range map[string]string{filepath.Join(mine, "plain"): "text", filepath.Join(elsewhere, "other"): "not yours"} {
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(filepath.Join(elsewhere, "other"), filepath.Join(mine, "second")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(elsewhere, "other"), filepath.Join(mine, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(filepath.Join(mine, "pipe"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	folder := opened(t, root, "mine")
+	owner, err := folder.Owner()
+	if err != nil || owner != os.Getuid() {
+		t.Fatalf("owner %d, %v", owner, err)
+	}
+	for _, user := range []int{owner, AnyOwner} {
+		if contents, err := folder.Read("plain", user, 4); err != nil || string(contents) != "text" {
+			t.Errorf("read %q, %v", contents, err)
+		}
+	}
+	for name, want := range map[string]string{"second": "has another name", "link": "open", "pipe": "is not a file", "none": "no such file", "../elsewhere/other": "is no name"} {
+		if contents, err := folder.Read(name, owner, 100); err == nil || !strings.Contains(err.Error(), want) || contents != nil {
+			t.Errorf("%s: read %q, %v", name, contents, err)
+		}
+	}
+	if _, err := folder.Read("plain", owner+1, 100); err == nil || !strings.Contains(err.Error(), "belongs to user") {
+		t.Errorf("another user's file: %v", err)
+	}
+	if _, err := folder.Read("plain", owner, 3); err == nil || !strings.Contains(err.Error(), "larger than 3 bytes") {
+		t.Errorf("a file past the limit: %v", err)
+	}
+}
+
+func TestAFileIsReplacedInTheOpenFolderNeverThroughALink(t *testing.T) {
+	root, mine, elsewhere := folders(t)
+	other := filepath.Join(elsewhere, "other")
+	if err := os.WriteFile(other, []byte("kept"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"file", "file.next"} {
+		if err := os.Symlink(other, filepath.Join(mine, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	folder := opened(t, root, "mine")
+	given := ""
+	if err := folder.Replace("file", []byte("new"), func(file *os.File) error { given = file.Name(); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if contents, err := folder.Read("file", os.Getuid(), 10); err != nil || string(contents) != "new" || given != filepath.Join(mine, "file.next") {
+		t.Fatalf("read %q, %v, gave %s away", contents, err, given)
+	}
+	refusal := errors.New("not given")
+	if err := folder.Replace("file", []byte("newer"), func(*os.File) error { return refusal }); !errors.Is(err, refusal) {
+		t.Fatalf("err = %v", err)
+	}
+	if contents, _ := folder.Read("file", os.Getuid(), 10); string(contents) != "new" {
+		t.Fatalf("a file not given away took its name: %q", contents)
+	}
+	if kept, _ := os.ReadFile(other); string(kept) != "kept" {
+		t.Fatalf("the file elsewhere holds %q", kept)
+	}
+	if left, _ := os.ReadDir(mine); len(left) != 1 {
+		t.Fatalf("left %v", left)
 	}
 }

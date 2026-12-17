@@ -13,8 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/beneath"
 )
 
 // screenScript checks that a test can use the desktop: nothing covers it, and its screen is the
@@ -127,17 +128,29 @@ func (d *Driver) Screenshot(ctx context.Context, out io.Writer) error {
 	if _, err := d.run(ctx, d.Tools.Launchctl, argv...); err != nil {
 		return fmt.Errorf("capturing the desktop of %s: %w", console.name, err)
 	}
-	// The folder is the user's, and this is root: only a plain file of its own is read.
-	file, err := os.OpenFile(picture, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	contents, err := readOwn(folder, filepath.Base(picture))
 	if err != nil {
 		return fmt.Errorf("capturing the desktop of %s: %w", console.name, err)
 	}
-	defer file.Close()
-	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
-		return fmt.Errorf("capturing the desktop of %s: %s is not a file (%v)", console.name, picture, err)
-	}
-	_, err = io.Copy(out, file)
+	_, err = out.Write(contents)
 	return err
+}
+
+// maxPicture bounds the desktop's picture.
+const maxPicture = 256 << 20
+
+// readOwn reads name in folder, which root made in /tmp and gave to a user: only a file of that user's own.
+func readOwn(folder, name string) ([]byte, error) {
+	opened, err := beneath.Open(filepath.Dir(folder), filepath.Base(folder))
+	if err != nil {
+		return nil, err
+	}
+	defer opened.Close()
+	owner, err := opened.Owner()
+	if err != nil {
+		return nil, err
+	}
+	return opened.Read(name, owner, maxPicture)
 }
 
 // screenCaptureTool is macOS's own.

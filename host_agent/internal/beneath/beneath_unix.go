@@ -8,6 +8,7 @@ package beneath
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -80,6 +81,75 @@ func (f *Folder) Create(name string) (*os.File, error) {
 		return nil, f.failed("create", name, err)
 	}
 	return os.NewFile(uintptr(descriptor), f.path(name)), nil
+}
+
+// AnyOwner has Read take a file whoever owns it.
+const AnyOwner = -1
+
+// Owner is the user the folder belongs to.
+func (f *Folder) Owner() (int, error) {
+	var status unix.Stat_t
+	if err := unix.Fstat(f.descriptor(), &status); err != nil {
+		return 0, f.failed("stat", ".", err)
+	}
+	return int(status.Uid), nil
+}
+
+// Read reads the file name, of limit bytes at most. It must be a plain file that is owner's and has no other
+// name: whoever writes in the folder may not own what a name there leads to.
+func (f *Folder) Read(name string, owner int, limit int64) ([]byte, error) {
+	if err := f.checkName(name); err != nil {
+		return nil, err
+	}
+	descriptor, err := unix.Openat(f.descriptor(), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, f.failed("open", name, err)
+	}
+	file := os.NewFile(uintptr(descriptor), f.path(name))
+	defer file.Close()
+	var status unix.Stat_t
+	if err := unix.Fstat(descriptor, &status); err != nil {
+		return nil, f.failed("stat", name, err)
+	}
+	switch {
+	case status.Mode&unix.S_IFMT != unix.S_IFREG:
+		return nil, fmt.Errorf("%s is not a file", file.Name())
+	case status.Nlink != 1:
+		return nil, fmt.Errorf("%s has another name", file.Name())
+	case owner != AnyOwner && int(status.Uid) != owner:
+		return nil, fmt.Errorf("%s belongs to user %d, not to %d", file.Name(), status.Uid, owner)
+	}
+	contents, err := io.ReadAll(io.LimitReader(file, limit+1))
+	if err == nil && int64(len(contents)) > limit {
+		err = fmt.Errorf("%s is larger than %d bytes", file.Name(), limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return contents, nil
+}
+
+// Replace writes contents to name (0600), in place of what was there, once own gave the new file to its owner.
+func (f *Folder) Replace(name string, contents []byte, own func(*os.File) error) error {
+	next := name + ".next"
+	if err := f.Remove(next); err != nil {
+		return err
+	}
+	file, err := f.Create(next)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(contents)
+	if err == nil {
+		err = own(file)
+	}
+	if err = errors.Join(err, file.Close()); err == nil {
+		if err = unix.Renameat(f.descriptor(), next, f.descriptor(), name); err == nil {
+			return nil
+		}
+		err = f.failed("rename", name, err)
+	}
+	return errors.Join(err, f.Remove(next))
 }
 
 // Remove removes name, whatever it is but a folder; a link itself, not what it leads to. Nothing there is no error.

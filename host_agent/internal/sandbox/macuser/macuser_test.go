@@ -115,6 +115,7 @@ launchctl)
   case "$*" in *"/usr/sbin/screencapture "*)
     for argument; do last="$argument"; done
     [ -f "$state/capture-fails" ] && { cat "$state/capture-fails" >&2; exit 1; }
+    [ -f "$state/capture-links" ] && { ln "$(readlink "$state/capture-links")" "$last"; exit 0; }
     printf picture > "$last"; exit 0 ;;
   esac
   case "$*" in *" registry --json "*)
@@ -274,6 +275,10 @@ func newFixture(t *testing.T) *fixture {
 		DesktopProcesses: func(context.Context) ([]desktop.Process, error) { return nil, nil },
 	}
 	driver.Fchown = recordedIn(filepath.Join(state, "argv"))
+	// The test's own user answers for every sandbox's.
+	driver.DialControl = func(ctx context.Context, path string, _ int) (net.Conn, error) {
+		return sandbox.DialControl(ctx, path, os.Getuid())
+	}
 	t.Cleanup(driver.Close)
 	return &fixture{driver: driver, state: state, proxy: proxy}
 }
@@ -790,9 +795,11 @@ func TestDeliverAndStopWriteTheRunnersLines(t *testing.T) {
 	if line := <-lines; line != `{"type":"stop"}`+"\n" {
 		t.Fatalf("stop %q", line)
 	}
-	// Stop keeps the sandbox: no tool ran, the home is there.
-	if argv := f.argv(t); len(argv) != 1 || argv[0] != "" {
-		t.Fatalf("stop ran %v", argv)
+	// Stop keeps the sandbox: nothing ran but the question whose the socket is, and the home is there.
+	for _, line := range f.argv(t) {
+		if !strings.HasPrefix(line, "id ") {
+			t.Fatalf("stop ran %s", line)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(f.driver.HomeRoot, user)); err != nil {
 		t.Fatal(err)

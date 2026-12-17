@@ -127,7 +127,12 @@ func newProvisioningFixture(t *testing.T) *provisioningFixture {
 	developer := filepath.Join(root, "Xcode.app", "Contents", "Developer")
 	_ = os.MkdirAll(developer, 0o755)
 	_ = os.WriteFile(filepath.Join(state, "developer-dir"), []byte(developer+"\n"), 0o644)
+	// Made with the user, as createhomedir does, before anything is written in it.
+	if err := os.MkdirAll(filepath.Join(root, "Users", DesktopUser, "Library"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	driver := &Driver{
+		Fchown:     recordedIn(filepath.Join(state, "argv")),
 		Tools:      tools,
 		MiseShared: filepath.Join(root, "mise"),
 		HomeRoot:   filepath.Join(root, "Users"),
@@ -311,7 +316,12 @@ func TestTheDesktopIsReadyForPicturesBeforeTheFirstLogin(t *testing.T) {
 			t.Fatalf("%s mode %v", file, info.Mode())
 		}
 		for path := file; path != filepath.Join(home, "Library"); path = filepath.Dir(path) {
-			if count(f.argv(), "chown -h 502:20 "+path) == 0 {
+			given := path
+			if path == file {
+				// Given away before it takes its name.
+				given += ".next"
+			}
+			if count(f.argv(), "fchown 502:20 "+given) == 0 {
 				t.Fatalf("%s is not the desktop user's:\n%s", path, strings.Join(f.argv(), "\n"))
 			}
 		}
@@ -345,6 +355,9 @@ func TestTheDesktopIsReadyForPicturesBeforeTheFirstLogin(t *testing.T) {
 		"not ours": func(f *provisioningFixture) { f.set("not-ours", "") },
 	} {
 		f = newProvisioningFixture(t)
+		if err := os.RemoveAll(f.driver.HomeRoot); err != nil {
+			t.Fatal(err)
+		}
 		leave(f)
 		progress, err := f.provision(t)
 		if err != nil || strings.Count(progress, "(the desktop user is not Symphony's)\n") != 2 {
