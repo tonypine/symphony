@@ -18,7 +18,8 @@ defmodule SymphonyElixir.RepoManifest.Slice do
       in flow order: `id` (`from>to`), `from`, `to`, `protocol` and the `scenarios` covering it;
     * `scenarios`: the end-to-end scenarios covering a part or a connection of the slice: `id`,
       what of the slice it `covers`, its `run` line (the coding run's step list runs it on the
-      branch) or its CI `workflow`, and what it `needs`;
+      branch) or its CI `workflow` (whose `on:` says whether a pull request runs it), and what it
+      `needs`;
     * `delivery`: for each touched or reached part that ships, how: the `chain` of `ships_with` up
       to the part that is delivered, the `delivery` (`release`, `deploy`, `store`, `publish`,
       `none`, or nil when the map does not say), what is `provable_before_merge` and what is

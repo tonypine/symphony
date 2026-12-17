@@ -24,7 +24,8 @@ What you have, at the end of this prompt:
   `parts` in flow order (`touched`: built or run differently; `reached`: calls a touched part;
   `beside`: the other end of a connection), its `connections` (`from>to`, both directions, in flow
   order, each with the `scenarios` covering it), its `scenarios` (the end-to-end tests crossing it:
-  a `run` line runs on the branch's build, a `workflow` in CI) and `delivery` (for each part, the
+  a `run` line runs on the branch's build, a `workflow` in CI, on pull requests only when its
+  file's `on:` names them: one that runs only at a release proves nothing before the merge) and `delivery` (for each part, the
   chain it ships in and what can be proved before the merge and what only after its delivery).
 - `earlier_round`, sometimes: the `segments` an earlier trace of this plan walked, with their
   evidence, `flagged` where it found a gap, and what the plan `changed` since.

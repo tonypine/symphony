@@ -203,6 +203,17 @@ defmodule SymphonyElixir.MainWorkflowsTest do
              }
   end
 
+  test "the fix ticket of a failed macOS end-to-end test says where its logs are and that no pull request shows it", %{opts: opts} do
+    in_release = build(%{failure: %{job: "release gate / macos e2e / macos end-to-end test", step: "Run a ticket on this Mac, end to end"}})
+
+    for run <- [in_release, %{in_release | workflow: "macos-e2e", failure: %{job: "macos end-to-end test", step: nil}}] do
+      capture_log(fn -> assert {:filed, _identifier} = MainWorkflows.failed(run, opts) end)
+      assert_received {:create, %{description: description}, _opts}
+      assert description =~ "it runs only in a release and by hand: no pull request shows it"
+      assert description =~ "`macos-e2e-logs`"
+    end
+  end
+
   test "while that ticket is open, the next failure is added to it; once it is closed, a new one is filed", %{opts: opts} do
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(build(), opts) end)
     assert_received {:create, _attrs, _opts}

@@ -20,7 +20,7 @@ import (
 
 // The UI adapters of a macOS host (uisession). macOS has no Docker, so the agent reads an adapter's
 // artifact, the image ghcr.io/tonypine/symphony-ui-adapter-<adapter>:<tree> (scripts/build-adapter.sh,
-// release.yml's adapter-images), straight from the registry: the darwin/arm64 manifest's layers,
+// release-publish.yml's adapter-images), straight from the registry: the darwin/arm64 manifest's layers,
 // whose adapter/ folder it unpacks once per tree into AdapterRoot, root's and readable by all.
 const (
 	adapterRegistry   = "https://ghcr.io"

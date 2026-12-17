@@ -131,6 +131,20 @@ defmodule SymphonyElixir.PrWatch.ReleaseTest do
       assert Release.record_published(%{@release | tag: "v1.6.0", published_at: nil}, []) == :ignored
     end
 
+    test "an older build published after a newer one is not the newest release" do
+      newest = %{@release | tag: "v0.0.1.1303"}
+      assert Release.record_published(newest, []) == :recorded
+
+      late = %{@release | tag: "v0.0.1.1299", published_at: DateTime.add(@published, 60)}
+      assert Release.record_published(late, []) == :ignored
+      assert Release.record_published(%{late | tag: "v0.0.2.1304"}, []) == :recorded
+
+      # A tag of its own name does not say its build: it is recorded, and the next read asks GitHub afresh.
+      assert Release.poll(gh_runner: gh([ok("v0.0.2.1304", "2026-10-16T08:01:00Z", ~s("e1"))])) == :recorded
+      assert Release.record_published(%{late | tag: "v1.0.0", published_at: DateTime.add(@published, 120)}, []) == :recorded
+      assert %{tag: "v1.0.0", etag: nil} = Release.latest()
+    end
+
     test "a store that can't be written is logged" do
       log =
         capture_log(fn ->

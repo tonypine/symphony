@@ -17,7 +17,9 @@ What you have:
   <base>`. One marked `stale` may be behind; one marked `unreadable` you cannot read.
 - `map` in the facts, when the repository has one: its architecture map, the parts it is made of
   (each one's id, kind, platforms, paths, what it uses and runs in, and how it ships), the
-  connections between them and the end-to-end scenarios that cover them. `slice`, once your last
+  connections between them and the end-to-end scenarios that cover them (one with a `workflow`
+  runs in CI, on pull requests only when its file's `on:` names them: never plan a check on one that
+  runs only at a release). `slice`, once your last
   draft named its parts: the parts they reach, every connection touching them in both directions,
   the scenarios crossing them and how each part is delivered (what can be proved before the merge,
   and what only after its delivery).
