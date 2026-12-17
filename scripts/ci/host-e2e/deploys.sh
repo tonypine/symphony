@@ -4,9 +4,10 @@
 # cloudflared so that no container of the test dials Cloudflare.
 #
 # The stages: the dry run of the adoption changes nothing; the adoption; two deploys and a third whose migration
-# fails; Symphony restarted with another version of cloudflared; a live version that broke, and the deploy that
-# fixes it; a restart of Docker. The address is asked several times a second from before the adoption to the
-# connector's replacement, and must answer every time. The database is the one made by hand, to its container.
+# fails; Symphony restarted with another version of cloudflared; a switch Cloudflare does late, while its version is
+# kept up for it and once more when it is gone; a live version that broke, and the deploy that fixes it; a restart of
+# Docker. The address is asked several times a second from before the adoption to the late switch, and must answer
+# every time. The database is the one made by hand, to its container.
 
 shop_registry=127.0.0.1:5001
 shop_host=shop.e2e.test
@@ -234,11 +235,37 @@ deploys() {
   log "stage passed: another version of the connector"
   shop_says "site two, api two: $notes"
 
+  log "stage: a switch Cloudflare does late"
+  ingress() { curl -fsS "$cloudflare/client/v4/accounts/a1/cfd_tunnel/$tunnel/configurations" | jq -c .result.config.ingress; }
+  rules="$(ingress)"
+  shop_publish late "select 1"
+  curl -fsS -X POST "$cloudflare/_stub/lose_next_rules" >/dev/null
+  late="$(shop_call POST deploy -d "{\"commit\":\"$sha\",\"by\":\"e2e\"}" | jq -r .deploy.id)"
+  # Its switch gets no answer and the next try is refused: it fails, and stays up as long as the first may be done.
+  shop_stage "the deploy whose switch got no answer has failed, and says what stays up" \
+    ".deploy.id == \"$late\" and .deploy.state == \"failed\" and .live.id == \"$second\" and (.cause | test(\"Symphony keeps the failed version up until\"))" \
+    ".live.id == \"$late\""
+  notes="$notes, migrated by late"
+  landed="$(curl -fsS -X POST "$cloudflare/_stub/land" | jq -c .ingress)"
+  [ "$landed" != null ] && [ "$landed" != "$rules" ] || shop_failed "the late switch is '$landed', and was '$rules'"
+  for _ in $(seq 60); do [ "$(ingress)" = "$rules" ] && break; sleep 1; done
+  [ "$(ingress)" = "$rules" ] || shop_failed "the rules are not back: $(ingress)"
+  for _ in $(seq 180); do [ "$(running)" = 1 ] && break; sleep 1; done
+  [ "$(running)" = 1 ] || shop_failed "the failed version left containers"
+  shop_says "site two, api two: $notes"
+  log "stage passed: a switch Cloudflare does late"
+
   touch "$work/shop-watched"
   wait "$(cat "$work/shop-watch.pid")" || true
   rm -f "$work/shop-watch.pid" "$work/shop-watched"
   [ ! -s "$work/logs/shop-down" ] || { cat "$work/logs/shop-down" >&2; shop_failed "the site did not answer at some moment"; }
   log "the address answered at every moment from the adoption to here"
+
+  log "stage: the same switch done once more, its version gone"
+  [ "$(curl -fsS -X POST "$cloudflare/_stub/land" | jq -c .ingress)" = "$landed" ] || shop_failed "the switch was not done again"
+  shop_stage "Symphony puts the rules back, and says so" '.status == "failed" and (.cause | test("which is not what Symphony set: Symphony put it back"))'
+  [ "$(ingress)" = "$rules" ] || shop_failed "the rules are not what they were"
+  shop_says "site two, api two: $notes"
 
   log "stage: the live version breaks"
   broken="$(sudo docker ps --filter "label=com.docker.compose.service" --format '{{.ID}} {{.Label "com.docker.compose.project"}} {{.Label "com.docker.compose.service"}}' \

@@ -257,4 +257,13 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     assert refused(world) == ["The environment's domain account has no credential: add it again in Settings."]
     assert Infrastructure.domain_account_access(nil) == {:error, {:unknown_domain_provider_account, nil}}
   end
+
+  test "a live version a person put up from a tag is told by its name", world do
+    by_hand = %{"services" => ["site"], "data_services" => [], "images" => [%{"service" => "site", "digest" => "shop-site:by-hand"}]}
+    fields = %{environment_id: world.environment_id, host_id: world.host.id, kind: "adopted", state: "live", plan: by_hand}
+    live = Infrastructure.Entity.new(Infrastructure.Deploy, fields, DateTime.utc_now())
+    {:ok, :put, []} = Store.write(fn -> with(:ok <- Store.insert(Infrastructure.Deploy, live), do: {:ok, :put, []}) end)
+    assert {:ok, plan} = plan(world)
+    assert %{"from" => "shop-site:by-hand"} = Enum.find(plan["changes"], &(&1["what"] == "site"))
+  end
 end

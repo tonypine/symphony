@@ -80,6 +80,9 @@ defmodule SymphonyElixir.DeployWorld do
     commit!(upstream, @manifest, "First version")
     git!(root, ["clone", "-q", upstream, clone])
 
+    # Symphony's processes read its settings again by themselves, and end when they can't be.
+    File.write!(Path.join(Path.dirname(SymphonyElixir.Workflow.symphony_file_path()), "WORKFLOW.md"), "---\n---\nShop.\n")
+
     File.write!(SymphonyElixir.Workflow.symphony_file_path(), """
     issues:
       provider: memory
@@ -133,6 +136,13 @@ defmodule SymphonyElixir.DeployWorld do
     }
   end
 
+  @doc "Another site on the world's host, `name` at `<name>.tp.dev.br`: the world with it for its environment."
+  def another_site!(world, name) do
+    domain = %{"name" => name <> ".tp.dev.br", "domain_provider_account_id" => world.account.id}
+    {:ok, revision} = Infrastructure.save_environment(@repository, name, %{settings(world) | domain: domain})
+    %{world | environment_id: revision.environment_id, revision: revision}
+  end
+
   @doc "A host enrolled as `name` whose agent carries deploys and has just reported."
   def host!(name), do: name |> enrolled!() |> elem(0)
 
@@ -163,7 +173,19 @@ defmodule SymphonyElixir.DeployWorld do
   # The public address, outside
 
   defp outside do
-    %{tunnels: %{}, records: %{}, ingress: %{}, next: 1, refuse: %{}, calls: [], down: false, health: 200, images: %{}}
+    %{
+      tunnels: %{},
+      records: %{},
+      ingress: %{},
+      next: 1,
+      refuse: %{},
+      lose: %{},
+      late: [],
+      calls: [],
+      down: false,
+      health: 200,
+      images: %{}
+    }
   end
 
   def outside(world), do: Agent.get(world.outside, & &1)
@@ -171,6 +193,21 @@ defmodule SymphonyElixir.DeployWorld do
 
   @doc "Has Cloudflare refuse `method` on `path` (without its prefix) with `status`; nil has it answer again."
   def refuse(world, method, path, status), do: change(world, &put_in(&1, [:refuse, {method, path}], status))
+
+  @doc """
+  Has the next `method` on `path` get no answer, once: the write is `:applied`, `:never` is, or is `:late`, applied
+  when the test says so (`land!/1`), after whatever came meanwhile. With an answer that says nothing of the write,
+  `{answer, outcome}`, where `answer` is a status, `:unreadable`, or `:killed`, which ends who asked as Symphony's own
+  end does.
+  """
+  def lose(world, method, path, outcome), do: change(world, &put_in(&1, [:lose, {method, path}], outcome))
+
+  @doc "Applies the late writes Cloudflare still held."
+  def land!(world) do
+    change(world, fn state ->
+      Enum.reduce(state.late, %{state | late: []}, fn {method, parts, query, body}, state -> state |> cloudflare(method, parts, query, body) |> elem(1) end)
+    end)
+  end
 
   @doc "The public records, by name, to what they point at."
   def records(world), do: for({_id, record} <- outside(world).records, into: %{}, do: {record["name"], record["content"]})
@@ -211,13 +248,30 @@ defmodule SymphonyElixir.DeployWorld do
 
     held(outside, path)
 
-    {status, result} =
-      Agent.get_and_update(outside, fn state ->
-        state = %{state | calls: state.calls ++ [{conn.method, path}]}
-        if refused = state.refuse[{conn.method, path}], do: {{refused, nil}, state}, else: cloudflare(state, conn.method, String.split(path, "/", trim: true), conn.query_params, body)
-      end)
+    call = {conn.method, String.split(path, "/", trim: true), conn.query_params, body}
 
-    conn |> Plug.Conn.put_status(status) |> Req.Test.json(%{"success" => status < 300, "result" => result})
+    case Agent.get_and_update(outside, &taken(%{&1 | calls: &1.calls ++ [{conn.method, path}]}, {conn.method, path}, call)) do
+      :lost -> Req.Test.transport_error(conn, :timeout)
+      {:lost, :killed} -> exit(:killed)
+      {:lost, :unreadable} -> Req.Test.json(conn, %{"success" => true})
+      {:lost, status} -> conn |> Plug.Conn.put_status(status) |> Req.Test.json(%{"success" => false})
+      {status, result} -> conn |> Plug.Conn.put_status(status) |> Req.Test.json(%{"success" => status < 300, "result" => result})
+    end
+  end
+
+  # What Cloudflare answers `call`, `:lost` for no answer, and what it has after it.
+  defp taken(state, key, {method, parts, query, body} = call) do
+    {lost, lose} = Map.pop(state.lose, key)
+    state = %{state | lose: lose}
+
+    case {state.refuse[key], lost} do
+      {status, _lost} when status != nil -> {{status, nil}, state}
+      {nil, nil} -> cloudflare(state, method, parts, query, body)
+      {nil, :applied} -> {:lost, state |> cloudflare(method, parts, query, body) |> elem(1)}
+      {nil, :never} -> {:lost, state}
+      {nil, :late} -> {:lost, %{state | late: state.late ++ [call]}}
+      {nil, {answer, done}} -> state |> put_in([:lose, key], done) |> taken(key, call) |> put_elem(0, {:lost, answer})
+    end
   end
 
   # The function under `before` is run once, before the answer of its path.
@@ -276,7 +330,7 @@ defmodule SymphonyElixir.DeployWorld do
     do: {{200, %{"config" => Map.put(state[:settings] || %{}, "ingress", state.ingress[id])}}, state}
 
   defp cloudflare(state, "PUT", ["accounts", "a1", "cfd_tunnel", id, "configurations"], _query, body),
-    do: {{200, %{}}, %{state | ingress: Map.put(state.ingress, id, body["config"]["ingress"])}}
+    do: {{200, %{}}, state |> put_in([:ingress, id], body["config"]["ingress"]) |> Map.put(:settings, Map.delete(body["config"], "ingress"))}
 
   defp cloudflare(state, "GET", ["zones", "z1", "dns_records"], %{"name" => name}, _body),
     do: {{200, for({id, %{"name" => ^name} = record} <- state.records, do: Map.put(record, "id", id))}, state}

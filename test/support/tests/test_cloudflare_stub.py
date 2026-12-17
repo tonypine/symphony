@@ -108,6 +108,28 @@ class CloudflareStubTest(unittest.TestCase):
         self.assertEqual(self.call("DELETE", f"/accounts/a1/cfd_tunnel/{tunnel}")[0], 200)
         self.assertEqual(self.call("DELETE", f"/accounts/a1/cfd_tunnel/{tunnel}")[0], 404)
 
+    def test_a_write_of_rules_can_be_left_without_an_answer_and_done_late(self):
+        tunnel = self.bring_up("one.e2e.test", "http://old:1")
+        path = f"/accounts/a1/cfd_tunnel/{tunnel}/configurations"
+        rules = [{"hostname": "one.e2e.test", "service": "http://new:1"}]
+        ingress = lambda: self.call("GET", path)[1]["result"]["config"]["ingress"]  # noqa: E731
+        before = ingress()
+        self.assertEqual(self.call_stub("POST", "/_stub/land"), {"ingress": None})
+
+        self.call_stub("POST", "/_stub/lose_next_rules")
+        data = json.dumps({"config": {"ingress": rules}}).encode()
+        with self.assertRaises(TimeoutError):
+            urllib.request.urlopen(urllib.request.Request(self.stub.url + "/client/v4" + path, data=data, method="PUT"), timeout=0.2)
+        self.assertEqual(ingress(), before)
+        self.assertTrue(self.cloudflare.state()["refusing"])
+        self.assertEqual(self.call("PUT", path, {"config": {"ingress": []}})[0], 403)
+
+        self.assertEqual(self.call_stub("POST", "/_stub/land"), {"ingress": rules})
+        self.assertEqual(ingress(), rules)
+        self.assertEqual(self.call("PUT", path, {"config": {"ingress": before}})[0], 200)
+        self.assertEqual(self.call_stub("POST", "/_stub/land"), {"ingress": rules})
+        self.assertEqual(ingress(), rules)
+
     def test_dns_answers_a_name_with_a_cname_to_a_live_tunnel_unless_held(self):
         self.assertEqual(dns_answer(self.cloudflare, query("one.e2e.test"))[3] & 0x0F, 3)
         self.bring_up("one.e2e.test", "http://127.0.0.1:1")

@@ -223,7 +223,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
          {:ok, _record} <- Cloudflare.own_record(input, zone.zone_id, hostname, record_comment(environment)) do
       {%{"hostname" => hostname, "zone_id" => zone.zone_id, "account_id" => zone.account_id, "domain_provider_account_id" => account_id}, []}
     else
-      {:refused, sentence} -> {nil, [problem(sentence)]}
+      {kind, sentence} when kind in [:refused, :unanswered] -> {nil, [problem(sentence)]}
       {:another_account, sentence} -> {nil, [problem(sentence, "environment")]}
       {:error, _none} -> {nil, [problem("The environment's domain account has no credential: add it again in Settings.", "settings")]}
     end
