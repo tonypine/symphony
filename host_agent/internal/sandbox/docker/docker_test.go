@@ -631,8 +631,26 @@ func TestDeliverWritesOneLineOfJSONToTheControlSocket(t *testing.T) {
 	if line := receive(t, lines); line != `{"type":"stop"}` {
 		t.Fatalf("stop line %s", line)
 	}
-	if _, err := os.ReadFile(filepath.Join(f.state, "argv")); !os.IsNotExist(err) {
-		t.Fatal("stop ran docker: it keeps the sandbox")
+	if _, err := os.Stat(filepath.Join(f.state, "argv")); !os.IsNotExist(err) {
+		t.Fatalf("stop ran docker %v: it keeps the sandbox", f.commandLines(t))
+	}
+
+	// Another ticket's socket in the place of this one's, of the same user: nothing is said to it.
+	others := listen(t, f, "formbricks-SY-2")
+	control := filepath.Join(f.control, "formbricks-SY-1", "control.sock")
+	if err := os.Remove(control); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(f.control, "formbricks-SY-2", "control.sock"), control); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.driver.Deliver(context.Background(), box, answer); err == nil {
+		t.Fatal("delivered through a link")
+	}
+	select {
+	case line := <-others:
+		t.Fatalf("another ticket was told %s", line)
+	case <-time.After(200 * time.Millisecond):
 	}
 }
 

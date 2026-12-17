@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -114,6 +115,7 @@ launchctl)
   case "$*" in *"/usr/sbin/screencapture "*)
     for argument; do last="$argument"; done
     [ -f "$state/capture-fails" ] && { cat "$state/capture-fails" >&2; exit 1; }
+    [ -f "$state/capture-links" ] && { ln "$(readlink "$state/capture-links")" "$last"; exit 0; }
     printf picture > "$last"; exit 0 ;;
   esac
   case "$*" in *" registry --json "*)
@@ -272,8 +274,26 @@ func newFixture(t *testing.T) *fixture {
 		// The desktop user runs nothing unless the test says so.
 		DesktopProcesses: func(context.Context) ([]desktop.Process, error) { return nil, nil },
 	}
+	driver.Fchown = recordedIn(filepath.Join(state, "argv"))
+	// The test's own user answers for every sandbox's.
+	driver.DialControl = func(ctx context.Context, path string, _ int) (net.Conn, error) {
+		return sandbox.DialControl(ctx, path, os.Getuid())
+	}
 	t.Cleanup(driver.Close)
 	return &fixture{driver: driver, state: state, proxy: proxy}
+}
+
+// recordedIn stands for os.File.Chown, which only root may call: each is a line of the fake tools' log.
+func recordedIn(log string) func(*os.File, int, int) error {
+	return func(file *os.File, uid, gid int) error {
+		out, err := os.OpenFile(log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+		if err != nil {
+			return err
+		}
+		defer out.Close()
+		_, err = fmt.Fprintf(out, "fchown %d:%d %s\n", uid, gid, file.Name())
+		return err
+	}
 }
 
 // freePorts are 8 loopback ports from one that was free: the test's proxy listeners take theirs
@@ -351,13 +371,14 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 		"dscl . -search /Groups PrimaryGroupID 501",
 		"dscl . -create /Groups/" + user + " PrimaryGroupID 501",
 		"dscl . -create /Users/" + user + " PrimaryGroupID 501",
-		"chown -h 501:501 " + home,
+		"fchown 501:501 " + home,
 		"chmod +a user:" + user + " allow " + homeRights + " " + home,
 		"chmod +a user:symphony-desktop allow " + homeRights + ",only_inherit " + home,
-		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket),
-		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket, "desktop.sock"),
+		"fchown 501:501 " + filepath.Join(f.driver.ControlRoot, ticket),
+		// Given away in the folder above, root's, before it is moved into the user's.
+		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket+"@desktop.sock"),
 		// A short temporary folder of its own: its TMPDIR, where its Unix sockets fit sun_path.
-		"chown -h 501:501 " + f.driver.temporary(ticket),
+		"fchown 501:501 " + f.driver.temporary(ticket),
 	} {
 		if !contains(argv, want) {
 			t.Fatalf("no %q in\n%s", want, strings.Join(argv, "\n"))
@@ -658,7 +679,7 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 	if launch != want {
 		t.Fatalf("launch\n%s\nwant\n%s", launch, want)
 	}
-	if !contains(argv, "chown -h 501:501 "+matches[0]) {
+	if !contains(argv, "fchown 501:501 "+matches[0]) {
 		t.Fatalf("the spec is not the user's: %v", argv)
 	}
 	if info, _ := os.Stat(matches[0]); info.Mode().Perm() != 0o600 {
@@ -774,9 +795,11 @@ func TestDeliverAndStopWriteTheRunnersLines(t *testing.T) {
 	if line := <-lines; line != `{"type":"stop"}`+"\n" {
 		t.Fatalf("stop %q", line)
 	}
-	// Stop keeps the sandbox: no tool ran, the home is there.
-	if argv := f.argv(t); len(argv) != 1 || argv[0] != "" {
-		t.Fatalf("stop ran %v", argv)
+	// Stop keeps the sandbox: nothing ran but the question whose the socket is, and the home is there.
+	for _, line := range f.argv(t) {
+		if !strings.HasPrefix(line, "id ") {
+			t.Fatalf("stop ran %s", line)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(f.driver.HomeRoot, user)); err != nil {
 		t.Fatal(err)

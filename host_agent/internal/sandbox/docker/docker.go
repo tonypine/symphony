@@ -528,10 +528,12 @@ func (d *Driver) Deliver(ctx context.Context, box sandbox.Sandbox, message sandb
 	return write(connection, message)
 }
 
+// dialControl connects to the socket in the ticket's own control folder, and to no other: every sandbox's user is
+// the same one to the host, so who answers would not tell two tickets apart.
 func (d *Driver) dialControl(ctx context.Context, ticket string) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
-	return sandbox.DialControl(ctx, filepath.Join(d.ControlRoot, ticket, controlSocket))
+	return sandbox.DialControlIn(ctx, d.ControlRoot, ticket, controlSocket)
 }
 
 func write(connection net.Conn, message sandbox.ControlMessage) error {

@@ -108,7 +108,7 @@ func newOperatorFixture(t *testing.T) *provisioningFixture {
 		_ = os.WriteFile(filepath.Join(sshFolder, name), []byte("the image's\n"), 0o600)
 		_ = os.WriteFile(filepath.Join(sshFolder, name+".pub"), []byte("ssh-ed25519 AAAAimage root@image\n"), 0o644)
 	}
-	f.driver = &Driver{Tools: tools, HomeRoot: filepath.Join(root, "Users"), OperatorPaths: OperatorPaths{
+	f.driver = &Driver{Fchown: recordedIn(filepath.Join(f.state, "argv")), Tools: tools, HomeRoot: filepath.Join(root, "Users"), OperatorPaths: OperatorPaths{
 		SSHFolder:       sshFolder,
 		SSHDConfigFile:  filepath.Join(sshFolder, "sshd_config.d", "010-symphony-operator.conf"),
 		MadeHostKeyFile: filepath.Join(sshFolder, "symphony-made-host-key"),
@@ -199,7 +199,7 @@ func TestABareHostVMGetsTheOperatorAndASecondRunChangesNothing(t *testing.T) {
 		}
 	}
 	// The home, its .ssh and the key file are the user's.
-	if count(argv, "chown -h 503:20 "+home) != 3 {
+	if count(argv, "chown -h 503:20 "+home)+count(argv, "fchown 503:20 "+home) != 3 {
 		t.Fatalf("not all the user's:\n%s", strings.Join(argv, "\n"))
 	}
 	// The image's keys are gone, and the agent's recorded as its own.
@@ -335,13 +335,6 @@ func TestAFailedOperatorStepNamesTheStepTheCommandItsStatusAndItsOutput(t *testi
 			f.set("ssh-restricted", "")
 			f.set("fail."+failure.tool, failure.arguments)
 			_, err := f.provisionOperator()
-			if failure.tool == "chown" {
-				// ownedDir's error names the tool and its stderr.
-				if err == nil || !strings.HasPrefix(err.Error(), "provisioning the operator: authorized key: ") || !strings.Contains(err.Error(), "boom from chown") {
-					t.Fatal(err)
-				}
-				return
-			}
 			if err == nil || !strings.HasPrefix(err.Error(), "provisioning the operator: "+failure.step+": "+f.root) ||
 				!strings.Contains(err.Error(), "/"+failure.tool+" "+failure.arguments) ||
 				!strings.Contains(err.Error(), " exited with status 3; stderr: boom from "+failure.tool+"; stdout: half done") {

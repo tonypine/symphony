@@ -36,6 +36,8 @@ import (
 	"regexp"
 	"sync"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/beneath"
 )
 
 // Path is the request that opens a session.
@@ -127,6 +129,9 @@ type Server struct {
 	// EvidenceRoot, when set, is the host folder the adapters write their evidence under, a folder
 	// per pass, in place of the request's evidence_dir in the sandbox (see the package's doc).
 	EvidenceRoot string
+	// EvidenceUsers are the host's ids of the users the adapters run as, whose files alone are read back: a
+	// pass may open sessions of several.
+	EvidenceUsers func(ctx context.Context) ([]int, error)
 	// Services, when set, starts and removes the sandbox's app services (ServicesPath); a host
 	// without it answers that it starts none.
 	Services Services
@@ -337,23 +342,17 @@ func unlessClosedByTheRelay(err error) error {
 	return err
 }
 
-// Listen serves the agent socket at path, open to the sandbox's user, until Close.
+// Listen serves the agent socket at path, open to the sandbox's user, until Close (beneath.Listen: path's
+// folder is the sandbox's, and the folder above it the agent's alone).
 func (s *Server) Listen(path string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.listener != nil {
 		return nil
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	listener, err := net.Listen("unix", path)
-	if err != nil {
-		return err
-	}
 	// The sandbox's user has a uid the host does not know.
-	if err := os.Chmod(path, 0o666); err != nil {
-		listener.Close()
+	listener, err := beneath.Listen(path, func(socket string) error { return os.Chmod(socket, 0o666) })
+	if err != nil {
 		return err
 	}
 	s.listener = listener

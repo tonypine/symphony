@@ -246,6 +246,8 @@ defmodule SymphonyElixirWeb.LinearWebhookControllerTest do
 
   # TP-1722 c4: every delivery received writes one audit entry with what Symphony did with it.
   test "writes one audit entry per delivery: its type, action and ticket, and what Symphony did with it" do
+    # An entry gets its time when it is written: those of the tests before this one are written first.
+    :ok = AuditLogWriter.flush()
     since = DateTime.utc_now()
     repo_key = Config.repo_key!()
     {:ok, :updated} = observe_existing(repo_key, polled_issue(priority: 2))

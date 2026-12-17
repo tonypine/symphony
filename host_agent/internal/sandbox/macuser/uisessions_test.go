@@ -96,6 +96,11 @@ func desktopClient(f *fixture) *http.Client {
 
 func TestADesktopAppsUISessionRunsTheAdapterAsTheDesktopUserOnTheDesktopSocket(t *testing.T) {
 	f := newFixture(t)
+	// The desktop user is who runs the test: the picture written below is then that user's, as its adapter's is.
+	desktop := strconv.Itoa(os.Getuid())
+	if err := os.WriteFile(filepath.Join(f.state, "users", DesktopUser), []byte(desktop+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	box, err := f.driver.Create(context.Background(), spec(t))
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +124,7 @@ func TestADesktopAppsUISessionRunsTheAdapterAsTheDesktopUserOnTheDesktopSocket(t
 	}
 
 	// As symphony-desktop in its own launchd domain, the adapter from the cache, no profile.
-	want := "launchctl asuser 502 /opt/symphony/symphony-agent as-user 502 20 -- " + filepath.Join(folder, "bin", "adapter")
+	want := "launchctl asuser " + desktop + " /opt/symphony/symphony-agent as-user " + desktop + " 20 -- " + filepath.Join(folder, "bin", "adapter")
 	if !contains(f.argv(t), want) {
 		t.Fatalf("argv %v\nwant %s", f.argv(t), want)
 	}
@@ -157,7 +162,7 @@ func TestADesktopAppsUISessionRunsTheAdapterAsTheDesktopUserOnTheDesktopSocket(t
 	if !reflect.DeepEqual(names, []string{"HOME", "LANG", "PATH", "UI_EVIDENCE_DIR"}) {
 		t.Fatalf("env %v", names)
 	}
-	if !contains(f.argv(t), "chown -h 502:20 "+evidence) {
+	if !contains(f.argv(t), "chown -h "+desktop+":20 "+evidence) {
 		t.Fatalf("argv %v", f.argv(t))
 	}
 

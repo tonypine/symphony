@@ -105,6 +105,7 @@ func (d *Driver) runtimeCache() *runtimecache.Cache {
 			Filled:  filepath.Join(d.RuntimeRoot, "filled"),
 			Filling: d.runtimeStore(),
 			Linked:  true,
+			Log:     d.Log,
 		}
 	}
 	return d.runtimes
