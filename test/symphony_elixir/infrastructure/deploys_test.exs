@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{DeployWorld, Infrastructure}
-  alias SymphonyElixir.Infrastructure.{CommandStream, Compose, Deploy, Deploys, HostTunnel, Secret, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Compose, Deploy, Deploys, EnvironmentDraft, HostTunnel, Secret, Store}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
 
   @hostname DeployWorld.hostname()
@@ -54,7 +54,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     {:ok, password} = Infrastructure.agent_secret(world.host.id, "shop/production/POSTGRES_PASSWORD")
     assert Infrastructure.agent_secret(world.host.id, "shop/production/DATABASE_URL") == {:ok, "postgres://app:#{password}@postgres:5432/app"}
     refute inspect(given, limit: :infinity, printable_limit: :infinity) =~ password
-    assert states(deploy) |> Enum.take(2) == [{"Make the host reachable", "done"}, {"Download the new version", "current"}]
+    assert states(deploy) |> Enum.take(2) == [{"Make the host reachable", "done"}, {"Download the version", "current"}]
 
     # Nothing was made public yet.
     assert DeployWorld.records(world) == %{}
@@ -63,7 +63,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
       "deploys" => [DeployWorld.said(deploy, "running", %{"steps" => [%{"name" => "pull", "state" => "done", "seconds" => 9}, %{"name" => "data", "state" => "running"}]})]
     })
 
-    assert states(deploy) |> Enum.slice(1, 3) == [{"Download the new version", "done"}, {"Connect to the data", "current"}, {"Update the database", "pending"}]
+    assert states(deploy) |> Enum.slice(1, 3) == [{"Download the version", "done"}, {"Start postgres and redis", "current"}, {"Update the database", "pending"}]
     assert DeployWorld.advance(deploy) == :wait
 
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "started")]})
@@ -142,7 +142,14 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert DeployWorld.advance(second) == :ended
 
     assert %{state: "failed", cause: "the migration ended with status 1", output: "column does not exist"} = DeployWorld.deploy(second.id)
-    assert states(second) |> Enum.drop(3) == [{"Update the database", "failed"}, {"Start the new version", "pending"}, {"Send visitors to the new version", "pending"}]
+
+    assert states(second) |> Enum.drop(3) == [
+             {"Send visitors to it", "pending"},
+             {"Answers from outside", "pending"},
+             {"Stop the old version", "pending"}
+           ]
+
+    assert Enum.take(states(second), 3) == [{"Download the version", "done"}, {"Update the database", "failed"}, {"Start it beside the live one", "pending"}]
     assert %{status: "failed", cause: "the migration ended with status 1"} = DeployWorld.environment(world)
     assert %{state: "live"} = DeployWorld.deploy(first.id)
     assert Enum.map(manifest(world).deploys, & &1["id"]) == [first.id]
@@ -169,7 +176,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert %{state: "failed", stage: nil, cause: cause} = DeployWorld.deploy(deploy.id)
     assert cause == "shop.tp.dev.br was not switched to the new version: the connector on pc has no connection to Cloudflare."
     assert length(DeployWorld.outside(world).calls) == asked
-    assert states(deploy) |> List.last() == {"Send visitors to the new version", "failed"}
+    assert Enum.take(states(deploy), -2) == [{"Connect the address", "failed"}, {"Answers from outside", "pending"}]
   end
 
   test "the new version has its whole time to answer from when the address was switched", world do
@@ -359,7 +366,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert tries.() == 7
     for second <- 1201..1500, do: assert(DeployWorld.advance(deploy, later(second)) == :wait)
     assert tries.() == 8
-    assert DeployWorld.environment(world).cause =~ ~r/The address is not put back yet: .*\(400\).*\. Symphony tries again by itself\.$/
+    assert DeployWorld.environment(world).cause =~ ~r/The address is not put back yet: .*\(400\).*\.$/
     # Nothing was live before it.
     refute unanswered?()
 
@@ -411,7 +418,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert Enum.map(manifest(world).deploys, & &1["id"]) == [first.id]
     assert services(world) == [upstream(first)]
     assert DeployWorld.records(world) == %{@hostname => "tun1.cfargotunnel.com"}
-    assert states(second) |> List.last() == {"Send visitors to the new version", "failed"}
+    assert Enum.take(states(second), -3) == [{"Send visitors to it", "done"}, {"Answers from outside", "failed"}, {"Stop the old version", "pending"}]
   end
 
   describe "a write whose answer is lost" do
@@ -448,7 +455,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
       pass(world, second, 5..115)
       # What was done is read, not done again.
       assert puts(world) == before + 1
-      assert %{state: "running", address: %{"switched" => true, "answers" => 2}} = DeployWorld.deploy(second.id)
+      assert %{state: "running", address: %{"switched" => true, "late_until" => _until}} = DeployWorld.deploy(second.id)
       assert length(manifest(world).deploys) == 2
       pass(world, second, 120..130)
       assert live?(second)
@@ -591,7 +598,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
       at_the_next.(fn -> at_the_next.(fn -> at_the_next.(theirs) end) end)
       assert DeployWorld.advance(second, later(601)) == :wait
 
-      assert %{trouble: "The address is not put back yet: Cloudflare took what Symphony set for the address, and has something else. Symphony tries again by itself."} =
+      assert %{trouble: "The address is not put back yet: Cloudflare took what Symphony set for the address, and has something else."} =
                DeployWorld.deploy(second.id)
 
       # Again, and this time Cloudflare does not take what puts them back either.
@@ -608,22 +615,22 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     end
 
     test "the step says what it waits for, and so does the refusal of another site's deploy meanwhile", %{second: second} = world do
-      title = fn -> second.id |> DeployWorld.deploy() |> Deploys.steps() |> List.last() |> Map.fetch!("title") end
+      title = fn -> second.id |> DeployWorld.deploy() |> Deploys.steps() |> Enum.at(-2) |> Map.fetch!("title") end
       other = DeployWorld.another_site!(world, "blog")
       refused = fn -> elem(Deploys.start(other.environment_id, %{commit: nil, by: nil}), 1) |> Infrastructure.refusal_message() end
-      assert title.() == "Send visitors to the new version"
-      assert refused.() == "shop production is being deployed on this host: wait for it to end."
+      assert title.() == "Answers from outside"
+      assert refused.() == "shop production is being deployed on this host."
 
       DeployWorld.lose(world, "PUT", @rules, :applied)
       pass(world, second, 0..30)
       until = Calendar.strftime(HostTunnel.late_write_until(world.host.id, later(0)), "%H:%M")
       waits = "Cloudflare gave no answer to a change of the address, and may still make it: the version before stays up until #{until} UTC"
-      assert title.() == "Send visitors to the new version. #{waits}"
-      assert Enum.any?(DeployWorld.environment(world).steps, &(&1["title"] == "Send visitors to the new version. #{waits}"))
-      assert refused.() == "shop production is being deployed on this host: wait for it to end. #{waits}."
+      assert title.() == "Answers from outside. #{waits}"
+      assert Enum.any?(DeployWorld.environment(world).steps, &(&1["title"] == "Answers from outside. #{waits}"))
+      assert refused.() == "shop production is being deployed on this host. #{waits}."
       pass(world, second, 120..130)
       assert live?(second)
-      assert title.() == "Send visitors to the new version"
+      assert title.() == "Answers from outside"
       assert {:ok, _deploy} = Deploys.start(other.environment_id, %{commit: nil, by: nil})
     end
 
@@ -715,7 +722,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
 
     test "the old address's record that something else makes again at once is removed again", world do
       DeployWorld.finish!(world, DeployWorld.start!(world))
-      DeployWorld.save!(world, %{domain: %{"name" => "new.tp.dev.br", "domain_provider_account_id" => world.account.id}})
+      DeployWorld.save!(world, %{addresses: %{"site" => DeployWorld.address(world, "new")}})
       second = at_the_address(world)
       for seconds <- [0, 5, 10], do: DeployWorld.advance(second, later(seconds))
       old = DeployWorld.outside(world).records["rec2"]
@@ -732,12 +739,12 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
 
     test "the old address's record removed and not answered keeps the version it reached up until that is sure", world do
       first = DeployWorld.finish!(world, DeployWorld.start!(world))
-      DeployWorld.save!(world, %{domain: %{"name" => "new.tp.dev.br", "domain_provider_account_id" => world.account.id}})
+      DeployWorld.save!(world, %{addresses: %{"site" => DeployWorld.address(world, "new")}})
       second = at_the_address(world)
       DeployWorld.lose(world, "DELETE", "/zones/z1/dns_records/rec2", :applied)
       for seconds <- [0, 5, 10, 15], do: DeployWorld.advance(second, later(seconds))
 
-      assert %{state: "live", trouble: "The old address is not removed yet: Cloudflare gave no answer in 15 seconds when asked to delete the DNS record. Symphony tries again by itself."} =
+      assert %{state: "live", trouble: "The old address is not removed yet: Cloudflare gave no answer in 15 seconds when asked to delete the DNS record."} =
                DeployWorld.deploy(second.id)
 
       assert Enum.map(manifest(world).deploys, & &1["id"]) == [first.id, second.id]
@@ -800,19 +807,19 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
   end
 
   test "an environment with no address is live once its host started it", world do
-    DeployWorld.save!(world, %{domain: nil})
+    DeployWorld.save_unchecked!(world, %{services: ["site"], addresses: %{}})
     deploy = DeployWorld.start!(world)
     assert DeployWorld.advance(deploy) == :wait
     assert DeployWorld.host(world).tunnel == nil
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "started")]})
     assert DeployWorld.advance(deploy) == :ended
     assert %{state: "live"} = DeployWorld.deploy(deploy.id)
-    assert states(deploy) |> Enum.map(&elem(&1, 0)) == ["Download the new version", "Connect to the data", "Update the database", "Start the new version"]
+    assert states(deploy) |> Enum.map(&elem(&1, 0)) == ["Download the version", "Start postgres and redis", "Update the database", "Start api and site"]
   end
 
   test "a changed address answers before the old one's record goes, and a refusal to remove it is tried again", world do
     DeployWorld.finish!(world, DeployWorld.start!(world))
-    DeployWorld.save!(world, %{domain: %{"name" => "new.tp.dev.br", "domain_provider_account_id" => world.account.id}})
+    DeployWorld.save!(world, %{addresses: %{"site" => DeployWorld.address(world, "new")}})
     second = DeployWorld.start!(world)
     assert DeployWorld.advance(second) == :wait
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(second, "started")]})
@@ -879,7 +886,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     DeployWorld.change(world, &%{&1 | down: true})
     assert DeployWorld.advance(deploy, later(601)) == :wait
     assert %{state: "failed", stage: "undo", trouble: "The address is not put back yet: " <> why} = DeployWorld.deploy(deploy.id)
-    assert why =~ "Symphony tries again by itself."
+    assert why == "Symphony has no such record."
   end
 
   test "what a failed step printed is kept when the runner reads the host's report before the deploy is brought to it", world do
@@ -893,7 +900,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
 
     assert DeployWorld.advance(deploy) == :ended
     assert %{state: "failed", cause: "the data is not healthy", output: "disk full"} = DeployWorld.deploy(deploy.id)
-    assert {"Connect to the data", "failed"} in states(deploy)
+    assert {"Start postgres and redis", "failed"} in states(deploy)
   end
 
   test "a failure the host gives no reason for says so", world do
@@ -907,8 +914,8 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
   test "two hosts of one name have a tunnel each, and one Symphony did not make is not taken", world do
     DeployWorld.finish!(world, DeployWorld.start!(world))
     twin = DeployWorld.host!("pc")
-    domain = %{"name" => "twin.tp.dev.br", "domain_provider_account_id" => world.account.id}
-    {:ok, revision} = Infrastructure.save_environment("shop", "twin", %{DeployWorld.settings(world) | host_id: twin.id, domain: domain})
+    draft = %{DeployWorld.draft(world, "twin") | host_id: twin.id, addresses: %{"site" => DeployWorld.address(world, "twin")}}
+    {:ok, %{revision: revision}} = EnvironmentDraft.save(draft, "tony")
     name = "symphony-host-#{twin.id}"
     DeployWorld.change(world, &put_in(&1, [:tunnels, "tunx"], name))
 
@@ -936,7 +943,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert DeployWorld.start!(world).id == first.id
     DeployWorld.commit!(world.upstream, "Other")
     assert {:error, {:deploy_running, sentence} = reason} = Deploys.start(world.environment_id, %{commit: nil, by: nil})
-    assert sentence == "shop production is being deployed on this host: wait for it to end."
+    assert sentence == "shop production is being deployed on this host."
     assert Infrastructure.refusal_message(reason) == sentence
     assert Deploys.plan("env_none") == {:error, {:not_found, "env_none"}}
   end
@@ -977,8 +984,8 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
   test "an environment that runs on a host stays on it when it is saved", world do
     DeployWorld.start!(world)
     other = DeployWorld.host!("other")
-    assert {:error, {:environment_deployed, sentence} = reason} = Infrastructure.save_environment("shop", "production", Map.put(DeployWorld.settings(world), :host_id, other.id))
-    assert sentence == "shop production runs on pc: Symphony can't move it to another host yet."
+    assert {:error, {:environment_deployed, sentence} = reason} = EnvironmentDraft.save(%{DeployWorld.draft(world, "production") | host_id: other.id}, "tony")
+    assert sentence == "production runs on pc."
     assert Infrastructure.refusal_message(reason) == sentence
   end
 

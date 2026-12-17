@@ -10,8 +10,8 @@ defmodule SymphonyElixir.DeployWorld do
 
   import ExUnit.Callbacks
 
-  alias SymphonyElixir.{Infrastructure, TestSupport}
-  alias SymphonyElixir.Infrastructure.{CommandStream, Compose, Deploy, DeployRunner, Deploys}
+  alias SymphonyElixir.{Infrastructure, SavedEnvironments, TestSupport}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Compose, Deploy, DeployRunner, Deploys, EnvironmentDraft}
   alias SymphonyElixir.Infrastructure.Drivers.Driver
   alias SymphonyElixir.Infrastructure.{Environment, Host, Registry, Store}
 
@@ -124,22 +124,36 @@ defmodule SymphonyElixir.DeployWorld do
 
   @doc "Saves the environment with `attrs` over its usual ones, and answers the revision."
   def save!(world, attrs \\ %{}) do
-    {:ok, revision} = Infrastructure.save_environment(@repository, "production", Map.merge(settings(world), attrs))
+    {:ok, %{revision: revision}} = world |> draft("production") |> Map.merge(attrs) |> EnvironmentDraft.save("tony")
     revision
+  end
+
+  @doc "Saves the environment's revision as `attrs` has it, without the checks a draft goes through."
+  def save_unchecked!(world, attrs), do: SavedEnvironments.save!(@repository, "production", Map.merge(%{host_id: world.host.id, addresses: saved_address(world, "shop")}, attrs))
+
+  @doc "A revision's addresses with the site at `<subdomain>.tp.dev.br`."
+  def saved_address(world, subdomain), do: %{"site" => %{"name" => subdomain <> ".tp.dev.br", "domain_provider_account_id" => world.account.id}}
+
+  @doc "The draft of the world's environment `name` as it is saved, or of a new one."
+  def draft(world, name) do
+    saved = Enum.find(Infrastructure.list_environments(@repository), &(&1.name == name))
+    Map.merge(settings(world), %{repository_id: @repository, environment_id: saved && saved.id, name: name})
   end
 
   def settings(world) do
     %{
       host_id: world.host.id,
-      services: %{"site" => %{}, "api" => %{}, "postgres" => %{}, "redis" => %{}},
-      domain: %{"name" => @hostname, "domain_provider_account_id" => world.account.id}
+      services: %{"site" => %{"memory_mb" => 512}},
+      addresses: %{"site" => address(world, "shop")}
     }
   end
 
+  @doc "A draft's address `<subdomain>.tp.dev.br`."
+  def address(world, subdomain), do: %{"subdomain" => subdomain, "domain" => "tp.dev.br", "account_id" => world.account.id}
+
   @doc "Another site on the world's host, `name` at `<name>.tp.dev.br`: the world with it for its environment."
   def another_site!(world, name) do
-    domain = %{"name" => name <> ".tp.dev.br", "domain_provider_account_id" => world.account.id}
-    {:ok, revision} = Infrastructure.save_environment(@repository, name, %{settings(world) | domain: domain})
+    {:ok, %{revision: revision}} = world |> draft(name) |> Map.put(:addresses, %{"site" => address(world, name)}) |> EnvironmentDraft.save("tony")
     %{world | environment_id: revision.environment_id, revision: revision}
   end
 
@@ -155,7 +169,17 @@ defmodule SymphonyElixir.DeployWorld do
 
   @doc "The host's agent reports, with `attrs` over a healthy host's report."
   def report!(host, attrs \\ %{}) do
-    report = %{"status" => "live", "services" => %{Compose.connector() => "healthy"}, "machine" => %{}, "agent_version" => "0.2.0", "agent_arch" => "amd64", "carries_deploys" => true}
+    report = %{
+      "status" => "live",
+      "services" => %{Compose.connector() => "healthy"},
+      "machine" => %{"ram_gb" => 32, "vcpu" => 8},
+      "agent_version" => "0.2.0",
+      "agent_arch" => "amd64",
+      "carries_deploys" => true,
+      "carries_undo" => true,
+      "carries_removals" => true
+    }
+
     {:ok, host} = Infrastructure.report_host(host.id, Map.merge(report, attrs))
     host
   end
@@ -184,7 +208,9 @@ defmodule SymphonyElixir.DeployWorld do
       calls: [],
       down: false,
       health: 200,
-      images: %{}
+      images: %{},
+      manifests: %{},
+      registry_calls: []
     }
   end
 
@@ -213,16 +239,16 @@ defmodule SymphonyElixir.DeployWorld do
   def records(world), do: for({_id, record} <- outside(world).records, into: %{}, do: {record["name"], record["content"]})
 
   defp resolve(name, outside) do
-    for {id, %{"name" => ^name}} <- Agent.get(outside, & &1.records), do: address(id)
+    for {id, %{"name" => ^name}} <- Agent.get(outside, & &1.records), do: ip(id)
   end
 
   # Each record has an address of its own, so a request says which name it asks for.
-  defp address("rec" <> number), do: "203.0.113.#{number}"
+  defp ip("rec" <> number), do: "203.0.113.#{number}"
 
   # `down` is a site that does not answer through the tunnel.
   defp edge(conn, outside) do
     state = Agent.get(outside, & &1)
-    record = Enum.find_value(state.records, fn {id, record} -> address(id) == conn.host && record end)
+    record = Enum.find_value(state.records, fn {id, record} -> ip(id) == conn.host && record end)
     rules = state.ingress[String.replace_suffix(record["content"], ".cfargotunnel.com", "")] || []
     rule = Enum.find(rules, &(&1["hostname"] in [nil, record["name"]] and conn.request_path =~ Regex.compile!(&1["path"] || "")))
 
@@ -238,7 +264,7 @@ defmodule SymphonyElixir.DeployWorld do
 
   # ghcr and Cloudflare
 
-  defp answer(%{host: "ghcr.io"} = conn, outside), do: registry(conn, Plug.Conn.get_req_header(conn, "authorization"), Agent.get(outside, & &1.images))
+  defp answer(%{host: "ghcr.io"} = conn, outside), do: registry(conn, Plug.Conn.get_req_header(conn, "authorization"), outside)
 
   defp answer(conn, outside) do
     conn = Plug.Conn.fetch_query_params(conn)
@@ -285,21 +311,30 @@ defmodule SymphonyElixir.DeployWorld do
     end
   end
 
-  defp registry(%{request_path: "/token"} = conn, _authorization, _images), do: Req.Test.json(conn, %{"token" => "bearer"})
+  defp registry(%{request_path: "/token"} = conn, _authorization, _outside), do: Req.Test.json(conn, %{"token" => "bearer"})
 
-  defp registry(conn, [], _images) do
+  defp registry(conn, [], _outside) do
     challenge = ~s(Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:acme/shop:pull")
     conn |> Plug.Conn.put_resp_header("www-authenticate", challenge) |> Plug.Conn.send_resp(401, "{}")
   end
 
-  defp registry(conn, _bearer, images) do
-    [_v2, _owner, image, "manifests", commit] = String.split(conn.request_path, "/", trim: true)
-    platform = %{"os" => "linux", "architecture" => "amd64"}
+  defp registry(conn, _bearer, outside) do
+    [_v2, _owner, image, "manifests", asked] = String.split(conn.request_path, "/", trim: true)
+    Agent.update(outside, &Map.update!(&1, :registry_calls, fn calls -> calls ++ [{image, asked}] end))
+    state = Agent.get(outside, & &1)
 
-    case Map.get(images, image, 200) do
-      200 -> Plug.Conn.send_resp(conn, 200, Jason.encode!(%{"manifests" => [%{"digest" => "#{image}-#{commit}", "platform" => platform}]}))
-      status -> Plug.Conn.send_resp(conn, status, "{}")
+    case {Map.get(state.images, image, 200), asked} do
+      {200, "sha256:" <> _ = digest} -> if(body = state.manifests[digest], do: Plug.Conn.send_resp(conn, 200, body), else: Plug.Conn.send_resp(conn, 404, "{}"))
+      {200, commit} -> Plug.Conn.send_resp(conn, 200, published(outside, "#{image}-#{commit}"))
+      {status, _asked} -> Plug.Conn.send_resp(conn, status, "{}")
     end
+  end
+
+  # The manifest of an image, which the registry then also has by its digest.
+  defp published(outside, name) do
+    body = Jason.encode!(%{"manifests" => [%{"digest" => name, "platform" => %{"os" => "linux", "architecture" => "amd64"}}]})
+    Agent.update(outside, &put_in(&1, [:manifests, "sha256:" <> Base.encode16(:crypto.hash(:sha256, body), case: :lower)], body))
+    body
   end
 
   @doc "The digest the registry stand-in gives `image` at `commit`."
@@ -366,8 +401,34 @@ defmodule SymphonyElixir.DeployWorld do
 
     case Deploys.advance(deploy.id, now) do
       :again -> advance(deploy, now)
+      :wait -> if(deploy(deploy.id).stage == "stop" and not applied?(deploy(deploy.id).host_id), do: applied!(deploy, now), else: :wait)
       moved -> moved
     end
+  end
+
+  # A host that has just been told runs what it is to run, and stopped the rest, unless a test says what it has.
+  defp applied!(deploy, now) do
+    stopped!(deploy(deploy.id).host_id)
+    advance(deploy, now)
+  end
+
+  defp applied?(host_id) do
+    {:ok, manifest} = Infrastructure.manifest_for_host(host_id)
+    Store.read(fn -> Store.get(Host, host_id) end).last_report["host_manifest_id"] == manifest.id
+  end
+
+  @doc "The host applied its newest manifest, and has `stopping` still to stop."
+  def stopped!(host_id, stopping \\ []) do
+    {:ok, manifest} = Infrastructure.manifest_for_host(host_id)
+
+    {:ok, _host, []} =
+      Store.write(fn ->
+        host = Store.get(Host, host_id)
+        {:ok, host} = Store.update(Host, host_id, %{last_report: Map.merge(host.last_report, %{"host_manifest_id" => manifest.id, "stopping" => stopping})}, DateTime.utc_now())
+        {:ok, host, []}
+      end)
+
+    :ok
   end
 
   defp heard!(host_id, now) do
@@ -392,10 +453,8 @@ defmodule SymphonyElixir.DeployWorld do
   def finish!(world, deploy) do
     :wait = advance(deploy)
     report!(world.host, %{"deploys" => [said(deploy, "started")]})
-    :wait = advance(deploy)
-    :wait = advance(deploy)
-    :wait = advance(deploy)
-    _ended = advance(deploy)
+    # Each address answers three times.
+    Enum.find(1..12, fn _answer -> advance(deploy) == :ended or deploy(deploy.id).state != "running" end)
     %{state: "live"} = deploy(deploy.id)
   end
 

@@ -2,6 +2,7 @@ defmodule SymphonyElixir.AgentTools.InfrastructureTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.AgentTools.Infrastructure, as: InfrastructureTools
+  alias SymphonyElixir.SavedEnvironments
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Infrastructure
 
@@ -29,8 +30,8 @@ defmodule SymphonyElixir.AgentTools.InfrastructureTest do
 
     ours = host!("ours-vm")
     theirs = host!("theirs-vm")
-    {:ok, _revision} = Infrastructure.save_environment("default", "production", %{host_id: ours.id, services: %{site: %{size: "s"}}, status: "live"})
-    {:ok, _revision} = Infrastructure.save_environment("other", "production", %{host_id: theirs.id, services: %{api: %{size: "m"}}})
+    SavedEnvironments.save!("default", "production", %{host_id: ours.id, services: ["site"], status: "live"})
+    SavedEnvironments.save!("other", "production", %{host_id: theirs.id, services: ["api"]})
 
     issue_id = "issue-infrastructure-#{System.unique_integer([:positive])}"
     :ok = put_ticket_record(issue_id, "default")

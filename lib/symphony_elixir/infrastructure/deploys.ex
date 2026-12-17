@@ -146,10 +146,10 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
           {:error, {:environment_removing, "#{environment.name} is being removed."}}
 
         Enum.any?(deploys, &(&1.kind == "adopted" and &1.state == "running")) ->
-          {:error, {:deploy_running, "The site is being taken over: wait for it to end."}}
+          {:error, {:deploy_running, "The site is being taken over."}}
 
         Enum.any?(deploys, &undoing_migrations?/1) ->
-          {:error, {:deploy_running, "The migrations of #{environment.name} are being undone: wait for it to end."}}
+          {:error, {:deploy_running, "The migrations of #{environment.name} are being undone."}}
 
         true ->
           {:ok,
@@ -351,7 +351,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   end
 
   # What is not done yet, why, and that nobody has to do anything: everything that ends here is tried again.
-  defp unfinished_message(what, cause), do: "#{what}: #{String.trim_trailing(cause, ".")}. Symphony tries again by itself."
+  defp unfinished_message(what, cause), do: "#{what}: #{String.trim_trailing(cause, ".")}."
 
   # Keeps what is still to be done of `deploy` and was refused, nil for nothing, and shows it. Said once, not at
   # each try. Runs inside a transaction.
@@ -497,7 +497,14 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   defp replace(%{deploy: %{address: address} = deploy, now: now} = at, until) do
     until = DateTime.to_iso8601(until)
-    lost = Enum.find_value(DeployAddresses.each(deploy), &with({:error, cause} <- answered(&1.address["hostname"], %{at | deploy: &1}), do: {&1, cause}))
+
+    lost =
+      Enum.find_value(DeployAddresses.each(deploy), fn seen ->
+        case answered(seen.address["hostname"], %{at | deploy: seen}) do
+          :ok -> nil
+          {:error, cause} -> {seen, cause}
+        end
+      end)
 
     case lost do
       nil ->
@@ -570,7 +577,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
       steps = if more?, do: deploy.steps, else: finish("address", "done", deploy.steps, now) ++ [running("answers", now)]
       _moved = move(at, %{stage_at: DateTime.to_iso8601(now), address: address, steps: steps})
       :ok = tell(host.id)
-      :wait
+      if more?, do: :again, else: :wait
     else
       {:unanswered, sentence} -> unanswered_switch(at, sentence)
       refused -> not_switched(at, sentence(refused))
@@ -826,7 +833,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     with :ok <- Enum.reduce_while(deploy.cleanup, :ok, &removed(&1, environment, at, &2)),
          {:ok, input} <- access(hd(deploy.cleanup)),
          :ok <- in_place(HostTunnel.keep_rules(input, at)) do
-      ended = settled(at, %{cleanup: []}, "The old address is removed", "the old version")
+      ended = settled(at, %{cleanup: [], stage_at: DateTime.to_iso8601(at.now)}, "The old address is removed", "the old version")
       if ended == :ended and stopping?(deploy), do: :again, else: ended
     else
       refused -> troubled(at, "The old address is not removed yet", refused)
@@ -844,7 +851,10 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   # The version before has gone once the host runs a manifest without it and nothing of it is left there. One that another
   # deploy replaced meanwhile has nothing to wait for.
-  defp stop(%{deploy: %{state: "replaced"}} = at), do: rested(at, %{stage: nil})
+  defp stop(%{deploy: %{state: "replaced"} = deploy, now: now}) do
+    {:ok, _deploy, _events} = Store.write(fn -> with({:ok, deploy} <- Store.update(Deploy, deploy.id, %{stage: nil}, now), do: {:ok, deploy, []}) end)
+    :ended
+  end
 
   defp stop(%{deploy: %{stage: "stop"} = deploy, now: now} = at) do
     waited = seconds_since(deploy.stage_at, now)
@@ -1069,7 +1079,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   @spec busy_message(deploy()) :: String.t()
   def busy_message(%{environment_id: environment_id} = deploy) do
     environment = Store.get(Environment, environment_id)
-    Enum.join(["#{environment.repository_id} #{environment.name} is being deployed on this host: wait for it to end." | for(sentence <- List.wrap(waits(deploy)), do: sentence <> ".")], " ")
+    Enum.join(["#{environment.repository_id} #{environment.name} is being deployed on this host." | for(sentence <- List.wrap(waits(deploy)), do: sentence <> ".")], " ")
   end
 
   defp row(title, state, seconds), do: %{"title" => title, "state" => state, "seconds" => seconds}

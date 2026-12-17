@@ -2,6 +2,7 @@ defmodule SymphonyElixir.Infrastructure.AgentChannelTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{DeployWorld, Infrastructure}
+  alias SymphonyElixir.SavedEnvironments
   alias SymphonyElixir.Infrastructure.Drivers.Driver
   alias SymphonyElixir.Infrastructure.{Environment, Host, HostManifest, HostReport, Secret, Store}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
@@ -126,9 +127,9 @@ defmodule SymphonyElixir.Infrastructure.AgentChannelTest do
     test "keeps an environment applied before deploys as it was applied, and is rewritten only on a change: a save is none" do
       %{host: host} = enrolled!()
       services = %{"postgres" => %{}, "redis" => %{}, "site" => %{}}
-      {:ok, staging} = Infrastructure.save_environment("mayor-profile", "staging", %{host_id: host.id, services: services})
-      {:ok, only_site} = Infrastructure.save_environment("mayor-profile", "preview", %{host_id: host.id, services: %{"site" => %{}}})
-      {:ok, _never_applied} = Infrastructure.save_environment("cycle", "dev", %{host_id: host.id, services: services})
+      staging = SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id, services: services})
+      only_site = SavedEnvironments.save!("mayor-profile", "preview", %{host_id: host.id, services: ["site"]})
+      SavedEnvironments.save!("cycle", "dev", %{host_id: host.id, services: services})
       for revision <- [staging, only_site], do: DeployWorld.applied_before_deploys!(revision)
 
       assert {:ok, manifest} = Infrastructure.manifest_for_host(host.id)
@@ -144,7 +145,7 @@ defmodule SymphonyElixir.Infrastructure.AgentChannelTest do
       assert byte_size(password) >= 32
       refute compose =~ password
 
-      {:ok, _next} = Infrastructure.save_environment("mayor-profile", "staging", %{host_id: host.id, services: %{"postgres" => %{}}})
+      SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id, services: ["postgres"]})
       assert {:ok, ^manifest} = Infrastructure.manifest_for_host(host.id)
       assert :ok = Infrastructure.generate_passwords(["mayor-profile/staging/POSTGRES_PASSWORD"])
       assert {:ok, ^password} = Infrastructure.agent_secret(host.id, "mayor-profile/staging/POSTGRES_PASSWORD")
@@ -160,7 +161,7 @@ defmodule SymphonyElixir.Infrastructure.AgentChannelTest do
     test "a host reads only the secrets its manifest names" do
       %{host: host} = enrolled!()
       %{host: other} = enrolled!("other")
-      {:ok, revision} = Infrastructure.save_environment("cycle", "dev", %{host_id: other.id, services: %{"redis" => %{}}})
+      revision = SavedEnvironments.save!("cycle", "dev", %{host_id: other.id, services: ["redis"]})
       DeployWorld.applied_before_deploys!(revision)
       # Not before it was given a manifest that names it.
       assert Infrastructure.agent_secret(other.id, "cycle/dev/REDIS_PASSWORD") == {:error, :not_found}
@@ -183,7 +184,7 @@ defmodule SymphonyElixir.Infrastructure.AgentChannelTest do
   describe "reports" do
     setup do
       %{host: host} = enrolled!()
-      {:ok, revision} = Infrastructure.save_environment("mayor-profile", "staging", %{host_id: host.id, services: %{"postgres" => %{}}})
+      revision = SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id, services: ["postgres"]})
       DeployWorld.applied_before_deploys!(revision)
       {:ok, manifest} = Infrastructure.manifest_for_host(host.id)
       %{host: host, revision: revision, manifest: manifest}
@@ -263,7 +264,7 @@ defmodule SymphonyElixir.Infrastructure.AgentChannelTest do
 
     test "an environment moved to another host is not settled by the old host's report", %{host: host, revision: revision, manifest: manifest} do
       %{host: other} = enrolled!("other")
-      {:ok, _moved} = Infrastructure.save_environment("mayor-profile", "staging", %{host_id: other.id, services: %{"postgres" => %{}}})
+      SavedEnvironments.save!("mayor-profile", "staging", %{host_id: other.id, services: ["postgres"]})
 
       {:ok, _host} = Infrastructure.report_host(host.id, report(manifest, %{}))
       assert %{status: status} = environment(revision)

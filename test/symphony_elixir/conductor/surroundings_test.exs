@@ -2,6 +2,7 @@ defmodule SymphonyElixir.Conductor.SurroundingsTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Conductor.Surroundings
+  alias SymphonyElixir.SavedEnvironments
   alias SymphonyElixir.Config.Cache
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{Environment, Host, Store}
@@ -84,7 +85,7 @@ defmodule SymphonyElixir.Conductor.SurroundingsTest do
     silent = host!("silent", %{host_kind: "linux", slots_total: 1, slots_used: 0})
     long_ago = DateTime.utc_now() |> DateTime.add(-86_400, :second) |> DateTime.to_iso8601()
     {:ok, _host, []} = Store.write(fn -> with({:ok, host} <- Store.update(Host, silent, %{last_reported_at: long_ago}, DateTime.utc_now()), do: {:ok, host, []}) end)
-    {:ok, _revision} = Infrastructure.save_environment("web", "staging", %{host_id: busy})
+    SavedEnvironments.save!("web", "staging", %{host_id: busy})
 
     facts = Surroundings.facts()
     assert %{kind: "macos", reporting: true, free_slots: 2} = Enum.find(facts.live.hosts, &(&1.name == "mac"))

@@ -188,7 +188,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
 
   defp limits(_given, _manifest, _saved), do: {:error, :invalid_services}
 
-  defp limit?(%{"memory_mb" => memory_mb}, current), do: memory_mb in @memory_steps_mb or memory_mb == current
+  # One given without a limit has the usual one.
+  defp limit?(%{} = service, current), do: service["memory_mb"] in [nil, current | @memory_steps_mb]
   defp limit?(_service, _current), do: false
 
   defp services(deploy, limits, saved) do

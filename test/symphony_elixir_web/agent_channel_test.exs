@@ -9,6 +9,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.{BuildInfo, ControlToken, DeployWorld, Infrastructure}
+  alias SymphonyElixir.SavedEnvironments
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure.{Environment, Host, HostManifest, Store}
   alias SymphonyElixirWeb.Plugs.AgentCredential
@@ -113,7 +114,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
     end
 
     test "fetches the manifest of the contract, reads its secrets and reports in the contract's shape", %{host_id: host_id, credential: credential} do
-      {:ok, revision} = Infrastructure.save_environment("mayor-profile", "staging", %{host_id: host_id, services: %{"postgres" => %{}, "redis" => %{}}})
+      revision = SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host_id, services: ["postgres", "redis"]})
       DeployWorld.applied_before_deploys!(revision)
 
       manifest = agent_get("/agent/manifest", credential) |> json_response(200)
@@ -323,7 +324,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
     end
 
     test "a manifest the store cannot keep is a refusal", %{host_id: host_id, credential: credential} do
-      {:ok, _revision} = Infrastructure.save_environment("cycle", "dev", %{host_id: host_id, services: %{"redis" => %{}}})
+      SavedEnvironments.save!("cycle", "dev", %{host_id: host_id, services: ["redis"]})
       table = HostManifest.table()
       on_exit(fn -> :mnesia.change_table_access_mode(table, :read_write) end)
       {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_only)

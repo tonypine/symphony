@@ -186,8 +186,8 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert applied == world.revision.id
 
     {:ok, manifest} = Infrastructure.manifest_for_host(world.host.id)
-    # Symphony's connector, and what the data may use.
-    assert manifest.reserved_memory_mb == 256 + 2432
+    # Symphony's connector, what the data may use, and what the app will once Symphony deploys it.
+    assert manifest.reserved_memory_mb == 256 + 2432 + 1024
     # No project of Symphony's takes the data's name: an `up` of it would make its containers again.
     assert Enum.map(manifest.projects, & &1["name"]) == ["symphony_edge"]
 
@@ -380,7 +380,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     set_host!(world, %{tunnel: %{"id" => "tunother", "account_id" => "a2"}})
     assert blocked(world) == ["pc has a tunnel in another Cloudflare account."]
     set_host!(world, %{tunnel: nil})
-    DeployWorld.save!(world, %{services: %{"site" => %{}}})
+    DeployWorld.save_unchecked!(world, %{services: ["site"]})
     assert blocked(world) == ["The environment has no data service on."]
   end
 
@@ -454,10 +454,9 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
   end
 
   test "another environment's deploy on the host is waited for, and one that begins before the write too", world do
-    domain = %{"name" => "other.tp.dev.br", "domain_provider_account_id" => world.account.id}
-    {:ok, other} = Infrastructure.save_environment("shop", "other", %{DeployWorld.settings(world) | domain: domain})
-    deploy = DeployWorld.start!(%{world | environment_id: other.environment_id})
-    assert refusal(world) == "shop other is being deployed on this host: wait for it to end."
+    other = DeployWorld.another_site!(world, "other")
+    deploy = DeployWorld.start!(other)
+    assert refusal(world) == "shop other is being deployed on this host."
     {:ok, _deploy, []} = Store.write(fn -> with({:ok, deploy} <- Store.update(Deploy, deploy.id, %{state: "failed", stage: nil}, DateTime.utc_now()), do: {:ok, deploy, []}) end)
 
     test = self()
@@ -465,9 +464,9 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     DeployWorld.change(world, &Map.put(&1, :before, {"/accounts/a1/cfd_tunnel/tunhand/configurations", fn -> send(test, {:held, self()}) && receive(do: (:go -> :ok)) end}))
     asked = Task.async(fn -> claim(world, digest) end)
     assert_receive {:held, held}, 5_000
-    DeployWorld.start!(%{world | environment_id: other.environment_id})
+    DeployWorld.start!(other)
     send(held, :go)
-    assert Task.await(asked) == {:error, {:cannot_adopt, ["shop other is being deployed on this host: wait for it to end."]}}
+    assert Task.await(asked) == {:error, {:cannot_adopt, ["shop other is being deployed on this host."]}}
   end
 
   test "what changes between the check and the write is not claimed", world do
@@ -477,7 +476,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     DeployWorld.change(world, &Map.put(&1, :before, {"/accounts/a1/cfd_tunnel/tunhand/configurations", fn -> send(test, {:held, self()}) && receive(do: (:go -> :ok)) end}))
     asked = Task.async(fn -> claim(world, digest) end)
     assert_receive {:held, held}, 5_000
-    DeployWorld.save!(world, %{services: %{"site" => %{}, "postgres" => %{}}})
+    DeployWorld.save_unchecked!(world, %{services: ["site", "postgres"]})
     send(held, :go)
     assert Task.await(asked) == {:error, {:cannot_adopt, ["What is there changed since it was read: read it again."]}}
     assert Store.read(fn -> Store.all(Deploy) end) == []
@@ -619,30 +618,30 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
 
     kept = %{"project" => @data, "state" => "kept"}
     for _pass <- 1..2, do: DeployWorld.report!(world.host, %{"adopted" => [%{"project" => @app, "state" => "failed", "error" => "site: no such signal."}, kept]})
-    assert %{status: "live", cause: "The old copy of the site could not be removed: site: no such signal. Symphony tries again by itself."} = DeployWorld.environment(world)
-    assert %{state: "replaced", trouble: "The old copy of the site could not be removed: site: no such signal. Symphony tries again by itself."} = DeployWorld.deploy(adopted.id)
+    assert %{status: "live", cause: "The old copy of the site could not be removed: site: no such signal."} = DeployWorld.environment(world)
+    assert %{state: "replaced", trouble: "The old copy of the site could not be removed: site: no such signal."} = DeployWorld.deploy(adopted.id)
 
-    assert [%{payload: %{cause: "The old copy of the site could not be removed: site: no such signal. Symphony tries again by itself.", deploy_state: "replaced"}}] =
+    assert [%{payload: %{cause: "The old copy of the site could not be removed: site: no such signal.", deploy_state: "replaced"}}] =
              Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.deploy_trouble"))
 
     DeployWorld.report!(world.host, %{"adopted" => [%{"project" => @app, "state" => "removed"}, kept]})
     assert %{status: "live", cause: nil} = DeployWorld.environment(world)
     DeployWorld.report!(world.host, %{"adopted" => [%{"project" => @data, "state" => "failed"}]})
-    assert DeployWorld.environment(world).cause == "The data that was taken over could not be started: the host gave no reason. Symphony tries again by itself."
+    assert DeployWorld.environment(world).cause == "The data that was taken over could not be started: the host gave no reason."
     DeployWorld.report!(world.host, %{"adopted" => [kept]})
     assert DeployWorld.environment(world).cause == nil
   end
 
   test "a data service switched on that was not taken over is not deployed: nothing runs it", world do
     without(world, @data, "redis")
-    DeployWorld.save!(world, %{services: %{"site" => %{}, "api" => %{}, "postgres" => %{}}})
+    DeployWorld.save_unchecked!(world, %{services: ["site", "api", "postgres"]})
     manifest = String.replace(DeployWorld.manifest(), "[postgres, redis]", "[postgres]")
     DeployWorld.commit!(world.upstream, manifest, "Without redis")
     {:ok, _adopted} = adopt(world)
-    DeployWorld.save!(world, %{services: %{"site" => %{}, "api" => %{}, "postgres" => %{}, "redis" => %{}}})
+    DeployWorld.commit!(world.upstream, DeployWorld.manifest(), "With redis again")
 
     assert Deploys.plan(world.environment_id) ==
-             {:error, {:cannot_deploy, [%{message: "redis is on, and shop-production, the data that was taken over, has none: turn it off.", fix: "environment"}]}}
+             {:error, {:cannot_deploy, [%{message: "The app needs redis, and shop-production, the data that was taken over, has none.", fix: nil}]}}
   end
 
   defp set_host!(world, changes) do
@@ -664,8 +663,8 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert refusal(world) =~ "403"
     Infrastructure.Secrets.Store.delete(world.account.credential_secret_id)
     assert is_binary(refusal(world))
-    DeployWorld.save!(world, %{domain: nil})
-    assert refusal(world) == "The environment has no address."
+    DeployWorld.save_unchecked!(world, %{services: ["site", "postgres", "redis"], addresses: %{}})
+    assert refusal(world) == "The environment must have one address, the site's."
   end
 
   test "a host that is too old, answers otherwise or is away", world do

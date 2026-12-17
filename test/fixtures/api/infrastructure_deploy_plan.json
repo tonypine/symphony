@@ -18,13 +18,24 @@
     }
   ],
   "commit": "2222222222222222222222222222222222222222",
-  "commits": {
-    "count": 2,
-    "titles": [
-      "Sort decrees by date",
-      "Show a decree's number"
-    ]
-  },
+  "commits": [
+    {
+      "commit": "2222222222222222222222222222222222222222",
+      "committed_at": "2026-12-16T10:00:00Z",
+      "title": "Buyers can leave a review"
+    },
+    {
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "committed_at": "2026-12-16T10:00:00Z",
+      "title": "Sort orders by date"
+    },
+    {
+      "commit": "cccccccccccccccccccccccccccccccccccccccc",
+      "committed_at": "2026-12-16T10:00:00Z",
+      "title": "Show the number of an order"
+    }
+  ],
+  "committed_at": "2026-12-16T10:00:00Z",
   "data_services": [
     "postgres",
     "redis"
@@ -40,22 +51,25 @@
       "service": "site"
     }
   ],
+  "kind": "deploy",
   "live": {
     "commit": "1111111111111111111111111111111111111111",
+    "committed_at": "2026-12-16T10:00:00Z",
     "id": "dep_live",
     "memory_mb": 2432,
-    "title": "Show the agenda by week"
+    "title": "Orders can be exported"
   },
   "memory_mb": 2432,
   "migration": "bin/migrate up",
   "migrations": [
-    "0002_decrees.sql"
+    "0002_reviews.sql"
   ],
   "revision_id": "enr_plan",
   "services": [
     "api",
     "site"
   ],
-  "title": "Publish decrees",
+  "title": "Buyers can leave a review",
+  "undo": null,
   "unread": null
 }

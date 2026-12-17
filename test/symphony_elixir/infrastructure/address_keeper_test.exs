@@ -128,7 +128,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
 
   test "an address that is being switched, or the old one that is being removed, is left to its deploy", world do
     live!(world)
-    DeployWorld.save!(world, %{domain: %{"name" => "new.tp.dev.br", "domain_provider_account_id" => world.account.id}})
+    DeployWorld.save!(world, %{addresses: %{"site" => DeployWorld.address(world, "new")}})
     second = at_the_address(world, "Second version")
     DeployWorld.lose(world, "PUT", @rules, :applied)
     assert DeployWorld.advance(second, later(0)) == :wait

@@ -74,12 +74,12 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
   # `test/fixtures/api/infrastructure_deploy_plan.json` is what the Mac app's own tests decode.
   test "a plan is what the Mac app reads: the live version, the commits in between without the new one's, the new migrations", world do
     manifest = String.replace(DeployWorld.manifest(), "command: [bin/migrate, up]", ~s(command: [bin/migrate, up], files: "db/*.sql"))
-    first = DeployWorld.commit!(world.upstream, manifest, "Show the agenda by week")
+    first = DeployWorld.commit!(world.upstream, manifest, "Orders can be exported")
     DeployWorld.finish!(world, DeployWorld.start!(world))
-    for title <- ["Show a decree's number", "Sort decrees by date"], do: DeployWorld.commit!(world.upstream, manifest, title)
+    for title <- ["Show the number of an order", "Sort orders by date"], do: DeployWorld.commit!(world.upstream, manifest, title)
     File.mkdir_p!(Path.join(world.upstream, "db"))
-    File.write!(Path.join(world.upstream, "db/0002_decrees.sql"), "")
-    second = DeployWorld.commit!(world.upstream, manifest, "Publish decrees")
+    File.write!(Path.join(world.upstream, "db/0002_reviews.sql"), "")
+    second = DeployWorld.commit!(world.upstream, manifest, "Buyers can leave a review")
     %{"plan" => plan} = asked(world.path <> "/plan") |> json_response(200)
 
     named =
@@ -92,6 +92,9 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
 
     ids = [{plan["live"]["id"], "dep_live"}, {plan["revision_id"], "enr_plan"}, {plan["host_id"], "hst_pc"}]
     named = Enum.reduce(ids, named, fn {id, name}, json -> String.replace(json, id, name) end)
+    named = for %{"commit" => commit} <- plan["commits"], commit not in [first, second], reduce: named, do: (json -> String.replace(json, commit, String.duplicate("c", 40)))
+    named = String.replace(named, ~r/"committed_at":"[^"]+"/, ~s("committed_at":"2026-12-16T10:00:00Z"))
+    if path = System.get_env("WRITE_PLAN"), do: File.write!(path, Jason.encode!(Jason.decode!(named), pretty: true) <> "\n")
     assert Jason.decode!(named) == "../fixtures/api/infrastructure_deploy_plan.json" |> Path.expand(__DIR__) |> File.read!() |> Jason.decode!()
   end
 
@@ -100,7 +103,7 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     %{"plan" => %{"commit" => commit, "revision_id" => revision_id, "live" => nil}} = asked(world.path <> "/plan") |> json_response(200)
     planned = %{commit: commit, revision_id: revision_id, live_id: nil}
     assert %{"error" => %{"code" => "invalid_field"}} = told(path, %{planned | revision_id: 7}) |> json_response(422)
-    DeployWorld.save!(world, %{rollout: %{"health_path" => "/ready"}})
+    DeployWorld.save!(world, %{services: %{"site" => %{"memory_mb" => 1024}}})
 
     assert %{"error" => %{"code" => "plan_outdated", "message" => "production's settings or its live version changed since this plan was read: read the plan again."}} =
              told(path, planned) |> json_response(409)
@@ -202,7 +205,7 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     %{"plan" => plan} = asked(world.path <> "/plan") |> json_response(200)
     assert %{"from" => "site"} = Enum.find(plan["changes"], &(&1["what"] == "site"))
     # Nobody knows which commit it is of, so neither what is in between nor which migrations it ran.
-    assert %{"live" => %{"commit" => nil, "title" => nil, "memory_mb" => _was}, "commits" => nil, "migrations" => nil} = plan
+    assert %{"live" => %{"commit" => nil, "title" => nil, "memory_mb" => _was}, "commits" => [], "migrations" => nil} = plan
     assert %{"from" => nil, "to" => "bin/migrate up"} = Enum.find(plan["changes"], &(&1["what"] == "migration"))
     assert {:ok, "marker"} = Infrastructure.application_secret_value("shop/production/REDIS_PASSWORD")
     assert %{"error" => %{"code" => "not_found"}} = agent_post(world, "/agent/readings/hrd_none", %{projects: []}) |> json_response(404)

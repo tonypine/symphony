@@ -4,6 +4,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{AuditLog, DirectorMoves, Infrastructure, TicketEvents}
+  alias SymphonyElixir.SavedEnvironments
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostContents, HostVm, OperatorKey, Secret, Store}
   alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, Placement}
 
@@ -422,7 +423,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert erasure(host).message == ""
 
       # An environment Symphony has there counts, deployed or not.
-      {:ok, _saved} = Infrastructure.save_environment("cycle", "dev", %{host_id: host.id, services: %{"redis" => %{"on" => true}}, saved_by: "tony"})
+      SavedEnvironments.save!("cycle", "dev", %{host_id: host.id, services: ["redis"]})
       assert erasure(host).message == "Everything on this VM is deleted, data included:\ncycle-dev"
       assert erasure(machine) == nil
     end
@@ -471,7 +472,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
 
       # Never said, with an environment of Symphony's there.
       never = enrolled!(elem(Infrastructure.enrol_host_vm(machine!().id, making: "create"), 1).host)
-      {:ok, _saved} = Infrastructure.save_environment("cycle", "dev", %{host_id: never.id, services: %{"redis" => %{"on" => true}}, saved_by: "tony"})
+      SavedEnvironments.save!("cycle", "dev", %{host_id: never.id, services: ["redis"]})
       assert erasure(never).message == @unknown <> "\n\nEnvironments Symphony has on it:\ncycle-dev"
     end
 

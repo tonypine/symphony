@@ -2,6 +2,7 @@ defmodule SymphonyElixir.InfrastructureTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{AgentEnv, Infrastructure}
+  alias SymphonyElixir.SavedEnvironments
 
   alias SymphonyElixir.Infrastructure.{
     ClaudeLogin,
@@ -176,7 +177,7 @@ defmodule SymphonyElixir.InfrastructureTest do
     test "every record carries id, created_at and updated_at" do
       host = owned_host!()
       account = magalu_account!()
-      {:ok, revision} = Infrastructure.save_environment("mayor-profile", "staging", %{host_id: host.id, services: %{site: %{size: "s"}}})
+      revision = SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id, services: ["site"]})
 
       records =
         read(fn -> Enum.flat_map(@entities, &Store.all/1) end)
@@ -199,7 +200,7 @@ defmodule SymphonyElixir.InfrastructureTest do
 
     test "an environment revision or a host report cannot be changed once written" do
       host = owned_host!()
-      {:ok, revision} = Infrastructure.save_environment("mayor-profile", "staging", %{host_id: host.id})
+      revision = SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id})
       now = DateTime.utc_now()
       report = Entity.new(HostReport, %{host_id: host.id, status: "live", services: %{site: "healthy"}}, now)
       {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(HostReport, report), []} end)
@@ -283,10 +284,10 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert Infrastructure.refusal_message(in_use) == "windows-vm still uses this account."
 
       domain = cloudflare_account!()
-      {:ok, _revision} = Infrastructure.save_environment("mayor-profile", "production", %{host_id: host.id, domain: %{name: "mayor.com.br", domain_provider_account_id: domain.id}})
+      SavedEnvironments.save!("mayor-profile", "production", %{host_id: host.id, addresses: %{"site" => %{"name" => "shop.example.com", "domain_provider_account_id" => domain.id}}})
       assert {:error, {:account_in_use, ["mayor-profile production"]}} = Infrastructure.remove_domain_provider_account(domain.id)
 
-      {:ok, _revision} = Infrastructure.save_environment("mayor-profile", "production", %{host_id: host.id})
+      SavedEnvironments.save!("mayor-profile", "production", %{host_id: host.id})
       assert {:ok, %{id: removed}} = Infrastructure.remove_domain_provider_account(domain.id)
       assert removed == domain.id
 
@@ -585,10 +586,10 @@ defmodule SymphonyElixir.InfrastructureTest do
       other = owned_host!("lab")
       refute Enum.any?(Host.fields(), &(&1 in [:repository_id, :repository, :repositories]))
 
-      {:ok, _} = Infrastructure.save_environment("mayor-profile", "staging", %{host_id: host.id})
-      {:ok, _} = Infrastructure.save_environment("cycle", "staging", %{host_id: host.id})
-      {:ok, _} = Infrastructure.save_environment("cycle", "production", %{host_id: host.id})
-      {:ok, _} = Infrastructure.save_environment("blog", "staging", %{host_id: other.id})
+      SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id})
+      SavedEnvironments.save!("cycle", "staging", %{host_id: host.id})
+      SavedEnvironments.save!("cycle", "production", %{host_id: host.id})
+      SavedEnvironments.save!("blog", "staging", %{host_id: other.id})
 
       assert Infrastructure.repositories_on_host(host.id) == ["cycle", "mayor-profile"]
       assert Infrastructure.repositories_on_host(other.id) == ["blog"]
@@ -644,67 +645,13 @@ defmodule SymphonyElixir.InfrastructureTest do
   end
 
   describe "environments" do
-    test "saving an environment appends a numbered revision and makes it current" do
+    test "the environments of a repository are its own, each with its revision" do
       host = owned_host!()
-      domain = cloudflare_account!()
-      services = %{site: %{size: "s"}, api: %{size: "s", public_cache: true}, postgres: %{disk_gb: 20}}
-      domain_attrs = %{name: "mayor.com.br", domain_provider_account_id: domain.id, proxied: true}
-
-      assert {:ok, first} =
-               Infrastructure.save_environment("mayor-profile", "production", %{
-                 host_id: host.id,
-                 services: services,
-                 domain: domain_attrs,
-                 rollout: %{health_path: "/healthz", drain_seconds: 15},
-                 saved_by: "tony"
-               })
-
-      assert %{number: 1, saved_by: "tony"} = first
-      assert first.services == %{"site" => %{"size" => "s"}, "api" => %{"size" => "s", "public_cache" => true}, "postgres" => %{"disk_gb" => 20}}
-      assert first.domain["domain_provider_account_id"] == domain.id
-      assert first.rollout == %{"health_path" => "/healthz", "drain_seconds" => 15}
-
-      assert [environment] = Infrastructure.list_environments("mayor-profile")
-
-      # An apply's steps and a failure's cause wait for the apply ticket: a saved environment has neither.
-      assert %{repository_id: "mayor-profile", name: "production", applied_revision_id: nil, status: "draft", steps: nil, cause: nil} = environment
-      assert {environment.host_id, environment.current_revision_id} == {host.id, first.id}
-
-      assert {:ok, second} = Infrastructure.save_environment("mayor-profile", "production", %{host_id: host.id, services: %{site: %{size: "m"}}, status: "live"})
-      assert {second.number, second.environment_id} == {2, environment.id}
-      assert [changed] = Infrastructure.list_environments("mayor-profile")
-      assert {changed.current_revision_id, changed.status, changed.created_at} == {second.id, "live", environment.created_at}
-
-      {:ok, third} = Infrastructure.save_environment("mayor-profile", "production", %{host_id: host.id})
-      assert {third.number, third.services} == {3, %{}}
-      assert [%{status: "live"}] = Infrastructure.list_environments("mayor-profile")
-
-      assert read(fn -> Store.get(EnvironmentRevision, first.id) end) == first
-      assert Infrastructure.list_environments("cycle") == []
-
-      [saved | _] = Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.environment_saved"))
-      assert saved.payload == %{environment_id: environment.id, repository_id: "mayor-profile", name: "production", revision_id: first.id, number: 1, host_id: host.id}
-    end
-
-    test "a save is refused for an unknown host, a service outside the catalogue or an unknown domain account" do
-      host = owned_host!()
-      assert {:error, {:unknown_host, "hst_none"}} = Infrastructure.save_environment("r", "staging", %{host_id: "hst_none"})
-      assert {:error, {:unknown_host, nil}} = Infrastructure.save_environment("r", "staging", %{})
-      {:ok, %{host: machine}} = Infrastructure.enrol_machine("pac_owned", %{name: "windows-pc"})
-      assert {:error, {:host_is_a_machine, _id} = refused} = Infrastructure.save_environment("r", "staging", %{host_id: machine.id})
-      assert Infrastructure.refusal_message(refused) =~ "put the environment on its host VM"
-      assert {:error, {:unknown_services, ["mongo"]}} = Infrastructure.save_environment("r", "staging", %{host_id: host.id, services: %{"mongo" => %{}, site: %{}}})
-      assert {:error, :invalid_services} = Infrastructure.save_environment("r", "staging", %{host_id: host.id, services: ["site"]})
-
-      assert {:error, {:unknown_domain_provider_account, "dpa_none"}} =
-               Infrastructure.save_environment("r", "staging", %{host_id: host.id, domain: %{"domain_provider_account_id" => "dpa_none"}})
-
-      assert {:error, :invalid_domain} = Infrastructure.save_environment("r", "staging", %{host_id: host.id, domain: "mayor.com.br"})
-      assert Infrastructure.list_environments("r") == []
-
-      # "@" is Symphony's own secrets' scope: no environment's repository is named in it.
-      assert {:error, {:reserved_repository_id, "@symphony"}} = Infrastructure.save_environment("@symphony", "staging", %{host_id: host.id})
-      assert Infrastructure.list_environments("@symphony") == []
+      revision = SavedEnvironments.save!("cycle", "dev", %{host_id: host.id, services: ["redis"]})
+      assert [%{id: id, name: "dev"}] = Infrastructure.list_environments("cycle")
+      assert Infrastructure.list_environments("shop") == []
+      assert {:ok, %{environment: %{id: ^id}, revision: ^revision, deploys: [], usage: [], memory_mb: 384}} = Infrastructure.environment(id)
+      assert Infrastructure.environment("env_none") == {:error, {:not_found, "env_none"}}
     end
   end
 
@@ -922,8 +869,8 @@ defmodule SymphonyElixir.InfrastructureTest do
     test "secret_names_for_host names the application secrets of the repositories on that host" do
       host = owned_host!()
       other = owned_host!("lab")
-      {:ok, _} = Infrastructure.save_environment("mayor-profile", "staging", %{host_id: host.id})
-      {:ok, _} = Infrastructure.save_environment("blog", "staging", %{host_id: other.id})
+      SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id})
+      SavedEnvironments.save!("blog", "staging", %{host_id: other.id})
 
       for name <- ["mayor-profile/REDIS_URL", "mayor-profile/DATABASE_URL", "blog/DATABASE_URL", "mayor-profile-old/KEY"] do
         {:ok, _} = Infrastructure.put_secret("application_secret", name, "value of " <> name)
@@ -993,7 +940,7 @@ defmodule SymphonyElixir.InfrastructureTest do
           magalu_account!()
           cloudflare_account!()
           host = owned_host!()
-          {:ok, _} = Infrastructure.save_environment("mayor-profile", "staging", %{host_id: host.id})
+          SavedEnvironments.save!("mayor-profile", "staging", %{host_id: host.id})
           {:ok, _} = Infrastructure.put_secret("application_secret", "mayor-profile/DATABASE_URL", "postgres://u:p4ss-91d@db")
           {:ok, _} = Infrastructure.put_secret("opentofu_state", host.id, %{"tunnel_token" => "tun-55e1"})
         end)
