@@ -367,16 +367,17 @@ type HostVMCommand struct {
 	StepID string `json:"step_id,omitempty"`
 }
 
-// Machine is what the host is and how much of it is in use.
+// Machine is what the host is and how much of it is in use; a figure the host could not read is left out, since a zero would
+// say it is idle.
 type Machine struct {
-	VCPU       int     `json:"vcpu"`
-	RAMGB      float64 `json:"ram_gb"`
-	DiskGB     float64 `json:"disk_gb"`
-	CPUPercent float64 `json:"cpu_percent"`
-	RAMUsedMB  float64 `json:"ram_used_mb"`
+	VCPU       int      `json:"vcpu"`
+	RAMGB      float64  `json:"ram_gb,omitempty"`
+	DiskGB     float64  `json:"disk_gb,omitempty"`
+	CPUPercent *float64 `json:"cpu_percent,omitempty"`
+	RAMUsedMB  *float64 `json:"ram_used_mb,omitempty"`
 	// RAMAvailableMB goes with the host's Capacity.
-	RAMAvailableMB float64 `json:"-"`
-	DiskUsedGB     float64 `json:"disk_used_gb"`
+	RAMAvailableMB float64  `json:"-"`
+	DiskUsedGB     *float64 `json:"disk_used_gb,omitempty"`
 	// DiskFreeGB is the free space of the disk a machine keeps its host VM on: what the VM's disk
 	// may grow into.
 	DiskFreeGB float64 `json:"disk_free_gb,omitempty"`

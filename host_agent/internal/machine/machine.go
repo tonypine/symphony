@@ -1,7 +1,7 @@
 // Package machine reads what the host is and how much of it is in use, from /proc, /sys and the root
 // filesystem, for the report. Windows and a Mac have no /proc: Windows answers its CPU times and
-// memory use itself (GetSystemTimes, GlobalMemoryStatusEx); a Mac's memory and how much of it is
-// available come from the kernel, and its CPU use is not read.
+// memory use itself (GetSystemTimes, GlobalMemoryStatusEx), and a Mac's kernel its CPU ticks, its memory and how much
+// of it is available.
 package machine
 
 import (
@@ -16,7 +16,7 @@ import (
 )
 
 // CPUTimes is the cumulative idle and total CPU time, in the platform's ticks: the jiffies of
-// /proc/stat's first line, or Windows' 100 ns units.
+// /proc/stat's first line, a Mac's kernel's, or Windows' 100 ns units.
 type CPUTimes struct {
 	Idle  uint64
 	Total uint64
@@ -35,16 +35,18 @@ type Sampler struct {
 // New samples the host's /proc and its root filesystem.
 func New() *Sampler { return &Sampler{Proc: "/proc", Sys: "/sys", Disk: "/"} }
 
-// Figures are the host's figures now; any it cannot read are zero.
+// Figures are the host's figures now. How much is in use is nil where it was not read, since a zero would say idle; a size
+// not read is zero, which no host has.
 type Figures struct {
-	VCPU       int
-	RAMGB      float64
-	DiskGB     float64
-	CPUPercent float64
-	RAMUsedMB  float64
+	VCPU   int
+	RAMGB  float64
+	DiskGB float64
+	// CPUPercent covers the time since the last Read: nil at the first.
+	CPUPercent *float64
+	RAMUsedMB  *float64
 	// RAMAvailableMB is the memory new work may still have, zero where it can't be read.
 	RAMAvailableMB float64
-	DiskUsedGB     float64
+	DiskUsedGB     *float64
 	DiskFreeGB     float64
 	// VMPlatform is the platform the host runs on (VMPlatformHyperV, VMPlatformOrbStack or
 	// VMPlatformNone).
@@ -60,14 +62,17 @@ func (s *Sampler) Read() Figures {
 	if now, ok := s.readCPUTimes(); ok {
 		s.mu.Lock()
 		if s.last != nil {
-			figures.CPUPercent = CPUPercent(*s.last, now)
+			if percent, ok := CPUPercent(*s.last, now); ok {
+				figures.CPUPercent = &percent
+			}
 		}
 		s.last = &now
 		s.mu.Unlock()
 	}
 	if total, used, ok := disk(s.Disk); ok {
 		figures.DiskGB = round(float64(total) / (1 << 30))
-		figures.DiskUsedGB = round(float64(used) / (1 << 30))
+		inUse := round(float64(used) / (1 << 30))
+		figures.DiskUsedGB = &inUse
 		figures.DiskFreeGB = round(float64(total-used) / (1 << 30))
 	}
 	return figures
@@ -96,7 +101,8 @@ func (s *Sampler) readMemory() (memoryReading, bool) {
 func (f *Figures) setMemory(memory memoryReading) {
 	f.RAMGB = round(float64(memory.total) / (1 << 30))
 	if memory.availableKnown && memory.available <= memory.total {
-		f.RAMUsedMB = round(float64(memory.total-memory.available) / (1 << 20))
+		used := round(float64(memory.total-memory.available) / (1 << 20))
+		f.RAMUsedMB = &used
 		f.RAMAvailableMB = round(float64(memory.available) / (1 << 20))
 	}
 }
@@ -170,13 +176,14 @@ func ParseStat(r io.Reader) (CPUTimes, bool) {
 	return CPUTimes{}, false
 }
 
-// CPUPercent is the share of time not idle between two readings.
-func CPUPercent(before, after CPUTimes) float64 {
-	if after.Total <= before.Total || after.Idle < before.Idle {
-		return 0
+// CPUPercent is the share of time not idle between two readings; false when no time passed between them, or the host
+// counts from zero again.
+func CPUPercent(before, after CPUTimes) (float64, bool) {
+	if after.Total <= before.Total || after.Idle < before.Idle || after.Idle-before.Idle > after.Total-before.Total {
+		return 0, false
 	}
 	busy := float64((after.Total - before.Total) - (after.Idle - before.Idle))
-	return round(100 * busy / float64(after.Total-before.Total))
+	return round(100 * busy / float64(after.Total-before.Total)), true
 }
 
 func round(value float64) float64 { return math.Round(value*10) / 10 }

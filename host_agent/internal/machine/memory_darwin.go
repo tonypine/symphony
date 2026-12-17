@@ -21,6 +21,3 @@ func kernelMemory() (memoryReading, bool) {
 	}
 	return reading, true
 }
-
-// kernelCPUTimes: a Mac's CPU use is not read.
-func kernelCPUTimes() (CPUTimes, bool) { return CPUTimes{}, false }

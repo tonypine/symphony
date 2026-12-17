@@ -77,7 +77,7 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 			"mayor-profile-staging/postgres": "healthy",
 			"mayor-profile-staging/redis":    "healthy",
 		},
-		Machine: Machine{VCPU: 4, RAMGB: 8, DiskGB: 60, CPUPercent: 3.5, RAMUsedMB: 912, DiskUsedGB: 7.2, VMPlatform: "hyperv"},
+		Machine: Machine{VCPU: 4, RAMGB: 8, DiskGB: 60, CPUPercent: figure(3.5), RAMUsedMB: figure(912), DiskUsedGB: figure(7.2), VMPlatform: "hyperv"},
 		Capacity: &Capacity{
 			HostKind: "linux", Platform: "linux-amd64", SlotsTotal: 2, SlotsUsed: 1, Sandboxes: []string{"mayor-profile-SY-1"}, MemoryAvailableMB: &available,
 			Capabilities: map[string]string{"node": "24", "android-emulator": "kvm"},
@@ -127,7 +127,7 @@ func TestAMachineReportEncodesAsTheContractMachineReport(t *testing.T) {
 	report := Report{
 		Status:         StatusLive,
 		Services:       map[string]string{},
-		Machine:        Machine{VCPU: 12, RAMGB: 32, DiskGB: 931, CPUPercent: 8, RAMUsedMB: 20480, DiskUsedGB: 210},
+		Machine:        Machine{VCPU: 12, RAMGB: 32, DiskGB: 931, CPUPercent: figure(8), RAMUsedMB: figure(20480), DiskUsedGB: figure(210)},
 		AgentVersion:   "0.3.0",
 		AgentDigest:    "9c1d000000000000000000000000000000000000000000000000000000000000",
 		AgentArch:      "windows-amd64",
@@ -151,5 +151,18 @@ func TestAMachineReportEncodesAsTheContractMachineReport(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("report = %s", encoded)
+	}
+}
+
+func figure(value float64) *float64 { return &value }
+
+// How much is in use is left out when it was not read: a zero would say the host is idle.
+func TestAFigureNotReadIsLeftOut(t *testing.T) {
+	body, err := json.Marshal(Machine{VCPU: 8})
+	if err != nil || string(body) != `{"vcpu":8}` {
+		t.Fatalf("%s %v", body, err)
+	}
+	if body, _ := json.Marshal(Machine{VCPU: 8, CPUPercent: figure(0)}); string(body) != `{"vcpu":8,"cpu_percent":0}` {
+		t.Fatalf("a host measured idle says so: %s", body)
 	}
 }
