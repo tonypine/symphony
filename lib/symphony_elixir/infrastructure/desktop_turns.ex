@@ -28,13 +28,14 @@ defmodule SymphonyElixir.Infrastructure.DesktopTurns do
   defp turn(%{} = said) do
     kind = field(said, :kind)
 
-    texts =
-      for name <- [:sandbox, :runner_id, :since], text = field(said, name), is_binary(text) and text != "", into: %{}, do: {Atom.to_string(name), text}
+    texts = for name <- [:sandbox, :runner_id, :since], text = text(said, name), into: %{}, do: {Atom.to_string(name), text}
 
     if is_map_key(@kinds, kind), do: Map.put(texts, "kind", kind)
   end
 
   defp turn(_none), do: nil
+
+  defp text(said, name), do: with(text when is_binary(text) and text != "" <- field(said, name), do: text, else: (_none -> nil))
 
   defp field(said, name), do: Map.get(said, name, Map.get(said, Atom.to_string(name)))
 
