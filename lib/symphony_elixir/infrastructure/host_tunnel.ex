@@ -111,7 +111,7 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   """
   @spec switch_to(Cloudflare.input(), map(), map(), at()) :: {:ok, %{id: String.t(), created: boolean()}} | Cloudflare.failure()
   def switch_to(input, %{address: address} = deploy, environment, at) do
-    case put_rules(input, deploy, at) do
+    case kept(put_rules(input, deploy, at)) do
       {kind, _sentence} = failure when kind in [:refused, :unanswered] -> failure
       _there -> claim(input, address, environment, at)
     end
@@ -123,7 +123,33 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   deploy waits for it: refused when the site by hand it goes back to can't be reached there.
   """
   @spec keep_rules(Cloudflare.input(), at(), leave: [String.t()], rest: %{String.t() => rest()}, back: String.t()) :: kept()
-  def keep_rules(input, at, options \\ []), do: read_again(fn -> put_rules(input, nil, at, options) end)
+  def keep_rules(input, at, options \\ []), do: input |> try_rules(at, options) |> kept()
+
+  defp try_rules(input, at, options), do: read_again(fn -> put_rules(input, nil, at, options) end)
+
+  @doc """
+  Puts the address of `deploy`, which failed, back as it was before it. `{:ok, moved?}` when it reads so, `moved?`
+  whether it had to be put there; else why not, and `elsewhere?`: whether it was read, and is not as it was.
+  """
+  @spec put_back(Cloudflare.input(), map(), map(), at()) :: {:ok, boolean()} | {:not_back, Cloudflare.failure(), boolean()}
+  def put_back(input, %{address: %{"hostname" => hostname}} = deploy, environment, at) do
+    # The record first: its tunnel of before still knows the address.
+    with {:ok, record_moved?} <- input |> try_record_back(deploy, environment, at) |> back(hostname),
+         {:ok, rules_moved?} <- input |> try_rules(at, back: hostname) |> back(hostname),
+         do: {:ok, record_moved? or rules_moved?}
+  end
+
+  defp back(:ok, _hostname), do: {:ok, false}
+  defp back({:changed, changes}, hostname), do: {:ok, of?(changes, hostname)}
+  defp back({:undone, sentence, changes}, hostname), do: {:not_back, {:refused, sentence}, of?(changes, hostname)}
+  defp back({:unwritten, failure, changes}, hostname), do: {:not_back, failure, of?(changes, hostname)}
+  defp back(unread, _hostname), do: {:not_back, unread, false}
+
+  defp of?(changes, hostname), do: Enum.any?(changes, &(&1.hostname == hostname))
+
+  # What was found otherwise, and could not be put right, is why it could not to those who ask no more.
+  defp kept({:unwritten, failure, _changes}), do: failure
+  defp kept(kept), do: kept
 
   defp put_rules(input, switching, %{host: %{tunnel: %{"account_id" => account_id, "id" => tunnel_id}} = host} = at, options \\ []) do
     with {:ok, configuration} <- Cloudflare.configuration(input, account_id, tunnel_id),
@@ -133,16 +159,18 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
          nil <- stranded(served[options[:back]], nameless, found),
          rest = for({hostname, rest} <- Keyword.get(options, :rest, %{}), rules_rest?(rest, host, found, hostname, served[hostname]), do: hostname),
          wanted = rules(found, served, gone(host, found), nameless ++ rest ++ Keyword.get(options, :leave, [])),
-         [_one | _more] = changes <- rule_changes(host, found, wanted),
-         configuration = Map.put(configuration, "ingress", wanted),
-         put = fn -> Cloudflare.put_configuration(input, account_id, tunnel_id, configuration) end,
-         :ok <- write_marking_unanswered(at, put) do
-      {:changed, changes}
+         [_one | _more] = changes <- rule_changes(host, found, wanted) do
+      configuration = Map.put(configuration, "ingress", wanted)
+      put = fn -> Cloudflare.put_configuration(input, account_id, tunnel_id, configuration) end
+      at |> write_marking_unanswered(put) |> written(changes)
     else
       [] -> :ok
       failure -> failure
     end
   end
+
+  defp written({kind, _sentence} = failure, changes) when kind in [:refused, :unanswered], do: {:unwritten, failure, changes}
+  defp written(_done, changes), do: {:changed, changes}
 
   defp rules_rest?(rest, host, found, hostname, deploy),
     do: rests?(rest, symphonys?(host, found, hostname, deploy && deploy.plan["public"]["upstream"]), reaches_nobody?(found, hostname))
@@ -260,8 +288,11 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
     reached? = service(found, hostname) == plan["public"]["upstream"]
     here? = address["target"] == target(Store.read(fn -> Store.get(Host, deploy.host_id) end))
 
-    if hostname in nameless and here? and not reached?,
-      do: {:refused, "#{plan["public"]["service"]} of #{plan["adopted"]["project"]} has no name on Symphony's network, where the address would look for it."}
+    if hostname in nameless and here? and not reached? do
+      why = "#{plan["public"]["service"]} of #{plan["adopted"]["project"]} has no name on Symphony's network, where the address would look for it."
+      was = rules_were(hostname, found_service(found, hostname), plan["public"]["upstream"])
+      {:unwritten, {:refused, why}, [%{hostname: hostname, was: was, symphonys?: false}]}
+    end
   end
 
   defp stranded(nil, _nameless, _found), do: nil
@@ -306,8 +337,10 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   no id, and a record that points neither where this deploy nor one it took over from sent it is not theirs.
   """
   @spec put_record_back(Cloudflare.input(), map(), map(), at()) :: kept()
-  def put_record_back(input, %{address: %{"before" => before} = address} = deploy, environment, at) do
-    change_record(input, address, environment, fn record ->
+  def put_record_back(input, deploy, environment, at), do: input |> try_record_back(deploy, environment, at) |> kept()
+
+  defp try_record_back(input, %{address: %{"before" => before} = address} = deploy, environment, at) do
+    try_record(input, address, environment, fn record ->
       sent? = record["content"] in address["targets"] and record["content"] != before["content"]
       if sent? and not taken?(deploy), do: restore(input, address, record, before, at)
     end)
@@ -329,7 +362,9 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   end
 
   # `change` is given the record, nil for none, and answers nil when it is right.
-  defp change_record(input, address, environment, change) do
+  defp change_record(input, address, environment, change), do: input |> try_record(address, environment, change) |> kept()
+
+  defp try_record(input, address, environment, change) do
     read_again(fn ->
       with {:ok, record} <- find_environment_record(input, address, environment),
            do: changed(change.(record), address, record)
@@ -337,11 +372,9 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   end
 
   defp changed(nil, _address, _record), do: :ok
-  defp changed({kind, _sentence} = failure, _address, _record) when kind in [:refused, :unanswered], do: failure
 
-  defp changed(_done, %{"hostname" => hostname} = address, record) do
-    {:changed, [%{hostname: hostname, was: record_was(hostname, record), symphonys?: sent?(address, record)}]}
-  end
+  defp changed(answer, %{"hostname" => hostname} = address, record),
+    do: written(answer, [%{hostname: hostname, was: record_was(hostname, record), symphonys?: sent?(address, record)}])
 
   defp record_was(hostname, nil), do: "the DNS record of #{hostname} was gone"
   defp record_was(hostname, record), do: "the DNS record of #{hostname} pointed at #{record["content"]}"
@@ -354,7 +387,8 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
       case keep.() do
         :ok -> {:changed, changes}
         {:changed, again} -> {:undone, "Cloudflare took what Symphony set for the address, and has something else.", again}
-        failure -> failure
+        {:unwritten, _failure, _again} = unwritten -> unwritten
+        failure -> {:unwritten, failure, changes}
       end
     end
   end

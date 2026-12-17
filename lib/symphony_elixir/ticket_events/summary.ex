@@ -471,7 +471,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.deploy_finished", %{state: "live"} = payload, _event), do: {"Deploy live", [environment_at_commit(payload)]}
   defp summary("infrastructure.deploy_finished", payload, _event), do: {"Deploy failed", [environment_at_commit(payload), text(payload, :cause)]}
   defp summary("infrastructure.deploy_trouble", payload, _event), do: {"Deploy needs a look", ["#{text(payload, :repository_id)} #{text(payload, :name)}", text(payload, :cause)]}
-  defp summary("infrastructure.deploy_trouble_over", payload, _event), do: {"Deploy put right", ["#{text(payload, :repository_id)} #{text(payload, :name)}"]}
+  defp summary("infrastructure.deploy_trouble_over", payload, _event), do: {trouble_over_title(text(payload, :outcome)), ["#{text(payload, :repository_id)} #{text(payload, :name)}"]}
   defp summary("infrastructure.environment_adopted", payload, _event), do: {"Site taken over", ["#{text(payload, :repository_id)} #{text(payload, :name)}", text(payload, :project)]}
   defp summary("infrastructure.host_manifest_rendered", payload, _event), do: {"Host manifest rendered", [plural(length(list(field(payload, :environment_revision_ids))), "environment")]}
   defp summary("infrastructure.host_reported", payload, _event), do: {"Host reported", [text(payload, :status)]}
@@ -1013,6 +1013,10 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp map_or_empty(_value), do: %{}
 
   defp environment_at_commit(payload), do: "#{text(payload, :repository_id)} #{text(payload, :name)} at #{String.slice(text(payload, :commit) || "", 0, 7)}"
+
+  defp trouble_over_title("address_put_back"), do: "Address put back"
+  defp trouble_over_title("put_right"), do: "Deploy put right"
+  defp trouble_over_title(_changed), do: "Environment status changed"
 
   defp host_vm_step_title("recreate", "director"), do: "Host recreate asked by you"
   defp host_vm_step_title("recreate", _by), do: "Host recreate asked by Symphony"

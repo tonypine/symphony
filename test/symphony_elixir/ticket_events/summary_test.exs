@@ -163,7 +163,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"infrastructure.deploy_trouble",
      %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", deploy_state: "live", cause: "Cloudflare answered 500."}, [],
      %{title: "Deploy needs a look", detail: "mayor-profile production · Cloudflare answered 500."}},
-    {"infrastructure.deploy_trouble_over", %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1"}, [],
+    {"infrastructure.deploy_trouble_over", %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", outcome: "put_right"}, [],
      %{title: "Deploy put right", detail: "mayor-profile production"}},
     {"infrastructure.environment_adopted", %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", project: "by-hand"}, [],
      %{title: "Site taken over", detail: "mayor-profile production · by-hand"}},
@@ -267,6 +267,12 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
   test "a setup step with no name still reads as one" do
     assert %{title: "Setup step", detail: "done"} = render("run.setup_step", %{run_id: "run-4", state: "done", started_at: "t1"})
+  end
+
+  test "what ended of a deploy's trouble says which, and nothing more than that when it does not know" do
+    ended = &render("infrastructure.deploy_trouble_over", Map.merge(%{repository_id: "mayor-profile", name: "production"}, &1))
+    assert %{title: "Address put back", detail: "mayor-profile production"} = ended.(%{outcome: "address_put_back"})
+    for payload <- [%{outcome: "changed"}, %{}], do: assert(%{title: "Environment status changed"} = ended.(payload))
   end
 
   test "a fixture per catalog type renders the documented wording" do
