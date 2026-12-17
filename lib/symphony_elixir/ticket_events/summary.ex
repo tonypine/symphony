@@ -784,6 +784,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp person_action("restart", _to), do: "The Director restarted the ticket"
   defp person_action("restart_host", _to), do: "The Director asked to restart the host"
   defp person_action("recreate_host", _to), do: "The Director asked to recreate the host"
+  defp person_action("attach_host_vm", _to), do: "The Director gave the machine its earlier host VM"
   defp person_action("change_host_vm_settings", _to), do: "The Director changed the host VM's settings"
   defp person_action("add_blocker", blocker), do: "The Director added " <> (blocker || "a ticket") <> " as a blocker"
   defp person_action("add_dependency", on), do: "The Director made the ticket depend on " <> (on || "a ticket")

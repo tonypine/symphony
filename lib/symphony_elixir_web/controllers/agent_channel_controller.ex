@@ -154,7 +154,8 @@ defmodule SymphonyElixirWeb.AgentChannelController do
           host_id: host.id,
           reported_at: host.last_reported_at,
           host_vm: Infrastructure.host_vm_summary(host.id),
-          vm_settings: Infrastructure.host_vm_settings(host.id)
+          vm_settings: Infrastructure.host_vm_settings(host.id),
+          installer_sha256: installer_sha256(host)
         })
 
       {:ok, host} ->
@@ -168,6 +169,16 @@ defmodule SymphonyElixirWeb.AgentChannelController do
     end
   end
 
+  # The installer a Windows machine keeps to uninstall with; another machine has none.
+  defp installer_sha256(%{agent_arch: "windows-amd64"}) do
+    case AgentBinary.installer_sha256() do
+      {:ok, digest} -> digest
+      {:error, _not_built} -> nil
+    end
+  end
+
+  defp installer_sha256(_host), do: nil
+
   @spec host_vm_enrolment(Conn.t(), map()) :: Conn.t()
   def host_vm_enrolment(conn, params) do
     opts = if is_binary(params["agent_url"]), do: [agent_url: params["agent_url"]], else: []
@@ -175,7 +186,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
     opts = [making: params["making"], step_id: params["step_id"]] ++ opts
 
     case Infrastructure.enrol_host_vm(conn.assigns.host.id, opts) do
-      {:ok, %{host: host, user_data: user_data}} -> json(conn, %{host_id: host.id, user_data: user_data})
+      {:ok, %{host: host, user_data: user_data}} -> json(conn, %{host_id: host.id, user_data: user_data, allowed: true})
       {:error, {:keep_host_vm, _sentence} = reason} -> refuse(conn, 409, reason)
       {:error, reason} -> refuse(conn, 422, reason)
     end

@@ -37,6 +37,26 @@ defmodule SymphonyElixir.Infrastructure.OperatorKeyTest do
     assert File.ls!(directory) == ["id_ed25519"]
   end
 
+  # The other provisioning put its key there while this one made its own: the program does both here, so the order
+  # is not left to chance.
+  test "a key another provisioning put there meanwhile is the key", %{tmp_dir: root} do
+    directory = Path.join(root, "keys")
+    program = Path.join(root, "ssh-keygen")
+    key = OperatorKey.private_key_file(directory)
+
+    File.write!(program, """
+    #!/bin/sh
+    /usr/bin/ssh-keygen "$@" || exit 1
+    [ "$1" = -q ] && /usr/bin/ssh-keygen -q -t ed25519 -N "" -C symphony-operator -f '#{key}'
+    exit 0
+    """)
+
+    File.chmod!(program, 0o755)
+    assert {:ok, public_key} = OperatorKey.ensure_public_key(directory, ssh_keygen: program)
+    assert String.trim(File.read!(key <> ".pub")) == public_key
+    assert Enum.sort(File.ls!(directory)) == ["id_ed25519", "id_ed25519.pub"]
+  end
+
   test "a key that can't be made or read says which command failed and what it said", %{tmp_dir: root} do
     assert {:error, {:operator_key_failed, why} = reason} = OperatorKey.ensure_public_key(Path.join(root, "a"), ssh_keygen: "/no/ssh-keygen")
     assert why =~ ~r{\A/no/ssh-keygen exited with status 12[67]: .*/no/ssh-keygen}

@@ -20,6 +20,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/hosts/enrol                  {token, name?, ingress_mode?, agent_version?, kind?} -> {"host": host, "agent_credential"}
       POST /api/v1/control/infrastructure/hosts/:id/restart            {} -> {"host": host}: the Director restarts a host VM through its machine
       POST /api/v1/control/infrastructure/hosts/:id/recreate           {"confirmed": digest, optional} -> {"host": host}: the Director recreates it, or (a machine's id) the VM another pairing left on it; 409 `recreate_erases`, what it erases, unless confirmed with the digest the hosts read gives (`recreate`: holds, title, message, digest, cause)
+      POST /api/v1/control/infrastructure/hosts/:id/attach_vm          {} -> {"host": host}: the Director says the VM machine `id` holds, which its earlier pairing made, is its own: its host is the machine's from then on; 422 `no_vm_to_attach`
       GET  /api/v1/control/infrastructure/hosts/ssh_sessions           -> {"sessions": [{session_id, host_id, person, command, started_at, end_recorded, ended_at, exit_status}]}, the latest first; end_recorded false is a session with no recorded end (open, or its launcher was killed); a command may say more than a read without a token should
       POST /api/v1/control/infrastructure/hosts/ssh_sessions           {host, command?, person, time_limit_seconds?} -> {"session_id", "host_id", "name", "address", "user", "host_key", "key_file"}: a person's SSH session on a Mac's host VM, recorded as started; key_file is the private key's path, never the key
       POST /api/v1/control/infrastructure/hosts/ssh_sessions/:id/end   {exit_status} -> {"ok"}: recorded as ended; a Linux host's command still going is stopped (its streams: HostCommandController)
@@ -217,6 +218,14 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   defp recover_host(conn, id, step, confirmed) do
     with {:ok, host} <- DirectorMoves.recover_host(id, step, confirmed: confirmed) do
+      {:ok, %{host: Payload.host(host)}}
+    end
+    |> answer(conn)
+  end
+
+  @spec attach_host_vm(Conn.t(), map()) :: Conn.t()
+  def attach_host_vm(conn, %{"id" => id}) do
+    with {:ok, host} <- DirectorMoves.attach_host_vm(id) do
       {:ok, %{host: Payload.host(host)}}
     end
     |> answer(conn)

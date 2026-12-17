@@ -356,6 +356,13 @@ defmodule SymphonyElixir.Infrastructure do
   def recover_host_vm(host_id, step, by, events \\ [], confirmed \\ nil) when is_binary(host_id),
     do: HostVm.recover(host_id, step, by, now(), events, confirmed)
 
+  @doc """
+  Gives machine `machine_id` the host of the VM its earlier pairing made, as a person says it is
+  (`SymphonyElixir.Infrastructure.HostVm.attach/3`), with `events` in the same transaction.
+  """
+  @spec attach_host_vm(String.t(), [Event.t()]) :: {:ok, record()} | error()
+  def attach_host_vm(machine_id, events \\ []) when is_binary(machine_id), do: HostVm.attach(machine_id, now(), events)
+
   @doc "What a recreate of `host` erases, as a person confirms it; nil for a host nothing recreates (`HostVm.erasure/1`)."
   @spec recreate_erasure(record()) :: HostContents.erasure() | nil
   def recreate_erasure(host) when is_map(host), do: HostVm.erasure(host)
@@ -872,6 +879,10 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:operator_key_failed, why}) when is_binary(why), do: "Symphony has no usable SSH key for its host VMs: #{why}"
   def refusal_message({:recreate_erases, %{title: _title} = erasure}), do: HostContents.text(erasure)
   def refusal_message({:keep_host_vm, sentence}) when is_binary(sentence), do: sentence
+
+  def refusal_message(:no_vm_to_attach),
+    do: "Symphony has no host to give this machine: it holds no VM of one Symphony knows, its earlier machine still reports, or it has a host VM of its own."
+
   def refusal_message(:switch_running), do: "Symphony is still switching its address: wait for it to finish."
   def refusal_message({:account_in_use, [user]}), do: "#{user} still uses this account."
   def refusal_message({:account_in_use, [_ | _] = users}), do: "#{Enum.join(users, ", ")} still use this account."
@@ -1718,6 +1729,7 @@ defmodule SymphonyElixir.Infrastructure do
          agent_arch: if(attr(report, :agent_arch) in AgentBinary.arches(), do: attr(report, :agent_arch)),
          agent_started_at: text_or_nil(attr(report, :agent_started_at)),
          host_vm: HostVm.read_report(attr(report, :host_vm)),
+         hardware_id: text_or_nil(attr(report, :hardware_id)),
          operator_access: OperatorSession.read_report(attr(report, :operator_access)),
          contents: HostContents.read_report(attr(report, :contents), now),
          host_commands: if(attr(report, :host_commands) == true, do: true),
@@ -1746,7 +1758,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_capacity(report.capacity)
           |> put_present("host_vm", report.host_vm)
           |> put_present("operator_access", OperatorSession.accept_report(host, report.operator_access, report.agent_started_at))
-          |> put_present("contents", report.contents)
+          |> put_present("contents", HostContents.keep((Map.get(host, :last_report) || %{})["contents"], report.contents))
           |> put_present("host_commands", report.host_commands)
           |> put_present("runs", report.runs)
           |> put_present("unclosed_passes", report.unclosed_passes)
@@ -1756,7 +1768,8 @@ defmodule SymphonyElixir.Infrastructure do
         reported_at = DateTime.to_iso8601(now)
         {recovered, recovery_events} = HostVm.end_recovery(host, report.agent_started_at, now)
         build = %{agent_version: agent_version, agent_digest: report.agent_digest, agent_arch: report.agent_arch}
-        heartbeat = Map.merge(%{last_reported_at: reported_at, last_report: last_report, silent_at: nil}, build) |> Map.merge(recovered)
+        heartbeat = Map.merge(%{last_reported_at: reported_at, last_report: last_report, silent_at: nil}, build) |> Map.merge(recovered) |> Map.merge(HostVm.heard(host, now))
+        heartbeat = put_present(heartbeat, :hardware_id, report.hardware_id)
         vm_events = host_vm_state_events(host, report.host_vm, now) ++ desktop_events(host, last_report, now)
         host_silent_at = Map.get(host, :silent_at)
         {:ok, host} = Store.update(Host, host_id, heartbeat, now)

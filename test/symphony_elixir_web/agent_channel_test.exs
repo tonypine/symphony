@@ -399,7 +399,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       report = %{status: "live", services: %{}, machine: %{vcpu: 12}, host_vm: %{state: "Off"}}
       assert %{"host_id" => ^machine_id, "host_vm" => nil} = post_json("/agent/report", report, credential) |> json_response(200)
 
-      assert %{"host_id" => host_id, "user_data" => "#cloud-config\n" <> _rest} =
+      assert %{"host_id" => host_id, "user_data" => "#cloud-config\n" <> _rest, "allowed" => true} =
                post_json("/agent/host_vm/enrolment", %{agent_url: "http://192.168.1.20:4000/agent"}, credential) |> json_response(200)
 
       assert %{"host_vm" => %{"host_id" => ^host_id, "name" => "symphony-host", "status" => nil}} = post_json("/agent/report", report, credential) |> json_response(200)
@@ -407,6 +407,19 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       hosts = build_conn() |> get("/api/v1/infrastructure/hosts") |> json_response(200)
       assert %{"kind" => "machine", "status" => nil} = Enum.find(hosts["hosts"], &(&1["id"] == machine_id))
       assert %{"machine_id" => ^machine_id, "kind" => "host", "recovery" => nil} = Enum.find(hosts["hosts"], &(&1["id"] == host_id))
+    end
+
+    @tag :tmp_dir
+    test "a Windows machine reads which installer it keeps to uninstall with", %{credential: credential, tmp_dir: tmp_dir} do
+      previous = Application.get_env(:symphony_elixir, :host_agent)
+      on_exit(fn -> Application.put_env(:symphony_elixir, :host_agent, previous) end)
+      Application.put_env(:symphony_elixir, :host_agent, Keyword.put(previous || [], :binary_dir, tmp_dir))
+      digest = fn arch -> post_json("/agent/report", %{status: "live", services: %{}, machine: %{}, agent_arch: arch}, credential) |> json_response(200) |> Map.fetch!("installer_sha256") end
+
+      assert digest.("windows-amd64") == nil
+      File.write!(Path.join(tmp_dir, "symphony-agent-installer-windows-amd64.exe"), "MZ")
+      assert digest.("windows-amd64") == Base.encode16(:crypto.hash(:sha256, "MZ"), case: :lower)
+      assert digest.("darwin-arm64") == nil
     end
 
     test "a Mac's machine asks for the script that provisions its macOS host VM", %{credential: credential} do

@@ -234,6 +234,8 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert %{"error" => %{"code" => "no_machine"}} = "/hosts/#{machine["id"]}/restart" |> control(%{}) |> json_response(422)
       assert %{"error" => %{"code" => "unknown_host"}} = "/hosts/hst_none/recreate" |> control(%{}) |> json_response(422)
 
+      assert %{"error" => %{"code" => "no_vm_to_attach"}} = "/hosts/#{machine["id"]}/attach_vm" |> control(%{}) |> json_response(422)
+
       # Each is a Director move, recorded as the moves on tickets are.
       actions = for %{type: "person.action", payload: payload} <- Infrastructure.events(), do: payload.action
       assert actions == ["restart_host", "recreate_host"]

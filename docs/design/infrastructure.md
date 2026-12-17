@@ -282,7 +282,8 @@ and NAT, started with Windows. A second switch of the same name is removed, the 
 has the network, the image and the enrolment ready before it removes the old VM, trying for two minutes beyond the image's download; if it can't, the old
 VM stays and the recreate says why. The VM's agent enrols the VM's own host row (`machine_id` set), which takes
 runs; the machine takes none. The machine reports the VM's state; Symphony decides recovery from those reports:
-a host VM silent past 180 s while its machine reports is restarted (`vm.restart`), still silent 300 s later
+a host VM silent past 180 s while its machine reports, counted from when Symphony could hear the machine, is restarted
+(`vm.restart`: a guest that answers shuts down by itself first), still silent 300 s later
 recreated once (`vm.recreate`, its sandboxes recorded lost), then left until it reports. One with more than runs on
 it, an environment or any container or volume its agent reports, or of which Symphony can't tell, is never recreated by
 Symphony: it reads `Silent after restart`, and a person's Recreate must confirm what it erases. The agent asks for

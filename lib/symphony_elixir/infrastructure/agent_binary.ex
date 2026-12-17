@@ -26,24 +26,33 @@ defmodule SymphonyElixir.Infrastructure.AgentBinary do
   inode changes (a new build put in place), since the installer asks at every read.
   """
   @spec sha256(String.t()) :: {:ok, String.t()} | {:error, :unknown_arch | :not_built}
-  def sha256(arch) do
-    with {:ok, path} <- path(arch),
+  def sha256(arch), do: arch |> path() |> digest()
+
+  @doc "The SHA-256 of the Windows installer's program, without the address served after it, kept as `sha256/1` keeps one."
+  @spec installer_sha256() :: {:ok, String.t()} | {:error, :unknown_arch | :not_built}
+  def installer_sha256, do: digest(installer_path())
+
+  defp digest(found) do
+    with {:ok, path} <- found,
          {:ok, %File.Stat{size: size, mtime: mtime, inode: inode}} <- File.stat(path, time: :posix) do
-      key = {__MODULE__, :sha256, path}
-      version = {size, mtime, inode}
-
-      case :persistent_term.get(key, nil) do
-        {^version, digest} ->
-          {:ok, digest}
-
-        _other ->
-          digest = hash(path)
-          :persistent_term.put(key, {version, digest})
-          {:ok, digest}
-      end
+      {:ok, kept_digest(path, {size, mtime, inode})}
     else
       # A file gone since it was found (a build being replaced) is not built.
       {:error, reason} -> {:error, if(reason == :unknown_arch, do: :unknown_arch, else: :not_built)}
+    end
+  end
+
+  defp kept_digest(path, version) do
+    key = {__MODULE__, :sha256, path}
+
+    case :persistent_term.get(key, nil) do
+      {^version, digest} ->
+        digest
+
+      _other ->
+        digest = hash(path)
+        :persistent_term.put(key, {version, digest})
+        digest
     end
   end
 

@@ -248,6 +248,21 @@ defmodule SymphonyElixir.DirectorMoves do
   end
 
   @doc """
+  The Director's word that the VM machine `machine_id` holds, which an earlier pairing made, is its own
+  (`SymphonyElixir.Infrastructure.attach_host_vm/2`): recorded as `recover_host/3` is. `opts`: `:audit_log`.
+  """
+  @spec attach_host_vm(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def attach_host_vm(machine_id, opts \\ []) when is_binary(machine_id) do
+    {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
+    {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", %{action: "attach_host_vm", host_id: machine_id}, actor: @director)
+
+    with {:ok, host} <- Infrastructure.attach_host_vm(machine_id, [action]) do
+      record_host_audit("attach_host_vm", host, opts)
+      {:ok, host}
+    end
+  end
+
+  @doc """
   Changes the settings of a machine's host VM (`host_id`: the machine or its host VM) to `settings`
   (`cpu_cores`, `memory_gb`, `disk_gb`), as `by` asks: `mac_app` (Settings › Infrastructure) or
   `machine_page` (the agent's page on the machine). Both go through here: the change and its

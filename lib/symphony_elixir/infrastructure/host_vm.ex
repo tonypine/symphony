@@ -10,7 +10,9 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   carries it out from its command stream (`vm.restart`, `vm.recreate`):
 
   - the VM's agent silent beyond the staleness window (`SymphonyElixir.RemoteRuns.Placement`'s)
-    while the machine reports → restart, once per silence;
+    while the machine reports → restart, once per silence. Silence counts only while Symphony could hear
+    it: from when the machine's reports came without a gap (`heard/2`), so one back from an update or from
+    its Mac's sleep waits a whole window before it decides;
   - still silent a boot window after that restart → recreate, once, and only when nothing but runs
     lives on the VM (`SymphonyElixir.Infrastructure.HostContents`);
   - something else lives there, or it is not known what does → the VM is kept, once on its ledger
@@ -30,14 +32,15 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   (`making`) and, for a recreate, the step's id (`recovery["id"]`, which `vm.recreate` carries). The yes
   needs that step to be the host's current one, and the VM to hold nothing or exactly what a person
   confirmed (`recovery["confirmed"]`, the digest of what was shown). So a step replaced by a newer one, or
-  ended by a report of the VM's agent, erases nothing, however far its command had come; a recreate
+  ended by a report of the VM's agent, erases nothing, however far its command had come; a step
   Symphony decided ends at any report of the VM's agent. The yes is on the ledger
   (`infrastructure.host_vm_erase_allowed`) with the runs whose sandboxes go, each ended with a
   `run.finished` of outcome `lost` (`SymphonyElixir.RemoteRuns.Report.lost/2`) so its ticket goes on.
 
   A machine paired again finds the VM its earlier pairing made, and reports whose it is (its `host_vm`
-  state `Foreign`, with the owner its notes name). When Symphony knows that host and its old machine is
-  gone, the host is the new machine's, nothing lost (`infrastructure.host_vm_attached`); else the VM is
+  state `Foreign`, with the owner its notes name). When Symphony knows that host, its old machine is
+  gone and both are the same hardware (`hardware_id`, as their agents report it), or a person says so
+  (`attach/3`), the host is the new machine's, nothing lost (`infrastructure.host_vm_attached`); else the VM is
   kept, and a person may erase and replace it (`recover/6` with the machine's id).
 
   The VM's settings (`SymphonyElixir.Infrastructure.HostVmSettings`: cores, memory, disk) are the
@@ -79,6 +82,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   @host_vm_name "symphony-host"
   # How long a restarted VM has to boot and report before it is recreated.
   @boot_seconds 300
+  # A machine's agent reports every 30 seconds: past this, reports were missed.
+  @heard_gap_seconds 90
   # How long a VM that never reported has for its first boot: cloud-init installs Docker and the agent.
   @first_boot_seconds 900
   # How long a machine has to say how a vm.reconfigure went (stop, set, grow the disk, start) before
@@ -108,7 +113,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   with `opts`' `making`:
 
   - `create`: the machine has no such VM and no disk of one: always yes;
-  - `replace`: it has one whose making never ended: yes when nothing lives on it;
+  - `replace`: it has one whose making never ended: yes when nothing lives on it, or when it is what is left
+    of the VM a step that was allowed (`allowed_at`) began to erase;
   - `recreate`, with the `step_id` its command carried: yes when that is the host's current step, and the
     VM holds nothing or what the person confirmed;
   - nil, an agent from before the question: yes when either of the last two would be.
@@ -127,7 +133,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     with {:ok, {host, lost_run_ids}, _events} <- Store.write(fn -> allow_making(machine_id, making, step_id, DateTime.utc_now()) end),
          :ok = Enum.each(lost_run_ids, &end_lost_run(&1, host)),
          {:ok, %{user_data: user_data, secret_id: token_id}} <- Infrastructure.mint_enrolment_token(host.id, opts),
-         {:ok, host, _events} <- Store.write(fn -> record_making(host.id, making, token_id) end),
+         made = %{"token_id" => token_id, "step_id" => step_id},
+         {:ok, host, _events} <- Store.write(fn -> record_making(host.id, making, made, DateTime.utc_now()) end),
          {:ok, host} <- await_operator_access(host, Keyword.get(opts, :platform), token_id) do
       {:ok, %{host: host, user_data: user_data}}
     end
@@ -145,9 +152,10 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   # Why the machine's VM is kept; nil when it may be erased, or there is none.
   defp kept_for(_host, "create", _step_id, _now), do: nil
 
-  defp kept_for(%{recovery: %{"step" => "recreate", "id" => step_id} = recovery} = host, making, asked, _now)
+  # What a person confirmed is judged as of then. Symphony's own step has no one who saw it: as of now.
+  defp kept_for(%{recovery: %{"step" => "recreate", "id" => step_id} = recovery} = host, making, asked, now)
        when making == nil or (making == "recreate" and asked == step_id) do
-    erasure = erasure_at(host, parse(recovery["at"]))
+    erasure = erasure_at(host, if(recovery["by"] == "symphony", do: now, else: parse(recovery["at"])), now)
 
     if erasure.holds != "nothing" and erasure.digest != recovery["confirmed"],
       do: "The host VM is kept: what is on it is not what the recreate was asked for. " <> HostContents.text(erasure)
@@ -156,9 +164,18 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp kept_for(_host, "recreate", _step_id, _now), do: "The host VM is kept: Symphony no longer asks for this recreate."
 
   defp kept_for(host, _replace_or_not_said, _step_id, now) do
-    erasure = erasure_at(host, now)
-    if erasure.holds != "nothing", do: "The host VM is kept. " <> HostContents.text(erasure)
+    erasure = erasure_at(host, now, now)
+    if erasure.holds != "nothing" and not half_erased?(host, erasure), do: "The host VM is kept. " <> HostContents.text(erasure)
   end
+
+  # The host's step was allowed to erase the VM and has not ended: what is there is what it left, unless the VM
+  # has reported since with anything else than was confirmed.
+  defp half_erased?(%{recovery: %{"step" => "recreate", "allowed_at" => allowed_at} = recovery} = host, erasure) do
+    reported_at = Map.get(host, :last_reported_at)
+    reported_at == nil or compare(reported_at, allowed_at) == :lt or erasure.digest == recovery["confirmed"]
+  end
+
+  defp half_erased?(_host, _erasure), do: false
 
   defp allowed(host, "create", added, _now), do: {:ok, {host, []}, added}
 
@@ -172,16 +189,19 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   # A recreate's old VM is there until the machine says the recreate was carried out (`record_made/3`); for
   # any other making nothing that could hold something is left now.
-  defp record_making(host_id, making, token_id) do
+  defp record_making(host_id, making, made, now) do
     host = Store.get(Host, host_id)
-    made = %{"token_id" => token_id}
-    changes = if making in ["create", "replace"], do: made_now(host, made), else: %{vm_making: made}
-    {:ok, host} = Store.update(Host, host_id, changes, DateTime.utc_now())
+    changes = if making in ["create", "replace"], do: made_now(host, made, now), else: %{vm_making: made}
+    {:ok, host} = Store.update(Host, host_id, changes, now)
     {:ok, host, []}
   end
 
   # What the VM that is gone held is not what the new one does.
-  defp made_now(host, made), do: %{vm_making: nil, vm_made: made, last_report: without_contents(Map.get(host, :last_report))}
+  defp made_now(host, %{"token_id" => token_id}, now) do
+    made = %{"token_id" => token_id, "at" => DateTime.to_iso8601(now)}
+    %{vm_making: nil, vm_made: made, last_report: without_contents(Map.get(host, :last_report))}
+  end
+
   defp without_contents(last_report), do: last_report && Map.delete(last_report, "contents")
 
   defp find_or_add_child(machine_id, now) do
@@ -237,15 +257,38 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     cond do
       not reporting?(machine, now) or foreign(machine, host) != nil -> :none
       applying_settings?(machine) -> :none
-      not silent?(host, now) -> :none
-      true -> next_step(Map.get(host, :recovery), now)
+      not silent?(host, machine, now) -> :none
+      true -> next_step(Map.get(host, :recovery), machine, now)
     end
   end
 
-  defp next_step(nil, _now), do: :restart
-  defp next_step(%{"kept" => _why}, _now), do: :none
-  defp next_step(%{"step" => "restart", "at" => at}, now), do: if(seconds_since(at, now) >= @boot_seconds, do: :recreate, else: :none)
-  defp next_step(_recreate, _now), do: :none
+  defp next_step(nil, _machine, _now), do: :restart
+  defp next_step(%{"kept" => _why}, _machine, _now), do: :none
+
+  defp next_step(%{"step" => "restart", "at" => at}, machine, now),
+    do: if(seconds_since(heard_from(at, machine), now) >= @boot_seconds, do: :recreate, else: :none)
+
+  defp next_step(_recreate, _machine, _now), do: :none
+
+  @doc """
+  What `host`'s report at `now` changes of how long it has been heard, for a machine (`heard_since`): a machine
+  whose last report is more than #{@heard_gap_seconds} s old was not heard meanwhile, because Symphony was away (an update, its
+  Mac asleep) or the machine was. Its host VM could not be heard either, so the VM's silence counts from now.
+  """
+  @spec heard(map(), DateTime.t()) :: map()
+  def heard(%{kind: "machine"} = machine, now) do
+    last = Map.get(machine, :last_reported_at)
+    heard? = Map.get(machine, :heard_since) != nil and last != nil and seconds_since(last, now) <= @heard_gap_seconds
+    if heard?, do: %{}, else: %{heard_since: DateTime.to_iso8601(now)}
+  end
+
+  def heard(_host, _now), do: %{}
+
+  # `at`, or when the machine began to be heard if that is later.
+  defp heard_from(at, machine) do
+    heard_since = Map.get(machine, :heard_since)
+    if heard_since != nil and compare(heard_since, at) == :gt, do: heard_since, else: at
+  end
 
   # The machine stops the VM to apply settings: its silence then is no reason to recover it.
   defp applying_settings?(machine), do: sent_unsettled?(Map.get(machine, :vm_settings_change))
@@ -340,18 +383,20 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   the VM a machine holds that is another pairing's; nil for any other host, which nothing recreates.
   """
   @spec erasure(Entity.record()) :: HostContents.erasure() | nil
-  def erasure(%{machine_id: machine_id} = host) when is_binary(machine_id), do: Store.read(fn -> erasure_at(host, DateTime.utc_now()) end)
+  def erasure(%{machine_id: machine_id} = host) when is_binary(machine_id), do: Store.read(fn -> erasure_now(host) end)
 
   def erasure(%{kind: "machine"} = machine) do
     Store.read(fn ->
       if foreign(machine, nil) != nil and child(machine.id) == nil,
-        do: erasure_at(%{id: nil, name: @host_vm_name, machine_id: machine.id}, DateTime.utc_now())
+        do: erasure_now(%{id: nil, name: @host_vm_name, machine_id: machine.id})
     end)
   end
 
   def erasure(_host), do: nil
 
-  defp erasure_at(%{machine_id: machine_id} = host, at) do
+  defp erasure_now(host), do: erasure_at(host, DateTime.utc_now(), DateTime.utc_now())
+
+  defp erasure_at(%{machine_id: machine_id} = host, at, now) do
     machine = Store.get(Host, machine_id)
 
     HostContents.erasure(host, %{
@@ -361,12 +406,18 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
       foreign: foreign(machine, host),
       environments: Store.where(Environment, :host_id, host.id),
       sandboxes: length(run_ids_on(host.id)),
-      at: at
+      at: at,
+      now: now
     })
   end
 
-  # No agent ever ran on the VM as it is now: its enrolment token is unused, or it never had one.
-  defp new?(%{vm_made: %{"token_id" => token_id}}), do: match?(%{used_at: nil}, Store.get(Secret, token_id))
+  # No agent ever ran on the VM as it is now: its enrolment token is unused, or it never had one, and its host
+  # has not reported since it was made.
+  defp new?(%{vm_made: %{"token_id" => token_id, "at" => made_at}} = host) do
+    reported_at = Map.get(host, :last_reported_at)
+    match?(%{used_at: nil}, Store.get(Secret, token_id)) and (reported_at == nil or compare(reported_at, made_at) == :lt)
+  end
+
   defp new?(host), do: Map.get(host, :enrolled_at) == nil and Map.get(host, :last_reported_at) == nil
 
   # The owner the notes of the machine's VM name, when that is neither it nor `host`; nil for its own VM.
@@ -616,7 +667,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   defp decide_recovery(machine, machine_id, command, now) do
     with %{} = machine <- machine,
-         attached = attach_known_vm(machine, now),
+         {_host, attached} = attach_known_vm(machine, now, false),
          %{} = host <- child(machine_id) do
       {host, failed} = host |> record_made(command, now) |> record_failure(command, now)
       {:ok, decided, events} = record_decision(host, decide(machine, host, now), now)
@@ -626,30 +677,56 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     end
   end
 
+  @doc """
+  Gives machine `machine_id` the host of the VM it holds, which an earlier pairing made, as a person says it
+  is: for a machine that can't show it is the same hardware, which Symphony attaches by itself. `events` go in
+  the same transaction. `:no_vm_to_attach` when the machine holds no such VM, Symphony doesn't know its
+  host, its old machine still reports, or this one has a host VM that ran.
+  """
+  @spec attach(String.t(), DateTime.t(), [TicketEvents.Event.t()]) :: {:ok, Entity.record()} | {:error, term()}
+  def attach(machine_id, %DateTime{} = now, events) when is_binary(machine_id) do
+    write = fn ->
+      case Store.get(Host, machine_id) do
+        nil -> {:error, {:unknown_host, machine_id}}
+        machine -> machine |> attach_known_vm(now, true) |> attached(events)
+      end
+    end
+
+    with {:ok, host, _events} <- Store.write(write), do: {:ok, host}
+  end
+
+  defp attached({nil, []}, _events), do: {:error, :no_vm_to_attach}
+  defp attached({host, attached}, events), do: {:ok, host, attached ++ events}
+
   # The VM of the machine's earlier pairing, whose host Symphony knows: the host is this machine's from now
-  # on, with its settings, when its old machine is gone and this one has no VM that ever ran.
-  defp attach_known_vm(machine, now) do
+  # on, with its settings, when its old machine is gone and this one has no VM that ever ran. The VM's notes
+  # are what the machine says: it has to be the same hardware, or a person says so (`said?`).
+  defp attach_known_vm(machine, now, said?) do
     mine = child(machine.id)
 
     with {previous_id, host_id} when is_binary(previous_id) and is_binary(host_id) <- foreign(machine, mine),
          %{machine_id: ^previous_id} = host <- Store.get(Host, host_id),
          %{} = previous <- Store.get(Host, previous_id),
          true <- previous.provider_account_id == machine.provider_account_id and not reporting?(previous, now),
+         true <- said? or same_hardware?(previous, machine),
          true <- mine == nil or new?(mine) do
       if mine, do: :ok = Store.delete(Host, mine.id)
       {:ok, host} = Store.update(Host, host.id, %{machine_id: machine.id, recovery: nil}, now)
       {:ok, _machine} = Store.update(Host, machine.id, %{vm_settings: Map.get(machine, :vm_settings) || Map.get(previous, :vm_settings)}, now)
-      [event("infrastructure.host_vm_attached", %{host_id: host.id, machine_id: machine.id, previous_machine_id: previous_id, name: host.name}, now)]
+      attached = %{host_id: host.id, machine_id: machine.id, previous_machine_id: previous_id, name: host.name}
+      {host, [event("infrastructure.host_vm_attached", attached, now)]}
     else
-      _not_known -> []
+      _not_known -> {nil, []}
     end
   end
+
+  defp same_hardware?(previous, machine), do: Map.get(machine, :hardware_id) != nil and Map.get(previous, :hardware_id) == machine.hardware_id
 
   defp record_decision(_host, :none, _now), do: {:ok, :none, []}
 
   # Symphony never erases by itself more than runs: it says what it kept the VM for.
   defp record_decision(host, :recreate, now) do
-    case erasure_at(host, now) do
+    case erasure_at(host, now, now) do
       %{holds: "nothing"} ->
         record_step(host, :recreate, "symphony", reason(:recreate, host, now), now)
 
@@ -662,9 +739,11 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   defp record_decision(host, :restart, now), do: record_step(host, :restart, "symphony", reason(:restart, host, now), now)
 
-  # The machine carried the recreate out: the VM is a new one, with nothing on it until its agent enrols.
-  defp record_made(%{vm_making: %{} = made} = host, %{type: "vm.recreate", ok: true}, now) do
-    {:ok, host} = Store.update(Host, host.id, made_now(host, made), now)
+  # The machine carried out the recreate the enrolment was asked for: the VM is a new one, with nothing on it
+  # until its agent enrols, and the step erases nothing more.
+  defp record_made(%{vm_making: %{"step_id" => step_id} = made} = host, %{type: "vm.recreate", ok: true, step_id: step_id}, now) do
+    recovery = with %{} = recovery <- Map.get(host, :recovery), do: Map.delete(recovery, "allowed_at")
+    {:ok, host} = Store.update(Host, host.id, Map.put(made_now(host, made, now), :recovery, recovery), now)
     host
   end
 
@@ -715,7 +794,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   defp record_asked(host, step, by, now, events, confirmed) do
     reason = "The Director asked to #{step} the host."
-    erasure = if step == :recreate, do: erasure_at(host, now)
+    erasure = if step == :recreate, do: erasure_at(host, now, now)
 
     cond do
       erasure == nil or erasure.holds == "nothing" -> record_step(host, step, by, reason, now, events)
@@ -755,8 +834,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   @doc """
   Inside the transaction recording `host`'s report at `now`: the changes and events that end its
   recovery, and the step the machine has not taken withdrawn: when its agent started after the step (or
-  does not say when it started), and at any report when the step was only for its silence, a recreate
-  Symphony decided and has not allowed yet (`enrol/2`) or a VM kept after its restart.
+  does not say when it started), and at any report when the step was only for its silence: one Symphony
+  decided, a recreate only until it was allowed (`enrol/2`), or a VM kept after its restart.
   """
   @spec end_recovery(map(), String.t() | nil, DateTime.t()) :: {map(), [TicketEvents.Event.t()]}
   def end_recovery(%{recovery: %{"step" => step, "at" => at} = recovery} = host, agent_started_at, now) do
@@ -770,7 +849,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   def end_recovery(_host, _agent_started_at, _now), do: {%{}, []}
 
-  defp for_silence?(%{"step" => "recreate", "by" => "symphony"} = recovery), do: not is_map_key(recovery, "allowed_at")
+  defp for_silence?(%{"by" => "symphony"} = recovery), do: not is_map_key(recovery, "allowed_at")
   defp for_silence?(recovery), do: is_map_key(recovery, "kept")
 
   @doc "The VM fields of a machine's report (`host_vm`) Symphony keeps; nil for none."
@@ -834,9 +913,9 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     end
   end
 
-  defp silent?(host, now) do
+  defp silent?(host, machine, now) do
     window = if Map.get(host, :last_reported_at), do: Placement.silent_after_seconds(), else: @first_boot_seconds
-    seconds_since(reference(host), now) > window
+    seconds_since(heard_from(reference(host), machine), now) > window
   end
 
   defp reference(host), do: Map.get(host, :last_reported_at) || Map.get(host, :enrolled_at) || host.created_at
