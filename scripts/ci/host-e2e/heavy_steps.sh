@@ -20,6 +20,7 @@ holding_sandbox() {
   for sandbox in $(sudo docker ps --filter label=symphony.ticket --format '{{.Names}}'); do
     sudo docker exec "$sandbox" test -e /tmp/e2e-tests-held 2>/dev/null && printf '%s' "$sandbox" && return
   done
+  return 0
 }
 
 heavy_steps_take_turns() {
