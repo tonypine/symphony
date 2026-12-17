@@ -7,7 +7,9 @@ answer() {
   printf 'HTTP/1.1 %s\r\nContent-Type: text/plain\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "$1" "${#2}" "$2"
 }
 
-case "$SERVICE $path" in
+case "$SERVICE $path$([ ! -e /tmp/broken ] || echo ' broken')" in
+  # A version that broke while it was live: the test makes the file.
+  *" broken") answer "503 Service Unavailable" "$SERVICE $VERSION is broken" ;;
   *" /health") answer "200 OK" "ok" ;;
   "api "*)
     if notes="$(psql "$(cat "$DATABASE_URL_FILE")" -Atc "select string_agg(note, ', ' order by id) from notes" 2>&1)"; then

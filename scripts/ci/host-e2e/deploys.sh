@@ -4,8 +4,9 @@
 # cloudflared so that no container of the test dials Cloudflare.
 #
 # The stages: the dry run of the adoption changes nothing; the adoption; two deploys and a third whose migration
-# fails; Symphony restarted with another version of cloudflared; a restart of Docker. The address is asked several
-# times a second from before the adoption to the restart of Docker, and must answer every time. The database is the one made by hand, to its container.
+# fails; Symphony restarted with another version of cloudflared; a live version that broke, and the deploy that
+# fixes it; a restart of Docker. The address is asked several times a second from before the adoption to the
+# connector's replacement, and must answer every time. The database is the one made by hand, to its container.
 
 shop_registry=127.0.0.1:5001
 shop_host=shop.e2e.test
@@ -239,11 +240,31 @@ deploys() {
   [ ! -s "$work/logs/shop-down" ] || { cat "$work/logs/shop-down" >&2; shop_failed "the site did not answer at some moment"; }
   log "the address answered at every moment from the adoption to here"
 
+  log "stage: the live version breaks"
+  broken="$(sudo docker ps --filter "label=com.docker.compose.service" --format '{{.ID}} {{.Label "com.docker.compose.project"}} {{.Label "com.docker.compose.service"}}' \
+    | sed -n 's/^\([0-9a-f]*\) shop-production-[^ ]* api-.*/\1/p')"
+  sudo docker exec "$broken" touch /tmp/broken
+  # A pass of the agent's that could not bring the version up, and the connector still said to be healthy.
+  reported() {
+    curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e --arg host "$host" '.hosts[] | select(.id == $host) | .last_report
+      | .status == "failed" and ([.services | to_entries[] | select(.key | startswith("symphony_edge/")) | .value] == ["healthy"])
+        and ([.services | to_entries[] | select(.key | test("^shop-production-.*/api-")) | .value] == ["unhealthy"])' >/dev/null
+  }
+  for _ in $(seq 120); do reported && break; sleep 1; done
+  reported || { curl -fsS "$engine/api/v1/infrastructure/hosts" >&2; shop_failed "the broken version is not told, or hides the connector"; }
+  ! shop_ask >/dev/null 2>&1 || shop_failed "the site answers with its api broken"
+  log "stage passed: the live version breaks"
+  shop_publish four "select 1"
+  fourth="$(shop_call POST deploy -d "{\"commit\":\"$sha\",\"by\":\"e2e\"}" | jq -r .deploy.id)"
+  shop_stage "the deploy that fixes it is live" ".live.id == \"$fourth\" and .status == \"live\"" ".deploy.id == \"$fourth\" and .status == \"failed\""
+  notes="$notes, migrated by four"
+  shop_says "site four, api four: $notes"
+
   log "stage: a restart of Docker"
   sudo systemctl restart docker
   for _ in $(seq 120); do shop_ask >/dev/null 2>&1 && break; sleep 1; done
-  shop_stage "the site is healthy after Docker's restart" ".live.id == \"$second\" and ([.health[]] | length) == 4 and all(.health[]; . == \"healthy\")"
-  shop_says "site two, api two: $notes"
+  shop_stage "the site is healthy after Docker's restart" ".live.id == \"$fourth\" and ([.health[]] | length) == 4 and all(.health[]; . == \"healthy\")"
+  shop_says "site four, api four: $notes"
 
   # What held through all of it.
   [ "$(shop_container shop-production postgres)" = "$database" ] || shop_failed "the database's container was made again"

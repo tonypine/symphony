@@ -53,8 +53,8 @@
 #      retired (no DNS record, the edge answers 404 there);
 #   7. deploys (scripts/ci/host-e2e/deploys.sh, which says how): a site put up on the host by hand is taken
 #      over and deployed twice without a moment down, a third deploy's failed migration keeps the second,
-#      Symphony restarted as a release with another cloudflared replaces the host's connector, and the site
-#      comes back from a restart of Docker;
+#      Symphony restarted as a release with another cloudflared replaces the host's connector, a live version
+#      that broke is replaced by the deploy that fixes it, and the site comes back from a restart of Docker;
 #   8. teardown: no sandbox container, network, volume or network monitor (`ip monitor`) left; after
 #      the restart in 6 only the new Symphony's monitor runs.
 #
