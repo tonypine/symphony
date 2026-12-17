@@ -314,7 +314,7 @@ public struct InfrastructureDraft: Equatable {
     public var healthPath: String
     public var drainSeconds: String
 
-    public static let defaultHealthPath = "/healthz"
+    public static let defaultHealthPath = "/health"
     public static let defaultDrainSeconds = "15"
 
     /// A new environment of `repositoryID` named `name`: the catalogue's defaults, Proxied on.

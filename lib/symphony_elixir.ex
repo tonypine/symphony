@@ -97,6 +97,8 @@ defmodule SymphonyElixir.Application do
           SymphonyElixir.RemoteRuns.ToolCalls,
           # Why the last attempt to make each repository's clone failed, in memory.
           SymphonyElixir.RemoteRuns.CloneFailures,
+          # What Symphony asks of projects a person started on a host, until its agent answers, in memory.
+          SymphonyElixir.Infrastructure.HostReading,
           # The pairing codes not yet used and the addresses that sent wrong ones, in memory.
           SymphonyElixir.Infrastructure.Pairing,
           # Connect Claude's login, at most one, in memory: a restart ends it.
@@ -155,6 +157,8 @@ defmodule SymphonyElixir.Application do
              # then the address, which brings its addresses up again at start.
              {Tunnels, on_stop: &Address.tunnel_stopped/2},
              Address,
+             # After the run store and the command stream: the deploys a restart came in the middle of.
+             SymphonyElixir.Infrastructure.DeployRunner,
              # After the address: a change of this machine's network brings its addresses back.
              network_watch_child_spec(),
              # After the HTTP server: the Mac's machine agent reaches the port it listens on.

@@ -42,6 +42,32 @@ func TestTheContractManifestDecodes(t *testing.T) {
 	}
 }
 
+func TestTheContractManifestOfADeployDecodes(t *testing.T) {
+	var m Manifest
+	if err := json.Unmarshal(contract(t, "deploy_manifest.json"), &m); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Deploys) != 1 || len(m.Projects) != 2 || !reflect.DeepEqual(m.Networks, []string{"symphony_edge"}) || m.ReservedMemoryMB == 0 {
+		t.Fatalf("manifest = %+v", m)
+	}
+	if m.Adopted == nil || len(m.Adopted) != 0 {
+		t.Fatalf("adopted = %#v", m.Adopted)
+	}
+	d := m.Deploys[0]
+	if d.ID != "dep_contract" || d.Data != m.Projects[0].Name || d.Migration != "migrate-contract00" || len(d.Images) != 2 {
+		t.Fatalf("deploy = %+v", d)
+	}
+	for _, text := range []string{d.Migration, d.Project.Services[0], "shop-production_default", "DATABASE_URL_FILE"} {
+		if !strings.Contains(d.Project.Files["compose.yml"], text) {
+			t.Errorf("compose.yml lacks %q:\n%s", text, d.Project.Files["compose.yml"])
+		}
+	}
+	want := []Secret{{Name: "shop/production/DATABASE_URL", File: "secrets/database_url"}, {Name: "shop/production/REDIS_URL", File: "secrets/redis_url"}}
+	if !reflect.DeepEqual(d.Project.Secrets, want) {
+		t.Fatalf("secrets = %+v", d.Project.Secrets)
+	}
+}
+
 func TestAReportEncodesAsTheContractReport(t *testing.T) {
 	report := Report{
 		Status:         StatusLive,

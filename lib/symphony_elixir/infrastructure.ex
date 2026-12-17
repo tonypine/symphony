@@ -36,6 +36,7 @@ defmodule SymphonyElixir.Infrastructure do
     AgentUrl,
     ClaudeLogin,
     Compose,
+    Deploys,
     DomainProvider,
     DomainProviderAccount,
     Entity,
@@ -45,6 +46,7 @@ defmodule SymphonyElixir.Infrastructure do
     HostCommand,
     HostContents,
     HostManifest,
+    HostProjects,
     HostReport,
     HostsListener,
     HostVm,
@@ -226,8 +228,17 @@ defmodule SymphonyElixir.Infrastructure do
           optional(:operator_public_key) => String.t() | nil
         }
 
-  @typedoc "An environment with its current revision (nil before its first save) and its host."
-  @type environment_view :: %{environment: record(), revision: record() | nil, host: record() | nil}
+  @typedoc """
+  An environment with its current revision (nil before its first save), its host, the deploy that is live (an
+  adopted app too) and the last one a person started, each nil for none.
+  """
+  @type environment_view :: %{
+          environment: record(),
+          revision: record() | nil,
+          host: record() | nil,
+          live: record() | nil,
+          deploy: record() | nil
+        }
 
   # Providers
 
@@ -496,6 +507,7 @@ defmodule SymphonyElixir.Infrastructure do
       RunnerLoss.after_host_report(host, report.runs, now)
       :ok = notify_setup_steps(report.runs)
       :ok = AgentUpdate.after_report(host.id, now)
+      :ok = Deploys.after_report(host.id, report.deploys)
       {:ok, host}
     end
   end
@@ -912,6 +924,9 @@ defmodule SymphonyElixir.Infrastructure do
 
   def refusal_message({:missing_credential_fields, [_ | _] = fields}), do: "Enter the #{listed(fields)}."
   def refusal_message({:unknown_credential_fields, [_ | _] = fields}), do: "This provider takes no #{listed(fields)}."
+  def refusal_message({tag, sentences}) when tag in [:cannot_deploy, :cannot_adopt], do: Enum.join(sentences, "\n")
+  def refusal_message({:deploy_running, sentence}), do: sentence
+  def refusal_message({:environment_deployed, sentence}), do: sentence
   def refusal_message({:unknown_services, _names}), do: "An environment's services are #{Enum.join(@catalogue, ", ")}."
   def refusal_message({tag, _detail}) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)
   def refusal_message(tag) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)
@@ -989,6 +1004,7 @@ defmodule SymphonyElixir.Infrastructure do
     fn ->
       with :ok <- repository_key(repository_id),
            :ok <- environment_host(attr(attrs, :host_id)),
+           :ok <- stays_on_its_host(repository_id, name, attr(attrs, :host_id)),
            :ok <- catalogue(attr(attrs, :services) || %{}),
            :ok <- domain_account(attr(attrs, :domain)) do
         save_revision(repository_id, name, attrs, now)
@@ -998,29 +1014,22 @@ defmodule SymphonyElixir.Infrastructure do
     |> drop_events()
   end
 
-  @doc "The steps that bring an environment to its current revision: not yet."
-  @spec plan_environment(String.t()) :: error()
-  def plan_environment(_environment_id), do: {:error, :not_yet}
+  @doc "What deploying `commit` (nil: the newest) to an environment would do: `SymphonyElixir.Infrastructure.Deploys.plan/2`."
+  @spec plan_deploy(String.t(), String.t() | nil) :: {:ok, map()} | error()
+  defdelegate plan_deploy(environment_id, commit \\ nil), to: Deploys, as: :plan
 
-  @doc "Applies an environment's current revision: not yet."
-  @spec apply_environment(String.t()) :: error()
-  def apply_environment(_environment_id), do: {:error, :not_yet}
-
-  @doc "Publishes a repository's tree to its environments: not yet."
-  @spec publish_deploy(String.t(), String.t()) :: error()
-  def publish_deploy(_repository_id, _tree), do: {:error, :not_yet}
+  @doc "Deploys to an environment, which only a person asks for: `SymphonyElixir.Infrastructure.Deploys.start/2`."
+  @spec start_deploy(String.t(), %{commit: String.t() | nil, by: String.t() | nil}) :: {:ok, record()} | error()
+  defdelegate start_deploy(environment_id, asked), to: Deploys, as: :start
 
   @doc """
-  What the host `host_id` must run, as its agent fetches it: one Compose project per environment on
-  it whose current revision runs a service the renderer knows (`SymphonyElixir.Infrastructure.Compose`).
-  A password a project reads and the secret store lacks is generated first, as an application
-  secret. A new `host_manifests` row (and an `infrastructure.host_manifest_rendered` event) is
+  What the host `host_id` must run, as its agent fetches it: what the deploys placed on it need
+  (`SymphonyElixir.Infrastructure.HostProjects`). Saving an environment changes none of it. A new `host_manifests` row (and an `infrastructure.host_manifest_rendered` event) is
   written only when what the host must run changed; otherwise the last one is answered.
   """
   @spec manifest_for_host(String.t()) :: {:ok, record()} | error()
   def manifest_for_host(host_id) when is_binary(host_id) do
-    with {:ok, rendered} <- Store.read(fn -> host_projects(host_id) end),
-         :ok <- generate_secrets(rendered) do
+    with %{} = rendered <- Store.read(fn -> HostProjects.render(host_id) end) do
       now = now()
 
       fn -> put_manifest(host_id, rendered, now) end
@@ -1030,18 +1039,64 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   @doc """
-  The value of the application secret `name` for the agent of `host_id`: only a secret of a
-  repository with an environment on that host; any other name is `:not_found`.
+  The value of the application secret `name` for the agent of `host_id`: only one that what the host
+  must run names (its last manifest); any other name is `:not_found`. The address the app reaches its
+  database or Redis at is a secret too, made from the password when it is asked for
+  (`SymphonyElixir.Infrastructure.Compose.derived_secret/1`).
   """
   @spec agent_secret(String.t(), String.t()) :: {:ok, term()} | {:error, :not_found}
   def agent_secret(host_id, name) when is_binary(host_id) and is_binary(name) do
-    with names when is_list(names) <- secret_names_for_host(host_id),
+    {stored, value_of} = Compose.derived_secret(name) || {name, & &1}
+
+    with %{secret_names: names} <- Store.read(fn -> HostManifest |> Store.where(:host_id, host_id) |> List.last() end),
          true <- name in names,
-         %{id: secret_id} <- Store.read(fn -> application_secret(name) end),
-         {:ok, value} <- Vault.fetch(secret_id) do
-      {:ok, value}
+         {:ok, value} <- application_secret_value(stored) do
+      {:ok, value_of.(value)}
     else
       _none -> {:error, :not_found}
+    end
+  end
+
+  @doc "Whether Symphony holds the application secret `name`."
+  @spec application_secret?(String.t()) :: boolean()
+  def application_secret?(name) when is_binary(name), do: Store.read(fn -> application_secret(name) end) != nil
+
+  @doc "The value of the application secret `name`."
+  @spec application_secret_value(String.t()) :: {:ok, term()} | {:error, term()}
+  def application_secret_value(name) when is_binary(name) do
+    case Store.read(fn -> application_secret(name) end) do
+      %{id: secret_id} -> Vault.fetch(secret_id)
+      nil -> {:error, :not_found}
+    end
+  end
+
+  @doc "Makes a password for each application secret of `names` Symphony has none of."
+  @spec generate_passwords([String.t()]) :: :ok | error()
+  def generate_passwords(names) when is_list(names) do
+    names
+    |> Enum.reject(&application_secret?/1)
+    |> Enum.reduce_while(:ok, fn name, :ok ->
+      case put_secret("application_secret", name, random()) do
+        {:ok, _secret_id} -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  @doc "What a driver is called with for the domain account `account_id`: its credentials and its provider."
+  @spec domain_account_access(String.t() | nil) :: {:ok, Driver.check_input()} | {:error, term()}
+  def domain_account_access(account_id) do
+    found =
+      Store.read(fn ->
+        with %{} = account <- is_binary(account_id) && Store.get(DomainProviderAccount, account_id), do: {account, Store.get(DomainProvider, account.domain_provider_id)}
+      end)
+
+    with {account, %{} = provider} <- found,
+         {:ok, credentials} <- stored_credentials(account.credential_secret_id) do
+      {:ok, %{credentials: credentials, provider: provider}}
+    else
+      {:error, reason} -> {:error, reason}
+      _none -> {:error, {:unknown_domain_provider_account, account_id}}
     end
   end
 
@@ -1353,6 +1408,31 @@ defmodule SymphonyElixir.Infrastructure do
       {:ok, image}
     else
       _none -> {:error, :not_found}
+    end
+  end
+
+  @doc "The image pull credential itself, for Symphony's own questions to the registry (`SymphonyElixir.Infrastructure.Registry`)."
+  @spec stored_image_pull_credential() ::
+          {:ok, %{String.t() => String.t()}} | {:error, :no_pull_credential | :pull_credential_refused}
+  def stored_image_pull_credential, do: stored_pull_credential()
+
+  @doc "`image_pull_credential/2` for the images of the deploy `deploy_id`, while `host_id` carries it out."
+  @spec deploy_pull_credential(String.t(), String.t()) ::
+          {:ok, %{String.t() => String.t()}} | {:error, :not_found | :no_pull_credential | :pull_credential_refused}
+  def deploy_pull_credential(host_id, deploy_id) when is_binary(host_id) and is_binary(deploy_id),
+    do: if(Deploys.pulling?(host_id, deploy_id), do: stored_pull_credential(), else: {:error, :not_found})
+
+  @doc "`refuse_image_pull_credential/3` for a pull of the deploy `deploy_id`."
+  @spec refuse_deploy_pull_credential(String.t(), String.t(), String.t()) :: :ok | {:error, :not_found} | error()
+  def refuse_deploy_pull_credential(host_id, deploy_id, set_at) when is_binary(host_id) and is_binary(deploy_id) and is_binary(set_at) do
+    now = now()
+
+    with {:pulling, true} <- {:pulling, Deploys.pulling?(host_id, deploy_id)},
+         {:ok, :ok, _events} <- Store.write(fn -> refuse_pull_credential(host_id, deploy_id, set_at, now) end) do
+      :ok
+    else
+      {:pulling, false} -> {:error, :not_found}
+      refused -> refused
     end
   end
 
@@ -1733,15 +1813,20 @@ defmodule SymphonyElixir.Infrastructure do
          hardware_id: text_or_nil(attr(report, :hardware_id)),
          operator_access: OperatorSession.read_report(attr(report, :operator_access)),
          contents: HostContents.read_report(attr(report, :contents), now),
-         host_commands: if(attr(report, :host_commands) == true, do: true),
+         host_commands: true_or_nil(attr(report, :host_commands)),
          host_vm_command: HostVm.read_command(attr(report, :host_vm)),
          runs: runs(attr(report, :runs)),
-         unclosed_passes: UnclosedPasses.read(attr(report, :unclosed_passes))
+         unclosed_passes: UnclosedPasses.read(attr(report, :unclosed_passes)),
+         carries_deploys: true_or_nil(attr(report, :carries_deploys)),
+         deploys: Deploys.read_report(attr(report, :deploys), attr(report, :adopted))
        }}
     else
       {:error, :invalid_report}
     end
   end
+
+  defp true_or_nil(true), do: true
+  defp true_or_nil(_other), do: nil
 
   defp record_report(host_id, report, credential_id, now) do
     case Store.get(Host, host_id) do
@@ -1764,6 +1849,8 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_present("runs", report.runs)
           |> put_present("unclosed_passes", report.unclosed_passes)
           |> put_present("agent_started_at", report.agent_started_at)
+          |> put_present("carries_deploys", report.carries_deploys)
+          |> Map.merge(%{"deploys" => report.deploys.deploys, "adopted" => report.deploys.adopted})
 
         agent_version = report.agent_version || host.agent_version
         reported_at = DateTime.to_iso8601(now)
@@ -1969,55 +2056,27 @@ defmodule SymphonyElixir.Infrastructure do
   # A SHA-256 as lowercase hex, else nil.
   defp digest_or_nil(value), do: if(is_binary(value) and value =~ ~r/\A[0-9a-f]{64}\z/, do: value)
 
-  # The projects the host must run, each with the revision it renders.
-  defp host_projects(host_id) do
-    if Store.get(Host, host_id) do
-      rendered =
-        for environment <- Store.where(Environment, :host_id, host_id),
-            %{services: services} = revision <- [environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id)],
-            project <- [Compose.project(environment.repository_id, environment.name, services || %{})],
-            project != nil,
-            do: {project, revision.id}
-
-      {:ok, Enum.sort_by(rendered, fn {project, _revision_id} -> project.name end)}
-    else
-      {:error, {:unknown_host, host_id}}
-    end
-  end
-
-  defp generate_secrets(rendered) do
-    names = for {project, _revision_id} <- rendered, %{name: name} <- project.secrets, do: name
-    existing = Store.read(fn -> for %{kind: "application_secret", name: name} <- Store.all(Secret), do: name end)
-
-    Enum.reduce_while(names -- existing, :ok, fn name, :ok ->
-      case put_secret("application_secret", name, random()) do
-        {:ok, _secret_id} -> {:cont, :ok}
-        error -> {:halt, error}
-      end
-    end)
-  end
-
   defp put_manifest(host_id, rendered, now) do
-    projects = Enum.map(rendered, fn {project, _revision_id} -> Map.take(project, [:name, :files, :secrets, :services]) end)
-    revision_ids = Enum.map(rendered, fn {_project, revision_id} -> revision_id end)
-    digest = hash(:erlang.term_to_binary({projects, revision_ids}, [:deterministic]))
+    projects = Enum.map(rendered.projects, &HostProjects.manifest_project/1)
+    content = rendered |> Map.take([:deploys, :adopted, :networks, :reserved_memory_mb]) |> Map.put(:projects, projects)
+    digest = hash(:erlang.term_to_binary({content, rendered.revision_ids}, [:deterministic]))
 
     case HostManifest |> Store.where(:host_id, host_id) |> List.last() do
       %{digest: ^digest} = manifest ->
         {:ok, manifest, []}
 
       _changed ->
-        fields = %{
-          host_id: host_id,
-          environment_revision_ids: revision_ids,
-          projects: projects,
-          images: rendered |> Enum.flat_map(fn {project, _revision_id} -> project.images end) |> Enum.uniq() |> Enum.sort(),
-          secret_names: projects |> Enum.flat_map(fn project -> Enum.map(project.secrets, & &1.name) end) |> Enum.sort(),
-          digest: digest
-        }
+        fields =
+          Map.merge(content, %{
+            host_id: host_id,
+            environment_revision_ids: rendered.revision_ids,
+            images: (Enum.flat_map(rendered.projects, & &1["images"]) ++ Enum.flat_map(rendered.deploys, & &1["images"])) |> Enum.uniq() |> Enum.sort(),
+            secret_names: for(project <- projects ++ Enum.map(rendered.deploys, & &1["project"]), secret <- project["secrets"], uniq: true, do: secret["name"]) |> Enum.sort(),
+            digest: digest
+          })
 
         manifest = Entity.new(HostManifest, fields, now)
-        payload = %{host_manifest_id: manifest.id, host_id: host_id, environment_revision_ids: revision_ids}
+        payload = %{host_manifest_id: manifest.id, host_id: host_id, environment_revision_ids: rendered.revision_ids}
         insert_with_events(HostManifest, manifest, manifest, [event("infrastructure.host_manifest_rendered", payload, now)])
     end
   end
@@ -2030,7 +2089,9 @@ defmodule SymphonyElixir.Infrastructure do
     %{
       environment: environment,
       revision: environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id),
-      host: environment.host_id && Store.get(Host, environment.host_id)
+      host: environment.host_id && Store.get(Host, environment.host_id),
+      live: Enum.find(Deploys.of_environment(environment.id), &(&1.state == "live")),
+      deploy: environment.id |> Deploys.of_environment() |> Enum.filter(&(&1.kind == "deploy")) |> List.last()
     }
   end
 
@@ -2090,6 +2151,16 @@ defmodule SymphonyElixir.Infrastructure do
     with :ok <- known(Host, host_id, :unknown_host) do
       if Store.get(Host, host_id).kind == "machine", do: {:error, {:host_is_a_machine, host_id}}, else: :ok
     end
+  end
+
+  # Its data is on that host.
+  defp stays_on_its_host(repository_id, name, host_id) do
+    environment = Environment |> Store.where(:repository_id, repository_id) |> Enum.find(&(&1.name == name))
+    deployed = if environment, do: Enum.find(Deploys.of_environment(environment.id), &(&1.state in ["running", "live"] and &1.host_id != host_id))
+
+    if deployed,
+      do: {:error, {:environment_deployed, "#{repository_id} #{name} runs on #{Store.get(Host, deployed.host_id).name}: Symphony can't move it to another host yet."}},
+      else: :ok
   end
 
   defp known(entity, id, reason) do

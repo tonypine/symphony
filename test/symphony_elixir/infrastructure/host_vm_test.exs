@@ -777,6 +777,8 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
                # agent.update, host.command (a person's command, as root: theirs to answer for) and run.stop.
                {"agent_update.ex", "{:ok, _id} = CommandStream.send(host_id, command)"},
                {"host_command.ex", "CommandStream.send(host_id, command)"},
+               # host.read_projects and host.read_passwords, which change nothing.
+               {"host_reading.ex", "{:ok, _command_id} = CommandStream.send(host_id, Map.merge(command, %{host_id: host_id, request_id: id}))"},
                # The yes, behind `allow_making`.
                {"host_vm.ex", "{:ok, %{user_data: user_data, secret_id: token_id}} <- Infrastructure.mint_enrolment_token(host.id, opts),"},
                # vm.restart keeps the disk; vm.recreate erases nothing before the yes to its step_id.
@@ -883,6 +885,9 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       read = &HostContents.read_report(&1, @now)
       whole = %{"projects" => [%{"name" => "a", "containers" => 1}], "read_at" => DateTime.to_iso8601(@now)}
       assert read.(%{"projects" => [%{"name" => "a", "containers" => 1, "more" => 1}]}) == whole
+      # Symphony's own connector holds nothing a recreate would lose; a volume under its name would.
+      assert read.(%{"projects" => [%{"name" => "a", "containers" => 1}, %{"name" => "symphony_edge", "containers" => 1}]}) == whole
+      assert %{"projects" => [_kept]} = read.(%{"projects" => [%{"name" => "symphony_edge", "containers" => 0, "volumes" => ["v"]}]})
       assert %{"read_at" => "2026-12-07T11:59:00Z"} = read.(%{"projects" => [], "age_seconds" => 60})
 
       for odd <- [

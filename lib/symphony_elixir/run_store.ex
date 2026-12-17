@@ -55,6 +55,7 @@ defmodule SymphonyElixir.RunStore do
     :symphony_infrastructure_hosts,
     :symphony_infrastructure_environments,
     :symphony_infrastructure_environment_revisions,
+    :symphony_infrastructure_deploys,
     :symphony_infrastructure_host_manifests,
     :symphony_infrastructure_host_reports,
     :symphony_infrastructure_secrets,

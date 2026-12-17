@@ -158,7 +158,12 @@ defmodule SymphonyElixir.Infrastructure.Compose do
   def app_service(service, id), do: "#{service}-#{suffix(id)}"
 
   @doc "The project name of a deploy: its environment's, then the deploy."
-  @spec app_project_name(%{:id => String.t(), :repository_id => String.t(), :name => String.t(), optional(atom()) => term()}) :: String.t()
+  @spec app_project_name(%{
+          :id => String.t(),
+          :repository_id => String.t(),
+          :name => String.t(),
+          optional(atom()) => term()
+        }) :: String.t()
   def app_project_name(%{id: id, repository_id: repository_id, name: name}), do: "#{project_name(repository_id, name)}-#{suffix(id)}"
 
   # The random end of the deploy's id, which no other deploy shares.

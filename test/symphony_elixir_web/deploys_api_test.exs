@@ -1,0 +1,172 @@
+defmodule SymphonyElixirWeb.DeploysApiTest do
+  # A deploy and an adoption over HTTP, as the Mac app or a person's command asks for them
+  # (SymphonyElixirWeb.InfrastructureController) and as the Go agent carries them out
+  # (SymphonyElixirWeb.AgentChannelController). `deploy_manifest.json` is what the agent's own tests decode.
+  use SymphonyElixir.TestSupport
+
+  import Phoenix.ConnTest, only: [build_conn: 0, get: 3, post: 3, json_response: 2]
+  import Plug.Conn, only: [put_req_header: 3]
+
+  alias SymphonyElixir.{ControlToken, DeployWorld, Infrastructure}
+  alias SymphonyElixir.Infrastructure.CommandStream
+
+  @endpoint SymphonyElixirWeb.Endpoint
+  @contract Path.expand("../support/fixtures/host_agent/deploy_manifest.json", __DIR__)
+
+  setup {Req.Test, :set_req_test_to_shared}
+
+  setup do
+    endpoint_config =
+      :symphony_elixir
+      |> Application.get_env(SymphonyElixirWeb.Endpoint, [])
+      |> Keyword.merge(server: false, secret_key_base: String.duplicate("s", 64))
+
+    Application.put_env(:symphony_elixir, SymphonyElixirWeb.Endpoint, endpoint_config)
+    start_supervised!({SymphonyElixirWeb.Endpoint, []})
+    world = DeployWorld.start()
+    Map.put(world, :path, "/api/v1/control/infrastructure/environments/#{world.environment_id}")
+  end
+
+  defp control_token do
+    case :persistent_term.get(SymphonyElixirWeb.Plugs.BearerToken, :unresolved) do
+      :unresolved -> ControlToken.current()
+      token -> token
+    end
+  end
+
+  defp request(token), do: build_conn() |> put_req_header("authorization", "Bearer " <> token) |> put_req_header("content-type", "application/json")
+  defp asked(path, params \\ %{}), do: control_token() |> request() |> get(path, params)
+  defp told(path, body), do: control_token() |> request() |> post(path, Jason.encode!(body))
+  defp agent_get(world, path, params \\ %{}), do: world.credential |> request() |> get(path, params)
+  defp agent_post(world, path, body), do: world.credential |> request() |> post(path, Jason.encode!(body))
+
+  defp environment! do
+    %{"environments" => [environment]} = build_conn() |> get("/api/v1/infrastructure/environments", %{}) |> json_response(200)
+    environment
+  end
+
+  test "a plan, a deploy and its progress are read and started with the control token only", world do
+    assert build_conn() |> get(world.path <> "/plan", %{}) |> json_response(401)
+    assert build_conn() |> put_req_header("content-type", "application/json") |> post(world.path <> "/deploy", "{}") |> json_response(401)
+    assert %{"live" => nil, "deploy" => nil, "health" => %{}} = environment!()
+
+    %{"plan" => plan} = asked(world.path <> "/plan") |> json_response(200)
+    assert %{"address" => "shop.tp.dev.br", "title" => "First version", "migration" => "bin/migrate up", "changes" => [_ | _]} = plan
+    refute Map.has_key?(plan, "app")
+
+    assert %{"error" => %{"message" => "There is no commit nope."}} = asked(world.path <> "/plan", %{commit: "nope"}) |> json_response(422)
+    assert %{"error" => %{"code" => "invalid_field"}} = told(world.path <> "/deploy", %{commit: 7}) |> json_response(422)
+
+    %{"deploy" => deploy} = told(world.path <> "/deploy", %{commit: plan["commit"], by: "tony"}) |> json_response(200)
+    assert %{"state" => "running", "started_by" => "tony", "address" => "shop.tp.dev.br", "steps" => [%{"title" => "Set up the tunnel", "state" => "current"} | _rest]} = deploy
+    assert environment!()["deploy"]["id"] == deploy["id"]
+
+    DeployWorld.commit!(world.upstream, "Other")
+    assert %{"error" => %{"code" => "deploy_running"}} = told(world.path <> "/deploy", %{}) |> json_response(409)
+
+    DeployWorld.finish!(world, DeployWorld.deploy(deploy["id"]))
+    assert %{"live" => %{"id" => id, "state" => "live", "commit" => commit}, "status" => "live"} = environment!()
+    assert {id, commit} == {deploy["id"], plan["commit"]}
+  end
+
+  test "the agent is given the deploy in the contract's shape, pulls with its credential and is refused another's", world do
+    deploy = DeployWorld.start!(world)
+    DeployWorld.advance(deploy)
+    manifest = agent_get(world, "/agent/manifest") |> json_response(200)
+    assert settled(manifest, deploy, world) == @contract |> File.read!() |> Jason.decode!()
+
+    for %{"secrets" => secrets} <- manifest["projects"] ++ Enum.map(manifest["deploys"], & &1["project"]), %{"name" => name} <- secrets do
+      assert %{"value" => value} = agent_get(world, "/agent/secrets", %{name: name}) |> json_response(200)
+      refute Jason.encode!(manifest) =~ value
+    end
+
+    assert %{"username" => "puller", "set_at" => set_at} = agent_get(world, "/agent/image_pull_credential", %{deploy_id: deploy.id}) |> json_response(200)
+    assert %{"error" => %{"code" => "not_found"}} = agent_get(world, "/agent/image_pull_credential", %{deploy_id: "dep_none"}) |> json_response(404)
+    assert %{"error" => %{"code" => "not_found"}} = agent_post(world, "/agent/image_pull_credential/refused", %{deploy_id: "dep_none", set_at: set_at}) |> json_response(404)
+    assert %{"refused" => true} = agent_post(world, "/agent/image_pull_credential/refused", %{deploy_id: deploy.id, set_at: set_at}) |> json_response(200)
+
+    report = %{"status" => "live", "services" => %{}, "machine" => %{}, "carries_deploys" => true, "deploys" => [DeployWorld.said(deploy, "running")]}
+    assert agent_post(world, "/agent/report", report) |> json_response(200)
+    assert Enum.any?(DeployWorld.deploy(deploy.id).steps, &(&1["name"] == "pull"))
+  end
+
+  # What differs each time, as the contract's file writes it.
+  defp settled(manifest, deploy, world) do
+    suffix = deploy.id |> String.slice(-10, 10) |> String.downcase()
+
+    manifest
+    |> Jason.encode!()
+    |> String.replace(deploy.id, "dep_contract")
+    |> String.replace(suffix, "contract00")
+    |> String.replace(world.host.id, "hst_contract")
+    |> String.replace(~r/sha256:[0-9a-f]{64}/, "sha256:" <> String.duplicate("0", 64))
+    |> Jason.decode!()
+    |> Map.put("id", "hmf_contract")
+  end
+
+  test "an adoption is read, then confirmed, through the host's answers", world do
+    path = world.path <> "/adoption"
+    assert build_conn() |> get(path, %{project: "by-hand"}) |> json_response(401)
+    assert %{"error" => %{"code" => "missing_field"}} = asked(path) |> json_response(422)
+    assert %{"error" => %{"message" => "The host is not connected."}} = asked(path, %{project: "by-hand"}) |> json_response(422)
+
+    DeployWorld.change(
+      world,
+      &%{
+        &1
+        | records: %{"rec7" => %{"name" => DeployWorld.hostname(), "type" => "CNAME", "content" => "tunhand.cfargotunnel.com"}},
+          ingress: %{"tunhand" => [%{"hostname" => DeployWorld.hostname(), "service" => "http://site:3000"}]}
+      }
+    )
+
+    DeployWorld.listen(world.host)
+    reading = answered(world, fn -> asked(path, %{project: "by-hand"}) end)
+    assert %{"adoption" => %{"blocked" => [], "digest" => digest, "adopts" => [_ | _], "changes" => [_ | _], "stays" => [_ | _]}} = json_response(reading, 200)
+    assert DeployWorld.host(world).tunnel == nil
+
+    refused = answered(world, fn -> told(path, %{project: "by-hand", confirmed: "other"}) end)
+    assert %{"error" => %{"code" => "cannot_adopt"}} = json_response(refused, 422)
+    taken = answered(world, fn -> told(path, %{project: "by-hand", confirmed: digest, by: "tony"}) end)
+    assert %{"deploy" => %{"kind" => "adopted", "state" => "live", "steps" => []}} = json_response(taken, 200)
+    assert %{"live" => %{"kind" => "adopted"}, "deploy" => nil} = environment!()
+    # An image a person started by its name has no digest to say.
+    %{"plan" => plan} = asked(world.path <> "/plan") |> json_response(200)
+    assert %{"from" => "site"} = Enum.find(plan["changes"], &(&1["what"] == "site"))
+    assert {:ok, "marker"} = Infrastructure.application_secret_value("shop/production/REDIS_PASSWORD")
+    assert %{"error" => %{"code" => "not_found"}} = agent_post(world, "/agent/readings/hrd_none", %{projects: []}) |> json_response(404)
+  end
+
+  # Runs `ask` while the agent answers the host's readings through its route.
+  defp answered(world, ask) do
+    task = Task.async(ask)
+    answer_until(world, task)
+  end
+
+  defp answer_until(world, task) do
+    passwords = %{postgres: "marker", redis: "marker"}
+
+    receive do
+      {CommandStream, :command, %{type: "host.read_projects"} = command} -> reply(world, command, %{projects: projects()})
+      {CommandStream, :command, %{type: "host.read_passwords"} = command} -> reply(world, command, %{passwords: passwords})
+    after
+      20 -> :ok
+    end
+
+    case Task.yield(task, 0) do
+      {:ok, conn} -> conn
+      nil -> answer_until(world, task)
+    end
+  end
+
+  defp reply(world, command, answer), do: assert(%{"taken" => true} = agent_post(world, "/agent/readings/#{command.request_id}", answer) |> json_response(200))
+
+  defp projects do
+    running = %{state: "running", folder: "/opt/shop"}
+    container = fn service, image, secrets -> Map.merge(running, %{service: service, image: image, secrets: secrets}) end
+
+    [
+      %{name: "shop-production", containers: [container.("postgres", "postgres:17-alpine", ["postgres_password"]), container.("redis", "redis:7-alpine", ["redis_password"])]},
+      %{name: "by-hand", containers: [container.("site", "site", []), container.("cloudflared", "cloudflare/cloudflared:1", [])]}
+    ]
+  end
+end

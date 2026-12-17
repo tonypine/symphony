@@ -1,0 +1,584 @@
+defmodule SymphonyElixir.Infrastructure.Deploys do
+  @moduledoc """
+  An environment going live, a version at a time. A person presses Deploy (`start/2`); nothing here starts by
+  itself. A deploy is started beside the version it replaces, which serves until the public address answers the
+  new one, so a failure only takes the new one away.
+
+  `SymphonyElixir.Infrastructure.DeployRunner` moves each running deploy on (`advance/2`), one stage at a time:
+
+  - `tunnel`: the host's Cloudflare tunnel is there and its token kept, so the host runs its connector;
+  - `host`: the host's agent pulls, waits for the data, migrates and starts the new version, healthy, and says
+    each step in its reports (`after_report/2`);
+  - `address`: the tunnel sends the address to the new version and the DNS record points at the tunnel. The
+    version is live once the address, asked from outside, answered it several times in a row: a path only this
+    deploy has (`marker_path/1`), which the tunnel itself answers, then the service's health;
+  - `undo`: a failure past that point puts the address back first. Until it is back, the new version stays up.
+
+  Each stage can be done again: Symphony restarting goes on from the row. One deploy runs on a host at a time.
+  """
+
+  alias SymphonyElixir.Infrastructure
+
+  alias SymphonyElixir.Infrastructure.{
+    CommandStream,
+    Compose,
+    Deploy,
+    DeployPlan,
+    DeployRunner,
+    Entity,
+    Environment,
+    EnvironmentRevision,
+    Host,
+    HostProjects,
+    Reachability,
+    Store
+  }
+
+  alias SymphonyElixir.Infrastructure.Drivers.Cloudflare
+  alias SymphonyElixir.TicketEvents
+
+  # How many times in a row the address must answer the new version, and for how long it may not.
+  @answers 3
+  @address_seconds 10 * 60
+  # How long a host may say nothing of a deploy it was given.
+  @host_seconds 30 * 60
+  @output_bytes 8_192
+  @step_names ~w(pull data migrate start)
+  @titles %{
+    "tunnel" => "Set up the tunnel",
+    "pull" => "Pull the images",
+    "data" => "Check the data",
+    "migrate" => "Migrate the database",
+    "start" => "Start the new version",
+    "address" => "Switch the address"
+  }
+
+  @typedoc "A deploy's record."
+  @type deploy :: Entity.record()
+
+  @typedoc "Why a deploy was refused: nothing changed."
+  @type refusal ::
+          {:error, {:not_found, String.t()} | {:cannot_deploy, [String.t()]} | {:deploy_running, String.t()} | term()}
+
+  # Asking for a deploy
+
+  @doc "What deploying `commit` (nil: the newest of the base branch) to the environment would do. It changes nothing."
+  @spec plan(String.t(), String.t() | nil) :: {:ok, DeployPlan.t()} | refusal()
+  def plan(environment_id, commit \\ nil) when is_binary(environment_id) do
+    with {:ok, subject} <- read(environment_id), do: DeployPlan.build(subject, %{id: Entity.new_id(Deploy.prefix(), now()), commit: commit})
+  end
+
+  @doc """
+  Deploys `commit` (nil: the newest of the base branch) to the environment, started by `by`. The same press
+  again answers the deploy that is running; another one on the same host is refused until it ends.
+  """
+  @spec start(String.t(), %{commit: String.t() | nil, by: String.t() | nil}) :: {:ok, deploy()} | refusal()
+  def start(environment_id, %{commit: commit, by: by}) when is_binary(environment_id) do
+    now = now()
+    id = Entity.new_id(Deploy.prefix(), now)
+
+    with {:ok, subject} <- read(environment_id),
+         {:ok, plan} <- DeployPlan.build(subject, %{id: id, commit: commit}),
+         :ok <- passwords(subject.environment, plan),
+         {:ok, deploy, _events} <- Store.write(fn -> insert(subject, id, plan, by, now) end) do
+      :ok = DeployRunner.wake()
+      {:ok, deploy}
+    end
+  end
+
+  defp read(environment_id) do
+    Store.read(fn ->
+      case Store.get(Environment, environment_id) do
+        nil ->
+          {:error, {:not_found, environment_id}}
+
+        environment ->
+          {:ok,
+           %{
+             environment: environment,
+             revision: environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id),
+             host: environment.host_id && Store.get(Host, environment.host_id),
+             live: live(environment_id)
+           }}
+      end
+    end)
+  end
+
+  defp live(environment_id), do: Deploy |> Store.where(:environment_id, environment_id) |> Enum.filter(&(&1.state == "live")) |> List.last()
+
+  # The data's passwords are made once. A database a person started keeps its own, which its adoption brought.
+  defp passwords(environment, %{"data_project" => nil, "app" => %{data: data}}) when data != nil do
+    names = for service <- environment.adopted_data["services"], do: "#{environment.repository_id}/#{environment.name}/#{String.upcase(service)}_PASSWORD"
+
+    case Enum.reject(names, &Infrastructure.application_secret?/1) do
+      [] -> :ok
+      missing -> {:error, {:cannot_deploy, ["Symphony no longer holds #{Enum.join(missing, " and ")}."]}}
+    end
+  end
+
+  defp passwords(_environment, %{"data_project" => nil}), do: :ok
+  defp passwords(_environment, %{"data_project" => project}), do: Infrastructure.generate_passwords(Enum.map(project.secrets, & &1.name))
+
+  defp insert(%{environment: environment, live: live}, id, plan, by, now) do
+    {commit, revision_id} = {plan["commit"], plan["revision_id"]}
+
+    case Enum.find(Store.where(Deploy, :host_id, plan["host_id"]), &(&1.state == "running")) do
+      nil ->
+        deploy =
+          Entity.new(
+            Deploy,
+            %{
+              id: id,
+              environment_id: environment.id,
+              revision_id: plan["revision_id"],
+              host_id: plan["host_id"],
+              from_host_id: live && live.host_id,
+              kind: "deploy",
+              commit: plan["commit"],
+              started_by: by,
+              plan: plan,
+              state: "running",
+              stage: "tunnel",
+              stage_at: DateTime.to_iso8601(now),
+              steps: [],
+              cleanup: []
+            },
+            now
+          )
+
+        :ok = Store.insert(Deploy, deploy)
+        show(deploy, environment, now)
+        {:ok, deploy, [event("infrastructure.deploy_started", deploy, environment, now)]}
+
+      %{environment_id: environment_id, commit: ^commit, revision_id: ^revision_id} = same when environment_id == environment.id ->
+        {:ok, same, []}
+
+      _other ->
+        {:error, {:deploy_running, "Another deploy is running on this host: wait for it to end."}}
+    end
+  end
+
+  # Reading
+
+  @doc "The deploys of an environment, oldest first. Runs inside a transaction."
+  @spec of_environment(String.t()) :: [deploy()]
+  def of_environment(environment_id), do: Store.where(Deploy, :environment_id, environment_id)
+
+  @doc "The deploys with something left to do, oldest first: those running, and those that left a DNS record to remove."
+  @spec unfinished() :: [deploy()]
+  def unfinished, do: Store.read(fn -> Enum.filter(Store.all(Deploy), &(&1.state == "running" or cleanup?(&1))) end)
+
+  defp cleanup?(deploy), do: deploy.state in ["live", "replaced"] and deploy.cleanup not in [nil, []]
+
+  @doc "The path of the address only the deploy `id` answers."
+  @spec marker_path(String.t()) :: String.t()
+  def marker_path(id), do: "/.well-known/symphony-deploy/#{id}"
+
+  @doc "Whether the deploy `deploy_id` runs on `host_id` and may still pull its images there."
+  @spec pulling?(String.t(), String.t()) :: boolean()
+  def pulling?(host_id, deploy_id) do
+    match?(%{host_id: ^host_id, state: "running", stage: "host"}, Store.read(fn -> Store.get(Deploy, deploy_id) end))
+  end
+
+  # What a host says
+
+  @doc "What a host's report says of its deploys and of the projects Symphony took over; what does not read is left out."
+  @spec read_report(term(), term()) :: %{deploys: [map()], adopted: [map()]}
+  def read_report(deploys, adopted) do
+    %{
+      deploys: for(%{"id" => id, "state" => state} = deploy <- List.wrap(deploys), is_binary(id), state in ~w(running started failed), do: read_deploy(deploy)),
+      adopted: for(%{"project" => project, "state" => state} = report <- List.wrap(adopted), is_binary(project), state in ~w(kept removed failed), do: Map.take(report, ~w(project state error)))
+    }
+  end
+
+  defp read_deploy(deploy) do
+    steps =
+      for %{"name" => name, "state" => state} = step <- List.wrap(deploy["steps"]), name in @step_names, state in ~w(running done failed) do
+        step |> Map.take(~w(name state started_at)) |> Map.put("seconds", if(is_integer(step["seconds"]), do: step["seconds"]))
+      end
+
+    texts = for key <- ~w(error output migration_output), text = deploy[key], is_binary(text), text != "", into: %{}, do: {key, shorten(text)}
+    deploy |> Map.take(~w(id state)) |> Map.put("steps", steps) |> Map.merge(texts)
+  end
+
+  defp shorten(text) when byte_size(text) <= @output_bytes, do: text
+  defp shorten(text), do: text |> binary_part(byte_size(text) - @output_bytes, @output_bytes) |> String.replace_invalid("")
+
+  @doc """
+  Brings the deploys of the host `host_id` to what its agent just said (`read_report/2`), and wakes the runner.
+  An app Symphony took over is done with once the agent removed it.
+  """
+  @spec after_report(String.t(), %{deploys: [map()], adopted: [map()]}) :: :ok
+  def after_report(_host_id, %{deploys: [], adopted: []}), do: :ok
+
+  def after_report(host_id, %{deploys: deploys, adopted: adopted}) do
+    now = now()
+
+    {:ok, changed, _events} =
+      Store.write(fn ->
+        own = Store.where(Deploy, :host_id, host_id)
+        removed = for %{"project" => project, "state" => "removed"} <- adopted, do: project
+        for %{kind: "adopted", state: "replaced"} = deploy <- own, deploy.plan["adopted"]["project"] in removed, do: {:ok, _deploy} = Store.update(Deploy, deploy.id, %{state: "removed"}, now)
+
+        events =
+          for %{state: "running", stage: "host"} = deploy <- own, said = Enum.find(deploys, &(&1["id"] == deploy.id)), reduce: [] do
+            events -> events ++ heard(deploy, said, now)
+          end
+
+        {:ok, events != [], events}
+      end)
+
+    if changed, do: DeployRunner.wake(), else: :ok
+  end
+
+  defp heard(deploy, said, now) do
+    changes = %{
+      steps: Enum.reject(deploy.steps, &(&1["name"] in @step_names)) ++ said["steps"],
+      migration_output: said["migration_output"],
+      cause: said["error"],
+      output: said["output"]
+    }
+
+    if Map.take(deploy, Map.keys(changes)) == changes and said["state"] == "running" do
+      []
+    else
+      {:ok, deploy} = Store.update(Deploy, deploy.id, changes, now)
+      environment = Store.get(Environment, deploy.environment_id)
+      show(deploy, environment, now)
+      [event("infrastructure.deploy_step", deploy, environment, now)]
+    end
+  end
+
+  # Moving on
+
+  @doc """
+  Does the next thing of the deploy `deploy_id`: `:again` when there is more to do at once, `:wait` when it
+  waits (for its host, for the address, for Cloudflare to answer), `:ended` when nothing is left.
+  """
+  @spec advance(String.t(), DateTime.t()) :: :again | :wait | :ended
+  def advance(deploy_id, %DateTime{} = now) when is_binary(deploy_id) do
+    {deploy, environment, host} =
+      Store.read(fn ->
+        deploy = Store.get(Deploy, deploy_id)
+        {deploy, Store.get(Environment, deploy.environment_id), Store.get(Host, deploy.host_id)}
+      end)
+
+    at = %{deploy: deploy, environment: environment, host: host, now: now}
+
+    cond do
+      deploy.state == "running" -> stage(deploy.stage, at)
+      cleanup?(deploy) -> clean_up(at)
+      true -> :ended
+    end
+  end
+
+  defp stage("tunnel", %{deploy: %{plan: %{"address" => nil}}} = at), do: to_host(at, [], %{})
+
+  defp stage("tunnel", %{deploy: %{plan: %{"address" => address}}, host: host} = at) do
+    with {:ok, input} <- access(address),
+         {:ok, tunnel_id} <- tunnel(input, address, host),
+         {:ok, token} <- Cloudflare.tunnel_token(input, address["account_id"], tunnel_id),
+         {:ok, _secret_id} <- Infrastructure.put_secret("application_secret", HostProjects.tunnel_secret(host.id), token) do
+      tunnel = %{"id" => tunnel_id, "account_id" => address["account_id"], "domain_provider_account_id" => address["domain_provider_account_id"]}
+      to_host(at, [step("tunnel", "done", at)], %{tunnel: tunnel})
+    else
+      {:refused, sentence} -> failed(at, [step("tunnel", "failed", at)], sentence)
+      {:error, reason} -> failed(at, [step("tunnel", "failed", at)], Infrastructure.refusal_message(reason))
+    end
+  end
+
+  defp stage("host", %{deploy: deploy, host: host, now: now} = at) do
+    said = Enum.find((host.last_report || %{})["deploys"] || [], &(&1["id"] == deploy.id))
+
+    case {said["state"], deploy.plan["address"]} do
+      {"failed", _address} -> failed(at, deploy.steps, deploy.cause || said["error"])
+      {"started", nil} -> live(at, deploy.steps)
+      {"started", address} -> move(at, %{stage: "address", steps: deploy.steps ++ [running("address", now)], address: address})
+      {_not_ended, _address} -> awaited(at, seconds_since(last_heard(deploy, host, said), now))
+    end
+  end
+
+  defp stage("address", %{deploy: %{address: %{"switched" => true}} = deploy, now: now} = at) do
+    address = deploy.address
+    answers = address["answers"]
+
+    case answered(address["hostname"], deploy) do
+      :ok when answers + 1 >= @answers ->
+        live(at, finish("address", "done", deploy.steps, now))
+
+      :ok ->
+        _moved = move(at, %{address: Map.put(address, "answers", answers + 1)})
+        :wait
+
+      {:error, cause} ->
+        unanswered(at, "#{address["hostname"]} does not answer the new version: #{cause}.", seconds_since(deploy.stage_at, now))
+    end
+  end
+
+  # The ingress first: the DNS record then points at a tunnel that knows the address.
+  defp stage("address", %{deploy: deploy, environment: environment, host: host} = at) do
+    address = deploy.address
+    target = target(host)
+    comment = DeployPlan.record_comment(environment)
+
+    with {:ok, input} <- access(address),
+         :ok <- put_ingress(input, host, deploy),
+         {:ok, record} <- Cloudflare.claim_cname(input, address["zone_id"], address["hostname"], target, comment) do
+      _moved = move(at, %{address: Map.merge(address, %{"switched" => true, "answers" => 0, "record_id" => record.id, "record_created" => record.created, "target" => target})})
+      :wait
+    else
+      {:refused, sentence} -> move(at, %{stage: "undo", cause: sentence, steps: finish("address", "failed", deploy.steps, at.now)})
+    end
+  end
+
+  # What Cloudflare does not take now is tried again: the new version is up until the address is back.
+  defp stage("undo", %{deploy: deploy, host: host} = at) do
+    with {:ok, input} <- access(deploy.address),
+         :ok <- put_ingress(input, host, nil),
+         :ok <- delete_created(input, deploy.address) do
+      failed(at, deploy.steps, deploy.cause)
+    else
+      _refused -> :wait
+    end
+  end
+
+  defp unanswered(%{deploy: deploy, now: now} = at, cause, seconds) when seconds > @address_seconds,
+    do: move(at, %{stage: "undo", cause: cause, steps: finish("address", "failed", deploy.steps, now)})
+
+  # The answers count in a row.
+  defp unanswered(%{deploy: %{address: address}} = at, _cause, _seconds) do
+    if address["answers"] > 0, do: move(at, %{address: Map.put(address, "answers", 0)})
+    :wait
+  end
+
+  defp delete_created(input, %{"record_created" => true} = address), do: Cloudflare.delete_cname(input, address["zone_id"], address["record_id"], address["target"])
+  defp delete_created(_input, _address), do: :ok
+
+  defp tunnel(_input, _address, %{tunnel: %{"id" => id}}), do: {:ok, id}
+
+  defp tunnel(input, address, host) do
+    with {:ok, %{id: id}} <- Cloudflare.ensure_tunnel(input, address["account_id"], tunnel_name(host)), do: {:ok, id}
+  end
+
+  defp tunnel_name(host), do: "symphony-host-#{host.name |> String.downcase() |> String.replace(~r/[^a-z0-9]+/, "-") |> String.trim("-")}"
+  defp target(host), do: host.tunnel["id"] <> ".cfargotunnel.com"
+  defp access(address), do: Infrastructure.domain_account_access(address["domain_provider_account_id"])
+
+  defp to_host(%{deploy: deploy, host: host} = at, steps, host_changes) do
+    {:ok, _host, []} =
+      Store.write(fn ->
+        {:ok, host} = Store.update(Host, host.id, host_changes, at.now)
+        {:ok, host, []}
+      end)
+
+    moved = move(at, %{stage: "host", steps: deploy.steps ++ steps})
+    :ok = tell(host.id)
+    moved
+  end
+
+  defp awaited(%{deploy: deploy, host: host} = at, seconds) when seconds > @host_seconds,
+    do: failed(at, deploy.steps, "#{host.name} has not answered for #{div(@host_seconds, 60)} minutes.")
+
+  defp awaited(_at, _seconds), do: :wait
+
+  defp last_heard(deploy, host, said), do: if(said, do: Enum.max([deploy.stage_at, host.last_reported_at]), else: deploy.stage_at)
+
+  # Asked as anyone would: over public DNS, through Cloudflare. The marker is the tunnel's own answer, so the
+  # health after it is the new version's.
+  defp answered(hostname, deploy) do
+    with {:ok, 204} <- Reachability.status(hostname, marker_path(deploy.id)),
+         {:ok, status} when status in 200..299 <- Reachability.status(hostname, deploy.plan["public"]["health_path"]) do
+      :ok
+    else
+      {:ok, status} -> {:error, "it answered #{status}"}
+      {:error, <<first::binary-size(1), rest::binary>>} -> {:error, String.downcase(first) <> rest}
+    end
+  end
+
+  # The address
+
+  # What the host's tunnel sends where: the live versions on the host, with `switching`, when given, in the
+  # place of the one it replaces.
+  defp put_ingress(input, host, switching) do
+    live = Store.read(fn -> Enum.filter(Store.where(Deploy, :host_id, host.id), &(&1.state == "live")) end)
+
+    rules =
+      (live ++ List.wrap(switching))
+      |> Enum.filter(& &1.address)
+      |> Map.new(&{&1.address["hostname"], &1})
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.flat_map(fn {hostname, deploy} ->
+        [
+          %{"hostname" => hostname, "path" => "^#{Regex.escape(marker_path(deploy.id))}$", "service" => "http_status:204"},
+          %{"hostname" => hostname, "service" => deploy.plan["public"]["upstream"]}
+        ]
+      end)
+
+    Cloudflare.put_ingress(input, host.tunnel["account_id"], host.tunnel["id"], rules ++ [%{"service" => "http_status:404"}])
+  end
+
+  # The old address goes only now that the new one answers. What Cloudflare does not take is tried again.
+  defp clean_up(%{deploy: deploy, host: host} = at) do
+    with {:ok, input} <- access(hd(deploy.cleanup)),
+         :ok <- Enum.reduce_while(deploy.cleanup, :ok, &removed(input, &1, &2)),
+         :ok <- put_ingress(input, host, nil) do
+      _moved = move(at, %{cleanup: []})
+      :ended
+    else
+      _refused -> :wait
+    end
+  end
+
+  defp removed(input, record, :ok) do
+    case Cloudflare.delete_cname(input, record["zone_id"], record["record_id"], record["target"]) do
+      :ok -> {:cont, :ok}
+      refused -> {:halt, refused}
+    end
+  end
+
+  # The ends
+
+  defp live(%{deploy: deploy, environment: environment, now: now}, steps) do
+    {:ok, deploy, _events} =
+      Store.write(fn ->
+        before = Enum.filter(of_environment(environment.id), &(&1.state == "live"))
+        for old <- before, do: {:ok, _old} = Store.update(Deploy, old.id, %{state: "replaced"}, now)
+        hostname = deploy.address["hostname"]
+        left = for %{address: %{"record_id" => id} = address} when is_binary(id) <- before, address["hostname"] != hostname, do: address
+
+        changes = %{state: "live", stage: nil, steps: steps, cause: nil, output: nil, cleanup: left}
+        {:ok, deploy} = Store.update(Deploy, deploy.id, Map.put(changes, :finished_at, DateTime.to_iso8601(now)), now)
+        {:ok, environment} = Store.update(Environment, environment.id, %{applied_revision_id: deploy.revision_id}, now)
+        show(deploy, environment, now)
+        {:ok, deploy, [event("infrastructure.deploy_finished", deploy, environment, now)]}
+      end)
+
+    :ok = tell(deploy.host_id)
+    if cleanup?(deploy), do: :again, else: :ended
+  end
+
+  defp failed(%{deploy: deploy, environment: environment, now: now}, steps, cause) do
+    {:ok, deploy, _events} =
+      Store.write(fn ->
+        {:ok, deploy} = Store.update(Deploy, deploy.id, %{state: "failed", stage: nil, steps: steps, cause: cause, finished_at: DateTime.to_iso8601(now)}, now)
+        show(deploy, environment, now)
+        {:ok, deploy, [event("infrastructure.deploy_finished", deploy, environment, now)]}
+      end)
+
+    :ok = tell(deploy.host_id)
+    :ended
+  end
+
+  defp move(%{deploy: deploy, environment: environment, now: now}, changes) do
+    changes = if changes[:stage], do: Map.put(changes, :stage_at, DateTime.to_iso8601(now)), else: changes
+
+    {:ok, _deploy, _events} =
+      Store.write(fn ->
+        {:ok, moved} = Store.update(Deploy, deploy.id, changes, now)
+        if moved.state == "running", do: show(moved, environment, now)
+        {:ok, moved, if(changes[:stage], do: [event("infrastructure.deploy_step", moved, environment, now)], else: [])}
+      end)
+
+    :again
+  end
+
+  # The host's agent makes a pass at once; one that is away makes it when it is back.
+  defp tell(host_id) do
+    {:ok, _id} = CommandStream.send(host_id, %{type: "environments.changed", host_id: host_id})
+    :ok
+  end
+
+  # Steps
+
+  defp running(name, now), do: %{"name" => name, "state" => "running", "started_at" => DateTime.to_iso8601(now), "seconds" => nil}
+  defp step(name, state, %{deploy: deploy, now: now}), do: %{"name" => name, "state" => state, "started_at" => deploy.stage_at, "seconds" => seconds_since(deploy.stage_at, now)}
+
+  defp finish(name, state, steps, now) do
+    Enum.map(steps, fn
+      %{"name" => ^name} = step -> %{step | "state" => state, "seconds" => seconds_since(step["started_at"], now)}
+      step -> step
+    end)
+  end
+
+  defp seconds_since(at, now) do
+    {:ok, at, _offset} = DateTime.from_iso8601(at)
+    max(DateTime.diff(now, at), 0)
+  end
+
+  @doc """
+  The steps of a deploy as a page shows them, those to come included: each one's `title`, its `state` (`done`,
+  `current`, `failed` or `pending`) and its `seconds` once it ended.
+  """
+  @spec steps(deploy()) :: [%{String.t() => term()}]
+  def steps(%{plan: plan, steps: steps}) do
+    address? = plan["address"] != nil
+    {data?, migration?} = {get_in(plan, ["app", "data"]) != nil, plan["migration"] != nil}
+    expected = [{"tunnel", address?}, {"pull", true}, {"data", data?}, {"migrate", migration?}, {"start", true}, {"address", address?}]
+    ended? = Enum.any?(steps, &(&1["state"] == "failed"))
+
+    {rows, _current?} =
+      Enum.map_reduce(for({name, true} <- expected, do: name), ended?, fn name, current? ->
+        case Enum.find(steps, &(&1["name"] == name)) do
+          %{"state" => "done", "seconds" => seconds} -> {row(name, "done", seconds), current?}
+          %{"state" => "failed", "seconds" => seconds} -> {row(name, "failed", seconds), true}
+          _not_ended when current? -> {row(name, "pending", nil), true}
+          _not_ended -> {row(name, "current", nil), true}
+        end
+      end)
+
+    rows
+  end
+
+  defp row(name, state, seconds), do: %{"title" => @titles[name], "state" => state, "seconds" => seconds}
+
+  # The environment's own row, which its page reads: where its last deploy stands.
+  defp show(deploy, environment, now) do
+    changes =
+      case deploy.state do
+        "running" -> %{status: "applying", steps: steps(deploy), cause: nil}
+        "live" -> %{status: "live", steps: nil, cause: nil}
+        "failed" -> %{status: "failed", steps: steps(deploy), cause: deploy.cause}
+      end
+
+    {:ok, _environment} = Store.update(Environment, environment.id, changes, now)
+    :ok
+  end
+
+  defp event(type, deploy, environment, now) do
+    {repo_key, issue_id} = TicketEvents.stream(:infrastructure)
+
+    payload = %{
+      deploy_id: deploy.id,
+      environment_id: environment.id,
+      repository_id: environment.repository_id,
+      name: environment.name,
+      host_id: deploy.host_id,
+      commit: deploy.commit,
+      state: deploy.state
+    }
+
+    payload = if deploy.state == "failed", do: Map.put(payload, :cause, deploy.cause), else: payload
+    {:ok, event} = TicketEvents.build(repo_key, issue_id, type, payload, at: now)
+    event
+  end
+
+  @doc "The services of an environment's live version and of its data, each with its health as its host last said it."
+  @spec health(map(), deploy() | nil, map() | nil) :: %{String.t() => String.t()}
+  def health(_environment, nil, _host), do: %{}
+
+  def health(environment, %{plan: plan} = deploy, host) do
+    reported = (host && host.last_report["services"]) || %{}
+    data_project = get_in(environment, [:adopted_data, "project"]) || Compose.project_name(environment.repository_id, environment.name)
+
+    app =
+      case plan do
+        %{"adopted" => %{"project" => project}} -> &"#{project}/#{&1}"
+        _deployed -> &"#{plan["app"]["project"]["name"]}/#{Compose.app_service(&1, deploy.id)}"
+      end
+
+    names = Enum.map(plan["services"], &{&1, app.(&1)}) ++ Enum.map(plan["data_services"], &{&1, "#{data_project}/#{&1}"})
+    for {name, at} <- names, state = reported[at], into: %{}, do: {name, state}
+  end
+
+  defp now, do: DateTime.utc_now()
+end

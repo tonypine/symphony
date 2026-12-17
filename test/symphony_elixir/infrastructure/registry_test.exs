@@ -70,6 +70,15 @@ defmodule SymphonyElixir.Infrastructure.RegistryTest do
     assert {:ok, "sha256:" <> _hex} = digest()
   end
 
+  test "a registry that answers the first question with an error is said, and given no credential" do
+    Req.Test.stub(Driver, fn conn ->
+      assert Plug.Conn.get_req_header(conn, "authorization") == []
+      Plug.Conn.send_resp(conn, 500, "")
+    end)
+
+    assert digest() == {:error, {:answered, 500}}
+  end
+
   test "each refusal of the registry is its own sentence" do
     for {answer, reason, sentence} <- [
           {{404, "{}"}, :not_published, "#{@image} has no image for aaaaaaa: the repository's CI has not published it."},

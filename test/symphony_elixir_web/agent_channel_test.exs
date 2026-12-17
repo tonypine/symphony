@@ -8,7 +8,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, get: 3, post: 3, put: 3, json_response: 2, response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.{BuildInfo, ControlToken, Infrastructure}
+  alias SymphonyElixir.{BuildInfo, ControlToken, DeployWorld, Infrastructure}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure.{Environment, Host, HostManifest, Store}
   alias SymphonyElixirWeb.Plugs.AgentCredential
@@ -113,7 +113,8 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
     end
 
     test "fetches the manifest of the contract, reads its secrets and reports in the contract's shape", %{host_id: host_id, credential: credential} do
-      {:ok, _revision} = Infrastructure.save_environment("mayor-profile", "staging", %{host_id: host_id, services: %{"postgres" => %{}, "redis" => %{}}})
+      {:ok, revision} = Infrastructure.save_environment("mayor-profile", "staging", %{host_id: host_id, services: %{"postgres" => %{}, "redis" => %{}}})
+      DeployWorld.applied_before_deploys!(revision)
 
       manifest = agent_get("/agent/manifest", credential) |> json_response(200)
       assert %{"id" => "hmf_" <> _rest, "projects" => projects} = manifest

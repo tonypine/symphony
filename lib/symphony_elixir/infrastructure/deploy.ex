@@ -1,0 +1,34 @@
+defmodule SymphonyElixir.Infrastructure.Deploy do
+  @moduledoc """
+  One version of a repository's app on a host (table `deploys`; `SymphonyElixir.Infrastructure.Deploys`): the
+  environment and the revision it was made from, its `commit`, who started it (`started_by`) and its `plan`,
+  frozen when it started: the images by digest, the Compose projects, the service the address reaches and the
+  address itself (`SymphonyElixir.Infrastructure.DeployPlan`).
+
+  Its `kind` is `deploy`, or `adopted` for an app a person started by hand that Symphony took over
+  (`SymphonyElixir.Infrastructure.Adoption`). `host_id` is where it runs and `from_host_id` where the one it
+  replaces runs. Its `state` is `running`, then `live` or `failed`; a live one becomes `replaced` once the next
+  is live. While it runs, `stage` is what Symphony does: `tunnel`, `host` (its agent carries it out), `address`,
+  or `undo` after a failure past the address. `steps` are what a person follows (`name`, `state`, `started_at`,
+  `seconds`), `cause` and `output` why it failed and what the failed part printed, `migration_output` what the
+  migration printed. `address` is what it did to the public address, `cleanup` the DNS records it left to
+  remove, and `finished_at` when it ended.
+  """
+
+  @behaviour SymphonyElixir.Infrastructure.Entity
+
+  @impl true
+  def table, do: :symphony_infrastructure_deploys
+
+  @impl true
+  def prefix, do: "dep"
+
+  @impl true
+  def fields do
+    ~w(environment_id revision_id host_id from_host_id kind commit started_by plan state stage stage_at steps cause output
+       migration_output address cleanup finished_at)a
+  end
+
+  @impl true
+  def append_only?, do: false
+end

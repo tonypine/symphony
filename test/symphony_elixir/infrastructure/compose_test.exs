@@ -2,6 +2,7 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
   use ExUnit.Case, async: true
 
   alias SymphonyElixir.Infrastructure.Compose
+  alias SymphonyElixir.RepoManifest
 
   test "postgres and redis render into one project of the environment, reading their passwords from files" do
     project = Compose.project("Mayor_Profile", "Staging", %{"postgres" => %{}, redis: %{}, site: %{}})
@@ -24,8 +25,10 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
     assert ["CMD-SHELL", "pg_isready" <> _rest] = postgres["healthcheck"]["test"]
 
     redis = compose["services"]["redis"]
-    assert ["sh", "-c", command] = redis["command"]
-    assert command =~ ~S{--requirepass "$$(cat /run/secrets/redis_password)"}
+    # The password is written to the server's standard input, on no command line.
+    assert ["sh", "-c", "exec docker-entrypoint.sh redis-server - <<CONFIG\n" <> config] = redis["entrypoint"]
+    assert config =~ ~S{requirepass "$$(cat /run/secrets/redis_password)"}
+    refute inspect(redis["healthcheck"]) =~ "redis-cli -a"
     assert redis["volumes"] == ["redis_data:/data"]
   end
 
@@ -37,5 +40,75 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
 
   test "a project name keeps only what Compose accepts" do
     assert Compose.project_name("my.repo", "pr 12/x") == "my-repo-pr-12-x"
+  end
+
+  describe "a deploy of the app" do
+    @web %RepoManifest.Deploy.Service{name: "site", image: "ghcr.io/acme/shop-site", port: 3000, env: %{"PRICE" => "$5"}, needs: ["api"]}
+    @api %RepoManifest.Deploy.Service{name: "api", image: "ghcr.io/acme/shop-api", port: 3001, env: %{}, needs: ["postgres", "redis"]}
+    @migrate %{service: "api", command: ["bin/migrate", "$UP"]}
+    @deploy %RepoManifest.Deploy{services: %{"site" => @web, "api" => @api}, public: "site", migrate: @migrate}
+    @id "dep_01HZZZZZZZABCDEFGHJK"
+
+    defp app(attrs \\ %{}) do
+      images = %{"site" => "ghcr.io/acme/shop-site@sha256:b", "api" => "ghcr.io/acme/shop-api@sha256:a"}
+      environment = %{id: @id, repository_id: "shop", name: "production", data_project: "shop-production"}
+      usual = Map.merge(environment, %{deploy: @deploy, services: ["api", "site"], images: images, data: ["postgres", "redis"]})
+      Compose.app(Map.merge(usual, attrs))
+    end
+
+    defp compose(%{project: project}), do: Jason.decode!(project.files["compose.yml"])
+
+    test "is a project of its own beside the data's, its services named for the deploy and its passwords in files" do
+      app = app()
+      assert %{name: "shop-production-abcdefghjk", services: ["api-abcdefghjk", "site-abcdefghjk"]} = app.project
+      assert app.migration == "migrate-abcdefghjk" and app.data == "shop-production"
+      compose = compose(app)
+
+      api = compose["services"]["api-abcdefghjk"]
+      assert api["environment"] == %{"DATABASE_URL_FILE" => "/run/secrets/database_url", "REDIS_URL_FILE" => "/run/secrets/redis_url"}
+      assert Map.keys(api["networks"]) == ["data", "default"]
+      assert api["networks"]["default"] == %{"aliases" => ["api"]}
+      site = compose["services"]["site-abcdefghjk"]
+      assert Map.keys(site["networks"]) == ["default", "edge"]
+      assert site["depends_on"] == %{"api-abcdefghjk" => %{"condition" => "service_healthy"}}
+      assert site["environment"] == %{"PRICE" => "$$5"}
+      assert site["secrets"] == []
+
+      migrate = compose["services"]["migrate-abcdefghjk"]
+      assert %{"command" => ["bin/migrate", "$$UP"], "profiles" => ["migrate"], "restart" => "no", "image" => "ghcr.io/acme/shop-api@sha256:a"} = migrate
+      refute Map.has_key?(migrate["networks"], "edge")
+
+      assert compose["networks"] == %{
+               "default" => %{},
+               "data" => %{"name" => "shop-production_default", "external" => true},
+               "edge" => %{"name" => "symphony_edge", "external" => true}
+             }
+
+      # Nothing of a deploy is reachable but through the connector.
+      for {_name, service} <- compose["services"], do: refute(Map.has_key?(service, "ports"))
+    end
+
+    test "with no data, no public service and no migration it joins no other network" do
+      deploy = %{@deploy | public: nil, migrate: nil, services: %{"api" => %{@api | needs: []}}}
+      app = app(%{deploy: deploy, services: ["api"], data: []})
+      assert app.migration == nil and app.data == nil and app.project.secrets == []
+      assert compose(app)["networks"] == %{"default" => %{}}
+    end
+  end
+
+  test "the connector reads its token from a file and publishes nothing" do
+    project = Compose.edge("@symphony/tunnel:hst_1")
+    assert project.secrets == [%{name: "@symphony/tunnel:hst_1", file: "secrets/tunnel_token"}]
+    connector = compose(%{project: project})["services"]["cloudflared"]
+    assert connector["environment"] == %{"TUNNEL_TOKEN_FILE" => "/run/secrets/tunnel_token"}
+    refute Map.has_key?(connector, "ports")
+  end
+
+  test "the connection addresses are made from the passwords, escaped" do
+    assert {"shop/production/POSTGRES_PASSWORD", url} = Compose.derived_secret("shop/production/DATABASE_URL")
+    assert url.("a/b@c") == "postgres://app:a%2Fb%40c@postgres:5432/app"
+    assert {"shop/production/REDIS_PASSWORD", url} = Compose.derived_secret("shop/production/REDIS_URL")
+    assert url.("x") == "redis://:x@redis:6379"
+    assert Compose.derived_secret("shop/production/POSTGRES_PASSWORD") == nil
   end
 end

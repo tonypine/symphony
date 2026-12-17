@@ -466,6 +466,11 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.domain_provider_account_checked", payload, _event), do: {"Domain provider credential checked", [text(payload, :name), check_result(payload)]}
   defp summary("infrastructure.enrolment_token_minted", payload, _event), do: {"Enrolment token minted", [suffix("Expires at ", text(payload, :expires_at))]}
   defp summary("infrastructure.host_enrolled", payload, _event), do: {"Host enrolled", [text(payload, :name)]}
+  defp summary("infrastructure.deploy_started", payload, _event), do: {"Deploy started", [environment_at_commit(payload)]}
+  defp summary("infrastructure.deploy_step", payload, _event), do: {"Deploy moved on", [environment_at_commit(payload)]}
+  defp summary("infrastructure.deploy_finished", %{state: "live"} = payload, _event), do: {"Deploy live", [environment_at_commit(payload)]}
+  defp summary("infrastructure.deploy_finished", payload, _event), do: {"Deploy failed", [environment_at_commit(payload), text(payload, :cause)]}
+  defp summary("infrastructure.environment_adopted", payload, _event), do: {"Site taken over", ["#{text(payload, :repository_id)} #{text(payload, :name)}", text(payload, :project)]}
   defp summary("infrastructure.host_manifest_rendered", payload, _event), do: {"Host manifest rendered", [plural(length(list(field(payload, :environment_revision_ids))), "environment")]}
   defp summary("infrastructure.host_reported", payload, _event), do: {"Host reported", [text(payload, :status)]}
   defp summary("infrastructure.host_vm_added", payload, _event), do: {"Host VM added", [text(payload, :name)]}
@@ -1004,6 +1009,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp map_or_empty(map) when is_map(map), do: map
   defp map_or_empty(_value), do: %{}
+
+  defp environment_at_commit(payload), do: "#{text(payload, :repository_id)} #{text(payload, :name)} at #{String.slice(text(payload, :commit) || "", 0, 7)}"
 
   defp host_vm_step_title("recreate", "director"), do: "Host recreate asked by you"
   defp host_vm_step_title("recreate", _by), do: "Host recreate asked by Symphony"

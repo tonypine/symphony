@@ -54,6 +54,14 @@ defmodule SymphonyElixir.Infrastructure.ReachabilityTest do
     assert options[:transport_opts] == [cacertfile: "/stand-in/ca.pem"]
   end
 
+  test "any path's status, whatever it is, or the cause there is none" do
+    answer(["203.0.113.7"], fn conn -> Plug.Conn.send_resp(conn, if(conn.request_path == "/marker", do: 204, else: 503), "") end)
+    assert Reachability.status("shop.tp.dev.br", "/marker") == {:ok, 204}
+    assert Reachability.status("shop.tp.dev.br", "/health") == {:ok, 503}
+    answer([], fn _conn -> raise "not asked" end)
+    assert Reachability.status("shop.tp.dev.br", "/health") == {:error, "No DNS record yet"}
+  end
+
   test "a name with a port is resolved without it, and asked on that port" do
     test = self()
 

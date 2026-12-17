@@ -482,6 +482,16 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @tokens {:any_of, [:non_neg_integer, :map]}
   # The signal an event records (`SymphonyElixir.TicketSignals.signal_event/2`) and the details it
   # was recorded with.
+  # What every event of a deploy names.
+  @deploy_fields [
+    deploy_id: :string,
+    environment_id: :string,
+    repository_id: :string,
+    name: :string,
+    host_id: :string,
+    commit: :string,
+    state: {:enum, ~w(running live failed)}
+  ]
   @signal [signal: :string, signal_details: :map]
   # A note Symphony wrote itself as a wait or status message (`SymphonyElixir.TicketSignals`, the PR
   # head sync): the Director's timeline lists it only with "Show all events".
@@ -1433,6 +1443,41 @@ defmodule SymphonyElixir.TicketEvents.Types do
         revision_id: :string,
         number: :non_neg_integer,
         host_id: :string
+      ],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.deploy_started" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: @deploy_fields,
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.deploy_step" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: @deploy_fields,
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.deploy_finished" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: @deploy_fields,
+      optional: [cause: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.environment_adopted" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        deploy_id: :string,
+        environment_id: :string,
+        repository_id: :string,
+        name: :string,
+        host_id: :string,
+        project: :string
       ],
       optional: @signal,
       idempotency: :writer

@@ -704,12 +704,6 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert {:error, {:reserved_repository_id, "@symphony"}} = Infrastructure.save_environment("@symphony", "staging", %{host_id: host.id})
       assert Infrastructure.list_environments("@symphony") == []
     end
-
-    test "plan, apply and deploy wait for the drivers and the agent" do
-      assert Infrastructure.plan_environment("env_1") == {:error, :not_yet}
-      assert Infrastructure.apply_environment("env_1") == {:error, :not_yet}
-      assert Infrastructure.publish_deploy("mayor-profile", "8c1f") == {:error, :not_yet}
-    end
   end
 
   describe "secrets" do

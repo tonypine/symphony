@@ -26,6 +26,10 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
   @doc "Whether Symphony answers at `hostname` from outside, as the moduledoc says."
   @spec check(String.t()) :: :ok | {:error, String.t()}
   def check(hostname) when is_binary(hostname) do
+    with {:ok, response} <- request(hostname, @health_path), do: answer(response)
+  end
+
+  defp request(hostname, path) do
     config = Application.get_env(:symphony_elixir, :address, [])[:reachability] || []
     nameserver = Keyword.get(config, :nameserver, @nameserver)
     resolve = Keyword.get(config, :resolve, &resolve(&1, nameserver))
@@ -33,9 +37,15 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
     {name, port} = split(hostname)
 
     case resolve.(name) do
-      [address | _rest] -> ask(name, address <> port, Keyword.get(config, :req_options, []))
+      [address | _rest] -> ask(name, address <> port <> path, Keyword.get(config, :req_options, []))
       [] -> {:error, "No DNS record yet"}
     end
+  end
+
+  @doc "The status `path` is answered with at `hostname` from outside, or the cause it is not, as `check/1` says it."
+  @spec status(String.t(), String.t()) :: {:ok, pos_integer()} | {:error, String.t()}
+  def status(hostname, path) when is_binary(hostname) and is_binary(path) do
+    with {:ok, %Req.Response{status: status}} <- request(hostname, path), do: {:ok, status}
   end
 
   defp split(hostname) do
@@ -59,7 +69,7 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
 
     [
       method: :get,
-      url: "https://#{address}#{@health_path}",
+      url: "https://#{address}",
       connect_options: Keyword.merge([hostname: hostname, timeout: @timeout_ms], connect_options),
       receive_timeout: @timeout_ms,
       retry: false,
@@ -67,16 +77,18 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
     ]
     |> Keyword.merge(req_options)
     |> Req.request()
-    |> answer()
+    |> case do
+      {:ok, response} -> {:ok, response}
+      {:error, exception} -> {:error, cause(exception)}
+    end
   rescue
     exception -> {:error, cause(exception)}
   end
 
-  defp answer({:ok, %Req.Response{status: 200, body: %{"ok" => true}}}), do: :ok
+  defp answer(%Req.Response{status: 200, body: %{"ok" => true}}), do: :ok
   # Another server: a page that isn't Symphony's health, or one that has no such path.
-  defp answer({:ok, %Req.Response{status: status}}) when status in [200, 404, 421], do: {:error, "DNS points elsewhere"}
-  defp answer({:ok, %Req.Response{status: status}}), do: {:error, "Health answered #{status}"}
-  defp answer({:error, exception}), do: {:error, cause(exception)}
+  defp answer(%Req.Response{status: status}) when status in [200, 404, 421], do: {:error, "DNS points elsewhere"}
+  defp answer(%Req.Response{status: status}), do: {:error, "Health answered #{status}"}
 
   defp cause(%{reason: {:tls_alert, _alert}}), do: "TLS refused"
   defp cause(%{reason: :econnrefused}), do: "Connection refused"

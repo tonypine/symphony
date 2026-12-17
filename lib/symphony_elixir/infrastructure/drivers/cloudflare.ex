@@ -375,6 +375,33 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
     end
   end
 
+  # What a site a person put up by hand is reached by, for its adoption (`SymphonyElixir.Infrastructure.Adoption`).
+
+  @doc "The records `name` holds in the zone, as Cloudflare gives them."
+  @spec records(input(), String.t(), String.t()) :: {:ok, [map()]} | {:refused, String.t()}
+  def records(input, zone_id, name) do
+    case call(input, :get, "/zones/#{zone_id}/dns_records", params: [name: name]) do
+      {:ok, records} when is_list(records) -> {:ok, records}
+      {:ok, _other} -> Driver.unreadable()
+      {:error, status} -> refused(status, "read the DNS records of #{name}")
+    end
+  end
+
+  @doc "The ingress rules of the tunnel, in their order."
+  @spec ingress(input(), String.t(), String.t()) :: {:ok, [map()]} | {:refused, String.t()}
+  def ingress(input, account_id, tunnel_id) do
+    case call(input, :get, "/accounts/#{account_id}/cfd_tunnel/#{tunnel_id}/configurations") do
+      {:ok, %{"config" => %{"ingress" => rules}}} when is_list(rules) -> {:ok, rules}
+      {:ok, _none} -> {:ok, []}
+      {:error, status} -> refused(status, "read the tunnel's configuration")
+    end
+  end
+
+  @doc "Marks the CNAME `record`, one of `records/3`, with `comment` and changes nothing else of it."
+  @spec mark_cname(input(), String.t(), map(), String.t()) :: :ok | {:refused, String.t()}
+  def mark_cname(input, zone_id, %{"id" => id, "name" => name} = record, comment),
+    do: restore_cname(input, zone_id, id, name, Map.put(record, "comment", comment))
+
   defp claim_request(:none), do: {:post, ""}
   defp claim_request({:own, id}), do: {:patch, "/" <> id}
 

@@ -193,7 +193,7 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(draft.services[.site]?.size, "s")
         XCTAssertEqual(draft.services[.postgres]?.diskGB, 20)
         XCTAssertTrue(draft.proxied)
-        XCTAssertEqual(draft.healthPath, "/healthz")
+        XCTAssertEqual(draft.healthPath, "/health")
         XCTAssertEqual(draft.drainSeconds, "15")
         XCTAssertEqual(InfrastructureCatalogue.sizes.map(\.title), ["Small", "Medium", "Large"])
         XCTAssertTrue(InfrastructureCatalogue.site.sized)

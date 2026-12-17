@@ -9,6 +9,8 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   (`macos/Tests/Fixtures/director-app/_base/api/v1/infrastructure/`) have this shape, kept true by a test.
   """
 
+  alias SymphonyElixir.Infrastructure.Deploys
+
   @provider ~w(id name driver role api_url credential_fields regions sizes prices_as_of created_at updated_at)a
   @provider_account ~w(id provider_id name default_region credential_secret_id credential_check credential_check_reason credential_checked_at created_at updated_at)a
   @domain_provider ~w(id name driver credential_fields created_at updated_at)a
@@ -17,6 +19,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
            enrolled_at agent_credential_id agent_version last_reported_at last_report kind machine_id recovery vm_settings vm_settings_change
            created_at updated_at)a
   @environment ~w(id repository_id name host_id current_revision_id applied_revision_id status steps cause created_at updated_at)a
+  @deploy ~w(id environment_id revision_id host_id from_host_id kind commit started_by state cause output migration_output created_at finished_at)a
   @revision ~w(id environment_id number saved_by services domain rollout created_at)a
 
   @typedoc "A record's JSON: string keys."
@@ -52,10 +55,47 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   @spec host(map(), [String.t()], String.t() | nil) :: json()
   def host(host, repositories, status), do: host |> pick(@host) |> Map.merge(%{"repositories" => repositories, "status" => status})
 
-  @doc "An environment with its current revision (`SymphonyElixir.Infrastructure.environments/1`)."
-  @spec environment(%{environment: map(), revision: map() | nil}) :: json()
-  def environment(%{environment: environment, revision: revision}) do
-    environment |> pick(@environment) |> Map.put("current_revision", revision && revision(revision))
+  @doc """
+  An environment with its current revision (`SymphonyElixir.Infrastructure.environments/1`), the `health` of its
+  services as its host last said it, the version that is `live` and the last `deploy` a person started.
+  """
+  @spec environment(%{
+          required(:environment) => map(),
+          required(:revision) => map() | nil,
+          optional(atom()) => term()
+        }) :: json()
+  def environment(%{environment: environment, revision: revision} = view) do
+    live = view[:live]
+
+    environment
+    |> pick(@environment)
+    |> Map.merge(%{
+      "current_revision" => revision && revision(revision),
+      "health" => Deploys.health(environment, live, view[:host]),
+      "live" => live && deploy(live),
+      "deploy" => view[:deploy] && deploy(view[:deploy])
+    })
+  end
+
+  @doc "A deploy: its record, its steps as a page shows them, its address and its images. Its projects and what Cloudflare calls things are not shown."
+  @spec deploy(map()) :: json()
+  def deploy(%{plan: plan} = deploy) do
+    deploy
+    |> pick(@deploy)
+    |> Map.merge(%{
+      "steps" => if(deploy.kind == "deploy", do: Deploys.steps(deploy), else: []),
+      "title" => plan["title"],
+      "address" => get_in(plan, ["address", "hostname"]),
+      "images" => plan["images"],
+      "migration" => plan["migration"],
+      "changes" => plan["changes"] || []
+    })
+  end
+
+  @doc "A plan, as a person reads it before they deploy."
+  @spec deploy_plan(map()) :: json()
+  def deploy_plan(plan) do
+    plan |> Map.take(~w(commit title host_id services data_services images migration changes)) |> Map.put("address", get_in(plan, ["address", "hostname"]))
   end
 
   @doc "An environment revision."

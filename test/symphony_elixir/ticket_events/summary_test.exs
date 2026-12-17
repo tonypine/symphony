@@ -143,6 +143,25 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"infrastructure.host_enrolled", %{host_id: "hst_1", provider_account_id: "pac_owned", name: "windows-vm", secret_id: "sec_1"}, [], %{title: "Host enrolled", detail: "windows-vm"}},
     {"infrastructure.environment_saved", %{environment_id: "env_1", repository_id: "mayor-profile", name: "production", revision_id: "enr_1", number: 3, host_id: "hst_1"}, [],
      %{title: "Environment saved", detail: "production · revision 3"}},
+    {"infrastructure.deploy_started",
+     %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", commit: "8c1f2ab9d3e4f5a6b7c8", state: "running"}, [],
+     %{title: "Deploy started", detail: "mayor-profile production at 8c1f2ab"}},
+    {"infrastructure.deploy_step",
+     %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", commit: "8c1f2ab9d3e4f5a6b7c8", state: "running"}, [],
+     %{title: "Deploy moved on", detail: "mayor-profile production at 8c1f2ab"}},
+    {"infrastructure.deploy_finished",
+     %{
+       deploy_id: "dep_1",
+       environment_id: "env_1",
+       repository_id: "mayor-profile",
+       name: "production",
+       host_id: "hst_1",
+       commit: "8c1f2ab9d3e4f5a6b7c8",
+       state: "failed",
+       cause: "the migration ended with status 1"
+     }, [], %{title: "Deploy failed", detail: "mayor-profile production at 8c1f2ab · the migration ended with status 1"}},
+    {"infrastructure.environment_adopted", %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", project: "by-hand"}, [],
+     %{title: "Site taken over", detail: "mayor-profile production · by-hand"}},
     {"infrastructure.host_manifest_rendered", %{host_manifest_id: "hmf_1", host_id: "hst_1", environment_revision_ids: ["enr_1", "enr_2"]}, [],
      %{title: "Host manifest rendered", detail: "2 environments"}},
     {"infrastructure.host_reported", %{host_report_id: "hrp_1", host_id: "hst_1", status: "live", host_manifest_id: "hmf_1", environment_ids: ["env_1"]}, [],
@@ -809,6 +828,13 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.enrolment_token_minted", %{secret_id: "sec_1", owner_id: "pac_owned", expires_at: "2026-12-03T18:00:00Z"}},
       {"infrastructure.host_enrolled", %{host_id: "hst_1", provider_account_id: "pac_owned", name: "windows-vm", secret_id: "sec_1"}},
       {"infrastructure.environment_saved", %{environment_id: "env_1", repository_id: "mayor", name: "production", revision_id: "enr_1", number: 3, host_id: "hst_1"}},
+      {"infrastructure.deploy_started",
+       %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", commit: "8c1f2ab9d3e4f5a6b7c8", state: "running"}},
+      {"infrastructure.deploy_step",
+       %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", commit: "8c1f2ab9d3e4f5a6b7c8", state: "running"}},
+      {"infrastructure.deploy_finished",
+       %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", commit: "8c1f2ab9d3e4f5a6b7c8", state: "live"}},
+      {"infrastructure.environment_adopted", %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", project: "by-hand"}},
       {"infrastructure.host_manifest_rendered", %{host_manifest_id: "hmf_1", host_id: "hst_1", environment_revision_ids: []}},
       {"infrastructure.host_reported", %{host_report_id: "hrp_1", host_id: "hst_1", status: "failed"}},
       {"infrastructure.secret_put", %{secret_id: "sec_1", kind: "opentofu_state", owner_id: "hst_1"}},
@@ -888,6 +914,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     end
 
     test "an infrastructure line leaves out what its payload lacks" do
+      assert %{title: "Deploy live"} = render("infrastructure.deploy_finished", %{state: "live"})
       assert render("infrastructure.environment_saved", %{name: "staging"}) == %{title: "Environment saved", detail: "staging"}
       assert render("infrastructure.secret_put", %{secret_id: "sec_1", kind: "something_else"}) == %{title: "Secret stored", detail: nil}
       assert render("infrastructure.enrolment_token_minted", %{secret_id: "sec_1"}) == %{title: "Enrolment token minted", detail: nil}

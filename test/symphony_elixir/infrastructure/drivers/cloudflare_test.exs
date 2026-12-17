@@ -416,6 +416,31 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
       refute_received {:api, "DELETE", _path, _query, _body, _auth}
     end
 
+    test "what a site put up by hand is reached by: read as it is, and only its comment changed" do
+      records = @api <> "/zones/z1/dns_records"
+      configuration = @api <> "/accounts/a1/cfd_tunnel/t1/configurations"
+      record = %{"id" => "r1", "name" => "shop.tp.dev.br", "type" => "CNAME", "content" => "t1.cfargotunnel.com", "proxied" => true, "ttl" => 1, "comment" => "mine"}
+      rules = [%{"hostname" => "shop.tp.dev.br", "service" => "http://site:3000"}]
+
+      configured = {200, %{"config" => %{"ingress" => rules}}}
+      changed = {200, %{"id" => "r1"}}
+      api(%{{"GET", records} => {200, [record]}, {"GET", configuration} => configured, {"PATCH", records <> "/r1"} => changed})
+      assert Cloudflare.records(input(), "z1", "shop.tp.dev.br") == {:ok, [record]}
+      assert Cloudflare.ingress(input(), "a1", "t1") == {:ok, rules}
+      assert Cloudflare.mark_cname(input(), "z1", record, "ours") == :ok
+      path = records <> "/r1"
+      assert_received {:api, "PATCH", ^path, _query, body, _auth}
+      assert body == %{"type" => "CNAME", "name" => "shop.tp.dev.br", "content" => "t1.cfargotunnel.com", "proxied" => true, "ttl" => 1, "comment" => "ours"}
+
+      api(%{{"GET", records} => {200, %{}}, {"GET", configuration} => {200, %{"config" => nil}}})
+      assert Cloudflare.records(input(), "z1", "shop.tp.dev.br") == {:refused, "The provider's answer could not be read."}
+      assert Cloudflare.ingress(input(), "a1", "t1") == {:ok, []}
+
+      api(%{{"GET", records} => {403, nil}, {"GET", configuration} => {403, nil}})
+      assert Cloudflare.records(input(), "z1", "shop.tp.dev.br") == {:refused, "The API token may not read the DNS records of shop.tp.dev.br (403)."}
+      assert Cloudflare.ingress(input(), "a1", "t1") == {:refused, "The API token may not read the tunnel's configuration (403)."}
+    end
+
     test "the zone of an address is the longest one the token sees" do
       zones = @api <> "/zones"
 

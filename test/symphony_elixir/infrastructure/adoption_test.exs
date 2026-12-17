@@ -1,0 +1,319 @@
+defmodule SymphonyElixir.Infrastructure.AdoptionTest do
+  # Taking over a site a person put up by hand, shaped as such a one is: its data in a project named as
+  # Symphony names an environment's, its app in another beside the connector of the tunnel its address is on.
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.{DeployWorld, Infrastructure}
+  alias SymphonyElixir.Infrastructure.{Adoption, CommandStream, Deploy, Deploys, Host, HostReading, Store}
+
+  @app "shop-by-hand"
+  @data "shop-production"
+  @hostname DeployWorld.hostname()
+  @passwords %{"postgres" => "postgres-marker", "redis" => "redis-marker"}
+
+  setup {Req.Test, :set_req_test_to_shared}
+  setup {DeployWorld, :start}
+
+  setup world do
+    DeployWorld.change(
+      world,
+      &%{
+        &1
+        | tunnels: %{"tunhand" => "by-hand"},
+          records: %{"rec7" => %{"name" => @hostname, "type" => "CNAME", "content" => "tunhand.cfargotunnel.com", "proxied" => true, "ttl" => 1, "comment" => "mine"}},
+          ingress: %{"tunhand" => [%{"hostname" => @hostname, "service" => "http://site:3000"}, %{"service" => "http_status:404"}]}
+      }
+    )
+
+    facts = start_supervised!({Agent, fn -> %{projects: facts(), passwords: @passwords} end}, id: :facts)
+    host_id = world.host.id
+    test = self()
+    start_supervised!({Task, fn -> agent(host_id, facts, test) end})
+    assert_receive :connected
+    Map.put(world, :facts, facts)
+  end
+
+  # The host's agent: it answers each reading from `facts`.
+  defp agent(host_id, facts, test) do
+    {:ok, _waiting} = CommandStream.connect(host_id, nil)
+    send(test, :connected)
+    answer(host_id, facts, test)
+  end
+
+  defp answer(host_id, facts, test) do
+    receive do
+      {CommandStream, :command, %{type: "host.read_projects", projects: names} = command} ->
+        known = Agent.get(facts, & &1.projects)
+        HostReading.answer(host_id, command.request_id, %{"projects" => if(is_list(known), do: known, else: for(name <- names, do: known[name] || %{"name" => name}))})
+
+      {CommandStream, :command, %{type: "host.read_passwords", project: @data, secrets: secrets} = command} ->
+        %{"postgres" => "postgres_password", "redis" => "redis_password"} = secrets
+        HostReading.answer(host_id, command.request_id, Agent.get(facts, & &1.passwords) |> answered())
+
+      {CommandStream, :command, %{type: "environments.changed"}} ->
+        send(test, :told)
+    end
+
+    answer(host_id, facts, test)
+  end
+
+  defp answered({:error, error}), do: %{"error" => error}
+  defp answered(passwords), do: %{"passwords" => passwords}
+
+  defp container(service, image, attrs \\ %{}) do
+    Map.merge(%{"name" => "#{service}-1", "service" => service, "image" => image, "state" => "running", "folder" => "/opt/shop/app", "started_at" => "2026-12-16T10:00:00Z"}, attrs)
+  end
+
+  defp facts do
+    data = %{"folder" => "/opt/shop/data", "health" => "healthy"}
+
+    %{
+      @data => %{
+        "name" => @data,
+        "containers" => [
+          container("postgres", "postgres:17-alpine", Map.put(data, "secrets", ["postgres_password"])),
+          container("redis", "redis:7-alpine", Map.put(data, "secrets", ["redis_password"]))
+        ],
+        "volumes" => ["shop-production_postgres_data", "shop-production_redis_data"]
+      },
+      @app => %{
+        "name" => @app,
+        "containers" => [
+          container("api", "ghcr.io/acme/shop-api@sha256:#{String.duplicate("a", 64)}", %{"health" => "healthy"}),
+          container("cloudflared", "cloudflare/cloudflared:2026.12.0"),
+          container("migrate", "ghcr.io/acme/shop-api@sha256:#{String.duplicate("a", 64)}", %{"state" => "exited"}),
+          container("site", "ghcr.io/acme/shop-site@sha256:#{String.duplicate("b", 64)}")
+        ]
+      }
+    }
+  end
+
+  defp read!(world) do
+    {:ok, reading} = Adoption.read(world.environment_id, @app)
+    reading
+  end
+
+  defp adopt(world, digest \\ nil), do: Adoption.adopt(world.environment_id, @app, %{confirmed: digest || read!(world).digest, by: "tony"})
+  defp change_facts(world, path, value), do: Agent.update(world.facts, &put_in(&1, [:projects | path], value))
+  defp containers(world, project), do: Agent.get(world.facts, & &1.projects[project]["containers"])
+  defp without(world, project, service), do: change_facts(world, [project, "containers"], Enum.reject(containers(world, project), &(&1["service"] == service)))
+
+  defp blocked(world) do
+    reading = read!(world)
+    assert adopt(world, reading.digest) == {:error, {:cannot_adopt, reading.blocked}}
+    reading.blocked
+  end
+
+  defp rows(world),
+    do: {DeployWorld.environment(world), DeployWorld.host(world), Store.read(fn -> Store.all(Deploy) end), Store.read(fn -> Store.all(Infrastructure.Secret) end), Infrastructure.events()}
+
+  test "a reading says what would be taken over and changed, and changes nothing", world do
+    {rows, outside} = {rows(world), DeployWorld.outside(world)}
+    reading = read!(world)
+
+    assert reading.blocked == []
+
+    assert reading.adopts == [
+             "postgres in shop-production (postgres:17-alpine, healthy)",
+             "redis in shop-production (redis:7-alpine, healthy)",
+             "volume shop-production_postgres_data",
+             "volume shop-production_redis_data",
+             "api in shop-by-hand (ghcr.io/acme/shop-api@aaaaaaaaaaaa, healthy)",
+             "cloudflared in shop-by-hand (cloudflare/cloudflared:2026.12.0, running)",
+             "site in shop-by-hand (ghcr.io/acme/shop-site@bbbbbbbbbbbb, running)",
+             "tunnel tunhand",
+             "DNS record shop.tp.dev.br, to that tunnel"
+           ]
+
+    assert reading.changes == [
+             "shop/production/POSTGRES_PASSWORD and shop/production/REDIS_PASSWORD are copied from the host's files to Symphony's secrets.",
+             "cloudflared and site of shop-by-hand join the network symphony_edge, and Symphony's own connector starts beside them.",
+             ~s(The comment of the DNS record shop.tp.dev.br becomes "Symphony: shop/production". It points where it did.),
+             "Once the first deploy is live, the containers and networks of shop-by-hand are removed."
+           ]
+
+    assert reading.stays == ["No container of shop-production is restarted or made again.", "Every volume, and every file in /opt/shop/data and /opt/shop/app."]
+
+    assert rows(world) == rows
+    after_reading = DeployWorld.outside(world)
+    assert Map.delete(after_reading, :calls) == Map.delete(outside, :calls)
+    assert Enum.all?(after_reading.calls -- outside.calls, &(elem(&1, 0) == "GET"))
+    refute_received :told
+    # A restart in between is no change of what is taken over.
+    change_facts(world, [@app, "containers"], Enum.map(containers(world, @app), &Map.put(&1, "started_at", "2026-12-17T10:00:00Z")))
+    assert read!(world).digest == reading.digest
+  end
+
+  test "taken over, its data keeps its passwords and its place, and the first deploy replaces the app by hand", world do
+    assert {:ok, %{kind: "adopted", state: "live", started_by: "tony"} = adopted} = adopt(world)
+    assert_receive :told
+
+    assert DeployWorld.host(world).tunnel == %{"id" => "tunhand", "account_id" => "a1", "domain_provider_account_id" => world.account.id}
+    assert %{"rec7" => %{"content" => "tunhand.cfargotunnel.com", "comment" => "Symphony: shop/production", "proxied" => true, "ttl" => 1}} = DeployWorld.outside(world).records
+    assert {:ok, "postgres-marker"} = Infrastructure.application_secret_value("shop/production/POSTGRES_PASSWORD")
+    assert {:ok, "redis-marker"} = Infrastructure.application_secret_value("shop/production/REDIS_PASSWORD")
+    assert %{status: "live", applied_revision_id: applied} = DeployWorld.environment(world)
+    assert applied == world.revision.id
+
+    {:ok, manifest} = Infrastructure.manifest_for_host(world.host.id)
+    # No project of Symphony's takes the data's name: an `up` of it would make its containers again.
+    assert Enum.map(manifest.projects, & &1["name"]) == ["symphony_edge"]
+
+    assert [%{"project" => @app, "remove" => false} = app, %{"project" => @data, "folder" => "/opt/shop/data", "services" => ["postgres", "redis"], "remove" => false}] =
+             Enum.sort_by(manifest.adopted, &(&1["project"] != @app))
+
+    assert app["services"] == ["api", "site", "cloudflared"]
+    assert app["joins"] == [%{"service" => "site", "network" => "symphony_edge", "alias" => "site"}, %{"service" => "cloudflared", "network" => "symphony_edge"}]
+
+    said = inspect({manifest, Infrastructure.events(), adopted, rows(world)}, limit: :infinity, printable_limit: :infinity)
+    refute said =~ "postgres-marker" or said =~ "redis-marker" or said =~ "token-of-tunhand"
+    assert Enum.any?(Infrastructure.events(), &(&1.type == "infrastructure.environment_adopted" and &1.payload.project == @app))
+
+    DeployWorld.report!(world.host, %{"services" => %{"#{@app}/site" => "running", "#{@data}/postgres" => "healthy"}, "adopted" => [%{"project" => @app, "state" => "kept"}]})
+    [view] = Infrastructure.environments("shop")
+    assert Deploys.health(view.environment, view.live, view.host) == %{"site" => "running", "postgres" => "healthy"}
+
+    {:ok, plan} = Infrastructure.plan_deploy(world.environment_id)
+    assert %{"what" => "site", "from" => "bbbbbbbbbbbb"} = Enum.find(plan["changes"], &(&1["what"] == "site"))
+    refute Enum.any?(plan["changes"], &(&1["what"] in ["postgres", "address"]))
+
+    deploy = DeployWorld.start!(world)
+    assert deploy.plan["data_project"] == nil and deploy.plan["app"]["data"] == @data
+    assert DeployWorld.advance(deploy) == :wait
+    assert DeployWorld.outside(world).tunnels == %{"tunhand" => "by-hand"}
+    {:ok, manifest} = Infrastructure.manifest_for_host(world.host.id)
+    assert Enum.all?(manifest.adopted, &(&1["remove"] == false))
+    {:ok, "postgres://app:postgres-marker@postgres:5432/app"} = Infrastructure.agent_secret(world.host.id, "shop/production/DATABASE_URL")
+
+    DeployWorld.finish!(world, deploy)
+    assert DeployWorld.deploy(adopted.id).state == "replaced"
+    assert DeployWorld.records(world) == %{@hostname => "tunhand.cfargotunnel.com"}
+    {:ok, manifest} = Infrastructure.manifest_for_host(world.host.id)
+    assert Map.new(manifest.adopted, &{&1["project"], &1["remove"]}) == %{@app => true, @data => false}
+
+    # Once its agent removed the app, it is in no manifest, whatever the host says later.
+    DeployWorld.report!(world.host, %{"adopted" => [%{"project" => @app, "state" => "removed"}]})
+    assert DeployWorld.deploy(adopted.id).state == "removed"
+    {:ok, manifest} = Infrastructure.manifest_for_host(world.host.id)
+    assert Enum.map(manifest.adopted, & &1["project"]) == [@data]
+  end
+
+  test "the first deploy failing at the address leaves the app by hand serving, as it did", world do
+    {:ok, adopted} = adopt(world)
+    deploy = DeployWorld.start!(world)
+    DeployWorld.advance(deploy)
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "started")]})
+    DeployWorld.change(world, &%{&1 | down: true})
+    DeployWorld.advance(deploy)
+    assert DeployWorld.advance(deploy, DateTime.add(DateTime.utc_now(), 601)) == :ended
+    assert DeployWorld.deploy(adopted.id).state == "live"
+    assert [%{"service" => "http_status:204"}, %{"hostname" => @hostname, "service" => "http://site:3000"}, _none] = DeployWorld.outside(world).ingress["tunhand"]
+    assert DeployWorld.records(world) == %{@hostname => "tunhand.cfargotunnel.com"}
+  end
+
+  test "what changed since it was read is not taken over", world do
+    %{digest: digest} = read!(world)
+    change_facts(world, [@app, "containers"], [container("site", "ghcr.io/acme/shop-site@sha256:#{String.duplicate("c", 64)}") | Enum.reject(containers(world, @app), &(&1["service"] == "site"))])
+    assert {:error, {:cannot_adopt, ["What is there changed since it was read: read it again."]} = reason} = adopt(world, digest)
+    assert Infrastructure.refusal_message(reason) =~ "read it again"
+    assert DeployWorld.host(world).tunnel == nil
+  end
+
+  test "each thing in the way is said, and none is taken over", world do
+    without(world, @data, "redis")
+    assert blocked(world) == ["redis does not run in shop-production with its password in the file /run/secrets/redis_password."]
+    change_facts(world, [@data, "containers"], [])
+    assert hd(blocked(world)) == "There is no project shop-production on pc."
+    change_facts(world, [@data], facts()[@data])
+
+    without(world, @app, "cloudflared")
+    assert blocked(world) == ["shop-by-hand runs no connector of the tunnel."]
+    without(world, @app, "site")
+    assert "The tunnel sends shop.tp.dev.br to site, which shop-by-hand does not run." in blocked(world)
+    change_facts(world, [@app, "containers"], [])
+    assert "Nothing of the project shop-by-hand runs on pc." in blocked(world)
+    change_facts(world, [@app], facts()[@app])
+
+    change_facts(world, [@app, "containers"], [container("worker", "w", %{"folder" => "/elsewhere"}) | containers(world, @app)])
+    assert blocked(world) == ["The containers of shop-by-hand were not started from one folder."]
+    change_facts(world, [@app], facts()[@app])
+    change_facts(world, [@data, "containers"], Enum.map(containers(world, @data), &Map.delete(&1, "folder")))
+    assert blocked(world) == ["The containers of shop-production were not started from one folder."]
+    change_facts(world, [@data], facts()[@data])
+
+    DeployWorld.change(world, &put_in(&1, [:ingress, "tunhand"], [%{"hostname" => @hostname, "service" => "http://site:3000"}, %{"hostname" => "other.tp.dev.br", "service" => "http://x"}]))
+    assert blocked(world) == ["The tunnel also serves other.tp.dev.br, which Symphony would cut off."]
+    DeployWorld.change(world, &put_in(&1, [:ingress, "tunhand"], nil))
+    assert blocked(world) == ["The tunnel has no rule that sends shop.tp.dev.br to a service over HTTP."]
+    DeployWorld.change(world, &put_in(&1, [:ingress, "tunhand"], [%{"hostname" => @hostname, "service" => "http://site:3000"}]))
+
+    set_host!(world, %{tunnel: %{"id" => "tunother"}})
+    assert blocked(world) == ["pc has another tunnel already."]
+    set_host!(world, %{tunnel: nil})
+    DeployWorld.save!(world, %{services: %{"site" => %{}}})
+    assert blocked(world) == ["The environment has no data service on."]
+  end
+
+  defp set_host!(world, changes) do
+    {:ok, _host, []} = Store.write(fn -> with({:ok, host} <- Store.update(Host, world.host.id, changes, DateTime.utc_now()), do: {:ok, host, []}) end)
+  end
+
+  defp refusal(world) do
+    assert {:error, {:cannot_adopt, [sentence]}} = Adoption.read(world.environment_id, @app)
+    assert adopt(world, "any") == {:error, {:cannot_adopt, [sentence]}}
+    sentence
+  end
+
+  test "an address that is not on a tunnel, or that Cloudflare does not say", world do
+    DeployWorld.change(world, &put_in(&1, [:records, "rec7", "content"], "elsewhere.example"))
+    assert refusal(world) == "shop.tp.dev.br points at elsewhere.example, not at a Cloudflare tunnel."
+    DeployWorld.change(world, &%{&1 | records: %{}})
+    assert refusal(world) == "shop.tp.dev.br has no CNAME to a Cloudflare tunnel."
+    DeployWorld.refuse(world, "GET", "/zones/z1/dns_records", 403)
+    assert refusal(world) =~ "403"
+    Infrastructure.Secrets.Store.delete(world.account.credential_secret_id)
+    assert is_binary(refusal(world))
+    DeployWorld.save!(world, %{domain: nil})
+    assert refusal(world) == "The environment has no address."
+  end
+
+  test "a host that is too old, answers otherwise or is away", world do
+    change_facts(world, [], [%{"name" => "x"}])
+    assert refusal(world) == "The host's answer could not be read."
+    stop_supervised!(Task)
+    assert refusal(world) == "The host is not connected."
+    set_host!(world, %{last_report: %{}})
+    assert refusal(world) == "The agent on pc is too old to take a project over: it updates itself within minutes."
+    set_host!(world, %{})
+    :ok = Store.write(fn -> {Store.delete(Host, world.host.id), []} |> then(fn {:ok, events} -> {:ok, :deleted, events} end) end) |> elem(0) |> then(fn :ok -> :ok end)
+    assert refusal(world) == "The environment's host is gone: choose another."
+  end
+
+  test "an environment that is unknown or deployed already", world do
+    assert Adoption.read("env_none", @app) == {:error, {:not_found, "env_none"}}
+    {:ok, _adopted} = adopt(world)
+    assert refusal(world) == "The environment is deployed already."
+  end
+
+  test "a password or a token that does not come stops it before anything that serves is touched", world do
+    digest = read!(world).digest
+    before = DeployWorld.outside(world).records
+    Agent.update(world.facts, &%{&1 | passwords: {:error, "no file"}})
+    assert adopt(world, digest) == {:error, {:cannot_adopt, ["The host could not read it: no file."]}}
+    Agent.update(world.facts, &%{&1 | passwords: %{"postgres" => "x"}})
+    assert adopt(world, digest) == {:error, {:cannot_adopt, ["The host did not give every password."]}}
+    Agent.update(world.facts, &%{&1 | passwords: @passwords})
+    DeployWorld.refuse(world, "GET", "/accounts/a1/cfd_tunnel/tunhand/token", 403)
+    assert {:error, {:cannot_adopt, [sentence]}} = adopt(world, digest)
+    assert sentence =~ "403"
+    assert DeployWorld.outside(world).records == before
+    assert DeployWorld.host(world).tunnel == nil
+    assert Store.read(fn -> Store.all(Deploy) end) == []
+
+    DeployWorld.refuse(world, "GET", "/accounts/a1/cfd_tunnel/tunhand/token", nil)
+    on_exit(fn -> :mnesia.change_table_access_mode(Infrastructure.Secret.table(), :read_write) end)
+    {:atomic, :ok} = :mnesia.change_table_access_mode(Infrastructure.Secret.table(), :read_only)
+    assert {:error, _not_stored} = adopt(world, digest)
+    assert DeployWorld.outside(world).records == before
+  end
+end
