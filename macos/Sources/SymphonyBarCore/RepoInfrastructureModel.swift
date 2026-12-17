@@ -237,6 +237,19 @@ public final class RepoInfrastructureModel: ObservableObject {
         retrying = nil
     }
 
+    /// End as Not Undone: the undo its host is late with, so that deploys and a removal go on.
+    public func endUndo(_ environmentID: String) async {
+        guard retrying == nil else { return }
+        retrying = environmentID
+        retryProblems[environmentID] = nil
+        switch await api.send(.endUndo(environmentID: environmentID, by: person())) {
+        case .done: break
+        case let .refused(message), let .failed(message): retryProblems[environmentID] = [InfrastructureProblem(message)]
+        }
+        await read()
+        retrying = nil
+    }
+
     // MARK: Remove
 
     /// Remove…: the sheet, on the environment it is about.

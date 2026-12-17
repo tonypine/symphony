@@ -371,6 +371,16 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     |> answer(conn)
   end
 
+  @spec end_undo(Conn.t(), map()) :: Conn.t()
+  def end_undo(conn, %{"id" => id} = params) do
+    with {:ok, by} <- optional(params, "by"),
+         {:ok, _deploy} <- Infrastructure.end_undo(id, by),
+         {:ok, view} <- Infrastructure.environment(id) do
+      {:ok, %{environment: view |> standing() |> Payload.environment()}}
+    end
+    |> answer(conn)
+  end
+
   @spec plan_deploy(Conn.t(), map()) :: Conn.t()
   def plan_deploy(conn, %{"id" => id} = params) do
     with {:ok, commit} <- optional(params, "commit"),
@@ -515,6 +525,6 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   defp status({:account_in_use, _users}), do: 409
   defp status({:recreate_erases, _erasure}), do: 409
   defp status(:switch_running), do: 409
-  defp status({tag, _sentence}) when tag in [:deploy_running, :plan_outdated, :environment_removing], do: 409
+  defp status({tag, _sentence}) when tag in [:deploy_running, :plan_outdated, :environment_removing, :no_undo_to_end], do: 409
   defp status(_reason), do: 422
 end

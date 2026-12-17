@@ -69,7 +69,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   services as its host last said it, the version that is `live`, the last `deploy` a person started, and the
   `adoption` its status is about: `running` or `failed`, else nil. `addresses` are those it is served at, `memory_mb` what
   it is promised of its host, `changes_waiting` whether it was saved since its live version, and `removal` how far its
-  removal is. With its `standing` (`SymphonyElixir.Infrastructure.Versions.standing/2`) it has the newest version
+  removal is. `undo_late` says its host is late with an undo of migrations, which a person may end. With its `standing` (`SymphonyElixir.Infrastructure.Versions.standing/2`) it has the newest version
   (`latest_commit`) and how many the live one is `behind`.
   """
   @spec environment(%{
@@ -90,6 +90,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
       "adoption" => view[:adoption],
       "host_silent" => if(view[:host], do: DeployPlan.silent?(view[:host]), else: live != nil),
       "address_unanswered" => live != nil and AddressKeeper.unanswered?(live),
+      "undo_late" => live != nil and Deploys.undo_late?(live),
       "addresses" => if(live, do: DeployAddresses.hostnames(live), else: []),
       "memory_mb" => view[:memory_mb],
       "changes_waiting" => live != nil and environment.current_revision_id != live.revision_id,

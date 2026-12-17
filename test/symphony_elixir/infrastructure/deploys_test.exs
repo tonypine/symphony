@@ -12,6 +12,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     DeployAddresses,
     Deploys,
     EnvironmentDraft,
+    EnvironmentRemoval,
     HostTunnel,
     Secret,
     Store
@@ -1150,6 +1151,41 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert {:ok, %{"kind" => "deploy", "migrations" => []}} = Deploys.plan(world.environment_id)
     DeployWorld.finish!(world, DeployWorld.start!(world))
     assert %{cause: nil} = DeployWorld.environment(world)
+  end
+
+  test "an undo its host never answers is said after its time, and a person ends it as not undone; deploys and removal go on", world do
+    manifest = String.replace(DeployWorld.manifest(), "command: [bin/migrate, up]", ~s(command: [bin/migrate, up], files: "db/*.sql", undo: {command: [bin/undo], files: "db/*.sql"}))
+    first = DeployWorld.commit!(world.upstream, manifest, "First")
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    File.mkdir_p!(Path.join(world.upstream, "db"))
+    File.write!(Path.join(world.upstream, "db/0001_a.sql"), "")
+    DeployWorld.commit!(world.upstream, manifest, "Second")
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    assert Deploys.end_undo(world.environment_id, "tony") == {:error, {:no_undo_to_end, "There is no undo to end."}}
+
+    {:ok, back} = Deploys.start(world.environment_id, %{commit: first, by: "tony", undo_migrations: true})
+    DeployWorld.finish!(world, back)
+    assert %{stage: "undo_migrations"} = DeployWorld.deploy(back.id)
+    assert DeployWorld.advance(back) == :wait
+    refute Deploys.undo_late?(DeployWorld.deploy(back.id))
+    assert Deploys.end_undo(world.environment_id, "tony") == {:error, {:no_undo_to_end, "There is no undo to end."}}
+
+    # The host's own limit is 30 minutes: past 35 it is said, and it still waits.
+    assert DeployWorld.advance(back, later(35 * 60 + 1)) == :wait
+    assert %{trouble: "pc has not undone the migrations."} = late = DeployWorld.deploy(back.id)
+    assert Deploys.undo_late?(late)
+    assert %{status: "applying", cause: "pc has not undone the migrations."} = DeployWorld.environment(world)
+    assert {:error, {:deploy_running, _sentence}} = Deploys.start(world.environment_id, %{commit: nil, by: "tony"})
+    assert {:error, {:deploy_running, _sentence}} = EnvironmentRemoval.start(world.environment_id, %{name: "production", by: "tony"})
+
+    assert {:ok, %{stage: nil}} = Deploys.end_undo(world.environment_id, "tony")
+    assert %{trouble: trouble} = DeployWorld.deploy(back.id)
+    assert trouble == "0001_a.sql was not undone: pc did not answer, and tony ended it."
+    assert %{status: "live", cause: ^trouble} = DeployWorld.environment(world)
+    assert List.last(states(back)) == {"Undo the migrations", "failed"}
+    assert for(given <- manifest(world).deploys, given["id"] == back.id, do: given["undo"]) == [nil]
+    assert DeployWorld.advance(back) == :ended
+    assert {:ok, %{"kind" => "deploy"}} = Deploys.plan(world.environment_id)
   end
 
   describe "a version with two web apps" do

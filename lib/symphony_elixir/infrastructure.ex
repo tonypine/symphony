@@ -935,7 +935,7 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:unknown_credential_fields, [_ | _] = fields}), do: "This provider takes no #{listed(fields)}."
   def refusal_message({:cannot_deploy, problems}), do: Enum.map_join(problems, "\n", & &1.message)
   def refusal_message({:cannot_adopt, sentences}), do: Enum.join(sentences, "\n")
-  def refusal_message({tag, sentence}) when tag in [:deploy_running, :plan_outdated], do: sentence
+  def refusal_message({tag, sentence}) when tag in [:deploy_running, :plan_outdated, :no_undo_to_end], do: sentence
   def refusal_message({tag, sentence}) when tag in [:environment_deployed, :environment_removing, :cannot_remove], do: sentence
   def refusal_message({:cannot_save, sentences}), do: Enum.join(sentences, "\n")
   def refusal_message({tag, _detail}) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)
@@ -1019,6 +1019,10 @@ defmodule SymphonyElixir.Infrastructure do
   @doc "Deploys to an environment, which only a person asks for: `SymphonyElixir.Infrastructure.Deploys.start/2`."
   @spec start_deploy(String.t(), map()) :: {:ok, record()} | error()
   defdelegate start_deploy(environment_id, asked), to: Deploys, as: :start
+
+  @doc "Ends as not undone the undo of migrations the environment's host is late with (`SymphonyElixir.Infrastructure.Deploys.end_undo/2`)."
+  @spec end_undo(String.t(), String.t() | nil) :: {:ok, record()} | error()
+  defdelegate end_undo(environment_id, by), to: Deploys
 
   @doc """
   What the host `host_id` must run, as its agent fetches it: what the deploys placed on it need

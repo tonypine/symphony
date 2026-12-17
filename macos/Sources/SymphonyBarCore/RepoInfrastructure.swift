@@ -28,6 +28,7 @@ public struct RepoInfrastructure: Equatable {
     public static let deployTitle = "Deploy…"
     public static let rollBackTitle = "Roll Back…"
     public static let tryAgainTitle = "Try Again"
+    public static let endUndoTitle = "End as Not Undone"
     public static let removingReason = "It is being removed"
     public static let deployingReason = "A deploy is running"
 
@@ -159,7 +160,7 @@ public struct RepoInfrastructure: Equatable {
     public struct Progress: Equatable {
         /// What its button does once it stopped halfway.
         public enum Retry: Equatable {
-            case deployAgain, removeAgain
+            case deployAgain, removeAgain, endUndo
         }
 
         public let title: String
@@ -191,7 +192,12 @@ public struct RepoInfrastructure: Equatable {
         }
         guard environment.busy else { return nil }
         let back = detail?.versions.contains { $0.state == .rollingBack } ?? false
-        return Progress(title: "\(back ? "Rolling back to" : "Deploying")\(version)", steps: environment.steps, retry: nil, cause: nil, output: nil)
+        // The host is late with its undo: why, and a way to end it.
+        let late = environment.undoLate
+        return Progress(
+            title: "\(back ? "Rolling back to" : "Deploying")\(version)", steps: environment.steps, retry: late ? .endUndo : nil,
+            cause: late ? environment.cause : nil, output: nil
+        )
     }
 
     // MARK: The versions

@@ -75,6 +75,8 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   @host_seconds 30 * 60
   # How long the version before may take to go before it is said.
   @stop_seconds 2 * 60
+  # How long the host may take to undo migrations before it is said: its own limit on an undo is 30 minutes.
+  @undo_seconds 35 * 60
   @output_bytes 8_192
   @step_names ~w(pull data migrate start)
   # The steps past the host that a failure of the address ends.
@@ -901,16 +903,54 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
       "failed" ->
         cause = String.trim_trailing(said["error"] || "#{host.name} gave no reason", ".")
-        were = if match?([_one], files), do: "was", else: "were"
-        rested(at, %{stage: nil, steps: finish("undo", "failed", deploy.steps, now), output: said["output"]}, "#{Enum.join(files, ", ")} #{were} not undone: #{cause}.")
+        rested(at, %{stage: nil, steps: finish("undo", "failed", deploy.steps, now), output: said["output"]}, not_undone(files, cause))
 
       _running ->
+        if seconds_since(deploy.stage_at, now) > @undo_seconds, do: late(at, "#{host.name} has not undone the migrations.")
         :wait
     end
   end
 
-  defp late_stop(%{deploy: deploy, host: host, now: now}) do
-    {:ok, _deploy, _events} = Store.write(fn -> {:ok, deploy, trouble(deploy, "#{host.name} has not stopped the version before yet.", now)} end)
+  defp not_undone(files, cause), do: "#{Enum.join(files, ", ")} #{if match?([_one], files), do: "was", else: "were"} not undone: #{cause}."
+
+  @doc """
+  Ends, as not undone, the undo of migrations of the environment's live version that its host did not carry out in time
+  (`undo_late`), so that deploys and a removal go on. The host is told no more to run it.
+  """
+  @spec end_undo(String.t(), String.t() | nil) :: {:ok, deploy()} | refusal()
+  def end_undo(environment_id, by) when is_binary(environment_id) do
+    now = now()
+
+    Store.write(fn ->
+      with %{} = environment <- Store.get(Environment, environment_id) || {:error, {:not_found, environment_id}},
+           %{} = deploy <- Enum.find(of_environment(environment_id), &undo_late?/1) || {:error, {:no_undo_to_end, "There is no undo to end."}} do
+        host = Store.get(Host, deploy.host_id)
+        cause = "#{(host || %{name: "its host"}).name} did not answer, and #{by || "a person"} ended it"
+        steps = finish("undo", "failed", finish("stop", "done", deploy.steps, now), now)
+        {:ok, deploy} = Store.update(Deploy, deploy.id, %{stage: nil, steps: steps}, now)
+        events = trouble(deploy, not_undone(deploy.plan["undo"]["files"], cause), now)
+        :ok = show(environment.id, now)
+        {:ok, Store.get(Deploy, deploy.id), [event("infrastructure.deploy_step", deploy, environment, now) | events]}
+      end
+    end)
+    |> case do
+      {:ok, deploy, _events} ->
+        :ok = tell(deploy.host_id)
+        {:ok, deploy}
+
+      error ->
+        error
+    end
+  end
+
+  @doc "Whether the deploy's undo of migrations is late: its host has not carried it out, and a person may end it."
+  @spec undo_late?(deploy()) :: boolean()
+  def undo_late?(deploy), do: undoing_migrations?(deploy) and is_binary(deploy.trouble)
+
+  defp late_stop(%{host: host} = at), do: late(at, "#{host.name} has not stopped the version before yet.")
+
+  defp late(%{deploy: deploy, now: now}, sentence) do
+    {:ok, _deploy, _events} = Store.write(fn -> {:ok, deploy, trouble(deploy, sentence, now)} end)
     :wait
   end
 
@@ -1153,6 +1193,11 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   defp shown(%{state: "live", stage: stage} = deploy, []) when stage in ["stop", "undo_migrations"] do
     %{status: "applying", steps: steps(deploy), cause: nil}
+  end
+
+  # An undo the host is late with goes on, said with why: a person may end it.
+  defp shown(%{state: "live", stage: stage, plan: %{"undo" => %{}}} = deploy, trouble) when stage in ["stop", "undo_migrations"] do
+    %{status: "applying", steps: steps(deploy), cause: Enum.join(trouble, " ")}
   end
 
   defp shown(_live, []), do: %{status: "live", steps: nil, cause: nil}

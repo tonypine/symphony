@@ -107,6 +107,7 @@ struct ReposContent: View {
         actions.checkDeployAgain = { run { await $0.plan() } }
         actions.dismissDeploy = { [weak infrastructure] in infrastructure?.dismissDeploy() }
         actions.retryDeploy = { id in run { await $0.retryDeploy(id) } }
+        actions.endUndo = { id in run { await $0.endUndo(id) } }
         actions.openRemoval = { id in run { await $0.openRemoval(id) } }
         actions.typeRemovalName = { [weak infrastructure] in infrastructure?.typeRemovalName($0) }
         actions.confirmRemoval = { run { await $0.confirmRemoval() } }

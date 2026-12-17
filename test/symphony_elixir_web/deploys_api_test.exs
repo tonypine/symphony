@@ -8,7 +8,7 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.{ControlToken, DeployWorld, Infrastructure}
-  alias SymphonyElixir.Infrastructure.{CommandStream, Host, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Host, Store}
 
   @endpoint SymphonyElixirWeb.Endpoint
   @contract Path.expand("../support/fixtures/host_agent/deploy_manifest.json", __DIR__)
@@ -121,6 +121,18 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     DeployWorld.change(world, &Map.put(&1, :before, {"/zones", save}))
     assert %{"error" => %{"code" => "plan_outdated"}} = told(path, %{commit: commit}) |> json_response(409)
     assert %{"deploy" => %{"commit" => ^commit}} = told(path, %{commit: commit}) |> json_response(200)
+  end
+
+  test "an undo its host is late with is said, and ended through the control token", world do
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    assert %{"undo_late" => false} = environment!()
+    assert %{"error" => %{"code" => "no_undo_to_end"}} = told(world.path <> "/undo/end", %{by: "tony"}) |> json_response(409)
+
+    live = DeployWorld.finish!(world, DeployWorld.start!(world))
+    late = %{stage: "undo_migrations", trouble: "pc has not undone the migrations.", plan: Map.put(live.plan, "undo", %{"files" => ["0001_a.sql"]})}
+    {:ok, _deploy, []} = Store.write(fn -> with {:ok, deploy} <- Store.update(Deploy, live.id, late, DateTime.utc_now()), do: {:ok, deploy, []} end)
+    assert %{"undo_late" => true} = environment!()
+    assert %{"environment" => %{"undo_late" => false}} = told(world.path <> "/undo/end", %{by: "tony"}) |> json_response(200)
   end
 
   test "a live environment says when its host is silent, one not deployed yet too", world do

@@ -26,6 +26,7 @@ public struct RepoInfrastructureActions {
     public var checkDeployAgain: () -> Void = {}
     public var dismissDeploy: () -> Void = {}
     public var retryDeploy: (_ environmentID: String) -> Void = { _ in }
+    public var endUndo: (_ environmentID: String) -> Void = { _ in }
     public var openRemoval: (_ environmentID: String) -> Void = { _ in }
     public var typeRemovalName: (String) -> Void = { _ in }
     public var confirmRemoval: () -> Void = {}
@@ -659,6 +660,7 @@ private struct EnvironmentBlocks: View {
                     switch progress.retry {
                     case .deployAgain?: actions.retryDeploy(environment.id)
                     case .removeAgain?: actions.openRemoval(environment.id)
+                    case .endUndo?: actions.endUndo(environment.id)
                     case nil: break
                     }
                 }, fix: fix
@@ -701,6 +703,9 @@ private struct ProgressBlock: View {
             case .removeAgain?:
                 InfrastructureButton(RepoInfrastructure.removeTitle, kind: .destructive, size: .small, offReason: progress.retryOffReason, action: retry)
                     .qaPart("remove-again")
+            case .endUndo?:
+                InfrastructureButton(RepoInfrastructure.endUndoTitle, kind: .secondary, size: .small, offReason: retrying ? RepoInfrastructure.deployingReason : nil, action: retry)
+                    .qaPart("end-undo")
             case nil: EmptyView()
             }
         } content: {

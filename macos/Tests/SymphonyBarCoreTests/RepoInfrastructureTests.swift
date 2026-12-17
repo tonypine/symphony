@@ -116,6 +116,19 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(section.progress(production, detail: try detail("rolling-back"))?.title, "Rolling back to 8cfc666")
     }
 
+    func testAnUndoItsHostIsLateWithIsSaidAndCanBeEnded() throws {
+        let (section, rolling) = try environment("rolling-back", "production")
+        var production = rolling
+        let detail = try detail("rolling-back")
+        XCTAssertNil(section.progress(production, detail: detail)?.retry)
+        production.undoLate = true
+        production.cause = "apps has not undone the migrations."
+        let progress = try XCTUnwrap(section.progress(production, detail: detail))
+        XCTAssertEqual(progress.retry, .endUndo)
+        XCTAssertEqual(progress.cause, "apps has not undone the migrations.")
+        XCTAssertEqual(RepoInfrastructure.endUndoTitle, "End as Not Undone")
+    }
+
     func testARemovalShowsItsStepsAndOneThatFailedIsRemovedAgain() throws {
         var (section, preview) = try environment("removing", "preview")
         XCTAssertEqual(section.progress(preview, detail: nil)?.title, "Removing preview")

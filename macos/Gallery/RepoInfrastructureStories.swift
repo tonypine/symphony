@@ -191,6 +191,7 @@ let repoInfrastructureStories: [RepoInfrastructureStory] = {
         .init("unanswered", infrastructureContent("unanswered")),
         .init("unhealthy", infrastructureContent("unhealthy")),
         .init("undo-failed", infrastructureContent("undo-failed")),
+        .init("undo-late", infrastructureContent("undo-late")),
         .init("taking-over", infrastructureContent("taking-over")),
         .init("not-taken-over", infrastructureContent("not-taken-over")),
         .init("by-hand", infrastructureContent("by-hand")),

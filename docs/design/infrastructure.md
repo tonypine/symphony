@@ -249,7 +249,7 @@ lib/symphony_elixir/infrastructure/
 | secrets | `put_secret/3`, `secret_names_for_host/1`; values only over the agent channel |
 
 **Control API**: `GET /api/v1/infrastructure/{providers,hosts,environments}` and
-`POST /api/v1/control/infrastructure/{provider_accounts,hosts/enrol,environments,environments/:id/deploy,environments/:id/remove,environments/:id/adoption}`,
+`POST /api/v1/control/infrastructure/{provider_accounts,hosts/enrol,environments,environments/:id/deploy,environments/:id/undo/end,environments/:id/remove,environments/:id/adoption}`,
 each one function above. The Mac pages read the first and act through the second.
 
 **Agent tools**, so a Conductor or any agent can do on its ticket what the person does in the UI:
