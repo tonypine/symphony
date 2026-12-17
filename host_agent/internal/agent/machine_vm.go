@@ -439,7 +439,7 @@ func (v *machineVM) look(ctx context.Context) (hostVM manifest.HostVM, foreign h
 		}
 		v.sawOwner(state)
 	}
-	hostVM.Name = v.name
+	hostVM.Name, hostVM.Making = v.name, creating
 	if err == nil {
 		hostVM.ImageDiskGB = state.ImageDiskGB
 	}

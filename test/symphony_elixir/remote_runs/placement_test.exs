@@ -322,6 +322,16 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
       assert Placement.pick_in_order(@ticket, order) == {:ok, windows, :linux}
     end
 
+    test "a new VM takes no run until its checks pass", %{order: order} do
+      new = android_host!("new-vm", "linux", "kvm", "hyperv")
+      report = fn vm_check -> {:ok, _host} = Infrastructure.report_host(new, Map.put(android_report("linux", "kvm", "hyperv", 2, 0), :vm_check, vm_check)) end
+
+      report.(%{state: "failed", failed: "A container can't be started"})
+      assert {:error, {:refused, "new-vm", "new-vm failed a new VM's checks: A container can't be started." <> _}} = Placement.pick_in_order(@ticket, order)
+      report.(%{state: "passed"})
+      assert Placement.pick_in_order(@ticket, order) == {:ok, new, :linux}
+    end
+
     test "a run of any other kind keeps its manifest's host kind and needs no emulator" do
       {:ok, manifest} = RepoManifest.parse(android_manifest())
       plain = host!("plain", "linux", 2, 0)

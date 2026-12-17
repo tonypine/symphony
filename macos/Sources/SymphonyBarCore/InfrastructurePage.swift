@@ -80,6 +80,8 @@ public struct InfrastructurePage: Equatable {
         public let reporting: Bool
         /// The engine's status beside the heartbeat ("Restarting host", "Machine offline"), nil when none.
         public var status: String? = nil
+        /// Why the status says failed, on the line under the host; nil when nothing did.
+        public var failure: String? = nil
         /// A machine's host VM: drawn under its machine, with Restart, Stop or Start, and Recreate.
         public var hostVM: Bool = false
         /// What a machine gives its host VMs: the memory of each, of what they may have together ("VMs 11 + 11 + 4 of 27
@@ -108,7 +110,7 @@ public struct InfrastructurePage: Equatable {
         public var dot: DesignTokens.Status {
             switch status {
             case let status? where status.hasPrefix(InfrastructurePage.stoppedByPrefix): .idle
-            case let status? where InfrastructurePage.problemStatuses.contains(status): .problem
+            case let status? where InfrastructurePage.isProblem(status): .problem
             case .some: .working
             case nil: reporting ? .done : .idle
             }
@@ -144,6 +146,11 @@ public struct InfrastructurePage: Equatable {
     public static let silentAfterRestart = "Silent after restart"
     /// The engine's statuses for a step that will not proceed: the row shows a problem, not a step under way.
     public static let problemStatuses: Set<String> = [machineOffline, restartFailed, recreateFailed, settingsFailed, stopFailed, startFailed, makingFailed, silentAfterRestart]
+    /// What the engine's status of a new VM that failed its checks starts with, the check after it.
+    static let checkFailedPrefix = checkFailed + ": "
+    static let checkFailed = "Check failed"
+
+    static func isProblem(_ status: String) -> Bool { problemStatuses.contains(status) || status.hasPrefix(checkFailedPrefix) }
     public static let restartHostTitle = "Restart"
     public static let stopHostTitle = "Stop"
     public static let startHostTitle = "Start"
@@ -337,8 +344,8 @@ public struct InfrastructurePage: Equatable {
         return HostRow(
             id: host.id, name: host.name, spec: Self.spec(of: host),
             repositories: host.repositories.isEmpty || !host.sites.isEmpty ? nil : host.repositories.joined(separator: ", "),
-            trail: [first, state, statusValue(host), silent ? nil : heartbeat].compactMap { $0 }.joined(separator: " · "),
-            reporting: host.lastReportedAt != nil && !silent, status: host.status, hostVM: hostVM,
+            trail: [first, state, Self.shortStatus(host), silent ? nil : heartbeat].compactMap { $0 }.joined(separator: " · "),
+            reporting: host.lastReportedAt != nil && !silent, status: host.status, failure: Self.failure(of: host), hostVM: hostVM,
             vmSettings: hostVM ? nil : Self.memoryLine(vms) ?? host.vmSettings.map { "VM \($0.line)" },
             vmSettingsEditable: (hostVM || host.isMachine && vms.isEmpty) && host.vmSettingsLimits != nil && !host.isStopped,
             workLimitsEditable: hostVM && host.workLimits != nil, recreate: host.isStopped ? nil : host.recreate, stop: host.stop, newVM: host.newVM,
@@ -364,11 +371,20 @@ public struct InfrastructurePage: Equatable {
         return "\(vms.count == 1 ? "VM" : "VMs") \(line) GB"
     }
 
-    /// The engine's status as the row reads it: "Settings failed" and "Making failed" carry why its machine's agent could not.
-    private func statusValue(_ host: InfrastructureHost) -> String? {
-        if host.status == Self.makingFailed, let reason = host.makingFailed { return "\(Self.makingFailed): \(reason)" }
-        guard host.status == Self.settingsFailed, let reason = host.vmSettingsFailed else { return host.status }
-        return "\(Self.settingsFailed): \(reason)"
+    /// The engine's statuses of a step its machine's agent could not carry out.
+    private static let failedSteps: Set<String> = [restartFailed, recreateFailed, stopFailed, startFailed, makingFailed]
+
+    /// The engine's status as the row reads it: of a check that failed, that it did.
+    static func shortStatus(_ host: InfrastructureHost) -> String? {
+        host.status?.hasPrefix(checkFailedPrefix) == true ? checkFailed : host.status
+    }
+
+    /// Why the host's status says failed: what its machine's agent answered, or the check that did not pass.
+    static func failure(of host: InfrastructureHost) -> String? {
+        guard let status = host.status else { return nil }
+        if status.hasPrefix(checkFailedPrefix) { return String(status.dropFirst(checkFailedPrefix.count)) }
+        if status == settingsFailed { return host.vmSettingsFailed }
+        return failedSteps.contains(status) ? host.stepFailed : nil
     }
 
     /// The hosts in the read's order, each machine's host VMs right after it (a VM whose machine isn't listed stays in

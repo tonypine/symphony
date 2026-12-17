@@ -24,7 +24,9 @@
 #      run, so a PR that changes images/run never waits on, or races, its publish);
 #   4. the host: mint an enrolment token, write its address and Symphony's authority (the mint's
 #      agent_url and ca_pem) where the agent reads them, install the agent the release serves (its
-#      download trusting that authority) as root, wait for its enrolment and capacity;
+#      download trusting that authority) as root, set this machine up as a new host VM is (symphony-agent
+#      set-up), wait for its enrolment and capacity, and for the checks a new VM passes before it takes
+#      work (a container of its own);
 #      then, as a person would, run commands on it (bin/symphony-app host ssh <host> -- …): input of
 #      20 MB back byte for byte, both outputs, the exit status, root, a time limit that ends the
 #      process group, Ctrl-C, the same limit with the agent killed, a process left running that
@@ -490,6 +492,11 @@ YAML
   log "agent channel at $agent_url"
   curl -fsS --cacert /etc/symphony-agent/ca.pem -o "$work/symphony-agent" "$agent_url/binary/$(dpkg --print-architecture)"
   sudo install -m 0755 "$work/symphony-agent" /usr/local/bin/symphony-agent
+  # The set-up of a new VM leaves it with no machine id, for the copy's sake; this machine goes on, and keeps its own.
+  machine_id="$(cat /etc/machine-id)"
+  sudo /usr/local/bin/symphony-agent set-up
+  [ ! -s /etc/machine-id ] || { log "the set-up left a machine id"; exit 1; }
+  printf '%s\n' "$machine_id" | sudo tee /etc/machine-id >/dev/null
   start_agent
   for _ in $(seq 120); do
     curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e '[.. | objects | select(.capacity? != null)] | length > 0' >/dev/null 2>&1 && break
@@ -498,6 +505,13 @@ YAML
   curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e '[.. | objects | select(.capacity? != null)] | length > 0' >/dev/null \
     || { log "the host did not enrol:"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
   log "host enrolled"
+  for _ in $(seq 120); do
+    curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e '[.. | objects | select(.vm_check?.state == "passed")] | length > 0' >/dev/null 2>&1 && break
+    sleep 1
+  done
+  curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e '[.. | objects | select(.vm_check?.state == "passed")] | length > 0' >/dev/null \
+    || { log "STAGE FAILED: the new VM's checks"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
+  log "stage passed: the new VM's checks"
   host_commands
   host_contents
 

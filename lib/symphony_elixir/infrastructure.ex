@@ -62,7 +62,9 @@ defmodule SymphonyElixir.Infrastructure do
     Secret,
     Seed,
     Store,
-    VmLimits
+    VmCheck,
+    VmLimits,
+    VmSetUp
   }
 
   alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
@@ -601,7 +603,8 @@ defmodule SymphonyElixir.Infrastructure do
   machine boots with to enrol (`enrolment_user_data/2`).
 
   `opts`' `platform` `macos` answers a macOS host VM's provisioning script
-  (`macos_enrolment_script/2`) in place of cloud-init's user-data: a Mac's host VM has no cloud-init.
+  (`macos_enrolment_script/2`) in place of cloud-init's user-data: a Mac's host VM has no cloud-init. `valid_seconds` is
+  how long the token is valid in place of an hour.
 
   The user-data names the agent channel's address: `opts`' `agent_url` (a home-network address, say),
   else the tailnet's (`SymphonyElixir.Infrastructure.AgentUrl.resolve/1`); with neither, the mint is
@@ -614,7 +617,8 @@ defmodule SymphonyElixir.Infrastructure do
   @spec mint_enrolment_token(String.t(), keyword()) :: {:ok, enrolment_token()} | error()
   def mint_enrolment_token(owner_id, opts \\ []) when is_binary(owner_id) and is_list(opts) do
     now = now()
-    expires_at = now |> DateTime.add(@enrolment_token_seconds) |> DateTime.to_iso8601()
+    valid_seconds = Keyword.get(opts, :valid_seconds, @enrolment_token_seconds)
+    expires_at = now |> DateTime.add(valid_seconds) |> DateTime.to_iso8601()
     secret_id = Entity.new_id("sec", now)
     value = random()
 
@@ -624,7 +628,7 @@ defmodule SymphonyElixir.Infrastructure do
     with :ok <- Store.read(fn -> token_owner(owner_id) end),
          {:ok, agent_url} <- agent_url(Keyword.get(opts, :agent_url)),
          {:ok, operator_public_key} <- operator_public_key(Keyword.get(opts, :platform)),
-         {:ok, tailnet_auth_key} <- tailnet_auth_key(),
+         {:ok, tailnet_auth_key} <- tailnet_auth_key(valid_seconds),
          {:ok, :ok} <- with_value(secret_id, value, fn -> insert_with_events(Secret, secret, :ok, [minted]) end) do
       token = secret_id <> "." <> value
       ca_pem = HostsListener.ca_pem_for(agent_url)
@@ -836,7 +840,7 @@ defmodule SymphonyElixir.Infrastructure do
     commands =
       if(tailnet_auth_key, do: @tailnet_commands, else: []) ++
         [
-          "curl -fsSL --retry 30 --retry-all-errors --retry-delay 5#{curl_ca(ca_pem)} -o /usr/local/bin/symphony-agent \"$(cat /etc/symphony-agent/url)/binary/$(dpkg --print-architecture)\"",
+          VmSetUp.download(ca_pem, "/usr/local/bin/symphony-agent", "$(dpkg --print-architecture)"),
           "chmod 0755 /usr/local/bin/symphony-agent",
           "systemctl enable --now docker",
           "systemctl daemon-reload",
@@ -895,7 +899,7 @@ defmodule SymphonyElixir.Infrastructure do
     tailnet =
       if tailnet_auth_key,
         do: [
-          "(umask 077 && printf '%s' #{shell_quote(tailnet_auth_key)} > /etc/symphony-agent/tailnet-auth-key)",
+          "(umask 077 && printf '%s' #{VmSetUp.shell_quote(tailnet_auth_key)} > /etc/symphony-agent/tailnet-auth-key)",
           "[ -x /opt/homebrew/bin/tailscale ] || brew install --quiet tailscale",
           "/opt/homebrew/bin/tailscaled install-system-daemon",
           "tries=0",
@@ -913,8 +917,8 @@ defmodule SymphonyElixir.Infrastructure do
         "set -eu",
         "umask 022",
         "mkdir -p /etc/symphony-agent /opt/symphony",
-        "printf '%s' #{shell_quote(agent_url)} > /etc/symphony-agent/url",
-        "(umask 077 && printf '%s' #{shell_quote(token)} > /etc/symphony-agent/enrolment-token)"
+        "printf '%s' #{VmSetUp.shell_quote(agent_url)} > /etc/symphony-agent/url",
+        "(umask 077 && printf '%s' #{VmSetUp.shell_quote(token)} > /etc/symphony-agent/enrolment-token)"
       ] ++
         authority ++
         [
@@ -927,11 +931,11 @@ defmodule SymphonyElixir.Infrastructure do
         ] ++
         tailnet ++
         [
-          "curl -fsSL --retry 30 --retry-all-errors --retry-delay 5#{curl_ca(ca_pem)} -o /opt/symphony/symphony-agent.new \"$(cat /etc/symphony-agent/url)/binary/darwin-arm64\"",
+          VmSetUp.download(ca_pem, "/opt/symphony/symphony-agent.new", "darwin-arm64"),
           "chmod 0755 /opt/symphony/symphony-agent.new",
           "mv -f /opt/symphony/symphony-agent.new /opt/symphony/symphony-agent",
           "# A person's SSH sessions (symphony host ssh): a user only Symphony's key opens.",
-          "/opt/symphony/symphony-agent provision-operator -authorized-key #{shell_quote(operator_public_key)}",
+          "/opt/symphony/symphony-agent provision-operator -authorized-key #{VmSetUp.shell_quote(operator_public_key)}",
           "# The desktop user desktop jobs run as, logged in by macOS from the next boot.",
           "/opt/symphony/symphony-agent desktop-user",
           "# Once: what UI sessions and desktop jobs need beyond that user.",
@@ -944,13 +948,6 @@ defmodule SymphonyElixir.Infrastructure do
       "\n"
     ) <> "\n"
   end
-
-  # The download of the agent trusts Symphony's own authority when the enrolment carries one.
-  defp curl_ca(nil), do: ""
-  defp curl_ca(_ca_pem), do: " --cacert /etc/symphony-agent/ca.pem"
-
-  # A text in single quotes for sh: a quote inside closes, escapes and reopens.
-  defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
 
   @doc """
   The sentence a person reads for a refusal: the driver's reason for a credential refused on an add
@@ -1364,19 +1361,21 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   @doc """
-  Why `host` (a host record, as `list_hosts/0` lists it) refuses runs now, from the last start its
-  agent declined permanently (`refuse_run_starts/4`); nil when it takes them. A refusal ends once
+  Why `host` (a host record, as `list_hosts/0` lists it) refuses runs now: a new VM that has not passed its checks
+  (`SymphonyElixir.Infrastructure.VmCheck`), or the last start its agent declined permanently (`refuse_run_starts/4`); nil when it takes them. A refusal ends once
   the host reports from an agent started after the one that declined (a person restarted or
   reinstalled it), or once Symphony runs another build (another runner tree): either may mend what
   the agent declined. A report from the declining agent, or one sent before it, leaves it standing.
   """
   @spec run_start_refusal(map()) :: String.t() | nil
-  def run_start_refusal(%{start_refusal: %{"reason" => reason} = refusal} = host) do
+  def run_start_refusal(host), do: VmCheck.refusal(host) || declined_start(host)
+
+  defp declined_start(%{start_refusal: %{"reason" => reason} = refusal} = host) do
     reported = get_in(host, [:last_report, "agent_started_at"])
     if refusal["runner_tree"] == BuildInfo.runner_tree() and not restarted_since?(reported, refusal["agent_started_at"]), do: reason
   end
 
-  def run_start_refusal(_host), do: nil
+  defp declined_start(_host), do: nil
 
   # An agent started after the one that declined. A report that names no start says nothing of a
   # restart; a decline that named none, or a start that is not a time, is another agent when it differs.
@@ -1860,14 +1859,14 @@ defmodule SymphonyElixir.Infrastructure do
   defp agent_url(url), do: {:error, {:invalid_agent_url, url}}
 
   # The key a new machine joins the tailnet with, from the oldest network account; nil with none.
-  defp tailnet_auth_key do
+  defp tailnet_auth_key(valid_seconds) do
     case Store.read(&network_account/0) do
       nil ->
         {:ok, nil}
 
       {account, provider} ->
         with {:ok, credentials} <- stored_credentials(account.credential_secret_id),
-             request = %{credentials: credentials, provider: provider, seconds: @enrolment_token_seconds},
+             request = %{credentials: credentials, provider: provider, seconds: valid_seconds},
              {:ok, key} <- Tailscale.auth_key(request) do
           {:ok, key}
         else
@@ -1913,6 +1912,7 @@ defmodule SymphonyElixir.Infrastructure do
          host_commands: true_or_nil(attr(report, :host_commands)),
          host_vm_entries: host_vm_entries,
          runs: runs(attr(report, :runs)),
+         vm_check: VmCheck.read_report(attr(report, :vm_check)),
          unclosed_passes: UnclosedPasses.read(attr(report, :unclosed_passes)),
          carries_deploys: true_or_nil(attr(report, :carries_deploys)),
          moves_sites: true_or_nil(attr(report, :moves_sites)),
@@ -1961,6 +1961,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_present("host_commands", report.host_commands)
           |> put_present("runs", report.runs)
           |> put_present("unclosed_passes", report.unclosed_passes)
+          |> put_present("vm_check", report.vm_check)
           |> put_present("agent_started_at", report.agent_started_at)
           |> put_present("carries_deploys", report.carries_deploys)
           |> put_present("moves_sites", report.moves_sites)

@@ -658,7 +658,8 @@ final class InfrastructurePageTests: XCTestCase {
         let rows = try XCTUnwrap(page.detail("pac_owned")).hosts
         XCTAssertEqual(rows[0].vmSettings, "VM 16 GB")
         XCTAssertEqual(rows[1].spec, "8 cores · 16 GB · 120 GB")
-        XCTAssertEqual(rows[1].trail, "Settings failed: Hyper-V refused 32 GB · No heartbeat")
+        XCTAssertEqual(rows[1].trail, "Settings failed · No heartbeat")
+        XCTAssertEqual(rows[1].failure, "Hyper-V refused 32 GB")
         XCTAssertEqual(rows[1].dot, .problem)
     }
 
@@ -773,8 +774,19 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertNil(making.recreate, "there is no VM to act on yet")
         let failed = try row(read(#"{"step":"create","failed":"the disk is full"}"#, "Making failed"))
         XCTAssertEqual(failed.dot, .problem)
-        XCTAssertEqual(failed.trail, "Making failed: the disk is full")
-        XCTAssertNil(try read(#"{"step":"restart","failed":"no"}"#, "Restart failed").hosts[0].makingFailed)
+        XCTAssertEqual(failed.trail, "Making failed")
+        XCTAssertEqual(failed.failure, "the disk is full")
+        let recreated = try row(read(#"{"step":"recreate","failed":"no Xcode"}"#, "Recreate failed"))
+        XCTAssertEqual(recreated.trail, "Recreate failed · No heartbeat")
+        XCTAssertEqual(recreated.failure, "no Xcode")
+        XCTAssertEqual(try row(read(#"{"step":"recreate"}"#, "Recreating host")).dot, .working)
+
+        let checked = try row(read("null", "Check failed: A container can't be started"))
+        XCTAssertEqual(checked.dot, .problem)
+        XCTAssertEqual(checked.trail, "Check failed · No heartbeat")
+        XCTAssertEqual(checked.failure, "A container can't be started")
+        XCTAssertNil(making.failure)
+        XCTAssertEqual(try row(read("null", "Checking VM")).dot, .working)
     }
 
     func testLimitsChangesOnlyTheOnesChosen() async throws {

@@ -92,7 +92,7 @@ func infrastructureMakingPage(failed: String? = nil) -> InfrastructurePage {
     hosts.hosts.append(InfrastructureHost(
         id: "hst_web", name: "web", accountID: machine.accountID, createdBy: "person", machineID: machine.id,
         status: failed == nil ? InfrastructurePage.makingVM : InfrastructurePage.makingFailed,
-        vmSettings: InfrastructureVMSettings(cpuCores: 4, memoryGB: 4, diskGB: 100), makingFailed: failed
+        vmSettings: InfrastructureVMSettings(cpuCores: 4, memoryGB: 4, diskGB: 100), stepFailed: failed
     ))
     return InfrastructurePage(providers: page.providers, hosts: hosts, now: infrastructureNow)
 }
@@ -125,6 +125,18 @@ func infrastructureScreen(
         .background(DesignTokens.Surface.window.color)
 }
 
+/// Owned with `status` on its Mac's VM, and why the step failed.
+@MainActor
+private func infrastructureVMStatusPage(_ status: String, why: String? = nil) -> InfrastructurePage {
+    let page = galleryInfrastructurePage("infrastructure-vms")
+    var hosts = page.hosts.hosts
+    if let vm = hosts.firstIndex(where: { $0.machineID != nil && $0.system == "macos" }) ?? hosts.firstIndex(where: { $0.machineID != nil }) {
+        hosts[vm].status = status
+        hosts[vm].stepFailed = why
+    }
+    return InfrastructurePage(providers: page.providers, hosts: InfrastructureHosts(hosts: hosts), now: page.now)
+}
+
 /// The add sheet for `kind`, on the provider `provider`, in `phase`, its credential fields filled.
 @MainActor
 func infrastructureAddSheet(_ kind: InfrastructureKind, provider: String, phase: InfrastructureAddDraft.Phase = .editing) -> some View {
@@ -149,6 +161,15 @@ let infrastructureStates: [(name: String, page: InfrastructurePage, selection: S
     ("infrastructure-page-sites-vm", infrastructureSitesPage(), "pac_owned", nil),
     ("infrastructure-page-making-vm", infrastructureMakingPage(), "pac_owned", nil),
     ("infrastructure-page-making-vm-failed", infrastructureMakingPage(failed: "the disk is full"), "pac_owned", nil),
+    (
+        "infrastructure-page-xcode-missing",
+        infrastructureVMStatusPage(
+            InfrastructurePage.recreateFailed,
+            why: "Xcode_26.6_Apple_silicon.xip is not in ~/Library/Application Support/Symphony/images: download it from developer.apple.com/download/all"),
+        "pac_owned", nil
+    ),
+    ("infrastructure-page-checking-vm", infrastructureVMStatusPage("Checking VM"), "pac_owned", nil),
+    ("infrastructure-page-check-failed", infrastructureVMStatusPage("Check failed: An app can't be opened, clicked and pictured"), "pac_owned", nil),
     ("infrastructure-page-domain", galleryInfrastructurePage(), "dpa_01M8X6E", nil),
     (
         "infrastructure-page-remove-refused", galleryInfrastructurePage(), "pac_01M8X6A",

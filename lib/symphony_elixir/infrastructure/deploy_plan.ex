@@ -13,7 +13,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   """
 
   alias SymphonyElixir.{Config, Infrastructure, RepoManifest, Workspace}
-  alias SymphonyElixir.Infrastructure.{Compose, HostProjects, Registry}
+  alias SymphonyElixir.Infrastructure.{Compose, HostProjects, Registry, VmCheck}
   alias SymphonyElixir.Infrastructure.Drivers.Cloudflare
   alias SymphonyElixir.RemoteRuns.{Placement, RepoClone}
 
@@ -91,6 +91,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     cond do
       Map.get(host, :stopped_by) != nil -> refuse("#{host.name} is stopped: start it first.")
       silent?(host) -> refuse("#{host.name} is offline: turn it on, or check its connection.")
+      why = VmCheck.refusal(host) -> refuse(why)
       report["carries_deploys"] != true -> refuse("The agent on #{host.name} is too old to deploy: it updates itself within minutes, so check again then.")
       platform = platform(host, report) -> {:ok, platform}
       true -> refuse("#{host.name} has not said which platform it runs: check again in a minute.")

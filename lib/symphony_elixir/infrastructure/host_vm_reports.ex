@@ -16,7 +16,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmReports do
   @text_fields ~w(host_id name state heartbeat address owner_machine_id owner_host_id)
   # The VM's settings now and, on a Mac, the least disk a VM made now has (its image's, `image_disk_gb`).
   @whole_number_fields ~w(cpu_cores memory_gb disk_gb image_disk_gb)
-  @yes_or_no_fields ~w(guest_reachable stopped)
+  @yes_or_no_fields ~w(guest_reachable stopped making)
   @steps ~w(create restart recreate reconfigure stop start)
   @command_types Enum.map(@steps, &("vm." <> &1))
 

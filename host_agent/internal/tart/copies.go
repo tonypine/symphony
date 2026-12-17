@@ -53,8 +53,8 @@ func (v *VM) source(ctx context.Context, provisioning hostvm.Provisioning) (sour
 func (v *VM) xcodeFile() (string, error) {
 	found, _ := filepath.Glob(filepath.Join(v.ImagesDir, "Xcode_"+hostvm.XcodeVersion+"*.xip"))
 	if len(found) == 0 {
-		return "", fmt.Errorf("Xcode_%s_Apple_silicon.xip is not in %s: download Xcode %s from developer.apple.com/download/all and put it there",
-			hostvm.XcodeVersion, v.ImagesDir, hostvm.XcodeVersion)
+		return "", fmt.Errorf("Xcode_%s_Apple_silicon.xip is not in %s: download it from developer.apple.com/download/all",
+			hostvm.XcodeVersion, v.ImagesDir)
 	}
 	return found[0], nil
 }

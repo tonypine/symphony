@@ -269,6 +269,28 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert HostVm.decide(machine, %{host | created_at: ago(600)}, @now) == :none
     end
 
+    test "a VM its machine is making is left alone, and its first boot is counted from when it was made" do
+      {machine, host} = pair(10, nil)
+      making = Map.put(machine, :last_report, %{"host_vms" => [%{"name" => "symphony-host", "state" => "Running", "making" => true}]})
+      assert HostVm.decide(making, host, @now) == :none
+      assert HostVm.decide(machine, Map.put(host, :vm_making_at, ago(600)), @now) == :none
+      assert HostVm.decide(machine, Map.put(host, :vm_making_at, ago(901)), @now) == :restart
+      # One made again is heard from after: its old silence is no reason.
+      assert HostVm.decide(machine, Map.merge(host, %{last_reported_at: ago(4_000), vm_making_at: ago(60)}), @now) == :none
+    end
+
+    test "each report of a machine that makes a VM moves the start of the VM's first boot" do
+      machine = machine!("tony-mac")
+      {:ok, %{host: host}} = Infrastructure.enrol_host_vm(machine.id, platform: "macos")
+      report = fn vm -> Infrastructure.report_host(machine.id, Map.put(machine_report(), "host_vms", [Map.merge(%{"name" => "symphony-host", "state" => "Running"}, vm)])) end
+
+      {:ok, _} = report.(%{"making" => true})
+      assert %{vm_making_at: at} = get(host)
+      assert is_binary(at)
+      {:ok, _} = report.(%{})
+      assert get(host).vm_making_at == at
+    end
+
     test "the status a person reads" do
       {machine, host} = pair(200, 900)
       assert HostVm.status(host, machine, @now) == "Machine offline"
@@ -291,6 +313,11 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       {machine, host} = pair(10, 10)
       assert HostVm.status(host, machine, @now) == nil
       assert HostVm.status(%{kind: "host", last_reported_at: ago(10)}, nil, @now) == nil
+
+      # A new VM's checks, as long as it says so now.
+      checked = Map.put(host, :last_report, %{"vm_check" => %{"state" => "failed", "failed" => "A container can't be started"}})
+      assert HostVm.status(checked, machine, @now) == "Check failed: A container can't be started"
+      assert HostVm.status(%{checked | last_reported_at: ago(900)}, machine, @now) == nil
 
       # A desktop still held is the status of a host that says so now, with a machine or without one.
       held = %{"unclosed_passes" => [%{"pass_id" => nil, "state" => "still_running", "holds_desktop" => true, "detail" => "QA (pid 7) still running"}]}
@@ -781,7 +808,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
                # host.read_projects and host.read_passwords, which change nothing.
                {"host_reading.ex", "{:ok, _command_id} = CommandStream.send(host_id, Map.merge(command, %{host_id: host_id, request_id: id}))"},
                # The yes, behind `allow_making`.
-               {"host_vm.ex", "{:ok, %{user_data: user_data, secret_id: token_id}} <- Infrastructure.mint_enrolment_token(host.id, opts),"},
+               {"host_vm.ex", "{:ok, %{user_data: user_data, secret_id: token_id} = minted} <- Infrastructure.mint_enrolment_token(host.id, [{:valid_seconds, @token_seconds} | opts]),"},
                # Every command for a VM, which it names: restart, stop and start keep the disk,
                # reconfigure only grows it; recreate erases nothing before the yes to its step_id.
                {"host_vm.ex", "{:ok, _id} = CommandStream.send(machine_id(host), command)"},

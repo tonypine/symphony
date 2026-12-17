@@ -443,10 +443,11 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
     end
 
     test "a Mac's machine asks for the script that provisions its macOS host VM", %{credential: credential} do
-      assert %{"user_data" => "#!/bin/sh\n" <> script} =
+      assert %{"user_data" => "#!/bin/sh\n" <> script, "set_up" => "#!/bin/sh\n" <> set_up} =
                post_json("/agent/host_vm/enrolment", %{platform: "macos", agent_url: "http://192.168.64.1:4000/agent"}, credential) |> json_response(200)
 
       assert script =~ "printf '%s' 'http://192.168.64.1:4000/agent' > /etc/symphony-agent/url\n"
+      assert set_up =~ "printf '%s' 'http://192.168.64.1:4000/agent' > /etc/symphony-agent/url\n"
     end
 
     # The way in of a person's SSH session: the script's key, the VM's own report of its host key, and

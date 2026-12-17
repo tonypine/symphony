@@ -11,9 +11,9 @@ defmodule SymphonyElixirWeb.AgentChannelController do
                                                                      "networks", "reserved_memory_mb"} (`SymphonyElixir.Infrastructure.HostProjects`)
       GET  /agent/secrets?name=  (a secret a project names)      -> {"name", "value"}
       POST /agent/report         {status, host_manifest_id, services, machine, error?, agent_version?, agent_digest?, agent_arch?,
-                                  agent_started_at?, host_vm?, host_vms?, carries_deploys?, deploys?, adopted?}
+                                  agent_started_at?, host_vm?, host_vms?, vm_check?, carries_deploys?, deploys?, adopted?}
                                                                  -> {"host_id", "reported_at", "host_vm"?, "host_vms"?, "vm_settings"?, "claude_code"?, "vm_limits"?}
-      POST /agent/host_vm/enrolment {agent_url?, platform?, making?, step_id?, host_id?, name?} (a machine) -> {"host_id", "user_data"}, its yes to make the VM; 409 `keep_host_vm`
+      POST /agent/host_vm/enrolment {agent_url?, platform?, making?, step_id?, host_id?, name?} (a machine) -> {"host_id", "set_up", "user_data"}, its yes to make the VM; 409 `keep_host_vm`
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary
       GET  /agent/binary/:arch/sha256                           -> its SHA-256, lowercase hex (text)
       GET  /agent/runner/:tree/:platform  (linux-amd64, linux-arm64, darwin-arm64) -> the runner release's tarball
@@ -206,7 +206,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
     opts = [making: params["making"], step_id: params["step_id"]] ++ asked_vm ++ opts
 
     case Infrastructure.enrol_host_vm(conn.assigns.host.id, opts) do
-      {:ok, %{host: host, user_data: user_data}} -> json(conn, %{host_id: host.id, user_data: user_data, allowed: true})
+      {:ok, %{host: host, user_data: user_data, set_up: set_up}} -> json(conn, %{host_id: host.id, user_data: user_data, set_up: set_up, allowed: true})
       {:error, {:keep_host_vm, _sentence} = reason} -> refuse(conn, 409, reason)
       {:error, reason} -> refuse(conn, 422, reason)
     end

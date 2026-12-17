@@ -266,8 +266,8 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var newVM: InfrastructureNewVMOffer?
     /// The sites live on it.
     public var sites: [InfrastructureSite]
-    /// Why the machine could not make the VM a person added; nil when it could, or is at it.
-    public var makingFailed: String?
+    /// Why the machine could not carry out the step for this VM (making, restarting, recreating…); nil when it could, or is at it.
+    public var stepFailed: String?
 
     public init(
         id: String, name: String, accountID: String, createdBy: String? = nil, sizeID: String? = nil, enrolledAt: Date? = nil,
@@ -277,7 +277,7 @@ public struct InfrastructureHost: Equatable, Identifiable {
         vmSettingsWanted: InfrastructureVMSettings? = nil, vmSettingsFailed: String? = nil,
         vmSettingsLimits: InfrastructureVMSettingsLimits? = nil, workLimits: InfrastructureWorkLimits? = nil, system: String? = nil,
         recreate: InfrastructureErasure? = nil, stop: InfrastructureErasure? = nil, isStopped: Bool = false,
-        newVM: InfrastructureNewVMOffer? = nil, sites: [InfrastructureSite] = [], makingFailed: String? = nil
+        newVM: InfrastructureNewVMOffer? = nil, sites: [InfrastructureSite] = [], stepFailed: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -307,7 +307,7 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.isStopped = isStopped
         self.newVM = newVM
         self.sites = sites
-        self.makingFailed = makingFailed
+        self.stepFailed = stepFailed
     }
 
     /// A Windows PC or a Mac whose agent owns a host VM.
@@ -353,7 +353,7 @@ public struct InfrastructureHosts: Equatable {
                 vmSettingsWanted: (host.vmSizeChange ?? host.vmSettingsChange)?.wanted?.settings,
                 vmSettingsFailed: (host.vmSizeChange ?? host.vmSettingsChange)?.failed, vmSettingsLimits: host.vmSettingsLimits?.limits,
                 workLimits: host.vmLimits, system: host.lastReport?.capacity?.hostKind, recreate: host.recreate, stop: host.stop, isStopped: host.stoppedBy != nil,
-                newVM: host.newVm?.offer, sites: (host.sites ?? []).map { InfrastructureSite(name: $0.name, memoryMB: $0.memoryMb, dataBytes: $0.dataBytes) }, makingFailed: host.recovery?.step == "create" ? host.recovery?.failed : nil
+                newVM: host.newVm?.offer, sites: (host.sites ?? []).map { InfrastructureSite(name: $0.name, memoryMB: $0.memoryMb, dataBytes: $0.dataBytes) }, stepFailed: host.recovery?.failed
             )
         })
     }

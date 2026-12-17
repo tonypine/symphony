@@ -398,7 +398,9 @@ type HostVM struct {
 	HostID string `json:"host_id,omitempty"`
 	Name   string `json:"name,omitempty"`
 	// Stopped: a person stopped it from Symphony, and it stays so until they start it.
-	Stopped        bool           `json:"stopped,omitempty"`
+	Stopped bool `json:"stopped,omitempty"`
+	// Making: the agent is making it now, which may take over an hour; nothing is expected of its host meanwhile.
+	Making         bool           `json:"making,omitempty"`
 	State          string         `json:"state"`
 	Heartbeat      string         `json:"heartbeat,omitempty"`
 	GuestReachable bool           `json:"guest_reachable"`

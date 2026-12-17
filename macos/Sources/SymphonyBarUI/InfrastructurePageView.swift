@@ -305,6 +305,7 @@ struct InfrastructureDetailView: View {
         ForEach(detail.hosts) { host in
             VStack(alignment: .leading, spacing: 0) {
                 InfrastructureHostLine(host: host, acting: actingHost == host.id, actions: actions)
+                if let failure = host.failure { InfrastructureFailureLine(host: host.name, why: failure, inVM: host.hostVM) }
                 ForEach(host.sites) { InfrastructureSiteLine(site: $0, inVM: host.hostVM) }
             }
         }
@@ -326,6 +327,24 @@ struct InfrastructureDetailView: View {
                 }
             }
         }
+    }
+}
+
+/// Why a host's last step, settings or check failed, under it: its whole text on hover when it is long.
+struct InfrastructureFailureLine: View {
+    let host: String
+    let why: String
+    let inVM: Bool
+
+    var body: some View {
+        FieldFootnote(footnote: .error(why))
+            .lineLimit(3)
+            .textSelection(.enabled)
+            .help(why)
+            .padding(.leading, DesignTokens.SettingsRow.horizontalPadding + DesignTokens.Space.s6 * (inVM ? 2 : 1))
+            .padding(.trailing, DesignTokens.SettingsRow.horizontalPadding)
+            .padding(.bottom, DesignTokens.Space.s3)
+            .qaName("infrastructure-failure-" + QAElementNames.slug(host))
     }
 }
 

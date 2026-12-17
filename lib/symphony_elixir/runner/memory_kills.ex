@@ -21,7 +21,8 @@ defmodule SymphonyElixir.Runner.MemoryKills do
 
     case command.() do
       {:ok, {output, status}} when status != 0 ->
-        if before && kills(cgroup) > before, do: {:ok, {output <> sentence(cgroup), status}}, else: {:ok, {output, status}}
+        said = if before && kills(cgroup) > before, do: sentence(cgroup), else: ""
+        {:ok, {output <> said, status}}
 
       result ->
         result

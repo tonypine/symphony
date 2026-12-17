@@ -192,8 +192,17 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
        stage: "start_beside"
      }, [], %{title: "Moving to sites-1", detail: "mayor-profile production"}},
     {"infrastructure.move_step",
-     %{move_id: "mov_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", from_host_id: "hst_1", to_host_id: "hst_2", to: "sites-1", state: "running", stage: "copy"}, [],
-     %{title: "Copying the data to sites-1", detail: "mayor-profile production"}},
+     %{
+       move_id: "mov_1",
+       environment_id: "env_1",
+       repository_id: "mayor-profile",
+       name: "production",
+       from_host_id: "hst_1",
+       to_host_id: "hst_2",
+       to: "sites-1",
+       state: "running",
+       stage: "copy"
+     }, [], %{title: "Copying the data to sites-1", detail: "mayor-profile production"}},
     {"infrastructure.move_finished",
      %{
        move_id: "mov_1",
@@ -935,7 +944,16 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
          stage: "stop_writes"
        }},
       {"infrastructure.move_finished",
-       %{move_id: "mov_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", from_host_id: "hst_1", to_host_id: "hst_2", to: "sites-1", state: "done"}},
+       %{
+         move_id: "mov_1",
+         environment_id: "env_1",
+         repository_id: "mayor-profile",
+         name: "production",
+         from_host_id: "hst_1",
+         to_host_id: "hst_2",
+         to: "sites-1",
+         state: "done"
+       }},
       {"infrastructure.environment_adopted", %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", project: "by-hand"}},
       {"infrastructure.host_manifest_rendered", %{host_manifest_id: "hmf_1", host_id: "hst_1", environment_revision_ids: []}},
       {"infrastructure.host_reported", %{host_report_id: "hrp_1", host_id: "hst_1", status: "failed"}},

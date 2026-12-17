@@ -97,7 +97,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostContents}
-  alias SymphonyElixir.Infrastructure.{HostVmReports, HostVmSettings, OperatorSession, Secret, Store, VmLimits}
+  alias SymphonyElixir.Infrastructure.{HostVmReports, HostVmSettings, OperatorSession, Secret, Store}
+  alias SymphonyElixir.Infrastructure.{VmCheck, VmLimits, VmSetUp}
   alias SymphonyElixir.RemoteRuns.{Placement, Places, Report, UnclosedPasses}
   alias SymphonyElixir.{RunStore, TicketEvents}
 
@@ -111,6 +112,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   @heard_gap_seconds 90
   # How long a VM that never reported has for its first boot: cloud-init installs Docker and the agent.
   @first_boot_seconds 900
+  # How long the token of a new VM is valid: the VM enrols with it once it is set up, which may take over an hour.
+  @token_seconds 3 * 3_600
   # How long a machine has to say how a vm.reconfigure went (stop, set, grow the disk, start) before
   # the change is recorded failed, so recovery and later changes go on.
   @settings_deadline_seconds 900
@@ -161,11 +164,14 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   Any other ask is refused with why the VM is kept (`{:keep_host_vm, sentence}`).
 
+  The answer is in two parts: `set_up`, what any VM of the platform has (`SymphonyElixir.Infrastructure.VmSetUp`), and
+  `user_data`, which makes the VM this host's. An agent that knows only the second makes the VM from it alone.
+
   A recreated host stays the same host, with a new token. A Mac's VM's SSH access is then the one its
   agent reports once it enrolled with this token, or any agent of the host's that started after the
   token was minted: the old VM's agent may report until it is replaced, and restarts when it is not.
   """
-  @spec enrol(String.t(), keyword()) :: {:ok, %{host: Entity.record(), user_data: String.t()}} | {:error, term()}
+  @spec enrol(String.t(), keyword()) :: {:ok, %{host: Entity.record(), user_data: String.t(), set_up: String.t()}} | {:error, term()}
   def enrol(machine_id, opts) when is_binary(machine_id) do
     {making, opts} = Keyword.pop(opts, :making)
     {step_id, opts} = Keyword.pop(opts, :step_id)
@@ -173,11 +179,11 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
     with {:ok, {host, lost_run_ids}, _events} <- Store.write(fn -> allow_making(machine_id, asked_vm, making, step_id, DateTime.utc_now()) end),
          :ok = Enum.each(lost_run_ids, &end_lost_run(&1, host)),
-         {:ok, %{user_data: user_data, secret_id: token_id}} <- Infrastructure.mint_enrolment_token(host.id, opts),
+         {:ok, %{user_data: user_data, secret_id: token_id} = minted} <- Infrastructure.mint_enrolment_token(host.id, [{:valid_seconds, @token_seconds} | opts]),
          made = %{"token_id" => token_id, "step_id" => step_id},
          {:ok, host, _events} <- Store.write(fn -> record_making(host.id, making, made, DateTime.utc_now()) end),
          {:ok, host} <- await_operator_access(host, Keyword.get(opts, :platform), token_id) do
-      {:ok, %{host: host, user_data: user_data}}
+      {:ok, %{host: host, user_data: user_data, set_up: VmSetUp.script(opts[:platform], minted)}}
     end
   end
 
@@ -309,7 +315,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   @doc """
   What Symphony does for `host` (a host VM) of `machine` at `now`: `:restart`, `:recreate` or
   `:none` (see the moduledoc); nothing while the machine applies the VM's size, for a VM a person stopped, and
-  for one its machine's agent does not know.
+  for one its machine's agent does not know or is making.
   """
   @spec decide(map(), map(), DateTime.t()) :: decision()
   def decide(machine, host, %DateTime{} = now) do
@@ -317,11 +323,16 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
       unmade?(host) -> :none
       Map.get(host, :stopped_by) != nil or not known_to_agent?(machine, host) -> :none
       not reporting?(machine, now) or foreign(machine, host) != nil -> :none
-      sent_unsettled?(Map.get(host, :vm_size_change)) -> :none
+      at_work_on?(machine, host) -> :none
       not silent?(host, machine, now) -> :none
       true -> next_step(Map.get(host, :recovery), machine, now)
     end
   end
+
+  # The machine applies the VM's size, or makes the VM.
+  defp at_work_on?(machine, host), do: sent_unsettled?(Map.get(host, :vm_size_change)) or being_made?(machine, host)
+
+  defp being_made?(machine, host), do: (HostVmReports.of_host(machine, host) || %{})["making"] == true
 
   defp next_step(nil, _machine, _now), do: :restart
   # Made, and silent for a first boot since.
@@ -364,7 +375,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   kept because more than runs lives on it; "Restart failed" or "Recreate
   failed" when the machine's agent could not carry out the step; "Restarting host" or "Recreating
   host" while a recovery step waits; "Desktop held: " and what holds it, while the app of a QA pass that
-  ended still runs on a host that reports; nil otherwise (its heartbeat says the rest).
+  ended still runs on a host that reports; "Checking VM" or "Check failed: " and which, before a new VM takes work; nil otherwise (its heartbeat says the rest).
   """
   @spec status(map(), map() | nil, DateTime.t()) :: String.t() | nil
   def status(%{kind: "machine"} = machine, _machine, now), do: if(reporting?(machine, now), do: nil, else: "Machine offline")
@@ -374,7 +385,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   def status(host, %{} = machine, now) do
     if not reporting?(machine, now) and not reporting?(host, now),
       do: "Machine offline",
-      else: recovery_status(Map.get(host, :recovery)) || settings_status(Map.get(host, :vm_size_change), host) || desktop_status(host, now)
+      else: recovery_status(Map.get(host, :recovery)) || settings_status(Map.get(host, :vm_size_change), host) || check_status(host, now) || desktop_status(host, now)
   end
 
   def status(host, nil, now), do: desktop_status(host, now)
@@ -393,6 +404,9 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp recovery_status(%{"step" => "restart"}), do: "Restarting host"
   defp recovery_status(%{"step" => "recreate"}), do: "Recreating host"
   defp recovery_status(_recovery), do: nil
+
+  # What a silent host last said of its checks is not told as current either.
+  defp check_status(host, now), do: if(reporting?(host, now), do: VmCheck.status(host))
 
   # What a silent host last said of its desktop is not told as current.
   defp desktop_status(host, now) do
@@ -848,6 +862,16 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     {:ok, Enum.reject(decided, &is_nil/1), attached ++ Enum.concat(events)}
   end
 
+  # A first boot is counted from the last report that said the VM was still being made.
+  defp record_being_made(host, machine, now) do
+    if being_made?(machine, host) do
+      {:ok, host} = Store.update(Host, host.id, %{vm_making_at: DateTime.to_iso8601(now)}, now)
+      host
+    else
+      host
+    end
+  end
+
   # A machine with no VM yet has a size to settle and nothing to recover.
   defp after_report_of(sized, machine, command, now) do
     {sized, settled} = settle_size(sized, machine, command, now)
@@ -855,7 +879,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   defp recover_after_report(host, machine, command, now, settled) do
-    host = host |> record_made(command, now) |> record_stopped(machine, command, now)
+    host = host |> record_being_made(machine, now) |> record_made(command, now) |> record_stopped(machine, command, now)
     {host, failed} = record_failure(host, command, now)
     {:ok, decided, events} = record_decision(host, decide(machine, host, now), now)
     {decided, settled ++ failed ++ events}
@@ -1320,7 +1344,11 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     seconds_since(heard_from(reference(host), machine), now) > window
   end
 
-  defp reference(host), do: Map.get(host, :last_reported_at) || Map.get(host, :enrolled_at) || (Map.get(host, :vm_made) || %{})["at"] || host.created_at
+  defp reference(host) do
+    heard = Map.get(host, :last_reported_at) || Map.get(host, :enrolled_at) || (Map.get(host, :vm_made) || %{})["at"] || host.created_at
+    making = Map.get(host, :vm_making_at)
+    if making != nil and compare(making, heard) == :gt, do: making, else: heard
+  end
 
   defp seconds_since(iso, now), do: DateTime.diff(now, parse(iso))
 
