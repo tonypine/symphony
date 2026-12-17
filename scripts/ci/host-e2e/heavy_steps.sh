@@ -15,7 +15,12 @@ file_ticket() {
   control POST tickets -d "{\"repo\":\"$repo_key\",\"title\":\"$1\",\"ask\":\"$1\",\"priority\":\"urgent\"}" | jq -r .issue_identifier
 }
 
-sandbox_of() { sudo docker ps --filter "label=symphony.ticket=$1" --format '{{.Names}}' | head -1; }
+# The sandbox whose tests are held open now, empty for none.
+holding_sandbox() {
+  for sandbox in $(sudo docker ps --filter label=symphony.ticket --format '{{.Names}}'); do
+    sudo docker exec "$sandbox" test -e /tmp/e2e-tests-held 2>/dev/null && printf '%s' "$sandbox" && return
+  done
+}
 
 heavy_steps_take_turns() {
   control PUT "infrastructure/hosts/$host/limits" \
@@ -27,11 +32,11 @@ heavy_steps_take_turns() {
   printf '%s' "$holding" >"$work/ticket"
   log "stage: the first ticket's tests run"
   for _ in $(seq "$stage_timeout"); do
-    held="$(sandbox_of "$holding")"
-    [ -n "$held" ] && sudo docker exec "$held" test -e /tmp/e2e-tests-held 2>/dev/null && break
+    held="$(holding_sandbox)"
+    [ -n "$held" ] && break
     sleep 1
   done
-  [ -n "$held" ] && sudo docker exec "$held" test -e /tmp/e2e-tests-held || heavy_steps_failed "the first ticket's tests run"
+  [ -n "$held" ] || heavy_steps_failed "the first ticket's tests run"
   log "stage passed: the first ticket's tests run"
 
   waiting="$(file_ticket "Run the greeting's tests beside them.")"
