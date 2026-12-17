@@ -88,7 +88,7 @@ private struct ReasonTip: ViewModifier {
                     .padding(.horizontal, tip.horizontal)
                     .modifier(FloatingGlass(shape: shape, glass: tip.glass, elevation: tip.elevation))
                     .allowsHitTesting(false)
-                    .accessibilityHidden(true)
+                    .accessibilityIdentifier(QAElementNames.reasonTip)
             }
     }
 }

@@ -229,6 +229,8 @@ public enum QAElementNames {
     public static let infrastructureHead = "infrastructure-head"
     /// The Repos page's Infrastructure section (SY-9) and its parts.
     public static let repoInfrastructure = "repo-infrastructure"
+    /// The bubble that says why a control is off.
+    public static let reasonTip = "reason-tip"
     public static let infrastructureSteps = "infrastructure-steps"
     public static let infrastructureAttention = "infrastructure-attention"
     public static let infrastructureDeploy = "infrastructure-deploy"

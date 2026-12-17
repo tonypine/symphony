@@ -110,39 +110,9 @@ final class HomeTests: XCTestCase {
 
     // MARK: - Launching
 
-    /// The window's size when the app opens (DesignTokens.Layout), which macOS shrinks on a smaller screen.
-    private static let windowSize = CGSize(width: 1440, height: 900)
-
-    /// Launches the Symphony.app the scheme built on `fixture`, with a QA root of its own, and waits for Home.
+    /// Launches Symphony.app on `fixture` and waits for Home.
     private func launchHome(_ fixture: String) throws -> Home {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("home-tests.\(UUID().uuidString.prefix(8))")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        // A config path, so the app opens no Settings at launch; with fixtures it never starts Symphony.
-        let settings: [String: Any] = ["configPath": root.appendingPathComponent("symphony.yml").path, "startOnLaunch": false]
-        try PropertyListSerialization.data(fromPropertyList: settings, format: .xml, options: 0)
-            .write(to: root.appendingPathComponent("settings.plist"))
-
-        let app = XCUIApplication(url: Built.macos.appendingPathComponent("build/Symphony.app"))
-        app.launchEnvironment = [
-            "SYMPHONY_BAR_QA_ROOT": root.path,
-            "SYMPHONY_BAR_QA_API_FIXTURES": Built.macos.appendingPathComponent("Tests/Fixtures/director-app/\(fixture)").path,
-            "SYMPHONY_BAR_QA_OPEN_VIEW": "overview",
-        ]
-        addTeardownBlock {
-            app.terminate()
-            try? FileManager.default.removeItem(at: root)
-        }
-        app.launch()
-
-        let window = app.windows.firstMatch
-        XCTAssertTrue(window.waitForExistence(timeout: 40), "the app's window never showed")
-        let size = window.frame.size
-        XCTAssertTrue(
-            size.width >= Self.windowSize.width && size.height >= Self.windowSize.height,
-            "the screen is too small for these tests: Symphony's window is \(Int(size.width))x\(Int(size.height)), not "
-                + "\(Int(Self.windowSize.width))x\(Int(Self.windowSize.height))"
-        )
-        let home = Home(app: app)
+        let home = Home(app: try launchSymphony(fixture, page: "overview"))
         XCTAssertTrue(home.row("TP-1590").waitForExistence(timeout: 30), "Home never showed the fixture's queue (no row TP-1590)")
         return home
     }
