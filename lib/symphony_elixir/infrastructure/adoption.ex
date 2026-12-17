@@ -102,6 +102,8 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
 
   defp stored_subject(environment_id) do
     with %{} = environment <- Store.get(Environment, environment_id) || {:error, {:not_found, environment_id}},
+         # Read again inside the claim's transaction: a removal that started meanwhile is not taken over.
+         nil <- Map.get(environment, :removal) && {:error, {:environment_removing, "#{environment.name} is being removed."}},
          %{} = revision <- (environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id)) || refuse("Save the environment first."),
          %{} = host <- Store.get(Host, environment.host_id) || refuse("The environment's host is gone: choose another."),
          [] <- Enum.reject(Deploys.of_environment(environment_id), &(&1.state == "failed")),

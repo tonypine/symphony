@@ -482,6 +482,20 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert Store.read(fn -> Store.all(Deploy) end) == []
   end
 
+  test "a removal that starts between the check and the write is not taken over, and no password is kept", world do
+    %{digest: digest} = read!(world)
+    test = self()
+    DeployWorld.change(world, &Map.put(&1, :before, {"/accounts/a1/cfd_tunnel/tunhand/configurations", fn -> send(test, {:held, self()}) && receive(do: (:go -> :ok)) end}))
+    asked = Task.async(fn -> claim(world, digest) end)
+    assert_receive {:held, held}, 5_000
+    removing = %{removal: %{"state" => "running", "attempt" => 1, "steps" => []}}
+    {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(Environment, world.environment_id, removing, DateTime.utc_now()), do: {:ok, row, []}) end)
+    send(held, :go)
+    assert Task.await(asked) == {:error, {:environment_removing, "production is being removed."}}
+    assert Store.read(fn -> Store.all(Deploy) end) == []
+    refute Enum.any?(secrets(), &String.ends_with?(&1, "_PASSWORD"))
+  end
+
   test "cut short at any step, it goes on from its row to the same end", world do
     {:ok, deploy} = claim(world)
     claimed = DeployWorld.outside(world)
