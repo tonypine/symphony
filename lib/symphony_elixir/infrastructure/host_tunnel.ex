@@ -145,7 +145,7 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   end
 
   defp rules_rest?(rest, host, found, hostname, deploy),
-    do: rests?(rest, symphonys?(host, found, hostname, deploy && deploy.plan["public"]["upstream"]), no_rule?(found, hostname))
+    do: rests?(rest, symphonys?(host, found, hostname, deploy && deploy.plan["public"]["upstream"]), reaches_nobody?(found, hostname))
 
   defp rests?(nil, _symphonys?, _gone?), do: false
   defp rests?(_rest, true, _gone?), do: false
@@ -204,7 +204,7 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   defp rule_changes(host, found, wanted) do
     for hostname <- Enum.uniq(for(%{"hostname" => hostname} <- wanted ++ found, is_binary(hostname), not String.contains?(hostname, "*"), hostname != "", do: hostname)),
         met(found, hostname) != met(wanted, hostname) do
-      was = rules_were(hostname, service(found, hostname), service(wanted, hostname))
+      was = rules_were(hostname, found_service(found, hostname), service(wanted, hostname))
       %{hostname: hostname, was: was, symphonys?: symphonys?(host, found, hostname, service(wanted, hostname))}
     end
   end
@@ -217,11 +217,15 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
     service != wanted and Enum.any?(on_host(host), &(&1.address["hostname"] == hostname and &1.plan["public"]["upstream"] == service))
   end
 
-  # Whether only the rule for what has none takes the address, so that nobody is served.
-  defp no_rule?(found, hostname) do
+  # Whether no rule takes every path of the address but the last one for every name, and that one only answers a status.
+  # A person's last rule may serve a site: that is someone's, as a rule of the address is.
+  defp reaches_nobody?(found, hostname) do
     rule = found |> met(hostname) |> List.last(%{})
-    is_map_key(rule, "path") or catch_all?(rule)
+    is_map_key(rule, "path") or (catch_all?(rule) and String.starts_with?(rule["service"] || "http_status:", "http_status:"))
   end
+
+  # What the address is sent to by whichever rule takes it, nil when it reaches nobody.
+  defp found_service(found, hostname), do: if(reaches_nobody?(found, hostname), do: nil, else: List.last(met(found, hostname))["service"])
 
   defp rules_were(hostname, service, service), do: "the tunnel had other rules for #{hostname}"
   defp rules_were(hostname, nil, _wanted), do: "the tunnel sent #{hostname} nowhere"

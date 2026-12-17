@@ -293,6 +293,47 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     assert ingress(world) == theirs
   end
 
+  test "an address deleted again and again is put back every minute, and said only at the pace of the back-off", world do
+    live!(world)
+    no_rule = &put_in(&1, [:ingress, "tun1"], [@catch_all])
+    no_record = &%{&1 | records: %{}}
+
+    for {remove, hour} <- [{no_rule, 0}, {no_record, 1}] do
+      {before, said} = {length(writes(world)), length(troubles())}
+      from = hour * 8000
+
+      for seconds <- from..(from + 3600)//30 do
+        DeployWorld.change(world, remove)
+        check(world, seconds)
+      end
+
+      put_back = length(writes(world)) - before
+      assert put_back in 59..62
+      # Each time it is said, with one more for that something keeps changing it.
+      assert (length(troubles()) - said) in 4..9
+      # The times that were not said count in the next sentence.
+      assert live_check(world)["kept_changing"]["times"] > 20
+      assert live_check(world)["kept_changing"]["times"] + (live_check(world)["kept_changing"]["unsaid"] || 0) == put_back
+      check(world, from + 3700)
+    end
+  end
+
+  test "a person's last rule that serves every name is no address that reaches nobody: it waits as any other", world do
+    live!(world)
+
+    for {last, from} <- [{%{"service" => "http://every:80"}, 0}, {%{"hostname" => "*", "service" => "http://every:80"}, 8000}] do
+      before = length(writes(world))
+
+      for seconds <- from..(from + 1800)//30 do
+        DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], [last]))
+        check(world, seconds)
+      end
+
+      assert (length(writes(world)) - before) in 5..7
+      assert cause(world) =~ "the tunnel sent shop.tp.dev.br to http://every:80, which is not what Symphony set"
+    end
+  end
+
   test "a record that is gone is no late write of Symphony's own, whatever deploys the address had", world do
     first = live!(world)
 
