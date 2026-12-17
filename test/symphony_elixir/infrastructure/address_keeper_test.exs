@@ -422,24 +422,58 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     assert (puts.() - before) in 2..4
   end
 
+  # As the read API says it to the page.
+  defp unanswered? do
+    [view] = Infrastructure.environments(:all)
+    Infrastructure.Payload.environment(view)["address_unanswered"]
+  end
+
   test "an address that answers errors from outside is said after a minute, until it answers again", world do
     live!(world)
     DeployWorld.change(world, &%{&1 | down: true})
     check(world, 0)
     check(world, 30)
     assert cause(world) == nil
+    refute unanswered?()
     check(world, 61)
     assert cause(world) == "shop.tp.dev.br answers 502 from outside."
+    assert unanswered?()
     check(world, 91)
     assert troubles() == ["shop.tp.dev.br answers 502 from outside."]
     DeployWorld.change(world, &%{&1 | down: false})
     check(world, 121)
     assert %{status: "live", cause: nil} = DeployWorld.environment(world)
     assert troubles() == ["shop.tp.dev.br answers 502 from outside."]
+    refute unanswered?()
+    # The page reads again on an event only.
+    assert [_one] = Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.deploy_trouble_over"))
 
     Application.put_env(:symphony_elixir, :address, reachability: [resolve: fn _name -> [] end])
     for seconds <- [130, 200], do: check(world, seconds)
     assert cause(world) == "shop.tp.dev.br does not answer from outside: No DNS record yet."
+  end
+
+  test "an address a failed deploy gives back is asked at once, so that what was found before it does not stay", world do
+    live!(world)
+    DeployWorld.change(world, &%{&1 | down: true})
+    for seconds <- [0, 61], do: check(world, seconds)
+    assert unanswered?()
+
+    # The old version still does not answer when the first one gives it back, and does when the second one does.
+    for {title, began, down?} <- [{"Second version", 100, true}, {"Third version", 1000, false}] do
+      deploy = at_the_address(world, title)
+      DeployWorld.change(world, &%{&1 | down: true})
+      assert DeployWorld.advance(deploy, later(began)) == :wait
+      DeployWorld.refuse(world, "PUT", @rules, 400)
+      assert DeployWorld.advance(deploy, later(began + 601)) == :wait
+      assert unanswered?()
+      DeployWorld.refuse(world, "PUT", @rules, nil)
+      DeployWorld.change(world, &%{&1 | down: down?})
+      assert DeployWorld.advance(deploy, later(began + 610)) == :ended
+      assert unanswered?() == down?
+    end
+
+    refute cause(world) =~ "from outside"
   end
 
   test "a Cloudflare that does not let the address be checked is said after a minute", world do

@@ -360,6 +360,7 @@ func TestStatusFollowsTheServices(t *testing.T) {
 		{map[string]string{"p/a": apply.Healthy, "p/b": apply.Running}, "live", ""},
 		{map[string]string{"p/a": apply.Healthy, "p/b": apply.Starting}, "applying", ""},
 		{map[string]string{"p/b": apply.Stopped, "p/a": apply.Unhealthy, "p/c": apply.Starting}, "failed", "p/a is unhealthy, p/b is stopped"},
+		{map[string]string{"p/a": apply.Healthy, "p/migrate": apply.Finished}, "live", ""},
 		{map[string]string{}, "live", ""},
 	}
 	for _, c := range cases {

@@ -111,15 +111,39 @@ final class RepoInfrastructureViewTests: XCTestCase {
     /// windows-vm · o… and staging….com.br).
     func testAnEnvironmentLineKeepsItsCellsWholeAtTheLaptopWidth() {
         let row = RepoInfrastructure.EnvironmentRow(
-            id: "env_staging", name: "staging", status: .done, live: true, domain: "staging.mayor.com.br", host: "windows-vm · owned",
-            revision: "r2", state: "Live · 4 h ago", tryAgain: false
+            id: "env_staging", name: "staging", status: .done, live: true, domain: "staging.mayor.com.br", host: "windows-vm",
+            state: "Live · 4 h ago", versionedState: "Live · 3f9c1d7 · 4 h ago", deployTitle: "Deploy…", deployFirst: false
         )
-        let oneLine = fittingSize(InfrastructureEnvironmentLine(row: row).frame(width: 1200))
+        let oneLine = fittingSize(InfrastructureEnvironmentLine(row: row, rows: [row]).frame(width: 1200))
         for width in stride(from: 520.0, through: 1200.0, by: 40.0) {
-            let size = fittingSize(InfrastructureEnvironmentLine(row: row).frame(width: width))
+            let size = fittingSize(InfrastructureEnvironmentLine(row: row, rows: [row]).frame(width: width))
             XCTAssertEqual(Double(size.height), Double(oneLine.height), accuracy: 0.5, "one line at \(width) pt")
             XCTAssertLessThanOrEqual(Double(size.width), width + 0.5, "no wider than \(width) pt")
         }
+    }
+
+    /// Return pressed twice on Check Again must not deploy the plan that came in between.
+    func testReturnChecksAgainAndNeverDeploys() throws {
+        let plan = InfrastructureDeployPlan(commit: "b81e6f2", title: nil, changes: [])
+        var pressed: [String] = []
+        for phase in [InfrastructureDeploySheet.Phase.refused([InfrastructureProblem("No image.")]), .ready(plan)] {
+            let sheet = InfrastructureDeploySheetView(
+                sheet: InfrastructureDeploySheet(environmentID: "e", name: "production", phase: phase), confirm: { pressed.append("deploy") },
+                cancel: {}, checkAgain: { pressed.append("check") }
+            )
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: sheet)
+            window.contentView?.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            let key = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: true, keyCode: 36
+            ))
+            _ = window.performKeyEquivalent(with: key)
+            window.close()
+        }
+        XCTAssertEqual(pressed, ["check"])
     }
 
     /// The host step's cards sit two across at the page's widest, as the prototype's `minmax(290px, 1fr)` host grid

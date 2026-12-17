@@ -85,6 +85,18 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
     save_findings(deploy, environment, deploy |> checked() |> note_correction(found, now), now)
   end
 
+  @doc """
+  Asks the address of the live `deploy` again when it was found not to answer: a deploy that failed has just given it
+  back, and what was found before that says nothing of now.
+  """
+  @spec ask_again(map(), map(), DateTime.t()) :: :ok
+  def ask_again(deploy, environment, now) do
+    case checked(deploy) do
+      %{"unanswered" => before} = check -> save_findings(deploy, environment, Map.put(check, "unanswered", track_fault(before, unanswered(deploy), now)), now)
+      _answers -> :ok
+    end
+  end
+
   # For each address the deploy that stands for it: the live one, else the last that came to the switch, if it failed.
   defp standing(deploys) do
     for {hostname, own} <- Enum.group_by(deploys, & &1.address["hostname"]),
@@ -251,14 +263,18 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   end
 
   defp write_findings(deploy, environment, check, now) do
-    new = said_first(Map.put(deploy, :address_check, check)) -- said_first(deploy)
+    {before, after_it} = {said_first(deploy), said_first(Map.put(deploy, :address_check, check))}
+    new = after_it -- before
     if new != [], do: Logger.warning("address_keeper.wrong deploy_id=#{deploy.id} environment_id=#{environment.id} #{Enum.join(new, " ")}")
 
     {:ok, _noted, _events} =
       Store.write(fn ->
         {:ok, noted} = Store.update(Deploy, deploy.id, %{address_check: check}, now)
         :ok = Deploys.show(environment.id, now)
-        {:ok, noted, for(sentence <- new, do: Deploys.trouble_event(noted, environment, sentence, now))}
+        over? = new == [] and before -- after_it != []
+        over = if over?, do: [Deploys.trouble_over_event(noted, environment, now)], else: []
+        wrong = for sentence <- new, do: Deploys.trouble_event(noted, environment, sentence, now)
+        {:ok, noted, wrong ++ over}
       end)
 
     :ok
@@ -269,6 +285,10 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
     kept_changing = kept_changing(deploy, checked(deploy)["kept_changing"])
     (sentences(deploy) -- kept_changing) ++ Enum.map(kept_changing, &hd(String.split(&1, ": ")))
   end
+
+  @doc "Whether the address of `deploy` has not answered from outside as it should for long enough to be said."
+  @spec unanswered?(map()) :: boolean()
+  def unanswered?(deploy), do: match?(%{"unanswered" => %{"said" => true}}, checked(deploy))
 
   @doc "What its page says is wrong with the address `deploy` stands for, or was and was put back."
   @spec sentences(map()) :: [String.t()]

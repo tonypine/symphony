@@ -150,6 +150,10 @@ func TestADeployMigratesOnceThenStartsHealthyAndIsTakenAwayWhenDropped(t *testin
 	if report.MigrationOutput != "1\n…" {
 		t.Fatalf("migration output %q", report.MigrationOutput)
 	}
+	health, err := h.Applier.Health(ctx, map[string][]string{deploy.Project.Name: deploy.Project.Services})
+	if want := map[string]string{deploy.Project.Name + "/web": Healthy, deploy.Project.Name + "/migrate": Finished}; err != nil || !reflect.DeepEqual(health, want) {
+		t.Fatalf("health %v, %v", health, err)
+	}
 
 	// Another agent on the same folder goes on from there: nothing runs twice.
 	again := &Deployer{Applier: h.Applier, Dir: h.Dir, Log: h.Log, Pull: h.Pull}

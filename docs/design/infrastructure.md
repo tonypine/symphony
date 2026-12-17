@@ -9,7 +9,7 @@ in that conversation; **Open** items wait for a word. The prototype is at
 
 A repository added to Symphony gets its infrastructure the way it gets its Linear project: chosen, not
 coded. The person picks a provider from a pool set up once in Settings, describes the environment the app
-needs (which services, how big, which domain), and Symphony creates it, deploys every merge to it, and keeps
+needs (which services, how big, which domain), and Symphony creates it, deploys to it when a person asks, and keeps
 it healthy. Editing an environment is a page in the Director with big tiles and toggles, never a pull
 request.
 

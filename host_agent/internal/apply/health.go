@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -18,6 +19,8 @@ const (
 	Running   = "running"
 	Stopped   = "stopped"
 	Missing   = "missing"
+	// Finished is a one-shot's that did what it was for, as a deploy's migration: nothing is down.
+	Finished = "finished"
 )
 
 // state is how the service at is now, named as Health names it.
@@ -28,7 +31,8 @@ func (a Applier) state(ctx context.Context, at string) (string, error) {
 }
 
 // Health is each service's state, keyed "project/service": every service the manifest names, so a
-// service with no container is reported missing.
+// service with no container is reported missing. The project's other containers are reported too: what the manifest
+// names must run, and one it does not name may be a one-shot that is finished.
 func (a Applier) Health(ctx context.Context, projects map[string][]string) (map[string]string, error) {
 	states := map[string]string{}
 	var unread []error
@@ -48,19 +52,45 @@ func (a Applier) Health(ctx context.Context, projects map[string][]string) (map[
 			states[project+"/"+service] = Missing
 		}
 		for _, container := range containers {
-			if !container.oneOff() {
-				states[project+"/"+container.Service] = container.state()
+			if container.oneOff() {
+				continue
 			}
+			state := container.state()
+			if state == Stopped && !slices.Contains(services, container.Service) {
+				finished, err := a.finished(ctx, container)
+				if err != nil {
+					unread = append(unread, fmt.Errorf("%s: %w", project, err))
+				}
+				if finished {
+					state = Finished
+				}
+			}
+			states[project+"/"+container.Service] = state
 		}
 	}
 	return states, errors.Join(unread...)
 }
 
+// finished is whether c is a one-shot that ended with 0: its project declares that it is not started again
+// (restart "no"). One that ended otherwise stays stopped.
+func (a Applier) finished(ctx context.Context, c container) (bool, error) {
+	if c.State != "exited" || c.ExitCode != 0 {
+		return false, nil
+	}
+	output, err := a.Run(ctx, "", "inspect", "--format", "{{.HostConfig.RestartPolicy.Name}}", c.ID)
+	if err != nil {
+		return false, fmt.Errorf("docker inspect %s: %w: %s", c.Service, err, strings.TrimSpace(string(output)))
+	}
+	return strings.TrimSpace(string(output)) == "no", nil
+}
+
 type container struct {
-	Service string `json:"Service"`
-	State   string `json:"State"`
-	Health  string `json:"Health"`
-	Labels  string `json:"Labels"`
+	ID       string `json:"ID"`
+	Service  string `json:"Service"`
+	State    string `json:"State"`
+	ExitCode int    `json:"ExitCode"`
+	Health   string `json:"Health"`
+	Labels   string `json:"Labels"`
 }
 
 // oneOff is a container of `docker compose run`: a command someone ran, not the service.

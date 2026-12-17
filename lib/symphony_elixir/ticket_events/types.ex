@@ -1491,6 +1491,20 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: :writer
     },
+    # What a `deploy_trouble` said, or a failed deploy at the address, is no more: the page reads again.
+    "infrastructure.deploy_trouble_over" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        deploy_id: :string,
+        environment_id: :string,
+        repository_id: :string,
+        name: :string,
+        host_id: :string
+      ],
+      optional: @signal,
+      idempotency: :writer
+    },
     "infrastructure.environment_adopted" => %{
       writers: [:machine],
       run_kinds: [],

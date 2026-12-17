@@ -34,14 +34,16 @@ struct ReposContent: View {
             actions: Self.actions(repos),
             infrastructure: RepoInfrastructureContent(
                 repository: repos.selection ?? "", section: infrastructure.section, readError: infrastructure.readError,
-                flow: infrastructure.flow, saving: infrastructure.saving, saveError: infrastructure.saveError, dataLoss: infrastructure.dataLoss
+                flow: infrastructure.flow, saving: infrastructure.saving, saveError: infrastructure.saveError, dataLoss: infrastructure.dataLoss,
+                deploySheet: infrastructure.deploySheet
             ),
             infrastructureActions: Self.infrastructureActions(infrastructure, repos: repos, openSettings: host.openInfrastructureSettings)
         )
-        // The Infrastructure section reads each time it shows (SY-9).
+        // The Infrastructure section reads each time it shows (SY-9), and on Symphony's notices while it does.
         .task(id: repos.section) {
-            if repos.section == .infrastructure { await infrastructure.read() }
+            if repos.section == .infrastructure { await infrastructure.appeared() } else { infrastructure.disappeared() }
         }
+        .onDisappear { infrastructure.disappeared() }
         .onAppear { host.enter() }
         .onDisappear { host.leave() }
         .modifier(ReposSheets(model: repos))
@@ -70,7 +72,7 @@ struct ReposContent: View {
     static func infrastructureActions(
         _ infrastructure: RepoInfrastructureModel, repos: ReposViewModel, openSettings: @escaping () -> Void
     ) -> RepoInfrastructureActions {
-        RepoInfrastructureActions(
+        var actions = RepoInfrastructureActions(
             add: { [weak infrastructure, weak repos] in
                 guard let key = repos?.selected?.key ?? repos?.window.repos.first?.key else { return }
                 infrastructure?.add(key)
@@ -88,6 +90,11 @@ struct ReposContent: View {
             dismissDataLoss: { [weak infrastructure] in infrastructure?.dismissDataLoss() },
             openSettings: openSettings
         )
+        actions.openDeploy = { [weak infrastructure] id in Task { await infrastructure?.openDeploy(id) } }
+        actions.confirmDeploy = { [weak infrastructure] in Task { await infrastructure?.confirmDeploy() } }
+        actions.dismissDeploy = { [weak infrastructure] in infrastructure?.dismissDeploy() }
+        actions.openURL = { URLOpener.open($0) }
+        return actions
     }
 
     /// A row's button on the repo `key`.

@@ -6,7 +6,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
       GET  /api/v1/infrastructure/providers     -> {"providers": [provider + accounts], "domain_providers": [domain provider + accounts]}
       GET  /api/v1/infrastructure/hosts         -> {"hosts": [host + repositories + status]}
-      GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision + health + live + deploy]}: the version that is live and the last deploy, nil for none
+      GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision + health + live + deploy + adoption]}: the version that is live, the last deploy and whether a site is being taken over, nil for none
       GET  /api/v1/infrastructure/image_pull_credential -> {"set": bool, "refused": bool}: never the credential; refused once ghcr refused it, until it is replaced
       GET  /api/v1/infrastructure/claude        -> {"connected": bool, "expired": bool, "set_at", "expires_at"}: never the token
       GET  /api/v1/infrastructure/address       -> {"active", "pending", "retiring", "choices", "funnel_ports"}: Symphony's public address (`SymphonyElixir.Infrastructure.Address.view/1`)
@@ -28,7 +28,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/hosts/ssh_sessions/:id/end   {exit_status} -> {"ok"}: recorded as ended; a Linux host's command still going is stopped (its streams: HostCommandController)
       POST /api/v1/control/infrastructure/environments                 {repository_id, name, host_id, services, domain?, rollout?, saved_by?, status?} -> {"revision": revision}
       GET  /api/v1/control/infrastructure/environments/:id/plan        ?commit= (the newest when absent) -> {"plan"}: what a deploy would do; nothing changes
-      POST /api/v1/control/infrastructure/environments/:id/deploy      {commit?, by?} -> {"deploy"}: a person deploys; 409 `deploy_running` while another one runs on the host
+      POST /api/v1/control/infrastructure/environments/:id/deploy      {commit?, by?, revision_id?, live_id?} -> {"deploy"}: a person deploys; 409 `deploy_running` while another one runs on the host, `plan_outdated` when the plan was read with another revision or live deploy
       GET  /api/v1/control/infrastructure/environments/:id/adoption    ?project= -> {"adoption": {adopts, changes, stays, blocked, digest}}: what taking a site started by hand over would do; nothing changes
       POST /api/v1/control/infrastructure/environments/:id/adoption    {project, confirmed: digest, by?} -> {"deploy"}: it is taken over as it was read
       POST /api/v1/control/infrastructure/image_pull_credential        {username, token} -> {"set": true}: the GitHub token (read:packages) hosts pull the private run image with; a dispatch cycle runs at once
@@ -308,10 +308,22 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   def start_deploy(conn, %{"id" => id} = params) do
     with {:ok, commit} <- optional(params, "commit"),
          {:ok, by} <- optional(params, "by"),
-         {:ok, deploy} <- Infrastructure.start_deploy(id, %{commit: commit, by: by}) do
+         {:ok, planned} <- planned(params),
+         {:ok, deploy} <- Infrastructure.start_deploy(id, %{commit: commit, by: by, planned: planned}) do
       {:ok, %{deploy: Payload.deploy(deploy)}}
     end
     |> answer(conn)
+  end
+
+  # What the plan was read with. A caller that sends neither is not asked.
+  defp planned(params) do
+    Enum.reduce_while([revision_id: "revision_id", live_id: "live_id"], {:ok, %{}}, fn {name, key}, {:ok, planned} ->
+      case is_map_key(params, key) && optional(params, key) do
+        false -> {:cont, {:ok, planned}}
+        {:ok, value} -> {:cont, {:ok, Map.put(planned, name, value)}}
+        refused -> {:halt, refused}
+      end
+    end)
   end
 
   @spec read_adoption(Conn.t(), map()) :: Conn.t()
@@ -412,8 +424,12 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
     conn
     |> put_status(status(reason))
-    |> json(%{error: %{code: code, message: Infrastructure.refusal_message(reason)}})
+    |> json(%{error: Map.merge(%{code: code, message: Infrastructure.refusal_message(reason)}, problems(reason))})
   end
+
+  # What stands in the way of a deploy, each with where it is put right.
+  defp problems({:cannot_deploy, problems}), do: %{problems: problems}
+  defp problems(_reason), do: %{}
 
   defp tag(reason), do: if(is_tuple(reason), do: elem(reason, 0), else: reason)
   defp code(tag), do: if(is_atom(tag), do: Atom.to_string(tag), else: "refused")
@@ -423,6 +439,6 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   defp status({:recreate_erases, _erasure}), do: 409
   defp status({:stop_takes_offline, _outage}), do: 409
   defp status(:switch_running), do: 409
-  defp status({:deploy_running, _sentence}), do: 409
+  defp status({tag, _sentence}) when tag in [:deploy_running, :plan_outdated], do: 409
   defp status(_reason), do: 422
 end

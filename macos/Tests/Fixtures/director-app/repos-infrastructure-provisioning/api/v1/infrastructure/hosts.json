@@ -28,9 +28,7 @@
         "services": {
           "site": "healthy",
           "api": "healthy",
-          "worker": "running",
-          "postgres": "healthy",
-          "redis": "healthy"
+          "postgres": "healthy"
         }
       },
       "kind": "host",
@@ -49,7 +47,7 @@
     },
     {
       "id": "hst_01M8X6M",
-      "name": "windows-vm",
+      "name": "linux-vm",
       "provider_account_id": "pac_owned",
       "created_by": "person",
       "region": null,
@@ -72,7 +70,9 @@
         "services": {
           "site": "healthy",
           "api": "healthy",
-          "postgres": "healthy"
+          "worker": "running",
+          "postgres": "healthy",
+          "redis": "healthy"
         }
       },
       "kind": "host",
