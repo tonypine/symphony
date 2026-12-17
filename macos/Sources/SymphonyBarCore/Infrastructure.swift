@@ -248,6 +248,10 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var stop: InfrastructureErasure?
     /// A host VM a person stopped: it stays so until one starts it.
     public var isStopped: Bool
+    /// What one more VM on a machine is offered; nil for any other host, and before the machine said what it has.
+    public var newVM: InfrastructureNewVMOffer?
+    /// Why the machine could not make the VM a person added; nil when it could, or is at it.
+    public var makingFailed: String?
 
     public init(
         id: String, name: String, accountID: String, createdBy: String? = nil, sizeID: String? = nil, enrolledAt: Date? = nil,
@@ -256,7 +260,8 @@ public struct InfrastructureHost: Equatable, Identifiable {
         machineID: String? = nil, status: String? = nil, hostVMState: String? = nil, vmSettings: InfrastructureVMSettings? = nil,
         vmSettingsWanted: InfrastructureVMSettings? = nil, vmSettingsFailed: String? = nil,
         vmSettingsLimits: InfrastructureVMSettingsLimits? = nil, workLimits: InfrastructureWorkLimits? = nil, system: String? = nil,
-        recreate: InfrastructureErasure? = nil, stop: InfrastructureErasure? = nil, isStopped: Bool = false
+        recreate: InfrastructureErasure? = nil, stop: InfrastructureErasure? = nil, isStopped: Bool = false,
+        newVM: InfrastructureNewVMOffer? = nil, makingFailed: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -284,6 +289,8 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.recreate = recreate
         self.stop = stop
         self.isStopped = isStopped
+        self.newVM = newVM
+        self.makingFailed = makingFailed
     }
 
     /// A Windows PC or a Mac whose agent owns a host VM.
@@ -328,7 +335,8 @@ public struct InfrastructureHosts: Equatable {
                 vmSettings: (host.vmSize ?? host.vmSettings)?.settings,
                 vmSettingsWanted: (host.vmSizeChange ?? host.vmSettingsChange)?.wanted?.settings,
                 vmSettingsFailed: (host.vmSizeChange ?? host.vmSettingsChange)?.failed, vmSettingsLimits: host.vmSettingsLimits?.limits,
-                workLimits: host.vmLimits, system: host.lastReport?.capacity?.hostKind, recreate: host.recreate, stop: host.stop, isStopped: host.stoppedBy != nil
+                workLimits: host.vmLimits, system: host.lastReport?.capacity?.hostKind, recreate: host.recreate, stop: host.stop, isStopped: host.stoppedBy != nil,
+                newVM: host.newVm?.offer, makingFailed: host.recovery?.step == "create" ? host.recovery?.failed : nil
             )
         })
     }
@@ -410,6 +418,28 @@ public struct InfrastructureHosts: Equatable {
             let vmLimits: InfrastructureWorkLimits?
             let recreate: InfrastructureErasure?
             let stop: InfrastructureErasure?
+            let newVm: NewVM?
+            let recovery: Recovery?
+        }
+
+        struct NewVM: Decodable {
+            let system: String
+            let limits: Limits
+            let suggested: Settings
+            let vmLimits: InfrastructureWorkLimits
+            let refused: String?
+
+            /// Refused by the engine whenever a setting has no value the machine allows.
+            var offer: InfrastructureNewVMOffer? {
+                guard refused == nil else { return .refused(refused!) }
+                guard let limits = limits.limits else { return nil }
+                return .open(system: system, limits: limits, suggested: suggested.settings, workLimits: vmLimits)
+            }
+        }
+
+        struct Recovery: Decodable {
+            let step: String?
+            let failed: String?
         }
 
         struct StoppedBy: Decodable {
@@ -472,6 +502,15 @@ public struct InfrastructureVMSettingsLimits: Equatable {
     public func allows(_ settings: InfrastructureVMSettings) -> Bool {
         cpuCores.contains(settings.cpuCores) && memoryGB.contains(settings.memoryGB) && diskGB.contains(settings.diskGB)
     }
+}
+
+/// What the engine offers for one more VM on a machine: what its size may be and the one suggested, with how much work a VM
+/// of that size takes; or why none can be added now.
+public enum InfrastructureNewVMOffer: Equatable {
+    case open(system: String, limits: InfrastructureVMSettingsLimits, suggested: InfrastructureVMSettings, workLimits: InfrastructureWorkLimits)
+    case refused(String)
+
+    public var refusal: String? { if case let .refused(reason) = self { reason } else { nil } }
 }
 
 /// How much work a host takes at once (the engine's `vm_limits`): the places its tickets and GitHub jobs share, the most of
@@ -582,6 +621,9 @@ public struct InfrastructureWorkLimits: Equatable, Decodable, Sendable {
         (counts + (memory ? Self.memory : [])).first { chosen[keyPath: $0.value] != current[keyPath: $0.value] }
     }
 
+    /// Every limit, by the control API's names.
+    public var fields: [String: Int] { Self.names.reduce(into: [:]) { $0[$1.name] = self[keyPath: $1.value] } }
+
     /// The limits that differ from `current`, by the control API's names: the engine keeps the others as they are.
     public func changes(from current: InfrastructureWorkLimits) -> [String: Int] {
         Self.names.reduce(into: [:]) { changes, limit in
@@ -615,6 +657,8 @@ public enum InfrastructureControl: Equatable {
     case changeVMSettings(hostID: String, settings: InfrastructureVMSettings)
     /// Changes how much work a host takes at once (`PUT`), the limits in `changes` alone: it holds at once.
     case changeWorkLimits(hostID: String, changes: [String: Int])
+    /// Adds a VM to a machine, which makes it: its name, its size and how much work it takes.
+    case createVM(machineID: String, name: String, size: InfrastructureVMSettings, limits: InfrastructureWorkLimits)
     /// Saves an environment's next revision (the Repos page's Infrastructure section, SY-9).
     case saveEnvironment(InfrastructureEnvironmentSave)
     /// Reads what a deploy of the environment's newest commit would change (`GET`): nothing changes.
@@ -655,6 +699,7 @@ public enum InfrastructureControl: Equatable {
         case .mintPairingCode: Self.prefix + "pairing_codes"
         case let .changeVMSettings(id, _): Self.prefix + "hosts/\(id)/vm_settings"
         case let .changeWorkLimits(id, _): Self.prefix + "hosts/\(id)/limits"
+        case let .createVM(id, _, _, _): Self.prefix + "hosts/\(id)/vms"
         case .saveEnvironment: Self.prefix + "environments"
         case let .planDeploy(id): Self.prefix + "environments/\(id)/plan"
         case let .deploy(id, _, _): Self.prefix + "environments/\(id)/deploy"
@@ -685,6 +730,8 @@ public enum InfrastructureControl: Equatable {
             return ["owner_id": ownerID]
         case let .changeVMSettings(_, settings):
             return ["cpu_cores": settings.cpuCores, "memory_gb": settings.memoryGB, "disk_gb": settings.diskGB]
+        case let .createVM(_, name, size, limits):
+            return ["name": name, "size": InfrastructureControl.changeVMSettings(hostID: "", settings: size).body, "limits": limits.fields]
         case let .changeWorkLimits(_, changes):
             return changes
         case let .saveEnvironment(save):
@@ -747,6 +794,7 @@ public enum InfrastructureControl: Equatable {
         case .mintPairingCode: "Couldn't make a pairing code"
         case .changeVMSettings: "Couldn't change the host VM's settings"
         case .changeWorkLimits: "Couldn't change what the host takes"
+        case .createVM: "Couldn't add the VM"
         case .saveEnvironment: "Couldn't save the environment"
         case .planDeploy: "Couldn't plan the deploy"
         case .deploy: "Couldn't deploy"

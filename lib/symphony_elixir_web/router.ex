@@ -159,6 +159,7 @@ defmodule SymphonyElixirWeb.Router do
     post("/infrastructure/hosts/:id/recreate", InfrastructureController, :recreate_host, log: false)
     post("/infrastructure/hosts/:id/stop", InfrastructureController, :stop_host, log: false)
     post("/infrastructure/hosts/:id/start", InfrastructureController, :start_host, log: false)
+    post("/infrastructure/hosts/:id/vms", InfrastructureController, :create_vm, log: false)
     post("/infrastructure/hosts/:id/attach_vm", InfrastructureController, :attach_host_vm, log: false)
     post("/infrastructure/pairing_codes", InfrastructureController, :mint_pairing_code, log: false)
     put("/infrastructure/hosts/:id/limits", InfrastructureController, :change_host_limits, log: false)

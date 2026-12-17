@@ -72,6 +72,31 @@ func infrastructureWorkLimitsSheet(macOS: Bool = false, atOnce: Int? = nil, refu
         .background(DesignTokens.Surface.window.color)
 }
 
+/// Add a VM… on the fixture's tony-pc, as it opens, named, or with a name its machine has.
+@MainActor
+func infrastructureNewVMSheet(name: String) -> some View {
+    let hosts = galleryInfrastructurePage().hosts.hosts
+    var draft = InfrastructureNewVMDraft(machine: hosts.first { $0.isMachine }!, takenNames: ["symphony-host"])!
+    draft.name = name
+    return InfrastructureNewVMSheet(draft: draft, edit: { _ in }, submit: {}, cancel: {})
+        .environment(\.offscreenSnapshot, true)
+        .background(DesignTokens.Surface.window.color)
+}
+
+/// The fixture's page with a VM its machine makes, or could not.
+@MainActor
+func infrastructureMakingPage(failed: String? = nil) -> InfrastructurePage {
+    let page = galleryInfrastructurePage()
+    var hosts = page.hosts
+    let machine = hosts.hosts.first { $0.isMachine }!
+    hosts.hosts.append(InfrastructureHost(
+        id: "hst_web", name: "web", accountID: machine.accountID, createdBy: "person", machineID: machine.id,
+        status: failed == nil ? InfrastructurePage.makingVM : InfrastructurePage.makingFailed,
+        vmSettings: InfrastructureVMSettings(cpuCores: 4, memoryGB: 4, diskGB: 100), makingFailed: failed
+    ))
+    return InfrastructurePage(providers: page.providers, hosts: hosts, now: infrastructureNow)
+}
+
 /// The page in a window `window` pt wide, beside the sidebar and the Settings section list, drawn unscrolled at its
 /// whole height.
 @MainActor
@@ -107,6 +132,8 @@ let infrastructureStates: [(name: String, page: InfrastructurePage, selection: S
     ("infrastructure-page-check-refused", galleryInfrastructurePage(), "pac_01M8X6C", nil),
     ("infrastructure-page-owned", galleryInfrastructurePage(), "pac_owned", nil),
     ("infrastructure-page-owned-vms", galleryInfrastructurePage("infrastructure-vms"), "pac_owned", nil),
+    ("infrastructure-page-making-vm", infrastructureMakingPage(), "pac_owned", nil),
+    ("infrastructure-page-making-vm-failed", infrastructureMakingPage(failed: "the disk is full"), "pac_owned", nil),
     ("infrastructure-page-domain", galleryInfrastructurePage(), "dpa_01M8X6E", nil),
     (
         "infrastructure-page-remove-refused", galleryInfrastructurePage(), "pac_01M8X6A",

@@ -320,7 +320,7 @@ let galleryEntries: [GalleryEntry] = [
         id: "providers", title: "Factory › Providers", kind: .screen, prefixes: ["providers-page"],
         files: ["SymphonyBarUI/ProvidersPageView.swift", "SymphonyBar/ProvidersPageContent.swift", "SymphonyBarCore/ProvidersPage.swift"]),
     GalleryEntry(
-        id: "settings-infrastructure", title: "Settings › Infrastructure", kind: .screen, prefixes: ["infrastructure-page", "infrastructure-add-", "infrastructure-vm-settings", "infrastructure-work-limits"],
+        id: "settings-infrastructure", title: "Settings › Infrastructure", kind: .screen, prefixes: ["infrastructure-page", "infrastructure-add-", "infrastructure-vm-settings", "infrastructure-work-limits", "infrastructure-new-vm"],
         files: [
             "SymphonyBarUI/InfrastructurePageView.swift", "SymphonyBar/InfrastructureContent.swift", "SymphonyBarCore/InfrastructurePage.swift",
             "SymphonyBarCore/Infrastructure.swift",

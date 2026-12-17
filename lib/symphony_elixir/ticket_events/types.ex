@@ -375,8 +375,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @type error :: {:unknown_type, term()} | {:invalid_payload, [atom() | String.t()]} | {:not_allowed, String.t()}
 
   @verdict_kinds ~w(code_review qa ci_fix epic_review)
-  @host_vm_steps ~w(restart recreate stop start)
-  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label restart_host recreate_host stop_host start_host attach_host_vm change_host_vm_settings change_host_limits)
+  @host_vm_steps ~w(create restart recreate stop start)
+  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label create_vm restart_host recreate_host stop_host start_host attach_host_vm change_host_vm_settings change_host_limits)
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}
   # A QA step's result and the environment it was proved in (`fixture`: the committed state

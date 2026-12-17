@@ -305,6 +305,18 @@ defmodule SymphonyElixir.DirectorMoves do
   end
 
   @doc """
+  Adds a VM to machine `machine_id` (`SymphonyElixir.Infrastructure.create_vm/3`), recorded as `recover_host/3` is.
+  `opts`: `:audit_log`.
+  """
+  @spec create_vm(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def create_vm(machine_id, wanted, opts \\ []) when is_binary(machine_id) and is_map(wanted) do
+    with {:ok, host} <- Infrastructure.create_vm(machine_id, wanted, [host_action("create_vm", machine_id)]) do
+      record_host_audit("create_vm", host, opts)
+      {:ok, host}
+    end
+  end
+
+  @doc """
   Changes how much work host `host_id` takes at once (`SymphonyElixir.Infrastructure.change_host_limits/2`), recorded as
   `change_host_vm_settings/4` is.
   """

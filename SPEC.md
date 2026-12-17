@@ -5500,6 +5500,8 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
 - A machine holds one host VM or several. Each is a host of its own, with its own size, recovery and stop,
   and every command for one names it (its host's id and its name on the machine): a command, a recovery or
   a failure of one never changes another. A command for a VM the machine's agent does not know is not sent.
+- A person MAY add a host VM to a machine, with its own name, size and share of work. The others and their records stay as
+  they are, whether it is made or not, and one not made yet is neither restarted nor recreated for its silence.
 - A host VM a person stopped stays stopped until a person starts it: the implementation does not restart or
   recreate it and places no run on it, and its machine's agent does not start it. A stop is refused while a
   run is on the VM.

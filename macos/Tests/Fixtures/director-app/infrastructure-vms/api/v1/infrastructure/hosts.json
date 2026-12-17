@@ -45,7 +45,8 @@
       "vm_address": null,
       "stopped_by": null,
       "stop": null,
-      "vm_limits": null
+      "vm_limits": null,
+      "new_vm": null
     },
     {
       "id": "hst_01M8X6P",
@@ -83,7 +84,8 @@
       "vm_address": null,
       "stopped_by": null,
       "stop": null,
-      "vm_limits": null
+      "vm_limits": null,
+      "new_vm": null
     },
     {
       "id": "hst_01M8X6M",
@@ -127,7 +129,8 @@
       "vm_address": null,
       "stopped_by": null,
       "stop": null,
-      "vm_limits": null
+      "vm_limits": null,
+      "new_vm": null
     },
     {
       "id": "hst_01M8X7A",
@@ -192,7 +195,40 @@
       "vm_address": null,
       "stopped_by": null,
       "stop": null,
-      "vm_limits": null
+      "vm_limits": null,
+      "new_vm": {
+        "system": "linux",
+        "limits": {
+          "cpu_cores": {
+            "min": 1,
+            "max": 10
+          },
+          "memory_gb": {
+            "min": 4,
+            "max": 1
+          },
+          "disk_gb": {
+            "min": 40,
+            "max": 480
+          }
+        },
+        "suggested": {
+          "cpu_cores": 6,
+          "memory_gb": 4,
+          "disk_gb": 100
+        },
+        "refused": "1 GB is left beside the machine's other VMs, and a VM takes at least 4.",
+        "vm_limits": {
+          "places": 1,
+          "tickets": 1,
+          "github_jobs": 1,
+          "kept_for_github": 0,
+          "heavy_steps": 1,
+          "place_reserve_mb": 2048,
+          "place_max_mb": 4096,
+          "free_memory_floor_mb": 1024
+        }
+      }
     },
     {
       "id": "hst_01M8X7C",
@@ -277,7 +313,8 @@
         "place_reserve_mb": 2048,
         "place_max_mb": 4096,
         "free_memory_floor_mb": 1024
-      }
+      },
+      "new_vm": null
     },
     {
       "id": "hst_01M8X7E",
@@ -362,7 +399,8 @@
         "place_reserve_mb": 2048,
         "place_max_mb": 4096,
         "free_memory_floor_mb": 1024
-      }
+      },
+      "new_vm": null
     },
     {
       "id": "hst_01M8X7G",
@@ -453,7 +491,8 @@
         "place_reserve_mb": 2048,
         "place_max_mb": 4096,
         "free_memory_floor_mb": 1024
-      }
+      },
+      "new_vm": null
     }
   ]
 }

@@ -731,6 +731,18 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   @doc """
+  Adds a VM to machine `machine_id` (`SymphonyElixir.Infrastructure.HostVm.create/4`): `wanted`'s `name`, `size` and
+  `limits`, with `events` in the same transaction.
+  """
+  @spec create_vm(String.t(), HostVm.wanted_vm(), [Event.t()]) :: {:ok, record()} | error()
+  def create_vm(machine_id, %{name: _name, size: _size, limits: _limits} = wanted, events \\ []) when is_binary(machine_id),
+    do: HostVm.create(machine_id, wanted, now(), events)
+
+  @doc "What a person is offered for one more VM on `machine` (`SymphonyElixir.Infrastructure.HostVm.new_vm/1`)."
+  @spec new_vm(record()) :: map() | nil
+  def new_vm(machine) when is_map(machine), do: HostVm.new_vm(machine)
+
+  @doc """
   Changes how much work host `host_id` takes at once to `limits` (`SymphonyElixir.Infrastructure.VmLimits`'s names; any
   left out stays), with a `person.action` (`change_host_limits`) in the same transaction. It holds at once
   (`SymphonyElixir.Infrastructure.HostVm.change_limits/4`).
@@ -947,6 +959,11 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message(:name_the_vm), do: "This machine has several host VMs: say which one."
   def refusal_message({:one_vm_agent, machine}), do: "The agent on #{machine} is too old for a second VM: it updates itself within minutes."
   def refusal_message({:agent_too_old, machine}), do: "The agent on #{machine} is too old to stop a VM: it updates itself within minutes."
+  def refusal_message({:no_first_vm, machine}), do: "#{machine} has not made its first VM yet."
+  def refusal_message(:vm_name_invalid), do: "A VM's name has lowercase letters, digits and hyphens, 40 at most."
+  def refusal_message({:vm_name_taken, name}), do: "This machine has a VM called #{name}."
+  def refusal_message({:no_free_address, machine}), do: "#{machine} has no address left for another VM."
+  def refusal_message({:vm_not_made, name}), do: "#{name} isn't made yet."
   def refusal_message({:vm_stopped, name}), do: "#{name} is stopped: start it first."
   def refusal_message({:vm_not_stopped, name}), do: "#{name} isn't stopped."
   def refusal_message({:runs_on_vm, sentence}), do: sentence

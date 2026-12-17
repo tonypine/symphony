@@ -2385,6 +2385,8 @@ MainActor.assumeIsolated {
             infrastructureVMSettingsSheet(refused: "The host VM is applying its settings; change them once it has."), scheme,
             to: "infrastructure-vm-settings-refused-\(suffix).png"
         )
+        render(infrastructureNewVMSheet(name: ""), scheme, to: "infrastructure-new-vm-\(suffix).png")
+        render(infrastructureNewVMSheet(name: "symphony-host"), scheme, to: "infrastructure-new-vm-name-taken-\(suffix).png")
         render(infrastructureWorkLimitsSheet(), scheme, to: "infrastructure-work-limits-\(suffix).png")
         render(infrastructureWorkLimitsSheet(atOnce: 6), scheme, to: "infrastructure-work-limits-memory-\(suffix).png")
         render(infrastructureWorkLimitsSheet(macOS: true), scheme, to: "infrastructure-work-limits-macos-\(suffix).png")

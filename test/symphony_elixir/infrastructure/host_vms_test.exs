@@ -410,6 +410,154 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
     end
   end
 
+  describe "a VM a person adds" do
+    @added_size %{"cpu_cores" => 2, "memory_gb" => 5, "disk_gb" => 60}
+
+    # The machine as an agent that tells its VMs apart reports it.
+    setup context do
+      report!(context.machine, both(context))
+      :ok
+    end
+
+    defp add(machine, name, changes \\ %{}), do: DirectorMoves.create_vm(machine.id, Map.merge(%{name: name, size: @added_size, limits: %{}}, changes))
+
+    defp makes!(machine, host) do
+      {:ok, %{host: %{id: id}}} = Infrastructure.enrol_host_vm(machine.id, making: "create", host_id: host.id)
+      assert id == host.id
+    end
+
+    test "is made by its machine, for a host of its own, its siblings left alone", %{machine: machine, first: first, second: second} = context do
+      siblings = [get(first), get(second)]
+      assert {:ok, %{id: id} = web} = add(machine, "web")
+      assert [%{type: "named_vm.create", host_id: ^id, name: "web", address: "192.168.231.12", size: @added_size, step_id: step_id}] = commands()
+      assert %{machine_id: machine_id, created_by: "person", vm_size: @added_size, vm_limits: limits} = web
+      assert %{"places" => 2, "tickets" => 1, "kept_for_github" => 1} = limits
+      assert machine_id == machine.id
+      assert Infrastructure.host_status(web) == "Making VM"
+      assert {Infrastructure.recreate_erasure(web), Infrastructure.stop_outage(web)} == {nil, nil}
+
+      # The answer to the machine's reports names it too, so it is made whatever becomes of the command.
+      assert %{host_id: ^id, address: "192.168.231.12", vm_settings: %{current: @added_size}} = Enum.find(Infrastructure.host_vm_views(machine.id), &(&1.name == "web"))
+
+      # Asked again when the stream connects, until the machine asks to make it.
+      {:ok, _} = Control.connect(machine.id, nil)
+      assert [%{type: "named_vm.create", step_id: ^step_id}] = commands()
+      makes!(machine, web)
+      {:ok, _} = Control.connect(machine.id, nil)
+      assert commands() == []
+
+      {:ok, _} = Infrastructure.report_host(id, %{"status" => "live"})
+      assert %{recovery: nil} = get(web)
+      assert [get(first), get(second)] == siblings
+
+      titles = Enum.map(Infrastructure.events(), & &1.summary.title)
+      assert "VM asked by you" in titles
+      assert "The Director asked for another VM" in titles
+      report!(machine, both(context) ++ [{web, %{}}])
+      assert commands() == []
+    end
+
+    test "that can't be made says why, and leaves its siblings and their records alone", %{machine: machine, first: first, second: second} = context do
+      siblings = [get(first), get(second)]
+      {:ok, web} = add(machine, "web")
+      [%{step_id: step_id}] = commands()
+      failed = %{"last_command" => %{"type" => "vm.create", "ok" => false, "error" => "New-VHD: the disk is full", "step_id" => step_id}}
+      report!(machine, both(context) ++ [{web, failed}])
+      assert %{"failed" => "New-VHD: the disk is full"} = get(web).recovery
+      assert Infrastructure.host_status(get(web)) == "Making failed"
+      assert "Making the VM failed" in Enum.map(Infrastructure.events(), & &1.summary.title)
+      assert [get(first), get(second)] == siblings
+
+      # It is no VM to recover or stop, however long it is silent. Another size is its own at once, and tried at once.
+      set!(web, %{created_at: before_now(7_200)})
+      report!(machine, both(context))
+      {:ok, _} = Control.connect(machine.id, nil)
+      assert commands() == []
+
+      for asked <- [Infrastructure.recover_host_vm(web.id, :restart, "director"), Infrastructure.stop_host_vm(web.id, "Tony", nil)] do
+        assert {:error, {:vm_not_made, "web"} = reason} = asked
+        assert Infrastructure.refusal_message(reason) == "web isn't made yet."
+      end
+
+      smaller = %{@added_size | "disk_gb" => 40}
+      assert {:ok, %{vm_size: ^smaller, vm_size_change: nil}} = Infrastructure.change_host_vm_settings(web.id, smaller, "mac_app")
+      assert [%{type: "named_vm.create", size: ^smaller}] = commands()
+      assert Infrastructure.host_status(get(web)) == "Making VM"
+    end
+
+    test "is recovered once it was made and a first boot passed, not before", %{machine: machine} = context do
+      {:ok, web} = add(machine, "web")
+      set!(web, %{created_at: before_now(7_200)})
+      report!(machine, both(context) ++ [{web, %{}}])
+      assert [%{type: "named_vm.create"}] = commands()
+
+      makes!(machine, web)
+      report!(machine, both(context) ++ [{web, %{}}])
+      assert commands() == []
+
+      set!(web, %{vm_made: %{get(web).vm_made | "at" => before_now(901)}})
+      report!(machine, both(context) ++ [{web, %{}}])
+      assert [%{type: "named_vm.restart", name: "web"}] = commands()
+    end
+
+    test "that takes no tickets or jobs still takes a site", %{machine: machine} do
+      none = Map.new(~w(places tickets github_jobs kept_for_github heavy_steps), &{&1, 0})
+      {:ok, web} = add(machine, "web", %{limits: none})
+      capacity = %{"host_kind" => "linux", "slots_total" => 2, "slots_used" => 0, "capabilities" => %{}}
+      web = set!(web, %{last_reported_at: before_now(5), recovery: nil, last_report: %{"capacity" => capacity, "carries_deploys" => true}})
+      assert VmLimits.of(web).places == 0
+      assert Places.free(web, :ticket) == {0, :no_free_slot}
+      refute Infrastructure.host_draining?(web)
+    end
+
+    test "has a name of its own, fits beside the others, and is asked of a machine that can hold it", %{machine: machine, second: second} do
+      refused = fn machine_id, wanted ->
+        assert {:error, reason} = Infrastructure.create_vm(machine_id, Map.merge(%{name: "web", size: @added_size, limits: %{}}, wanted))
+        Infrastructure.refusal_message(reason)
+      end
+
+      for name <- ["Web", "-web", "web_1", String.duplicate("a", 41), "web\n", nil], do: assert(refused.(machine.id, %{name: name}) =~ "lowercase letters")
+      for name <- ["symphony-host", "android"], do: assert(refused.(machine.id, %{name: name}) == "This machine has a VM called #{name}.")
+      assert refused.(machine.id, %{size: %{@added_size | "memory_gb" => 6}}) == "Memory (GB) must be from 4 to 5."
+      assert refused.(machine.id, %{size: nil}) =~ "must name cpu_cores"
+      assert refused.(machine.id, %{limits: %{"places" => 3}}) =~ "3 at once and the memory left free take 7 GB"
+      assert {:error, {:unknown_host, "hst_none"}} = Infrastructure.create_vm("hst_none", %{name: "web", size: @added_size, limits: %{}})
+      assert {:error, :not_a_machine} = Infrastructure.create_vm(second.id, %{name: "web", size: @added_size, limits: %{}})
+
+      for last <- 12..254, do: insert!(%{name: "x", kind: "host", machine_id: machine.id, vm_name: "x#{last}", vm_address: "192.168.231.#{last}"})
+      assert refused.(machine.id, %{}) == "example-pc has no address left for another VM."
+
+      bare = insert!(%{name: "bare-pc", kind: "machine", last_report: Map.put(@facts, "host_vms", [])})
+      assert refused.(bare.id, %{}) == "bare-pc has not made its first VM yet."
+      vm!(bare, "symphony-host")
+      set!(bare, %{last_report: %{"host_vms" => []}})
+      assert {:error, :no_machine_facts} = Infrastructure.create_vm(bare.id, %{name: "web", size: @added_size, limits: %{}})
+      assert Infrastructure.new_vm(get(bare)) == nil
+      set!(bare, %{last_report: @facts})
+      assert refused.(bare.id, %{}) =~ "too old for a second VM"
+      assert commands() == []
+    end
+
+    test "is offered what fits, or why none does", %{machine: machine, second: second} do
+      assert %{system: "linux", suggested: %{"memory_gb" => 5} = size, limits: limits, vm_limits: %{"places" => 2}, refused: nil} =
+               Infrastructure.new_vm(get(machine))
+
+      assert %{"memory_gb" => %{"min" => 4, "max" => 5}} = limits
+      assert {:ok, _} = add(machine, "web", %{size: size})
+      assert %{refused: {:invalid_settings, [reason]}} = Infrastructure.new_vm(get(machine))
+      assert reason =~ "is left beside the machine's other VMs"
+      assert Infrastructure.new_vm(second) == nil
+    end
+
+    test "on a Mac has no address, and is the second of two at most" do
+      mac = insert!(%{name: "example-mac", kind: "machine", agent_arch: "darwin-arm64", last_report: Map.merge(@facts, %{"ram_gb" => 64, "host_vms" => []})})
+      vm!(mac, "symphony-host")
+      assert {:ok, %{vm_address: nil, vm_limits: %{"places" => 2}}} = add(mac, "mac-2")
+      assert %{system: "macos", refused: :two_macos_vms} = Infrastructure.new_vm(mac)
+      assert {:error, :two_macos_vms} = add(mac, "mac-3")
+    end
+  end
+
   describe "a new pairing" do
     test "gets each of the hardware's VMs back, a stopped one still stopped", %{machine: old, first: first, second: second} do
       set!(old, %{hardware_id: "board-1", last_reported_at: before_now(900)})

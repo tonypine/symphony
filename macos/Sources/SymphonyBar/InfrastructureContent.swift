@@ -50,6 +50,10 @@ struct InfrastructureContent: View {
                     InfrastructureWorkLimitsSheet(
                         draft: draft, edit: { settings.editWorkLimits($0) }, submit: { Task { await settings.submitWorkLimits() } }, cancel: close
                     )
+                case let .newVM(draft)?:
+                    InfrastructureNewVMSheet(
+                        draft: draft, edit: { settings.editNewVM($0) }, submit: { Task { await settings.submitNewVM() } }, cancel: close
+                    )
                 case let .pullCredential(draft)?:
                     InfrastructurePullCredentialSheet(
                         draft: draft, edit: { settings.editPullCredential($0) }, submit: { Task { await settings.submitPullCredential() } },
@@ -81,6 +85,7 @@ struct InfrastructureContent: View {
             startHost: { [weak settings] id in Task { await settings?.startHost(id) } },
             vmSettings: { [weak settings] id in settings?.openVMSettings(id) },
             workLimits: { [weak settings] id in settings?.openWorkLimits(id) },
+            addVM: { [weak settings] id in settings?.openNewVM(id) },
             setPullCredential: { [weak settings] in settings?.openPullCredential() }
         )
     }

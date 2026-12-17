@@ -71,6 +71,7 @@ still uses an account) is the message.
 | `PUT …/hosts/:id/limits` | any of `places`, `tickets`, `github_jobs`, `kept_for_github`, `heavy_steps`, `place_reserve_mb`, `place_max_mb`, `free_memory_floor_mb` | `change_host_limits/2` (`VmLimits`): how much work the host takes at once, from now on; `422` `takes_no_runs` for a host that takes none, `invalid_settings` for limits that contradict each other or its memory |
 | `POST …/hosts/:id/stop` | `by`, `why` (optional), `confirmed` (the `digest` of what the person was shown goes offline) | `stop_host_vm/5`: the host VM shut down, to stay so; `422` `runs_on_vm` while a run is on it, `409` `stop_takes_offline`, saying what, unless `confirmed` is that digest |
 | `POST …/hosts/:id/start` | `by` (optional) | `start_host_vm/3`: a host VM a person stopped runs again; `422` `vm_not_stopped` for any other |
+| `POST …/hosts/:id/vms` | `name`, `size` (`cpu_cores`, `memory_gb`, `disk_gb`), `limits` (optional, as `…/limits`) | `create_vm/3` (`HostVm.create/4`): one more VM on machine `:id`, which makes it (`named_vm.create`, and every answer to its reports names it); the VM reads "Making VM" until its agent reports, "Making failed" with the reason when it could not be made; `422` for a name in use, a size that does not fit beside the other VMs, a third macOS VM |
 | `POST …/hosts/:id/attach_vm` | none | `attach_host_vm/2` (by `director`): the VM machine `:id` holds, which its earlier pairing made, is its own, as a person says: its host is the machine's from then on; `422` `no_vm_to_attach` |
 | `GET …/hosts/ssh_sessions` | none | `list_operator_sessions/0`: each session a person opened on a host, the latest first; `end_recorded` false when the ledger holds no end (open, or its launcher was killed) |
 | `POST …/hosts/ssh_sessions` | `host` (id or name), `command` (optional), `person`, `time_limit_seconds` (optional, a Linux host's) | `start_operator_session/4`: recorded as started, then answered with a Mac's VM's address, its host key and the key's path, never the key; on a Linux host the command starts (`HostCommand`) and the answer says `carried`; `422` `operator_session_refused` with why |
@@ -488,6 +489,12 @@ does or has done to it never touches another:
 - **Stop** shuts a VM down, and it stays so whatever restarts: nothing recovers it, no run is placed on it, and no
   deploy goes there until **Start**. It is refused while a run or a deploy is there, and asks first when an
   environment goes offline.
+- **Add a VM…** on the machine's row (`POST …/hosts/:id/vms`) gives the VM its row at once, with its size, its fixed address
+  (a Windows machine's, the first free one from .11) and what it takes. The machine makes it on `named_vm.create`, or from
+  the answer to its next report, which names every VM. Its `recovery` is the step `create` until its agent first reports:
+  "Making VM", or "Making failed" and why; the agent tries a failed making again by itself, and at once when the size
+  changes. Nothing can be restarted, recreated or stopped before the machine asked to make it. Refused: a name in use, a
+  size that does not fit beside the others, a third macOS VM, a machine with no first VM yet.
 
 The machine's row keeps its first VM's size too (`vm_settings`, `vm_settings_change`), so a Symphony from before several
 VMs reads it. `VmRecordsMigration` runs at every start and writes only where the two differ: the machine's stands.

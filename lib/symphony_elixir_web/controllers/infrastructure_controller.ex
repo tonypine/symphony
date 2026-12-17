@@ -23,6 +23,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       PUT  /api/v1/control/infrastructure/hosts/:id/limits             any of {places, tickets, github_jobs, kept_for_github, heavy_steps, place_reserve_mb, place_max_mb, free_memory_floor_mb} -> {"host": host}: how much work host `id` takes at once
       POST /api/v1/control/infrastructure/hosts/:id/stop               {by?, why?, "confirmed": digest, optional} -> {"host": host}: a person stops a host VM, which stays stopped; 422 `runs_on_vm` while a run is on it; 409 `stop_takes_offline`, what goes offline, unless confirmed with the digest the hosts read gives (`stop`)
       POST /api/v1/control/infrastructure/hosts/:id/start              {by?} -> {"host": host}: a person starts a host VM they stopped
+      POST /api/v1/control/infrastructure/hosts/:id/vms                {name, size: {cpu_cores, memory_gb, disk_gb}, limits?: as hosts/:id/limits} -> {"host": host}: a person adds a VM to machine `id`, which makes it
       POST /api/v1/control/infrastructure/hosts/:id/attach_vm          {} -> {"host": host}: the Director says the VM machine `id` holds, which its earlier pairing made, is its own: its host is the machine's from then on; 422 `no_vm_to_attach`
       GET  /api/v1/control/infrastructure/hosts/ssh_sessions           -> {"sessions": [{session_id, host_id, person, command, started_at, end_recorded, ended_at, exit_status}]}, the latest first; end_recorded false is a session with no recorded end (open, or its launcher was killed); a command may say more than a read without a token should
       POST /api/v1/control/infrastructure/hosts/ssh_sessions           {host, command?, person, time_limit_seconds?} -> {"session_id", "host_id", "name", "address", "user", "host_key", "key_file"}: a person's SSH session on a Mac's host VM, recorded as started; key_file is the private key's path, never the key
@@ -48,7 +49,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   A host that takes runs carries the limits it works by (`vm_limits`: `SymphonyElixir.Infrastructure.VmLimits.of/1`).
   A host VM also carries `vm_settings_limits`: what its settings may be beside its machine's other VMs
   (`SymphonyElixir.Infrastructure.HostVmSettings.limits/1`), nil before the machine says what it has; a machine carries its
-  first VM's. A host VM nobody stopped carries `stop`: what stopping it takes offline, as `recreate` is what a recreate erases.
+  first VM's, and `new_vm`: what one more VM on it is offered (`SymphonyElixir.Infrastructure.HostVm.new_vm/1`), `refused` in words. A host VM nobody stopped carries `stop`: what stopping it takes offline, as `recreate` is what a recreate erases.
   A pairing code is answered once, in the body, never in a URL or a log line. A Claude login that
   ended is `422` with why (the CLI's words for a refused code), `404` `unknown_login` for a login
   Symphony has no record of.
@@ -106,6 +107,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
         |> Map.merge(%{
           "vm_limits" => work_limits(host),
           vm_settings_limits: vm_settings_limits(host),
+          new_vm: new_vm(host),
           recreate: Infrastructure.recreate_erasure(host),
           stop: Infrastructure.stop_outage(host)
         })
@@ -116,6 +118,12 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   # The limits it works by, set or not.
   defp work_limits(host), do: with(%VmLimits{} = limits <- VmLimits.of(host), do: VmLimits.to_map(limits))
+
+  defp new_vm(host) do
+    with %{refused: refused} = offer <- Infrastructure.new_vm(host) do
+      %{offer | refused: refused && Infrastructure.refusal_message(refused)}
+    end
+  end
 
   defp vm_settings_limits(host) do
     with %{limits: limits} <- Infrastructure.host_vm_settings(host.id), do: limits
@@ -208,10 +216,25 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     |> answer(conn)
   end
 
+  # A VM a person adds to a machine, a Director move too: its name, size and, where given, how much work it takes.
+  @spec create_vm(Conn.t(), map()) :: Conn.t()
+  def create_vm(conn, %{"id" => machine_id} = params) do
+    with {:ok, name} <- field(params, "name"),
+         {:ok, host} <- DirectorMoves.create_vm(machine_id, %{name: name, size: params["size"], limits: Map.take(object(params["limits"]), limit_names())}) do
+      {:ok, %{host: Payload.host(host)}}
+    end
+    |> answer(conn)
+  end
+
+  defp object(%{} = given), do: given
+  defp object(_none), do: %{}
+
+  defp limit_names, do: Enum.map(VmLimits.fields(), &Atom.to_string/1)
+
   # A person's change of how much work a host takes, a Director move too.
   @spec change_host_limits(Conn.t(), map()) :: Conn.t()
   def change_host_limits(conn, %{"id" => id} = params) do
-    with {:ok, host} <- DirectorMoves.change_host_limits(id, Map.take(params, Enum.map(VmLimits.fields(), &Atom.to_string/1))) do
+    with {:ok, host} <- DirectorMoves.change_host_limits(id, Map.take(params, limit_names())) do
       # A place it has now may be one a ticket waits for.
       Orchestrator.queue_changed()
       {:ok, %{host: Payload.host(host)}}

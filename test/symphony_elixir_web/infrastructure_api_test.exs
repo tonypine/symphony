@@ -371,6 +371,34 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
                %{tickets: 5} |> limits.(control_token()) |> json_response(422)
     end
 
+    test "adds a VM to a machine, as the hosts read offers it" do
+      facts = %{"vcpu" => 12, "ram_gb" => 31.7, "disk_free_gb" => 400, "host_vms" => []}
+      now = DateTime.utc_now()
+      machine = Entity.new(Host, %{name: "example-pc", kind: "machine", provider_account_id: "pac_owned", last_report: facts, last_reported_at: DateTime.to_iso8601(now)}, now)
+      first = Entity.new(Host, %{name: "symphony-host", kind: "host", machine_id: machine.id, vm_name: "symphony-host", provider_account_id: "pac_owned"}, now)
+      {:ok, :ok, []} = Store.write(fn -> {:ok, Enum.each([machine, first], &Store.insert(Host, &1)), []} end)
+
+      read = fn -> build_conn() |> get("/api/v1/infrastructure/hosts") |> json_response(200) |> Map.fetch!("hosts") |> Map.new(&{&1["id"], &1}) end
+      assert %{"system" => "linux", "refused" => nil, "suggested" => size, "vm_limits" => limits} = read.()[machine.id]["new_vm"]
+      assert read.()[first.id]["new_vm"] == nil
+
+      add = fn body, token ->
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> token)
+        |> put_req_header("content-type", "application/json")
+        |> post("/api/v1/control/infrastructure/hosts/#{machine.id}/vms", Jason.encode!(body))
+      end
+
+      assert json_response(add.(%{name: "web", size: size}, "wrong"), 401)
+      added = add.(%{name: "web", size: size, limits: limits}, control_token())
+      assert %{"host" => %{"id" => id, "name" => "web"}} = json_response(added, 200)
+      assert %{"vm_limits" => ^limits, "status" => "Making VM"} = read.()[id]
+      assert %{"error" => %{"message" => "This machine has a VM called web."}} = %{name: "web", size: size} |> add.(control_token()) |> json_response(422)
+
+      {:ok, _, []} = Store.write(fn -> with({:ok, row} <- Store.update(Host, machine.id, %{last_report: Map.put(facts, "ram_gb", 12)}, now), do: {:ok, row, []}) end)
+      assert read.()[machine.id]["new_vm"]["refused"] =~ "is left beside"
+    end
+
     test "checks and removes a host provider's account and a domain provider's account, each through the context" do
       magalu = magalu!()
       cloudflare = cloudflare!()

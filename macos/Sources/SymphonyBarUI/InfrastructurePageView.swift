@@ -26,6 +26,8 @@ public struct InfrastructurePageActions {
     public var vmSettings: (String) -> Void
     /// Limits… on a host VM, by its id.
     public var workLimits: (String) -> Void
+    /// Add a VM… on a machine, by its id.
+    public var addVM: (String) -> Void
     /// Set… or Replace… beside the run image's pull credential.
     public var setPullCredential: () -> Void
 
@@ -36,6 +38,7 @@ public struct InfrastructurePageActions {
         recreateHost: @escaping (String, _ confirmed: String) -> Void = { _, _ in },
         stopHost: @escaping (String, _ confirmed: String?) -> Void = { _, _ in }, startHost: @escaping (String) -> Void = { _ in },
         vmSettings: @escaping (String) -> Void = { _ in }, workLimits: @escaping (String) -> Void = { _ in },
+        addVM: @escaping (String) -> Void = { _ in },
         setPullCredential: @escaping () -> Void = {}
     ) {
         self.select = select
@@ -49,6 +52,7 @@ public struct InfrastructurePageActions {
         self.startHost = startHost
         self.vmSettings = vmSettings
         self.workLimits = workLimits
+        self.addVM = addVM
         self.setPullCredential = setPullCredential
     }
 
@@ -375,6 +379,17 @@ struct InfrastructureHostLine: View {
                         .accessibilityLabel("VM settings of \(host.name)")
                         .qaPart("edit-vm-settings")
                 }
+                if let newVM = host.newVM {
+                    Button(InfrastructurePage.addVMTitle) { actions.addVM(host.id) }
+                        .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
+                        .disabled(newVM.refusal != nil)
+                        .notAllowedPointer(newVM.refusal != nil)
+                        .help(newVM.refusal ?? "")
+                        .fixedSize()
+                        .accessibilityLabel("Add a VM to \(host.name)")
+                        .accessibilityHint(newVM.refusal ?? "")
+                        .qaPart("add-vm")
+                }
                 if host.hostVM || host.recreate != nil, acting {
                     InfrastructureWorkingMark()
                 }
@@ -395,7 +410,7 @@ struct InfrastructureHostLine: View {
         .modifier(VMConfirmation(erasure: host.stop, action: InfrastructurePage.stopHostTitle, isPresented: $confirmingStop) {
             actions.stopHost(host.id, $0.digest)
         })
-        .accessibilityElement(children: host.hostVM || host.recreate != nil || host.vmSettingsEditable ? .contain : .combine)
+        .accessibilityElement(children: host.hostVM || host.recreate != nil || host.newVM != nil || host.vmSettingsEditable ? .contain : .combine)
         .qaName("infrastructure-host-" + QAElementNames.slug(host.name))
     }
 
@@ -403,7 +418,10 @@ struct InfrastructureHostLine: View {
         if host.isStopped {
             vmButton(InfrastructurePage.startHostTitle, part: "start") { actions.startHost(host.id) }
         } else {
-            vmButton(InfrastructurePage.restartHostTitle, part: "restart") { actions.restartHost(host.id) }
+            // Neither is there for a VM not made yet.
+            if host.recreate != nil {
+                vmButton(InfrastructurePage.restartHostTitle, part: "restart") { actions.restartHost(host.id) }
+            }
             if host.stop != nil {
                 vmButton(InfrastructurePage.stopHostTitle, part: "stop") {
                     if host.stopAsks { confirmingStop = true } else { actions.stopHost(host.id, nil) }
@@ -755,18 +773,9 @@ public struct InfrastructureVMSettingsSheet: View {
                 .foregroundStyle(DesignTokens.TextColor.primary.color)
                 .accessibilityAddTraits(.isHeader)
             SettingsGroup {
-                SettingsRow(InfrastructureVMSettingsDraft.cpuLabel) {
-                    NumberField(value: binding(\.cpuCores), in: draft.limits.cpuCores, unit: "cores", size: .small)
-                        .controlLabel("Cores")
-                }
-                SettingsRow(InfrastructureVMSettingsDraft.memoryLabel) {
-                    NumberField(value: binding(\.memoryGB), in: draft.limits.memoryGB, unit: "GB", size: .small)
-                        .controlLabel("Memory in GB")
-                }
-                SettingsRow(InfrastructureVMSettingsDraft.diskLabel, error: draft.refusal) {
-                    NumberField(value: binding(\.diskGB), in: draft.limits.diskGB, step: 10, unit: "GB", size: .small)
-                        .controlLabel("Disk in GB")
-                }
+                InfrastructureVMSizeRows(
+                    size: Binding(get: { draft.chosen }, set: { size in edit { $0.chosen = size } }), limits: draft.limits, refusal: draft.refusal
+                )
             }
             SheetButtons(
                 draft.phase == .saving ? InfrastructureVMSettingsDraft.savingTitle : InfrastructureVMSettingsDraft.saveTitle,
@@ -777,9 +786,81 @@ public struct InfrastructureVMSettingsSheet: View {
         .frame(width: Self.width, alignment: .leading)
         .qaName("infrastructure-vm-settings-sheet")
     }
+}
 
-    private func binding(_ path: WritableKeyPath<InfrastructureVMSettings, Int>) -> Binding<Int> {
-        Binding(get: { draft.chosen[keyPath: path] }, set: { value in edit { $0.chosen[keyPath: path] = value } })
+/// A host VM's cores, memory and disk, a row each, within what its machine allows; `refusal`, the engine's, under the last.
+struct InfrastructureVMSizeRows: View {
+    @Binding var size: InfrastructureVMSettings
+    let limits: InfrastructureVMSettingsLimits
+    var refusal: String?
+
+    var body: some View {
+        SettingsRow(InfrastructureVMSettingsDraft.cpuLabel) {
+            NumberField(value: $size.cpuCores, in: limits.cpuCores, unit: "cores", size: .small)
+                .controlLabel("Cores")
+        }
+        SettingsRow(InfrastructureVMSettingsDraft.memoryLabel) {
+            NumberField(value: $size.memoryGB, in: limits.memoryGB, unit: "GB", size: .small)
+                .controlLabel("Memory in GB")
+        }
+        SettingsRow(InfrastructureVMSettingsDraft.diskLabel, error: refusal) {
+            NumberField(value: $size.diskGB, in: limits.diskGB, step: 10, unit: "GB", size: .small)
+                .controlLabel("Disk in GB")
+        }
+    }
+}
+
+/// Add a VM… on a machine: its name and size, and how much work it takes, in two columns so that the sheet fits the
+/// smallest window; then Add.
+public struct InfrastructureNewVMSheet: View {
+    let draft: InfrastructureNewVMDraft
+    let edit: ((inout InfrastructureNewVMDraft) -> Void) -> Void
+    let submit: () -> Void
+    let cancel: () -> Void
+
+    public static let columnWidth: CGFloat = 432
+
+    public init(
+        draft: InfrastructureNewVMDraft, edit: @escaping ((inout InfrastructureNewVMDraft) -> Void) -> Void,
+        submit: @escaping () -> Void, cancel: @escaping () -> Void
+    ) {
+        self.draft = draft
+        self.edit = edit
+        self.submit = submit
+        self.cancel = cancel
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
+            Text(draft.title)
+                .textStyle(.sentence)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .top, spacing: DesignTokens.Space.s5) {
+                SettingsGroup("VM") {
+                    SettingsRow(InfrastructureNewVMDraft.nameLabel, error: draft.nameError ?? (draft.refused == nil ? draft.refusal : nil)) {
+                        DirectorTextField(nil, text: Binding(get: { draft.name }, set: { name in edit { $0.name = name } }), size: .small)
+                            .frame(width: DesignTokens.SettingsRow.fieldWidth)
+                    }
+                    InfrastructureVMSizeRows(size: Binding(get: { draft.size }, set: { size in edit { $0.size = size } }), limits: draft.limits)
+                }
+                .frame(width: Self.columnWidth)
+                VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
+                    InfrastructureWorkLimitsGroups(
+                        limits: Binding(get: { draft.work }, set: { work in edit { $0.work = work } }), showsMemory: draft.holdsMemoryPerPlace,
+                        vmMemoryGB: draft.size.memoryGB, refusal: draft.refusal, refused: draft.refused
+                    )
+                }
+                .frame(width: Self.columnWidth)
+            }
+            SheetButtons(
+                draft.phase == .saving ? InfrastructureNewVMDraft.addingTitle : InfrastructureNewVMDraft.addTitle,
+                waitReason: draft.waitReason, saveName: "infrastructure-new-vm-add", save: submit, cancel: cancel
+            )
+        }
+        .padding(DesignTokens.Space.s6)
+        .fixedSize()
+        .qaName("infrastructure-new-vm-sheet")
     }
 }
 

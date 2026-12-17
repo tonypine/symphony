@@ -52,7 +52,8 @@
       "recreate": null,
       "stop": null,
       "vm_settings_limits": null,
-      "vm_limits": null
+      "vm_limits": null,
+      "new_vm": null
     },
     {
       "id": "hst_01M8X6M",
@@ -101,7 +102,8 @@
       "recreate": null,
       "stop": null,
       "vm_settings_limits": null,
-      "vm_limits": null
+      "vm_limits": null,
+      "new_vm": null
     }
   ]
 }
