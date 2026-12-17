@@ -4082,7 +4082,9 @@ every published build.
   `/control/queue/move`); a redelivery of the run and attempt already added adds nothing. A failure
   after the ticket is terminal files a new one.
 - The release build watch names the gate's failed job and step from the same jobs API, with the
-  jobs' times, so a job that only waited on a failed one is not the one named.
+  jobs' times, so a job that only waited on a failed one is not the one named. A release run cancelled
+  while a newer one exists on `main` was replaced by it, whether or not a job had started: it files
+  nothing, asks nothing and is not run again, and the tickets held for it wait for the newer build.
 - A fix ticket MUST NOT hold any other ticket at dispatch: it goes first by its queue place, and
   the rest is dispatched as usual. No update hold waits on it (Section 8.2).
 - A run of the workflow on a later commit that passes on `main` while its fix ticket is open adds a

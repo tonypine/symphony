@@ -134,8 +134,20 @@ repo that doesn't exist.
 
 ## The release run
 
-A merge to `main` starts one `release` run. Its gate is the Mac checks with every group on, from a
-clean build, in three jobs that start together (TP-1591):
+A merge to `main` starts one `release` run. It has two phases:
+
+1. **Checks**: the gate below and the Linux runners' builds. A newer merge cancels the checks the run
+   before it has not done, and its own start at once. The cancelled run publishes nothing; the newer
+   one carries its commits.
+2. **Publishing** ([`release-publish.yml`](../.github/workflows/release-publish.yml)), once every check
+   passed: everything that pushes or signs (the UI adapters' artifacts, the run image, the app).
+   Nothing cancels it. One run publishes at a time, in order, so `releases/latest` is the newest.
+
+A merge never cancels the release of a `v*` tag or one started by hand. Symphony reads a cancelled run
+as replaced by the newer one: it asks nothing, files no ticket, reruns nothing, and the tickets held for
+it wait for the newer build.
+
+The gate is the Mac checks with every group on, from a clean build, in three jobs that start together (TP-1591):
 
 - `release gate / macos checks (app)`, on one self-hosted runner: the script tests that need a Mac,
   the app's clean release build, the release smoke test, the app's end-to-end tests, the update test and the install script.
@@ -149,7 +161,7 @@ clean build, in three jobs that start together (TP-1591):
 Two more parts of the gate start with them: the UI adapters' conformance (`release gate / ui
 adapters`) and the macOS end-to-end test (`release gate / macos e2e`, below).
 
-The `release` job needs all of it, so a red gate publishes nothing. It takes the app's executable
+Publishing needs all of it, so a red gate publishes nothing. The `release` job takes the app's executable
 and the smoke-tested release from the build store (building either from nothing when the store has
 none), signs, smoke-tests the signed app, packages and publishes.
 
@@ -162,7 +174,7 @@ expensive, so it runs at two moments only:
 - **In a release**, as `release gate / macos e2e`. On a merge to `main` it runs when the changes since
   the last published release reach the architecture map's `macos-e2e` scenario
   (`mix manifest.reached_scenarios`), and is skipped otherwise. A commit whose release failed or was
-  superseded is still counted by the next one. On a `v*` tag, on a release started by hand, and when
+  cancelled by a newer merge is still counted by the next one. On a `v*` tag, on a release started by hand, and when
   the last release or the map cannot be read, it runs. Failed or cancelled, it publishes nothing, and
   a failure files the gate's fix ticket.
 - **By hand**: **Actions → macos-e2e → Run workflow**, or `gh workflow run macos-e2e.yml --ref <branch>`,

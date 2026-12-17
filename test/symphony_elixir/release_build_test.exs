@@ -315,10 +315,10 @@ defmodule SymphonyElixir.ReleaseBuildTest do
     end
 
     test "the release waits for every adapter job, skipped only when no adapter tree is left to publish" do
-      jobs = YamlElixir.read_from_file!(Path.join(File.cwd!(), ".github/workflows/release.yml"))["jobs"]
+      jobs = workflow_jobs("release-publish.yml")
       release = jobs["release"]
 
-      assert Enum.all?(~w(gate run-image linux-runners adapter-trees adapter-macos adapter-images), &(&1 in release["needs"]))
+      assert Enum.all?(~w(run-image adapter-trees adapter-macos adapter-images), &(&1 in release["needs"]))
       assert "adapter-macos" in jobs["adapter-images"]["needs"]
 
       for job <- ~w(adapter-macos adapter-images),
@@ -333,18 +333,28 @@ defmodule SymphonyElixir.ReleaseBuildTest do
                "(needs.adapter-trees.outputs.adapters != '' && needs.adapter-macos.result == 'success' && needs.adapter-images.result == 'success')"
 
       refute condition =~ "skipped\"]"
-      # The run image and the Linux runners jobs run at every release: never skipped.
+      # The run image job runs at every release: never skipped.
       assert condition =~ "needs.run-image.result == 'success'"
-      assert condition =~ "needs.linux-runners.result == 'success'"
     end
 
-    test "the release waits for the macOS end-to-end test: passed or skipped publishes, failed or cancelled does not" do
-      release = YamlElixir.read_from_file!(Path.join(File.cwd!(), ".github/workflows/release.yml"))["jobs"]["release"]
+    test "a newer merge cancels every job before publishing, and publishing, which waits for them all, is never cancelled" do
+      {publish, checks} = Map.pop!(workflow_jobs("release.yml"), "publish")
 
-      assert "macos-e2e" in release["needs"]
-      condition = String.replace(release["if"], ~r/\s+/, " ")
+      # A check `publish` does not need, or one a newer merge leaves running, would let an older run
+      # publish after a newer one.
+      assert Enum.sort(publish["needs"]) == Enum.sort(Map.keys(checks))
+      for {_id, check} <- checks, do: assert(%{"cancel-in-progress" => true} = check["concurrency"])
+      groups = for {_id, check} <- checks, do: check["concurrency"]["group"]
+      assert groups == Enum.uniq(groups)
+      assert %{"cancel-in-progress" => false, "queue" => "max"} = publish["concurrency"]
+
+      condition = String.replace(publish["if"], ~r/\s+/, " ")
+      for id <- Map.keys(checks), do: assert(condition =~ "needs.#{id}.result == 'success'")
+      # Skipped, the macOS end-to-end test had nothing to test; failed or cancelled, it stops the release.
       assert condition =~ "&& (needs.macos-e2e.result == 'success' || needs.macos-e2e.result == 'skipped') &&"
     end
+
+    defp workflow_jobs(file), do: YamlElixir.read_from_file!(Path.join([File.cwd!(), ".github/workflows", file]))["jobs"]
 
     test "a gate of several jobs: a failed one files the fix ticket naming its job and step (TP-1591)", %{github: github, opts: opts} do
       Process.put(:main_workflows_test, self())
@@ -1054,6 +1064,37 @@ defmodule SymphonyElixir.ReleaseBuildTest do
       set(github, :main, :down)
       assert {:ok, %{state: :not_started, reruns: 0}} = ReleaseBuild.check(String.duplicate("6", 40), @repo, @repo_key, [], opts)
       refute_received {:rerun, _id}
+    end
+
+    test "a release run whose checks a newer merge cancelled is replaced: no question, ticket, rerun or pause", %{github: github, opts: opts} do
+      Process.put(:main_workflows_test, self())
+      opts = Keyword.put(opts, :main_workflows, __MODULE__.Gate)
+      runs(github, [run(1, "completed", "cancelled")])
+      set(github, :main, [%{main_run(1, "in_progress") | "number" => 751, "headSha" => String.duplicate("a", 40)}])
+
+      # As GitHub ends it: what was done passed, the rest is cancelled, and a cancelled job's cleanup step failed.
+      cancelled = %{
+        "name" => "release gate / macos e2e / macos end-to-end test",
+        "conclusion" => "cancelled",
+        "steps" => [%{"name" => "Run a ticket on this Mac, end to end", "conclusion" => "cancelled"}, %{"name" => "Nothing left behind", "conclusion" => "failure"}]
+      }
+
+      passed = %{"name" => "linux runners (linux-amd64)", "conclusion" => "success", "steps" => [%{"name" => "Checkout", "conclusion" => "success"}]}
+      skipped = %{"name" => "publish", "conclusion" => "skipped", "steps" => []}
+      set(github, :started, [passed, cancelled, skipped])
+
+      assert {:ok, %{state: :superseded, question: nil, fix: nil, reruns: 0}} = check(opts)
+      assert line(opts) =~ "the build of this merge was replaced by a newer run"
+      refute_received {:gate_failed, _build}
+      refute_received {:asked, _ticket, _request}
+      refute_received {:rerun, _id}
+      assert symphony_conditions() == []
+
+      # A check that failed before the newer merge came broke main all the same: its fix ticket is filed.
+      failed = %{"name" => "release gate / macos checks (tests)", "conclusion" => "failure", "steps" => [%{"name" => "Run tests", "conclusion" => "failure"}]}
+      runs(github, [run(2, "completed", "failure")])
+      set(github, :started, [passed, failed, cancelled, skipped])
+      assert {:ok, %{state: :failed, fix: %{identifier: "TP-1520"}}} = check(opts)
     end
 
     test "a failed build several unnamed held tickets wait on names them together", %{github: github, opts: opts} do

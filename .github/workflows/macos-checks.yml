@@ -323,6 +323,19 @@ jobs:
           export SYMPHONY_E2E_SYMPHONY_RELEASE_N="$pieces/symphony-90001" SYMPHONY_E2E_SYMPHONY_RELEASE_N1="$pieces/symphony-90002"
           time make -C macos e2e
 
+      # A cancelled run (a newer push, or a newer merge for the gate) kills the test before it takes its
+      # throwaway certificate and keychain back. Taking the desktop lock stops the apps it left.
+      - name: Remove what a cancelled update test left
+        if: ${{ cancelled() && inputs.update }}
+        shell: bash scripts/ci/desktop-lock.sh --wait 2 --limit 1 -- bash {0}
+        timeout-minutes: 4
+        run: |
+          for signing in "$RUNNER_TEMP"/symphony-e2e/*/signing; do
+            [ -f "$signing/cert.pem" ] && sudo -n security remove-trusted-cert -d "$signing/cert.pem"
+            [ -f "$signing/e2e.keychain-db" ] && security delete-keychain "$signing/e2e.keychain-db"
+          done
+          exit 0
+
       - name: Upload the update test's folder
         if: ${{ failure() && inputs.update }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
