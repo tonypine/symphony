@@ -47,7 +47,7 @@ case "$1 $2" in
   mounts='{"Destination":"/opt/symphony/runners"},{"Destination":"/usr/local/share/mise"}'
   [ -f "$state/no-runners-mount-$last" ] && mounts='{"Destination":"/usr/local/share/mise"}'
   [ -f "$state/no-runtimes-mount-$last" ] && mounts='{"Destination":"/opt/symphony/runners"}'
-  printf '[{"State":{"Status":"%s","Pid":4242%s},"Mounts":[%s],"NetworkSettings":{"Networks":{"%s-net":{"IPAddress":"172.30.0.2"}}}}]\n' "$status" "$health" "$mounts" "$last"
+  printf '[{"State":{"Status":"%s"%s},"Mounts":[%s],"NetworkSettings":{"Networks":{"%s-net":{"IPAddress":"172.30.0.2"}}}}]\n' "$status" "$health" "$mounts" "$last"
   exit 0 ;;
 "image inspect")
   [ -f "$state/image-$(echo "$last" | tr / _)" ] || { echo "Error: No such image: $last" >&2; exit 1; }
@@ -225,8 +225,6 @@ func setup(t *testing.T) fixture {
 	driver.RuntimeRoot = filepath.Join(t.TempDir(), "runtimes")
 	driver.StateRoot = filepath.Join(t.TempDir(), "state")
 	driver.ProxyPort = 0
-	// The fake container's process is no process of the host's: the test's own user answers for it.
-	driver.ProcessUser = func(int) (int, error) { return os.Getuid(), nil }
 	// Never the host's own firewall in a test.
 	driver.Firewall = filepath.Join(bin, "fake-iptables")
 	return fixture{driver: driver, proxy: proxy, state: state, control: control}
@@ -618,7 +616,6 @@ func receive(t *testing.T, lines <-chan string) string {
 func TestDeliverWritesOneLineOfJSONToTheControlSocket(t *testing.T) {
 	f := setup(t)
 	lines := listen(t, f, "formbricks-SY-1")
-	f.running(t, "formbricks-SY-1")
 	box := sandbox.Sandbox{Key: "formbricks-SY-1"}
 	answer := sandbox.ControlMessage{Type: sandbox.ControlAnswer, QuestionID: "q-1", Answer: json.RawMessage(`{"text":"yes","option":null,"label":"Yes"}`)}
 	if err := f.driver.Deliver(context.Background(), box, answer); err != nil {
@@ -634,46 +631,26 @@ func TestDeliverWritesOneLineOfJSONToTheControlSocket(t *testing.T) {
 	if line := receive(t, lines); line != `{"type":"stop"}` {
 		t.Fatalf("stop line %s", line)
 	}
-	for _, line := range f.commandLines(t) {
-		if !strings.HasPrefix(line, "container inspect ") {
-			t.Fatalf("stop ran docker %s: it keeps the sandbox", line)
-		}
+	if _, err := os.Stat(filepath.Join(f.state, "argv")); !os.IsNotExist(err) {
+		t.Fatalf("stop ran docker %v: it keeps the sandbox", f.commandLines(t))
 	}
 
-	// Answered by another user than the sandbox's: nothing is said to it.
-	f.driver.ProcessUser = func(pid int) (int, error) {
-		if pid != 4242 {
-			t.Errorf("asked of process %d", pid)
-		}
-		return os.Getuid() + 1, nil
-	}
-	if err := f.driver.Deliver(context.Background(), box, answer); err == nil || !strings.Contains(err.Error(), "not by its sandbox's") {
-		t.Fatalf("delivered to another user: %v", err)
-	}
-	select {
-	case line := <-lines:
-		t.Fatalf("another user was told %s", line)
-	case <-time.After(200 * time.Millisecond):
-	}
-}
-
-// running makes the ticket's fake container one that runs.
-func (f fixture) running(t *testing.T, ticket string) {
-	t.Helper()
-	if err := os.WriteFile(filepath.Join(f.state, "container-"+containerName(ticket)), []byte("running\n"), 0o644); err != nil {
+	// Another ticket's socket in the place of this one's, of the same user: nothing is said to it.
+	others := listen(t, f, "formbricks-SY-2")
+	control := filepath.Join(f.control, "formbricks-SY-1", "control.sock")
+	if err := os.Remove(control); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func TestTheUserOfAProcessIsTheHosts(t *testing.T) {
-	if _, err := os.Stat("/proc/self"); err != nil {
-		t.Skip("no /proc")
+	if err := os.Symlink(filepath.Join(f.control, "formbricks-SY-2", "control.sock"), control); err != nil {
+		t.Fatal(err)
 	}
-	if user, err := userOfProcess(os.Getpid()); err != nil || user != os.Getuid() {
-		t.Fatalf("user %d, %v", user, err)
+	if err := f.driver.Deliver(context.Background(), box, answer); err == nil {
+		t.Fatal("delivered through a link")
 	}
-	if _, err := userOfProcess(1 << 30); err == nil {
-		t.Fatal("a process that is not there has a user")
+	select {
+	case line := <-others:
+		t.Fatalf("another ticket was told %s", line)
+	case <-time.After(200 * time.Millisecond):
 	}
 }
 

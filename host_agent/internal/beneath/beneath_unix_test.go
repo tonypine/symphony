@@ -223,20 +223,20 @@ func TestOnlyAPlainFileOfTheOwnersIsRead(t *testing.T) {
 	if err != nil || owner != os.Getuid() {
 		t.Fatalf("owner %d, %v", owner, err)
 	}
-	for _, user := range []int{owner, AnyOwner} {
-		if contents, err := folder.Read("plain", user, 4); err != nil || string(contents) != "text" {
+	for _, owners := range [][]int{{owner}, {owner + 1, owner}, nil} {
+		if contents, err := folder.Read("plain", owners, 4); err != nil || string(contents) != "text" {
 			t.Errorf("read %q, %v", contents, err)
 		}
 	}
 	for name, want := range map[string]string{"second": "has another name", "link": "open", "pipe": "is not a file", "none": "no such file", "../elsewhere/other": "is no name"} {
-		if contents, err := folder.Read(name, owner, 100); err == nil || !strings.Contains(err.Error(), want) || contents != nil {
+		if contents, err := folder.Read(name, []int{owner}, 100); err == nil || !strings.Contains(err.Error(), want) || contents != nil {
 			t.Errorf("%s: read %q, %v", name, contents, err)
 		}
 	}
-	if _, err := folder.Read("plain", owner+1, 100); err == nil || !strings.Contains(err.Error(), "belongs to user") {
+	if _, err := folder.Read("plain", []int{owner + 1}, 100); err == nil || !strings.Contains(err.Error(), "belongs to user") {
 		t.Errorf("another user's file: %v", err)
 	}
-	if _, err := folder.Read("plain", owner, 3); err == nil || !strings.Contains(err.Error(), "larger than 3 bytes") {
+	if _, err := folder.Read("plain", []int{owner}, 3); err == nil || !strings.Contains(err.Error(), "larger than 3 bytes") {
 		t.Errorf("a file past the limit: %v", err)
 	}
 }
@@ -257,14 +257,14 @@ func TestAFileIsReplacedInTheOpenFolderNeverThroughALink(t *testing.T) {
 	if err := folder.Replace("file", []byte("new"), func(file *os.File) error { given = file.Name(); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if contents, err := folder.Read("file", os.Getuid(), 10); err != nil || string(contents) != "new" || given != filepath.Join(mine, "file.next") {
+	if contents, err := folder.Read("file", []int{os.Getuid()}, 10); err != nil || string(contents) != "new" || given != filepath.Join(mine, "file.next") {
 		t.Fatalf("read %q, %v, gave %s away", contents, err, given)
 	}
 	refusal := errors.New("not given")
 	if err := folder.Replace("file", []byte("newer"), func(*os.File) error { return refusal }); !errors.Is(err, refusal) {
 		t.Fatalf("err = %v", err)
 	}
-	if contents, _ := folder.Read("file", os.Getuid(), 10); string(contents) != "new" {
+	if contents, _ := folder.Read("file", []int{os.Getuid()}, 10); string(contents) != "new" {
 		t.Fatalf("a file not given away took its name: %q", contents)
 	}
 	if kept, _ := os.ReadFile(other); string(kept) != "kept" {

@@ -1298,7 +1298,7 @@ func (d *Driver) clearLeftovers(ctx context.Context, ticket string, user account
 			return ctx.Err()
 		}
 	}
-	if connection, err := d.dialControl(ctx, ticket); err == nil {
+	if connection, err := d.dialControl(ctx, ticket, user); err == nil {
 		connection.Close()
 		return nil
 	}
@@ -1440,23 +1440,33 @@ func (d *Driver) Deliver(ctx context.Context, box sandbox.Sandbox, message sandb
 	if err := sandbox.CheckName(box.Key); err != nil {
 		return err
 	}
-	connection, err := d.dialControl(ctx, box.Key)
+	user, err := d.runner(ctx, box.Key)
+	if err != nil {
+		return err
+	}
+	connection, err := d.dialControl(ctx, box.Key, user)
 	if err != nil {
 		return err
 	}
 	return write(connection, message)
 }
 
-func (d *Driver) dialControl(ctx context.Context, ticket string) (net.Conn, error) {
+// runner is the ticket's user, who answers on its control socket.
+func (d *Driver) runner(ctx context.Context, ticket string) (account, error) {
 	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
 	defer cancel()
 	user, found, err := d.lookup(ctx, userName(ticket))
 	if err == nil && !found {
 		err = fmt.Errorf("sandbox %s has no user", ticket)
 	}
-	if err != nil {
-		return nil, err
-	}
+	return user, err
+}
+
+// dialControl connects to the ticket's control socket, answered by user, the ticket's. Its error means that no
+// runner answers.
+func (d *Driver) dialControl(ctx context.Context, ticket string, user account) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
+	defer cancel()
 	uid, err := strconv.Atoi(user.uid)
 	if err != nil {
 		return nil, fmt.Errorf("the user of sandbox %s: %w", ticket, err)
@@ -1485,7 +1495,11 @@ func (d *Driver) Stop(ctx context.Context, box sandbox.Sandbox) error {
 	if err := sandbox.CheckName(box.Key); err != nil {
 		return err
 	}
-	connection, err := d.dialControl(ctx, box.Key)
+	user, found, err := d.lookup(ctx, userName(box.Key))
+	if err != nil || !found {
+		return err
+	}
+	connection, err := d.dialControl(ctx, box.Key, user)
 	if err != nil {
 		return nil
 	}
@@ -1499,8 +1513,10 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 	if err := sandbox.CheckName(ticket); err != nil {
 		return err
 	}
-	if connection, err := d.dialControl(ctx, ticket); err == nil {
-		_ = write(connection, sandbox.ControlMessage{Type: sandbox.ControlCancel})
+	if user, err := d.runner(ctx, ticket); err == nil {
+		if connection, err := d.dialControl(ctx, ticket, user); err == nil {
+			_ = write(connection, sandbox.ControlMessage{Type: sandbox.ControlCancel})
+		}
 	}
 	d.mu.Lock()
 	sessions := d.uiSessions[ticket]
@@ -1561,14 +1577,14 @@ func (d *Driver) Health(ctx context.Context, box sandbox.Sandbox) (sandbox.State
 	if err := sandbox.CheckName(box.Key); err != nil {
 		return "", err
 	}
-	_, found, err := d.lookup(ctx, userName(box.Key))
+	user, found, err := d.lookup(ctx, userName(box.Key))
 	if err != nil {
 		return "", err
 	}
 	if !found {
 		return sandbox.StateMissing, nil
 	}
-	connection, err := d.dialControl(ctx, box.Key)
+	connection, err := d.dialControl(ctx, box.Key, user)
 	if err != nil {
 		return sandbox.StateIdle, nil
 	}

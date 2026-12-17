@@ -796,12 +796,12 @@ func (d *Driver) ensureDesktopUserFile(ctx context.Context, user account, relati
 			return false, err
 		}
 	}
-	kept, err := folder.Read(name, beneath.AnyOwner, int64(len(content)))
+	kept, err := folder.Read(name, nil, int64(len(content)))
 	made = err != nil || string(kept) != content
 	if !made {
 		// Not given to the user yet by a run that was cut short: written anew.
 		uid, _ := strconv.Atoi(user.uid)
-		if _, err := folder.Read(name, uid, int64(len(content))); err == nil {
+		if _, err := folder.Read(name, []int{uid}, int64(len(content))); err == nil {
 			return false, nil
 		}
 	}

@@ -3,6 +3,7 @@ package runtimecache
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -155,6 +156,8 @@ func TestAMovedCacheRemovesTheFillsFolder(t *testing.T) {
 
 func TestAVersionListThatIsALinkIsNeverFollowed(t *testing.T) {
 	cache := newCache(t, true)
+	var logged strings.Builder
+	cache.Log = log.New(&logged, "", 0)
 	secret := filepath.Join(t.TempDir(), "secret")
 	_ = os.WriteFile(secret, []byte("not yours\n"), 0o600)
 	var asked []string
@@ -174,6 +177,11 @@ func TestAVersionListThatIsALinkIsNeverFollowed(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(cache.Versions(), "node", "remote_versions-fake.msgpack.z")); err != nil {
 		t.Fatalf("the version list is not published: %v", err)
+	}
+	for _, left := range []string{second + " has another name", "remote_versions-planted.msgpack.z"} {
+		if !strings.Contains(logged.String(), left) {
+			t.Errorf("the log does not say %q:\n%s", left, logged.String())
+		}
 	}
 }
 

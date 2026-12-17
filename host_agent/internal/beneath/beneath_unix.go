@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -83,9 +84,6 @@ func (f *Folder) Create(name string) (*os.File, error) {
 	return os.NewFile(uintptr(descriptor), f.path(name)), nil
 }
 
-// AnyOwner has Read take a file whoever owns it.
-const AnyOwner = -1
-
 // Owner is the user the folder belongs to.
 func (f *Folder) Owner() (int, error) {
 	var status unix.Stat_t
@@ -95,9 +93,9 @@ func (f *Folder) Owner() (int, error) {
 	return int(status.Uid), nil
 }
 
-// Read reads the file name, of limit bytes at most. It must be a plain file that is owner's and has no other
-// name: whoever writes in the folder may not own what a name there leads to.
-func (f *Folder) Read(name string, owner int, limit int64) ([]byte, error) {
+// Read reads the file name, of limit bytes at most. It must be a plain file that belongs to one of owners (anyone
+// when there are none) and has no other name: whoever writes in the folder may not own what a name there leads to.
+func (f *Folder) Read(name string, owners []int, limit int64) ([]byte, error) {
 	if err := f.checkName(name); err != nil {
 		return nil, err
 	}
@@ -116,8 +114,8 @@ func (f *Folder) Read(name string, owner int, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("%s is not a file", file.Name())
 	case status.Nlink != 1:
 		return nil, fmt.Errorf("%s has another name", file.Name())
-	case owner != AnyOwner && int(status.Uid) != owner:
-		return nil, fmt.Errorf("%s belongs to user %d, not to %d", file.Name(), status.Uid, owner)
+	case len(owners) > 0 && !slices.Contains(owners, int(status.Uid)):
+		return nil, fmt.Errorf("%s belongs to user %d, not to %s", file.Name(), status.Uid, strings.Trim(fmt.Sprint(owners), "[]"))
 	}
 	contents, err := io.ReadAll(io.LimitReader(file, limit+1))
 	if err == nil && int64(len(contents)) > limit {

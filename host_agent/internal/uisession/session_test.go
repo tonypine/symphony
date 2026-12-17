@@ -356,7 +356,7 @@ func TestASessionCarriesItsPassToTheLauncher(t *testing.T) {
 func TestEvidenceKeptOnTheHostIsReadBackThroughTheRelay(t *testing.T) {
 	root := t.TempDir()
 	table := &processTable{}
-	socket := listen(t, &Server{Fetcher: &fakeFetcher{}, Launcher: table, EvidenceRoot: root})
+	socket := listen(t, &Server{Fetcher: &fakeFetcher{}, Launcher: table, EvidenceRoot: root, EvidenceUsers: ownUser})
 
 	connection, reader, _ := open(t, socket, `{"adapter":"macos-appium","tree":"`+tree+`","pass_id":"qa-7","evidence_dir":"/work/.evidence"}`)
 	defer connection.Close()
@@ -386,6 +386,9 @@ func TestEvidenceKeptOnTheHostIsReadBackThroughTheRelay(t *testing.T) {
 	}
 }
 
+// ownUser is the test's user, whose files the tests write.
+func ownUser(context.Context) ([]int, error) { return []int{os.Getuid()}, nil }
+
 func TestEvidenceIsReadOnlyFromInsideThePassesFolder(t *testing.T) {
 	root := t.TempDir()
 	outside := filepath.Join(t.TempDir(), "secret")
@@ -409,7 +412,7 @@ func TestEvidenceIsReadOnlyFromInsideThePassesFolder(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(pass, "looks"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	socket := listen(t, &Server{Fetcher: &fakeFetcher{}, Launcher: &processTable{}, EvidenceRoot: root})
+	socket := listen(t, &Server{Fetcher: &fakeFetcher{}, Launcher: &processTable{}, EvidenceRoot: root, EvidenceUsers: ownUser})
 
 	for _, test := range []struct {
 		query  string
@@ -433,6 +436,26 @@ func TestEvidenceIsReadOnlyFromInsideThePassesFolder(t *testing.T) {
 			t.Fatalf("the refusal does not name the file: %q", body)
 		}
 	}
+	// A file of the second of a pass's users is read, one of neither is not.
+	if err := os.WriteFile(filepath.Join(pass, "plain.png"), []byte("plain"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, test := range map[string]struct {
+		users  []int
+		failed error
+		status int
+	}{
+		"its second user":    {users: []int{os.Getuid() + 1, os.Getuid()}, status: http.StatusOK},
+		"neither":            {users: []int{os.Getuid() + 1, os.Getuid() + 2}, status: http.StatusNotFound},
+		"no user is left":    {status: http.StatusInternalServerError},
+		"the host can't say": {failed: errors.New("no answer"), status: http.StatusInternalServerError},
+	} {
+		users := func(context.Context) ([]int, error) { return test.users, test.failed }
+		of := listen(t, &Server{Fetcher: &fakeFetcher{}, Launcher: &processTable{}, EvidenceRoot: root, EvidenceUsers: users})
+		if status, body := get(t, of, EvidencePath+"?pass=qa-7&name=plain.png"); status != test.status {
+			t.Errorf("%s: status %d, %q", name, status, body)
+		}
+	}
 	request, _ := http.NewRequest(http.MethodPost, "http://agent"+EvidencePath+"?pass=qa-7&name=x", nil)
 	if response, err := client(socket).Do(request); err != nil || response.StatusCode != http.StatusMethodNotAllowed {
 		t.Fatalf("POST evidence: %v, %v", response, err)
@@ -442,7 +465,7 @@ func TestEvidenceIsReadOnlyFromInsideThePassesFolder(t *testing.T) {
 func TestARequestWithoutAPassGetsOneOfItsOwnForItsHostEvidence(t *testing.T) {
 	root := t.TempDir()
 	table := &processTable{}
-	socket := listen(t, &Server{Fetcher: &fakeFetcher{}, Launcher: table, EvidenceRoot: root})
+	socket := listen(t, &Server{Fetcher: &fakeFetcher{}, Launcher: table, EvidenceRoot: root, EvidenceUsers: ownUser})
 
 	connection, reader, _ := open(t, socket, `{"adapter":"macos-appium","tree":"`+tree+`"}`)
 	defer connection.Close()

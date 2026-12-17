@@ -129,6 +129,9 @@ type Server struct {
 	// EvidenceRoot, when set, is the host folder the adapters write their evidence under, a folder
 	// per pass, in place of the request's evidence_dir in the sandbox (see the package's doc).
 	EvidenceRoot string
+	// EvidenceUsers are the host's ids of the users the adapters run as, whose files alone are read back: a
+	// pass may open sessions of several.
+	EvidenceUsers func(ctx context.Context) ([]int, error)
 	// Services, when set, starts and removes the sandbox's app services (ServicesPath); a host
 	// without it answers that it starts none.
 	Services Services

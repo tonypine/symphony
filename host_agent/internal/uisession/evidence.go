@@ -3,6 +3,7 @@
 package uisession
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -17,7 +18,7 @@ const maxEvidenceBytes = 64 << 20
 
 // serveEvidence answers one file of a pass's evidence folder under EvidenceRoot. The adapter that
 // wrote it is not trusted with the host: every step of the path is opened without following a link,
-// and only a plain file of the pass's own user is read.
+// and only a plain file of a user the adapters run as is read.
 func (s *Server) serveEvidence(writer http.ResponseWriter, request *http.Request) {
 	if request.Method != http.MethodGet {
 		http.Error(writer, "evidence is read with GET", http.StatusMethodNotAllowed)
@@ -37,7 +38,15 @@ func (s *Server) serveEvidence(writer http.ResponseWriter, request *http.Request
 		http.Error(writer, fmt.Sprintf("%q is not a path inside the pass's evidence", name), http.StatusBadRequest)
 		return
 	}
-	contents, err := readEvidence(s.EvidenceRoot, pass, name)
+	users, err := s.EvidenceUsers(request.Context())
+	if err == nil && len(users) == 0 {
+		err = errors.New("no user whose adapter wrote evidence is left")
+	}
+	if err != nil {
+		http.Error(writer, fmt.Sprintf("whose evidence to read: %v", err), http.StatusInternalServerError)
+		return
+	}
+	contents, err := readEvidence(s.EvidenceRoot, pass, name, users)
 	if err != nil {
 		http.Error(writer, err.Error(), http.StatusNotFound)
 		return
@@ -52,24 +61,14 @@ func isRelativeInside(name string) bool {
 	return name != "" && !filepath.IsAbs(name) && !parentStep.MatchString(name) && !strings.ContainsRune(name, 0)
 }
 
-// readEvidence reads relative, in the folder of pass under root. The folder is the desktop user's, whose
-// adapter wrote it, and root gave it to that user: only a file of that user's own is read.
-func readEvidence(root, pass, relative string) ([]byte, error) {
-	folder, err := beneath.Open(root, pass)
+// readEvidence reads relative, in the folder of pass under root, when it is a file of one of users.
+func readEvidence(root, pass, relative string, users []int) ([]byte, error) {
+	steps := strings.Split(filepath.Clean(relative), "/")
+	last := len(steps) - 1
+	folder, err := beneath.Open(root, append([]string{pass}, steps[:last]...)...)
 	if err != nil {
 		return nil, err
 	}
 	defer folder.Close()
-	owner, err := folder.Owner()
-	if err != nil {
-		return nil, err
-	}
-	steps := strings.Split(filepath.Clean(relative), "/")
-	last := len(steps) - 1
-	within, err := beneath.Open(root, append([]string{pass}, steps[:last]...)...)
-	if err != nil {
-		return nil, err
-	}
-	defer within.Close()
-	return within.Read(steps[last], owner, maxEvidenceBytes)
+	return folder.Read(steps[last], users, maxEvidenceBytes)
 }

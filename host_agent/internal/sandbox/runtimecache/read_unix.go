@@ -11,5 +11,5 @@ func readMade(folder, name string) ([]byte, error) {
 		return nil, err
 	}
 	defer opened.Close()
-	return opened.Read(name, beneath.AnyOwner, maxVersionList)
+	return opened.Read(name, nil, maxVersionList)
 }

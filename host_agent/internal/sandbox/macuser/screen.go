@@ -150,7 +150,7 @@ func readOwn(folder, name string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return opened.Read(name, owner, maxPicture)
+	return opened.Read(name, []int{owner}, maxPicture)
 }
 
 // screenCaptureTool is macOS's own.

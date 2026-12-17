@@ -49,6 +49,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -108,6 +109,8 @@ type Cache struct {
 	// Linked keeps a fill's folder in Filling, readable by every sandbox, and clones its runtimes
 	// into the shared installs; else they are moved into the shared installs.
 	Linked bool
+	// Log gets what a fill made that is left out; nothing is logged when nil.
+	Log *log.Logger
 
 	mu    sync.Mutex
 	locks map[string]chan struct{}
@@ -432,7 +435,7 @@ func (c *Cache) install(ctx context.Context, installer Installer, name string, v
 		return err
 	}
 	keep = c.Linked && placed > 0
-	return publishVersionList(filepath.Join(fresh, "cache", ToolFolder(name)), filepath.Join(c.Versions(), ToolFolder(name)))
+	return c.publishVersionList(filepath.Join(fresh, "cache", ToolFolder(name)), filepath.Join(c.Versions(), ToolFolder(name)))
 }
 
 // ToolFolder is the folder mise keeps a tool in (installs/, its cache): its name with the backend's
@@ -556,8 +559,8 @@ func (c *Cache) merge(source string) (int, error) {
 
 // publishVersionList replaces the cache's version list of a tool (target) with the one the fill
 // fetched (source, mise's remote_versions-*.msgpack.z files), each file by a rename. Only plain
-// files with no other name are read (readMade): a link the fill made is left.
-func publishVersionList(source, target string) error {
+// files with no other name are read (readMade): a link the fill made is left, and said in the log.
+func (c *Cache) publishVersionList(source, target string) error {
 	matches, err := filepath.Glob(filepath.Join(source, "remote_versions-*"))
 	if err != nil || len(matches) == 0 {
 		return err
@@ -568,6 +571,9 @@ func publishVersionList(source, target string) error {
 	for _, match := range matches {
 		data, err := readMade(source, filepath.Base(match))
 		if err != nil {
+			if c.Log != nil {
+				c.Log.Printf("runtime cache: a version list is not published: %v", err)
+			}
 			continue
 		}
 		if err := WriteFileAtomically(filepath.Join(target, filepath.Base(match)), data, 0o644); err != nil {

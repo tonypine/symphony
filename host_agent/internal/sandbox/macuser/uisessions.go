@@ -125,6 +125,27 @@ func (d *Driver) evidenceFolder(ctx context.Context, folder string, user account
 	return err
 }
 
+// evidenceUsers are the users a ticket's adapters run as: the desktop's, for a macOS app, and the sandbox's own,
+// for a website or an Android app.
+func (d *Driver) evidenceUsers(ctx context.Context, ticket string) ([]int, error) {
+	var users []int
+	for _, name := range []string{d.desktopUserName(), userName(ticket)} {
+		user, found, err := d.lookup(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			continue
+		}
+		uid, err := strconv.Atoi(user.uid)
+		if err != nil {
+			return nil, fmt.Errorf("the user %s: %w", name, err)
+		}
+		users = append(users, uid)
+	}
+	return users, nil
+}
+
 // checkSearchable fails, naming the first folder and its mode, when user cannot pass through
 // folder or a folder above it, symbolic links resolved: by its mode's bits for its owner, its
 // group (user's primary group only) or others. Root passes everywhere. An ACL granting search is
@@ -253,11 +274,12 @@ func (d *Driver) adapterFetcher() *registryFetcher {
 // The caller holds mu.
 func (d *Driver) desktopHandler(ticket string) http.Handler {
 	sessions := &uisession.Server{
-		Fetcher:      d.adapterFetcher(),
-		Launcher:     sessionLauncher{driver: d, ticket: ticket},
-		EvidenceRoot: filepath.Join(d.EvidenceRoot, ticket),
-		Runtimes:     runtimeFiller{driver: d},
-		Log:          d.Log,
+		Fetcher:       d.adapterFetcher(),
+		Launcher:      sessionLauncher{driver: d, ticket: ticket},
+		EvidenceRoot:  filepath.Join(d.EvidenceRoot, ticket),
+		EvidenceUsers: func(ctx context.Context) ([]int, error) { return d.evidenceUsers(ctx, ticket) },
+		Runtimes:      runtimeFiller{driver: d},
+		Log:           d.Log,
 	}
 	if d.uiSessions == nil {
 		d.uiSessions = map[string]*uisession.Server{}
