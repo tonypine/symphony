@@ -5,7 +5,8 @@ defmodule SymphonyElixir.Infrastructure.HostMemory do
   (`SymphonyElixir.RemoteRuns.Placement`) and what the host's agent is told to keep free.
 
   An environment is promised what its containers may use at most, from the moment it is saved, deployed or not: the larger
-  of what it was saved with and what its live version runs with, since the saved one comes into force with the next deploy.
+  of what it was saved with, what its live version runs with and what a deploy that runs starts, since the saved one
+  comes into force with the next deploy and a deploy runs with what it planned.
   A host with an environment also runs the connector to Cloudflare. Tickets get what is left, whole tickets only.
   """
 
@@ -38,8 +39,8 @@ defmodule SymphonyElixir.Infrastructure.HostMemory do
   @spec promised_to(map()) :: non_neg_integer()
   def promised_to(environment) do
     revision = environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id)
-    live = Deploy |> Store.where(:environment_id, environment.id) |> Enum.filter(&(&1.state == "live")) |> List.last()
-    max(if(revision, do: saved_mb(environment, revision.services), else: 0), if(live, do: deployed_mb(live.plan, environment), else: 0))
+    deploys = Deploy |> Store.where(:environment_id, environment.id) |> Enum.filter(&(&1.state in ["live", "running"]))
+    Enum.max([if(revision, do: saved_mb(environment, revision.services), else: 0) | Enum.map(deploys, &deployed_mb(&1.plan, environment))])
   end
 
   @doc "What an environment saved with `services` may use at most, in MB. The data a person put up by hand keeps the limits it has."

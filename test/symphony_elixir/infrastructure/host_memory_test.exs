@@ -22,8 +22,8 @@ defmodule SymphonyElixir.Infrastructure.HostMemoryTest do
 
   defp promises(host), do: Store.read(fn -> HostMemory.promises(host.id) end)
 
-  defp live!(revision, plan) do
-    fields = %{environment_id: revision.environment_id, revision_id: revision.id, kind: "deploy", state: "live", plan: plan}
+  defp live!(revision, plan, state \\ "live") do
+    fields = %{environment_id: revision.environment_id, revision_id: revision.id, kind: "deploy", state: state, plan: plan}
     {:ok, _live, []} = Store.write(fn -> with(:ok <- Store.insert(Deploy, Entity.new(Deploy, fields, DateTime.utc_now())), do: {:ok, :live, []}) end)
   end
 
@@ -41,6 +41,12 @@ defmodule SymphonyElixir.Infrastructure.HostMemoryTest do
     live!(revision, %{"memory_mb" => 6144})
     assert [%{memory_mb: 6144}] = promises(host)
     assert HostMemory.tickets_at_once(host, promises(host)) == 3
+
+    # A deploy that runs starts what it planned, more than was saved or is live.
+    live!(revision, %{"memory_mb" => 8192}, "running")
+    assert [%{memory_mb: 8192}] = promises(host)
+    live!(revision, %{"memory_mb" => 16_384}, "failed")
+    assert [%{memory_mb: 8192}] = promises(host)
   end
 
   test "a ticket is placed by the same number the card says, though the agent still says more", %{host: host} do
