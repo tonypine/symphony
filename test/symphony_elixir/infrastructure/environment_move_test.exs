@@ -511,6 +511,15 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     assert {:error, {:environment_deployed, "shop production is moving to sites-1: wait for it to end."}} = Infrastructure.save_environment("shop", "production", DeployWorld.settings(world))
   end
 
+  test "a deploy asked for while a move starts is refused: the move was first", world do
+    test = self()
+    DeployWorld.change(world, &Map.put(&1, :before, {"ghcr.io", fn -> send(test, {:move, start!(world)}) end}))
+
+    assert {:error, {:deploy_running, "shop production is moving to sites-1: wait for it to end."}} = Deploys.start(world.environment_id, %{commit: nil, by: "tony"})
+    assert_received {:move, %{id: move_id}}
+    assert move(move_id).state == "running"
+  end
+
   test "a machine, a site by hand and a host of another saved are refused in words", world do
     {:ok, _host, []} = Store.write(fn -> with({:ok, host} <- Store.update(Host, world.to.id, %{kind: "machine"}, DateTime.utc_now()), do: {:ok, host, []}) end)
     assert refused(EnvironmentMove.plan(world.environment_id, world.to.id)) == "sites-1 is a machine: choose a VM on it."
