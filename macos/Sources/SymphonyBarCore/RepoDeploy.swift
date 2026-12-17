@@ -174,12 +174,6 @@ public struct InfrastructureDeployPlan: Equatable {
             self.error = error
             self.fetchedAt = fetchedAt
         }
-
-        /// "The newest commit could not be read (…): this is the newest Symphony has, from 3 h ago."
-        public func sentence(now: Date) -> String {
-            let age = fetchedAt.map { ", from \(InfrastructurePage.ago($0, now: now))" } ?? ""
-            return "The newest commit could not be read (\(error)): this is the newest Symphony has\(age)."
-        }
     }
 
     public var kind: Kind
@@ -292,12 +286,12 @@ public struct InfrastructureDeploySheet: Equatable, Identifiable {
     public var version: VersionSummary
     public var undoMigrations: Bool
     public var phase: Phase
-    /// When its plan was asked for.
-    public var readAt: Date
+    /// When Symphony was last asked, for its plan or for the deploy.
+    public var askedAt: Date
 
     public init(
         environmentID: String, name: String, live: InfrastructureDeployPlan.Live? = nil, choices: [EnvironmentVersion] = [], version: VersionSummary,
-        undoMigrations: Bool = false, phase: Phase = .reading, readAt: Date = Date()
+        undoMigrations: Bool = false, phase: Phase = .reading, askedAt: Date = Date()
     ) {
         self.environmentID = environmentID
         self.name = name
@@ -306,7 +300,7 @@ public struct InfrastructureDeploySheet: Equatable, Identifiable {
         self.version = version
         self.undoMigrations = undoMigrations
         self.phase = phase
-        self.readAt = readAt
+        self.askedAt = askedAt
     }
 
     /// The plan says which it is; before it, what can be done with the version.
@@ -337,7 +331,6 @@ public struct InfrastructureDeploySheet: Equatable, Identifiable {
     public static let cancelTitle = "Cancel"
     public static let closeTitle = "Close"
     public static let checkAgainTitle = "Check Again"
-    public static let unansweredSentence = "Symphony gave no answer, so whether the deploy started is not known yet. This closes by itself if it did."
 
     public var plan: InfrastructureDeployPlan? {
         switch phase {

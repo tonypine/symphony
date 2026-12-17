@@ -54,7 +54,7 @@ public struct EnvironmentVersion: Equatable, Identifiable {
     public static func shortHash(_ commit: String) -> String { String(commit.prefix(7)) }
 }
 
-/// What a service used over the last day: its value now, its highest with when, and the day's line.
+/// What a service used over the last day: its value now, nil while its host is silent, its highest with when, and the day's line.
 public struct ServiceUsage: Equatable {
     public struct Point: Equatable {
         public var at: Date
@@ -66,25 +66,25 @@ public struct ServiceUsage: Equatable {
         }
     }
 
-    public var now: Double
+    public var now: Double?
     public var highest: Double
     public var highestAt: Date?
     public var points: [Point]
 
-    public init(now: Double, highest: Double, highestAt: Date? = nil, points: [Point] = []) {
+    public init(now: Double?, highest: Double, highestAt: Date? = nil, points: [Point] = []) {
         self.now = now
         self.highest = highest
         self.highestAt = highestAt
         self.points = points
     }
 
-    /// The day's line as points of a drawing one unit wide, its end at the last reading, and as high as `top`: 0 is the
-    /// bottom. A value above `top` is drawn at it.
-    public func line(top: Double) -> [(x: Double, y: Double)] {
-        guard let last = points.last?.at, top > 0 else { return [] }
+    /// The day's line as points of a drawing one unit wide, the last 24 hours up to `end`, and as high as `top`: 0 is the
+    /// bottom. A value above `top` is drawn at it. The line ends where the readings do.
+    public func line(upTo end: Date, top: Double) -> [(x: Double, y: Double)] {
+        guard top > 0 else { return [] }
         return points.compactMap { point in
-            let x = 1 - last.timeIntervalSince(point.at) / Self.day
-            return x < 0 ? nil : (x, min(max(point.value, 0), top) / top)
+            let x = 1 - end.timeIntervalSince(point.at) / Self.day
+            return (0...1).contains(x) ? (x, min(max(point.value, 0), top) / top) : nil
         }
     }
 
@@ -228,15 +228,15 @@ public struct EnvironmentDetail: Equatable {
                 EnvironmentService(
                     name: name, kind: EnvironmentServiceKind(kind), health: health,
                     cpu: cpu.flatMap { cpu in
-                        guard let now = cpu.now else { return nil }
+                        guard let highest = cpu.highest ?? cpu.now else { return nil }
                         return ServiceUsage(
-                            now: now, highest: cpu.highest ?? now, highestAt: cpu.highestAt.flatMap(SymphonyState.parseDate), points: Point.usage(cpu.points)
+                            now: cpu.now, highest: highest, highestAt: cpu.highestAt.flatMap(SymphonyState.parseDate), points: Point.usage(cpu.points)
                         )
                     },
                     memory: memory.flatMap { memory in
-                        guard let now = memory.nowMb else { return nil }
+                        guard let highest = memory.highestMb ?? memory.nowMb else { return nil }
                         return ServiceUsage(
-                            now: now, highest: memory.highestMb ?? now, highestAt: memory.highestAt.flatMap(SymphonyState.parseDate),
+                            now: memory.nowMb, highest: highest, highestAt: memory.highestAt.flatMap(SymphonyState.parseDate),
                             points: Point.usage(memory.points)
                         )
                     },

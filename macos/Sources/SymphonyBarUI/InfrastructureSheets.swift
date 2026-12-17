@@ -153,10 +153,10 @@ public struct InfrastructureDeploySheetView: View {
             case let .refused(problems):
                 SheetRows { InfrastructureProblemRows(problems: problems, padding: tokens.sheetRowPadding, fix: fix) }
             case .unanswered:
-                SheetRows { InfrastructureProblemRow(message: InfrastructureDeploySheet.unansweredSentence, status: .you, padding: tokens.sheetRowPadding) }
+                SheetRows { InfrastructureProblemRow(message: words.unansweredSentence(since: sheet.askedAt), status: .you, padding: tokens.sheetRowPadding) }
             case let .ready(plan), let .starting(plan):
                 if let unread = plan.unread {
-                    SheetRows { InfrastructureProblemRow(message: unread.sentence(now: sheet.readAt), status: .you, padding: tokens.sheetRowPadding) }
+                    SheetRows { InfrastructureProblemRow(message: words.unreadSentence(unread), status: .you, padding: tokens.sheetRowPadding) }
                 }
                 if plan.live != nil, !plan.commits.isEmpty { commits(plan.commits) }
             }
@@ -210,9 +210,10 @@ public struct InfrastructureDeploySheetView: View {
                 line(commit).padding(.horizontal, tokens.sheetRowPadding).frame(minHeight: tokens.rowHeight)
             }
         }
-        VStack(alignment: .leading, spacing: tokens.sheetSectionGap) {
+        VStack(alignment: .leading, spacing: tokens.sheetSectionGap - tokens.titleTop) {
             Text(sheet.commitsTitle)
                 .textStyle(.heading)
+                .padding(.top, tokens.titleTop)
                 .foregroundStyle(DesignTokens.TextColor.primary.color)
                 .accessibilityAddTraits(.isHeader)
             SheetRows {
@@ -229,7 +230,12 @@ public struct InfrastructureDeploySheetView: View {
         VersionLine(hash: version.hash, title: version.title ?? "", day: day(version.committedAt))
     }
 
-    private func day(_ date: Date?) -> String { section?.day(date) ?? "" }
+    private func day(_ date: Date?) -> String { words.day(date) }
+
+    /// The section has none while Symphony gives no answer, when the sheet still says so.
+    private var words: RepoInfrastructure {
+        section ?? RepoInfrastructure(environments: InfrastructureEnvironments(environments: []), hosts: InfrastructureHosts(hosts: []), now: sheet.askedAt)
+    }
 
     private var reading: Bool { sheet.phase == .reading }
     private var refused: Bool { if case .refused = sheet.phase { true } else { false } }

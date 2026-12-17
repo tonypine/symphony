@@ -1722,9 +1722,9 @@ public enum DesignTokens {
         /// A block: its title in a row as tall as this, over its card.
         public static let titleHeight: Double = 32
         public static let titleInset = Space.s2
+        /// Over the title's line.
+        public static let titleTop: Double = 1
         public static let titleGap = Space.s2
-        /// Under a title with a button beside it, more.
-        public static let titleButtonGap = Space.s2
         public static let radius = Radius.card
 
         /// A table on a card: its header, its rows, the room in its cells and at the card's two edges.

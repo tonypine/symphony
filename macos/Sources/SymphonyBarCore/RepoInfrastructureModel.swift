@@ -117,7 +117,7 @@ public final class RepoInfrastructureModel: ObservableObject {
         switch answer {
         case let .success(data):
             detail = EnvironmentDetail.decode(data)
-            detailError = detail == nil ? .failed("What \(environment.name) runs couldn't be read") : nil
+            detailError = detail == nil ? .failed("\(environment.name) couldn't be read") : nil
             nameWhatIsLost()
         case let .failure(error):
             detail = nil
@@ -177,13 +177,13 @@ public final class RepoInfrastructureModel: ObservableObject {
         planGeneration += 1
         let generation = planGeneration
         deploySheet?.phase = .reading
-        deploySheet?.readAt = clock()
+        deploySheet?.askedAt = clock()
         let answer = await api.sendDeploy(
             .planDeploy(environmentID: sheet.environmentID, commit: sheet.version.commit, undoMigrations: sheet.undoMigrations)
         )
         guard generation == planGeneration else { return }
         deploySheet?.phase = switch answer {
-        case let .success(data): InfrastructureDeployPlan.decode(data).map { .ready($0) } ?? .refused([InfrastructureProblem("Symphony's plan couldn't be read.")])
+        case let .success(data): InfrastructureDeployPlan.decode(data).map { .ready($0) } ?? .refused([InfrastructureProblem("Symphony's plan couldn't be read")])
         case let .failure(refusal): .refused(refusal.problems)
         }
     }
@@ -194,6 +194,7 @@ public final class RepoInfrastructureModel: ObservableObject {
         let generation = planGeneration
         deployBefore = section?.environment(sheet.environmentID)?.deploy?.id
         deploySheet?.phase = .starting(plan)
+        deploySheet?.askedAt = clock()
         let order = DeployOrder(commit: plan.version.commit, revisionID: plan.revisionID, liveID: plan.live?.id, undoMigrations: sheet.undoMigrations)
         let answer = await api.sendDeploy(.deploy(environmentID: sheet.environmentID, order: order, by: person()))
         if generation == planGeneration {
@@ -302,7 +303,7 @@ public final class RepoInfrastructureModel: ObservableObject {
                 self.form?.start(with: setup)
                 ask(after: .zero)
             } else {
-                self.form?.setupFailed("What an environment needs couldn't be read.")
+                self.form?.setupFailed("The repository's services couldn't be read")
             }
         case let .refused(message), let .failed(message):
             self.form?.setupFailed(message)
@@ -347,7 +348,7 @@ public final class RepoInfrastructureModel: ObservableObject {
                 if let check = EnvironmentCheck.decode(data) {
                     self.form?.answered(check, about: draft)
                 } else {
-                    self.form?.unanswered("Symphony's answer couldn't be read.")
+                    self.form?.unanswered("Symphony's answer couldn't be read")
                 }
             case let .refused(message), let .failed(message):
                 self.form?.unanswered(message)

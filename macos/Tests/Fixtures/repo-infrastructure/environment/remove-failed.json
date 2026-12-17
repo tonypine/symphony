@@ -208,7 +208,7 @@
           "seconds": null
         }
       ],
-      "cause": "sites did not answer, so postgres and redis still run there."
+      "cause": "sites did not answer."
     },
     "addresses": [
       "preview.example.com"

@@ -607,7 +607,7 @@ public enum InfrastructureControl: Equatable {
         case .mintPairingCode: "Couldn't make a pairing code"
         case .changeVMSettings: "Couldn't change the host VM's settings"
         case .saveEnvironment: "Couldn't save the environment"
-        case .setUpEnvironment: "Couldn't read what an environment needs"
+        case .setUpEnvironment: "Couldn't read the repository's services"
         case .checkEnvironment: "Couldn't check the environment"
         case .removeEnvironment: "Couldn't remove the environment"
         case .planDeploy: "Couldn't plan the deploy"

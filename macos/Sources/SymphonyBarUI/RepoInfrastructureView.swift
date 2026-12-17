@@ -282,8 +282,6 @@ struct InfrastructureButton: View {
 /// A block's title over its card, with its button at the right.
 struct InfrastructureBlock<Content: View, Trail: View>: View {
     let title: String
-    /// Whether `trail` draws a button now: the card then sits lower, clear of it.
-    let hasButton: Bool
     @ViewBuilder let trail: Trail
     @ViewBuilder let content: Content
 
@@ -297,12 +295,12 @@ struct InfrastructureBlock<Content: View, Trail: View>: View {
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
                     .padding(.leading, tokens.titleInset)
-                    .frame(maxHeight: .infinity, alignment: .top)
                 Spacer(minLength: 0)
-                trail.padding(.trailing, DesignTokens.Space.s1)
+                // On the title's line, and no taller than it: the card stands as far under a title with a button.
+                trail.padding(.trailing, DesignTokens.Space.s1).frame(height: 0)
             }
-            .frame(height: tokens.titleHeight)
-            .padding(.bottom, hasButton ? tokens.titleButtonGap : 0)
+            .padding(.top, tokens.titleTop)
+            .frame(height: tokens.titleHeight, alignment: .top)
             InfrastructureCard { content }
         }
     }
@@ -310,7 +308,7 @@ struct InfrastructureBlock<Content: View, Trail: View>: View {
 
 extension InfrastructureBlock where Trail == EmptyView {
     init(title: String, @ViewBuilder content: () -> Content) {
-        self.init(title: title, hasButton: false, trail: { EmptyView() }, content: content)
+        self.init(title: title, trail: { EmptyView() }, content: content)
     }
 }
 
@@ -482,6 +480,8 @@ struct InfrastructureStepRow: View {
 /// What a command printed, its end first: what failed is said last. A long one scrolls.
 struct CommandOutput: View {
     let output: String
+    /// Where the line over it starts.
+    var leading = DesignTokens.RepoInfrastructure.leadingPadding
     @Environment(\.offscreenSnapshot) private var offscreenSnapshot
 
     var body: some View {
@@ -503,7 +503,8 @@ struct CommandOutput: View {
             }
         }
         .padding(.vertical, DesignTokens.Space.s3)
-        .padding(.horizontal, DesignTokens.Space.s4)
+        .padding(.leading, leading)
+        .padding(.trailing, tokens.leadingPadding)
         .qaPart("output")
     }
 }
@@ -636,6 +637,7 @@ private struct EnvironmentBlocks: View {
     private var detail: EnvironmentDetail? { content.detail.flatMap { $0.environmentID == environment.id ? $0 : nil } }
 
     var body: some View {
+        let tokens = DesignTokens.RepoInfrastructure.self
         let attention = section.attention(environment)
         if !attention.isEmpty {
             InfrastructureBlock(title: RepoInfrastructure.attentionTitle) {
@@ -644,7 +646,7 @@ private struct EnvironmentBlocks: View {
                     InfrastructureProblemRow(message: item.sentence, status: item.status)
                     if let output = item.output {
                         RowSeparator()
-                        CommandOutput(output: output)
+                        CommandOutput(output: output, leading: tokens.leadingPadding + tokens.stepMarkWidth + tokens.stepGap)
                     }
                 }
             }
@@ -688,7 +690,7 @@ private struct ProgressBlock: View {
 
     var body: some View {
         let tokens = DesignTokens.RepoInfrastructure.self
-        InfrastructureBlock(title: progress.title, hasButton: progress.retry != nil) {
+        InfrastructureBlock(title: progress.title) {
             switch progress.retry {
             case .deployAgain?:
                 InfrastructureButton(
@@ -751,7 +753,7 @@ private struct VersionsBlock: View {
 
     var body: some View {
         let columns = DesignTokens.RepoInfrastructure.versionColumns
-        InfrastructureBlock(title: "Versions on \(environment.name)", hasButton: latest != nil) {
+        InfrastructureBlock(title: "Versions on \(environment.name)") {
             if let latest {
                 InfrastructureButton(RepoInfrastructure.deployLatestTitle, kind: latest.primary ? .primary : .secondary, size: .small) {
                     actions.openDeploy(environment.id, latest.commit)
@@ -876,8 +878,8 @@ private struct UsageCell: View {
     var body: some View {
         if let usage {
             HStack(spacing: DesignTokens.Space.s2) {
-                UsageLine(line: usage.usage.line(top: usage.top)).help(usage.peakHelp).accessibilityLabel(usage.peakHelp)
-                CellText(usage.nowText)
+                UsageLine(line: usage.line).help(usage.peakHelp).accessibilityLabel(usage.peakHelp)
+                CellText(usage.nowText ?? "")
             }
         } else {
             Color.clear.frame(width: 0, height: 0)

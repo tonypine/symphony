@@ -105,7 +105,7 @@ struct EnvironmentFormView: View {
                 if check.hosts.isEmpty {
                     InfrastructureCard {
                         InfrastructureProblemRow(
-                            message: "No host can run an environment yet", status: .you,
+                            message: "No host can run an environment", status: .you,
                             button: (InfrastructureProblem.Fix.settings.title, "fix-settings", actions.openSettings)
                         )
                     }
@@ -136,9 +136,10 @@ private struct FormSection<Content: View>: View {
 
     var body: some View {
         let tokens = DesignTokens.RepoInfrastructure.self
-        VStack(alignment: .leading, spacing: tokens.sectionGap) {
+        VStack(alignment: .leading, spacing: tokens.sectionGap - tokens.titleTop) {
             Text(title)
                 .textStyle(.heading)
+                .padding(.top, tokens.titleTop)
                 .foregroundStyle(DesignTokens.TextColor.primary.color)
                 .padding(.horizontal, tokens.sectionInset)
                 .accessibilityAddTraits(.isHeader)
@@ -289,6 +290,7 @@ private struct ServiceCard: View {
                 .frame(width: tokens.factLabelWidth, alignment: .leading)
             value().frame(maxWidth: .infinity, alignment: .trailing)
         }
+        .padding(.top, HairlineDivider.thickness)
         .frame(minHeight: tokens.factHeight)
         .overlay(alignment: .top) { HairlineDivider() }
     }
@@ -397,7 +399,7 @@ private struct HostCard: View {
         return VStack(alignment: .leading, spacing: tokens.hostLineGap) {
             HStack(spacing: DesignTokens.Space.s2) {
                 CardGlyph("server.rack", color: DesignTokens.TextColor.secondary.color)
-                Text(host.name).lineStyle(.heading).foregroundStyle(DesignTokens.TextColor.primary.color).lineLimit(1)
+                Text(host.name).textStyle(.heading).foregroundStyle(DesignTokens.TextColor.primary.color).lineLimit(1)
                 Spacer(minLength: 0)
                 if chosen {
                     Image(systemName: DesignTokens.Status.done.symbol)
@@ -421,7 +423,7 @@ private struct HostCard: View {
                         .padding(.leading, host.machine == nil ? 0 : tokens.specLeading)
                 }
             }
-            .lineStyle(.secondary)
+            .textStyle(.secondary)
             .foregroundStyle(DesignTokens.TextColor.secondary.color)
             .lineLimit(1)
             .padding(.leading, tokens.cardGlyph + DesignTokens.Space.s2)
@@ -563,6 +565,7 @@ private struct EnvironmentSummary: View {
                         }
                     }
                     .padding(.vertical, tokens.stepsPadding)
+                    .padding(.top, HairlineDivider.thickness)
                     .background(DesignTokens.Surface.raised.color.opacity(tokens.checksFill))
                     HairlineDivider()
                 }

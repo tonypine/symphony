@@ -22,7 +22,7 @@ final class RepoInfrastructureTests: XCTestCase {
     private func section(_ name: String) throws -> RepoInfrastructure {
         RepoInfrastructure(
             environments: try XCTUnwrap(InfrastructureEnvironments.decode(Self.data("environments/\(name)"))),
-            hosts: try XCTUnwrap(InfrastructureHosts.decode(Self.data("hosts"))), now: now, calendar: calendar
+            hosts: try XCTUnwrap(InfrastructureHosts.decode(Self.data(name == "host-silent" ? "hosts-silent" : "hosts"))), now: now, calendar: calendar
         )
     }
 
@@ -138,11 +138,10 @@ final class RepoInfrastructureTests: XCTestCase {
 
     func testWhatIsNotRightOnALiveEnvironmentIsSaidWhole() throws {
         let said: [(String, String, DesignTokens.Status, DesignTokens.Status)] = [
-            ("host-silent", "apps is silent, so how the services are is not known", .you, .you),
-            ("unanswered", "shop.example.com answers with HTTP 502, asked from outside. Symphony asks again every minute.", .problem, .problem),
+            ("host-silent", "apps has not answered since 14:02", .you, .you),
+            ("unanswered", "shop.example.com does not answer from outside: HTTP 502.", .problem, .problem),
             ("unhealthy", "api is unhealthy", .problem, .problem),
-            ("undo-failed", "8cfc666 is live, and 0004_reviews.sql was not undone: the undo script ended with status 1.", .problem, .done),
-            ("not-taken-over", "The site put up by hand was not taken over. postgres does not answer on apps.", .problem, .problem),
+            ("undo-failed", "0004_reviews.sql was not undone: its script ended with status 1.", .problem, .done),
         ]
         for (name, sentence, status, dot) in said {
             let (section, production) = try environment(name, "production")
@@ -150,11 +149,26 @@ final class RepoInfrastructureTests: XCTestCase {
             XCTAssertEqual(section.attention(production).first?.status, status, name)
             XCTAssertEqual(section.rows("shop").first?.status, dot, name)
         }
+        let (failed, kept) = try environment("not-taken-over", "production")
+        XCTAssertEqual(failed.attention(kept).map(\.sentence), ["The site put up by hand was not taken over", "postgres does not answer on apps."])
         let (section, undone) = try environment("undo-failed", "production")
         XCTAssertNotNil(section.attention(undone).first?.output, "what the undo printed")
         let (waiting, preview) = try environment("changes-waiting", "preview")
         XCTAssertEqual(waiting.attention(preview).map(\.sentence), ["Saved changes are not deployed"])
         XCTAssertEqual(waiting.latestOffer(preview)?.commit, preview.latestCommit, "the live version is deployed again with them")
+    }
+
+    func testATimeIsSaidWithItsDayWhenItWasNotToday() throws {
+        let section = try section("behind")
+        let date = { (text: String) in try XCTUnwrap(ISO8601DateFormatter().date(from: text)) }
+        XCTAssertEqual(section.unansweredSentence(since: try date("2026-12-17T14:02:00Z")), "Symphony has not answered since 14:02")
+        XCTAssertEqual(section.unansweredSentence(since: try date("2026-12-16T14:02:00Z")), "Symphony has not answered since 14:02 yesterday")
+        XCTAssertEqual(section.unansweredSentence(since: try date("2026-12-10T14:02:00Z")), "Symphony has not answered since 14:02 on Dec 10")
+        let unread = InfrastructureDeployPlan.Unread(error: "GitHub did not answer", fetchedAt: try date("2026-12-17T20:20:00Z"))
+        XCTAssertEqual(section.unreadSentence(unread), "The newest commit was last read at 20:20: GitHub did not answer")
+        XCTAssertEqual(
+            section.unreadSentence(.init(error: "GitHub did not answer", fetchedAt: nil)), "The newest commit couldn't be read: GitHub did not answer"
+        )
     }
 
     func testASiteAPersonPutUpIsTakenOverAndHasNoVersion() throws {
@@ -200,14 +214,24 @@ final class RepoInfrastructureTests: XCTestCase {
             now: 5, highest: 10, highestAt: nil,
             points: [.init(at: day.addingTimeInterval(-24 * 3600), value: 0), .init(at: day.addingTimeInterval(-12 * 3600), value: 10), .init(at: day, value: 5)]
         )
-        let line = usage.line(top: 20)
+        let line = usage.line(upTo: day, top: 20)
         XCTAssertEqual(line.map(\.x), [0, 0.5, 1])
         XCTAssertEqual(line.map(\.y), [0, 0.5, 0.25])
+        // Six hours later it has moved to the left, and its right end is empty.
+        XCTAssertEqual(usage.line(upTo: day.addingTimeInterval(6 * 3600), top: 20).map(\.x), [0.25, 0.75])
     }
 
     func testAServiceWhoseHostToldNothingIsNotSaidWell() throws {
         let (section, production) = try environment("host-silent", "production")
         XCTAssertEqual(section.serviceRows(try detail("host-silent"), of: production).map(\.status), Array(repeating: .idle, count: 5))
+        // A value a Symphony still sends as current is not said as one either.
+        for name in ["host-silent", "behind"] {
+            let rows = section.serviceRows(try detail(name), of: production)
+            XCTAssertTrue(rows.allSatisfy { $0.cpu?.nowText == nil && $0.memory?.nowText == nil }, name)
+            XCTAssertEqual(rows.first?.memory?.highestText, "88 MB", "the day's highest stays")
+        }
+        let line = try XCTUnwrap(section.serviceRows(try detail("host-silent"), of: production).first?.cpu?.line)
+        XCTAssertEqual(try XCTUnwrap(line.last?.x), 1 - (9 + 22.0 / 60) / 24, accuracy: 0.001, "the line ends at 14:02")
         let silent = section.serviceRows(try detail("no-usage"), of: production)
         XCTAssertTrue(silent.allSatisfy { $0.cpu == nil && $0.memory == nil && $0.storage == nil })
     }

@@ -56,6 +56,13 @@ final class RepoInfrastructureViewTests: XCTestCase {
         }
     }
 
+    /// A title keeps its height with a button beside it, so its card stands as far under it.
+    func testAButtonBesideATitleMovesNoCard() {
+        let alone = InfrastructureBlock(title: "Versions") { Color.clear.frame(height: 44) }
+        let withButton = InfrastructureBlock(title: "Versions") { InfrastructureButton("Deploy Latest…", size: .small) {} } content: { Color.clear.frame(height: 44) }
+        XCTAssertEqual(fittingSize(alone.frame(width: 700)).height, fittingSize(withButton.frame(width: 700)).height)
+    }
+
     /// Return pressed twice on Check Again must not deploy the plan that came in between.
     func testReturnChecksAgainAndNeverDeploys() throws {
         let version = VersionSummary(commit: "b81e6f2")

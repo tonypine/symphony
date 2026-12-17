@@ -17,7 +17,7 @@
       "enrolled_at": "2026-12-03T06:13:02Z",
       "agent_credential_id": "agc_01M8X6I",
       "agent_version": "0.1.4",
-      "last_reported_at": "2026-12-03T06:14:30Z",
+      "last_reported_at": "2026-12-17T23:23:48Z",
       "last_report": {
         "vcpu": 2,
         "ram_gb": 4,
@@ -59,7 +59,7 @@
       "enrolled_at": "2026-12-03T01:40:11Z",
       "agent_credential_id": "agc_01M8X6O",
       "agent_version": "0.1.4",
-      "last_reported_at": "2026-12-03T06:14:12Z",
+      "last_reported_at": "2026-12-17T23:23:48Z",
       "last_report": {
         "vcpu": 4,
         "ram_gb": 8,

@@ -114,7 +114,8 @@ public struct RepoInfrastructure: Equatable {
         guard environment.removal == nil, !environment.busy else { return [] }
         var attention: [Attention] = []
         if environment.adoption == .failed {
-            attention.append(Attention(status: .problem, sentence: ["The site put up by hand was not taken over.", environment.cause].compactMap { $0 }.joined(separator: " ")))
+            attention.append(Attention(status: .problem, sentence: "The site put up by hand was not taken over"))
+            if let cause = environment.cause { attention.append(Attention(status: .problem, sentence: cause)) }
         } else if environment.status != "failed", let cause = environment.cause {
             attention.append(Attention(status: .problem, sentence: cause, output: environment.deploy?.output))
         }
@@ -123,12 +124,26 @@ public struct RepoInfrastructure: Equatable {
             attention.append(Attention(status: .problem, sentence: "\(Self.and(environment.hostnames)) \(environment.hostnames.count > 1 ? "do" : "does") not answer from outside"))
         }
         if environment.hostSilent {
-            attention.append(Attention(status: .you, sentence: "\(hostName(environment) ?? "Its host") is silent, so how the services are is not known"))
+            attention.append(Attention(status: .you, sentence: silence(environment)))
         } else {
             attention += environment.unwell.map { Attention(status: .problem, sentence: "\($0) is \(environment.health[$0] ?? "not healthy")") }
         }
         if environment.changesWaiting { attention.append(Attention(status: .you, sentence: "Saved changes are not deployed")) }
         return attention
+    }
+
+    /// "apps has not answered since 14:02".
+    private func silence(_ environment: InfrastructureEnvironment) -> String {
+        let lastReport = hosts.hosts.first { $0.id == environment.hostID }?.lastReportedAt
+        return "\(hostName(environment) ?? "Its host") has not answered" + (lastReport.map { " since \(moment($0))" } ?? "")
+    }
+
+    /// "Symphony has not answered since 14:02": a deploy it was asked for then may have started.
+    public func unansweredSentence(since asked: Date) -> String { "Symphony has not answered since \(moment(asked))" }
+
+    /// "The newest commit was last read at 14:02: GitHub did not answer".
+    public func unreadSentence(_ unread: InfrastructureDeployPlan.Unread) -> String {
+        "The newest commit \(unread.fetchedAt.map { "was last read at \(moment($0))" } ?? "couldn't be read"): \(unread.error)"
     }
 
     // MARK: A deploy, a rollback or a removal
@@ -225,6 +240,16 @@ public struct RepoInfrastructure: Equatable {
         return Self.formatted(date, sameYear ? "MMM d" : "MMM d, yyyy", calendar)
     }
 
+    /// The time of `date`, with its day when it was not today: "14:02", "14:02 yesterday", "14:02 on Dec 15".
+    func moment(_ date: Date) -> String {
+        let time = Self.formatted(date, "HH:mm", calendar)
+        return switch day(date) {
+        case "Today": time
+        case "Yesterday": "\(time) yesterday"
+        case let day: "\(time) on \(day)"
+        }
+    }
+
     private static func formatted(_ date: Date, _ format: String, _ calendar: Calendar) -> String {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -236,13 +261,17 @@ public struct RepoInfrastructure: Equatable {
     // MARK: The services
 
     public struct ServiceRow: Equatable, Identifiable {
-        /// What it uses: the day's line up to `top`, and the words beside it and over it.
+        /// What it uses: the line of the day that ends at `lineEnd`, up to `top`, and the words beside it and over it.
         public struct Usage: Equatable {
             public let usage: ServiceUsage
             public let top: Double
-            public let nowText: String
+            public let lineEnd: Date
+            /// Nil while its host is silent.
+            public let nowText: String?
             public let highestText: String
             public let peakHelp: String
+
+            public var line: [(x: Double, y: Double)] { usage.line(upTo: lineEnd, top: top) }
         }
 
         public var id: String { name }
@@ -273,14 +302,15 @@ public struct RepoInfrastructure: Equatable {
                 name: service.name, status: status, health: health,
                 cpu: service.cpu.map { usage in
                     ServiceRow.Usage(
-                        usage: usage, top: max(Self.leastCPUTop, usage.highest * Self.headroom), nowText: percent(usage.now), highestText: percent(usage.highest),
-                        peakHelp: peak(usage, percent(usage.highest))
+                        usage: usage, top: max(Self.leastCPUTop, usage.highest * Self.headroom), lineEnd: now,
+                        nowText: environment.hostSilent ? nil : usage.now.map(percent), highestText: percent(usage.highest), peakHelp: peak(usage, percent(usage.highest))
                     )
                 },
                 memory: service.memory.map { usage in
                     let highest = MemoryText.limit(Int(usage.highest.rounded()))
                     return ServiceRow.Usage(
-                        usage: usage, top: usage.highest * Self.headroom, nowText: MemoryText.used(usage.now, of: service.memoryLimitMB), highestText: highest,
+                        usage: usage, top: usage.highest * Self.headroom, lineEnd: now,
+                        nowText: environment.hostSilent ? nil : usage.now.map { MemoryText.used($0, of: service.memoryLimitMB) }, highestText: highest,
                         peakHelp: peak(usage, highest)
                     )
                 },

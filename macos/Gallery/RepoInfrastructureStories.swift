@@ -41,11 +41,11 @@ func galleryRepoInfrastructurePage() -> ReposPage {
 }
 
 /// The section with the environments of `environments`, on the one whose page is `detail`.
-private func infrastructureContent(_ environments: String, detail: String? = nil) -> RepoInfrastructureContent {
+private func infrastructureContent(_ environments: String, detail: String? = nil, hosts: String = "hosts") -> RepoInfrastructureContent {
     let read = infrastructureAnswer("environments/\(environments)", InfrastructureEnvironments.decode)
     let page = infrastructureAnswer("environment/\(detail ?? environments)", EnvironmentDetail.decode)
     let section = RepoInfrastructure(
-        environments: read, hosts: infrastructureAnswer("hosts", InfrastructureHosts.decode), now: infrastructureNow, calendar: infrastructureCalendar
+        environments: read, hosts: infrastructureAnswer(hosts, InfrastructureHosts.decode), now: infrastructureNow, calendar: infrastructureCalendar
     )
     return RepoInfrastructureContent(repository: "shop", section: section, pickedID: page.environmentID, detail: page)
 }
@@ -75,7 +75,7 @@ private func infrastructureDeploy(
     var sheet = InfrastructureDeploySheet(
         environmentID: environment.id, name: environment.name, live: read.live,
         choices: detail.versions.filter { $0.action != nil || $0.commit == read.version.commit },
-        version: read.version, undoMigrations: undo, phase: .ready(read), readAt: infrastructureNow
+        version: read.version, undoMigrations: undo, phase: .ready(read), askedAt: infrastructureNow
     )
     change(&sheet)
     content.deploySheet = sheet
@@ -178,7 +178,7 @@ let repoInfrastructureStories: [RepoInfrastructureStory] = {
             ])
         }),
         .init("remove-ready", infrastructureRemoval { $0.typedName = "preview" }),
-        .init("remove-refused", infrastructureRemoval { ($0.typedName, $0.problem) = ("preview", "preview is being deployed: remove it when that ends.") }),
+        .init("remove-refused", infrastructureRemoval { ($0.typedName, $0.problem) = ("preview", "preview is being deployed.") }),
         // The section in its other states.
         .init("none", none),
         .init("rolling-back", infrastructureContent("rolling-back")),
@@ -186,7 +186,7 @@ let repoInfrastructureStories: [RepoInfrastructureStory] = {
         .init("remove-failed", infrastructureContent("remove-failed")),
         .init("try-again-refused", retryRefused),
         .init("changes-waiting", infrastructureContent("changes-waiting")),
-        .init("host-silent", infrastructureContent("host-silent")),
+        .init("host-silent", infrastructureContent("host-silent", hosts: "hosts-silent")),
         .init("unanswered", infrastructureContent("unanswered")),
         .init("unhealthy", infrastructureContent("unhealthy")),
         .init("undo-failed", infrastructureContent("undo-failed")),
