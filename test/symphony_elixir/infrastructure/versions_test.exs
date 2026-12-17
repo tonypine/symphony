@@ -81,6 +81,25 @@ defmodule SymphonyElixir.Infrastructure.VersionsTest do
     assert %{commit: ^ran, ran: true, images: "none", unpublished: ["admin"], action: nil} = Enum.find(list(world, 200, revision).list, &(&1.commit == ran))
   end
 
+  test "a version deployed twice is judged by its newest deploy, as a rollback goes back to that one", world do
+    two = manifest() |> String.replace("public: site", "public: [site, admin]") |> String.replace(~r/^    api: \{/m, "    admin: {image: ghcr.io/acme/shop-admin, port: 3002}\n    api: {")
+    ran = merge!(world, "Admin", nil, two)
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    newer = merge!(world, "Newer", nil, two)
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    # Rolled back to with admin on, then the newer one again: its second deploy has admin's digest.
+    revision =
+      DeployWorld.save_unchecked!(world, %{
+        services: ["site", "admin", "api"],
+        addresses: Map.put(DeployWorld.saved_address(world, "shop"), "admin", hd(Map.values(DeployWorld.saved_address(world, "admin"))))
+      })
+
+    DeployWorld.finish!(world, DeployWorld.start!(world, ran))
+    DeployWorld.finish!(world, DeployWorld.start!(world, newer))
+    DeployWorld.change(world, &%{&1 | images: Map.put(&1.images, "shop-admin", 404)})
+    assert %{commit: ^ran, images: "published", unpublished: [], action: "roll_back"} = Enum.find(list(world, 200, revision).list, &(&1.commit == ran))
+  end
+
   test "a version between two others that did not run there can't be rolled back to, nor one without images", world do
     bare = merge!(world, "Bare", nil, nil)
     merge!(world, "Between")

@@ -40,7 +40,8 @@ defmodule SymphonyElixir.Infrastructure.Versions do
     with {:ok, clone} <- RepoClone.path(repository_id),
          base = "origin/" <> Config.base_branch(repository_id),
          [latest | _older] = newest <- RepositoryHistory.commits(clone, ["-n", "#{@shown}", base]) do
-      ran = deploys |> Enum.filter(&(&1.state in ["live", "replaced"] and is_binary(&1.commit))) |> Enum.uniq_by(& &1.commit)
+      # The newest deploy of each commit: the one a rollback goes back to.
+      ran = deploys |> Enum.filter(&(&1.state in ["live", "replaced"] and is_binary(&1.commit))) |> Enum.reverse() |> Enum.uniq_by(& &1.commit)
       commits = newest ++ older(clone, newest, ran)
       deploy_blocks = deploy_blocks(clone, base, commits)
       # What a version that ran here runs now without a digest of its own needs its tag.
