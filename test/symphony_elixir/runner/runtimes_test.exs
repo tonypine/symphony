@@ -69,6 +69,12 @@ defmodule SymphonyElixir.Runner.RuntimesTest do
 
     assert File.read!(Runtimes.env_file(home)) == ~s[eval "$(mise env -s bash node@22 python@3.12 2>/dev/null)"\n]
     assert home |> Path.join(".config/symphony/runtimes.json") |> File.read!() |> Jason.decode!() == %{"node" => "22", "python" => "3.12"}
+    # What every command of the run reads (`Prepare.in_runtimes/3`).
+    assert Runtimes.added(home) == %{"node" => "22", "python" => "3.12"}
+  end
+
+  test "a run that added no runtime has none added", %{home: home} do
+    assert Runtimes.added(home) == %{}
   end
 
   test "the env file exports the run's variables after its runtimes, each set in place of the last", %{home: home} do

@@ -75,6 +75,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   alias SymphonyElixir.AgentTools.{CodeStep, TicketRepo, WorkspaceState}
   alias SymphonyElixir.QaAgent.Selection
   alias SymphonyElixir.{RepoManifest, StepList, TestRunner}
+  alias SymphonyElixir.Runner.MissingRuntimes
 
   # A file or a test that failed this many times in a row no longer holds the code step.
   @failures_until_released 4
@@ -135,7 +136,9 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
   @doc """
   Runs `args`' `files` and `tests` for the session `context` (see the moduledoc). `opts`:
-  `:test_command_runner` replaces the command runner (`t:SymphonyElixir.TestRunner.command_runner/0`).
+  `:test_command_runner` replaces the command runner (`t:SymphonyElixir.TestRunner.command_runner/0`);
+  `:undeclared_runtimes` (`(-> [String.t()])`) names the runtimes the run has that its manifest does
+  not declare, which the answer asks the agent to declare (`SymphonyElixir.Runner.MissingRuntimes`).
   """
   @spec run(map(), map(), keyword()) :: {:ok, map()} | {:error, error()}
   def run(context, args, opts \\ []) do
@@ -183,7 +186,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
        |> Map.merge(repeats_json(repeats, Enum.any?(parts(whole, single), &all_skipped?/1)))
        |> put_when(round.not_run != [], "not_run", round.not_run)
        |> put_when(skipped != [], "failed_then_skipped", skipped)
-       |> put_when(skipped != [], "skipped_message", skipped_message(skipped))}
+       |> put_when(skipped != [], "skipped_message", skipped_message(skipped))
+       |> MissingRuntimes.with_undeclared(Keyword.get(call.opts, :undeclared_runtimes))}
     end
   end
 

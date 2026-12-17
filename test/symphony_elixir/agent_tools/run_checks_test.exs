@@ -117,6 +117,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
            ]
 
     refute Map.has_key?(result, "more_findings")
+    refute Map.has_key?(result, "undeclared_runtimes")
 
     assert [event] = RunStore.list_ticket_events(@issue_id, types: ["checks.ran"])
     assert %{id: ^event_id, run_id: "run-1", actor: %{kind: :agent}, payload: %{findings: 1, formatted: 1}} = event
@@ -155,6 +156,11 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
 
     machine_event!("step.started", %{step_id: "code", title: "Code", mode: "delegated"})
     assert {true, %{"calls_left" => 2}} = call(session(ctx))
+  end
+
+  test "a run that has a runtime its manifest does not declare is asked to declare it", ctx do
+    assert {true, result} = call(session(ctx, undeclared_runtimes: fn -> ["python 3.12"] end))
+    assert %{"undeclared_runtimes" => ["python 3.12"], "undeclared_runtimes_message" => "This run has python 3.12" <> _rest} = result
   end
 
   test "a finding with no line names its file alone; one with no file is its message", ctx do

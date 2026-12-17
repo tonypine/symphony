@@ -70,6 +70,14 @@ defmodule SymphonyElixir.Runner.Runtimes do
   end
 
   @doc """
+  The runtimes added during the run (name -> version, `activate/2`): `runtime_add`'s and the ones a
+  command's missing program brought (`SymphonyElixir.Runner.MissingRuntimes`). Every command the
+  runner runs has them on its PATH beside the manifest's (`SymphonyElixir.Runner.Prepare.in_runtimes/3`).
+  """
+  @spec added(Path.t()) :: %{optional(String.t()) => String.t()}
+  def added(home \\ System.user_home!()), do: home |> env_file() |> Path.rootname() |> Kernel.<>(".json") |> read_runtimes()
+
+  @doc """
   Sets the variables the agent's env file exports to each of its commands to `variables`, in place
   of the ones set before: the run's own, such as its services' addresses. A value is exported as
   it is, quoted.
@@ -136,21 +144,40 @@ defmodule SymphonyElixir.Runner.Runtimes do
     tool = to_string((arguments || %{})["tool"] || "")
     version = to_string((arguments || %{})["version"] || "")
 
+    case install(socket, workspace, {tool, version}, Keyword.merge(options, command_runner: runner, home: home)) do
+      :ok ->
+        answer(true, %{
+          "installed" => "#{tool}@#{version}",
+          "next" => ~s(Declare it in .symphony/manifest.yml under the toolchain's runtimes \(#{tool}: "#{version}"\) in your change, so the next run has it from its start.)
+        })
+
+      {:error, detail} ->
+        answer(false, %{"error" => %{"code" => "runtime_not_installed", "detail" => detail}})
+    end
+  end
+
+  @doc """
+  Installs the runtime `{tool, version}` for the rest of the run, as `runtime_add` does: the host
+  agent behind `socket` fills its cache with it, mise installs it from there, and it is added to the
+  run's runtimes (`added/1`) and reported as `runtime.added`. Options as `call/4`'s.
+  """
+  @spec install(Path.t() | nil, Path.t(), {String.t(), String.t()}, keyword()) :: :ok | {:error, String.t()}
+  def install(socket, workspace, {tool, version}, options) do
+    home = Keyword.get_lazy(options, :home, &System.user_home!/0)
+    runner = Keyword.get(options, :command_runner, &run_command(&1, &2, &3, home))
+
     with :ok <- fill(socket, tool, version),
          :ok <- activate(runner, workspace, "#{tool}@#{version}", home) do
       report_added("#{tool}@#{version}", Keyword.get(options, :report_buffer))
-
-      answer(true, %{
-        "installed" => "#{tool}@#{version}",
-        "next" => ~s(Declare it in .symphony/manifest.yml under the toolchain's runtimes \(#{tool}: "#{version}"\) in your change, so the next run has it from its start.)
-      })
-    else
-      {:error, detail} -> answer(false, %{"error" => %{"code" => "runtime_not_installed", "detail" => detail}})
     end
   end
 
   defp report_added(_runtime, nil), do: :ok
-  defp report_added(runtime, buffer), do: _seq = ReportBuffer.append("runtime.added", %{runtime: runtime}, nil, server: buffer)
+
+  defp report_added(runtime, buffer) do
+    _seq = ReportBuffer.append("runtime.added", %{runtime: runtime}, nil, server: buffer)
+    :ok
+  end
 
   defp fill(socket, tool, version) do
     case AgentSocket.request(socket, "POST", @path, %{"tool" => tool, "version" => version}, timeout_ms: @fill_timeout_ms) do

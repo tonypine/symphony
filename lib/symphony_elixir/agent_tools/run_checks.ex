@@ -28,6 +28,7 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
 
   alias SymphonyElixir.AgentTools.CodeStep
   alias SymphonyElixir.{PhaseSteps, RepoManifest, StaticChecks}
+  alias SymphonyElixir.Runner.MissingRuntimes
 
   @calls_per_round 3
   @finding_limit 30
@@ -52,7 +53,8 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
   @doc """
   Formats and checks the changed files for the session `context` (see the moduledoc). `opts`:
   `:checks_command_runner` replaces the command runner
-  (`t:SymphonyElixir.TestRunner.command_runner/0`), for the changed-files listing too.
+  (`t:SymphonyElixir.TestRunner.command_runner/0`), for the changed-files listing too;
+  `:undeclared_runtimes` as `SymphonyElixir.AgentTools.RunTests.run/3` takes it.
   """
   @spec run(map(), keyword()) :: {:ok, map()} | {:error, error()}
   def run(context, opts \\ []) do
@@ -68,7 +70,8 @@ defmodule SymphonyElixir.AgentTools.RunChecks do
       if Enum.all?(outcomes, & &1.empty?) do
         {:ok, Map.merge(%{"formatted" => [], "checks" => []}, nothing_ran(toolchain, files))}
       else
-        {:ok, response(outcomes, @calls_per_round - calls - 1, record(outcomes, ticket, context, workspace))}
+        answer = response(outcomes, @calls_per_round - calls - 1, record(outcomes, ticket, context, workspace))
+        {:ok, MissingRuntimes.with_undeclared(answer, Keyword.get(opts, :undeclared_runtimes))}
       end
     end
   end
