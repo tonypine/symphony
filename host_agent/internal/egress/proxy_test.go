@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -341,6 +342,44 @@ func TestAnyHostReachesAnyPublicHostAndNeverTheHostsNetworks(t *testing.T) {
 	if !strings.Contains(logs.String(), "egress: refused 127.0.0.1 → intranet.example:443: intranet.example is 10.0.0.5, not a public address") ||
 		!strings.Contains(logs.String(), "egress: refused 127.0.0.1 → localhost:4000: lookup localhost") {
 		t.Fatalf("logs %q", logs.String())
+	}
+}
+
+func TestAHostARepositoryNamesIsReachedOnlyAtAPublicAddress(t *testing.T) {
+	u := newUpstream(t)
+	proxy, _ := newProxy(t, u)
+	proxy.LookupIP = func(_ context.Context, _, host string) ([]net.IP, error) {
+		return map[string][]net.IP{
+			"registry.example": {net.ParseIP("93.184.216.34")},
+			"inside.example":   {net.ParseIP("172.18.0.4")},
+			"both.example":     {net.ParseIP("172.18.0.4")},
+		}[host], nil
+	}
+	proxy.Allow("127.0.0.1", []string{
+		OnlyPublic("registry.example"), OnlyPublic("inside.example:5432"), OnlyPublic("172.18.0.4:5432"), OnlyPublic("both.example"), "both.example",
+	})
+	address := serve(t, proxy)
+	for target, want := range map[string]int{
+		"registry.example:443":  http.StatusOK,
+		"registry.example:22":   http.StatusForbidden,
+		"inside.example:5432":   http.StatusForbidden,
+		"172.18.0.4:5432":       http.StatusForbidden,
+		"elsewhere.example:443": http.StatusForbidden,
+		// Symphony names it too: its own entries may be private.
+		"both.example:443": http.StatusOK,
+	} {
+		status, tunnel := connect(t, address, target)
+		if tunnel != nil {
+			tunnel.Close()
+		}
+		if status != want {
+			t.Fatalf("%s: %d, not %d", target, status, want)
+		}
+	}
+	got := u.addresses()
+	sort.Strings(got)
+	if !reflect.DeepEqual(got, []string{"93.184.216.34:443", "both.example:443"}) {
+		t.Fatalf("dialed %v", got)
 	}
 }
 

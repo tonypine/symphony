@@ -32,7 +32,7 @@ func TestASpecNamesItsTicketItsSecretsAndItsAllowlist(t *testing.T) {
 		"api.anthropic.com", "statsig.anthropic.com", "github.com", "api.github.com", "objects.githubusercontent.com",
 		"release-assets.githubusercontent.com", "raw.githubusercontent.com", "codeload.github.com",
 		"symphony.tail.ts.net:443", "hex.pm", "repo.hex.pm", "builds.hex.pm", "registry.npmjs.org",
-		"cdn.example.com", "registry.example.com",
+		"cdn.example.com", egress.OnlyPublic("registry.example.com"),
 	}
 	if got := spec.Allowlist(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("allowlist %v", got)

@@ -40,6 +40,14 @@ var Base = []string{
 // tailnet's): the host itself, its other sandboxes and its network stay out of reach.
 const AnyHost = "*"
 
+// publicPrefix marks an allowlist entry let through only to a public address (OnlyPublic).
+const publicPrefix = "public:"
+
+// OnlyPublic is the allowlist entry of a host a repository names: reached on the port it names, and
+// refused when it resolves to an address that is not public, as AnyHost's are. A name a repository
+// chooses must not lead a run to the host's own containers and networks.
+func OnlyPublic(entry string) string { return publicPrefix + entry }
+
 // registries are the hosts a runtime's packages are installed from, by the runtime's name in the
 // repository manifest's toolchain. Elixir's are Hex's three: builds.hex.pm is where mix local.hex
 // and mix local.rebar download Hex and rebar3, and where Hex reads its own version list at
@@ -97,7 +105,7 @@ func hostAndPort(address string) string {
 type Proxy struct {
 	// Dial opens the tunnel's far end.
 	Dial func(ctx context.Context, network, address string) (net.Conn, error)
-	// LookupIP resolves a host the proxy reaches only through AnyHost.
+	// LookupIP resolves a host the proxy reaches only as a public one.
 	LookupIP func(ctx context.Context, network, host string) ([]net.IP, error)
 	Log      *log.Logger
 
@@ -125,7 +133,8 @@ func New(logger *log.Logger) *Proxy {
 }
 
 // Allow sets what source (an IP address) may reach: hosts, each "host" (port 443), "host:port",
-// "*.domain" (any host under domain, port 443) or AnyHost (any public host, any port).
+// "*.domain" (any host under domain, port 443), one of these only as a public host (OnlyPublic), or
+// AnyHost (any public host, any port).
 func (p *Proxy) Allow(source string, hosts []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -139,8 +148,8 @@ func (p *Proxy) Forget(source string) {
 	delete(p.allowlists, source)
 }
 
-// Allows says whether source may CONNECT to target ("host:port"); a target it may reach only
-// through AnyHost is still refused at the CONNECT when it does not resolve to a public address.
+// Allows says whether source may CONNECT to target ("host:port"); a target it may reach only as a
+// public host is still refused at the CONNECT when it does not resolve to a public address.
 func (p *Proxy) Allows(source, target string) bool {
 	return p.sourceReach(source, target) != refused
 }
@@ -152,7 +161,7 @@ func (p *Proxy) ListenerAllows(address, target string) bool {
 }
 
 // reach is how an allowlist lets a target through: not at all, by an entry that names it, or only
-// as a public host (AnyHost).
+// as a public host (AnyHost, OnlyPublic).
 type reach int
 
 const (
@@ -179,18 +188,15 @@ func reachOf(allowlist []string, target string) reach {
 		return refused
 	}
 	host = strings.ToLower(host)
-	anyHost := false
+	found := refused
 	for _, entry := range allowlist {
-		if entry == AnyHost {
-			anyHost = true
-		} else if matches(entry, host, port) {
+		if public, ok := strings.CutPrefix(entry, publicPrefix); entry == AnyHost || ok && matches(public, host, port) {
+			found = publicOnly
+		} else if !ok && matches(entry, host, port) {
 			return named
 		}
 	}
-	if anyHost {
-		return publicOnly
-	}
-	return refused
+	return found
 }
 
 // nonPublicNetworks are the IPv4 ranges outside the internet that net.IP's predicates do not
@@ -220,7 +226,7 @@ func isPublic(ip net.IP) bool {
 	return true
 }
 
-// publicAddress is target's address to dial for a CONNECT allowed only through AnyHost: its host
+// publicAddress is target's address to dial for a CONNECT allowed only to a public host: its host
 // resolved, refused unless every address it resolves to is public, so a name cannot lead the
 // tunnel to the host or its networks.
 func (p *Proxy) publicAddress(ctx context.Context, target string) (string, error) {
