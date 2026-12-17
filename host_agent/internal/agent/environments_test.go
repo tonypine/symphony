@@ -317,7 +317,7 @@ func TestAPullCredentialSymphonyDoesNotHaveFailsTheDeployWithItsWords(t *testing
 	}
 }
 
-func TestTheProjectsMemoryIsTakenOffTheSlotsButNeverTheLastOne(t *testing.T) {
+func TestTheEnvironmentsMemoryIsTakenOffTheSlotsTheLastOneToo(t *testing.T) {
 	a := &Agent{MaxSlots: 4}
 	figures := machine.Figures{VCPU: 8, RAMGB: 16}
 	whole := a.slots(figures)
@@ -325,10 +325,13 @@ func TestTheProjectsMemoryIsTakenOffTheSlotsButNeverTheLastOne(t *testing.T) {
 	if less := a.slots(figures); less >= whole || less < 1 {
 		t.Fatalf("%d slots of %d with half the memory kept", less, whole)
 	}
-	a.reservedMemoryMB.Store(16384)
-	if last := a.slots(figures); last != 1 {
-		t.Fatalf("%d slots with all the memory kept", last)
+	for _, kept := range []int64{12289, 16384, 99999} {
+		a.reservedMemoryMB.Store(kept)
+		if none := a.slots(figures); none != 0 {
+			t.Fatalf("%d slots with %d MB kept", none, kept)
+		}
 	}
+	a.reservedMemoryMB.Store(0)
 	a.MaxSlots = 0
 	if none := a.slots(figures); none != 0 {
 		t.Fatalf("%d slots on a host that takes no run", none)

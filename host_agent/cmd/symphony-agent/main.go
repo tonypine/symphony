@@ -160,6 +160,7 @@ func main() {
 			MaxSlots:        *maxSlots,
 			HostKind:        capacity.HostKind(runtime.GOOS),
 			EnvironmentsOff: runtime.GOOS == "darwin",
+			Usage:           usageMeter(runtime.GOOS, logger),
 			Log:             logger,
 			Executable:      executable,
 			Digest:          digest,

@@ -31,6 +31,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/state"
 	"github.com/tonypine/symphony/host_agent/internal/status"
 	"github.com/tonypine/symphony/host_agent/internal/trust"
+	"github.com/tonypine/symphony/host_agent/internal/usage"
 )
 
 // Agent is one machine's agent.
@@ -66,7 +67,9 @@ type Agent struct {
 	// EnvironmentsOff: the host runs no environments (macOS hosts): a manifest is not applied, and
 	// one that holds an environment is reported failed.
 	EnvironmentsOff bool
-	Log             *log.Logger
+	// Usage reads what the services of the host's environments use; nil on a host that is not Linux.
+	Usage *usage.Meter
+	Log   *log.Logger
 	// Kind is what the agent enrols as: "machine" for a machine's agent, which owns the host VM
 	// (VM) and takes no run itself; empty for a host's.
 	Kind string
@@ -111,9 +114,11 @@ type Agent struct {
 	// Symphony took over (environments.go).
 	deployer *apply.Deployer
 	adopted  adopted
+	// leaving is what goes from the host (removals.go).
+	leaving leaving
 	// passNow asks for a pass at once (askPass).
 	passNow chan struct{}
-	// reservedMemoryMB is what the manifest keeps of the host's memory for its projects.
+	// reservedMemoryMB is what the manifest keeps of the host's memory for its environments.
 	reservedMemoryMB atomic.Int64
 	// reportNow asks the heartbeat to report at once (askReport).
 	reportNow chan struct{}
@@ -171,6 +176,7 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.beat(ctx)
 	}()
 	defer beating.Wait()
+	defer a.readUsage(ctx)()
 	// The heartbeat reports the host while its sandboxes are set up again, which may wait on a
 	// slow docker or a runtime's fill: a silent host's runs are ended. The run commands wait for it.
 	a.runs.Restore(ctx)
@@ -317,17 +323,22 @@ func (a *Agent) Pass(ctx context.Context) {
 		a.reportWithoutEnvironments(ctx, m)
 		return
 	}
+	a.keepManifest(m)
 	changed := m.ID != a.lastManifest
 	if changed {
 		a.report(ctx, a.applying(m.ID))
 	}
+	// Before the pass too, which may take long: what serves already is read meanwhile.
+	a.watchUsage(m)
 	report := manifest.Report{HostManifestID: m.ID}
 	applied := a.apply(ctx, m, changed)
 	if applied == nil {
 		a.lastManifest = m.ID
 	}
+	a.watchUsage(m)
 	report.ServicesReadAt = time.Now()
 	services, unread := a.applier.Health(ctx, a.services(m))
+	leaveOutUndos(m, services)
 	report.Services = services
 	if err := errors.Join(applied, unread); err != nil {
 		report.Status, report.Error = manifest.StatusFailed, err.Error()
@@ -517,6 +528,7 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		a.reportImages(ctx, report.Capacity)
 	}
 	a.putDeploys(&report)
+	usageAccepted := a.putUsage(&report)
 	report.AgentVersion = a.Version
 	report.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
 	a.putBuild(&report)
@@ -526,6 +538,7 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		return
 	}
 	a.reportTaken()
+	usageAccepted()
 	if a.runs != nil {
 		a.runs.SetupStepsReported()
 	}
