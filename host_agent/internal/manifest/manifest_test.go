@@ -70,6 +70,10 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 		AgentDigest:  "5f2b000000000000000000000000000000000000000000000000000000000000",
 		AgentArch:    "amd64",
 		HostCommands: true,
+		Contents: &HostContents{Projects: []ProjectContents{
+			{Name: "by-hand", Containers: 1},
+			{Name: "mayor-profile-staging", Containers: 2, Volumes: []string{"mayor-profile-staging_postgres_data", "mayor-profile-staging_redis_data"}},
+		}},
 	}
 	encoded, err := json.Marshal(report)
 	if err != nil {

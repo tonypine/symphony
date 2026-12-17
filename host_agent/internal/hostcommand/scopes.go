@@ -81,6 +81,17 @@ func (s *Scopes) keep(sessionID string) (func(), error) {
 	return func() { _ = os.Remove(path) }, nil
 }
 
+// end ends all that is in the session's scope, what left the command's process group too. nil scopes, a
+// scope that was never made and one that is gone have nothing to end.
+func (s *Scopes) end(ctx context.Context, sessionID string) error {
+	if s == nil || !unitSafe.MatchString(sessionID) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, s.Systemctl, "kill", "--signal=SIGKILL", unit(sessionID)).Run()
+}
+
 // EndLeftovers ends the commands that ran when the agent before this one died.
 func (s *Scopes) EndLeftovers(ctx context.Context, logger *log.Logger) {
 	if s == nil {
@@ -91,9 +102,7 @@ func (s *Scopes) EndLeftovers(ctx context.Context, logger *log.Logger) {
 		if !unitSafe.MatchString(entry.Name()) {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err := exec.CommandContext(ctx, s.Systemctl, "kill", "--signal=SIGKILL", unit(entry.Name())).Run()
-		cancel()
+		err := s.end(ctx, entry.Name())
 		// A scope that is gone already is refused too: there is nothing to end.
 		logger.Printf("host command %s was running when the agent died: ended (%v)", entry.Name(), err)
 		_ = os.Remove(s.running(entry.Name()))

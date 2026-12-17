@@ -175,8 +175,8 @@ func Steps(local Local, agent *status.Snapshot) []Step {
 	}
 
 	stage := agent.VMStage
-	// A VM made for another pairing is replaced: until then this machine has none of its own.
-	ours := agent.VM.Exists && agent.VM.State != status.ForeignVM
+	// A VM made for another pairing, or never finished, is none of this machine's.
+	ours := agent.VM.Exists && agent.VM.State != status.ForeignVM && agent.VM.State != status.UnfinishedVM
 	switch {
 	case ours || stage != nil:
 	case agent.Settings == nil:

@@ -216,7 +216,7 @@ func TestAnAdapterIsFetchedOncePerTree(t *testing.T) {
 	if creates := f.linesStarting(t, "create ghcr.io/tonypine/symphony-ui-adapter-web-playwright:"+adapterTree); len(creates) != 1 {
 		t.Fatalf("creates %v", creates)
 	}
-	if removes := f.linesStarting(t, "rm -f adapter-box"); len(removes) != 1 {
+	if removes := f.linesStarting(t, "rm -f -v adapter-box"); len(removes) != 1 {
 		t.Fatalf("removes %v", removes)
 	}
 }

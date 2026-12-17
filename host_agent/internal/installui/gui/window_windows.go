@@ -118,7 +118,7 @@ func (w *window) headingLabel(text string, x, y, width int32) uintptr {
 }
 
 // button is a push button with command id (idOK: the default, which Enter presses; idCancel:
-// the one Escape presses); act runs when it is pressed.
+// the one Escape presses; idAction: one Enter does not press, for what can't be undone); act runs when it is pressed.
 func (w *window) button(id int, text string, x, y, width int32, act func()) uintptr {
 	style := uintptr(wsTabStop | bsPushButton)
 	if id == idOK {

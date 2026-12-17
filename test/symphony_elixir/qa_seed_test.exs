@@ -201,7 +201,8 @@ defmodule SymphonyElixir.QaSeedTest do
     send(orchestrator, :run_poll_cycle)
     assert_receive {:memory_tracker_state_update, "qa-seed-114", "Done"}, 5_000
     assert {:ok, %{state: "Done"}} = Tracker.fetch_issue_by_identifier("QA-114")
-    refute RunStore.merged_wait?("qa-seed-114")
+    # The wait is forgotten right after the move, by the orchestrator.
+    eventually(fn -> RunStore.merged_wait?("qa-seed-114") == false end)
     assert RunStore.list_runs(repo_key, :all) |> Enum.filter(&(&1.issue_identifier == "QA-114")) == []
   end
 

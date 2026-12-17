@@ -313,6 +313,38 @@ func TestTheWholeGroupEndsWhenAskedAtTheLimitAndWhenSymphonyIsLost(t *testing.T)
 	})
 }
 
+// The agent's stop fails the requests under way: whichever of them is seen first, the command's end
+// says the agent stopped, not that Symphony was lost.
+func TestARequestTheAgentsStopEndedIsNoLostSymphony(t *testing.T) {
+	for name, carried := range map[string]func(context.Context, *Runner, *link, func(end)){
+		"input": func(ctx context.Context, r *Runner, l *link, stop func(end)) {
+			read, write, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Close()
+			r.carryInput(ctx, l, write, stop)
+		},
+		"stop": func(ctx context.Context, r *Runner, l *link, stop func(end)) { r.watchForStop(ctx, l, stop) },
+		"output": func(ctx context.Context, r *Runner, l *link, stop func(end)) {
+			output := newOutbox()
+			output.put("stdout", []byte("some"))
+			r.sendOutput(ctx, l, output, stop)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSymphony(t)
+			s.open("ssh_1", nil)
+			r := newRunner(s)
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			carried(ctx, r, &link{session: "ssh_1", heard: time.Now(), lostAfter: time.Minute, retryEvery: time.Millisecond}, func(why end) {
+				t.Errorf("the command was ended with %+v", why)
+			})
+		})
+	}
+}
+
 // With no room at Symphony the command's own writes wait: it does not run on, and the agent does not
 // hold its output.
 func TestACommandWaitsForRoomForItsOutput(t *testing.T) {
@@ -457,6 +489,33 @@ func TestACommandEndsAtItsLimitWithItsAgentDead(t *testing.T) {
 		}
 		_ = syscall.Kill(pid, syscall.SIGKILL)
 	})
+}
+
+// The parent that keeps a command's limit killed alone (out of memory): nothing would end the command any
+// more, so the agent does.
+func TestACommandWhoseParentIsKilledEndsWithIt(t *testing.T) {
+	s := newSymphony(t)
+	held := s.open("ssh_1", nil)
+	file := filepath.Join(t.TempDir(), "parent")
+	text, pids := group(t)
+	r := newRunner(s)
+	scopes, calls := fakeScopes(t, "none")
+	r.Scopes = scopes
+	start(t, r, "ssh_1", "echo $PPID > "+file+"; "+text, 60)
+	running := pids()
+	data, _ := os.ReadFile(file)
+	parent, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err := syscall.Kill(parent, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	if got := ending(t, held); got.ExitStatus != 137 || !strings.Contains(got.Cause, "the process that keeps its time limit was killed") {
+		t.Fatalf("end = %+v", got)
+	}
+	gone(t, running)
+	// What left the group is in the scope still: it is ended whole.
+	if !strings.Contains(calls(), "systemctl kill --signal=SIGKILL symphony-host-command-ssh_1.scope") {
+		t.Fatalf("calls: %s", calls())
+	}
 }
 
 func waitFor(t *testing.T, check func() bool) {

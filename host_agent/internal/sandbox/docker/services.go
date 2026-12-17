@@ -422,7 +422,7 @@ func (s appServices) removeServices(ctx context.Context) error {
 		return fmt.Errorf("listing the app services: %w", err)
 	}
 	if ids := strings.Fields(string(output)); len(ids) > 0 {
-		if _, err := run(ctx, nil, nil, append([]string{"rm", "-f"}, ids...)...); err != nil && !isMissing(err) {
+		if _, err := run(ctx, nil, nil, append([]string{"rm", "-f", "-v"}, ids...)...); err != nil && !isMissing(err) {
 			return fmt.Errorf("removing the app services: %w", err)
 		}
 	}

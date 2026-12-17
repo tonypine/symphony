@@ -149,7 +149,7 @@ func (f *adapterFetcher) Fetch(ctx context.Context, adapter, tree string) (strin
 		return "", fmt.Errorf("fetching the artifact: %w", err)
 	}
 	container := strings.TrimSpace(string(created))
-	defer func() { _, _ = run(context.Background(), nil, nil, "rm", "-f", container) }()
+	defer func() { _, _ = run(context.Background(), nil, nil, "rm", "-f", "-v", container) }()
 	if _, err := run(ctx, nil, nil, "cp", container+":/adapter", partial); err != nil {
 		return "", fmt.Errorf("copying the adapter out of its artifact: %w", err)
 	}

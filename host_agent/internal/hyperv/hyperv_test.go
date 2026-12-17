@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -310,13 +311,17 @@ func TestCreate(t *testing.T) {
 		"New-VM -Name 'symphony-host' -Generation 2 -MemoryStartupBytes 16GB",
 		"-SwitchName 'Symphony host'",
 		"-ProcessorCount 6 -StaticMemory -AutomaticCheckpointsEnabled $false -AutomaticStartAction Start",
-		"-AutomaticStopAction ShutDown -Notes 'symphony-machine=hst_machine symphony-host=hst_vm'",
+		"-AutomaticStopAction ShutDown",
 		"-SecureBootTemplate MicrosoftUEFICertificateAuthority",
-		"Start-VM -Name 'symphony-host'",
+		// Named last: a VM that names its owner is whole.
+		"Start-VM -Name 'symphony-host'\n# Last: a VM that names its owner is whole.\nSet-VM -Name 'symphony-host' -Notes 'symphony-machine=hst_machine symphony-host=hst_vm'",
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("missing %q in\n%s", want, script)
 		}
+	}
+	if strings.Count(script, "-Notes") != 1 {
+		t.Fatalf("named before it started:\n%s", script)
 	}
 	read := func(name string) string { return run.files[name] }
 	if read("user-data") != "#cloud-config\n" {
@@ -423,14 +428,26 @@ func TestCreateReportsWhatFails(t *testing.T) {
 	}
 }
 
+// The guest shuts down by itself when it answers; only what is not off then is turned off.
 func TestRestartTurnsTheVMOffAndOn(t *testing.T) {
 	run := &fakeRunner{}
 	vm, _ := testVM(t, run)
 	if err := vm.Restart(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(run.scripts[0], "Stop-VM -Name 'symphony-host' -TurnOff -Force") || !strings.Contains(run.scripts[0], "Start-VM -Name 'symphony-host'") {
-		t.Fatalf("script = %s", run.scripts[0])
+	at := -1
+	for _, want := range []string{
+		`"$($vm.Heartbeat)" -like 'Ok*' -or (Test-Connection -ComputerName '192.168.231.10'`,
+		"-and $answers) { Stop-VM -Name 'symphony-host' -Force -AsJob | Wait-Job -Timeout 180",
+		"if ((Get-VM -Name 'symphony-host').State -ne 'Off') {\n  try { Stop-VM -Name 'symphony-host' -TurnOff -Force -ErrorAction Stop }",
+		"-ne 'Off') { throw \"the VM did not shut down and could not be turned off: $_\" }",
+		"\nStart-VM -Name 'symphony-host'",
+	} {
+		next := strings.Index(run.scripts[0], want)
+		if next <= at {
+			t.Fatalf("missing, or out of order: %q in\n%s", want, run.scripts[0])
+		}
+		at = next
 	}
 	vm, _ = testVM(t, &fakeRunner{fail: "Start-VM"})
 	if err := vm.Restart(context.Background()); err == nil {
@@ -689,5 +706,75 @@ func TestFetchImageDownloadsOnce(t *testing.T) {
 	os.WriteFile(filepath.Join(filepath.Dir(vm.Dir)), nil, 0o600)
 	if err := vm.FetchImage(context.Background()); err == nil {
 		t.Fatal("a folder that cannot be made is an error")
+	}
+}
+
+// A disk left with no VM that has it (Hyper-V's list was reset, the VM was removed and its disk kept) may hold
+// data: it is kept, unless the making of its VM never ended.
+func TestCreateKeepsADiskThatIsThere(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{"exists = $true": `{"exists":false}`}}
+	vm, _ := testVM(t, run)
+	if err := os.WriteFile(vm.disk(), []byte("a database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := vm.Inspect(context.Background())
+	if err != nil || state.LeftDisk != vm.disk() || state.Unfinished {
+		t.Fatalf("state %+v, %v", state, err)
+	}
+	var kept *hostvm.ErrKept
+	if err := vm.Create(context.Background(), "u", settings, owner); !errors.As(err, &kept) || strings.Contains(run.all(), "Remove-Item") {
+		t.Fatalf("err = %v, scripts:\n%s", err, run.all())
+	}
+
+	_ = vm.making().Begin()
+	if state, _ := vm.Inspect(context.Background()); !state.Unfinished {
+		t.Fatalf("state %+v", state)
+	}
+	if err := vm.Create(context.Background(), "u", settings, owner); err != nil || vm.making().Unfinished() {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A making that fails leaves its note, so the next one may go over what it left; a recreate writes it before
+// it removes anything.
+func TestAMakingCutShortStaysNoted(t *testing.T) {
+	for _, fail := range []string{"New-VM", "Remove-VM"} {
+		vm, _ := testVM(t, &fakeRunner{fail: fail})
+		if err := vm.Recreate(context.Background(), "u", settings, owner); err == nil || !vm.making().Unfinished() {
+			t.Fatalf("%s: err = %v", fail, err)
+		}
+		if err := vm.Finished(); err != nil || vm.making().Unfinished() {
+			t.Fatalf("%s: %v", fail, err)
+		}
+	}
+}
+
+func TestSetOwnerWritesTheVMsNotes(t *testing.T) {
+	run := &fakeRunner{}
+	vm, _ := testVM(t, run)
+	_ = vm.making().Begin()
+	if err := vm.SetOwner(context.Background(), owner); err != nil || vm.making().Unfinished() || !strings.Contains(run.all(), "Set-VM -Notes 'symphony-machine=hst_machine symphony-host=hst_vm'") {
+		t.Fatalf("%v: %s", err, run.all())
+	}
+	run.fail = "Set-VM"
+	if err := vm.SetOwner(context.Background(), owner); err == nil {
+		t.Fatal("notes that can't be written are an error")
+	}
+}
+
+func TestHardwareIsTheBoardAndItsWindows(t *testing.T) {
+	ask := func(run *fakeRunner) (string, error) {
+		vm, _ := testVM(t, run)
+		return vm.Hardware(context.Background())
+	}
+	one, err := ask(&fakeRunner{answers: map[string]string{"MachineGuid": "UUID-1 GUID-1\r\n"}})
+	other, _ := ask(&fakeRunner{answers: map[string]string{"MachineGuid": "UUID-1 GUID-2\r\n"}})
+	if err != nil || one == "" || one == other || strings.Contains(one, "UUID-1") {
+		t.Fatalf("%q, %q, %v", one, other, err)
+	}
+	for _, run := range []*fakeRunner{{fail: "MachineGuid"}, {answers: map[string]string{"MachineGuid": " GUID-1"}}} {
+		if id, err := ask(run); err == nil || id != "" {
+			t.Fatalf("%q, %v", id, err)
+		}
 	}
 }

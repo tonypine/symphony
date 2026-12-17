@@ -242,6 +242,12 @@ func (r *Runner) carry(ctx context.Context, link *link, asked request) end {
 	var exit error
 	go func() {
 		exit = command.Wait()
+		if endedBySignal(exit) {
+			// Its parent (Bound) was killed, not the command, which the parent would say as a status: nothing
+			// else ends it now.
+			signalGroup(command, true)
+			_ = r.Scopes.end(context.WithoutCancel(ctx), asked.SessionID)
+		}
 		close(ended)
 		for _, pipe := range []*os.File{streams.stdout, streams.stderr} {
 			_ = pipe.SetReadDeadline(time.Now().Add(orDefault(r.DrainFor, 2*time.Second)))
@@ -262,6 +268,9 @@ func (r *Runner) carry(ctx context.Context, link *link, asked request) end {
 		case <-sent:
 			if limited != nil {
 				return *limited
+			}
+			if endedBySignal(exit) {
+				return end{exitStatus(exit), "The command was ended: the process that keeps its time limit was killed, as when the host runs out of memory."}
 			}
 			return end{status: exitStatus(exit)}
 		case <-overLimit:
@@ -324,7 +333,7 @@ func (r *Runner) carryInput(ctx context.Context, link *link, input *os.File, sto
 			return err
 		})
 		if err != nil {
-			stop(lost(err))
+			stopIfLost(ctx, err, stop)
 			return
 		}
 		if _, err := input.Write(piece.Data); err != nil {
@@ -345,7 +354,7 @@ func (r *Runner) watchForStop(ctx context.Context, link *link, stop func(end)) {
 			return err
 		})
 		if err != nil {
-			stop(lost(err))
+			stopIfLost(ctx, err, stop)
 			return
 		}
 		if asked {
@@ -363,12 +372,20 @@ func (r *Runner) sendOutput(ctx context.Context, link *link, output *outbox, sto
 		}
 		piece.Number = number
 		if err := link.try(ctx, func(ctx context.Context) error { return r.Symphony.SendHostCommandOutput(ctx, link.session, piece) }); err != nil {
-			stop(lost(err))
+			stopIfLost(ctx, err, stop)
 			output.discard()
 			// carry returns on the stop, never on this goroutine's end.
 			<-ctx.Done()
 			return
 		}
+	}
+}
+
+// stopIfLost ends the command whose request failed, unless the agent's own stop failed it: carry ends
+// that one, and says so.
+func stopIfLost(ctx context.Context, err error, stop func(end)) {
+	if ctx.Err() == nil {
+		stop(lost(err))
 	}
 }
 

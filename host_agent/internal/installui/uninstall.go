@@ -1,6 +1,8 @@
 package installui
 
 import (
+	"errors"
+	"fmt"
 	"path/filepath"
 
 	"github.com/tonypine/symphony/host_agent/internal/hyperv"
@@ -55,6 +57,25 @@ const (
 	AgentProgram = "symphony-agent.exe"
 	RunValue     = "Symphony agent"
 )
+
+// errVMFound: the person was shown no host VM, so nothing said what removing this one deletes.
+var errVMFound = errors.New("there is a host VM on this machine after all: press Erase to remove it too, or untick it")
+
+// refuseRemoval is why the uninstall does nothing: the person was shown no host VM, and there is one, or
+// Hyper-V does not say. It is asked by the elevated uninstall, which Hyper-V answers, before anything goes.
+func refuseRemoval(vm VMRemoval, there func() (bool, error)) error {
+	if vm != RemoveNoVM {
+		return nil
+	}
+	found, err := there()
+	if err != nil {
+		return fmt.Errorf("whether there is a host VM could not be read, so nothing was removed: %w", err)
+	}
+	if found {
+		return errVMFound
+	}
+	return nil
+}
 
 // Plan is what an uninstall does: it stops the agent (its service, its tray icon and any install
 // window opened from the Start menu), removes its files, its Start menu shortcut and its

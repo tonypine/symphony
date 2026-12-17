@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -45,6 +46,14 @@ type symphony struct {
 	vmEnrolments int
 	// vmPlatform is the platform the last host VM enrolment was asked for.
 	vmPlatform string
+	// vmMakings are what each enrolment was asked for ("create", "recreate vms_1"), and keepVM, when set,
+	// why Symphony has the VM kept.
+	vmMakings []string
+	keepVM    string
+	// beforeTheQuestion is a Symphony that answers any ask for the enrolment.
+	beforeTheQuestion bool
+	// installerSHA256 is the installer's digest Symphony answers a report with.
+	installerSHA256 string
 	// pairings are the pairing requests' bodies; vmSettings is what Symphony answers of the host
 	// VM's settings (at pairing, to a report, to a change) and changes the changes it was asked.
 	pairings   []map[string]any
@@ -111,7 +120,13 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var body map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		s.vmPlatform = body["platform"]
-		_, _ = w.Write([]byte(`{"host_id":"hst_vm","user_data":"#cloud-config\n"}`))
+		s.vmMakings = append(s.vmMakings, strings.TrimSpace(body["making"]+" "+body["step_id"]))
+		if s.keepVM != "" {
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "keep_host_vm", "message": s.keepVM}})
+			return
+		}
+		_, _ = fmt.Fprintf(w, `{"host_id":"hst_vm","user_data":"#cloud-config\n","allowed":%t}`, !s.beforeTheQuestion)
 	case "/agent/commands/41/ack", "/agent/commands/42/ack":
 		s.acks = append(s.acks, r.URL.Path)
 	case "/agent/report":
@@ -123,6 +138,8 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"host_vm":` + s.hostVM + `}`))
 		case s.vmSettings != "":
 			_, _ = w.Write([]byte(`{"vm_settings":` + s.vmSettings + `}`))
+		case s.installerSHA256 != "":
+			_, _ = w.Write([]byte(`{"installer_sha256":"` + s.installerSHA256 + `"}`))
 		case s.claudeCode != "":
 			_, _ = w.Write([]byte(`{"claude_code":` + s.claudeCode + `}`))
 		default:
@@ -150,14 +167,22 @@ func (s *symphony) settingsAnswer() string {
 }
 
 type docker struct {
-	ps   string
-	fail bool
+	ps string
+	// containers is what docker lists on the host outside Compose's own commands.
+	containers string
+	fail       bool
 	// hold, when set, keeps every command but ps waiting until it closes or its context ends, as
 	// an image pull that takes long.
 	hold chan struct{}
 }
 
 func (d *docker) run(ctx context.Context, _ string, args ...string) ([]byte, error) {
+	if args[0] == "ps" {
+		return []byte(d.containers), nil
+	}
+	if args[0] == "volume" {
+		return nil, nil
+	}
 	if args[3] == "ps" {
 		return []byte(d.ps), nil
 	}

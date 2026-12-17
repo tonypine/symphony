@@ -7,8 +7,10 @@
 package installer
 
 import (
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -109,6 +111,31 @@ func ReadCA(path string) ([]byte, error) {
 		return nil, ErrUnreadableCA
 	}
 	return ca, nil
+}
+
+// ProgramDigest is the SHA-256 (lowercase hex) of the program at path alone, without the address and the
+// certificate authority Symphony serves after it.
+func ProgramDigest(path string) (string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return "", err
+	}
+	end := info.Size()
+	for _, marker := range []string{AddressMarker, CAMarker} {
+		if length, err := readTrailer(file, end, marker); err == nil {
+			end -= int64(4+len(marker)) + length
+		}
+	}
+	hash := sha256.New()
+	if _, err := io.Copy(hash, io.NewSectionReader(file, 0, max(end, 0))); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 // ErrUnreadableCA is an installer whose CA block holds no certificate.

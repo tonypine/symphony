@@ -1,6 +1,8 @@
 package installui
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,5 +76,26 @@ func TestTheDefaultPathsAreTheScriptsOwn(t *testing.T) {
 	}
 	if !filepath.IsAbs(paths.Program) || !strings.HasSuffix(paths.Program, `\Symphony`) || !strings.HasSuffix(paths.Data, `\Symphony`) || !strings.HasSuffix(paths.Shortcut, `\Programs\Symphony agent.lnk`) {
 		t.Fatalf("%+v", paths)
+	}
+}
+
+// The elevated uninstall asks Hyper-V before anything goes: with a VM the person was not shown, every file of the
+// agent's and the window's reason are there after it.
+func TestTheElevatedUninstallStopsAtAVMThePersonWasNotShown(t *testing.T) {
+	defer func(previous func(context.Context, Paths) (bool, error)) { askHyperV = previous }(askHyperV)
+	asked := 0
+	askHyperV = func(context.Context, Paths) (bool, error) { asked++; return true, nil }
+	path := filepath.Join(t.TempDir(), "events")
+	events, err := OpenEventFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := UninstallAsAdministrator(context.Background(), "setup.exe", RemoveNoVM, events); !errors.Is(err, errVMFound) || asked != 1 {
+		t.Fatalf("err = %v, asked %d", err, asked)
+	}
+	events.Close()
+	data, _ := os.ReadFile(path)
+	if !strings.Contains(string(data), "after all") || strings.Contains(string(data), EventStep) {
+		t.Fatalf("events: %s", data)
 	}
 }

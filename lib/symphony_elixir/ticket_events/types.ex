@@ -375,7 +375,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @type error :: {:unknown_type, term()} | {:invalid_payload, [atom() | String.t()]} | {:not_allowed, String.t()}
 
   @verdict_kinds ~w(code_review qa ci_fix epic_review)
-  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label restart_host recreate_host change_host_vm_settings)
+  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label restart_host recreate_host attach_host_vm change_host_vm_settings)
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}
   # A QA step's result and the environment it was proved in (`fixture`: the committed state
@@ -1470,10 +1470,31 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [lost_run_ids: {:list, :string}] ++ @signal,
       idempotency: :writer
     },
+    "infrastructure.host_vm_erase_allowed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, lost_run_ids: {:list, :string}],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_attached" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, previous_machine_id: :string, name: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
     "infrastructure.host_vm_step_failed" => %{
       writers: [:machine],
       run_kinds: [],
       required: [host_id: :string, machine_id: :string, step: {:enum, ~w(restart recreate)}, error: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_kept" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, reason: :string],
       optional: @signal,
       idempotency: :writer
     },

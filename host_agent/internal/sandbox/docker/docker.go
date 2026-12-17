@@ -581,7 +581,7 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 	// Services that would not go do not keep the rest: what is left is removed, and the error said.
 	servicesErr := (appServices{ticket: ticket}).removeServices(ctx)
 	for _, args := range [][]string{
-		{"rm", "-f", containerName(ticket)},
+		{"rm", "-f", "-v", containerName(ticket)},
 		{"network", "rm", networkName(ticket)},
 		{"volume", "rm", volumeName(ticket)},
 	} {
