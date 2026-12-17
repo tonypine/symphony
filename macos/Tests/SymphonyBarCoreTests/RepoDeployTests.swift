@@ -129,4 +129,19 @@ final class RepoDeployTests: XCTestCase {
         model.disappeared()
         XCTAssertNil(model.noticed(step))
     }
+
+    func testALiveEnvironmentSaysWhatIsStillRefusedAfterItsDeploy() {
+        let environment = { (status: String, cause: String?) in
+            InfrastructureEnvironment(id: status, repositoryID: "shop", name: status, hostID: nil, currentRevisionID: nil, appliedRevisionID: nil, status: status, cause: cause)
+        }
+        let section = { (environments: [InfrastructureEnvironment]) in
+            RepoInfrastructure(
+                providers: InfrastructureProviders.decode(Data(#"{"providers": [], "domain_providers": []}"#.utf8))!, hosts: InfrastructureHosts.decode(Data(#"{"hosts": []}"#.utf8))!, environments: InfrastructureEnvironments(environments: environments), now: Date()
+            )
+        }
+        XCTAssertNil(section([environment("live", nil)]).failure("shop"))
+        let refused = section([environment("live", "The old address is not removed yet.")])
+        XCTAssertEqual(refused.failure("shop")?.cause, "The old address is not removed yet.")
+        XCTAssertEqual(section([environment("live", "x"), environment("failed", nil)]).failure("shop")?.cause, "The deploy failed.", "a failure first")
+    }
 }

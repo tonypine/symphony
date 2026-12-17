@@ -33,6 +33,9 @@ func galleryRepoInfrastructurePage(_ name: String) -> ReposPage {
 /// `repos-infrastructure` before its first deploy: production alone, saved.
 let savedInfrastructureFixture = "repos-infrastructure saved"
 
+/// `repos-infrastructure` live, with the app put up by hand that its host can't remove.
+let refusedInfrastructureFixture = "repos-infrastructure refused"
+
 /// The fixture `name`'s three infrastructure reads, at the fixtures' clock.
 @MainActor
 func galleryRepoInfrastructure(_ name: String) -> RepoInfrastructure {
@@ -43,6 +46,12 @@ func galleryRepoInfrastructure(_ name: String) -> RepoInfrastructure {
         production.revision?.number = 1
         production.health = [:]
         return RepoInfrastructure(providers: live.providers, hosts: live.hosts, environments: InfrastructureEnvironments(environments: [production]), now: repoInfrastructureNow)
+    }
+    if name == refusedInfrastructureFixture {
+        let live = galleryRepoInfrastructure("repos-infrastructure")
+        var environments = live.environments
+        environments.environments[0].cause = "shop-by-hand: docker stop: site did not end within 30 seconds."
+        return RepoInfrastructure(providers: live.providers, hosts: live.hosts, environments: environments, now: repoInfrastructureNow)
     }
     let api = here.appendingPathComponent("../Tests/Fixtures/director-app/\(name)/api/v1/infrastructure").standardizedFileURL
     let read = { (file: String) in try! Data(contentsOf: api.appendingPathComponent("\(file).json")) }
@@ -67,7 +76,7 @@ func repoInfrastructureScreen(
     _ fixture: String, repo: String, flow: InfrastructureFlow? = nil, window: CGFloat
 ) -> some View {
     ReposPageView(
-        page: galleryRepoInfrastructurePage(fixture == savedInfrastructureFixture ? "repos-infrastructure" : fixture), selection: repo, section: .infrastructure, actions: .none, scrolls: false,
+        page: galleryRepoInfrastructurePage([savedInfrastructureFixture, refusedInfrastructureFixture].contains(fixture) ? "repos-infrastructure" : fixture), selection: repo, section: .infrastructure, actions: .none, scrolls: false,
         infrastructure: RepoInfrastructureContent(repository: repo, section: galleryRepoInfrastructure(fixture), flow: flow)
     )
         .inPageContainer()
@@ -87,6 +96,7 @@ let repoInfrastructureStates: [(name: String, fixture: String, repo: String, flo
     ("repos-infrastructure-host-new", "repos-infrastructure", "docs-site", galleryInfrastructureFlow(.host, newHost: true)),
     ("repos-infrastructure-environment", "repos-infrastructure", "docs-site", galleryInfrastructureFlow(.environment)),
     ("repos-infrastructure-saved", savedInfrastructureFixture, "mayor-profile", nil),
+    ("repos-infrastructure-refused", refusedInfrastructureFixture, "mayor-profile", nil),
     ("repos-infrastructure-provisioning", "repos-infrastructure-provisioning", "mayor-profile", nil),
     ("repos-infrastructure-live", "repos-infrastructure", "mayor-profile", nil),
     ("repos-infrastructure-failed", "repos-infrastructure-failed", "mayor-profile", nil),

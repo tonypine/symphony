@@ -1727,7 +1727,6 @@ public enum DesignTokens {
         public static let fieldWidth: Double = 160
         public static let shortFieldWidth: Double = 80
         public static let domainWidth: Double = 280
-        public static let nameWidth: Double = 110
         public static let sheetWidth: Double = 460
         public static let sheetPadding = Space.s6
         /// The plan's sheet, wide enough for two digests and the arrow between them; its labels.

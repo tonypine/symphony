@@ -114,9 +114,9 @@ final class RepoInfrastructureViewTests: XCTestCase {
             id: "env_staging", name: "staging", status: .done, live: true, domain: "staging.mayor.com.br", host: "windows-vm",
             revision: nil, state: "Live · 4 h 12 min ago", deployTitle: "Deploy…"
         )
-        let oneLine = fittingSize(InfrastructureEnvironmentLine(row: row).frame(width: 1200))
+        let oneLine = fittingSize(InfrastructureEnvironmentLine(row: row, rows: [row]).frame(width: 1200))
         for width in stride(from: 520.0, through: 1200.0, by: 40.0) {
-            let size = fittingSize(InfrastructureEnvironmentLine(row: row).frame(width: width))
+            let size = fittingSize(InfrastructureEnvironmentLine(row: row, rows: [row]).frame(width: width))
             XCTAssertEqual(Double(size.height), Double(oneLine.height), accuracy: 0.5, "one line at \(width) pt")
             XCTAssertLessThanOrEqual(Double(size.width), width + 0.5, "no wider than \(width) pt")
         }

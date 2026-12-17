@@ -459,7 +459,7 @@ public struct RepoInfrastructure: Equatable {
     }
 
     public static let noEnvironmentTitle = "No environment"
-    public static let noEnvironmentLine = "Pick a host from your pool and describe the environment; Symphony creates it and deploys every merge to it."
+    public static let noEnvironmentLine = "Pick a host from your pool and describe the environment, then deploy to it."
     public static let addEnvironmentTitle = "Add an Environment"
     public static let addAnotherTitle = "Add an Environment…"
     public static let editTitle = "Edit Environment…"
@@ -784,6 +784,9 @@ public struct RepoInfrastructure: Equatable {
                 age: by.isEmpty ? nil : by.joined(separator: " · "), live: false
             )
         }
+        if let refused = environments.first(where: { $0.cause != nil }) {
+            return Situation(status: .you, word: "Live", cause: on(refused), age: nil, live: false)
+        }
         let deployed = environments.compactMap(\.updatedAt).max().map { "deployed \(InfrastructurePage.ago($0, now: now))" }
         return Situation(status: .done, word: "Live", cause: Self.and(environments.map(\.name)), age: deployed, live: true)
     }
@@ -793,7 +796,10 @@ public struct RepoInfrastructure: Equatable {
             let host = host(environment.hostID)
             // A revision is told while it waits for a deploy; before the first one the state says so.
             let waiting = environment.live != nil && !environment.applied && environment.status != "applying" ? environment.revision.map { "r\($0.number) · not applied yet" } : nil
-            let age = environment.updatedAt.map { InfrastructurePage.ago($0, now: now) }
+            // Past an hour its minutes only take the domain's room.
+            let age = environment.updatedAt.map {
+                InfrastructurePage.ago($0, now: now).replacingOccurrences(of: #"( h) \d+ min"#, with: "$1", options: .regularExpression)
+            }
             let (status, live, state): (DesignTokens.Status, Bool, String) = switch environment.status {
             case "live": (.done, true, ["Live", age].compactMap { $0 }.joined(separator: " · "))
             case "failed": (.problem, false, ["Failed", age].compactMap { $0 }.joined(separator: " · "))
@@ -813,10 +819,11 @@ public struct RepoInfrastructure: Equatable {
         environments(of: repository).first { $0.status == "applying" && !$0.steps.isEmpty }
     }
 
-    /// The failed environment and its cause.
+    /// The failed environment and its cause, else a live one with what is still refused after its deploy.
     public func failure(_ repository: String) -> (environment: InfrastructureEnvironment, cause: String)? {
-        guard let failed = environments(of: repository).first(where: { $0.status == "failed" }) else { return nil }
-        return (failed, failed.cause ?? "The deploy failed.")
+        let environments = environments(of: repository)
+        if let failed = environments.first(where: { $0.status == "failed" }) { return (failed, failed.cause ?? "The deploy failed.") }
+        return environments.lazy.filter { $0.status == "live" }.compactMap { live in live.cause.map { (live, $0) } }.first
     }
 
     /// The environment "Where … runs" is about: production, else the first that is live, failed or has a live version.

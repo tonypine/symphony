@@ -668,12 +668,10 @@ struct InfrastructureEnvironmentsView: View {
                 }
                 .qaName(QAElementNames.infrastructureSteps)
             }
-            VStack(alignment: .leading, spacing: ZoneTitle.gap) {
-                ZoneTitle(RepoInfrastructure.environmentsTitle)
-                SettingsGroup {
-                    ForEach(section.rows(repository)) { row in
-                        InfrastructureEnvironmentLine(row: row, deploy: { actions.openDeploy(row.id) })
-                    }
+            let rows = section.rows(repository)
+            SettingsGroup(RepoInfrastructure.environmentsTitle) {
+                ForEach(rows) { row in
+                    InfrastructureEnvironmentLine(row: row, rows: rows, deploy: { actions.openDeploy(row.id) })
                 }
             }
             if let featured {
@@ -950,46 +948,50 @@ struct InfrastructureFailureView: View {
 }
 
 /// An environment on one line: its dot and name, its domain, its host, its revision, its state, and Deploy…, or Try
-/// Again… on a failed one; neither while a deploy runs.
+/// Again… on a failed one; neither while a deploy runs. The names, domains and hosts of `rows`, the lines it is among,
+/// start at one edge each; a domain alone is cut short, in its middle, when the line is too narrow.
 struct InfrastructureEnvironmentLine: View {
     let row: RepoInfrastructure.EnvironmentRow
+    let rows: [RepoInfrastructure.EnvironmentRow]
     var deploy: () -> Void = {}
 
     var body: some View {
         SettingsLine {
-            ViewThatFits(in: .horizontal) {
-                cells(gap: DesignTokens.Space.s4, nameWidth: DesignTokens.RepoInfrastructure.nameWidth)
-                cells(gap: DesignTokens.Space.s3, nameWidth: nil)
-            }
+            cells
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(row.name)
         .qaName(QAElementNames.infrastructureEnvironment(row.name))
     }
 
-    /// The cells at their own width; the domain alone is cut short, in its middle, when even the tighter line is too
-    /// narrow.
-    private func cells(gap: CGFloat, nameWidth: CGFloat?) -> some View {
-        HStack(spacing: gap) {
+    /// `content` as wide as the widest of `texts`, which it is one of.
+    private func column(_ texts: [String], _ style: DesignTokens.TypeStyle, @ViewBuilder content: () -> some View) -> some View {
+        ZStack(alignment: .leading) {
+            ForEach(Array(Set(texts)).sorted(), id: \.self) { Text($0).textStyle(style).hidden().accessibilityHidden(true) }
+            content()
+        }
+    }
+
+    private var cells: some View {
+        HStack(spacing: DesignTokens.Space.s3) {
             HStack(spacing: DesignTokens.Space.s2) {
                 StatusDot(row.status, live: row.live)
-                Text(row.name)
-                    .textStyle(.rowTitle)
-                    .foregroundStyle(DesignTokens.TextColor.primary.color)
-                    .fixedSize()
-            }
-            .frame(minWidth: nameWidth, alignment: .leading)
-            if let domain = row.domain {
-                Text(domain)
-                    .textStyle(.mono)
-                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                    .truncationMode(.middle)
-            }
-            Text(row.host)
-                .textStyle(.body)
-                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                column(rows.map(\.name), .rowTitle) {
+                    Text(row.name).textStyle(.rowTitle).foregroundStyle(DesignTokens.TextColor.primary.color)
+                }
                 .fixedSize()
-                .layoutPriority(1)
+            }
+            if rows.contains(where: { $0.domain != nil }) {
+                column(rows.compactMap(\.domain), .mono) {
+                    Text(row.domain ?? "").textStyle(.mono).foregroundStyle(DesignTokens.TextColor.secondary.color)
+                }
+                .truncationMode(.middle)
+            }
+            column(rows.map(\.host), .body) {
+                Text(row.host).textStyle(.body).foregroundStyle(DesignTokens.TextColor.primary.color)
+            }
+            .fixedSize()
+            .layoutPriority(1)
             if let revision = row.revision {
                 Text(revision)
                     .textStyle(.body)
