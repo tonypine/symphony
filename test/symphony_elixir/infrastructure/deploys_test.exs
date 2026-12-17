@@ -1171,6 +1171,8 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert %{stage: "undo_migrations"} = DeployWorld.deploy(back.id)
     assert DeployWorld.advance(back) == :wait
     refute Deploys.undo_late?(DeployWorld.deploy(back.id))
+    # The version before late to stop is no late undo: the undo was not sent yet.
+    refute Deploys.undo_late?(%{DeployWorld.deploy(back.id) | stage: "stop", trouble: "pc has not stopped the version before yet."})
     assert Deploys.end_undo(world.environment_id, "tony") == {:error, {:no_undo_to_end, "There is no undo to end."}}
 
     # The host's own limit is 30 minutes: past 35 it is said, and it still waits.

@@ -915,7 +915,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   @doc """
   Ends, as not undone, the undo of migrations of the environment's live version that its host did not carry out in time
-  (`undo_late`), so that deploys and a removal go on. The host is told no more to run it.
+  (`undo_late`: the version before stopped, the undo was sent and is late), so that deploys and a removal go on. The host is told no more to run it.
   """
   @spec end_undo(String.t(), String.t() | nil) :: {:ok, deploy()} | refusal()
   def end_undo(environment_id, by) when is_binary(environment_id) do
@@ -945,7 +945,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   @doc "Whether the deploy's undo of migrations is late: its host has not carried it out, and a person may end it."
   @spec undo_late?(deploy()) :: boolean()
-  def undo_late?(deploy), do: undoing_migrations?(deploy) and is_binary(deploy.trouble)
+  def undo_late?(deploy), do: deploy.state == "live" and deploy.stage == "undo_migrations" and deploy.plan["undo"] != nil and is_binary(deploy.trouble)
 
   defp late_stop(%{host: host} = at), do: late(at, "#{host.name} has not stopped the version before yet.")
 
