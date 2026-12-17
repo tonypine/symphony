@@ -133,7 +133,9 @@ defmodule SymphonyElixir.GitHub.CiRunsTest do
     test "holds what fits one answer, and the end of a file too long for it" do
       wide = Enum.map_join(1..200, "\n", fn _line -> String.duplicate("a", 500) end) <> "\nthe end"
       answers = %{"actions/artifacts/7" => artifact(), "actions/artifacts/7/zip" => {zip([{"a.log", wide}, {"b.log", "b"}]), 0}}
-      assert {:ok, %{files: [%{name: "a.log", truncated: true, text: text}], omitted_files: [%{name: "b.log", bytes: 1}]}} = read(%{"artifact_id" => 7}, answers)
+      assert {:ok, %{files: [file], omitted_files: omitted}} = read(%{"artifact_id" => 7}, answers)
+      assert %{name: "a.log", truncated: true, text: text} = file
+      assert omitted == [%{name: "b.log", bytes: 1}]
       assert String.length(text) == 60_000
       assert String.ends_with?(text, "the end")
     end
