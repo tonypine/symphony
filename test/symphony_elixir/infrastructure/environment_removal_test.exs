@@ -192,6 +192,13 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemovalTest do
     refute Infrastructure.application_secret?("shop/production/POSTGRES_PASSWORD")
   end
 
+  test "an environment that is gone by the time its deploy is recorded refuses it", world do
+    gone = fn -> {:ok, :deleted, []} = Store.write(fn -> with(:ok <- Store.delete(Environment, world.environment_id), do: {:ok, :deleted, []}) end) end
+    DeployWorld.change(world, &Map.put(&1, :before, {"/zones", gone}))
+    assert Deploys.start(world.environment_id, %{commit: nil, by: "tony"}) == {:error, {:not_found, world.environment_id}}
+    assert Store.read(fn -> Store.where(Deploy, :environment_id, world.environment_id) end) == []
+  end
+
   test "its secrets go, and no other environment's", world do
     SavedEnvironments.save!("shop", "other", %{host_id: world.host.id})
     :ok = Infrastructure.generate_passwords(["shop/production/POSTGRES_PASSWORD", "shop/other/POSTGRES_PASSWORD"])

@@ -196,7 +196,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   needs, and those the `live` version's data has already, which nothing takes away.
   """
   @spec data_services(RepoManifest.Deploy.t(), [String.t()], map() | nil) :: [String.t()]
-  def data_services(deploy, app, live \\ nil) do
+  def data_services(deploy, app, live) do
     needed = for name <- app ++ List.wrap(deploy.migrate && deploy.migrate.service), need <- deploy.services[name].needs, do: need
     there = if live, do: live.plan["data_services"] || [], else: []
     Enum.filter(@data_services, &(&1 in needed or &1 in there))
