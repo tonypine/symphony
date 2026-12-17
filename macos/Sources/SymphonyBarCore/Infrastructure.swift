@@ -710,8 +710,13 @@ public struct InfrastructureAPI {
     /// Sends `control` and gives the HTTP status beside the answer (nil when nothing answered): a 404 is also how a
     /// Symphony older than the route answers.
     public func sendAnswering(_ control: InfrastructureControl) async -> (answer: InfrastructureAnswer, status: Int?) {
-        guard let endpoint = endpoint() else { return (.failed("\(control.failurePrefix): Symphony isn't answering"), nil) }
-        guard let token = endpoint.token else { return (.failed("\(control.failurePrefix): no control token"), nil) }
+        let (answer, status, _) = await exchange(control)
+        return (answer, status)
+    }
+
+    private func exchange(_ control: InfrastructureControl) async -> (answer: InfrastructureAnswer, status: Int?, body: Data?) {
+        guard let endpoint = endpoint() else { return (.failed("\(control.failurePrefix): Symphony isn't answering"), nil, nil) }
+        guard let token = endpoint.token else { return (.failed("\(control.failurePrefix): no control token"), nil, nil) }
         var request = URLRequest(
             url: endpoint.base.appendingPathComponent(control.path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: control.timeout
         )
@@ -721,12 +726,23 @@ public struct InfrastructureAPI {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if control.method != "GET" { request.httpBody = try? JSONSerialization.data(withJSONObject: control.body, options: [.sortedKeys]) }
         guard let (data, response) = try? await transport(request) else {
-            return (.failed("\(control.failurePrefix): nothing answered at \(endpoint.base.absoluteString)"), nil)
+            return (.failed("\(control.failurePrefix): nothing answered at \(endpoint.base.absoluteString)"), nil, nil)
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status == 200 { return (.done(data), status) }
-        if let message = Self.errorMessage(data) { return (.refused(message), status) }
-        return (.failed("\(control.failurePrefix): HTTP \(status)"), status)
+        if status == 200 { return (.done(data), status, data) }
+        if let message = Self.errorMessage(data) { return (.refused(message), status, data) }
+        return (.failed("\(control.failurePrefix): HTTP \(status)"), status, data)
+    }
+
+    /// Sends a deploy's plan or start: its answer, or what stands in its way, each with where it is put right.
+    public func sendDeploy(_ control: InfrastructureControl) async -> Result<Data, InfrastructureDeployRefusal> {
+        let (answer, _, body) = await exchange(control)
+        switch answer {
+        case let .done(data): return .success(data)
+        case let .refused(message), let .failed(message):
+            let problems = body.flatMap(InfrastructureDeployRefusal.problems) ?? []
+            return .failure(InfrastructureDeployRefusal(problems: problems.isEmpty ? [InfrastructureProblem(message)] : problems))
+        }
     }
 
     static func errorMessage(_ data: Data) -> String? {

@@ -502,14 +502,16 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
 
     kept = %{"project" => @data, "state" => "kept"}
     for _pass <- 1..2, do: DeployWorld.report!(world.host, %{"adopted" => [%{"project" => @app, "state" => "failed", "error" => "site: no such signal."}, kept]})
-    assert %{status: "live", cause: "shop-by-hand: site: no such signal."} = DeployWorld.environment(world)
-    assert %{state: "replaced", trouble: "shop-by-hand: site: no such signal."} = DeployWorld.deploy(adopted.id)
-    assert [%{payload: %{cause: "shop-by-hand: site: no such signal.", deploy_state: "replaced"}}] = Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.deploy_trouble"))
+    assert %{status: "live", cause: "The old copy of the site could not be removed: site: no such signal. Symphony tries again by itself."} = DeployWorld.environment(world)
+    assert %{state: "replaced", trouble: "The old copy of the site could not be removed: site: no such signal. Symphony tries again by itself."} = DeployWorld.deploy(adopted.id)
+
+    assert [%{payload: %{cause: "The old copy of the site could not be removed: site: no such signal. Symphony tries again by itself.", deploy_state: "replaced"}}] =
+             Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.deploy_trouble"))
 
     DeployWorld.report!(world.host, %{"adopted" => [%{"project" => @app, "state" => "removed"}, kept]})
     assert %{status: "live", cause: nil} = DeployWorld.environment(world)
     DeployWorld.report!(world.host, %{"adopted" => [%{"project" => @data, "state" => "failed"}]})
-    assert DeployWorld.environment(world).cause == "shop-production: the host gave no reason."
+    assert DeployWorld.environment(world).cause == "The data that was taken over could not be started: the host gave no reason. Symphony tries again by itself."
     DeployWorld.report!(world.host, %{"adopted" => [kept]})
     assert DeployWorld.environment(world).cause == nil
   end
@@ -523,7 +525,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     DeployWorld.save!(world, %{services: %{"site" => %{}, "api" => %{}, "postgres" => %{}, "redis" => %{}}})
 
     assert Deploys.plan(world.environment_id) ==
-             {:error, {:cannot_deploy, ["redis is on, and shop-production, the data that was taken over, has none: turn it off."]}}
+             {:error, {:cannot_deploy, [%{message: "redis is on, and shop-production, the data that was taken over, has none: turn it off.", fix: "environment"}]}}
   end
 
   defp set_host!(world, changes) do

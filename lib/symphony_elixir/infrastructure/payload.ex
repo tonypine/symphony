@@ -95,7 +95,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   @doc "A plan, as a person reads it before they deploy."
   @spec deploy_plan(map()) :: json()
   def deploy_plan(plan) do
-    plan |> Map.take(~w(commit title host_id services data_services images migration changes)) |> Map.put("address", get_in(plan, ["address", "hostname"]))
+    plan |> Map.take(~w(commit title from commits migrations memory_mb host_id services data_services images migration changes)) |> Map.put("address", get_in(plan, ["address", "hostname"]))
   end
 
   @doc "An environment revision."

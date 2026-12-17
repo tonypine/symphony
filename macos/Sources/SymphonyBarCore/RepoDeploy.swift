@@ -18,6 +18,49 @@ public struct InfrastructureChange: Equatable {
     }
 }
 
+/// What stands in the way of a deploy: the sentence that says what to do, and where in Symphony it is done.
+public struct InfrastructureProblem: Equatable {
+    public enum Fix: String, Equatable {
+        case environment, settings
+
+        public var title: String {
+            switch self {
+            case .environment: "Edit…"
+            case .settings: "Open Settings…"
+            }
+        }
+    }
+
+    public var message: String
+    public var fix: Fix?
+
+    public init(_ message: String, fix: Fix? = nil) {
+        self.message = message
+        self.fix = fix
+    }
+}
+
+public struct InfrastructureDeployRefusal: Error, Equatable {
+    public var problems: [InfrastructureProblem]
+
+    static func problems(_ data: Data) -> [InfrastructureProblem]? {
+        struct Payload: Decodable {
+            struct Failure: Decodable {
+                struct Problem: Decodable {
+                    let message: String
+                    let fix: String?
+                }
+
+                let problems: [Problem]?
+            }
+
+            let error: Failure
+        }
+        return (try? JSONDecoder().decode(Payload.self, from: data))?.error.problems?
+            .map { InfrastructureProblem($0.message, fix: $0.fix.flatMap(InfrastructureProblem.Fix.init)) }
+    }
+}
+
 /// A deploy of an environment: the commit it is of, and what its host said of a step that failed.
 public struct InfrastructureDeploy: Equatable {
     public var id: String
@@ -35,6 +78,9 @@ public struct InfrastructureDeploy: Equatable {
         self.output = output
         self.finishedAt = finishedAt
     }
+
+    /// "Show the mayor's agenda · f39d56d"; nil for what a person put up by hand.
+    public var version: String? { commit.isEmpty ? nil : InfrastructureDeployPlan.version(commit, title) }
 
     struct Payload: Decodable {
         let id: String
@@ -61,17 +107,45 @@ public struct InfrastructureDeployPlan: Equatable {
         public var id: String { label }
         public let label: String
         public let value: String
-        public let mono: Bool
+    }
+
+    /// The version that is live: no commit for one a person put up by hand.
+    public struct Live: Equatable {
+        public var commit: String?
+        public var title: String?
+        public var memoryMB: Int?
+
+        public init(commit: String?, title: String?, memoryMB: Int?) {
+            self.commit = commit
+            self.title = title
+            self.memoryMB = memoryMB
+        }
     }
 
     public var commit: String
     public var title: String?
     public var changes: [InfrastructureChange]
+    /// Nil before the first deploy.
+    public var from: Live?
+    /// The titles of the newest commits between the two versions, and how many there are.
+    public var commits: [String]
+    public var commitCount: Int
+    /// The new migrations' files; nil where the repository does not say where they are.
+    public var migrations: [String]?
+    public var memoryMB: Int?
 
-    public init(commit: String, title: String?, changes: [InfrastructureChange]) {
+    public init(
+        commit: String, title: String?, changes: [InfrastructureChange], from: Live? = nil, commits: [String] = [], commitCount: Int? = nil,
+        migrations: [String]? = nil, memoryMB: Int? = nil
+    ) {
         self.commit = commit
         self.title = title
         self.changes = changes
+        self.from = from
+        self.commits = commits
+        self.commitCount = commitCount ?? commits.count
+        self.migrations = migrations
+        self.memoryMB = memoryMB
     }
 
     static func decode(_ data: Data) -> InfrastructureDeployPlan? {
@@ -82,10 +156,25 @@ public struct InfrastructureDeployPlan: Equatable {
                 let to: String?
             }
 
+            struct Live: Decodable {
+                let commit: String?
+                let title: String?
+                let memoryMb: Int?
+            }
+
+            struct Commits: Decodable {
+                let titles: [String]
+                let count: Int
+            }
+
             struct Plan: Decodable {
                 let commit: String
                 let title: String?
                 let changes: [Change]?
+                let from: Live?
+                let commits: Commits?
+                let migrations: [String]?
+                let memoryMb: Int?
             }
 
             let plan: Plan
@@ -93,29 +182,62 @@ public struct InfrastructureDeployPlan: Equatable {
         guard let plan = try? InboxPayload.decoder.decode(Payload.self, from: data).plan else { return nil }
         return InfrastructureDeployPlan(
             commit: plan.commit, title: plan.title,
-            changes: (plan.changes ?? []).map { InfrastructureChange(what: $0.what, from: $0.from, to: $0.to) }
+            changes: (plan.changes ?? []).map { InfrastructureChange(what: $0.what, from: $0.from, to: $0.to) },
+            from: plan.from.map { Live(commit: $0.commit, title: $0.title, memoryMB: $0.memoryMb) },
+            commits: plan.commits?.titles ?? [], commitCount: plan.commits?.count, migrations: plan.migrations, memoryMB: plan.memoryMb
         )
     }
 
-    /// The version first, then each thing that changes.
+    /// The version that is live and the new one, then what changes with it.
     public var lines: [Line] {
-        [Line(label: "Version", value: Self.version(commit, title), mono: false)] + changes.map { change in
-            let value = switch (change.from, change.to) {
-            case let (from?, to?): "\(from) → \(to)"
-            case (nil, "started"?): "new"
-            case let (nil, to?): to
-            case (_, nil): "removed"
-            }
-            return Line(label: Self.label(change.what), value: value, mono: value != "new" && value != "removed")
+        let new = Self.version(commit, title)
+        var lines: [Line] = []
+        if let from, from.commit != commit {
+            lines.append(Line(label: "Live now", value: from.commit.map { Self.version($0, from.title) } ?? "put up by hand"))
+            lines.append(Line(label: "New version", value: new))
+        } else {
+            lines.append(Line(label: "Version", value: new))
         }
+        let services = changes.filter { !["migration", "address"].contains($0.what) }
+        let changed = services.filter { $0.to != nil }.map { Self.name($0.what) }
+        if !changed.isEmpty { lines.append(Line(label: "Services", value: RepoInfrastructure.and(changed))) }
+        let removed = services.filter { $0.to == nil }.map { Self.name($0.what) }
+        if !removed.isEmpty { lines.append(Line(label: "Removed", value: RepoInfrastructure.and(removed))) }
+        if let migrations { lines.append(Line(label: "Migrations", value: Self.migrations(migrations))) }
+        if let memoryMB, memoryMB != from?.memoryMB {
+            lines.append(Line(label: "Memory", value: [from?.memoryMB, memoryMB].compactMap { $0.map(Self.memory) }.joined(separator: " → ")))
+        }
+        if let address = changes.first(where: { $0.what == "address" }) {
+            lines.append(Line(label: "Address", value: [address.from, address.to ?? "none"].compactMap { $0 }.joined(separator: " → ")))
+        }
+        return lines
     }
+
+    /// The commits between the two versions, a line each, then how many more there are.
+    public var commitLines: [String] {
+        commitCount > commits.count ? commits + ["and \(commitCount - commits.count) more"] : commits
+    }
+
+    public static let commitsTitle = "Commits in between"
 
     /// "Show the mayor's agenda · f39d56d".
     static func version(_ commit: String, _ title: String?) -> String {
         [title, String(commit.prefix(7))].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
-    private static func label(_ what: String) -> String {
+    private static func migrations(_ names: [String]) -> String {
+        switch names.count {
+        case 0: "none new"
+        case 1, 2: RepoInfrastructure.and(names)
+        default: "\(names[0]) and \(names.count - 1) more"
+        }
+    }
+
+    private static func memory(_ megabytes: Int) -> String {
+        megabytes < 1024 ? "\(megabytes) MB" : "\((Double(megabytes) / 1024).formatted(.number.precision(.fractionLength(0 ... 1)).locale(Locale(identifier: "en_US")))) GB"
+    }
+
+    private static func name(_ what: String) -> String {
         InfrastructureCatalogue(rawValue: what)?.title ?? what.prefix(1).uppercased() + what.dropFirst()
     }
 }
@@ -128,8 +250,8 @@ public struct InfrastructureDeploySheet: Equatable, Identifiable {
         case ready(InfrastructureDeployPlan)
         /// Deploy was pressed: Symphony has not answered yet.
         case starting(InfrastructureDeployPlan)
-        /// Why it can't be deployed, a sentence each.
-        case refused([String])
+        /// Why it can't be deployed.
+        case refused([InfrastructureProblem])
     }
 
     public var id: String { environmentID }
@@ -147,16 +269,13 @@ public struct InfrastructureDeploySheet: Equatable, Identifiable {
     public static let confirmTitle = "Deploy"
     public static let cancelTitle = "Cancel"
     public static let closeTitle = "Close"
+    public static let checkAgainTitle = "Check Again"
 
     public var plan: InfrastructureDeployPlan? {
         switch phase {
         case let .ready(plan), let .starting(plan): plan
         case .reading, .refused: nil
         }
-    }
-
-    static func sentences(_ message: String) -> [String] {
-        message.split(separator: "\n").map { String($0).trimmingWhitespace() }.filter { !$0.isEmpty }
     }
 }
 

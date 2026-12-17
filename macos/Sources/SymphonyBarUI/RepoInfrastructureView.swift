@@ -128,8 +128,21 @@ public struct RepoInfrastructureView: View {
                 .pointerButtons()
         }
         .sheet(item: Binding(get: { content.deploySheet }, set: { if $0 == nil { actions.dismissDeploy() } })) { sheet in
-            InfrastructureDeploySheetView(sheet: sheet, confirm: actions.confirmDeploy, cancel: actions.dismissDeploy)
+            InfrastructureDeploySheetView(
+                sheet: sheet, confirm: actions.confirmDeploy, cancel: actions.dismissDeploy, fix: { fix($0, of: sheet.environmentID) },
+                checkAgain: { actions.openDeploy(sheet.environmentID) }
+            )
                 .pointerButtons()
+        }
+    }
+
+    /// Leaves the sheet for where a problem of the deploy is put right.
+    private func fix(_ fix: InfrastructureProblem.Fix, of environmentID: String) {
+        actions.dismissDeploy()
+        switch fix {
+        case .settings: actions.openSettings()
+        case .environment:
+            if let environment = content.section?.environments.environments.first(where: { $0.id == environmentID }) { actions.edit(environment) }
         }
     }
 
@@ -657,21 +670,13 @@ struct InfrastructureEnvironmentsView: View {
                 situation: section.situation(repository), editable: featured ?? section.environments(of: repository).first,
                 actions: actions
             )
-            if let (environment, cause) = section.failure(repository) {
-                InfrastructureFailureView(environment: environment, cause: cause)
-            }
-            if let applying = section.applying(repository) {
-                SettingsGroup {
-                    ForEach(Array(applying.steps.enumerated()), id: \.offset) { _, step in
-                        InfrastructureApplyStep(step: step)
-                    }
-                }
-                .qaName(QAElementNames.infrastructureSteps)
-            }
             let rows = section.rows(repository)
             SettingsGroup(RepoInfrastructure.environmentsTitle) {
                 ForEach(rows) { row in
-                    InfrastructureEnvironmentLine(row: row, rows: rows, deploy: { actions.openDeploy(row.id) })
+                    VStack(alignment: .leading, spacing: 0) {
+                        InfrastructureEnvironmentLine(row: row, rows: rows, deploy: { actions.openDeploy(row.id) })
+                        ForEach(Array(row.notes.enumerated()), id: \.offset) { _, note in InfrastructureNoteView(note: note) }
+                    }
                 }
             }
             if let featured {
@@ -682,14 +687,14 @@ struct InfrastructureEnvironmentsView: View {
                                 if let status = row.status { StatusDot(status) }
                                 if let url = row.url {
                                     Button { actions.openURL(url) } label: {
-                                        Text(row.value).textStyle(.mono).lineLimit(1).truncationMode(.middle)
+                                        Text(row.value).font(DesignTokens.TypeStyle.mono.font).lineLimit(1).truncationMode(.middle)
                                     }
                                     .buttonStyle(.plain)
                                     .foregroundStyle(DesignTokens.ColorToken.accent.color)
                                     .qaPart("open-address")
                                 } else {
                                     Text(row.value)
-                                        .textStyle(row.mono ? .mono : .body)
+                                        .font((row.mono ? DesignTokens.TypeStyle.mono : .body).font)
                                         .foregroundStyle(DesignTokens.TextColor.secondary.color)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
@@ -711,8 +716,8 @@ struct InfrastructureEnvironmentsView: View {
     }
 }
 
-/// The head: where the environments stand, then Edit Environment… and Add an Environment…. Where the line is too
-/// narrow for both, the buttons go under the situation, so the situation keeps its whole line.
+/// The head: where the environments stand, then Edit… and Add an Environment…. One layout whatever the situation
+/// says: beside the buttons, cut short where it is long, or above them where the page is too narrow for both.
 struct InfrastructureHeadLine: View {
     let situation: RepoInfrastructure.Situation?
     let editable: InfrastructureEnvironment?
@@ -721,8 +726,7 @@ struct InfrastructureHeadLine: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .center, spacing: DesignTokens.Space.s3) {
-                line.fixedSize()
-                Spacer(minLength: DesignTokens.Space.s2)
+                line.frame(idealWidth: DesignTokens.RepoInfrastructure.situationWidth, maxWidth: .infinity, alignment: .leading)
                 buttons
             }
             VStack(alignment: .leading, spacing: DesignTokens.Space.s3) {
@@ -735,10 +739,12 @@ struct InfrastructureHeadLine: View {
         }
     }
 
-    @ViewBuilder private var line: some View {
-        if let situation {
-            InfrastructureSituationLine(situation: situation)
-                .qaPart("situation")
+    private var line: some View {
+        ZStack {
+            if let situation {
+                InfrastructureSituationLine(situation: situation)
+                    .qaPart("situation")
+            }
         }
     }
 
@@ -747,6 +753,8 @@ struct InfrastructureHeadLine: View {
             Button(RepoInfrastructure.editTitle) { actions.edit(editable) }
                 .directorButton(.secondary, size: DesignTokens.ReposPage.rowControl)
                 .fixedSize()
+                .help("Edit \(editable.name)")
+                .accessibilityLabel("Edit \(editable.name)")
                 .qaPart("edit-environment")
         }
         Button(RepoInfrastructure.addAnotherTitle, action: actions.add)
@@ -850,91 +858,86 @@ struct InfrastructureServiceChip: View {
     }
 }
 
-/// A step of an apply: done with its time, the one now, or one to come.
-struct InfrastructureApplyStep: View {
-    let step: InfrastructureEnvironment.Step
-
-    var body: some View {
-        SettingsLine {
-            HStack(spacing: DesignTokens.Space.s3) {
-                Group {
-                    switch step.state {
-                    case .done:
-                        Image(systemName: DesignTokens.Status.done.symbol)
-                            .foregroundStyle(DesignTokens.Status.done.tint)
-                            .accessibilityHidden(true)
-                    case .current:
-                        StatusDot(.working, live: true)
-                    case .failed:
-                        Image(systemName: DesignTokens.Status.problem.symbol)
-                            .foregroundStyle(DesignTokens.Status.problem.tint)
-                            .accessibilityHidden(true)
-                    case .pending:
-                        StatusDot(.idle)
-                    }
-                }
-                .frame(width: DesignTokens.RepoInfrastructure.stepMark)
-                Text(step.title)
-                    .textStyle(.body)
-                    .foregroundStyle(step.state == .pending ? DesignTokens.TextColor.secondary.color : DesignTokens.TextColor.primary.color)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: DesignTokens.Space.s2)
-                Text(step.state == .current ? "now" : step.seconds.map { "\($0) s" } ?? "")
-                    .textStyle(.secondary)
-                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                    .monospacedDigit()
-                    .fixedSize()
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(step.state.rawValue)
-    }
-}
-
-/// What a failed deploy left: the steps up to the one that failed, why, and what that step said.
-struct InfrastructureFailureView: View {
-    let environment: InfrastructureEnvironment
-    let cause: String
+/// What is said under an environment's line: a deploy's steps while it runs, what a failed one left, or what is not
+/// done yet.
+struct InfrastructureNoteView: View {
+    let note: RepoInfrastructure.EnvironmentNote
 
     @Environment(\.offscreenSnapshot) private var offscreenSnapshot
 
     var body: some View {
-        let steps = environment.steps.filter { $0.state != .pending }
-        SettingsGroup {
-            ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
-                InfrastructureApplyStep(step: step)
-            }
-            SettingsLine {
-                VStack(alignment: .leading, spacing: DesignTokens.Space.s3) {
-                    HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
-                        if steps.isEmpty {
-                            Image(systemName: DesignTokens.Status.problem.symbol)
-                                .foregroundStyle(DesignTokens.Status.problem.tint)
-                                .accessibilityHidden(true)
-                        }
-                        Text(cause)
-                            .textStyle(.body)
-                            .foregroundStyle(DesignTokens.TextColor.primary.color)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                    }
-                    if environment.deploy?.state == "failed", let said = environment.deploy?.output {
-                        output(said)
-                    }
+        let tokens = DesignTokens.RepoInfrastructure.self
+        VStack(alignment: .leading, spacing: DesignTokens.Space.s2) {
+            switch note {
+            case let .deploying(title, steps):
+                head(title) { StatusDot(.working, live: true) }
+                list(steps)
+            case let .failed(title, age, steps, cause, output):
+                head(title, age: age) { mark(.problem) }
+                list(steps)
+                words(cause)
+                if let output { said(output) }
+            case let .attention(sentence):
+                HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
+                    mark(.you).frame(width: tokens.stepMark)
+                    words(sentence).padding(.leading, 0)
                 }
             }
         }
-        .qaName(QAElementNames.infrastructureFailure)
+        .padding(.leading, DesignTokens.SettingsRow.horizontalPadding + tokens.noteInset)
+        .padding(.trailing, DesignTokens.SettingsRow.horizontalPadding)
+        .padding(.bottom, DesignTokens.SettingsRow.verticalPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .qaName(qaName)
     }
 
-    /// Its end first: what failed is said last. A long one scrolls.
-    @ViewBuilder private func output(_ said: String) -> some View {
+    private var qaName: String {
+        switch note {
+        case .deploying: QAElementNames.infrastructureSteps
+        case .failed, .attention: QAElementNames.infrastructureFailure
+        }
+    }
+
+    private func head(_ title: String, age: String? = nil, @ViewBuilder mark: () -> some View) -> some View {
+        HStack(spacing: DesignTokens.Space.s2) {
+            mark().frame(width: DesignTokens.RepoInfrastructure.stepMark)
+            Text(title)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .truncationMode(.middle)
+            Spacer(minLength: DesignTokens.Space.s2)
+            if let age { Text(age).foregroundStyle(DesignTokens.TextColor.secondary.color).fixedSize() }
+        }
+        .font(DesignTokens.TypeStyle.body.font)
+        .lineLimit(1)
+    }
+
+    private func list(_ steps: [InfrastructureEnvironment.Step]) -> some View {
+        ForEach(Array(steps.enumerated()), id: \.offset) { _, step in InfrastructureApplyStep(step: step) }
+    }
+
+    /// The triangle, in red for what failed and amber for what is not done yet.
+    private func mark(_ status: DesignTokens.Status) -> some View {
+        Image(systemName: DesignTokens.Status.problem.symbol)
+            .foregroundStyle(status.tint)
+            .accessibilityHidden(true)
+    }
+
+    private func words(_ sentence: String) -> some View {
+        Text(sentence)
+            .textStyle(.body)
+            .foregroundStyle(DesignTokens.TextColor.primary.color)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+    }
+
+    /// What the step printed, its end first: what failed is said last. A long one scrolls.
+    @ViewBuilder private func said(_ output: String) -> some View {
         let tokens = DesignTokens.RepoInfrastructure.self
-        let text = Text(said)
+        let text = Text(output)
             .textStyle(.mono)
             .foregroundStyle(DesignTokens.TextColor.secondary.color)
             .frame(maxWidth: .infinity, alignment: .leading)
-        if said.split(separator: "\n", omittingEmptySubsequences: false).count <= tokens.outputLines {
+        if output.split(separator: "\n", omittingEmptySubsequences: false).count <= tokens.outputLines {
             text.fixedSize(horizontal: false, vertical: true).textSelection(.enabled).qaPart("output")
         } else if offscreenSnapshot {
             text.lineLimit(tokens.outputLines).truncationMode(.head)
@@ -947,9 +950,45 @@ struct InfrastructureFailureView: View {
     }
 }
 
-/// An environment on one line: its dot and name, its domain, its host, its revision, its state, and Deploy…, or Try
-/// Again… on a failed one; neither while a deploy runs. The names, domains and hosts of `rows`, the lines it is among,
-/// start at one edge each; a domain alone is cut short, in its middle, when the line is too narrow.
+/// A step of a deploy on one line: done with its time, the one now, the one that failed, or one to come.
+struct InfrastructureApplyStep: View {
+    let step: InfrastructureEnvironment.Step
+
+    var body: some View {
+        HStack(spacing: DesignTokens.Space.s2) {
+            Group {
+                switch step.state {
+                case .done:
+                    Image(systemName: "checkmark").foregroundStyle(DesignTokens.Status.done.tint)
+                case .failed:
+                    Image(systemName: "xmark").foregroundStyle(DesignTokens.Status.problem.tint)
+                case .current:
+                    StatusDot(.working)
+                case .pending:
+                    StatusDot(.idle)
+                }
+            }
+            .accessibilityHidden(true)
+            .frame(width: DesignTokens.RepoInfrastructure.stepMark)
+            Text(step.title)
+                .foregroundStyle(step.state == .current || step.state == .failed ? DesignTokens.TextColor.primary.color : DesignTokens.TextColor.secondary.color)
+            Spacer(minLength: DesignTokens.Space.s2)
+            Text(step.state == .current ? "now" : step.seconds.map { "\($0) s" } ?? "")
+                .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                .monospacedDigit()
+                .fixedSize()
+        }
+        .font(DesignTokens.TypeStyle.secondary.font)
+        .lineLimit(1)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(step.state.rawValue)
+    }
+}
+
+/// An environment on one line: its dot and name, its domain, its host, what serves, and Deploy…, or Try Again… after
+/// a failed deploy; neither while one runs. The columns of `rows`, the lines it is among, start at one edge each, the
+/// button's as wide in every state; a domain alone is cut short, in its middle, when the line is too narrow. The
+/// version that serves is said where there is room.
 struct InfrastructureEnvironmentLine: View {
     let row: RepoInfrastructure.EnvironmentRow
     let rows: [RepoInfrastructure.EnvironmentRow]
@@ -957,7 +996,10 @@ struct InfrastructureEnvironmentLine: View {
 
     var body: some View {
         SettingsLine {
-            cells
+            ViewThatFits(in: .horizontal) {
+                cells(\.versionedState)
+                cells(\.state)
+            }
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(row.name)
@@ -972,7 +1014,13 @@ struct InfrastructureEnvironmentLine: View {
         }
     }
 
-    private var cells: some View {
+    private func button(_ title: String, _ action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .directorButton(row.deployFirst ? .primary : .secondary, size: DesignTokens.ReposPage.rowControl)
+            .fixedSize()
+    }
+
+    private func cells(_ state: KeyPath<RepoInfrastructure.EnvironmentRow, String>) -> some View {
         HStack(spacing: DesignTokens.Space.s3) {
             HStack(spacing: DesignTokens.Space.s2) {
                 StatusDot(row.status, live: row.live)
@@ -992,24 +1040,18 @@ struct InfrastructureEnvironmentLine: View {
             }
             .fixedSize()
             .layoutPriority(1)
-            if let revision = row.revision {
-                Text(revision)
-                    .textStyle(.body)
-                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                    .fixedSize()
-                    .layoutPriority(1)
-            }
             Spacer(minLength: DesignTokens.Space.s2)
-            Text(row.state)
-                .textStyle(.body)
-                .foregroundStyle(row.status == .problem ? DesignTokens.Status.problem.text : DesignTokens.TextColor.secondary.color)
-                .fixedSize()
-                .layoutPriority(1)
-            if let title = row.deployTitle {
-                Button(title, action: deploy)
-                    .directorButton(row.status == .done ? .secondary : .primary, size: DesignTokens.ReposPage.rowControl)
-                    .fixedSize()
-                    .qaPart("deploy")
+            ZStack(alignment: .trailing) {
+                ForEach(Array(Set(rows.map { $0[keyPath: state] })).sorted(), id: \.self) { Text($0).hidden().accessibilityHidden(true) }
+                Text(row[keyPath: state])
+                    .foregroundStyle(row.status == .problem ? DesignTokens.Status.problem.text : DesignTokens.TextColor.secondary.color)
+            }
+            .textStyle(.body)
+            .fixedSize()
+            .layoutPriority(1)
+            ZStack(alignment: .trailing) {
+                button(RepoInfrastructure.tryAgainTitle, {}).hidden().accessibilityHidden(true)
+                if let title = row.deployTitle { button(title, deploy).qaPart("deploy") }
             }
         }
         .lineLimit(1)
@@ -1023,11 +1065,18 @@ public struct InfrastructureDeploySheetView: View {
     let sheet: InfrastructureDeploySheet
     let confirm: () -> Void
     let cancel: () -> Void
+    let fix: (InfrastructureProblem.Fix) -> Void
+    let checkAgain: () -> Void
 
-    public init(sheet: InfrastructureDeploySheet, confirm: @escaping () -> Void, cancel: @escaping () -> Void) {
+    public init(
+        sheet: InfrastructureDeploySheet, confirm: @escaping () -> Void, cancel: @escaping () -> Void,
+        fix: @escaping (InfrastructureProblem.Fix) -> Void = { _ in }, checkAgain: @escaping () -> Void = {}
+    ) {
         self.sheet = sheet
         self.confirm = confirm
         self.cancel = cancel
+        self.fix = fix
+        self.checkAgain = checkAgain
     }
 
     public var body: some View {
@@ -1054,7 +1103,7 @@ public struct InfrastructureDeploySheetView: View {
                     ForEach(plan.lines) { line in
                         SettingsRow(line.label, labelMinWidth: tokens.planLabelWidth) {
                             Text(line.value)
-                                .textStyle(line.mono ? .mono : .body)
+                                .font(DesignTokens.TypeStyle.body.font)
                                 .foregroundStyle(DesignTokens.TextColor.secondary.color)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
@@ -1063,19 +1112,40 @@ public struct InfrastructureDeploySheetView: View {
                         }
                     }
                 }
-            case let .refused(sentences):
+                if !plan.commitLines.isEmpty {
+                    SettingsGroup(InfrastructureDeployPlan.commitsTitle) {
+                        ForEach(Array(plan.commitLines.enumerated()), id: \.offset) { _, title in
+                            SettingsLine {
+                                Text(title)
+                                    .font(DesignTokens.TypeStyle.body.font)
+                                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .help(title)
+                            }
+                        }
+                    }
+                }
+            case let .refused(problems):
                 SettingsGroup {
-                    ForEach(sentences, id: \.self) { sentence in
+                    ForEach(Array(problems.enumerated()), id: \.offset) { _, problem in
                         SettingsLine {
-                            HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
+                            HStack(spacing: DesignTokens.Space.s3) {
                                 Image(systemName: DesignTokens.Status.problem.symbol)
                                     .foregroundStyle(DesignTokens.Status.problem.tint)
                                     .accessibilityHidden(true)
-                                Text(sentence)
+                                Text(problem.message)
                                     .textStyle(.body)
                                     .foregroundStyle(DesignTokens.TextColor.primary.color)
                                     .fixedSize(horizontal: false, vertical: true)
                                     .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                if let place = problem.fix {
+                                    Button(place.title) { fix(place) }
+                                        .directorButton(.secondary, size: DesignTokens.ReposPage.rowControl)
+                                        .fixedSize()
+                                        .qaPart("fix-\(place.rawValue)")
+                                }
                             }
                         }
                     }
@@ -1089,7 +1159,13 @@ public struct InfrastructureDeploySheetView: View {
                     .keyboardShortcut(.cancelAction)
                     .fixedSize()
                     .disabled(starting)
-                if !refused {
+                if refused {
+                    Button(InfrastructureDeploySheet.checkAgainTitle, action: checkAgain)
+                        .directorButton(.primary)
+                        .keyboardShortcut(.defaultAction)
+                        .fixedSize()
+                        .qaPart("check-again")
+                } else {
                     Button(InfrastructureDeploySheet.confirmTitle, action: confirm)
                         .directorButton(.primary)
                         .keyboardShortcut(.defaultAction)

@@ -394,8 +394,12 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
     conn
     |> put_status(status(reason))
-    |> json(%{error: %{code: code, message: Infrastructure.refusal_message(reason)}})
+    |> json(%{error: Map.merge(%{code: code, message: Infrastructure.refusal_message(reason)}, problems(reason))})
   end
+
+  # What stands in the way of a deploy, each with where it is put right.
+  defp problems({:cannot_deploy, problems}), do: %{problems: problems}
+  defp problems(_reason), do: %{}
 
   defp tag(reason), do: if(is_tuple(reason), do: elem(reason, 0), else: reason)
   defp code(tag), do: if(is_atom(tag), do: Atom.to_string(tag), else: "refused")

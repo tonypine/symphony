@@ -55,12 +55,12 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   @output_bytes 8_192
   @step_names ~w(pull data migrate start)
   @titles %{
-    "tunnel" => "Set up the tunnel",
-    "pull" => "Pull the images",
-    "data" => "Check the data",
-    "migrate" => "Migrate the database",
+    "tunnel" => "Make the host reachable",
+    "pull" => "Download the new version",
+    "data" => "Connect to the data",
+    "migrate" => "Update the database",
     "start" => "Start the new version",
-    "address" => "Switch the address"
+    "address" => "Send visitors to the new version"
   }
 
   @typedoc "A deploy's record."
@@ -68,7 +68,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   @typedoc "Why a deploy was refused: nothing changed."
   @type refusal ::
-          {:error, {:not_found, String.t()} | {:cannot_deploy, [String.t()]} | {:deploy_running, String.t()} | term()}
+          {:error, {:not_found, String.t()} | {:cannot_deploy, [DeployPlan.problem()]} | {:deploy_running, String.t()} | term()}
 
   # Asking for a deploy
 
@@ -125,7 +125,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
     case Enum.reject(names, &Infrastructure.application_secret?/1) do
       [] -> :ok
-      missing -> {:error, {:cannot_deploy, ["Symphony no longer holds #{Enum.join(missing, " and ")}."]}}
+      missing -> {:error, {:cannot_deploy, [DeployPlan.problem("Symphony no longer holds #{Enum.join(missing, " and ")}.")]}}
     end
   end
 
@@ -255,17 +255,23 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   # The projects of the adoption the host could not keep or remove, in its words.
   defp adopted_trouble(deploy, adopted, now) do
-    projects = [deploy.plan["adopted"]["project"], deploy.plan["adopts"]["data"]["project"]]
+    undone = %{
+      deploy.plan["adopted"]["project"] => "The old copy of the site could not be removed",
+      deploy.plan["adopts"]["data"]["project"] => "The data that was taken over could not be started"
+    }
 
-    case for(%{"project" => project} = report <- adopted, project in projects, do: report) do
+    case for(%{"project" => project} = report <- adopted, is_map_key(undone, project), do: report) do
       [] ->
         []
 
       reports ->
-        failed = for %{"state" => "failed"} = report <- reports, do: "#{report["project"]}: #{String.trim_trailing(report["error"] || "the host gave no reason", ".")}."
+        failed = for %{"state" => "failed"} = report <- reports, do: undone(undone[report["project"]], report["error"] || "the host gave no reason")
         trouble(deploy, if(failed != [], do: Enum.join(failed, " ")), now)
     end
   end
+
+  # What is not done yet, why, and that nobody has to do anything: everything that ends here is tried again.
+  defp undone(what, cause), do: "#{what}: #{String.trim_trailing(cause, ".")}. Symphony tries again by itself."
 
   # Keeps what is still to be done of `deploy` and was refused, nil for nothing, and shows it. Said once, not at
   # each try. Runs inside a transaction.
@@ -448,7 +454,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
       :ok = tell(deploy.host_id)
       :ended
     else
-      refused -> troubled(at, "The address is not back yet", refused)
+      refused -> troubled(at, "The address is not back on the old version yet", refused)
     end
   end
 
@@ -492,7 +498,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
       end)
   end
 
-  defp troubled(%{deploy: deploy, now: now}, undone, refused) do
+  defp troubled(%{deploy: deploy, now: now}, what, refused) do
     tries = (deploy.retry || %{"tries" => 0})["tries"] + 1
     seconds = min(@retry_seconds * 2 ** min(tries - 1, 10), @longest_retry_seconds)
     retry = %{"tries" => tries, "at" => now |> DateTime.add(seconds) |> DateTime.to_iso8601()}
@@ -500,7 +506,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     {:ok, _deploy, _events} =
       Store.write(fn ->
         {:ok, deploy} = Store.update(Deploy, deploy.id, %{retry: retry}, now)
-        {:ok, deploy, trouble(deploy, "#{undone}: #{String.trim_trailing(sentence(refused), ".")}. Symphony keeps trying.", now)}
+        {:ok, deploy, trouble(deploy, undone(what, sentence(refused)), now)}
       end)
 
     :wait

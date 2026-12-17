@@ -929,7 +929,8 @@ defmodule SymphonyElixir.Infrastructure do
 
   def refusal_message({:missing_credential_fields, [_ | _] = fields}), do: "Enter the #{listed(fields)}."
   def refusal_message({:unknown_credential_fields, [_ | _] = fields}), do: "This provider takes no #{listed(fields)}."
-  def refusal_message({tag, sentences}) when tag in [:cannot_deploy, :cannot_adopt], do: Enum.join(sentences, "\n")
+  def refusal_message({:cannot_deploy, problems}), do: Enum.map_join(problems, "\n", & &1.message)
+  def refusal_message({:cannot_adopt, sentences}), do: Enum.join(sentences, "\n")
   def refusal_message({:deploy_running, sentence}), do: sentence
   def refusal_message({:environment_deployed, sentence}), do: sentence
   def refusal_message({:unknown_services, _names}), do: "An environment's services are #{Enum.join(@catalogue, ", ")}."

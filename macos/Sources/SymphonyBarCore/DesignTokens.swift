@@ -1729,7 +1729,11 @@ public enum DesignTokens {
         public static let domainWidth: Double = 280
         public static let sheetWidth: Double = 460
         public static let sheetPadding = Space.s6
-        /// The plan's sheet, wide enough for two digests and the arrow between them; its labels.
+        /// The situation beside the head's buttons has at least this much room.
+        public static let situationWidth: Double = 260
+        /// What is said under an environment starts under its name, past its dot.
+        public static let noteInset: Double = 16
+        /// The plan's sheet, wide enough for a version's title; its labels.
         public static let planWidth: Double = 520
         public static let planLabelWidth: Double = 80
         /// A step's mark, so that the titles of done and failed ones start at one edge.

@@ -54,11 +54,13 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     assert %{"address" => "shop.tp.dev.br", "title" => "First version", "migration" => "bin/migrate up", "changes" => [_ | _]} = plan
     refute Map.has_key?(plan, "app")
 
-    assert %{"error" => %{"message" => "There is no commit nope."}} = asked(world.path <> "/plan", %{commit: "nope"}) |> json_response(422)
+    assert %{"error" => %{"message" => "There is no commit nope.", "problems" => [%{"message" => "There is no commit nope.", "fix" => nil}]}} =
+             asked(world.path <> "/plan", %{commit: "nope"}) |> json_response(422)
+
     assert %{"error" => %{"code" => "invalid_field"}} = told(world.path <> "/deploy", %{commit: 7}) |> json_response(422)
 
     %{"deploy" => deploy} = told(world.path <> "/deploy", %{commit: plan["commit"], by: "tony"}) |> json_response(200)
-    assert %{"state" => "running", "started_by" => "tony", "address" => "shop.tp.dev.br", "steps" => [%{"title" => "Set up the tunnel", "state" => "current"} | _rest]} = deploy
+    assert %{"state" => "running", "started_by" => "tony", "address" => "shop.tp.dev.br", "steps" => [%{"title" => "Make the host reachable", "state" => "current"} | _rest]} = deploy
     assert environment!()["deploy"]["id"] == deploy["id"]
 
     DeployWorld.commit!(world.upstream, "Other")
