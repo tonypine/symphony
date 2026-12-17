@@ -1,7 +1,7 @@
 // Package machine reads what the host is and how much of it is in use, from /proc, /sys and the root
 // filesystem, for the report. Windows and a Mac have no /proc: Windows answers its CPU times and
-// memory use itself (GetSystemTimes, GlobalMemoryStatusEx); a Mac's memory comes from the kernel,
-// and its CPU and memory use are not read.
+// memory use itself (GetSystemTimes, GlobalMemoryStatusEx); a Mac's memory and how much of it is
+// available come from the kernel, and its CPU use is not read.
 package machine
 
 import (
@@ -42,8 +42,10 @@ type Figures struct {
 	DiskGB     float64
 	CPUPercent float64
 	RAMUsedMB  float64
-	DiskUsedGB float64
-	DiskFreeGB float64
+	// RAMAvailableMB is the memory new work may still have, zero where it can't be read.
+	RAMAvailableMB float64
+	DiskUsedGB     float64
+	DiskFreeGB     float64
 	// VMPlatform is the platform the host runs on (VMPlatformHyperV, VMPlatformOrbStack or
 	// VMPlatformNone).
 	VMPlatform string
@@ -72,7 +74,7 @@ func (s *Sampler) Read() Figures {
 }
 
 // memoryReading is the host's memory and how much of it is available, in bytes; availableKnown is
-// false where the platform does not say (a Mac).
+// false where the platform does not say.
 type memoryReading struct {
 	total          uint64
 	available      uint64
@@ -95,6 +97,7 @@ func (f *Figures) setMemory(memory memoryReading) {
 	f.RAMGB = round(float64(memory.total) / (1 << 30))
 	if memory.availableKnown && memory.available <= memory.total {
 		f.RAMUsedMB = round(float64(memory.total-memory.available) / (1 << 20))
+		f.RAMAvailableMB = round(float64(memory.available) / (1 << 20))
 	}
 }
 

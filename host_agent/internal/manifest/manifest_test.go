@@ -69,7 +69,7 @@ func TestTheContractManifestOfADeployDecodes(t *testing.T) {
 }
 
 func TestAReportEncodesAsTheContractReport(t *testing.T) {
-	age := 2000
+	age, available := 2000, 5120
 	report := Report{
 		Status:         StatusLive,
 		HostManifestID: "hmf_contract",
@@ -79,7 +79,7 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 		},
 		Machine: Machine{VCPU: 4, RAMGB: 8, DiskGB: 60, CPUPercent: 3.5, RAMUsedMB: 912, DiskUsedGB: 7.2, VMPlatform: "hyperv"},
 		Capacity: &Capacity{
-			HostKind: "linux", Platform: "linux-amd64", SlotsTotal: 2, SlotsUsed: 1,
+			HostKind: "linux", Platform: "linux-amd64", SlotsTotal: 2, SlotsUsed: 1, Sandboxes: []string{"mayor-profile-SY-1"}, MemoryAvailableMB: &available,
 			Capabilities: map[string]string{"node": "24", "android-emulator": "kvm"},
 			RunImages:    []string{"ghcr.io/tonypine/symphony-run:0123456789abcdef0123456789abcdef01234567"},
 			ClaudeCode: &ClaudeCodeStatus{

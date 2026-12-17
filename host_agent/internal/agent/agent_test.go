@@ -68,6 +68,8 @@ type symphony struct {
 	changes    []map[string]any
 	// claudeCode is the Claude Code pin Symphony answers a report with.
 	claudeCode string
+	// vmLimits are the host's limits Symphony answers a report with.
+	vmLimits string
 	// pullCredential is the status Symphony answers a deploy's ask for the pull credential with, 200 when
 	// zero; pulls are the asks and what was told of a refused credential, and readings the answers to its
 	// readings, by request.
@@ -181,6 +183,8 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"vm_settings":` + s.vmSettings + `}`))
 		case s.installerSHA256 != "":
 			_, _ = w.Write([]byte(`{"installer_sha256":"` + s.installerSHA256 + `"}`))
+		case s.vmLimits != "":
+			_, _ = w.Write([]byte(`{"vm_limits":` + s.vmLimits + `}`))
 		case s.claudeCode != "":
 			_, _ = w.Write([]byte(`{"claude_code":` + s.claudeCode + `}`))
 		default:
@@ -659,6 +663,34 @@ func TestWithEnvironmentsOffNothingIsAppliedAndAnEnvironmentIsAFailure(t *testin
 	}
 	if live.Status != "live" || live.HostManifestID != "hmf_2" || live.Capacity == nil || live.Capacity.SlotsTotal != 2 {
 		t.Fatalf("without: %+v", live)
+	}
+}
+
+// The limits Symphony answers a report with are the host's from then on, whatever its CPUs and memory.
+func TestAHostTakesWhatSymphonysLimitsSay(t *testing.T) {
+	fake := &symphony{manifest: `{"id":"hmf_1","projects":[]}`, vmLimits: `{"places":5,"tickets":4,"github_jobs":2,"kept_for_github":1}`}
+	a, _ := setup(t, fake, &docker{})
+	a.EnvironmentsOff = true
+	a.Sandboxes = &sandboxes{}
+	a.MaxSlots = 4
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	a.Pass(context.Background())
+	a.Pass(context.Background())
+	before, after := fake.reports[0].Capacity, fake.reports[1].Capacity
+	if before.SlotsTotal != 2 || after.SlotsTotal != 4 || after.Sandboxes == nil || len(after.Sandboxes) != 0 {
+		t.Fatalf("capacity %+v, then %+v", before, after)
+	}
+
+	// A Symphony that sets none, as one that went back a version: what the host counts itself.
+	fake.mu.Lock()
+	fake.vmLimits = ""
+	fake.mu.Unlock()
+	a.Pass(context.Background())
+	a.Pass(context.Background())
+	if last := fake.reports[len(fake.reports)-1].Capacity; last.SlotsTotal != 2 {
+		t.Fatalf("capacity %+v", last)
 	}
 }
 

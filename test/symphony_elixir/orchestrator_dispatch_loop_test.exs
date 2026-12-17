@@ -511,6 +511,20 @@ defmodule SymphonyElixir.OrchestratorDispatchLoopTest do
       assert [{"run.ended", %{run_id: "run-held", exit: "held: " <> _why, counted: false}}] = ticket_events(@repo_key, @issue_id, "run.ended")
     end
 
+    test "a host that lost its last place to GitHub, or its memory, before the run started counts towards no dispatch loop" do
+      pid = start_orchestrator(:HostPlaceHeld)
+
+      for {hold, run_id, words} <- [
+            {{:kept_for_github, "linux-1"}, "run-kept", "linux-1 keeps its free places for GitHub jobs"},
+            {{:low_memory, "linux-1", 1843, 3072}, "run-low", "linux-1 is low on memory"}
+          ] do
+        assert send_down(pid, run_id, "In Progress", {:shutdown, {:host_held, hold}}) =~ words
+        assert {"run.ended", %{counted: false}} = List.last(ticket_events(@repo_key, @issue_id, "run.ended"))
+      end
+
+      refute Map.has_key?(:sys.get_state(pid).retry_attempts, @issue_id)
+    end
+
     test "a dispatch held for want of a Claude connection counts towards no dispatch loop" do
       pid = start_orchestrator(:HostClaudeNotConnected)
       send_down(pid, "run-held", "In Progress", {:shutdown, {:host_held, :claude_not_connected}})

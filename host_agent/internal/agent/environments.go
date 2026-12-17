@@ -168,8 +168,13 @@ func (a *Agent) putDeploys(report *manifest.Report) {
 }
 
 // slots are the host's for runs: what its projects may use is taken off its memory first, but never the
-// last slot, since their limits are far above what they use.
+// last slot, since their limits are far above what they use. The limits a person set on the host say it outright.
 func (a *Agent) slots(figures machine.Figures) int {
+	if a.runs != nil {
+		if limits := a.runs.limits.Load(); limits != nil {
+			return limits.TicketPlaces()
+		}
+	}
 	without := capacity.Slots(a.MaxSlots, figures.VCPU, figures.RAMGB)
 	with := capacity.Slots(a.MaxSlots, figures.VCPU, figures.RAMGB-float64(a.reservedMemoryMB.Load())/1024)
 	return max(with, min(without, 1))

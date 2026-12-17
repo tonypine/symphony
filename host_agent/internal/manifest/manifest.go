@@ -371,7 +371,9 @@ type Machine struct {
 	DiskGB     float64 `json:"disk_gb"`
 	CPUPercent float64 `json:"cpu_percent"`
 	RAMUsedMB  float64 `json:"ram_used_mb"`
-	DiskUsedGB float64 `json:"disk_used_gb"`
+	// RAMAvailableMB goes with the host's Capacity.
+	RAMAvailableMB float64 `json:"-"`
+	DiskUsedGB     float64 `json:"disk_used_gb"`
 	// DiskFreeGB is the free space of the disk a machine keeps its host VM on: what the VM's disk
 	// may grow into.
 	DiskFreeGB float64 `json:"disk_free_gb,omitempty"`
@@ -390,13 +392,17 @@ type Machine struct {
 // them needs no image pull credential. ClaudeCode is how the host stands with the Claude Code
 // version Symphony pins (ClaudeCodeStatus): a run waits until it is ready.
 type Capacity struct {
-	HostKind     string            `json:"host_kind"`
-	Platform     string            `json:"platform,omitempty"`
-	SlotsTotal   int               `json:"slots_total"`
-	SlotsUsed    int               `json:"slots_used"`
-	Capabilities map[string]string `json:"capabilities,omitempty"`
-	RunImages    []string          `json:"run_images,omitempty"`
-	ClaudeCode   *ClaudeCodeStatus `json:"claude_code,omitempty"`
+	HostKind   string `json:"host_kind"`
+	Platform   string `json:"platform,omitempty"`
+	SlotsTotal int    `json:"slots_total"`
+	SlotsUsed  int    `json:"slots_used"`
+	// Sandboxes are the names of the sandboxes the host holds, with a run in them or not, each of which holds a place.
+	Sandboxes []string `json:"sandboxes"`
+	// MemoryAvailableMB is the memory the host has left; nil where it can't be read.
+	MemoryAvailableMB *int              `json:"memory_available_mb,omitempty"`
+	Capabilities      map[string]string `json:"capabilities,omitempty"`
+	RunImages         []string          `json:"run_images,omitempty"`
+	ClaudeCode        *ClaudeCodeStatus `json:"claude_code,omitempty"`
 }
 
 // The states of the pinned Claude Code on a host (ClaudeCodeStatus.State).

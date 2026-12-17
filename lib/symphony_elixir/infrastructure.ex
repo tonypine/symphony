@@ -59,7 +59,8 @@ defmodule SymphonyElixir.Infrastructure do
     RunnerTarball,
     Secret,
     Seed,
-    Store
+    Store,
+    VmLimits
   }
 
   alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
@@ -740,6 +741,10 @@ defmodule SymphonyElixir.Infrastructure do
     {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", %{action: "change_host_limits", host_id: host_id}, actor: {:person, "the Director"})
     HostVm.change_limits(host_id, limits, now(), [action])
   end
+
+  @doc "The limits a person set on host `host_id`'s work (`SymphonyElixir.Infrastructure.VmLimits.read/1`); nil for none."
+  @spec host_vm_limits(String.t()) :: VmLimits.t() | nil
+  def host_vm_limits(host_id) when is_binary(host_id), do: VmLimits.read(Store.read(fn -> Store.get(Host, host_id) end))
 
   defp settings_fields(settings) do
     for field <- ~w(cpu_cores memory_gb disk_gb)a, value = attr(settings, field), is_integer(value) and value >= 0, into: %{}, do: {field, value}
@@ -2024,10 +2029,20 @@ defmodule SymphonyElixir.Infrastructure do
     if kind in @host_kinds and is_integer(total) and total >= 0 and is_integer(used) and used >= 0 do
       %{"host_kind" => kind, "slots_total" => total, "slots_used" => used, "capabilities" => capabilities(attr(capacity, :capabilities))}
       |> Map.merge(runner_facts(String.to_existing_atom(kind), capacity))
+      |> Map.merge(place_facts(capacity))
     end
   end
 
   defp capacity(_capacity), do: nil
+
+  # What holds the host's places and the memory it has left (`SymphonyElixir.RemoteRuns.Places`), from an agent
+  # that says.
+  defp place_facts(capacity) do
+    sandboxes = attr(capacity, :sandboxes)
+    available = attr(capacity, :memory_available_mb)
+    facts = if is_list(sandboxes), do: %{"sandboxes" => Enum.filter(sandboxes, &is_binary/1)}, else: %{}
+    if is_integer(available) and available >= 0, do: Map.put(facts, "memory_available_mb", available), else: facts
+  end
 
   # What picks a run's runner and image on the host: the platform its sandboxes run, one of its
   # kind's runner platforms (`RunnerTarball.platforms/1`), the run images it holds, and how it

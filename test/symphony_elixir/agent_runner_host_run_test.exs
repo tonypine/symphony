@@ -6,9 +6,9 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
 
   alias SymphonyElixir.AgentRunner.RunFailedError
 
-  alias SymphonyElixir.{HostDispatchDouble, Infrastructure, RunStore}
+  alias SymphonyElixir.{HostDispatchDouble, Infrastructure, RunStore, TicketEvents}
   alias SymphonyElixir.Infrastructure.CommandStream
-  alias SymphonyElixir.RemoteRuns.{Control, HostRun, Report}
+  alias SymphonyElixir.RemoteRuns.{Control, HostRun, Placement, Report, RunnerLoss}
   alias SymphonyElixir.RunKind
 
   setup do
@@ -130,6 +130,29 @@ defmodule SymphonyElixir.AgentRunnerHostRunTest do
       assert {:raised, %RunFailedError{message: message}} = Task.await(fourth, 5_000)
       assert message =~ "The runner of run run-fourth on host linux-vm is gone."
     end)
+  end
+
+  test "a run its host had no place left for is held as a full host holds it, its ticket free to go elsewhere" do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "linux-vm", agent_version: "0.3.0"})
+    HostDispatchDouble.place_on(host.id)
+    issue = issue("TP-FULL", "In Progress")
+
+    task = start_run(issue, "run-full")
+    assert_receive {:host_dispatched, "run-full", ticket, :implementation, _spec}, 5_000
+    {:ok, _event} = TicketEvents.record(ticket.repo_key, ticket.issue_id, "run.dispatched", %{run_id: "run-full", host_id: host.id, kind: "implementation"}, run_id: "run-full")
+    assert %{run_id: "run-full"} = Placement.sandbox(ticket.issue_id)
+    {:ok, command_id} = CommandStream.send(host.id, %{type: "run.start", run_id: "run-full"})
+
+    capture_log(fn ->
+      assert {:ok, _command} = Control.decline(host.id, command_id, "the host has no place left: it holds 4 of the 4 tickets it takes", :full)
+      assert Task.await(task, 5_000) == {:exited, {:shutdown, {:host_held, :no_free_slot}}}
+    end)
+
+    assert RunStore.get_run_spec("run-full") == nil
+    assert Placement.sandbox(ticket.issue_id) == nil
+    # Declined again late, there is no run to end.
+    assert RunnerLoss.start_declined(host.id, "run-full", "late", :full) == :ok
   end
 
   test "a run whose start was declined for good, on a host that takes runs again since, ends lost" do

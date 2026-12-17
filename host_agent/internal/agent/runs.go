@@ -9,11 +9,14 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
@@ -104,6 +107,9 @@ type Runs struct {
 	// guarded by startingMu.
 	setups map[string]*runSetup
 
+	// limits are the host's, as Symphony last sent them (SetLimits); nil until it does.
+	limits atomic.Pointer[capacity.Limits]
+
 	// updating: an agent.update holds the host (HoldForUpdate); a run.start waits for the new build.
 	updating bool
 }
@@ -133,6 +139,8 @@ type startCommand struct {
 		Platform string `json:"platform"`
 		SHA256   string `json:"sha256"`
 	} `json:"claude_code"`
+	// VMLimits are the host's limits as they are now, which its last report may have come before.
+	VMLimits *capacity.Limits `json:"vm_limits"`
 }
 
 // answerCommand is what an answer carries. DeliveryID names this answer of the question: an answer
@@ -208,6 +216,11 @@ func (r *Runs) declineFailedStart(ctx context.Context, runID string, err error) 
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
+	var full *commands.Declined
+	if errors.As(err, &full) {
+		r.Log.Printf("run.start for run %s declined: %v", runID, err)
+		return full
+	}
 	step := r.failSetup(runID, err)
 	var permanent permanentStart
 	if errors.As(err, &permanent) {
@@ -252,6 +265,12 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	if r.started(spec.RunID) {
 		r.Log.Printf("run.start for run %s: started before", spec.RunID)
 		return nil
+	}
+	if fields.VMLimits != nil {
+		r.SetLimits(fields.VMLimits)
+	}
+	if full := r.full(key); full != nil {
+		return full
 	}
 	r.markStarting(spec.RunID, true)
 	defer r.markStarting(spec.RunID, false)
@@ -688,14 +707,28 @@ func (r *Runs) ReleaseUpdateHold() {
 	r.updating = false
 }
 
-// SlotsUsed is the number of sandboxes on this host. It reads Dir without waiting for
+// SetLimits makes limits, which Symphony sent, the host's; nil from a Symphony that sets none.
+func (r *Runs) SetLimits(limits *capacity.Limits) { r.limits.Store(limits) }
+
+// Held are the names of the sandboxes on this host, each of which holds a place. It reads Dir without waiting for
 // a command being carried out (a sandbox's image may take minutes to pull).
-func (r *Runs) SlotsUsed() int {
-	entries, err := os.ReadDir(filepath.Join(r.Dir, "tickets"))
-	if err != nil {
-		return 0
+func (r *Runs) Held() []string {
+	held := []string{}
+	entries, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
+	for _, entry := range entries {
+		held = append(held, entry.Name())
 	}
-	return len(entries)
+	return held
+}
+
+// full declines a start in sandbox key when the host's limits leave no place for it; one whose sandbox is here has its
+// place. Symphony counts the same before it sends a run: this holds where its count was of an older report.
+func (r *Runs) full(key string) error {
+	limits, held := r.limits.Load(), r.Held()
+	if limits == nil || slices.Contains(held, key) || len(held) < limits.TicketPlaces() {
+		return nil
+	}
+	return &commands.Declined{Code: commands.DeclinedFull, Reason: fmt.Sprintf("the host has no place left: it holds %d of the %d tickets it takes", len(held), limits.TicketPlaces())}
 }
 
 // Reported is what the host reports of its runs at now: the runs whose run.start is being carried
@@ -703,7 +736,7 @@ func (r *Runs) SlotsUsed() int {
 // the driver saw it end (sandbox.RunnerEnds: reported at once, with how it ended), or the sandbox's
 // health is not running, past the start's grace (RunnerStartGrace). A health the
 // driver cannot read says nothing: the runner is not gone. It reads Dir without waiting for a
-// command being carried out, as SlotsUsed does.
+// command being carried out, as Held does.
 func (r *Runs) Reported(ctx context.Context, now time.Time) []manifest.Run {
 	reported := []manifest.Run{}
 	if r.Sandboxes == nil {

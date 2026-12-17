@@ -9,10 +9,12 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsTest do
 
   describe "the limits of a new VM" do
     test "are its system's" do
-      assert %VmLimits{places: 3, tickets: 2, github_jobs: 2, kept_for_github: 1} = VmLimits.default(:macos, %{"memory_gb" => 12})
+      macos = VmLimits.default(:macos, %{"memory_gb" => 12})
+      assert %VmLimits{places: 3, tickets: 2, github_jobs: 2, kept_for_github: 1} = macos
 
       linux = VmLimits.default(:linux, @eleven)
-      assert %VmLimits{places: 5, tickets: 4, github_jobs: 2, kept_for_github: 1, heavy_steps: 2, place_reserve_mb: 2048, place_max_mb: 4096} = linux
+      assert %VmLimits{places: 5, tickets: 4, github_jobs: 2, kept_for_github: 1} = linux
+      assert %VmLimits{heavy_steps: 2, place_reserve_mb: 2048, place_max_mb: 4096} = linux
       assert VmLimits.check(linux, @eleven) == :ok
     end
 
@@ -21,7 +23,8 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsTest do
         assert VmLimits.check(VmLimits.default(host_kind, size), size) == :ok
       end
 
-      assert %VmLimits{places: 1, tickets: 1, github_jobs: 1, kept_for_github: 0, heavy_steps: 1} = VmLimits.default(:linux, %{"memory_gb" => 4})
+      small = VmLimits.default(:linux, %{"memory_gb" => 4})
+      assert %VmLimits{places: 1, tickets: 1, github_jobs: 1, kept_for_github: 0, heavy_steps: 1} = small
       assert %VmLimits{places: 0, tickets: 0, github_jobs: 0, heavy_steps: 0} = VmLimits.default(:linux, %{"memory_gb" => 2})
     end
   end

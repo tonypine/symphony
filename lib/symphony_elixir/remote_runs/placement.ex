@@ -12,22 +12,16 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
   A host takes runs of the kind its agent last reported (`last_report["capacity"]["host_kind"]`,
   `linux` or `macos`) while it reports: a host whose last report is older than three minutes (six
-  of the agent's 30-second passes) is silent, and takes no run. Its used slots are the larger of
-  what it reported and the runs Symphony keeps a spec for on it
-  (`SymphonyElixir.RunStore.list_run_specs/0`): a spec lives until its run finished, so a ticket
-  waiting on a question keeps its slot. A dispatch's pick reserves its host's slot (`reserve_for`)
-  until the run's spec is kept or the dispatch gives up (`release/1`), and the pick and the
-  reservation are made under one lock, so dispatches at the same time never take one free slot twice.
+  of the agent's 30-second passes) is silent, and takes no run. Its free places are
+  `SymphonyElixir.RemoteRuns.Places`' to count. A dispatch's pick reserves its host's place (`reserve_for`)
+  until the run's spec is kept or the dispatch gives up (`Places.release/1`), and the pick and the
+  reservation are made under one lock, so dispatches at the same time never take one free place twice.
   A host VM a person stops is stopped under the same lock (`exclusively/1`).
   """
 
-  require Logger
+  alias SymphonyElixir.{Infrastructure, TicketEvents}
+  alias SymphonyElixir.RemoteRuns.Places
 
-  alias SymphonyElixir.{Infrastructure, RunStore, TicketEvents}
-
-  # Where a dispatch's pick reserves its host's slot until its run's spec is kept: the registry the
-  # remote runs' tasks register in, whose entries go with the process that made them.
-  @reservations SymphonyElixir.RemoteRuns.HostRun
   # How long a host may go without reporting before it is silent: six of its agent's 30-second passes.
   @silent_after_seconds 180
 
@@ -39,15 +33,21 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
   @type refusal ::
           :no_host
-          | :no_free_slot
+          | full()
           | {:missing, [String.t()]}
           | {:refused, String.t(), String.t()}
           | {:stopped, String.t(), String.t()}
 
+  @typedoc """
+  Why hosts that would take a run have no place for it now: every place is held; one host's free places are kept for
+  GitHub jobs; or one host's memory is low (its name, the MB free and the MB a run needs).
+  """
+  @type full :: :no_free_slot | {:kept_for_github, String.t()} | {:low_memory, String.t(), integer(), pos_integer()}
+
   @typedoc "Host capabilities a run needs, each with the least version it needs or `true` for any."
   @type requirements :: %{String.t() => String.t() | true}
 
-  @typedoc "The ticket a run is placed for: its `issue_id`, with whatever else the caller holds of it."
+  @typedoc "The ticket a run is placed for: its `issue_id`, and its `repo_key` when a place is reserved, with whatever else the caller holds of it."
   @type ticket :: %{required(:issue_id) => String.t(), optional(atom()) => term()}
 
   @doc """
@@ -72,7 +72,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     cond do
       hosts == [] -> {:error, :no_host}
       capable == [] -> {:error, {:missing, hosts |> Enum.map(&lacking(&1, requirements)) |> Enum.min_by(&length/1)}}
-      Enum.any?(capable, &(&1.id == previous)) -> {:ok, previous}
+      host = Enum.find(capable, &(&1.id == previous)) -> go_back(host)
       true -> roomiest(capable)
     end
   end
@@ -87,7 +87,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   a host that meets it and has a free slot, the roomiest of them. A host meets an entry when it takes
   runs of the entry's kind and offers every capability the entry requires, its `vm_platform` (the
   machine's report: `hyperv`, `orbstack` or `none`) counted as one. `:no_free_slot` when hosts meet
-  an entry but every one is full; `:no_host` when no host takes runs of any entry's kind, or when
+  an entry but every one is full, or what else keeps them from taking one more (`t:full/0`); `:no_host` when no host takes runs of any entry's kind, or when
   the entries share no requirement; else `{:missing, capabilities}` when no host meets any: the
   capabilities every entry requires, by name, which `missing_status/1` reads ("No host with
   android-emulator").
@@ -102,8 +102,12 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   @spec pick_in_order(ticket(), [placement_entry()], keyword()) :: {:ok, String.t(), host_kind()} | {:error, refusal()}
   def pick_in_order(ticket, [_ | _] = entries, opts \\ []) do
     case Keyword.get(opts, :reserve_for) do
-      nil -> choose_in_order(ticket, entries, opts)
-      run_id -> exclusively(fn -> ticket |> choose_in_order(entries, opts) |> reserve(run_id) end)
+      nil ->
+        choose_in_order(ticket, entries, opts)
+
+      run_id ->
+        sandbox = sandbox_of(ticket, run_id, opts)
+        exclusively(fn -> ticket |> choose_in_order(entries, opts) |> reserve(run_id, sandbox) end)
     end
   end
 
@@ -111,20 +115,15 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   @spec exclusively((-> result)) :: result when result: term()
   def exclusively(fun) when is_function(fun, 0), do: :global.trans({__MODULE__, self()}, fun)
 
-  @doc "The runs whose dispatch reserved a slot of host `host_id` and whose spec is not kept yet."
-  @spec run_ids_placed_on(String.t()) :: [String.t()]
-  def run_ids_placed_on(host_id) when is_binary(host_id), do: for({run_id, ^host_id} <- reserved_hosts(), do: run_id)
-
-  @doc "Releases the slot `pick_in_order/3` reserved for run `run_id` (its spec is kept, or its dispatch gave up)."
-  @spec release(String.t()) :: :ok
-  def release(run_id) when is_binary(run_id), do: Registry.unregister(@reservations, {:placing, run_id})
-
-  defp reserve({:ok, host_id, _host_kind} = picked, run_id) do
-    {:ok, _owner} = Registry.register(@reservations, {:placing, run_id}, host_id)
+  defp reserve({:ok, host_id, _host_kind} = picked, run_id, sandbox) do
+    :ok = Places.reserve(run_id, host_id, :ticket, sandbox)
     picked
   end
 
-  defp reserve(refused, _run_id), do: refused
+  defp reserve(refused, _run_id, _sandbox), do: refused
+
+  defp sandbox_of(ticket, run_id, opts),
+    do: if(Keyword.get(opts, :own_sandbox, false), do: Places.own_sandbox(run_id), else: Places.ticket_sandbox(ticket.repo_key, ticket.issue_id))
 
   defp choose_in_order(%{issue_id: issue_id}, entries, opts) do
     all_hosts = Infrastructure.list_hosts()
@@ -141,10 +140,11 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
       end)
 
     previous = previous_host(issue_id, opts)
+    capable = for {host_kind, hosts} <- capable_by_entry, host <- hosts, do: {host_kind, host}
 
-    case Enum.find(capable_by_entry, fn {_host_kind, capable} -> Enum.any?(capable, &(&1.id == previous)) end) do
-      {host_kind, _capable} ->
-        {:ok, previous, host_kind}
+    case Enum.find(capable, fn {_host_kind, host} -> host.id == previous end) do
+      {host_kind, host} ->
+        with {:ok, host_id} <- go_back(host), do: {:ok, host_id, host_kind}
 
       nil ->
         capable_by_entry
@@ -168,8 +168,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   defp or_stopped(result, _host), do: result
 
   # A host that refuses runs is why a run that found no room elsewhere is held: it would meet an
-  # entry but for its refusal. A full host elsewhere is the nearer cause: a slot comes free.
-  defp or_refused({:error, refusal}, [host | _refusing]) when refusal != :no_free_slot,
+  # entry but for its refusal. A full host elsewhere is the nearer cause: a place comes free.
+  defp or_refused({:error, refusal}, [host | _refusing]) when refusal == :no_host or elem(refusal, 0) == :missing,
     do: {:error, {:refused, host.name, Infrastructure.run_start_refusal(host)}}
 
   defp or_refused(result, _refusing), do: result
@@ -299,40 +299,27 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     end
   end
 
+  # A ticket's sandbox holds its place, so its run goes back however full the host is. Not while its memory is low.
+  defp go_back(host) do
+    case Places.low_memory(host) do
+      nil -> {:ok, host.id}
+      low -> {:error, named(low, host)}
+    end
+  end
+
   defp roomiest(hosts) do
-    live = live_runs_by_host()
-    {host, free} = hosts |> Enum.map(&{&1, free_slots(&1, live)}) |> Enum.max_by(&elem(&1, 1))
+    held = Places.held()
+    {host, {free, reason}} = hosts |> Enum.map(&{&1, Places.free(&1, :ticket, held)}) |> Enum.max_by(fn {_host, {free, reason}} -> {free, nearness(reason)} end)
 
-    if free > 0, do: {:ok, host.id}, else: {:error, :no_free_slot}
+    if free > 0, do: {:ok, host.id}, else: {:error, named(reason, host)}
   end
 
-  defp free_slots(%{id: id, last_report: %{"capacity" => capacity}}, live),
-    do: capacity["slots_total"] - max(capacity["slots_used"], Map.get(live, id, 0))
+  # Of several hosts with no place for a run, the one that has a place but for its memory is told first.
+  defp nearness({:low_memory, _free, _needed}), do: 2
+  defp nearness(:kept_for_github), do: 1
+  defp nearness(_full_or_free), do: 0
 
-  # The runs on each host: those Symphony keeps a spec for, and the slots dispatches reserved for
-  # runs whose spec is not kept yet. A run store that can't be read counts no spec: each host's own
-  # report of its used slots still holds.
-  defp live_runs_by_host do
-    host_by_run = Map.merge(reserved_hosts(), hosts_of_specs())
-
-    for {_run_id, host_id} <- host_by_run, reduce: %{} do
-      counts -> Map.update(counts, host_id, 1, &(&1 + 1))
-    end
-  end
-
-  defp hosts_of_specs do
-    case RunStore.list_run_specs() do
-      {:error, reason} ->
-        Logger.warning("Placement could not read the runs on hosts; counting each host's reported slots only reason=#{inspect(reason)}")
-        %{}
-
-      specs ->
-        # A spec that names no run still holds its slot, under a key of its own.
-        for %{host_id: host_id} = spec when is_binary(host_id) <- specs, into: %{}, do: {Map.get(spec, :run_id) || make_ref(), host_id}
-    end
-  end
-
-  defp reserved_hosts do
-    @reservations |> Registry.select([{{{:placing, :"$1"}, :_, :"$2"}, [], [{{:"$1", :"$2"}}]}]) |> Map.new()
-  end
+  defp named({:low_memory, free, needed}, host), do: {:low_memory, host.name, free, needed}
+  defp named(:kept_for_github, host), do: {:kept_for_github, host.name}
+  defp named(:no_free_slot, _host), do: :no_free_slot
 end

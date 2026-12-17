@@ -59,7 +59,7 @@ type Agent struct {
 	// (runnerrelease.ClaudeCodeDownload from Anthropic's releases when nil).
 	Runners            *runnerrelease.Cache
 	DownloadClaudeCode runnerrelease.Download
-	// MaxSlots is the most tickets the host takes at once (capacity.Slots).
+	// MaxSlots is the most tickets the host takes at once (capacity.Slots) until Symphony sends its limits (Runs.SetLimits).
 	MaxSlots int
 	// HostKind is the kind of runs the host takes (capacity.HostKind), reported with its slots.
 	HostKind string
@@ -504,7 +504,12 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	report.Capacity = &manifest.Capacity{HostKind: a.HostKind}
 	if a.Sandboxes != nil {
 		report.Capacity.SlotsTotal = a.slots(figures)
-		report.Capacity.SlotsUsed = a.runs.SlotsUsed()
+		report.Capacity.Sandboxes = a.runs.Held()
+		report.Capacity.SlotsUsed = len(report.Capacity.Sandboxes)
+		if figures.RAMAvailableMB > 0 {
+			available := int(figures.RAMAvailableMB)
+			report.Capacity.MemoryAvailableMB = &available
+		}
 		report.Runs = a.runs.Reported(ctx, time.Now())
 		if offering, ok := a.Sandboxes.(capabilityOffering); ok {
 			report.Capacity.Capabilities = offering.Capabilities()
@@ -530,6 +535,7 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	a.reportTaken()
 	if a.runs != nil {
 		a.runs.SetupStepsReported()
+		a.runs.SetLimits(answer.VMLimits)
 	}
 	if ending, ok := a.Sandboxes.(passEnding); ok {
 		ending.UnclosedPassesReported()

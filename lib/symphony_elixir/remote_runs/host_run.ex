@@ -26,7 +26,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
       (`SymphonyElixir.Dispatch.HostRunHold`); the decision, once made, dispatches its next run;
     * a run that failed, stopped, or whose end could not be decided → `{:error, reason}`;
     * a run held: one the dispatch holds (`{:held, reason}`), or one lost because its host's agent
-      declined its start for good (`{:start_refused, error}`, `convert_run_finished_to_run_end/1`)
+      declined its start because it was full (`:host_full`) or for good (`{:start_refused, error}`, `convert_run_finished_to_run_end/1`)
       while the host still refuses runs (`SymphonyElixir.Infrastructure.get_host_run_start_refusal/1`) →
       `{:error, {:host_held, reason}}`, which the orchestrator holds rather than retries: the
       ticket's next pass reads the dispatch gate (`SymphonyElixir.Dispatch.HostHold`) at once. A run
@@ -86,6 +86,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
           | {:failed, error :: String.t() | nil}
           | {:ended, outcome :: String.t() | nil, error :: String.t() | nil}
           | {:start_refused, error :: String.t() | nil}
+          | :host_full
           | {:held, {:usage_limited, map()}}
           | {:pass, map()}
 
@@ -285,14 +286,18 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   @doc """
   What the `run.finished` `payload` of a run that did not pass tells its waiting task
   (`notify_end/2`): `{:start_refused, error}` for a run lost because its host's agent declined its
-  start for good (`SymphonyElixir.RemoteRuns.Report.lost/3`), else `{:ended, outcome, error}`. The
-  marker counts only on a `lost` run, the only end Symphony gives it.
+  start for good (`SymphonyElixir.RemoteRuns.Report.lost/3`), `:host_full` for one it declined because it had no
+  place left, else `{:ended, outcome, error}`. The markers count only on a `lost` run, the only end Symphony gives them.
   """
   @spec convert_run_finished_to_run_end(map()) :: run_end()
   def convert_run_finished_to_run_end(payload) when is_map(payload) do
-    if field(payload, :start_refused) == true and field(payload, :outcome) == "lost",
-      do: {:start_refused, field(payload, :error)},
-      else: {:ended, field(payload, :outcome), field(payload, :error)}
+    lost? = field(payload, :outcome) == "lost"
+
+    cond do
+      lost? and field(payload, :start_refused) == true -> {:start_refused, field(payload, :error)}
+      lost? and field(payload, :ended_because) == "host_full" -> :host_full
+      true -> {:ended, field(payload, :outcome), field(payload, :error)}
+    end
   end
 
   defp field(map, key), do: Map.get(map, key, Map.get(map, Atom.to_string(key)))
@@ -500,6 +505,9 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
       _taken -> {:error, {:host_run_ended, "lost", error}}
     end
   end
+
+  # The host filled up after the place was picked: the ticket waits for one, as it would have before the pick.
+  defp result(_host_id, :host_full), do: {:error, {:host_held, :no_free_slot}}
 
   defp result(_host_id, {:ended, outcome, error}), do: {:error, {:host_run_ended, outcome, error}}
   defp result(_host_id, {:held, reason}), do: {:error, reason}

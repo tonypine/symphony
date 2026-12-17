@@ -212,6 +212,8 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   @spec change_host_limits(Conn.t(), map()) :: Conn.t()
   def change_host_limits(conn, %{"id" => id} = params) do
     with {:ok, host} <- DirectorMoves.change_host_limits(id, Map.take(params, Enum.map(VmLimits.fields(), &Atom.to_string/1))) do
+      # A place it has now may be one a ticket waits for.
+      Orchestrator.queue_changed()
       {:ok, %{host: Payload.host(host)}}
     end
     |> answer(conn)

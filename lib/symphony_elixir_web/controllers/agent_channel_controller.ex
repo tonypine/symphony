@@ -12,7 +12,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       GET  /agent/secrets?name=  (a secret a project names)      -> {"name", "value"}
       POST /agent/report         {status, host_manifest_id, services, machine, error?, agent_version?, agent_digest?, agent_arch?,
                                   agent_started_at?, host_vm?, host_vms?, carries_deploys?, deploys?, adopted?}
-                                                                 -> {"host_id", "reported_at", "host_vm"?, "host_vms"?, "vm_settings"?, "claude_code"?}
+                                                                 -> {"host_id", "reported_at", "host_vm"?, "host_vms"?, "vm_settings"?, "claude_code"?, "vm_limits"?}
       POST /agent/host_vm/enrolment {agent_url?, platform?, making?, step_id?, host_id?, name?} (a machine) -> {"host_id", "user_data"}, its yes to make the VM; 409 `keep_host_vm`
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary
       GET  /agent/binary/:arch/sha256                           -> its SHA-256, lowercase hex (text)
@@ -59,6 +59,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
   alias SymphonyElixir.Infrastructure.{AgentBinary, HostReading, RunnerTarball}
+  alias SymphonyElixir.RemoteRuns.Places
 
   @token_refusals [:invalid_enrolment_token, :enrolment_token_used, :enrolment_token_expired]
   @code_refusals [:expired, :used, :unknown]
@@ -154,7 +155,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
 
   @spec report(Conn.t(), map()) :: Conn.t()
   def report(conn, params) do
-    was_ready = claude_code_ready?(Infrastructure.host_capacity(conn.assigns.host.id))
+    was_held = run_holds(conn.assigns.host, Infrastructure.host_capacity(conn.assigns.host.id))
 
     case Infrastructure.report_host(conn.assigns.host.id, params, conn.assigns.host.agent_credential_id) do
       {:ok, %{kind: "machine"} = host} ->
@@ -168,14 +169,23 @@ defmodule SymphonyElixirWeb.AgentChannelController do
         })
 
       {:ok, host} ->
-        refused = Infrastructure.run_start_refusal(conn.assigns.host)
-        now_ready = not was_ready and claude_code_ready?(Infrastructure.host_capacity(host.id))
-        if now_ready or (refused && !Infrastructure.run_start_refusal(host)), do: Orchestrator.queue_changed()
-        json(conn, %{host_id: host.id, reported_at: host.last_reported_at, claude_code: Infrastructure.claude_code_pin(host.id)})
+        if was_held -- run_holds(host, Infrastructure.host_capacity(host.id)) != [], do: Orchestrator.queue_changed()
+        answer = %{host_id: host.id, reported_at: host.last_reported_at, claude_code: Infrastructure.claude_code_pin(host.id)}
+        json(conn, if(limits = Map.get(host, :vm_limits), do: Map.put(answer, :vm_limits, limits), else: answer))
 
       {:error, reason} ->
         refuse(conn, 422, reason)
     end
+  end
+
+  # What keeps runs from the host that its next report may end: a run held for one of them starts then.
+  defp run_holds(host, capacity) do
+    [
+      !claude_code_ready?(capacity) && :claude_code,
+      Infrastructure.run_start_refusal(host) && :refuses_runs,
+      Places.low_memory(host) && :low_memory
+    ]
+    |> Enum.filter(& &1)
   end
 
   # The installer a Windows machine keeps to uninstall with; another machine has none.

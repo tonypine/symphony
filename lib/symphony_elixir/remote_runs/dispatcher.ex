@@ -74,9 +74,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{Address, AgentUrl, CommandStream, RunnerBuild, RunnerTarball}
-  alias SymphonyElixir.RemoteRuns.{CodingScope, Control, GitEndpoint, Lockfiles, Placement, QaProducts, RepoClone}
-  alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunSpec, RunToken}
+  alias SymphonyElixir.Infrastructure.{Address, AgentUrl, CommandStream, RunnerBuild, RunnerTarball, VmLimits}
+  alias SymphonyElixir.RemoteRuns.{CodingScope, Control, GitEndpoint, Lockfiles, Placement, Places, QaProducts}
+  alias SymphonyElixir.RemoteRuns.{RepoClone, RunnerLoss, RunSpec, RunToken}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest.Product
@@ -100,7 +100,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | {:invalid_manifest, [String.t()]}
           | {:no_host, Placement.host_kind()}
           | {:missing, [String.t()]}
-          | :no_free_slot
+          | Placement.full()
           | {:start_refused, String.t(), String.t()}
           | {:host_stopped, String.t(), String.t()}
           | :no_platform
@@ -119,7 +119,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | {:invalid_manifest, [String.t()]}
           | :no_host
           | {:missing, [String.t()]}
-          | :no_free_slot
+          | Placement.full()
           | {:start_refused, String.t(), String.t()}
           | {:host_stopped, String.t(), String.t()}
           | :no_platform
@@ -136,7 +136,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   Sends the run `run_id` of `kind` on `ticket` to a host (see the moduledoc). Options: `run_id`
   (required: the run Symphony recorded), `branch` (default `auto/<identifier>`, as a local
   worktree's), `prompt`, `plan`, `agent` (`RunSpec.build/4`), `phase`, `resume_id`, `credentials` (names),
-  `egress` (default the repository's allowed domains, `Config.host_run_allowed_domains/1`), `internet_access` (default the repository's, `Config.internet_access/1`), `limits` (default #{inspect(@default_limits)}), `image` (for a Linux host, this build's
+  `egress` (default the repository's allowed domains, `Config.host_run_allowed_domains/1`), `internet_access` (default the repository's, `Config.internet_access/1`), `limits` (the sandbox's, default what the host's places are set to, else #{inspect(@default_limits)}), `image` (for a Linux host, this build's
   run image, `BuildInfo.run_image/0`; none for a macOS host), `qa` (a QA run's pass context,
   `RunSpec.build/4`) and
   `symphony_url`, the address the host reaches Symphony at (default the agent channel's, without
@@ -158,7 +158,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     try do
       dispatch_placed(ticket, kind, run_id, opts)
     after
-      Placement.release(run_id)
+      Places.release(run_id)
     end
   end
 
@@ -181,13 +181,18 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       :ok = GitEndpoint.drop_parts(place.clone, spec.repo.branch)
 
       with :ok <- RunStore.put_run_spec(run_id, encoded) do
-        send_start(ticket, kind, place, run_id, %{spec: encoded, caches: caches, runner: place.runner, claude_code: place.claude_code})
+        start_fields = %{spec: encoded, caches: caches, runner: place.runner, claude_code: place.claude_code}
+        send_start(ticket, kind, place, run_id, Map.merge(start_fields, limits_field(place.vm_limits)))
       end
     else
       {:held, {:no_host, _host_kind}} -> {:held, :no_host}
       other -> other
     end
   end
+
+  # The limits of the host as they are now: its agent may not have heard of a change of them yet.
+  defp limits_field(nil), do: %{}
+  defp limits_field(limits), do: %{vm_limits: VmLimits.to_map(limits)}
 
   defp send_start(%{repo_key: repo_key, issue_id: issue_id}, kind, place, run_id, start_fields) do
     {token, _digest} = RunToken.mint(run_id)
@@ -214,7 +219,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   `{:invalid_manifest, problems}` (the base branch's manifest is one Symphony's loader refuses, with
   the loader's problems, until the base branch moves),
   `{:no_host, host_kind}` (the kind of the first place the run may go), `{:missing, capabilities}`,
-  `:no_free_slot`, `:no_platform` (the placed host reports none), `{:no_runner, platform, build}` (the
+  `:no_free_slot` (or what else keeps a host from taking one more, `t:SymphonyElixir.RemoteRuns.Placement.full/0`), `:no_platform` (the placed host reports none), `{:no_runner, platform, build}` (the
   placed host's platform, whose runner tarball of this build Symphony does not hold, and where
   Symphony's build of it stands: asking starts it, `RunnerBuild.request/3`),
   `{:no_claude_code, status}` (the placed host does not hold the pinned Claude Code yet, and how
@@ -503,7 +508,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
          {:ok, claude_code} <- claude_code(runner.platform, capacity),
          image = Keyword.get_lazy(opts, :image, fn -> image(host_kind) end),
          :ok <- image_pull(image) do
-      {:ok, Map.merge(place, %{host_id: host_id, host_kind: host_kind, runner: runner, claude_code: claude_code, image: image})}
+      vm_limits = Infrastructure.host_vm_limits(host_id)
+      {:ok, Map.merge(place, %{host_id: host_id, vm_limits: vm_limits, host_kind: host_kind, runner: runner, claude_code: claude_code, image: image})}
     end
   end
 
@@ -859,9 +865,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       {:ok, host_id, host_kind} -> {:ok, host_id, host_kind}
       {:error, :no_host} -> {:held, {:no_host, first_kind}}
       {:error, {:missing, capabilities}} -> {:held, {:missing, capabilities}}
-      {:error, :no_free_slot} -> {:held, :no_free_slot}
       {:error, {:refused, host_name, reason}} -> {:held, {:start_refused, host_name, reason}}
       {:error, {:stopped, host_name, who}} -> {:held, {:host_stopped, host_name, who}}
+      {:error, full} -> {:held, full}
     end
   end
 
@@ -955,7 +961,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       merge_base: place.behind_base == :merges,
       branch: branch(ticket, opts),
       base_branch: place.base_branch,
-      limits: Keyword.get(opts, :limits, @default_limits),
+      limits: Keyword.get_lazy(opts, :limits, fn -> sandbox_limits(place.vm_limits) end),
       image: place.image,
       runner_tree: place.runner.tree,
       claude_code_version: place.claude_code.version,
@@ -978,6 +984,10 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     )
     |> Map.update!(:context, &TicketContext.cap(&1, @context_max_bytes))
   end
+
+  # What a sandbox gets of a host nobody set limits on is what its agent's slot is sized for.
+  defp sandbox_limits(nil), do: @default_limits
+  defp sandbox_limits(limits), do: %{@default_limits | memory_mb: limits.place_max_mb} |> Map.put(:memory_reservation_mb, limits.place_reserve_mb)
 
   # A Linux host runs the run in this build's run image, base tools only; on a macOS host the host
   # VM's image plays its part. Both start the runner tarball they fetched from Symphony.

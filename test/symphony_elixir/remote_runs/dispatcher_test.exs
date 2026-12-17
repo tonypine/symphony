@@ -559,6 +559,25 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.hold(@ticket) == :no_free_slot
     end
 
+    test "a run on a host whose places a person set gets their memory, and its start carries them" do
+      host_id = host!("linux", 2, 0)
+      report_facts!(host_id, machine: %{vcpu: 4, ram_gb: 16})
+      {:ok, _host} = Infrastructure.change_host_limits(host_id, %{"place_max_mb" => 5000, "place_reserve_mb" => 1500})
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert_receive {CommandStream, :command, %{type: "run.start", spec: spec, vm_limits: %{"place_max_mb" => 5000, "tickets" => _tickets}}}
+      assert spec.limits == %{cpus: 2, memory_mb: 5000, memory_reservation_mb: 1500}
+    end
+
+    test "a host whose free places are kept for GitHub holds the run, saying so" do
+      host_id = host!("linux", 1, 0)
+      {:ok, _host} = Infrastructure.change_host_limits(host_id, %{"github_jobs" => 1, "kept_for_github" => 1})
+
+      assert {:held, {:kept_for_github, _host_name}} = Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1")
+      assert {:kept_for_github, _host_name} = Dispatcher.hold(@ticket)
+    end
+
     test "a ticket that can go is not held; one whose repository names no clone is held, never dispatched", %{root: root} do
       _host_id = host!("linux", 2, 0)
 

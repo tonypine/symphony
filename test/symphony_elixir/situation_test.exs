@@ -810,6 +810,15 @@ defmodule SymphonyElixir.SituationTest do
                compute(record(), [], gate_skip(:claude_connection_expired, "Symphony's Claude connection has expired"))
     end
 
+    test "a run whose host has no place for it but for GitHub, or too little memory, waits for a slot and says which" do
+      for {gate, reason, word, cause} <- [
+            {:place_kept_for_github, "linux-1 keeps its free places for GitHub jobs", "Place kept for GitHub", "Linux-1 keeps its free places for GitHub jobs."},
+            {:low_memory, "linux-1 is low on memory (1.8 GB free, a run needs 3)", "Host low on memory", "Linux-1 is low on memory (1.8 GB free, a run needs 3)."}
+          ] do
+        assert %{kind: "waiting_for_slot", word: ^word, cause: ^cause, since: @later} = compute(record(), [], gate_skip(gate, reason))
+      end
+    end
+
     test "a run whose hosts are all full waits for a slot: Host full" do
       assert %{kind: "waiting_for_slot", word: "Host full", cause: "Every host that takes its runs is full.", since: @later} =
                compute(record(), [], gate_skip(:no_free_slot, "every host that takes its runs is full"))

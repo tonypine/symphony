@@ -4,9 +4,10 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
   # spec for.
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.{Infrastructure, RepoManifest, TicketEvents}
   alias SymphonyElixir.Infrastructure.{Host, Store}
-  alias SymphonyElixir.RemoteRuns.Placement
+  alias SymphonyElixir.RemoteRuns.{Placement, Places}
 
   @ticket %{repo_key: "web", issue_id: "issue-1", identifier: "SY-1"}
 
@@ -165,7 +166,7 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     first =
       spawn(fn ->
         send(test, {:first, Placement.pick_in_order(@ticket, order, reserve_for: "run-a")})
-        receive do: (:release -> send(test, {:released, Placement.release("run-a")}))
+        receive do: (:release -> send(test, {:released, Places.release("run-a")}))
         receive do: (:stop -> :ok)
       end)
 
@@ -178,7 +179,7 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     send(first, :release)
     assert_receive {:released, :ok}
     assert Placement.pick_in_order(other_ticket, order, reserve_for: "run-b") == {:ok, host, :linux}
-    :ok = Placement.release("run-b")
+    :ok = Places.release("run-b")
     send(first, :stop)
   end
 
@@ -194,8 +195,41 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     # run-b's spec is kept while it is still reserved: one slot, not two.
     :ok = RunStore.put_run_spec("run-b", %{run_id: "run-b", host_id: host, ticket: other_ticket})
     assert Placement.pick_in_order(%{@ticket | issue_id: "issue-3"}, order) == {:ok, host, :linux}
-    :ok = Placement.release("run-b")
+    :ok = Places.release("run-b")
   end
+
+  test "what keeps a run from a host is told of the one that would have had a place, and reads in words" do
+    _full = host!("full", "linux", 2, 2)
+    low = host!("linux-1", "linux", 0, 0)
+    order = [{:linux, %{}}]
+    report_places!(low, [], 1843)
+    limits!(low, %{"places" => 2, "tickets" => 2, "heavy_steps" => 1, "place_reserve_mb" => 2048, "free_memory_floor_mb" => 1024})
+
+    assert {:error, hold} = Placement.pick_in_order(@ticket, order)
+    assert hold == {:low_memory, "linux-1", 1843, 3072}
+    assert Placement.pick(@ticket, :linux) == {:error, hold}
+    assert HostHold.describe(hold) == "linux-1 is low on memory (1.8 GB free, a run needs 3)"
+
+    # Its own ticket's run waits for the memory too.
+    dispatched!(@ticket, "run-0", low)
+    assert Placement.pick(@ticket, :linux) == {:error, hold}
+    assert Placement.pick_in_order(@ticket, order) == {:error, hold}
+
+    report_places!(low, ["web-issue-2"], 9000)
+    limits!(low, %{"github_jobs" => 1, "kept_for_github" => 1})
+    assert Placement.pick_in_order(@ticket, order) == {:ok, low, :linux}
+    assert Placement.pick_in_order(%{@ticket | issue_id: "issue-3"}, order) == {:error, {:kept_for_github, "linux-1"}}
+    assert HostHold.describe({:kept_for_github, "linux-1"}) == "linux-1 keeps its free places for GitHub jobs"
+  end
+
+  defp report_places!(host_id, sandboxes, available_mb) do
+    capacity = %{host_kind: "linux", slots_total: 0, slots_used: length(sandboxes), sandboxes: sandboxes}
+    capacity = Map.put(capacity, :memory_available_mb, available_mb)
+    report = %{status: "live", services: %{}, machine: %{ram_gb: 10.8}, capacity: capacity}
+    {:ok, _host} = Infrastructure.report_host(host_id, report)
+  end
+
+  defp limits!(host_id, limits), do: {:ok, _host} = Infrastructure.change_host_limits(host_id, limits)
 
   describe "pick_in_order/3 for an Android product's run" do
     setup do

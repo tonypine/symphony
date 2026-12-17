@@ -9,7 +9,8 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   until a push to the base branch changes it), while no enrolled host takes the
   manifest's kind (`:no_linux_host`, `:no_macos_host`), while no host has a capability the run
   needs (`:no_capable_host`, such as the Android emulator of a QA pass), while every such host is
-  full (`:no_free_slot`), while the only hosts that would take it refuse runs since their agent
+  full (`:no_free_slot`), has only places kept for GitHub jobs free (`:place_kept_for_github`) or is low on
+  memory (`:low_memory`), while the only hosts that would take it refuse runs since their agent
   declined a start permanently (`:start_refused`, until the agent restarts or Symphony runs another
   build), while a person has the only host that would take it stopped (`:host_stopped`), while the host reports no platform (`:no_platform`), while Symphony does not hold the
   runner tarball of its build for the host's platform, which the host would fetch: Symphony is
@@ -26,7 +27,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   a sandbox reaches Symphony only through its egress proxy, which tunnels HTTPS), and while Symphony has
   no Claude token to hand to the run (`:claude_not_connected`) or only an expired one
   (`:claude_connection_expired`, `SymphonyElixir.Infrastructure.claude_connection/0`). The status reads the gate (`SymphonyElixir.Situation`): "No clone", "Clone missing", "No manifest", "Invalid manifest",
-  "No host for linux", "No host with android-emulator", "Host full", "Host refuses runs", "Host stopped", "No host platform", "Building the runner", "Runner build
+  "No host for linux", "No host with android-emulator", "Host full", "Place kept for GitHub", "Host low on memory", "Host refuses runs", "Host stopped", "No host platform", "Building the runner", "Runner build
   failed", "No runner in this build", "No Claude
   Code", "Claude Code checksum mismatch", "No image pull credential", "Image pull
   credential refused", "Symphony not on HTTPS", "Claude not connected", "Claude connection expired". A run of any other kind starts on the Mac and is never held here.
@@ -34,7 +35,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
 
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.{Config, RunKind, Situation}
-  alias SymphonyElixir.Infrastructure.RunnerTarball
+  alias SymphonyElixir.Infrastructure.{RunnerTarball, VmLimits}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Dispatcher, HostRun, Placement}
 
@@ -47,6 +48,8 @@ defmodule SymphonyElixir.Dispatch.HostHold do
           | :no_macos_host
           | :no_capable_host
           | :no_free_slot
+          | :place_kept_for_github
+          | :low_memory
           | :start_refused
           | :host_stopped
           | :no_platform
@@ -106,6 +109,11 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   defp line({:no_host, :macos}), do: {"no enrolled host takes macos runs", :no_macos_host}
   defp line({:missing, capabilities}), do: {Placement.missing_status(capabilities), :no_capable_host}
   defp line(:no_free_slot), do: {"every host that takes its runs is full", :no_free_slot}
+  defp line({:kept_for_github, host}), do: {"#{host} keeps its free places for GitHub jobs", :place_kept_for_github}
+
+  defp line({:low_memory, host, free, needed}),
+    do: {"#{host} is low on memory (#{VmLimits.gigabytes(max(free, 0))} GB free, a run needs #{VmLimits.gigabytes(needed)})", :low_memory}
+
   defp line({:start_refused, host, reason}), do: {"host #{host} refuses its runs: #{reason}", :start_refused}
   defp line({:host_stopped, host, who}), do: {"host #{host} is stopped, by #{who}", :host_stopped}
   defp line(:no_platform), do: {"its host reports no platform to fetch the runner for", :no_platform}

@@ -10,7 +10,7 @@ defmodule SymphonyElixir.Conductor.Surroundings do
 
   alias SymphonyElixir.{Config, Infrastructure, Workspace}
   alias SymphonyElixir.Infrastructure.Address
-  alias SymphonyElixir.RemoteRuns.{Placement, RepoClone}
+  alias SymphonyElixir.RemoteRuns.{Placement, Places, RepoClone}
   alias SymphonyElixir.Repo.Fetcher
 
   @repository_timeout_ms 30_000
@@ -80,7 +80,7 @@ defmodule SymphonyElixir.Conductor.Surroundings do
   defp host(host, now) do
     capacity = get_in(host, [:last_report, "capacity"]) || %{}
     name = Infrastructure.host_name(host.id) || host.name
-    %{name: name, kind: capacity["host_kind"], reporting: reporting?(host, now), free_slots: free_slots(capacity)}
+    %{name: name, kind: capacity["host_kind"], reporting: reporting?(host, now), free_slots: free_slots(host, capacity)}
   end
 
   defp reporting?(%{last_reported_at: reported_at}, now) when is_binary(reported_at) do
@@ -90,8 +90,8 @@ defmodule SymphonyElixir.Conductor.Surroundings do
 
   defp reporting?(_host, _now), do: false
 
-  defp free_slots(%{"slots_total" => total, "slots_used" => used}) when is_integer(total) and is_integer(used), do: max(total - used, 0)
-  defp free_slots(_capacity), do: nil
+  defp free_slots(host, %{"slots_total" => _total}), do: host |> Places.free(:ticket) |> elem(0)
+  defp free_slots(_host, _no_capacity), do: nil
 
   defp environments do
     case Infrastructure.environments(:all) do

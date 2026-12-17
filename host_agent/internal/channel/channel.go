@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/download"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
@@ -360,6 +361,8 @@ type ReportAnswer struct {
 	// ClaudeCode is the Claude Code Symphony pins, for the platform the host reported: the host
 	// fetches it ahead of its runs. Nil when the host reported no platform Symphony pins one for.
 	ClaudeCode *ClaudeCodePin `json:"claude_code"`
+	// VMLimits are the limits a person set on the host's work; nil while nobody did, and from a Symphony before them.
+	VMLimits *capacity.Limits `json:"vm_limits"`
 	// InstallerSHA256 is the digest of the installer Symphony serves, without the address after it, which a
 	// Windows machine keeps to uninstall with; empty for any other and from a Symphony that has none.
 	InstallerSHA256 string `json:"installer_sha256"`

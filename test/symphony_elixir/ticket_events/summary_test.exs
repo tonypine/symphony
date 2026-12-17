@@ -3,6 +3,18 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
   alias SymphonyElixir.TicketEvents.{Event, Summary, Types}
 
+  @host_limits %{
+    host_id: "hst_1",
+    places: 5,
+    tickets: 4,
+    github_jobs: 2,
+    kept_for_github: 1,
+    heavy_steps: 2,
+    place_reserve_mb: 2048,
+    place_max_mb: 4096,
+    free_memory_floor_mb: 1024
+  }
+
   @long String.duplicate("word ", 100)
   @transcript String.duplicate("ab", 32)
   @run_ended %{run_id: "run-3", run_kind: "rework", run_number: 3, exit: "handoff", transcript: @transcript}
@@ -201,9 +213,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"infrastructure.machine_credential_reissued", %{host_id: "hst_1", name: "tony-mac"}, [], %{title: "Machine credential reissued", detail: "tony-mac"}},
     {"infrastructure.host_vm_settings_changed", %{machine_id: "hst_1", by: "mac_app", cpu_cores: 8, memory_gb: 16, disk_gb: 200}, [],
      %{title: "Host VM settings changed", detail: "8 cores · 16 GB memory · 200 GB disk"}},
-    {"infrastructure.host_limits_changed",
-     %{host_id: "hst_1", places: 5, tickets: 4, github_jobs: 2, kept_for_github: 1, heavy_steps: 2, place_reserve_mb: 2048, place_max_mb: 4096, free_memory_floor_mb: 1024}, [],
-     %{title: "Host limits changed", detail: "5 places · 4 tickets · 2 GitHub jobs"}},
+    {"infrastructure.host_limits_changed", @host_limits, [], %{title: "Host limits changed", detail: "5 places · 4 tickets · 2 GitHub jobs"}},
     {"infrastructure.host_vm_settings_applied", %{machine_id: "hst_1", cpu_cores: 8, memory_gb: 16, disk_gb: 200}, [],
      %{title: "Host VM settings applied", detail: "8 cores · 16 GB memory · 200 GB disk"}},
     {"infrastructure.host_vm_settings_failed", %{machine_id: "hst_1", error: "Resize-VHD failed"}, [], %{title: "Host VM settings failed", detail: "Resize-VHD failed"}},
@@ -872,8 +882,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.machine_paired", %{host_id: "hst_1", provider_account_id: "pac_owned", name: "tony-pc"}},
       {"infrastructure.machine_credential_reissued", %{host_id: "hst_1", name: "tony-mac"}},
       {"infrastructure.host_vm_settings_changed", %{machine_id: "hst_1", by: "machine_page", cpu_cores: 8, memory_gb: 16, disk_gb: 200}},
-      {"infrastructure.host_limits_changed",
-       %{host_id: "hst_1", places: 5, tickets: 4, github_jobs: 2, kept_for_github: 1, heavy_steps: 2, place_reserve_mb: 2048, place_max_mb: 4096, free_memory_floor_mb: 1024}},
+      {"infrastructure.host_limits_changed", @host_limits},
       {"infrastructure.host_vm_settings_applied", %{machine_id: "hst_1", cpu_cores: 8, memory_gb: 16, disk_gb: 200}},
       {"infrastructure.host_vm_settings_failed", %{machine_id: "hst_1", error: "Resize-VHD failed"}},
       {"infrastructure.operator_session_started", %{host_id: "hst_2", session_id: "ssh_1", person: "tony", command: "interactive"}},

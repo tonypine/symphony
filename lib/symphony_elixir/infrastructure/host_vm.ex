@@ -92,7 +92,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostContents}
   alias SymphonyElixir.Infrastructure.{HostVmReports, HostVmSettings, OperatorSession, Secret, Store, VmLimits}
-  alias SymphonyElixir.RemoteRuns.{Placement, Report, UnclosedPasses}
+  alias SymphonyElixir.RemoteRuns.{Placement, Places, Report, UnclosedPasses}
   alias SymphonyElixir.{RunStore, TicketEvents}
 
   # The first VM's name on the machine and its host's name in Symphony.
@@ -1074,7 +1074,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp knows_stops(machine), do: if(HostVmReports.tells_vms_apart?(machine), do: :ok, else: {:error, {:agent_too_old, machine.name}})
 
   defp no_runs(host) do
-    case length(Enum.uniq(run_ids_on(host.id) ++ Placement.run_ids_placed_on(host.id))) do
+    case length(Enum.uniq(run_ids_on(host.id) ++ Places.reserved_on(host.id))) do
       0 -> :ok
       1 -> {:error, {:runs_on_vm, "#{host.name} has a run on it: stop it once the run ended."}}
       runs -> {:error, {:runs_on_vm, "#{host.name} has #{runs} runs on it: stop it once they ended."}}

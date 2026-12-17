@@ -100,7 +100,7 @@ defmodule SymphonyElixir.ErrorSentence do
                     green_fix_handoff_failed qa_self_heal_failed qa_escalation_failed cleanup_task_start_failed)a
 
   # Why Symphony ended a host run its runner could not end, as its `run.finished` says.
-  @ended_because_values ~w(start_declined runner_unreached runner_ended runner_gone run_missing host_silent reports_refused host_recreated)
+  @ended_because_values ~w(start_declined host_full runner_unreached runner_ended runner_gone run_missing host_silent reports_refused host_recreated)
 
   @typedoc "Where the run ran: the host's name and its `run.finished` payload, each when known."
   @type context :: %{optional(:host_name) => String.t() | nil, optional(:run_finished) => map() | nil}
@@ -287,6 +287,7 @@ defmodule SymphonyElixir.ErrorSentence do
   defp host_run_ended(_outcome, host, _run_finished), do: "The run on #{host} ended without passing."
 
   defp lost("start_declined", host, _run_finished), do: "#{capitalized(host)} declined to start the run."
+  defp lost("host_full", host, _run_finished), do: "#{capitalized(host)} had no place left for the run."
   defp lost("runner_unreached", host, _run_finished), do: "The runner on #{host} never reached Symphony."
   defp lost("runner_ended", host, run_finished), do: "The runner on #{host} stopped before it reported" <> runner_status(run_finished) <> "."
   defp lost("runner_gone", host, _run_finished), do: "The runner on #{host} is gone, so the run cannot report."

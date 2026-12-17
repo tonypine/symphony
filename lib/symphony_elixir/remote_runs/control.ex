@@ -61,8 +61,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
           taken_back: true
         }
 
-  @typedoc "Whether a decline may succeed when sent again, or not until a person acts (and the agent that said so started when)."
-  @type permanence :: :transient | {:permanent, agent_started_at :: String.t() | nil}
+  @typedoc "Whether a decline may succeed when sent again, once the host has a place, or not until a person acts (and the agent that said so started when)."
+  @type permanence :: :transient | :full | {:permanent, agent_started_at :: String.t() | nil}
 
   @ended "the run ended before its runner took it"
 
@@ -313,7 +313,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   permanently (`{:permanent, agent_started_at}`: no start can succeed on the host until a person
   acts, said by the agent started then) first records that the host refuses runs
   (`Infrastructure.refuse_run_starts/4`), so placement holds the runs it would take rather than
-  send them again, and the run's ticket is held, not retried (`HostRun`); a `:transient` one may
+  send them again, and the run's ticket is held, not retried (`HostRun`). One declined because the host is
+  `:full` made no sandbox there: the ticket waits for a place, on any host. A `:transient` one may
   succeed when the run is sent again.
   """
   @spec decline(String.t(), integer(), String.t(), permanence(), String.t() | nil) ::

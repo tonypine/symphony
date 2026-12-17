@@ -100,15 +100,24 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   @doc """
   Ends run `run_id` lost because `host_id`'s agent declined its `run.start`, saying `why`
   (`SymphonyElixir.RemoteRuns.Control.decline/4`). `permanence` is the decline's: one declined for
-  good (`{:permanent, agent_started_at}`) ends its run marked `start_refused`. A run that is not on
-  that host, or ended already, is left alone.
+  good (`{:permanent, agent_started_at}`) ends its run marked `start_refused`; one declined by a `:full`
+  host, which made no sandbox for it, records that none is there (`run.removed`), so the ticket is placed afresh. A run
+  that is not on that host, or ended already, is left alone.
   """
   @spec start_declined(String.t(), String.t(), String.t(), Control.permanence()) :: :ok
+  def start_declined(host_id, run_id, why, :full) when is_binary(host_id) and is_binary(run_id) and is_binary(why) do
+    with %{host_id: ^host_id, ticket: %{repo_key: repo_key, issue_id: issue_id}} <- RunStore.get_run_spec(run_id) do
+      {:ok, _event} = TicketEvents.record(repo_key, issue_id, "run.removed", %{run_id: run_id, host_id: host_id}, run_id: run_id)
+      _ended_or_not = end_lost(run_id, host_id, "Host #{name_of(host_id)} did not start run #{run_id}: #{why}", ended_because: "host_full")
+    end
+
+    :ok
+  end
+
   def start_declined(host_id, run_id, why, permanence) when is_binary(host_id) and is_binary(run_id) and is_binary(why) do
     case RunStore.get_run_spec(run_id) do
       %{host_id: ^host_id} ->
-        name = Enum.find_value(hosts(), host_id, &(&1.id == host_id && host_name(&1)))
-        reason = String.slice("Host #{name} did not start run #{run_id}: #{why}", 0, @reason_max)
+        reason = String.slice("Host #{name_of(host_id)} did not start run #{run_id}: #{why}", 0, @reason_max)
         start_refused = match?({:permanent, _agent_started_at}, permanence)
         _ended_or_not = end_lost(run_id, host_id, reason, start_refused: start_refused, ended_because: "start_declined")
         :ok
@@ -379,6 +388,8 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
         :not_ended
     end
   end
+
+  defp name_of(host_id), do: Enum.find_value(hosts(), host_id, &(&1.id == host_id && host_name(&1)))
 
   defp host_name(host), do: Map.get(host, :name) || host.id
 end

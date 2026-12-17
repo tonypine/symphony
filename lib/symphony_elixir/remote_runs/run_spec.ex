@@ -125,7 +125,11 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           },
           manifest: map(),
           steps: [map()],
-          limits: %{cpus: pos_integer(), memory_mb: pos_integer()},
+          limits: %{
+            required(:cpus) => pos_integer(),
+            required(:memory_mb) => pos_integer(),
+            optional(:memory_reservation_mb) => pos_integer()
+          },
           egress: [String.t()],
           internet_access: String.t(),
           image: String.t() | nil,
@@ -204,7 +208,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   The spec of a run of `kind` (a coding kind) for `ticket` (`repo_key`, `issue_id`, `identifier`)
   in a repository with `manifest`. Options: `run_id`, `git_url`, `base_commit`, `branch`, `base_branch`
   (the repository's base, which the run's branch is compared with and merges into) and `limits`
-  (`cpus`, `memory_mb`) are required; `merge_base` (default false) tells the runner to merge
+  (`cpus`, `memory_mb`, and the part of it reserved, `memory_reservation_mb`, when the host's places are set) are required; `merge_base` (default false) tells the runner to merge
   `base_commit` into the branch it checked out (`SymphonyElixir.Runner.Prepare`). `runner_tree` defaults to this build's
   (`BuildInfo.runner_tree/0`), the runner release the host fetches from Symphony, `claude_code_version`
   to the pinned one (`SymphonyElixir.ClaudeCode.Release.version/0`), which the host fetches beside it, and `image` to

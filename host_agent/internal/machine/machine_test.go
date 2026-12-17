@@ -97,13 +97,13 @@ func TestReadSamplesProcAndTheDisk(t *testing.T) {
 	}
 }
 
-// A Mac has no /proc: its memory comes from the kernel (hw.memsize).
+// A Mac has no /proc: its memory comes from the kernel (hw.memsize, kern.memorystatus_level).
 func TestAMacReadsItsMemoryWithoutProc(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("macOS only")
 	}
 	figures := (&Sampler{Proc: t.TempDir(), Disk: "/"}).Read()
-	if figures.RAMGB <= 0 || figures.VCPU <= 0 {
+	if figures.RAMGB <= 0 || figures.VCPU <= 0 || figures.RAMAvailableMB <= 0 || figures.RAMAvailableMB > figures.RAMGB*1024 {
 		t.Fatalf("figures %+v", figures)
 	}
 }
@@ -156,13 +156,13 @@ func TestSystemTimesGiveTheCPUUse(t *testing.T) {
 func TestMemoryInUseIsSetWhereThePlatformSaysWhatIsAvailable(t *testing.T) {
 	var figures Figures
 	figures.setMemory(memoryReading{total: 16 << 30, available: 6 << 30, availableKnown: true})
-	if figures.RAMGB != 16 || figures.RAMUsedMB != 10240 {
+	if figures.RAMGB != 16 || figures.RAMUsedMB != 10240 || figures.RAMAvailableMB != 6144 {
 		t.Fatalf("figures = %+v", figures)
 	}
 	figures = Figures{}
 	figures.setMemory(memoryReading{total: 16 << 30})
-	if figures.RAMGB != 16 || figures.RAMUsedMB != 0 {
-		t.Fatalf("a Mac's use is not read: %+v", figures)
+	if figures.RAMGB != 16 || figures.RAMUsedMB != 0 || figures.RAMAvailableMB != 0 {
+		t.Fatalf("what is available is not known: %+v", figures)
 	}
 	figures = Figures{}
 	figures.setMemory(memoryReading{total: 1 << 30, available: 2 << 30, availableKnown: true})

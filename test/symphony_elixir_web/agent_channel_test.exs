@@ -157,6 +157,15 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
 
       assert [%{"last_report" => %{"contents" => %{"projects" => [%{"name" => "by-hand"}, %{"containers" => 2, "volumes" => [_postgres, _redis]}]}}}] = hosts["hosts"]
 
+      # What holds its places, and the memory it has left.
+      assert [%{"last_report" => %{"capacity" => %{"sandboxes" => ["mayor-profile-SY-1"], "memory_available_mb" => 5120}}}] = hosts["hosts"]
+
+      # The answer carries the limits a person set on the host, from then on.
+      refute Map.has_key?(post_json("/agent/report", report, credential) |> json_response(200), "vm_limits")
+      {:ok, _host} = Infrastructure.change_host_limits(host_id, %{"tickets" => 1})
+      assert %{"vm_limits" => %{"tickets" => 1, "places" => places}} = post_json("/agent/report", report, credential) |> json_response(200)
+      assert is_integer(places)
+
       odd_platform = put_in(report, ["machine", "vm_platform"], "virtualbox")
       assert %{"host_id" => ^host_id} = post_json("/agent/report", odd_platform, credential) |> json_response(200)
       refute Map.has_key?(Store.read(fn -> Store.get(Host, host_id) end).last_report, "vm_platform")
@@ -573,6 +582,35 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert response(conn, 200) == Base.encode16(:crypto.hash(:sha256, "MZ agent"), case: :lower)
       assert %{"error" => %{"code" => "not_built"}} = build_conn() |> get("/agent/binary/arm64/sha256") |> json_response(404)
     end
+  end
+
+  test "a report of memory enough again starts the runs that waited for it, at once and once" do
+    %{"agent_credential" => credential, "host_id" => host_id} = enrolled!()
+    report = contract("report.json")
+    reported = fn available -> post_json("/agent/report", put_in(report, ["capacity", "memory_available_mb"], available), credential) |> json_response(200) end
+    reported.(1000)
+    {:ok, _host} = Infrastructure.change_host_limits(host_id, %{"tickets" => 1})
+    test = self()
+
+    start_supervised!(
+      {Task,
+       fn ->
+         Process.register(self(), SymphonyElixir.Orchestrator)
+         send(test, :listening)
+
+         Enum.each(Stream.cycle([:ok]), fn _again ->
+           receive do: ({:"$gen_call", from, :queue_changed} -> GenServer.reply(from, :ok) && send(test, :queue_changed))
+         end)
+       end}
+    )
+
+    assert_receive :listening
+    reported.(1200)
+    refute_received :queue_changed
+    reported.(6000)
+    assert_received :queue_changed
+    reported.(6100)
+    refute_received :queue_changed
   end
 
   describe "the runner" do

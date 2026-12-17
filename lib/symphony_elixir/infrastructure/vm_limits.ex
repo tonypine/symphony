@@ -16,7 +16,7 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
   its agent says it takes (`of/1`).
   """
 
-  @fields [:places, :tickets, :github_jobs, :kept_for_github, :heavy_steps, :place_reserve_mb, :place_max_mb, :free_memory_floor_mb]
+  @fields ~w(places tickets github_jobs kept_for_github heavy_steps place_reserve_mb place_max_mb free_memory_floor_mb)a
   @enforce_keys @fields
   defstruct @fields
 
@@ -137,7 +137,7 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
   defp too_little_memory(limits, size),
     do: "#{limits.places} places and the memory kept free take #{gigabytes(needed_mb(limits))} GB, and the VM has #{gigabytes(memory_mb(size) || 0)}."
 
-  @doc "Megabytes as a person reads gigabytes: \"3\", \"1.8\"."
+  @doc "Megabytes as a person reads gigabytes: 3, 1.8."
   @spec gigabytes(number()) :: String.t()
   def gigabytes(megabytes) do
     tenths = round(megabytes * 10 / 1024)

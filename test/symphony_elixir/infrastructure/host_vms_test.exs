@@ -5,8 +5,9 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
 
   alias SymphonyElixir.{DirectorMoves, Infrastructure}
   alias SymphonyElixir.Dispatch.HostHold
-  alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostVm, HostVmReports, Store, VmLimits}
-  alias SymphonyElixir.RemoteRuns.{Control, Placement}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostVm}
+  alias SymphonyElixir.Infrastructure.{HostVmReports, Store, VmLimits}
+  alias SymphonyElixir.RemoteRuns.{Control, Placement, Places}
 
   # A 32 GB machine, as its agent reports it.
   @facts %{"vcpu" => 12, "ram_gb" => 31.7, "disk_free_gb" => 400}
@@ -271,14 +272,14 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
     end
 
     test "has no run on it, kept or being placed, no deploy, and nothing on its way", %{first: first, second: second} do
-      {:ok, host_id, :linux} = Placement.pick_in_order(%{issue_id: "issue-1"}, [{:linux, %{}}], reserve_for: "run-1")
+      {:ok, host_id, :linux} = Placement.pick_in_order(%{repo_key: "web", issue_id: "issue-1"}, [{:linux, %{}}], reserve_for: "run-1")
       placed = Enum.find([first, second], &(&1.id == host_id))
       assert {:error, {:runs_on_vm, sentence} = reason} = Infrastructure.stop_host_vm(host_id, "Tony", nil)
       assert sentence == "#{placed.name} has a run on it: stop it once the run ended."
       assert Infrastructure.refusal_message(reason) == sentence
       :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host_id})
       :ok = RunStore.put_run_spec("run-2", %{run_id: "run-2", host_id: host_id})
-      :ok = Placement.release("run-1")
+      :ok = Places.release("run-1")
       assert {:error, {:runs_on_vm, sentence}} = Infrastructure.stop_host_vm(host_id, "Tony", nil)
       assert sentence =~ "2 runs on it: stop it once they ended"
 

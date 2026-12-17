@@ -350,7 +350,8 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
     test "the Mac app changes how much work a host takes, read back with the limits it works by" do
       %{"host" => %{"id" => host_id}} = enrolled!("pac_owned", "linux-1")
       capacity = %{host_kind: "linux", slots_total: 2, slots_used: 0}
-      {:ok, _} = Infrastructure.report_host(host_id, %{status: "live", services: %{}, machine: %{vcpu: 6, ram_gb: 10.8}, capacity: capacity})
+      report = %{status: "live", services: %{}, machine: %{vcpu: 6, ram_gb: 10.8}, capacity: capacity}
+      {:ok, _} = Infrastructure.report_host(host_id, report)
       read = fn -> Enum.find(read!("hosts")["hosts"], &(&1["id"] == host_id))["vm_limits"] end
       assert %{"places" => 2, "tickets" => 2, "github_jobs" => 0} = read.()
 

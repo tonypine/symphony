@@ -29,3 +29,20 @@ func TestHostKindNamesDarwinMacos(t *testing.T) {
 		t.Errorf("host kinds %q %q", HostKind("darwin"), HostKind("linux"))
 	}
 }
+
+func TestTicketPlacesLeaveTheOnesKeptForGitHub(t *testing.T) {
+	cases := []struct {
+		limits Limits
+		want   int
+	}{
+		{Limits{Places: 5, Tickets: 4, KeptForGitHub: 1}, 4},
+		{Limits{Places: 3, Tickets: 3, KeptForGitHub: 1}, 2},
+		{Limits{Places: 5, Tickets: 1}, 1},
+		{Limits{Tickets: 2}, 0},
+	}
+	for _, c := range cases {
+		if got := c.limits.TicketPlaces(); got != c.want {
+			t.Errorf("%+v: %d ticket places, want %d", c.limits, got, c.want)
+		}
+	}
+}
