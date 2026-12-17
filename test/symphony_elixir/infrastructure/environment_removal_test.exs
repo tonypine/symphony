@@ -184,6 +184,14 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemovalTest do
     refute "shop-production" in projects
   end
 
+  test "a removal that starts while a deploy is planned refuses the deploy, and no password is made for it", world do
+    removing = fn -> row!(Environment, world.environment_id, %{removal: %{"state" => "running", "attempt" => 1, "steps" => []}}) end
+    DeployWorld.change(world, &Map.put(&1, :before, {"/zones", removing}))
+    assert Deploys.start(world.environment_id, %{commit: nil, by: "tony"}) == {:error, {:environment_removing, "production is being removed."}}
+    assert Store.read(fn -> Store.where(Deploy, :environment_id, world.environment_id) end) == []
+    refute Infrastructure.application_secret?("shop/production/POSTGRES_PASSWORD")
+  end
+
   test "its secrets go, and no other environment's", world do
     SavedEnvironments.save!("shop", "other", %{host_id: world.host.id})
     :ok = Infrastructure.generate_passwords(["shop/production/POSTGRES_PASSWORD", "shop/other/POSTGRES_PASSWORD"])

@@ -122,10 +122,19 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
          {:ok, plan} <- DeployPlan.build(subject, %{id: id, commit: commit, undo_migrations: asked[:undo_migrations] == true}),
          plan = Map.drop(plan, ["commits", "undo_choice"]),
          :ok <- newest_read(plan),
-         :ok <- passwords(subject.environment, plan),
-         {:ok, deploy, _events} <- Store.write(fn -> insert(subject, id, plan, Map.put_new(asked, :planned, %{}), now) end) do
+         {:ok, deploy, _events} <- Store.write(fn -> insert(subject, id, plan, Map.put_new(asked, :planned, %{}), now) end),
+         :ok <- made_passwords(deploy, subject.environment, plan, now) do
       :ok = DeployRunner.wake()
       {:ok, deploy}
+    end
+  end
+
+  # Only once the deploy is on record, which no removal starts beside: a password made for an environment being removed
+  # would outlive it. One that can't be made ends the deploy with why.
+  defp made_passwords(deploy, environment, plan, now) do
+    with {:error, reason} <- passwords(environment, plan) do
+      failed(%{deploy: deploy, environment: environment, now: now}, Infrastructure.refusal_message(reason))
+      {:error, reason}
     end
   end
 
@@ -185,10 +194,18 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   defp insert(%{environment: environment, live: live}, id, plan, %{by: by, planned: planned}, now) do
     {commit, revision_id} = {plan["commit"], plan["revision_id"]}
-    current = %{revision_id: Store.get(Environment, environment.id).current_revision_id, live_id: live_id(live(environment.id))}
+    # The plan asked Cloudflare and the registry meanwhile: the environment is read again as it is now.
+    stored = Store.get(Environment, environment.id)
+    current = %{revision_id: stored && stored.current_revision_id, live_id: live_id(live(environment.id))}
     outdated? = current != Map.merge(%{revision_id: revision_id, live_id: live_id(live)}, planned)
 
     case Enum.find(Store.where(Deploy, :host_id, plan["host_id"]), &(&1.state == "running")) do
+      _any when stored == nil ->
+        {:error, {:not_found, environment.id}}
+
+      _any when is_map(stored.removal) ->
+        {:error, {:environment_removing, "#{environment.name} is being removed."}}
+
       nil when outdated? ->
         {:error, {:plan_outdated, "#{environment.name}'s settings or its live version changed since this plan was read: read the plan again."}}
 

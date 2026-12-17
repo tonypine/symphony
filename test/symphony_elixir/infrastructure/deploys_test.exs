@@ -831,7 +831,9 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert %{state: "live", trouble: "The old address is not removed yet: The domain's account has no credential." <> _} = DeployWorld.deploy(second.id)
   end
 
-  test "an environment with no address is live once its host started it", world do
+  test "an app with no web app, so no address, is live once its host started it", world do
+    DeployWorld.commit!(world.upstream, String.replace(DeployWorld.manifest(), ~r/^ *public: site\n/m, ""), "No web app")
+    :ok = RepoClone.fetch_newest(Path.join(world.root, "clone"), "main")
     DeployWorld.save_unchecked!(world, %{services: ["site"], addresses: %{}})
     deploy = DeployWorld.start!(world)
     assert DeployWorld.advance(deploy) == :wait
@@ -1050,6 +1052,10 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
 
     assert {:error, {:cannot_deploy, [%{message: "Symphony no longer holds shop/production/POSTGRES_PASSWORD and shop/production/REDIS_PASSWORD."}]}} =
              Deploys.start(world.environment_id, %{commit: nil, by: nil})
+
+    # The deploy is on record, ended with why, and the host is free for the next.
+    assert [%{state: "failed", cause: "Symphony no longer holds " <> _}] = Store.read(fn -> Deploys.of_environment(world.environment_id) end)
+    assert Store.read(fn -> Enum.filter(Store.all(Deploy), &(&1.state == "running")) end) == []
   end
 
   describe "after it is live" do
