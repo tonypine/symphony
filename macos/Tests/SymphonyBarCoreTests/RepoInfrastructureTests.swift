@@ -116,6 +116,18 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(section.progress(production, detail: try detail("rolling-back"))?.title, "Rolling back to 8cfc666")
     }
 
+    func testAVersionThatRanWithoutAnImageSwitchedOnSinceNamesIt() throws {
+        XCTAssertEqual(RepoInfrastructure.noImages([]), "No images")
+        XCTAssertEqual(RepoInfrastructure.noImages(["admin"]), "No image of admin")
+        XCTAssertEqual(RepoInfrastructure.noImages(["admin", "jobs"]), "No images of admin and jobs")
+        let (section, production) = try environment("rolling-back", "production")
+        var detail = try detail("rolling-back")
+        let place = try XCTUnwrap(detail.versions.firstIndex { $0.state == nil && $0.ran })
+        detail.versions[place].images = .none
+        detail.versions[place].unpublished = ["admin"]
+        XCTAssertEqual(section.versionRows(detail, of: production)[place].standing, .quiet("No image of admin"))
+    }
+
     func testAnUndoItsHostIsLateWithIsSaidAndCanBeEnded() throws {
         let (section, rolling) = try environment("rolling-back", "production")
         var production = rolling

@@ -70,6 +70,17 @@ defmodule SymphonyElixir.Infrastructure.VersionsTest do
     assert %{title: "First version", ran: true, images: "published", action: "roll_back"} = List.last(list(world, 200, revision).list)
   end
 
+  test "a version that ran with a web app off needs that app's tag once it is on, and names it", world do
+    two = manifest() |> String.replace("public: site", "public: [site, admin]") |> String.replace(~r/^    api: \{/m, "    admin: {image: ghcr.io/acme/shop-admin, port: 3002}\n    api: {")
+    ran = merge!(world, "Admin", nil, two)
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    merge!(world, "Newer", nil, two)
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    DeployWorld.change(world, &%{&1 | images: Map.put(&1.images, "shop-admin", 404)})
+    revision = DeployWorld.save_unchecked!(world, %{services: ["site", "admin", "api"]})
+    assert %{commit: ^ran, ran: true, images: "none", unpublished: ["admin"], action: nil} = Enum.find(list(world, 200, revision).list, &(&1.commit == ran))
+  end
+
   test "a version between two others that did not run there can't be rolled back to, nor one without images", world do
     bare = merge!(world, "Bare", nil, nil)
     merge!(world, "Between")

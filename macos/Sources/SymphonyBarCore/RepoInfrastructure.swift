@@ -228,7 +228,7 @@ public struct RepoInfrastructure: Equatable {
             case .deploying?: .state(.working, "Deploying")
             case .rollingBack?: .state(.working, "Rolling back")
             case .failed?: .state(.problem, "Failed")
-            case nil: version.images == .none ? .quiet("No images") : version.latest ? .word("Latest") : version.ran ? .quiet("Ran before") : nil
+            case nil: version.images == .none ? .quiet(Self.noImages(version.unpublished)) : version.latest ? .word("Latest") : version.ran ? .quiet("Ran before") : nil
             }
             // The latest one has its own button over the list.
             let offered = !environment.busy && environment.removal == nil && version.state != .live && !version.latest
@@ -237,6 +237,11 @@ public struct RepoInfrastructure: Equatable {
                 migrations: version.migrations, standing: standing, action: offered ? version.action : nil
             )
         }
+    }
+
+    /// "No images", or of a version that ran here, those switched on since that it never had: "No image of admin".
+    static func noImages(_ services: [String]) -> String {
+        services.isEmpty ? "No images" : "No image\(services.count > 1 ? "s" : "") of \(and(services))"
     }
 
     /// Whether Deploy Latest… shows, and whether it is the thing to do next: not while one runs, nor after the latest

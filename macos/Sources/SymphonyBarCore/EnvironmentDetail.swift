@@ -27,6 +27,8 @@ public struct EnvironmentVersion: Equatable, Identifiable {
     /// The files of the migrations it adds.
     public var migrations: [String]
     public var images: Images
+    /// Of one that ran here, the services switched on since whose images are not published: it ran without them.
+    public var unpublished: [String]
     /// It was live here before.
     public var ran: Bool
     /// The newest one that can be deployed.
@@ -36,14 +38,15 @@ public struct EnvironmentVersion: Equatable, Identifiable {
     public var action: Action?
 
     public init(
-        commit: String, title: String, committedAt: Date? = nil, migrations: [String] = [], images: Images = .published, ran: Bool = false,
-        latest: Bool = false, state: State? = nil, action: Action? = nil
+        commit: String, title: String, committedAt: Date? = nil, migrations: [String] = [], images: Images = .published, unpublished: [String] = [],
+        ran: Bool = false, latest: Bool = false, state: State? = nil, action: Action? = nil
     ) {
         self.commit = commit
         self.title = title
         self.committedAt = committedAt
         self.migrations = migrations
         self.images = images
+        self.unpublished = unpublished
         self.ran = ran
         self.latest = latest
         self.state = state
@@ -178,6 +181,7 @@ public struct EnvironmentDetail: Equatable {
             let committedAt: String?
             let migrations: [String]?
             let images: String?
+            let unpublished: [String]?
             let ran: Bool?
             let latest: Bool?
             let state: String?
@@ -186,7 +190,7 @@ public struct EnvironmentDetail: Equatable {
             var version: EnvironmentVersion {
                 EnvironmentVersion(
                     commit: commit, title: title ?? "", committedAt: committedAt.flatMap(SymphonyState.parseDate), migrations: migrations ?? [],
-                    images: images.flatMap(EnvironmentVersion.Images.init) ?? .unknown, ran: ran ?? false, latest: latest ?? false,
+                    images: images.flatMap(EnvironmentVersion.Images.init) ?? .unknown, unpublished: unpublished ?? [], ran: ran ?? false, latest: latest ?? false,
                     state: state.flatMap(EnvironmentVersion.State.init), action: action.flatMap(EnvironmentVersion.Action.init)
                 )
             }
