@@ -329,7 +329,9 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
       %{environment_id: environment_id} ->
         {:ok, deploy} = Store.update(Deploy, deploy.id, %{trouble: trouble}, now)
         :ok = show(environment_id, now)
-        if trouble, do: [trouble_event(deploy, Store.get(Environment, environment_id), trouble, now)], else: []
+        environment = Store.get(Environment, environment_id)
+        over = fn -> trouble_over_event(deploy, environment, now) end
+        [if(trouble, do: trouble_event(deploy, environment, trouble, now), else: over.())]
     end
   end
 
@@ -519,11 +521,46 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     with {:ok, input} <- access(deploy.address),
          :ok <- in_place(HostTunnel.put_record_back(input, deploy, environment, at)),
          :ok <- in_place(HostTunnel.keep_rules(input, at, back: deploy.address["hostname"])) do
+      at = given_back(at, true)
+      for live <- List.wrap(live_at(deploy)), do: :ok = AddressKeeper.ask_again(live, environment, at.now)
       settled(at, %{stage: nil}, "The address is back", "the failed version")
     else
-      refused -> troubled(at, "The address is not back on the old version yet", refused)
+      refused -> at |> given_back(false) |> troubled("The address is not put back yet", refused)
     end
   end
+
+  # Whether the address was last seen as it was before the deploy: until then its visitors get the version that failed.
+  defp given_back(%{deploy: %{address: address} = deploy, now: now} = at, back?) do
+    if (address["back"] || false) == back?, do: at, else: %{at | deploy: save_address(deploy, Map.put(address, "back", back?), now)}
+  end
+
+  defp save_address(deploy, address, now) do
+    {:ok, deploy, []} =
+      Store.write(fn ->
+        {:ok, deploy} = Store.update(Deploy, deploy.id, %{address: address}, now)
+        {:ok, deploy, []}
+      end)
+
+    deploy
+  end
+
+  # The live version of the environment whose address `deploy` came to switch.
+  defp live_at(%{address: %{"hostname" => hostname}} = deploy) do
+    Store.read(fn -> deploy.environment_id |> of_environment() |> Enum.find(&(&1.state == "live" and &1.address["hostname"] == hostname)) end)
+  end
+
+  @doc """
+  Whether visitors of the `live` version of an environment, whose `deploys` are given, do not get it: its address does
+  not answer from outside, or is still on a version that failed and has not been put back.
+  """
+  @spec address_unanswered?(deploy() | nil, [deploy()]) :: boolean()
+  def address_unanswered?(nil, _deploys), do: false
+  def address_unanswered?(live, deploys), do: AddressKeeper.unanswered?(live) or Enum.any?(deploys, &holds_address?(&1, live))
+
+  defp holds_address?(%{state: "failed", stage: "undo", address: %{"switched" => true, "hostname" => hostname} = address} = deploy, live),
+    do: address["back"] != true and live.address["hostname"] == hostname and not HostTunnel.taken?(deploy)
+
+  defp holds_address?(_deploy, _live), do: false
 
   defp in_place({:changed, _changes}), do: :ok
   defp in_place({:undone, sentence, _changes}), do: {:refused, sentence}
@@ -555,8 +592,11 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   defp settled(%{deploy: deploy, now: now}, changes) do
     {:ok, _deploy, _events} =
       Store.write(fn ->
-        {:ok, deploy} = Store.update(Deploy, deploy.id, Map.put(changes, :retry, nil), now)
-        {:ok, deploy, trouble(deploy, nil, now)}
+        {:ok, settled} = Store.update(Deploy, deploy.id, Map.put(changes, :retry, nil), now)
+        # An address just put back was said to be on the failed version, with or without a trouble.
+        put_back? = is_map_key(changes, :stage) and deploy.trouble == nil
+        over = if put_back?, do: [trouble_over_event(settled, Store.get(Environment, deploy.environment_id), now)], else: []
+        {:ok, settled, over ++ trouble(settled, nil, now)}
       end)
   end
 
@@ -823,6 +863,10 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   @doc "The event of `trouble`, what is wrong with `deploy` or its address, for the infrastructure stream."
   @spec trouble_event(deploy(), map(), String.t(), DateTime.t()) :: TicketEvents.Event.t()
   def trouble_event(deploy, environment, trouble, now), do: event("infrastructure.deploy_trouble", deploy, environment, now, %{deploy_state: deploy.state, cause: trouble})
+
+  @doc "The event of nothing being wrong any more with `deploy` or its address, for the infrastructure stream."
+  @spec trouble_over_event(deploy(), map(), DateTime.t()) :: TicketEvents.Event.t()
+  def trouble_over_event(deploy, environment, now), do: event("infrastructure.deploy_trouble_over", deploy, environment, now, %{})
 
   defp event(type, %{state: "failed"} = deploy, environment, now), do: event(type, deploy, environment, now, %{commit: deploy.commit, state: "failed", cause: deploy.cause})
   defp event(type, deploy, environment, now), do: event(type, deploy, environment, now, %{commit: deploy.commit, state: deploy.state})

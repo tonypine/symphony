@@ -267,7 +267,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert DeployWorld.advance(deploy, later.(0)) == :wait
     assert DeployWorld.advance(deploy, later.(601)) == :wait
     assert upstreams.() == [deploy.plan["public"]["upstream"]]
-    assert %{stage: "undo", trouble: "The address is not back on the old version yet: site of shop-by-hand has no name" <> _} = DeployWorld.deploy(deploy.id)
+    assert %{stage: "undo", trouble: "The address is not put back yet: site of shop-by-hand has no name" <> _} = DeployWorld.deploy(deploy.id)
 
     DeployWorld.report!(world.host, reported.(%{"site" => true}))
     assert DeployWorld.deploy(adopted.id).trouble == nil
