@@ -899,7 +899,9 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     deploy = DeployWorld.finish!(world, DeployWorld.start!(world))
     project = deploy.plan["app"]["project"]["name"]
     site = Compose.app_service("site", deploy.id)
-    DeployWorld.report!(world.host, %{"services" => %{"#{project}/#{site}" => "healthy", "shop-production/postgres" => "starting"}})
+    # Its migration, which ended, is no service of it.
+    ended = %{"#{project}/#{String.replace_prefix(site, "site", "migrate")}" => "finished", "#{project}/migrate" => "finished"}
+    DeployWorld.report!(world.host, %{"services" => Map.merge(ended, %{"#{project}/#{site}" => "healthy", "shop-production/postgres" => "starting"})})
 
     [view] = Infrastructure.environments("shop")
     assert view.live.id == deploy.id

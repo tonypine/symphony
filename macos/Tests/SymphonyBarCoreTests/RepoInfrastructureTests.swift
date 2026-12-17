@@ -470,6 +470,11 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(starting.section.health(starting.environment).first { $0.service == .api }?.status, .working)
         XCTAssertEqual(starting.section.health(starting.environment).first { $0.service == .site }?.said, "healthy on its host")
 
+        // A migration that ended is not a service: neither shown nor wrong.
+        let migrated = try production { $0.health["migrate"] = "finished" }
+        XCTAssertEqual(migrated.section.situation("mayor-profile")?.word, "Live")
+        XCTAssertEqual(migrated.section.health(migrated.environment), starting.section.health(try production { _ in }.environment))
+
         // What is still to be done after a deploy is said under one that is live.
         let cause = try production { $0.cause = "The address is elsewhere." }
         XCTAssertEqual(cause.section.rows("mayor-profile").first?.notes, [.attention("The address is elsewhere.")])
