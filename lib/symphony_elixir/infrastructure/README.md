@@ -204,7 +204,8 @@ a restart of Symphony goes on from the row:
    one, healthy. A host silent for 30 minutes fails it.
 3. `address`: the tunnel sends the address to the new version and the DNS record points at the tunnel. The deploy
    is live once the address, asked through public DNS, answered it three times in a row: a path only this deploy
-   has, then the service's health path (`/health` unless the environment's `rollout` names another). After 10
+   has, then the service's health path (`/health` unless the environment's `rollout` names another). The host's
+   connector must be connected to Cloudflare by then, so that a person's own can go. After 10
    minutes without it the address goes back to the old version (`undo`) before the new one is taken down.
 
 So a failure at any step leaves the live version serving. The old version is removed once the new one is live, and

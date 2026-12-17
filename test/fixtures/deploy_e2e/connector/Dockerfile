@@ -7,6 +7,7 @@ FROM ${PG} AS postgres
 FROM scratch
 COPY --from=postgres / /
 COPY run pass /app/
+COPY cloudflared /usr/local/bin/
 ENV PATH=/usr/local/bin:/usr/bin:/bin
 LABEL symphony.e2e.connector=1
 STOPSIGNAL SIGKILL

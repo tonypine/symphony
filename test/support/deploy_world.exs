@@ -145,7 +145,7 @@ defmodule SymphonyElixir.DeployWorld do
 
   @doc "The host's agent reports, with `attrs` over a healthy host's report."
   def report!(host, attrs \\ %{}) do
-    report = %{"status" => "live", "services" => %{}, "machine" => %{}, "agent_version" => "0.2.0", "agent_arch" => "amd64", "carries_deploys" => true}
+    report = %{"status" => "live", "services" => %{Compose.connector() => "healthy"}, "machine" => %{}, "agent_version" => "0.2.0", "agent_arch" => "amd64", "carries_deploys" => true}
     {:ok, host} = Infrastructure.report_host(host.id, Map.merge(report, attrs))
     host
   end

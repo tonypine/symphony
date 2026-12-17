@@ -298,11 +298,11 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     end
   end
 
-  defp stage("address", %{deploy: %{address: %{"switched" => true}} = deploy, now: now} = at) do
+  defp stage("address", %{deploy: %{address: %{"switched" => true}} = deploy, host: host, now: now} = at) do
     address = deploy.address
     answers = address["answers"]
 
-    case answered(address["hostname"], deploy) do
+    case answered(address["hostname"], deploy, host) do
       :ok when answers + 1 >= @answers ->
         live(at, finish("address", "done", deploy.steps, now))
 
@@ -384,12 +384,15 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   defp last_heard(deploy, host, said), do: if(said, do: Enum.max([deploy.stage_at, host.last_reported_at]), else: deploy.stage_at)
 
   # Asked as anyone would: over public DNS, through Cloudflare. The marker is the tunnel's own answer, so the
-  # health after it is the new version's.
-  defp answered(hostname, deploy) do
-    with {:ok, 204} <- Reachability.status(hostname, marker_path(deploy.id)),
+  # health after it is the new version's. The connector that carried them must be Symphony's own: a person's, of
+  # a site taken over, answers too, and goes once the deploy is live.
+  defp answered(hostname, deploy, host) do
+    with {:connector, "healthy"} <- {:connector, get_in(host.last_report, ["services", Compose.connector()])},
+         {:ok, 204} <- Reachability.status(hostname, marker_path(deploy.id)),
          {:ok, status} when status in 200..299 <- Reachability.status(hostname, deploy.plan["public"]["health_path"]) do
       :ok
     else
+      {:connector, _state} -> {:error, "the connector on #{host.name} has no connection to Cloudflare"}
       {:ok, status} -> {:error, "it answered #{status}"}
       {:error, <<first::binary-size(1), rest::binary>>} -> {:error, String.downcase(first) <> rest}
     end

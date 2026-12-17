@@ -138,6 +138,19 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert [%{payload: %{cause: "the migration ended with status 1"}}] = Enum.filter(events("deploy_finished"), &(&1.payload.state == "failed"))
   end
 
+  test "an address answered through another connector is not live until Symphony's own is connected", world do
+    deploy = DeployWorld.start!(world)
+    assert DeployWorld.advance(deploy) == :wait
+    unconnected = %{"deploys" => [DeployWorld.said(deploy, "started")], "services" => %{"symphony_edge/cloudflared" => "unhealthy"}}
+    DeployWorld.report!(world.host, unconnected)
+    for _asked <- 1..5, do: assert(DeployWorld.advance(deploy) == :wait)
+    assert %{state: "running", stage: "address"} = DeployWorld.deploy(deploy.id)
+
+    assert DeployWorld.advance(deploy, DateTime.add(DateTime.utc_now(), 11 * 60)) == :ended
+    assert %{state: "failed", cause: cause} = DeployWorld.deploy(deploy.id)
+    assert cause == "shop.tp.dev.br does not answer the new version: the connector on pc has no connection to Cloudflare."
+  end
+
   test "an address that never answers the new version goes back to the old one before that is taken away", world do
     first = DeployWorld.start!(world)
     DeployWorld.finish!(world, first)

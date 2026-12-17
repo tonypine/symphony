@@ -30,6 +30,8 @@ defmodule SymphonyElixir.Infrastructure.Compose do
   @rendered Map.keys(@images)
   @edge "symphony_edge"
   @cloudflared "cloudflare/cloudflared:2026.12.1"
+  # Where the connector says whether it is connected, inside its own container only.
+  @connector_metrics "127.0.0.1:2000"
   # A container's memory limit, in MB: far above what it uses, so one gone wrong takes no more.
   @memory_mb %{"postgres" => 1024, "redis" => 384, "app" => 512, "cloudflared" => 256}
 
@@ -96,6 +98,10 @@ defmodule SymphonyElixir.Infrastructure.Compose do
   @spec edge_network() :: String.t()
   def edge_network, do: @edge
 
+  @doc "The connector's service as a host's report names it: healthy while it has a connection to Cloudflare."
+  @spec connector() :: String.t()
+  def connector, do: "#{@edge}/cloudflared"
+
   @doc "The project of a host's connector to Cloudflare, which reads its tunnel's token from the secret `token_name`."
   @spec edge(String.t()) :: project()
   def edge(token_name) do
@@ -105,7 +111,13 @@ defmodule SymphonyElixir.Infrastructure.Compose do
         "cloudflared" =>
           Map.merge(common("cloudflared"), %{
             "image" => @cloudflared,
-            "command" => ["tunnel", "--no-autoupdate", "run"],
+            "command" => ["tunnel", "--no-autoupdate", "--metrics", @connector_metrics, "run"],
+            "healthcheck" => %{
+              "test" => ["CMD", "cloudflared", "tunnel", "--metrics", @connector_metrics, "ready"],
+              "interval" => "10s",
+              "timeout" => "5s",
+              "retries" => 3
+            },
             "environment" => %{"TUNNEL_TOKEN_FILE" => "/run/secrets/tunnel_token"},
             "secrets" => ["tunnel_token"],
             "networks" => ["edge"]
