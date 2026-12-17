@@ -6,8 +6,8 @@
 #   scripts/ci/update-test-leftovers.sh <work root>   those of the tests run under this folder
 #   scripts/ci/update-test-leftovers.sh --all         every one on this Mac, its folder gone or not
 #
-# The first is safe beside another runner's update test. --all is not: run it under the desktop lock
-# (scripts/ci/desktop-lock.sh), which every update test holds. Nothing left is no failure; what can't be
+# Run both under the desktop lock (scripts/ci/desktop-lock.sh), which every update test and the release's
+# signing hold: both change the keychain search list. Nothing left is no failure; what can't be
 # removed is named and fails.
 set -u
 

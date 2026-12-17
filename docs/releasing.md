@@ -147,10 +147,17 @@ A merge to `main` starts one `release` run. It has two phases:
    ([`is-newest-build.sh`](../scripts/release/is-newest-build.sh)), so `releases/latest` is always the
    newest build published.
 
+A release published by hand without a `version.json` stops every later one if it becomes the latest: the
+publish job can't tell which build is newer, fails at "Read whether this is the newest build" and names the
+release. To recover, make the last release that has one the latest again
+(`gh release edit <its tag> --latest`), or delete the one published by hand, then rerun the failed
+jobs of the newest `release` run. Publish one by hand with `--latest=false` to avoid it.
+
 A merge never cancels the release of a `v*` tag, one started by hand or one run again, and none of them
 cancels a merge's. GitHub runs a release again for 30 days, and the runners' artifacts are kept as long.
 Symphony reads a cancelled run as replaced by the newer one: it asks nothing, files no ticket, reruns
-nothing, and the tickets held for it wait for the newer build.
+nothing, and the tickets held for it wait for the newer build. Two merges seconds apart may join the
+gate's group in either order; when the older one cancels the newer, Symphony reruns the newer.
 
 The gate is the Mac checks with every group on, from a clean build, in three jobs that start together
 (TP-1591):
