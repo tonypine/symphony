@@ -313,6 +313,38 @@ func TestTheWholeGroupEndsWhenAskedAtTheLimitAndWhenSymphonyIsLost(t *testing.T)
 	})
 }
 
+// The agent's stop fails the requests under way: whichever of them is seen first, the command's end
+// says the agent stopped, not that Symphony was lost.
+func TestARequestTheAgentsStopEndedIsNoLostSymphony(t *testing.T) {
+	for name, carried := range map[string]func(context.Context, *Runner, *link, func(end)){
+		"input": func(ctx context.Context, r *Runner, l *link, stop func(end)) {
+			read, write, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer read.Close()
+			r.carryInput(ctx, l, write, stop)
+		},
+		"stop": func(ctx context.Context, r *Runner, l *link, stop func(end)) { r.watchForStop(ctx, l, stop) },
+		"output": func(ctx context.Context, r *Runner, l *link, stop func(end)) {
+			output := newOutbox()
+			output.put("stdout", []byte("some"))
+			r.sendOutput(ctx, l, output, stop)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newSymphony(t)
+			s.open("ssh_1", nil)
+			r := newRunner(s)
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			carried(ctx, r, &link{session: "ssh_1", heard: time.Now(), lostAfter: time.Minute, retryEvery: time.Millisecond}, func(why end) {
+				t.Errorf("the command was ended with %+v", why)
+			})
+		})
+	}
+}
+
 // With no room at Symphony the command's own writes wait: it does not run on, and the agent does not
 // hold its output.
 func TestACommandWaitsForRoomForItsOutput(t *testing.T) {
