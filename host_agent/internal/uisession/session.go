@@ -36,6 +36,8 @@ import (
 	"regexp"
 	"sync"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/beneath"
 )
 
 // Path is the request that opens a session.
@@ -337,23 +339,17 @@ func unlessClosedByTheRelay(err error) error {
 	return err
 }
 
-// Listen serves the agent socket at path, open to the sandbox's user, until Close.
+// Listen serves the agent socket at path, open to the sandbox's user, until Close (beneath.Listen: path's
+// folder is the sandbox's, and the folder above it the agent's alone).
 func (s *Server) Listen(path string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.listener != nil {
 		return nil
 	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	listener, err := net.Listen("unix", path)
-	if err != nil {
-		return err
-	}
 	// The sandbox's user has a uid the host does not know.
-	if err := os.Chmod(path, 0o666); err != nil {
-		listener.Close()
+	listener, err := beneath.Listen(path, func(socket string) error { return os.Chmod(socket, 0o666) })
+	if err != nil {
 		return err
 	}
 	s.listener = listener

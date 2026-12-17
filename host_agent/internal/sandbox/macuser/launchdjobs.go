@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/tonypine/symphony/host_agent/internal/beneath"
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 )
 
@@ -105,6 +106,25 @@ func describedJob(label, described string) desktop.LaunchdJob {
 // launchdNoSuchJob is launchctl's exit status for a job that is not loaded ("Could not find service").
 const launchdNoSuchJob = 113
 
+// removeBeneath removes names from the folder steps lead to under root, through no link: the folders on the way are
+// a user's to swap. A folder or a name that is not there is no error.
+func removeBeneath(root string, steps []string, names ...string) error {
+	folder, err := beneath.Open(root, steps...)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer folder.Close()
+	for _, name := range names {
+		if err := folder.Remove(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Unload stops the job, and removes the plist an app put into the desktop user's LaunchAgents, which would
 // load it again at the next login.
 func (l desktopLaunchd) Unload(ctx context.Context, job desktop.LaunchdJob) error {
@@ -115,11 +135,9 @@ func (l desktopLaunchd) Unload(ctx context.Context, job desktop.LaunchdJob) erro
 	if _, err := l.driver.run(ctx, l.driver.Tools.Launchctl, "bootout", domain+"/"+job.Label); err != nil && exitCode(err) != launchdNoSuchJob {
 		return err
 	}
-	if filepath.Dir(job.Path) != filepath.Join(l.driver.HomeRoot, l.driver.desktopUserName(), "Library", "LaunchAgents") {
+	steps := []string{l.driver.desktopUserName(), "Library", "LaunchAgents"}
+	if filepath.Dir(job.Path) != filepath.Join(append([]string{l.driver.HomeRoot}, steps...)...) {
 		return nil
 	}
-	if err := os.Remove(job.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
+	return removeBeneath(l.driver.HomeRoot, steps, filepath.Base(job.Path))
 }

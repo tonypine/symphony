@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -272,8 +273,22 @@ func newFixture(t *testing.T) *fixture {
 		// The desktop user runs nothing unless the test says so.
 		DesktopProcesses: func(context.Context) ([]desktop.Process, error) { return nil, nil },
 	}
+	driver.Fchown = recordedIn(filepath.Join(state, "argv"))
 	t.Cleanup(driver.Close)
 	return &fixture{driver: driver, state: state, proxy: proxy}
+}
+
+// recordedIn stands for os.File.Chown, which only root may call: each is a line of the fake tools' log.
+func recordedIn(log string) func(*os.File, int, int) error {
+	return func(file *os.File, uid, gid int) error {
+		out, err := os.OpenFile(log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+		if err != nil {
+			return err
+		}
+		defer out.Close()
+		_, err = fmt.Fprintf(out, "fchown %d:%d %s\n", uid, gid, file.Name())
+		return err
+	}
 }
 
 // freePorts are 8 loopback ports from one that was free: the test's proxy listeners take theirs
@@ -351,13 +366,14 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 		"dscl . -search /Groups PrimaryGroupID 501",
 		"dscl . -create /Groups/" + user + " PrimaryGroupID 501",
 		"dscl . -create /Users/" + user + " PrimaryGroupID 501",
-		"chown -h 501:501 " + home,
+		"fchown 501:501 " + home,
 		"chmod +a user:" + user + " allow " + homeRights + " " + home,
 		"chmod +a user:symphony-desktop allow " + homeRights + ",only_inherit " + home,
-		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket),
-		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket, "desktop.sock"),
+		"fchown 501:501 " + filepath.Join(f.driver.ControlRoot, ticket),
+		// Given away in the folder above, root's, before it is moved into the user's.
+		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket+"@desktop.sock"),
 		// A short temporary folder of its own: its TMPDIR, where its Unix sockets fit sun_path.
-		"chown -h 501:501 " + f.driver.temporary(ticket),
+		"fchown 501:501 " + f.driver.temporary(ticket),
 	} {
 		if !contains(argv, want) {
 			t.Fatalf("no %q in\n%s", want, strings.Join(argv, "\n"))
@@ -658,7 +674,7 @@ func TestStartRunnerStartsItAsTheUserUnderTheProfileWithOnlyTheRunsVariables(t *
 	if launch != want {
 		t.Fatalf("launch\n%s\nwant\n%s", launch, want)
 	}
-	if !contains(argv, "chown -h 501:501 "+matches[0]) {
+	if !contains(argv, "fchown 501:501 "+matches[0]) {
 		t.Fatalf("the spec is not the user's: %v", argv)
 	}
 	if info, _ := os.Stat(matches[0]); info.Mode().Perm() != 0o600 {

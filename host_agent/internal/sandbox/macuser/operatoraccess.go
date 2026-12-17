@@ -231,11 +231,12 @@ func (d *Driver) ensureOperatorAuthorizedKey(ctx context.Context, authorizedKey 
 	file := d.operatorAuthorizedKeysFile()
 	// sshd refuses a key in a folder others may write, and no other user may read these. Asserted at
 	// every run, files already there included.
-	for _, folder := range []string{d.operatorHome(), filepath.Dir(file)} {
-		if _, err := d.ownedDir(ctx, folder, user); err != nil {
+	home := filepath.Base(d.operatorHome())
+	for _, steps := range [][]string{{home}, {home, filepath.Base(filepath.Dir(file))}} {
+		if _, err := d.ownedDir(user, d.HomeRoot, steps...); err != nil {
 			return err
 		}
-		if err := os.Chmod(folder, 0o700); err != nil {
+		if err := os.Chmod(filepath.Join(append([]string{d.HomeRoot}, steps...)...), 0o700); err != nil {
 			return err
 		}
 	}

@@ -51,6 +51,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/beneath"
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
@@ -200,6 +201,8 @@ type Driver struct {
 	// its login session when it takes the desktop and gives it back (desktop.Sessions.Processes):
 	// only for a desktop user the agent made, never an existing one (desktopuser.go).
 	DesktopProcesses func(ctx context.Context) ([]desktop.Process, error)
+	// Fchown gives an open file or folder to a user; os.File.Chown when unset.
+	Fchown func(file *os.File, uid, gid int) error
 	// Signal sends a process a signal; syscall.Kill when unset.
 	Signal func(pid int, signal syscall.Signal) error
 	// LoginWindowPreferences is loginwindow's preferences domain, whose autoLoginUser is the user
@@ -380,7 +383,7 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		return box, err
 	}
 	home := d.home(ticket)
-	made, err := d.ownedDir(ctx, home, user)
+	made, err := d.ownedDir(user, d.HomeRoot, userName(ticket))
 	if err != nil {
 		return box, err
 	}
@@ -396,22 +399,21 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 	}
 	// The desktop jobs' folders (desktopState): its HOME and TMPDIR are there before the first job,
 	// which writes in them as soon as it starts.
-	for _, dir := range []string{filepath.Join(home, ".tmp"), filepath.Join(home, desktopState),
-		filepath.Join(home, desktopState, desktopLibraryHome), filepath.Join(home, desktopState, desktopTemporary)} {
-		if _, err := d.ownedDir(ctx, dir, user); err != nil {
+	for _, steps := range [][]string{{".tmp"}, {desktopState}, {desktopState, desktopLibraryHome}, {desktopState, desktopTemporary}} {
+		if _, err := d.ownedDir(user, d.HomeRoot, append([]string{userName(ticket)}, steps...)...); err != nil {
 			return box, err
 		}
 	}
 	if err := rootOwnedDir(d.TempRoot); err != nil {
 		return box, err
 	}
-	if _, err := d.ownedDir(ctx, d.temporary(ticket), user); err != nil {
+	if _, err := d.ownedDir(user, d.TempRoot, filepath.Base(d.temporary(ticket))); err != nil {
 		return box, err
 	}
 	if err := rootDir(d.ControlRoot, 0o755); err != nil {
 		return box, err
 	}
-	if _, err := d.ownedDir(ctx, d.control(ticket), user); err != nil {
+	if _, err := d.ownedDir(user, d.ControlRoot, ticket); err != nil {
 		return box, err
 	}
 	if err := rootDir(d.StateRoot, 0o700); err != nil {
@@ -518,23 +520,35 @@ func (d *Driver) lookup(ctx context.Context, name string) (account, bool, error)
 	return account{name: name, uid: strings.TrimSpace(string(uid)), gid: strings.TrimSpace(string(gid))}, true, nil
 }
 
-// ownedDir makes dir (0700) when it is not there, and gives it to user; one there must be a
-// folder, not a link. It never follows a link: a folder inside the user's home is the user's to swap.
-func (d *Driver) ownedDir(ctx context.Context, dir string, user account) (made bool, err error) {
-	info, err := os.Lstat(dir)
-	switch {
-	case os.IsNotExist(err):
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			return false, err
-		}
-		made = true
-	case err != nil:
+// ownedDir opens root, a folder of root's, and each of steps in the one before, the last made (0700) when it is not
+// there, and gives that one to user. A step that is a link is refused: a folder inside the user's home is the
+// user's to swap (beneath).
+func (d *Driver) ownedDir(user account, root string, steps ...string) (made bool, err error) {
+	last := len(steps) - 1
+	parent, err := beneath.Open(root, steps[:last]...)
+	if err != nil {
 		return false, err
-	case !info.IsDir():
-		return false, fmt.Errorf("%s is not a folder", dir)
 	}
-	_, err = d.run(ctx, d.Tools.Chown, "-h", user.owner(), dir)
-	return made, err
+	defer parent.Close()
+	folder, made, err := parent.Make(steps[last])
+	if err != nil {
+		return false, err
+	}
+	defer folder.Close()
+	return made, d.own(folder.File(), user)
+}
+
+// own gives an open file or folder to user.
+func (d *Driver) own(file *os.File, user account) error {
+	uid, uidErr := strconv.Atoi(user.uid)
+	gid, gidErr := strconv.Atoi(user.gid)
+	if err := errors.Join(uidErr, gidErr); err != nil {
+		return fmt.Errorf("the owner of %s: %w", file.Name(), err)
+	}
+	if d.Fchown != nil {
+		return d.Fchown(file, uid, gid)
+	}
+	return file.Chown(uid, gid)
 }
 
 // shareHome lets the user work on whatever is made in the home, the desktop user's desktop jobs
@@ -779,15 +793,11 @@ func (d *Driver) serveDesktop(ctx context.Context, ticket string, user account) 
 		return nil
 	}
 	socket := filepath.Join(d.control(ticket), desktopSocket)
-	if err := os.Remove(socket); err != nil && !os.IsNotExist(err) {
+	listener, err := beneath.Listen(socket, func(made string) error {
+		_, err := d.run(ctx, d.Tools.Chown, "-h", user.owner(), made)
 		return err
-	}
-	listener, err := net.Listen("unix", socket)
+	})
 	if err != nil {
-		return err
-	}
-	if _, err := d.run(ctx, d.Tools.Chown, "-h", user.owner(), socket); err != nil {
-		listener.Close()
 		return err
 	}
 	server := &http.Server{Handler: d.desktopHandler(ticket), ReadHeaderTimeout: controlTimeout}
@@ -1156,7 +1166,7 @@ func (d *Driver) StartRunner(ctx context.Context, box sandbox.Sandbox, start san
 		return fmt.Errorf("stopping what an earlier runner left: %w", err)
 	}
 	home := d.home(ticket)
-	specPath, err := d.writeSpec(ctx, home, user, start.Spec)
+	specPath, err := d.writeSpec(ticket, user, start.Spec)
 	if err != nil {
 		return fmt.Errorf("writing the spec: %w", err)
 	}
@@ -1398,28 +1408,29 @@ func readFrom(path string, offset int64) string {
 
 // writeSpec writes spec into a new file of the home, readable by the user alone; a name already
 // there (a link the user made) is refused, never followed.
-func (d *Driver) writeSpec(ctx context.Context, home string, user account, spec []byte) (string, error) {
+func (d *Driver) writeSpec(ticket string, user account, spec []byte) (string, error) {
 	random := make([]byte, 8)
 	if _, err := rand.Read(random); err != nil {
 		return "", err
 	}
-	specPath := filepath.Join(home, ".symphony-spec-"+hex.EncodeToString(random)+".json")
-	file, err := os.OpenFile(specPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	home, err := beneath.Open(d.HomeRoot, userName(ticket))
+	if err != nil {
+		return "", err
+	}
+	defer home.Close()
+	name := ".symphony-spec-" + hex.EncodeToString(random) + ".json"
+	file, err := home.Create(name)
 	if err != nil {
 		return "", err
 	}
 	_, err = file.Write(spec)
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
 	if err == nil {
-		_, err = d.run(ctx, d.Tools.Chown, "-h", user.owner(), specPath)
+		err = d.own(file, user)
 	}
-	if err != nil {
-		os.Remove(specPath)
-		return "", err
+	if err = errors.Join(err, file.Close()); err != nil {
+		return "", errors.Join(err, home.Remove(name))
 	}
-	return specPath, nil
+	return filepath.Join(d.home(ticket), name), nil
 }
 
 // Deliver writes message as one line of JSON to the runner's control socket.
