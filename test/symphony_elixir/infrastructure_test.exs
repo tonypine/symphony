@@ -890,6 +890,16 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert Infrastructure.image_pull_credential_state() == :set
     end
 
+    test "a run that names an environment's secret is not given it" do
+      host = owned_host!()
+      names = ["production/POSTGRES_PASSWORD", "API_KEY"]
+      :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host.id, ticket: %{repo_key: "web", issue_id: "issue-1"}, credentials: names})
+      for name <- names, do: {:ok, _id} = Infrastructure.put_secret("application_secret", "web/" <> name, "value")
+
+      assert Infrastructure.run_secret(host.id, "run-1", "API_KEY") == {:ok, "value"}
+      assert Infrastructure.run_secret(host.id, "run-1", "production/POSTGRES_PASSWORD") == {:error, :not_found}
+    end
+
     test "a stored pull credential of another shape is no credential" do
       host = owned_host!()
       image = SymphonyElixir.BuildInfo.run_image_repository() <> ":tree"

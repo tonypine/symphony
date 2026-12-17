@@ -1052,12 +1052,13 @@ defmodule SymphonyElixir.Infrastructure do
   toolchain's or a check's). The value is the application secret `<repository>/<name>` a person
   put; a credential the repository has none of falls back to Symphony's own, `@symphony/<name>`, so
   a credential every run uses (the Claude token Connect Claude stores, `put_claude_token/1`) is
-  put once. Any other run, host or name is `:not_found`.
+  put once. An environment's secret (`production/POSTGRES_PASSWORD`) is never a run's, whatever the
+  repository's manifest names: a name holds no `/`. Any other run, host or name is `:not_found`.
   """
   @spec run_secret(String.t(), String.t(), String.t()) :: {:ok, term()} | {:error, :not_found}
   def run_secret(host_id, run_id, name) when is_binary(host_id) and is_binary(run_id) and is_binary(name) do
     with {:ok, %{host_id: ^host_id, ticket: %{repo_key: repo_key}} = spec} <- RunSpec.stored(run_id),
-         true <- name in run_secret_names(spec),
+         true <- name in run_secret_names(spec) and not String.contains?(name, "/"),
          %{id: secret_id} <- Store.read(fn -> run_application_secret(repo_key, name, spec) end),
          {:ok, value} <- Vault.fetch(secret_id) do
       {:ok, value}
