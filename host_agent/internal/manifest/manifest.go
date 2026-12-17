@@ -21,6 +21,37 @@ type Manifest struct {
 	Networks []string `json:"networks"`
 	// ReservedMemoryMB is what the projects may use at most, kept from the host's slots for runs.
 	ReservedMemoryMB int `json:"reserved_memory_mb"`
+	// SiteData is how the data of the sites that are being moved to another host, or were, is to be here.
+	SiteData []SiteData `json:"site_data"`
+}
+
+// The states of a SiteData. SiteDataFailed is a report's only.
+const (
+	// SiteDataReadOnly is data that is read and takes no write.
+	SiteDataReadOnly = "read_only"
+	SiteDataWritable = "writable"
+	// SiteDataStopped is data a site left behind: its containers do not run, and they, their volumes and files stay.
+	SiteDataStopped = "stopped"
+	// SiteDataRemoved is such data that a person had removed: its containers, its volumes and its network go.
+	SiteDataRemoved = "removed"
+	SiteDataFailed  = "failed"
+)
+
+// SiteData is the state (State) the move ID wants a site's data in: the Compose project of its data and its services
+// there.
+type SiteData struct {
+	ID       string   `json:"id"`
+	Project  string   `json:"project"`
+	Services []string `json:"services"`
+	State    string   `json:"state"`
+}
+
+// SiteDataReport is how the data a move named is: the state it was brought to, or SiteDataFailed and why.
+type SiteDataReport struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	State   string `json:"state"`
+	Error   string `json:"error,omitempty"`
 }
 
 // Deploy is one version of an environment's app: its project, the images it runs by digest, pulled with a
@@ -36,6 +67,11 @@ type Deploy struct {
 	Images    []string `json:"images"`
 	Data      string   `json:"data"`
 	Migration string   `json:"migration"`
+	// Hold has a deploy that runs wait once its images and its data are there, before anything of it starts.
+	Hold bool `json:"hold,omitempty"`
+	// Idle are the services that do not run while the site can't save: no visitor waits for them, and they could not
+	// keep what they do.
+	Idle []string `json:"idle,omitempty"`
 }
 
 // Adopted is a Compose project started by hand from Folder. With Remove its containers and networks go,
@@ -141,6 +177,8 @@ type ContainerFacts struct {
 	// Check is ServesApp for a data service whose password file opens what a deploy would connect to,
 	// else why it does not; empty for any other container.
 	Check string `json:"check,omitempty"`
+	// DataBytes is how much a data service holds, in an answer that was asked for it.
+	DataBytes *int64 `json:"data_bytes,omitempty"`
 }
 
 // ServesApp is the Check of a data service a deploy can connect to.
@@ -233,7 +271,11 @@ type Report struct {
 	CarriesDeploys bool            `json:"carries_deploys,omitempty"`
 	Deploys        []DeployReport  `json:"deploys,omitempty"`
 	Adopted        []AdoptedReport `json:"adopted,omitempty"`
-	Error          string          `json:"error,omitempty"`
+	// MovesSites says the host can give a site's data to another host and take one's; SiteData is how the data of each
+	// move is.
+	MovesSites bool             `json:"moves_sites,omitempty"`
+	SiteData   []SiteDataReport `json:"site_data,omitempty"`
+	Error      string           `json:"error,omitempty"`
 }
 
 // UnclosedPass is a QA pass (PassID, its run's id, or "" for what no pass this agent knows left) and what

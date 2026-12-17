@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
@@ -81,6 +82,28 @@ func (a Applier) ReadProjects(ctx context.Context, names []string) ([]manifest.P
 		facts = append(facts, project)
 	}
 	return facts, nil
+}
+
+// dataSizes print how many bytes each data service holds.
+var dataSizes = map[string]string{
+	postgresService: `psql -X -U app -d app -tAc "SELECT pg_database_size('app')"`,
+	redisService:    `echo $(($(du -sk /data | cut -f1) * 1024))`,
+}
+
+// PutDataSizes adds to each data service of projects how much it holds; one that can't say is left without.
+func (a Applier) PutDataSizes(ctx context.Context, projects []manifest.ProjectFacts) {
+	for _, project := range projects {
+		for i, container := range project.Containers {
+			size, known := dataSizes[container.Service]
+			if !known || container.State != "running" {
+				continue
+			}
+			output, err := a.Run(ctx, "", "exec", container.ID, "sh", "-c", size)
+			if bytes, unread := strconv.ParseInt(strings.TrimSpace(string(output)), 10, 64); err == nil && unread == nil {
+				project.Containers[i].DataBytes = &bytes
+			}
+		}
+	}
 }
 
 func (a Applier) readProject(ctx context.Context, name string) (manifest.ProjectFacts, error) {

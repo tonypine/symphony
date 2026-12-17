@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/apply"
+	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
@@ -388,5 +390,82 @@ func TestTheCommandStreamAsksForAPassAndForReadings(t *testing.T) {
 			t.Fatalf("%d passes, %d readings", passes, readings)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A site that saves again does before its version is brought up, which starts what was idle; data left behind stops after
+// it, and is never taken down.
+func TestAPassBringsTheDataOfSitesThatMoveToItsState(t *testing.T) {
+	fake := &symphony{manifest: strings.Replace(siteManifest, `"projects":`, `"site_data":[
+		{"id":"mov_1","project":"old","services":["postgres"],"state":"stopped"},
+		{"id":"mov_2","project":"here","services":["postgres"],"state":"writable"},
+		{"id":"mov_3","project":"gone","services":["postgres"],"state":"read_only"}],"projects":`, 1)}
+	a, host := siteAgent(t, fake)
+	if err := os.MkdirAll(filepath.Join(a.StateDir, "projects", "old"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var ran []string
+	a.applier.Run = func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+		command := strings.Join(args, " ")
+		ran = append(ran, command)
+		for _, project := range []string{"old", "here"} {
+			if strings.HasPrefix(command, "ps --all --no-trunc") && strings.Contains(command, "project="+project+" ") {
+				return []byte(project + "1|" + project + "-postgres-1|postgres||running|Up|" + project + "_default|\n"), nil
+			}
+		}
+		if strings.Contains(command, "SELECT count") {
+			return []byte("0"), nil
+		}
+		return host.run(ctx, dir, args...)
+	}
+	a.deployer.Applier = a.applier
+	a.Pass(context.Background())
+
+	at := func(part string) int {
+		return slices.IndexFunc(ran, func(command string) bool { return strings.Contains(command, part) })
+	}
+	saves, up, stops := at("ALTER ROLE app RESET"), at("compose -p site-1 up"), at("stop -t 60 old1")
+	if saves < 0 || up < saves || stops < up || at("compose -p old ") >= 0 {
+		t.Fatalf("saves %d, up %d, stops %d:\n%s", saves, up, stops, strings.Join(ran, "\n"))
+	}
+	last := fake.reports[len(fake.reports)-1]
+	want := []manifest.SiteDataReport{
+		{ID: "mov_2", Project: "here", State: manifest.SiteDataWritable},
+		{ID: "mov_1", Project: "old", State: manifest.SiteDataStopped},
+		{ID: "mov_3", Project: "gone", State: manifest.SiteDataFailed, Error: "postgres of gone does not run"},
+	}
+	if !last.MovesSites || !reflect.DeepEqual(last.SiteData, want) {
+		t.Fatalf("site data %+v", last.SiteData)
+	}
+}
+
+func TestACopyIsCarriedBesideTheStreamAndHoldsTheUpdate(t *testing.T) {
+	fake := &symphony{manifest: `{"id":"hmf_1","projects":[]}`}
+	a, _ := siteAgent(t, fake)
+	copying := commands.Command{Type: apply.CopyType, Data: []byte(`{"copy_id":"cpy_1","side":"sends","project":"none","services":["postgres"]}`)}
+	if err := a.dataCopier.HoldForUpdate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.handleHostCommand(context.Background(), copying); err == nil {
+		t.Fatal("a copy started while the agent updates itself")
+	}
+	a.dataCopier.ReleaseUpdateHold()
+	if err := a.handleHostCommand(context.Background(), copying); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		fake.mu.Lock()
+		ended := fake.readings["/agent/data_copies/cpy_1/end"]
+		fake.mu.Unlock()
+		if ended == `{"error":"postgres of none does not run"}` {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("ended %q", ended)
+		}
+	}
+	a.EnvironmentsOff = true
+	if err := a.handleHostCommand(context.Background(), copying); err == nil {
+		t.Fatal("a host with no environments took a copy")
 	}
 }

@@ -54,7 +54,8 @@ type Applier struct {
 }
 
 // Apply makes the networks, writes every project and brings it up, then takes down the projects the
-// manifest dropped; a deploy's project is the Deployer's to bring up, and stays while the manifest has it.
+// manifest dropped; a deploy's project is the Deployer's to bring up, and stays while the manifest has it, as does
+// the data of a site that moved away.
 // fetchSecrets says to read every secret again; otherwise only a secret whose file is missing is
 // read. It stops at the first project that fails, naming it.
 func (a Applier) Apply(ctx context.Context, m manifest.Manifest, fetchSecrets bool) error {
@@ -70,6 +71,9 @@ func (a Applier) Apply(ctx context.Context, m manifest.Manifest, fetchSecrets bo
 	}
 	for _, deploy := range m.Deploys {
 		wanted[deploy.Project.Name] = true
+	}
+	for _, data := range m.SiteData {
+		wanted[data.Project] = true
 	}
 	for _, project := range m.Projects {
 		if err := checkName(project.Name); err != nil {

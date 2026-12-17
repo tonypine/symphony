@@ -68,6 +68,37 @@ func TestTheContractManifestOfADeployDecodes(t *testing.T) {
 	}
 }
 
+func TestTheContractOfAMoveIsDecodedAndReported(t *testing.T) {
+	var fixture struct {
+		Deploy   Deploy          `json:"deploy"`
+		SiteData []SiteData      `json:"site_data"`
+		Report   json.RawMessage `json:"report"`
+	}
+	if err := json.Unmarshal(contract(t, "move.json"), &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if !fixture.Deploy.Hold || !reflect.DeepEqual(fixture.Deploy.Idle, []string{"worker-contract00"}) {
+		t.Fatalf("deploy = %+v", fixture.Deploy)
+	}
+	want := []SiteData{{ID: "mov_contract", Project: "shop-production", Services: []string{"postgres", "redis"}, State: SiteDataReadOnly}}
+	if !reflect.DeepEqual(fixture.SiteData, want) {
+		t.Fatalf("site data = %+v", fixture.SiteData)
+	}
+	encoded, err := json.Marshal(Report{MovesSites: true, SiteData: []SiteDataReport{{ID: "mov_contract", Project: "shop-production", State: SiteDataReadOnly}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var said, wanted map[string]any
+	if json.Unmarshal(encoded, &said) != nil || json.Unmarshal(fixture.Report, &wanted) != nil {
+		t.Fatal("a report does not read")
+	}
+	for key, value := range wanted {
+		if !reflect.DeepEqual(said[key], value) {
+			t.Errorf("%s = %v, want %v", key, said[key], value)
+		}
+	}
+}
+
 func TestAReportEncodesAsTheContractReport(t *testing.T) {
 	age, available := 2000, 5120
 	report := Report{

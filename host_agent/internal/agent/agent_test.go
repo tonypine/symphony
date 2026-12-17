@@ -162,7 +162,7 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		s.pulls = append(s.pulls, "refused "+string(bytes.TrimSpace(body)))
 		_, _ = w.Write([]byte(`{"refused":true}`))
-	case "/agent/readings/hrd_1", "/agent/readings/hrd_2", "/agent/readings/hrd_3":
+	case "/agent/readings/hrd_1", "/agent/readings/hrd_2", "/agent/readings/hrd_3", "/agent/data_copies/cpy_1/end":
 		body, _ := io.ReadAll(r.Body)
 		if s.readings == nil {
 			s.readings = map[string]string{}

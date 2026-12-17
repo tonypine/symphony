@@ -84,6 +84,10 @@ defmodule SymphonyElixirWeb.Router do
     post("/host_commands/:id/output", AgentHostCommandController, :put_output, log: false)
     get("/host_commands/:id/stop", AgentHostCommandController, :stop_asked, log: false)
     post("/host_commands/:id/end", AgentHostCommandController, :finish, log: false)
+    post("/data_copies/:id/pieces", AgentDataCopyController, :put_piece, log: false)
+    get("/data_copies/:id/pieces/:number", AgentDataCopyController, :take_piece, log: false)
+    post("/data_copies/:id/alive", AgentDataCopyController, :keep_alive, log: false)
+    post("/data_copies/:id/end", AgentDataCopyController, :finish, log: false)
   end
 
   # The Run API (`SymphonyElixirWeb.RunApiController`): a runner in a remote sandbox, with the token of
@@ -169,6 +173,10 @@ defmodule SymphonyElixirWeb.Router do
     post("/infrastructure/environments/:id/deploy", InfrastructureController, :start_deploy, log: false)
     get("/infrastructure/environments/:id/adoption", InfrastructureController, :read_adoption)
     post("/infrastructure/environments/:id/adoption", InfrastructureController, :adopt, log: false)
+    get("/infrastructure/environments/:id/move", InfrastructureController, :read_move)
+    post("/infrastructure/environments/:id/move", InfrastructureController, :start_move)
+    post("/infrastructure/moves/:id/stop", InfrastructureController, :stop_move)
+    post("/infrastructure/moves/:id/remove_old_copy", InfrastructureController, :remove_old_copy)
     post("/infrastructure/image_pull_credential", InfrastructureController, :put_image_pull_credential, log: false)
     post("/infrastructure/claude/login", InfrastructureController, :start_claude_login, log: false)
     post("/infrastructure/claude/login/:id/code", InfrastructureController, :submit_claude_login_code, log: false)

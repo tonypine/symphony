@@ -33,10 +33,12 @@ const (
 // readingWithin bounds one reading.
 const readingWithin = 30 * time.Second
 
-// adopted is what became of the projects Symphony took over, as the last pass left them.
+// adopted is what became of the projects Symphony took over and how the data of the sites that move is, as the last
+// pass left them.
 type adopted struct {
-	mu      sync.Mutex
-	reports []manifest.AdoptedReport
+	mu       sync.Mutex
+	reports  []manifest.AdoptedReport
+	siteData []manifest.SiteDataReport
 }
 
 func (a *Agent) newDeployer() *apply.Deployer {
@@ -50,6 +52,8 @@ func (a *Agent) newDeployer() *apply.Deployer {
 // deploys. A project that could not be kept stops what comes after it but the deploys already started: the
 // connector must not take traffic for a site it can't reach.
 func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool) error {
+	a.converging.Lock()
+	defer a.converging.Unlock()
 	a.reservedMemoryMB.Store(int64(m.ReservedMemoryMB))
 	applier := a.applier
 	if m.Deploys == nil {
@@ -61,6 +65,10 @@ func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool)
 		applier.Keep = present
 		return applier.Apply(ctx, m, changed)
 	}
+	// A site saves again before its idle services start, and stops saving once they stopped.
+	again, rest := splitWritable(m.SiteData)
+	siteData := applier.SiteData(ctx, again, nil)
+	defer func() { a.keepSiteData(append(siteData, applier.SiteData(ctx, rest, m.Deploys)...)) }()
 	err := applier.EnsureNetworks(ctx, m.Networks)
 	if err == nil {
 		reports := applier.Adopt(ctx, m.Adopted)
@@ -80,6 +88,23 @@ func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool)
 		err = applier.Apply(ctx, m, changed)
 	}
 	return errors.Join(err, a.deployer.Converge(ctx, m.Deploys, changed, err))
+}
+
+func splitWritable(all []manifest.SiteData) (writable, others []manifest.SiteData) {
+	for _, data := range all {
+		if data.State == manifest.SiteDataWritable {
+			writable = append(writable, data)
+		} else {
+			others = append(others, data)
+		}
+	}
+	return writable, others
+}
+
+func (a *Agent) keepSiteData(reports []manifest.SiteDataReport) {
+	a.adopted.mu.Lock()
+	defer a.adopted.mu.Unlock()
+	a.adopted.siteData = reports
 }
 
 // unreachable is why the connector must not start beside a project taken over: it could not reach it by the name
@@ -150,7 +175,7 @@ func (a *Agent) services(m manifest.Manifest) map[string][]string {
 	}
 	for _, deploy := range m.Deploys {
 		if started[deploy.ID] {
-			services[deploy.Project.Name] = deploy.Project.Services
+			services[deploy.Project.Name] = apply.Awake(deploy)
 		}
 	}
 	return services
@@ -164,6 +189,7 @@ func (a *Agent) putDeploys(report *manifest.Report) {
 	report.CarriesDeploys, report.Deploys = true, a.deployer.Reported()
 	a.adopted.mu.Lock()
 	report.Adopted = a.adopted.reports
+	report.MovesSites, report.SiteData = true, a.adopted.siteData
 	a.adopted.mu.Unlock()
 }
 
@@ -224,6 +250,8 @@ func (a *Agent) read(ctx context.Context, command commands.Command) error {
 		Projects  []string          `json:"projects"`
 		Project   string            `json:"project"`
 		Secrets   map[string]string `json:"secrets"`
+		// Sizes asks for what the data services hold too.
+		Sizes bool `json:"sizes"`
 	}
 	if err := json.Unmarshal(command.Data, &asked); err != nil || asked.RequestID == "" {
 		return commands.Decline(command.Type + " carries no request")
@@ -238,6 +266,9 @@ func (a *Agent) read(ctx context.Context, command commands.Command) error {
 		var err error
 		if command.Type == commandReadProjects {
 			reading.Projects, err = a.applier.ReadProjects(ctx, asked.Projects)
+			if asked.Sizes {
+				a.applier.PutDataSizes(ctx, reading.Projects)
+			}
 		} else {
 			reading.Passwords, err = a.applier.ReadPasswords(ctx, asked.Project, asked.Secrets)
 		}

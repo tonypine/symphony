@@ -322,3 +322,40 @@ func TestADeploysPullCredentialIsAskedForAndRefusedByTheDeploy(t *testing.T) {
 		t.Fatalf("asked\n%s", strings.Join(asked, "\n"))
 	}
 }
+
+func TestACopysPiecesAndItsEndAreAskedByNumber(t *testing.T) {
+	var asked []string
+	client := server(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		asked = append(asked, r.Method+" "+r.URL.Path+" "+strings.TrimSpace(string(body)))
+		switch r.URL.Path {
+		case "/agent/data_copies/cpy_1/pieces/1":
+			_, _ = w.Write([]byte(`{"piece":{"number":1,"service":"redis","data":"aGk=","end":false}}`))
+		case "/agent/data_copies/cpy_1/pieces/2":
+			_, _ = w.Write([]byte(`{"piece":null}`))
+		default:
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	})
+	ctx := context.Background()
+	if err := client.SendCopyPiece(ctx, "cpy_1", CopyPiece{Number: 1, Service: "redis", Data: []byte("hi")}); err != nil {
+		t.Fatal(err)
+	}
+	if piece, err := client.CopyPiece(ctx, "cpy_1", 1); err != nil || piece == nil || string(piece.Data) != "hi" {
+		t.Fatalf("piece = %+v, %v", piece, err)
+	}
+	if piece, err := client.CopyPiece(ctx, "cpy_1", 2); err != nil || piece != nil {
+		t.Fatalf("piece = %+v, %v", piece, err)
+	}
+	if err := client.EndCopy(ctx, "cpy_1", CopyResult{Services: map[string]CopiedService{"redis": {SHA256: "ab", Bytes: 2, Counts: map[string]int64{"db0": 1}}}}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`POST /agent/data_copies/cpy_1/pieces {"number":1,"service":"redis","data":"aGk="}`,
+		"GET /agent/data_copies/cpy_1/pieces/1 ", "GET /agent/data_copies/cpy_1/pieces/2 ",
+		`POST /agent/data_copies/cpy_1/end {"services":{"redis":{"sha256":"ab","bytes":2,"counts":{"db0":1}}}}`,
+	}
+	if strings.Join(asked, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("asked:\n%s", strings.Join(asked, "\n"))
+	}
+}

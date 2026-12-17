@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/apply"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
 	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
@@ -144,7 +145,7 @@ func (a *Agent) watchTrial(ctx context.Context) {
 
 // handleHostCommand takes one command of a host's stream: agent.update, held while a run is going
 // (Runs.HoldForUpdate) or a person's command (hostcommand.Runner.HoldForUpdate), agent.address
-// (MoveAddress), host.command (hostcommand.Runner.Start), what concerns the host's environments
+// (MoveAddress), host.command (hostcommand.Runner.Start), data.copy (apply.DataCopier.Start), what concerns the host's environments
 // (environments.go), or a run's command (Runs.Handle).
 func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command) error {
 	switch command.Type {
@@ -157,6 +158,11 @@ func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command)
 		return nil
 	case commandReadProjects, commandReadPasswords:
 		return a.read(ctx, command)
+	case apply.CopyType:
+		if a.EnvironmentsOff {
+			return commands.Decline("environments are off on this host")
+		}
+		return a.dataCopier.Start(ctx, command)
 	case hostcommand.Type:
 		if !hostcommand.Supported {
 			return commands.Decline("only a Linux host takes a person's commands from Symphony")
@@ -166,13 +172,19 @@ func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command)
 	return a.runs.Handle(ctx, command)
 }
 
-// holdForUpdate holds the host's work for the update: its runs and the commands a person gives it.
+// holdForUpdate holds the host's work for the update: its runs, the commands a person gives it and the copies of sites'
+// data.
 func (a *Agent) holdForUpdate(ctx context.Context) error {
 	if err := a.hostCommands.HoldForUpdate(); err != nil {
 		return err
 	}
+	if err := a.dataCopier.HoldForUpdate(); err != nil {
+		a.hostCommands.ReleaseUpdateHold()
+		return err
+	}
 	if err := a.runs.HoldForUpdate(ctx); err != nil {
 		a.hostCommands.ReleaseUpdateHold()
+		a.dataCopier.ReleaseUpdateHold()
 		return err
 	}
 	return nil
@@ -180,5 +192,6 @@ func (a *Agent) holdForUpdate(ctx context.Context) error {
 
 func (a *Agent) releaseUpdateHold() {
 	a.hostCommands.ReleaseUpdateHold()
+	a.dataCopier.ReleaseUpdateHold()
 	a.runs.ReleaseUpdateHold()
 }

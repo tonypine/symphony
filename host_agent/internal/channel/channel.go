@@ -307,6 +307,59 @@ func hostCommandPath(sessionID, part string) string {
 	return "/host_commands/" + url.PathEscape(sessionID) + "/" + part
 }
 
+// CopyPiece is one piece of a site's data on its way to another host: its number in the copy, from 1, the service it is
+// of and, with End, the SHA-256 (lowercase hex) of all that service's bytes, after which the next service's come.
+type CopyPiece struct {
+	Number  int64  `json:"number"`
+	Service string `json:"service"`
+	Data    []byte `json:"data"`
+	End     bool   `json:"end,omitempty"`
+	SHA256  string `json:"sha256,omitempty"`
+}
+
+// CopyResult is how a copy went on one of its two hosts: what it read or wrote of each service, or why it failed.
+type CopyResult struct {
+	Services map[string]CopiedService `json:"services,omitempty"`
+	Error    string                   `json:"error,omitempty"`
+}
+
+// CopiedService is one service's data as a host read or wrote it. Counts are the rows of each table, or the keys that
+// do not expire of each Redis database.
+type CopiedService struct {
+	SHA256 string           `json:"sha256"`
+	Bytes  int64            `json:"bytes"`
+	Counts map[string]int64 `json:"counts"`
+}
+
+// SendCopyPiece gives Symphony one piece of the copy copyID; 503 while it has no room for it.
+func (c *Client) SendCopyPiece(ctx context.Context, copyID string, piece CopyPiece) error {
+	return c.do(ctx, http.MethodPost, copyPath(copyID, "pieces"), piece, true, nil)
+}
+
+// CopyPiece is the piece number of the copy copyID, waited for a few seconds, nil when it was not there in time.
+// Asking for it says those before it were taken.
+func (c *Client) CopyPiece(ctx context.Context, copyID string, number int64) (*CopyPiece, error) {
+	var answer struct {
+		Piece *CopyPiece `json:"piece"`
+	}
+	err := c.do(ctx, http.MethodGet, copyPath(copyID, "pieces")+"/"+strconv.FormatInt(number, 10), nil, true, &answer)
+	return answer.Piece, err
+}
+
+// KeepCopy says this host goes on with the copy copyID. It is refused once the copy failed elsewhere.
+func (c *Client) KeepCopy(ctx context.Context, copyID string) error {
+	return c.do(ctx, http.MethodPost, copyPath(copyID, "alive"), nil, true, nil)
+}
+
+// EndCopy tells Symphony how the copy copyID went on this host.
+func (c *Client) EndCopy(ctx context.Context, copyID string, result CopyResult) error {
+	return c.do(ctx, http.MethodPost, copyPath(copyID, "end"), result, true, nil)
+}
+
+func copyPath(copyID, part string) string {
+	return "/data_copies/" + url.PathEscape(copyID) + "/" + part
+}
+
 // Runner writes the tarball of the runner release of tree for platform (linux-amd64, linux-arm64,
 // darwin-arm64) to out, as Symphony serves it (GET /agent/runner/<tree>/<platform>). A release is
 // tens of megabytes, past the client's timeout: the download is bounded by ctx and by its progress,

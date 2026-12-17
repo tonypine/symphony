@@ -29,7 +29,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   alias SymphonyElixir.Conductor.Steer
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{Address, AgentUpdate, CommandStream, HostCommand, HostVm}
+  alias SymphonyElixir.Infrastructure.{Address, AgentUpdate, CommandStream, DataCopy, HostCommand, HostVm}
   alias SymphonyElixir.{PathUnlock, Questions, RunKind, RunStore, TicketEvents}
   alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunQuestions, SetupSteps}
 
@@ -366,6 +366,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   defp record_declined(host_id, %{type: "agent.address"}, why, _permanence), do: Address.host_declined(host_id, why)
 
   defp record_declined(host_id, %{type: "host.command", session_id: session_id}, why, _permanence), do: HostCommand.declined(session_id, host_id, why)
+
+  defp record_declined(host_id, %{type: "data.copy", copy_id: copy_id}, why, _permanence), do: DataCopy.declined(copy_id, host_id, why)
 
   defp record_declined(_host_id, %{type: "run.steer", run_id: run_id, steer_id: steer_id}, why, _permanence) do
     case take_pending_steer(run_id, steer_id) do

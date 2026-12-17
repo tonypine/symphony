@@ -15,7 +15,8 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   `url` of the agent channel at Symphony's new address (`SymphonyElixir.Infrastructure.Address`), or
   `host.command`, a person's command to run on the host (`SymphonyElixir.Infrastructure.HostCommand`), or
   `environments.changed`, what its manifest holds changed, or `host.read_projects` and `host.read_passwords`,
-  a reading of it (`SymphonyElixir.Infrastructure.HostReading`). `send/3` gives it an id, keeps it, and hands it
+  a reading of it (`SymphonyElixir.Infrastructure.HostReading`), or `data.copy`, its side of a copy of a site's data to
+  another host (`SymphonyElixir.Infrastructure.DataCopy`). `send/3` gives it an id, keeps it, and hands it
   to the host's stream at once when one is connected. `connect/3` makes the calling process the
   host's stream: it returns the commands not yet acked, in order, after the `Last-Event-ID` the
   agent resumes from, and from then on the process receives `{CommandStream, :command, command}`
@@ -35,7 +36,7 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
 
   @run_types ~w(run.start run.stop run.remove run.steer answer question.ended)
   @vm_types for prefix <- ~w(vm named_vm), step <- ~w(create restart recreate reconfigure stop start), do: "#{prefix}.#{step}"
-  @host_types @vm_types ++ ~w(agent.update agent.address host.command environments.changed host.read_projects host.read_passwords)
+  @host_types @vm_types ++ ~w(agent.update agent.address host.command environments.changed host.read_projects host.read_passwords data.copy)
 
   @typedoc "A command as it is kept and sent: its id with the fields it was sent with."
   @type command :: %{

@@ -105,6 +105,10 @@ type Agent struct {
 	runs          *Runs
 	// hostCommands runs the commands a person gives the host (symphony host ssh).
 	hostCommands hostcommand.Runner
+	// dataCopier carries a site's data to or from another host. converging is held by a pass that brings the host to its
+	// manifest and by the copy while a service of the data is stopped.
+	dataCopier   apply.DataCopier
+	converging   sync.Mutex
 	applier      apply.Applier
 	lastManifest string
 	machine      machineState
@@ -254,6 +258,12 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.hostCommands.Scopes.EndLeftovers(ctx, a.Log)
 	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
 	a.deployer = a.newDeployer()
+	a.dataCopier.Applier, a.dataCopier.Symphony, a.dataCopier.Stream, a.dataCopier.Log = a.applier, a.client, apply.DockerStream, a.Log
+	a.dataCopier.Alone = func(do func() error) error {
+		a.converging.Lock()
+		defer a.converging.Unlock()
+		return do()
+	}
 	a.Log.Printf("host %s, channel %s", enrolled.HostID, url)
 	return nil
 }
