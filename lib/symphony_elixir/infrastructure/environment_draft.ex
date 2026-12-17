@@ -182,6 +182,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     given = Entity.data(given)
     unknown = Enum.sort(Map.keys(given) -- known)
     current = if saved.revision, do: saved.revision.services, else: %{}
+    # One put up by hand keeps the limit it has: what is sent for it is not read.
+    given = Map.reject(given, fn {name, _service} -> by_hand?(saved.environment, name) end)
     wrong = for {name, service} <- Enum.sort(given), not limit?(service, Compose.memory_mb(name, current)), do: name
 
     cond do

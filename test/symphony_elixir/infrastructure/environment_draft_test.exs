@@ -218,6 +218,18 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
     assert %{memory_mb: 3456} = check!(draft)
   end
 
+  test "an edit sends back the odd limit of data put up by hand, and is saved; the value is not read", world do
+    row!(Environment, world.environment_id, %{adopted_data: %{"project" => "by-hand", "services" => ["postgres"], "memory_mb" => 768}})
+    DeployWorld.report!(world.host, %{"usage" => %{"now" => %{"by-hand/postgres" => %{"memory_mb" => 60, "limit_mb" => 768}}}})
+    {:ok, %{services: services}} = EnvironmentDraft.setup("shop", world.environment_id)
+    assert %{memory_mb: 768} = Enum.find(services, &(&1.name == "postgres"))
+    sent = Map.new(services, &{&1.name, %{"memory_mb" => &1.memory_mb}})
+    draft = %{DeployWorld.draft(world, "production") | services: Map.take(sent, ["site", "postgres"])}
+    assert %{can_save: true} = check!(draft)
+    assert {:ok, %{revision: revision}} = EnvironmentDraft.save(draft, "tony")
+    assert revision.services["postgres"] == %{"memory_mb" => 1024}
+  end
+
   test "an environment that is none or another repository's, a repository with nothing to deploy, and no domain account", world do
     assert EnvironmentDraft.setup("shop", "env_none") == {:error, {:not_found, "env_none"}}
     other = SavedEnvironments.save!("blog", "live", %{host_id: world.host.id})
