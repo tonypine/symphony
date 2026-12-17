@@ -100,6 +100,17 @@ shop_says() {
 shop_containers() { sudo docker ps -aq --no-trunc --filter "label=com.docker.compose.project=$1"; }
 shop_container() { sudo docker ps -aq --no-trunc --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=$2"; }
 
+# Waits for the host $host to read live, with the one migration of the version it serves finished, not down: $1 says when.
+host_live() {
+  host_reads_live() {
+    curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e --arg host "$host" '.hosts[] | select(.id == $host) | .last_report
+      | .status == "live" and ([.services | to_entries[] | select(.key | test("/migrate(-|$)")) | .value] == ["finished"])' >/dev/null
+  }
+  for _ in $(seq 120); do host_reads_live && break; sleep 1; done
+  host_reads_live || { curl -fsS "$engine/api/v1/infrastructure/hosts" | jq '[.hosts[].last_report | {status, services}]' >&2; shop_failed "the host does not read live $1"; }
+  log "the host reads live $1"
+}
+
 # All a dry run could change, with nothing in it that moves by itself.
 shop_state() {
   sudo docker ps -aq --no-trunc | sort | xargs sudo docker inspect \
@@ -187,6 +198,7 @@ deploys() {
   for _ in $(seq 60); do [ -n "$(sudo docker ps -q --filter label=com.docker.compose.project=symphony_edge)" ] && break; sleep 1; done
   [ -n "$(sudo docker ps -q --filter label=com.docker.compose.project=symphony_edge)" ] || shop_failed "Symphony's connector does not run"
   shop_says "site by-hand, api by-hand: $notes"
+  host_live "with a site taken over"
 
   log "stage: the first deploy"
   shop_publish one "select 1"
@@ -211,6 +223,7 @@ deploys() {
   shop_says "site two, api two: $notes"
   for _ in $(seq 60); do [ -z "$(shop_containers "$first")" ] && break; sleep 1; done
   [ -z "$(shop_containers "$first")" ] || shop_failed "the replaced version is still there"
+  host_live "after a deploy with a migration"
 
   log "stage: a deploy whose migration fails"
   shop_publish three "select broken from notes"
