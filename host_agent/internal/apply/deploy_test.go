@@ -68,7 +68,7 @@ func newDeployHost(t *testing.T) *deployHost {
 		DataWithin: 20 * time.Second, MigrateWithin: 20 * time.Second, StartWithin: 20 * time.Second,
 	}
 	t.Cleanup(func() {
-		for kind, args := range map[string][]string{"container": {"rm", "-f"}, "volume": {"rm"}, "network": {"rm"}} {
+		for kind, args := range map[string][]string{"container": {"rm", "-f", "-v"}, "volume": {"rm"}, "network": {"rm"}} {
 			list := []string{kind, "ls", "-q"}
 			if kind == "container" {
 				list = append(list, "-a")
@@ -555,12 +555,12 @@ func TestAProjectStartedByHandIsReadKeptJoinedAndRemovedWithoutMakingItAnew(t *t
 	if health, err := h.Applier.Health(ctx, map[string][]string{name: {"postgres"}}); err != nil || health[name+"/postgres"] != Running {
 		t.Fatalf("the ended command is taken for the service: %v, %v", health, err)
 	}
-	if _, err := Docker(ctx, "", "rm", name+"-ran"); err != nil {
+	if _, err := Docker(ctx, "", "rm", "-v", name+"-ran"); err != nil {
 		t.Fatal(err)
 	}
 
 	// Stopped, it starts again; gone, it is made again on the same volume.
-	for _, args := range [][]string{{"stop", "-t", "0", container.ID}, {"rm", "-f", container.ID}} {
+	for _, args := range [][]string{{"stop", "-t", "0", container.ID}, {"rm", "-f", "-v", container.ID}} {
 		_, _ = Docker(ctx, "", args...)
 		if reports := h.Applier.Adopt(ctx, []manifest.Adopted{adopted}); reports[0].State != manifest.AdoptedKept {
 			t.Fatalf("reports %v", reports)

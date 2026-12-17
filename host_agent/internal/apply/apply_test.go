@@ -190,9 +190,11 @@ func TestHealthReadsBothShapesOfComposePs(t *testing.T) {
 		t.Fatalf("states = %v", states)
 	}
 
+	// One project that can't be read hides no other.
 	f.ps["bad"] = "{not json"
-	if _, err := a.Health(context.Background(), map[string][]string{"bad": {"x"}}); err == nil {
-		t.Fatal("bad output parsed")
+	states, err = a.Health(context.Background(), map[string][]string{"bad": {"x"}, "empty": {"api"}})
+	if err == nil || !reflect.DeepEqual(states, map[string]string{"empty/api": Missing}) {
+		t.Fatalf("bad output parsed: %v, %v", states, err)
 	}
 	f.fail = "ps"
 	if _, err := a.Health(context.Background(), map[string][]string{"lines": {"x"}}); err == nil {

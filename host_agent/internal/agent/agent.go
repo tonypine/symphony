@@ -304,7 +304,9 @@ func (a *Agent) enrol(ctx context.Context, url string) (state.Enrolled, error) {
 }
 
 // Pass fetches the manifest, converges on it and reports. A new manifest is reported applying
-// first, and its secrets are read again. With EnvironmentsOff nothing is applied.
+// first, and its secrets are read again. How the services are is reported whatever came of it: one project
+// that can't be brought up says nothing of the others, the connector first. With EnvironmentsOff nothing is
+// applied.
 func (a *Agent) Pass(ctx context.Context) {
 	m, err := a.client.Manifest(ctx)
 	if err != nil {
@@ -317,25 +319,31 @@ func (a *Agent) Pass(ctx context.Context) {
 	}
 	changed := m.ID != a.lastManifest
 	if changed {
-		a.report(ctx, manifest.Report{Status: manifest.StatusApplying, HostManifestID: m.ID, Services: map[string]string{}})
+		a.report(ctx, manifest.Report{Status: manifest.StatusApplying, HostManifestID: m.ID, Services: a.lastServices()})
 	}
 	report := manifest.Report{HostManifestID: m.ID}
-	if err := a.apply(ctx, m, changed); err != nil {
-		report.Status, report.Error = manifest.StatusFailed, err.Error()
-		report.Services = map[string]string{}
-		a.report(ctx, report)
-		return
+	applied := a.apply(ctx, m, changed)
+	if applied == nil {
+		a.lastManifest = m.ID
 	}
-	a.lastManifest = m.ID
-	services := a.services(m)
-	report.Services, err = a.applier.Health(ctx, services)
-	if err != nil {
+	services, unread := a.applier.Health(ctx, a.services(m))
+	report.Services = services
+	if err := errors.Join(applied, unread); err != nil {
 		report.Status, report.Error = manifest.StatusFailed, err.Error()
-		report.Services = map[string]string{}
 	} else {
-		report.Status, report.Error = Status(report.Services)
+		report.Status, report.Error = Status(services)
 	}
 	a.report(ctx, report)
+}
+
+// lastServices is how the services were when a pass last read them: what is said of them while the next applies.
+func (a *Agent) lastServices() map[string]string {
+	a.heartbeat.mu.Lock()
+	defer a.heartbeat.mu.Unlock()
+	if a.heartbeat.last.Services == nil {
+		return map[string]string{}
+	}
+	return a.heartbeat.last.Services
 }
 
 // apply converges the machine on m, marked applying meanwhile, so the heartbeat says what the
@@ -382,8 +390,8 @@ func (a *Agent) askReport() {
 
 // Heartbeat reports the host when nothing was reported for an Interval at now, whatever the pass
 // waits on: the manifest, or an apply pulling images with no bound. While an apply runs, the host
-// is reported applying its manifest; else as the last pass left it, and applying before any pass
-// reported. The report carries the host's runs and capacity as every report does.
+// is reported applying its manifest, its services as the last pass read them; else as the last pass left it, and
+// applying before any pass reported. The report carries the host's runs and capacity as every report does.
 func (a *Agent) Heartbeat(ctx context.Context, now time.Time) {
 	a.heartbeat.mu.Lock()
 	if now.Sub(a.heartbeat.sentAt) < a.Interval {
@@ -393,7 +401,7 @@ func (a *Agent) Heartbeat(ctx context.Context, now time.Time) {
 	report := a.heartbeat.last
 	switch {
 	case a.heartbeat.applying != "":
-		report = manifest.Report{Status: manifest.StatusApplying, HostManifestID: a.heartbeat.applying, Services: map[string]string{}}
+		report = manifest.Report{Status: manifest.StatusApplying, HostManifestID: a.heartbeat.applying, Services: report.Services}
 	case !a.heartbeat.known:
 		report = manifest.Report{Status: manifest.StatusApplying, Services: map[string]string{}}
 	}

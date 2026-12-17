@@ -26,6 +26,8 @@ type siteHost struct {
 	// secret is the file the data project's password is mounted from; joinFails fails its network's join.
 	secret    string
 	joinFails bool
+	// sick is a project one of whose services is unhealthy, so that Compose refuses to bring up what needs it.
+	sick string
 }
 
 func (h *siteHost) run(_ context.Context, _ string, args ...string) ([]byte, error) {
@@ -34,6 +36,12 @@ func (h *siteHost) run(_ context.Context, _ string, args ...string) ([]byte, err
 	command := strings.Join(args, " ")
 	if strings.HasPrefix(command, "network connect") && h.joinFails {
 		return []byte("no such network"), errors.New("exit status 1")
+	}
+	if h.sick != "" && strings.HasPrefix(command, "compose -p "+h.sick+" ") {
+		if strings.Contains(command, " ps ") {
+			return []byte(`{"Service":"web","State":"running","Health":"unhealthy"}`), nil
+		}
+		return []byte("dependency failed to start: container web is unhealthy"), errors.New("exit status 1")
 	}
 	switch {
 	case strings.HasPrefix(command, "image inspect"):
@@ -128,12 +136,49 @@ func TestAManifestThatSaysNothingOfDeploysTakesNoneDown(t *testing.T) {
 	if err := a.spares(context.Background()); err != nil {
 		t.Fatalf("an update from a Symphony that knows deploys: %v", err)
 	}
+	// A manifest this agent can't read may be what the update is for.
+	fake.manifest = `{"id":"hmf_9","deploys":{"a":"newer shape"}}`
+	if err := a.spares(context.Background()); err != nil {
+		t.Fatalf("an update for a manifest it can't read: %v", err)
+	}
 
 	host.changes = nil
 	fake.manifest = `{"id":"hmf_4","projects":[],"deploys":[]}`
 	a.Pass(context.Background())
 	if got := strings.Join(host.changes, "\n"); got != "compose -p site-1 --profile * down --remove-orphans\ncompose -p symphony_edge --profile * down --remove-orphans" {
 		t.Fatalf("changes:\n%s", got)
+	}
+}
+
+// What is broken is what a fix is deployed for: the connector and every other service are said as they are, all
+// through the fix's own start.
+func TestALiveVersionThatCanNotBeBroughtUpHidesNothingElse(t *testing.T) {
+	live := `{"id":"dep_0","state":"started","project":{"name":"site-0","services":["web"],"files":{"compose.yml":"{}"},"secrets":[]},"images":[]}`
+	fake := &symphony{manifest: strings.Replace(siteManifest, `"deploys":[`, `"deploys":[`+live+",", 1)}
+	a, host := siteAgent(t, fake)
+	host.sick = "site-0"
+	want := map[string]string{"symphony_edge/web": "healthy", "data/web": "healthy", "data/db": "missing", "site-0/web": "unhealthy", "site-1/web": "healthy"}
+	for pass := range 2 {
+		a.Pass(context.Background())
+		last := fake.reports[len(fake.reports)-1]
+		if last.Status != manifest.StatusFailed || !strings.Contains(last.Error, "site-0: ") || !strings.Contains(last.Error, "dependency failed to start") {
+			t.Fatalf("pass %d: %s %q", pass, last.Status, last.Error)
+		}
+		if !reflect.DeepEqual(last.Services, want) {
+			t.Fatalf("pass %d: services %v", pass, last.Services)
+		}
+		if deploy := last.Deploys[1]; deploy.ID != "dep_1" || deploy.State != manifest.DeployStarted {
+			t.Fatalf("pass %d: the fix is %+v", pass, deploy)
+		}
+	}
+	// Nor does the report that the next pass began, or the heartbeat of one that takes long.
+	if begun := fake.reports[len(fake.reports)-2]; begun.Status != manifest.StatusApplying || !reflect.DeepEqual(begun.Services, want) {
+		t.Fatalf("begun %+v", begun)
+	}
+	a.heartbeat.applying = "hmf_2"
+	a.Heartbeat(context.Background(), time.Now().Add(time.Hour))
+	if beat := fake.reports[len(fake.reports)-1]; beat.Status != manifest.StatusApplying || !reflect.DeepEqual(beat.Services, want) {
+		t.Fatalf("beat %+v", beat)
 	}
 }
 

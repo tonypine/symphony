@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -23,15 +24,18 @@ const (
 // service with no container is reported missing.
 func (a Applier) Health(ctx context.Context, projects map[string][]string) (map[string]string, error) {
 	states := map[string]string{}
+	var unread []error
 	for project, services := range projects {
 		// From no folder: a project taken over has none of the agent's, and Compose finds it by its name.
 		output, err := a.Run(ctx, "", "compose", "-p", project, "ps", "--all", "--format", "json")
 		if err != nil {
-			return nil, fmt.Errorf("%s: docker compose ps: %w: %s", project, err, strings.TrimSpace(string(output)))
+			unread = append(unread, fmt.Errorf("%s: docker compose ps: %w: %s", project, err, strings.TrimSpace(string(output))))
+			continue
 		}
 		containers, err := parsePS(output)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", project, err)
+			unread = append(unread, fmt.Errorf("%s: %w", project, err))
+			continue
 		}
 		for _, service := range services {
 			states[project+"/"+service] = Missing
@@ -42,7 +46,7 @@ func (a Applier) Health(ctx context.Context, projects map[string][]string) (map[
 			}
 		}
 	}
-	return states, nil
+	return states, errors.Join(unread...)
 }
 
 type container struct {
