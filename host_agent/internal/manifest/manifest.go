@@ -102,11 +102,14 @@ const (
 	AdoptedFailed  = "failed"
 )
 
-// AdoptedReport is what became of an adopted project; Error says why it could not be done.
+// AdoptedReport is what became of an adopted project; Error says why it could not be done. Aliases says of each
+// alias its joins ask for whether a container has it on that network: an address sent to one that is missing
+// reaches nothing. One that could not be read is not in it.
 type AdoptedReport struct {
-	Project string `json:"project"`
-	State   string `json:"state"`
-	Error   string `json:"error,omitempty"`
+	Project string          `json:"project"`
+	State   string          `json:"state"`
+	Error   string          `json:"error,omitempty"`
+	Aliases map[string]bool `json:"aliases,omitempty"`
 }
 
 // ProjectFacts is what a Compose project is on the host, read and never changed: its containers,
