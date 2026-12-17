@@ -461,7 +461,7 @@ defmodule SymphonyElixir.Infrastructure do
   @doc """
   Records what a host's agent reported on one loop: its `status` (`live`, `applying`, `failed`),
   the `host_manifest_id` it applied, each service's state (`services`, `<project>/<service>` to
-  `healthy`, `running`, `unhealthy`...), the `machine` (#{Enum.join(@machine_fields, ", ")}, and `vm_platform`: #{Enum.join(@vm_platforms, ", ")}), the
+  `healthy`, `running`, `unhealthy`, `finished` for a one-shot that ended with 0...), the `machine` (#{Enum.join(@machine_fields, ", ")}, and `vm_platform`: #{Enum.join(@vm_platforms, ", ")}), the
   run slots it has (`capacity`: `host_kind` `linux` or `macos`, `slots_total`, `slots_used`, the
   `capabilities` it offers runs, such as `node` with its version, the `platform` its sandboxes run,
   which picks the runner a run on it gets, and the `run_images` it holds, whose runs need no image
