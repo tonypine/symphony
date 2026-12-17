@@ -104,6 +104,70 @@ defmodule SymphonyElixir.Infrastructure.ReachabilityTest do
     assert Reachability.check("s.tp.dev.br") == {:error, "Not reachable from outside"}
   end
 
+  # Serves one connection over TLS, handing it to `serve`, and answers the port and the connect options that trust it.
+  defp tls_server(serve) do
+    chains = %{server_chain: chain(), client_chain: chain()}
+    %{server_config: server, client_config: client} = :public_key.pkix_test_data(chains)
+    {:ok, listener} = :ssl.listen(0, [active: false, mode: :binary, reuseaddr: true] ++ server)
+    {:ok, {_address, port}} = :ssl.sockname(listener)
+
+    start_supervised!(
+      {Task,
+       fn ->
+         {:ok, socket} = :ssl.transport_accept(listener)
+         {:ok, socket} = :ssl.handshake(socket)
+         serve.(socket)
+       end}
+    )
+
+    {port, transport_opts: [cacerts: client[:cacerts], verify: :verify_none]}
+  end
+
+  defp chain, do: %{root: [key: {:rsa, 2048, 65_537}], intermediates: [], peer: [key: {:rsa, 2048, 65_537}]}
+
+  defp keep_sending(socket, test) do
+    case :ssl.send(socket, "1\r\nx\r\n") do
+      :ok -> Process.sleep(20) && keep_sending(socket, test)
+      {:error, reason} -> send(test, {:gone, reason})
+    end
+  end
+
+  test "a page that never ends is timed out in all, and its connection goes with it" do
+    test = self()
+
+    {port, connect_options} =
+      tls_server(fn socket ->
+        {:ok, _request} = :ssl.recv(socket, 0)
+        :ok = :ssl.send(socket, "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n")
+        send(test, :sending)
+        keep_sending(socket, test)
+      end)
+
+    reachability = [resolve: fn _name -> ["127.0.0.1"] end, timeout_ms: 1_000, req_options: [connect_options: connect_options]]
+    Application.put_env(:symphony_elixir, :address, reachability: reachability)
+    links = Process.info(self(), :links)
+
+    {took, answer} = :timer.tc(fn -> Reachability.status("shop.tp.dev.br:#{port}", "/") end, :millisecond)
+    assert answer == {:error, "Timed out"}
+    assert took in 900..3_000
+    assert_received :sending
+    assert_receive {:gone, _closed}, 2_000
+    assert Process.info(self(), :links) == links
+    refute_received _anything_else
+  end
+
+  test "public DNS that never answers is in the same limit, and its socket is closed" do
+    {:ok, silent} = :gen_udp.open(0, [:binary, active: true, ip: {127, 0, 0, 1}])
+    {:ok, port} = :inet.port(silent)
+    Application.put_env(:symphony_elixir, :address, reachability: [nameserver: {{127, 0, 0, 1}, port}, timeout_ms: 500])
+    {took, answer} = :timer.tc(fn -> Reachability.check("shop.tp.dev.br") end, :millisecond)
+    assert answer == {:error, "Timed out"}
+    assert took in 450..2_000
+    assert_received {:udp, ^silent, _address, from_port, _question}
+    assert {:ok, reopened} = :gen_udp.open(from_port, ip: {127, 0, 0, 1})
+    for socket <- [silent, reopened], do: :gen_udp.close(socket)
+  end
+
   test "a resolver that doesn't answer gives no address" do
     assert Reachability.resolve("symphony.tp.dev.br", {{127, 0, 0, 1}, 9}) == []
     Application.put_env(:symphony_elixir, :address, reachability: [nameserver: {{127, 0, 0, 1}, 9}])

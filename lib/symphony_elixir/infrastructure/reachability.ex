@@ -5,18 +5,20 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
   its tailnet address, and Symphony's health path (`/api/v1/health`) is asked over HTTPS at the
   address public DNS gave, the name sent for TLS and as the `Host`, so the answer comes the way
   GitHub's and Linear's deliveries come. It must answer 200 with `{"ok": true}`. A name with a port
-  (`machine.tailnet.ts.net:8443`, a Funnel on another port) is asked on that port.
+  (`machine.tailnet.ts.net:8443`, a Funnel on another port) is asked on that port. A question has 10 seconds in
+  all, public DNS and the last byte included: one that takes longer is `Timed out`, and nothing of it is left.
 
   `check/1` answers `:ok` or the cause the check found, short enough for one line: `No DNS record
   yet`, `DNS points elsewhere` (something other than Symphony answers there), `TLS refused`,
   `Connection refused`, `Timed out`, `Health answered 502`. Tests set `config :symphony_elixir, :address, reachability: [resolve: fun, nameserver:
-  {ip, port}, req_options: [plug: ...]]`; the end-to-end test sets the nameserver and a CA file
+  {ip, port}, timeout_ms: 500, req_options: [plug: ...]]`; the end-to-end test sets the nameserver and a CA file
   (`req_options: [connect_options: [transport_opts: [cacertfile: path]]]`, added to the name the
   check asks for) at start. It is the app's configuration only, never set through the API or the app.
   """
 
   @nameserver {{1, 1, 1, 1}, 53}
   @health_path "/api/v1/health"
+  # Of a whole question: who asks does other work, and no limit of a step of it ends an answer that never does.
   @timeout_ms 10_000
 
   @doc "The path asked."
@@ -29,8 +31,18 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
     with {:ok, response} <- request(hostname, @health_path), do: answer(response)
   end
 
+  # In a process of its own, whose end closes what it opened: the sockets to public DNS and to the address.
   defp request(hostname, path) do
     config = Application.get_env(:symphony_elixir, :address, [])[:reachability] || []
+    question = Task.async(fn -> resolve_and_ask(hostname, path, config) end)
+
+    case Task.yield(question, Keyword.get(config, :timeout_ms, @timeout_ms)) || Task.shutdown(question, :brutal_kill) do
+      {:ok, answer} -> answer
+      nil -> {:error, "Timed out"}
+    end
+  end
+
+  defp resolve_and_ask(hostname, path, config) do
     nameserver = Keyword.get(config, :nameserver, @nameserver)
     resolve = Keyword.get(config, :resolve, &resolve(&1, nameserver))
 
