@@ -117,11 +117,12 @@ to `registry.yml`.
 - `status` answers the app's `report` when the app writes one: its page, and what else it says of itself.
 - `open` with `request` (declared as `ui_open.request`) is for an app that reads a request file
   (`target.qa_root.open_request`): write it with an id, wait for the answer to that id, and answer the
-  app's refusal as `not_found` with its words. The app takes each request once, moving the file away
+  app's refusal (`not_found`) as `not_found`, and its own failure to show it (`error`) as `not_shown`,
+  each with its words. The app takes each request once, moving the file away
   before it reads it, and gives up with its own reason before the adapter does; the adapter clears the
   file at every launch, a relaunch and an update's among them.
 - Errors from the closed list only: `stale`, `not_found`, `timeout`, `gap`, `environment_fault`,
-  `app_crashed`, `invalid_params`, `adapter_fault`. The driver's own error text goes in
+  `app_crashed`, `not_shown`, `invalid_params`, `adapter_fault`. The driver's own error text goes in
   `data.detail`, never as a type or a code.
 - A missing OS permission grant answers `environment_fault` with `data.grant` naming it (and is listed
   in `requires` as `<what>-grant`). It never hangs, loops or fails a test.

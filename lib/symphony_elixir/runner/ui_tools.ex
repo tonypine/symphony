@@ -204,7 +204,7 @@ defmodule SymphonyElixir.Runner.UiTools do
             # How long a window has to open, a switched appearance to be drawn and a place's proof to show.
             waits: %{window_ms: @window_wait_ms, redraw_ms: @redraw_wait_ms, place_ms: @place_shown_ms},
             # The place opened last, by product, and what failed to open, by product and place.
-            places: %{opened: %{}, failures: %{}},
+            places: %{opened: %{}, failures: %{}, opening: false},
             sessions: %{},
             windows: %{},
             appearances: %{},
@@ -578,6 +578,7 @@ defmodule SymphonyElixir.Runner.UiTools do
 
   defp run(:open_place, arguments, state) do
     asked = {pass_name(state), arguments["place"], arguments["params"] || %{}}
+    state = put_in(state.places.opening, false)
 
     case run("ui_open", Map.take(arguments, ~w(place params)), state) do
       {{:ok, opened}, state} ->
@@ -585,10 +586,11 @@ defmodule SymphonyElixir.Runner.UiTools do
 
       {failed, state} ->
         {code, detail} = failure_of(failed)
+        opening = if state.places.opening, do: true
         {picture, state} = picture_of_what_shows(state)
         fault = %{"kind" => "place", "detail" => "#{code}: #{detail}" <> if(picture, do: " Picture of what shows: #{picture}.", else: "")}
         state = put_in(state.places.failures[asked], fault)
-        {{:ok, %{"failed" => put_present(%{"code" => code, "detail" => detail}, "picture", picture)}}, state}
+        {{:ok, %{"failed" => %{"code" => code, "detail" => detail} |> put_present("picture", picture) |> put_present("opening", opening)}}, state}
     end
   end
 
@@ -1027,6 +1029,8 @@ defmodule SymphonyElixir.Runner.UiTools do
     with {{:ok, _forward}, state} <- brought_forward(state, entry),
          {{:ok, restarted}, state} <- in_settings(state, entry, destination.place.launch_settings),
          entry = state.sessions[entry.product.name],
+         # From here a failure is the app's on its way to the place, no longer of making it ready.
+         state = put_in(state.places.opening, true),
          {{:ok, opened}, state} <- PlaceOpening.open(destination, place_session(state, entry), state) do
       {{:ok, Map.merge(opened, restarted)}, put_in(state.places.opened[entry.product.name], destination)}
     end

@@ -2722,12 +2722,12 @@ The QA agent:
   the folder, whatever the app names it. A fixture no one of them holds, or a setting the app does not
   declare, MUST end the step as an environment fault: the app MUST NOT be started without it. An app
   with no directory setting MUST be started as it is, on a check with a fixture too: its data is held
-  another way (its server seeds it).
+  another way (its server seeds it), and the plan and the walk MUST be told no fixture was applied.
 - In a stepped pass Symphony MUST put the app on a check's place, at its window size and in its
   appearance, and read the proof, before the step's session starts. An app another step drove that does
   not get there is started anew once; one that still does not ends the step as an environment fault with
-  what is shown and its picture, with no session. When the place was opened and did not show, and the change
-  reaches it (as `symphony:qa_places` reads it), what the review raises on it stays a finding and the pass
+  what is shown and its picture, with no session. When the app failed to show the place (its
+  proof did not show, or the app said so, ended or hung as it was opened) and the change reaches it (as `symphony:qa_places` reads it), what the review raises on it stays a finding and the pass
   fails, with the fault and its picture on the step. Otherwise (a place the change does not reach, or any other
   cause, which Symphony MUST NOT say the change may have had a part in) it is no finding about the change: the pass is `blocked`, and the review's text MUST be kept on the ticket
   with the fault.

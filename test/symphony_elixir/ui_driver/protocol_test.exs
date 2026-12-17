@@ -72,7 +72,7 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
   end
 
   test "has a closed list of error codes, each with its number" do
-    assert Protocol.error_codes() == Enum.sort(~w(stale not_found timeout gap environment_fault app_crashed invalid_params adapter_fault)a)
+    assert Protocol.error_codes() == Enum.sort(~w(stale not_found timeout gap environment_fault app_crashed not_shown invalid_params adapter_fault)a)
     assert Protocol.error_number(:stale) == -32_001
     assert Protocol.error_number(:invalid_params) == -32_602
   end

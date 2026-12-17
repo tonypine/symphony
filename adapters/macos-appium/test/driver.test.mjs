@@ -1142,7 +1142,7 @@ test("an entry named with no size or no appearance is refused before the Mac is 
 });
 
 test("a gallery that stays open says what it could not show, and one that says nothing fails by name", async () => {
-  const answers = [["not_found", ({ id }) => ({ id, not_found: "no entry is named Nope" }), "no entry is named Nope"], ["adapter_fault", ({ id }) => ({ id, error: "its view drew nothing" }), "its view drew nothing"]];
+  const answers = [["not_found", ({ id }) => ({ id, not_found: "no entry is named Nope" }), "no entry is named Nope"], ["not_shown", ({ id }) => ({ id, error: "its view drew nothing" }), "its view drew nothing"]];
   for (const [code, answer, detail] of answers) {
     const { driver, done } = await openGallery(answer);
     await assert.rejects(driver.open({ component: "Nope", state: "x", window: { width: 1300, height: 850 }, appearance: "dark" }), (error) => error.code === code && error.message === detail);

@@ -2074,17 +2074,36 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert %{status: "fail", details: "environment fault: place_not_shown The app is on `home`.", evidence: ["look-9.png"]} = own
     end
 
-    test "what the change reaches is asked only of a place that was opened and did not show", ctx do
+    test "an app that crashed, hung or said no on its way to a place the change reaches is the change's as one that did not show it", ctx do
+      tools = Application.get_env(:symphony_elixir, @tools)
+      Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_reached_places", {:ok, %{"places" => ["ticket"]}}))
+      found = %{"verdict" => "fail", "summary" => "Broken.", "findings" => [%{"summary" => "The app quits", "step" => "Step 1"}], "steps" => []}
+      hung = %{"code" => "timeout", "opening" => true, "detail" => "No answer."}
+
+      for failed <- [%{"code" => "app_crashed", "detail" => "Gone."}, %{"code" => "not_shown", "detail" => "The window closed."}, hung] do
+        :ok = RunStore.clear()
+        answers(%{"plan" => [{:write, plan([1])}], "review" => [{:verdict, found}]})
+        assert {:ok, %{result: result}} = placed_pass(ctx, {:ok, %{"failed" => failed}})
+        assert %{verdict: :fail, findings: [_quits], steps: [%{status: "fail", details: "environment fault: " <> _}]} = result
+        assert Enum.find(turns(), &(&1.id == "review")).prompt =~ "No session walked it. The change reaches this place."
+      end
+    end
+
+    test "what the change reaches is asked only of a place whose opening the app failed", ctx do
       tools = Application.get_env(:symphony_elixir, @tools)
       Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_reached_places", {:ok, %{"places" => ["ticket"]}}))
       found = %{"verdict" => "fail", "summary" => "Broken.", "findings" => [%{"summary" => "The ticket page never opens", "step" => "Step 1"}], "steps" => [%{"name" => "Step 2", "status" => "pass"}]}
 
       of_host = %{"failed" => %{"code" => "environment_fault", "detail" => "The adapter ended."}}
       of_plan = %{source: "live"}
+      # Before the place was opened: the app was being made ready.
+      of_start = %{"failed" => %{"code" => "timeout", "detail" => "No answer."}}
 
       of_call = {:error, {:qa_tool, "timeout", "No answer."}}
 
-      for {opened, of_setting} <- [{{:ok, of_host}, %{}}, {of_call, %{}}, {{:ok, @not_shown}, of_plan}] do
+      causes = [{{:ok, of_host}, %{}}, {{:ok, of_start}, %{}}, {of_call, %{}}, {{:ok, @not_shown}, of_plan}]
+
+      for {opened, of_setting} <- causes do
         :ok = RunStore.clear()
         answers(%{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, found}]})
         assert {:ok, %{result: result}} = placed_pass(ctx, opened, [1, 2], 1, of_setting)
@@ -2106,7 +2125,11 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       journey = %{source: "the plan", text: "", steps: [Map.merge(one, %{check_id: "c1", setting: setting})]}
       assert {:ok, %{result: %{verdict: :pass}}} = run(ctx, %{app: nil, journey: journey})
       prompts = Map.new(turns(), &{&1.id, &1.prompt})
-      assert prompts["plan"] =~ "source: fixture `fixtures/shop`; page: none named"
+      # Nothing puts the fixture on it, and no session is told it is on one.
+      none = "The check names the fixture `fixtures/shop`; this app takes none at launch, so none was applied."
+      assert prompts["plan"] =~ "Setting (from the plan; use it as given): page: none named. " <> none
+      assert prompts["walk_1"] =~ "in this step's setting, on its first page: the setting names no page to open at launch, so navigate there yourself. " <> none
+      refute Enum.any?(Map.values(prompts), &(&1 =~ "on the fixture `fixtures/shop`" or &1 =~ "source: fixture"))
       refute prompts["design_check"] =~ "adapter answers"
     end
 
@@ -2154,7 +2177,8 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert prompts["plan"] =~ "Setting (from the plan; use it as given): source: fixture `fixtures/shop` (`data: fixtures/shop`); page: none named"
       assert prompts["plan"] =~ "Where these instructions say `api_fixtures`, this app takes `data` (a folder of `fixtures`)."
       assert prompts["walk_1"] =~ "Where these instructions say `api_fixtures`, this app takes `data` (a folder of `fixtures`)."
-      assert prompts["walk_1"] =~ "on the fixture `fixtures/shop`, on its first page"
+      assert prompts["walk_1"] =~ "in this step's setting: on the fixture `fixtures/shop`, on its first page"
+      refute Enum.any?(Map.values(prompts), &(&1 =~ "so none was applied"))
 
       :ok = RunStore.clear()
       assert {:ok, %{result: %{verdict: :blocked, reason: reason}}} = pass.("seed/shop")
@@ -2185,7 +2209,7 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       walk = Enum.find(turns(), &(&1.id == "walk_1")).prompt
       assert walk =~ "Symphony put it on the place"
       assert walk =~ ~s|found it unhealthy at start: {"healthy":false,"problems":["not responding"]}|
-      assert walk =~ "It stayed open from the step before, and what it holds is as that step left it."
+      assert walk =~ "It stayed open from the step before: what that step saved, sent or deleted stays so."
       assert walk =~ "Use it as it is: do not stop and restart it to reach this setting."
     end
 

@@ -24,7 +24,7 @@ export async function awaitShown(file, id, { alive, within = SHOWN_WITHIN_MS, ap
     const answer = await answerOf(file, app);
     if (answer?.id === id) {
       if (answer.not_found) throw new AdapterError("not_found", answer.not_found);
-      if (answer.error) throw new AdapterError("adapter_fault", answer.error);
+      if (answer.error) throw new AdapterError("not_shown", answer.error);
       return;
     }
     if (!alive()) throw new AdapterError("app_crashed", `${app} ended before it showed ${what}`);

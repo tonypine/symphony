@@ -4018,10 +4018,11 @@ when the app declares places (`{"name": "ticket", "params": {"id": "SHOP-410"}}`
 and reads its proof on screen before the session starts. An app another step drove that does not get
 there is started anew once; one that still does not ends the step as an environment fault with the
 place, what is shown and a picture, with no session. What the review raises on such a step is a finding,
-and fails the pass, only when the place was opened and did not show and the change reaches it; else the pass is blocked and
+and fails the pass, only when the app failed to show the place (its proof did not
+show, or the app said so, ended or hung as it was opened) and the change reaches it; else the pass is blocked and
 the text is kept with the fault. The fixture goes in the directory setting that holds its folder, by the
 name the app declares (`api_fixtures` is the Mac app's); one no setting holds is the same fault, and
-an app that declares no directory setting is started as it is, its server seeding the data. An app with no places starts on the check's `page`. The `page` is data the plan's check holds, never words: `{"view": "tickets"}` opens
+an app that declares no directory setting is started as it is, its server seeding the data, and the session is told so. An app with no places starts on the check's `page`. The `page` is data the plan's check holds, never words: `{"view": "tickets"}` opens
 that page of the window (`qa_launch_app`'s `page`), `{"ticket": "SHOP-410"}` that ticket's page
 (`ticket`), and both the ticket's page over that page, so a check about a ticket's page starts on it
 with no navigation. Grooming writes it that way, and an answer that gives free text is refused with

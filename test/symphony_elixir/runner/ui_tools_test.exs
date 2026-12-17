@@ -462,6 +462,18 @@ defmodule SymphonyElixir.Runner.UiToolsTest do
       assert %{"failed" => %{"code" => "environment_fault", "detail" => fault}} = Jason.decode!(output)
       assert fault =~ "no display"
 
+      # A hang is told by when it came: as the place was opened, or as the app was made ready for it.
+      failed = fn answers, place ->
+        assert {%{"output" => output, "success" => true}, _state} = UiTools.open_place(%{"place" => place}, answering(context, answers))
+        Jason.decode!(output)["failed"]
+      end
+
+      late = {:error, :timeout, "no answer"}
+      assert %{"code" => "timeout", "opening" => true} = failed.(%{"open" => [late]}, "other")
+      assert %{"code" => "app_crashed", "opening" => true} = failed.(%{"open" => [{:error, :app_crashed, "it quit"}]}, "other")
+      assert %{"code" => "timeout"} = making_ready = failed.(%{"stop" => [late]}, "busy")
+      refute is_map_key(making_ready, "opening")
+
       asked = %{"description" => "By request", "open" => %{"request" => %{"view" => "other"}}, "proof" => %{"test_id" => "title"}}
       capabilities = FakeAdapter.capabilities(%{"ui_open.request" => %{"status" => "unsupported", "reason" => "a page opens by its URL"}})
       product = placed_app(%{"asked" => asked})

@@ -100,8 +100,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
   (`LaunchSettings.for_data/2`; one none of them holds is an environment fault); its `appearance`; its `place`, which Symphony's own code opens and proves
   before the session (`qa_open_place`): no session starts until the place shows, an app another session
   drove is launched anew once when it does not, and a step whose place still does not show ends as an
-  environment fault, `blocked` with what was expected, what showed and its picture. What the review raises on it is a finding only when the place was opened and did not show and the
-  change reaches it (`qa_reached_places`); else its text is kept with the fault. A
+  environment fault, `blocked` with what was expected, what showed and its picture. What the review raises on it is a finding only when the app failed to show the place (its proof did
+  not show, or the app said so, ended or hung as it was opened) and the change reaches it (`qa_reached_places`); else its text is kept with the fault. A
   setting written before places has a `page`, the start as data
   (`SymphonyElixir.QaPages.start/1`: a page of the window as `page`, a ticket as `ticket`,
   both for a ticket's page over a page), opened at launch, and a plan's free text from before it
@@ -237,7 +237,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
                     placed:
                       "The app: Symphony put it on the place your step starts from (start {{pid}}), running now, {{where}} " <>
                         "{{used}}{{health}}{{relaunch}}",
-                    used: "It stayed open from the step before, and what it holds is as that step left it. ",
+                    used: "It stayed open from the step before: what that step saved, sent or deleted stays so. ",
                     driven: "You drive {{product}} on {{platform}}, through the `ui_*` tools, which its {{adapter}} adapter answers.",
                     places: "Its places, which `ui_open` opens by name:\n{{places}}",
                     fresh_again:
@@ -1070,17 +1070,26 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp start_expected(%{place: place}), do: "Symphony to put the app on the place #{place_text(place)}, where the step starts"
   defp start_expected(_setting), do: "Symphony to start the app in the step's setting"
 
-  # Whether the change touches what the step's start place is made of, or what opens it. Asked only of
-  # a place that was opened and did not show: any other cause (the plan, the host, the app's start) is
-  # none the change is asked about.
-  defp change_reaches(state, %{place: %{name: name}}, %{"code" => "place_not_shown"}) do
+  # Whether the change touches what the step's start place is made of, or what opens it. Asked only when
+  # the app failed to show the place: any other cause (the plan, the host, the app's start) is none the
+  # change is asked about.
+  defp change_reaches(state, %{place: %{name: name}}, failed) do
+    if app_failed_to_show?(failed), do: read_reach(state, name), else: :not_asked
+  end
+
+  defp change_reaches(_state, _setting, _failed), do: :not_asked
+
+  # It was opened and did not show, the app said it did not show it, ended on its way there, or hung as
+  # it was opened. A timeout before that is of the app being made ready.
+  defp app_failed_to_show?(%{"code" => code}) when code in ["place_not_shown", "not_shown", "app_crashed"], do: true
+  defp app_failed_to_show?(failed), do: match?(%{"code" => "timeout", "opening" => true}, failed)
+
+  defp read_reach(state, name) do
     case tool(state, "qa_reached_places", %{}) do
       {:ok, %{"places" => names}} -> if name in names, do: :reached, else: :not_reached
       {:error, error} -> {:unknown, String.trim(tool_error(error))}
     end
   end
-
-  defp change_reaches(_state, _setting, _failed), do: :not_asked
 
   defp reach_text(:reached), do: "The change reaches this place."
   defp reach_text(:not_reached), do: "The change does not reach this place."
@@ -2068,16 +2077,35 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp where_text(state, %{setting: %{place: place} = setting}) do
-    Enum.join(["on #{place_text(place)}, in this step's setting: #{source_text(state, setting)}" | opening_texts(setting)], ", ") <> "."
+    where_in_setting(state, setting, "on #{place_text(place)}, ", [])
   end
 
   defp where_text(state, %{setting: setting, reused?: true}) do
-    Enum.join(["in this step's setting: #{source_text(state, setting)}" | opening_texts(setting)], ", ") <> "."
+    where_in_setting(state, setting, "", [])
   end
 
   defp where_text(state, %{setting: setting, page: page}) do
-    Enum.join(["in this step's setting: #{source_text(state, setting)}", page_text(page, Map.get(setting, :page)) | opening_texts(setting)], ", ") <> "."
+    where_in_setting(state, setting, "", [page_text(page, Map.get(setting, :page))])
   end
+
+  defp where_in_setting(state, setting, place, page) do
+    {source, not_applied} =
+      case fixture_not_applied(state, setting) do
+        nil -> {": " <> source_text(state, setting), ""}
+        none -> {"", " " <> none}
+      end
+
+    Enum.join(["#{place}in this step's setting#{source}" | page ++ opening_texts(setting)], ", ") <> "." <> not_applied
+  end
+
+  # What a session is told of a check's fixture on an app no launch setting puts on one, which is
+  # started as it is (`LaunchSettings.for_data/2`); nil when the fixture is applied, or none is named.
+  defp fixture_not_applied(%{job: job}, %{source: "fixture", fixture: fixture}) when is_binary(fixture) do
+    if LaunchSettings.directory_settings(declared_settings(job)) == [],
+      do: "The check names the fixture `#{fixture}`; this app takes none at launch, so none was applied."
+  end
+
+  defp fixture_not_applied(_state, _setting), do: nil
 
   # The appearance and the window's size the app opened in, each said when it has one.
   defp opening_texts(opening) do
@@ -2190,10 +2218,15 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # validates), given as facts the plan's briefs use as they are.
   defp setting_fact(state, %{setting: %{source: _source} = setting}) do
     "Setting (from the plan; use it as given): " <>
-      Enum.join([source_fact(state, setting), start_fact(state, setting) | opening_facts(setting)], "; ")
+      setting_facts(state, setting, fixture_not_applied(state, setting))
   end
 
   defp setting_fact(_state, _step), do: "Setting: none in the plan; work out where and how to launch, on fixtures."
+
+  defp setting_facts(state, setting, nil), do: Enum.join([source_fact(state, setting), start_fact(state, setting) | opening_facts(setting)], "; ")
+
+  defp setting_facts(state, setting, not_applied),
+    do: Enum.join(data_settings(state, setting) ++ [start_fact(state, setting) | opening_facts(setting)], "; ") <> ". " <> not_applied
 
   defp opening_facts(setting) do
     for {key, text} <- [window: &size_text/1, appearance: & &1], value = setting[key], do: "#{key}: #{text.(value)}"
