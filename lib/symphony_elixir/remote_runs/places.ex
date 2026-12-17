@@ -6,6 +6,8 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   It stores nothing. A place is held by anything in the union, by what holds it (a ticket's sandbox, a GitHub job), of:
 
   - the run specs Symphony keeps (`SymphonyElixir.RunStore.list_run_specs/0`): a spec lives until its run finished;
+  - the GitHub runners Symphony started that have not ended (`SymphonyElixir.GitHubRunners.Runners.unended/0`), whatever
+    GitHub says of their jobs: a place is free once the host's agent said that its runner is gone;
   - the dispatches on their way, which reserve their place until the spec is kept (`reserve/4`). A reservation goes
     with the process that made it;
   - the sandboxes the host's agent reports (`capacity.sandboxes`), whether or not a run is in them: a ticket that waits
@@ -22,6 +24,7 @@ defmodule SymphonyElixir.RemoteRuns.Places do
 
   require Logger
 
+  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure.VmLimits
   alias SymphonyElixir.RunStore
 
@@ -103,7 +106,9 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   def held do
     reserved = for {_id, {host_id, kind, key}} <- reservations(), do: {host_id, {kind, key}}
 
-    for {host_id, holder} <- reserved ++ held_by_specs(), reduce: %{} do
+    runners = for %{id: id, host_id: host_id} <- Runners.unended(), do: {host_id, {:github_job, id}}
+
+    for {host_id, holder} <- reserved ++ held_by_specs() ++ runners, reduce: %{} do
       held -> Map.update(held, host_id, MapSet.new([holder]), &MapSet.put(&1, holder))
     end
   end

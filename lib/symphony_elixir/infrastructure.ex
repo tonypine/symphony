@@ -30,6 +30,9 @@ defmodule SymphonyElixir.Infrastructure do
   alias SymphonyElixir.BuildInfo
   alias SymphonyElixir.ClaudeCode.Release
 
+  alias SymphonyElixir.GitHubRunners
+  alias SymphonyElixir.GitHubRunners.Runners
+
   alias SymphonyElixir.Infrastructure.{
     AgentBinary,
     AgentUpdate,
@@ -558,6 +561,7 @@ defmodule SymphonyElixir.Infrastructure do
       UnclosedPasses.tell(host)
       RunnerLoss.after_host_report(host, report.runs, now)
       :ok = notify_setup_steps(report.runs)
+      :ok = GitHubRunners.after_report(host.id, report.github_runners)
       :ok = AgentUpdate.after_report(host.id, now)
       :ok = Deploys.after_report(host.id, report.deploys)
       :ok = EnvironmentMove.after_report(host.id)
@@ -984,6 +988,7 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:vm_stopped, name}), do: "#{name} is stopped: start it first."
   def refusal_message({:vm_not_stopped, name}), do: "#{name} isn't stopped."
   def refusal_message({:runs_on_vm, sentence}), do: sentence
+  def refusal_message({:registration, sentence}), do: sentence
   def refusal_message({:stop_takes_offline, %{title: _title} = outage}), do: HostContents.text(outage)
   def refusal_message(:settings_being_applied), do: "The host VM is applying its settings; change them once it has."
   def refusal_message(:no_machine_facts), do: "The machine has not said what it has yet."
@@ -1912,6 +1917,8 @@ defmodule SymphonyElixir.Infrastructure do
          host_commands: true_or_nil(attr(report, :host_commands)),
          host_vm_entries: host_vm_entries,
          runs: runs(attr(report, :runs)),
+         github_runner: Runners.read_readiness(attr(report, :github_runner)),
+         github_runners: Runners.read_report(attr(report, :github_runners)),
          vm_check: VmCheck.read_report(attr(report, :vm_check)),
          unclosed_passes: UnclosedPasses.read(attr(report, :unclosed_passes)),
          carries_deploys: true_or_nil(attr(report, :carries_deploys)),
@@ -1960,6 +1967,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_present("contents", HostContents.keep((Map.get(host, :last_report) || %{})["contents"], report.contents))
           |> put_present("host_commands", report.host_commands)
           |> put_present("runs", report.runs)
+          |> put_present("github_runner", report.github_runner)
           |> put_present("unclosed_passes", report.unclosed_passes)
           |> put_present("vm_check", report.vm_check)
           |> put_present("agent_started_at", report.agent_started_at)

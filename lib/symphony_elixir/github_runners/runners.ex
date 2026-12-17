@@ -1,0 +1,236 @@
+defmodule SymphonyElixir.GitHubRunners.Runners do
+  @moduledoc """
+  The rows of the GitHub runners Symphony starts (`SymphonyElixir.Infrastructure.Runner`), and what moves each on.
+
+  A runner's row is written before its VM hears of it, and holds a place of the VM from then until it `ended`. Only the VM's agent ends
+  it, by saying that it is gone, or by not listing one that it had: a runner whose job GitHub says is over may still be there. Two things
+  stand in for the agent: a start it said nothing of for two minutes, and a VM that has not reported for ten.
+
+  A runner's registration is removed as it ends. One GitHub could not be asked about then is asked for again at each look, as its row
+  keeps `github_runner_id` until it is gone.
+  """
+
+  require Logger
+
+  alias SymphonyElixir.GitHubRunners.{Jobs, Registration}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, Runner, Store}
+
+  @start_grace_seconds 120
+  @silent_seconds 600
+  @idle_seconds 600
+  @kept_days 7
+  @output_bytes 4_000
+
+  @typedoc "What an agent says of one runner: whether its program is being made ready, runs, or ended, whether it broke, why, and the last it printed."
+  @type said :: %{id: String.t(), state: String.t(), broke: boolean(), why: String.t() | nil, output: String.t() | nil}
+
+  ## What an agent reports
+
+  @doc "Whether a host can run GitHub jobs, as its agent says: `ready`, or its `problem` in words; nil from one that says neither."
+  @spec read_readiness(term()) :: %{String.t() => term()} | nil
+  def read_readiness(%{"ready" => true}), do: %{"ready" => true}
+  def read_readiness(%{"problem" => problem}) when is_binary(problem) and problem != "", do: %{"ready" => false, "problem" => String.slice(problem, 0, 300)}
+  def read_readiness(_none), do: nil
+
+  @doc "The runners a report lists; none from an agent that knows of none, which runs none."
+  @spec read_report(term()) :: [said()]
+  def read_report(listed) when is_list(listed) do
+    for %{"id" => id, "state" => state} = said <- listed, is_binary(id), state in ~w(starting running ended) do
+      %{id: id, state: state, broke: said["broke"] == true, why: text(said["why"]), output: text(said["output"])}
+    end
+  end
+
+  def read_report(_none), do: []
+
+  defp text(value) when is_binary(value) and value != "", do: value |> String.slice(-@output_bytes, @output_bytes) |> then(&if(&1 == "", do: value, else: &1))
+  defp text(_none), do: nil
+
+  ## Rows
+
+  @doc "The runners that have not ended, oldest first: each holds a place of its host."
+  @spec unended() :: [Entity.record()]
+  def unended, do: Enum.reject(list(), &(&1.state == "ended"))
+
+  @doc "Every runner kept, oldest first."
+  @spec list() :: [Entity.record()]
+  def list do
+    case Store.read(fn -> Store.all(Runner) end) do
+      {:error, reason} ->
+        Logger.warning("The GitHub runners could not be read; counting none reason=#{inspect(reason)}")
+        []
+
+      runners ->
+        runners
+    end
+  end
+
+  @doc "Starts a runner on `host_id` for a job of `repository` with `labels`: its row, then the command to the host."
+  @spec start(String.t(), %{key: String.t(), github: String.t()}, [String.t()], DateTime.t()) :: :ok | {:error, term()}
+  def start(host_id, repository, labels, now) do
+    fields = %{host_id: host_id, repository_id: repository.key, github: repository.github, labels: labels, state: "starting", state_at: DateTime.to_iso8601(now), lost: false}
+    runner = Entity.new(Runner, fields, now)
+
+    with {:ok, _runner, []} <- Store.write(fn -> with(:ok <- Store.insert(Runner, runner), do: {:ok, runner, []}) end), do: send_start(runner)
+  end
+
+  defp send_start(runner) do
+    {:ok, _id} = CommandStream.send(runner.host_id, %{type: "github_runner.start", host_id: runner.host_id, runner_id: runner.id, repository: runner.repository_id})
+    :ok
+  end
+
+  defp send_stop(host_id, runner_id) do
+    {:ok, _id} = CommandStream.send(host_id, %{type: "github_runner.stop", host_id: host_id, runner_id: runner_id})
+    :ok
+  end
+
+  @doc """
+  The configuration the program of `runner_id` starts with, for the agent of `host_id` alone, while the runner is starting. A second
+  fetch removes the first registration and makes another: what the first answered may have been lost, and works once.
+  """
+  @spec configuration(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, :not_found | {:registration, String.t()}}
+  def configuration(host_id, runner_id, opts \\ []) do
+    with %{host_id: ^host_id, state: "starting"} = runner <- Store.read(fn -> Store.get(Runner, runner_id) end),
+         :ok <- Registration.delete(runner, opts),
+         {:ok, %{github_runner_id: id, config: config}} <- Registration.create(%{runner | github_runner_id: nil}, opts) do
+      registered(runner, id, config, opts)
+    else
+      {:error, reason} -> {:error, {:registration, Registration.sentence(reason)}}
+      _ended_or_anothers -> {:error, :not_found}
+    end
+  end
+
+  # The runner may have ended while GitHub was asked: then nothing is to start with its configuration.
+  defp registered(runner, id, config, opts) do
+    case write(runner.id, &if(&1.state == "starting", do: %{github_runner_id: id})) do
+      {:ok, _runner} ->
+        {:ok, config}
+
+      :unchanged ->
+        _deleted = Registration.delete(%{runner | github_runner_id: id}, opts)
+        {:error, :not_found}
+    end
+  end
+
+  ## What moves a runner on
+
+  @doc """
+  After a report of `host_id` that listed `said`: a runner it says runs waits for its job, one it says ended or lists no more ended, and one
+  that runs though Symphony ended it is stopped.
+  """
+  @spec after_report(String.t(), [said()], DateTime.t()) :: :ok
+  def after_report(host_id, said, now) do
+    listed = Map.new(said, &{&1.id, &1})
+    held = Enum.filter(unended(), &(&1.host_id == host_id))
+    Enum.each(held, &take(&1, listed[&1.id], now))
+
+    for {id, %{state: state}} when state != "ended" <- listed, id not in Enum.map(held, & &1.id), do: send_stop(host_id, id)
+    :ok
+  end
+
+  defp take(%{state: "starting"}, nil, _now), do: :ok
+  defp take(runner, nil, now), do: finish(runner, %{lost: true, ended_why: "Its VM no longer runs it."}, now)
+  defp take(runner, %{state: "ended"} = said, now), do: finish(runner, %{lost: said.broke, ended_why: said.why, output: said.output}, now)
+  defp take(%{state: "starting"} = runner, %{state: "running"}, now), do: move(runner, "waiting", %{}, now)
+  # What it needs may take minutes to fetch: the grace counts from when the agent last said that it is at it.
+  defp take(%{state: "starting"} = runner, %{state: "starting"}, now), do: move(runner, "starting", %{}, now)
+  defp take(_runner, _as_it_was, _now), do: :ok
+
+  @doc "The host's agent could not carry `runner_id`'s start out, and said why."
+  @spec declined(String.t(), String.t(), DateTime.t()) :: :ok
+  def declined(runner_id, why, now) do
+    for runner <- unended(), runner.id == runner_id, do: finish(runner, %{lost: false, ended_why: why}, now)
+    :ok
+  end
+
+  @doc "Looks at each runner that has not ended: which job it got, and whether it waited, or said nothing, for too long."
+  @spec look(DateTime.t(), keyword()) :: :ok
+  def look(now, opts \\ []) do
+    jobs = for %{runner_name: name} = job when name != nil <- Jobs.list(), into: %{}, do: {name, job}
+    hosts = Map.new(Store.read(fn -> Store.all(Host) end), &{&1.id, &1})
+
+    for runner <- unended() do
+      runner = take_job(runner, jobs[runner.id], now)
+      check(runner, hosts[runner.host_id], jobs[runner.id], now, opts)
+    end
+
+    for %{state: "ended", github_runner_id: id} = runner when id != nil <- list(), do: unregister(runner, opts)
+    :ok
+  end
+
+  defp take_job(%{state: "busy"} = runner, _job, _now), do: runner
+  defp take_job(runner, nil, _now), do: runner
+
+  defp take_job(runner, job, now) do
+    :ok = move(runner, "busy", %{github_job_id: job.github_job_id}, now)
+    %{runner | state: "busy", github_job_id: job.github_job_id, state_at: DateTime.to_iso8601(now)}
+  end
+
+  defp check(runner, host, job, now, opts) do
+    cond do
+      host == nil -> finish(runner, %{lost: true, ended_why: "Its VM was removed."}, now)
+      since(host.last_reported_at, now) > @silent_seconds -> finish(runner, %{lost: true, ended_why: "#{host.name} stopped answering."}, now)
+      runner.state == "starting" -> check_start(runner, now)
+      runner.state == "waiting" and since(runner.state_at, now) > @idle_seconds -> stop_idle(runner, opts)
+      job != nil and job.state == "completed" and since(job.updated_at, now) > @idle_seconds -> send_stop(runner.host_id, runner.id)
+      true -> :ok
+    end
+  end
+
+  # The command is sent again until the grace is over: a restart of Symphony loses the ones not taken, and an agent that knows
+  # the runner already does nothing.
+  defp check_start(runner, now) do
+    if since(runner.state_at, now) > @start_grace_seconds,
+      do: finish(runner, %{lost: false, ended_why: "Its VM did not start it."}, now),
+      else: send_start(runner)
+  end
+
+  # Its registration goes first: GitHub keeps one that just got a job, and then it stays.
+  defp stop_idle(runner, opts) do
+    case Registration.delete(runner, opts) do
+      :ok -> send_stop(runner.host_id, runner.id)
+      _busy_or_unanswered -> :ok
+    end
+  end
+
+  # One GitHub does not answer for is tried again at the next look.
+  defp unregister(runner, opts) do
+    with :ok <- Registration.delete(runner, opts), {:ok, _runner} <- write(runner.id, fn _runner -> %{github_runner_id: nil} end), do: :ok
+  end
+
+  @doc "Forgets the runners that ended more than #{@kept_days} days before `now`."
+  @spec forget_old(DateTime.t()) :: :ok
+  def forget_old(now) do
+    before = now |> DateTime.add(-@kept_days, :day) |> DateTime.to_iso8601()
+    old = for %{state: "ended", state_at: at} = runner when at < before <- list(), do: runner
+    if old != [], do: {:ok, _ids, _events} = Store.write(fn -> {:ok, Enum.map(old, &Store.delete(Runner, &1.id)), []} end)
+    :ok
+  end
+
+  defp move(runner, state, fields, now) do
+    _written = write(runner.id, &if(&1.state != "ended", do: Map.merge(fields, %{state: state, state_at: DateTime.to_iso8601(now)})))
+    :ok
+  end
+
+  defp finish(runner, fields, now), do: move(runner, "ended", fields, now)
+
+  # Changes the row by what `change` answers of it as it is now; nil changes nothing.
+  defp write(id, change) do
+    result =
+      Store.write(fn ->
+        with %{} = runner <- Store.get(Runner, id), %{} = fields <- change.(runner), {:ok, runner} <- Store.update(Runner, id, fields, DateTime.utc_now()) do
+          {:ok, {:ok, runner}, []}
+        else
+          _unchanged -> {:ok, :unchanged, []}
+        end
+      end)
+
+    with {:ok, written, []} <- result, do: written
+  end
+
+  defp since(nil, _now), do: 0
+
+  defp since(at, now) do
+    {:ok, at, _offset} = DateTime.from_iso8601(at)
+    DateTime.diff(now, at)
+  end
+end

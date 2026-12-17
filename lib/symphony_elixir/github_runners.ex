@@ -1,0 +1,182 @@
+defmodule SymphonyElixir.GitHubRunners do
+  @moduledoc """
+  Runs the jobs of GitHub workflows on Symphony's VMs: a job that asks for `symphony-linux` or `symphony-macos`
+  (`SymphonyElixir.GitHubRunners.Jobs`) gets one of GitHub's own runners, started for it on a VM with room and gone after one
+  job.
+
+  This process looks at the jobs and the runners when Symphony starts, when GitHub says something of a job (`delivered/2`), when a
+  host reports (`after_report/3`), and by a timer. Each look keeps the rows true
+  (`SymphonyElixir.GitHubRunners.Runners.look/2`), reads whose code new jobs run, starts the runners that are missing
+  (`SymphonyElixir.GitHubRunners.Demand`), the releases' first, and has the jobs of broken VMs run again
+  (`SymphonyElixir.GitHubRunners.Reruns`). GitHub itself is asked for its jobs at the first look and every five minutes, since a delivery may be lost.
+
+  Nothing of GitHub is asked while no VM takes GitHub jobs (`SymphonyElixir.Infrastructure.VmLimits`). Pauses of Symphony's queue
+  hold tickets, not GitHub's jobs. No runner starts for a repository whose outside contributors' workflows run
+  without an approval (`SymphonyElixir.GitHubRunners.OutsideCode`).
+  """
+
+  use GenServer
+
+  require Logger
+
+  alias SymphonyElixir.GitHub.Repo, as: GitHubRepo
+  alias SymphonyElixir.GitHub.WebhookSetup
+  alias SymphonyElixir.GitHubRunners.{Api, Demand, Jobs, OutsideCode, Reruns, Runners}
+  alias SymphonyElixir.Infrastructure
+  alias SymphonyElixir.RemoteRuns.Placement
+
+  @busy_interval_ms 15_000
+  @idle_interval_ms 60_000
+  @refresh_interval_ms 300_000
+
+  @doc "Starts the process; `opts` takes its `:name`, `:gh_runner`, `:repositories` (a function) and `:refresh_interval_ms`."
+  @spec start_link(keyword()) :: GenServer.on_start()
+  def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
+
+  @doc "Has the process look now."
+  @spec wake(GenServer.server()) :: :ok
+  def wake(server \\ __MODULE__), do: GenServer.cast(server, :wake)
+
+  @doc "Takes a delivery of GitHub's: a job of a configured repository is kept, and a ping has the jobs read again. `:ignored` for any other."
+  @spec delivered(SymphonyElixir.GitHub.Webhook.delivery(), GenServer.server(), [%{key: String.t(), github: String.t() | nil}] | nil) :: :ok | :ignored
+  def delivered(delivery, server \\ __MODULE__, repositories \\ nil)
+
+  def delivered({:job, %{repo: repo, job: job}}, server, repositories) do
+    with %{key: key} <- Enum.find(repositories || WebhookSetup.repositories(), &GitHubRepo.same?(&1.github, repo)),
+         :ok <- Jobs.record(job, key) do
+      wake(server)
+    else
+      nil ->
+        :ignored
+
+      {:error, reason} ->
+        Logger.error("A GitHub job could not be kept github_job_id=#{job.github_job_id} repository=#{repo} reason=#{inspect(reason)}")
+        :ignored
+    end
+  end
+
+  def delivered(_other, _server, _repositories), do: :ignored
+
+  @doc "Takes what `host_id`'s report said of its runners (`SymphonyElixir.GitHubRunners.Runners.after_report/3`)."
+  @spec after_report(String.t(), [Runners.said()], GenServer.server()) :: :ok
+  def after_report(host_id, said, server \\ __MODULE__) do
+    :ok = Runners.after_report(host_id, said, DateTime.utc_now())
+    wake(server)
+  end
+
+  @doc "Why each queued job has no runner yet, by the job's id: one for which a runner is on its way is not in it."
+  @spec waits(GenServer.server()) :: %{String.t() => String.t()}
+  def waits(server \\ __MODULE__), do: if(GenServer.whereis(server), do: GenServer.call(server, :waits, 60_000), else: %{})
+
+  @doc "Whether each repository may have its jobs run here: nil, or why not (`SymphonyElixir.GitHubRunners.OutsideCode.approval/2`), by key, as last read."
+  @spec refusals(GenServer.server()) :: %{String.t() => String.t() | nil}
+  def refusals(server \\ __MODULE__), do: if(GenServer.whereis(server), do: GenServer.call(server, :refusals, 60_000), else: %{})
+
+  @impl true
+  def init(opts) do
+    state = %{
+      gh_opts: Keyword.take(opts, [:gh_runner, :build]),
+      repositories: Keyword.get(opts, :repositories, &WebhookSetup.repositories/0),
+      refresh_interval_ms: Keyword.get(opts, :refresh_interval_ms, @refresh_interval_ms),
+      refreshed_at: nil,
+      refusals: %{},
+      waits: %{},
+      timer: nil
+    }
+
+    {:ok, state, {:continue, :look}}
+  end
+
+  @impl true
+  def handle_continue(:look, state), do: {:noreply, look(state)}
+
+  @impl true
+  def handle_cast(:wake, state), do: {:noreply, look(state)}
+
+  @impl true
+  def handle_info(:look, state), do: {:noreply, look(state)}
+
+  @impl true
+  def handle_call(:waits, _from, state), do: {:reply, state.waits, state}
+  def handle_call(:refusals, _from, state), do: {:reply, state.refusals, state}
+
+  defp look(state) do
+    if state.timer, do: Process.cancel_timer(state.timer)
+    state = looked(state)
+    busy? = Runners.unended() != [] or Jobs.list("queued") != []
+    %{state | timer: Process.send_after(self(), :look, if(busy?, do: @busy_interval_ms, else: @idle_interval_ms))}
+  end
+
+  defp looked(state) do
+    now = DateTime.utc_now()
+    :ok = Runners.look(now, state.gh_opts)
+
+    if Enum.any?(Infrastructure.list_hosts(), &Placement.takes_github_jobs?/1) do
+      repositories = Enum.filter(state.repositories.(), & &1.github)
+      state = refresh(state, repositories, now)
+      :ok = Reruns.look(repositories, state.gh_opts)
+      start_missing(state, repositories, now)
+    else
+      %{state | waits: %{}}
+    end
+  rescue
+    # A defect stops no later look.
+    exception ->
+      Logger.error("GitHub's runners could not be looked at reason=#{Exception.format(:error, exception, __STACKTRACE__)}")
+      state
+  end
+
+  defp refresh(state, repositories, now) do
+    monotonic = System.monotonic_time(:millisecond)
+
+    if state.refreshed_at == nil or monotonic - state.refreshed_at >= state.refresh_interval_ms do
+      for repository <- repositories, do: repository |> Jobs.refresh(now, state.gh_opts) |> said(repository, "jobs")
+      :ok = Jobs.forget_old(now)
+      :ok = Runners.forget_old(now)
+      refusals = Map.new(repositories, &{&1.key, refusal(&1, state)})
+      %{state | refreshed_at: monotonic, refusals: refusals}
+    else
+      state
+    end
+  end
+
+  defp refusal(repository, state) do
+    case OutsideCode.approval(repository.github, state.gh_opts) do
+      :ok -> nil
+      {:error, why} -> why
+    end
+  end
+
+  defp said(:ok, _repository, _what), do: :ok
+  defp said({:error, reason}, repository, what), do: Logger.warning("GitHub's #{what} could not be read repository=#{repository.github} reason=#{Api.sentence(reason)}")
+
+  defp start_missing(state, repositories, now) do
+    for repository <- repositories, do: repository |> Jobs.read_heads(state.gh_opts) |> said(repository, "workflow runs")
+    jobs = Jobs.list("queued")
+    githubs = Map.new(repositories, &{&1.key, &1.github})
+    by_key = Map.new(repositories, &{&1.key, &1})
+    held = for job <- jobs, why = Demand.hold(job, jobs, githubs), into: %{}, do: {job.id, why}
+
+    waits =
+      for missing <- Demand.missing(jobs, Runners.unended(), githubs), why = start(missing, by_key[missing.repository_id], state, now), reduce: held do
+        waits -> jobs |> Enum.filter(&(&1.repository_id == missing.repository_id and &1.labels == missing.labels)) |> Map.new(&{&1.id, why}) |> Map.merge(waits)
+      end
+
+    %{state | waits: waits}
+  end
+
+  # Why one of `missing` could not start, when one could not.
+  defp start(missing, repository, state, now) do
+    case Map.get(state.refusals, missing.repository_id, "Symphony has not read the repository's settings yet.") do
+      nil -> Enum.find_value(1..missing.count, fn _one -> start_one(missing, repository, now) end)
+      refusal -> refusal
+    end
+  end
+
+  defp start_one(missing, repository, now) do
+    case missing.labels |> Jobs.host_kind() |> Placement.place_github_job(now: now) do
+      {:ok, host_id} -> with :ok <- Runners.start(host_id, repository, missing.labels, now), do: nil
+      {:error, why} -> why
+    end
+  end
+end

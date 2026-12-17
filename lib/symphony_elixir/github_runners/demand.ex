@@ -1,0 +1,69 @@
+defmodule SymphonyElixir.GitHubRunners.Demand do
+  @moduledoc """
+  How many runners are missing: for each repository and set of labels, the jobs that wait less the runners that are on their way or wait for one.
+
+  Never a runner for a job: GitHub hands a waiting runner any queued job its labels fit, so a runner made when one job was queued may
+  take another, and the first still needs one.
+  """
+
+  @typedoc "Runners to start: `count` more of `repository_id` with `labels`; a release's wait for nobody."
+  @type missing :: %{repository_id: String.t(), labels: [String.t()], count: pos_integer(), release?: boolean(), since: String.t() | nil}
+
+  @doc """
+  The runners missing for `jobs` beside `runners` (the rows), the releases' first, then the longest wait. `githubs` are the
+  repositories' names on GitHub by key, which a job's code has to come from.
+  """
+  @spec missing([map()], [map()], %{String.t() => String.t()}) :: [missing()]
+  def missing(jobs, runners, githubs) do
+    free = runners |> Enum.filter(&(&1.state in ["starting", "waiting"])) |> Enum.frequencies_by(&group/1)
+
+    queued(jobs)
+    |> Enum.group_by(&group/1)
+    |> Enum.reject(fn {_group, jobs} -> Enum.any?(jobs, &(hold(&1, jobs, githubs) != nil)) end)
+    |> Enum.map(fn {{repository_id, labels} = group, jobs} ->
+      %{
+        repository_id: repository_id,
+        labels: labels,
+        count: length(jobs) - Map.get(free, group, 0),
+        release?: Enum.any?(jobs, &release?/1),
+        since: jobs |> Enum.map(& &1.queued_at) |> Enum.min()
+      }
+    end)
+    |> Enum.filter(&(&1.count > 0))
+    |> Enum.sort_by(&{!&1.release?, &1.since})
+  end
+
+  @doc """
+  Why the queued `job` gets no runner among `jobs`, in a sentence: its code is a fork's, or not known yet, or a job like that waits for the same
+  runner; nil when nothing of it does.
+  """
+  @spec hold(map(), [map()], %{String.t() => String.t()}) :: String.t() | nil
+  def hold(job, jobs, githubs) do
+    case outside(job, githubs) do
+      nil ->
+        other = jobs |> queued() |> Enum.find(&(group(&1) == group(job) and outside(&1, githubs) != nil))
+        other && "Waits for #{other.name}, which asks for the same runner: #{outside(other, githubs)}"
+
+      why ->
+        why
+    end
+  end
+
+  defp outside(%{head_repository: nil}, _githubs), do: "Symphony has not read whose code it runs yet."
+
+  defp outside(%{head_repository: head, repository_id: repository_id}, githubs) do
+    if same?(head, githubs[repository_id]), do: nil, else: "It runs the code of #{head}, not of this repository: cancel it on GitHub."
+  end
+
+  # `githubs` may name the GitHub host too.
+  defp same?(_head, nil), do: false
+  defp same?(head, github), do: String.downcase(head) == github |> String.split("/") |> Enum.take(-2) |> Enum.join("/") |> String.downcase()
+
+  @doc "Whether `job` is one of the release workflow's."
+  @spec release?(map()) :: boolean()
+  def release?(job), do: String.ends_with?(job.workflow_path || "", "/release.yml")
+
+  defp queued(jobs), do: Enum.filter(jobs, &(&1.state == "queued"))
+
+  defp group(%{repository_id: repository_id, labels: labels}), do: {repository_id, labels}
+end

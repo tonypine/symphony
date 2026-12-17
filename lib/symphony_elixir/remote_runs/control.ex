@@ -28,6 +28,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   require Logger
 
   alias SymphonyElixir.Conductor.Steer
+  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{Address, AgentUpdate, CommandStream, DataCopy, HostCommand, HostVm}
   alias SymphonyElixir.{PathUnlock, Questions, RunKind, RunStore, TicketEvents}
@@ -368,6 +369,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   defp record_declined(host_id, %{type: "host.command", session_id: session_id}, why, _permanence), do: HostCommand.declined(session_id, host_id, why)
 
   defp record_declined(host_id, %{type: "data.copy", copy_id: copy_id}, why, _permanence), do: DataCopy.declined(copy_id, host_id, why)
+
+  defp record_declined(_host_id, %{type: "github_runner.start", runner_id: runner_id}, why, _permanence), do: Runners.declined(runner_id, why, DateTime.utc_now())
 
   defp record_declined(_host_id, %{type: "run.steer", run_id: run_id, steer_id: steer_id}, why, _permanence) do
     case take_pending_steer(run_id, steer_id) do

@@ -95,6 +95,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   require Logger
 
+  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostContents}
   alias SymphonyElixir.Infrastructure.{HostVmReports, HostVmSettings, OperatorSession, Secret, Store}
@@ -423,7 +424,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp settings_status(%{"sent_at" => _at}, _host), do: "Applying settings"
 
   defp settings_status(%{"wanted" => _wanted}, host) do
-    case length(run_ids_on(host.id)) do
+    case runs_and_jobs_on(host.id) do
       0 -> "Applying settings"
       1 -> "Applying settings · waiting for 1 run"
       runs -> "Applying settings · waiting for #{runs} runs"
@@ -762,7 +763,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp mark_sent({:error, _no_vm}, _now), do: []
 
   defp mark_sent({:ok, rows}, now) do
-    for sized <- rows, change = size_change(sized), waiting?(change), not is_map_key(change, "sent_at"), commandable(sized) == :ok, run_ids_on(sized.id) == [] do
+    for sized <- rows, change = size_change(sized), waiting?(change), not is_map_key(change, "sent_at"), commandable(sized) == :ok, runs_and_jobs_on(sized.id) == 0 do
       {:ok, sized} = put_size(sized, %{vm_size_change: Map.put(change, "sent_at", DateTime.to_iso8601(now))}, now)
       sized
     end
@@ -1227,6 +1228,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
          :ok <- if(sent_unsettled?(Map.get(host, :vm_size_change)), do: {:error, :settings_being_applied}, else: :ok),
          :ok <- if(match?(%{"allowed_at" => _at}, host.recovery), do: {:error, :vm_being_made}, else: :ok),
          :ok <- no_runs(host),
+         :ok <- no_github_jobs(host),
          :ok <- no_deploy(host),
          :ok <- confirmed_outage(outage_at(host, now), confirmed) do
       sentence = Enum.join(["Stopped by #{asked.by}." | List.wrap(asked.why)], " ")
@@ -1244,6 +1246,10 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
       1 -> {:error, {:runs_on_vm, "#{host.name} has a run on it: stop it once the run ended."}}
       runs -> {:error, {:runs_on_vm, "#{host.name} has #{runs} runs on it: stop it once they ended."}}
     end
+  end
+
+  defp no_github_jobs(host) do
+    if runs_and_jobs_on(host.id) == 0, do: :ok, else: {:error, {:runs_on_vm, "#{host.name} has a GitHub job on it: stop it once the job ended."}}
   end
 
   defp no_deploy(host) do
@@ -1290,6 +1296,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   # The runs whose sandboxes the host held: a recreate loses them.
+  defp runs_and_jobs_on(host_id), do: length(run_ids_on(host_id)) + Enum.count(Runners.unended(), &(&1.host_id == host_id))
+
   defp run_ids_on(host_id) do
     for %{host_id: ^host_id, run_id: run_id} <- List.wrap(RunStore.list_run_specs()), is_binary(run_id), do: run_id
   end

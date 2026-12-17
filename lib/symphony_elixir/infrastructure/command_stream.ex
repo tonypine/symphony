@@ -36,7 +36,7 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
 
   @run_types ~w(run.start run.stop run.remove run.steer answer question.ended)
   @vm_types for prefix <- ~w(vm named_vm), step <- ~w(create restart recreate reconfigure stop start), do: "#{prefix}.#{step}"
-  @host_types @vm_types ++ ~w(agent.update agent.address host.command environments.changed host.read_projects host.read_passwords data.copy)
+  @host_types @vm_types ++ ~w(agent.update agent.address host.command environments.changed host.read_projects host.read_passwords data.copy github_runner.start github_runner.stop)
 
   @typedoc "A command as it is kept and sent: its id with the fields it was sent with."
   @type command :: %{

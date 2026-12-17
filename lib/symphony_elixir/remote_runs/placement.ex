@@ -20,6 +20,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   """
 
   alias SymphonyElixir.{Infrastructure, TicketEvents}
+  alias SymphonyElixir.Infrastructure.VmLimits
   alias SymphonyElixir.RemoteRuns.Places
 
   # How long a host may go without reporting before it is silent: six of its agent's 30-second passes.
@@ -152,6 +153,38 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
         |> or_refused(refusing)
         |> or_stopped(stopped_host(all_hosts, entries))
     end
+  end
+
+  @doc """
+  The host with the most room for a GitHub job on `host_kind`, as `pick/3` picks a run's: one whose agent has GitHub's runner
+  program ready (`last_report["github_runner"]`). Else why none takes it, in a sentence.
+  """
+  @spec place_github_job(atom(), keyword()) :: {:ok, String.t()} | {:error, String.t()}
+  def place_github_job(host_kind, opts \\ []) do
+    held = Places.held()
+    hosts = host_kind |> taking_hosts(Infrastructure.list_hosts(), opts) |> Enum.filter(&takes_github_jobs?/1)
+    {open, refusing} = Enum.split_with(hosts, &(github_job_refusal(&1) == nil))
+
+    case open |> Enum.map(&{&1, Places.free(&1, :github_job, held)}) |> Enum.max_by(fn {_host, {free, reason}} -> {free, nearness(reason)} end, fn -> nil end) do
+      {host, {free, _reason}} when free > 0 -> {:ok, host.id}
+      {host, {0, {:low_memory, free, needed}}} -> {:error, "#{host.name} has #{VmLimits.gigabytes(max(free, 0))} GB of memory free and a job needs #{VmLimits.gigabytes(needed)}."}
+      {_host, _full} -> {:error, "Every VM is full."}
+      nil when refusing != [] -> {:error, "#{hd(refusing).name}: #{github_job_refusal(hd(refusing))}"}
+      nil -> {:error, "No #{if host_kind == :macos, do: "macOS", else: "Linux"} VM takes GitHub jobs."}
+    end
+  end
+
+  @doc "Whether a person has `host` take GitHub jobs (`SymphonyElixir.Infrastructure.VmLimits`)."
+  @spec takes_github_jobs?(map()) :: boolean()
+  def takes_github_jobs?(host), do: match?(%VmLimits{github_jobs: jobs, places: places} when jobs > 0 and places > 0, VmLimits.of(host))
+
+  defp github_job_refusal(host) do
+    Infrastructure.run_start_refusal(host) ||
+      case get_in(host, [:last_report, "github_runner"]) do
+        %{"ready" => true} -> nil
+        %{"problem" => problem} -> problem
+        _older_agent -> "its agent is older than GitHub jobs"
+      end
   end
 
   # A host VM a person stopped that would meet an entry.

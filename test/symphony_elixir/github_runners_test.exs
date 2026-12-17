@@ -1,0 +1,697 @@
+defmodule SymphonyElixir.GitHubRunnersTest do
+  # The GitHub jobs that ask for one of Symphony's runners, and the runners started for them, against a stand-in for GitHub's
+  # API that keeps jobs and registrations. The hosts are rows whose reports the tests send, as their agents would.
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.{BuildInfo, DirectorMoves, GitHubRunners, Infrastructure, Pauses, Questions}
+  alias SymphonyElixir.GitHub.Webhook
+  alias SymphonyElixir.GitHubRunners.{Api, Jobs, Registration, Runners}
+  alias SymphonyElixir.Infrastructure.{CommandStream, GitHubJob, Host, Runner, Store}
+  alias SymphonyElixir.PrWatch.Ingest
+  alias SymphonyElixir.RemoteRuns.{Control, Placement, Places}
+
+  @repository %{key: "web", github: "acme/web"}
+  @linux ["self-hosted", "symphony-linux"]
+  @limits %{"places" => 3, "tickets" => 2, "github_jobs" => 2, "kept_for_github" => 1, "heavy_steps" => 1, "place_reserve_mb" => 2048, "place_max_mb" => 4096, "free_memory_floor_mb" => 0}
+
+  setup do
+    :ok = RunStore.clear()
+    on_exit(fn -> RunStore.clear() end)
+    github = start_supervised!({Agent, fn -> %{jobs: %{}, heads: %{}, registered: %{}, next: 900, private: false, approval: "all_external_contributors", fails: %{}, calls: []} end})
+    %{github: github, gh: [gh_runner: &answer(github, &1, &2)]}
+  end
+
+  describe "a job" do
+    test "asks for a runner by its labels" do
+      assert Jobs.host_kind(["symphony-linux"]) == :linux
+      assert Jobs.host_kind(["self-hosted", "macOS", "ARM64", "Symphony-macOS"]) == :macos
+      assert Jobs.host_kind(["ubuntu-latest"]) == nil
+      assert Jobs.host_kind(["symphony-linux", "symphony-macos"]) == nil
+      # A runner with the labels Symphony's have would not take it.
+      assert Jobs.host_kind(["symphony-linux", "gpu"]) == nil
+      assert Enum.map([:linux, :macos], &Jobs.label/1) == ["symphony-linux", "symphony-macos"]
+    end
+
+    test "a delivery of one that asks for none, or does not read, is no job of Symphony's" do
+      assert parsed(job(1, "queued", %{"labels" => ["ubuntu-latest"]})) == {:ok, :ignored}
+      assert parsed(%{"id" => "one"}) == {:ok, :ignored}
+      assert {:ok, {:job, %{repo: "acme/web", job: %{github_job_id: 1, state: "queued", runner_name: nil}}}} = parsed(job(1, "queued", %{"runner_name" => ""}))
+    end
+
+    test "a completed that arrives before its in_progress leaves the job completed" do
+      record!(job(1, "queued"))
+      record!(job(1, "completed", %{"conclusion" => "success", "runner_name" => "rnr_1"}))
+      record!(job(1, "in_progress"))
+      assert [%{state: "completed", conclusion: "success", runner_name: "rnr_1"}] = Jobs.list()
+    end
+
+    test "one GitHub still holds, for an approval or another job, is not kept yet" do
+      record!(job(1, "waiting"))
+      assert Jobs.list() == []
+    end
+
+    test "is taken from a webhook's delivery whether or not a watcher runs, for a configured repository only" do
+      {:ok, delivery} = parsed(job(1, "queued"))
+      assert GitHubRunners.delivered(delivery, self(), [@repository]) == :ok
+      assert_received {:"$gen_cast", :wake}
+      assert [%{repository_id: "web", github_job_id: 1}] = Jobs.list("queued")
+
+      assert GitHubRunners.delivered(delivery, self(), [%{key: "api", github: "acme/api"}]) == :ignored
+      assert Ingest.deliver(delivery, "https://github.com/acme/web", watchers: [], github_runners: self()) == :unavailable
+    end
+
+    test "a job that can't be kept is said in the log", %{} do
+      {:ok, {:job, job}} = parsed(job(1, "queued"))
+      log = capture_log(fn -> table_unreadable(:symphony_infrastructure_github_jobs, fn -> assert GitHubRunners.delivered({:job, job}, self(), [@repository]) == :ignored end) end)
+      assert log =~ "A GitHub job could not be kept github_job_id=1"
+    end
+  end
+
+  describe "what GitHub says when asked" do
+    test "jobs queued while Symphony was away are found, and one that ended meanwhile is completed", %{github: github, gh: gh} do
+      record!(job(1, "queued"))
+      record!(job(2, "in_progress"))
+      github!(github, [job(1, "completed", %{"conclusion" => "success"}), job(3, "queued"), job(4, "in_progress")])
+
+      assert Jobs.refresh(@repository, DateTime.utc_now(), gh) == :ok
+      assert Map.new(Jobs.list(), &{&1.github_job_id, {&1.state, &1.conclusion}}) == %{1 => {"completed", "success"}, 2 => {"completed", "gone"}, 3 => {"queued", nil}, 4 => {"in_progress", nil}}
+    end
+
+    test "an answer that fails says so and changes nothing", %{github: github, gh: gh} do
+      record!(job(1, "queued"))
+      fail!(github, "actions/jobs/1", "gh: Server Error (HTTP 500)")
+      assert {:error, reason} = Jobs.refresh(@repository, DateTime.utc_now(), gh)
+      assert Api.sentence(reason) == "GitHub answered: gh: Server Error (HTTP 500)"
+      fail!(github, "actions/runs?status=queued&per_page=100", "gh: Not Found (HTTP 404)")
+      assert {:error, reason} = Jobs.refresh(@repository, DateTime.utc_now(), gh)
+      assert Api.sentence(reason) =~ "needs admin access"
+      assert [%{state: "queued"}] = Jobs.list()
+    end
+
+    test "an answer is never in an error: it may hold a runner's configuration" do
+      assert Api.call("acme/web", "x", [], gh_runner: fn _args, _opts -> {"secret {", 0} end) == {:error, :unreadable_answer}
+      assert Api.sentence(:unreadable_answer) == "GitHub's answer could not be read."
+      assert Api.sentence({:gh_unavailable, "enoent"}) == "The GitHub CLI (gh) isn't installed."
+      assert Api.status({:gh_failed, [], 1, "no route"}) == nil
+      assert Api.status(:other) == nil
+    end
+
+    test "another GitHub is asked at its own host" do
+      test = self()
+      assert Api.call("git.acme.dev/acme/web", "actions/runs", [], gh_runner: fn args, _opts -> send(test, args) && {"", 0} end) == {:ok, nil}
+      assert_received ["api", "--hostname", "git.acme.dev", "repos/acme/web/actions/runs"]
+    end
+  end
+
+  describe "the runners" do
+    test "jobs queued while Symphony was away are found at start, and each gets a runner", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued"), job(2, "queued")])
+      start!(world)
+
+      assert [%{state: "starting", host_id: ^host, repository_id: "web", labels: @linux}, %{state: "starting"}] = Runners.unended()
+      assert [%{type: "github_runner.start", repository: "web"}, %{type: "github_runner.start"}] = commands(host)
+      # The two places are held, and a third job waits.
+      record!(job(3, "queued"))
+      look!()
+      assert length(Runners.unended()) == 2
+      assert Map.values(GitHubRunners.waits()) |> Enum.uniq() == ["Every VM is full."]
+    end
+
+    test "a runner that got the other job leaves the first job a runner of its own", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      [runner] = Runners.unended()
+      configured!(world, host, runner)
+
+      # A second job is queued, and GitHub gives it the runner that was made for the first.
+      github!(github, [job(1, "queued"), job(2, "in_progress", %{"runner_name" => runner.id})])
+      record!(job(2, "in_progress", %{"runner_name" => runner.id}))
+      report!(host, [%{"id" => runner.id, "state" => "running"}])
+      look!()
+
+      assert [%{state: "busy", github_job_id: 2}, %{state: "starting", github_job_id: nil}] = Runners.unended()
+      assert %{github_job: 2} = held(host)
+      look!()
+      assert length(Runners.unended()) == 2
+    end
+
+    test "a lost start: the place is freed, the registration deleted, another runner made", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      [runner] = Runners.unended()
+      configured!(world, host, runner)
+      assert registered(github) == [runner.id]
+
+      ago!(Runner, runner.id, :state_at, 121)
+      look!()
+
+      assert [%{id: other, state: "starting"}] = Runners.unended()
+      assert other != runner.id
+      assert %{state: "ended", lost: false, ended_why: "Its VM did not start it.", github_runner_id: nil} = row(runner)
+      assert registered(github) == []
+    end
+
+    test "a start whose VM is still fetching what it needs is not lost", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      [runner] = Runners.unended()
+      ago!(Runner, runner.id, :state_at, 300)
+      report!(host, [%{"id" => runner.id, "state" => "starting"}])
+      look!()
+      assert [%{state: "starting"}] = Runners.unended()
+    end
+
+    test "a restart between registration and start makes no second place", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      [runner] = Runners.unended()
+      configured!(world, host, runner)
+      stop_supervised!(GitHubRunners)
+      [%{id: id}] = commands(host)
+      {:ok, _taken} = CommandStream.ack(host, id)
+
+      start!(world)
+      assert [%{id: kept}] = Runners.unended()
+      assert kept == runner.id
+      # The command went with the old Symphony: it is sent again.
+      assert [%{type: "github_runner.start", runner_id: ^kept}] = commands(host)
+    end
+
+    test "a second fetch of the configuration deletes the first registration and makes another", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      [runner] = Runners.unended()
+      first = configured!(world, host, runner)
+      second = configured!(world, host, runner)
+      assert first != second
+      assert registered(github) == [runner.id]
+      refute inspect(Store.read(fn -> Store.all(Runner) end)) =~ second
+
+      # Another host's agent gets none, nor does the runner's own once it runs.
+      assert Runners.configuration(host!("linux-2"), runner.id, world.gh) == {:error, :not_found}
+      report!(host, [%{"id" => runner.id, "state" => "running"}])
+      assert Runners.configuration(host, runner.id, world.gh) == {:error, :not_found}
+      assert Runners.configuration(host, "rnr_none", world.gh) == {:error, :not_found}
+    end
+
+    test "a runner that ended while GitHub was asked for its configuration keeps no registration", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      [runner] = Runners.unended()
+
+      ends_meanwhile = fn args, opts ->
+        if "actions/runners/generate-jitconfig" in (args |> Enum.map(&String.replace(&1, "repos/acme/web/", ""))), do: Runners.declined(runner.id, "No room.", DateTime.utc_now())
+        answer(github, args, opts)
+      end
+
+      assert Runners.configuration(host, runner.id, gh_runner: ends_meanwhile) == {:error, :not_found}
+      assert registered(github) == []
+    end
+
+    test "a registration left by a fetch that was never kept is removed, and one that can't be is said", %{github: github, gh: gh} do
+      runner = %{id: "rnr_1", github: "acme/web", labels: @linux, github_runner_id: nil}
+      {:ok, _first} = Registration.create(runner, gh)
+      assert {:ok, %{config: config}} = Registration.create(runner, gh)
+      assert is_binary(config)
+      assert registered(github) == ["rnr_1"]
+
+      fail!(github, "actions/runners?name=rnr_1", "gh: Server Error (HTTP 500)")
+      assert {:error, {:gh_failed, _args, 1, _output}} = Registration.create(runner, gh)
+      unfail!(github)
+      fail!(github, "actions/runners/901", "gh: busy (HTTP 422)")
+      assert {:error, :name_taken} = Registration.create(runner, gh)
+      assert Registration.sentence(:name_taken) == "GitHub still has an earlier registration of the runner."
+
+      assert Registration.create(runner, gh_runner: fn _args, _opts -> {~s({"encoded_jit_config": "x"}), 0} end) == {:error, :no_configuration}
+      assert Registration.sentence(:no_configuration) == "GitHub answered no configuration for the runner."
+    end
+
+    test "release jobs go before others, and a paused queue stops no GitHub job", %{github: github} = world do
+      {:ok, _pause} = Pauses.set(:symphony, Pauses.dispatch_reason("deploy window"))
+      host = host!("linux-1", %{"github_jobs" => 1})
+      release = job(2, "queued", %{"run_id" => 20, "created_at" => "2026-12-17T11:00:00Z"})
+      github!(github, [job(1, "queued"), Map.put(release, "labels", ["symphony-linux"])])
+      Agent.update(github, &put_in(&1, [:heads, 20], {"acme/web", ".github/workflows/release.yml"}))
+      start!(world)
+
+      assert [%{labels: ["symphony-linux"], host_id: ^host}] = Runners.unended()
+    end
+
+    test "a runner with no job after 10 minutes ends", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      [runner] = Runners.unended()
+      configured!(world, host, runner)
+      report!(host, [%{"id" => runner.id, "state" => "running"}])
+      record!(job(1, "completed", %{"conclusion" => "cancelled"}))
+      look!()
+      assert [%{state: "waiting"}] = Runners.unended()
+
+      ago!(Runner, runner.id, :state_at, 601)
+      # GitHub has just given it a job: it stays.
+      registration = runner.id |> row() |> Map.fetch!(:github_runner_id)
+      fail!(github, "actions/runners/#{registration}", "gh: is currently running a job (HTTP 422)")
+      look!()
+      refute Enum.any?(commands(host), &(&1.type == "github_runner.stop"))
+
+      unfail!(github)
+      look!()
+      assert registered(github) == []
+      assert Enum.any?(commands(host), &match?(%{type: "github_runner.stop"}, &1))
+      # The place is the agent's to free.
+      assert [%{state: "waiting"}] = Runners.unended()
+      report!(host, [%{"id" => runner.id, "state" => "ended", "why" => "Stopped.", "output" => "bye"}])
+      assert %{state: "ended", lost: false, ended_why: "Stopped.", output: "bye"} = row(runner)
+    end
+
+    test "a runner whose job ended long ago is stopped, and one Symphony ended already too", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      [runner] = Runners.unended()
+      report!(host, [%{"id" => runner.id, "state" => "running"}])
+      record!(job(1, "completed", %{"conclusion" => "success", "runner_name" => runner.id}))
+      [job] = Jobs.list()
+      ago!(GitHubJob, job.id, :updated_at, 601)
+      look!()
+      assert [%{state: "busy"}] = Runners.unended()
+      assert Enum.any?(commands(host), &match?(%{type: "github_runner.stop"}, &1))
+
+      report!(host, [%{"id" => "rnr_unknown", "state" => "running"}, %{"id" => runner.id, "state" => "running"}])
+      assert Enum.any?(commands(host), &match?(%{type: "github_runner.stop", runner_id: "rnr_unknown"}, &1))
+    end
+
+    test "a VM that does not answer, or is gone, keeps no runner", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued"), job(2, "queued")])
+      start!(world)
+      [first, second] = Runners.unended()
+      report!(host, [%{"id" => first.id, "state" => "running"}, %{"id" => second.id, "state" => "running"}])
+      # One the agent no longer lists went with its container.
+      report!(host, [%{"id" => second.id, "state" => "running"}])
+      assert %{state: "ended", lost: true, ended_why: "Its VM no longer runs it."} = row(first)
+
+      ago!(Host, host, :last_reported_at, 601)
+      look!()
+      assert %{state: "ended", lost: true, ended_why: "linux-1 stopped answering."} = row(second)
+
+      :ok = Runners.start(host, @repository, @linux, DateTime.utc_now())
+      [third] = Runners.unended()
+      {:ok, :ok, []} = Store.write(fn -> with(:ok <- Store.delete(Host, host), do: {:ok, :ok, []}) end)
+      look!()
+      assert %{state: "ended", lost: true, ended_why: "Its VM was removed."} = row(third)
+    end
+
+    test "a start its VM declined ends the runner with why", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      [runner] = Runners.unended()
+      [%{id: command}] = commands(host)
+      assert {:ok, _command} = Control.decline(host, command, "No image.")
+      assert %{state: "ended", ended_why: "No image."} = row(runner)
+    end
+
+    test "a registration GitHub could not be asked about goes at the next look", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      [runner] = Runners.unended()
+      configured!(world, host, runner)
+      %{github_runner_id: registration} = row(runner)
+      record!(job(1, "completed", %{"conclusion" => "cancelled"}))
+      :ok = Runners.declined(runner.id, "No room.", DateTime.utc_now())
+      fail!(github, "actions/runners/#{registration}", "gh: Server Error (HTTP 502)")
+      look!()
+      assert %{github_runner_id: ^registration} = row(runner)
+      unfail!(github)
+      look!()
+      assert %{github_runner_id: nil} = row(runner)
+    end
+
+    test "rows older than a week are forgotten", %{gh: gh} do
+      for id <- [1, 2], do: record!(job(id, "completed"))
+      [old, _new] = Jobs.list()
+      ago!(GitHubJob, old.id, :updated_at, 8 * 86_400)
+      :ok = Jobs.forget_old(DateTime.utc_now())
+      assert [%{github_job_id: 2}] = Jobs.list()
+
+      :ok = Runners.start("hst_1", @repository, @linux, DateTime.utc_now())
+      [runner] = Runners.list()
+      :ok = Runners.declined(runner.id, "No.", DateTime.utc_now())
+      :ok = Runners.forget_old(DateTime.utc_now())
+      assert [_kept] = Runners.list()
+      ago!(Runner, runner.id, :state_at, 8 * 86_400)
+      :ok = Runners.forget_old(DateTime.utc_now())
+      assert Runners.list() == []
+      assert Runners.look(DateTime.utc_now(), gh) == :ok
+    end
+
+    test "rows that can't be read count none, and say so" do
+      log = capture_log(fn -> table_unreadable(:symphony_infrastructure_runners, fn -> assert Runners.unended() == [] end) end)
+      assert log =~ "The GitHub runners could not be read"
+    end
+  end
+
+  describe "where a job may go" do
+    test "GitHub is asked for nothing while no VM takes GitHub jobs", %{github: github} = world do
+      host!("sites-1", %{"places" => 0, "tickets" => 0, "github_jobs" => 0, "kept_for_github" => 0})
+      record!(job(1, "queued"))
+      start!(world)
+      assert calls(github) == []
+      assert GitHubRunners.waits() == %{}
+      assert Runners.unended() == []
+    end
+
+    test "a VM that can't run one says why on the job", %{github: github} = world do
+      host = host!("linux-1", %{}, %{github_runner: %{"problem" => "Sysbox is not installed."}})
+      github!(github, [job(1, "queued")])
+      start!(world)
+      assert Map.values(GitHubRunners.waits()) == ["linux-1: Sysbox is not installed."]
+
+      report!(host, [], %{github_runner: nil})
+      look!()
+      assert Map.values(GitHubRunners.waits()) == ["linux-1: its agent is older than GitHub jobs"]
+      assert Placement.place_github_job(:macos) == {:error, "No macOS VM takes GitHub jobs."}
+    end
+
+    test "a VM with too little memory says how much" do
+      host = host!("linux-1")
+      report!(host, [], %{memory_available_mb: 1024})
+      assert Placement.place_github_job(:linux) == {:error, "linux-1 has 1 GB of memory free and a job needs 2."}
+    end
+  end
+
+  describe "outside code" do
+    test "a fork's job gets no runner, and while one waits with the same labels no runner of that repository starts on them", %{github: github} = world do
+      host!("linux-1")
+      github!(github, [job(1, "queued"), job(2, "queued", %{"run_id" => 66, "name" => "theirs"}), job(3, "queued", %{"labels" => ["symphony-linux"]})])
+      Agent.update(github, &put_in(&1, [:heads, 66], {"stranger/web", ".github/workflows/ci.yml"}))
+      start!(world)
+
+      # Only the job that asks with other labels, which no runner of the fork's job has.
+      assert [%{labels: ["symphony-linux"]}] = Runners.unended()
+      waits = waits_by_job()
+      assert waits[2] == "It runs the code of stranger/web, not of this repository: cancel it on GitHub."
+      assert waits[1] == "Waits for theirs, which asks for the same runner: It runs the code of stranger/web, not of this repository: cancel it on GitHub."
+
+      record!(job(2, "completed", %{"conclusion" => "cancelled"}))
+      look!()
+      assert length(Runners.unended()) == 2
+    end
+
+    test "a job whose code could not be read, or is a deleted fork's, gets none", %{github: github} = world do
+      host!("linux-1")
+      github!(github, [job(1, "queued"), job(2, "queued", %{"run_id" => 66, "labels" => ["symphony-linux"]})])
+      Agent.update(github, &put_in(&1, [:heads, 66], nil))
+      fail!(github, "actions/runs/10", "gh: Server Error (HTTP 500)")
+      log = capture_log(fn -> start!(world) end)
+      assert log =~ "GitHub's workflow runs could not be read repository=acme/web"
+      assert Runners.unended() == []
+      assert waits_by_job()[1] == "Symphony has not read whose code it runs yet."
+      unfail!(github)
+      look!()
+      assert waits_by_job()[2] == "It runs the code of deleted, not of this repository: cancel it on GitHub."
+      assert [%{labels: @linux}] = Runners.unended()
+    end
+
+    test "a repository that runs an outside contributor's workflow without an approval gets no runner", %{github: github} = world do
+      host!("linux-1")
+      github!(github, [job(1, "queued")])
+      Agent.update(github, &%{&1 | approval: "first_time_contributors"})
+      start!(world)
+      assert Runners.unended() == []
+      why = ~s(Set "Require approval for all external contributors" in the repository's Actions settings on GitHub.)
+      assert GitHubRunners.refusals() == %{"web" => why}
+      assert Map.values(GitHubRunners.waits()) == [why]
+    end
+
+    test "a private repository's forks are asked about too, and what GitHub does not say is a refusal", %{github: github, gh: gh} do
+      alias SymphonyElixir.GitHubRunners.OutsideCode
+      Agent.update(github, &%{&1 | private: true, approval: %{"run_workflows_from_fork_pull_requests" => false}})
+      assert OutsideCode.approval("acme/web", gh) == :ok
+      Agent.update(github, &%{&1 | approval: %{"run_workflows_from_fork_pull_requests" => true, "require_approval_for_fork_pr_workflows" => true}})
+      assert OutsideCode.approval("acme/web", gh) == :ok
+      Agent.update(github, &%{&1 | approval: %{"run_workflows_from_fork_pull_requests" => true, "require_approval_for_fork_pr_workflows" => false}})
+      assert {:error, "Set \"Require approval for fork pull request workflows\"" <> _rest} = OutsideCode.approval("acme/web", gh)
+      fail!(github, "", "gh: Forbidden (HTTP 403)")
+      assert {:error, "GitHub refused it" <> _rest} = OutsideCode.approval("acme/web", gh)
+      assert OutsideCode.approval("acme/web", gh_runner: fn _args, _opts -> {"[]", 0} end) == {:error, "GitHub did not say whether outside contributors need an approval."}
+    end
+  end
+
+  describe "a VM that broke during a job" do
+    test "the job is rerun once, when GitHub takes it", %{github: github} = world do
+      fail!(github, "actions/jobs/1/rerun", "gh: The workflow run is already running (HTTP 403)")
+      %{runner: runner} = broken!(world, job(1, "queued"))
+      look!()
+      assert [%{rerun: nil}] = Jobs.list()
+      unfail!(github)
+      look!()
+      assert [%{rerun: "asked"}] = Jobs.list()
+      asked = length(calls(github))
+      look!()
+      assert length(calls(github)) == asked
+
+      # Its second attempt breaks too: it stays failed.
+      record!(job(5, "completed", %{"conclusion" => "failure", "run_attempt" => 2, "runner_name" => runner.id}))
+      look!()
+      refute Enum.any?(calls(github), &("repos/acme/web/actions/jobs/5/rerun" in &1))
+    end
+
+    test "a job that failed by itself is not rerun", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      [runner] = Runners.unended()
+      report!(host, [%{"id" => runner.id, "state" => "running"}])
+      report!(host, [%{"id" => runner.id, "state" => "ended", "broke" => false}])
+      record!(job(1, "completed", %{"conclusion" => "failure", "runner_name" => runner.id}))
+      look!()
+      refute Enum.any?(calls(github), &("repos/acme/web/actions/jobs/1/rerun" in &1))
+    end
+
+    test "a release's job is never rerun by itself: it asks, and the answer has it run again", %{github: github} = world do
+      Agent.update(github, &put_in(&1, [:heads, 10], {"acme/web", ".github/workflows/release.yml"}))
+      broken!(world, job(1, "queued"))
+      look!()
+      assert [%{title: "acme/web's release broke off", step: "github_job:" <> _id} = question] = Questions.open(:symphony)
+      look!()
+      assert [_one] = Questions.open(:symphony)
+      refute Enum.any?(calls(github), &("repos/acme/web/actions/jobs/1/rerun" in &1))
+
+      assert {:ok, %{answered: true}} = DirectorMoves.decide_subject(%{question_id: question.id, picks: [%{question: question.title, answer: "1"}]})
+      look!()
+      assert [%{rerun: "asked"}] = Jobs.list()
+    end
+
+    test "the release of Symphony's own repository is left to the watch of its builds", %{github: github, gh: gh} = world do
+      Agent.update(github, &put_in(&1, [:heads, 10], {"acme/web", ".github/workflows/release.yml"}))
+      build = %{BuildInfo.current() | repo: "https://github.com/acme/web"}
+      broken!(%{world | gh: gh ++ [build: build]}, job(1, "queued"))
+      look!()
+      assert Questions.open(:symphony) == []
+    end
+  end
+
+  test "a defect in a look is said and the next one goes on", world do
+    host!("linux-1")
+    repositories = fn -> raise "no repositories" end
+    log = capture_log(fn -> start!(world, repositories) end)
+    assert log =~ "GitHub's runners could not be looked at"
+    assert GitHubRunners.refusals() == %{}
+  end
+
+  test "with no process there is nothing to say" do
+    assert GitHubRunners.waits(:no_runners) == %{}
+    assert GitHubRunners.refusals(:no_runners) == %{}
+  end
+
+  ## Helpers
+
+  defp job(id, status, more \\ %{}) do
+    Map.merge(
+      %{
+        "id" => id,
+        "run_id" => 10,
+        "run_attempt" => 1,
+        "workflow_name" => "ci",
+        "name" => "test #{id}",
+        "html_url" => "https://github.com/acme/web/actions/runs/10/job/#{id}",
+        "labels" => @linux,
+        "head_branch" => "main",
+        "head_sha" => "abc",
+        "status" => status,
+        "conclusion" => nil,
+        "runner_name" => nil,
+        "created_at" => "2026-12-17T10:00:0#{rem(id, 10)}Z",
+        "started_at" => nil,
+        "completed_at" => nil
+      },
+      more
+    )
+  end
+
+  defp parsed(job), do: {:ok, Webhook.parse("workflow_job", %{"action" => "queued", "workflow_job" => job, "repository" => %{"full_name" => "acme/web"}}, ["workflow_job"])}
+
+  defp record!(said), do: :ok = said |> Jobs.read() |> Jobs.record("web")
+
+  defp start!(world, repositories \\ fn -> [@repository, %{key: "local", github: nil}] end) do
+    start_supervised!({GitHubRunners, [repositories: repositories] ++ world.gh})
+    look!()
+  end
+
+  # A look, and the state after it.
+  defp look! do
+    :ok = GitHubRunners.wake()
+    _state = :sys.get_state(GitHubRunners)
+    :ok
+  end
+
+  defp waits_by_job do
+    ids = Map.new(Jobs.list(), &{&1.id, &1.github_job_id})
+    Map.new(GitHubRunners.waits(), fn {id, why} -> {ids[id], why} end)
+  end
+
+  defp host!(name, limits \\ %{}, report \\ %{}) do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: name, agent_version: "0.1.4"})
+    {:ok, _host, []} = Store.write(fn -> with({:ok, host} <- Store.update(Host, host.id, %{vm_limits: Map.merge(@limits, limits)}, DateTime.utc_now()), do: {:ok, host, []}) end)
+    report!(host.id, [], report)
+    host.id
+  end
+
+  defp report!(host_id, runners, more \\ %{}) do
+    {available, more} = Map.pop(more, :memory_available_mb, 16_000)
+    capacity = %{host_kind: "linux", slots_total: 3, slots_used: 0, sandboxes: [], memory_available_mb: available}
+    digest = String.duplicate("a", 64)
+    base = %{status: "live", services: %{}, machine: %{}, capacity: capacity, agent_digest: digest, agent_arch: "amd64", github_runner: %{"ready" => true}, github_runners: runners}
+    {:ok, _host} = Infrastructure.report_host(host_id, Map.merge(base, more))
+  end
+
+  defp configured!(world, host_id, runner) do
+    {:ok, configuration} = Runners.configuration(host_id, runner.id, world.gh)
+    configuration
+  end
+
+  # A runner that ran `said` and broke, and GitHub's word that the job failed.
+  defp broken!(world, said) do
+    host = host!("linux-1")
+    github!(world.github, [said])
+    start!(world)
+    [runner] = Runners.unended()
+    report!(host, [%{"id" => runner.id, "state" => "running"}])
+    report!(host, [%{"id" => runner.id, "state" => "ended", "broke" => true, "why" => "It was killed."}])
+    record!(Map.merge(said, %{"status" => "completed", "conclusion" => "failure", "runner_name" => runner.id}))
+    github!(world.github, [])
+    %{host: host, runner: runner}
+  end
+
+  defp commands(host_id) do
+    test = self()
+
+    spawn_link(fn ->
+      {:ok, commands} = CommandStream.connect(host_id, 0)
+      send(test, {:commands, commands})
+    end)
+
+    assert_receive {:commands, commands}
+    commands
+  end
+
+  defp held(host_id), do: Places.held() |> Map.get(host_id, MapSet.new()) |> Enum.frequencies_by(&elem(&1, 0))
+
+  defp row(%{id: id}), do: row(id)
+  defp row(id), do: Store.read(fn -> Store.get(Runner, id) end)
+
+  defp ago!(entity, id, field, seconds) do
+    at = DateTime.utc_now() |> DateTime.add(-seconds)
+    {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(entity, id, %{field => DateTime.to_iso8601(at)}, at), do: {:ok, row, []}) end)
+  end
+
+  defp table_unreadable(table, fun) do
+    {:atomic, :ok} = :mnesia.delete_table(table)
+    fun.()
+  after
+    {:atomic, :ok} = :mnesia.create_table(table, attributes: [:id, :record], disc_copies: [node()])
+  end
+
+  ## GitHub
+
+  defp github!(github, jobs), do: Agent.update(github, &%{&1 | jobs: Map.new(jobs, fn job -> {job["id"], job} end)})
+  defp fail!(github, path, output), do: Agent.update(github, &put_in(&1, [:fails, path], output))
+  defp unfail!(github), do: Agent.update(github, &%{&1 | fails: %{}})
+  defp registered(github), do: github |> Agent.get(& &1.registered) |> Map.values()
+  defp calls(github), do: Agent.get(github, & &1.calls)
+
+  defp answer(github, ["api", "repos/acme/web" <> path | args], _opts) do
+    path = String.trim_leading(path, "/")
+
+    Agent.get_and_update(github, fn state ->
+      state = %{state | calls: [["repos/acme/web/" <> path | args] | state.calls]}
+
+      case state.fails[path] do
+        nil -> said(state, path, args)
+        output -> {{output, 1}, state}
+      end
+    end)
+  end
+
+  defp said(state, "", _args), do: {json(%{private: state.private}), state}
+  defp said(state, "actions/permissions/fork-pr-contributor-approval", _args), do: {json(%{approval_policy: state.approval}), state}
+  defp said(state, "actions/permissions/fork-pr-workflows-private-repos", _args), do: {json(state.approval), state}
+
+  defp said(state, "actions/runs?status=" <> asked, _args) do
+    [status, _page] = String.split(asked, "&")
+    runs = for {_id, %{"status" => ^status, "run_id" => run}} <- state.jobs, uniq: true, do: %{id: run}
+    {json(%{workflow_runs: runs}), state}
+  end
+
+  defp said(state, "actions/runs/" <> rest, _args) do
+    case String.split(rest, "/") do
+      [run, _jobs] ->
+        {json(%{jobs: for({_id, %{"run_id" => id} = job} <- state.jobs, id == String.to_integer(run), do: job)}), state}
+
+      [run] ->
+        case Map.get(state.heads, String.to_integer(run), {"acme/web", ".github/workflows/ci.yml"}) do
+          nil -> {json(%{head_repository: nil, path: nil}), state}
+          {name, path} -> {json(%{head_repository: %{full_name: name}, path: path}), state}
+        end
+    end
+  end
+
+  defp said(state, "actions/jobs/" <> rest, _args) do
+    case Integer.parse(rest) do
+      {_id, "/rerun"} -> {{"", 0}, state}
+      {id, ""} -> if(job = state.jobs[id], do: {json(job), state}, else: {{"gh: Not Found (HTTP 404)", 1}, state})
+    end
+  end
+
+  defp said(state, "actions/runners/generate-jitconfig", args) do
+    "name=" <> name = Enum.find(args, &String.starts_with?(&1, "name="))
+
+    if name in Map.values(state.registered) do
+      {{"gh: Already exists (HTTP 409)", 1}, state}
+    else
+      id = state.next
+      {json(%{runner: %{id: id, name: name}, encoded_jit_config: "jit-#{id}"}), %{state | next: id + 1, registered: Map.put(state.registered, id, name)}}
+    end
+  end
+
+  defp said(state, "actions/runners?name=" <> name, _args), do: {json(%{runners: for({id, ^name} <- state.registered, do: %{id: id, name: name})}), state}
+
+  defp said(state, "actions/runners/" <> id, ["--method", "DELETE"]) do
+    id = String.to_integer(id)
+    if is_map_key(state.registered, id), do: {{"", 0}, %{state | registered: Map.delete(state.registered, id)}}, else: {{"gh: Not Found (HTTP 404)", 1}, state}
+  end
+
+  defp json(value), do: {Jason.encode!(value), 0}
+end

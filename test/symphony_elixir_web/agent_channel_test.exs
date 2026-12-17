@@ -8,6 +8,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, get: 3, post: 3, put: 3, json_response: 2, response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
+  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.{BuildInfo, ControlToken, DeployWorld, Infrastructure}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure.{Entity, Environment, Host, HostManifest, Store}
@@ -329,6 +330,29 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       restarted = %{report | "agent_started_at" => "2026-12-08T10:00:00Z"}
       assert %{"host_id" => ^host_id} = post_json("/agent/report", restarted, credential) |> json_response(200)
       assert Infrastructure.run_start_refusal(Store.read(fn -> Store.get(Host, host_id) end)) == nil
+    end
+
+    test "a GitHub runner's configuration goes to the host it starts on, and why there is none", %{host_id: host_id, credential: credential} do
+      bin = Path.join(System.tmp_dir!(), "gh-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(bin)
+      path = System.get_env("PATH")
+      System.put_env("PATH", bin <> ":" <> path)
+      on_exit(fn -> System.put_env("PATH", path) end)
+
+      answer = fn script ->
+        File.write!(Path.join(bin, "gh"), "#!/bin/sh\n" <> script)
+        File.chmod!(Path.join(bin, "gh"), 0o755)
+      end
+
+      :ok = Runners.start(host_id, %{key: "web", github: "acme/web"}, ["symphony-linux"], DateTime.utc_now())
+      [%{id: id}] = Runners.unended()
+
+      answer.("echo 'gh: Forbidden (HTTP 403)'; exit 1\n")
+      assert %{"error" => %{"code" => "registration", "message" => "GitHub refused it" <> _rest}} = agent_get("/agent/github_runners/#{id}/configuration", credential) |> json_response(502)
+
+      answer.(~s(echo '{"runner": {"id": 7}, "encoded_jit_config": "jit"}'\n))
+      assert agent_get("/agent/github_runners/#{id}/configuration", credential) |> json_response(200) == %{"configuration" => "jit"}
+      assert agent_get("/agent/github_runners/rnr_none/configuration", credential) |> json_response(404)
     end
 
     test "a manifest the store cannot keep is a refusal", %{host_id: host_id, credential: credential} do

@@ -202,7 +202,8 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
 
   @doc """
   At start: starts the relay of every repository instant updates connected through
-  `gh_webhook_forward` on this Mac, when they are on, the secret is set and Symphony has no address.
+  `gh_webhook_forward` on this Mac, when they are on, the secret is set and Symphony has no address. At an address, each
+  hook Symphony made that asks GitHub for other events than it wants now is given those, as after a release that listens to one more.
   """
   @spec resume(keyword()) :: :ok
   def resume(opts \\ []) do
@@ -210,8 +211,8 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
     record = load(ctx)
     webhooks = ctx.settings.().github.webhooks
 
-    if webhooks.enabled and forward?(ctx) and record.turned_on_at != nil and ctx.secret.() != nil do
-      for repo <- connected(record, ctx), do: start_relay(repo, ctx)
+    if webhooks.enabled and record.turned_on_at != nil and ctx.secret.() != nil do
+      for repo <- connected(record, ctx), do: if(forward?(ctx), do: start_relay(repo, ctx), else: update_events(repo, record, ctx))
     end
 
     :ok
@@ -219,6 +220,15 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
     error ->
       Logger.warning("Instant GitHub updates didn't resume their relays: #{Exception.message(error)}")
       :ok
+  end
+
+  # One GitHub refuses stays as it is, and is tried again at the next start.
+  defp update_events(repo, record, ctx) do
+    with %{id: id} = hook <- record.hooks[repo.key],
+         true <- Enum.sort(Map.get(hook, :events) || []) != Enum.sort(ctx.settings.().github.webhooks.events),
+         {:error, reason} <- patch_hook(repo, id, address_url(ctx), ctx) do
+      Logger.warning("The webhook on #{repo.github} keeps its old events: #{format_reason(reason)}")
+    end
   end
 
   @doc """
@@ -590,7 +600,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
 
     with {:ok, output} <- ctx |> gh_with_input(create, body) |> failure_of.(),
          {:ok, %{"id" => id}} <- decode(output) do
-      update(ctx, &put_in(&1, [:hooks, repo.key], %{id: id, github: repo.github}))
+      update(ctx, &put_in(&1, [:hooks, repo.key], %{id: id, github: repo.github, events: body.events}))
       :ok
     else
       {:ok, _other} -> {:error, %{detail: "GitHub didn't say which hook it created on #{repo.github}.", fix: "Run this step again."}}
@@ -618,10 +628,14 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
     end
   end
 
-  # GitHub replaces the whole config on PATCH, so the URL and the secret go together.
+  # GitHub replaces the whole config on PATCH, so the URL and the secret go together, and the events with them.
   defp patch_hook(repo, id, url, ctx) do
-    %{config: config} = hook_body(payload_url(url), ctx.secret.(), ctx)
-    gh_with_input(ctx, api_args(repo, "hooks/#{id}") ++ ["--method", "PATCH"], %{config: config})
+    body = %{events: events} = payload_url(url) |> hook_body(ctx.secret.(), ctx) |> Map.take([:config, :events])
+
+    with {:ok, output} <- gh_with_input(ctx, api_args(repo, "hooks/#{id}") ++ ["--method", "PATCH"], body) do
+      update(ctx, &put_in(&1, [:hooks, repo.key, :events], events))
+      {:ok, output}
+    end
   end
 
   defp delete_hook(%{id: id, github: github}, ctx) do

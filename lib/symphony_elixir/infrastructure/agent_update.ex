@@ -42,6 +42,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
 
   require Logger
 
+  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure.{AgentBinary, CommandStream, Host, Store}
   alias SymphonyElixir.{RunStore, TicketEvents}
 
@@ -217,7 +218,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
     hosts = [host | host_vms(host)]
     host_ids = MapSet.new(hosts, & &1.id)
     placed = Enum.any?(List.wrap(RunStore.list_run_specs()), &(is_map(&1) and MapSet.member?(host_ids, Map.get(&1, :host_id))))
-    placed or Enum.any?(hosts, &running_reported?/1)
+    placed or Enum.any?(hosts, &running_reported?/1) or Enum.any?(Runners.unended(), &MapSet.member?(host_ids, &1.host_id))
   end
 
   defp host_vms(%{kind: "machine", id: machine_id}), do: Enum.filter(Store.all(Host), &(Map.get(&1, :machine_id) == machine_id))

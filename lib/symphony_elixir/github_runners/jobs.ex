@@ -1,0 +1,178 @@
+defmodule SymphonyElixir.GitHubRunners.Jobs do
+  @moduledoc """
+  The GitHub jobs that ask for one of Symphony's runners (`SymphonyElixir.Infrastructure.GitHubJob`): what GitHub's
+  deliveries say of each (`record/3`), and what GitHub itself says when asked (`refresh/3`), for the deliveries that were lost
+  while Symphony was away.
+
+  A job asks for one by its labels: `symphony-linux` or `symphony-macos`, alone or beside labels every runner of
+  that system has (`self-hosted`, the system and the processor). Any other job is GitHub's own business and is not kept.
+
+  Deliveries come late and out of order, so a job only goes forward: a `queued` that arrives after its `completed` changes
+  nothing.
+  """
+
+  alias SymphonyElixir.GitHubRunners.Api
+  alias SymphonyElixir.Infrastructure.{Entity, GitHubJob, Store}
+
+  @host_labels %{"symphony-linux" => :linux, "symphony-macos" => :macos}
+  @order %{"queued" => 0, "in_progress" => 1, "completed" => 2}
+  # Finished jobs stay for a week: the pages show the latest, and a late delivery finds its job.
+  @kept_days 7
+
+  @typedoc "A job as GitHub says it: `GitHubJob`'s fields that it knows, `repository` (`owner/name`) beside them in a delivery."
+  @type job :: %{required(:github_job_id) => pos_integer(), required(:labels) => [String.t()], required(:state) => String.t(), optional(atom()) => term()}
+
+  @doc "The label that asks for a runner on a VM of `host_kind`."
+  @spec label(:linux | :macos) :: String.t()
+  def label(host_kind), do: Enum.find_value(@host_labels, fn {label, kind} -> if kind == host_kind, do: label end)
+
+  @doc "The kind of VM that `labels` ask a runner of: nil when they ask for none of Symphony's, or for both."
+  @spec host_kind([String.t()]) :: :linux | :macos | nil
+  def host_kind(labels) do
+    asked = Enum.map(labels, &String.downcase/1)
+
+    with [{own, kind}] <- Enum.filter(@host_labels, fn {label, _kind} -> label in asked end),
+         [] <- asked -- [own | system_labels(kind)] do
+      kind
+    else
+      _other -> nil
+    end
+  end
+
+  defp system_labels(:linux), do: ~w(self-hosted linux x64 arm64)
+  defp system_labels(:macos), do: ~w(self-hosted macos arm64)
+
+  @doc "A job GitHub's API or a delivery describes, as `record/3` takes it; nil for one that asks for no runner of Symphony's, or does not read."
+  @spec read(term()) :: job() | nil
+  def read(%{"id" => id, "run_id" => run_id, "labels" => labels} = said) when is_integer(id) and is_integer(run_id) and is_list(labels) do
+    labels = Enum.filter(labels, &is_binary/1)
+
+    if host_kind(labels) do
+      %{
+        github_job_id: id,
+        run_id: run_id,
+        run_attempt: said["run_attempt"],
+        workflow: said["workflow_name"],
+        name: said["name"],
+        url: said["html_url"],
+        labels: Enum.sort(labels),
+        head_branch: said["head_branch"],
+        head_sha: said["head_sha"],
+        # `waiting`, `pending` and `requested` are GitHub's own waits, before the job asks for a runner.
+        state: if(is_map_key(@order, said["status"]), do: said["status"], else: "held"),
+        conclusion: said["conclusion"],
+        runner_name: if(said["runner_name"] in [nil, ""], do: nil, else: said["runner_name"]),
+        queued_at: said["created_at"],
+        started_at: said["started_at"],
+        completed_at: said["completed_at"]
+      }
+    end
+  end
+
+  def read(_other), do: nil
+
+  @doc "Keeps what GitHub says of `job`, of the repository `repository_id`. One still held by GitHub is not kept yet."
+  @spec record(job(), String.t(), DateTime.t()) :: :ok | {:error, term()}
+  def record(job, repository_id, now \\ DateTime.utc_now())
+  def record(%{state: "held"}, _repository_id, _now), do: :ok
+
+  def record(%{state: state} = job, repository_id, now) when is_map_key(@order, state) do
+    result =
+      Store.write(fn ->
+        case Enum.find(Store.where(GitHubJob, :github_job_id, job.github_job_id), &(&1.repository_id == repository_id)) do
+          nil ->
+            kept = Entity.new(GitHubJob, Map.put(job, :repository_id, repository_id), now)
+            with :ok <- Store.insert(GitHubJob, kept), do: {:ok, kept, []}
+
+          kept ->
+            said = if @order[state] < @order[kept.state], do: %{}, else: Map.reject(job, fn {_field, value} -> value == nil end)
+            with {:ok, kept} <- Store.update(GitHubJob, kept.id, said, now), do: {:ok, kept, []}
+        end
+      end)
+
+    with {:ok, _job, _events} <- result, do: :ok
+  end
+
+  @doc "The jobs kept, oldest first: those of `state`, or all with none."
+  @spec list(String.t() | nil) :: [Entity.record()]
+  def list(state \\ nil), do: Store.read(fn -> if(state, do: Store.where(GitHubJob, :state, state), else: Store.all(GitHubJob)) end)
+
+  @doc """
+  Asks GitHub for the jobs of `repository` (its `key` and `github` name) that wait or run now, and keeps what it says;
+  one Symphony has as not finished and GitHub no longer lists is asked for by itself. `opts` go to
+  `SymphonyElixir.GitHubRunners.Api.call/4`.
+  """
+  @spec refresh(%{key: String.t(), github: String.t()}, DateTime.t(), keyword()) :: :ok | {:error, term()}
+  def refresh(%{key: key, github: github}, now \\ DateTime.utc_now(), opts \\ []) do
+    with {:ok, queued} <- runs(github, "queued", opts),
+         {:ok, running} <- runs(github, "in_progress", opts),
+         {:ok, listed} <- each(Enum.uniq(queued ++ running), &jobs(github, &1, opts)),
+         listed = List.flatten(listed),
+         ids = Enum.map(listed, & &1.github_job_id),
+         unlisted = Enum.filter(list(), &(&1.repository_id == key and &1.state != "completed" and &1.github_job_id not in ids)),
+         {:ok, ended} <- each(unlisted, &job(github, &1, opts)) do
+      (listed ++ ended) |> Enum.map(&record(&1, key, now)) |> Enum.find(:ok, &(&1 != :ok))
+    end
+  end
+
+  defp runs(github, status, opts) do
+    with {:ok, %{"workflow_runs" => runs}} <- get(github, "actions/runs?status=#{status}&per_page=100", opts), do: {:ok, Enum.map(runs, & &1["id"])}
+  end
+
+  defp jobs(github, run_id, opts) do
+    with {:ok, %{"jobs" => jobs}} <- get(github, "actions/runs/#{run_id}/jobs?per_page=100", opts),
+         do: {:ok, for(said <- jobs, job = read(said), do: job)}
+  end
+
+  # A job GitHub no longer knows went with its run.
+  defp job(github, kept, opts) do
+    case get(github, "actions/jobs/#{kept.github_job_id}", opts) do
+      {:ok, said} -> {:ok, read(said) || gone(kept)}
+      {:error, {:gh_failed, _args, _status, output}} = error -> if output =~ "HTTP 404", do: {:ok, gone(kept)}, else: error
+      error -> error
+    end
+  end
+
+  defp gone(kept), do: %{github_job_id: kept.github_job_id, labels: kept.labels, state: "completed", conclusion: "gone"}
+
+  @doc """
+  Reads whose code the queued jobs of `repository` run, for those it is not known of yet: the head repository of each one's
+  workflow run. A job it could not be read of stays without, and so without a runner.
+  """
+  @spec read_heads(%{key: String.t(), github: String.t()}, keyword()) :: :ok | {:error, term()}
+  def read_heads(%{key: key, github: github}, opts \\ []) do
+    unread = for %{repository_id: ^key, head_repository: nil} = job <- list("queued"), do: job
+
+    with {:ok, _read} <- each(Enum.uniq_by(unread, & &1.run_id), &read_head(&1, unread, github, opts)), do: :ok
+  end
+
+  defp read_head(%{run_id: run_id}, unread, github, opts) do
+    with {:ok, run} <- get(github, "actions/runs/#{run_id}", opts) do
+      # A fork that was deleted names no repository: its code is a stranger's all the same.
+      head = get_in(run, ["head_repository", "full_name"]) || "deleted"
+      jobs = Enum.filter(unread, &(&1.run_id == run_id))
+      {:ok, _jobs, _events} = Store.write(fn -> {:ok, Enum.map(jobs, &Store.update(GitHubJob, &1.id, %{head_repository: head, workflow_path: run["path"]}, DateTime.utc_now())), []} end)
+      {:ok, head}
+    end
+  end
+
+  @doc "Forgets the jobs that ended more than #{@kept_days} days before `now`."
+  @spec forget_old(DateTime.t()) :: :ok
+  def forget_old(now) do
+    before = now |> DateTime.add(-@kept_days, :day) |> DateTime.to_iso8601()
+    old = for %{state: "completed", updated_at: at} = job when at < before <- list(), do: job
+    if old != [], do: {:ok, _ids, _events} = Store.write(fn -> {:ok, Enum.map(old, &Store.delete(GitHubJob, &1.id)), []} end)
+    :ok
+  end
+
+  defp get(github, path, opts), do: Api.call(github, path, [], opts)
+
+  defp each(list, fun) do
+    Enum.reduce_while(list, {:ok, []}, fn item, {:ok, done} ->
+      case fun.(item) do
+        {:ok, result} -> {:cont, {:ok, done ++ [result]}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+end

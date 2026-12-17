@@ -21,6 +21,8 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       POST /agent/image_pull_credential/refused {run_id or deploy_id, set_at} (ghcr refused it) -> {"refused": true}
       POST /agent/readings/:id   {projects, passwords or error} -> {"taken": true}: what Symphony asked of projects a person started (`SymphonyElixir.Infrastructure.HostReading`)
 
+      GET /agent/github_runners/:id/configuration -> {"configuration"}: what the GitHub runner Symphony has the host start begins with, once (`SymphonyElixir.GitHubRunners.Runners.configuration/3`)
+
   A host's report is answered with the Claude Code Symphony pins for the platform it reported
   (`claude_code`: `version`, `platform`, `sha256`; null when it reported none), which its agent
   fetches ahead of its runs and reports how it stands with (`capacity.claude_code`).
@@ -58,6 +60,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   alias Plug.Conn
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
+  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure.{AgentBinary, HostReading, RunnerTarball}
   alias SymphonyElixir.RemoteRuns.Places
 
@@ -277,6 +280,15 @@ defmodule SymphonyElixirWeb.AgentChannelController do
 
   defp answer_refusal(conn, :ok), do: json(conn, %{refused: true})
   defp answer_refusal(conn, {:error, reason}), do: refuse(conn, 404, reason)
+
+  @spec github_runner_configuration(Conn.t(), map()) :: Conn.t()
+  def github_runner_configuration(conn, %{"id" => id}) do
+    case Runners.configuration(conn.assigns.host.id, id) do
+      {:ok, configuration} -> json(conn, %{configuration: configuration})
+      {:error, :not_found} -> refuse(conn, 404, :not_found)
+      {:error, {:registration, _sentence} = reason} -> refuse(conn, 502, reason)
+    end
+  end
 
   @spec answer_reading(Conn.t(), map()) :: Conn.t()
   def answer_reading(conn, %{"id" => id} = params) do

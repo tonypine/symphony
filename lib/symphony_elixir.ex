@@ -159,6 +159,8 @@ defmodule SymphonyElixir.Application do
              Address,
              # After the run store and the command stream: the deploys a restart came in the middle of.
              SymphonyElixir.Infrastructure.DeployRunner,
+             # After the command stream and the run store: the GitHub jobs queued while Symphony was away.
+             SymphonyElixir.GitHubRunners,
              # After the address: a change of this machine's network brings its addresses back.
              network_watch_child_spec(),
              # After the HTTP server: the Mac's machine agent reaches the port it listens on.

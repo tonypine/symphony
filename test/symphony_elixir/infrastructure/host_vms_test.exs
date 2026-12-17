@@ -3,6 +3,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
   # (SymphonyElixir.Infrastructure.HostVm), and a VM a person stopped stays stopped.
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.{DirectorMoves, Infrastructure}
   alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostVm}
@@ -269,6 +270,12 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
       # It is not why a run that no such VM could take waits.
       assert {:error, :no_host} = Placement.pick_in_order(%{issue_id: "issue-1"}, [{:linux, %{"xcode" => true}}])
       assert {:error, :no_host} = Placement.pick_in_order(%{issue_id: "issue-1"}, [{:macos, %{}}])
+    end
+
+    test "has no GitHub job on it", %{first: first} do
+      :ok = Runners.start(first.id, %{key: "web", github: "acme/web"}, ["symphony-linux"], DateTime.utc_now())
+      assert {:error, {:runs_on_vm, sentence}} = Infrastructure.stop_host_vm(first.id, "Tony", nil)
+      assert sentence == "#{first.name} has a GitHub job on it: stop it once the job ended."
     end
 
     test "has no run on it, kept or being placed, no deploy, and nothing on its way", %{first: first, second: second} do

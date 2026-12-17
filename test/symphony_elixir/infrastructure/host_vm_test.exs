@@ -3,6 +3,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
   # (SymphonyElixir.Infrastructure.HostVm), and the machine's agent carries it out.
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.{AuditLog, DirectorMoves, Infrastructure, TicketEvents}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostContents, HostVm, HostVmReports}
   alias SymphonyElixir.Infrastructure.{OperatorKey, Secret, Store}
@@ -1112,6 +1113,20 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
 
       {:ok, stream} = AuditLog.query(dir: tmp_dir, event_type: "director_move")
       assert [%{"move" => "change_host_vm_settings", "host_id" => ^host_id, "machine_id" => ^machine_id}] = Enum.to_list(stream)
+    end
+
+    test "with a GitHub job on it it waits for the job's runner to be gone" do
+      {machine, host} = sized_machine!()
+      :ok = Runners.start(host.id, %{key: "web", github: "acme/web"}, ["symphony-linux"], DateTime.utc_now())
+      [runner] = Runners.unended()
+
+      {:ok, _} = Infrastructure.change_host_vm_settings(machine.id, @bigger, "mac_app")
+      assert Infrastructure.host_status(get(host)) == "Applying settings · waiting for 1 run"
+      refute_receive {CommandStream, :command, %{type: "vm.reconfigure"}}, 50
+
+      :ok = Runners.declined(runner.id, "No room.", DateTime.utc_now())
+      {:ok, _} = Infrastructure.report_host(machine.id, settings_report(nil))
+      assert_receive {CommandStream, :command, %{type: "vm.reconfigure"}}
     end
 
     test "with one run left it waits for it; the run's end sends vm.reconfigure" do

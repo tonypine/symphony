@@ -140,6 +140,7 @@ defmodule SymphonyElixir.DirectorMoves do
     Decisions,
     DispatchLoop,
     ErrorSentence,
+    GitHubRunners,
     Handoff,
     IdlePark,
     Infrastructure,
@@ -457,6 +458,7 @@ defmodule SymphonyElixir.DirectorMoves do
     :ok
   end
 
+  defp act_on_answer(%{step: "github_job:" <> _id}, _opts), do: GitHubRunners.wake()
   defp act_on_answer(_question, _opts), do: :ok
 
   defp subject_name(:symphony), do: "symphony"

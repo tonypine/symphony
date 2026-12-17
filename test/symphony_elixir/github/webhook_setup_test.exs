@@ -160,6 +160,11 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     :ok = RunStore.put_github_updates({:setup, :webhooks}, Map.put(record, :relay_url, url))
   end
 
+  defp forget_events(repo_key) do
+    record = RunStore.get_github_updates({:setup, :webhooks})
+    :ok = RunStore.put_github_updates({:setup, :webhooks}, update_in(record, [:hooks, repo_key], &Map.delete(&1, :events)))
+  end
+
   defp at(clock, seconds), do: Agent.update(clock, fn _now -> DateTime.add(@t0, seconds) end)
 
   defp wait_for(path) do
@@ -297,7 +302,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
              "--repo",
              "acme/app",
              "--events",
-             "check_suite,check_run,workflow_run,pull_request,push,release",
+             "check_suite,check_run,workflow_run,pull_request,push,release,workflow_job",
              "--url",
              "http://127.0.0.1:4040/api/v1/github/webhook",
              "--secret",
@@ -581,7 +586,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     assert body == %{
              "name" => "web",
              "active" => true,
-             "events" => ["check_suite", "check_run", "workflow_run", "pull_request", "push", "release"],
+             "events" => ["check_suite", "check_run", "workflow_run", "pull_request", "push", "release", "workflow_job"],
              "config" => %{"url" => @payload_url, "content_type" => "json", "insecure_ssl" => "0", "secret" => secret}
            }
 
@@ -600,17 +605,40 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
     assert_received {:handed_off, new_secret}
     assert [{["api", "repos/acme/app/hooks/11", "--method", "PATCH", "--input", "-"], patch}] = gh_calls()
     # GitHub replaces the whole config, so the hook keeps its URL.
-    assert patch == %{"config" => %{"url" => @payload_url, "content_type" => "json", "insecure_ssl" => "0", "secret" => new_secret}}
+    assert patch["events"] == body["events"]
+    assert patch["config"] == %{"url" => @payload_url, "content_type" => "json", "insecure_ssl" => "0", "secret" => new_secret}
     assert %{status: "done"} = step(section, "repo:app")
 
-    # At start, no relay runs for it.
+    # At start, no relay runs for it, and GitHub, which has the events Symphony wants, is told nothing.
     assert WebhookSetup.resume(opts) == :ok
     assert RelaySupervisor.repo_keys(relays) == []
+    assert gh_calls() == []
 
     section = act("turn_off", %{}, opts)
     assert section.mode == "off"
     assert [{["api", "repos/acme/app/hooks/11", "--method", "DELETE"], nil}] = gh_calls()
     assert repo(section, "app").hook == nil
+  end
+
+  test "an existing hook gains workflow_job at Symphony's start", %{opts: opts, gh: gh, address: address} do
+    Agent.update(address, fn _none -> @address end)
+    act("turn_on", %{}, opts)
+    for step <- ["secret", "port", "repo:app"], do: act("run_step", %{"step" => step}, opts)
+    # The record of the last release names no events: its hook has that release's.
+    forget_events("app")
+    gh_calls()
+
+    gh_respond(gh, ["api", "repos/acme/app/hooks/11", "--method", "PATCH", "--input", "-"], {:error, {:gh_failed, [], 1, "gh: Server Error (HTTP 500)"}})
+    assert capture_log(fn -> assert WebhookSetup.resume(opts) == :ok end) =~ "The webhook on acme/app keeps its old events"
+    gh_calls()
+    gh_respond(gh, ["api", "repos/acme/app/hooks/11", "--method", "PATCH", "--input", "-"], {:ok, "{}"})
+
+    assert WebhookSetup.resume(opts) == :ok
+    assert [{["api", "repos/acme/app/hooks/11", "--method", "PATCH", "--input", "-"], patch}] = gh_calls()
+    assert "workflow_job" in patch["events"]
+    assert patch["config"]["url"] == @payload_url
+    assert WebhookSetup.resume(opts) == :ok
+    assert gh_calls() == []
   end
 
   test "a URL pasted before Symphony had an address stays its address, and a hook that is gone is reported", %{opts: opts, gh: gh, address: address} do
@@ -761,7 +789,7 @@ defmodule SymphonyElixir.GitHub.WebhookSetupTest do
 
     calls = gh_calls()
     config = %{"url" => @payload_url, "content_type" => "json", "insecure_ssl" => "0", "secret" => secret}
-    assert {["api", "repos/acme/web/hooks/11", "--method", "PATCH", "--input", "-"], %{"config" => config}} in calls
+    assert {["api", "repos/acme/web/hooks/11", "--method", "PATCH", "--input", "-"], %{"config" => config, "events" => Config.settings!().github.webhooks.events}} in calls
     assert Enum.any?(calls, &match?({["api", "repos/acme/app/hooks", "--method", "POST", "--input", "-"], %{"config" => ^config}}, &1))
     assert RelaySupervisor.repo_keys(relays) == []
 

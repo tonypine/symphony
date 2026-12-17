@@ -4,6 +4,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
   # Changes the app's `:host_agent` environment: not async.
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{AgentUpdate, CommandStream, Host, Store}
   alias SymphonyElixir.RemoteRuns.Control
@@ -26,6 +27,18 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
     File.write!(Path.join(tmp_dir, "symphony-agent-windows-amd64.exe"), "MZ the served build")
     File.write!(Path.join(tmp_dir, "symphony-agent-darwin-arm64"), "Mach-O the served build")
     %{served: digest("the served build"), tmp_dir: tmp_dir}
+  end
+
+  test "a host with a GitHub job on it is updated once the job's runner is gone", %{served: served} do
+    host = host!()
+    :ok = Runners.start(host.id, %{key: "web", github: "acme/web"}, ["symphony-linux"], DateTime.utc_now())
+    [%{id: runner}] = Runners.unended()
+    assert_receive {CommandStream, :command, %{type: "github_runner.start"}}
+    report!(host, %{"github_runners" => [%{"id" => runner, "state" => "running"}]})
+    refute_received {CommandStream, :command, %{type: "agent.update"}}
+
+    report!(host, %{"github_runners" => [%{"id" => runner, "state" => "ended"}]})
+    assert_receive {CommandStream, :command, %{type: "agent.update", sha256: ^served}}
   end
 
   defp digest(content), do: Base.encode16(:crypto.hash(:sha256, content), case: :lower)
