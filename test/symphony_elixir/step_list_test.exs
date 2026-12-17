@@ -39,6 +39,20 @@ defmodule SymphonyElixir.StepListTest do
     refute "code" in ci_fix
   end
 
+  test "the steps that load a whole host have the name others wait for them by; the rest run beside them" do
+    heavy = for step <- StepList.steps(:implementation, symphony()) ++ StepList.steps(:ci_fix, symphony()), name = StepList.heavy_name(step), into: %{}, do: {step.id, name}
+
+    assert heavy == %{
+             "build" => "build",
+             "tests_last_failures" => "tests",
+             "tests_changed" => "tests",
+             "tests_related" => "tests",
+             "tests_wider" => "tests",
+             "e2e_tests" => "end-to-end tests",
+             "failed_check" => "failed check"
+           }
+  end
+
   test "each machine step returns to the agent step of its kind; the agent steps are delegated" do
     for {kind, agent_step} <- [implementation: "code", rework: "code", ci_fix: "fix"] do
       steps = StepList.steps(kind, symphony())

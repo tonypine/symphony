@@ -41,6 +41,16 @@ defmodule SymphonyElixir.Runner.HeavyStepsTest do
     assert_received {:wait, {:started, "build", waited_ms}} when is_integer(waited_ms)
   end
 
+  test "an answer that comes in pieces, with a line this runner does not know, is read whole", %{socket: socket} do
+    [switched, lines] = [["SY-12's build"]] |> HeavyStepsAgent.turn() |> String.split("\r\n\r\n")
+    {half, rest} = String.split_at(lines, 10)
+    HeavyStepsAgent.start(socket, fn _request -> [switched <> "\r\n\r\n" <> ~s({"later":1}\n) <> half, rest] end)
+
+    assert HeavySteps.run("build", asker(socket), fn -> :done end) == :done
+    assert_received {:wait, {:waiting, "build", "SY-12's build"}}
+    assert_received {:wait, {:started, "build", _waited_ms}}
+  end
+
   test "a step runs at once on a host with no turns to give, and a run with no ticket's name is another run's", %{socket: socket} do
     log =
       capture_log(fn ->

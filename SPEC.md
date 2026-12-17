@@ -2458,7 +2458,9 @@ command line or web pass Linux), a coding run by the parts its change and its pl
 reach, the end-to-end scenarios that will run and, for a rework, the hosts of the QA passes that
 failed (a backend-only change goes to Linux; a branch with no change, plan parts or failed pass
 takes the repository's placement, `placement/2`): no host of the first place's kind holds
-it ("no enrolled host takes linux runs"), one that lacks a capability its products need holds it as "No host
+it ("no enrolled host takes linux runs"), hosts whose free places are all kept for GitHub jobs hold it as
+"Place kept for GitHub" and hosts with too little free memory for one more place as "Host low on memory"
+(`SymphonyElixir.Infrastructure.VmLimits`, the limits a person set on each host), one that lacks a capability its products need holds it as "No host
 with <capability>". Its spec carries the head its verdict binds to (kept in Symphony's clone on
 the run's branch `qa/<identifier>`), the products' UI adapters, the agent steps of `phases.qa`
 (one `qa_pass` step when it has none) and the pass's context. Its agent drives the products
@@ -5624,13 +5626,18 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   → `{applied_through}`): the run's events, numbered from 1 and resent from `applied_through` until
   acknowledged. A batch is checked whole before any of it is applied: each `type` MUST be one the
   step walker records or one of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`, `service.started`,
-  `agent.event`, `agent.usage`, `agent.activity`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
+  `heavy_step.waiting`, `heavy_step.started`, `agent.event`, `agent.usage`, `agent.activity`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
   report refuses the batch (`422`). `agent.usage` (the agent's token counts) and `agent.activity`
   (what it said and did: a session started, a message, a tool's call or result, each with its time,
   texts at most 4,000 characters) are no ticket events: Symphony hands them to the run's entry as
   the Mac's harness updates are, so a run on a host shows its tokens, turns, last message and live
   lines as a run on the Mac does. A `protocol` other than this engine's or the one before it is
   `426`.
+- A heavy step of a run on a host (a build, the tests, the end-to-end tests, a failed check run again, `run_tests`,
+  `run_e2e_tests`, an Android session) MUST wait for its turn when its host already runs as many as its limits
+  allow. The wait is recorded on the ticket (`heavy_step.waiting` with what it waits for, such as "SY-12's build", then
+  `heavy_step.started`) and MUST NOT count against the step's, the tool's or the turn's time limit. A host whose agent
+  gives no turns runs the step at once.
 - `POST questions`: a question at the step the run is on, through the one decision path; the answer
   comes down the host's command stream (`answer`) to the runner, which resumes the step. An answer
   the question already has comes back with it, and the step resumes on it at once; a machine

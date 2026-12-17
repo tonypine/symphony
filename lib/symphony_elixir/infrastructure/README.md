@@ -492,6 +492,27 @@ does or has done to it never touches another:
 The machine's row keeps its first VM's size too (`vm_settings`, `vm_settings_change`), so a Symphony from before several
 VMs reads it. `VmRecordsMigration` runs at every start and writes only where the two differ: the machine's stands.
 
+### What a VM takes at once
+
+`VmLimits` (`vm_limits` on the host's row, set with `PUT …/hosts/:id/limits` or Takes… in the app): `places`, which tickets
+and GitHub jobs share; `tickets` and `github_jobs`, the most of each; `kept_for_github`, the places tickets never take;
+`heavy_steps`, how many run at the same time; and the memory of a place (`place_reserve_mb`, `place_max_mb`) with what
+stays free (`free_memory_floor_mb`). They hold at once and restart nothing: Symphony places by them (`RemoteRuns.Places`,
+the one count of a host's places), and the agent hears them in the answer to its report (`vm_limits`) and with each
+`run.start`, so it declines a run its VM has no place for (`full`) whatever Symphony counted.
+
+A host nobody set them on works as it did before there were any: its agent's `slots_total` places, all of them for tickets, no
+check of free memory, no reservation. The first change of any number stores them all.
+
+On a Linux VM with limits a run's container reserves `place_reserve_mb` and may use `place_max_mb`, with no swap. A process
+killed for memory is told on the ticket (`out_of_memory`).
+
+A heavy step (the build, tests and end-to-end steps, `run_tests`, `run_e2e_tests`, a failed check run again, an Android
+session) waits for its turn on the agent (`POST /run/heavy-step` on the socket of the run's sandbox,
+`host_agent/internal/heavy`, `SymphonyElixir.Runner.HeavySteps`): first come first served, the steps of one ticket
+sharing a turn, given back when the connection closes. The ticket says what it waits for, and the wait counts against no
+time limit. A build an agent starts itself in its shell takes no turn: only its memory and its cores hold it.
+
 ## The agent's own build
 
 Symphony keeps every agent on the build it serves (`agent_update.ex`). Each report carries the agent's

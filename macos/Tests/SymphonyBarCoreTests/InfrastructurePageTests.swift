@@ -93,7 +93,7 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(owned.state.word, "2 machines")
         XCTAssertEqual(owned.state.cause, "every one with a heartbeat")
         XCTAssertEqual(owned.hosts.map(\.name), ["windows-vm", "tony-pc", "symphony-host"])
-        XCTAssertEqual(owned.hosts.map(\.spec), ["4 vCPU · 8 GB · 80 GB", "12 vCPU · 32 GB · 931 GB", "8 cores · 16 GB · 100 GB"])
+        XCTAssertEqual(owned.hosts.map(\.spec), ["4 vCPU · 8 GB · 80 GB", "12 vCPU · 32 GB · 931 GB", "8 cores · 16 GB · 100 GB · 5 places"])
         XCTAssertEqual(owned.hosts.first?.trail, "enrolled 4 h 34 min ago · 48 s ago")
         XCTAssertEqual(try page().ownedAccountID, "pac_owned")
     }
@@ -154,7 +154,9 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(rows.map(\.name), ["windows-vm", "tony-pc", "symphony-host", "android", "web"])
         XCTAssertEqual(rows.map(\.hostVM), [false, false, true, true, true])
         XCTAssertEqual(rows[1].vmSettings, "VMs 11 + 11 + 4 of 27 GB")
-        XCTAssertEqual(rows[2...].map(\.spec), ["6 cores · 11 GB · 100 GB", "6 cores · 11 GB · 100 GB", "4 cores · 4 GB · 100 GB"])
+        XCTAssertEqual(rows[2...].map(\.spec), [
+            "6 cores · 11 GB · 100 GB · 5 places", "6 cores · 11 GB · 100 GB · 5 places", "4 cores · 4 GB · 100 GB",
+        ])
         // Stop asks where something more than sandboxes goes offline.
         XCTAssertEqual(rows[2...].map(\.stopAsks), [true, false, false])
         XCTAssertEqual(rows[2].stop?.message, "These go offline until it starts again:\ncycle-dev: 2 containers, 1 volume")
@@ -668,6 +670,86 @@ final class InfrastructurePageTests: XCTestCase {
         let providers = try XCTUnwrap(InfrastructureProviders.decode(Self.data("infrastructure-empty", "providers")))
         let page = InfrastructurePage(providers: providers, hosts: InfrastructureHosts(hosts: [host]), now: now)
         XCTAssertEqual(try XCTUnwrap(page.detail("pac_owned")).hosts.first?.vmSettingsEditable, false)
+    }
+
+    // MARK: - What a host VM takes
+
+    func testTakesChangesOnlyTheLimitsChosenAndHoldsAtOnce() async throws {
+        let rows = try XCTUnwrap(page("infrastructure-vms").detail("pac_owned")).hosts
+        XCTAssertEqual(rows.map(\.workLimitsEditable), [false, false, true, true, true])
+
+        let settings = settings("infrastructure-vms")
+        await settings.read()
+        settings.openWorkLimits("hst_01M8X7A")
+        XCTAssertNil(settings.sheet, "a machine takes no work itself")
+        settings.editWorkLimits { $0.chosen.places = 1 }
+        await settings.submitWorkLimits()
+        settings.openWorkLimits("hst_01M8X7E")
+        guard case let .workLimits(draft)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(draft.title, "android · tony-pc")
+        XCTAssertTrue(draft.holdsMemoryPerPlace)
+        XCTAssertEqual(draft.waitReason, "Nothing changed")
+        XCTAssertEqual([\.placeReserveMb, \.placeMaxMb, \.freeMemoryFloorMb].map(draft.gigabytes), [2, 4, 1])
+
+        settings.editWorkLimits {
+            $0.chosen.places = 4
+            $0.setGigabytes(3, of: \.placeReserveMb)
+            $0.setGigabytes(4, of: \.placeMaxMb)
+        }
+        guard case let .workLimits(edited)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(edited.control, .changeWorkLimits(hostID: "hst_01M8X7E", changes: ["places": 4, "place_reserve_mb": 3_072]))
+        XCTAssertEqual(edited.control.body as? [String: Int], ["places": 4, "place_reserve_mb": 3_072])
+        XCTAssertEqual(edited.control.failurePrefix, "Couldn't change what the host takes")
+        await settings.submitWorkLimits()
+        XCTAssertNil(settings.sheet)
+        XCTAssertEqual(requests.last { $0.hasPrefix("PUT") }, "PUT /api/v1/control/infrastructure/hosts/hst_01M8X7E/limits")
+    }
+
+    func testARefusedLimitKeepsTheSheetUntilItIsChanged() async throws {
+        var draft = InfrastructureWorkLimitsDraft(
+            hostID: "v", machineName: "tony-mac", vmName: "mac-1", holdsMemoryPerPlace: false,
+            current: InfrastructureWorkLimits(
+                places: 3, tickets: 2, githubJobs: 2, keptForGithub: 1, heavySteps: 2, placeReserveMb: 1_536, placeMaxMb: 4_096, freeMemoryFloorMb: 1_024
+            )
+        )
+        // A limit that is a part of a gigabyte stays as it is while its field says the same.
+        XCTAssertEqual(draft.gigabytes(\.placeReserveMb), 2)
+        draft.setGigabytes(2, of: \.placeReserveMb)
+        XCTAssertEqual(draft.chosen, draft.current)
+        draft.phase = .saving
+        XCTAssertEqual(draft.waitReason, "Saving")
+
+        let vm = #"{"hosts":[{"id":"m","name":"tony-mac","provider_account_id":"pac_owned","kind":"machine"},{"id":"v","name":"mac-1","#
+            + #""provider_account_id":"pac_owned","kind":"host","machine_id":"m","last_report":{"capacity":{"host_kind":"macos"}},"#
+            + #""vm_limits":{"places":1,"tickets":1,"github_jobs":0,"kept_for_github":0,"heavy_steps":1,"place_reserve_mb":2048,"#
+            + #""place_max_mb":4096,"free_memory_floor_mb":1024}}]}"#
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: "t") },
+                transport: { request in
+                    let path = request.url?.path ?? ""
+                    let refused = request.httpMethod == "PUT"
+                    let data = refused ? Data(#"{"error":{"code":"invalid_settings","message":"Tickets can't be more than the places."}}"#.utf8)
+                        : path.hasSuffix("hosts") ? Data(vm.utf8)
+                        : try Self.data("infrastructure-empty", (path as NSString).lastPathComponent)
+                    return (data, HTTPURLResponse(url: request.url!, statusCode: refused ? 422 : 200, httpVersion: nil, headerFields: nil)!)
+                }
+            ),
+            copy: { _ in }
+        )
+        await settings.read()
+        XCTAssertEqual(try XCTUnwrap(settings.page?.detail("pac_owned")).hosts.last?.spec, "1 place")
+        settings.openWorkLimits("v")
+        guard case let .workLimits(opened)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertFalse(opened.holdsMemoryPerPlace)
+        XCTAssertNil(opened.refusal)
+        settings.editWorkLimits { $0.chosen.tickets = 2 }
+        await settings.submitWorkLimits()
+        guard case let .workLimits(refused)? = settings.sheet else { return XCTFail("the sheet stays") }
+        XCTAssertEqual(refused.refusal, "Tickets can't be more than the places.")
+        settings.editWorkLimits { $0.chosen.places = 2 }
+        guard case let .workLimits(edited)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(edited.phase, .editing)
     }
 
     func testAWaitingChangeIsWithdrawnByChoosingTheSettingsTheVMHas() {

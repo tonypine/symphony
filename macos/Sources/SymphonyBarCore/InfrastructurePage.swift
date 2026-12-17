@@ -87,6 +87,8 @@ public struct InfrastructurePage: Equatable {
         public var vmSettings: String? = nil
         /// A host VM whose settings can be changed here, or a machine's whose first is not made: the machine said what it has.
         public var vmSettingsEditable: Bool = false
+        /// A host VM that takes runs: how much work it takes at once can be changed here.
+        public var workLimitsEditable: Bool = false
         /// What Recreate… erases, and asks; nil for a row with no Recreate….
         public var recreate: InfrastructureErasure? = nil
         /// What Stop takes offline, and asks; nil for a row with no Stop.
@@ -127,6 +129,7 @@ public struct InfrastructurePage: Equatable {
     public static let moreTitle = "More"
     public static let recreateHostTitle = "Recreate…"
     public static let vmSettingsTitle = "VM settings…"
+    public static let workLimitsTitle = "Takes…"
 
     /// One row of Access: a credential field, the default region, or the last check.
     public struct AccessRow: Equatable, Identifiable {
@@ -310,14 +313,21 @@ public struct InfrastructurePage: Equatable {
         // A VM that is stopped reports nothing, as it should.
         let silent = host.status?.hasPrefix(Self.stoppedByPrefix) ?? false
         return HostRow(
-            id: host.id, name: host.name, spec: (hostVM ? host.vmSettings?.line : nil) ?? host.machine.map(Self.spec),
+            id: host.id, name: host.name, spec: Self.spec(of: host),
             repositories: host.repositories.isEmpty ? nil : host.repositories.joined(separator: ", "),
             trail: [first, state, statusValue(host), silent ? nil : heartbeat].compactMap { $0 }.joined(separator: " · "),
             reporting: host.lastReportedAt != nil && !silent, status: host.status, hostVM: hostVM,
             vmSettings: hostVM ? nil : Self.memoryLine(vms) ?? host.vmSettings.map { "VM \($0.line)" },
             vmSettingsEditable: (hostVM || host.isMachine && vms.isEmpty) && host.vmSettingsLimits != nil && !host.isStopped,
-            recreate: host.isStopped ? nil : host.recreate, stop: host.stop, isStopped: host.isStopped
+            workLimitsEditable: hostVM && host.workLimits != nil, recreate: host.isStopped ? nil : host.recreate, stop: host.stop, isStopped: host.isStopped
         )
+    }
+
+    /// "6 cores · 11 GB · 100 GB", with the places of a host VM that takes runs after it.
+    static func spec(of host: InfrastructureHost) -> String? {
+        let size = (host.machineID == nil ? nil : host.vmSettings?.line) ?? host.machine.map(spec)
+        guard host.machineID != nil, let places = host.workLimits?.places, places > 0 else { return size }
+        return [size, places == 1 ? "1 place" : "\(places) places"].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// The memory a machine gives each of its VMs, of what they may have together: "VMs 11 + 11 + 4 of 27 GB". What one
@@ -569,6 +579,88 @@ public struct InfrastructureVMSettingsDraft: Equatable {
     }
 }
 
+/// How much work a host VM takes at once, as Takes… edits it: the limits it works by, the ones chosen, and whether the
+/// change is on its way or was refused. The engine says which limits don't agree or don't fit the VM.
+public struct InfrastructureWorkLimitsDraft: Equatable {
+    public enum Phase: Equatable {
+        case editing
+        case saving
+        case refused(String)
+    }
+
+    /// A row of the sheet: a limit, with the least and the most its field takes.
+    public struct Row: Identifiable {
+        public let label: String
+        public let value: WritableKeyPath<InfrastructureWorkLimits, Int>
+        public let range: ClosedRange<Int>
+        public var id: String { label }
+    }
+
+    public let hostID: String
+    public let machineName: String
+    public let vmName: String
+    /// A macOS VM holds its runs to no memory of their own, so it has no memory limits to set.
+    public let holdsMemoryPerPlace: Bool
+    public let current: InfrastructureWorkLimits
+    public var chosen: InfrastructureWorkLimits
+    public var phase: Phase = .editing
+
+    public static let saveTitle = "Save"
+    public static let savingTitle = "Saving…"
+    public static let countsTitle = "Takes"
+    public static let memoryTitle = "Memory"
+    public static let counts: [Row] = [
+        Row(label: "Places", value: \.places, range: 0...32),
+        Row(label: "Tickets at most", value: \.tickets, range: 0...32),
+        Row(label: "GitHub jobs at most", value: \.githubJobs, range: 0...32),
+        Row(label: "Kept for GitHub", value: \.keptForGithub, range: 0...32),
+        Row(label: "Heavy steps at once", value: \.heavySteps, range: 0...32),
+    ]
+    public static let memory: [Row] = [
+        Row(label: "Reserved per place", value: \.placeReserveMb, range: 1...64),
+        Row(label: "Most per place", value: \.placeMaxMb, range: 1...64),
+        Row(label: "Kept free", value: \.freeMemoryFloorMb, range: 0...64),
+    ]
+    static let megabytesPerGigabyte = 1024
+
+    public init(hostID: String, machineName: String, vmName: String, holdsMemoryPerPlace: Bool, current: InfrastructureWorkLimits) {
+        self.hostID = hostID
+        self.machineName = machineName
+        self.vmName = vmName
+        self.holdsMemoryPerPlace = holdsMemoryPerPlace
+        self.current = current
+        chosen = current
+    }
+
+    /// "android · tony-pc".
+    public var title: String { "\(vmName) · \(machineName)" }
+
+    /// A memory limit in the gigabytes its field shows. One set to a part of a gigabyte elsewhere stays as it is until changed.
+    public func gigabytes(_ limit: KeyPath<InfrastructureWorkLimits, Int>) -> Int {
+        Int((Double(chosen[keyPath: limit]) / Double(Self.megabytesPerGigabyte)).rounded())
+    }
+
+    public mutating func setGigabytes(_ gigabytes: Int, of limit: WritableKeyPath<InfrastructureWorkLimits, Int>) {
+        if gigabytes != self.gigabytes(limit) { chosen[keyPath: limit] = gigabytes * Self.megabytesPerGigabyte }
+    }
+
+    /// Why Save is off: nothing changed, or the change on its way.
+    public var waitReason: String? {
+        if phase == .saving { return "Saving" }
+        return chosen == current ? "Nothing changed" : nil
+    }
+
+    public var canSubmit: Bool { waitReason == nil }
+
+    public var control: InfrastructureControl { .changeWorkLimits(hostID: hostID, changes: chosen.changes(from: current)) }
+
+    /// The engine's refusal, shown under the limits.
+    public var refusal: String? {
+        if case let .refused(reason) = phase { return reason }
+        return nil
+    }
+}
+
 /// The run image's pull credential being entered: a username and a token, sent once and never shown again.
 public struct InfrastructurePullCredentialDraft: Equatable {
     public enum Phase: Equatable {
@@ -614,6 +706,7 @@ public enum InfrastructureSheet: Equatable {
     case add(InfrastructureAddDraft)
     case enrol(InfrastructureEnrolmentSheet)
     case vmSettings(InfrastructureVMSettingsDraft)
+    case workLimits(InfrastructureWorkLimitsDraft)
     case pullCredential(InfrastructurePullCredentialDraft)
 }
 
@@ -913,6 +1006,43 @@ public final class InfrastructureSettings: ObservableObject {
             if case var .vmSettings(current) = sheet {
                 current.phase = .refused(message)
                 sheet = .vmSettings(current)
+            }
+        }
+        await read()
+    }
+
+    // MARK: What a host VM takes
+
+    /// Takes… on a host VM: the sheet with the limits it works by.
+    public func openWorkLimits(_ hostID: String) {
+        guard let host = page?.hosts.hosts.first(where: { $0.id == hostID }), let limits = host.workLimits,
+            let machine = page?.hosts.hosts.first(where: { $0.id == host.machineID })
+        else { return }
+        sheet = .workLimits(InfrastructureWorkLimitsDraft(
+            hostID: hostID, machineName: machine.name, vmName: host.name, holdsMemoryPerPlace: host.system != "macos", current: limits
+        ))
+    }
+
+    /// Changes the limits draft in place; nothing while it saves.
+    public func editWorkLimits(_ change: (inout InfrastructureWorkLimitsDraft) -> Void) {
+        guard case var .workLimits(draft) = sheet, draft.phase != .saving else { return }
+        change(&draft)
+        if case .refused = draft.phase { draft.phase = .editing }
+        sheet = .workLimits(draft)
+    }
+
+    /// Save: the limits hold at once and the sheet closes. A refusal shows its reason and the sheet stays.
+    public func submitWorkLimits() async {
+        guard case var .workLimits(draft) = sheet, draft.canSubmit else { return }
+        draft.phase = .saving
+        sheet = .workLimits(draft)
+        switch await api.send(draft.control) {
+        case .done:
+            sheet = nil
+        case let .refused(message), let .failed(message):
+            if case var .workLimits(current) = sheet {
+                current.phase = .refused(message)
+                sheet = .workLimits(current)
             }
         }
         await read()

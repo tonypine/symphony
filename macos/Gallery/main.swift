@@ -2385,6 +2385,12 @@ MainActor.assumeIsolated {
             infrastructureVMSettingsSheet(refused: "The host VM is applying its settings; change them once it has."), scheme,
             to: "infrastructure-vm-settings-refused-\(suffix).png"
         )
+        render(infrastructureWorkLimitsSheet(), scheme, to: "infrastructure-work-limits-\(suffix).png")
+        render(infrastructureWorkLimitsSheet(macOS: true), scheme, to: "infrastructure-work-limits-macos-\(suffix).png")
+        render(
+            infrastructureWorkLimitsSheet(refused: "6 places and the memory kept free take 13 GB, and the VM has 11."), scheme,
+            to: "infrastructure-work-limits-refused-\(suffix).png"
+        )
         // Move to… (TP-1328): the move's sheet, also with a refusal.
         render(moveSheet(), scheme, to: "move-sheet-\(suffix).png")
         render(moveSheet(error: "Couldn't move SHOP-430 to In Progress: Symphony has no record of SHOP-430 yet, so it can't move it (HTTP 409)"),

@@ -237,6 +237,10 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var vmSettingsWanted: InfrastructureVMSettings?
     public var vmSettingsFailed: String?
     public var vmSettingsLimits: InfrastructureVMSettingsLimits?
+    /// How much work a host that takes runs holds at once; nil for one that takes none.
+    public var workLimits: InfrastructureWorkLimits?
+    /// `linux` or `macos`, as a host that takes runs reports itself.
+    public var system: String?
     /// What a Recreate erases, in the engine's words; nil for a host nothing recreates. A machine has one only while it
     /// holds a VM another pairing made.
     public var recreate: InfrastructureErasure?
@@ -251,8 +255,8 @@ public struct InfrastructureHost: Equatable, Identifiable {
         ramUsedMB: Double? = nil, diskUsedGB: Double? = nil, services: [String: String] = [:], kind: String = "host",
         machineID: String? = nil, status: String? = nil, hostVMState: String? = nil, vmSettings: InfrastructureVMSettings? = nil,
         vmSettingsWanted: InfrastructureVMSettings? = nil, vmSettingsFailed: String? = nil,
-        vmSettingsLimits: InfrastructureVMSettingsLimits? = nil, recreate: InfrastructureErasure? = nil,
-        stop: InfrastructureErasure? = nil, isStopped: Bool = false
+        vmSettingsLimits: InfrastructureVMSettingsLimits? = nil, workLimits: InfrastructureWorkLimits? = nil, system: String? = nil,
+        recreate: InfrastructureErasure? = nil, stop: InfrastructureErasure? = nil, isStopped: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -275,6 +279,8 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.vmSettingsWanted = vmSettingsWanted
         self.vmSettingsFailed = vmSettingsFailed
         self.vmSettingsLimits = vmSettingsLimits
+        self.workLimits = workLimits
+        self.system = system
         self.recreate = recreate
         self.stop = stop
         self.isStopped = isStopped
@@ -322,7 +328,7 @@ public struct InfrastructureHosts: Equatable {
                 vmSettings: (host.vmSize ?? host.vmSettings)?.settings,
                 vmSettingsWanted: (host.vmSizeChange ?? host.vmSettingsChange)?.wanted?.settings,
                 vmSettingsFailed: (host.vmSizeChange ?? host.vmSettingsChange)?.failed, vmSettingsLimits: host.vmSettingsLimits?.limits,
-                recreate: host.recreate, stop: host.stop, isStopped: host.stoppedBy != nil
+                workLimits: host.vmLimits, system: host.lastReport?.capacity?.hostKind, recreate: host.recreate, stop: host.stop, isStopped: host.stoppedBy != nil
             )
         })
     }
@@ -336,6 +342,11 @@ public struct InfrastructureHosts: Equatable {
             let diskUsedGb: Double?
             let services: [String: String]?
             let hostVm: HostVM?
+            let capacity: Capacity?
+        }
+
+        struct Capacity: Decodable {
+            let hostKind: String?
         }
 
         struct HostVM: Decodable {
@@ -396,6 +407,7 @@ public struct InfrastructureHosts: Equatable {
             let vmSizeChange: SettingsChange?
             let stoppedBy: StoppedBy?
             let vmSettingsLimits: Limits?
+            let vmLimits: InfrastructureWorkLimits?
             let recreate: InfrastructureErasure?
             let stop: InfrastructureErasure?
         }
@@ -462,6 +474,46 @@ public struct InfrastructureVMSettingsLimits: Equatable {
     }
 }
 
+/// How much work a host takes at once (the engine's `vm_limits`): the places its tickets and GitHub jobs share, the most of
+/// each, the places tickets never take, the heavy steps that run together, and the memory of a place.
+public struct InfrastructureWorkLimits: Equatable, Decodable, Sendable {
+    public var places: Int
+    public var tickets: Int
+    public var githubJobs: Int
+    public var keptForGithub: Int
+    public var heavySteps: Int
+    public var placeReserveMb: Int
+    public var placeMaxMb: Int
+    public var freeMemoryFloorMb: Int
+
+    public init(
+        places: Int, tickets: Int, githubJobs: Int, keptForGithub: Int, heavySteps: Int, placeReserveMb: Int, placeMaxMb: Int, freeMemoryFloorMb: Int
+    ) {
+        self.places = places
+        self.tickets = tickets
+        self.githubJobs = githubJobs
+        self.keptForGithub = keptForGithub
+        self.heavySteps = heavySteps
+        self.placeReserveMb = placeReserveMb
+        self.placeMaxMb = placeMaxMb
+        self.freeMemoryFloorMb = freeMemoryFloorMb
+    }
+
+    /// The control API's name of each limit.
+    static let names: [(name: String, value: KeyPath<InfrastructureWorkLimits, Int>)] = [
+        ("places", \.places), ("tickets", \.tickets), ("github_jobs", \.githubJobs), ("kept_for_github", \.keptForGithub),
+        ("heavy_steps", \.heavySteps), ("place_reserve_mb", \.placeReserveMb), ("place_max_mb", \.placeMaxMb),
+        ("free_memory_floor_mb", \.freeMemoryFloorMb),
+    ]
+
+    /// The limits that differ from `current`, by the control API's names: the engine keeps the others as they are.
+    public func changes(from current: InfrastructureWorkLimits) -> [String: Int] {
+        Self.names.reduce(into: [:]) { changes, limit in
+            if self[keyPath: limit.value] != current[keyPath: limit.value] { changes[limit.name] = self[keyPath: limit.value] }
+        }
+    }
+}
+
 /// Which list an account is on: Hosts (an account at a host provider), Networks (at a network provider) or Domains (at
 /// a domain provider).
 public enum InfrastructureKind: String, Equatable, CaseIterable {
@@ -485,6 +537,8 @@ public enum InfrastructureControl: Equatable {
     case mintPairingCode(ownerID: String)
     /// Gives a host VM, or the one a machine makes first, new settings: kept at once, applied once the VM holds no run (`PUT`).
     case changeVMSettings(hostID: String, settings: InfrastructureVMSettings)
+    /// Changes how much work a host takes at once (`PUT`), the limits in `changes` alone: it holds at once.
+    case changeWorkLimits(hostID: String, changes: [String: Int])
     /// Saves an environment's next revision (the Repos page's Infrastructure section, SY-9).
     case saveEnvironment(InfrastructureEnvironmentSave)
     /// Reads what a deploy of the environment's newest commit would change (`GET`): nothing changes.
@@ -524,6 +578,7 @@ public enum InfrastructureControl: Equatable {
         case .mintEnrolmentToken: Self.prefix + "hosts/enrolment_tokens"
         case .mintPairingCode: Self.prefix + "pairing_codes"
         case let .changeVMSettings(id, _): Self.prefix + "hosts/\(id)/vm_settings"
+        case let .changeWorkLimits(id, _): Self.prefix + "hosts/\(id)/limits"
         case .saveEnvironment: Self.prefix + "environments"
         case let .planDeploy(id): Self.prefix + "environments/\(id)/plan"
         case let .deploy(id, _, _): Self.prefix + "environments/\(id)/deploy"
@@ -554,6 +609,8 @@ public enum InfrastructureControl: Equatable {
             return ["owner_id": ownerID]
         case let .changeVMSettings(_, settings):
             return ["cpu_cores": settings.cpuCores, "memory_gb": settings.memoryGB, "disk_gb": settings.diskGB]
+        case let .changeWorkLimits(_, changes):
+            return changes
         case let .saveEnvironment(save):
             return save.draft.body(savedBy: save.savedBy)
         case let .recreateHost(_, confirmed):
@@ -585,7 +642,7 @@ public enum InfrastructureControl: Equatable {
     /// The request's method: a settings change replaces them, a plan reads, every other one is a `POST`.
     public var method: String {
         switch self {
-        case .changeVMSettings: "PUT"
+        case .changeVMSettings, .changeWorkLimits: "PUT"
         case .planDeploy: "GET"
         default: "POST"
         }
@@ -613,6 +670,7 @@ public enum InfrastructureControl: Equatable {
         case .mintEnrolmentToken: "Couldn't make an enrolment token"
         case .mintPairingCode: "Couldn't make a pairing code"
         case .changeVMSettings: "Couldn't change the host VM's settings"
+        case .changeWorkLimits: "Couldn't change what the host takes"
         case .saveEnvironment: "Couldn't save the environment"
         case .planDeploy: "Couldn't plan the deploy"
         case .deploy: "Couldn't deploy"

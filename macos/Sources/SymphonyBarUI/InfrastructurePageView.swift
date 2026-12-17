@@ -24,6 +24,8 @@ public struct InfrastructurePageActions {
     public var startHost: (String) -> Void
     /// VM settings… on a host VM, or on a machine before its first is made, by its id.
     public var vmSettings: (String) -> Void
+    /// Takes… on a host VM, by its id.
+    public var workLimits: (String) -> Void
     /// Set… or Replace… beside the run image's pull credential.
     public var setPullCredential: () -> Void
 
@@ -33,7 +35,7 @@ public struct InfrastructurePageActions {
         addMachine: @escaping () -> Void, restartHost: @escaping (String) -> Void = { _ in },
         recreateHost: @escaping (String, _ confirmed: String) -> Void = { _, _ in },
         stopHost: @escaping (String, _ confirmed: String?) -> Void = { _, _ in }, startHost: @escaping (String) -> Void = { _ in },
-        vmSettings: @escaping (String) -> Void = { _ in },
+        vmSettings: @escaping (String) -> Void = { _ in }, workLimits: @escaping (String) -> Void = { _ in },
         setPullCredential: @escaping () -> Void = {}
     ) {
         self.select = select
@@ -46,6 +48,7 @@ public struct InfrastructurePageActions {
         self.stopHost = stopHost
         self.startHost = startHost
         self.vmSettings = vmSettings
+        self.workLimits = workLimits
         self.setPullCredential = setPullCredential
     }
 
@@ -407,7 +410,7 @@ struct InfrastructureHostLine: View {
                 }
             }
         }
-        if host.vmSettingsEditable || host.recreate != nil {
+        if !moreItems.isEmpty {
             MenuButton(
                 InfrastructurePage.moreTitle, glyph: "ellipsis", size: DesignTokens.ReposPage.rowControl, quiet: true, alignment: .trailing,
                 accessibilityLabel: "\(InfrastructurePage.moreTitle), \(host.name)"
@@ -427,6 +430,7 @@ struct InfrastructureHostLine: View {
     private var moreItems: [MenuItem] {
         var items: [MenuItem] = []
         if host.vmSettingsEditable { items.append(MenuItem(InfrastructurePage.vmSettingsTitle) { actions.vmSettings(host.id) }) }
+        if host.workLimitsEditable { items.append(MenuItem(InfrastructurePage.workLimitsTitle) { actions.workLimits(host.id) }) }
         if host.recreate != nil {
             if !items.isEmpty { items.append(.separator) }
             items.append(MenuItem(InfrastructurePage.recreateHostTitle, destructive: true) { confirmingRecreate = true })
@@ -782,6 +786,80 @@ public struct InfrastructureVMSettingsSheet: View {
 
     private func binding(_ path: WritableKeyPath<InfrastructureVMSettings, Int>) -> Binding<Int> {
         Binding(get: { draft.chosen[keyPath: path] }, set: { value in edit { $0.chosen[keyPath: path] = value } })
+    }
+}
+
+/// Takes… on a host VM: how many places it has and who takes them, the heavy steps that run together, the memory of a place
+/// on a VM that holds its runs to it, the engine's refusal, and Save.
+public struct InfrastructureWorkLimitsSheet: View {
+    let draft: InfrastructureWorkLimitsDraft
+    let edit: ((inout InfrastructureWorkLimitsDraft) -> Void) -> Void
+    let submit: () -> Void
+    let cancel: () -> Void
+
+    public static let width: CGFloat = 480
+
+    public init(
+        draft: InfrastructureWorkLimitsDraft, edit: @escaping ((inout InfrastructureWorkLimitsDraft) -> Void) -> Void,
+        submit: @escaping () -> Void, cancel: @escaping () -> Void
+    ) {
+        self.draft = draft
+        self.edit = edit
+        self.submit = submit
+        self.cancel = cancel
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
+            Text(draft.title)
+                .textStyle(.sentence)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .accessibilityAddTraits(.isHeader)
+            SettingsGroup(InfrastructureWorkLimitsDraft.countsTitle) {
+                ForEach(InfrastructureWorkLimitsDraft.counts) { row in
+                    SettingsRow(row.label, error: draft.holdsMemoryPerPlace ? nil : refusal(under: row, of: InfrastructureWorkLimitsDraft.counts)) {
+                        NumberField(value: count(row.value), in: row.range, size: .small)
+                            .controlLabel(row.label)
+                    }
+                }
+            }
+            if draft.holdsMemoryPerPlace {
+                SettingsGroup(InfrastructureWorkLimitsDraft.memoryTitle) {
+                    ForEach(InfrastructureWorkLimitsDraft.memory) { row in
+                        SettingsRow(row.label, error: refusal(under: row, of: InfrastructureWorkLimitsDraft.memory)) {
+                            NumberField(value: gigabytes(row.value), in: row.range, unit: "GB", size: .small)
+                                .controlLabel("\(row.label) in GB")
+                        }
+                    }
+                }
+            }
+            HStack(spacing: DesignTokens.Space.s3) {
+                Spacer()
+                Button("Cancel", action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                    .directorButton(.quiet)
+                Button(draft.phase == .saving ? InfrastructureWorkLimitsDraft.savingTitle : InfrastructureWorkLimitsDraft.saveTitle, action: submit)
+                    .keyboardShortcut(.defaultAction)
+                    .directorButton(.primary, disabledReason: draft.waitReason)
+                    .qaName("infrastructure-work-limits-save")
+            }
+        }
+        .padding(DesignTokens.Space.s6)
+        .frame(width: Self.width, alignment: .leading)
+        .qaName("infrastructure-work-limits-sheet")
+    }
+
+    /// The refusal goes under the last row.
+    private func refusal(under row: InfrastructureWorkLimitsDraft.Row, of rows: [InfrastructureWorkLimitsDraft.Row]) -> String? {
+        row.id == rows.last?.id ? draft.refusal : nil
+    }
+
+    private func count(_ limit: WritableKeyPath<InfrastructureWorkLimits, Int>) -> Binding<Int> {
+        Binding(get: { draft.chosen[keyPath: limit] }, set: { value in edit { $0.chosen[keyPath: limit] = value } })
+    }
+
+    private func gigabytes(_ limit: WritableKeyPath<InfrastructureWorkLimits, Int>) -> Binding<Int> {
+        Binding(get: { draft.gigabytes(limit) }, set: { value in edit { $0.setGigabytes(value, of: limit) } })
     }
 }
 

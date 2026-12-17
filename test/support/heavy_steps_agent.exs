@@ -47,8 +47,13 @@ defmodule SymphonyElixir.HeavyStepsAgent do
         :ok = :gen_tcp.send(connection, bytes)
         :gen_tcp.close(connection)
 
-      bytes ->
-        :ok = :gen_tcp.send(connection, bytes)
+      answer ->
+        # In pieces, each some time after the one before it, so the runner reads them apart.
+        for piece <- List.wrap(answer) do
+          :ok = :gen_tcp.send(connection, piece)
+          Process.sleep(20)
+        end
+
         {:error, :closed} = :gen_tcp.recv(connection, 0)
         send(test, {:turn_given_back, request["name"]})
     end
