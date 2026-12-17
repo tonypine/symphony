@@ -40,7 +40,8 @@
 #      accepts the granted path), PR opened, the next turn opened with the changed answer
 #      (question.answer_corrected) and the handoff step passed. A stage that does not come in time
 #      fails with its name and the ticket's events. Code Review and the merge run on Symphony itself, not on a host: their
-#      own tests cover them, and the scripted model has no reviewer's replies;
+#      own tests cover them, and the scripted model has no reviewer's replies. Then two tickets at once on the host
+#      (scripts/ci/host-e2e/heavy_steps.sh), whose tests run one after the other: the host takes one heavy step at a time;
 #   6. Symphony's address through Cloudflare, with Cloudflare's API, DNS and edge stood in
 #      (test/support/stubs/cloudflare.py, its edge on 443 under a certificate Symphony's authority
 #      signs) and the real, pinned cloudflared Symphony downloads, kept off Cloudflare by TUNNEL_EDGE
@@ -71,6 +72,7 @@ stage_timeout="${E2E_STAGE_TIMEOUT:-300}"
 repo_key=greet
 owner_repo=e2e/greet
 
+. "$repo/scripts/ci/host-e2e/heavy_steps.sh"
 . "$repo/scripts/ci/host-e2e/deploys.sh"
 . "$repo/scripts/ci/host-e2e/move.sh"
 
@@ -315,6 +317,10 @@ teardown() {
   if [ -f "$work/ticket" ] && [ -f "$work/state/control_token" ] && [ -n "$(sandboxes_left)" ]; then
     curl -fsS -X POST -H "Authorization: Bearer $(cat "$work/state/control_token")" -H 'content-type: application/json' \
       "http://127.0.0.1:${E2E_ENGINE_PORT:-4777}/api/v1/control/cancel" -d "{\"issue_identifier\":\"$(cat "$work/ticket")\"}" >/dev/null 2>&1 || true
+    if [ -f "$work/second-ticket" ]; then
+      curl -fsS -X POST -H "Authorization: Bearer $(cat "$work/state/control_token")" -H 'content-type: application/json' \
+        "http://127.0.0.1:${E2E_ENGINE_PORT:-4777}/api/v1/control/cancel" -d "{\"issue_identifier\":\"$(cat "$work/second-ticket")\"}" >/dev/null 2>&1 || true
+    fi
     for _ in $(seq 60); do [ -z "$(sandboxes_left)" ] && break; sleep 2; done
   fi
   if [ -f "$work/agent.pid" ]; then sudo kill "$(cat "$work/agent.pid")" 2>/dev/null || true; fi
@@ -461,6 +467,8 @@ YAML
     -days 2 -extfile "$work/model.ext" -out "$work/model.pem" 2>/dev/null
   mkdir -p "$work/signals"
   python3 -I "$repo/scripts/ci/host-e2e/scripted_model.py" --script "$repo/scripts/ci/host-e2e/linux-run.json" \
+    --script-for "Hold the greeting's tests=$repo/scripts/ci/host-e2e/linux-run-tests-slow.json" \
+    --script-for "Run the greeting's tests beside=$repo/scripts/ci/host-e2e/linux-run-tests.json" \
     --signals "$work/signals" --log "$work/logs/model-requests.jsonl" --host "$address" --tls-cert "$work/model.pem" --tls-key "$work/model-key.pem" \
     >"$work/logs/model.log" 2>&1 &
   echo $! >"$work/model.pid"
@@ -571,6 +579,7 @@ YAML
     sleep 2
   done
 
+  heavy_steps_take_turns
   switch_address
   deploys
   move_site

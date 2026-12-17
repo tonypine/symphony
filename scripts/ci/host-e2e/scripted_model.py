@@ -7,10 +7,14 @@ agent's tools (Bash, Symphony's MCP tools) run for real.
 
     scripts/ci/host-e2e/scripted_model.py --script <replies.json> --log <requests.jsonl> [--port 0]
         [--host 127.0.0.1] [--tls-cert <pem> --tls-key <pem>] [--signals <dir>]
+        [--script-for "<text>=<replies.json>"]...
 
 prints `scripted model listening on <scheme>://<host>:<port>` once it listens. A sandbox reaches
 it only through its egress proxy, which tunnels HTTPS and nothing else: the job serves it over TLS
 (`--tls-cert`, `--tls-key`, a certificate the sandbox trusts) on an address the host reaches.
+
+A request whose conversation says <text>, a ticket's title, is answered from that ticket's own script
+(`--script-for`), any other from `--script`.
 
 The script is a JSON list of replies; each reply is a list of content blocks as the Messages API
 returns them: `{"type": "text", "text": ...}` or `{"type": "tool_use", "name": ..., "input": {...}}`
@@ -196,7 +200,17 @@ def stream_events(request, blocks):
     yield "message_stop", {"type": "message_stop"}
 
 
-def make_handler(script, log_path, signals=None):
+def script_for(request, script, own_scripts):
+    """The script a request is answered from: the one of the text its conversation says, else `script`."""
+    if own_scripts:
+        said = " ".join(texts(request.get("messages")))
+        for text, own in own_scripts.items():
+            if text in said:
+                return own
+    return script
+
+
+def make_handler(script, log_path, signals=None, own_scripts=None):
     lock = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
@@ -243,7 +257,7 @@ def make_handler(script, log_path, signals=None):
                 self.send_json(404, {"type": "error", "error": {"type": "not_found_error", "message": path}})
                 return
             try:
-                blocks, index = content_for(request, script)
+                blocks, index = content_for(request, script_for(request, script, own_scripts))
             except UnresolvedCwd as unresolved:
                 # Loud: the job's stages fail on an "error" line in the requests log.
                 self.record({"method": "POST", "path": path, "error": f"no working directory for {{{{cwd}}}} in {unresolved}"})
@@ -276,10 +290,17 @@ def make_handler(script, log_path, signals=None):
     return Handler
 
 
-def serve(script, log_path, port=0, host="127.0.0.1", signals=None):
-    server = ThreadingHTTPServer((host, port), make_handler(script, log_path, signals))
+def serve(script, log_path, port=0, host="127.0.0.1", signals=None, own_scripts=None):
+    server = ThreadingHTTPServer((host, port), make_handler(script, log_path, signals, own_scripts))
     server.daemon_threads = True
     return server
+
+
+def read_script(path):
+    """The replies of the script at `path`; None when it is not a list of replies."""
+    with open(path, encoding="utf-8") as file:
+        script = json.load(file)
+    return script if isinstance(script, list) and all(isinstance(reply, list) for reply in script) else None
 
 
 def main(argv=None):
@@ -291,13 +312,14 @@ def main(argv=None):
     parser.add_argument("--tls-cert")
     parser.add_argument("--tls-key")
     parser.add_argument("--signals", default=".")
+    parser.add_argument("--script-for", action="append", default=[], metavar="TEXT=SCRIPT")
     args = parser.parse_args(argv)
-    with open(args.script, encoding="utf-8") as file:
-        script = json.load(file)
-    if not isinstance(script, list) or not all(isinstance(reply, list) for reply in script):
+    script = read_script(args.script)
+    own_scripts = {text: read_script(path) for text, _, path in (own.rpartition("=") for own in args.script_for)}
+    if script is None or None in own_scripts.values():
         print("scripted_model: the script must be a list of replies, each a list of content blocks", file=sys.stderr)
         return 2
-    server = serve(script, args.log, args.port, args.host, args.signals)
+    server = serve(script, args.log, args.port, args.host, args.signals, own_scripts)
     scheme = "http"
     if args.tls_cert:
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

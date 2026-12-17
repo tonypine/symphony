@@ -109,6 +109,13 @@ class ScriptedModelTest(unittest.TestCase):
         asking.join(5)
         self.assertEqual(answers[0]["content"], [{"type": "text", "text": "after"}])
 
+    def test_a_ticket_with_a_script_of_its_own_is_answered_from_it(self):
+        own = [[{"type": "text", "text": "its own"}]]
+        say = lambda text: {"messages": [{"role": "user", "content": [{"type": "text", "text": text}]}]}
+        self.assertIs(scripted_model.script_for(say("Ticket: Hold the tests"), SCRIPT, {"Hold the tests": own}), own)
+        self.assertIs(scripted_model.script_for(say("Ticket: another"), SCRIPT, {"Hold the tests": own}), SCRIPT)
+        self.assertIs(scripted_model.script_for(say("Hold the tests"), SCRIPT, None), SCRIPT)
+
     def test_a_refused_tool_call_is_logged_as_the_last_tool_error(self):
         messages = [
             {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Write", "input": {}}]},
