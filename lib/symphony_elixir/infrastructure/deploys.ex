@@ -24,6 +24,9 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   said on it and on its environment, and tried again, less and less often. The adoption of a site runs here too, as a deploy of the
   kind `adopted` (`SymphonyElixir.Infrastructure.Adoption`).
 
+  The version of a site on the host it moves to is a deploy too, and waits in the stage `ready` once its address answers:
+  `SymphonyElixir.Infrastructure.EnvironmentMove` makes it live (`make_live/4`) or has it fail (`fail_moving/3`).
+
   Each stage can be done again: Symphony restarting goes on from the row. One deploy runs on a host at a time, and
   another's refusal names it and what it waits for (`busy_message/1`).
   """
@@ -40,6 +43,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     DeployRunner,
     Entity,
     Environment,
+    EnvironmentMove,
     EnvironmentRevision,
     Host,
     HostProjects,
@@ -122,14 +126,19 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   defp read(environment_id) do
     Store.read(fn ->
-      case {Store.get(Environment, environment_id), Enum.any?(of_environment(environment_id), &(&1.kind == "adopted" and &1.state == "running"))} do
-        {nil, _adopting?} ->
+      environment = Store.get(Environment, environment_id)
+
+      cond do
+        environment == nil ->
           {:error, {:not_found, environment_id}}
 
-        {_environment, true} ->
+        Enum.any?(of_environment(environment_id), &(&1.kind == "adopted" and &1.state == "running")) ->
           {:error, {:deploy_running, "The site is being taken over: wait for it to end."}}
 
-        {environment, false} ->
+        move = EnvironmentMove.going(environment_id) ->
+          {:error, {:deploy_running, EnvironmentMove.busy_message(move)}}
+
+        true ->
           {:ok,
            %{
              environment: environment,
@@ -143,10 +152,14 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   defp live_id(live), do: live && live.id
 
-  defp live(environment_id), do: Deploy |> Store.where(:environment_id, environment_id) |> Enum.filter(&(&1.state == "live")) |> List.last()
+  @doc "The version of an environment that is live, nil for none. Runs inside a transaction."
+  @spec live(String.t()) :: deploy() | nil
+  def live(environment_id), do: Deploy |> Store.where(:environment_id, environment_id) |> Enum.filter(&(&1.state == "live")) |> List.last()
 
-  # The data's passwords are made once. A database a person started keeps its own, which its adoption brought.
-  defp passwords(environment, %{"data_project" => nil, "app" => %{data: data}}) when data != nil do
+  @doc "Makes the passwords the data of `plan` needs, those that are not there yet, or says which Symphony no longer holds."
+  @spec passwords(map(), DeployPlan.t()) :: :ok | refusal()
+  # They are made once. A database a person started keeps its own, which its adoption brought.
+  def passwords(environment, %{"data_project" => nil, "app" => %{data: data}}) when data != nil do
     names = for service <- environment.adopted_data["services"], do: "#{environment.repository_id}/#{environment.name}/#{String.upcase(service)}_PASSWORD"
 
     case Enum.reject(names, &Infrastructure.application_secret?/1) do
@@ -155,44 +168,25 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     end
   end
 
-  defp passwords(_environment, %{"data_project" => nil}), do: :ok
-  defp passwords(_environment, %{"data_project" => project}), do: Infrastructure.generate_passwords(Enum.map(project.secrets, & &1.name))
+  def passwords(_environment, %{"data_project" => nil}), do: :ok
+  def passwords(_environment, %{"data_project" => project}), do: Infrastructure.generate_passwords(Enum.map(project.secrets, & &1.name))
 
   defp insert(%{environment: environment, live: live}, id, plan, %{by: by, planned: planned}, now) do
     {commit, revision_id} = {plan["commit"], plan["revision_id"]}
     current = %{revision_id: Store.get(Environment, environment.id).current_revision_id, live_id: live_id(live(environment.id))}
     outdated? = current != Map.merge(%{revision_id: revision_id, live_id: live_id(live)}, planned)
 
-    case Enum.find(Store.where(Deploy, :host_id, plan["host_id"]), &(&1.state == "running")) do
+    case EnvironmentMove.going(environment.id) || Enum.find(Store.where(Deploy, :host_id, plan["host_id"]), &(&1.state == "running")) do
+      %{to_host_id: _host_id} = move ->
+        {:error, {:deploy_running, EnvironmentMove.busy_message(move)}}
+
       nil when outdated? ->
         {:error, {:plan_outdated, "#{environment.name}'s settings or its live version changed since this plan was read: read the plan again."}}
 
       nil ->
-        deploy =
-          Entity.new(
-            Deploy,
-            %{
-              id: id,
-              environment_id: environment.id,
-              revision_id: plan["revision_id"],
-              host_id: plan["host_id"],
-              from_host_id: live && live.host_id,
-              kind: "deploy",
-              commit: plan["commit"],
-              started_by: by,
-              plan: plan,
-              state: "running",
-              stage: "tunnel",
-              stage_at: DateTime.to_iso8601(now),
-              steps: [],
-              cleanup: []
-            },
-            now
-          )
-
-        :ok = Store.insert(Deploy, deploy)
+        {deploy, events} = insert_running(environment, live, plan, %{id: id, started_by: by}, now)
         :ok = show(environment.id, now)
-        {:ok, deploy, [event("infrastructure.deploy_started", deploy, environment, now)]}
+        {:ok, deploy, events}
 
       %{environment_id: environment_id, commit: ^commit, revision_id: ^revision_id} = same when environment_id == environment.id ->
         {:ok, same, []}
@@ -200,6 +194,30 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
       running ->
         {:error, {:deploy_running, busy_message(running)}}
     end
+  end
+
+  @doc "Inserts the deploy of `plan`, which runs from here on, with `attrs` (its `id`, `started_by`, `move_id`). Runs inside a transaction."
+  @spec insert_running(map(), deploy() | nil, DeployPlan.t(), map(), DateTime.t()) ::
+          {deploy(), [TicketEvents.Event.t()]}
+  def insert_running(environment, live, plan, attrs, now) do
+    fields = %{
+      environment_id: environment.id,
+      revision_id: plan["revision_id"],
+      host_id: plan["host_id"],
+      from_host_id: live && live.host_id,
+      kind: "deploy",
+      commit: plan["commit"],
+      plan: plan,
+      state: "running",
+      stage: "tunnel",
+      stage_at: DateTime.to_iso8601(now),
+      steps: [],
+      cleanup: []
+    }
+
+    deploy = Entity.new(Deploy, Map.merge(fields, attrs), now)
+    :ok = Store.insert(Deploy, deploy)
+    {deploy, [event("infrastructure.deploy_started", deploy, environment, now)]}
   end
 
   # Reading
@@ -401,6 +419,9 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     end
   end
 
+  # Its move makes it live, or has it fail.
+  defp stage("ready", _at), do: :wait
+
   defp stage("host", %{deploy: deploy, host: host, now: now} = at) do
     # The report itself, which the deploy may not have been brought to yet.
     said = Enum.find((host.last_report || %{})["deploys"] || [], &(&1["id"] == deploy.id))
@@ -408,7 +429,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
     case {said["state"], deploy.plan["address"]} do
       {"failed", _address} -> failed(at, %{told | cause: told.cause || "#{host.name} gave no reason."})
-      {"started", nil} -> live(at, told)
+      {"started", nil} -> serve(at, told)
       {"started", address} -> to_address(at, Map.merge(told, %{stage: "address", steps: told.steps ++ [running("address", now)], address: address}))
       {_not_ended, _address} -> awaited(at, seconds_since(last_heard(deploy, host, said), now))
     end
@@ -442,7 +463,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   # The version it replaces goes with it being live: not while a late write could still send the address there.
   defp replace(%{deploy: %{address: address, steps: steps}, now: now} = at, nil),
-    do: live(at, %{address: Map.delete(address, "late_until"), steps: finish("address", "done", steps, now)})
+    do: serve(at, %{address: Map.delete(address, "late_until"), steps: finish("address", "done", steps, now)})
 
   defp replace(%{deploy: %{address: address}} = at, until) do
     until = DateTime.to_iso8601(until)
@@ -727,23 +748,59 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   # The ends
 
-  defp live(%{deploy: deploy, environment: environment, now: now}, changes) do
-    {:ok, deploy, _events} =
-      Store.write(fn ->
-        before = Enum.filter(of_environment(environment.id), &(&1.state == "live"))
-        for old <- before, do: {:ok, _old} = Store.update(Deploy, old.id, %{state: "replaced"}, now)
-        hostname = deploy.address["hostname"]
-        left = for %{address: %{"record_id" => id} = address} = old when is_binary(id) <- before, address["hostname"] != hostname, do: Map.put(address, "deploy_id", old.id)
+  defp serve(%{deploy: deploy} = at, changes), do: if(moving?(deploy), do: ready(at, changes), else: live(at, changes))
 
-        changes = Map.merge(changes, %{state: "live", stage: nil, cause: nil, output: nil, cleanup: left})
-        {:ok, deploy} = Store.update(Deploy, deploy.id, Map.put(changes, :finished_at, DateTime.to_iso8601(now)), now)
-        {:ok, environment} = Store.update(Environment, environment.id, %{applied_revision_id: deploy.revision_id}, now)
-        :ok = show(environment.id, now)
-        {:ok, deploy, [event("infrastructure.deploy_finished", deploy, environment, now)]}
+  defp moving?(deploy), do: is_binary(Map.get(deploy, :move_id))
+
+  defp ready(at, changes) do
+    _moved = move(at, Map.put(changes, :stage, "ready"))
+    :ok = DeployRunner.wake()
+    :wait
+  end
+
+  @doc """
+  Has the deploy `deploy_id` of a site that moves fail, for `cause`: its address goes back first when it may be switched.
+  One that ended by itself stays as it is.
+  """
+  @spec fail_moving(String.t(), String.t(), DateTime.t()) :: :ok
+  def fail_moving(deploy_id, cause, now) do
+    {deploy, environment} =
+      Store.read(fn ->
+        deploy = Store.get(Deploy, deploy_id)
+        {deploy, Store.get(Environment, deploy.environment_id)}
       end)
 
+    at = %{deploy: deploy, environment: environment, now: now}
+
+    _failed =
+      cond do
+        deploy.state != "running" -> :ended
+        deploy.stage in ["address", "ready"] and deploy.address != nil -> not_switched(at, cause)
+        true -> failed(at, cause)
+      end
+
+    :ok
+  end
+
+  defp live(%{deploy: deploy, environment: environment, now: now}, changes) do
+    {:ok, deploy, _events} = Store.write(fn -> make_live(deploy, environment, changes, now) end)
     :ok = tell(deploy.host_id)
     if cleanup?(deploy), do: :again, else: :ended
+  end
+
+  @doc "Makes `deploy` the version that is live, with `changes`, and the one before it replaced. Runs inside a transaction."
+  @spec make_live(deploy(), map(), map(), DateTime.t()) :: {:ok, deploy(), [TicketEvents.Event.t()]}
+  def make_live(deploy, environment, changes, now) do
+    before = Enum.filter(of_environment(environment.id), &(&1.state == "live"))
+    for old <- before, do: {:ok, _old} = Store.update(Deploy, old.id, %{state: "replaced"}, now)
+    hostname = deploy.address["hostname"]
+    left = for %{address: %{"record_id" => id} = address} = old when is_binary(id) <- before, address["hostname"] != hostname, do: Map.put(address, "deploy_id", old.id)
+
+    changes = Map.merge(changes, %{state: "live", stage: nil, cause: nil, output: nil, cleanup: left})
+    {:ok, deploy} = Store.update(Deploy, deploy.id, Map.put(changes, :finished_at, DateTime.to_iso8601(now)), now)
+    {:ok, environment} = Store.update(Environment, environment.id, %{applied_revision_id: deploy.revision_id}, now)
+    :ok = show(environment.id, now)
+    {:ok, deploy, [event("infrastructure.deploy_finished", deploy, environment, now)]}
   end
 
   defp failed(at, steps, cause), do: failed(at, %{steps: steps, cause: cause})
@@ -775,8 +832,9 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     :again
   end
 
-  # The host's agent makes a pass at once; one that is away makes it when it is back.
-  defp tell(host_id) do
+  @doc "Has the host's agent make a pass at once; one that is away makes it when it is back."
+  @spec tell(String.t()) :: :ok
+  def tell(host_id) do
     {:ok, _id} = CommandStream.send(host_id, %{type: "environments.changed", host_id: host_id})
     :ok
   end
@@ -847,17 +905,27 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     standing = Enum.find(deploys, List.last(deploys), &(&1.state == "live"))
     refused = for %{trouble: trouble} when is_binary(trouble) <- deploys, do: trouble
     trouble = refused ++ AddressKeeper.sentences(standing)
-
-    changes =
-      case List.last(deploys) do
-        %{state: "running", kind: "adopted"} -> %{status: "applying", steps: nil, cause: nil}
-        %{state: "running"} = deploy -> %{status: "applying", steps: steps(deploy), cause: nil}
-        %{state: "failed", kind: kind} = deploy -> %{status: "failed", steps: if(kind == "deploy", do: steps(deploy)), cause: Enum.join([deploy.cause | trouble], " ")}
-        _live -> %{status: "live", steps: nil, cause: if(trouble != [], do: Enum.join(trouble, " "))}
-      end
-
+    last = List.last(deploys)
+    changes = shown_move(EnvironmentMove.last(environment_id), last, trouble) || shown_deploy(last, trouble)
     {:ok, _environment} = Store.update(Environment, environment_id, changes, now)
     :ok
+  end
+
+  # A move is what is shown while it runs, and once it failed until the next deploy or move.
+  defp shown_move(%{state: "running"} = move, _last, _trouble), do: %{status: "applying", steps: EnvironmentMove.steps(move), cause: nil}
+
+  defp shown_move(%{state: "failed", deploy_id: id} = move, %{id: id}, trouble),
+    do: %{status: "failed", steps: EnvironmentMove.steps(move), cause: Enum.join([move.cause | trouble], " ")}
+
+  defp shown_move(_none_or_over, _last, _trouble), do: nil
+
+  defp shown_deploy(last, trouble) do
+    case last do
+      %{state: "running", kind: "adopted"} -> %{status: "applying", steps: nil, cause: nil}
+      %{state: "running"} = deploy -> %{status: "applying", steps: steps(deploy), cause: nil}
+      %{state: "failed", kind: kind} = deploy -> %{status: "failed", steps: if(kind == "deploy", do: steps(deploy)), cause: Enum.join([deploy.cause | trouble], " ")}
+      _live -> %{status: "live", steps: nil, cause: if(trouble != [], do: Enum.join(trouble, " "))}
+    end
   end
 
   @doc "The event of `trouble`, what is wrong with `deploy` or its address, for the infrastructure stream."

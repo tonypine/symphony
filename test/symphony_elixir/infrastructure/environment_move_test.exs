@@ -1,0 +1,554 @@
+defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
+  # A site going from one host to another through stand-ins of everything outside (`SymphonyElixir.DeployWorld`).
+  # The two hosts' agents are played here: each does what its manifest says and reports it, and what each side's data
+  # may do is looked at after every pass.
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.{DeployWorld, Infrastructure}
+
+  alias SymphonyElixir.Infrastructure.{
+    AddressKeeper,
+    CommandStream,
+    Compose,
+    DataCopy,
+    Deploy,
+    Deploys,
+    Entity,
+    Environment,
+    EnvironmentMove,
+    Host,
+    HostReading,
+    Move,
+    Payload,
+    Store
+  }
+
+  alias SymphonyElixir.Infrastructure.HostCommand.Carriers
+
+  @hostname DeployWorld.hostname()
+  @stages ~w(start_beside stop_writes copy check switch check_public)
+
+  setup {Req.Test, :set_req_test_to_shared}
+  setup {DeployWorld, :start}
+
+  setup world do
+    live = DeployWorld.finish!(world, DeployWorld.start!(world))
+    to = DeployWorld.host!("sites-1")
+    {:ok, data} = Agent.start_link(fn -> %{world.host.id => :writable, to.id => :empty} end)
+    world = Map.merge(world, %{live: live, to: to, data: data})
+    for host <- [world.host, to], do: pass!(world, host)
+    world
+  end
+
+  # The agents
+
+  # One pass of the agent of `host`: what its manifest says is done, but for what `broken` says of it.
+  defp pass!(world, host, broken \\ %{}) do
+    {:ok, manifest} = Infrastructure.manifest_for_host(host.id)
+    site_data = Map.get(manifest, :site_data) || []
+
+    for %{"state" => state} <- site_data, not is_map_key(broken, :site_data), state in ["read_only", "writable"] do
+      Agent.update(world.data, &Map.put(&1, host.id, String.to_existing_atom(state)))
+    end
+
+    one_side_writes!(world)
+
+    deploys =
+      for %{"id" => id} = deploy <- manifest.deploys, do: DeployWorld.said(%{id: id}, Map.get(broken, :deploy, if(deploy["hold"], do: "running", else: "started")), held(deploy))
+
+    said = for %{"id" => id, "state" => state} <- site_data, do: Map.merge(%{"id" => id, "state" => state}, Map.get(broken, :site_data, %{}))
+    DeployWorld.report!(host, %{"moves_sites" => true, "deploys" => deploys, "site_data" => said, "services_age_ms" => 0})
+    manifest
+  end
+
+  defp held(%{"hold" => true}), do: %{"steps" => for(name <- ["pull", "data"], do: %{"name" => name, "state" => "done", "seconds" => 2})}
+  defp held(_deploy), do: %{}
+
+  defp one_side_writes!(world) do
+    sides = Agent.get(world.data, & &1)
+    assert Enum.count(sides, fn {_host, state} -> state == :writable end) <= 1, inspect(sides)
+    # Once the new side took writes, the old one never does again.
+    moved? = Agent.get(world.data, &Map.get(&1, :moved, false))
+    if moved?, do: assert(sides[world.host.id] != :writable)
+    if sides[world.to.id] == :writable, do: Agent.update(world.data, &Map.put(&1, :moved, true))
+  end
+
+  # As the runner does: the deploys, then the moves; but for a move that comes to `stage`, which stays there.
+  defp advance(now \\ DateTime.utc_now(), stage \\ :none) do
+    for deploy <- Deploys.unfinished(), do: DeployWorld.advance(deploy, now)
+    for move <- EnvironmentMove.unfinished(), do: advance_move(move.id, now, stage)
+  end
+
+  defp advance_move(id, now, stage) do
+    with :again <- EnvironmentMove.advance(id, now), do: if(move(id).stage != stage, do: advance_move(id, now, stage))
+  end
+
+  @counts %{"postgres" => %{"public.notes" => 3}, "redis" => %{"db0" => 1}}
+  defp copied(counts \\ @counts), do: for({service, counts} <- counts, into: %{}, do: {service, %{"sha256" => "sum of #{service}", "bytes" => 9, "counts" => counts}})
+
+  defp carry_copy(world, %{copy: %{"id" => id}} = move) do
+    if move.stage == "copy" and match?({:going, _bytes}, DataCopy.standing(id)) do
+      :ok = DataCopy.finish(id, world.host.id, {:ok, copied()})
+      :ok = DataCopy.finish(id, world.to.id, {:ok, copied()})
+    end
+  end
+
+  defp carry_copy(_world, _move), do: :ok
+
+  defp move(id), do: Store.read(fn -> Store.get(Move, id) end)
+
+  defp round!(world, id, stage \\ :none) do
+    for host <- [world.host, world.to], do: pass!(world, host)
+    advance(DateTime.utc_now(), stage)
+    carry_copy(world, move(id))
+    move(id)
+  end
+
+  # Passes and runs until the move is at `stage` (nil: until it ended).
+  defp until!(world, id, stage, tries \\ 60) do
+    case move(id) do
+      %{stage: ^stage} = move -> move
+      _another when tries == 0 -> flunk("the move is at #{inspect(Map.take(move(id), [:state, :stage, :cause]))}, not at #{inspect(stage)}")
+      _another -> round!(world, id, stage) && until!(world, id, stage, tries - 1)
+    end
+  end
+
+  defp start!(world) do
+    {:ok, %{blocked: [], digest: digest}} = EnvironmentMove.plan(world.environment_id, world.to.id)
+    {:ok, move} = EnvironmentMove.start(world.environment_id, world.to.id, %{confirmed: digest, by: "tony"})
+    move
+  end
+
+  defp view do
+    [view] = Infrastructure.environments(:all)
+    Payload.environment(view)
+  end
+
+  defp manifest(host), do: elem(Infrastructure.manifest_for_host(host.id), 1)
+  defp later(seconds), do: DateTime.add(DateTime.utc_now(), seconds)
+  defp tunnel(host), do: Store.read(fn -> Store.get(Host, host.id) end).tunnel["id"] <> ".cfargotunnel.com"
+  defp events, do: for(%{type: "infrastructure.move_" <> type} = event <- Infrastructure.events(), do: {type, event.payload[:stage]})
+
+  defp refused(result), do: assert({:error, {:cannot_move, [sentence | _more]}} = result) && sentence
+
+  # The whole way
+
+  test "a plan says what will happen and changes nothing", world do
+    before = {manifest(world.host), manifest(world.to), DeployWorld.outside(world).records}
+    {:ok, []} = CommandStream.connect(world.host.id, nil) |> then(fn {:ok, _waiting} -> {:ok, []} end)
+    asked = Task.async(fn -> EnvironmentMove.plan(world.environment_id, world.to.id) end)
+    assert_receive {CommandStream, :command, %{type: "host.read_projects", sizes: true, projects: ["shop-production"], request_id: request_id}}, 5_000
+    containers = [%{"service" => "postgres", "data_bytes" => 80 * 1024 * 1024}, %{"service" => "redis"}]
+    :ok = HostReading.answer(world.host.id, request_id, %{"projects" => [%{"name" => "shop-production", "containers" => containers}]})
+
+    assert {:ok, %{from: "pc", to: "sites-1", blocked: [], saving_off_seconds: 100, data: data, steps: steps}} = Task.await(asked)
+    assert data == [%{service: "postgres", bytes: 80 * 1024 * 1024}, %{service: "redis", bytes: nil}]
+
+    assert steps == [
+             "Get sites-1 ready",
+             "Turn saving off",
+             "Copy the data from pc",
+             "Check the copy and start the site on sites-1",
+             "Send visitors to sites-1",
+             "Check that the site answers",
+             "Turn saving back on"
+           ]
+
+    assert {manifest(world.host), manifest(world.to), DeployWorld.outside(world).records} == before
+    assert EnvironmentMove.unfinished() == []
+    CommandStream.disconnect(world.host.id)
+  end
+
+  test "a site moves with its data: beside, saving off, copied, checked, switched, saving on; the old data is stopped and kept", world do
+    move = start!(world)
+    assert %{state: "running", stage: "start_beside", started_by: "tony", data: %{"from" => "shop-production", "to" => "shop-production", "services" => ["postgres", "redis"]}} = move
+    # Asked again, it is the same one.
+    assert {:ok, %{id: same}} = EnvironmentMove.start(world.environment_id, world.to.id, %{confirmed: "whatever", by: nil})
+    assert same == move.id
+
+    # On the new host: the data, and the version held. The old one is as it was.
+    advance()
+    given = manifest(world.to)
+    assert "shop-production" in Enum.map(given.projects, & &1["name"])
+    assert [%{"hold" => true, "data" => "shop-production"} = version] = given.deploys
+    refute is_map_key(version, "migration")
+    assert [%{"state" => "read_only", "project" => "shop-production", "services" => ["postgres", "redis"]}] = given.site_data
+    assert Map.get(manifest(world.host), :site_data) == nil
+    assert %{"status" => "applying", "move" => %{"saving" => true, "can_stop" => true, "steps" => [%{"state" => "current"} | _rest]}} = view()
+
+    until!(world, move.id, "stop_writes")
+    assert [%{"state" => "read_only"}] = manifest(world.host).site_data
+    assert %{"saving" => false, "saving_off_at" => off} = view()["move"]
+    assert is_binary(off)
+
+    until!(world, move.id, "copy")
+    until!(world, move.id, "check")
+    assert [released] = manifest(world.to).deploys
+    refute is_map_key(released, "hold")
+    assert DeployWorld.records(world) == %{@hostname => tunnel(world.host)}
+
+    until!(world, move.id, "switch")
+    until!(world, move.id, "check_public")
+    assert DeployWorld.records(world) == %{@hostname => tunnel(world.to)}
+    # It answers from the new host, where nothing is saved yet, and still is not the live version.
+    assert view()["live"]["id"] == world.live.id
+
+    until!(world, move.id, "allow_writes")
+    assert [%{"state" => "stopped"}] = manifest(world.host).site_data
+    assert [%{"state" => "writable"}] = manifest(world.to).site_data
+    assert manifest(world.host).deploys == []
+
+    assert %{state: "done", old_copy: "kept"} = until!(world, move.id, nil)
+    assert %{"host_id" => host_id, "status" => "live", "live" => %{"id" => live_id}, "move" => shown} = view()
+    assert {host_id, live_id} == {world.to.id, move.deploy_id}
+    assert %{"state" => "done", "saving" => true, "can_stop" => false, "old_copy" => "kept"} = shown
+    assert Enum.all?(shown["steps"], &(&1["state"] == "done"))
+    assert is_integer(shown["saving_off_seconds"])
+    # Nothing is said to the new host any more; the old one keeps its data stopped.
+    assert Map.get(manifest(world.to), :site_data) == nil
+    assert [%{"state" => "stopped"}] = manifest(world.host).site_data
+
+    assert events() |> Enum.map(&elem(&1, 0)) |> Enum.uniq() == ["started", "step", "finished"]
+    # The next deploy is on the new host, and a save keeps it there.
+    assert refused(EnvironmentMove.plan(world.environment_id, world.to.id)) == "The site is on that host already."
+    next = DeployWorld.start!(world)
+    assert next.host_id == world.to.id
+  end
+
+  test "the services no visitor waits for are idle on both hosts while the site can't save", world do
+    manifest = DeployWorld.manifest() |> String.replace("    api: {", "    worker: {image: ghcr.io/acme/shop-worker, port: 3002, needs: [postgres, redis]}\n    api: {")
+    DeployWorld.commit!(world.upstream, manifest, "A worker")
+    DeployWorld.save!(world, %{services: %{"site" => %{}, "api" => %{}, "worker" => %{}, "postgres" => %{}, "redis" => %{}}})
+    live = DeployWorld.finish!(world, DeployWorld.start!(world))
+    pass!(world, world.host)
+
+    idle = fn host -> for(deploy <- manifest(host).deploys, do: deploy["idle"]) end
+    move = start!(world)
+    advance()
+    assert idle.(world.host) == [nil]
+    assert [["worker-" <> _]] = idle.(world.to)
+    # As the agent's own tests decode it.
+    contract = "../../support/fixtures/host_agent/move.json" |> Path.expand(__DIR__) |> File.read!() |> Jason.decode!()
+    assert [%{"idle" => [idle_there]} = held] = manifest(world.to).deploys
+    assert %{Map.take(held, ["hold", "idle"]) | "idle" => [String.replace(idle_there, ~r/[^-]+$/, "contract00")]} == contract["deploy"]
+    assert Enum.map(manifest(world.to).site_data, &%{&1 | "id" => "mov_contract"}) == contract["site_data"]
+    assert %{"moves_sites" => true, "site_data" => [%{"id" => "mov_contract", "state" => "read_only"}]} = DeployWorld.report!(world.to, contract["report"]).last_report
+
+    until!(world, move.id, "stop_writes")
+    worker = Compose.app_service("worker", live.id)
+    assert idle.(world.host) == [[worker]]
+    until!(world, move.id, "allow_writes")
+    assert idle.(world.to) == [nil]
+  end
+
+  test "a site with no data moves without a moment its saving is off", world do
+    DeployWorld.commit!(world.upstream, String.replace(DeployWorld.manifest(), "needs: [postgres, redis]", "needs: []"), "No data")
+    DeployWorld.save!(world, %{services: %{"site" => %{}, "api" => %{}}})
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    pass!(world, world.host)
+
+    assert {:ok, %{saving_off_seconds: 0, data: [], steps: [_ready, "Start the site on sites-1", _send, _answers, "Stop the old version"]}} = EnvironmentMove.plan(world.environment_id, world.to.id)
+    move = start!(world)
+    assert %{state: "done", saving_off_at: nil, old_copy: nil, copy: nil} = until!(world, move.id, nil)
+    assert view()["host_id"] == world.to.id
+  end
+
+  test "data a person started by hand is left on its host, stopped, and the new host has Symphony's own", world do
+    by_hand = %{"project" => "shop-by-hand", "folder" => "/opt/shop/data", "services" => ["postgres", "redis"], "memory_mb" => 100}
+
+    {:ok, _environment, []} =
+      Store.write(fn -> with({:ok, environment} <- Store.update(Environment, world.environment_id, %{adopted_data: by_hand}, DateTime.utc_now()), do: {:ok, environment, []}) end)
+
+    move = start!(world)
+    advance()
+    assert manifest(world.to).adopted == []
+    assert "shop-production" in Enum.map(manifest(world.to).projects, & &1["name"])
+    until!(world, move.id, "allow_writes")
+    assert [%{"project" => "shop-by-hand", "state" => "stopped"}] = manifest(world.host).site_data
+    until!(world, move.id, nil)
+    assert DeployWorld.environment(world).adopted_data == nil
+  end
+
+  # What goes wrong
+
+  for stage <- @stages do
+    test "a move that is stopped at #{stage} gives the old site its writes and its address back", world do
+      move = start!(world)
+      until!(world, move.id, unquote(stage))
+      :ok = EnvironmentMove.undo(move.id, "Tony")
+      assert %{state: "failed", cause: "Tony stopped the move."} = until!(world, move.id, nil)
+      for _round <- 1..3, do: round!(world, move.id)
+
+      assert Agent.get(world.data, & &1)[world.host.id] == :writable
+      assert DeployWorld.records(world) == %{@hostname => tunnel(world.host)}
+      assert %{"host_id" => host_id, "status" => "failed", "cause" => "Tony stopped the move." <> _, "live" => %{"id" => live_id}, "move" => %{"saving" => true}} = view()
+      assert {host_id, live_id} == {world.host.id, world.live.id}
+      # Nothing of it is left to run on the new host, and nothing is said of the data any more.
+      assert manifest(world.to).deploys == []
+      assert Map.get(manifest(world.host), :site_data) == nil
+      assert [%{"project" => _app} = serving] = manifest(world.host).deploys
+      refute is_map_key(serving, "idle")
+      # It can be tried again, and arrives.
+      assert %{state: "done"} = until!(world, start!(world).id, nil)
+    end
+
+    test "Symphony killed at #{stage} goes on, and only one side ever takes writes", world do
+      move = start!(world)
+      at = until!(world, move.id, unquote(stage))
+      # All that is in memory: the copy.
+      if at.copy, do: kill_copy(at.copy["id"])
+      assert %{state: "done"} = until!(world, move.id, nil)
+      assert view()["host_id"] == world.to.id
+    end
+  end
+
+  defp kill_copy(id) do
+    with [{pid, _value}] <- Registry.lookup(Carriers.Registry, id) do
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _reason}
+    end
+  end
+
+  test "once the site is on the new host there is no way back by itself", world do
+    move = start!(world)
+    until!(world, move.id, "allow_writes")
+    assert refused(EnvironmentMove.undo(move.id, "Tony")) =~ "The site is on its new host already"
+    DeployWorld.change(world, &%{&1 | down: true})
+    assert %{state: "done"} = until!(world, move.id, nil)
+    assert refused(EnvironmentMove.undo(move.id, nil)) == "The move has ended."
+    assert EnvironmentMove.undo("mov_none", nil) == {:error, {:not_found, "mov_none"}}
+  end
+
+  test "a person who stops the move as it is settled is heard or refused, never half", world do
+    move = start!(world)
+    until!(world, move.id, "check_public")
+    for _answer <- 1..4, do: for(deploy <- Deploys.unfinished(), do: DeployWorld.advance(deploy))
+    # Its version is ready: the next thing the runner does is settle it.
+    assert %{stage: "ready"} = DeployWorld.deploy(move.deploy_id)
+    :ok = EnvironmentMove.undo(move.id, nil)
+    until!(world, move.id, nil)
+    assert %{state: "failed", cause: "A person stopped the move."} = move(move.id)
+    assert view()["host_id"] == world.host.id
+  end
+
+  test "a copy that fails or differs ends the move, with why", world do
+    move = start!(world)
+    until!(world, move.id, "copy")
+    advance()
+    %{copy: %{"id" => id}} = move(move.id)
+    :ok = DataCopy.finish(id, world.to.id, {:error, "postgres: the database here already holds 2 tables"})
+    assert %{state: "failed", cause: "The data could not be copied: postgres: the database here already holds 2 tables"} = until!(world, move.id, nil)
+
+    move = start!(world)
+    until!(world, move.id, "copy")
+    advance()
+    %{copy: %{"id" => id}} = move(move.id)
+    :ok = DataCopy.finish(id, world.host.id, {:ok, copied()})
+    less = copied(%{@counts | "postgres" => %{"public.notes" => 2}}) |> put_in(["redis", "sha256"], "another")
+    :ok = DataCopy.finish(id, world.to.id, {:ok, less})
+
+    assert %{state: "failed", cause: "The copy is not the same as the data: postgres public.notes has 2 of 3, redis came with another SHA-256."} =
+             until!(world, move.id, nil)
+  end
+
+  test "a copy goes on for as long as it takes, and a switch waits for the new host's connection to Cloudflare", world do
+    move = start!(world)
+    until!(world, move.id, "copy")
+    advance()
+    %{copy: copy} = move(move.id)
+    advance(later(600))
+    assert %{stage: "copy", copy: ^copy} = move(move.id)
+
+    until!(world, move.id, "check")
+    pass!(world, world.to)
+    for deploy <- Deploys.unfinished(), do: Deploys.advance(deploy.id, DateTime.utc_now())
+    for _try <- 1..2, do: EnvironmentMove.advance(move.id, DateTime.utc_now())
+    assert %{stage: "switch"} = move(move.id)
+    assert DeployWorld.records(world) == %{@hostname => tunnel(world.host)}
+    until!(world, move.id, nil)
+  end
+
+  test "a site with no address moves all the same", world do
+    DeployWorld.save!(world, %{domain: nil})
+    deploy = DeployWorld.start!(world)
+    :wait = DeployWorld.advance(deploy)
+    pass!(world, world.host)
+    :ended = DeployWorld.advance(deploy)
+    pass!(world, world.host)
+    move = start!(world)
+    assert %{state: "done"} = until!(world, move.id, nil)
+    assert view()["host_id"] == world.to.id
+  end
+
+  test "what changed while the move was being read refuses it", world do
+    {:ok, %{digest: digest}} = EnvironmentMove.plan(world.environment_id, world.to.id)
+    change = fn entity, id, fields -> {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(entity, id, fields, DateTime.utc_now()), do: {:ok, row, []}) end) end
+    start = fn -> EnvironmentMove.start(world.environment_id, world.to.id, %{confirmed: digest, by: nil}) end
+    meanwhile = fn change -> DeployWorld.change(world, &Map.put(&1, :before, {"/zones", change})) end
+
+    meanwhile.(fn -> change.(Deploy, world.live.id, %{state: "replaced"}) end)
+    assert refused(start.()) == "shop production is not live: deploy it first."
+
+    change.(Deploy, world.live.id, %{state: "live"})
+    again = world.live |> Map.drop([:id]) |> Map.put(:created_at, DateTime.to_iso8601(later(1)))
+
+    meanwhile.(fn ->
+      {:ok, _deploy, []} =
+        Store.write(fn ->
+          deploy = Entity.new(Deploy, again, later(1))
+          with :ok <- Store.insert(Deploy, deploy), do: {:ok, deploy, []}
+        end)
+    end)
+
+    assert refused(start.()) == "What is there changed since it was read: read it again."
+    assert EnvironmentMove.unfinished() == []
+  end
+
+  test "a move whose old host is gone still shows", world do
+    move = start!(world)
+    until!(world, move.id, nil)
+    {:atomic, :ok} = :mnesia.transaction(fn -> :mnesia.delete({Host.table(), world.host.id}) end)
+    assert view()["move"]["from"] == "a host that is gone"
+  end
+
+  test "a copy that Symphony's restarts keep ending is given up", world do
+    move = start!(world)
+    until!(world, move.id, "copy")
+
+    for _restart <- 1..5 do
+      advance()
+      kill_copy(move(move.id).copy["id"])
+    end
+
+    advance()
+    assert %{state: "failed", cause: "The data could not be copied: Symphony restarted 5 times while it was."} = move(move.id)
+  end
+
+  test "a host that can't do its part for five minutes ends the move with its words", world do
+    move = start!(world)
+    advance()
+    pass!(world, world.to, %{site_data: %{"state" => "failed", "error" => "postgres does not run"}})
+    advance()
+    assert %{stage: "start_beside"} = move(move.id)
+    advance(later(301))
+    assert %{state: "failed", cause: "sites-1 could not start the data: postgres does not run"} = move(move.id)
+    # Its saving was never off.
+    advance()
+    assert %{stage: nil, saving_on_at: nil} = move(move.id)
+
+    move = start!(world)
+    until!(world, move.id, "stop_writes")
+    pass!(world, world.host, %{site_data: %{"state" => "failed", "error" => "worker still runs"}})
+    advance(later(301))
+    assert %{state: "failed", stage: "undo", cause: "pc could not turn saving off: worker still runs"} = move(move.id)
+    # The old site is said to save again only once its host says so.
+    advance()
+    assert %{"saving" => false} = view()["move"]
+    assert refused(EnvironmentMove.plan(world.environment_id, world.to.id)) == "shop production is moving to sites-1: wait for it to end."
+    assert %{stage: nil} = until!(world, move.id, nil)
+  end
+
+  test "a version that does not start on the new host ends the move with its words", world do
+    move = start!(world)
+    until!(world, move.id, "check")
+    pass!(world, world.to, %{deploy: "failed"})
+    advance()
+    assert %{state: "failed", cause: "sites-1 gave no reason."} = move(move.id)
+    until!(world, move.id, nil)
+    assert Agent.get(world.data, & &1)[world.host.id] == :writable
+  end
+
+  test "a site that does not answer on the new host goes back to the old one", world do
+    move = start!(world)
+    until!(world, move.id, "check_public")
+    DeployWorld.change(world, &%{&1 | health: 500})
+    for host <- [world.host, world.to], do: pass!(world, host)
+    advance(later(700))
+    DeployWorld.change(world, &%{&1 | health: 200})
+    assert %{state: "failed", cause: cause} = until!(world, move.id, nil)
+    assert cause =~ "does not answer the new version"
+    for _round <- 1..2, do: round!(world, move.id)
+    assert DeployWorld.records(world) == %{@hostname => tunnel(world.host)}
+  end
+
+  test "the old host's check of its addresses leaves the one that is moving alone", world do
+    move = start!(world)
+    until!(world, move.id, "check_public")
+    :ok = AddressKeeper.keep(world.host.id, DateTime.utc_now())
+    assert DeployWorld.records(world) == %{@hostname => tunnel(world.to)}
+    until!(world, move.id, nil)
+    :ok = AddressKeeper.keep(world.host.id, DateTime.utc_now())
+    assert DeployWorld.records(world) == %{@hostname => tunnel(world.to)}
+  end
+
+  # What is refused
+
+  test "what can't be moved is refused with why, and nothing else is done to a site that moves", world do
+    assert EnvironmentMove.plan("env_none", world.to.id) == {:error, {:not_found, "env_none"}}
+    assert refused(EnvironmentMove.plan(world.environment_id, "hst_none")) =~ "The host to move to is gone"
+    assert refused(EnvironmentMove.start(world.environment_id, world.to.id, %{confirmed: "another", by: nil})) == "What is there changed since it was read: read it again."
+
+    old = DeployWorld.host!("old-agent")
+    assert {:ok, %{blocked: ["The agent on old-agent is too old to move a site" <> _], digest: "", steps: []}} = EnvironmentMove.plan(world.environment_id, old.id)
+    assert refused(EnvironmentMove.start(world.environment_id, old.id, %{confirmed: "", by: nil})) =~ "The agent on old-agent is too old"
+
+    other = DeployWorld.another_site!(world, "other")
+    assert refused(EnvironmentMove.plan(other.environment_id, world.to.id)) == "shop other is not live: deploy it first."
+
+    silent = DateTime.utc_now() |> DateTime.add(-3600) |> DateTime.to_iso8601()
+    {:ok, _host, []} = Store.write(fn -> with({:ok, host} <- Store.update(Host, old.id, %{last_reported_at: silent}, DateTime.utc_now()), do: {:ok, host, []}) end)
+    assert {:ok, %{blocked: ["old-agent is offline" <> _]}} = EnvironmentMove.plan(world.environment_id, old.id)
+
+    # A deploy of another site runs on the old host.
+    running = DeployWorld.start!(other)
+    assert refused(EnvironmentMove.plan(world.environment_id, world.to.id)) =~ "shop other is being deployed on this host"
+    DeployWorld.finish!(other, running)
+    pass!(world, world.host)
+
+    _move = start!(world)
+    assert {:error, {:deploy_running, "shop production is moving to sites-1: wait for it to end."}} = Deploys.plan(world.environment_id)
+    assert {:error, {:environment_deployed, "shop production is moving to sites-1: wait for it to end."}} = Infrastructure.save_environment("shop", "production", DeployWorld.settings(world))
+  end
+
+  test "a machine, a site by hand and a host of another saved are refused in words", world do
+    {:ok, _host, []} = Store.write(fn -> with({:ok, host} <- Store.update(Host, world.to.id, %{kind: "machine"}, DateTime.utc_now()), do: {:ok, host, []}) end)
+    assert refused(EnvironmentMove.plan(world.environment_id, world.to.id)) == "sites-1 is a machine: choose a VM on it."
+
+    other = DeployWorld.host!("other")
+
+    assert {:error, {:environment_deployed, "shop production runs on pc: move it to change its host."}} =
+             Infrastructure.save_environment("shop", "production", %{DeployWorld.settings(world) | host_id: other.id})
+
+    {:ok, _deploy, []} =
+      Store.write(fn -> with({:ok, deploy} <- Store.update(Deploy, world.live.id, %{commit: nil}, DateTime.utc_now()), do: {:ok, deploy, []}) end)
+
+    assert refused(EnvironmentMove.plan(world.environment_id, other.id)) == "The site was started by hand: deploy it once, then move it."
+  end
+
+  test "the old copy of the data goes only when a person confirms the site's name, and the site can then move back", world do
+    move = start!(world)
+    assert refused(EnvironmentMove.remove_old_copy(move.id, "shop production")) == "There is no old copy of its data to remove."
+    until!(world, move.id, nil)
+    for host <- [world.host, world.to], do: pass!(world, host)
+    assert refused(EnvironmentMove.plan(world.environment_id, world.host.id)) =~ "pc still holds the site's data from before it moved on 20"
+
+    assert refused(EnvironmentMove.remove_old_copy(move.id, "shop")) == "To remove the old copy of shop production's data, confirm it by that name."
+    assert EnvironmentMove.remove_old_copy("mov_none", "shop production") == {:error, {:not_found, "mov_none"}}
+    :ok = EnvironmentMove.remove_old_copy(move.id, "shop production")
+    assert [%{"state" => "removed", "project" => "shop-production"}] = manifest(world.host).site_data
+    assert Map.get(manifest(world.to), :site_data) == nil
+    assert refused(EnvironmentMove.plan(world.environment_id, world.host.id)) =~ "remove that copy first"
+
+    pass!(world, world.host)
+    assert view()["move"]["old_copy"] == "removed"
+    assert Map.get(manifest(world.host), :site_data) == nil
+    assert {:ok, %{blocked: []}} = EnvironmentMove.plan(world.environment_id, world.host.id)
+  end
+
+  test "a manifest of a host with no move is the one it was", world do
+    assert %{id: id} = first = manifest(world.host)
+    refute Map.get(first, :site_data)
+    assert manifest(world.host).id == id
+  end
+end

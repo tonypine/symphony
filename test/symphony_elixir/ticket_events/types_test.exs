@@ -24,6 +24,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     infrastructure.address_activated infrastructure.address_consumers_moved infrastructure.address_retired infrastructure.address_step
     infrastructure.host_manifest_rendered infrastructure.host_reported
     infrastructure.deploy_started infrastructure.deploy_step infrastructure.deploy_finished infrastructure.deploy_trouble infrastructure.deploy_trouble_over
+    infrastructure.move_started infrastructure.move_step infrastructure.move_finished
     infrastructure.environment_adopted
     infrastructure.host_vm_added infrastructure.host_vm_recovery infrastructure.host_vm_step_failed infrastructure.host_vm_kept infrastructure.host_vm_erase_allowed infrastructure.host_vm_attached infrastructure.host_recovered infrastructure.agent_update
     infrastructure.pairing_code_minted infrastructure.machine_paired infrastructure.machine_credential_reissued

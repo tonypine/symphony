@@ -474,6 +474,10 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.deploy_finished", payload, _event), do: {"Deploy failed", [environment_at_commit(payload), text(payload, :cause)]}
   defp summary("infrastructure.deploy_trouble", payload, _event), do: {"Deploy needs a look", ["#{text(payload, :repository_id)} #{text(payload, :name)}", text(payload, :cause)]}
   defp summary("infrastructure.deploy_trouble_over", payload, _event), do: {"Deploy put right", ["#{text(payload, :repository_id)} #{text(payload, :name)}"]}
+  defp summary("infrastructure.move_started", payload, _event), do: {"Moving to #{text(payload, :to)}", [site(payload)]}
+  defp summary("infrastructure.move_finished", %{state: "done"} = payload, _event), do: {"Moved to #{text(payload, :to)}", [site(payload)]}
+  defp summary("infrastructure.move_finished", payload, _event), do: {"Move to #{text(payload, :to)} failed", [site(payload), text(payload, :cause)]}
+  defp summary("infrastructure.move_step", payload, _event), do: {move_title(payload), [site(payload)]}
   defp summary("infrastructure.environment_adopted", payload, _event), do: {"Site taken over", ["#{text(payload, :repository_id)} #{text(payload, :name)}", text(payload, :project)]}
   defp summary("infrastructure.host_manifest_rendered", payload, _event), do: {"Host manifest rendered", [plural(length(list(field(payload, :environment_revision_ids))), "environment")]}
   defp summary("infrastructure.host_reported", payload, _event), do: {"Host reported", [text(payload, :status)]}
@@ -1021,6 +1025,24 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp map_or_empty(map) when is_map(map), do: map
   defp map_or_empty(_value), do: %{}
+
+  defp site(payload), do: "#{text(payload, :repository_id)} #{text(payload, :name)}"
+
+  # What happens of a site that moves, by the stage it came to; one that ended says what became of the old host.
+  defp move_title(%{state: "running"} = payload) do
+    case text(payload, :stage) do
+      "stop_writes" -> "Saving turned off"
+      "copy" -> "Copying the data to #{text(payload, :to)}"
+      "check" -> "Checking the copy on #{text(payload, :to)}"
+      "switch" -> "Sending visitors to #{text(payload, :to)}"
+      "check_public" -> "Checking that the site answers"
+      _allow_writes -> "The site is on #{text(payload, :to)}"
+    end
+  end
+
+  defp move_title(%{old_copy: "removed"}), do: "Old copy of the data removed"
+  defp move_title(%{state: "done"}), do: "Removing the old copy of the data"
+  defp move_title(_failed), do: "Saving again on the old host"
 
   defp environment_at_commit(payload), do: "#{text(payload, :repository_id)} #{text(payload, :name)} at #{String.slice(text(payload, :commit) || "", 0, 7)}"
 

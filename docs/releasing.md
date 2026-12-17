@@ -156,6 +156,9 @@ A release from before deploys (its manifest has no `deploys`) runs beside a site
 the host's agent takes nothing down for it and refuses the older agent it serves. See
 [Rollback](../macos/README.md#rollback). An older agent installed on the host by hand would take the site down.
 
+Go back to a release from before sites moved between hosts only with no move running: it would leave the old site
+without its writes.
+
 ## When a workflow fails on main
 
 Symphony reads every workflow's runs on `main` from GitHub's `workflow_run` delivery

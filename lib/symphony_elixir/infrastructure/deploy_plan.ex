@@ -42,17 +42,23 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
 
   @doc """
   The plan of the deploy `id` of `subject` at `commit` (nil: the newest of the repository's base branch), or
-  `{:error, {:cannot_deploy, problems}}`.
+  `{:error, {:cannot_deploy, problems}}`. One that is `moving?` starts the version that is live on another host, beside
+  a copy of its data, which is migrated already.
   """
-  @spec build(subject(), %{id: String.t(), commit: String.t() | nil}) ::
+  @spec build(subject(), %{
+          required(:id) => String.t(),
+          required(:commit) => String.t() | nil,
+          optional(:moving?) => boolean()
+        }) ::
           {:ok, t()} | {:error, {:cannot_deploy, [problem()]}}
   def build(%{revision: nil}, _asked), do: refuse("Save the environment first.", "environment")
 
-  def build(subject, %{id: id, commit: commit}) do
+  def build(subject, %{id: id, commit: commit} = asked) do
     with {:ok, platform} <- host_platform(subject.host),
          {:ok, clone, newest} <- fetched(subject.environment.repository_id),
          {:ok, sha, title} <- commit(clone, subject.environment.repository_id, commit),
          {:ok, deploy} <- deploy_block(clone, sha, subject.environment.repository_id),
+         deploy = if(asked[:moving?], do: %{deploy | migrate: nil}, else: deploy),
          {:ok, services, data} <- services(deploy, subject.revision),
          :ok <- taken_over(subject.environment, data) do
       {images, image_problems} = images(deploy, services, sha, platform)
@@ -170,6 +176,17 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     end
   end
 
+  @doc "The services of `services` that no visitor waits for: neither the one the address reaches nor any it needs."
+  @spec background_services(RepoManifest.Deploy.t(), [String.t()]) :: [String.t()]
+  def background_services(deploy, services), do: services -- reached(deploy, List.wrap(deploy.public), [])
+
+  defp reached(_deploy, [], reached), do: reached
+
+  defp reached(deploy, [name | rest], reached) do
+    needs = if service = deploy.services[name], do: service.needs, else: []
+    reached(deploy, rest ++ (needs -- [name | reached]), Enum.uniq([name | reached]))
+  end
+
   # The images
 
   defp images(deploy, services, sha, platform) do
@@ -274,6 +291,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
       "data_project" => data,
       "memory_mb" => rendered.project.memory_mb + if(data, do: data.memory_mb, else: adopted["memory_mb"] || 0),
       "public" => public(found, revision),
+      "background" => background_services(found.deploy, found.services),
       "address" => found.address
     }
 

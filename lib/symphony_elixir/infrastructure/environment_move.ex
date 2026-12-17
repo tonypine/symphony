@@ -1,0 +1,666 @@
+defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
+  @moduledoc """
+  A site going from one host to another with its data, which a person asks for (`plan/2` says what would happen and
+  changes nothing, `start/3` does what was read).
+
+  The version that is live is started on the new host beside the one that serves, the site stops saving, its data is
+  copied and compared, and only then do visitors go to the new host. Pages load all along; saving is off from
+  `stop_writes` to `allow_writes`. `SymphonyElixir.Infrastructure.DeployRunner` moves it on (`advance/2`), a stage at a time, each kept
+  before anything of it is done, so that Symphony restarting goes on from the row:
+
+  - `start_beside`: the new host downloads the version and starts empty data services, which take no write
+    (`SymphonyElixir.Infrastructure.Deploys` carries the version there, held by its agent);
+  - `stop_writes`: the old host stops the services no visitor waits for, then has the data take no write;
+  - `copy`: the data goes from one host to the other (`SymphonyElixir.Infrastructure.DataCopy`);
+  - `check`: both read the same bytes, rows and keys, and the version starts on the new host;
+  - `switch` and `check_public`: the address goes to it, and answers from outside;
+  - `allow_writes`: the site is on the new host from here on, and saves there once its agent says so.
+
+  **One side writes.** What each host's data may do is made from the row (`site_data/2`), and the write that begins
+  `allow_writes` makes the new version live, the new data writable and the old data stopped, all at once. Until then the
+  new data takes no write and any failure gives the old site its writes back, its address first when it was switched.
+  After it there is no way back by itself: the old data would be older than the new.
+
+  The old data's containers are stopped and stay with their volumes until a person has them removed
+  (`remove_old_copy/2`).
+  """
+
+  alias SymphonyElixir.Infrastructure.{
+    Compose,
+    DataCopy,
+    Deploy,
+    DeployPlan,
+    DeployRunner,
+    Deploys,
+    Entity,
+    Environment,
+    EnvironmentRevision,
+    Host,
+    HostReading,
+    Move,
+    Store
+  }
+
+  alias SymphonyElixir.TicketEvents
+
+  # From here on the site is on the new host.
+  @moved ["allow_writes"]
+  # The old site does not save, and nothing runs that no visitor waits for.
+  @saving_off ~w(stop_writes copy check switch check_public)
+  # How long the old host may take to have its data take no write, and the new one to have its empty data ready.
+  @writes_seconds 5 * 60
+  # A copy that Symphony's restart ended is started again this many times.
+  @most_copies 5
+  # Saving is off for the passes of both agents, the version's start and the address's answers, and while the data goes.
+  @fixed_seconds 90
+  @copied_bytes_a_second 8 * 1024 * 1024
+
+  @typedoc "A move's record."
+  @type move :: Entity.record()
+
+  @typedoc """
+  What was read: `steps` are what will happen, in a person's words, `saving_off_seconds` about how long the site can't
+  save, `data` each data service with its `bytes`, `blocked` why it can't be done (empty when it can), and `digest` what
+  `start/3` takes.
+  """
+  @type reading :: %{
+          from: String.t(),
+          to: String.t(),
+          steps: [String.t()],
+          saving_off_seconds: non_neg_integer(),
+          data: [%{service: String.t(), bytes: non_neg_integer() | nil}],
+          blocked: [String.t()],
+          digest: String.t()
+        }
+
+  @type refusal :: {:error, {:not_found, String.t()} | {:cannot_move, [String.t()]} | term()}
+
+  # Asking for a move
+
+  @doc "What moving the environment to the host `host_id` would do. It changes nothing."
+  @spec plan(String.t(), String.t()) :: {:ok, reading()} | refusal()
+  def plan(environment_id, host_id) when is_binary(environment_id) and is_binary(host_id) do
+    with {:ok, subject} <- subject(environment_id, host_id) do
+      case deploy_plan(subject, Entity.new_id(Deploy.prefix(), now())) do
+        {:ok, plan} -> {:ok, reading(subject, plan, [])}
+        {:error, {:cannot_deploy, problems}} -> {:ok, reading(subject, nil, Enum.map(problems, & &1.message))}
+      end
+    end
+  end
+
+  @doc """
+  Moves the environment to the host `host_id` as `plan/2` read it, when `confirmed` is its digest and nothing changed
+  since. The same asked again answers the move that runs. `by` is who asked.
+  """
+  @spec start(String.t(), String.t(), %{confirmed: String.t(), by: String.t() | nil}) :: {:ok, move()} | refusal()
+  def start(environment_id, host_id, %{confirmed: confirmed, by: by}) when is_binary(environment_id) and is_binary(host_id) do
+    id = Entity.new_id(Deploy.prefix(), now())
+
+    with nil <- same_going(environment_id, host_id),
+         {:ok, subject} <- subject(environment_id, host_id),
+         {:ok, plan} <- deploy_plan(subject, id),
+         {:digest, ^confirmed} <- {:digest, digest(subject, plan)},
+         :ok <- Deploys.passwords(subject.environment, plan),
+         {:ok, move, _events} <- Store.write(fn -> insert(subject, plan, %{deploy_id: id, by: by}, now()) end) do
+      :ok = DeployRunner.wake()
+      {:ok, move}
+    else
+      %{id: _move_id} = going -> {:ok, going}
+      {:digest, _another} -> refuse("What is there changed since it was read: read it again.")
+      {:error, {:cannot_deploy, problems}} -> refuse(Enum.map(problems, & &1.message))
+      refused -> refused
+    end
+  end
+
+  @doc "Ends the move `id`, which `by` no longer wants: the site stays where it is, and saves there again. Refused once the site is on the new host."
+  @spec undo(String.t(), String.t() | nil) :: :ok | refusal()
+  def undo(id, by) when is_binary(id) do
+    result =
+      Store.write(fn ->
+        case Store.get(Move, id) do
+          nil ->
+            {:error, {:not_found, id}}
+
+          %{state: "running", stage: stage} when stage in @moved ->
+            refuse("The site is on its new host already, and may have saved there. Move it back instead.")
+
+          %{state: "running"} ->
+            {:ok, move} = Store.update(Move, id, %{stopped_by: by || "A person"}, now())
+            {:ok, move, []}
+
+          _ended ->
+            refuse("The move has ended.")
+        end
+      end)
+
+    with {:ok, _move, _events} <- result, do: DeployRunner.wake()
+  end
+
+  @doc """
+  Has the old host remove the data the move `id` left there, its volumes too. `confirmed` is the name of the site
+  (`<repository> <environment>`), which a person types or presses: it can't be undone.
+  """
+  @spec remove_old_copy(String.t(), String.t()) :: :ok | refusal()
+  def remove_old_copy(id, confirmed) when is_binary(id) and is_binary(confirmed) do
+    now = now()
+
+    result =
+      Store.write(fn ->
+        with %{} = move <- Store.get(Move, id) || {:error, {:not_found, id}},
+             %{old_copy: "kept", state: "done"} <- move,
+             ^confirmed <- site_name(move) do
+          {:ok, move} = Store.update(Move, id, %{old_copy: "removing"}, now)
+          {:ok, move, [event("infrastructure.move_step", move, now)]}
+        else
+          {:error, reason} -> {:error, reason}
+          %{} -> refuse("There is no old copy of its data to remove.")
+          name -> refuse("To remove the old copy of #{name}'s data, confirm it by that name.")
+        end
+      end)
+
+    with {:ok, move, _events} <- result, do: Deploys.tell(move.from_host_id)
+  end
+
+  defp same_going(environment_id, host_id) do
+    Store.read(fn -> Enum.find(Store.where(Move, :environment_id, environment_id), &(&1.state == "running" and &1.to_host_id == host_id)) end)
+  end
+
+  defp subject(environment_id, host_id), do: Store.read(fn -> stored_subject(environment_id, host_id) end)
+
+  defp stored_subject(environment_id, host_id) do
+    with %{} = environment <- Store.get(Environment, environment_id) || {:error, {:not_found, environment_id}},
+         nil <- going(environment_id),
+         %{} = live <- Deploys.live(environment_id) || refuse("#{name(environment)} is not live: deploy it first."),
+         %{commit: commit} when is_binary(commit) <- live,
+         %{kind: kind} = to <- Store.get(Host, host_id) || refuse("The host to move to is gone: choose another."),
+         true <- kind != "machine" || refuse("#{to.name} is a machine: choose a VM on it."),
+         false <- live.host_id == host_id,
+         from = Store.get(Host, live.host_id),
+         nil <- Enum.find(Store.where(Deploy, :host_id, from.id) ++ Store.where(Deploy, :host_id, to.id), &(&1.state == "running")),
+         nil <- Enum.find(Store.where(Move, :environment_id, environment_id), &(&1.from_host_id == host_id and &1.old_copy in ["kept", "removing"])) do
+      revision = Store.get(EnvironmentRevision, live.revision_id)
+      {:ok, %{environment: environment, revision: revision, live: live, from: from, to: to}}
+    else
+      {:error, reason} -> {:error, reason}
+      true -> refuse("The site is on that host already.")
+      %{state: "done", to_host_id: _host_id} = earlier -> refuse("#{host_name(host_id)} still holds the site's data from before it moved on #{date(earlier.finished_at)}: remove that copy first.")
+      %{to_host_id: _host_id} = going -> refuse(busy_message(going))
+      %{commit: nil} -> refuse("The site was started by hand: deploy it once, then move it.")
+      %{state: "running"} = deploy -> refuse(Deploys.busy_message(deploy))
+    end
+  end
+
+  # The version that is live, as it was set when it was deployed, on the other host and beside data of Symphony's own.
+  defp deploy_plan(%{environment: environment, revision: revision, to: to, from: from, live: live}, id) do
+    with :ok <- carries(from),
+         :ok <- carries(to) do
+      DeployPlan.build(%{environment: Map.put(environment, :adopted_data, nil), revision: revision, host: to, live: live}, %{id: id, commit: live.commit, moving?: true})
+    end
+  end
+
+  defp carries(host) do
+    cond do
+      DeployPlan.silent?(host) -> cannot("#{host.name} is offline: turn it on, or check its connection.")
+      get_in(host, [:last_report, "moves_sites"]) != true -> cannot("The agent on #{host.name} is too old to move a site: it updates itself within minutes, so check again then.")
+      true -> :ok
+    end
+  end
+
+  defp cannot(sentence), do: {:error, {:cannot_deploy, [DeployPlan.problem(sentence)]}}
+
+  defp reading(%{from: from, to: to} = subject, plan, blocked) do
+    data = if blocked == [], do: data_sizes(subject, plan), else: []
+    off = if plan && plan["data_services"] != [], do: @fixed_seconds + div(Enum.sum(Enum.map(data, &(&1.bytes || 0))), @copied_bytes_a_second), else: 0
+
+    %{
+      from: from.name,
+      to: to.name,
+      steps: if(plan, do: for({_name, title} <- titles(from.name, to.name, plan["data_services"]), do: title), else: []),
+      saving_off_seconds: off,
+      data: data,
+      blocked: blocked,
+      digest: if(plan, do: digest(subject, plan), else: "")
+    }
+  end
+
+  # How much there is to copy, nil for what the host does not say.
+  defp data_sizes(_subject, %{"data_services" => []}), do: []
+
+  defp data_sizes(%{from: from, environment: environment}, %{"data_services" => services}) do
+    sizes =
+      case HostReading.data_sizes(from.id, data_project(environment)) do
+        {:ok, sizes} -> sizes
+        {:error, _unread} -> %{}
+      end
+
+    for service <- services, do: %{service: service, bytes: sizes[service]}
+  end
+
+  # What a person confirms: anything else there by then is another move.
+  defp digest(%{environment: environment, live: live, from: from, to: to}, plan) do
+    confirmed = {environment.id, live.id, from.id, to.id, plan["images"], plan["services"], plan["data_services"], plan["address"]}
+    :sha256 |> :crypto.hash(:erlang.term_to_binary(confirmed, [:deterministic])) |> Base.encode16(case: :lower)
+  end
+
+  defp insert(%{environment: environment, live: live, from: from, to: to}, plan, %{deploy_id: deploy_id, by: by}, now) do
+    live_id = live.id
+
+    case stored_subject(environment.id, to.id) do
+      {:ok, %{live: %{id: ^live_id}}} ->
+        move =
+          Entity.new(
+            Move,
+            %{
+              environment_id: environment.id,
+              from_host_id: from.id,
+              to_host_id: to.id,
+              live_id: live.id,
+              deploy_id: deploy_id,
+              started_by: by,
+              state: "running",
+              stage: "start_beside",
+              stage_at: DateTime.to_iso8601(now),
+              steps: [begun("start_beside", now)],
+              data: %{"from" => data_project(environment), "to" => Compose.project_name(environment.repository_id, environment.name), "services" => plan["data_services"]},
+              background: plan["background"],
+              released: false
+            },
+            now
+          )
+
+        :ok = Store.insert(Move, move)
+        {_deploy, events} = Deploys.insert_running(environment, live, plan, %{id: deploy_id, started_by: by, move_id: move.id}, now)
+        :ok = Deploys.show(environment.id, now)
+        {:ok, move, [event("infrastructure.move_started", move, now) | events]}
+
+      {:ok, _another} ->
+        refuse("What is there changed since it was read: read it again.")
+
+      refused ->
+        refused
+    end
+  end
+
+  defp data_project(environment), do: get_in(environment, [:adopted_data, "project"]) || Compose.project_name(environment.repository_id, environment.name)
+
+  defp refuse(sentences) when is_list(sentences), do: {:error, {:cannot_move, sentences}}
+  defp refuse(sentence), do: refuse([sentence])
+
+  # Reading
+
+  @doc "The move of the environment that runs, or that failed and whose site does not save yet; nil for none. Runs inside a transaction."
+  @spec going(String.t()) :: move() | nil
+  def going(environment_id), do: Enum.find(Store.where(Move, :environment_id, environment_id), &unfinished?/1)
+
+  @doc "The last move of the environment, nil for none. Runs inside a transaction."
+  @spec last(String.t()) :: move() | nil
+  def last(environment_id), do: Move |> Store.where(:environment_id, environment_id) |> List.last()
+
+  @doc "The moves with something left to do, oldest first."
+  @spec unfinished() :: [move()]
+  def unfinished, do: Store.read(fn -> Enum.filter(Store.all(Move), &unfinished?/1) end)
+
+  defp unfinished?(move), do: move.state == "running" or move.stage == "undo"
+
+  @doc "The moves that say something of the host `host_id`. Runs inside a transaction."
+  @spec on_host(String.t()) :: [move()]
+  def on_host(host_id), do: Enum.filter(Store.all(Move), &((unfinished?(&1) or &1.old_copy in ["kept", "removing"]) and host_id in [&1.from_host_id, &1.to_host_id]))
+
+  @doc "Why nothing else is done to the site of `move`. Runs inside a transaction."
+  @spec busy_message(move()) :: String.t()
+  def busy_message(move), do: "#{site_name(move)} is moving to #{host_name(move.to_host_id)}: wait for it to end."
+
+  # What the hosts are told
+
+  @doc "How the data of each move in `moves` is to be on the host `host_id`: its manifest's `site_data`."
+  @spec site_data([move()], String.t()) :: [map()]
+  def site_data(moves, host_id) do
+    for %{data: %{"services" => [_one | _more] = services} = data} = move <- moves,
+        {side, state} = wanted(move, host_id),
+        state != nil,
+        do: %{"id" => move.id, "project" => data[side], "services" => services, "state" => state}
+  end
+
+  defp wanted(%{from_host_id: host_id} = move, host_id), do: {"from", old_state(move)}
+  defp wanted(move, _host_id), do: {"to", new_state(move)}
+
+  defp old_state(%{state: "running", stage: stage}) when stage in @saving_off, do: "read_only"
+  defp old_state(%{state: "running", stage: stage}) when stage in @moved, do: "stopped"
+  defp old_state(%{stage: "undo"}), do: "writable"
+  defp old_state(%{state: "done", old_copy: "kept"}), do: "stopped"
+  defp old_state(%{state: "done", old_copy: "removing"}), do: "removed"
+  defp old_state(_starting), do: nil
+
+  defp new_state(%{state: "running", stage: stage}) when stage in @moved, do: "writable"
+  defp new_state(%{state: "running"}), do: "read_only"
+  defp new_state(_ended), do: nil
+
+  @doc "What `deploy` must not do yet by any of `moves`, for its manifest: `hold`, `idle`."
+  @spec deploy_limits([move()], map()) :: map()
+  def deploy_limits(moves, %{id: id}) do
+    case Enum.find(moves, &(&1.state == "running" and id in [&1.deploy_id, &1.live_id])) do
+      nil -> %{}
+      %{deploy_id: ^id} = move -> Map.merge(if(move.released, do: %{}, else: %{"hold" => true}), if(move.stage in @moved, do: %{}, else: idle(move, id)))
+      move -> if(move.stage in @saving_off, do: idle(move, id), else: %{})
+    end
+  end
+
+  defp idle(%{background: []}, _id), do: %{}
+  defp idle(%{background: services}, id), do: %{"idle" => Enum.map(services, &Compose.app_service(&1, id))}
+
+  @doc "What a host's report says of the data of its moves; what does not read is left out."
+  @spec read_report(term()) :: [map()]
+  def read_report(reports), do: for(%{"id" => id, "state" => state} = report <- List.wrap(reports), is_binary(id), is_binary(state), do: Map.take(report, ~w(id state error)))
+
+  @doc "Wakes the runner when the host `host_id`, which just reported, has a move that waits for it."
+  @spec after_report(String.t()) :: :ok
+  def after_report(host_id) do
+    moves = Store.read(fn -> on_host(host_id) end)
+    removing = Enum.filter(moves, &(&1.old_copy == "removing" and &1.from_host_id == host_id))
+    for move <- removing, said(move, host_id)["state"] == "removed", do: :ok = removed(move, now())
+    if Enum.any?(moves, &unfinished?/1), do: DeployRunner.wake(), else: :ok
+  end
+
+  defp removed(move, now) do
+    {:ok, _move, _events} =
+      Store.write(fn ->
+        {:ok, move} = Store.update(Move, move.id, %{old_copy: "removed"}, now)
+        {:ok, move, [event("infrastructure.move_step", move, now)]}
+      end)
+
+    Deploys.tell(move.from_host_id)
+  end
+
+  # What the host last said of its data in the move, an empty map for nothing.
+  defp said(move, host_id) do
+    host = Store.read(fn -> Store.get(Host, host_id) end)
+    Enum.find((Map.get(host, :last_report) || %{})["site_data"] || [], %{}, &(&1["id"] == move.id))
+  end
+
+  # Moving on
+
+  @doc "Does the next thing of the move `id`: `:again` when there is more to do at once, `:wait` when it waits, `:ended` when nothing is left."
+  @spec advance(String.t(), DateTime.t()) :: :again | :wait | :ended
+  def advance(id, %DateTime{} = now) when is_binary(id) do
+    {move, deploy} =
+      Store.read(fn ->
+        move = Store.get(Move, id)
+        {move, Store.get(Deploy, move.deploy_id)}
+      end)
+
+    cond do
+      move.stage == "undo" -> undone(move, now)
+      move.state != "running" -> :ended
+      # One whose version is ready is stopped by the write that would settle it: it is never half.
+      move.stopped_by != nil and move.stage not in @moved and deploy.stage != "ready" -> stopped(move, now)
+      deploy.state == "failed" -> failed(move, deploy.cause || "The version on the new host failed.", now)
+      true -> stage(move.stage, move, deploy, now)
+    end
+  end
+
+  defp stage("start_beside", move, deploy, now) do
+    downloaded? = Enum.any?(deploy.steps, &(&1["name"] == "data" and &1["state"] == "done"))
+
+    case {downloaded?, move.data["services"], said(move, move.to_host_id)} do
+      {true, [], _none} -> next(move, "check", %{released: true, saving_off_at: nil}, now)
+      {true, _services, %{"state" => "read_only"}} -> next(move, "stop_writes", %{saving_off_at: DateTime.to_iso8601(now)}, now)
+      {true, _services, %{"state" => "failed", "error" => error}} -> late(move, now, "#{host_name(move.to_host_id)} could not start the data: #{error}")
+      _not_yet -> :wait
+    end
+  end
+
+  defp stage("stop_writes", move, _deploy, now) do
+    case said(move, move.from_host_id) do
+      %{"state" => "read_only"} -> next(move, "copy", %{}, now)
+      said -> late(move, now, "#{host_name(move.from_host_id)} could not turn saving off: #{said["error"] || "it did not answer"}")
+    end
+  end
+
+  defp stage("copy", %{copy: copy} = move, _deploy, now) do
+    case copy && DataCopy.standing(copy["id"]) do
+      {:going, _bytes} -> :wait
+      {:done, %{sent: sent, received: received}} -> compare(move, sent, received, now)
+      {:failed, why} -> failed(move, "The data could not be copied: #{why}", now)
+      _none_or_ended_with_symphony -> copy(move, now)
+    end
+  end
+
+  # The version starts once the data is there, and comes to its address by itself.
+  defp stage("check", move, %{stage: stage}, now) when stage in ["address", "ready"], do: next(move, "switch", %{}, now)
+  defp stage("check", _move, _deploy, _now), do: :wait
+
+  defp stage("switch", move, %{stage: "ready"}, now), do: next(move, "check_public", %{}, now)
+  defp stage("switch", move, %{address: %{"switched" => true}}, now), do: next(move, "check_public", %{}, now)
+  defp stage("switch", _move, _deploy, _now), do: :wait
+
+  defp stage("check_public", move, %{stage: "ready"} = deploy, now), do: settle(move, deploy, now)
+  defp stage("check_public", _move, _deploy, _now), do: :wait
+
+  defp stage("allow_writes", move, _deploy, now) do
+    if move.data["services"] == [] or said(move, move.to_host_id)["state"] == "writable", do: done(move, now), else: :wait
+  end
+
+  defp late(move, now, cause), do: if(seconds_since(move.stage_at, now) > @writes_seconds, do: failed(move, cause, now), else: :wait)
+
+  # The copy is kept before it starts: a restart of Symphony ends it, and another takes its place.
+  defp copy(move, now) do
+    tries = ((move.copy || %{})["tries"] || 0) + 1
+
+    if tries > @most_copies do
+      failed(move, "The data could not be copied: Symphony restarted #{@most_copies} times while it was.", now)
+    else
+      id = Entity.new_id("cpy", now)
+      :ok = change(move, %{copy: %{"id" => id, "tries" => tries}}, now)
+      %{data: %{"from" => from, "to" => to, "services" => services}} = move
+      :ok = DataCopy.start(%{id: id, from: %{host_id: move.from_host_id, project: from}, to: %{host_id: move.to_host_id, project: to}, services: services})
+      :wait
+    end
+  end
+
+  defp compare(move, sent, received, now) do
+    case Enum.flat_map(move.data["services"], &differences(&1, sent[&1] || %{}, received[&1] || %{})) do
+      [] -> next(move, "check", %{released: true, copy: Map.merge(move.copy, %{"sent" => sent, "received" => received})}, now)
+      different -> failed(move, "The copy is not the same as the data: #{Enum.join(Enum.take(different, 5), ", ")}.", now)
+    end
+  end
+
+  defp differences(service, %{"sha256" => sum, "counts" => %{} = sent}, %{"sha256" => sum, "counts" => %{} = received}) do
+    for name <- Enum.sort(Enum.uniq(Map.keys(sent) ++ Map.keys(received))), sent[name] != received[name], do: "#{service} #{name} has #{received[name] || 0} of #{sent[name] || 0}"
+  end
+
+  defp differences(service, _sent, _received), do: ["#{service} came with another SHA-256"]
+
+  # The one write after which the site is on the new host: its version live, its data writable and the old data stopped.
+  defp settle(move, deploy, now) do
+    {:ok, move, _events} =
+      Store.write(fn ->
+        if by = Store.get(Move, move.id).stopped_by do
+          {:ok, %{move | stopped_by: by}, []}
+        else
+          changes = %{stage: "allow_writes", stage_at: DateTime.to_iso8601(now), steps: begin_step(move, "allow_writes", now)}
+          {:ok, move} = Store.update(Move, move.id, changes, now)
+          {:ok, environment} = Store.update(Environment, move.environment_id, %{host_id: move.to_host_id, adopted_data: nil}, now)
+          {:ok, _deploy, events} = Deploys.make_live(deploy, environment, %{}, now)
+          {:ok, move, [event("infrastructure.move_step", move, now) | events]}
+        end
+      end)
+
+    tell_both(move)
+    if move.stopped_by, do: stopped(move, now), else: :again
+  end
+
+  defp stopped(move, now), do: failed(move, "#{move.stopped_by} stopped the move.", now)
+
+  defp done(move, now) do
+    at = DateTime.to_iso8601(now)
+    data? = move.data["services"] != []
+
+    changes = %{state: "done", stage: nil, finished_at: at, steps: end_step(move, "done", now)}
+    changes = if data?, do: Map.merge(changes, %{saving_on_at: at, old_copy: "kept"}), else: changes
+    :ok = change(move, changes, now, "infrastructure.move_finished")
+
+    tell_both(move)
+    :ended
+  end
+
+  defp next(move, stage, changes, now) do
+    :ok = change(move, Map.merge(changes, %{stage: stage, stage_at: DateTime.to_iso8601(now), steps: begin_step(move, stage, now)}), now)
+    tell_both(move)
+    :again
+  end
+
+  defp change(move, changes, now, type \\ "infrastructure.move_step") do
+    {:ok, _move, _events} =
+      Store.write(fn ->
+        {:ok, move} = Store.update(Move, move.id, changes, now)
+        :ok = Deploys.show(move.environment_id, now)
+        {:ok, move, [event(type, move, now)]}
+      end)
+
+    :ok
+  end
+
+  defp tell_both(move) do
+    :ok = Deploys.tell(move.from_host_id)
+    :ok = Deploys.tell(move.to_host_id)
+  end
+
+  # The ends
+
+  # The old site may save as soon as this is kept: what is on the new host took no write, and never will.
+  defp failed(move, cause, now) do
+    at = DateTime.to_iso8601(now)
+    changes = %{state: "failed", stage: "undo", stage_at: at, cause: cause, steps: end_step(move, "failed", now), finished_at: at}
+    :ok = change(move, changes, now, "infrastructure.move_finished")
+
+    if move.copy, do: DataCopy.give_up(move.copy["id"], "the move was given up")
+    :ok = Deploys.fail_moving(move.deploy_id, cause, now)
+    tell_both(move)
+    :again
+  end
+
+  defp undone(%{saving_off_at: nil} = move, now), do: saves_again(move, nil, now)
+
+  defp undone(move, now) do
+    if said(move, move.from_host_id)["state"] == "writable", do: saves_again(move, DateTime.to_iso8601(now), now), else: :wait
+  end
+
+  defp saves_again(move, at, now) do
+    :ok = change(move, %{stage: nil, saving_on_at: at}, now)
+    :ok = Deploys.tell(move.from_host_id)
+    :ended
+  end
+
+  # Steps
+
+  defp titles(from, to, data_services) do
+    data? = data_services != []
+
+    for {name, title, true} <- [
+          {"start_beside", "Get #{to} ready", true},
+          {"stop_writes", "Turn saving off", data?},
+          {"copy", "Copy the data from #{from}", data?},
+          {"check", if(data?, do: "Check the copy and start the site on #{to}", else: "Start the site on #{to}"), true},
+          {"switch", "Send visitors to #{to}", true},
+          {"check_public", "Check that the site answers", true},
+          {"allow_writes", if(data?, do: "Turn saving back on", else: "Stop the old version"), true}
+        ],
+        do: {name, title}
+  end
+
+  @doc "The steps of `move` as a page shows them, those to come included (as `Deploys.steps/1`). Runs inside a transaction."
+  @spec steps(move()) :: [%{String.t() => term()}]
+  def steps(%{steps: steps} = move) do
+    for {name, title} <- titles(host_name(move.from_host_id), host_name(move.to_host_id), move.data["services"]) do
+      case Enum.find(steps, &(&1["name"] == name)) do
+        nil -> %{"title" => title, "state" => "pending", "seconds" => nil}
+        %{"state" => "running"} -> %{"title" => title, "state" => "current", "seconds" => nil}
+        %{"state" => state, "seconds" => seconds} -> %{"title" => title, "state" => state, "seconds" => seconds}
+      end
+    end
+  end
+
+  @typedoc "A move as a page shows it: the hosts' names, its `steps`, why it failed, whether the site saves, for how long it did not (`saving_off_seconds`, once it does again), and what the old host still holds."
+  @type view :: %{String.t() => term()}
+
+  @doc "`move` as its environment's page shows it. Runs inside a transaction."
+  @spec view(move()) :: view()
+  def view(move) do
+    off = move.saving_off_at
+
+    %{
+      "id" => move.id,
+      "state" => move.state,
+      "from" => host_name(move.from_host_id),
+      "to" => host_name(move.to_host_id),
+      "to_host_id" => move.to_host_id,
+      "steps" => steps(move),
+      "cause" => move.cause,
+      "can_stop" => move.state == "running" and move.stage not in @moved and move.stopped_by == nil,
+      "saving" => off == nil or move.saving_on_at != nil,
+      "saving_off_at" => off,
+      "saving_off_seconds" => if(off && move.saving_on_at, do: seconds_between(off, move.saving_on_at)),
+      "finished_at" => move.finished_at,
+      "old_copy" => move.old_copy
+    }
+  end
+
+  defp seconds_between(from, to) do
+    {:ok, to, _offset} = DateTime.from_iso8601(to)
+    seconds_since(from, to)
+  end
+
+  defp begun(name, now), do: %{"name" => name, "state" => "running", "started_at" => DateTime.to_iso8601(now), "seconds" => nil}
+  defp begin_step(move, name, now), do: end_step(move, "done", now) ++ [begun(name, now)]
+
+  defp end_step(%{steps: steps}, state, now) do
+    Enum.map(steps, fn
+      %{"state" => "running"} = step -> %{step | "state" => state, "seconds" => seconds_since(step["started_at"], now)}
+      step -> step
+    end)
+  end
+
+  defp seconds_since(at, now) do
+    {:ok, at, _offset} = DateTime.from_iso8601(at)
+    max(DateTime.diff(now, at), 0)
+  end
+
+  defp event(type, move, now) do
+    environment = Store.get(Environment, move.environment_id)
+    {repo_key, issue_id} = TicketEvents.stream(:infrastructure)
+
+    payload =
+      Map.reject(
+        %{
+          move_id: move.id,
+          environment_id: environment.id,
+          repository_id: environment.repository_id,
+          name: environment.name,
+          from_host_id: move.from_host_id,
+          to_host_id: move.to_host_id,
+          to: host_name(move.to_host_id),
+          state: move.state,
+          stage: move.stage,
+          cause: move.cause,
+          old_copy: move.old_copy
+        },
+        fn {_key, value} -> value == nil end
+      )
+
+    {:ok, event} = TicketEvents.build(repo_key, issue_id, type, payload, at: now)
+    event
+  end
+
+  defp site_name(move), do: Environment |> Store.get(move.environment_id) |> name()
+  defp name(environment), do: "#{environment.repository_id} #{environment.name}"
+
+  defp host_name(host_id) do
+    case Store.read(fn -> Store.get(Host, host_id) end) do
+      %{name: name} -> name
+      nil -> "a host that is gone"
+    end
+  end
+
+  defp date(at), do: String.slice(at, 0, 10)
+  defp now, do: DateTime.utc_now()
+end

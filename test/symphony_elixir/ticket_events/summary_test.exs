@@ -179,6 +179,34 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
      %{title: "Deploy needs a look", detail: "mayor-profile production · Cloudflare answered 500."}},
     {"infrastructure.deploy_trouble_over", %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1"}, [],
      %{title: "Deploy put right", detail: "mayor-profile production"}},
+    {"infrastructure.move_started",
+     %{
+       move_id: "mov_1",
+       environment_id: "env_1",
+       repository_id: "mayor-profile",
+       name: "production",
+       from_host_id: "hst_1",
+       to_host_id: "hst_2",
+       to: "sites-1",
+       state: "running",
+       stage: "start_beside"
+     }, [], %{title: "Moving to sites-1", detail: "mayor-profile production"}},
+    {"infrastructure.move_step",
+     %{move_id: "mov_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", from_host_id: "hst_1", to_host_id: "hst_2", to: "sites-1", state: "running", stage: "copy"}, [],
+     %{title: "Copying the data to sites-1", detail: "mayor-profile production"}},
+    {"infrastructure.move_finished",
+     %{
+       move_id: "mov_1",
+       environment_id: "env_1",
+       repository_id: "mayor-profile",
+       name: "production",
+       from_host_id: "hst_1",
+       to_host_id: "hst_2",
+       to: "sites-1",
+       state: "failed",
+       stage: "undo",
+       cause: "Tony stopped the move."
+     }, [], %{title: "Move to sites-1 failed", detail: "mayor-profile production · Tony stopped the move."}},
     {"infrastructure.environment_adopted", %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", project: "by-hand"}, [],
      %{title: "Site taken over", detail: "mayor-profile production · by-hand"}},
     {"infrastructure.host_manifest_rendered", %{host_manifest_id: "hmf_1", host_id: "hst_1", environment_revision_ids: ["enr_1", "enr_2"]}, [],
@@ -461,6 +489,29 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
   end
 
   describe "wording" do
+    test "a site that moves says what happens of it at each stage, and what becomes of the data it left" do
+      move = %{move_id: "mov_1", environment_id: "env_1", repository_id: "shop", name: "production", from_host_id: "hst_1", to_host_id: "hst_2", to: "sites-1"}
+      title = fn attrs -> render("infrastructure.move_step", Map.merge(move, attrs)).title end
+
+      assert for(stage <- ~w(stop_writes copy check switch check_public allow_writes), do: title.(%{state: "running", stage: stage})) == [
+               "Saving turned off",
+               "Copying the data to sites-1",
+               "Checking the copy on sites-1",
+               "Sending visitors to sites-1",
+               "Checking that the site answers",
+               "The site is on sites-1"
+             ]
+
+      assert title.(%{state: "failed"}) == "Saving again on the old host"
+      assert title.(%{state: "done", old_copy: "removing"}) == "Removing the old copy of the data"
+      assert title.(%{state: "done", old_copy: "removed"}) == "Old copy of the data removed"
+    end
+
+    test "each step of a VM that failed names what was asked" do
+      titles = for step <- ~w(create stop start), do: render("infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: step, error: "x"}).title
+      assert titles == ["Making the VM failed", "Host stop failed", "Host start failed"]
+    end
+
     test "a finding's detail counts its class and screenshots when it has them, else it is the description" do
       base = %{class: "text truncated", severity: "minor", description: "The title ends mid-word"}
 
@@ -859,6 +910,32 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.deploy_trouble",
        %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", deploy_state: "live", cause: "Cloudflare answered 500."}},
       {"infrastructure.deploy_trouble_over", %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1"}},
+      {"infrastructure.move_started",
+       %{
+         move_id: "mov_1",
+         environment_id: "env_1",
+         repository_id: "mayor-profile",
+         name: "production",
+         from_host_id: "hst_1",
+         to_host_id: "hst_2",
+         to: "sites-1",
+         state: "running",
+         stage: "start_beside"
+       }},
+      {"infrastructure.move_step",
+       %{
+         move_id: "mov_1",
+         environment_id: "env_1",
+         repository_id: "mayor-profile",
+         name: "production",
+         from_host_id: "hst_1",
+         to_host_id: "hst_2",
+         to: "sites-1",
+         state: "running",
+         stage: "stop_writes"
+       }},
+      {"infrastructure.move_finished",
+       %{move_id: "mov_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", from_host_id: "hst_1", to_host_id: "hst_2", to: "sites-1", state: "done"}},
       {"infrastructure.environment_adopted", %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "mayor-profile", name: "production", host_id: "hst_1", project: "by-hand"}},
       {"infrastructure.host_manifest_rendered", %{host_manifest_id: "hmf_1", host_id: "hst_1", environment_revision_ids: []}},
       {"infrastructure.host_reported", %{host_report_id: "hrp_1", host_id: "hst_1", status: "failed"}},

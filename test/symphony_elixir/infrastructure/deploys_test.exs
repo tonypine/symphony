@@ -879,7 +879,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     DeployWorld.start!(world)
     other = DeployWorld.host!("other")
     assert {:error, {:environment_deployed, sentence} = reason} = Infrastructure.save_environment("shop", "production", Map.put(DeployWorld.settings(world), :host_id, other.id))
-    assert sentence == "shop production runs on pc: Symphony can't move it to another host yet."
+    assert sentence == "shop production runs on pc: move it to change its host."
     assert Infrastructure.refusal_message(reason) == sentence
   end
 

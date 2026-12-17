@@ -500,6 +500,22 @@ defmodule SymphonyElixir.TicketEvents.Types do
   # The fields only the machinery passes: an agent never records them and a tool's caller never sees
   # them. A note's `status` is the machinery's; evidence has a `status` of its own an agent records.
   @machine_fields Keyword.keys(@signal)
+  @move_event %{
+    writers: [:machine],
+    run_kinds: [],
+    required: [
+      move_id: :string,
+      environment_id: :string,
+      repository_id: :string,
+      name: :string,
+      from_host_id: :string,
+      to_host_id: :string,
+      to: :string,
+      state: {:enum, ~w(running done failed)}
+    ],
+    optional: [stage: :string, cause: :string, old_copy: {:enum, ~w(kept removing removed)}] ++ @signal,
+    idempotency: :writer
+  }
   @note_machine_fields @machine_fields ++ Keyword.keys(@status)
   # The model and effort the run profile resolved at dispatch (`run.started`, copied onto `run.ended`).
   @run_profile [model: :string, effort: :string]
@@ -1490,6 +1506,10 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [cause: :string] ++ @signal,
       idempotency: :writer
     },
+    # A site that moves to another host: it starts, comes to a stage, and ends done or failed (`cause`).
+    "infrastructure.move_started" => @move_event,
+    "infrastructure.move_step" => @move_event,
+    "infrastructure.move_finished" => @move_event,
     # What is left to do of a deploy or an adoption that ended, and was refused: it is tried again. Of an
     # adoption that failed, why.
     "infrastructure.deploy_trouble" => %{

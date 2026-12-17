@@ -8,9 +8,22 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
 
   A failed deploy is in no host's projects: its agent then takes it down, and what it stood beside never stopped.
   A replaced one stays while its old address is still being removed, which may reach it until then.
+
+  While a site moves to another host (`SymphonyElixir.Infrastructure.EnvironmentMove`), the data on either host is in the
+  state its move wants (`site_data`), the version on the new one is held until that data is there, and the services no
+  visitor waits for are idle on both for as long as the site can't save.
   """
 
-  alias SymphonyElixir.Infrastructure.{Compose, Deploy, Entity, Environment, EnvironmentRevision, Host, Store}
+  alias SymphonyElixir.Infrastructure.{
+    Compose,
+    Deploy,
+    Entity,
+    Environment,
+    EnvironmentMove,
+    EnvironmentRevision,
+    Host,
+    Store
+  }
 
   @typedoc "What a host's manifest is made of, `projects` each with the revision it renders when a report of it settles that."
   @type rendered :: %{
@@ -19,6 +32,7 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
           deploys: [map()],
           adopted: [map()],
           networks: [String.t()],
+          site_data: [map()],
           reserved_memory_mb: non_neg_integer()
         }
 
@@ -41,13 +55,15 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
     projects = Enum.sort_by(data ++ edge ++ Enum.map(legacy, &elem(&1, 0)), & &1["name"])
     adopted = adopted(deploys, addressed, edge != [])
     apps = for deploy <- up, do: deploy.plan["app"]["project"]
+    moves = EnvironmentMove.on_host(host.id)
 
     %{
       projects: projects,
       revision_ids: legacy |> Enum.sort_by(fn {project, _id} -> project["name"] end) |> Enum.map(&elem(&1, 1)),
-      deploys: Enum.map(up, &deploy/1),
+      deploys: Enum.map(up, &(&1 |> deploy() |> Map.merge(EnvironmentMove.deploy_limits(moves, &1)))),
       adopted: adopted,
       networks: networks(up ++ adopted ++ edge),
+      site_data: EnvironmentMove.site_data(moves, host.id),
       reserved_memory_mb: (projects ++ apps ++ adopted) |> Enum.map(&(&1["memory_mb"] || 0)) |> Enum.sum()
     }
   end
@@ -111,7 +127,8 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
     data =
       for environment <- Environment |> Store.all(),
           %{} = data <- [Map.get(environment, :adopted_data)],
-          Enum.any?(deploys, &(&1.environment_id == environment.id)),
+          # On the host it was taken over on, whatever other host the site is moving to.
+          Enum.any?(deploys, &(&1.environment_id == environment.id and &1.kind == "adopted")),
           do: Map.merge(data, %{"joins" => [], "remove" => false})
 
     apps =

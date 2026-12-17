@@ -41,6 +41,7 @@ defmodule SymphonyElixir.Infrastructure do
     DomainProviderAccount,
     Entity,
     Environment,
+    EnvironmentMove,
     EnvironmentRevision,
     Host,
     HostCommand,
@@ -246,7 +247,8 @@ defmodule SymphonyElixir.Infrastructure do
           live: record() | nil,
           deploy: record() | nil,
           adoption: String.t() | nil,
-          address_unanswered: boolean()
+          address_unanswered: boolean(),
+          move: EnvironmentMove.view() | nil
         }
 
   # Providers
@@ -539,6 +541,7 @@ defmodule SymphonyElixir.Infrastructure do
       :ok = notify_setup_steps(report.runs)
       :ok = AgentUpdate.after_report(host.id, now)
       :ok = Deploys.after_report(host.id, report.deploys)
+      :ok = EnvironmentMove.after_report(host.id)
       {:ok, host}
     end
   end
@@ -995,7 +998,7 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:missing_credential_fields, [_ | _] = fields}), do: "Enter the #{listed(fields)}."
   def refusal_message({:unknown_credential_fields, [_ | _] = fields}), do: "This provider takes no #{listed(fields)}."
   def refusal_message({:cannot_deploy, problems}), do: Enum.map_join(problems, "\n", & &1.message)
-  def refusal_message({:cannot_adopt, sentences}), do: Enum.join(sentences, "\n")
+  def refusal_message({tag, sentences}) when tag in [:cannot_adopt, :cannot_move], do: Enum.join(sentences, "\n")
   def refusal_message({tag, sentence}) when tag in [:deploy_running, :plan_outdated], do: sentence
   def refusal_message({:environment_deployed, sentence}), do: sentence
   def refusal_message({:unknown_services, _names}), do: "An environment's services are #{Enum.join(@catalogue, ", ")}."
@@ -1895,6 +1898,8 @@ defmodule SymphonyElixir.Infrastructure do
          runs: runs(attr(report, :runs)),
          unclosed_passes: UnclosedPasses.read(attr(report, :unclosed_passes)),
          carries_deploys: true_or_nil(attr(report, :carries_deploys)),
+         moves_sites: true_or_nil(attr(report, :moves_sites)),
+         site_data: EnvironmentMove.read_report(attr(report, :site_data)),
          deploys: Deploys.read_report(attr(report, :deploys), attr(report, :adopted))
        }}
     else
@@ -1937,6 +1942,8 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_present("unclosed_passes", report.unclosed_passes)
           |> put_present("agent_started_at", report.agent_started_at)
           |> put_present("carries_deploys", report.carries_deploys)
+          |> put_present("moves_sites", report.moves_sites)
+          |> put_present("site_data", if(report.site_data != [], do: report.site_data))
           |> Map.merge(%{"deploys" => report.deploys.deploys, "adopted" => report.deploys.adopted})
 
         agent_version = report.agent_version || host.agent_version
@@ -2161,6 +2168,8 @@ defmodule SymphonyElixir.Infrastructure do
   defp put_manifest(host_id, rendered, now) do
     projects = Enum.map(rendered.projects, &HostProjects.manifest_project/1)
     content = rendered |> Map.take([:deploys, :adopted, :networks, :reserved_memory_mb]) |> Map.put(:projects, projects)
+    # Only with a move: the manifest of a host without one stays the one it has.
+    content = if rendered.site_data == [], do: content, else: Map.put(content, :site_data, rendered.site_data)
     digest = hash(:erlang.term_to_binary({content, rendered.revision_ids}, [:deterministic]))
 
     case HostManifest |> Store.where(:host_id, host_id) |> List.last() do
@@ -2198,7 +2207,8 @@ defmodule SymphonyElixir.Infrastructure do
       live: live,
       deploy: deploys |> Enum.filter(&(&1.kind == "deploy")) |> List.last(),
       adoption: deploys |> List.last() |> adoption(),
-      address_unanswered: Deploys.address_unanswered?(live, deploys)
+      address_unanswered: Deploys.address_unanswered?(live, deploys),
+      move: with(%{} = move <- EnvironmentMove.last(environment.id), do: EnvironmentMove.view(move))
     }
   end
 
@@ -2267,11 +2277,14 @@ defmodule SymphonyElixir.Infrastructure do
   # Its data is on that host.
   defp stays_on_its_host(repository_id, name, host_id) do
     environment = Environment |> Store.where(:repository_id, repository_id) |> Enum.find(&(&1.name == name))
+    move = environment && EnvironmentMove.going(environment.id)
     deployed = if environment, do: Enum.find(Deploys.of_environment(environment.id), &(&1.state in ["running", "live"] and &1.host_id != host_id))
 
-    if deployed,
-      do: {:error, {:environment_deployed, "#{repository_id} #{name} runs on #{Store.get(Host, deployed.host_id).name}: Symphony can't move it to another host yet."}},
-      else: :ok
+    cond do
+      move != nil -> {:error, {:environment_deployed, EnvironmentMove.busy_message(move)}}
+      deployed != nil -> {:error, {:environment_deployed, "#{repository_id} #{name} runs on #{Store.get(Host, deployed.host_id).name}: move it to change its host."}}
+      true -> :ok
+    end
   end
 
   defp known(entity, id, reason) do

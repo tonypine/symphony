@@ -33,6 +33,10 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/environments/:id/deploy      {commit?, by?, revision_id?, live_id?} -> {"deploy"}: a person deploys; 409 `deploy_running` while another one runs on the host, `plan_outdated` when the plan was read with another revision or live deploy
       GET  /api/v1/control/infrastructure/environments/:id/adoption    ?project= -> {"adoption": {adopts, changes, stays, blocked, digest}}: what taking a site started by hand over would do; nothing changes
       POST /api/v1/control/infrastructure/environments/:id/adoption    {project, confirmed: digest, by?} -> {"deploy"}: it is taken over as it was read
+      GET  /api/v1/control/infrastructure/environments/:id/move        ?host_id= -> {"move": {from, to, steps, saving_off_seconds, data: [{service, bytes}], blocked, digest}}: what moving the site and its data to that host would do; nothing changes
+      POST /api/v1/control/infrastructure/environments/:id/move        {host_id, confirmed: digest, by?} -> {"ok"}: it is moved as it was read
+      POST /api/v1/control/infrastructure/moves/:id/stop               {by?} -> {"ok"}: the site stays on its old host and saves there again; 422 once it is on the new one
+      POST /api/v1/control/infrastructure/moves/:id/remove_old_copy    {confirmed: "<repository> <environment>"} -> {"ok"}: the old host removes the data the site left there, its volumes too
       POST /api/v1/control/infrastructure/image_pull_credential        {username, token} -> {"set": true}: the GitHub token (read:packages) hosts pull the private run image with; a dispatch cycle runs at once
       POST /api/v1/control/infrastructure/claude/login                 {} -> {"login_id", "url"}: Connect Claude; the person opens url and signs in
       POST /api/v1/control/infrastructure/claude/login/:id/code        {code} -> the Claude connection once its token is stored; a dispatch cycle runs at once
@@ -62,7 +66,18 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   alias Plug.Conn
   alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
-  alias SymphonyElixir.Infrastructure.{Address, Adoption, AgentUrl, HostsListener, HostsTls, Payload, VmLimits}
+
+  alias SymphonyElixir.Infrastructure.{
+    Address,
+    Adoption,
+    AgentUrl,
+    EnvironmentMove,
+    HostsListener,
+    HostsTls,
+    Payload,
+    VmLimits
+  }
+
   alias SymphonyElixirWeb.AgentCommandStreamController
 
   @kinds %{
@@ -386,6 +401,44 @@ defmodule SymphonyElixirWeb.InfrastructureController do
          {:ok, by} <- optional(params, "by"),
          {:ok, deploy} <- Adoption.adopt(id, project, %{confirmed: confirmed, by: by}) do
       {:ok, %{deploy: Payload.deploy(deploy)}}
+    end
+    |> answer(conn)
+  end
+
+  @spec read_move(Conn.t(), map()) :: Conn.t()
+  def read_move(conn, %{"id" => id} = params) do
+    with {:ok, host_id} <- field(params, "host_id"),
+         {:ok, reading} <- EnvironmentMove.plan(id, host_id) do
+      {:ok, %{move: reading}}
+    end
+    |> answer(conn)
+  end
+
+  @spec start_move(Conn.t(), map()) :: Conn.t()
+  def start_move(conn, %{"id" => id} = params) do
+    with {:ok, host_id} <- field(params, "host_id"),
+         {:ok, confirmed} <- field(params, "confirmed"),
+         {:ok, by} <- optional(params, "by"),
+         {:ok, _move} <- EnvironmentMove.start(id, host_id, %{confirmed: confirmed, by: by}) do
+      {:ok, %{ok: true}}
+    end
+    |> answer(conn)
+  end
+
+  @spec stop_move(Conn.t(), map()) :: Conn.t()
+  def stop_move(conn, %{"id" => id} = params) do
+    with {:ok, by} <- optional(params, "by"),
+         :ok <- EnvironmentMove.undo(id, by) do
+      {:ok, %{ok: true}}
+    end
+    |> answer(conn)
+  end
+
+  @spec remove_old_copy(Conn.t(), map()) :: Conn.t()
+  def remove_old_copy(conn, %{"id" => id} = params) do
+    with {:ok, confirmed} <- field(params, "confirmed"),
+         :ok <- EnvironmentMove.remove_old_copy(id, confirmed) do
+      {:ok, %{ok: true}}
     end
     |> answer(conn)
   end

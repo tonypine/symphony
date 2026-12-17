@@ -173,6 +173,7 @@
         "created_at": "2026-12-03T06:12:40Z"
       },
       "adoption": null,
+      "move": null,
       "host_silent": false,
       "address_unanswered": false
     },
@@ -337,6 +338,7 @@
         "created_at": "2026-12-03T02:02:10Z"
       },
       "adoption": null,
+      "move": null,
       "host_silent": false,
       "address_unanswered": false
     }

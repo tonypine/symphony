@@ -225,6 +225,7 @@
         ]
       },
       "adoption": null,
+      "move": null,
       "host_silent": false,
       "address_unanswered": false
     },
@@ -389,6 +390,7 @@
         ]
       },
       "adoption": null,
+      "move": null,
       "host_silent": false,
       "address_unanswered": false
     }
