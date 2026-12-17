@@ -1,7 +1,7 @@
 # ExUnit's 100 ms default for `assert_receive` misses messages that come after real work (a task,
 # file I/O, a GenServer's hooks) on a loaded CI runner. A passing assertion returns as soon as its
 # message arrives, so the longer default only delays a failing one. It says nothing of how fast the
-# product is: 20 ms of work takes over a second once a hundred processes share the cores.
+# product is: 20 ms of work takes over a second once 400 processes share the cores.
 # `refute_receive` keeps 100 ms: it waits out its whole window on every pass.
 ExUnit.start(assert_receive_timeout: 15_000)
 
