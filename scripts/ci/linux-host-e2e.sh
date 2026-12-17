@@ -43,7 +43,8 @@
 #      (question.answer_corrected) and the handoff step passed. A stage that does not come in time
 #      fails with its name and the ticket's events. Code Review and the merge run on Symphony itself, not on a host: their
 #      own tests cover them, and the scripted model has no reviewer's replies. Then two tickets at once on the host
-#      (scripts/ci/host-e2e/heavy_steps.sh), whose tests run one after the other: the host takes one heavy step at a time;
+#      (scripts/ci/host-e2e/heavy_steps.sh), whose tests run one after the other: the host takes one heavy step at a time,
+#      and a GitHub job gets a runner there (scripts/ci/host-e2e/github_jobs.sh), which breaks; after the restart in 6 the job runs again;
 #   6. Symphony's address through Cloudflare, with Cloudflare's API, DNS and edge stood in
 #      (test/support/stubs/cloudflare.py, its edge on 443 under a certificate Symphony's authority
 #      signs) and the real, pinned cloudflared Symphony downloads, kept off Cloudflare by TUNNEL_EDGE
@@ -75,6 +76,7 @@ repo_key=greet
 owner_repo=e2e/greet
 
 . "$repo/scripts/ci/host-e2e/heavy_steps.sh"
+. "$repo/scripts/ci/host-e2e/github_jobs.sh"
 . "$repo/scripts/ci/host-e2e/deploys.sh"
 . "$repo/scripts/ci/host-e2e/move.sh"
 
@@ -343,6 +345,7 @@ teardown() {
   fi
   monitors="$(pgrep -a -f 'ip monitor address route' || true)"
   sudo cp /var/log/symphony-agent.log "$work/logs/" 2>/dev/null || true
+  github_jobs_teardown
   move_teardown
   deploys_teardown
   sudo docker volume rm e2e-by-hand >/dev/null 2>&1 || true
@@ -595,7 +598,9 @@ YAML
   done
 
   heavy_steps_take_turns
+  github_job_runs_and_breaks
   switch_address
+  github_job_runs_again
   deploys
   move_site
 }

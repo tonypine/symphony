@@ -7303,6 +7303,9 @@ Minimum endpoints:
     invalid on the base branch ref (or a ref that no longer resolves) is reported as `missing` or
     `invalid` with that error while the last good snapshot is kept, until the ref loads again;
     the error is kept next to the snapshot, so a restart still reports it.
+  - `github_jobs` says which labels have a workflow's job run on this Symphony's VMs (`labels`, one for each system with a VM that takes
+    GitHub jobs) and why the repository's jobs get no runner (`refused`, else `null`). It is `null` while no VM takes GitHub jobs, and
+    for a repository not on GitHub.
   - `last_fetch` is the last `git fetch origin` before a dispatch on this host (the worktree
     source, Symphony's clone, or the checkout `WORKFLOW.md` is read from), with `result` `ok` or
     `error`; `null` until the first one. SSH-worker fetches run inside the remote prepare script
@@ -7328,6 +7331,7 @@ Minimum endpoints:
           "github": "acme/web",
           "routing": {"team": "ENG", "projects": ["web-platform"], "labels": ["frontend"], "assignee": "me"},
           "workflow": {"path": "/Users/me/code/web/WORKFLOW.md", "found": true, "status": "valid", "error": null},
+          "github_jobs": {"labels": ["symphony-linux"], "refused": null},
           "last_fetch": {"at": "2026-02-24T20:10:00Z", "result": "ok", "error": null},
           "worktrees": [
             {"issue_id": "abc123", "issue_identifier": "MT-649", "path": "/tmp/symphony_workspaces/web/MT-649", "worker_host": null}

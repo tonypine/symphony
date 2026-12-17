@@ -12,6 +12,9 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   require Logger
 
+  @longest_wait_seconds 600
+  @failing_counts_seconds 3600
+
   alias SymphonyElixir.GitHubRunners.{Jobs, Registration}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, Runner, Store}
 
@@ -32,15 +35,19 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   def read_readiness(%{"problem" => problem}) when is_binary(problem) and problem != "", do: %{"ready" => false, "problem" => String.slice(problem, 0, 300)}
   def read_readiness(_none), do: nil
 
-  @doc "The runners a report lists; none from an agent that knows of none, which runs none."
-  @spec read_report(term()) :: [said()]
-  def read_report(listed) when is_list(listed) do
+  @doc """
+  The runners a report lists; nil from an agent that says whether its host runs GitHub jobs (`readiness`) and could not read its
+  runners; none from one that says neither, which runs none.
+  """
+  @spec read_report(term(), term()) :: [said()] | nil
+  def read_report(listed, _readiness) when is_list(listed) do
     for %{"id" => id, "state" => state} = said <- listed, is_binary(id), state in ~w(starting running ended) do
       %{id: id, state: state, broke: said["broke"] == true, why: text(said["why"]), output: text(said["output"])}
     end
   end
 
-  def read_report(_none), do: []
+  def read_report(_none, %{}), do: nil
+  def read_report(_none, _readiness), do: []
 
   defp text(value) when is_binary(value) and value != "", do: value |> String.slice(-@output_bytes, @output_bytes) |> then(&if(&1 == "", do: value, else: &1))
   defp text(_none), do: nil
@@ -117,7 +124,9 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   After a report of `host_id` that listed `said`: a runner it says runs waits for its job, one it says ended or lists no more ended, and one
   that runs though Symphony ended it is stopped.
   """
-  @spec after_report(String.t(), [said()], DateTime.t()) :: :ok
+  @spec after_report(String.t(), [said()] | nil, DateTime.t()) :: :ok
+  def after_report(_host_id, nil, _now), do: :ok
+
   def after_report(host_id, said, now) do
     listed = Map.new(said, &{&1.id, &1})
     held = Enum.filter(unended(), &(&1.host_id == host_id))
@@ -211,7 +220,32 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
     :ok
   end
 
-  defp finish(runner, fields, now), do: move(runner, "ended", fields, now)
+  defp finish(runner, fields, now) do
+    Logger.info("A GitHub runner ended runner_id=#{runner.id} host_id=#{runner.host_id} repository=#{runner.github} lost=#{fields.lost} reason=#{fields.ended_why || "its job ended"}")
+    move(runner, "ended", fields, now)
+  end
+
+  @doc """
+  Why no runner starts now for `labels` of `repository_id`: the last ones ended without a job, one after the other, and the next waits a
+  minute after the second, twice as long after each more, #{@longest_wait_seconds} seconds at most. Nil when one may start.
+  """
+  @spec failing(String.t(), [String.t()], DateTime.t()) :: String.t() | nil
+  def failing(repository_id, labels, now) do
+    failed =
+      list()
+      |> Enum.filter(&(&1.repository_id == repository_id and &1.labels == labels and &1.state == "ended"))
+      |> Enum.sort_by(& &1.state_at, :desc)
+      |> Enum.take_while(&(&1.github_job_id == nil and since(&1.state_at, now) < @failing_counts_seconds))
+
+    case {failed, length(failed)} do
+      {[last | _earlier], count} when count > 1 ->
+        wait = min(60 * Integer.pow(2, count - 2), @longest_wait_seconds)
+        if since(last.state_at, now) < wait, do: "The last runner got no job: #{last.ended_why || "it ended by itself."}"
+
+      _none_or_one ->
+        nil
+    end
+  end
 
   # Changes the row by what `change` answers of it as it is now; nil changes nothing.
   defp write(id, change) do

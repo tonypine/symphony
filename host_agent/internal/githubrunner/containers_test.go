@@ -5,9 +5,12 @@ package githubrunner
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -158,37 +161,68 @@ esac
 }
 
 // With a real Docker, and the job's own one inside it (SYMPHONY_TEST_GITHUB_CONTAINER=1): under sysbox where there is one,
-// else privileged, which only a test is.
-func TestAJobHasADockerOfItsOwn(t *testing.T) {
+// else privileged, which only a test is. As root on Linux the fence is real too, and a job without it shows that what it closes was open.
+func TestAJobHasADockerOfItsOwnAndReachesTheInternetOnly(t *testing.T) {
 	if os.Getenv("SYMPHONY_TEST_GITHUB_CONTAINER") == "" {
 		t.Skip("takes GitHub's runner image, over 1 GB")
 	}
-	docker, err := exec.LookPath("docker")
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	open := filepath.Join(t.TempDir(), "iptables")
+	if err := os.WriteFile(open, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "0.0.0.0:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	defer cancel()
-	firewall := filepath.Join(t.TempDir(), "iptables")
-	if err := os.WriteFile(firewall, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-		t.Fatal(err)
+	defer listener.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	isRootOnLinux := runtime.GOOS == "linux" && os.Getuid() == 0
+	if isRootOnLinux {
+		if output := jobOutput(ctx, t, open, port); !strings.Contains(output, "the VM answers") {
+			t.Fatalf("with no fence the VM should answer: %q", output)
+		}
+		open = "iptables"
 	}
+	output := jobOutput(ctx, t, open, port)
+	for _, want := range []string{"runner\nconfiguration jit\n", "Hello from Docker!", "the internet answers\n"} {
+		if !strings.Contains(output, want) {
+			t.Errorf("missing %q in %q", want, output)
+		}
+	}
+	if isRootOnLinux && strings.Contains(output, "the VM answers") {
+		t.Errorf("the job reached the VM: %q", output)
+	}
+	if rules, _ := exec.Command("iptables", "-S").Output(); strings.Contains(string(rules), "symphony-github-") {
+		t.Errorf("rules are left:\n%s", rules)
+	}
+}
+
+// jobOutput runs a job that tries, in place of GitHub's program, what its workflow could, and answers what it printed.
+func jobOutput(ctx context.Context, t *testing.T, firewall string, port int) string {
+	t.Helper()
 	containers := &Containers{Firewall: firewall}
 	if containers.Ready(ctx) != nil {
 		containers.Runtime, containers.Options = "runc", []string{"--privileged"}
 	}
-	// What GitHub's program does with it: the configuration in its environment, and a container of the job's.
-	containers.Program = []string{"bash", "-c", `id -un; echo "configuration $ACTIONS_RUNNER_INPUT_JITCONFIG"; ls /run/symphony; docker run --rm hello-world | grep Hello; docker ps --all --format '{{.Names}}'; echo gone; exit 3`}
+	containers.Program = []string{"bash", "-c", `id -un; echo "configuration $ACTIONS_RUNNER_INPUT_JITCONFIG"; ls /run/symphony
+docker run --rm hello-world | grep Hello
+curl -sS --max-time 20 -o /dev/null https://github.com && echo the internet answers
+gateway=$(ip route 2> /dev/null | sed -n 's/^default via \([0-9.]*\).*/\1/p')
+[ -n "$gateway" ] || gateway=$(printf '%d.%d.%d.%d' $(awk '$2 == "00000000" {print $3}' /proc/net/route | sed 's/\(..\)\(..\)\(..\)\(..\)/0x\4 0x\3 0x\2 0x\1/'))
+timeout 4 bash -c "< /dev/tcp/$gateway/` + strconv.Itoa(port) + `" && echo the VM answers
+exit 3`}
 	if err := containers.Prepare(ctx); err != nil {
 		t.Fatal(err)
 	}
 	id := "symphony_test_job"
-	t.Cleanup(func() {
+	defer func() {
 		if err := containers.Remove(context.Background(), id); err != nil {
 			t.Error(err)
 		}
-		_ = exec.Command(docker, "volume", "rm", "symphony-github-symphony-test-1-docker", "symphony-github-symphony-test-1-cache").Run()
-	})
+		_ = exec.Command("docker", "volume", "rm", "symphony-github-symphony-test-1-docker", "symphony-github-symphony-test-1-cache").Run()
+	}()
 	if err := containers.Start(ctx, Start{ID: id, Repository: "symphony-test", Configuration: "jit", MemoryMB: 2048}); err != nil {
 		t.Fatal(err)
 	}
@@ -198,13 +232,13 @@ func TestAJobHasADockerOfItsOwn(t *testing.T) {
 			t.Fatalf("found %+v, err = %v", found, err)
 		}
 		if !found[0].Running {
-			output := found[0].Output
-			if found[0].Status != 3 || !strings.HasPrefix(output, "runner\nconfiguration jit\n") || !strings.HasSuffix(output, "Hello from Docker!\ngone\n") {
-				t.Fatalf("status %d, output %q", found[0].Status, output)
+			if found[0].Status != 3 {
+				t.Fatalf("ended %+v", found[0])
 			}
-			return
+			return found[0].Output
 		}
 		time.Sleep(time.Second)
 	}
 	t.Fatal("it did not end")
+	return ""
 }

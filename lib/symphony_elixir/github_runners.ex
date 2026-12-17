@@ -58,7 +58,7 @@ defmodule SymphonyElixir.GitHubRunners do
   def delivered(_other, _server, _repositories), do: :ignored
 
   @doc "Takes what `host_id`'s report said of its runners (`SymphonyElixir.GitHubRunners.Runners.after_report/3`)."
-  @spec after_report(String.t(), [Runners.said()], GenServer.server()) :: :ok
+  @spec after_report(String.t(), [Runners.said()] | nil, GenServer.server()) :: :ok
   def after_report(host_id, said, server \\ __MODULE__) do
     :ok = Runners.after_report(host_id, said, DateTime.utc_now())
     wake(server)
@@ -68,18 +68,38 @@ defmodule SymphonyElixir.GitHubRunners do
   @spec waits(GenServer.server()) :: %{String.t() => String.t()}
   def waits(server \\ __MODULE__), do: if(GenServer.whereis(server), do: GenServer.call(server, :waits, 60_000), else: %{})
 
-  @doc "Whether each repository may have its jobs run here: nil, or why not (`SymphonyElixir.GitHubRunners.OutsideCode.approval/2`), by key, as last read."
-  @spec refusals(GenServer.server()) :: %{String.t() => String.t() | nil}
-  def refusals(server \\ __MODULE__), do: if(GenServer.whereis(server), do: GenServer.call(server, :refusals, 60_000), else: %{})
+  @doc """
+  What a page says of GitHub's jobs of the repository `key`: the labels that ask for a runner here, one for each system with a VM
+  that takes GitHub jobs, and why it gets none (`SymphonyElixir.GitHubRunners.OutsideCode.approval/2`), nil when it does or that was not
+  read yet. Nil when no VM takes GitHub jobs, or with no `github` repository.
+  """
+  @spec offer(String.t(), String.t() | nil, atom()) :: %{labels: [String.t()], refused: String.t() | nil} | nil
+  def offer(key, github, table \\ __MODULE__)
+  def offer(_key, nil, _table), do: nil
+
+  def offer(key, _github, table) do
+    case Placement.github_job_kinds(Infrastructure.list_hosts()) do
+      [] -> nil
+      kinds -> %{labels: Enum.map(kinds, &Jobs.label/1), refused: refusal_of(key, table)}
+    end
+  end
+
+  # Read from a table, as the process may be asking GitHub for a while.
+  defp refusal_of(key, table) do
+    case :ets.whereis(table) != :undefined and :ets.lookup(table, key) do
+      [{^key, why}] -> why
+      _not_read -> nil
+    end
+  end
 
   @impl true
   def init(opts) do
     state = %{
+      refusals: :ets.new(Keyword.get(opts, :name, __MODULE__), [:named_table, read_concurrency: true]),
       gh_opts: Keyword.take(opts, [:gh_runner, :build]),
       repositories: Keyword.get(opts, :repositories, &WebhookSetup.repositories/0),
       refresh_interval_ms: Keyword.get(opts, :refresh_interval_ms, @refresh_interval_ms),
       refreshed_at: nil,
-      refusals: %{},
       waits: %{},
       timer: nil
     }
@@ -98,7 +118,6 @@ defmodule SymphonyElixir.GitHubRunners do
 
   @impl true
   def handle_call(:waits, _from, state), do: {:reply, state.waits, state}
-  def handle_call(:refusals, _from, state), do: {:reply, state.refusals, state}
 
   defp look(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
@@ -133,8 +152,8 @@ defmodule SymphonyElixir.GitHubRunners do
       for repository <- repositories, do: repository |> Jobs.refresh(now, state.gh_opts) |> said(repository, "jobs")
       :ok = Jobs.forget_old(now)
       :ok = Runners.forget_old(now)
-      refusals = Map.new(repositories, &{&1.key, refusal(&1, state)})
-      %{state | refreshed_at: monotonic, refusals: refusals}
+      :ets.insert(state.refusals, Enum.map(repositories, &{&1.key, refusal(&1, state)}))
+      %{state | refreshed_at: monotonic}
     else
       state
     end
@@ -167,13 +186,21 @@ defmodule SymphonyElixir.GitHubRunners do
 
   # Why one of `missing` could not start, when one could not.
   defp start(missing, repository, state, now) do
-    case Map.get(state.refusals, missing.repository_id, "Symphony has not read the repository's settings yet.") do
-      nil -> Enum.find_value(1..missing.count, fn _one -> start_one(missing, repository, now) end)
-      refusal -> refusal
+    case :ets.lookup(state.refusals, missing.repository_id) do
+      [{_key, nil}] -> Enum.find_value(1..missing.count, fn _one -> start_one(missing, repository, now) end)
+      [{_key, refusal}] -> refusal
+      [] -> "Symphony has not read the repository's settings yet."
     end
   end
 
   defp start_one(missing, repository, now) do
+    case Runners.failing(repository.key, missing.labels, now) do
+      nil -> place_one(missing, repository, now)
+      why -> why
+    end
+  end
+
+  defp place_one(missing, repository, now) do
     case missing.labels |> Jobs.host_kind() |> Placement.place_github_job(now: now) do
       {:ok, host_id} -> with :ok <- Runners.start(host_id, repository, missing.labels, now), do: nil
       {:error, why} -> why

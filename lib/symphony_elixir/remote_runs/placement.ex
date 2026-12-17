@@ -178,6 +178,10 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   @spec takes_github_jobs?(map()) :: boolean()
   def takes_github_jobs?(host), do: match?(%VmLimits{github_jobs: jobs, places: places} when jobs > 0 and places > 0, VmLimits.of(host))
 
+  @doc "The kinds of VM, of `hosts`, that a person has take GitHub jobs."
+  @spec github_job_kinds([map()]) :: [host_kind()]
+  def github_job_kinds(hosts), do: for(kind <- [:linux, :macos], Enum.any?(hosts, &(takes?(&1, kind) and takes_github_jobs?(&1))), do: kind)
+
   defp github_job_refusal(host) do
     Infrastructure.run_start_refusal(host) ||
       case get_in(host, [:last_report, "github_runner"]) do

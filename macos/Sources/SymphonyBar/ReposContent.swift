@@ -113,6 +113,9 @@ struct ReposContent: View {
             reveal(path)
         case let .openOnGitHub(url):
             URLOpener.open(url)
+        case let .copy(text):
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
         case let .preview(path):
             NSWorkspace.shared.open(URL(fileURLWithPath: path))
         case .removeClone:

@@ -295,6 +295,9 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       start!(world)
       [first, second] = Runners.unended()
       report!(host, [%{"id" => first.id, "state" => "running"}, %{"id" => second.id, "state" => "running"}])
+      # An agent that could not read its runners says nothing of them.
+      report!(host, nil)
+      assert [%{state: "waiting"}, %{state: "waiting"}] = Runners.unended()
       # One the agent no longer lists went with its container.
       report!(host, [%{"id" => second.id, "state" => "running"}])
       assert %{state: "ended", lost: true, ended_why: "Its VM no longer runs it."} = row(first)
@@ -383,6 +386,38 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert Placement.place_github_job(:macos) == {:error, "No macOS VM takes GitHub jobs."}
     end
 
+    test "runners that get no job one after the other wait longer each time, and their job says why", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+
+      fail_one = fn ->
+        [runner] = Runners.unended()
+        report!(host, [%{"id" => runner.id, "state" => "ended", "broke" => false, "why" => "It could not start: no image."}])
+        look!()
+        runner.id
+      end
+
+      all_ended = fn seconds -> for runner <- Runners.list(), do: ago!(Runner, runner.id, :state_at, seconds) end
+      # The first is tried again at once.
+      fail_one.()
+      fail_one.()
+      assert Runners.unended() == []
+      assert Map.values(GitHubRunners.waits()) == ["The last runner got no job: It could not start: no image."]
+
+      all_ended.(61)
+      look!()
+      fail_one.()
+      all_ended.(61)
+      look!()
+      assert Runners.unended() == []
+      all_ended.(121)
+      look!()
+      assert [_fourth] = Runners.unended()
+      # Another repository's are not held by them.
+      assert Runners.failing("api", @linux, DateTime.utc_now()) == nil
+    end
+
     test "a VM with too little memory says how much" do
       host = host!("linux-1")
       report!(host, [], %{memory_available_mb: 1024})
@@ -430,7 +465,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       start!(world)
       assert Runners.unended() == []
       why = ~s(Set "Require approval for all external contributors" in the repository's Actions settings on GitHub.)
-      assert GitHubRunners.refusals() == %{"web" => why}
+      assert GitHubRunners.offer("web", "acme/web") == %{labels: ["symphony-linux"], refused: why}
       assert Map.values(GitHubRunners.waits()) == [why]
     end
 
@@ -507,12 +542,15 @@ defmodule SymphonyElixir.GitHubRunnersTest do
     repositories = fn -> raise "no repositories" end
     log = capture_log(fn -> start!(world, repositories) end)
     assert log =~ "GitHub's runners could not be looked at"
-    assert GitHubRunners.refusals() == %{}
+    assert GitHubRunners.offer("web", "acme/web") == %{labels: ["symphony-linux"], refused: nil}
   end
 
   test "with no process there is nothing to say" do
     assert GitHubRunners.waits(:no_runners) == %{}
-    assert GitHubRunners.refusals(:no_runners) == %{}
+    assert GitHubRunners.offer("web", "acme/web", :no_runners) == nil
+    host!("linux-1")
+    assert GitHubRunners.offer("web", "acme/web", :no_runners) == %{labels: ["symphony-linux"], refused: nil}
+    assert GitHubRunners.offer("web", nil) == nil
   end
 
   ## Helpers

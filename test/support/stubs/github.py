@@ -6,7 +6,9 @@ $SYMPHONY_QA_GH_URL as a form body, `argc` then one `arg` per argument, as gh.py
 from a fixed file, this stand-in keeps pull requests: `gh pr create` opens one on a repository's bare git repo,
 the reads answer from it and from the bare repo's branches, and the merge mutation squash-merges the head into
 the base in the bare repo and marks the pull request merged. A repository has no workflow, no required check
-and no ruleset, so a head counts as green with no CI. A call it does not know is a 404 that names it.
+and no ruleset, so a head counts as green with no CI. `POST /_stub/job?repo=owner/name` queues a job that asks for a
+runner of Symphony's, and `POST /_stub/job?repo=owner/name&conclusion=failure` ends it, on the runner that was registered last;
+`GET /_stub/actions` answers the jobs, the registrations and the reruns. A call it does not know is a 404 that names it.
 
 Usage:
   python3 -B test/support/stubs/github.py --repo owner/name=/path/to/name.git --port 8125 --log github.log
@@ -22,6 +24,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -60,6 +63,7 @@ class GitHub:
     def __init__(self, repos):
         self.repos = {key: Path(path) for key, path in repos.items()}
         self.pulls = []
+        self.jobs, self.registered, self.reruns = [], [], []
         self.lock = threading.Lock()
 
     # -- reads of the bare repo ------------------------------------------------------------------
@@ -174,7 +178,7 @@ class GitHub:
         elif endpoint == "user":
             return 200, LOGIN + "\n" if "--jq" in opts else json.dumps({"login": LOGIN})
         else:
-            status, body = self.rest(endpoint, opts)
+            status, body = self.rest(endpoint, {**opts, "fields": fields})
         if include:
             reason = {200: "OK", 404: "Not Found", 304: "Not Modified"}.get(status, "Error")
             body = f"HTTP/2.0 {status} {reason}\r\nContent-Type: application/json\r\n\r\n{body}"
@@ -222,7 +226,7 @@ class GitHub:
     def rest(self, endpoint, opts):
         path, _, _query = endpoint.partition("?")
         parts = path.split("/")
-        if parts[:1] != ["repos"] or len(parts) < 4:
+        if parts[:1] != ["repos"] or len(parts) < 3:
             return 404, json.dumps({"message": "Not Found"}) + "\ngh: Not Found (HTTP 404)\n"
         repo, rest = "/".join(parts[1:3]), parts[3:]
         if repo == "tonypine/symphony" and rest == ["releases", "latest"]:
@@ -233,8 +237,12 @@ class GitHub:
             return 200, "[]"
         if rest[:1] == ["branches"] and len(rest) == 2:
             return 200, json.dumps({"name": rest[1], "commit": {"sha": self.ref(repo, rest[1])}, "protected": False})
-        if rest[:2] == ["actions", "runs"]:
-            return 200, json.dumps({"total_count": 0, "workflow_runs": []})
+        if rest[:1] == ["actions"]:
+            answer = self.actions(repo, rest[1:], _query, opts)
+            if answer:
+                return answer
+        if not rest:
+            return 200, json.dumps({"full_name": repo, "private": False})
         if rest[:1] == ["pulls"] and len(rest) == 3 and rest[2] in ("comments", "reviews"):
             return 200, "[]"
         if rest[:1] == ["issues"] and len(rest) == 3 and rest[2] == "comments":
@@ -254,6 +262,51 @@ class GitHub:
             base_sha = git(self.bare(repo), "merge-base", base, head)
             return 200, json.dumps({"base": base_sha, "changed_files": len(files)})
         return 404, json.dumps({"message": "Not Found"}) + f"\ngh: Not Found (HTTP 404) {endpoint}\n"
+
+    def actions(self, repo, rest, query, opts):
+        """GitHub's Actions API as Symphony's runners use it, over the jobs `stub_job` queued."""
+        jobs = [job for job in self.jobs if job["repo"] == repo]
+        if rest == ["permissions", "fork-pr-contributor-approval"]:
+            return 200, json.dumps({"approval_policy": "all_external_contributors"})
+        if rest == ["runs"]:
+            status = dict(part.split("=", 1) for part in query.split("&") if "=" in part).get("status")
+            runs = sorted({job["run_id"] for job in jobs if status in (None, job["status"])})
+            return 200, json.dumps({"total_count": len(runs), "workflow_runs": [{"id": run} for run in runs]})
+        if rest[:1] == ["runs"] and rest[1].isdigit():
+            of_run = [job for job in jobs if job["run_id"] == int(rest[1])]
+            if rest[2:] == ["jobs"]:
+                return 200, json.dumps({"jobs": of_run})
+            if len(rest) == 2 and of_run:
+                return 200, json.dumps({"id": int(rest[1]), "path": ".github/workflows/ci.yml", "head_repository": {"full_name": repo}})
+        if rest[:1] == ["jobs"]:
+            job = next((job for job in jobs if job["id"] == int(rest[1])), None)
+            if job and rest[2:] == ["rerun"]:
+                self.reruns.append(job["id"])
+                return 200, ""
+            if job:
+                return 200, json.dumps(job)
+        if rest == ["runners", "generate-jitconfig"]:
+            runner = {"id": len(self.registered) + 1, "name": opts["fields"]["name"]}
+            self.registered.append(runner)
+            return 200, json.dumps({"runner": runner, "encoded_jit_config": "bm90IGEgY29uZmlndXJhdGlvbg=="})
+        if rest == ["runners"]:
+            return 200, json.dumps({"runners": self.registered})
+        if rest[:1] == ["runners"] and opts.get("--method") == "DELETE":
+            return 200, ""
+        return None
+
+    def stub_job(self, repo, conclusion=None):
+        with self.lock:
+            if conclusion:
+                self.jobs[-1].update(status="completed", conclusion=conclusion, runner_name=self.registered[-1]["name"])
+            else:
+                number = 600 + len(self.jobs)
+                self.jobs.append({"repo": repo, "id": number, "run_id": number - 100, "run_attempt": 1, "workflow_name": "ci", "name": "test",
+                                  "html_url": f"https://github.com/{repo}/actions/runs/{number - 100}/job/{number}",
+                                  "labels": ["symphony-linux"], "head_branch": "main", "head_sha": self.ref(repo, "main"), "status": "queued",
+                                  "conclusion": None, "runner_name": None, "created_at": "2026-12-17T10:00:00Z", "started_at": None,
+                                  "completed_at": None})
+            return self.jobs[-1]
 
     def snapshot(self):
         with self.lock:
@@ -299,6 +352,9 @@ def _handler(stub):
     class Handler(StubHandler):
         def do_POST(self):  # noqa: N802 - BaseHTTPRequestHandler's name
             body = self.request_body().decode(errors="replace")
+            if self.route == "/_stub/job":
+                query = dict(parse_qsl(urlsplit(self.path).query))
+                return self.respond(200, json.dumps(stub.github.stub_job(query["repo"], query.get("conclusion"))))
             try:
                 args = read_call(body)
             except GhStubError as error:
@@ -309,6 +365,9 @@ def _handler(stub):
         def do_GET(self):  # noqa: N802
             if self.route == "/pulls":
                 return self.respond(200, json.dumps(stub.github.snapshot()))
+            if self.route == "/_stub/actions":
+                github = stub.github
+                return self.respond(200, json.dumps({"jobs": github.jobs, "registered": github.registered, "reruns": github.reruns}))
             return self.respond(404, "github stub: POST each call to /, GET /pulls\n", content_type="text/plain")
 
     return Handler

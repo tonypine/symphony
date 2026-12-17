@@ -1918,7 +1918,7 @@ defmodule SymphonyElixir.Infrastructure do
          host_vm_entries: host_vm_entries,
          runs: runs(attr(report, :runs)),
          github_runner: Runners.read_readiness(attr(report, :github_runner)),
-         github_runners: Runners.read_report(attr(report, :github_runners)),
+         github_runners: Runners.read_report(attr(report, :github_runners), attr(report, :github_runner)),
          vm_check: VmCheck.read_report(attr(report, :vm_check)),
          unclosed_passes: UnclosedPasses.read(attr(report, :unclosed_passes)),
          carries_deploys: true_or_nil(attr(report, :carries_deploys)),

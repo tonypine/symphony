@@ -106,6 +106,10 @@ func (c *Containers) Start(ctx context.Context, start Start) error {
 		return err
 	}
 	name := containerName(start.ID)
+	// What a start of it left that the agent's end cut short.
+	if err := c.Remove(ctx, start.ID); err != nil {
+		return err
+	}
 	if _, err := run(ctx, nil, "docker", "network", "create", "--label", runnerLabel+"="+start.ID, name); err != nil {
 		return err
 	}
