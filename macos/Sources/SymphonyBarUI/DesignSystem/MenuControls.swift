@@ -99,7 +99,7 @@ public struct MenuControlFace: View {
                 Text(value).capCentered(size).truncationMode(.tail)
                 Spacer(minLength: 0)
                 Text(detail)
-                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                    .foregroundStyle((state.disabled ? DesignTokens.TextColor.tertiary : DesignTokens.TextColor.secondary).color)
                     .monospacedDigit()
                     .capCentered(size)
                     .fixedSize()
