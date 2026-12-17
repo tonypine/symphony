@@ -42,7 +42,7 @@ defmodule SymphonyElixir.Infrastructure.Versions do
       commits = newest ++ older(clone, newest, ran)
       deploy_blocks = deploy_blocks(clone, base, commits)
       ran_commits = MapSet.new(ran, & &1.commit)
-      asked = for commit <- commits, commit["commit"] not in ran_commits, do: wanted(commit, deploy_blocks[commit["commit"]], revision)
+      asked = for %{"commit" => sha} = one <- commits, sha not in ran_commits, do: wanted(one, deploy_blocks[sha], revision)
       images = PublishedImages.read(asked)
       images = %{images | by_commit: Map.merge(images.by_commit, Map.new(ran_commits, &{&1, "published"}))}
       live = Enum.find(deploys, &(&1.state == "live"))

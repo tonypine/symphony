@@ -63,7 +63,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
 
     merge!(world, String.replace(@two, "stack: [Vite]", "needs: [redis]"))
     both = %{"web" => DeployWorld.address(world, "preview"), "admin" => DeployWorld.address(world, "admin")}
-    assert %{service_count: 6, running: ~w(admin api jobs postgres redis web)} = check!(new(world, %{services: %{"web" => %{}, "admin" => %{}}, addresses: both}))
+    both_on = new(world, %{services: %{"web" => %{}, "admin" => %{}}, addresses: both})
+    assert %{service_count: 6, running: ~w(admin api jobs postgres redis web)} = check!(both_on)
     # A limit sent for data that does not run is not read.
     only_web = new(world, %{services: %{"web" => %{}, "redis" => %{"memory_mb" => 256}}, addresses: Map.take(both, ["web"])})
     assert %{service_count: 4, running: ~w(api jobs postgres web), can_save: true} = check!(only_web)

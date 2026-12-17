@@ -238,8 +238,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
     end
   end
 
-  # What the host said of this attempt at the removal; nil while it said nothing of it. What it said of an earlier one is
-  # no answer.
+  # What the host said of this attempt at the removal; nil while it said nothing of it. What it said of an earlier one
+  # is no answer.
   defp answer(host, %{id: id, removal: removal}) do
     Enum.find(host.last_report["removals"] || [], &(&1["id"] == id and &1["attempt"] == removal["attempt"]))
   end

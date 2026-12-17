@@ -111,7 +111,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     end
   end
 
-  # Whether each one is on is Symphony's word, as the check says it of a draft (`running`): a web app as it was saved, data
+  # Whether each one is on is Symphony's word, as the check says it of a draft (`running`): a web app as it was saved,
+  # data
   # while something that runs needs it, the migration does or the live version has it.
   defp setup_services(manifest, %{revision: revision} = saved) do
     services = if revision, do: revision.services, else: %{}
@@ -261,16 +262,20 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     cond do
       name == "" -> "Enter a name"
       not (name =~ ~r/\A[a-z0-9]+(-[a-z0-9]+)*\z/) or String.length(name) > 40 -> "Lowercase letters, numbers and hyphens, 40 at most"
-      # Two names of two repositories may come to one Compose project: "shop" "api-x" and "shop-api" "x".
-      Enum.any?(Store.all(Environment), &(Compose.project_name(&1.repository_id, &1.name) == project)) -> "Already used"
-      project in EnvironmentRemoval.taken_over(Store.all(Deploy)) -> "Already used"
+      used?(project) -> "Already used"
       # One a person started there; a draft that takes it over is about that one.
-      draft[:takes_over] != true and host != nil and project in on_host(host) -> "#{project} is on #{host.name} already"
+      draft[:takes_over] != true and on_host?(host, project) -> "#{project} is on #{host.name} already"
       true -> nil
     end
   end
 
-  defp on_host(host), do: for(%{"name" => name} <- get_in(host.last_report || %{}, ["contents", "projects"]) || [], do: name)
+  # Two names of two repositories may come to one Compose project: "shop" "api-x" and "shop-api" "x". Another
+  # environment's project taken over is its own.
+  defp used?(project),
+    do: Enum.any?(Store.all(Environment), &(Compose.project_name(&1.repository_id, &1.name) == project)) or project in EnvironmentRemoval.taken_over(Store.all(Deploy))
+
+  defp on_host?(nil, _project), do: false
+  defp on_host?(host, project), do: project in for(%{"name" => name} <- get_in(host.last_report || %{}, ["contents", "projects"]) || [], do: name)
 
   # Its addresses
 

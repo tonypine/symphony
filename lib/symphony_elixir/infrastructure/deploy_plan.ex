@@ -253,22 +253,22 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
 
   # The addresses
 
-  # One for each web app that has one, in the manifest's order.
+  # One for each web app that has one, in the manifest's order. A web app with no address would take the live one's
+  # away.
   defp addresses(%{revision: revision} = subject, deploy, services) do
-    wanted = for name <- deploy.public, name in services, %{"name" => _hostname} = address <- [(revision.addresses || %{})[name]], do: {name, address}
-    # A web app with no address would take the live one's away.
-    unaddressed = for name <- deploy.public, name in services, not is_map_key(Map.new(wanted), name), do: problem("#{name} has no address: set one.", "environment")
+    saved = revision.addresses || %{}
+    wanted = for name <- deploy.public, name in services, %{"name" => _hostname} = address <- [saved[name]], do: {name, address}
 
-    cond do
-      unaddressed != [] ->
-        {[], unaddressed}
-
-      wanted == [] and (revision.addresses || %{}) != %{} and deploy.public == [] ->
+    case for(name <- deploy.public, name in services, not is_map_key(saved, name), do: problem("#{name} has no address: set one.", "environment")) do
+      [] when wanted == [] and saved != %{} and deploy.public == [] ->
         {[], [problem("The manifest's deploy block names no public service for the address to reach: add it and merge it.")]}
 
-      true ->
+      [] ->
         {found, problems} = wanted |> Enum.map(fn {name, address} -> reachable(subject, name, address) end) |> Enum.split_with(&match?({_service, %{}}, &1))
         {found, Enum.uniq(problems ++ accounts_apart(found))}
+
+      unaddressed ->
+        {[], unaddressed}
     end
   end
 
