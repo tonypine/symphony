@@ -1,0 +1,111 @@
+defmodule SymphonyElixir.Infrastructure.HostProjects do
+  @moduledoc """
+  What a host must run, from the deploys placed on it (`render/1`): never from what an environment was last
+  saved as, so a save starts nothing. Each environment's data project is the one its newest deploy froze; an
+  environment applied before deploys existed keeps the revision it was applied at. The host's connector to
+  Cloudflare runs once the host has a tunnel. A project a person started that Symphony took over is kept as it
+  is, and its app removed once a deploy replaced it.
+
+  A failed deploy is in no host's projects: its agent then takes it down, and what it stood beside never stopped.
+  """
+
+  alias SymphonyElixir.Infrastructure.{Compose, Deploy, Entity, Environment, EnvironmentRevision, Host, Store}
+
+  @typedoc "What a host's manifest is made of, `projects` each with the revision it renders when a report of it settles that."
+  @type rendered :: %{
+          projects: [map()],
+          revision_ids: [String.t()],
+          deploys: [map()],
+          adopted: [map()],
+          networks: [String.t()],
+          reserved_memory_mb: non_neg_integer()
+        }
+
+  @doc "What the host `host_id` must run. Runs inside a transaction (`Store.read/1`)."
+  @spec render(String.t()) :: rendered() | {:error, {:unknown_host, String.t()}}
+  def render(host_id) when is_binary(host_id) do
+    case Store.get(Host, host_id) do
+      nil -> {:error, {:unknown_host, host_id}}
+      host -> render_host(host)
+    end
+  end
+
+  defp render_host(host) do
+    deploys = Store.where(Deploy, :host_id, host.id)
+    up = Enum.filter(deploys, &(&1.kind == "deploy" and up?(&1)))
+    legacy = legacy(host, Enum.map(deploys, & &1.environment_id))
+    data = for deploy <- newest(up), project = deploy.plan["data_project"], do: project
+    edge = if tunnel(host), do: [Entity.data(Compose.edge(tunnel_secret(host.id)))], else: []
+    projects = Enum.sort_by(data ++ edge ++ Enum.map(legacy, &elem(&1, 0)), & &1["name"])
+    adopted = adopted(deploys, edge != [])
+    apps = for deploy <- up, do: deploy.plan["app"]["project"]
+
+    %{
+      projects: projects,
+      revision_ids: legacy |> Enum.sort_by(fn {project, _id} -> project["name"] end) |> Enum.map(&elem(&1, 1)),
+      deploys: Enum.map(up, &deploy/1),
+      adopted: adopted,
+      networks: if(up != [] or adopted != [] or edge != [], do: [Compose.edge_network()], else: []),
+      reserved_memory_mb: (projects ++ apps ++ adopted) |> Enum.map(&(&1["memory_mb"] || 0)) |> Enum.sum()
+    }
+  end
+
+  @doc "The tunnel the environments of `host` are reached through, nil before it has one."
+  @spec tunnel(map()) :: map() | nil
+  def tunnel(%{tunnel: %{"id" => _id} = tunnel}), do: tunnel
+  def tunnel(_none_or_being_made), do: nil
+
+  @doc "The application secret that holds the token of the host's tunnel."
+  @spec tunnel_secret(String.t()) :: String.t()
+  def tunnel_secret(host_id), do: "@symphony/tunnel:#{host_id}"
+
+  # A deploy whose tunnel is not there yet starts nothing on the host.
+  defp up?(%{state: "live"}), do: true
+  defp up?(%{state: "running", stage: stage}), do: stage != "tunnel"
+  # It failed past the address, which may still reach it.
+  defp up?(%{state: "failed", stage: "undo"}), do: true
+  defp up?(_ended), do: false
+
+  # The last deploy of each environment: the one whose data project holds.
+  defp newest(deploys), do: deploys |> Enum.group_by(& &1.environment_id) |> Enum.map(fn {_id, own} -> List.last(own) end)
+
+  # Only one its host is still to start is `running` there: the address may reach any other.
+  defp deploy(%{id: id, state: state, stage: stage, plan: %{"app" => app, "images" => images}}) do
+    %{
+      "id" => id,
+      "state" => if(state == "running" and stage == "host", do: "running", else: "started"),
+      "project" => manifest_project(app["project"]),
+      "images" => images |> Enum.map(& &1["digest"]) |> Enum.uniq()
+    }
+    |> Map.merge(Map.take(app, ["data", "migration"]) |> Map.reject(fn {_key, value} -> value == nil end))
+  end
+
+  @doc "The part of a project its host's agent is given."
+  @spec manifest_project(map()) :: map()
+  def manifest_project(project), do: Map.take(project, ["name", "files", "secrets", "services", "keep_until_healthy"])
+
+  # The environments on the host that were applied before deploys existed, which no deploy has been of.
+  defp legacy(host, deployed) do
+    for environment <- Store.where(Environment, :host_id, host.id),
+        environment.id not in deployed,
+        %{services: services} = revision <- [environment.applied_revision_id && Store.get(EnvironmentRevision, environment.applied_revision_id)],
+        project <- [Compose.project(environment.repository_id, environment.name, services || %{})],
+        project != nil,
+        do: {Entity.data(project), revision.id}
+  end
+
+  # The app holds the connector a person made: it goes only while Symphony's own is healthy.
+  defp adopted(deploys, connector?) do
+    data =
+      for environment <- Environment |> Store.all(),
+          %{} = data <- [Map.get(environment, :adopted_data)],
+          Enum.any?(deploys, &(&1.environment_id == environment.id)),
+          do: Map.merge(data, %{"joins" => [], "remove" => false})
+
+    apps = for %{kind: "adopted", plan: %{"adopted" => app}, state: state} when state in ["live", "replaced"] <- deploys, do: Map.put(app, "remove", state == "replaced")
+
+    apps = if connector?, do: Enum.map(apps, &if(&1["remove"], do: Map.put(&1, "connector", Compose.connector()), else: &1)), else: apps
+
+    Enum.sort_by(data ++ apps, & &1["project"])
+  end
+end

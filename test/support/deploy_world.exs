@@ -1,0 +1,354 @@
+defmodule SymphonyElixir.DeployWorld do
+  @moduledoc """
+  Everything a deploy reaches, as stand-ins a test can break: a repository with a `.symphony/manifest.yml`
+  (`shop`: a site, an api that migrates, postgres and redis), Cloudflare's API and ghcr behind the drivers'
+  `Req.Test` stub, the public address as someone outside gets it, and a host whose agent the test speaks for.
+  Nothing real is reached and no credential is real.
+
+  The public address answers as Cloudflare's edge would: from the DNS record, through the tunnel's ingress rules.
+  """
+
+  import ExUnit.Callbacks
+
+  alias SymphonyElixir.{Infrastructure, TestSupport}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Compose, Deploy, DeployRunner, Deploys}
+  alias SymphonyElixir.Infrastructure.Drivers.Driver
+  alias SymphonyElixir.Infrastructure.{Environment, Host, Registry, Store}
+
+  @repository "shop"
+  @hostname "shop.tp.dev.br"
+  @password "registry-marker-token"
+  @api "/client/v4"
+
+  @manifest """
+  version: 7
+  status: mapped
+  facts_hash: 0123456789abcdef
+  parts: []
+  toolchain: {lint: [{name: x, check: "true", cost: fast, tool: other, source: a b}]}
+  deploy:
+    services:
+      site: {image: ghcr.io/acme/shop-site, port: 3000, needs: [api], env: {API_URL: "http://api:3001"}}
+      api: {image: ghcr.io/acme/shop-api, port: 3001, needs: [postgres, redis]}
+    public: site
+    migrate: {service: api, command: [bin/migrate, up]}
+  """
+
+  def repository, do: @repository
+  def hostname, do: @hostname
+
+  @doc "The world with nothing deployed: the environment saved, its host enrolled and reporting. Call it in a `setup` after `set_req_test_to_shared`."
+  def start(_context \\ %{}) do
+    :ok = SymphonyElixir.RunStore.clear()
+    root = Path.join(System.tmp_dir!(), "deploys-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    previous = Application.get_env(:symphony_elixir, :address)
+
+    outside = start_supervised!({Agent, fn -> outside() end}, id: :outside)
+    Req.Test.stub(Driver, &answer(&1, outside))
+
+    reachability = [resolve: &resolve(&1, outside), req_options: [plug: &edge(&1, outside), connect_options: []]]
+    Application.put_env(:symphony_elixir, :address, reachability: reachability)
+
+    # The test moves each deploy on itself, at the moment it chooses: the app's own runner is held.
+    runner = Process.whereis(DeployRunner)
+    if runner, do: :sys.suspend(runner)
+
+    on_exit(fn ->
+      SymphonyElixir.RunStore.clear()
+      if runner, do: :sys.resume(runner)
+      TestSupport.restore_app_env(:address, previous)
+      File.rm_rf(root)
+    end)
+
+    :ok = Infrastructure.put_image_pull_credential("puller", @password)
+    {:ok, account} = Infrastructure.add_domain_provider_account("dpv_cloudflare", %{name: "main", credentials: %{api_token: "cf-marker-token"}})
+    {host, credential} = enrolled!("pc")
+    world = %{root: root, outside: outside, host: host, credential: credential, account: account}
+    upstream = repository!(world)
+    world = Map.put(world, :upstream, upstream)
+    environment = save!(world)
+    Map.merge(world, %{environment_id: environment.environment_id, revision: environment})
+  end
+
+  # The repository
+
+  defp repository!(%{root: root}) do
+    upstream = Path.join(root, "upstream")
+    clone = Path.join(root, "clone")
+    git!(root, ["init", "-q", "-b", "main", upstream])
+    commit!(upstream, @manifest, "First version")
+    git!(root, ["clone", "-q", upstream, clone])
+
+    File.write!(SymphonyElixir.Workflow.symphony_file_path(), """
+    issues:
+      provider: memory
+    repositories:
+      - key: #{@repository}
+        route: {projects: [#{@repository}]}
+        workspace: {repo: #{clone}}
+    workspaces:
+      root: #{Path.join(root, "workspaces")}
+    execution:
+      harnesses:
+        codex:
+          command: codex app-server
+    runs:
+      default: {harness: codex, provider: openai, model: gpt-test}
+    """)
+
+    upstream
+  end
+
+  @doc "Commits `manifest` to the repository's base branch and answers the commit's hash."
+  def commit!(upstream, manifest \\ @manifest, message) do
+    path = Path.join(upstream, ".symphony/manifest.yml")
+    File.mkdir_p!(Path.dirname(path))
+    if manifest, do: File.write!(path, manifest), else: File.rm!(path)
+    git!(upstream, ["add", "-A"])
+    git!(upstream, ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", message])
+    git!(upstream, ["rev-parse", "HEAD"])
+  end
+
+  def manifest, do: @manifest
+
+  defp git!(dir, args) do
+    {output, 0} = System.cmd("git", ["-C", dir | args], stderr_to_stdout: true)
+    String.trim(output)
+  end
+
+  # The environment and its host
+
+  @doc "Saves the environment with `attrs` over its usual ones, and answers the revision."
+  def save!(world, attrs \\ %{}) do
+    {:ok, revision} = Infrastructure.save_environment(@repository, "production", Map.merge(settings(world), attrs))
+    revision
+  end
+
+  def settings(world) do
+    %{
+      host_id: world.host.id,
+      services: %{"site" => %{}, "api" => %{}, "postgres" => %{}, "redis" => %{}},
+      domain: %{"name" => @hostname, "domain_provider_account_id" => world.account.id}
+    }
+  end
+
+  @doc "A host enrolled as `name` whose agent carries deploys and has just reported."
+  def host!(name), do: name |> enrolled!() |> elem(0)
+
+  defp enrolled!(name) do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned", agent_url: "https://symphony.test/agent")
+    attrs = %{name: name, agent_version: "0.2.0"}
+    {:ok, %{host: host, agent_credential: credential}} = Infrastructure.enrol_host(token, attrs)
+    {report!(host), credential}
+  end
+
+  @doc "The host's agent reports, with `attrs` over a healthy host's report."
+  def report!(host, attrs \\ %{}) do
+    report = %{"status" => "live", "services" => %{Compose.connector() => "healthy"}, "machine" => %{}, "agent_version" => "0.2.0", "agent_arch" => "amd64", "carries_deploys" => true}
+    {:ok, host} = Infrastructure.report_host(host.id, Map.merge(report, attrs))
+    host
+  end
+
+  @doc "Makes `revision` what its environment was applied at, as one applied before deploys existed is, its passwords made."
+  def applied_before_deploys!(revision) do
+    {:ok, environment, []} =
+      Store.write(fn -> with({:ok, environment} <- Store.update(Environment, revision.environment_id, %{applied_revision_id: revision.id}, DateTime.utc_now()), do: {:ok, environment, []}) end)
+
+    names = for service <- Compose.rendered_services(), Map.has_key?(revision.services, service), do: "#{environment.repository_id}/#{environment.name}/#{String.upcase(service)}_PASSWORD"
+    :ok = Infrastructure.generate_passwords(names)
+    revision
+  end
+
+  # The public address, outside
+
+  defp outside do
+    %{tunnels: %{}, records: %{}, ingress: %{}, next: 1, refuse: %{}, calls: [], down: false, health: 200, images: %{}}
+  end
+
+  def outside(world), do: Agent.get(world.outside, & &1)
+  def change(world, fun), do: Agent.update(world.outside, fun)
+
+  @doc "Has Cloudflare refuse `method` on `path` (without its prefix) with `status`; nil has it answer again."
+  def refuse(world, method, path, status), do: change(world, &put_in(&1, [:refuse, {method, path}], status))
+
+  @doc "The public records, by name, to what they point at."
+  def records(world), do: for({_id, record} <- outside(world).records, into: %{}, do: {record["name"], record["content"]})
+
+  defp resolve(name, outside) do
+    for {id, %{"name" => ^name}} <- Agent.get(outside, & &1.records), do: address(id)
+  end
+
+  # Each record has an address of its own, so a request says which name it asks for.
+  defp address("rec" <> number), do: "203.0.113.#{number}"
+
+  # `down` is a site that does not answer through the tunnel.
+  defp edge(conn, outside) do
+    state = Agent.get(outside, & &1)
+    record = Enum.find_value(state.records, fn {id, record} -> address(id) == conn.host && record end)
+    rules = state.ingress[String.replace_suffix(record["content"], ".cfargotunnel.com", "")] || []
+    rule = Enum.find(rules, &(&1["hostname"] in [nil, record["name"]] and conn.request_path =~ Regex.compile!(&1["path"] || "")))
+
+    status =
+      case rule["service"] do
+        "http_status:" <> status -> String.to_integer(status)
+        _service when state.down -> 502
+        _service -> state.health
+      end
+
+    Plug.Conn.send_resp(conn, status, "")
+  end
+
+  # ghcr and Cloudflare
+
+  defp answer(%{host: "ghcr.io"} = conn, outside), do: registry(conn, Plug.Conn.get_req_header(conn, "authorization"), Agent.get(outside, & &1.images))
+
+  defp answer(conn, outside) do
+    conn = Plug.Conn.fetch_query_params(conn)
+    {:ok, raw, conn} = Plug.Conn.read_body(conn)
+    body = if raw == "", do: nil, else: Jason.decode!(raw)
+    path = String.replace_prefix(conn.request_path, @api, "")
+
+    held(outside, path)
+
+    {status, result} =
+      Agent.get_and_update(outside, fn state ->
+        state = %{state | calls: state.calls ++ [{conn.method, path}]}
+        if refused = state.refuse[{conn.method, path}], do: {{refused, nil}, state}, else: cloudflare(state, conn.method, String.split(path, "/", trim: true), conn.query_params, body)
+      end)
+
+    conn |> Plug.Conn.put_status(status) |> Req.Test.json(%{"success" => status < 300, "result" => result})
+  end
+
+  # The function under `before` is run once, before the answer of its path.
+  defp held(outside, path) do
+    hold = Agent.get_and_update(outside, fn state -> Map.pop(state, :before, {nil, nil}) end)
+
+    case hold do
+      {^path, hold} -> hold.()
+      {nil, nil} -> :ok
+      other -> Agent.update(outside, &Map.put(&1, :before, other))
+    end
+  end
+
+  defp registry(%{request_path: "/token"} = conn, _authorization, _images), do: Req.Test.json(conn, %{"token" => "bearer"})
+
+  defp registry(conn, [], _images) do
+    challenge = ~s(Bearer realm="https://ghcr.io/token",service="ghcr.io",scope="repository:acme/shop:pull")
+    conn |> Plug.Conn.put_resp_header("www-authenticate", challenge) |> Plug.Conn.send_resp(401, "{}")
+  end
+
+  defp registry(conn, _bearer, images) do
+    [_v2, _owner, image, "manifests", commit] = String.split(conn.request_path, "/", trim: true)
+    platform = %{"os" => "linux", "architecture" => "amd64"}
+
+    case Map.get(images, image, 200) do
+      200 -> Plug.Conn.send_resp(conn, 200, Jason.encode!(%{"manifests" => [%{"digest" => "#{image}-#{commit}", "platform" => platform}]}))
+      status -> Plug.Conn.send_resp(conn, status, "{}")
+    end
+  end
+
+  @doc "The digest the registry stand-in gives `image` at `commit`."
+  def digest(image, commit) do
+    {:ok, digest} = Registry.digest("ghcr.io/acme/" <> image, commit, "linux-amd64", %{"username" => "puller", "token" => @password})
+    "ghcr.io/acme/#{image}@#{digest}"
+  end
+
+  defp cloudflare(state, "GET", ["user", "tokens", "verify"], _query, _body), do: {{200, %{"status" => "active"}}, state}
+  defp cloudflare(state, "GET", ["zones"], %{"name" => "tp.dev.br" = name}, _body), do: {{200, [%{"id" => "z1", "name" => name, "account" => %{"id" => "a1"}}]}, state}
+  defp cloudflare(state, "GET", ["zones"], %{"name" => _other}, _body), do: {{200, []}, state}
+  defp cloudflare(state, "GET", ["zones"], _query, _body), do: {{200, [%{"id" => "z1", "name" => "tp.dev.br", "account" => %{"id" => "a1"}}]}, state}
+
+  # The driver's question whether the token may write: an empty body is refused as invalid.
+  defp cloudflare(state, "POST", _path, _query, body) when body in [nil, %{}], do: {{400, nil}, state}
+
+  defp cloudflare(state, "GET", ["accounts", "a1", "cfd_tunnel"], %{"name" => name}, _body),
+    do: {{200, for({id, ^name} <- state.tunnels, do: %{"id" => id, "name" => name})}, state}
+
+  defp cloudflare(state, "POST", ["accounts", "a1", "cfd_tunnel"], _query, %{"name" => name}) do
+    id = "tun#{state.next}"
+    {{200, %{"id" => id}}, %{state | tunnels: Map.put(state.tunnels, id, name), next: state.next + 1}}
+  end
+
+  defp cloudflare(state, "GET", ["accounts", "a1", "cfd_tunnel", id, "token"], _query, _body), do: {{200, "token-of-" <> id}, state}
+
+  defp cloudflare(state, "GET", ["accounts", "a1", "cfd_tunnel", id, "configurations"], _query, _body),
+    do: {{200, %{"config" => Map.put(state[:settings] || %{}, "ingress", state.ingress[id])}}, state}
+
+  defp cloudflare(state, "PUT", ["accounts", "a1", "cfd_tunnel", id, "configurations"], _query, body),
+    do: {{200, %{}}, %{state | ingress: Map.put(state.ingress, id, body["config"]["ingress"])}}
+
+  defp cloudflare(state, "GET", ["zones", "z1", "dns_records"], %{"name" => name}, _body),
+    do: {{200, for({id, %{"name" => ^name} = record} <- state.records, do: Map.put(record, "id", id))}, state}
+
+  defp cloudflare(state, "POST", ["zones", "z1", "dns_records"], _query, body) do
+    id = "rec#{state.next}"
+    {{200, %{"id" => id}}, %{state | records: Map.put(state.records, id, body), next: state.next + 1}}
+  end
+
+  defp cloudflare(state, method, ["zones", "z1", "dns_records", id], _query, body) do
+    case {method, Map.fetch(state.records, id)} do
+      {"GET", {:ok, record}} -> {{200, record}, state}
+      {"PATCH", {:ok, record}} -> {{200, %{"id" => id}}, %{state | records: Map.put(state.records, id, Map.merge(record, body))}}
+      {"DELETE", {:ok, _record}} -> {{200, %{}}, %{state | records: Map.delete(state.records, id)}}
+      {_method, :error} -> {{404, nil}, state}
+    end
+  end
+
+  # A deploy's way
+
+  def deploy(id), do: Store.read(fn -> Store.get(Deploy, id) end)
+  def environment(world), do: Store.read(fn -> Store.get(Environment, world.environment_id) end)
+  def host(world), do: Store.read(fn -> Store.get(Host, world.host.id) end)
+
+  def start!(world, commit \\ nil) do
+    {:ok, deploy} = Deploys.start(world.environment_id, %{commit: commit, by: "tony"})
+    deploy
+  end
+
+  @doc "Moves the deploy on until it waits or ends, at `now`, an agent at the address step having just read its services again."
+  def advance(deploy, now \\ DateTime.utc_now()) do
+    with %{stage: "address", host_id: host_id} <- deploy(deploy.id), do: heard!(host_id, now)
+
+    case Deploys.advance(deploy.id, now) do
+      :again -> advance(deploy, now)
+      moved -> moved
+    end
+  end
+
+  defp heard!(host_id, now) do
+    at = DateTime.to_iso8601(now)
+
+    {:ok, _host, []} =
+      Store.write(fn ->
+        host = Store.get(Host, host_id)
+        {:ok, host} = Store.update(Host, host_id, %{last_reported_at: at, last_report: Map.put(host.last_report, "services_read_at", at)}, now)
+        {:ok, host, []}
+      end)
+  end
+
+  @doc "What the agent says of the deploy: `state`, with its steps done, and `attrs` over that."
+  def said(deploy, state, attrs \\ %{}) do
+    at = DateTime.to_iso8601(DateTime.utc_now())
+    steps = for name <- ~w(pull data migrate start), do: %{"name" => name, "state" => "done", "started_at" => at, "seconds" => 2}
+    Map.merge(%{"id" => deploy.id, "state" => state, "steps" => steps, "migration_output" => "1 migration"}, attrs)
+  end
+
+  @doc "Takes a started deploy to live, as its host and the address answering it would."
+  def finish!(world, deploy) do
+    :wait = advance(deploy)
+    report!(world.host, %{"deploys" => [said(deploy, "started")]})
+    :wait = advance(deploy)
+    :wait = advance(deploy)
+    :wait = advance(deploy)
+    _ended = advance(deploy)
+    %{state: "live"} = deploy(deploy.id)
+  end
+
+  @doc "Makes the calling process the host's command stream."
+  def listen(host) do
+    {:ok, waiting} = CommandStream.connect(host.id, nil)
+    on_exit(fn -> for type <- ~w(environments.changed host.read_projects host.read_passwords), do: CommandStream.withdraw(host.id, type) end)
+    waiting
+  end
+end

@@ -322,14 +322,18 @@ const InternetAccessOpen = "open"
 
 // Allowlist is what the run's sandbox may reach (egress.Allowlist): the base, Symphony at the
 // spec's api_url, the registries of the manifest's runtimes, then the spec's egress and the
-// manifest's network; with open internet access, any public host besides (egress.AnyHost).
+// manifest's network, only as public hosts (egress.OnlyPublic: the repository chose those names);
+// with open internet access, any public host besides (egress.AnyHost).
 func (s Spec) Allowlist() []string {
 	runtimes := make([]string, 0, len(s.Manifest.Toolchain.Runtimes))
 	for runtime := range s.Manifest.Toolchain.Runtimes {
 		runtimes = append(runtimes, runtime)
 	}
 	sort.Strings(runtimes)
-	extra := append(append([]string(nil), s.Egress...), s.Manifest.Toolchain.Network...)
+	extra := append([]string(nil), s.Egress...)
+	for _, host := range s.Manifest.Toolchain.Network {
+		extra = append(extra, egress.OnlyPublic(strings.TrimSpace(host)))
+	}
 	if s.InternetAccess == InternetAccessOpen {
 		extra = append(extra, egress.AnyHost)
 	}

@@ -68,11 +68,14 @@ defmodule SymphonyElixir.Infrastructure.HostContents do
 
     if is_integer(age) and age >= 0 and Enum.all?(projects, &project?/1) do
       read_at = now |> DateTime.add(-age) |> DateTime.to_iso8601()
-      %{"projects" => Enum.map(projects, &Map.take(&1, ~w(name containers volumes))), "read_at" => read_at}
+      %{"projects" => for(project <- projects, not connector?(project), do: Map.take(project, ~w(name containers volumes))), "read_at" => read_at}
     end
   end
 
   def read_report(_contents, _now), do: nil
+
+  # Symphony's own connector to Cloudflare holds nothing: the host's manifest makes it again.
+  defp connector?(project), do: project["name"] == Compose.edge_network() and project["volumes"] in [nil, []]
 
   defp project?(%{"name" => name, "containers" => containers} = project) when is_binary(name) and is_integer(containers) do
     volumes = Map.get(project, "volumes", [])

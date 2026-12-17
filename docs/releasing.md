@@ -150,6 +150,12 @@ The `release` job needs all three, so a red gate publishes nothing. It takes the
 and the smoke-tested release from the build store (building either from nothing when the store has
 none), signs, smoke-tests the signed app, packages and publishes.
 
+## Going back to an older release
+
+A release from before deploys (its manifest has no `deploys`) runs beside a site a newer one deployed or took over:
+the host's agent takes nothing down for it and refuses the older agent it serves. See
+[Rollback](../macos/README.md#rollback). An older agent installed on the host by hand would take the site down.
+
 ## When a workflow fails on main
 
 Symphony reads every workflow's runs on `main` from GitHub's `workflow_run` delivery

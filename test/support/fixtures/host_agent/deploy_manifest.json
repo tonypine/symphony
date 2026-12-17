@@ -1,0 +1,78 @@
+{
+  "adopted": [],
+  "deploys": [
+    {
+      "data": "shop-production",
+      "id": "dep_contract",
+      "state": "running",
+      "images": [
+        "ghcr.io/acme/shop-api@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+        "ghcr.io/acme/shop-site@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      "migration": "migrate-contract00",
+      "project": {
+        "files": {
+          "compose.yml": "{\n  \"name\": \"shop-production-contract00\",\n  \"networks\": {\n    \"data\": {\n      \"external\": true,\n      \"name\": \"shop-production_default\"\n    },\n    \"default\": {},\n    \"edge\": {\n      \"external\": true,\n      \"name\": \"symphony_edge\"\n    }\n  },\n  \"secrets\": {\n    \"database_url\": {\n      \"file\": \"./secrets/database_url\"\n    },\n    \"redis_url\": {\n      \"file\": \"./secrets/redis_url\"\n    }\n  },\n  \"services\": {\n    \"api-contract00\": {\n      \"depends_on\": {},\n      \"environment\": {\n        \"DATABASE_URL_FILE\": \"/run/secrets/database_url\",\n        \"REDIS_URL_FILE\": \"/run/secrets/redis_url\"\n      },\n      \"image\": \"ghcr.io/acme/shop-api@sha256:0000000000000000000000000000000000000000000000000000000000000000\",\n      \"logging\": {\n        \"driver\": \"json-file\",\n        \"options\": {\n          \"max-file\": \"5\",\n          \"max-size\": \"10m\"\n        }\n      },\n      \"mem_limit\": \"512m\",\n      \"networks\": {\n        \"data\": {},\n        \"default\": {\n          \"aliases\": [\n            \"api\"\n          ]\n        }\n      },\n      \"restart\": \"unless-stopped\",\n      \"secrets\": [\n        \"database_url\",\n        \"redis_url\"\n      ]\n    },\n    \"migrate-contract00\": {\n      \"command\": [\n        \"bin/migrate\",\n        \"up\"\n      ],\n      \"environment\": {\n        \"DATABASE_URL_FILE\": \"/run/secrets/database_url\",\n        \"REDIS_URL_FILE\": \"/run/secrets/redis_url\"\n      },\n      \"healthcheck\": {\n        \"disable\": true\n      },\n      \"image\": \"ghcr.io/acme/shop-api@sha256:0000000000000000000000000000000000000000000000000000000000000000\",\n      \"logging\": {\n        \"driver\": \"json-file\",\n        \"options\": {\n          \"max-file\": \"5\",\n          \"max-size\": \"10m\"\n        }\n      },\n      \"mem_limit\": \"512m\",\n      \"networks\": {\n        \"data\": {},\n        \"default\": {}\n      },\n      \"profiles\": [\n        \"migrate\"\n      ],\n      \"restart\": \"no\",\n      \"secrets\": [\n        \"database_url\",\n        \"redis_url\"\n      ]\n    },\n    \"site-contract00\": {\n      \"depends_on\": {\n        \"api-contract00\": {\n          \"condition\": \"service_healthy\"\n        }\n      },\n      \"environment\": {\n        \"API_URL\": \"http://api:3001\"\n      },\n      \"image\": \"ghcr.io/acme/shop-site@sha256:0000000000000000000000000000000000000000000000000000000000000000\",\n      \"logging\": {\n        \"driver\": \"json-file\",\n        \"options\": {\n          \"max-file\": \"5\",\n          \"max-size\": \"10m\"\n        }\n      },\n      \"mem_limit\": \"512m\",\n      \"networks\": {\n        \"default\": {\n          \"aliases\": [\n            \"site\"\n          ]\n        },\n        \"edge\": {}\n      },\n      \"restart\": \"unless-stopped\",\n      \"secrets\": []\n    }\n  }\n}\n"
+        },
+        "name": "shop-production-contract00",
+        "secrets": [
+          {
+            "file": "secrets/database_url",
+            "name": "shop/production/DATABASE_URL"
+          },
+          {
+            "file": "secrets/redis_url",
+            "name": "shop/production/REDIS_URL"
+          }
+        ],
+        "services": [
+          "api-contract00",
+          "site-contract00"
+        ]
+      }
+    }
+  ],
+  "id": "hmf_contract",
+  "networks": [
+    "symphony_edge"
+  ],
+  "projects": [
+    {
+      "files": {
+        "compose.yml": "{\n  \"name\": \"shop-production\",\n  \"secrets\": {\n    \"postgres_password\": {\n      \"file\": \"./secrets/postgres_password\"\n    },\n    \"redis_password\": {\n      \"file\": \"./secrets/redis_password\"\n    }\n  },\n  \"services\": {\n    \"postgres\": {\n      \"entrypoint\": [\n        \"sh\",\n        \"-c\",\n        \"docker-ensure-initdb.sh postgres && exec env -u POSTGRES_PASSWORD_FILE docker-entrypoint.sh postgres\"\n      ],\n      \"environment\": {\n        \"POSTGRES_DB\": \"app\",\n        \"POSTGRES_PASSWORD_FILE\": \"/run/secrets/postgres_password\",\n        \"POSTGRES_USER\": \"app\"\n      },\n      \"healthcheck\": {\n        \"interval\": \"10s\",\n        \"retries\": 5,\n        \"test\": [\n          \"CMD-SHELL\",\n          \"pg_isready -h 127.0.0.1 -U app -d app\"\n        ],\n        \"timeout\": \"5s\"\n      },\n      \"image\": \"postgres:17-alpine\",\n      \"logging\": {\n        \"driver\": \"json-file\",\n        \"options\": {\n          \"max-file\": \"5\",\n          \"max-size\": \"10m\"\n        }\n      },\n      \"mem_limit\": \"1024m\",\n      \"restart\": \"unless-stopped\",\n      \"secrets\": [\n        \"postgres_password\"\n      ],\n      \"shm_size\": \"128m\",\n      \"volumes\": [\n        \"postgres_data:/var/lib/postgresql/data\"\n      ]\n    },\n    \"redis\": {\n      \"entrypoint\": [\n        \"sh\",\n        \"-c\",\n        \"exec docker-entrypoint.sh redis-server - <<CONFIG\\nappendonly yes\\nrequirepass \\\"$$(cat /run/secrets/redis_password)\\\"\\nCONFIG\\n\"\n      ],\n      \"healthcheck\": {\n        \"interval\": \"10s\",\n        \"retries\": 5,\n        \"test\": [\n          \"CMD-SHELL\",\n          \"printf 'AUTH %s\\\\nPING\\\\n' \\\"$$(cat /run/secrets/redis_password)\\\" | redis-cli | grep -q PONG\"\n        ],\n        \"timeout\": \"5s\"\n      },\n      \"image\": \"redis:7-alpine\",\n      \"logging\": {\n        \"driver\": \"json-file\",\n        \"options\": {\n          \"max-file\": \"5\",\n          \"max-size\": \"10m\"\n        }\n      },\n      \"mem_limit\": \"384m\",\n      \"restart\": \"unless-stopped\",\n      \"secrets\": [\n        \"redis_password\"\n      ],\n      \"volumes\": [\n        \"redis_data:/data\"\n      ]\n    }\n  },\n  \"volumes\": {\n    \"postgres_data\": {},\n    \"redis_data\": {}\n  }\n}\n"
+      },
+      "name": "shop-production",
+      "secrets": [
+        {
+          "file": "secrets/postgres_password",
+          "name": "shop/production/POSTGRES_PASSWORD"
+        },
+        {
+          "file": "secrets/redis_password",
+          "name": "shop/production/REDIS_PASSWORD"
+        }
+      ],
+      "services": [
+        "postgres",
+        "redis"
+      ]
+    },
+    {
+      "files": {
+        "compose.yml": "{\n  \"name\": \"symphony_edge\",\n  \"networks\": {\n    \"edge\": {\n      \"external\": true,\n      \"name\": \"symphony_edge\"\n    }\n  },\n  \"secrets\": {\n    \"tunnel_token\": {\n      \"file\": \"./secrets/tunnel_token\"\n    }\n  },\n  \"services\": {\n    \"cloudflared-9031d3ab\": {\n      \"command\": [\n        \"tunnel\",\n        \"--no-autoupdate\",\n        \"--metrics\",\n        \"127.0.0.1:2000\",\n        \"run\"\n      ],\n      \"environment\": {\n        \"TUNNEL_TOKEN_FILE\": \"/run/secrets/tunnel_token\"\n      },\n      \"healthcheck\": {\n        \"interval\": \"10s\",\n        \"retries\": 3,\n        \"test\": [\n          \"CMD\",\n          \"cloudflared\",\n          \"tunnel\",\n          \"--metrics\",\n          \"127.0.0.1:2000\",\n          \"ready\"\n        ],\n        \"timeout\": \"5s\"\n      },\n      \"image\": \"cloudflare/cloudflared:2026.12.1\",\n      \"logging\": {\n        \"driver\": \"json-file\",\n        \"options\": {\n          \"max-file\": \"5\",\n          \"max-size\": \"10m\"\n        }\n      },\n      \"mem_limit\": \"256m\",\n      \"networks\": [\n        \"edge\"\n      ],\n      \"restart\": \"unless-stopped\",\n      \"secrets\": [\n        \"tunnel_token\"\n      ],\n      \"stop_grace_period\": \"35s\"\n    }\n  }\n}\n"
+      },
+      "keep_until_healthy": true,
+      "name": "symphony_edge",
+      "secrets": [
+        {
+          "file": "secrets/tunnel_token",
+          "name": "@symphony/tunnel:hst_contract"
+        }
+      ],
+      "services": [
+        "cloudflared-9031d3ab"
+      ]
+    }
+  ],
+  "reserved_memory_mb": 2688
+}

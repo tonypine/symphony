@@ -24,6 +24,7 @@ var erasing = map[string]struct {
 	"internal/installui/worker_windows.go":            {2, "the uninstall's folders, after the VM's removal was agreed"},
 	"internal/installer/installer.go":                 {4, "the installer's own download, program and CA file"},
 	"internal/apply/apply.go":                         {3, "the agent's own containers and folders of a project, never with volumes"},
+	"internal/apply/adopted.go":                       {1, "the containers and networks of an app a person put up, once Symphony says a deploy replaced it; never its data's project, a volume or a file"},
 	"internal/sandbox/docker/docker.go":               {5, "a ticket's sandbox, by its name; an image no container uses"},
 	"internal/sandbox/docker/services.go":             {1, "a ticket's services, by their label"},
 	"internal/sandbox/docker/adapters.go":             {3, "the container an adapter's image was copied from, and the copy"},

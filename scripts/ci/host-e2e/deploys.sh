@@ -1,0 +1,294 @@
+# Sourced by scripts/ci/linux-host-e2e.sh: a site put up on the host by hand is taken over and deployed, through
+# the real Symphony, host agent and Docker. The images are the fixture app's (test/fixtures/deploy_e2e/app), from the
+# registry stand-in (test/support/stubs/registry.py); the connectors are test/fixtures/deploy_e2e/connector, tagged as
+# cloudflared so that no container of the test dials Cloudflare.
+#
+# The stages: the dry run of the adoption changes nothing; the adoption; two deploys and a third whose migration
+# fails; Symphony restarted with another version of cloudflared; a live version that broke, and the deploy that
+# fixes it; a restart of Docker. The address is asked several times a second from before the adoption to the
+# connector's replacement, and must answer every time. The database is the one made by hand, to its container.
+
+shop_registry=127.0.0.1:5001
+shop_host=shop.e2e.test
+
+# The repository `shop`, with nothing but its manifest, and Symphony's clone of it. Before Symphony starts.
+shop_repository() {
+  shop_bare="$work/origins/e2e/shop.git"
+  git init -q --bare -b main "$shop_bare"
+  git clone -q "$shop_bare" "$work/shop" 2>/dev/null
+  mkdir -p "$work/shop/.symphony"
+  cp "$repo/test/fixtures/deploy_e2e/manifest.yml" "$work/shop/.symphony/manifest.yml"
+  printf -- '---\n---\nThe deploys'"'"' end-to-end test repository.\n' >"$work/shop/WORKFLOW.md"
+  shop_commit "by hand" >/dev/null
+  git clone -q --no-checkout "file://$shop_bare" "$work/clones/e2e/shop"
+}
+
+# Commits version $1 and prints the commit's hash.
+shop_commit() {
+  printf '%s\n' "$1" >"$work/shop/version"
+  git -C "$work/shop" add -A
+  git -C "$work/shop" -c user.name=e2e -c user.email=e2e@example.test commit -qm "Version $1"
+  git -C "$work/shop" push -q origin HEAD:main
+  git -C "$work/shop" rev-parse HEAD
+}
+
+# Builds the app's two images as version $1, tagged $2, with the migration $3.
+shop_images() {
+  for service in site api; do
+    sudo docker build -q --target "$service" --build-arg "VERSION=$1" --build-arg "MIGRATION=$3" \
+      -t "$shop_registry/e2e/shop-$service:$2" "$repo/test/fixtures/deploy_e2e/app" >>"$work/logs/shop-images.log" 2>&1 \
+      || { log "the fixture app did not build:"; tail -20 "$work/logs/shop-images.log" >&2; exit 1; }
+  done
+}
+
+# Publishes version $1 of the app, as the repository's CI would, and sets `sha`. The host keeps no copy.
+shop_publish() {
+  sha="$(shop_commit "$1")"
+  shop_images "$1" "$sha" "$2"
+  for service in site api; do
+    layout="$work/images/e2e/shop-$service/$sha"
+    mkdir -p "$layout"
+    sudo docker save "$shop_registry/e2e/shop-$service:$sha" | tar -x -C "$layout"
+    sudo docker image rm "$shop_registry/e2e/shop-$service:$sha" >/dev/null
+  done
+}
+
+shop_failed() {
+  log "STAGE FAILED: $1"
+  echo "--- environment" >&2; curl -fsS "$engine/api/v1/infrastructure/environments" >&2 || true
+  echo "--- cloudflare stand-in" >&2; curl -fsS "$cloudflare/_stub/state" | jq 'del(.tunnels[].secret)' >&2 || true
+  echo "--- containers" >&2; sudo docker ps -a >&2
+  echo "--- host agent" >&2; sudo tail -40 /var/log/symphony-agent.log >&2
+  exit 1
+}
+
+shop_environment() { curl -fsS "$engine/api/v1/infrastructure/environments" | jq '.environments[] | select(.repository_id == "shop")'; }
+
+# Waits until `jq_test` holds for the environment; a deploy that ended otherwise fails the stage at once.
+shop_stage() {
+  name="$1" jq_test="$2" ended="${3:-false}"
+  log "stage: $name"
+  deadline=$(($(date +%s) + stage_timeout))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    seen="$(shop_environment 2>/dev/null || true)"
+    if printf '%s' "$seen" | jq -e "$jq_test" >/dev/null 2>&1; then log "stage passed: $name"; return 0; fi
+    ! printf '%s' "$seen" | jq -e "$ended" >/dev/null 2>&1 || break
+    sleep 1
+  done
+  shop_failed "$name"
+}
+
+# One control call, its answer printed whatever its status.
+shop_call() {
+  method="$1" path="$2"; shift 2
+  curl -sS -X "$method" -H "Authorization: Bearer $(cat "$work/state/control_token")" -H 'content-type: application/json' \
+    "$engine/api/v1/control/infrastructure/environments/$environment/$path" "$@"
+}
+
+shop_ask() { curl -fsS -m 10 --cacert "$work/state/hosts-tls/ca.pem" --resolve "$shop_host:443:$address" "https://$shop_host/"; }
+
+# The address answers exactly $1.
+shop_says() {
+  for _ in 1 2 3 4; do
+    said="$(shop_ask 2>&1)" || true
+    [ "$said" = "$1" ] || shop_failed "the address answers '$said', not '$1'"
+  done
+  log "the address answers: $1"
+}
+
+shop_containers() { sudo docker ps -aq --no-trunc --filter "label=com.docker.compose.project=$1"; }
+shop_container() { sudo docker ps -aq --no-trunc --filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=$2"; }
+
+# All a dry run could change, with nothing in it that moves by itself.
+shop_state() {
+  sudo docker ps -aq --no-trunc | sort | xargs sudo docker inspect \
+    | jq -S '[.[] | {Id, Started: .State.StartedAt, Restarts: .RestartCount, Mounts: (.Mounts | sort_by(.Destination)), Config, Networks: ([.NetworkSettings.Networks[]? | .NetworkID] | sort)}]'
+  sudo docker network ls -q --no-trunc | sort
+  sudo docker volume ls -q | sort
+  sudo find /opt/shop /var/lib/symphony-agent -type f -path '*shop*' -exec sha256sum {} + | sort
+  curl -fsS "$cloudflare/_stub/state" | jq -S '{tunnels, records}'
+  shop_environment | jq -S .
+}
+
+deploys() {
+  log "stage: the site put up by hand"
+  for base in postgres:postgres:17-alpine redis:redis:7-alpine; do
+    sudo docker tag "$("$repo/scripts/base-image.sh" pull "${base%%:*}" "linux/$(dpkg --print-architecture)")" "${base#*:}"
+  done
+  # cloudflared's place is taken before anything could pull it.
+  connector="$(sed -n 's/^ *image: \(cloudflare.*\)/\1/p' "$repo/test/fixtures/deploy_e2e/by-hand/app.yml")"
+  grep -qF "\"$connector\"" "$repo/lib/symphony_elixir/infrastructure/compose.ex" || shop_failed "Symphony runs another cloudflared than $connector"
+  sudo docker build -q -t "$connector" "$repo/test/fixtures/deploy_e2e/connector" >>"$work/logs/shop-images.log" 2>&1 \
+    || { tail -20 "$work/logs/shop-images.log" >&2; shop_failed "the connector's image"; }
+  shop_images by-hand by-hand "select 1"
+  mkdir -p "$work/images"
+  python3 -B "$repo/test/support/stubs/registry.py" --root "$work/images" --port "${shop_registry##*:}" \
+    --username e2e-puller --password e2e-registry-stand-in --log "$work/logs/registry-requests.jsonl" >"$work/logs/registry.log" 2>&1 &
+  echo $! >"$work/registry.pid"
+  wait_line "$work/logs/registry.log" 's/^registry stub on //p' "$(cat "$work/registry.pid")" >/dev/null
+
+  tunnel="$(curl -fsS -X POST "$cloudflare/client/v4/accounts/a1/cfd_tunnel" -d '{"name":"by-hand"}' | jq -r .result.id)"
+  curl -fsS -X PUT "$cloudflare/client/v4/accounts/a1/cfd_tunnel/$tunnel/configurations" \
+    -d "{\"config\":{\"ingress\":[{\"hostname\":\"$shop_host\",\"service\":\"http://site:3000\"},{\"service\":\"http_status:404\"}]}}" >/dev/null
+  curl -fsS -X POST "$cloudflare/client/v4/zones/z1/dns_records" \
+    -d "{\"type\":\"CNAME\",\"name\":\"$shop_host\",\"content\":\"$tunnel.cfargotunnel.com\",\"proxied\":true,\"comment\":\"made by hand\"}" >/dev/null
+  tunnels="$(curl -fsS "$cloudflare/_stub/state" | jq '.tunnels | length')"
+
+  # As a person does it: passwords in files, which an address has to escape.
+  postgres_password="$(openssl rand -base64 24)/+" redis_password="$(openssl rand -hex 24)"
+  escaped="$(jq -rn --arg password "$postgres_password" '$password | @uri')"
+  sudo mkdir -p /opt/shop/data/secrets /opt/shop/app/secrets
+  printf '%s' "$postgres_password" | sudo tee /opt/shop/data/secrets/postgres_password >/dev/null
+  printf '%s' "$redis_password" | sudo tee /opt/shop/data/secrets/redis_password >/dev/null
+  printf 'postgres://app:%s@postgres:5432/app' "$escaped" | sudo tee /opt/shop/app/secrets/database_url >/dev/null
+  curl -fsS "$cloudflare/client/v4/accounts/a1/cfd_tunnel/$tunnel/token" | jq -rj .result | sudo tee /opt/shop/app/secrets/tunnel_token >/dev/null
+  sudo cp "$repo/test/fixtures/deploy_e2e/by-hand/data.yml" /opt/shop/data/compose.yml
+  sudo cp "$repo/test/fixtures/deploy_e2e/by-hand/app.yml" /opt/shop/app/compose.yml
+  printf 'API_IMAGE=%s\nSITE_IMAGE=%s\n' "$shop_registry/e2e/shop-api:by-hand" "$shop_registry/e2e/shop-site:by-hand" | sudo tee /opt/shop/app/.env >/dev/null
+  for project in data app; do
+    sudo docker compose --project-directory "/opt/shop/$project" -f "/opt/shop/$project/compose.yml" up -d --wait >>"$work/logs/shop-by-hand.log" 2>&1 \
+      || { tail -30 "$work/logs/shop-by-hand.log" >&2; shop_failed "the site put up by hand"; }
+  done
+  database="$(shop_container shop-production postgres)"
+  volumes="$(sudo docker volume ls -q | sort)"
+  sudo docker exec "$database" psql -q -U app -d app -c "insert into notes (note) values ('kept')"
+  notes="migrated by by-hand, kept"
+  shop_says "site by-hand, api by-hand: $notes"
+
+  # Asked all along: every answer that is not the site's is written down.
+  : >"$work/logs/shop-down"
+  (while [ ! -e "$work/shop-watched" ]; do shop_ask >/dev/null 2>"$work/shop-error" || { date -u +%T; cat "$work/shop-error"; } >>"$work/logs/shop-down"; sleep 0.2; done) &
+  echo $! >"$work/shop-watch.pid"
+
+  control POST infrastructure/image_pull_credential -d '{"username":"e2e-puller","token":"e2e-registry-stand-in"}' >/dev/null
+  environment="$(control POST infrastructure/environments -d "{\"repository_id\":\"shop\",\"name\":\"production\",\"host_id\":\"$host\",
+    \"services\":{\"site\":{},\"api\":{},\"postgres\":{},\"redis\":{}},\"domain\":{\"name\":\"$shop_host\",\"domain_provider_account_id\":\"$account\"}}" | jq -r .revision.environment_id)"
+
+  log "stage: the dry run of the adoption changes nothing"
+  shop_state >"$work/shop-before"
+  reading="$(shop_call GET "adoption?project=shop-by-hand")"
+  printf '%s' "$reading" | jq -e '.adoption | .blocked == [] and (.adopts | length) > 5' >/dev/null || shop_failed "the adoption's dry run: $reading"
+  printf '%s' "$reading" | jq -r '.adoption | (.adopts[] | "  adopts " + .), (.changes[] | "  changes " + .), (.stays[] | "  stays " + .)' >&2
+  refused="$(shop_call POST adoption -d '{"project":"shop-by-hand","confirmed":"not-what-was-read"}')"
+  printf '%s' "$refused" | jq -e '.error.code == "cannot_adopt"' >/dev/null || shop_failed "an adoption not confirmed: $refused"
+  # A pass of the agent's, which would act on anything left behind.
+  sleep 20
+  shop_state >"$work/shop-after"
+  diff "$work/shop-before" "$work/shop-after" >&2 || shop_failed "the dry run changed something"
+  log "stage passed: the dry run of the adoption changes nothing"
+
+  log "stage: the adoption"
+  digest="$(printf '%s' "$reading" | jq -r .adoption.digest)"
+  adopted="$(shop_call POST adoption -d "{\"project\":\"shop-by-hand\",\"confirmed\":\"$digest\",\"by\":\"e2e\"}")"
+  printf '%s' "$adopted" | jq -e '.deploy | .kind == "adopted" and .state == "running"' >/dev/null || shop_failed "the adoption: $adopted"
+  shop_stage "taken over: healthy, with Symphony's connector" \
+    '.status == "live" and .live.kind == "adopted" and .health.site == "healthy" and .health.postgres == "healthy"' '.status == "failed"'
+  for _ in $(seq 60); do [ -n "$(sudo docker ps -q --filter label=com.docker.compose.project=symphony_edge)" ] && break; sleep 1; done
+  [ -n "$(sudo docker ps -q --filter label=com.docker.compose.project=symphony_edge)" ] || shop_failed "Symphony's connector does not run"
+  shop_says "site by-hand, api by-hand: $notes"
+
+  log "stage: the first deploy"
+  shop_publish one "select 1"
+  plan="$(shop_call GET plan)"
+  printf '%s' "$plan" | jq -e --arg sha "$sha" '.plan | .commit == $sha and .migration == "/app/migrate" and ([.changes[].what] | contains(["site", "api", "migration"]))' >/dev/null \
+    || shop_failed "the plan: $plan"
+  pressed="$(shop_call POST deploy -d "{\"commit\":\"$sha\",\"by\":\"e2e\"}" | jq -r .deploy.id)"
+  again="$(shop_call POST deploy -d "{\"commit\":\"$sha\",\"by\":\"e2e\"}" | jq -r .deploy.id)"
+  [ "$pressed" = "$again" ] && [ "$pressed" != null ] || shop_failed "pressed twice: '$pressed', then '$again'"
+  shop_stage "the first deploy is live" ".live.id == \"$pressed\" and .status == \"live\"" '.status == "failed"'
+  notes="$notes, migrated by one"
+  shop_says "site one, api one: $notes"
+  for _ in $(seq 60); do [ -z "$(shop_containers shop-by-hand)" ] && break; sleep 1; done
+  [ -z "$(shop_containers shop-by-hand)" ] || shop_failed "the app put up by hand is still there"
+
+  log "stage: the second deploy"
+  shop_publish two "alter table notes add column if not exists at timestamptz default now()"
+  first="$(sudo docker ps -a --filter "label=com.docker.compose.service" --format '{{.Label "com.docker.compose.project"}}' | grep '^shop-production-' | sort -u)"
+  second="$(shop_call POST deploy -d '{"by":"e2e"}' | jq -r .deploy.id)"
+  shop_stage "the second deploy is live" ".live.id == \"$second\" and .status == \"live\"" '.status == "failed"'
+  notes="$notes, migrated by two"
+  shop_says "site two, api two: $notes"
+  for _ in $(seq 60); do [ -z "$(shop_containers "$first")" ] && break; sleep 1; done
+  [ -z "$(shop_containers "$first")" ] || shop_failed "the replaced version is still there"
+
+  log "stage: a deploy whose migration fails"
+  shop_publish three "select broken from notes"
+  third="$(shop_call POST deploy -d "{\"commit\":\"$sha\",\"by\":\"e2e\"}" | jq -r .deploy.id)"
+  shop_stage "the failed migration is told, and the second version stays" \
+    ".deploy.id == \"$third\" and .deploy.state == \"failed\" and (.deploy.cause | test(\"migration ended\")) and (.deploy.output | test(\"broken\")) and .live.id == \"$second\"" \
+    ".live.id == \"$third\""
+  running() { sudo docker ps -a --filter "label=com.docker.compose.project" --format '{{.Label "com.docker.compose.project"}}' | grep '^shop-production-' | sort -u | wc -l; }
+  for _ in $(seq 60); do [ "$(running)" = 1 ] && break; sleep 1; done
+  [ "$(running)" = 1 ] || shop_failed "the failed version left containers"
+  shop_says "site two, api two: $notes"
+
+  log "stage: another version of the connector"
+  connectors() { sudo docker ps -a --filter label=com.docker.compose.project=symphony_edge --format '{{.Image}} {{.Status}}'; }
+  shop_connector="${connector%:*}:next"
+  sudo docker tag "$connector" "$shop_connector"
+  kill "$(cat "$work/engine.pid")"
+  for _ in $(seq 150); do kill -0 "$(cat "$work/engine.pid")" 2>/dev/null || break; sleep 0.2; done
+  start_engine
+  for _ in $(seq 120); do case "$(connectors)" in "$shop_connector "*"(healthy)") break ;; esac; sleep 1; done
+  case "$(connectors)" in "$shop_connector "*"(healthy)") ;; *) shop_failed "the host's connector was not replaced: $(connectors)" ;; esac
+  log "stage passed: another version of the connector"
+  shop_says "site two, api two: $notes"
+
+  touch "$work/shop-watched"
+  wait "$(cat "$work/shop-watch.pid")" || true
+  rm -f "$work/shop-watch.pid" "$work/shop-watched"
+  [ ! -s "$work/logs/shop-down" ] || { cat "$work/logs/shop-down" >&2; shop_failed "the site did not answer at some moment"; }
+  log "the address answered at every moment from the adoption to here"
+
+  log "stage: the live version breaks"
+  broken="$(sudo docker ps --filter "label=com.docker.compose.service" --format '{{.ID}} {{.Label "com.docker.compose.project"}} {{.Label "com.docker.compose.service"}}' \
+    | sed -n 's/^\([0-9a-f]*\) shop-production-[^ ]* api-.*/\1/p')"
+  sudo docker exec "$broken" touch /tmp/broken
+  # A pass of the agent's that could not bring the version up, and the connector still said to be healthy.
+  reported() {
+    curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e --arg host "$host" '.hosts[] | select(.id == $host) | .last_report
+      | .status == "failed" and ([.services | to_entries[] | select(.key | startswith("symphony_edge/")) | .value] == ["healthy"])
+        and ([.services | to_entries[] | select(.key | test("^shop-production-.*/api-")) | .value] == ["unhealthy"])' >/dev/null
+  }
+  for _ in $(seq 120); do reported && break; sleep 1; done
+  reported || { curl -fsS "$engine/api/v1/infrastructure/hosts" >&2; shop_failed "the broken version is not told, or hides the connector"; }
+  ! shop_ask >/dev/null 2>&1 || shop_failed "the site answers with its api broken"
+  log "stage passed: the live version breaks"
+  shop_publish four "select 1"
+  fourth="$(shop_call POST deploy -d "{\"commit\":\"$sha\",\"by\":\"e2e\"}" | jq -r .deploy.id)"
+  shop_stage "the deploy that fixes it is live" ".live.id == \"$fourth\" and .status == \"live\"" ".deploy.id == \"$fourth\" and .status == \"failed\""
+  notes="$notes, migrated by four"
+  shop_says "site four, api four: $notes"
+
+  log "stage: a restart of Docker"
+  sudo systemctl restart docker
+  for _ in $(seq 120); do shop_ask >/dev/null 2>&1 && break; sleep 1; done
+  shop_stage "the site is healthy after Docker's restart" ".live.id == \"$fourth\" and ([.health[]] | length) == 4 and all(.health[]; . == \"healthy\")"
+  shop_says "site four, api four: $notes"
+
+  # What held through all of it.
+  [ "$(shop_container shop-production postgres)" = "$database" ] || shop_failed "the database's container was made again"
+  for volume in $volumes; do sudo docker volume inspect "$volume" >/dev/null || shop_failed "the volume $volume is gone"; done
+  [ "$(curl -fsS "$cloudflare/_stub/state" | jq '.tunnels | length')" = "$tunnels" ] || shop_failed "a tunnel was made"
+  curl -fsS "$cloudflare/_stub/state" | jq -e "[.records[] | select(.name == \"$shop_host\")] | length == 1 and .[0].content == \"$tunnel.cfargotunnel.com\"" >/dev/null \
+    || shop_failed "the DNS record moved"
+  published="$(sudo docker ps --format '{{.Names}} {{.Ports}}' | grep -e '->' || true)"
+  [ -z "$published" ] || shop_failed "a port is published on the host: $published"
+  sudo docker ps -aq | xargs sudo docker inspect >"$work/shop-inspected"
+  curl -fsS "$engine/api/v1/infrastructure/environments" >>"$work/shop-inspected"
+  sudo find /var/lib/symphony-agent -type f -not -path '*/secrets/*' -exec cat {} + >>"$work/shop-inspected"
+  for secret in "$postgres_password" "$escaped" "$redis_password" "$(sudo cat /opt/shop/app/secrets/tunnel_token)"; do
+    ! grep -qF -e "$secret" "$work/shop-inspected" || shop_failed "a secret is in a container's settings, an answer or a file of the agent's"
+    ! sudo grep -rqF -e "$secret" "$work/logs" /var/log/symphony-agent.log || shop_failed "a secret is in a log"
+  done
+  rm -f "$work/shop-inspected" "$work/shop-before" "$work/shop-after"
+  log "a site put up by hand was taken over and deployed twice, with its data and no moment down"
+}
+
+# What the stages above left on the host, whatever stopped them.
+deploys_teardown() {
+  for project in $(sudo docker ps -a --format '{{.Label "com.docker.compose.project"}}' | grep -E '^(shop-|symphony_edge$)' | sort -u); do
+    sudo docker compose -p "$project" down --volumes >/dev/null 2>&1 || true
+  done
+  sudo rm -rf /opt/shop
+}

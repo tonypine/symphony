@@ -6,7 +6,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
       GET  /api/v1/infrastructure/providers     -> {"providers": [provider + accounts], "domain_providers": [domain provider + accounts]}
       GET  /api/v1/infrastructure/hosts         -> {"hosts": [host + repositories + status]}
-      GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision]}
+      GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision + health + live + deploy]}: the version that is live and the last deploy, nil for none
       GET  /api/v1/infrastructure/image_pull_credential -> {"set": bool, "refused": bool}: never the credential; refused once ghcr refused it, until it is replaced
       GET  /api/v1/infrastructure/claude        -> {"connected": bool, "expired": bool, "set_at", "expires_at"}: never the token
       GET  /api/v1/infrastructure/address       -> {"active", "pending", "retiring", "choices", "funnel_ports"}: Symphony's public address (`SymphonyElixir.Infrastructure.Address.view/1`)
@@ -25,6 +25,10 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/hosts/ssh_sessions           {host, command?, person, time_limit_seconds?} -> {"session_id", "host_id", "name", "address", "user", "host_key", "key_file"}: a person's SSH session on a Mac's host VM, recorded as started; key_file is the private key's path, never the key
       POST /api/v1/control/infrastructure/hosts/ssh_sessions/:id/end   {exit_status} -> {"ok"}: recorded as ended; a Linux host's command still going is stopped (its streams: HostCommandController)
       POST /api/v1/control/infrastructure/environments                 {repository_id, name, host_id, services, domain?, rollout?, saved_by?, status?} -> {"revision": revision}
+      GET  /api/v1/control/infrastructure/environments/:id/plan        ?commit= (the newest when absent) -> {"plan"}: what a deploy would do; nothing changes
+      POST /api/v1/control/infrastructure/environments/:id/deploy      {commit?, by?} -> {"deploy"}: a person deploys; 409 `deploy_running` while another one runs on the host
+      GET  /api/v1/control/infrastructure/environments/:id/adoption    ?project= -> {"adoption": {adopts, changes, stays, blocked, digest}}: what taking a site started by hand over would do; nothing changes
+      POST /api/v1/control/infrastructure/environments/:id/adoption    {project, confirmed: digest, by?} -> {"deploy"}: it is taken over as it was read
       POST /api/v1/control/infrastructure/image_pull_credential        {username, token} -> {"set": true}: the GitHub token (read:packages) hosts pull the private run image with; a dispatch cycle runs at once
       POST /api/v1/control/infrastructure/claude/login                 {} -> {"login_id", "url"}: Connect Claude; the person opens url and signs in
       POST /api/v1/control/infrastructure/claude/login/:id/code        {code} -> the Claude connection once its token is stored; a dispatch cycle runs at once
@@ -52,7 +56,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   alias Plug.Conn
   alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
-  alias SymphonyElixir.Infrastructure.{Address, AgentUrl, HostsListener, HostsTls, HostVmSettings, Payload}
+  alias SymphonyElixir.Infrastructure.{Address, Adoption, AgentUrl, HostsListener, HostsTls, HostVmSettings, Payload}
   alias SymphonyElixirWeb.AgentCommandStreamController
 
   @kinds %{
@@ -273,6 +277,53 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     |> answer(conn)
   end
 
+  @spec plan_deploy(Conn.t(), map()) :: Conn.t()
+  def plan_deploy(conn, %{"id" => id} = params) do
+    with {:ok, commit} <- optional(params, "commit"),
+         {:ok, plan} <- Infrastructure.plan_deploy(id, commit) do
+      {:ok, %{plan: Payload.deploy_plan(plan)}}
+    end
+    |> answer(conn)
+  end
+
+  @spec start_deploy(Conn.t(), map()) :: Conn.t()
+  def start_deploy(conn, %{"id" => id} = params) do
+    with {:ok, commit} <- optional(params, "commit"),
+         {:ok, by} <- optional(params, "by"),
+         {:ok, deploy} <- Infrastructure.start_deploy(id, %{commit: commit, by: by}) do
+      {:ok, %{deploy: Payload.deploy(deploy)}}
+    end
+    |> answer(conn)
+  end
+
+  @spec read_adoption(Conn.t(), map()) :: Conn.t()
+  def read_adoption(conn, %{"id" => id} = params) do
+    with {:ok, project} <- field(params, "project"),
+         {:ok, reading} <- Adoption.read(id, project) do
+      {:ok, %{adoption: reading}}
+    end
+    |> answer(conn)
+  end
+
+  @spec adopt(Conn.t(), map()) :: Conn.t()
+  def adopt(conn, %{"id" => id} = params) do
+    with {:ok, project} <- field(params, "project"),
+         {:ok, confirmed} <- field(params, "confirmed"),
+         {:ok, by} <- optional(params, "by"),
+         {:ok, deploy} <- Adoption.adopt(id, project, %{confirmed: confirmed, by: by}) do
+      {:ok, %{deploy: Payload.deploy(deploy)}}
+    end
+    |> answer(conn)
+  end
+
+  defp optional(params, key) do
+    case params[key] do
+      absent when absent in [nil, ""] -> {:ok, nil}
+      value when is_binary(value) -> {:ok, value}
+      _other -> {:error, {:invalid_field, key}}
+    end
+  end
+
   @spec put_image_pull_credential(Conn.t(), map()) :: Conn.t()
   def put_image_pull_credential(conn, params) do
     with {:ok, username} <- field(params, "username"),
@@ -353,5 +404,6 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   defp status({:account_in_use, _users}), do: 409
   defp status({:recreate_erases, _erasure}), do: 409
   defp status(:switch_running), do: 409
+  defp status({:deploy_running, _sentence}), do: 409
   defp status(_reason), do: 422
 end

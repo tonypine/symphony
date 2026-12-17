@@ -731,6 +731,7 @@ defmodule SymphonyElixir.SituationTest do
       {:claude_code_mismatch, "Claude Code 2.1.337 from Anthropic does not match the checksum Symphony pins", "paused_by_rule", "Claude Code checksum mismatch"},
       {:no_pull_credential, "Symphony can't pull the run image", "paused_by_rule", "No image pull credential"},
       {:pull_credential_refused, "ghcr.io refused the image pull credential; replace it in Settings › Infrastructure › Run image", "paused_by_rule", "Image pull credential refused"},
+      {:pull_credential_unreadable, "Symphony can't pull the run image: Symphony can't read its saved secrets.", "paused_by_rule", "Saved secrets unreadable"},
       {:symphony_not_https, "Symphony's configured address for hosts, http://mac.example:4000, is not https; a sandbox reaches Symphony only over HTTPS", "paused_by_rule", "Symphony not on HTTPS"},
       {:claude_not_connected, "Claude is not connected, so Symphony has no token to hand to runs on hosts", "paused_by_rule", "Claude not connected"},
       {:claude_connection_expired, "Symphony's Claude connection has expired, so runs on hosts get no token", "paused_by_rule", "Claude connection expired"},

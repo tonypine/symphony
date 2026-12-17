@@ -24,7 +24,7 @@ so its first ticket (the scaffold) is already watched as continuous deployment.
 | D1 | Fixed service catalogue: the person composes from known services; no free-form resources | Decided |
 | D2 | Drivers (the code that talks to one API family) live in Symphony's code; no plugin system | Decided |
 | D3 | Mac app only at first; the engine stays platform-agnostic | Decided |
-| D4 | The MVP ends at a live URL with deploys on merge, not at "infra exists" | Decided |
+| D4 | The MVP ends at a live URL with deploys, not at "infra exists". A person presses Deploy; a merge deploys nothing by itself | Decided (deploys on merge dropped 2026-12-14) |
 | D5 | First host provider: **Magalu Cloud** (Brazil, first-party OpenTofu provider). First domain provider: **Cloudflare** free tier | Decided |
 | D6 | **Owned** is a host provider with no API: a machine the person booted from an Ubuntu cloud image with Symphony's cloud-init and enrolled. A test target, never production. Tony's Windows PC runs one in Hyper-V or VirtualBox | Decided |
 | D7 | Hosts are **pull-based**: a Symphony host agent, installed by cloud-init, reconciles the host to the manifest Symphony publishes. No SSH-push deploys, no OpenTofu Docker provider. SSH is for a person's hand on a Mac's host VM (`symphony host ssh`), never for deploying or for changing what a host runs | Decided (SSH for diagnosis added 2026-12-15) |
@@ -242,19 +242,19 @@ lib/symphony_elixir/infrastructure/
 | providers | `list_providers/0`, `list_domain_providers/0` |
 | accounts | `add_provider_account/2`, `check_provider_account/1`, `remove_provider_account/1`, the same for domain accounts |
 | hosts | `list_hosts/0`, `create_host/2`, `mint_enrolment_token/1`, `enrol_host/2`, `report_host/2` |
-| environments | `list_environments/1` (by repository), `save_environment/3` (returns the revision), `plan_environment/1`, `apply_environment/1` |
-| deploy | `publish_deploy/2` (repository, tree) |
+| environments | `list_environments/1` (by repository), `save_environment/3` (returns the revision) |
+| deploy | `plan_deploy/2`, `start_deploy/2` (environment, commit); `Adoption.read/2`, `Adoption.adopt/3` |
 | manifests | `manifest_for_host/1` (what the agent fetches) |
 | secrets | `put_secret/3`, `secret_names_for_host/1`; values only over the agent channel |
 
 **Control API**: `GET /api/v1/infrastructure/{providers,hosts,environments}` and
-`POST /api/v1/control/infrastructure/{provider_accounts,hosts/enrol,environments,environments/apply,deploys}`,
+`POST /api/v1/control/infrastructure/{provider_accounts,hosts/enrol,environments,environments/:id/deploy,environments/:id/adoption}`,
 each one function above. The Mac pages read the first and act through the second.
 
 **Agent tools**, so a Conductor or any agent can do on its ticket what the person does in the UI:
 `infrastructure_list_hosts`, `infrastructure_get_environment`, `infrastructure_save_environment`,
-`infrastructure_plan`, `infrastructure_apply`, `infrastructure_status`. The same functions, scoped to the
-ticket's repository; a data-losing step is refused unless the call says `confirm_data_loss: true`.
+`infrastructure_status`. The same functions, scoped to the ticket's repository. No tool deploys: a deploy is a
+person's.
 
 **The host agent's endpoints**, apart from the control API because the caller is a machine:
 `POST /agent/enrol`, `GET /agent/manifest`, `GET /agent/secrets?name=`, `POST /agent/report`, and the
@@ -576,8 +576,9 @@ provision-and-deploy path against a tart VM without spending.
    `HEX_CACERTS_PATH` and `NODE_EXTRA_CA_CERTS` name it (a Mac sandbox reads it under `/private/etc`;
    a Linux one has it mounted read-only at `/opt/symphony/ca-bundle.pem`). With no `ca.pem` nothing
    changes: the system's roots, and a Mac sandbox's `/etc/ssl/cert.pem`.
-5. An **environment change** is a new revision: Symphony renders a new manifest, the agent converges. A
-   **deploy** is a manifest with new image digests. Both go through the one loop.
+5. An **environment change** is a new revision, and starts nothing. A **deploy** puts the current revision at a
+   commit on the host: a manifest with the new version, by its images' digests, beside the one it replaces. The
+   agent converges, and Symphony moves the address once the new version is healthy (the module's README, "A deploy").
 6. Where OpenTofu stops: it never logs into a machine and never deploys. Where the agent stops: it never
    creates provider resources. Ansible is not in v1; cloud-init covers first boot and Compose covers the
    services.

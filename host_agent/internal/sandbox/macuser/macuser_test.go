@@ -48,7 +48,10 @@ id)
 sysadminctl)
   case "$1" in
   -addUser) echo 501 > "$state/users/$2"; [ "$3" = -fullName ] && printf '%s' "$4" > "$state/users/$2.RealName" ;;
-  -deleteUser) rm -f "$state/users/$2" "$state/users/$2.gid" ;;
+  -deleteUser)
+    rm -f "$state/users/$2" "$state/users/$2.gid"
+    # Killed once the record is gone, as the agent's stop does to it.
+    [ -f "$state/delete-cut" ] && kill -KILL $$ ;;
   esac
   exit 0 ;;
 dscl)
@@ -859,11 +862,52 @@ func TestRemoveCancelsTheRunnerAndDeletesTheUserAndItsHome(t *testing.T) {
 	}
 }
 
+// The agent stopped in the middle of a removal: the user's record is gone, and nothing after it was done.
+func TestARemovalCutShortLeavesNothingOnceRunAgain(t *testing.T) {
+	f := newFixture(t)
+	box, err := f.driver.Create(context.Background(), spec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cut := filepath.Join(f.state, "delete-cut")
+	if err := os.WriteFile(cut, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.driver.Remove(context.Background(), box); err == nil {
+		t.Fatal("the cut removal says it is done")
+	}
+	if err := os.Remove(cut); err != nil {
+		t.Fatal(err)
+	}
+	group, home := filepath.Join(f.state, "groups", user), filepath.Join(f.driver.HomeRoot, user)
+	for _, left := range []string{group, home} {
+		if _, err := os.Stat(left); err != nil {
+			t.Fatalf("the cut came too late: %v", err)
+		}
+	}
+	// The next agent knows nothing of the sandbox but its name.
+	d := f.driver
+	next := &Driver{Proxy: d.Proxy, Desktop: d.Desktop, Tools: d.Tools, HomeRoot: d.HomeRoot, ControlRoot: d.ControlRoot, StateRoot: d.StateRoot,
+		TempRoot: d.TempRoot, EvidenceRoot: d.EvidenceRoot, Log: d.Log, DialControl: d.DialControl}
+	t.Cleanup(next.Close)
+	if err := next.Remove(context.Background(), sandbox.Sandbox{Key: box.Key}); err != nil {
+		t.Fatal(err)
+	}
+	for _, gone := range []string{group, home, filepath.Join(f.driver.ControlRoot, ticket), filepath.Join(f.driver.StateRoot, ticket), filepath.Join(f.driver.ControlRoot, ticket+".sb"), f.driver.temporary(ticket)} {
+		if _, err := os.Lstat(gone); !os.IsNotExist(err) {
+			t.Errorf("%s is still there", gone)
+		}
+	}
+}
+
 func TestOnlyASandboxUserIsEverDeleted(t *testing.T) {
 	f := newFixture(t)
 	for _, name := range []string{"admin", "root", "symphony-runner", "symphony-run-", "symphony-run-../admin"} {
 		if err := f.driver.deleteUser(context.Background(), name); err == nil {
 			t.Fatalf("%s was deleted", name)
+		}
+		if err := f.driver.deleteGroup(context.Background(), name); err == nil {
+			t.Fatalf("%s's group was deleted", name)
 		}
 	}
 	if argv := f.argv(t); len(argv) != 1 || argv[0] != "" {

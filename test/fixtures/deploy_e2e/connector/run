@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+[ -s "$TUNNEL_TOKEN_FILE" ] || { echo "no tunnel token"; exit 1; }
+[ "$1" = tunnel ] || { echo "not asked to run a tunnel: $*"; exit 1; }
+echo "stand-in connector up"
+exec nc -lk -p 8080 -e /app/pass

@@ -296,3 +296,26 @@ func TestAgentBinaryStreamsTheAgentForTheArchitecture(t *testing.T) {
 		t.Fatalf("agent = %q, %v", into.String(), err)
 	}
 }
+
+func TestADeploysPullCredentialIsAskedForAndRefusedByTheDeploy(t *testing.T) {
+	var asked []string
+	client := server(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		asked = append(asked, r.Method+" "+r.URL.String()+" "+strings.TrimSpace(string(body)))
+		_, _ = w.Write([]byte(`{"username":"puller","token":"fake-token","set_at":"2026-12-08T09:00:00Z"}`))
+	})
+	credential, err := client.DeployPullCredential(context.Background(), "dep_1")
+	if err != nil || credential.Username != "puller" || credential.Token != "fake-token" {
+		t.Fatalf("user %q, %v", credential.Username, err)
+	}
+	if err := client.RefuseDeployPullCredential(context.Background(), "dep_1", credential.SetAt); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"GET /agent/image_pull_credential?deploy_id=dep_1 ",
+		`POST /agent/image_pull_credential/refused {"deploy_id":"dep_1","set_at":"2026-12-08T09:00:00Z"}`,
+	}
+	if strings.Join(asked, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("asked\n%s", strings.Join(asked, "\n"))
+	}
+}

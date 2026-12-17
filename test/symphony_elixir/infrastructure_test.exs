@@ -704,12 +704,6 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert {:error, {:reserved_repository_id, "@symphony"}} = Infrastructure.save_environment("@symphony", "staging", %{host_id: host.id})
       assert Infrastructure.list_environments("@symphony") == []
     end
-
-    test "plan, apply and deploy wait for the drivers and the agent" do
-      assert Infrastructure.plan_environment("env_1") == {:error, :not_yet}
-      assert Infrastructure.apply_environment("env_1") == {:error, :not_yet}
-      assert Infrastructure.publish_deploy("mayor-profile", "8c1f") == {:error, :not_yet}
-    end
   end
 
   describe "secrets" do
@@ -888,6 +882,16 @@ defmodule SymphonyElixir.InfrastructureTest do
       [secret] = read(fn -> Store.all(Secret) end)
       :ok = :mnesia.dirty_write({Secret.table(), secret.id, Map.delete(secret, :refused_at)})
       assert Infrastructure.image_pull_credential_state() == :set
+    end
+
+    test "a run that names an environment's secret is not given it" do
+      host = owned_host!()
+      names = ["production/POSTGRES_PASSWORD", "API_KEY"]
+      :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host.id, ticket: %{repo_key: "web", issue_id: "issue-1"}, credentials: names})
+      for name <- names, do: {:ok, _id} = Infrastructure.put_secret("application_secret", "web/" <> name, "value")
+
+      assert Infrastructure.run_secret(host.id, "run-1", "API_KEY") == {:ok, "value"}
+      assert Infrastructure.run_secret(host.id, "run-1", "production/POSTGRES_PASSWORD") == {:error, :not_found}
     end
 
     test "a stored pull credential of another shape is no credential" do

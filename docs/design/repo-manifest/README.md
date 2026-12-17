@@ -45,6 +45,16 @@ v6 listed `products`. v7 lists what the software is made of, whether it ships or
   itself) and skips the end-to-end job otherwise (docs/development.md, Required checks).
 - `shared[]`: paths no part owns (docs, CI, tooling) and the parts a change to them `reaches`.
 
+**Deploy.** An optional top-level `deploy` block (v7, and v6 as it stands, so a repository can deploy
+before its map is rewritten) is all Symphony needs to run the repository on a host
+(`RepoManifest.Deploy`): `services` (`site`, `api`, `worker`: the environment's catalogue), each with
+its `image` without a tag, its `port`, its plain `env` and what it `needs` (other services by name;
+`postgres` and `redis` come as the files `DATABASE_URL_FILE` and `REDIS_URL_FILE` name); `public`, the
+service the environment's address reaches; and `migrate`, the `service` whose image holds the
+migration and its `command`, run once per deploy before any new container starts. The images are tagged
+with the full commit they were built for and carry their own `HEALTHCHECK`. Symphony refuses a
+service named and not declared, needs that loop, and an `env` that sets a variable it gives itself.
+
 **Ownership.** Every file the repository tracks has one owner: the longest matching path among the
 parts' `paths`, the scenarios' `test_files`, the `shared` entries and the `unmapped` entries'
 `paths`. A glob is as long as its characters before the first wildcard; a plain path beats a glob

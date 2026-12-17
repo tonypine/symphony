@@ -42,7 +42,34 @@ func TestTheContractManifestDecodes(t *testing.T) {
 	}
 }
 
+func TestTheContractManifestOfADeployDecodes(t *testing.T) {
+	var m Manifest
+	if err := json.Unmarshal(contract(t, "deploy_manifest.json"), &m); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.Deploys) != 1 || len(m.Projects) != 2 || !reflect.DeepEqual(m.Networks, []string{"symphony_edge"}) || m.ReservedMemoryMB == 0 {
+		t.Fatalf("manifest = %+v", m)
+	}
+	if m.Adopted == nil || len(m.Adopted) != 0 {
+		t.Fatalf("adopted = %#v", m.Adopted)
+	}
+	d := m.Deploys[0]
+	if d.ID != "dep_contract" || d.State != DeployRunning || d.Data != m.Projects[0].Name || d.Migration != "migrate-contract00" || len(d.Images) != 2 {
+		t.Fatalf("deploy = %+v", d)
+	}
+	for _, text := range []string{d.Migration, d.Project.Services[0], "shop-production_default", "DATABASE_URL_FILE"} {
+		if !strings.Contains(d.Project.Files["compose.yml"], text) {
+			t.Errorf("compose.yml lacks %q:\n%s", text, d.Project.Files["compose.yml"])
+		}
+	}
+	want := []Secret{{Name: "shop/production/DATABASE_URL", File: "secrets/database_url"}, {Name: "shop/production/REDIS_URL", File: "secrets/redis_url"}}
+	if !reflect.DeepEqual(d.Project.Secrets, want) {
+		t.Fatalf("secrets = %+v", d.Project.Secrets)
+	}
+}
+
 func TestAReportEncodesAsTheContractReport(t *testing.T) {
+	age := 2000
 	report := Report{
 		Status:         StatusLive,
 		HostManifestID: "hmf_contract",
@@ -60,7 +87,8 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 				Error: "downloading Claude Code 2.1.337 for linux-amd64: GET claude: 503 Service Unavailable",
 			},
 		},
-		Runs: []Run{{RunID: "run-starting", Starting: true}, {RunID: "run-contract"}, {RunID: "run-gone", RunnerGone: true, RunnerEnd: &RunnerEnd{Status: "exit status 1", Output: "symphony_runner: the runner's processes failed (:shutdown)"}}},
+		ServicesAgeMS: &age,
+		Runs:          []Run{{RunID: "run-starting", Starting: true}, {RunID: "run-contract"}, {RunID: "run-gone", RunnerGone: true, RunnerEnd: &RunnerEnd{Status: "exit status 1", Output: "symphony_runner: the runner's processes failed (:shutdown)"}}},
 		UnclosedPasses: []UnclosedPass{
 			{PassID: "run-gone", State: PassStillRunning, HoldsDesktop: true, Programs: []string{"/Users/symphony-sbx-sy-1/QA.app/QA"}, Detail: "QA (pid 7, /Users/symphony-sbx-sy-1/QA.app/QA) still running 5s after SIGKILL"},
 			{PassID: "run-unchecked.qa-base", State: PassNotChecked, Detail: "the Android device did not say whether the app is gone"},

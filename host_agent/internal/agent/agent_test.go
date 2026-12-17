@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -35,10 +36,12 @@ type symphony struct {
 	mu       sync.Mutex
 	enrolled int
 	manifest string
-	reports  []manifest.Report
-	secrets  []string
-	commands string
-	acks     []string
+	// manifestStatus is what the manifest is answered with, 200 when 0.
+	manifestStatus int
+	reports        []manifest.Report
+	secrets        []string
+	commands       string
+	acks           []string
 	// kind is what the agent enrolled as; hostVM is the report's answer for a machine, and
 	// vmEnrolments counts the host VM's enrolments.
 	kind         string
@@ -61,6 +64,12 @@ type symphony struct {
 	changes    []map[string]any
 	// claudeCode is the Claude Code pin Symphony answers a report with.
 	claudeCode string
+	// pullCredential is the status Symphony answers a deploy's ask for the pull credential with, 200 when
+	// zero; pulls are the asks and what was told of a refused credential, and readings the answers to its
+	// readings, by request.
+	pullCredential int
+	pulls          []string
+	readings       map[string]string
 }
 
 func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -107,6 +116,9 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/agent/manifest":
+		if s.manifestStatus != 0 {
+			w.WriteHeader(s.manifestStatus)
+		}
 		_, _ = w.Write([]byte(s.manifest))
 	case "/agent/secrets":
 		name := r.URL.Query().Get("name")
@@ -127,7 +139,25 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_, _ = fmt.Fprintf(w, `{"host_id":"hst_vm","user_data":"#cloud-config\n","allowed":%t}`, !s.beforeTheQuestion)
-	case "/agent/commands/41/ack", "/agent/commands/42/ack":
+	case "/agent/image_pull_credential":
+		s.pulls = append(s.pulls, "asked for "+r.URL.Query().Get("deploy_id"))
+		if s.pullCredential != 0 {
+			w.WriteHeader(s.pullCredential)
+			_, _ = w.Write([]byte(`{"error":{"code":"no_credential","message":"Symphony has no image pull credential."}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"username":"puller","token":"fake-token","set_at":"2026-12-08T09:00:00Z"}`))
+	case "/agent/image_pull_credential/refused":
+		body, _ := io.ReadAll(r.Body)
+		s.pulls = append(s.pulls, "refused "+string(bytes.TrimSpace(body)))
+		_, _ = w.Write([]byte(`{"refused":true}`))
+	case "/agent/readings/hrd_1", "/agent/readings/hrd_2", "/agent/readings/hrd_3":
+		body, _ := io.ReadAll(r.Body)
+		if s.readings == nil {
+			s.readings = map[string]string{}
+		}
+		s.readings[strings.TrimPrefix(r.URL.Path, "/agent/readings/")] = string(bytes.TrimSpace(body))
+	case "/agent/commands/41/ack", "/agent/commands/42/ack", "/agent/commands/43/ack":
 		s.acks = append(s.acks, r.URL.Path)
 	case "/agent/report":
 		var report manifest.Report

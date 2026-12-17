@@ -103,7 +103,7 @@ func TestADroppedProjectIsTakenDownKeepingItsVolumes(t *testing.T) {
 	if err := a.Apply(context.Background(), manifest.Manifest{}, false); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"mayor-profile-staging: compose -p mayor-profile-staging down --remove-orphans"}; !reflect.DeepEqual(f.calls, want) {
+	if want := []string{"mayor-profile-staging: compose -p mayor-profile-staging --profile * down --remove-orphans"}; !reflect.DeepEqual(f.calls, want) {
 		t.Fatalf("calls = %v", f.calls)
 	}
 	if projects, _ := a.Projects(); len(projects) != 0 {
@@ -190,9 +190,11 @@ func TestHealthReadsBothShapesOfComposePs(t *testing.T) {
 		t.Fatalf("states = %v", states)
 	}
 
+	// One project that can't be read hides no other.
 	f.ps["bad"] = "{not json"
-	if _, err := a.Health(context.Background(), map[string][]string{"bad": {"x"}}); err == nil {
-		t.Fatal("bad output parsed")
+	states, err = a.Health(context.Background(), map[string][]string{"bad": {"x"}, "empty": {"api"}})
+	if err == nil || !reflect.DeepEqual(states, map[string]string{"empty/api": Missing}) {
+		t.Fatalf("bad output parsed: %v, %v", states, err)
 	}
 	f.fail = "ps"
 	if _, err := a.Health(context.Background(), map[string][]string{"lines": {"x"}}); err == nil {

@@ -5,8 +5,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 )
 
@@ -20,34 +20,51 @@ const (
 	Missing   = "missing"
 )
 
+// state is how the service at is now, named as Health names it.
+func (a Applier) state(ctx context.Context, at string) (string, error) {
+	project, service, _ := strings.Cut(at, "/")
+	states, err := a.Health(ctx, map[string][]string{project: {service}})
+	return states[at], err
+}
+
 // Health is each service's state, keyed "project/service": every service the manifest names, so a
 // service with no container is reported missing.
 func (a Applier) Health(ctx context.Context, projects map[string][]string) (map[string]string, error) {
 	states := map[string]string{}
+	var unread []error
 	for project, services := range projects {
-		output, err := a.Run(ctx, filepath.Join(a.Root, project), "compose", "-p", project, "ps", "--all", "--format", "json")
+		// From no folder: a project taken over has none of the agent's, and Compose finds it by its name.
+		output, err := a.Run(ctx, "", "compose", "-p", project, "ps", "--all", "--format", "json")
 		if err != nil {
-			return nil, fmt.Errorf("%s: docker compose ps: %w: %s", project, err, strings.TrimSpace(string(output)))
+			unread = append(unread, fmt.Errorf("%s: docker compose ps: %w: %s", project, err, strings.TrimSpace(string(output))))
+			continue
 		}
 		containers, err := parsePS(output)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", project, err)
+			unread = append(unread, fmt.Errorf("%s: %w", project, err))
+			continue
 		}
 		for _, service := range services {
 			states[project+"/"+service] = Missing
 		}
 		for _, container := range containers {
-			states[project+"/"+container.Service] = container.state()
+			if !container.oneOff() {
+				states[project+"/"+container.Service] = container.state()
+			}
 		}
 	}
-	return states, nil
+	return states, errors.Join(unread...)
 }
 
 type container struct {
 	Service string `json:"Service"`
 	State   string `json:"State"`
 	Health  string `json:"Health"`
+	Labels  string `json:"Labels"`
 }
+
+// oneOff is a container of `docker compose run`: a command someone ran, not the service.
+func (c container) oneOff() bool { return strings.Contains(c.Labels, "com.docker.compose.oneoff=True") }
 
 // state is the container's health when it has a check, else whether it runs.
 func (c container) state() string {

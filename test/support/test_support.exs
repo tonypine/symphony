@@ -1,5 +1,6 @@
 defmodule SymphonyElixir.TestSupport do
   alias SymphonyElixir.Config.Cache
+  alias SymphonyElixir.Infrastructure.Secrets.Store, as: SecretStore
 
   @workflow_prompt "You are an agent for this repository."
   @supervised_child_wait_ms 5_000
@@ -141,6 +142,12 @@ defmodule SymphonyElixir.TestSupport do
     end
   end
 
+  defp clear_config_cache! do
+    Cache.clear()
+  catch
+    :exit, reason -> raise "Symphony's config cache was gone: #{inspect(reason)}. #{SymphonyElixir.AppFailures.said()}"
+  end
+
   def write_workflow_file!(path, overrides \\ []) do
     overrides = Keyword.put_new(overrides, :workspace_root, Path.join(Path.dirname(path), "workspaces"))
     {system_config, repo_config, prompt} = split_workflow_content(path, overrides)
@@ -148,7 +155,7 @@ defmodule SymphonyElixir.TestSupport do
     symphony_path = SymphonyElixir.Workflow.symphony_file_path()
     write_atomically!(path, repo_workflow_content(repo_config, prompt))
     write_atomically!(symphony_path, symphony_content(system_config, path))
-    Cache.clear()
+    clear_config_cache!()
 
     if Process.whereis(SymphonyElixir.WorkflowStore) do
       try do
@@ -323,6 +330,20 @@ defmodule SymphonyElixir.TestSupport do
   @doc "Puts back the application env `key` as it was: `previous` when it was set, else nothing."
   def restore_app_env(key, nil), do: Application.delete_env(:symphony_elixir, key)
   def restore_app_env(key, previous), do: Application.put_env(:symphony_elixir, key, previous)
+
+  @doc "Makes the file of the secret store one it can't read, until the test ends."
+  def unreadable_secrets! do
+    file = :sys.get_state(SecretStore).file || SecretStore.default_file()
+    kept = File.read(file)
+    File.write!(file, "no store")
+
+    ExUnit.Callbacks.on_exit(fn ->
+      case kept do
+        {:ok, content} -> File.write!(file, content)
+        _none -> File.rm(file)
+      end
+    end)
+  end
 
   def restore_env(key, nil), do: System.delete_env(key)
   def restore_env(key, value), do: System.put_env(key, value)

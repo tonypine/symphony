@@ -173,9 +173,19 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
   @spec ensure_tunnel(input(), String.t(), String.t()) ::
           {:ok, %{id: String.t(), created: boolean()}} | {:refused, String.t()}
   def ensure_tunnel(input, account_id, name) do
+    case find_tunnel(input, account_id, name) do
+      {:ok, nil} -> create_tunnel(input, account_id, name)
+      {:ok, id} -> {:ok, %{id: id, created: false}}
+      refused -> refused
+    end
+  end
+
+  @doc "The id of the account's tunnel `name`, nil when it has none."
+  @spec find_tunnel(input(), String.t(), String.t()) :: {:ok, String.t() | nil} | {:refused, String.t()}
+  def find_tunnel(input, account_id, name) do
     case call(input, :get, "/accounts/#{account_id}/cfd_tunnel", params: [name: name, is_deleted: false]) do
-      {:ok, [%{"id" => id} | _rest]} -> {:ok, %{id: id, created: false}}
-      {:ok, list} when is_list(list) -> create_tunnel(input, account_id, name)
+      {:ok, [%{"id" => id} | _rest]} -> {:ok, id}
+      {:ok, []} -> {:ok, nil}
       {:ok, _other} -> Driver.unreadable()
       {:error, status} -> refused(status, "read the account's tunnels")
     end
@@ -313,6 +323,97 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
   end
 
   defp ours(_record), do: nil
+
+  # An environment's address (`SymphonyElixir.Infrastructure.Deploys`): a record is Symphony's to
+  # change only when its comment says it made it for that environment.
+
+  @doc "The zone `hostname` is in (the longest the token sees) and the account that holds it."
+  @spec zone_of(input(), String.t()) ::
+          {:ok, %{zone: String.t(), zone_id: String.t(), account_id: String.t()}} | {:refused, String.t()}
+  def zone_of(input, hostname) when is_binary(hostname) do
+    labels = String.split(hostname, ".")
+    names = for count <- length(labels)..2//-1, do: labels |> Enum.take(-count) |> Enum.join(".")
+
+    Enum.reduce_while(names, {:refused, "The API token sees no zone #{hostname} is in."}, fn name, none ->
+      case find_zone(input, name) do
+        {:ok, nil} -> {:cont, none}
+        {:ok, found} -> {:halt, {:ok, Map.put(found, :zone, name)}}
+        refused -> {:halt, refused}
+      end
+    end)
+  end
+
+  @doc """
+  What `name` holds in the zone: `:none`, the CNAME Symphony made with `comment` (`{:own, id}`), or a
+  refusal naming the record someone else made.
+  """
+  @spec own_record(input(), String.t(), String.t(), String.t()) ::
+          {:ok, :none | {:own, String.t()}} | {:refused, String.t()}
+  def own_record(input, zone_id, name, comment) do
+    case call(input, :get, "/zones/#{zone_id}/dns_records", params: [name: name]) do
+      {:ok, []} ->
+        {:ok, :none}
+
+      {:ok, [_ | _] = records} ->
+        case Enum.find(records, &(not match?(%{"type" => "CNAME", "comment" => ^comment}, &1))) do
+          nil -> {:ok, {:own, hd(records)["id"]}}
+          %{"type" => type} -> {:refused, "#{name} already has a#{article(type)} #{type} record Symphony didn't make: remove it in Cloudflare, or choose another name."}
+        end
+
+      {:ok, _other} ->
+        Driver.unreadable()
+
+      {:error, status} ->
+        refused(status, "read the DNS records of #{name}")
+    end
+  end
+
+  @doc """
+  Points `name` at `target` with a proxied CNAME that carries `comment`: made when the name has no
+  record, changed when it is the one `comment` marks, refused for any other (`own_record/4`).
+  `created` says whether this call made it.
+  """
+  @spec claim_cname(input(), String.t(), String.t(), String.t(), String.t()) ::
+          {:ok, %{id: String.t(), created: boolean()}} | {:refused, String.t()}
+  def claim_cname(input, zone_id, name, target, comment) do
+    record = %{type: "CNAME", name: name, content: target, proxied: true, comment: comment}
+
+    with {:ok, found} <- own_record(input, zone_id, name, comment),
+         {method, path} = claim_request(found),
+         {:ok, id} <- write_cname(input, method, "/zones/#{zone_id}/dns_records" <> path, record) do
+      {:ok, %{id: id, created: found == :none}}
+    end
+  end
+
+  # What a site a person put up by hand is reached by, for its adoption (`SymphonyElixir.Infrastructure.Adoption`).
+
+  @doc "The records `name` holds in the zone, as Cloudflare gives them."
+  @spec records(input(), String.t(), String.t()) :: {:ok, [map()]} | {:refused, String.t()}
+  def records(input, zone_id, name) do
+    case call(input, :get, "/zones/#{zone_id}/dns_records", params: [name: name]) do
+      {:ok, records} when is_list(records) -> {:ok, records}
+      {:ok, _other} -> Driver.unreadable()
+      {:error, status} -> refused(status, "read the DNS records of #{name}")
+    end
+  end
+
+  @doc "The whole configuration of the tunnel: its `ingress` rules in their order, and what else is set of it."
+  @spec configuration(input(), String.t(), String.t()) :: {:ok, map()} | {:refused, String.t()}
+  def configuration(input, account_id, tunnel_id) do
+    case call(input, :get, "/accounts/#{account_id}/cfd_tunnel/#{tunnel_id}/configurations") do
+      {:ok, %{"config" => %{} = config}} -> {:ok, config}
+      {:ok, _none} -> {:ok, %{}}
+      {:error, status} -> refused(status, "read the tunnel's configuration")
+    end
+  end
+
+  @doc "Marks the CNAME `record`, one of `records/3`, with `comment` and changes nothing else of it."
+  @spec mark_cname(input(), String.t(), map(), String.t()) :: :ok | {:refused, String.t()}
+  def mark_cname(input, zone_id, %{"id" => id, "name" => name} = record, comment),
+    do: restore_cname(input, zone_id, id, name, Map.put(record, "comment", comment))
+
+  defp claim_request(:none), do: {:post, ""}
+  defp claim_request({:own, id}), do: {:patch, "/" <> id}
 
   defp write_cname(input, method, path, record) do
     case call(input, method, path, json: record) do

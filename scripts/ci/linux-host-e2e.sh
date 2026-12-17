@@ -51,7 +51,11 @@
 #      one comes back, its connector a fresh cloudflared that dialled again (the old one stopped, no
 #      orphan left); chosen again, it comes up, the host is moved there (its agent's url) and one is
 #      retired (no DNS record, the edge answers 404 there);
-#   7. teardown: no sandbox container, network, volume or network monitor (`ip monitor`) left; after
+#   7. deploys (scripts/ci/host-e2e/deploys.sh, which says how): a site put up on the host by hand is taken
+#      over and deployed twice without a moment down, a third deploy's failed migration keeps the second,
+#      Symphony restarted as a release with another cloudflared replaces the host's connector, a live version
+#      that broke is replaced by the deploy that fixes it, and the site comes back from a restart of Docker;
+#   8. teardown: no sandbox container, network, volume or network monitor (`ip monitor`) left; after
 #      the restart in 6 only the new Symphony's monitor runs.
 #
 # Environment: E2E_RELEASE (a built release to use), E2E_ENGINE_PORT (the loopback HTTP port,
@@ -64,6 +68,8 @@ repo="$(cd "$(dirname "$0")/../.." && pwd)"
 stage_timeout="${E2E_STAGE_TIMEOUT:-300}"
 repo_key=greet
 owner_repo=e2e/greet
+
+. "$repo/scripts/ci/host-e2e/deploys.sh"
 
 usage() {
   echo "usage: scripts/ci/linux-host-e2e.sh [--teardown] <work dir>" >&2
@@ -159,6 +165,7 @@ start_engine() {
     TUNNEL_EDGE=127.0.0.1:7844 \
     ERL_AFLAGS="-symphony_elixir managed_clone_url_base '<<\"file://$work/origins/\">>' \
 -symphony_elixir cloudflare '[{api_url,<<\"$cloudflare/client/v4\">>}]' \
+-symphony_elixir image_registry '[{host,<<\"$shop_registry\">>},{url,<<\"http://$shop_registry\">>}]'${shop_connector:+ -symphony_elixir connector_image '<<\"$shop_connector\">>'} \
 -symphony_elixir address '[{reachability,[{nameserver,{{127,0,0,1},15353}},{req_options,[{connect_options,[{transport_opts,[{cacertfile,\"$work/state/hosts-tls/ca.pem\"}]}]}]}]}]'" \
       exec "$release/bin/symphony-app" --config "$work/symphony.yml" --port "$port" \
         >>"$work/logs/engine.log" 2>&1
@@ -309,6 +316,7 @@ teardown() {
   fi
   monitors="$(pgrep -a -f 'ip monitor address route' || true)"
   sudo cp /var/log/symphony-agent.log "$work/logs/" 2>/dev/null || true
+  deploys_teardown
   sudo docker volume rm e2e-by-hand >/dev/null 2>&1 || true
   left="$(sandboxes_left)"
   sudo rm -rf /etc/symphony-agent /var/lib/symphony-agent
@@ -359,6 +367,8 @@ run() {
   mkdir -p "$work/clones/e2e"
   git clone -q --no-checkout "file://$bare" "$work/clones/$owner_repo"
 
+  shop_repository
+
   python3 -B "$repo/test/support/stubs/github.py" --repo "$owner_repo=$bare" --port 0 \
     --log "$work/logs/github-requests.jsonl" >"$work/logs/github.log" 2>&1 &
   echo $! >"$work/github.pid"
@@ -390,6 +400,13 @@ repositories:
       team: E2E
     workspace:
       source: $owner_repo
+  - key: shop
+    prefix: SH
+    workflow: WORKFLOW.md
+    route:
+      team: SHOP
+    workspace:
+      source: e2e/shop
 workspaces:
   root: $work/workspaces
   clones_root: $work/clones
@@ -534,6 +551,7 @@ YAML
   done
 
   switch_address
+  deploys
 }
 
 # 6. Symphony's address through Cloudflare, every part of Cloudflare stood in (see the top).

@@ -5,6 +5,7 @@
     "mayor-profile-staging/postgres": "healthy",
     "mayor-profile-staging/redis": "healthy"
   },
+  "services_age_ms": 2000,
   "machine": {
     "vcpu": 4,
     "ram_gb": 8,

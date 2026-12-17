@@ -8,7 +8,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, get: 3, post: 3, put: 3, json_response: 2, response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.{BuildInfo, ControlToken, Infrastructure}
+  alias SymphonyElixir.{BuildInfo, ControlToken, DeployWorld, Infrastructure}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure.{Environment, Host, HostManifest, Store}
   alias SymphonyElixirWeb.Plugs.AgentCredential
@@ -113,7 +113,8 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
     end
 
     test "fetches the manifest of the contract, reads its secrets and reports in the contract's shape", %{host_id: host_id, credential: credential} do
-      {:ok, _revision} = Infrastructure.save_environment("mayor-profile", "staging", %{host_id: host_id, services: %{"postgres" => %{}, "redis" => %{}}})
+      {:ok, revision} = Infrastructure.save_environment("mayor-profile", "staging", %{host_id: host_id, services: %{"postgres" => %{}, "redis" => %{}}})
+      DeployWorld.applied_before_deploys!(revision)
 
       manifest = agent_get("/agent/manifest", credential) |> json_response(200)
       assert %{"id" => "hmf_" <> _rest, "projects" => projects} = manifest
@@ -129,7 +130,9 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
 
       report = Map.put(contract("report.json"), "host_manifest_id", manifest["id"])
       assert %{"host_id" => ^host_id, "reported_at" => reported_at, "claude_code" => pin} = post_json("/agent/report", report, credential) |> json_response(200)
-      assert is_binary(reported_at)
+      {:ok, reported, _offset} = DateTime.from_iso8601(reported_at)
+      read_at = reported |> DateTime.add(-2) |> DateTime.to_iso8601()
+      assert %{"services_read_at" => ^read_at} = Store.read(fn -> Store.get(Host, host_id) end).last_report
       # The answer names the Claude Code Symphony pins for the platform the host reported.
       {:ok, pinned} = Release.for_platform("linux-amd64")
       assert pin == %{"version" => pinned.version, "platform" => "linux-amd64", "sha256" => pinned.sha256}
@@ -287,6 +290,14 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"error" => %{"code" => "pull_credential_refused"}} = agent_get("/agent/image_pull_credential", credential, %{run_id: "run-1"}) |> json_response(409)
       assert :ok = Infrastructure.put_image_pull_credential("puller", "fake-pull-token")
       assert %{"token" => "fake-pull-token"} = agent_get("/agent/image_pull_credential", credential, %{run_id: "run-1"}) |> json_response(200)
+
+      # A store that is not up yet is asked again; one that can't be read is the answer, and why.
+      :ok = Supervisor.terminate_child(SymphonyElixir.Supervisor, SymphonyElixir.Infrastructure.Secrets.Store)
+      unstarted = agent_get("/agent/image_pull_credential", credential, %{run_id: "run-1"})
+      {:ok, _store} = Supervisor.restart_child(SymphonyElixir.Supervisor, SymphonyElixir.Infrastructure.Secrets.Store)
+      assert %{"error" => %{"message" => "Symphony's secret store isn't running."}} = json_response(unstarted, 503)
+      SymphonyElixir.TestSupport.unreadable_secrets!()
+      assert %{"error" => %{"message" => "Symphony can't read its saved secrets."}} = agent_get("/agent/image_pull_credential", credential, %{run_id: "run-1"}) |> json_response(409)
 
       for run_id <- ~w(run-2 run-3 run-4 run-9) do
         assert %{"error" => %{"code" => "not_found"}} = agent_get("/agent/image_pull_credential", credential, %{run_id: run_id}) |> json_response(404)

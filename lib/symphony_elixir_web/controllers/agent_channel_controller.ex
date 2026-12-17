@@ -7,17 +7,19 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       POST /agent/pairing        {code, name, agent_version?, cpu_cores, memory_gb, disk_free_gb}
                                                                  -> {"host_id", "agent_credential", "vm_settings"}
       PUT  /agent/vm_settings    {cpu_cores, memory_gb, disk_gb} (a machine) -> {"vm_settings"}
-      GET  /agent/manifest                                       -> {"id", "projects": [{name, files, secrets, services}]}
+      GET  /agent/manifest                                       -> {"id", "projects": [{name, files, secrets, services}], "deploys", "adopted",
+                                                                     "networks", "reserved_memory_mb"} (`SymphonyElixir.Infrastructure.HostProjects`)
       GET  /agent/secrets?name=  (a secret a project names)      -> {"name", "value"}
       POST /agent/report         {status, host_manifest_id, services, machine, error?, agent_version?, agent_digest?, agent_arch?,
-                                  agent_started_at?, host_vm?}
+                                  agent_started_at?, host_vm?, carries_deploys?, deploys?, adopted?}
                                                                  -> {"host_id", "reported_at", "host_vm"?, "vm_settings"?, "claude_code"?}
       POST /agent/host_vm/enrolment {agent_url?, platform?, making?, step_id?} (a machine) -> {"host_id", "user_data"}, its yes to make the VM; 409 `keep_host_vm`
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary
       GET  /agent/binary/:arch/sha256                           -> its SHA-256, lowercase hex (text)
       GET  /agent/runner/:tree/:platform  (linux-amd64, linux-arm64, darwin-arm64) -> the runner release's tarball
-      GET  /agent/image_pull_credential?run_id=  (a run placed on the host) -> {"username", "token", "set_at"}
-      POST /agent/image_pull_credential/refused {run_id, set_at} (ghcr refused it) -> {"refused": true}
+      GET  /agent/image_pull_credential?run_id=  (a run placed on the host), or ?deploy_id= (a deploy it carries out) -> {"username", "token", "set_at"}
+      POST /agent/image_pull_credential/refused {run_id or deploy_id, set_at} (ghcr refused it) -> {"refused": true}
+      POST /agent/readings/:id   {projects, passwords or error} -> {"taken": true}: what Symphony asked of projects a person started (`SymphonyElixir.Infrastructure.HostReading`)
 
   A host's report is answered with the Claude Code Symphony pins for the platform it reported
   (`claude_code`: `version`, `platform`, `sha256`; null when it reported none), which its agent
@@ -56,7 +58,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   alias Plug.Conn
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
-  alias SymphonyElixir.Infrastructure.{AgentBinary, RunnerTarball}
+  alias SymphonyElixir.Infrastructure.{AgentBinary, HostReading, RunnerTarball}
 
   @token_refusals [:invalid_enrolment_token, :enrolment_token_used, :enrolment_token_expired]
   @code_refusals [:expired, :used, :unknown]
@@ -122,7 +124,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   @spec manifest(Conn.t(), map()) :: Conn.t()
   def manifest(conn, _params) do
     case Infrastructure.manifest_for_host(conn.assigns.host.id) do
-      {:ok, manifest} -> json(conn, %{id: manifest.id, projects: manifest.projects})
+      {:ok, manifest} -> json(conn, Map.take(manifest, [:id, :projects, :deploys, :adopted, :networks, :reserved_memory_mb]))
       {:error, reason} -> refuse(conn, 422, reason)
     end
   end
@@ -227,25 +229,44 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   end
 
   @spec image_pull_credential(Conn.t(), map()) :: Conn.t()
-  def image_pull_credential(conn, %{"run_id" => run_id}) when is_binary(run_id) do
-    case Infrastructure.image_pull_credential(conn.assigns.host.id, run_id) do
-      {:ok, credential} -> json(conn, credential)
-      {:error, :pull_credential_refused} -> refuse(conn, 409, :pull_credential_refused)
-      {:error, reason} -> refuse(conn, 404, reason)
-    end
-  end
+  def image_pull_credential(conn, %{"run_id" => run_id}) when is_binary(run_id),
+    do: answer_pull_credential(conn, Infrastructure.image_pull_credential(conn.assigns.host.id, run_id))
+
+  def image_pull_credential(conn, %{"deploy_id" => deploy_id}) when is_binary(deploy_id),
+    do: answer_pull_credential(conn, Infrastructure.deploy_pull_credential(conn.assigns.host.id, deploy_id))
 
   def image_pull_credential(conn, _params), do: refuse(conn, 422, :missing_run_id)
 
-  @spec refuse_image_pull_credential(Conn.t(), map()) :: Conn.t()
-  def refuse_image_pull_credential(conn, %{"run_id" => run_id, "set_at" => set_at}) when is_binary(run_id) and is_binary(set_at) do
-    case Infrastructure.refuse_image_pull_credential(conn.assigns.host.id, run_id, set_at) do
-      :ok -> json(conn, %{refused: true})
+  defp answer_pull_credential(conn, answer) do
+    case answer do
+      {:ok, credential} -> json(conn, credential)
+      {:error, :pull_credential_refused} -> refuse(conn, 409, :pull_credential_refused)
+      # A store that is only starting is asked again by the agent; one that can't be read fails the pull with why.
+      {:error, {:pull_credential_unreadable, :secret_store_not_started} = reason} -> refuse(conn, 503, reason)
+      {:error, {:pull_credential_unreadable, _why} = reason} -> refuse(conn, 409, reason)
       {:error, reason} -> refuse(conn, 404, reason)
     end
   end
 
+  @spec refuse_image_pull_credential(Conn.t(), map()) :: Conn.t()
+  def refuse_image_pull_credential(conn, %{"run_id" => run_id, "set_at" => set_at}) when is_binary(run_id) and is_binary(set_at),
+    do: answer_refusal(conn, Infrastructure.refuse_image_pull_credential(conn.assigns.host.id, run_id, set_at))
+
+  def refuse_image_pull_credential(conn, %{"deploy_id" => deploy_id, "set_at" => set_at}) when is_binary(deploy_id) and is_binary(set_at),
+    do: answer_refusal(conn, Infrastructure.refuse_deploy_pull_credential(conn.assigns.host.id, deploy_id, set_at))
+
   def refuse_image_pull_credential(conn, _params), do: refuse(conn, 422, :missing_run_id)
+
+  defp answer_refusal(conn, :ok), do: json(conn, %{refused: true})
+  defp answer_refusal(conn, {:error, reason}), do: refuse(conn, 404, reason)
+
+  @spec answer_reading(Conn.t(), map()) :: Conn.t()
+  def answer_reading(conn, %{"id" => id} = params) do
+    case HostReading.answer(conn.assigns.host.id, id, Map.take(params, ~w(projects passwords error))) do
+      :ok -> json(conn, %{taken: true})
+      {:error, :not_found} -> refuse(conn, 404, :not_found)
+    end
+  end
 
   # Whether a host's capacity says it holds the pinned Claude Code.
   defp claude_code_ready?(%{"claude_code" => %{"version" => version, "state" => "ready"}}), do: version == Release.version()

@@ -43,6 +43,10 @@ func (a *Agent) Update(ctx context.Context, command commands.Command, hold func(
 	if a.Executable == "" {
 		return commands.Decline("the agent does not know its own program's path")
 	}
+	if err := a.spares(ctx); err != nil {
+		a.Log.Printf("agent.update from=%s to=%s outcome=declined reason=%q", a.Digest, fields.SHA256, err.Error())
+		return commands.Decline(err.Error())
+	}
 	if err := hold(ctx); err != nil {
 		a.Log.Printf("agent.update from=%s to=%s outcome=declined reason=%q", a.Digest, fields.SHA256, err.Error())
 		return err
@@ -140,13 +144,19 @@ func (a *Agent) watchTrial(ctx context.Context) {
 
 // handleHostCommand takes one command of a host's stream: agent.update, held while a run is going
 // (Runs.HoldForUpdate) or a person's command (hostcommand.Runner.HoldForUpdate), agent.address
-// (MoveAddress), host.command (hostcommand.Runner.Start), or a run's command (Runs.Handle).
+// (MoveAddress), host.command (hostcommand.Runner.Start), what concerns the host's environments
+// (environments.go), or a run's command (Runs.Handle).
 func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command) error {
 	switch command.Type {
 	case commandAgentUpdate:
 		return a.Update(ctx, command, a.holdForUpdate, a.releaseUpdateHold)
 	case commandAgentAddress:
 		return a.MoveAddress(command)
+	case commandEnvironmentsChanged:
+		a.askPass()
+		return nil
+	case commandReadProjects, commandReadPasswords:
+		return a.read(ctx, command)
 	case hostcommand.Type:
 		if !hostcommand.Supported {
 			return commands.Decline("only a Linux host takes a person's commands from Symphony")
