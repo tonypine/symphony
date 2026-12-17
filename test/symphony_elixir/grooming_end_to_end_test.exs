@@ -237,8 +237,8 @@ defmodule SymphonyElixir.GroomingEndToEndTest do
   end
 
   defp wait(state, issue) do
-    assert %{pid: pid, run_id: run_id} = state.running[issue.id]
-    ref = Process.monitor(pid)
+    # The dispatch's own monitor, made in this process: one made here could come after the run's end.
+    assert %{pid: pid, ref: ref, run_id: run_id} = state.running[issue.id]
     assert_receive {:DOWN, ^ref, :process, ^pid, reason}, 30_000
     {run_id, reason}
   end
