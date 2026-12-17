@@ -31,6 +31,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/state"
 	"github.com/tonypine/symphony/host_agent/internal/status"
 	"github.com/tonypine/symphony/host_agent/internal/trust"
+	"github.com/tonypine/symphony/host_agent/internal/vmcheck"
 )
 
 // Agent is one machine's agent.
@@ -59,6 +60,8 @@ type Agent struct {
 	// (runnerrelease.ClaudeCodeDownload from Anthropic's releases when nil).
 	Runners            *runnerrelease.Cache
 	DownloadClaudeCode runnerrelease.Download
+	// VMChecks are what a new host VM passes before it takes work; nil for none.
+	VMChecks *vmcheck.Checks
 	// MaxSlots is the most tickets the host takes at once (capacity.Slots) until Symphony sends its limits (Runs.SetLimits).
 	MaxSlots int
 	// HostKind is the kind of runs the host takes (capacity.HostKind), reported with its slots.
@@ -183,6 +186,15 @@ func (a *Agent) Run(ctx context.Context) error {
 	// The heartbeat reports the host while its sandboxes are set up again, which may wait on a
 	// slow docker or a runtime's fill: a silent host's runs are ended. The run commands wait for it.
 	a.runs.Restore(ctx)
+	if a.VMChecks != nil {
+		var checking sync.WaitGroup
+		checking.Add(1)
+		go func() {
+			defer checking.Done()
+			a.VMChecks.Run(ctx, a.askReport)
+		}()
+		defer checking.Wait()
+	}
 	if a.keepsClaudeCode() {
 		var keeping sync.WaitGroup
 		keeping.Add(1)
@@ -542,6 +554,9 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		a.reportImages(ctx, report.Capacity)
 	}
 	a.putDeploys(&report)
+	if a.VMChecks != nil {
+		report.VMCheck = a.VMChecks.Report()
+	}
 	report.AgentVersion = a.Version
 	report.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
 	a.putBuild(&report)

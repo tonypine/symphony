@@ -60,10 +60,7 @@ import (
 // first step that fails ends it: its error names the step, the command, its exit status and the
 // tail of what the command said.
 func (d *Driver) ProvisionDesktop(ctx context.Context, progress io.Writer) error {
-	steps := []struct {
-		name string
-		run  func(context.Context, io.Writer) error
-	}{
+	steps := []provisioningStep{
 		{"display size", d.ensureDisplaySize},
 		{"developer mode", d.ensureDeveloperMode},
 		{"Node " + provisionedNodeMajor, d.ensureSharedNode},
@@ -77,9 +74,23 @@ func (d *Driver) ProvisionDesktop(ctx context.Context, progress io.Writer) error
 		// Last: the grants it records are offered only once everything else is in place.
 		{"grants file", d.writeGrantsFile},
 	}
+	if err := runSteps(ctx, steps, progress); err != nil {
+		return fmt.Errorf("provisioning the desktop: %w", err)
+	}
+	return nil
+}
+
+// provisioningStep is one step of a provisioning, skipped by itself when it is done already.
+type provisioningStep struct {
+	name string
+	run  func(context.Context, io.Writer) error
+}
+
+// runSteps runs each step in turn; the first that fails ends it, named.
+func runSteps(ctx context.Context, steps []provisioningStep, progress io.Writer) error {
 	for _, step := range steps {
 		if err := step.run(ctx, progress); err != nil {
-			return fmt.Errorf("provisioning the desktop: %s: %w", step.name, err)
+			return fmt.Errorf("%s: %w", step.name, err)
 		}
 	}
 	return nil
@@ -112,6 +123,9 @@ type DesktopProvisioningPaths struct {
 	SymphonyFolder string
 	// DisplaySettingsFile is where macOS saves the size of each display it has shown.
 	DisplaySettingsFile string
+	// ApplicationsFolder holds the Xcodes, TestSigningFolder the VM's test certificate (vmsetup.go).
+	ApplicationsFolder string
+	TestSigningFolder  string
 }
 
 // DefaultDesktopProvisioningPaths are macOS's places, the ones adapters/macos-appium reads.
@@ -124,6 +138,8 @@ func DefaultDesktopProvisioningPaths() DesktopProvisioningPaths {
 		PfRulesFile:         "/etc/pf.anchors/symphony.desktop",
 		PfLaunchDaemon:      "/Library/LaunchDaemons/com.symphony.desktop-pf.plist",
 		DisplaySettingsFile: "/Library/Preferences/com.apple.windowserver.displays.plist",
+		ApplicationsFolder:  "/Applications",
+		TestSigningFolder:   "/opt/symphony/test-signing",
 	}
 }
 
@@ -482,32 +498,15 @@ func (d *Driver) ensureSigningIdentity(ctx context.Context, progress io.Writer) 
 		return "", err
 	}
 	defer os.RemoveAll(work)
-	certificateConfig := "[req]\ndistinguished_name = name\nprompt = no\nx509_extensions = extensions\n" +
-		"[name]\nCN = " + webDriverAgentCertificateName + "\n" +
-		"[extensions]\nbasicConstraints = critical, CA:false\nkeyUsage = critical, digitalSignature\nextendedKeyUsage = critical, codeSigning\n"
-	if err := os.WriteFile(filepath.Join(work, "certificate.cnf"), []byte(certificateConfig), 0o600); err != nil {
+	password, err := d.makeSigningIdentity(ctx, work, webDriverAgentCertificateName)
+	if err != nil {
 		return "", err
 	}
-	// A password made here for the import only, never printed and never on a command line, where
-	// ps would show it: openssl reads it on its standard input, and security too, from the import
-	// command its interactive mode (-i) reads there.
-	random := make([]byte, 24)
-	if _, err := rand.Read(random); err != nil {
+	// The password is on no command line, where ps would show it: security reads the import command, in its interactive
+	// mode (-i), on its standard input.
+	if _, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Security, args: []string{"-i"},
+		stdin: fmt.Sprintf("import %q -k %q -P %q -T %q\n", filepath.Join(work, identityFile), d.ProvisioningPaths.SystemKeychain, password, d.Tools.Codesign)}); err != nil {
 		return "", err
-	}
-	password := hex.EncodeToString(random)
-	identityFile := filepath.Join(work, "identity.p12")
-	for _, command := range []stepCommand{
-		{tool: d.Tools.Openssl, args: []string{"req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
-			"-config", filepath.Join(work, "certificate.cnf"), "-keyout", filepath.Join(work, "key.pem"), "-out", filepath.Join(work, "certificate.pem")}},
-		{tool: d.Tools.Openssl, args: []string{"pkcs12", "-export", "-inkey", filepath.Join(work, "key.pem"), "-in", filepath.Join(work, "certificate.pem"),
-			"-out", identityFile, "-passout", "stdin"}, stdin: password + "\n"},
-		{tool: d.Tools.Security, args: []string{"-i"},
-			stdin: fmt.Sprintf("import %q -k %q -P %q -T %q\n", identityFile, d.ProvisioningPaths.SystemKeychain, password, d.Tools.Codesign)},
-	} {
-		if _, err := runStepCommand(ctx, command); err != nil {
-			return "", err
-		}
 	}
 	if identity, err = d.findSigningIdentity(ctx); err != nil {
 		return "", err
@@ -517,6 +516,40 @@ func (d *Driver) ensureSigningIdentity(ctx context.Context, progress io.Writer) 
 	}
 	printInstalled(progress, "code-signing certificate \""+webDriverAgentCertificateName+"\" in the System keychain")
 	return identity, nil
+}
+
+// The files makeSigningIdentity leaves in its folder: the certificate, and it with its key.
+const (
+	certificateFile = "certificate.pem"
+	identityFile    = "identity.p12"
+)
+
+// makeSigningIdentity makes a self-signed code-signing certificate called name in folder, and answers the password of
+// its identityFile, made here and never printed nor on a command line.
+func (d *Driver) makeSigningIdentity(ctx context.Context, folder, name string) (string, error) {
+	config := "[req]\ndistinguished_name = name\nprompt = no\nx509_extensions = extensions\n" +
+		"[name]\nCN = " + name + "\n" +
+		"[extensions]\nbasicConstraints = critical, CA:false\nkeyUsage = critical, digitalSignature\nextendedKeyUsage = critical, codeSigning\n"
+	if err := os.WriteFile(filepath.Join(folder, "certificate.cnf"), []byte(config), 0o600); err != nil {
+		return "", err
+	}
+	random := make([]byte, 24)
+	if _, err := rand.Read(random); err != nil {
+		return "", err
+	}
+	password := hex.EncodeToString(random)
+	key, certificate := filepath.Join(folder, "key.pem"), filepath.Join(folder, certificateFile)
+	for _, command := range []stepCommand{
+		{tool: d.Tools.Openssl, args: []string{"req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "3650",
+			"-config", filepath.Join(folder, "certificate.cnf"), "-keyout", key, "-out", certificate}},
+		{tool: d.Tools.Openssl, args: []string{"pkcs12", "-export", "-inkey", key, "-in", certificate, "-name", name,
+			"-out", filepath.Join(folder, identityFile), "-passout", "stdin"}, stdin: password + "\n"},
+	} {
+		if _, err := runStepCommand(ctx, command); err != nil {
+			return "", err
+		}
+	}
+	return password, nil
 }
 
 // tccServices are the grants given in the TCC database, by grants file key.

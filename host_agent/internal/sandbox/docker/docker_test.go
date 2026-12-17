@@ -56,7 +56,7 @@ case "$1 $2" in
   [ -f "$state/image-$(echo "$last" | tr / _)" ] || { echo "Error: No such image: $last" >&2; exit 1; }
   exit 0 ;;
 "image ls") [ -f "$state/images" ] && cat "$state/images"; exit 0 ;;
-"image rm") exit 0 ;;
+"image rm"|"import -") exit 0 ;;
 "ps -a") [ -f "$state/used-images" ] && cat "$state/used-images"; exit 0 ;;
 "network inspect")
   [ -f "$state/network-$last" ] || { echo "Error: network $last not found" >&2; exit 1; }

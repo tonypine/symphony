@@ -261,6 +261,9 @@ type Report struct {
 	// list, as lost. Only a host with a sandbox driver sends it; an agent before it sends none, and
 	// says nothing of its runs.
 	Runs []Run `json:"runs"`
+	// VMCheck is how a host VM stands with the checks a new one passes before it takes work; a host with none to pass,
+	// such as one made before them, sends none.
+	VMCheck *VMCheck `json:"vm_check,omitempty"`
 	// UnclosedPasses are the QA passes whose apps are not known to be closed and whose runner was not
 	// told (it is gone), and what holds the host's desktop now. Symphony tells each on its run's ticket,
 	// and what still runs on the host.
@@ -371,6 +374,19 @@ type SetupStep struct {
 	Error      string `json:"error,omitempty"`
 	BytesDone  int64  `json:"bytes_done,omitempty"`
 	BytesTotal int64  `json:"bytes_total,omitempty"`
+}
+
+// How a new host VM stands with its checks (VMCheck.State).
+const (
+	VMCheckRunning = "running"
+	VMCheckPassed  = "passed"
+	VMCheckFailed  = "failed"
+)
+
+// VMCheck is how a new host VM stands with its checks, and which one fails, in a person's words.
+type VMCheck struct {
+	State  string `json:"state"`
+	Failed string `json:"failed,omitempty"`
 }
 
 // HostVM is the state of one host VM a machine's agent owns: its name on the machine and its host, when it was made for

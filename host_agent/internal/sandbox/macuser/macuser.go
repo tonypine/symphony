@@ -106,6 +106,12 @@ type Tools struct {
 	Sshd       string
 	Visudo     string
 	Sudo       string
+	// Xip, Brew and Kickstart set a new host VM up (vmsetup.go); Swiftc and Plutil check it (vmchecks.go).
+	Xip       string
+	Brew      string
+	Kickstart string
+	Swiftc    string
+	Plutil    string
 }
 
 // SystemTools are macOS's own.
@@ -147,6 +153,12 @@ func SystemTools() Tools {
 		Sshd:       "/usr/sbin/sshd",
 		Visudo:     "/usr/sbin/visudo",
 		Sudo:       "/usr/bin/sudo",
+
+		Xip:       "/usr/bin/xip",
+		Brew:      "/opt/homebrew/bin/brew",
+		Kickstart: "/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart",
+		Swiftc:    "/usr/bin/swiftc",
+		Plutil:    "/usr/bin/plutil",
 	}
 }
 

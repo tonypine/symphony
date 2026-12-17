@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log"
@@ -8,6 +9,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
+	"github.com/tonypine/symphony/host_agent/internal/vmcheck"
 )
 
 // execAsUser is the macOS helper; a Windows machine has none.
@@ -30,6 +32,14 @@ func provisionDesktop([]string, io.Writer, io.Writer) error {
 func provisionOperator([]string, io.Writer, io.Writer) error {
 	return errors.New("provision-operator runs on macOS only")
 }
+
+// setUpPlatform is a host VM's; a Windows machine is none.
+func setUpPlatform(context.Context, string, io.Writer) error {
+	return errors.New("set-up runs in a host VM only")
+}
+
+// vmChecks is a host VM's; a Windows machine is none.
+func vmChecks(sandbox.Driver, string) []vmcheck.Check { return nil }
 
 // screenshot is macOS's; a Windows machine's desktop is a person's.
 func screenshot(io.Writer, io.Writer) error { return errors.New("screenshot runs on macOS only") }

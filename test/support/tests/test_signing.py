@@ -17,8 +17,9 @@ class SelectTest(unittest.TestCase):
         self.created = []
         self.folder = Path(tempfile.gettempdir()) / "signing-test-unused"
 
-    def create(self, folder, trust):
+    def create(self, folder, trust, made=None):
         self.created.append((folder, trust))
+        self.made = made
         return signing.Identity("THROWAWAY", throwaway=True)
 
     def test_a_given_identity_is_used_without_making_one(self):
@@ -40,6 +41,13 @@ class SelectTest(unittest.TestCase):
         signing.select(self.folder, {signing.TRUST_ENV: "1"}, create=self.create)
         signing.select(self.folder, {signing.TRUST_ENV: "yes"}, create=self.create)
         self.assertEqual([trust for _, trust in self.created], [True, False])
+
+    def test_a_host_vms_own_identity_is_used_where_there_is_one(self):
+        signing.select(self.folder, {}, create=self.create, vm_identity=self.folder / "missing")
+        self.assertIsNone(self.made)
+        with tempfile.TemporaryDirectory() as vm_identity:
+            signing.select(self.folder, {}, create=self.create, vm_identity=Path(vm_identity))
+            self.assertEqual(self.made, Path(vm_identity))
 
     def test_an_empty_identity_counts_as_none(self):
         signing.select(self.folder, {signing.IDENTITY_ENV: "", signing.KEYCHAIN_ENV: "/x"}, create=self.create)

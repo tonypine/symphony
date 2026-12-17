@@ -15,10 +15,12 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/docker"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/macuser"
+	"github.com/tonypine/symphony/host_agent/internal/vmcheck"
 )
 
 func execAsUser(args []string) error { return macuser.ExecAsUser(args) }
@@ -176,6 +178,29 @@ func logDesktopUser(logger *log.Logger, name string, ensure func(context.Context
 		logger.Printf("the desktop user %s logs in at the host's next restart (made %t, auto-login set %t): until then desktop jobs are refused", name, state.Made, state.AutoLoginSet)
 	}
 	return state, err
+}
+
+// setUpPlatform gives a new host VM what every one of its platform has.
+func setUpPlatform(ctx context.Context, images string, progress io.Writer) error {
+	if runtime.GOOS != "darwin" {
+		return setUpLinux(ctx, "/etc/machine-id", progress)
+	}
+	driver, err := desktopUserDriver(log.New(progress, "", 0), "")
+	if err != nil {
+		return err
+	}
+	return driver.SetUpVM(ctx, hostvm.XcodeVersion, images, progress)
+}
+
+// vmChecks are what a new host VM passes before it takes work.
+func vmChecks(driver sandbox.Driver, agentExecutable string) []vmcheck.Check {
+	switch driver := driver.(type) {
+	case *docker.Driver:
+		return driver.VMChecks(agentExecutable)
+	case *macuser.Driver:
+		return driver.VMChecks()
+	}
+	return nil
 }
 
 // startingDriver is what the agent's start clears and makes on a macOS host (macuser.Driver).

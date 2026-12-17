@@ -24,7 +24,8 @@
 // grants file, the desktop user's pf anchor: macuser.Driver.ProvisionDesktop), and exits 1 with the
 // failed step on stderr when one fails. `symphony-agent provision-operator -authorized-key <public
 // key>` gives it, once, the user a person's SSH session opens as (macuser.Driver.ProvisionOperator),
-// and fails the same way. `symphony-agent carry-host-command <session file>` is the person's end of
+// and fails the same way. `symphony-agent set-up` gives a new host VM, before all of these and before it is any host's,
+// what every one of its platform has (setUp). `symphony-agent carry-host-command <session file>` is the person's end of
 // `symphony host ssh <Linux host> -- <command>`, on the machine they type it on (hostcommandcli);
 // `symphony-agent bound-host-command` is what the agent starts that command through on the host, which
 // ends it at its time limit even with the agent dead (hostcommand.Bound).
@@ -57,6 +58,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/tart"
 	"github.com/tonypine/symphony/host_agent/internal/tray"
 	"github.com/tonypine/symphony/host_agent/internal/trust"
+	"github.com/tonypine/symphony/host_agent/internal/vmcheck"
 )
 
 // version is set at build time: -ldflags "-X main.version=...".
@@ -76,6 +78,12 @@ func main() {
 	}
 	if len(os.Args) > 1 && os.Args[1] == "provision-desktop" {
 		if err := provisionDesktop(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "set-up" {
+		if err := setUp(os.Args[2:], os.Stdout, os.Stderr); err != nil {
 			os.Exit(1)
 		}
 		return
@@ -165,6 +173,7 @@ func main() {
 			Digest:          digest,
 			OnTrial:         onTrial,
 			Trust:           symphonyTrust,
+			VMChecks:        &vmcheck.Checks{ConfigDir: *configDir, StateDir: *stateDir, Of: vmChecks(driver, executable), Logf: logger.Printf, Sleep: vmcheck.Sleep},
 		}
 		if runtime.GOOS == "darwin" {
 			a.FindDocker = func() (string, error) { return apply.FindMacDocker(desktopUserOption(*desktopUser, *configDir)) }
