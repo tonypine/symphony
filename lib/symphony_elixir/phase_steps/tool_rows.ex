@@ -55,6 +55,7 @@ defmodule SymphonyElixir.PhaseSteps.ToolRows do
     "github_get_pr_checks" => {"checklist", "Read the pull request's checks"},
     "github_get_failed_run_log" => {"checklist", "Read the failed CI log"},
     "github_ci_log" => {"checklist", "Read the CI log"},
+    "github_ci_runs" => {"checklist", "Read the CI runs"},
     "github_push_branch" => {"arrow.up.circle", "Pushed the branch"},
     "github_fetch_origin" => {"arrow.down.circle", "Fetched origin"},
     "github_sync_base" => {"arrow.triangle.merge", "Merged the base branch in"},

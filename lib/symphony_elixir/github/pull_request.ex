@@ -8,6 +8,7 @@ defmodule SymphonyElixir.GitHub.PullRequest do
   alias SymphonyElixir.GitHub.{CommentMarker, Hosts, StepLog}
 
   @passing_check_conclusions ["SUCCESS", "NEUTRAL", "SKIPPED"]
+  @branch_runs_read 20
   @finished_check_statuses ["COMPLETED", "SUCCESS", "FAILURE", "ERROR"]
 
   @type comment :: %{
@@ -125,7 +126,8 @@ defmodule SymphonyElixir.GitHub.PullRequest do
           conclusion: String.t() | nil,
           url: String.t() | nil,
           created_at: DateTime.t() | nil,
-          head_sha: String.t() | nil
+          head_sha: String.t() | nil,
+          updated_at: DateTime.t() | nil
         }
 
   @type run_job :: %{id: String.t() | nil, name: String.t() | nil, conclusion: String.t() | nil}
@@ -714,17 +716,36 @@ defmodule SymphonyElixir.GitHub.PullRequest do
   @spec branch_workflow_run(String.t(), String.t(), String.t(), keyword()) ::
           {:ok, branch_workflow_run() | nil} | {:error, term()}
   def branch_workflow_run(repo, branch, workflow, opts \\ []) when is_binary(repo) and is_binary(branch) and is_binary(workflow) do
+    with {:ok, runs} <- list_branch_workflow_runs(repo, branch, workflow, 1, opts), do: {:ok, List.first(runs)}
+  end
+
+  @doc """
+  The newest #{@branch_runs_read} runs of workflow `workflow` started by a push to `branch` of `repo`,
+  newest first, as `branch_workflow_run/4` reads one.
+  """
+  @spec branch_workflow_runs(String.t(), String.t(), String.t(), keyword()) ::
+          {:ok, [branch_workflow_run()]} | {:error, term()}
+  def branch_workflow_runs(repo, branch, workflow, opts \\ []) when is_binary(repo) and is_binary(branch) and is_binary(workflow) do
+    list_branch_workflow_runs(repo, branch, workflow, @branch_runs_read, opts)
+  end
+
+  defp list_branch_workflow_runs(repo, branch, workflow, limit, opts) do
     args =
-      ["run", "list", "-R", repo, "--branch", branch, "--workflow", workflow, "--event", "push", "--limit", "1", "--json"] ++
-        ["databaseId,number,attempt,status,conclusion,url,createdAt,headSha"]
+      ["run", "list", "-R", repo, "--branch", branch, "--workflow", workflow, "--event", "push", "--limit", "#{limit}", "--json"] ++
+        ["databaseId,number,attempt,status,conclusion,url,createdAt,updatedAt,headSha"]
 
     with {:ok, output} <- run_gh(args, opts) do
       case Jason.decode(output) do
-        {:ok, [%{} = run | _rest]} -> {:ok, Map.put(normalize_commit_workflow_run(run), :head_sha, normalize_id(run["headSha"]))}
-        {:ok, []} -> {:ok, nil}
+        {:ok, runs} when is_list(runs) -> {:ok, for(%{} = run <- runs, do: normalize_branch_workflow_run(run))}
         _other -> {:error, :invalid_workflow_runs_payload}
       end
     end
+  end
+
+  defp normalize_branch_workflow_run(run) do
+    run
+    |> normalize_commit_workflow_run()
+    |> Map.merge(%{head_sha: normalize_id(run["headSha"]), updated_at: parse_datetime(run["updatedAt"])})
   end
 
   defp normalize_commit_workflow_run(run) do

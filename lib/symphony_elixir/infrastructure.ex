@@ -253,7 +253,6 @@ defmodule SymphonyElixir.Infrastructure do
           live: record() | nil,
           deploy: record() | nil,
           adoption: String.t() | nil,
-          address_unanswered: boolean(),
           move: EnvironmentMove.view() | nil
         }
 
@@ -2229,16 +2228,14 @@ defmodule SymphonyElixir.Infrastructure do
 
   defp environment_view(environment) do
     deploys = Deploys.of_environment(environment.id)
-    live = Enum.find(deploys, &(&1.state == "live"))
 
     %{
       environment: environment,
       revision: environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id),
       host: environment.host_id && Store.get(Host, environment.host_id),
-      live: live,
+      live: Enum.find(deploys, &(&1.state == "live")),
       deploy: deploys |> Enum.filter(&(&1.kind == "deploy")) |> List.last(),
       adoption: deploys |> List.last() |> adoption(),
-      address_unanswered: Deploys.address_unanswered?(live, deploys),
       move: with(%{} = move <- EnvironmentMove.last(environment.id), do: EnvironmentMove.view(move))
     }
   end

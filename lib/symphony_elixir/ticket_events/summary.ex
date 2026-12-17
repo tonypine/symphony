@@ -473,7 +473,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.deploy_finished", %{state: "live"} = payload, _event), do: {"Deploy live", [environment_at_commit(payload)]}
   defp summary("infrastructure.deploy_finished", payload, _event), do: {"Deploy failed", [environment_at_commit(payload), text(payload, :cause)]}
   defp summary("infrastructure.deploy_trouble", payload, _event), do: {"Deploy needs a look", ["#{text(payload, :repository_id)} #{text(payload, :name)}", text(payload, :cause)]}
-  defp summary("infrastructure.deploy_trouble_over", payload, _event), do: {"Deploy put right", ["#{text(payload, :repository_id)} #{text(payload, :name)}"]}
+  defp summary("infrastructure.deploy_trouble_over", payload, _event), do: {trouble_over_title(text(payload, :outcome)), ["#{text(payload, :repository_id)} #{text(payload, :name)}"]}
   defp summary("infrastructure.move_started", payload, _event), do: {"Moving to #{text(payload, :to)}", [site(payload)]}
   defp summary("infrastructure.move_finished", %{state: "done"} = payload, _event), do: {"Moved to #{text(payload, :to)}", [site(payload)]}
   defp summary("infrastructure.move_finished", payload, _event), do: {"Move to #{text(payload, :to)} failed", [site(payload), text(payload, :cause)]}
@@ -1045,6 +1045,10 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp move_title(_failed), do: "Saving again on the old host"
 
   defp environment_at_commit(payload), do: "#{text(payload, :repository_id)} #{text(payload, :name)} at #{String.slice(text(payload, :commit) || "", 0, 7)}"
+
+  defp trouble_over_title("address_put_back"), do: "Address put back"
+  defp trouble_over_title("put_right"), do: "Deploy put right"
+  defp trouble_over_title(_changed), do: "Environment status changed"
 
   defp host_vm_step_title("create", _by), do: "VM asked by you"
   defp host_vm_step_title("recreate", "director"), do: "Host recreate asked by you"

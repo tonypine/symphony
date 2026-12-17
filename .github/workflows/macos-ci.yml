@@ -9,7 +9,8 @@ name: macos-ci
 # What a pull request skips is not skipped for good: every group runs on main, from a clean build,
 # as the release gate (release.yml), before anything is published. While that gate is red on main,
 # every pull request runs every group, so the pull request that fixes it proves the fix before the
-# merge, and no other pull request merges onto a broken main unchecked.
+# merge, and no other pull request merges onto a broken main unchecked. A gate red on the macOS
+# end-to-end test alone turns on nothing here: no group of these checks runs that test.
 
 on:
   pull_request:
@@ -55,8 +56,18 @@ jobs:
           # HEAD is the pull request merged into its base, so HEAD^1 is the base.
           git diff --name-only HEAD^1 HEAD > changed.txt
           cat changed.txt
-          gate="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release --branch main --event push --limit 1 --json conclusion --jq '.[0].conclusion // ""' || true)"
+          # A run still going, or cancelled by a newer merge, says nothing: the last one that passed or failed does.
+          run="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow release --branch main --event push --limit 20 --json databaseId,conclusion --jq '[.[] | select(.conclusion == "success" or .conclusion == "failure")][0] | "\(.databaseId // "") \(.conclusion // "")"' || true)"
+          gate="${run#* }"
           echo "the release gate's last run on main: ${gate:-unknown}"
+          if [ "$gate" = failure ]; then
+            failed="$(gh run view "${run%% *}" --repo "$GITHUB_REPOSITORY" --json jobs --jq '.jobs[] | select(.conclusion == "failure") | .name' || true)"
+            echo "its failed jobs: ${failed:-unknown}"
+            # Failed jobs read, and every one of them the macOS end-to-end test's.
+            if [ -n "$failed" ] && ! printf '%s\n' "$failed" | grep -qv '^release gate / macos e2e / '; then
+              gate="failure of the macOS end-to-end test alone"
+            fi
+          fi
           sh scripts/ci/mac-check-groups.sh "$gate" < changed.txt | tee -a "$GITHUB_OUTPUT"
 
   checks:

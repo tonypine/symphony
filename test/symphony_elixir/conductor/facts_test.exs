@@ -257,6 +257,33 @@ defmodule SymphonyElixir.Conductor.FactsTest do
     assert Facts.tokens("8") == nil
   end
 
+  test "after a failed run the facts hold each run that failed in a row, with its error and the setup step it failed in", ctx do
+    record!(ctx, "run.ended", %{run_id: "run-old", run_kind: "implementation", exit: "failed (boom)", failed: true})
+    record!(ctx, "run.ended", %{run_id: "run-good", run_kind: "implementation", exit: "ended normally"})
+
+    error = "could not install xcodegen 2.49.0 for runs: mise ERROR xcodegen is not available on linux"
+    step = %{run_id: "run-1", step: "Install xcodegen 2.49.0", started_at: "2026-12-17T19:02:23Z", host_id: "hst_1"}
+    record!(ctx, "run.setup_step", Map.put(step, :state, "running"))
+    failed = record!(ctx, "run.setup_step", Map.merge(step, %{state: "failed", error: error}))
+    record!(ctx, "run.finished", %{run_id: "run-1", outcome: "lost", error: "The host did not start it: " <> error})
+    first = record!(ctx, "run.ended", %{run_id: "run-1", run_kind: "implementation", exit: "failed (declined)", failed: true})
+    record!(ctx, "run.ended", %{run_id: "conductor-1", run_kind: "conductor", exit: "answered"})
+    second = record!(ctx, "run.ended", %{run_id: "run-2", run_kind: "implementation", exit: "failed (crashed)", failed: true})
+
+    facts = Facts.build(ctx.record, "after_run_failed", diff_stat: fn _record -> nil end, token_cap: nil)
+    assert facts.focus =~ "The ticket's last run failed."
+
+    assert [%{run_id: "run-1", exit: "failed (declined)", error: "The host did not start it: " <> ^error} = declined, crashed] = facts.failed_runs
+    assert declined.event_id == first.id
+    assert declined.failed_setup_step == %{event_id: failed.id, step: "Install xcodegen 2.49.0", error: error, host_id: "hst_1"}
+    assert %{run_id: "run-2", exit: "failed (crashed)"} = crashed
+    assert crashed.event_id == second.id
+    refute Map.has_key?(crashed, :error) or Map.has_key?(crashed, :failed_setup_step)
+
+    refute Map.has_key?(Facts.build(ctx.record, "after_coding", diff_stat: fn _record -> nil end, token_cap: nil), :failed_runs)
+    assert {:ok, _json} = Jason.encode(facts)
+  end
+
   test "read/3 finds the ticket by identifier in any case or by id, and refuses an unknown one or junction", ctx do
     assert {:ok, %{ticket: %{identifier: identifier}, junction: "after_coding"}} = Facts.read(String.downcase(ctx.identifier), "after_coding", diff_stat: fn _ -> nil end, token_cap: 1)
     assert identifier == ctx.identifier
@@ -265,7 +292,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
 
     assert {:error,
             {:invalid,
-             "junction must be one of: grooming, after_coding, after_qa_fail, after_qa_blocked, after_rework, before_merge, message, sub_ticket_ended, final_check, child_message, during_run, before_park"}} =
+             "junction must be one of: grooming, after_coding, after_qa_fail, after_qa_blocked, after_rework, after_run_failed, before_merge, message, sub_ticket_ended, final_check, child_message, during_run, before_park"}} =
              Facts.read(ctx.identifier, "whenever")
   end
 

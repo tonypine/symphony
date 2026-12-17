@@ -195,14 +195,14 @@ final class ConductorSettingsTests: XCTestCase {
         XCTAssertEqual(
             ConductorJunction.settable.map(\.rawValue),
             [
-                "grooming", "after_coding", "after_qa_fail", "after_qa_blocked", "after_rework", "before_merge", "message", "sub_ticket_ended",
+                "grooming", "after_coding", "after_qa_fail", "after_qa_blocked", "after_rework", "after_run_failed", "before_merge", "message", "sub_ticket_ended",
                 "final_check", "child_message",
             ]
         )
         XCTAssertEqual(
             ConductorJunction.settable.map(\.title),
             [
-                "Grooming a new ticket", "After coding", "After a QA fail", "After a blocked QA", "After rework", "Before merge",
+                "Grooming a new ticket", "After coding", "After a QA fail", "After a blocked QA", "After rework", "After a run fails", "Before merge",
                 "On a message from you", "After a sub-ticket ends", "At the final check", "On a message to a sub-ticket",
             ]
         )
@@ -307,7 +307,7 @@ final class ConductorSettingsTests: XCTestCase {
         let defaults = try ConductorSettings.values(in: empty)
         XCTAssertEqual(
             try ConductorSettings.updating(empty, from: defaults, to: defaults.setting(.beforeMerge, on: false)),
-            "conductor:\n  junctions: [grooming, after_coding, after_qa_fail, after_qa_blocked, after_rework, message, sub_ticket_ended, final_check, child_message]\ntracker: linear\n"
+            "conductor:\n  junctions: [grooming, after_coding, after_qa_fail, after_qa_blocked, after_rework, after_run_failed, message, sub_ticket_ended, final_check, child_message]\ntracker: linear\n"
         )
     }
 

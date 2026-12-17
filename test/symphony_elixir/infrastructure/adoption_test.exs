@@ -282,6 +282,29 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert DeployWorld.environment(world).cause =~ lost
   end
 
+  test "an address that was back, and a late write moved off an app by hand that lost its name, is not said to be back", world do
+    {:ok, _adopted} = adopt(world)
+    reported = fn named? -> %{"adopted" => [%{"project" => @app, "state" => "kept", "aliases" => %{"site" => named?}}]} end
+    later = fn seconds -> DateTime.add(DateTime.utc_now(), seconds) end
+    rules = "/accounts/a1/cfd_tunnel/tunhand/configurations"
+    DeployWorld.report!(world.host, reported.(true))
+    deploy = DeployWorld.start!(world)
+    DeployWorld.advance(deploy)
+    DeployWorld.report!(world.host, Map.put(reported.(true), "deploys", [DeployWorld.said(deploy, "started")]))
+    DeployWorld.change(world, &%{&1 | down: true})
+    assert DeployWorld.advance(deploy, later.(0)) == :wait
+    DeployWorld.lose(world, "PUT", rules, :late)
+    assert DeployWorld.advance(deploy, later.(601)) == :wait
+    assert DeployWorld.advance(deploy, later.(610)) == :wait
+    assert %{stage: "undo", address: %{"back" => true}} = DeployWorld.deploy(deploy.id)
+
+    DeployWorld.change(world, &put_in(&1, [:ingress, "tunhand"], [%{"hostname" => @hostname, "service" => deploy.plan["public"]["upstream"]}]))
+    DeployWorld.report!(world.host, reported.(false))
+    assert DeployWorld.advance(deploy, later.(615)) == :wait
+    assert %{address: address, trouble: "The address is not put back yet: site of shop-by-hand has no name" <> _} = DeployWorld.deploy(deploy.id)
+    refute address["back"]
+  end
+
   test "a version that was taken down and has the address, as a late switch left it, loses it when Symphony starts", world do
     {:ok, adopted} = adopt(world)
     failed = DeployWorld.start!(world)

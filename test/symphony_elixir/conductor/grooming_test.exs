@@ -1030,7 +1030,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       assert_received {:turn, prompt}
       assert prompt =~ "The repository is checked out in your working directory."
 
-      # The reviewer's session is the same, with none of Symphony's tools.
+      # The reviewer's session is the same, in its own tool scope.
       assert step.() == :again
       assert_received {:session, ^workspace, session_opts}
       assert session_opts[:tool_scope] == :plan_trace and session_opts[:read_only] == true
@@ -1064,7 +1064,7 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
   end
 
   describe "what the turn needs before it runs" do
-    test "a read of the ticket's events that failed plans a turn that waits before a first run, and none before any other", ctx do
+    test "a read of the ticket's events that failed plans a turn that waits: Grooming before a first run, and the read of a failed run before any other", ctx do
       failed = fn _issue_id -> {:error, :store_down} end
       assert %{junction: "grooming", unavailable: why} = waiting = Conductor.plan(ctx.issue, :implementation, "default", settings: @on, read: failed)
       assert why =~ "could not be read"
@@ -1073,7 +1073,8 @@ defmodule SymphonyElixir.Conductor.GroomingTest do
       raising = fn _issue_id -> raise "broken" end
       capture_log(fn -> assert %{unavailable: "Symphony could not plan the turn"} = Conductor.plan(ctx.issue, :implementation, "default", settings: @on, read: raising) end)
 
-      assert Conductor.plan(ctx.issue, :qa, "default", settings: @on, read: failed) == nil
+      assert %{junction: "after_run_failed", unavailable: ^why} = Conductor.plan(ctx.issue, :qa, "default", settings: @on, read: failed)
+      assert Conductor.plan(ctx.issue, :qa, "default", settings: %{@on | junctions: ["message"]}, read: failed) == nil
       assert Conductor.plan(ctx.issue, :implementation, "default", settings: %{@on | junctions: ["message"]}, read: failed) == nil
       assert Conductor.plan(ctx.issue, :implementation, "default", settings: %Schema.Conductor{}, read: failed) == nil
       assert %{junction: "grooming"} = Conductor.plan(ctx.issue, :implementation, "default", settings: @on, read: &Facts.read_events/1)

@@ -255,7 +255,10 @@ a run's push on a host) is refused with the same problems while the file fails t
 push that leaves the manifest alone is refused only when its tree breaks the map (a new file no
 entry owns, a removed path a part still claims).
 
-- `toolchain`: the runtimes (mise tools and versions), the `install` and `prepare` commands, and the
+- `toolchain`: the runtimes (mise tools and versions), the `install` and `prepare` commands (a runtime
+  or a command that exists only on some platforms names them, `linux` or `macos`:
+  `xcodegen: {version: "2.49.0", platforms: [macos]}`, `platforms: [macos]` on the command; a run on
+  another platform is given neither, so it never tries to install the tool), and the
   boxes of checks (`format`, `lint`, `types`, `generated`, `tests`, `wider`), each entry scoped by
   globs and a `cost` (`fast` runs in the code loop); the `secrets` the run needs, by name; the extra
   hosts its runs reach (`network`).
@@ -2984,7 +2987,7 @@ setting has a control in the Mac app's Settings, under Conductor.
 ```yaml
 conductor:
   enabled: false
-  junctions: [grooming, after_coding, after_qa_fail, after_qa_blocked, after_rework, before_merge, message, sub_ticket_ended, final_check, child_message]
+  junctions: [grooming, after_coding, after_qa_fail, after_qa_blocked, after_rework, after_run_failed, before_merge, message, sub_ticket_ended, final_check, child_message]
   timeout_ms: 180000
   grooming_timeout_ms: 600000
   final_check_rounds: 3
@@ -3007,8 +3010,9 @@ conductor:
   failed, Code Review asked for changes, Symphony's own check before QA, a CI fix's substantive
   repair, a person's move), `after_qa_blocked` (a QA pass could
   not judge the change, before Symphony retries it or asks the person; below), `after_rework` (a
-  rework run handed off, before Code Review or QA again) and `before_merge` (QA passed or was
-  skipped, before Merging). `after_coding`, `after_qa_fail` and `after_rework` run in the next
+  rework run handed off, before Code Review or QA again), `after_run_failed` (the ticket's last run
+  failed, before another one starts; below) and `before_merge` (QA passed or was
+  skipped, before Merging). `after_coding`, `after_qa_fail`, `after_rework` and `after_run_failed` run in the next
   run's own task before its agent starts, and that run's start is recorded once the turn is done, so
   the turn sits between the two runs on the timeline; `after_qa_blocked` runs inside the QA run, once
   its verdict is recorded and its report published; `before_merge` runs as the QA or Code Review run
@@ -3042,7 +3046,8 @@ conductor:
   new ones only when it adds them: a file that names no `junctions` runs every one.
 - `timeout_ms` (default `180000`): how long one turn may take. A turn that runs over, fails, answers
   outside its schema or whose provider is held with no free fallback is logged, records nothing for
-  the person, and the next run starts as if the Conductor were off.
+  the person, and the next run starts as if the Conductor were off (but after a failed run and at
+  Grooming, where the next run waits).
 - `grooming_timeout_ms` (default `600000`): how long the Grooming turn may take. It is longer than
   `timeout_ms` because that turn may read the code.
 - `final_check_rounds` (default `3`): how many rounds of sub-tickets a parent's final check may add
@@ -3102,17 +3107,21 @@ exactly as before.
   long, and records the plan as a draft, `plan.drafted`. A draft is not the ticket's plan: no run
   reads it, it files no sub-ticket, and the person gets no update yet.
 - **The trace.** Each draft is traced by a fresh session that has read none of the turn's reasoning,
-  with the same read-only tools and the turn's time limit, and with none of Symphony's own: it
+  with the same read-only tools and the turn's time limit. Of Symphony's own it has those that read the
+  code, its CI and its services, and none that reads the ticket's record or a pull request: it
   follows the path the result takes through the real parts, and lists its segments and its gaps
   (`plan.traced`). It is never told that there were drafts before. When the trace before left major
   gaps, a second session marks each one closed, partly closed or open. A draft with an open major gap is
   drafted again, reading the gaps and answering each; a gap only the person can settle is asked in one
-  question. One with none is published: it is recorded as `plan.written` (version 1, `by: grooming`) with
+  question. A segment that is not there and that nobody makes is always a major gap; one a limit of the plan
+  covers, or that is the pipeline's own (the next run on `main`, a published build), needs no owner.
+  A draft with none is published: it is recorded as `plan.written` (version 1, `by: grooming`) with
   the checks' ids it had, its update as a `conductor.update` (`junction: grooming`), and the run
   starts in the same dispatch.
 - Each step (a draft, a trace, the publishing) is one dispatch, and the next dispatch starts at once:
   a simple ticket takes a draft, a trace and its publishing. An ask or a message that comes meanwhile is
-  in the next draft, before anything is published. While it goes on the ticket reads "Tracing the plan", with
+  in the next draft, before anything is published. So is another run on `main` of the workflow a fix ticket was
+  filed for (`main_runs` in the facts), which also settles an open question about the plan's gaps. While it goes on the ticket reads "Tracing the plan", with
   the round, and the ticket's `trace` (`docs/control-api.md`) holds the draft, the segments and the gaps.
 - After 5 traces, or two in a row that left 2 or more major gaps and no fewer than the one before, the person is asked: go on
   with the plan as it stands, trace it again, or say what to change. Any answer starts the count again.
@@ -3251,6 +3260,20 @@ exactly as before.
   (`ticket.filed`), so a split that stopped half way creates none of them twice.
 - Both turns run on `priv/conductor/tree_prompt.md`. A question either one asks holds the ticket,
   and its operations are not carried out: the person decides first.
+
+**After a failed run** (`after_run_failed`). Every ticket run that fails, of any kind and wherever it
+fails (its host declined it, a setup step failed, the agent crashed, went silent or repeated a
+failing tool, the verification server never started), is read by the Conductor before another run
+starts. Its facts add `failed_runs`: the runs that failed in a row, each with its error and the setup
+step it failed in. The next run starts when the turn lets it; a turn that asks the person, files a
+ticket that blocks this one or moves the ticket keeps it from starting. While no provider can take the turn, or Symphony is about to restart, the next run
+waits with it. The person is asked, with the failed run's error, when the turn failed or timed out
+twice, when what it decided could not be carried out (a fix ticket it may not file, a refused move),
+and when it would let the ticket try again after 5 failed runs in a row. A run cut off by a restart
+of Symphony is no failure, nor is one a person or Symphony stopped, a hold, or a wait with a known end (a usage limit,
+a model API or Linear out of reach, CI still running, a build to come). With the
+junction off, Symphony answers a failure by itself: it retries the run with backoff, holds the ticket
+of a run that repeated a failing tool, and gives a failed verification server to the self-heal lane.
 
 **After a blocked QA** (`after_qa_blocked`). A QA pass that ended `blocked` or `inconclusive` on the
 QA agent's own account (not a head CI rejects, not a block the self-heal lane takes, not one whose
@@ -4267,6 +4290,7 @@ others to the implementation runs.
 | `github_list_pr_comments`, `github_list_pr_review_comments`, `github_list_pr_reviews` | Read its comments and reviews. |
 | `github_get_failed_run_log` | Reads the failed log of its latest failing run, clamped to `github.failed_run_log_max_bytes`. |
 | `github_ci_log` | Reads a failed job's log: pass `run_id` (a run's failed jobs), `job_id` (one job) or `pr_number` (a pull request's failed checks). Each job comes with its failed steps, its annotations and the last 400 lines of its failed steps' log, each line clipped, at most 10 jobs. `failed_only` (default true) refuses a job that did not fail; `false` reads every job and step. A run or job of another repository is refused. |
+| `github_ci_runs` | Reads the repository's workflow runs on any branch, `main` included, and changes nothing. Lists runs (`workflow`, `on_branch`, `commit`, `result`, `limit`), each with its earlier attempts; `run_id` gives one run's attempts, their jobs and its artifacts; `artifact_id` (and `file`) an artifact's text files. |
 | `github_fetch_origin`, `github_sync_base` | Fetch `origin`, and merge the base branch outside the sandbox. |
 | `github_create_pull_request`, `github_update_pull_request_body`, `github_add_pr_comment`, `github_reply_to_review_comment` | Open the pull request and write on it. |
 | `github_push_branch` | Pushes the branch (see [Push check](#push-check)). |

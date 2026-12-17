@@ -331,7 +331,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       # A VM made again has not reported yet.
       {:ok, _host, []} = Store.write(fn -> with({:ok, row} <- Store.update(Host, host, %{last_reported_at: nil}, DateTime.utc_now()), do: {:ok, row, []}) end)
       look!()
-      assert [%{state: "waiting"}] = Runners.unended()
+      assert %{state: "waiting"} = row(second)
 
       ago!(Host, host, :last_reported_at, 601)
       look!()

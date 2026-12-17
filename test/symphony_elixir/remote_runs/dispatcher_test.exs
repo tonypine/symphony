@@ -105,6 +105,18 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert [%{payload: %{run_id: "run-1", host_id: ^host_id, kind: "implementation"}}] = TicketEvents.query(@issue_id, types: ["run.dispatched"])
     end
 
+    @tag manifest:
+           {:yaml,
+            "version: 7\nstatus: empty\ntoolchain:\n  runtimes: {go: \"1.26\", xcodegen: {version: \"2.49.0\", platforms: [macos]}}\n  install: [{run: go mod download, source: go.mod}]\n  prepare: [{run: xcodegen generate, source: project.yml, platforms: [macos]}]\n"}
+    test "a run on a Linux host is given no tool and no setup command that exists only on macOS" do
+      host!("linux", 2, 0)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      toolchain = RunStore.get_run_spec("run-1").manifest["toolchain"]
+      assert toolchain["runtimes"] == %{"go" => "1.26"}
+      assert toolchain["prepare"] == []
+    end
+
     test "a repository with open internet access sends its runs' sandboxes to any host" do
       host!("linux", 2, 0)
       path = Workflow.symphony_file_path()

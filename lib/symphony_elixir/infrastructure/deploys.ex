@@ -63,6 +63,8 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   @switch_seconds 2 * 60
   # What is refused after a deploy ended is tried again after 5 seconds, then each time after twice as long.
   @retry_seconds 5
+  # How often the address is asked from outside while a failed deploy puts it back.
+  @ask_seconds 30
   @longest_retry_seconds 5 * 60
   # How long a host may say nothing of a deploy it was given.
   @host_seconds 30 * 60
@@ -347,9 +349,8 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
       %{environment_id: environment_id} ->
         {:ok, deploy} = Store.update(Deploy, deploy.id, %{trouble: trouble}, now)
         :ok = show(environment_id, now)
-        environment = Store.get(Environment, environment_id)
-        over = fn -> trouble_over_event(deploy, environment, now) end
-        [if(trouble, do: trouble_event(deploy, environment, trouble, now), else: over.())]
+        event = if trouble, do: trouble_event(deploy, Store.get(Environment, environment_id), trouble, now)
+        [event || trouble_over_event(deploy, :put_right, now)]
     end
   end
 
@@ -395,7 +396,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     cond do
       deploy.state == "running" and deploy.kind == "adopted" -> Adoption.carry_out(at)
       deploy.state == "running" -> stage(deploy.stage, at)
-      resting?(deploy, now) -> :wait
+      resting?(deploy, now) -> rest(at)
       undo?(deploy) -> undo(at)
       cleanup?(deploy) -> clean_up(at)
       true -> :ended
@@ -404,6 +405,11 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   defp resting?(%{retry: %{"at" => at}}, now), do: DateTime.before?(now, time(at))
   defp resting?(_deploy, _now), do: false
+
+  defp rest(%{deploy: deploy} = at) do
+    if undo?(deploy), do: ask_live(at, true)
+    :wait
+  end
 
   defp stage("tunnel", %{deploy: %{plan: %{"address" => nil}}} = at), do: to_host(at, [], %{})
 
@@ -536,52 +542,78 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   defp undone_next(deploy, cause, now), do: %{stage: "undo", cause: cause, steps: finish("address", "failed", deploy.steps, now)}
 
-  # What Cloudflare does not take now is tried again: the version that failed is up until the address is back. The
-  # record first: its tunnel of before still knows the address.
+  # What Cloudflare does not take now is tried again: the version that failed is up until the address is back. What the
+  # visitors of the live version get meanwhile is asked from outside, never taken from what Cloudflare said.
   defp undo(%{deploy: deploy, environment: environment} = at) do
-    with {:ok, input} <- access(deploy.address),
-         :ok <- in_place(HostTunnel.put_record_back(input, deploy, environment, at)),
-         :ok <- in_place(HostTunnel.keep_rules(input, at, back: deploy.address["hostname"])) do
-      at = given_back(at, true)
-      for live <- List.wrap(live_at(deploy)), do: :ok = AddressKeeper.ask_again(live, environment, at.now)
-      settled(at, %{stage: nil}, "The address is back", "the failed version")
-    else
-      refused -> at |> given_back(false) |> troubled("The address is not put back yet", refused)
+    case with({:ok, input} <- access(deploy.address), do: HostTunnel.put_back(input, deploy, environment, at)) do
+      {:ok, moved?} ->
+        moved = at |> given_back(moved?) |> settled(%{stage: nil}, "The address is back", "the failed version")
+        # Just back, Cloudflare may take a moment to send it there: what it answers then is said as ever.
+        ask_live(at, moved == :wait and deploy.address["back"] == true)
+        moved
+
+      {:not_back, failure, true} ->
+        not_back(%{at | deploy: taken_away(deploy, at.now)}, failure)
+
+      {:not_back, failure, false} ->
+        not_back(at, failure)
+
+      refused ->
+        not_back(at, refused)
     end
   end
 
-  # Whether the address was last seen as it was before the deploy: until then its visitors get the version that failed.
-  defp given_back(%{deploy: %{address: address} = deploy, now: now} = at, back?) do
-    if (address["back"] || false) == back?, do: at, else: %{at | deploy: save_address(deploy, Map.put(address, "back", back?), now)}
+  # One that was read as back, and can't be read now, is not said to be elsewhere. The next try is kept before the
+  # address is asked, which may take its time.
+  defp not_back(%{deploy: deploy} = at, refused) do
+    unread = deploy.address["back"] && "The address is back, and can't be checked again"
+    waits = troubled(at, unread || "The address is not put back yet", refused)
+    ask_live(at, true)
+    waits
   end
 
-  defp save_address(deploy, address, now) do
-    {:ok, deploy, []} =
+  # Away again, it is asked at once.
+  defp taken_away(%{address: %{"back" => true} = address} = deploy, now), do: save_address(deploy, Map.drop(address, ["back", "asked_at"]), now)
+  defp taken_away(deploy, _now), do: deploy
+
+  defp given_back(%{deploy: %{address: %{"back" => true}}} = at, false), do: at
+
+  # An address the failed deploy had not come to change was never away, and one a later deploy has is that one's.
+  defp given_back(%{deploy: %{address: address} = deploy, now: now} = at, moved?) do
+    put_back? = (moved? or address["switched"] == true) and not HostTunnel.taken?(deploy)
+    events = &if put_back?, do: [trouble_over_event(&1, :address_put_back, now)], else: []
+    %{at | deploy: save_address(deploy, Map.put(address, "back", true), now, events)}
+  end
+
+  defp save_address(deploy, address, now, events \\ fn _deploy -> [] end) do
+    {:ok, deploy, _events} =
       Store.write(fn ->
         {:ok, deploy} = Store.update(Deploy, deploy.id, %{address: address}, now)
-        {:ok, deploy, []}
+        {:ok, deploy, events.(deploy)}
       end)
 
     deploy
   end
 
-  # The live version of the environment whose address `deploy` came to switch.
-  defp live_at(%{address: %{"hostname" => hostname}} = deploy) do
-    Store.read(fn -> deploy.environment_id |> of_environment() |> Enum.find(&(&1.state == "live" and &1.address["hostname"] == hostname)) end)
+  # Asks the version that is live at the address the deploy came to switch, if one is. While the deploy waits that is
+  # not at each step: `at_once?` is then how the answer is said.
+  defp ask_live(%{deploy: %{id: id}, environment: environment, now: now}, at_once?) do
+    {%{address: address} = deploy, live} =
+      Store.read(fn ->
+        deploy = Store.get(Deploy, id)
+        {deploy, Enum.find(of_environment(environment.id), &(&1.state == "live" and &1.address["hostname"] == deploy.address["hostname"]))}
+      end)
+
+    if live == nil or (at_once? and asked_just_now?(address, now)) do
+      :ok
+    else
+      save_address(deploy, Map.put(address, "asked_at", DateTime.to_iso8601(now)), now)
+      AddressKeeper.ask(live, environment, now, at_once?)
+    end
   end
 
-  @doc """
-  Whether visitors of the `live` version of an environment, whose `deploys` are given, do not get it: its address does
-  not answer from outside, or is still on a version that failed and has not been put back.
-  """
-  @spec address_unanswered?(deploy() | nil, [deploy()]) :: boolean()
-  def address_unanswered?(nil, _deploys), do: false
-  def address_unanswered?(live, deploys), do: AddressKeeper.unanswered?(live) or Enum.any?(deploys, &holds_address?(&1, live))
-
-  defp holds_address?(%{state: "failed", stage: "undo", address: %{"switched" => true, "hostname" => hostname} = address} = deploy, live),
-    do: address["back"] != true and live.address["hostname"] == hostname and not HostTunnel.taken?(deploy)
-
-  defp holds_address?(_deploy, _live), do: false
+  defp asked_just_now?(%{"asked_at" => at}, now), do: seconds_since(at, now) < @ask_seconds
+  defp asked_just_now?(_never, _now), do: false
 
   defp in_place({:changed, _changes}), do: :ok
   defp in_place({:undone, sentence, _changes}), do: {:refused, sentence}
@@ -613,11 +645,8 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   defp settled(%{deploy: deploy, now: now}, changes) do
     {:ok, _deploy, _events} =
       Store.write(fn ->
-        {:ok, settled} = Store.update(Deploy, deploy.id, Map.put(changes, :retry, nil), now)
-        # An address just put back was said to be on the failed version, with or without a trouble.
-        put_back? = is_map_key(changes, :stage) and deploy.trouble == nil
-        over = if put_back?, do: [trouble_over_event(settled, Store.get(Environment, deploy.environment_id), now)], else: []
-        {:ok, settled, over ++ trouble(settled, nil, now)}
+        {:ok, deploy} = Store.update(Deploy, deploy.id, Map.put(changes, :retry, nil), now)
+        {:ok, deploy, trouble(deploy, nil, now)}
       end)
   end
 
@@ -932,9 +961,22 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   @spec trouble_event(deploy(), map(), String.t(), DateTime.t()) :: TicketEvents.Event.t()
   def trouble_event(deploy, environment, trouble, now), do: event("infrastructure.deploy_trouble", deploy, environment, now, %{deploy_state: deploy.state, cause: trouble})
 
-  @doc "The event of nothing being wrong any more with `deploy` or its address, for the infrastructure stream."
-  @spec trouble_over_event(deploy(), map(), DateTime.t()) :: TicketEvents.Event.t()
-  def trouble_over_event(deploy, environment, now), do: event("infrastructure.deploy_trouble_over", deploy, environment, now, %{})
+  @doc """
+  The event of something that was said of `deploy` or its address being no more, at which the page reads again:
+  `:address_put_back` as a failed deploy's is, `:put_right`, said only when nothing else is wrong with the
+  environment, or `:changed`. Runs inside a transaction, after `show/2`.
+  """
+  @spec trouble_over_event(deploy(), :address_put_back | :put_right | :changed, DateTime.t()) :: TicketEvents.Event.t()
+  def trouble_over_event(deploy, what, now) do
+    environment = Store.get(Environment, deploy.environment_id)
+    what = if what == :put_right and wrong?(environment), do: :changed, else: what
+    event("infrastructure.deploy_trouble_over", deploy, environment, now, %{outcome: Atom.to_string(what)})
+  end
+
+  defp wrong?(%{id: id, status: status}) do
+    deploys = of_environment(id)
+    status != "live" or Enum.any?(deploys, &is_binary(&1.trouble)) or Enum.any?(deploys, &(&1.state == "live" and AddressKeeper.wrong?(&1)))
+  end
 
   defp event(type, %{state: "failed"} = deploy, environment, now), do: event(type, deploy, environment, now, %{commit: deploy.commit, state: "failed", cause: deploy.cause})
   defp event(type, deploy, environment, now), do: event(type, deploy, environment, now, %{commit: deploy.commit, state: deploy.state})

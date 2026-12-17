@@ -422,6 +422,33 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     assert (puts.() - before) in 2..4
   end
 
+  defp outcomes, do: for(%{type: "infrastructure.deploy_trouble_over", payload: payload} <- Infrastructure.events(), do: payload.outcome)
+
+  test "a deploy is said to be put right only when something was wrong, and nothing is any more", world do
+    live!(world)
+    # A correction that is a day old was right all day.
+    DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], [@catch_all]))
+    check(world, 0)
+    assert cause(world) =~ "Symphony put it back."
+    check(world, 1 + 24 * 60 * 60)
+    assert cause(world) == nil
+    assert outcomes() == ["changed"]
+
+    # It answers again, and can't be checked yet.
+    DeployWorld.change(world, &%{&1 | down: true})
+    DeployWorld.refuse(world, "GET", @rules, 403)
+    for seconds <- [100_000, 100_061], do: check(world, seconds)
+    DeployWorld.change(world, &%{&1 | down: false})
+    check(world, 100_070)
+    assert cause(world) =~ "Symphony can't check that the address"
+    assert outcomes() == ["changed", "changed"]
+
+    DeployWorld.refuse(world, "GET", @rules, nil)
+    check(world, 100_080)
+    assert cause(world) == nil
+    assert outcomes() == ["changed", "changed", "put_right"]
+  end
+
   # As the read API says it to the page.
   defp unanswered? do
     [view] = Infrastructure.environments(:all)
@@ -446,7 +473,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     assert troubles() == ["shop.tp.dev.br answers 502 from outside."]
     refute unanswered?()
     # The page reads again on an event only.
-    assert [_one] = Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.deploy_trouble_over"))
+    assert outcomes() == ["put_right"]
 
     Application.put_env(:symphony_elixir, :address, reachability: [resolve: fn _name -> [] end])
     for seconds <- [130, 200], do: check(world, seconds)

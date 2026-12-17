@@ -28,6 +28,7 @@ defmodule SymphonyElixir.Conductor.PlanTraceTest do
   defp event({:trace, majors, earlier}, minute), do: trace(minute, majors, earlier)
   defp event({:refused, draft_minute}, minute), do: event("plan.publish_refused", %{draft_id: "e#{draft_minute}", reason: "its split leaves out MT-2"}, minute)
   defp event(:failed, minute), do: %{event("note", %{text: "Grooming did not finish: the turn failed.", status: true}, minute) | idempotency: "grooming.try:#{minute}"}
+  defp event(:main_run, minute), do: %{event("note", %{text: "The workflow failed again."}, minute) | idempotency: "main_run:#{minute}:1:failed"}
   defp event(:plan, minute), do: event("plan.written", %{}, minute)
   # An answer is on the question, not the list: it only takes the minute.
   defp event(:answer, _minute), do: nil
@@ -138,6 +139,32 @@ defmodule SymphonyElixir.Conductor.PlanTraceTest do
       # Any answer starts the counts again.
       assert next(five ++ [:answer], [answered(@try_again, 10)]) == :draft
     end
+
+    test "drafts with another run of the red workflow, whose traces are counted from there" do
+      assert next([:ask, :draft, {:trace, 0}, :main_run]) == :draft
+      assert next([:ask, :main_run, :draft, {:trace, 0}]) == :publish
+      four = Enum.flat_map([9, 7, 5, 3], &[:draft, {:trace, &1}])
+      assert next(four ++ [:main_run, :draft, {:trace, 2}]) == :draft
+      assert next([:ask, :draft, {:trace, 3}, :main_run, :answer], [answered(@go_on, 4)]) == :publish
+    end
+  end
+
+  # The five answers the reviewer gave on SY-97, a red main's fix ticket. From the second on it found
+  # nothing serious: the one segment left was the workflow's next run on main, which the plan stated as a
+  # limit. Symphony asked the person after the fifth.
+  test "a plan whose only unmade segment is the pipeline's own is published after the trace that says so" do
+    [first | later] = "test/fixtures/plan_traces/red_main_rounds.json" |> File.read!() |> Jason.decode!()
+
+    majors = fn answer ->
+      assert {:ok, trace} = TraceRecord.parse(answer)
+      length(TraceRecord.majors(trace))
+    end
+
+    assert majors.(first) >= 3
+    assert length(later) == 4
+    for answer <- later, do: assert(majors.(answer) == 0)
+    closed = [{"g1", "closed"}, {"g2", "closed"}, {"g3", "closed"}]
+    assert next([:ask, :draft, {:trace, majors.(first)}, :draft, {:trace, majors.(hd(later)), closed}]) == :publish
   end
 
   test "traces converge while there are fewer than five and two in a row are not both no better" do
@@ -212,12 +239,14 @@ defmodule SymphonyElixir.Conductor.PlanTraceTest do
             "contract on both sides",
             "A junction you find on the path that the slice lacks is itself a gap",
             "An inference with no stated basis is this gap",
+            "Facts about the pipeline itself are nobody's to prove",
             "A plan that names another ticket or an\n  owner to prove it has not closed it"
           ] do
         assert trace =~ words
       end
 
       assert earlier =~ "names another ticket or an owner to prove it\nleaves the gap `open`"
+      assert earlier =~ "A gap about the pipeline itself is `closed`"
     end
   end
 

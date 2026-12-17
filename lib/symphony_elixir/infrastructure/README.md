@@ -45,7 +45,7 @@ agent-credential hash.
 | --- | --- | --- |
 | `GET /api/v1/infrastructure/providers` | `providers` and `domain_providers`, each with its `accounts` | `list_providers/0`, `list_provider_accounts/0`, `list_domain_providers/0`, `list_domain_provider_accounts/0` |
 | `GET /api/v1/infrastructure/hosts` | `hosts`, each with the `repositories` that have an environment on it | `list_hosts/0`, `repositories_on_host/1` |
-| `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision`, its running or failed deploy's `steps` and `cause`, the `health` of its services as its host last said it, the version that is `live`, the last `deploy` a person started, and the `adoption` its status is about (`running` or `failed`), each null for none, `host_silent`, when the `health` is an old one, and `address_unanswered`, when the live version has not answered at its address from outside for a minute, or the address is still on a version that failed | `environments/1` (`:all`) |
+| `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision`, its running or failed deploy's `steps` and `cause`, the `health` of its services as its host last said it, the version that is `live`, the last `deploy` a person started, and the `adoption` its status is about (`running` or `failed`), each null for none, `host_silent`, when the `health` is an old one, and `address_unanswered`, when the live version has not answered at its address from outside for a minute, or at once while a failed deploy gives it back | `environments/1` (`:all`) |
 | `GET /api/v1/infrastructure/image_pull_credential` | `set`: whether the image pull credential is set, `refused`: whether ghcr refused it (until it is replaced), never its value | `image_pull_credential_state/0` |
 | `GET /api/v1/infrastructure/claude` | `connected`, `expired`, `set_at`, `expires_at`: where Symphony's Claude connection stands, never the token | `claude_connection/1` |
 | `GET /api/v1/infrastructure/address` | `active`, `pending` (a switch under way, or the last one that failed), `retiring`, `choices` (each Tailscale network account with this Mac's name, each Cloudflare account with its zones), `funnel_ports` | `Address.view/1` |
@@ -258,8 +258,11 @@ So a failure at any step leaves the live version serving. The old version is rem
 a changed address's old record once the new address answers. What is refused after a deploy ended (the address back,
 an old record or an app put up by hand removed) is its `trouble`: shown as the environment's `cause`, an
 `infrastructure.deploy_trouble` event, and tried again until it is done: after 5 seconds, then each time after twice
-as long, up to 5 minutes. When nothing is wrong any more, an `infrastructure.deploy_trouble_over` event has the page read
-again. While an address is not back, the version that is live does not reach its visitors, and `address_unanswered` says so.
+as long, up to 5 minutes. When what was said is no more, an `infrastructure.deploy_trouble_over` event has the page read
+again; it reads "Address put back" for a failed deploy's, and "Deploy put right" only when nothing else is wrong.
+While a deploy gives the address back, the live version's is asked from outside every 30 seconds, and
+`address_unanswered` is that answer. A question from outside takes 10 seconds at most, public DNS included
+(`reachability.ex`): one process does the deploys of every host.
 
 A live version that breaks is what a fix is deployed for, so the agent's report says how every service is (`services`)
 whatever came of its pass, the connector's health first of all.

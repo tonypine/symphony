@@ -2,7 +2,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.AgentSandboxConfig
-  alias SymphonyElixir.ClaudeCode.{AppLaunchHook, AppServer}
+  alias SymphonyElixir.ClaudeCode.{AppLaunchHook, AppServer, GitHubCliHook}
   alias SymphonyElixir.Config.Schema.Execution
   alias SymphonyElixir.Harnesses.EventStream
   alias SymphonyElixir.OpenRouter.{Models, Stub}
@@ -891,11 +891,11 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
         assert get_in(contents, ["sandbox", "enabled"]) == true
         refute Map.has_key?(contents, "mcpServers")
 
-        # The hook that keeps Bash from starting a macOS app sits next to the settings.
+        # The hooks that keep Bash from starting a macOS app and answer `gh` sit next to the settings.
         settings_dir = Path.dirname(settings_path)
-        assert contents["hooks"] == AppLaunchHook.settings(settings_dir)
-        assert [{hook_path, hook_script}] = AppLaunchHook.files(settings_dir)
-        assert File.read!(hook_path) == hook_script
+        hooks = [AppLaunchHook, GitHubCliHook]
+        assert contents["hooks"] == %{"PreToolUse" => Enum.flat_map(hooks, & &1.settings(settings_dir)["PreToolUse"])}
+        for hook <- hooks, {hook_path, hook_script} <- hook.files(settings_dir), do: assert(File.read!(hook_path) == hook_script)
 
         {:ok, mcp_config} = Jason.decode(File.read!(mcp_config_path))
 

@@ -18,6 +18,6 @@ defmodule SymphonyElixir.Config.SchemaTest do
   end
 
   test "the Conductor lists every junction in the order a ticket meets them" do
-    assert Schema.Conductor.junctions() == ~w(grooming after_coding after_qa_fail after_qa_blocked after_rework before_merge message sub_ticket_ended final_check child_message)
+    assert Schema.Conductor.junctions() == ~w(grooming after_coding after_qa_fail after_qa_blocked after_rework after_run_failed before_merge message sub_ticket_ended final_check child_message)
   end
 end
