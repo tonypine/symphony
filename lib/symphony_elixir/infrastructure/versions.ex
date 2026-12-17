@@ -45,7 +45,7 @@ defmodule SymphonyElixir.Infrastructure.Versions do
       deploy_blocks = deploy_blocks(clone, base, commits)
       # What a version that ran here runs now without a digest of its own needs its tag.
       untagged = Map.new(ran, &{&1.commit, without_digest(&1, deploy_blocks[&1.commit], revision)})
-      asked = for %{"commit" => sha} = one <- commits, untagged[sha] != [], do: wanted(one, deploy_blocks[sha], revision, untagged[sha])
+      asked = for %{"commit" => sha} = one <- commits, untagged[sha] != [], do: wanted(one, deploy_blocks, revision, untagged)
       images = PublishedImages.read(asked)
       by_digest = for {sha, []} <- untagged, into: %{}, do: {sha, "published"}
       images = %{images | by_commit: Map.merge(images.by_commit, by_digest)}
@@ -89,8 +89,10 @@ defmodule SymphonyElixir.Infrastructure.Versions do
     end
   end
 
-  # The images of what runs of `deploy` with `revision`; of a version that ran here, those of `only`.
-  defp wanted(%{"commit" => commit, "committed_at" => at}, deploy, revision, only) do
+  # The images of what runs of the commit's deploy block with `revision`; of a version that ran here, those it ran
+  # without.
+  defp wanted(%{"commit" => commit, "committed_at" => at}, deploy_blocks, revision, untagged) do
+    {deploy, only} = {deploy_blocks[commit], untagged[commit]}
     names = if(deploy, do: running(deploy, revision), else: []) |> Enum.filter(&(only == nil or &1 in only))
     %{commit: commit, committed_at: at, images: names |> Enum.map(&deploy.services[&1].image) |> Enum.uniq()}
   end

@@ -89,8 +89,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
       "deploy" => view[:deploy] && deploy(view[:deploy]),
       "adoption" => view[:adoption],
       "host_silent" => if(view[:host], do: DeployPlan.silent?(view[:host]), else: live != nil),
-      # What a deploy is refused with on that host, which the page says in the same words.
-      "host_silence" => if(view[:host] && DeployPlan.silent?(view[:host]), do: DeployPlan.silence(view[:host])),
+      "host_silence" => silence(view[:host]),
       "address_unanswered" => live != nil and AddressKeeper.unanswered?(live),
       "undo_late" => live != nil and Deploys.undo_late?(live),
       "addresses" => if(live, do: DeployAddresses.hostnames(live), else: []),
@@ -101,6 +100,9 @@ defmodule SymphonyElixir.Infrastructure.Payload do
       "behind" => view[:standing][:behind]
     })
   end
+
+  # What a deploy is refused with on a silent host, which the page says in the same words.
+  defp silence(host), do: if(host && DeployPlan.silent?(host), do: DeployPlan.silence(host))
 
   @doc """
   An environment's page: the environment, the `versions` it can be taken to (`SymphonyElixir.Infrastructure.Versions`) and its

@@ -149,7 +149,8 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     heard.(long_ago)
     assert %{"host_silent" => true, "host_silence" => silence, "live" => %{"state" => "live"}} = environment!()
     # The page says it in the words a deploy there is refused with.
-    assert {:error, {:cannot_deploy, [%{message: ^silence}]}} = Infrastructure.plan_deploy(world.environment_id, nil, false)
+    refused = Infrastructure.plan_deploy(world.environment_id, nil, false)
+    assert {:error, {:cannot_deploy, [%{message: ^silence}]}} = refused
     heard.(DateTime.to_iso8601(DateTime.utc_now()))
     assert %{"host_silence" => nil} = environment!()
   end
