@@ -21,13 +21,13 @@ type VM interface {
 	FetchImage(ctx context.Context) error
 	EnsureAutoStart(ctx context.Context) error
 	Inspect(ctx context.Context) (State, error)
-	Create(ctx context.Context, userData string, settings Settings, owner Owner) error
+	Create(ctx context.Context, provisioning Provisioning, settings Settings, owner Owner) error
 	Restart(ctx context.Context) error
 	// Stop shuts the VM down, and it stays so: neither the machine's start nor the agent's starts it again
 	// (State.Stopped) until Start.
 	Stop(ctx context.Context) error
 	Start(ctx context.Context) error
-	Recreate(ctx context.Context, userData string, settings Settings, owner Owner) error
+	Recreate(ctx context.Context, provisioning Provisioning, settings Settings, owner Owner) error
 	SetOwner(ctx context.Context, owner Owner) error
 	Finished() error
 	// Hardware is which hardware the machine is, the same through a new pairing.

@@ -18,13 +18,17 @@ var erasing = map[string]struct {
 	places int
 	why    string
 }{
-	"internal/hyperv/hyperv.go":                       {7, "Create goes over a VM or a disk only with the making's note; Recreate runs only from machineVM.recreate and machineVM.make, on Symphony's yes for the VM they name; each VM's disk and seed are in its own folder; the rest is the seed"},
+	"internal/hyperv/hyperv.go":                       {8, "Create goes over a VM or a disk only with the making's note; Recreate runs only from machineVM.recreate and machineVM.make, on Symphony's yes for the VM they name; each VM's disk and seed are in its own folder; the rest is the seed"},
 	"internal/tart/tart.go":                           {3, "as hyperv.go; a failed provisioning deletes the VM it was making"},
+	"internal/tart/copies.go":                         {2, "the copy of a set-up VM, which holds nothing of a host, and those of older set-ups, by the prefix no host VM's name can have"},
+	"internal/hyperv/copies.go":                       {2, "as tart/copies.go: files of the images folder with the copies' prefix"},
 	"internal/installui/removevm.go":                  {1, "the uninstaller's: the person was shown what it deletes of each VM, or that there is none, and the elevated step stops at one they were not shown"},
 	"internal/installui/worker_windows.go":            {2, "the uninstall's folders, after the VM's removal was agreed"},
 	"internal/installer/installer.go":                 {4, "the installer's own download, program and CA file"},
 	"internal/apply/apply.go":                         {3, "the agent's own containers and folders of a project, never with volumes"},
 	"internal/apply/adopted.go":                       {1, "the containers and networks of an app a person put up, once Symphony says a deploy replaced it; never its data's project, a volume or a file"},
+	"internal/apply/datacopy.go":                      {1, "the file a copy was brought in, inside the new database's container"},
+	"internal/apply/sitedata.go":                      {3, "the mark of a finished copy; and an old copy's containers and volumes, once a person asked for it by name and the move has ended"},
 	"internal/sandbox/docker/docker.go":               {5, "a ticket's sandbox, by its name; an image no container uses"},
 	"internal/sandbox/docker/services.go":             {1, "a ticket's services, by their label"},
 	"internal/sandbox/docker/adapters.go":             {3, "the container an adapter's image was copied from, and the copy"},

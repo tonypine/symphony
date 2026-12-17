@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/hostvm"
+	"github.com/tonypine/symphony/host_agent/internal/machine"
 )
 
 // The machine's VM network: one fixed private /24 on its own internal switch, NATed to the machine's
@@ -96,6 +97,8 @@ type VM struct {
 	Image   Image
 	Run     Runner
 	Fetch   Fetcher
+	// FreeDiskGB is the free disk of the machine's volume with the VMs, zero when it could not be read.
+	FreeDiskGB func() float64
 	// Now names a seed's instance, so cloud-init runs again on a recreated disk.
 	Now func() time.Time
 	// Stage, when set, hears the step of making the VM Create is at (StageImage, StageCreate);
@@ -123,8 +126,11 @@ func New(dir string, run Runner) *VM {
 		Image:    Ubuntu,
 		Run:      run,
 		Fetch:    Download,
-		Now:      time.Now,
-		shared:   &sharedLocks{},
+		FreeDiskGB: func() float64 {
+			return (&machine.Sampler{Disk: filepath.VolumeName(dir) + `\`}).Read().DiskFreeGB
+		},
+		Now:    time.Now,
+		shared: &sharedLocks{},
 	}
 }
 
@@ -291,14 +297,14 @@ if ($vm) {
 	return found.State, nil
 }
 
-// Create makes the VM with settings for owner: the cloud image (downloaded once, checked), converted
-// into its disk, a cloud-init seed disk with userData and its static address, the VM on its switch,
-// owner in its notes, started with Windows, then started. The seed's files are removed once the step ends, built or not; the
+// Create makes the VM with settings for owner: its disk, the copy of a VM set up before or the cloud image, set up first
+// (setUp), a cloud-init seed disk with provisioning's Identity and its static address, the VM on its switch, owner in
+// its notes, started with Windows, then started. The seed's files are removed once the step ends, built or not; the
 // seed disk stays until the host has enrolled (RemoveSeed).
 //
 // A disk already there is replaced only when the making of its VM never ended (hostvm.Making); any other is
 // kept (hostvm.ErrKept).
-func (v *VM) Create(ctx context.Context, userData string, settings Settings, owner Owner) error {
+func (v *VM) Create(ctx context.Context, provisioning hostvm.Provisioning, settings Settings, owner Owner) error {
 	if _, err := os.Stat(v.disk()); !errors.Is(err, os.ErrNotExist) && !v.making().Unfinished() {
 		return &hostvm.ErrKept{What: "a host VM's disk, " + v.disk() + ","}
 	}
@@ -308,13 +314,13 @@ func (v *VM) Create(ctx context.Context, userData string, settings Settings, own
 	if err := errors.Join(v.making().Begin(), v.stop().Forget()); err != nil {
 		return err
 	}
-	if err := v.create(ctx, userData, settings, owner); err != nil {
+	if err := v.create(ctx, provisioning, settings, owner); err != nil {
 		return err
 	}
 	return v.making().End()
 }
 
-func (v *VM) create(ctx context.Context, userData string, settings Settings, owner Owner) error {
+func (v *VM) create(ctx context.Context, provisioning hostvm.Provisioning, settings Settings, owner Owner) error {
 	if err := os.MkdirAll(v.seedDir(), 0o700); err != nil {
 		return err
 	}
@@ -322,50 +328,79 @@ func (v *VM) create(ctx context.Context, userData string, settings Settings, own
 	if err := v.FetchImage(ctx); err != nil {
 		return err
 	}
-	image := v.imagePath()
+	disk := v.diskFromImage()
+	switch {
+	case v.holdsCopy():
+		disk = v.diskFromCopy()
+	case provisioning.SetUp != "":
+		if err := v.setUp(ctx, provisioning.SetUp, settings); err != nil {
+			return err
+		}
+		// The disk that was set up is the VM's.
+		disk = ""
+	}
 	v.stage(StageCreate, 0, 0)
-	if err := v.writeSeed(userData); err != nil {
+	if err := v.writeSeed(provisioning.Identity); err != nil {
 		return fmt.Errorf("the cloud-init seed: %w", err)
 	}
-	disk := v.disk()
-	seed := v.seedDisk()
-	script := fmt.Sprintf(`Remove-Item -Force -ErrorAction SilentlyContinue %[1]s, %[2]s
-& %[3]s convert -O vhdx -o subformat=dynamic %[4]s %[1]s
-if ($LASTEXITCODE -ne 0) { throw "qemu-img could not convert the cloud image" }
-fsutil sparse setflag %[1]s 0 | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "fsutil could not make the disk sparse" }
-Resize-VHD -Path %[1]s -SizeBytes %[5]dGB
-
-New-VHD -Path %[2]s -SizeBytes 64MB -Dynamic | Out-Null
-$number = (Mount-VHD -Path %[2]s -Passthru | Get-Disk).Number
-Initialize-Disk -Number $number -PartitionStyle MBR
-$partition = New-Partition -DiskNumber $number -UseMaximumSize -AssignDriveLetter
-Format-Volume -Partition $partition -FileSystem FAT32 -NewFileSystemLabel 'CIDATA' -Confirm:$false | Out-Null
-$drive = ($partition | Get-Partition).DriveLetter + ':\'
-Copy-Item -Path (Join-Path %[6]s '*') -Destination $drive
-Dismount-VHD -Path %[2]s
-
-New-VM -Name %[7]s -Generation 2 -MemoryStartupBytes %[8]dGB -VHDPath %[1]s -SwitchName %[9]s | Out-Null
-Set-VM -Name %[7]s -ProcessorCount %[10]d -StaticMemory -AutomaticCheckpointsEnabled $false -AutomaticStartAction Start -AutomaticStartDelay 0 -AutomaticStopAction ShutDown
-Set-VMFirmware -VMName %[7]s -SecureBootTemplate MicrosoftUEFICertificateAuthority
-Add-VMHardDiskDrive -VMName %[7]s -Path %[2]s
-Start-VM -Name %[7]s
-# Last: a VM that names its owner is whole.
-Set-VM -Name %[7]s -Notes %[11]s`,
-		quote(disk), quote(seed), quote(v.QemuImg), quote(image), settings.DiskGB, quote(v.seedDir()),
-		quote(v.Name), settings.MemoryGB, quote(v.Switch), settings.CPUCores, quote(owner.Notes()))
+	script := strings.Join([]string{
+		disk + fmt.Sprintf("Resize-VHD -Path %s -SizeBytes %dGB", quote(v.disk()), settings.DiskGB),
+		v.newSeedDisk(),
+		v.newVM(settings),
+		"# Last: a VM that names its owner is whole.",
+		fmt.Sprintf("Set-VM -Name %s -Notes %s", quote(v.Name), quote(owner.Notes())),
+	}, "\n")
 	if _, err := v.Run.Run(ctx, script); err != nil {
 		return fmt.Errorf("creating the host VM: %w", err)
 	}
 	return nil
 }
 
-// FetchImage downloads the cloud image once, checked against its SHA-256; an image on disk already
-// is kept. The machine fetches it before it asks Symphony for the VM's enrolment, so the host's
+// diskFromImage makes the VM's disk of the cloud image.
+func (v *VM) diskFromImage() string {
+	return fmt.Sprintf(`Remove-Item -Force -ErrorAction SilentlyContinue %[1]s
+& %[2]s convert -O vhdx -o subformat=dynamic %[3]s %[1]s
+if ($LASTEXITCODE -ne 0) { throw "qemu-img could not convert the cloud image" }
+fsutil sparse setflag %[1]s 0 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "fsutil could not make the disk sparse" }
+`, quote(v.disk()), quote(v.QemuImg), quote(v.imagePath()))
+}
+
+// newSeedDisk makes the seed disk cloud-init reads, of the seed's files.
+func (v *VM) newSeedDisk() string {
+	return fmt.Sprintf(`Remove-Item -Force -ErrorAction SilentlyContinue %[1]s
+New-VHD -Path %[1]s -SizeBytes 64MB -Dynamic | Out-Null
+$number = (Mount-VHD -Path %[1]s -Passthru | Get-Disk).Number
+Initialize-Disk -Number $number -PartitionStyle MBR
+$partition = New-Partition -DiskNumber $number -UseMaximumSize -AssignDriveLetter
+Format-Volume -Partition $partition -FileSystem FAT32 -NewFileSystemLabel 'CIDATA' -Confirm:$false | Out-Null
+$drive = ($partition | Get-Partition).DriveLetter + ':\'
+Copy-Item -Path (Join-Path %[2]s '*') -Destination $drive
+Dismount-VHD -Path %[1]s
+`, quote(v.seedDisk()), quote(v.seedDir()))
+}
+
+// newVM makes the VM of its disk and its seed disk, and starts it.
+func (v *VM) newVM(settings Settings) string {
+	return fmt.Sprintf(`New-VM -Name %[1]s -Generation 2 -MemoryStartupBytes %[2]dGB -VHDPath %[3]s -SwitchName %[4]s | Out-Null
+Set-VM -Name %[1]s -ProcessorCount %[5]d -StaticMemory -AutomaticCheckpointsEnabled $false -AutomaticStartAction Start -AutomaticStartDelay 0 -AutomaticStopAction ShutDown
+Set-VMFirmware -VMName %[1]s -SecureBootTemplate MicrosoftUEFICertificateAuthority
+Add-VMHardDiskDrive -VMName %[1]s -Path %[6]s
+Start-VM -Name %[1]s`, quote(v.Name), settings.MemoryGB, quote(v.disk()), quote(v.Switch), settings.CPUCores, quote(v.seedDisk()))
+}
+
+// FetchImage has what a new VM is made from: the copy of one set up before, or the cloud image, downloaded once and
+// checked against its SHA-256. It refuses on a machine with too little disk for it. The machine fetches it before it asks Symphony for the VM's enrolment, so the host's
 // first boot is not timed while the image downloads.
 func (v *VM) FetchImage(ctx context.Context) error {
 	v.shared.image.Lock()
 	defer v.shared.image.Unlock()
+	if v.holdsCopy() {
+		return hostvm.CheckRoom(v.FreeDiskGB(), copyNeedsGB)
+	}
+	if err := hostvm.CheckRoom(v.FreeDiskGB(), setUpNeedsGB); err != nil {
+		return err
+	}
 	image := v.imagePath()
 	if _, err := os.Stat(image); err == nil {
 		return nil
@@ -466,9 +501,9 @@ func (v *VM) Hardware(ctx context.Context) (string, error) {
 // Finished says the VM is whole, whatever a making that was cut short left noted.
 func (v *VM) Finished() error { return v.making().End() }
 
-// Recreate removes the VM and its disks, whatever they hold, and creates it again with userData and
+// Recreate removes the VM and its disks, whatever they hold, and creates it again with provisioning and
 // settings for owner. Its caller has Symphony's yes (agent.recreate), asked right before.
-func (v *VM) Recreate(ctx context.Context, userData string, settings Settings, owner Owner) error {
+func (v *VM) Recreate(ctx context.Context, provisioning hostvm.Provisioning, settings Settings, owner Owner) error {
 	if err := v.making().Begin(); err != nil {
 		return err
 	}
@@ -481,7 +516,7 @@ Remove-Item -Force -ErrorAction SilentlyContinue %[2]s, %[3]s`,
 	if _, err := v.Run.Run(ctx, script); err != nil {
 		return fmt.Errorf("removing the host VM: %w", err)
 	}
-	return v.Create(ctx, userData, settings, owner)
+	return v.Create(ctx, provisioning, settings, owner)
 }
 
 // Reconfigure gives the VM settings: it shuts the VM down, sets its cores and its memory, grows its

@@ -308,7 +308,7 @@ func (v *machineVM) make(ctx context.Context, state hostvm.State, machineID stri
 	owner := hostvm.Owner{MachineID: machineID, HostID: enrolment.HostID}
 	defer v.markCreating()()
 	if !state.Exists {
-		if err := v.driver.Create(ctx, enrolment.UserData, settings, owner); err != nil {
+		if err := v.driver.Create(ctx, enrolment.Provisioning(), settings, owner); err != nil {
 			return &creationError{err, settings}
 		}
 		v.madeVM(enrolment.HostID)
@@ -316,7 +316,7 @@ func (v *machineVM) make(ctx context.Context, state hostvm.State, machineID stri
 		v.record("Created the host VM", "")
 		return nil
 	}
-	if err := v.driver.Recreate(ctx, enrolment.UserData, settings, owner); err != nil {
+	if err := v.driver.Recreate(ctx, enrolment.Provisioning(), settings, owner); err != nil {
 		return &creationError{err, settings}
 	}
 	v.madeVM(enrolment.HostID)
@@ -724,7 +724,7 @@ func (v *machineVM) recreate(ctx context.Context, stepID string) error {
 		return err
 	}
 	defer v.markCreating()()
-	if err := v.driver.Recreate(ctx, enrolment.UserData, settings, hostvm.Owner{MachineID: v.agent.machineID(), HostID: enrolment.HostID}); err != nil {
+	if err := v.driver.Recreate(ctx, enrolment.Provisioning(), settings, hostvm.Owner{MachineID: v.agent.machineID(), HostID: enrolment.HostID}); err != nil {
 		return &creationError{err, settings}
 	}
 	v.madeVM(enrolment.HostID)

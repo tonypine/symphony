@@ -124,7 +124,7 @@ func TestAVMMadeAfterAStopRuns(t *testing.T) {
 	if err := vm.stop().Note(); err != nil {
 		t.Fatal(err)
 	}
-	if err := vm.Create(context.Background(), "#!/bin/sh\n", settings, hostvm.Owner{MachineID: "hst_m", HostID: "hst_v"}); err != nil {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "#!/bin/sh\n"}, settings, hostvm.Owner{MachineID: "hst_m", HostID: "hst_v"}); err != nil {
 		t.Fatal(err)
 	}
 	if seen := run.seen(); vm.stop().Noted() || !strings.Contains(seen, "launchctl enable") || strings.Index(seen, "launchctl enable") > strings.Index(seen, "launchctl bootstrap") {

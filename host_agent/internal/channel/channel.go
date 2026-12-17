@@ -20,6 +20,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/download"
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
@@ -476,8 +477,15 @@ func (c *Client) Report(ctx context.Context, report manifest.Report) (ReportAnsw
 type HostVMEnrolment struct {
 	HostID   string `json:"host_id"`
 	UserData string `json:"user_data"`
+	// SetUp installs what every VM of the platform has, before UserData; empty from a Symphony that has none.
+	SetUp string `json:"set_up"`
 	// Allowed says Symphony looked at what the VM holds: an older one answers any ask.
 	Allowed bool `json:"allowed"`
+}
+
+// Provisioning is what the VM is made with.
+func (e HostVMEnrolment) Provisioning() hostvm.Provisioning {
+	return hostvm.Provisioning{SetUp: e.SetUp, Identity: e.UserData}
 }
 
 // ErrNoYes is an answer of a Symphony that does not say whether the VM may be erased.

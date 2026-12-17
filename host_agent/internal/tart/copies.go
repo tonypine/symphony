@@ -1,0 +1,112 @@
+package tart
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
+)
+
+// A VM is set up once for each image and set-up version: what that takes (half an hour and more, Xcode among it) is
+// kept as a copy, a stopped tart VM of its own, made before the VM has anything of a host: no token, no address, no
+// key of Symphony's. The next VM is cloned from it, on the same disk blocks until either changes.
+
+// copyPrefix starts the names of the copies, and of nothing else: a copy of an older set-up is deleted by it. A host VM
+// can't have such a name, for its dots (hostvm.CheckName).
+const copyPrefix = "symphony.set-up."
+
+const (
+	// copyNeedsGB is the free disk a VM cloned from a copy needs: what its tickets write.
+	copyNeedsGB = 20
+	// setUpNeedsGB is what one made from the image needs: Xcode unpacked, its archive beside it, and the above.
+	setUpNeedsGB = 45
+)
+
+// imagesShare is the name the guest sees the Mac's images folder under: /Volumes/My Shared Files/images.
+const imagesShare = "images"
+
+// copyName is the copy of this image and this set-up.
+func (v *VM) copyName() string {
+	image := v.Image[strings.LastIndexAny(v.Image, ":@")+1:]
+	return copyPrefix + image[:min(len(image), 12)] + "." + hostvm.SetUpVersion()
+}
+
+func (v *VM) holdsCopy(ctx context.Context) (bool, error) {
+	vms, err := v.localVMs(ctx)
+	return slices.ContainsFunc(vms, func(vm listed) bool { return vm.Name == v.copyName() }), err
+}
+
+// source is what the VM is cloned from, and whether it is then to be set up: the copy, or the image.
+func (v *VM) source(ctx context.Context, provisioning hostvm.Provisioning) (source string, setsUp bool, err error) {
+	copied, err := v.holdsCopy(ctx)
+	if err != nil || copied {
+		return v.copyName(), false, err
+	}
+	return v.Image, provisioning.SetUp != "", nil
+}
+
+// xcodeFile is the archive of the Xcode a VM gets, in ImagesDir.
+func (v *VM) xcodeFile() (string, error) {
+	found, _ := filepath.Glob(filepath.Join(v.ImagesDir, "Xcode_"+hostvm.XcodeVersion+"*.xip"))
+	if len(found) == 0 {
+		return "", fmt.Errorf("Xcode_%s_Apple_silicon.xip is not in %s: download Xcode %s from developer.apple.com/download/all and put it there",
+			hostvm.XcodeVersion, v.ImagesDir, hostvm.XcodeVersion)
+	}
+	return found[0], nil
+}
+
+// setUp runs script, Symphony's set-up, in the VM as it was cloned from the image, with the Mac's images folder
+// readable in it, shuts the VM down and keeps the copy. The disk stays the image's, so a VM of any size starts from
+// the copy. A copy that can't be kept costs the next VM its set-up, not this one.
+func (v *VM) setUp(ctx context.Context, script string, settings hostvm.Settings) error {
+	v.stage(hostvm.StageSetUp, 0, 0)
+	settings.DiskGB = 0
+	if err := v.set(ctx, settings); err != nil {
+		return fmt.Errorf("setting up the host VM: %w", err)
+	}
+	// Not kept alive: the guest shuts itself down at the end, and is copied as it is then.
+	command := []string{v.Tart, "run", "--no-graphics", "--dir=" + imagesShare + ":" + v.ImagesDir + ":ro", v.Name}
+	if err := v.writeJobText(jobText(command, v.label(), v.runLog(), false)); err != nil {
+		return fmt.Errorf("setting up the host VM: %w", err)
+	}
+	if err := v.startJob(ctx); err != nil {
+		return fmt.Errorf("setting up the host VM: %w", err)
+	}
+	if err := v.awaitGuest(ctx); err != nil {
+		return err
+	}
+	output, err := v.Run.Run(ctx, script, v.Tart, "exec", "-i", v.Name, "/usr/bin/sudo", "-n", "/bin/sh", "-s")
+	if err != nil {
+		return fmt.Errorf("setting up the host VM: %w", err)
+	}
+	v.logf("set up the host VM:\n%s", strings.TrimRight(output, "\n"))
+	v.shutDownGuest(ctx)
+	v.stopVM(ctx)
+	if err := v.keepCopy(ctx); err != nil {
+		v.logf("the host VM's set-up is not kept for the next one: %v", err)
+	}
+	return nil
+}
+
+// keepCopy clones the VM into the copy, and deletes the copies of other set-ups.
+func (v *VM) keepCopy(ctx context.Context) error {
+	if _, err := v.Run.Run(ctx, "", v.Tart, "clone", v.Name, v.copyName()); err != nil {
+		return err
+	}
+	vms, err := v.localVMs(ctx)
+	if err != nil {
+		return err
+	}
+	for _, vm := range vms {
+		if strings.HasPrefix(vm.Name, copyPrefix) && vm.Name != v.copyName() {
+			if _, deleteErr := v.Run.Run(ctx, "", v.Tart, "delete", vm.Name); deleteErr != nil {
+				err = errors.Join(err, deleteErr)
+			}
+		}
+	}
+	return err
+}

@@ -26,6 +26,8 @@ const (
 	StageImage = "downloading_image"
 	// StageCreate: the image is on disk; the VM itself is made and started.
 	StageCreate = "creating_vm"
+	// StageSetUp: what every VM of the platform has is being installed in it.
+	StageSetUp = "setting_up_vm"
 )
 
 // State is what the hypervisor says of the VM: whether it exists, its state (Running, Off,

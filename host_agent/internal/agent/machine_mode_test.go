@@ -85,16 +85,16 @@ func (f *fakeVM) Inspect(context.Context) (hyperv.State, error) {
 		CPUCores: f.settings.CPUCores, MemoryGB: f.settings.MemoryGB, DiskGB: f.settings.DiskGB, Owner: f.owner, ImageDiskGB: f.imageDisk, Unfinished: f.unfinished, Stopped: f.stopped,
 	}, nil
 }
-func (f *fakeVM) Create(_ context.Context, userData string, settings hyperv.Settings, owner hyperv.Owner) error {
+func (f *fakeVM) Create(_ context.Context, provisioning hostvm.Provisioning, settings hyperv.Settings, owner hyperv.Owner) error {
 	if err := f.call("create"); err != nil {
 		return err
 	}
 	f.mu.Lock()
-	f.exists, f.state, f.userData, f.settings, f.owner = true, "Running", userData, settings, hyperv.Owner{}
-	provisioning := f.provisioning
+	f.exists, f.state, f.userData, f.settings, f.owner = true, "Running", provisioning.Identity, settings, hyperv.Owner{}
+	during := f.provisioning
 	f.mu.Unlock()
-	if provisioning != nil {
-		provisioning()
+	if during != nil {
+		during()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -154,13 +154,13 @@ func (f *fakeVM) Start(context.Context) error {
 	f.state, f.stopped = "Running", false
 	return nil
 }
-func (f *fakeVM) Recreate(_ context.Context, userData string, settings hyperv.Settings, owner hyperv.Owner) error {
+func (f *fakeVM) Recreate(_ context.Context, provisioning hostvm.Provisioning, settings hyperv.Settings, owner hyperv.Owner) error {
 	if err := f.call("recreate"); err != nil {
 		return err
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.exists, f.state, f.userData, f.settings, f.owner, f.unfinished = true, "Running", userData, settings, owner, false
+	f.exists, f.state, f.userData, f.settings, f.owner, f.unfinished = true, "Running", provisioning.Identity, settings, owner, false
 	return nil
 }
 

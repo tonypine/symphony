@@ -28,7 +28,7 @@ func TestSecondHyperVVMHasItsOwnAddressSeedAndDisk(t *testing.T) {
 		if err := vm.EnsureNetwork(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if err := vm.Create(context.Background(), "#cloud-config\n", settings, owner); err != nil {
+		if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "#cloud-config\n"}, settings, owner); err != nil {
 			t.Fatal(err)
 		}
 		// What qemu-img would have made.
@@ -48,7 +48,7 @@ func TestSecondHyperVVMHasItsOwnAddressSeedAndDisk(t *testing.T) {
 	}
 
 	run.scripts = nil
-	if err := second.Recreate(context.Background(), "#cloud-config\n", settings, owner); err != nil {
+	if err := second.Recreate(context.Background(), hostvm.Provisioning{Identity: "#cloud-config\n"}, settings, owner); err != nil {
 		t.Fatal(err)
 	}
 	if err := second.RemoveSeed(context.Background()); err != nil {
