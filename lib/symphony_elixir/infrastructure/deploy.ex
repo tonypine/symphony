@@ -16,7 +16,7 @@ defmodule SymphonyElixir.Infrastructure.Deploy do
   that runs is in the stage `adopt`. `address` is what it did to the public address, `cleanup` the DNS records it left to
   remove, `retry` how often what is left was refused and when it is tried next (`tries`, `at`), and `finished_at`
   when it ended. `address_check` is what Symphony found wrong with its address since
-  (`SymphonyElixir.Infrastructure.AddressCheck`).
+  (`SymphonyElixir.Infrastructure.AddressKeeper`).
   """
 
   @behaviour SymphonyElixir.Infrastructure.Entity

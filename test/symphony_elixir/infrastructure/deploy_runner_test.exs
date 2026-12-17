@@ -47,14 +47,14 @@ defmodule SymphonyElixir.Infrastructure.DeployRunnerTest do
     _started = :sys.get_state(runner)
     asked = fn -> Enum.count(DeployWorld.outside(world).calls, &match?({"GET", "/accounts/a1/cfd_tunnel/tun1/configurations"}, &1)) end
     at_start = asked.()
-    DeployRunner.check_address(runner, world.host.id)
+    DeployRunner.keep_addresses(runner, world.host.id)
     _checked = :sys.get_state(runner)
     assert asked.() == at_start
     stop_supervised!(DeployRunner)
 
     runner = start_supervised!({DeployRunner, name: __MODULE__.Runner, check_interval_ms: 0})
     _started = :sys.get_state(runner)
-    DeployRunner.check_address(runner, world.host.id)
+    DeployRunner.keep_addresses(runner, world.host.id)
     _checked = :sys.get_state(runner)
     assert asked.() == at_start + 2
 
@@ -62,7 +62,7 @@ defmodule SymphonyElixir.Infrastructure.DeployRunnerTest do
 
     log =
       capture_log(fn ->
-        DeployRunner.check_address(runner, world.host.id)
+        DeployRunner.keep_addresses(runner, world.host.id)
         _checked = :sys.get_state(runner)
       end)
 

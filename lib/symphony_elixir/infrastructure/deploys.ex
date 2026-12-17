@@ -18,7 +18,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   Cloudflare may do a write it never answered, and late (`SymphonyElixir.Infrastructure.HostTunnel`). The switch then
   tries again for two minutes before it fails, and no version is taken down, neither the failed one nor
   the one a live one replaces, before the address reads right and no such write can still come. From then on
-  `SymphonyElixir.Infrastructure.AddressCheck` keeps it.
+  `SymphonyElixir.Infrastructure.AddressKeeper` keeps it.
 
   What is refused after a deploy ended (`trouble`: the way back, an old DNS record, an app by hand to remove) is
   said on it and on its environment, and tried again, less and less often. The adoption of a site runs here too, as a deploy of the
@@ -30,7 +30,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   alias SymphonyElixir.Infrastructure
 
   alias SymphonyElixir.Infrastructure.{
-    AddressCheck,
+    AddressKeeper,
     Adoption,
     CommandStream,
     Compose,
@@ -232,12 +232,12 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   Brings the deploys of the host `host_id` to what its agent just said (`read_report/2`), and wakes the runner.
   An app Symphony took over is done with once the agent removed it. What the agent could not do of a project taken
   over is the trouble of the deploy that stands for it. Each report is also when the host's addresses are looked at
-  (`SymphonyElixir.Infrastructure.AddressCheck`).
+  (`SymphonyElixir.Infrastructure.AddressKeeper`).
   """
   @spec after_report(String.t(), %{deploys: [map()], adopted: [map()]}) :: :ok
   def after_report(host_id, report) do
     :ok = bring_to(host_id, report)
-    DeployRunner.check_address(host_id)
+    DeployRunner.keep_addresses(host_id)
   end
 
   defp bring_to(_host_id, %{deploys: [], adopted: []}), do: :ok
@@ -437,9 +437,9 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   defp look(%{deploy: %{address: address} = deploy, environment: environment, host: host} = at) do
     with {:ok, input} <- access(address),
-         {:ok, record} <- HostTunnel.own_record(input, address, environment) do
+         {:ok, record} <- HostTunnel.find_environment_record(input, address, environment) do
       {before, targets} =
-        case HostTunnel.not_back(deploy) do
+        case HostTunnel.find_deploy_not_put_back(deploy) do
           %{address: %{"before" => before, "targets" => targets}} -> {before, targets}
           nil -> {record && Map.take(record, ~w(content proxied comment ttl)), []}
         end
@@ -535,7 +535,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   # The answers count in a row. What another write put at Cloudflare since the switch is one reason there is none.
   defp unanswered(%{deploy: %{address: address}} = at, _cause, _seconds) do
     if address["answers"] > 0, do: move(at, %{address: Map.put(address, "answers", 0)})
-    :ok = AddressCheck.keep_switched(at)
+    :ok = AddressKeeper.keep_switched(at)
     :wait
   end
 
@@ -745,7 +745,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     deploys = of_environment(environment_id)
     standing = Enum.find(deploys, List.last(deploys), &(&1.state == "live"))
     refused = for %{trouble: trouble} when is_binary(trouble) <- deploys, do: trouble
-    trouble = refused ++ AddressCheck.sentences(standing)
+    trouble = refused ++ AddressKeeper.sentences(standing)
 
     changes =
       case List.last(deploys) do

@@ -1,10 +1,10 @@
-defmodule SymphonyElixir.Infrastructure.AddressCheckTest do
+defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
   # What Symphony does with an address once its deploy ended: Cloudflare has something else than it set, or the
   # address does not answer.
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{DeployWorld, Infrastructure}
-  alias SymphonyElixir.Infrastructure.{AddressCheck, Deploys, Host, Store}
+  alias SymphonyElixir.Infrastructure.{AddressKeeper, Deploys, Host, Store}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
 
   @hostname DeployWorld.hostname()
@@ -16,7 +16,7 @@ defmodule SymphonyElixir.Infrastructure.AddressCheckTest do
   setup {DeployWorld, :start}
 
   defp later(seconds), do: DateTime.add(DateTime.utc_now(), seconds)
-  defp check(world, seconds), do: AddressCheck.run(world.host.id, later(seconds))
+  defp check(world, seconds), do: AddressKeeper.run(world.host.id, later(seconds))
   defp ingress(world), do: DeployWorld.outside(world).ingress["tun1"]
   defp cause(world), do: DeployWorld.environment(world).cause
   defp troubles, do: for(%{type: "infrastructure.deploy_trouble", payload: payload} <- Infrastructure.events(), do: payload.cause)
@@ -42,7 +42,7 @@ defmodule SymphonyElixir.Infrastructure.AddressCheckTest do
     assert length(DeployWorld.outside(world).calls) == calls + 2
     assert %{status: "live", cause: nil} = DeployWorld.environment(world)
     assert troubles() == []
-    assert AddressCheck.host_ids() == [world.host.id]
+    assert AddressKeeper.host_ids() == [world.host.id]
   end
 
   test "rules that came long after the failed deploy was over are put back, and said for a day", world do
@@ -199,7 +199,7 @@ defmodule SymphonyElixir.Infrastructure.AddressCheckTest do
 
   test "a host that is gone, has no tunnel or serves nothing has nothing to check", world do
     calls = DeployWorld.outside(world).calls
-    assert AddressCheck.run("hst_none", later(0)) == :ok
+    assert AddressKeeper.run("hst_none", later(0)) == :ok
     check(world, 0)
     {:ok, _host, []} = Store.write(fn -> with({:ok, host} <- Store.update(Host, world.host.id, %{tunnel: %{"id" => "tun1"}}, later(0)), do: {:ok, host, []}) end)
     check(world, 0)

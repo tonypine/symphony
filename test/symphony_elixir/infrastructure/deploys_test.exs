@@ -495,7 +495,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
 
     test "a write Symphony's own end cut short counts as one without an answer", %{second: second} = world do
       at = %{host: world.host, now: DateTime.utc_now()}
-      assert catch_exit(HostTunnel.write(at, fn -> exit(:killed) end)) == :killed
+      assert catch_exit(HostTunnel.write_marking_unanswered(at, fn -> exit(:killed) end)) == :killed
       pass(world, second, 0..100)
       refute live?(second)
       pass(world, second, 120..130)

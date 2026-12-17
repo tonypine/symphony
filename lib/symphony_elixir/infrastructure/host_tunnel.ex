@@ -2,7 +2,7 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   @moduledoc """
   What Cloudflare has of the environments on a host: the rules of the host's tunnel (which version each address
   reaches) and the DNS records that point at it. `SymphonyElixir.Infrastructure.Deploys` moves them as a deploy
-  goes, and `SymphonyElixir.Infrastructure.AddressCheck` keeps them so afterwards.
+  goes, and `SymphonyElixir.Infrastructure.AddressKeeper` keeps them so afterwards.
 
   Cloudflare can do a write it never answered, and do it after a later one it did answer. So what is there is read,
   never taken from what was sent:
@@ -43,8 +43,8 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   # Writes that may have no answer
 
   @doc "Runs `write`, one write to Cloudflare for the host, and keeps on the host when it got no answer."
-  @spec write(at(), (-> answer)) :: answer when answer: term()
-  def write(%{host: %{id: host_id}} = at, write) when is_function(write, 0) do
+  @spec write_marking_unanswered(at(), (-> answer)) :: answer when answer: term()
+  def write_marking_unanswered(%{host: %{id: host_id}} = at, write) when is_function(write, 0) do
     before = mark(host_id, clock(at))
 
     case write.() do
@@ -112,7 +112,7 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
 
     with {:ok, configuration} <- Cloudflare.configuration(input, account_id, tunnel_id),
          found when found != wanted <- Enum.map(configuration["ingress"] || [], &plain/1),
-         :ok <- write(at, fn -> Cloudflare.put_ingress(input, account_id, tunnel_id, wanted) end) do
+         :ok <- write_marking_unanswered(at, fn -> Cloudflare.put_ingress(input, account_id, tunnel_id, wanted) end) do
       {:changed, rule_changes(found, wanted)}
     else
       ^wanted -> :ok
@@ -162,8 +162,8 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   # The DNS record
 
   @doc "The address's record when it is the environment's, nil when it has none or it is someone else's."
-  @spec own_record(Cloudflare.input(), map(), map()) :: {:ok, map() | nil} | Cloudflare.failure()
-  def own_record(input, address, environment) do
+  @spec find_environment_record(Cloudflare.input(), map(), map()) :: {:ok, map() | nil} | Cloudflare.failure()
+  def find_environment_record(input, address, environment) do
     comment = DeployPlan.record_comment(environment)
 
     with {:ok, records} <- Cloudflare.records(input, address["zone_id"], address["hostname"]),
@@ -172,7 +172,7 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
 
   defp claim(input, %{"zone_id" => zone_id, "hostname" => hostname, "target" => target}, environment, at) do
     comment = DeployPlan.record_comment(environment)
-    write(at, fn -> Cloudflare.claim_cname(input, zone_id, hostname, target, comment) end)
+    write_marking_unanswered(at, fn -> Cloudflare.claim_cname(input, zone_id, hostname, target, comment) end)
   end
 
   @doc "Has the record of `deploy`, which serves its address, point where the deploy left it; one someone else made is refused."
@@ -197,10 +197,10 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
 
   # As it was `before`, nil for no record.
   defp restore(input, %{"zone_id" => zone_id}, %{"id" => id} = record, nil, at),
-    do: write(at, fn -> Cloudflare.delete_cname(input, zone_id, id, record["content"]) end)
+    do: write_marking_unanswered(at, fn -> Cloudflare.delete_cname(input, zone_id, id, record["content"]) end)
 
   defp restore(input, %{"zone_id" => zone_id}, %{"id" => id} = record, before, at),
-    do: write(at, fn -> Cloudflare.restore_cname(input, zone_id, id, record["name"], before) end)
+    do: write_marking_unanswered(at, fn -> Cloudflare.restore_cname(input, zone_id, id, record["name"], before) end)
 
   @doc "Removes the record of an address no version serves any more, while it still points where it was left."
   @spec remove_record(Cloudflare.input(), map(), map(), at()) :: kept()
@@ -213,7 +213,7 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   # `change` is given the record, nil for none, and answers nil when it is right.
   defp change_record(input, address, environment, change) do
     read_again(fn ->
-      with {:ok, record} <- own_record(input, address, environment), do: changed(change.(record), address["hostname"], record)
+      with {:ok, record} <- find_environment_record(input, address, environment), do: changed(change.(record), address["hostname"], record)
     end)
   end
 
@@ -249,8 +249,8 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   The deploy before `deploy` that failed and has not put the address back, nil for none: what it found is what there
   was, unless a later one has the address by now.
   """
-  @spec not_back(Deploys.deploy()) :: Deploys.deploy() | nil
-  def not_back(deploy) do
+  @spec find_deploy_not_put_back(Deploys.deploy()) :: Deploys.deploy() | nil
+  def find_deploy_not_put_back(deploy) do
     Enum.find(same_address(deploy), &(&1.state == "failed" and &1.stage == "undo" and not taken?(&1) and later?(deploy, &1) and is_map_key(&1.address, "before")))
   end
 

@@ -6,7 +6,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
   alias SymphonyElixir.{DeployWorld, Infrastructure}
 
   alias SymphonyElixir.Infrastructure.{
-    AddressCheck,
+    AddressKeeper,
     Adoption,
     CommandStream,
     Deploy,
@@ -276,7 +276,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     theirs = [%{"hostname" => @hostname, "service" => "http://site:3001"}, %{"service" => "http_status:404"}]
     DeployWorld.change(world, &(&1 |> put_in([:ingress, "tunhand"], theirs) |> put_in([:records, "rec7", "content"], "elsewhere.cfargotunnel.com")))
     DeployWorld.change(world, &put_in(&1, [:ingress, "elsewhere"], theirs))
-    AddressCheck.run(world.host.id, DateTime.utc_now())
+    AddressKeeper.run(world.host.id, DateTime.utc_now())
     assert DeployWorld.outside(world).ingress["tunhand"] == theirs
     assert DeployWorld.records(world) == %{@hostname => "elsewhere.cfargotunnel.com"}
     assert %{status: "live", cause: nil} = DeployWorld.environment(world)

@@ -179,7 +179,7 @@ Other pieces:
 - `compose.ex`: renders the Compose projects: an environment's data (postgres and redis, each reading its
   password from a file), a deploy of its app, and a host's connector to Cloudflare.
 - `deploy_plan.ex`, `deploys.ex`, `deploy_runner.ex`, `registry.ex`, `host_projects.ex`, `host_tunnel.ex` (the
-  tunnel's rules and the DNS records), `address_check.ex` (both kept once a deploy ended): a deploy; `adoption.ex`,
+  tunnel's rules and the DNS records), `address_keeper.ex` (both kept once a deploy ended): a deploy; `adoption.ex`,
   `host_reading.ex`: taking over a site put up by hand (see "A deploy" below).
 - `agent_url.ex`: the address cloud-init gives the agent; `agent_binary.ex`: where the agent's binary is.
 - `host_vm.ex`: a machine's host VM (see "A machine and its host VM" below); `host_vm_settings.ex`: the
@@ -222,7 +222,7 @@ minutes after it no version on the host is taken down: a failed one stays in `un
 DNS record are read and put right again and again, a deploy waits with the old version up before it is live, and so
 does a changed address's old version.
 
-Once no deploy of a host moves its address, `address_check.ex` keeps it, at each report of the host and at Symphony's
+Once no deploy of a host moves its address, `address_keeper.ex` keeps it, at each report of the host and at Symphony's
 start: it reads the tunnel's rules (one request for a host) and each address's DNS record (one each), puts back what is
 not as the last deploy left it, and asks the address from outside. What it put back is the environment's `cause` for a
 day, or until the next deploy is live, and an `infrastructure.deploy_trouble` event; so is, after a minute of it, an address that answers

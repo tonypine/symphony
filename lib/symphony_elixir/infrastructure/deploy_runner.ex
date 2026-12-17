@@ -3,7 +3,7 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
   Moves the running deploys on (`SymphonyElixir.Infrastructure.Deploys.advance/2`): at start, since a restart
   may have come in the middle of one, when one starts or its host said something new (`wake/1`), and every few
   seconds while one is not done. With none left it waits to be woken. It also looks at the addresses of a host
-  (`SymphonyElixir.Infrastructure.AddressCheck`) at start and as the host reports (`check_address/2`), one thing at a
+  (`SymphonyElixir.Infrastructure.AddressKeeper`) at start and as the host reports (`keep_addresses/2`), one thing at a
   time, so that no check meets a deploy in the middle of a switch.
   """
 
@@ -11,7 +11,7 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
 
   require Logger
 
-  alias SymphonyElixir.Infrastructure.{AddressCheck, Deploys}
+  alias SymphonyElixir.Infrastructure.{AddressKeeper, Deploys}
 
   @interval_ms 5_000
   # A host reports every 30 seconds: what came while the runner was busy is one check.
@@ -26,8 +26,8 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
   def wake(server \\ __MODULE__), do: GenServer.cast(server, :wake)
 
   @doc "Has the runner look at the addresses of the host, which has just reported."
-  @spec check_address(GenServer.server(), String.t()) :: :ok
-  def check_address(server \\ __MODULE__, host_id), do: GenServer.cast(server, {:check_address, host_id})
+  @spec keep_addresses(GenServer.server(), String.t()) :: :ok
+  def keep_addresses(server \\ __MODULE__, host_id), do: GenServer.cast(server, {:keep_addresses, host_id})
 
   @impl true
   def init(opts) do
@@ -37,13 +37,13 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
   @impl true
   def handle_continue(:run, state) do
     state = run(state)
-    {:noreply, Enum.reduce(AddressCheck.host_ids(), state, &check(&2, &1))}
+    {:noreply, Enum.reduce(AddressKeeper.host_ids(), state, &check(&2, &1))}
   end
 
   @impl true
   def handle_cast(:wake, state), do: {:noreply, run(state)}
 
-  def handle_cast({:check_address, host_id}, state) do
+  def handle_cast({:keep_addresses, host_id}, state) do
     checked_at = state.checked[host_id]
     recent? = checked_at != nil and System.monotonic_time(:millisecond) - checked_at < state.check_interval_ms
     {:noreply, if(recent?, do: state, else: check(state, host_id))}
@@ -59,7 +59,7 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
   end
 
   defp check(state, host_id) do
-    :ok = AddressCheck.run(host_id, DateTime.utc_now())
+    :ok = AddressKeeper.run(host_id, DateTime.utc_now())
     checked(state, host_id)
   rescue
     exception ->

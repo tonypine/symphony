@@ -425,7 +425,7 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
   end
 
   defp put_mark(input, address, marked, at),
-    do: HostTunnel.write(at, fn -> Cloudflare.mark_cname(input, address["zone_id"], marked, marked["comment"]) end)
+    do: HostTunnel.write_marking_unanswered(at, fn -> Cloudflare.mark_cname(input, address["zone_id"], marked, marked["comment"]) end)
 
   defp passwords(host, project, wanted) do
     with {:ok, passwords} <- HostReading.passwords(host.id, project, Map.new(wanted, &{&1, secret_file(&1)})),

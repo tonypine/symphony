@@ -1,4 +1,4 @@
-defmodule SymphonyElixir.Infrastructure.AddressCheck do
+defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   @moduledoc """
   Keeps the addresses of a host's environments as the last deploy left them, once it ended. Each time the host
   reports, and when Symphony starts, `SymphonyElixir.Infrastructure.DeployRunner` runs it for the host:
@@ -53,7 +53,7 @@ defmodule SymphonyElixir.Infrastructure.AddressCheck do
     if host != nil and HostProjects.tunnel(host) != nil and standing != [] and not Enum.any?(deploys, &moving?/1) do
       at = %{host: host, now: now, began: System.monotonic_time(:second)}
       rules = if Enum.any?(deploys, &switched?/1), do: keep_rules(at), else: :ok
-      for {deploy, environment} <- standing, do: look(deploy, environment, rules, deploys, at)
+      for {deploy, environment} <- standing, do: keep_address(deploy, environment, rules, deploys, at)
     end
 
     :ok
@@ -66,7 +66,7 @@ defmodule SymphonyElixir.Infrastructure.AddressCheck do
   @spec keep_switched(map()) :: :ok
   def keep_switched(%{deploy: deploy, environment: environment, now: now} = at) do
     found = kept(deploy, keep_rules(at), fn -> keep_record(deploy, environment, at) end)
-    note(deploy, environment, deploy |> checked() |> corrected(found, now), now)
+    save_findings(deploy, environment, deploy |> checked() |> note_correction(found, now), now)
   end
 
   # For each address the deploy that stands for it: the live one, else the last that came to the switch, if it failed.
@@ -86,7 +86,7 @@ defmodule SymphonyElixir.Infrastructure.AddressCheck do
   defp moving?(%{state: state, cleanup: [_one | _more]}) when state in ["live", "replaced"], do: true
   defp moving?(_deploy), do: false
 
-  defp look(%{address: %{"hostname" => hostname}} = deploy, environment, rules, deploys, %{now: now} = at) do
+  defp keep_address(%{address: %{"hostname" => hostname}} = deploy, environment, rules, deploys, %{now: now} = at) do
     ours? = Enum.any?(deploys, &(switched?(&1) and &1.address["hostname"] == hostname))
     found = kept(deploy, rules, fn -> if(ours?, do: keep_record(deploy, environment, at), else: :ok) end)
     # A site taken over on a tunnel of its own gets its rules on the host's here: nothing of its address was changed.
@@ -95,10 +95,10 @@ defmodule SymphonyElixir.Infrastructure.AddressCheck do
 
     check =
       before
-      |> corrected(found, now)
-      |> Map.merge(%{"unkept" => wrong(before["unkept"], unkept(found), now), "unanswered" => wrong(before["unanswered"], unanswered(deploy), now)})
+      |> note_correction(found, now)
+      |> Map.merge(%{"unkept" => track_fault(before["unkept"], unkept(found), now), "unanswered" => track_fault(before["unanswered"], unanswered(deploy), now)})
 
-    note(deploy, environment, check, now)
+    save_findings(deploy, environment, check, now)
   end
 
   # Cloudflare
@@ -151,18 +151,18 @@ defmodule SymphonyElixir.Infrastructure.AddressCheck do
 
   defp checked(deploy), do: Map.get(deploy, :address_check) || %{}
 
-  defp corrected(check, %{changes: []}, now) do
+  defp note_correction(check, %{changes: []}, now) do
     if check["corrected_at"] != nil and seconds_since(check["corrected_at"], now) > @corrected_seconds, do: Map.drop(check, ["corrected", "corrected_at"]), else: check
   end
 
-  defp corrected(check, %{changes: changes}, now) do
+  defp note_correction(check, %{changes: changes}, now) do
     sentence = "At #{Calendar.strftime(now, "%H:%M")} UTC #{Enum.join(changes, " and ")}, which is not what Symphony set: Symphony put it back."
     Map.merge(check, %{"corrected" => sentence, "corrected_at" => DateTime.to_iso8601(now)})
   end
 
-  defp wrong(_before, nil, _now), do: nil
+  defp track_fault(_before, nil, _now), do: nil
 
-  defp wrong(before, sentence, now) do
+  defp track_fault(before, sentence, now) do
     since = before["since"] || DateTime.to_iso8601(now)
     %{"sentence" => sentence, "since" => since, "said" => seconds_since(since, now) >= @said_after_seconds}
   end
@@ -172,14 +172,14 @@ defmodule SymphonyElixir.Infrastructure.AddressCheck do
     DateTime.diff(now, at)
   end
 
-  defp note(deploy, environment, check, now) do
+  defp save_findings(deploy, environment, check, now) do
     check = Map.reject(check, fn {_name, value} -> value == nil end)
-    if check != checked(deploy), do: write_note(deploy, environment, check, now), else: :ok
+    if check != checked(deploy), do: write_findings(deploy, environment, check, now), else: :ok
   end
 
-  defp write_note(deploy, environment, check, now) do
+  defp write_findings(deploy, environment, check, now) do
     new = sentences(%{address_check: check}) -- sentences(deploy)
-    if new != [], do: Logger.warning("address_check.wrong deploy_id=#{deploy.id} environment_id=#{environment.id} #{Enum.join(new, " ")}")
+    if new != [], do: Logger.warning("address_keeper.wrong deploy_id=#{deploy.id} environment_id=#{environment.id} #{Enum.join(new, " ")}")
 
     {:ok, _noted, _events} =
       Store.write(fn ->
