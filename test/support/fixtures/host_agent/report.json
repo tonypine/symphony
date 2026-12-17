@@ -51,5 +51,6 @@
   "agent_version": "0.1.0",
   "agent_digest": "5f2b000000000000000000000000000000000000000000000000000000000000",
   "agent_arch": "amd64",
-  "host_commands": true
+  "host_commands": true,
+  "github_runners": null
 }
