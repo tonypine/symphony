@@ -228,7 +228,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
       evidence_directory: folder,
       adapters: List.wrap(context.spec["adapters"]),
       secrets: Mcp.secret_reader(context.spec),
-      toolchain: Prepare.toolchain(context.spec["manifest"])
+      toolchain: Prepare.toolchain(context.spec["manifest"]),
+      heavy_asker: context[:heavy_asker]
     ]
     |> Keyword.merge(base_pass(context))
     |> UiSessions.start()

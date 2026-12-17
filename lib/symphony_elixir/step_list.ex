@@ -160,6 +160,18 @@ defmodule SymphonyElixir.StepList do
         do: entry["check"] || entry["fix"] || entry["run"]
   end
 
+  @doc """
+  What `step` is to the runs that wait for it, when it loads its whole host (a build, the tests, the end-to-end tests,
+  a failed check run again); nil for a step that runs beside others. A heavy step waits for its turn on its host
+  (`SymphonyElixir.Runner.HeavySteps`).
+  """
+  @spec heavy_name(struct()) :: String.t() | nil
+  def heavy_name(%Step{box: :generated}), do: "build"
+  def heavy_name(%Step{box: box}) when box in [:tests, :wider], do: "tests"
+  def heavy_name(%Step{id: "e2e_tests"}), do: "end-to-end tests"
+  def heavy_name(%Step{id: "failed_check"}), do: "failed check"
+  def heavy_name(_step), do: nil
+
   @doc "Whether `step` runs commands the manifest names: `prepare`, or a step bound to one of its boxes."
   @spec manifest_step?(Step.t()) :: boolean()
   def manifest_step?(%Step{id: "prepare"}), do: true

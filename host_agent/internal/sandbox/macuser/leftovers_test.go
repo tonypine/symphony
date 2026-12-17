@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/heavy"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
@@ -296,4 +297,13 @@ func jsonEqual(a, b any) bool {
 	left, _ := json.Marshal(a)
 	right, _ := json.Marshal(b)
 	return bytes.Equal(left, right)
+}
+
+func TestTheDesktopSocketAnswersHeavySteps(t *testing.T) {
+	f := newFixture(t)
+	recorder := httptest.NewRecorder()
+	f.driver.desktopHandler(ticket).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, heavy.Path, strings.NewReader(`{}`)))
+	if recorder.Code != http.StatusBadRequest || f.driver.HeavySteps() == nil {
+		t.Fatalf("answer %d %s", recorder.Code, recorder.Body)
+	}
 }

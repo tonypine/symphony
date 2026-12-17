@@ -708,7 +708,16 @@ func (r *Runs) ReleaseUpdateHold() {
 }
 
 // SetLimits makes limits, which Symphony sent, the host's; nil from a Symphony that sets none.
-func (r *Runs) SetLimits(limits *capacity.Limits) { r.limits.Store(limits) }
+func (r *Runs) SetLimits(limits *capacity.Limits) {
+	r.limits.Store(limits)
+	if driver, ok := r.Sandboxes.(sandbox.HeavySteps); ok {
+		atOnce := 0
+		if limits != nil {
+			atOnce = limits.HeavySteps
+		}
+		driver.HeavySteps().SetLimit(atOnce)
+	}
+}
 
 // Held are the names of the sandboxes on this host, each of which holds a place. It reads Dir without waiting for
 // a command being carried out (a sandbox's image may take minutes to pull).

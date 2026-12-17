@@ -55,6 +55,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/heavy"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
@@ -249,6 +250,8 @@ type Driver struct {
 	runtimesMu sync.Mutex
 	runtimes   *runtimecache.Cache
 
+	heavySteps heavy.Queue
+
 	// portsMu keeps two sandboxes from taking the same proxy port at once (listen).
 	portsMu sync.Mutex
 
@@ -307,6 +310,10 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 
 var _ sandbox.Driver = (*Driver)(nil)
 var _ sandbox.RunnerEnds = (*Driver)(nil)
+var _ sandbox.HeavySteps = (*Driver)(nil)
+
+// HeavySteps is sandbox.HeavySteps.
+func (d *Driver) HeavySteps() *heavy.Queue { return &d.heavySteps }
 
 // userPrefix starts every sandbox user's name; no other user is ever deleted.
 const userPrefix = "symphony-run-"

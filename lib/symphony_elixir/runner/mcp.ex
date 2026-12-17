@@ -97,7 +97,8 @@ defmodule SymphonyElixir.Runner.Mcp do
   ticket's grants of protected paths, `SymphonyElixir.PathUnlock`: the session's `unlocked_paths`)
   `desktop_jobs` (the host's desktop jobs the walk has on a macOS host,
   `SymphonyElixir.Runner.DesktopJobs`: `run_e2e_tests` runs its tests with them, and refuses
-  without) and `run_command` (runs a shell command as
+  without), `heavy_steps` (how `run_tests` and `run_e2e_tests` wait for their turn on the host,
+  `SymphonyElixir.Runner.HeavySteps`) and `run_command` (runs a shell command as
   `SymphonyElixir.Workspace.run_step_command/5`, its default; for tests).
   """
   @spec session_options(map(), String.t(), keyword()) :: keyword()
@@ -152,7 +153,7 @@ defmodule SymphonyElixir.Runner.Mcp do
   # desktop jobs.
   defp workspace_command_runners(spec, options) do
     runner = Prepare.command_runner(Prepare.toolchain(spec["manifest"]), Keyword.get(options, :run_command, &Workspace.run_step_command/5))
-    [test_command_runner: runner, checks_command_runner: runner, desktop_jobs: Keyword.get(options, :desktop_jobs)]
+    [test_command_runner: runner, checks_command_runner: runner, desktop_jobs: Keyword.get(options, :desktop_jobs), heavy_steps: Keyword.get(options, :heavy_steps)]
   end
 
   # Every run answers `runtime_add` (`SymphonyElixir.Runner.Runtimes`), `services` and

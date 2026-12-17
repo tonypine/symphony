@@ -58,6 +58,8 @@ defmodule SymphonyElixir.TicketEvents.Journal do
     "run.setup_step" => "run",
     "runtime.added" => "run",
     "service.started" => "run",
+    "heavy_step.waiting" => "run",
+    "heavy_step.started" => "run",
     "agent.event" => "run",
     "run.finished" => "run",
     "run.awaiting" => "run",

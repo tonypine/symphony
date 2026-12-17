@@ -153,6 +153,7 @@ defmodule SymphonyElixir.MixProject do
       test_ignore_filters: [
         "test/support/agent_runner_progress_support.exs",
         "test/support/fake_adapter.exs",
+        "test/support/heavy_steps_agent.exs",
         "test/support/png_fixture.exs",
         "test/support/pr_watch_support.exs",
         "test/support/qa_verification_support.exs",

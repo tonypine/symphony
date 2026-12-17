@@ -7,6 +7,8 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/heavy"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
@@ -893,4 +896,16 @@ func shortTempRoot() string {
 		return root
 	}
 	return "/tmp"
+}
+
+func TestTheAgentSocketAnswersHeavySteps(t *testing.T) {
+	f := setup(t)
+	if _, err := f.driver.Create(context.Background(), parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	f.driver.agentServers["formbricks-SY-1"].ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, heavy.Path, strings.NewReader(`{}`)))
+	if recorder.Code != http.StatusBadRequest || f.driver.HeavySteps() == nil {
+		t.Fatalf("answer %d %s", recorder.Code, recorder.Body)
+	}
 }

@@ -18,6 +18,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
+	"github.com/tonypine/symphony/host_agent/internal/heavy"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
@@ -269,8 +270,8 @@ func (d *Driver) adapterFetcher() *registryFetcher {
 }
 
 // desktopHandler is what the desktop socket answers: desktop jobs (/run/desktop), UI sessions
-// (uisession.Path, uisession.EvidencePath, uisession.EndPath), runtime fills (uisession.RuntimePath, runtimes.go) and
-// the holder of a port (PortHolderPath, portholder.go).
+// (uisession.Path, uisession.EvidencePath, uisession.EndPath), runtime fills (uisession.RuntimePath, runtimes.go),
+// the holder of a port (PortHolderPath, portholder.go) and the turns of heavy steps (heavy.Path).
 // The caller holds mu.
 func (d *Driver) desktopHandler(ticket string) http.Handler {
 	sessions := &uisession.Server{
@@ -292,6 +293,7 @@ func (d *Driver) desktopHandler(ticket string) http.Handler {
 	mux.Handle(uisession.EndPath, sessions)
 	mux.Handle(uisession.RuntimePath, sessions)
 	mux.HandleFunc(PortHolderPath, d.servePortHolder)
+	mux.Handle(heavy.Path, heavy.Handler(&d.heavySteps, ticket))
 	return mux
 }
 

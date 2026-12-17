@@ -466,6 +466,25 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
     defp box_runs, do: Enum.reject(ran_commands([]), &(elem(&1, 0) =~ "merge-base"))
 
+    test "a heavy step waits for its turn once it is under way, and its time starts with its turn; the others run beside them", ctx do
+      test = self()
+
+      heavy_steps = fn name, run ->
+        send(test, {:heavy_step, name, length(events("step.started"))})
+        Process.sleep(60)
+        run.()
+      end
+
+      context = box_context(ctx, fn _command -> {:ok, {"", 0}} end, %{heavy_steps: heavy_steps})
+      assert run_box(context, "fast_checks") == :passed
+      refute_received {:heavy_step, _name, _started}
+      assert run_box(context, "tests_changed") == :passed
+      assert_received {:heavy_step, "tests", 2}
+
+      assert %{payload: %{step_id: "tests_changed", duration_ms: duration_ms}} = List.last(events("step.completed"))
+      assert duration_ms < 60
+    end
+
     test "the fast format and lint checks pass when every one that applies passes, each run from its entry's directory and changing no file; a slow one waits for the types step", ctx do
       context = box_context(ctx, fn _command -> {:ok, {"", 0}} end)
 

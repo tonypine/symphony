@@ -23,6 +23,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/heavy"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
@@ -1317,5 +1318,31 @@ func TestARunPastTheHostsLimitsIsDeclinedFull(t *testing.T) {
 	fields["vm_limits"] = map[string]any{"places": 3, "tickets": 2, "kept_for_github": 1}
 	if err := runs.Handle(ctx, command(t, fields)); err != nil {
 		t.Fatalf("with the limits the run brings: %v", err)
+	}
+}
+
+// queueingDriver is a driver whose sandboxes' heavy steps wait for their turn (sandbox.HeavySteps).
+type queueingDriver struct {
+	*sandboxes
+	queue heavy.Queue
+}
+
+func (d *queueingDriver) HeavySteps() *heavy.Queue { return &d.queue }
+
+func TestTheHostsLimitsHoldItsHeavySteps(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	queueing := &queueingDriver{sandboxes: driver}
+	runs.Sandboxes = queueing
+	runs.SetLimits(&capacity.Limits{Places: 2, Tickets: 2, HeavySteps: 1})
+	if _, err := queueing.queue.Wait(context.Background(), heavy.Step{Holder: "a"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan error, 1)
+	go func() {
+		_, err := queueing.queue.Wait(context.Background(), heavy.Step{Holder: "b"}, func([]string) { runs.SetLimits(nil) })
+		waited <- err
+	}()
+	if err := <-waited; err != nil {
+		t.Fatal(err)
 	}
 }

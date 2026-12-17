@@ -28,6 +28,8 @@ defmodule SymphonyElixir.McpServer do
   # Linear and GitHub tools, the ticket's ledger and repository and the infrastructure tools. The
   # Conductor's look at the code (`code_search`, `code_read`) is not among them: it reads a scope a
   # coding run's session does not have.
+  # The local tools that load their whole host, and what they are to the runs that wait for them.
+  @heavy_tools %{"run_tests" => "tests", "run_e2e_tests" => "end-to-end tests"}
   @local_tool_names ["run_checks", "run_tests", "list_tests", "manifest_check", "run_e2e_tests"]
   @forwarded_families ~w(linear_ github_ ticket_ infrastructure_)
   # Of those families, the tools that read or write the run's workspace, which Symphony does not
@@ -910,10 +912,12 @@ defmodule SymphonyElixir.McpServer do
   defp notify_tool_call(_context, _event), do: :ok
 
   defp run_tool_task(tool, arguments, context, request_meta, timeout_ms, {socket, buffer}) do
+    serving = self()
+
     task =
       Task.async(fn ->
         try do
-          {:ok, execute_tool(tool, arguments, context)}
+          {:ok, in_its_turn(tool, context, serving, fn -> execute_tool(tool, arguments, context) end)}
         catch
           kind, reason -> {:raised, kind, reason, __STACKTRACE__}
         end
@@ -924,11 +928,26 @@ defmodule SymphonyElixir.McpServer do
       socket: socket,
       request_meta: request_meta,
       timeout_ms: timeout_ms,
-      deadline: tool_deadline(timeout_ms)
+      deadline: if(waits_for_its_turn?(tool, context), do: :infinity, else: tool_deadline(timeout_ms))
     }
 
     await_tool_task(call, buffer)
   end
+
+  # A heavy tool of a run on a host waits for its turn there (`SymphonyElixir.Runner.HeavySteps`), and
+  # its time starts with its turn.
+  defp in_its_turn(tool, context, serving, execute) do
+    if waits_for_its_turn?(tool, context) do
+      context.heavy_steps.(Map.fetch!(@heavy_tools, tool), fn ->
+        send(serving, {:tool_has_its_turn, self()})
+        execute.()
+      end)
+    else
+      execute.()
+    end
+  end
+
+  defp waits_for_its_turn?(tool, context), do: is_map_key(@heavy_tools, tool) and is_function(Map.get(context, :heavy_steps), 2)
 
   # A connection serves one request at a time, so while the tool runs nothing else reads the
   # socket: read it here, so a client that gives up on the call frees the connection at once
@@ -954,7 +973,7 @@ defmodule SymphonyElixir.McpServer do
     end
   end
 
-  defp await_tool_event(%{task: %Task{ref: ref} = task, socket: socket} = call, buffer, {:select_info, _tag, handle} = select_info) do
+  defp await_tool_event(%{task: %Task{ref: ref, pid: pid} = task, socket: socket} = call, buffer, {:select_info, _tag, handle} = select_info) do
     receive do
       {^ref, outcome} ->
         Task.ignore(task)
@@ -963,6 +982,9 @@ defmodule SymphonyElixir.McpServer do
 
       {:"$socket", ^socket, :select, ^handle} ->
         await_tool_task(call, buffer)
+
+      {:tool_has_its_turn, ^pid} ->
+        await_tool_event(%{call | deadline: tool_deadline(call.timeout_ms)}, buffer, select_info)
     after
       remaining_ms(call.deadline) ->
         :socket.cancel(socket, select_info)

@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/heavy"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
@@ -106,6 +107,8 @@ type Driver struct {
 	// memoryKills are each ticket's count when its last runner was started (MemoryKilledAt).
 	memoryKills map[string]int
 
+	heavySteps heavy.Queue
+
 	unclosedOnce sync.Once
 	unclosed     *uisession.Unclosed
 }
@@ -146,7 +149,11 @@ var (
 	_ sandbox.Driver      = (*Driver)(nil)
 	_ sandbox.ImagePruner = (*Driver)(nil)
 	_ sandbox.MemoryKills = (*Driver)(nil)
+	_ sandbox.HeavySteps  = (*Driver)(nil)
 )
+
+// HeavySteps is sandbox.HeavySteps.
+func (d *Driver) HeavySteps() *heavy.Queue { return &d.heavySteps }
 
 func containerName(ticket string) string { return "symphony-sbx-" + ticket }
 func networkName(ticket string) string   { return containerName(ticket) + "-net" }

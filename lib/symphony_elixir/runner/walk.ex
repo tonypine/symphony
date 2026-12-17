@@ -25,6 +25,9 @@ defmodule SymphonyElixir.Runner.Walk do
     * The Conductor's guidance comes down the control socket too (`SymphonyElixir.Runner.Steers`):
       each agent turn's prompt opens with the steers that came since the last one, as a turn on the
       Mac does (`SymphonyElixir.Conductor.Steer.guidance/1`).
+    * A heavy step (a build, the tests, the end-to-end tests), of the walk or a tool of the agent's, waits for its
+      turn on the host (`SymphonyElixir.Runner.HeavySteps`), recorded as `heavy_step.waiting` and
+      `heavy_step.started`; the wait counts against no time limit.
     * Before the `handoff` step the walk waits until Symphony applied every report, the check steps'
       passes at the head among them, then pushes the branch through Symphony's git endpoint: the push
       is proved from those passes (`SymphonyElixir.RemoteRuns.GitEndpoint`). The agent's handoff turn
@@ -60,13 +63,14 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.{AgentProcesses, PathUnlock}
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Conductor.Steer
+  alias SymphonyElixir.Harnesses.EventStream
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.PhaseSteps
   alias SymphonyElixir.PhaseSteps.{FailedCheck, RemoteSink, Transcript}
   alias SymphonyElixir.PromptBuilder
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare}
+  alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, HeavySteps, Mcp, Prepare}
   alias SymphonyElixir.Runner.{KnownFacts, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices, Steers}
   alias SymphonyElixir.Runner.{SecretRedaction, TestCommandWrappers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
@@ -410,6 +414,36 @@ defmodule SymphonyElixir.Runner.Walk do
       spec: spec
     }
     |> Map.merge(FailedCheck.host_context(spec["ci_failure"]))
+    |> then(&Map.put(&1, :heavy_steps, heavy_steps(&1, fn _notice -> :ok end)))
+  end
+
+  # How a heavy step of the run waits for its turn on the host (`HeavySteps`): the wait is told on the ticket, and
+  # `on_wait` hears it too.
+  defp heavy_steps(context, on_wait), do: &HeavySteps.run(&1, heavy_asker(context, on_wait), &2)
+
+  defp heavy_asker(context, on_wait) do
+    %{
+      agent_socket: context.agent_socket,
+      ticket: context.identifier,
+      on_wait: fn notice ->
+        on_wait.(notice)
+        tell_heavy_step(notice, context)
+      end
+    }
+  end
+
+  defp tell_heavy_step({:waiting, name, waiting_for}, context),
+    do: ReportBuffer.append("heavy_step.waiting", %{name: name, waiting_for: waiting_for}, nil, server: context.report_buffer)
+
+  defp tell_heavy_step({:started, name, waited_ms}, context),
+    do: ReportBuffer.append("heavy_step.started", %{name: name, waited_ms: waited_ms}, nil, server: context.report_buffer)
+
+  # A wait inside an agent's turn is not the turn's time: `reader` reads the turn.
+  defp hold_turn_clock(reader, run_id) do
+    fn
+      {:waiting, _name, _waiting_for} -> EventStream.hold_clock(reader, run_id)
+      {:started, _name, _waited_ms} -> EventStream.release_clock(reader, run_id)
+    end
   end
 
   defp prompt(%{"kind" => "qa", "prompt" => prompt}, evidence_folder) when is_binary(prompt), do: QaEvidence.fill_prompt(prompt, evidence_folder)
@@ -420,6 +454,8 @@ defmodule SymphonyElixir.Runner.Walk do
   # told of them, and closes them, every app they started stopped, before the walk reports its end
   # (`close_passes/1`).
   defp start_ui_sessions(%{kind: "qa", services_fault: services_fault, walker: walker} = context) do
+    context = Map.put(context, :heavy_asker, heavy_asker(context, hold_turn_clock(self(), context.run_id)))
+
     {:ok, ui_sessions} =
       UiSessions.start(
         context.ui_sessions_options ++
@@ -434,7 +470,8 @@ defmodule SymphonyElixir.Runner.Walk do
             adapters: List.wrap(context.spec["adapters"]),
             secrets: Mcp.secret_reader(context.spec),
             toolchain: Prepare.toolchain(context.spec["manifest"]),
-            services_fault: services_fault
+            services_fault: services_fault,
+            heavy_asker: context.heavy_asker
           ] ++ pass_end(context)
       )
 
@@ -749,7 +786,8 @@ defmodule SymphonyElixir.Runner.Walk do
           run_services: Keyword.put(context.run_services, :on_asked, context.services_asked),
           on_question: &asked(owner, &1, &2, context.answers),
           path_unlocks: context.path_unlocks,
-          desktop_jobs: Keyword.get(context.e2e_tests_opts, :desktop_jobs)
+          desktop_jobs: Keyword.get(context.e2e_tests_opts, :desktop_jobs),
+          heavy_steps: heavy_steps(context, hold_turn_clock(owner, context.run_id))
         ),
         context.session_options
       )

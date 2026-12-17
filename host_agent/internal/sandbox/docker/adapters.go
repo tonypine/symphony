@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
+	"github.com/tonypine/symphony/host_agent/internal/heavy"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
@@ -395,6 +396,7 @@ func (d *Driver) serveAgentSocket(ticket string, spec sandbox.Spec) error {
 		Launcher: adapterLauncher{root: d.AdapterRoot, container: containerName(ticket), started: func() { d.watchRunner(ticket) }},
 		Services: ticketServices{driver: d, ticket: ticket},
 		Runtimes: runtimeFiller{driver: d, image: image},
+		Heavy:    heavy.Handler(&d.heavySteps, ticket),
 		Log:      d.Log,
 	}
 	if err := server.Listen(filepath.Join(d.ControlRoot, ticket, agentSocket)); err != nil {

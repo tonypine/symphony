@@ -753,6 +753,22 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: {:fields, [:run_id, :service]}
     },
+    # A heavy step of the run (`name`: a build, the tests) waits for its turn on its host, which others
+    # hold (`waiting_for`: "SY-12's build"), then starts (`SymphonyElixir.Runner.HeavySteps`).
+    "heavy_step.waiting" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, name: {:string, 60}, waiting_for: {:string, 500}],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "heavy_step.started" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, name: {:string, 60}, waited_ms: :non_neg_integer],
+      optional: @signal,
+      idempotency: :writer
+    },
     "agent.event" => %{
       writers: [:machine],
       run_kinds: [],

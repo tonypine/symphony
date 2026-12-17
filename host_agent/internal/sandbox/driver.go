@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/heavy"
 )
 
 // Driver makes and drives the sandboxes of one host kind.
@@ -41,6 +42,12 @@ type RunnerEnds interface {
 	// RunnerEnd is how the sandbox's last runner ended, false while it runs, before any was
 	// started, and after an agent's restart (the agent that started it saw it end).
 	RunnerEnd(sandbox Sandbox) (RunnerEnd, bool)
+}
+
+// HeavySteps is a driver whose sandboxes' runners ask for their heavy steps' turns on their agent socket (heavy.Handler).
+type HeavySteps interface {
+	// HeavySteps is the queue they wait in.
+	HeavySteps() *heavy.Queue
 }
 
 // MemoryKills is a driver whose sandboxes are each held to their memory, and who knows when the system killed a process

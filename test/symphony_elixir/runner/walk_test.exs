@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Runner.WalkTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{AgentProcesses, McpServer, PhaseSteps, PromptBuilder, RepoManifest, StepList}
+  alias SymphonyElixir.{AgentProcesses, HeavyStepsAgent, McpServer, PhaseSteps, PromptBuilder, RepoManifest, StepList}
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Harnesses.ToolSession
@@ -701,6 +701,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
     start_supervised!({Bandit, plug: {__MODULE__.FakeDesktop, test}, ip: {:local, Path.join(context.root, "desktop.sock")}, port: 0, startup_log: false})
     mcp_server = :"walk_mcp_#{System.unique_integer([:positive])}"
     start_supervised!({McpServer, name: mcp_server})
+    # Another ticket builds on the host each time a suite of this one is to run.
+    HeavyStepsAgent.start(Path.join(context.root, "agent.sock"), fn _request -> HeavyStepsAgent.turn([["SY-12's build"]]) end)
 
     script = fn
       "code", prompt, session, _turn_options ->
@@ -725,8 +727,17 @@ defmodule SymphonyElixir.Runner.WalkTest do
         record_step(session, "handoff", %{outcome: "passed"})
     end
 
-    task = start_walk(%{context | spec: spec}, script)
+    task = start_walk(Map.put(%{context | spec: spec}, :agent_socket, Path.join(context.root, "agent.sock")), script)
     assert Task.await(task, 30_000) == {:done, :handed_off}
+
+    # The step twice and the tool in between, each waited for its turn and gave it back.
+    for _turn <- 1..3 do
+      assert_receive {:heavy_step, %{"name" => "end-to-end tests", "ticket" => "TP-1"}}
+      assert_receive {:turn_given_back, "end-to-end tests"}
+    end
+
+    waits = for %{"type" => "heavy_step." <> what, "payload" => payload} <- ReportBuffer.journal(context.names.buffer), do: {what, payload["waiting_for"]}
+    assert waits == List.flatten(List.duplicate([{"waiting", "SY-12's build"}, {"started", nil}], 3))
     ticket_cwd = Path.join(context.workspace, "macos")
     assert_received {:code_turn, _first}
     assert_received {:code_turn, second}
@@ -2441,7 +2452,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
       steers: context.names.steers,
       run_services: [home: Path.join(context.root, "home"), set_env: &send(test, {:set_env, &1}), app_services: __MODULE__.FakeAppServices],
       # No host agent serves one here: a desktop end-to-end suite could not run.
-      desktop_socket: Path.join(context.root, "desktop.sock")
+      desktop_socket: Path.join(context.root, "desktop.sock"),
+      agent_socket: context[:agent_socket]
     ]
   end
 
