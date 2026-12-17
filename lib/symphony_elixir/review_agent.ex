@@ -906,7 +906,7 @@ defmodule SymphonyElixir.ReviewAgent do
             "where": "<the repository, host or service it lives in>",
             "exists": "yes" | "partly" | "no",
             "evidence": "<what you read that shows it>",
-            "owner": "<a check's id, `this change`, or `none needed`>",
+            "owner": "<a check's id, `this change`, `none needed`, or null when the change needs it and nothing makes it>",
             "tested_by": "<the test that proves it, or null>"
           }
         ],

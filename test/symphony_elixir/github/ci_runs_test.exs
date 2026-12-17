@@ -126,8 +126,16 @@ defmodule SymphonyElixir.GitHub.CiRunsTest do
     test "names the files past the first twenty" do
       files = for number <- 10..31, do: {"#{number}.log", "x"}
       answers = %{"actions/artifacts/7" => artifact(), "actions/artifacts/7/zip" => {zip(files), 0}}
-      assert {:ok, %{files: shown, omitted_files: ["30.log", "31.log"]}} = read(%{"artifact_id" => 7}, answers)
+      assert {:ok, %{files: shown, omitted_files: [%{name: "30.log", bytes: 1}, %{name: "31.log"}]}} = read(%{"artifact_id" => 7}, answers)
       assert length(shown) == 20
+    end
+
+    test "holds what fits one answer, and the end of a file too long for it" do
+      wide = Enum.map_join(1..200, "\n", fn _line -> String.duplicate("a", 500) end) <> "\nthe end"
+      answers = %{"actions/artifacts/7" => artifact(), "actions/artifacts/7/zip" => {zip([{"a.log", wide}, {"b.log", "b"}]), 0}}
+      assert {:ok, %{files: [%{name: "a.log", truncated: true, text: text}], omitted_files: [%{name: "b.log", bytes: 1}]}} = read(%{"artifact_id" => 7}, answers)
+      assert String.length(text) == 60_000
+      assert String.ends_with?(text, "the end")
     end
 
     test "is refused when it is gone, too large or no zip" do

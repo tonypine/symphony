@@ -48,7 +48,8 @@ defmodule SymphonyElixir.Conductor.Facts do
   vocabulary a plan names, each with what it means; a plan may name none), `conductor` (what earlier
   turns wrote), `earlier_tries` (each Grooming try on the ticket that wrote no plan, oldest first:
   the `try`'s number and the `reason` Symphony gave, such as why it refused the answer; empty on a
-  first try) and `budget`. When the repository has an architecture map (`SymphonyElixir.RepoManifest`),
+  first try) and `budget`, and on a red main's fix ticket `main_runs` (what its workflow did on `main`
+  since it was filed, `SymphonyElixir.MainWorkflows.RunNote`). When the repository has an architecture map (`SymphonyElixir.RepoManifest`),
   `map` holds its parts (each one's id, kind, platforms, paths, what it uses and runs in, and how it
   ships), connections and scenarios, which the plan names its `parts` from; once a draft names them,
   `slice` is the slice of the map they cut (`SymphonyElixir.RepoManifest.Slice`).

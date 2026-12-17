@@ -621,6 +621,14 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert [%{id: kept}] = Questions.open(ticket)
       assert kept == other.id
       {:ok, _settled} = Questions.settle(ticket, other.id, "The test goes on.")
+
+      # The same run delivered once more says nothing new to a question asked since.
+      {:ok, newer} = Questions.ask(ticket, PlanTrace.question(:not_converging, Facts.events("id-TP-1520")), asked_by: %{kind: :run, name: "Conductor", run_id: PlanTrace.asker()})
+      {:ok, issue} = SymphonyElixir.TicketRecord.fetch("TP-1520")
+      assert RunNote.record(issue, run(later), :failed, "again") == :ok
+      assert [%{id: open}] = Questions.open(ticket)
+      assert open == newer.id
+      {:ok, _settled} = Questions.settle(ticket, newer.id, "The test goes on.")
       assert next.() == :draft
 
       capture_log(fn -> assert MainWorkflows.passed(run(Map.put(later, :attempt, 2)), opts) == :green end)

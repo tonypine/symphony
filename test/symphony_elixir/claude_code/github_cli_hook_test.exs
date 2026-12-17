@@ -44,7 +44,17 @@ defmodule SymphonyElixir.ClaudeCode.GitHubCliHookTest do
   end
 
   test "anything else is left to the permission rules", %{root: root, script: script} do
-    for command <- ["grep -rn gh lib", "git log --grep 'x; gh run'", ~s(echo "a | gh b"), "ghost run", "cat <<'EOF' > note\ngh run list\nEOF", "./gh-stub list"],
+    shapes = [
+      "cat <<'END-OF'\ngh run list\nEND-OF",
+      "cat <<\\EOF\ngh run list\nEOF",
+      "grep x f # it's\nrg 'x|y; gh run' lib",
+      "echo it\\'s; grep 'a; gh run' f",
+      "rg foo\\|gh lib",
+      "tools=(gh git)",
+      "true # see (gh docs)"
+    ]
+
+    for command <- shapes ++ ["grep -rn gh lib", "git log --grep 'x; gh run'", ~s(echo "a | gh b"), "ghost run", "cat <<'EOF' > note\ngh run list\nEOF", "./gh-stub list"],
         do: assert({"", 0} = call(script, root, command), command)
 
     for input <- ["", "[]", ~s({"tool_input": {}}), ~s({"tool_input": {"command": ["gh"]}})], do: assert({"", 0} = run(script, root, input))

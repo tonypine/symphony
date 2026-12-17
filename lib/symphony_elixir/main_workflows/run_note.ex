@@ -31,8 +31,8 @@ defmodule SymphonyElixir.MainWorkflows.RunNote do
     key = "#{@key}#{Map.get(run, :run_id) || run.sha}:#{Map.get(run, :attempt) || 1}:#{outcome}"
 
     case TicketEvents.record(repo_key, issue_id, "note", %{text: fit(text)}, idempotency: key) do
-      {:ok, _note} ->
-        settle_gaps_question({:ticket, repo_key, issue_id})
+      {:ok, note} ->
+        settle_gaps_question({:ticket, repo_key, issue_id}, note)
 
       {:error, reason} ->
         Logger.warning("Could not record a run on main on its fix ticket issue_id=#{issue_id} issue_identifier=#{issue.identifier}: #{inspect(reason)}")
@@ -45,8 +45,9 @@ defmodule SymphonyElixir.MainWorkflows.RunNote do
   def note?(%Event{type: "note", idempotency: @key <> _run}), do: true
   def note?(_event), do: false
 
-  defp settle_gaps_question(ticket) do
-    for question <- Questions.open(ticket), PlanTrace.gaps_question?(question), do: Questions.settle(ticket, question.id, @settled)
+  # A redelivery finds the note it already wrote: a question asked since then knew of that run.
+  defp settle_gaps_question(ticket, note) do
+    for question <- Questions.open(ticket), PlanTrace.gaps_question?(question), DateTime.before?(question.asked_at, note.at), do: Questions.settle(ticket, question.id, @settled)
     :ok
   end
 

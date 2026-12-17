@@ -6229,12 +6229,12 @@ Scoped GitHub tool extension contract:
   steps of the job printed more; when they cannot be told apart, the job MUST say so and name the
   steps, and its log MUST be labelled the whole job's. It is a read tool, so every run kind has it, the reviewer
   and QA included; it gives no other `gh` access.
-- `github_ci_runs`, if exposed, MUST read only the session's `origin` repository and MUST change
-  nothing: it lists the workflow runs of any branch (filtered by workflow, `on_branch`, commit and
+- `github_ci_runs`, if exposed, MUST read only the session's `origin` repository, or its ticket's when the
+  session has no checkout (as `github_ci_log` does), and MUST change nothing: it lists the workflow runs of any branch (filtered by workflow, `on_branch`, commit and
   result), each with its earlier attempts, or returns one run's attempts, their jobs and its
   artifacts (`run_id`), or an artifact's text files (`artifact_id`, `file`). It MUST be bounded: at
   most 20 runs, 5 attempts of a run, and an artifact of at most 20 MB that unpacks to at most 50 MB, in
-  memory. It is a read tool, so every run kind has it, the reviewer of a plan's draft included.
+  memory, of which an answer holds at most 60,000 characters and names the files it left out. It is a read tool, so every run kind has it, the reviewer of a plan's draft included.
 - `run_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's). It MUST take
   test files relative to the workspace (a path with `..`, a folder or a path that is not a file is
   refused) and single tests, each a file and a name the service itself lists for it: another name MUST be

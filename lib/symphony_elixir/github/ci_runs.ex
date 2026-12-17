@@ -14,7 +14,8 @@ defmodule SymphonyElixir.GitHub.CiRuns do
 
   Every endpoint is under the repository's own path, so an id of another repository is not found.
   Every read is `GET`, and bounded: at most #{20} runs, the #{5} newest attempts of a run, and
-  artifacts whose zip and unpacked files fit their limits.
+  artifacts whose zip and unpacked files fit their limits, of which one answer holds #{60_000}
+  characters and names the files it left out.
 
   The scoped tool `github_ci_runs` reads it (`SymphonyElixir.AgentTools.GitHub`).
   """
@@ -29,6 +30,8 @@ defmodule SymphonyElixir.GitHub.CiRuns do
   @max_files 20
   @lines_per_file 200
   @lines_of_one_file 1_000
+  # What one answer holds of an artifact, so it fits an agent's context.
+  @max_text_chars 60_000
   @results ~w(success failure cancelled timed_out in_progress queued)
   @list_arguments ~w(workflow on_branch commit result limit)
 
@@ -207,8 +210,8 @@ defmodule SymphonyElixir.GitHub.CiRuns do
          {:ok, files} <- unpack(zip),
          {:ok, files} <- chosen(files, file) do
       lines = if file, do: @lines_of_one_file, else: @lines_per_file
-      shown = files |> Enum.take(@max_files) |> Enum.map(&file_read(&1, lines))
-      {:ok, %{artifact: artifact_fields(artifact), files: shown, omitted_files: for({name, _contents} <- Enum.drop(files, @max_files), do: name)}}
+      {shown, omitted} = files |> Enum.map(&file_read(&1, lines)) |> fitting()
+      {:ok, %{artifact: artifact_fields(artifact), files: shown, omitted_files: for(file <- omitted, do: Map.take(file, [:name, :bytes]))}}
     end
   end
 
@@ -241,11 +244,20 @@ defmodule SymphonyElixir.GitHub.CiRuns do
     end
   end
 
+  # The files an answer has room for, in order, and the ones it leaves out.
+  defp fitting(files) do
+    totals = Enum.scan(files, 0, &(String.length(&1.text || "") + &2))
+    {shown, omitted} = files |> Enum.zip(totals) |> Enum.with_index() |> Enum.split_while(fn {{_file, total}, at} -> at == 0 or (at < @max_files and total <= @max_text_chars) end)
+    {for({{file, _total}, _at} <- shown, do: file), for({{file, _total}, _at} <- omitted, do: file)}
+  end
+
   defp file_read({name, contents}, most) do
     if String.valid?(contents) and not String.contains?(contents, <<0>>) do
       lines = contents |> String.trim_trailing() |> String.split("\n")
       kept = Enum.take(lines, -most)
-      %{name: name, bytes: byte_size(contents), text: Enum.map_join(kept, "\n", &CiLog.clip/1), total_lines: length(lines), truncated: length(lines) > most}
+      text = Enum.map_join(kept, "\n", &CiLog.clip/1)
+      truncated? = length(lines) > most or String.length(text) > @max_text_chars
+      %{name: name, bytes: byte_size(contents), text: String.slice(text, max(String.length(text) - @max_text_chars, 0), @max_text_chars), total_lines: length(lines), truncated: truncated?}
     else
       %{name: name, bytes: byte_size(contents), text: nil, binary: true}
     end

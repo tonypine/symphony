@@ -246,6 +246,7 @@ defmodule SymphonyElixir.Conductor.PlanTraceTest do
       end
 
       assert earlier =~ "names another ticket or an owner to prove it\nleaves the gap `open`"
+      assert earlier =~ "A gap about the pipeline itself is `closed`"
     end
   end
 

@@ -538,7 +538,7 @@ defmodule SymphonyElixir.Codex.DynamicTool do
         "Read the GitHub Actions workflow runs of this run's repository, on any branch, main included. It only reads. " <>
           "With no run_id or artifact_id it lists runs, newest first, each with its result and its earlier attempts; filter them by workflow, on_branch, commit and result. " <>
           "With run_id it returns that run's attempts, the jobs of each (github_ci_log reads a job's log by its job_id) and its artifacts. " <>
-          "With artifact_id it returns the artifact's text files, the last lines of each, or of `file` alone.",
+          "With artifact_id it returns the artifact's text files, the last lines of each, and names the ones left out for size; pass `file` to read one alone.",
       "inputSchema" => %{
         "type" => "object",
         "additionalProperties" => false,
