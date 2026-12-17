@@ -102,6 +102,33 @@ func TestAProjectTakenOverLosesItsContainersAndKeepsItsFiles(t *testing.T) {
 	}
 }
 
+// Symphony's own data project, taken down with its volumes kept and its folder gone, is still Symphony's to remove.
+func TestSymphonysOwnLeftoverVolumesAreRemoved(t *testing.T) {
+	docker := &dockerDouble{fails: map[string]string{}, held: map[string]string{}}
+	a := docker.applier(filepath.Join(t.TempDir(), "projects"))
+	m := manifest.Manifest{Projects: []manifest.Project{{Name: "shop-staging", Files: map[string]string{"compose.yml": "{}"}}}}
+	if err := a.Apply(context.Background(), m, false); err != nil {
+		t.Fatal(err)
+	}
+	docker.volumes = append(docker.volumes, thing{id: "shop-staging_postgres", project: "shop-staging"})
+	// Dropped: down without its volumes, then its folder.
+	if err := a.Apply(context.Background(), manifest.Manifest{}, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(a.Root, "shop-staging")); !os.IsNotExist(err) {
+		t.Fatalf("its folder: %v", err)
+	}
+	if report := a.Remove(context.Background(), removalOf("shop-staging"))[0]; report.State != manifest.RemovalDone {
+		t.Fatalf("report %+v", report)
+	}
+	if len(docker.volumes) != 0 {
+		t.Fatalf("volumes left %v", ids(docker.volumes))
+	}
+	if _, err := os.Stat(a.startedRecord("shop-staging")); !os.IsNotExist(err) {
+		t.Fatalf("the record stays: %v", err)
+	}
+}
+
 // A person's project that has the name of one Symphony would have started is said, and nothing of it goes: not its
 // containers, not its volumes.
 func TestAPersonsProjectOfTheSameNameIsNeverRemoved(t *testing.T) {

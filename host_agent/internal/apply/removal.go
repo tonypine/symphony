@@ -88,6 +88,12 @@ func (a Applier) removeProjects(ctx context.Context, removal manifest.Removal, k
 		each(func(project string) error { return a.removeThings(ctx, project, thing) })
 	}
 	each(func(project string) error { return os.RemoveAll(filepath.Join(a.Root, project)) })
+	each(func(project string) error {
+		if err := os.Remove(a.startedRecord(project)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	})
 	if len(left) > 0 {
 		return errors.New(strings.Join(left, "; "))
 	}
@@ -95,7 +101,7 @@ func (a Applier) removeProjects(ctx context.Context, removal manifest.Removal, k
 }
 
 // startedHere says why the project is not Symphony's to remove: a container of it that a person started, or things of
-// it while no container or folder says Symphony started it. Nothing of it at all is no reason.
+// it while no container, folder or record of the agent says Symphony started it. Nothing of it at all is no reason.
 func (a Applier) startedHere(ctx context.Context, project string, takenOver bool) error {
 	if takenOver {
 		return nil
@@ -119,8 +125,11 @@ func (a Applier) startedHere(ctx context.Context, project string, takenOver bool
 	if own {
 		return nil
 	}
-	if _, err := os.Stat(filepath.Join(a.Root, project)); err == nil {
-		return nil
+	// Its folder, or the record kept once its folder went with its volumes left.
+	for _, mark := range []string{filepath.Join(a.Root, project), a.startedRecord(project)} {
+		if _, err := os.Stat(mark); err == nil {
+			return nil
+		}
 	}
 	for _, thing := range projectThings[1:] {
 		if ids, err := a.thingsOf(ctx, project, thing); err != nil {

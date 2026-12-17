@@ -62,6 +62,16 @@ func (a Applier) Apply(ctx context.Context, m manifest.Manifest, fetchSecrets bo
 	if err := privateDir(a.Root); err != nil {
 		return err
 	}
+	// The projects of an agent from before it kept the record: a folder of its own says it started them.
+	present, err := a.Projects()
+	if err != nil {
+		return err
+	}
+	for _, name := range present {
+		if err := a.recordStarted(name); err != nil {
+			return err
+		}
+	}
 	if err := a.EnsureNetworks(ctx, m.Networks); err != nil {
 		return err
 	}
@@ -94,7 +104,7 @@ func (a Applier) Apply(ctx context.Context, m manifest.Manifest, fetchSecrets bo
 			return fmt.Errorf("%s: %w", project.Name, err)
 		}
 	}
-	present, err := a.Projects()
+	present, err = a.Projects()
 	if err != nil {
 		return err
 	}
@@ -183,6 +193,20 @@ func sameFolder(one, other string) bool {
 	return one != "" && resolved(one) == resolved(other)
 }
 
+// startedRecord is the file that says the agent started the project name: it stays after the project's folder went
+// while Docker still holds its volumes, and goes only with them. It is in the agent's state folder, beside Root, so it
+// outlives a restart and goes with a copy of the machine.
+func (a Applier) startedRecord(name string) string {
+	return filepath.Join(filepath.Dir(a.Root), "started", name)
+}
+
+func (a Applier) recordStarted(name string) error {
+	if err := privateDir(filepath.Dir(a.startedRecord(name))); err != nil {
+		return err
+	}
+	return os.WriteFile(a.startedRecord(name), nil, 0o600)
+}
+
 // Projects are the projects on the machine: a folder each under Root.
 func (a Applier) Projects() ([]string, error) {
 	entries, err := os.ReadDir(a.Root)
@@ -207,6 +231,9 @@ func (a Applier) Projects() ([]string, error) {
 // bind-mounts it as it is, and a service that reads it after dropping root (postgres) must open it.
 func (a Applier) write(ctx context.Context, project manifest.Project, fetchSecrets bool) error {
 	dir := filepath.Join(a.Root, project.Name)
+	if err := a.recordStarted(project.Name); err != nil {
+		return err
+	}
 	if err := privateDir(dir); err != nil {
 		return err
 	}
