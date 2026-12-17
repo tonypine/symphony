@@ -122,6 +122,14 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
     assert %{name: "shop-staging is on pc already", can_save: false} = check!(new(world, %{name: "staging", environment_id: nil}))
     assert %{name: nil} = check!(new(world, %{name: "staging", environment_id: nil, takes_over: true}))
     assert %{name: nil} = check!(new(world, %{name: "qa", environment_id: nil}))
+
+    # A host that can't read what is on it: what it last knew is read, and with nothing known the name is refused.
+    DeployWorld.report!(world.host, %{"contents" => %{"error" => "docker ps failed."}})
+    assert %{name: "shop-staging is on pc already"} = check!(new(world, %{name: "staging", environment_id: nil}))
+    row!(Host, world.host.id, %{last_report: Map.put(DeployWorld.host(world).last_report, "contents", %{"error" => "docker ps failed."})})
+    assert %{name: "What is on pc can't be read: docker ps failed", can_save: false} = check!(new(world, %{name: "qa", environment_id: nil}))
+    row!(Host, world.host.id, %{last_report: Map.delete(DeployWorld.host(world).last_report, "contents")})
+    assert %{name: "pc has not said what is on it yet"} = check!(new(world, %{name: "qa", environment_id: nil}))
   end
 
   test "an address that can't be one, that is used, or whose record someone else made", world do
@@ -176,7 +184,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
     assert {:error, {:cannot_save, ["Choose a host."]}} = EnvironmentDraft.save(new(world, %{host_id: nil}), "tony")
 
     # One that is there already may stay on a host that is full, as long as it takes no more.
-    row!(Host, small.id, %{last_report: %{"ram_gb" => 32}})
+    row!(Host, small.id, %{last_report: %{"ram_gb" => 32, "contents" => %{"projects" => []}}})
     {:ok, %{environment: %{id: id}}} = EnvironmentDraft.save(on_small, "tony")
     row!(Host, small.id, %{last_report: %{"ram_gb" => 2, "vm_platform" => "orbstack"}})
     assert %{fits: true, hosts: hosts} = check!(Map.put(on_small, :environment_id, id))

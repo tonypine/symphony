@@ -264,8 +264,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
       not (name =~ ~r/\A[a-z0-9]+(-[a-z0-9]+)*\z/) or String.length(name) > 40 -> "Lowercase letters, numbers and hyphens, 40 at most"
       used?(project) -> "Already used"
       # One a person started there; a draft that takes it over is about that one.
-      draft[:takes_over] != true and on_host?(host, project) -> "#{project} is on #{host.name} already"
-      true -> nil
+      draft[:takes_over] == true or host == nil -> nil
+      true -> on_host(host, project)
     end
   end
 
@@ -274,8 +274,16 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
   defp used?(project),
     do: Enum.any?(Store.all(Environment), &(Compose.project_name(&1.repository_id, &1.name) == project)) or project in EnvironmentRemoval.taken_over(Store.all(Deploy))
 
-  defp on_host?(nil, _project), do: false
-  defp on_host?(host, project), do: project in for(%{"name" => name} <- get_in(host.last_report || %{}, ["contents", "projects"]) || [], do: name)
+  # One a person started there, by what its host last said lives on it; when that is not known, it is not guessed.
+  defp on_host(host, project) do
+    contents = (host.last_report || %{})["contents"] || %{}
+
+    case {contents["projects"] || get_in(contents, ["last_known", "projects"]), contents["error"]} do
+      {projects, _error} when is_list(projects) -> if Enum.any?(projects, &(&1["name"] == project)), do: "#{project} is on #{host.name} already"
+      {nil, error} when is_binary(error) -> "What is on #{host.name} can't be read: #{String.trim_trailing(error, ".")}"
+      {nil, nil} -> "#{host.name} has not said what is on it yet"
+    end
+  end
 
   # Its addresses
 

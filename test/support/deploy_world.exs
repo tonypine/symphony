@@ -177,7 +177,8 @@ defmodule SymphonyElixir.DeployWorld do
       "agent_arch" => "amd64",
       "carries_deploys" => true,
       "carries_undo" => true,
-      "carries_removals" => true
+      "carries_removals" => true,
+      "contents" => %{"projects" => []}
     }
 
     {:ok, host} = Infrastructure.report_host(host.id, Map.merge(report, attrs))
