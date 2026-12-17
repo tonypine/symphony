@@ -1,5 +1,5 @@
-# The Repos page's Infrastructure QA fixture (SY-9), on the Repos page fixture (SY-4) with web-shop as mayor-profile:
-# mayor-profile has production and staging, docs-site and billing-api have no environment.
+# The Repos page's Infrastructure QA fixture (SY-9), on the Repos page fixture (SY-4) with web-shop as shop:
+# shop has production and preview, docs-site and billing-api have no environment.
 # QA puts this file in place (qa_put_file) and types its path into Settings' config field, so
 # Edit… and Disconnect… read the repos from it, as the app reads symphony.yml.
 issues:
@@ -9,7 +9,7 @@ issues:
   states:
     terminal: [Done]
 repositories:
-  - key: mayor-profile
+  - key: shop
     default: true
     base_branch: main
     workflow: WORKFLOW.md
@@ -19,7 +19,7 @@ repositories:
       projects: [Web Shop]
       labels: [symphony]
     workspace:
-      repo: /Projects/mayor-profile
+      repo: /Projects/shop
   - key: docs-site
     base_branch: main
     workflow: WORKFLOW.md

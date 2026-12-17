@@ -1,0 +1,13 @@
+{
+  "check": {
+    "name": null,
+    "addresses": {
+      "site": null
+    },
+    "service_count": 5,
+    "memory_mb": 2944,
+    "hosts": [],
+    "fits": false,
+    "can_save": false
+  }
+}
