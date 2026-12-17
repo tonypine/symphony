@@ -1541,6 +1541,10 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 			return err
 		}
 	}
+	// Even when its user is gone: a removal cut short leaves the group.
+	if err := d.deleteGroup(ctx, userName(ticket)); err != nil {
+		return err
+	}
 	profiles, _ := filepath.Glob(d.profile(ticket, "@*"))
 	paths := []string{d.home(ticket), d.control(ticket), d.stateDir(ticket), d.temporary(ticket), d.profile(ticket, "")}
 	if d.EvidenceRoot != "" {
@@ -1554,16 +1558,29 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 	return nil
 }
 
-// deleteUser deletes a sandbox's user and its group, and refuses any other.
-func (d *Driver) deleteUser(ctx context.Context, name string) error {
+// checkSandboxName refuses the name of a user or group that is not a sandbox's.
+func checkSandboxName(name string) error {
 	ticket, isSandbox := strings.CutPrefix(name, userPrefix)
 	if !isSandbox || sandbox.CheckName(ticket) != nil {
-		return fmt.Errorf("%q is not a sandbox's user: it is never deleted", name)
+		return fmt.Errorf("%q is not a sandbox's: it is never deleted", name)
 	}
-	if _, err := d.run(ctx, d.Tools.Sysadminctl, "-deleteUser", name); err != nil {
+	return nil
+}
+
+// deleteUser deletes a sandbox's user, and refuses any other.
+func (d *Driver) deleteUser(ctx context.Context, name string) error {
+	if err := checkSandboxName(name); err != nil {
 		return err
 	}
-	// Its group, when it has one.
+	_, err := d.run(ctx, d.Tools.Sysadminctl, "-deleteUser", name)
+	return err
+}
+
+// deleteGroup deletes a sandbox's group, when there is one, and refuses any other.
+func (d *Driver) deleteGroup(ctx context.Context, name string) error {
+	if err := checkSandboxName(name); err != nil {
+		return err
+	}
 	if _, err := d.run(ctx, d.Tools.Dscl, ".", "-read", "/Groups/"+name, "PrimaryGroupID"); err != nil {
 		return nil
 	}

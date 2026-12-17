@@ -116,6 +116,11 @@ control() {
     -H 'content-type: application/json' "$engine/api/v1/control/$path" "$@"
 }
 
+# The agent says it removed the ticket's sandbox, all of it: its user goes in the middle of that.
+sandbox_removed() {
+  sudo grep -q "run\.remove for run .* done in sandbox ${sandbox_user#symphony-run-}\$" /var/log/symphony-agent.log
+}
+
 # Fails naming what is missing, with the ticket, its events and the agent's log.
 fail() {
   log "FAILED: $*"
@@ -125,7 +130,8 @@ fail() {
   # The ticket's cancel ends its run and the agent, still up, removes the sandbox: a failed job
   # leaves the machine as a passing one does.
   control POST cancel -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null 2>&1 || true
-  for _ in $(seq 120); do dscl . -list /Users | grep -q '^symphony-run-' || break; sleep 1; done
+  sandbox_user="${sandbox_user:-$(dscl . -list /Users | grep '^symphony-run-' | head -1)}"
+  if [ -n "$sandbox_user" ]; then for _ in $(seq 120); do sandbox_removed && break; sleep 1; done; fi
   exit 1
 }
 
@@ -493,7 +499,10 @@ BUILD
   # The ticket is cancelled before its push (the walk's later steps are the Linux job's): its run
   # ends and the agent removes the sandbox, which teardown then finds gone.
   control POST cancel -d "{\"issue_identifier\":\"$ticket\"}" >/dev/null
-  stage "the sandbox is removed" "! dscl . -list /Users | grep -q '^symphony-run-'"
+  log "stage: the sandbox is removed"
+  for _ in $(seq "$stage_timeout"); do sandbox_removed && break; sleep 1; done
+  sandbox_removed || fail "the sandbox is removed (not reached in ${stage_timeout}s)"
+  log "stage passed: the sandbox is removed"
 }
 
 [ $# -ge 1 ] || usage

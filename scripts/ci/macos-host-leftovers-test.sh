@@ -15,7 +15,7 @@ setup() {
   export LEFTOVERS_CONTROL_ROOT="$scratch/root/run" LEFTOVERS_STATE_ROOT="$scratch/root/state"
   export LEFTOVERS_EVIDENCE_ROOT="$scratch/root/evidence" LEFTOVERS_AS_ROOT=""
   export LEFTOVERS_TMP_ROOT="$scratch/root/none"
-  export LEFTOVERS_LIST_USERS="printf admin\n" LEFTOVERS_LIST_LISTENERS="true" LEFTOVERS_LIST_AGENTS="true"
+  export LEFTOVERS_LIST_USERS="printf admin\n" LEFTOVERS_LIST_GROUPS="printf staff\n" LEFTOVERS_LIST_LISTENERS="true" LEFTOVERS_LIST_AGENTS="true"
   export LEFTOVERS_REMOVE_PATH="rm -rf" LEFTOVERS_DELETE_USER="echo deleted-user" LEFTOVERS_DELETE_GROUP="true"
   export LEFTOVERS_STOP_AGENTS="true" LEFTOVERS_REMOTE_LOGIN_RECORD="$scratch/root/remote-login"
   export LEFTOVERS_RESTORE_REMOTE_LOGIN="echo restored: Remote Login off"
@@ -41,6 +41,10 @@ expect "a clean machine passes" 0 "nothing of a sandbox is left"
 setup
 export LEFTOVERS_LIST_USERS="printf admin\nsymphony-run-SY-1\n"
 expect "a sandbox user fails" 1 "sandbox user symphony-run-SY-1"
+
+setup
+export LEFTOVERS_LIST_GROUPS="printf staff\nsymphony-run-SY-1\n"
+expect "a sandbox group with no user fails" 1 "sandbox group symphony-run-SY-1"
 
 setup
 mkdir "$scratch/root/Users/symphony-run-SY-1"

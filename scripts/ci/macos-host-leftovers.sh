@@ -1,6 +1,6 @@
 #!/bin/sh
 # Fails, naming each one, when anything of a Mac host sandbox is left on this machine: a sandbox user
-# (symphony-run-*), its home, its private temp folder (/private/tmp/sy/*), its Seatbelt profiles and
+# (symphony-run-*) or its group, its home, its private temp folder (/private/tmp/sy/*), its Seatbelt profiles and
 # control folder (/var/run/symphony), its state folder (/var/db/symphony-agent/sandboxes), its UI
 # sessions' evidence (/var/db/symphony-ui-evidence/<ticket>), a file in
 # /private/tmp of a user that no longer exists (Claude Code's /tmp/claude-<uid> among them), an
@@ -34,6 +34,7 @@ tmp_root="${LEFTOVERS_TMP_ROOT:-/private/tmp}"
 sudoers_root="${LEFTOVERS_SUDOERS_ROOT:-/etc/sudoers.d}"
 sshd_root="${LEFTOVERS_SSHD_ROOT:-/etc/ssh/sshd_config.d}"
 list_users="${LEFTOVERS_LIST_USERS:-dscl . -list /Users}"
+list_groups="${LEFTOVERS_LIST_GROUPS:-dscl . -list /Groups}"
 list_listeners="${LEFTOVERS_LIST_LISTENERS:-lsof -nP -iTCP:47200-47455 -sTCP:LISTEN}"
 list_agents="${LEFTOVERS_LIST_AGENTS:-pgrep -fl /opt/symphony/symphony-agent}"
 
@@ -76,6 +77,11 @@ for user in $($list_users 2>/dev/null | grep '^symphony-run-'); do
     $delete_user "$user" >/dev/null 2>&1
     $delete_group "/Groups/$user" >/dev/null 2>&1
   fi
+done
+# After the users: --remove took each one's group with it.
+for group in $($list_groups 2>/dev/null | grep '^symphony-run-'); do
+  leftover "sandbox group $group"
+  [ "$remove" -eq 1 ] && $delete_group "/Groups/$group" >/dev/null 2>&1
 done
 if $list_users 2>/dev/null | grep -qx 'symphony-operator'; then
   leftover "operator user symphony-operator"
