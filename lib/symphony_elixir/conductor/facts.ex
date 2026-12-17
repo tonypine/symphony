@@ -99,6 +99,7 @@ defmodule SymphonyElixir.Conductor.Facts do
   alias SymphonyElixir.Conductor.{Filing, PlanTrace, Tree}
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.MainWorkflows.RunNote
   alias SymphonyElixir.{Messages, RunStore, SubIssueWait, TicketBrief, TicketChecks, TicketEvents, TicketItems}
   alias SymphonyElixir.{QaPages, RepoManifest}
   alias SymphonyElixir.RepoManifest.Slice
@@ -583,6 +584,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       earlier_tries: earlier_tries(events),
       budget: budget(record, events, opts)
     }
+    |> put_present(:main_runs, main_runs(events))
     |> Map.merge(last_draft(PlanTrace.draft(events), events))
     |> put_map(map(record, opts), PlanTrace.draft(events))
   end
@@ -674,6 +676,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       answers: for(answer <- events |> own_answers() |> answers(), do: Map.take(answer, [:question, :answer])),
       plan: Map.take(draft, [:shape, :layers, :summary, :text, :checks, :sub_tickets, :parts, :limits])
     }
+    |> put_present(:main_runs, main_runs(events))
     |> put_present(:slice, slice)
     |> put_present(:earlier_round, earlier_round(drafted, events, map, slice))
   end
@@ -742,6 +745,14 @@ defmodule SymphonyElixir.Conductor.Facts do
 
   defp loop_questions(events) do
     for %Event{type: "question.asked"} = asked <- events, PlanTrace.loop_question?(asked.payload), do: payload(asked, :question_id)
+  end
+
+  # On a red main's fix ticket, what its workflow did on main since it was filed, oldest first; nil for none.
+  defp main_runs(events) do
+    case Enum.filter(events, &RunNote.note?/1) do
+      [] -> nil
+      notes -> for note <- notes, do: %{at: iso8601(note.at), text: payload(note, :text)}
+    end
   end
 
   defp messages(events) do

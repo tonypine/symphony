@@ -6,6 +6,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config.Schema
+  alias SymphonyElixir.GitHub.CiRuns
   alias SymphonyElixir.PromptSafety
   alias SymphonyElixir.TicketEvents
   alias SymphonyElixir.TicketState
@@ -225,6 +226,7 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     assert "github_list_pr_reviews" in tool_names
     assert "github_get_failed_run_log" in tool_names
     assert "github_ci_log" in tool_names
+    assert "github_ci_runs" in tool_names
     refute "linear_graphql" in tool_names
     refute "linear_set_assignee" in tool_names
     refute "linear.get_current_issue" in tool_names
@@ -775,10 +777,18 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     end
 
     # The ticket's record would tell the reviewer of a plan's draft about the rounds before.
-    test "the plan trace scope has no tool of Symphony's" do
-      assert DynamicTool.tool_specs(:plan_trace) == []
+    test "the plan trace scope reads the code, its CI and its services, never the ticket's record or a pull request, and writes nothing" do
+      names = Enum.map(DynamicTool.tool_specs(:plan_trace), & &1["name"])
+      assert Enum.sort(names) == ~w(code_read code_search github_ci_log github_ci_runs linear_get_document manifest_check services)
 
-      for tool <- Enum.map(DynamicTool.tool_specs(:conductor), & &1["name"]) do
+      for tool <- names do
+        offline = fn _query, _variables, _opts -> {:error, :offline} end
+        opts = [issue: %Issue{id: "issue-current"}, tool_scope: :plan_trace, linear_client: offline]
+        response = DynamicTool.execute(tool, %{}, opts)
+        refute response["output"] =~ "tool_scope_rejected"
+      end
+
+      for tool <- Enum.map(DynamicTool.tool_specs(:conductor) ++ DynamicTool.tool_specs(), & &1["name"]) -- (names ++ names) do
         response = DynamicTool.execute(tool, %{}, issue: %Issue{id: "issue-current"}, tool_scope: :plan_trace)
         assert %{"error" => %{"code" => "tool_scope_rejected"}} = Jason.decode!(response["output"])
       end
@@ -3397,6 +3407,30 @@ defmodule SymphonyElixir.Codex.DynamicToolTest do
     assert %{"code" => "invalid_ci_log_target"} = error.(%{"run_id" => "../1"})
     assert %{"code" => "invalid_failed_only"} = error.(%{"run_id" => 78, "failed_only" => "no"})
     assert %{"code" => "scope_argument_rejected"} = error.(%{"run_id" => 78, "repo" => "someone/else"})
+  end
+
+  test "github_ci_runs lists a workflow's runs on main for every run kind, in the run's repository alone" do
+    gh_runner = fn ["api", "repos/acme/symphony/actions/workflows/ci.yml/runs?branch=main&per_page=2"], _opts ->
+      {Jason.encode!(%{"total_count" => 9, "workflow_runs" => [%{"id" => 78, "name" => "CI", "run_attempt" => 1, "conclusion" => "failure"}]}), 0}
+    end
+
+    opts = github_tool_opts("/tmp", gh_runner: gh_runner)
+    %{"inputSchema" => %{"properties" => properties}} = Enum.find(DynamicTool.tool_specs(), &(&1["name"] == "github_ci_runs"))
+    assert Enum.sort(Map.keys(properties)) == Enum.sort(CiRuns.arguments())
+    assert properties["result"]["enum"] == CiRuns.results()
+    assert properties["limit"]["maximum"] == CiRuns.max_runs()
+
+    for scope <- [nil, :read_only, :qa, :conductor, :plan_trace] do
+      assert "github_ci_runs" in Enum.map(DynamicTool.tool_specs(scope), & &1["name"])
+      response = DynamicTool.execute("github_ci_runs", %{"workflow" => "ci.yml", "on_branch" => "main", "limit" => 2}, Keyword.put(opts, :tool_scope, scope))
+      assert %{"repo" => "acme/symphony", "total" => 9, "runs" => [%{"run_id" => 78, "conclusion" => "failure"}]} = Jason.decode!(response["output"])
+    end
+
+    for {args, code} <- [{%{"repo" => "someone/else"}, "scope_argument_rejected"}, {%{"limit" => 0}, "invalid_limit"}] do
+      response = DynamicTool.execute("github_ci_runs", args, opts)
+      assert response["success"] == false
+      assert %{"error" => %{"code" => ^code}} = Jason.decode!(response["output"])
+    end
   end
 
   test "github.get_failed_run_log surfaces no failed run cleanly" do

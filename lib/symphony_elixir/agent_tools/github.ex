@@ -14,7 +14,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   alias SymphonyElixir.CiPoller
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.Schema
-  alias SymphonyElixir.GitHub.{CiLog, CommentMarker, PullRequest}
+  alias SymphonyElixir.GitHub.{CiLog, CiRuns, CommentMarker, PullRequest}
   alias SymphonyElixir.Handoff
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest
@@ -339,6 +339,15 @@ defmodule SymphonyElixir.AgentTools.GitHub do
          {:ok, failed_only} <- failed_only(Map.get(args, "failed_only", true)) do
       CiLog.read(repo, target, [failed_only: failed_only] ++ Keyword.take(github_opts(context, opts), [:gh_runner, :cwd]))
     end
+  end
+
+  @doc """
+  The workflow runs of the session's `origin` repository, on any branch, or one run's attempts and
+  artifacts, or an artifact's text files (`SymphonyElixir.GitHub.CiRuns`). It only reads.
+  """
+  @spec ci_runs(context(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def ci_runs(context, args, opts) when is_map(args) do
+    with {:ok, repo} <- origin_repo(context), do: CiRuns.read(repo, args, Keyword.take(github_opts(context, opts), [:gh_runner, :cwd]))
   end
 
   defp failed_only(value) when is_boolean(value), do: {:ok, value}

@@ -698,12 +698,16 @@ run that moved the ticket keeps that run from starting;
 at `grooming`, before the first run of a ticket with no plan and no run of its own, the turn runs
 in the ticket's workspace with read-only tools and its answer holds the ticket's plan, which
 Symphony records as a draft (`plan.drafted`) after recording the ask as `ask.recorded`; a draft is
-not a plan, and a loop of steps, one at each dispatch, makes it one: a fresh read-only session with
-none of Symphony's tools traces the newest draft from end to end (`plan.traced`: the segments of its
+not a plan, and a loop of steps, one at each dispatch, makes it one: a fresh read-only session, with
+Symphony's tools that read the code, its CI and its services and none that reads the ticket's record or its pull
+request, traces the newest draft from end to end (`plan.traced`: the segments of its
 path and its gaps, `major` or `minor`, with each major gap of the trace before marked closed, partly
 closed or open), a draft with an open major gap is drafted again, and one with none is written as
 `plan.written`, asking no model (one Symphony refuses by then is a `plan.publish_refused`, which the
-next draft reads). An ask, a message or an answer in a person's own words that comes after the newest
+next draft reads). A segment that is not there is a major gap only when the trace names no owner for it;
+one a limit of the plan covers, or that is the pipeline's own (a run on `main`, a published build), needs
+none. An ask, a message, an answer in a person's own words or, on a red main's fix ticket, another run
+of its workflow on `main` that comes after the newest
 draft's turn began is drafted again before anything is published. When the repository has an
 architecture map, Grooming's facts hold it (`map`) and the draft names the `parts` it touches,
 which Symphony refuses when the map does not hold one, and each new `qa_step` check names the client
@@ -5972,7 +5976,7 @@ Optional client-side tool extension:
   `^[a-zA-Z0-9_-]+$`, such as `linear_update_state`, `linear_add_comment`, and
   `linear_create_subissue`, and scoped GitHub tools such as `github_get_pull_request`,
   `github_fetch_origin`, `github_sync_base`, `github_push_branch`, `github_merge_pull_request`,
-  and `github_ci_log`.
+  `github_ci_log` and `github_ci_runs`.
 - If implemented, supported tools SHOULD be advertised to the agent session during startup using the
   protocol mechanism supported by the configured adapter.
 - Unsupported tool names SHOULD still return a failure result using the targeted protocol and
@@ -6225,6 +6229,12 @@ Scoped GitHub tool extension contract:
   steps of the job printed more; when they cannot be told apart, the job MUST say so and name the
   steps, and its log MUST be labelled the whole job's. It is a read tool, so every run kind has it, the reviewer
   and QA included; it gives no other `gh` access.
+- `github_ci_runs`, if exposed, MUST read only the session's `origin` repository and MUST change
+  nothing: it lists the workflow runs of any branch (filtered by workflow, `on_branch`, commit and
+  result), each with its earlier attempts, or returns one run's attempts, their jobs and its
+  artifacts (`run_id`), or an artifact's text files (`artifact_id`, `file`). It MUST be bounded: at
+  most 20 runs, 5 attempts of a run, and an artifact of at most 20 MB that unpacks to at most 50 MB, in
+  memory. It is a read tool, so every run kind has it, the reviewer of a plan's draft included.
 - `run_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's). It MUST take
   test files relative to the workspace (a path with `..`, a folder or a path that is not a file is
   refused) and single tests, each a file and a name the service itself lists for it: another name MUST be
