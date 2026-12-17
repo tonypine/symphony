@@ -14,9 +14,12 @@ defmodule SymphonyElixir.Infrastructure.DeployRunnerTest do
     stop_supervised!(DeployRunner)
     refute Process.alive?(runner)
 
-    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "started")]})
     start_supervised!({DeployRunner, name: __MODULE__.Runner, interval_ms: 5})
-    eventually(fn -> DeployWorld.deploy(deploy.id).state == "live" end)
+
+    eventually(fn ->
+      DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "started")], "services_age_seconds" => 0})
+      DeployWorld.deploy(deploy.id).state == "live"
+    end)
   end
 
   test "woken, it moves a deploy on; one whose defect raises is said in the log and tried again", world do

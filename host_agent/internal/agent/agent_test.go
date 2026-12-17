@@ -36,10 +36,12 @@ type symphony struct {
 	mu       sync.Mutex
 	enrolled int
 	manifest string
-	reports  []manifest.Report
-	secrets  []string
-	commands string
-	acks     []string
+	// manifestStatus is what the manifest is answered with, 200 when 0.
+	manifestStatus int
+	reports        []manifest.Report
+	secrets        []string
+	commands       string
+	acks           []string
 	// kind is what the agent enrolled as; hostVM is the report's answer for a machine, and
 	// vmEnrolments counts the host VM's enrolments.
 	kind         string
@@ -114,6 +116,9 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/agent/manifest":
+		if s.manifestStatus != 0 {
+			w.WriteHeader(s.manifestStatus)
+		}
 		_, _ = w.Write([]byte(s.manifest))
 	case "/agent/secrets":
 		name := r.URL.Query().Get("name")

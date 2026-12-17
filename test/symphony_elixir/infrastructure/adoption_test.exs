@@ -210,6 +210,8 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert DeployWorld.records(world) == %{@hostname => "tunhand.cfargotunnel.com"}
     {:ok, manifest} = Infrastructure.manifest_for_host(world.host.id)
     assert Map.new(manifest.adopted, &{&1["project"], &1["remove"]}) == %{@app => true, @data => false}
+    # The connector a person made goes only while Symphony's own is healthy.
+    assert Map.new(manifest.adopted, &{&1["project"], &1["connector"]}) == %{@app => Infrastructure.Compose.connector(), @data => nil}
 
     # Once its agent removed the app, it is in no manifest, whatever the host says later.
     DeployWorld.report!(world.host, %{"adopted" => [%{"project" => @app, "state" => "removed"}]})
@@ -469,7 +471,27 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert DeployWorld.records(world) == %{@hostname => "tunhand.cfargotunnel.com"}
     assert %{"hostname" => @hostname, "service" => "http://site:3000"} = Enum.at(DeployWorld.outside(world).ingress[own], 1)
 
+    # One whose way back is refused, then one that goes live: what fails after it goes back to that one's tunnel.
+    stuck = DeployWorld.start!(world)
+    DeployWorld.advance(stuck)
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(stuck, "started")]})
+    DeployWorld.change(world, &%{&1 | down: true})
+    DeployWorld.advance(stuck)
+    DeployWorld.refuse(world, "PATCH", "/zones/z1/dns_records/rec7", 500)
+    assert DeployWorld.advance(stuck, DateTime.add(DateTime.utc_now(), 601)) == :wait
+    DeployWorld.refuse(world, "PATCH", "/zones/z1/dns_records/rec7", nil)
+    DeployWorld.change(world, &%{&1 | down: false})
+
     DeployWorld.finish!(world, DeployWorld.start!(world))
+    assert DeployWorld.records(world) == %{@hostname => own <> ".cfargotunnel.com"}
+
+    DeployWorld.commit!(world.upstream, "Broken")
+    later = DeployWorld.start!(world)
+    DeployWorld.advance(later)
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(later, "started")]})
+    DeployWorld.change(world, &%{&1 | down: true})
+    DeployWorld.advance(later)
+    assert DeployWorld.advance(later, DateTime.add(DateTime.utc_now(), 601)) == :ended
     assert DeployWorld.records(world) == %{@hostname => own <> ".cfargotunnel.com"}
   end
 

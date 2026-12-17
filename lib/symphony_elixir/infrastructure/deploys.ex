@@ -41,6 +41,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   }
 
   alias SymphonyElixir.Infrastructure.Drivers.Cloudflare
+  alias SymphonyElixir.RemoteRuns.Placement
   alias SymphonyElixir.TicketEvents
 
   # How many times in a row the address must answer the new version, and for how long it may not.
@@ -329,7 +330,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     end
   end
 
-  defp resting?(%{retry: %{"at" => at}}, now), do: DateTime.compare(now, elem(DateTime.from_iso8601(at), 1)) == :lt
+  defp resting?(%{retry: %{"at" => at}}, now), do: DateTime.before?(now, time(at))
   defp resting?(_deploy, _now), do: false
 
   defp stage("tunnel", %{deploy: %{plan: %{"address" => nil}}} = at), do: to_host(at, [], %{})
@@ -360,11 +361,11 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     end
   end
 
-  defp stage("address", %{deploy: %{address: %{"switched" => true}} = deploy, host: host, now: now} = at) do
+  defp stage("address", %{deploy: %{address: %{"switched" => true}} = deploy, now: now} = at) do
     address = deploy.address
     answers = address["answers"]
 
-    case answered(address["hostname"], deploy, host) do
+    case answered(address["hostname"], at) do
       :ok when answers + 1 >= @answers ->
         live(at, %{steps: finish("address", "done", deploy.steps, now)})
 
@@ -378,23 +379,22 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   end
 
   # What the address is now is kept before it is changed, so that a failure can put it back whenever it comes.
-  defp stage("address", %{deploy: %{address: address} = deploy, host: host} = at) do
-    cond do
-      connector(host) != "healthy" -> unconnected(at, seconds_since(deploy.stage_at, at.now))
-      is_map_key(address, "before") -> switch(at)
-      true -> look(at)
+  defp stage("address", %{deploy: %{address: address} = deploy} = at) do
+    case connector(at) do
+      {:error, cause} -> unconnected(at, cause, seconds_since(deploy.stage_at, at.now))
+      :ok when is_map_key(address, "before") -> switch(at)
+      :ok -> look(at)
     end
   end
 
   # Nothing is switched to a tunnel nobody is at the other end of. What was looked at may be switched already: by the
   # deploy it was taken over from, or by a switch Symphony's restart cut short.
-  defp unconnected(%{deploy: deploy, host: host, now: now} = at, seconds) when seconds > @address_seconds do
-    cause = "The connector on #{host.name} has no connection to Cloudflare, so #{deploy.address["hostname"]} was not switched to the new version."
-    changes = undone_next(deploy, cause, now)
+  defp unconnected(%{deploy: deploy, now: now} = at, cause, seconds) when seconds > @address_seconds do
+    changes = undone_next(deploy, "#{deploy.address["hostname"]} was not switched to the new version: #{cause}.", now)
     failed(at, if(is_map_key(deploy.address, "before"), do: changes, else: Map.delete(changes, :stage)))
   end
 
-  defp unconnected(_at, _seconds), do: :wait
+  defp unconnected(_at, _cause, _seconds), do: :wait
 
   defp look(%{deploy: %{address: address} = deploy, environment: environment, host: host} = at) do
     with {:ok, input} <- access(address),
@@ -422,6 +422,8 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
          {:ok, record} <- Cloudflare.claim_cname(input, zone_id, hostname, target, comment) do
       address = Map.merge(address, %{"switched" => true, "answers" => 0, "record_id" => record.id})
       _moved = move(at, %{stage_at: DateTime.to_iso8601(now), address: address})
+      # The connector counts by what the host reads of it from now on.
+      :ok = tell(host.id)
       :wait
     else
       refused -> failed(at, undone_next(deploy, sentence(refused), now))
@@ -467,8 +469,11 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     Enum.any?(same_address(deploy), &(later?(&1, deploy) and (&1.state == "live" or (&1.state == "running" and is_map_key(&1.address, "before")))))
   end
 
-  # The earlier deploy that failed and has not put the address back: what it found is what there was.
-  defp not_back(deploy), do: Enum.find(same_address(deploy), &(undo?(&1) and later?(deploy, &1) and is_map_key(&1.address, "before")))
+  # The earlier deploy that failed and has not put the address back: what it found is what there was, unless a later
+  # one has the address by now.
+  defp not_back(deploy) do
+    Enum.find(same_address(deploy), &(undo?(&1) and not taken?(&1) and later?(deploy, &1) and is_map_key(&1.address, "before")))
+  end
 
   defp same_address(%{address: %{"hostname" => hostname}}), do: Store.read(fn -> Enum.filter(Store.all(Deploy), &(&1.address["hostname"] == hostname)) end)
   defp later?(one, other), do: {one.created_at, one.id} > {other.created_at, other.id}
@@ -562,20 +567,30 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
   # Asked as anyone would: over public DNS, through Cloudflare. The marker is the tunnel's own answer, so the
   # health after it is the new version's. The connector that carried them must be Symphony's own: a person's, of
   # a site taken over, answers too, and goes once the deploy is live.
-  defp answered(hostname, deploy, host) do
-    with {:connector, "healthy"} <- {:connector, connector(host)},
+  defp answered(hostname, %{deploy: deploy} = at) do
+    with :ok <- connector(at),
          {:ok, 204} <- Reachability.status(hostname, marker_path(deploy.id)),
          {:ok, status} when status in 200..299 <- Reachability.status(hostname, deploy.plan["public"]["health_path"]) do
       :ok
     else
-      {:connector, _state} -> {:error, "the connector on #{host.name} has no connection to Cloudflare"}
       {:ok, status} -> {:error, "it answered #{status}"}
       {:error, <<first::binary-size(1), rest::binary>>} -> {:error, String.downcase(first) <> rest}
     end
   end
 
-  # How Symphony's own connector on the host is, as the host last said it: healthy once it is connected to Cloudflare.
-  defp connector(host), do: get_in(host.last_report, ["services", Compose.connector()])
+  # Whether Symphony's own connector on the host is connected to Cloudflare, by what the host read of it since the
+  # deploy came to the address, or switched it: what was read before says nothing of now, nor does a silent host.
+  defp connector(%{deploy: deploy, host: host, now: now}) do
+    report = host.last_report || %{}
+    read_at = report["services_read_at"]
+
+    cond do
+      seconds_since(host.last_reported_at, now) > Placement.silent_after_seconds() -> {:error, "#{host.name} does not answer"}
+      read_at == nil or DateTime.before?(time(read_at), time(deploy.stage_at)) -> {:error, "#{host.name} has not said how its connector to Cloudflare is"}
+      report["services"][Compose.connector()] != "healthy" -> {:error, "the connector on #{host.name} has no connection to Cloudflare"}
+      true -> :ok
+    end
+  end
 
   # The address
 
@@ -688,9 +703,11 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     end)
   end
 
-  defp seconds_since(at, now) do
+  defp seconds_since(at, now), do: max(DateTime.diff(now, time(at)), 0)
+
+  defp time(at) do
     {:ok, at, _offset} = DateTime.from_iso8601(at)
-    max(DateTime.diff(now, at), 0)
+    at
   end
 
   @doc """

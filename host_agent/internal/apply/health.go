@@ -20,6 +20,13 @@ const (
 	Missing   = "missing"
 )
 
+// state is how the service at is now, named as Health names it.
+func (a Applier) state(ctx context.Context, at string) (string, error) {
+	project, service, _ := strings.Cut(at, "/")
+	states, err := a.Health(ctx, map[string][]string{project: {service}})
+	return states[at], err
+}
+
 // Health is each service's state, keyed "project/service": every service the manifest names, so a
 // service with no container is reported missing.
 func (a Applier) Health(ctx context.Context, projects map[string][]string) (map[string]string, error) {

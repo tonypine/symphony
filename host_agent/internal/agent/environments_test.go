@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -28,6 +30,8 @@ type siteHost struct {
 	joinFails bool
 	// sick is a project one of whose services is unhealthy, so that Compose refuses to bring up what needs it.
 	sick string
+	// unread is a project whose containers docker does not list.
+	unread string
 }
 
 func (h *siteHost) run(_ context.Context, _ string, args ...string) ([]byte, error) {
@@ -36,6 +40,9 @@ func (h *siteHost) run(_ context.Context, _ string, args ...string) ([]byte, err
 	command := strings.Join(args, " ")
 	if strings.HasPrefix(command, "network connect") && h.joinFails {
 		return []byte("no such network"), errors.New("exit status 1")
+	}
+	if h.unread != "" && strings.HasPrefix(command, "compose -p "+h.unread+" ") && strings.Contains(command, " ps ") {
+		return []byte("Cannot connect to the Docker daemon"), errors.New("exit status 1")
 	}
 	if h.sick != "" && strings.HasPrefix(command, "compose -p "+h.sick+" ") {
 		if strings.Contains(command, " ps ") {
@@ -52,7 +59,7 @@ func (h *siteHost) run(_ context.Context, _ string, args ...string) ([]byte, err
 		return []byte(fmt.Sprintf(`{"Id":"c1","Name":"/data-db-1","State":{"Status":"running"},"Config":{"Image":"postgres:17-alpine","Labels":{"com.docker.compose.service":"db"}},"Mounts":[{"Type":"bind","Source":%q,"Destination":"/run/secrets/password"}]}`, h.secret)), nil
 	case strings.Contains(command, " ps "):
 		return []byte(`{"Service":"web","State":"running","Health":"healthy"}`), nil
-	case strings.HasPrefix(command, "compose"), strings.HasPrefix(command, "network create"), strings.HasPrefix(command, "network connect"):
+	case strings.HasPrefix(command, "compose"), strings.HasPrefix(command, "network create"), strings.HasPrefix(command, "network connect"), strings.HasPrefix(command, "stop "), strings.HasPrefix(command, "rm "):
 		h.changes = append(h.changes, command)
 	}
 	return nil, nil
@@ -141,6 +148,17 @@ func TestAManifestThatSaysNothingOfDeploysTakesNoneDown(t *testing.T) {
 	if err := a.spares(context.Background()); err != nil {
 		t.Fatalf("an update for a manifest it can't read: %v", err)
 	}
+	// One that did not come says nothing of which Symphony it is.
+	for _, answer := range []struct {
+		status int
+		body   string
+	}{{http.StatusServiceUnavailable, "starting"}, {http.StatusOK, "<html>starting</html>"}, {http.StatusOK, ""}} {
+		fake.manifestStatus, fake.manifest = answer.status, answer.body
+		if err := a.handleHostCommand(context.Background(), served); !declined(err) || !strings.Contains(err.Error(), "could not be read") {
+			t.Fatalf("an update while the manifest answers %d %q: %v", answer.status, answer.body, err)
+		}
+	}
+	fake.manifestStatus = 0
 
 	host.changes = nil
 	fake.manifest = `{"id":"hmf_4","projects":[],"deploys":[]}`
@@ -175,10 +193,45 @@ func TestALiveVersionThatCanNotBeBroughtUpHidesNothingElse(t *testing.T) {
 	if begun := fake.reports[len(fake.reports)-2]; begun.Status != manifest.StatusApplying || !reflect.DeepEqual(begun.Services, want) {
 		t.Fatalf("begun %+v", begun)
 	}
+	// Each says when that was read: one that repeats it, how long ago.
+	if begun, last := fake.reports[len(fake.reports)-2], fake.reports[len(fake.reports)-1]; *begun.ServicesAgeMS > 5000 || *last.ServicesAgeMS > 5000 {
+		t.Fatalf("ages %d, %d", *begun.ServicesAgeMS, *last.ServicesAgeMS)
+	}
+	a.heartbeat.last.ServicesReadAt = time.Now().Add(-90 * time.Second)
 	a.heartbeat.applying = "hmf_2"
 	a.Heartbeat(context.Background(), time.Now().Add(time.Hour))
 	if beat := fake.reports[len(fake.reports)-1]; beat.Status != manifest.StatusApplying || !reflect.DeepEqual(beat.Services, want) {
 		t.Fatalf("beat %+v", beat)
+	} else if age := *beat.ServicesAgeMS; age < 90_000 || age > 95_000 {
+		t.Fatalf("read %d ms ago", age)
+	}
+}
+
+// The app a person made may hold the connector the site is reached through: it goes only while Symphony's own is
+// connected, by a reading made then.
+func TestAHandMadeAppStaysWhileSymphonysConnectorIsNotHealthy(t *testing.T) {
+	fake := &symphony{manifest: strings.Replace(siteManifest, `"services":["db"],"joins":[{"service":"db","network":"symphony_edge"}]`, `"services":["db"],"joins":[],"remove":true,"connector":"symphony_edge/web"`, 1)}
+	a, host := siteAgent(t, fake)
+	went := func() bool {
+		return slices.ContainsFunc(host.changes, func(change string) bool {
+			return strings.HasPrefix(change, "stop ") || strings.HasPrefix(change, "rm ")
+		})
+	}
+	host.sick = "symphony_edge"
+	a.Pass(context.Background())
+	last := fake.reports[len(fake.reports)-1]
+	if went() || last.Adopted[0].State != manifest.AdoptedFailed || last.Adopted[0].Error != "it stays until Symphony's own connector to Cloudflare is healthy, which is unhealthy" {
+		t.Fatalf("%+v\n%s", last.Adopted, strings.Join(host.changes, "\n"))
+	}
+	host.sick, host.unread = "", "symphony_edge"
+	a.Pass(context.Background())
+	if last := fake.reports[len(fake.reports)-1]; went() || !strings.Contains(last.Adopted[0].Error, "could not be read: ") || !strings.Contains(last.Adopted[0].Error, "Cannot connect to the Docker daemon") {
+		t.Fatalf("%+v\n%s", last.Adopted, strings.Join(host.changes, "\n"))
+	}
+	host.unread = ""
+	a.Pass(context.Background())
+	if last := fake.reports[len(fake.reports)-1]; !went() || last.Adopted[0].State != manifest.AdoptedRemoved {
+		t.Fatalf("%+v\n%s", last.Adopted, strings.Join(host.changes, "\n"))
 	}
 }
 

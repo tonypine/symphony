@@ -79,21 +79,28 @@ func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool)
 	return errors.Join(err, a.deployer.Converge(ctx, m.Deploys, changed, err))
 }
 
-// spares is why an update is declined, nil when it may come. It is declined only by a manifest that was read and
-// says nothing of deploys: an agent that can't read its manifest may need the update for it.
-// A Symphony from before deploys serves an agent from
+// spares is why an update is declined, nil when it may come. A host with projects takes it once its manifest
+// says it knows deploys, or has a shape this agent can't read, which is a newer Symphony's. One that did not come,
+// as while Symphony starts, may be anyone's: Symphony sends the update again. A Symphony from before deploys serves an agent from
 // before them too, which takes down every project its manifest does not name, a live site and its connector first.
 func (a *Agent) spares(ctx context.Context) error {
 	if a.EnvironmentsOff {
 		return nil
 	}
+	present, err := a.applier.Projects()
+	if err != nil || len(present) == 0 {
+		return err
+	}
 	m, err := a.client.Manifest(ctx)
-	if err != nil || m.Deploys != nil {
+	var shape *json.UnmarshalTypeError
+	if errors.As(err, &shape) {
 		return nil
 	}
-	present, err := a.applier.Projects()
 	if err != nil {
-		return err
+		return fmt.Errorf("whether this Symphony knows deploys could not be read: %w", err)
+	}
+	if m.Deploys != nil {
+		return nil
 	}
 	for _, project := range m.Projects {
 		present = slices.DeleteFunc(present, func(name string) bool { return name == project.Name })

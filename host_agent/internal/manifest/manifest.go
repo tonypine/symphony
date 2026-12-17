@@ -40,13 +40,16 @@ type Deploy struct {
 
 // Adopted is a Compose project started by hand from Folder. With Remove its containers and networks go,
 // never its volumes or files; else Services are kept running as they were made, and Joins adds its
-// containers to networks.
+// containers to networks. Connector is Symphony's own connector as a report names its services: the project is
+// removed only while that one is healthy, since the project may hold the connector the site is reached through.
 type Adopted struct {
 	Project  string   `json:"project"`
 	Folder   string   `json:"folder"`
 	Services []string `json:"services"`
 	Joins    []Join   `json:"joins"`
 	Remove   bool     `json:"remove"`
+
+	Connector string `json:"connector,omitempty"`
 }
 
 // Join is a service's container put on a network, reached there by Alias.
@@ -181,9 +184,13 @@ type Report struct {
 	Status         string            `json:"status"`
 	HostManifestID string            `json:"host_manifest_id,omitempty"`
 	Services       map[string]string `json:"services"`
-	Machine        Machine           `json:"machine"`
-	Capacity       *Capacity         `json:"capacity,omitempty"`
-	AgentVersion   string            `json:"agent_version"`
+	// ServicesAgeMS is how many milliseconds before the report the services were read, nil when they were
+	// not. ServicesReadAt is that time, by the agent's own clock.
+	ServicesAgeMS  *int      `json:"services_age_ms,omitempty"`
+	ServicesReadAt time.Time `json:"-"`
+	Machine        Machine   `json:"machine"`
+	Capacity       *Capacity `json:"capacity,omitempty"`
+	AgentVersion   string    `json:"agent_version"`
 	// AgentDigest is the SHA-256 (lowercase hex) of the agent's own program, and AgentArch the
 	// architecture it was built for, as Symphony serves the agent's binary (amd64, arm64,
 	// windows-amd64, darwin-arm64): Symphony sends agent.update when the digest is not its build's.

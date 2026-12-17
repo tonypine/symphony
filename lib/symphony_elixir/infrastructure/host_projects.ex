@@ -37,7 +37,7 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
     data = for deploy <- newest(up), project = deploy.plan["data_project"], do: project
     edge = if tunnel(host), do: [Entity.data(Compose.edge(tunnel_secret(host.id)))], else: []
     projects = Enum.sort_by(data ++ edge ++ Enum.map(legacy, &elem(&1, 0)), & &1["name"])
-    adopted = adopted(deploys)
+    adopted = adopted(deploys, edge != [])
     apps = for deploy <- up, do: deploy.plan["app"]["project"]
 
     %{
@@ -94,7 +94,8 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
         do: {Entity.data(project), revision.id}
   end
 
-  defp adopted(deploys) do
+  # The app holds the connector a person made: it goes only while Symphony's own is healthy.
+  defp adopted(deploys, connector?) do
     data =
       for environment <- Environment |> Store.all(),
           %{} = data <- [Map.get(environment, :adopted_data)],
@@ -102,6 +103,8 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
           do: Map.merge(data, %{"joins" => [], "remove" => false})
 
     apps = for %{kind: "adopted", plan: %{"adopted" => app}, state: state} when state in ["live", "replaced"] <- deploys, do: Map.put(app, "remove", state == "replaced")
+
+    apps = if connector?, do: Enum.map(apps, &if(&1["remove"], do: Map.put(&1, "connector", Compose.connector()), else: &1)), else: apps
 
     Enum.sort_by(data ++ apps, & &1["project"])
   end

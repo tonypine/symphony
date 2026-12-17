@@ -1809,6 +1809,7 @@ defmodule SymphonyElixir.Infrastructure do
        %{
          status: status,
          services: Map.new(services, fn {name, state} -> {to_string(name), state} end),
+         services_read_at: services_read_at(attr(report, :services_age_seconds), now),
          machine: machine_figures(machine),
          capacity: capacity(attr(report, :capacity)),
          host_manifest_id: text_or_nil(attr(report, :host_manifest_id)),
@@ -1833,6 +1834,10 @@ defmodule SymphonyElixir.Infrastructure do
     end
   end
 
+  # By Symphony's clock: a report says how long before it they were read.
+  defp services_read_at(age, now) when is_integer(age) and age >= 0, do: now |> DateTime.add(-age) |> DateTime.to_iso8601()
+  defp services_read_at(_not_read, _now), do: nil
+
   defp true_or_nil(true), do: true
   defp true_or_nil(_other), do: nil
 
@@ -1849,6 +1854,7 @@ defmodule SymphonyElixir.Infrastructure do
           report.machine
           |> Map.put("services", report.services)
           |> Map.put("status", report.status)
+          |> put_present("services_read_at", report.services_read_at)
           |> put_capacity(report.capacity)
           |> put_present("host_vm", report.host_vm)
           |> put_present("operator_access", OperatorSession.accept_report(host, report.operator_access, report.agent_started_at))

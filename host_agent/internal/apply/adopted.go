@@ -165,6 +165,15 @@ func (a Applier) remove(ctx context.Context, project manifest.Adopted) error {
 	if err != nil {
 		return err
 	}
+	if len(containers) > 0 && project.Connector != "" {
+		state, err := a.state(ctx, project.Connector)
+		if err != nil {
+			return fmt.Errorf("it stays, since Symphony's own connector to Cloudflare could not be read: %w", err)
+		}
+		if state != Healthy {
+			return fmt.Errorf("it stays until Symphony's own connector to Cloudflare is healthy, which is %s", state)
+		}
+	}
 	var ids []string
 	for _, container := range containers {
 		ids = append(ids, container.id)

@@ -319,13 +319,14 @@ func (a *Agent) Pass(ctx context.Context) {
 	}
 	changed := m.ID != a.lastManifest
 	if changed {
-		a.report(ctx, manifest.Report{Status: manifest.StatusApplying, HostManifestID: m.ID, Services: a.lastServices()})
+		a.report(ctx, a.applying(m.ID))
 	}
 	report := manifest.Report{HostManifestID: m.ID}
 	applied := a.apply(ctx, m, changed)
 	if applied == nil {
 		a.lastManifest = m.ID
 	}
+	report.ServicesReadAt = time.Now()
 	services, unread := a.applier.Health(ctx, a.services(m))
 	report.Services = services
 	if err := errors.Join(applied, unread); err != nil {
@@ -336,14 +337,20 @@ func (a *Agent) Pass(ctx context.Context) {
 	a.report(ctx, report)
 }
 
-// lastServices is how the services were when a pass last read them: what is said of them while the next applies.
-func (a *Agent) lastServices() map[string]string {
+// applying reports the manifest being applied, with the services as a pass last read them, and when.
+func (a *Agent) applying(manifestID string) manifest.Report {
 	a.heartbeat.mu.Lock()
 	defer a.heartbeat.mu.Unlock()
-	if a.heartbeat.last.Services == nil {
-		return map[string]string{}
+	return a.heartbeat.applyingReport(manifestID)
+}
+
+// applyingReport is applying's, for a caller that holds the lock.
+func (h *heartbeat) applyingReport(manifestID string) manifest.Report {
+	report := manifest.Report{Status: manifest.StatusApplying, HostManifestID: manifestID, Services: h.last.Services, ServicesReadAt: h.last.ServicesReadAt}
+	if report.Services == nil {
+		report.Services = map[string]string{}
 	}
-	return a.heartbeat.last.Services
+	return report
 }
 
 // apply converges the machine on m, marked applying meanwhile, so the heartbeat says what the
@@ -401,7 +408,7 @@ func (a *Agent) Heartbeat(ctx context.Context, now time.Time) {
 	report := a.heartbeat.last
 	switch {
 	case a.heartbeat.applying != "":
-		report = manifest.Report{Status: manifest.StatusApplying, HostManifestID: a.heartbeat.applying, Services: report.Services}
+		report = a.heartbeat.applyingReport(a.heartbeat.applying)
 	case !a.heartbeat.known:
 		report = manifest.Report{Status: manifest.StatusApplying, Services: map[string]string{}}
 	}
@@ -485,6 +492,10 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		report.Contents = &contents
 	}
 	a.heartbeat.mu.Unlock()
+	if !report.ServicesReadAt.IsZero() {
+		age := int(time.Since(report.ServicesReadAt).Milliseconds()) + 1
+		report.ServicesAgeMS = &age
+	}
 	figures := a.Machine.Read()
 	report.Machine = manifest.Machine(figures)
 	// A host without a sandbox driver takes no run.

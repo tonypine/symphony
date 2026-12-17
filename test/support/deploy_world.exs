@@ -306,12 +306,25 @@ defmodule SymphonyElixir.DeployWorld do
     deploy
   end
 
-  @doc "Moves the deploy on until it waits or ends, at `now`."
+  @doc "Moves the deploy on until it waits or ends, at `now`, an agent at the address step having just read its services again."
   def advance(deploy, now \\ DateTime.utc_now()) do
+    with %{stage: "address", host_id: host_id} <- deploy(deploy.id), do: heard!(host_id, now)
+
     case Deploys.advance(deploy.id, now) do
       :again -> advance(deploy, now)
       moved -> moved
     end
+  end
+
+  defp heard!(host_id, now) do
+    at = DateTime.to_iso8601(now)
+
+    {:ok, _host, []} =
+      Store.write(fn ->
+        host = Store.get(Host, host_id)
+        {:ok, host} = Store.update(Host, host_id, %{last_reported_at: at, last_report: Map.put(host.last_report, "services_read_at", at)}, now)
+        {:ok, host, []}
+      end)
   end
 
   @doc "What the agent says of the deploy: `state`, with its steps done, and `attrs` over that."
