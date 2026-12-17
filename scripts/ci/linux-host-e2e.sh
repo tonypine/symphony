@@ -55,7 +55,9 @@
 #      over and deployed twice without a moment down, a third deploy's failed migration keeps the second,
 #      Symphony restarted as a release with another cloudflared replaces the host's connector, a live version
 #      that broke is replaced by the deploy that fixes it, and the site comes back from a restart of Docker;
-#   8. teardown: no sandbox container, network, volume or network monitor (`ip monitor`) left; after
+#   8. the move of that site to a second host with its data (scripts/ci/host-e2e/move.sh): no moment down, every row the
+#      old database took is in the new one, and the old copy goes only on a person's yes;
+#   9. teardown: no sandbox container, network, volume or network monitor (`ip monitor`) left; after
 #      the restart in 6 only the new Symphony's monitor runs.
 #
 # Environment: E2E_RELEASE (a built release to use), E2E_ENGINE_PORT (the loopback HTTP port,
@@ -70,6 +72,7 @@ repo_key=greet
 owner_repo=e2e/greet
 
 . "$repo/scripts/ci/host-e2e/deploys.sh"
+. "$repo/scripts/ci/host-e2e/move.sh"
 
 usage() {
   echo "usage: scripts/ci/linux-host-e2e.sh [--teardown] <work dir>" >&2
@@ -332,6 +335,7 @@ teardown() {
   fi
   monitors="$(pgrep -a -f 'ip monitor address route' || true)"
   sudo cp /var/log/symphony-agent.log "$work/logs/" 2>/dev/null || true
+  move_teardown
   deploys_teardown
   sudo docker volume rm e2e-by-hand >/dev/null 2>&1 || true
   left="$(sandboxes_left)"
@@ -569,6 +573,7 @@ YAML
 
   switch_address
   deploys
+  move_site
 }
 
 # 6. Symphony's address through Cloudflare, every part of Cloudflare stood in (see the top).
