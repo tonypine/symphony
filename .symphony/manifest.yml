@@ -916,9 +916,16 @@ ci:
   - name: release gate
     trigger: "push: main and v* tags"
     boxes: [types, lint, tests, app, unmapped]
+    workflow: .github/workflows/release-checks.yml
+    job: macos-checks
+    source: ".github/workflows/release-checks.yml macos-checks"
+  - name: "linux runners (${{ matrix.platform }})"
+    trigger: "push: main and v* tags"
+    boxes: [none]
+    parts: [runner]
     workflow: .github/workflows/release.yml
-    job: gate
-    source: ".github/workflows/release.yml gate"
+    job: linux-runners
+    source: ".github/workflows/release.yml linux-runners"
   - name: release
     trigger: "push: main and v* tags"
     boxes: [none]

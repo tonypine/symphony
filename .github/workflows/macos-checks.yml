@@ -18,11 +18,11 @@ name: macos-checks
 #
 # Two workflows call it, and each says which groups of steps run:
 #   macos-ci.yml    on a pull request: the groups whose inputs the pull request changed.
-#   release.yml  on a merge to main, as the release gate: every group, from a clean build, before
-#                anything is published.
+#   release-checks.yml  on a merge to main, as the release gate: every group, from a clean build,
+#                   before anything is published.
 # A group a pull request skips still runs on main, in the gate. A failed gate publishes nothing,
 # and Symphony files a fix ticket for it (lib/symphony_elixir/main_workflows.ex; every job here is
-# `release gate / macos checks (...)` there, which lib/symphony_elixir/release_build.ex reads).
+# `release gate / macos / macos checks (...)` there: lib/symphony_elixir/release_build.ex reads the prefix).
 #
 # A pull request stops each job at its first step that fails (`fail_fast`), so the runner is free
 # for the next job. The gate runs every group whatever fails: its fix ticket names everything broken.
@@ -102,6 +102,14 @@ jobs:
       - name: Test the shared test helpers
         if: ${{ inputs.fail_fast && success() || !inputs.fail_fast && !cancelled() }}
         run: python3 --version && make support-test
+
+      - name: Test the clean-up after the update test
+        if: ${{ inputs.fail_fast && success() || !inputs.fail_fast && !cancelled() }}
+        run: sh scripts/ci/update-test-leftovers-test.sh
+
+      - name: Test the reading of the newest build
+        if: ${{ inputs.fail_fast && success() || !inputs.fail_fast && !cancelled() }}
+        run: sh scripts/release/is-newest-build-test.sh
 
       # What the macOS end-to-end test (macos-e2e.yml) is run with: what decides whether a release
       # needs it, what puts ci-macos back after a killed job, and the model it talks to, on scratch
@@ -318,23 +326,20 @@ jobs:
           SYMPHONY_E2E_WORK_ROOT: ${{ runner.temp }}/symphony-e2e
           SYMPHONY_E2E_UI_TESTS_BUILD: ${{ runner.temp }}/update-ui-tests
         run: |
+          # What a job killed before its own clean-up left, its folder gone with it. Under the lock, so
+          # no other update test is running.
+          sh "$GITHUB_WORKSPACE/scripts/ci/update-test-leftovers.sh" --all
           pieces="$RUNNER_TEMP/pieces"; rm -rf "$SYMPHONY_E2E_WORK_ROOT"
           export SYMPHONY_E2E_APP_EXECUTABLE="$pieces/SymphonyBar"
           export SYMPHONY_E2E_SYMPHONY_RELEASE_N="$pieces/symphony-90001" SYMPHONY_E2E_SYMPHONY_RELEASE_N1="$pieces/symphony-90002"
           time make -C macos e2e
 
-      # A cancelled run (a newer push, or a newer merge for the gate) kills the test before it takes its
-      # throwaway certificate and keychain back. Taking the desktop lock stops the apps it left.
-      - name: Remove what a cancelled update test left
-        if: ${{ cancelled() && inputs.update }}
-        shell: bash scripts/ci/desktop-lock.sh --wait 2 --limit 1 -- bash {0}
-        timeout-minutes: 4
-        run: |
-          for signing in "$RUNNER_TEMP"/symphony-e2e/*/signing; do
-            [ -f "$signing/cert.pem" ] && sudo -n security remove-trusted-cert -d "$signing/cert.pem"
-            [ -f "$signing/e2e.keychain-db" ] && security delete-keychain "$signing/e2e.keychain-db"
-          done
-          exit 0
+      # A cancelled run (a newer push, or a newer merge for the gate), or the lock's limit, kills the
+      # test before it takes its throwaway certificate and keychain back. Both are this
+      # job's own, so this waits for no lock; the desktop lock's next holder stops the apps the test left.
+      - name: Remove what a killed update test left
+        if: ${{ (failure() || cancelled()) && inputs.update }}
+        run: sh scripts/ci/update-test-leftovers.sh "$RUNNER_TEMP/symphony-e2e"
 
       - name: Upload the update test's folder
         if: ${{ failure() && inputs.update }}

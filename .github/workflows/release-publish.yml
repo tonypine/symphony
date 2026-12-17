@@ -103,7 +103,8 @@ jobs:
         with:
           name: adapter-darwin-arm64
           path: adapter-dist/*-darwin-arm64.tar.gz
-          retention-days: 1
+          # As long as GitHub lets the run be run again: `adapter-images` may be run again alone.
+          retention-days: 30
 
   adapter-images:
     name: adapter images
@@ -391,6 +392,17 @@ jobs:
             --out dist
           cat dist/version.json
 
+      # A build that reached this job after a newer one was published (a tag's release, one run again)
+      # is published and stays behind it. Asked here, where only one run is at a time.
+      - name: Read whether this is the newest build
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_NUMBER: ${{ steps.version.outputs.build }}
+        run: |
+          latest="$(sh scripts/release/is-newest-build.sh "$BUILD_NUMBER")"
+          echo "latest=$latest" | tee -a "$GITHUB_OUTPUT"
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@efb35369e0ad2afab669f228072c1b0d510eae64 # v3.0.3
         with:
@@ -400,7 +412,7 @@ jobs:
           name: Symphony ${{ steps.version.outputs.version }}
           body_path: dist/release_notes.md
           prerelease: false
-          make_latest: true
+          make_latest: ${{ steps.newest.outputs.latest }}
           fail_on_unmatched_files: false
           files: |
             dist/Symphony-${{ steps.version.outputs.version }}.zip

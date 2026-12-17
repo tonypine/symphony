@@ -379,7 +379,7 @@ checks the build at once and reruns it; the question is withdrawn once the build
 GitHub, is published, or a newer merge is the one watched.
 
 A run cancelled while a newer `release` run on `main` exists was replaced, whether or not a job of it
-had started: a newer merge cancels the checks an older run has not done. Symphony never reruns it,
+had started: a newer merge cancels the gate of an older run that has not passed it. Symphony never reruns it,
 never counts it toward the stop line, never asks about it and files no fix ticket for it, and the
 tickets held for it wait for the newer build. Rerunning it would cancel the newer run in turn and could
 publish an older build after a newer one. A run with a job that failed on its own before that is a

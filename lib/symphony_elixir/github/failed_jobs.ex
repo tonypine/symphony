@@ -85,6 +85,17 @@ defmodule SymphonyElixir.GitHub.FailedJobs do
     Enum.reject(failed, fn job -> Enum.any?(failed, &(&1 != job and held_up?(job, &1))) end)
   end
 
+  @doc """
+  The failed jobs of `jobs` that failed on their own: the causes (`causes/1`) that started before any
+  cancelled job completed. One that started after waited for it, as a job that sums up the others
+  does, and failed on the cancellation, not on what it checks.
+  """
+  @spec own_failures([map()]) :: [map()]
+  def own_failures(jobs) when is_list(jobs) do
+    cancelled = Enum.filter(jobs, &(Map.get(&1, :conclusion) == "CANCELLED"))
+    Enum.reject(causes(jobs), fn job -> Enum.any?(cancelled, &held_up?(job, &1)) end)
+  end
+
   # Whether `job` started at or after `other` completed: it waited for it.
   defp held_up?(job, other) do
     with %DateTime{} = started <- time(Map.get(job, :started_at)),

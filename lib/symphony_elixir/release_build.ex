@@ -10,7 +10,7 @@ defmodule SymphonyElixir.ReleaseBuild do
   (`docs/pr-ci-decisions.md`):
 
     * a run GitHub cancelled while a newer `release` run on `main` exists was replaced by that run (a
-      newer merge cancels the checks an older run has not done, `.github/workflows/release.yml`),
+      newer merge cancels the gate of an older run that has not passed it, `.github/workflows/release.yml`),
       whether or not a job had started: it is `:superseded`, never rerun, never asked about, with no
       fix ticket. A run with a job that failed on its own is a failure, whatever came after it;
     * a run GitHub cancelled before any job started (no machine to run it) is rerun by Symphony, at
@@ -74,7 +74,7 @@ defmodule SymphonyElixir.ReleaseBuild do
     UpdateHold
   }
 
-  alias SymphonyElixir.GitHub.{PullRequest, Repo}
+  alias SymphonyElixir.GitHub.{FailedJobs, PullRequest, Repo}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrDecision.Apply
 
@@ -572,17 +572,19 @@ defmodule SymphonyElixir.ReleaseBuild do
   # and summed it up is not the one named (`SymphonyElixir.MainWorkflows.failure/1`).
   defp unsuccessful(record, run) do
     case github(record).attempt_jobs(record.repo, run.id, run.attempt, gh_opts(record)) do
-      {:ok, jobs} -> if cancelled?(jobs, run), do: cancelled(record, run, jobs), else: failed_at(record, run, jobs)
-      {:error, _reason} -> record
+      {:ok, jobs} ->
+        if cancelled?(jobs, run),
+          do: cancelled(record, run, jobs),
+          else: failed_at(record, run, MainWorkflows.failure(jobs))
+
+      {:error, _reason} ->
+        record
     end
   end
 
-  # No job failed on its own: what did not pass was cancelled. A cancelled job's cleanup steps may
-  # fail, so the jobs' conclusions say it, never their steps'.
-  defp cancelled?(jobs, run) do
-    failed? = Enum.any?(jobs, &(&1.conclusion == "FAILURE"))
-    run.conclusion in @starved_conclusions and (starved?(jobs) or not failed?)
-  end
+  # No job failed on its own: what did not pass was cancelled, or failed only because a job it waited
+  # for was. A cancelled job's cleanup steps may fail, so the jobs' conclusions say it, never their steps'.
+  defp cancelled?(jobs, run), do: run.conclusion in @starved_conclusions and (starved?(jobs) or FailedJobs.own_failures(jobs) == [])
 
   defp starved?(jobs), do: not Enum.any?(jobs, &(&1.steps != []))
 
@@ -590,11 +592,13 @@ defmodule SymphonyElixir.ReleaseBuild do
     case superseded?(record, run) do
       true -> %{record | state: :superseded}
       :unknown -> record
-      false -> if starved?(jobs), do: starved(record, run), else: failed_at(record, run, jobs)
+      false -> if starved?(jobs), do: starved(record, run), else: failed_at(record, run, nil)
     end
   end
 
-  defp failed_at(record, run, jobs), do: failed(Map.put(record, :failure, MainWorkflows.failure(jobs)), run)
+  # `failure` is nil for a run that was only cancelled: naming a cancelled job's cleanup step, or the job
+  # that summed up the cancelled ones, would file a fix ticket for a gate nothing failed in.
+  defp failed_at(record, run, failure), do: failed(Map.put(record, :failure, failure), run)
 
   defp starved(record, run) do
     cond do
@@ -605,9 +609,9 @@ defmodule SymphonyElixir.ReleaseBuild do
     end
   end
 
-  # A newer `release` run on `main`: its checks cancel those an older run has not done
-  # (`.github/workflows/release.yml`). That run was replaced, not starved of a machine: rerunning it
-  # would cancel the newer one in turn and could publish an older build after a newer one.
+  # A newer `release` run on `main`: its gate cancels an older run's that has not passed
+  # (`.github/workflows/release.yml`). That run was replaced, not starved of a machine: the
+  # newer one carries its commits, so rerunning it would only test and publish an older build.
   defp superseded?(record, run) do
     case github(record).branch_workflow_run(record.repo, @branch, @workflow, gh_opts(record.opts)) do
       {:ok, %{number: newest}} when is_integer(newest) and is_integer(run.number) ->

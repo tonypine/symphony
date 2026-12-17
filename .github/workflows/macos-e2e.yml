@@ -12,7 +12,7 @@ name: macos-e2e
 # is cancelled once its End-to-end tests step passed.
 #
 # It is an expensive test, so it runs only as a gate of releases and by hand, never on a pull request
-# or a push of its own. release.yml calls it as `release gate / macos e2e`: nothing is published when
+# or a push of its own. release-checks.yml calls it as `release gate / macos e2e`: nothing is published when
 # it fails or is cancelled, and Symphony files the gate's fix ticket
 # (`SymphonyElixir.ReleaseBuild.gate_failure?/1`).
 #
@@ -80,7 +80,8 @@ jobs:
     # by default a job that comes to wait cancels the one already waiting, and a run by hand would
     # cancel a release's. While it waits it holds no runner.
     concurrency:
-      group: macos-e2e
+      # The test's earlier name, so a run of the workflow as it was then and one of this never share the Mac.
+      group: macos-host-e2e
       queue: max
       cancel-in-progress: false
     steps:

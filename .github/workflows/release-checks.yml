@@ -1,0 +1,57 @@
+name: release-checks
+
+# The release gate: what must pass before anything is published. release.yml calls it as its `gate`
+# job, so every job here is named `release gate / …`, which is how
+# lib/symphony_elixir/release_build.ex tells a red gate, which files an Urgent fix ticket
+# (lib/symphony_elixir/main_workflows.ex), from a build that failed.
+#
+# One workflow, so one concurrency group holds all of it: a newer merge cancels the whole gate of the run
+# before it, never a part. A job here that only sums up the others would fail when they are cancelled
+# and read as a red gate: there is none, since `publish` reads the gate's own result.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  # Every Mac check, from a clean build of this commit (macos-checks.yml), in three
+  # jobs that run at once: one on each self-hosted runner and the script tests on Linux. Pull
+  # requests run only the groups their paths feed, so this is where the rest run. The smoke
+  # test builds and files the release the `release` job publishes (docs/releasing.md, The release run).
+  macos-checks:
+    name: macos
+    uses: ./.github/workflows/macos-checks.yml
+    permissions:
+      contents: read
+    with:
+      ref: main
+      clean: true
+      build: true
+      unit: true
+      sandbox: true
+      helpers: true
+      update: true
+      smoke: true
+      installer: true
+      e2e: true
+
+  # The UI adapters' conformance against their fixture apps (ui-adapters-ci.yml): on a push to main,
+  # the adapters fed by what changed since the last published release; on a tag or by hand, all of them.
+  ui-adapters:
+    name: ui adapters
+    uses: ./.github/workflows/ui-adapters-ci.yml
+    permissions:
+      contents: read
+    with:
+      all: ${{ github.event_name != 'push' || startsWith(github.ref, 'refs/tags/') }}
+
+  # The macOS end-to-end test: a real ticket run on a real Mac host. It runs here and by hand only. On a
+  # push to main it is skipped when nothing since the last published release reaches it; on a tag or by
+  # hand it always runs.
+  macos-e2e:
+    name: macos e2e
+    uses: ./.github/workflows/macos-e2e.yml
+    permissions:
+      contents: read

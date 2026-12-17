@@ -55,72 +55,27 @@ permissions:
 
 # Two phases, told apart by job-level concurrency: a group on the whole run could only cancel it at any
 # moment or never.
-#   Checks (gate, ui-adapters, macos-e2e, linux-runners): a newer merge to main cancels those of the
-#     run before it that are not done, so its checks start at once. Each job is in a group of its own
-#     with `cancel-in-progress`; they start with the run, so every unfinished one is cancelled, and
-#     `publish`, which needs them all, is skipped. What the cancelled run would have released is in the
-#     newer one, whose macOS end-to-end test counts from the last published release.
+#   The gate (`gate`): a newer merge to main cancels the gate of the run before it, so its own starts as
+#     soon as the cancelled jobs cleaned up, and `publish`, which needs it, is skipped. What the
+#     cancelled run would have released is in the newer one, which counts what to test from the last
+#     published release. The Linux runners (a minute, on GitHub's hosts) are left to finish.
 #   Publishing (`publish`): everything that pushes or signs. Nothing cancels it: one run publishes at a
-#     time and the others wait in line (`queue: max`), in the order they came, so releases/latest is
-#     the newest.
-# A tag's release and one started by hand have groups of their own for the checks (the run's id), so no
-# merge cancels them and they cancel none.
+#     time and the others wait in line (`queue: max`), in the order they reached it. That is not always
+#     the order of their builds (a tag's release runs every check, a later merge's may skip some), so
+#     a release is made the latest only when no newer build is (release-publish.yml).
+# A merge cancels no tag's release, none started by hand and none run again: each has its own group.
 
 jobs:
-  # The release gate: every Mac check, from a clean build of this commit (macos-checks.yml), in three
-  # jobs that run at once: one on each self-hosted runner and the script tests on Linux. Pull
-  # requests run only the groups their paths feed, so this is where the rest run. Nothing is
-  # published from a commit that fails it: `publish` needs every job of it, so the app stays on its
-  # current version, and Symphony, which reads this run on its `workflow_run` delivery, files an
-  # Urgent fix ticket (lib/symphony_elixir/main_workflows.ex; the jobs' names, `release gate / ...`,
-  # are how lib/symphony_elixir/release_build.ex tells the gate from the build). The gate's smoke test builds and files the release
-  # the `release` job publishes (docs/releasing.md, The release run).
+  # The release gate (release-checks.yml): every Mac check, the UI adapters' conformance and the macOS
+  # end-to-end test. With one failed or cancelled, nothing is published and the app stays on its current
+  # version.
   gate:
     name: release gate
-    uses: ./.github/workflows/macos-checks.yml
+    uses: ./.github/workflows/release-checks.yml
     concurrency:
-      group: release-macos-checks-${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'main' || github.run_id }}
-      cancel-in-progress: true
-    permissions:
-      contents: read
-    with:
-      ref: main
-      clean: true
-      build: true
-      unit: true
-      sandbox: true
-      helpers: true
-      update: true
-      smoke: true
-      installer: true
-      e2e: true
-
-  # The UI adapters' conformance against their fixture apps (ui-adapters-ci.yml): on a push to main,
-  # the adapters the pushed commit's paths feed, as on its pull request; on a tag or by hand, all of
-  # them. `ui-adapters-ci` is a required check and main is strict, so an adapter a commit changes
-  # already passed on that same tree. Part of the release gate: its jobs are named
-  # `release gate / ui adapters / …`, so a red one files the gate's fix ticket
-  # (`SymphonyElixir.ReleaseBuild.gate_failure?/1`) like the Mac checks.
-  ui-adapters:
-    name: release gate / ui adapters
-    uses: ./.github/workflows/ui-adapters-ci.yml
-    concurrency:
-      group: release-ui-adapters-${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'main' || github.run_id }}
-      cancel-in-progress: true
-    permissions:
-      contents: read
-    with:
-      all: ${{ github.event_name != 'push' || startsWith(github.ref, 'refs/tags/') }}
-
-  # The macOS end-to-end test (macos-e2e.yml): a real ticket run on a real Mac host. It runs here and
-  # by hand only. On a push to main it is skipped when nothing since the last published release
-  # reaches it; on a tag or by hand it always runs. Part of the release gate by its name, as the
-  # adapters are, and `publish` needs it.
-  macos-e2e:
-    name: release gate / macos e2e
-    uses: ./.github/workflows/macos-e2e.yml
-    concurrency:
-      group: release-macos-e2e-${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'main' || github.run_id }}
+      # `main` for a merge's first attempt; the run's own for a tag, a run started by hand and a run
+      # run again, which an older run could otherwise use to cancel a newer one.
+      group: release-gate-${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && github.run_attempt == 1 && 'main' || github.run_id }}
       cancel-in-progress: true
     permissions:
       contents: read
@@ -142,9 +97,6 @@ jobs:
           - platform: linux-arm64
             host: ubuntu-24.04-arm
     runs-on: ${{ matrix.host }}
-    concurrency:
-      group: release-linux-runner-${{ matrix.platform }}-${{ github.ref == 'refs/heads/main' && github.event_name == 'push' && 'main' || github.run_id }}
-      cancel-in-progress: true
     permissions:
       contents: read
       packages: read
@@ -183,18 +135,14 @@ jobs:
         with:
           name: runner-${{ matrix.platform }}
           path: runner-dist/*.tar.gz
-          retention-days: 1
+          # As long as GitHub lets the run be run again: `publish` may wait in line, or be run again alone.
+          retention-days: 30
 
-  # Everything that pushes or signs (release-publish.yml), once every check passed. The macOS
-  # end-to-end test must pass or be skipped (the changes reach nothing it covers); with a check failed
-  # or cancelled, nothing is published.
+  # Everything that pushes or signs (release-publish.yml), once the gate passed and the Linux runners are
+  # built.
   publish:
     name: publish
-    needs: [gate, ui-adapters, macos-e2e, linux-runners]
-    if: >-
-      ${{ !cancelled() && needs.gate.result == 'success' && needs.ui-adapters.result == 'success'
-      && (needs.macos-e2e.result == 'success' || needs.macos-e2e.result == 'skipped')
-      && needs.linux-runners.result == 'success' }}
+    needs: [gate, linux-runners]
     uses: ./.github/workflows/release-publish.yml
     concurrency:
       group: release-publish

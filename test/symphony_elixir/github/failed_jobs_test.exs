@@ -41,6 +41,12 @@ defmodule SymphonyElixir.GitHub.FailedJobsTest do
     assert FailedJobs.causes([]) == []
   end
 
+  test "a job that failed because one it waited for was cancelled did not fail on its own" do
+    cancelled = %{job("coverage (2/4)") | conclusion: "CANCELLED"}
+    assert FailedJobs.own_failures([cancelled, job("backend-ci")]) == []
+    assert ["coverage (2/4)"] = Enum.map(FailedJobs.own_failures([job("coverage (2/4)"), job("backend-ci")]), & &1.name)
+  end
+
   test "the failed test of the coverage job's log, with its file and line, assertion, code, totals, links and command" do
     assert %{
              job: "coverage (2/4)",

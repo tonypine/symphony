@@ -136,26 +136,32 @@ repo that doesn't exist.
 
 A merge to `main` starts one `release` run. It has two phases:
 
-1. **Checks**: the gate below and the Linux runners' builds. A newer merge cancels the checks the run
-   before it has not done, and its own start at once. The cancelled run publishes nothing; the newer
-   one carries its commits.
-2. **Publishing** ([`release-publish.yml`](../.github/workflows/release-publish.yml)), once every check
+1. **The gate** ([`release-checks.yml`](../.github/workflows/release-checks.yml)), with the Linux
+   runners' builds beside it. A newer merge cancels the whole gate of the run before it, and its own
+   starts as soon as the cancelled jobs cleaned up. The cancelled run publishes nothing; the newer one
+   carries its commits, and reads what to test from the last published release.
+2. **Publishing** ([`release-publish.yml`](../.github/workflows/release-publish.yml)), once the gate
    passed: everything that pushes or signs (the UI adapters' artifacts, the run image, the app).
-   Nothing cancels it. One run publishes at a time, in order, so `releases/latest` is the newest.
+   Nothing cancels it. One run publishes at a time, in the order they reach it, which is not always the
+   order of their builds. A release is made the latest only when no newer build is
+   ([`is-newest-build.sh`](../scripts/release/is-newest-build.sh)), so `releases/latest` is always the
+   newest build published.
 
-A merge never cancels the release of a `v*` tag or one started by hand. Symphony reads a cancelled run
-as replaced by the newer one: it asks nothing, files no ticket, reruns nothing, and the tickets held for
-it wait for the newer build.
+A merge never cancels the release of a `v*` tag, one started by hand or one run again, and none of them
+cancels a merge's. GitHub runs a release again for 30 days, and the runners' artifacts are kept as long.
+Symphony reads a cancelled run as replaced by the newer one: it asks nothing, files no ticket, reruns
+nothing, and the tickets held for it wait for the newer build.
 
-The gate is the Mac checks with every group on, from a clean build, in three jobs that start together (TP-1591):
+The gate is the Mac checks with every group on, from a clean build, in three jobs that start together
+(TP-1591):
 
-- `release gate / macos checks (app)`, on one self-hosted runner: the script tests that need a Mac,
+- `release gate / macos / macos checks (app)`, on one self-hosted runner: the script tests that need a Mac,
   the app's clean release build, the release smoke test, the app's end-to-end tests, the update test and the install script.
   The smoke test builds the Symphony release for this run's build number from nothing and files it
   in the build store; the update test's two releases compile on top of it in the same job.
-- `release gate / macos checks (tests)`, on the other runner: the Swift tests from a clean debug
+- `release gate / macos / macos checks (tests)`, on the other runner: the Swift tests from a clean debug
   build, the gallery on that build, the agent-sandbox build and the QA driver's tests.
-- `release gate / macos checks (scripts)`, on Linux: the Xcode selection script, the shared test
+- `release gate / macos / macos checks (scripts)`, on Linux: the Xcode selection script, the shared test
   helpers and the macOS end-to-end test's scripts.
 
 Two more parts of the gate start with them: the UI adapters' conformance (`release gate / ui
