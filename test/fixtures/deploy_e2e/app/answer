@@ -1,0 +1,26 @@
+#!/bin/sh
+# One HTTP request on standard input, its answer on standard output.
+read -r _method path _version
+while read -r header; do [ -n "${header%?}" ] || break; done
+
+answer() {
+  printf 'HTTP/1.1 %s\r\nContent-Type: text/plain\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' "$1" "${#2}" "$2"
+}
+
+case "$SERVICE $path" in
+  *" /health") answer "200 OK" "ok" ;;
+  "api "*)
+    if notes="$(psql "$(cat "$DATABASE_URL_FILE")" -Atc "select string_agg(note, ', ' order by id) from notes" 2>&1)"; then
+      answer "200 OK" "api $VERSION: $notes"
+    else
+      answer "500 Internal Server Error" "api $VERSION has no database"
+    fi
+    ;;
+  *)
+    if said="$(wget -q -O - "$API_URL/")"; then
+      answer "200 OK" "site $VERSION, $said"
+    else
+      answer "502 Bad Gateway" "site $VERSION has no api"
+    fi
+    ;;
+esac

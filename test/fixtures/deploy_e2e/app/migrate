@@ -1,0 +1,8 @@
+#!/bin/sh
+# The table, the version's own migration, and a note that it ran.
+set -eu
+echo "migrating to $VERSION"
+psql "$(cat "$DATABASE_URL_FILE")" -v ON_ERROR_STOP=1 --single-transaction \
+  -c "create table if not exists notes (id serial primary key, note text not null)" \
+  -c "$MIGRATION" \
+  -c "insert into notes (note) values ('migrated by $VERSION')"

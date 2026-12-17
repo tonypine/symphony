@@ -15,7 +15,10 @@
 - The edge (HTTPS on `--edge-port`, every address, under `--edge-cert`/`--edge-key`): a request whose Host is a
   name with a CNAME to a live, dialled tunnel and whose path one of that tunnel's ingress rules takes is passed to
   the rule's service, one request per connection (an upgrade stays open); anything else is a 404, as Cloudflare's
-  edge does with `http_status:404`. Each request passed on is logged as `{"edge": host, "path": path}`.
+  edge does with `http_status:404`. Each request passed on is logged as `{"edge": host, "path": path}`. A rule's
+  `http_status` is answered here, and a service named as a container is (`http://site:3000`) is reached through
+  the tunnel's connectors on this machine: containers of test/fixtures/deploy_e2e/connector, each taking the
+  requests sent with the token of its own tunnel, one after the other.
 
 `GET /_stub/state` answers the tunnels, records, whether a connector dialled and how many dials came since the
 last `POST /_stub/reset_dials`; `POST /_stub/hold?name=N` has DNS answer NXDOMAIN for N until
@@ -35,6 +38,7 @@ import re
 import socket
 import ssl
 import struct
+import subprocess
 import sys
 import threading
 import urllib.parse
@@ -48,6 +52,16 @@ from stubs._server import StandIn, StubHandler, serve_cli  # noqa: E402
 ACCOUNT = "a1"
 ZONE_ID = "z1"
 API = "/client/v4"
+CONNECTOR_LABEL = "symphony.e2e.connector"
+CONNECTOR_PORT = 8080
+
+
+def connectors():
+    """The address of every connector container that runs on this machine."""
+    ids = subprocess.run(["docker", "ps", "-q", "--filter", f"label={CONNECTOR_LABEL}"], capture_output=True, text=True).stdout.split()
+    address = "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}"
+    inspected = [subprocess.run(["docker", "inspect", "-f", address, id], capture_output=True, text=True).stdout.split() for id in ids]
+    return [(addresses[0], CONNECTOR_PORT) for addresses in inspected if addresses]
 
 
 class Cloudflare:
@@ -63,6 +77,8 @@ class Cloudflare:
         self.dialled = False
         self.dials = 0
         self.log = None
+        self.connectors = connectors
+        self.passed = 0
 
     def state(self):
         with self.lock:
@@ -93,10 +109,25 @@ class Cloudflare:
             if tunnel_id is None or not self.dialled:
                 return None
             for rule in self.tunnels[tunnel_id].get("ingress", []):
-                if rule.get("hostname") in (None, host) and re.match(rule.get("path") or "", path):
-                    service = rule.get("service", "")
-                    return service if service.startswith("http://") else None
+                if rule.get("hostname") in (None, host) and re.search(rule.get("path") or "", path):
+                    return rule.get("service", "")
         return None
+
+    def token(self, tunnel_id):
+        """What `cloudflared tunnel run` takes as the token of the tunnel."""
+        token = {"a": ACCOUNT, "t": tunnel_id, "s": self.tunnels[tunnel_id]["secret"]}
+        return base64.b64encode(json.dumps(token).encode()).decode()
+
+    def upstreams(self, host, service):
+        """Where to pass a request for `host` to `service`: each address to try, and what to say there first."""
+        target = urllib.parse.urlsplit(service)
+        if target.hostname == "localhost" or re.fullmatch(r"[0-9.]+", target.hostname):
+            return [((target.hostname, target.port or 80), b"")]
+        greeting = f"{self.token(self.live_tunnel(host))} {target.hostname}:{target.port or 80}\n".encode()
+        found = self.connectors()
+        self.passed += 1
+        first = self.passed % len(found) if found else 0
+        return [(address, greeting) for address in found[first:] + found[:first]]
 
 
 def envelope(result, status=200):
@@ -140,8 +171,9 @@ def tunnels(cloudflare, method, rest, query, body):
         case ("GET", []):
             return envelope({"id": rest[0], "status": "healthy" if cloudflare.dialled else "inactive"})
         case ("GET", ["token"]):
-            token = {"a": ACCOUNT, "t": rest[0], "s": tunnel["secret"]}
-            return envelope(base64.b64encode(json.dumps(token).encode()).decode())
+            return envelope(cloudflare.token(rest[0]))
+        case ("GET", ["configurations"]):
+            return envelope({"tunnel_id": rest[0], "config": {"ingress": tunnel["ingress"]}})
         case ("PUT", ["configurations"]):
             tunnel["ingress"] = body.get("config", {}).get("ingress", [])
             return envelope({})
@@ -282,21 +314,48 @@ async def pipe(reader, writer):
         writer.close()
 
 
+async def answer_status(writer, status):
+    writer.write(f"HTTP/1.1 {status} Edge\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
+    await writer.drain()
+    writer.close()
+
+
+async def open_upstream(upstreams, head):
+    """The first of `upstreams` that answers the request `head`: its streams and what it said so far, or None.
+    A connector of another tunnel closes without a word."""
+    for (host, port), greeting in upstreams:
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), 5)
+            writer.write(greeting + head)
+            first = await reader.read(65536)
+        except (OSError, asyncio.TimeoutError):
+            continue
+        if first:
+            return reader, writer, first
+        writer.close()
+    return None
+
+
 async def edge_connection(cloudflare, reader, writer):
     try:
         head = await reader.readuntil(b"\r\n\r\n")
         path, host, head = edge_head(head)
         service = cloudflare.route(host, path)
-        if service is None:
-            writer.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            await writer.drain()
-            writer.close()
-            return
+        if service is None or service.startswith("http_status:"):
+            return await answer_status(writer, service.removeprefix("http_status:") if service else 404)
         if cloudflare.log is not None:
             cloudflare.log.write({"edge": host, "path": path})
-        target = urllib.parse.urlsplit(service)
-        upstream_reader, upstream_writer = await asyncio.open_connection(target.hostname, target.port or 80)
-        upstream_writer.write(head)
+        # A request's body is sent on only once its head was answered, unless it goes straight to a service.
+        upstreams = cloudflare.upstreams(host, service)
+        if upstreams and not upstreams[0][1]:
+            upstream_reader, upstream_writer = await asyncio.open_connection(*upstreams[0][0])
+            upstream_writer.write(head)
+        else:
+            opened = await open_upstream(upstreams, head)
+            if opened is None:
+                return await answer_status(writer, 502)
+            upstream_reader, upstream_writer, first = opened
+            writer.write(first)
         await asyncio.gather(pipe(reader, upstream_writer), pipe(upstream_reader, writer))
     except (ConnectionError, asyncio.IncompleteReadError, asyncio.LimitOverrunError, IndexError, ssl.SSLError):
         writer.close()

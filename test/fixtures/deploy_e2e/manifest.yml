@@ -1,0 +1,13 @@
+version: 7
+status: mapped
+facts_hash: 0123456789abcdef
+parts: []
+toolchain:
+  lint:
+    - { name: none, check: "true", cost: fast, tool: other, source: the end-to-end test }
+deploy:
+  services:
+    site: { image: "127.0.0.1:5001/e2e/shop-site", port: 3000, needs: [api], env: { API_URL: "http://api:3001" } }
+    api: { image: "127.0.0.1:5001/e2e/shop-api", port: 3001, needs: [postgres, redis] }
+  public: site
+  migrate: { service: api, command: [/app/migrate] }

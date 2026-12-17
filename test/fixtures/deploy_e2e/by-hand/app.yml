@@ -1,0 +1,35 @@
+# Its app and the connector of its tunnel, which sends the address to http://site:3000.
+name: shop-by-hand
+services:
+  migrate:
+    image: 127.0.0.1:5001/e2e/shop-api:by-hand
+    command: ["/app/migrate"]
+    restart: "no"
+    healthcheck: { disable: true }
+    environment: { DATABASE_URL_FILE: /run/secrets/database_url }
+    secrets: [database_url]
+    networks: [data]
+  api:
+    image: 127.0.0.1:5001/e2e/shop-api:by-hand
+    restart: unless-stopped
+    environment: { DATABASE_URL_FILE: /run/secrets/database_url }
+    secrets: [database_url]
+    networks: [default, data]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+  site:
+    image: 127.0.0.1:5001/e2e/shop-site:by-hand
+    restart: unless-stopped
+    environment: { API_URL: "http://api:3001" }
+    depends_on: { api: { condition: service_healthy } }
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.1
+    restart: unless-stopped
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment: { TUNNEL_TOKEN_FILE: /run/secrets/tunnel_token }
+    secrets: [tunnel_token]
+networks:
+  default: {}
+  data: { name: shop-production_default, external: true }
+secrets:
+  database_url: { file: ./secrets/database_url }
+  tunnel_token: { file: ./secrets/tunnel_token }

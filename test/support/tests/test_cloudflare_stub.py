@@ -1,6 +1,8 @@
+import asyncio
 import http.server
 import json
 import socket
+import socketserver
 import ssl
 import subprocess
 import sys
@@ -12,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from stubs.cloudflare import CloudflareStub, dns_answer, serve_edge, serve_tunnel_edge  # noqa: E402
+from stubs.cloudflare import CloudflareStub, dns_answer, edge_connection, serve_edge, serve_tunnel_edge  # noqa: E402
 
 
 def free_port(kind=socket.SOCK_STREAM):
@@ -125,6 +127,48 @@ class CloudflareStubTest(unittest.TestCase):
         self.assertEqual(dns_answer(self.cloudflare, query("one.e2e.test"))[3] & 0x0F, 3)
         self.assertEqual(self.call("DELETE", f"/zones/z1/dns_records/{records[0]['id']}")[0], 200)
         self.assertEqual(self.call("GET", f"/zones/z1/dns_records/{records[0]['id']}")[0], 404)
+
+    def connector(self, token, name):
+        """A connector container's stand-in: it answers `name` and the service asked for, to `token`'s tunnel only."""
+
+        class Connector(socketserver.StreamRequestHandler):
+            def handle(self):
+                given, service = self.rfile.readline().decode().split()
+                if given == token:
+                    self.wfile.write(f"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{name} {service}".encode())
+
+        server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Connector)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_address
+
+    def test_a_service_named_as_a_container_is_reached_through_each_connector_of_its_tunnel(self):
+        tunnel = self.bring_up("shop.e2e.test", "http://site:3000")
+        rules = [{"hostname": "shop.e2e.test", "path": "^/marker$", "service": "http_status:204"},
+                 {"hostname": "shop.e2e.test", "service": "http://site:3000"}, {"service": "http_status:404"}]
+        self.call("PUT", f"/accounts/a1/cfd_tunnel/{tunnel}/configurations", {"config": {"ingress": rules}})
+        self.assertEqual(self.call("GET", f"/accounts/a1/cfd_tunnel/{tunnel}/configurations")[1]["result"]["config"]["ingress"], rules)
+        self.cloudflare.dialled = True
+
+        async def ask(path):
+            server = await asyncio.start_server(lambda r, w: edge_connection(self.cloudflare, r, w), "127.0.0.1", 0)
+            async with server:
+                reader, writer = await asyncio.open_connection(*server.sockets[0].getsockname())
+                writer.write(f"GET {path} HTTP/1.1\r\nHost: shop.e2e.test\r\n\r\n".encode())
+                answer = (await reader.read()).decode()
+                writer.close()
+                return answer
+
+        self.cloudflare.connectors = lambda: []
+        self.assertIn(" 502 ", asyncio.run(ask("/")))
+        self.assertIn(" 204 ", asyncio.run(ask("/marker")))
+
+        token = self.call("GET", f"/accounts/a1/cfd_tunnel/{tunnel}/token")[1]["result"]
+        found = [self.connector(token, "one"), self.connector("another-tunnel", "other"), self.connector(token, "two")]
+        self.cloudflare.connectors = lambda: found
+        answers = [asyncio.run(ask("/")).split("\r\n\r\n")[1] for _ in range(6)]
+        self.assertEqual(set(answers), {"one site:3000", "two site:3000"})
 
     def test_the_edge_passes_a_routed_name_and_path_on_and_answers_404_otherwise(self):
         upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Health)
