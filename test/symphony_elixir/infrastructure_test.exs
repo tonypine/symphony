@@ -375,7 +375,9 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert {:ok, %{credential_check: "ok", credential_check_reason: nil}} = Infrastructure.check_provider_account(account.id)
 
       providers_answer(:unreachable)
-      assert {:ok, %{credential_check: "refused", credential_check_reason: "The provider could not be reached."}} = Infrastructure.check_provider_account(account.id)
+
+      assert {:ok, %{credential_check: "refused", credential_check_reason: "Magalu Cloud gave no answer in 15 seconds when asked to list its availability zones."}} =
+               Infrastructure.check_provider_account(account.id)
 
       assert {:ok, %{credential_check: "ok"}} = Infrastructure.check_provider_account("pac_owned")
     end
@@ -479,7 +481,7 @@ defmodule SymphonyElixir.InfrastructureTest do
         end)
 
       reasons = read(fn -> Store.all(ProviderAccount) ++ Store.all(DomainProviderAccount) end) |> Enum.map(& &1.credential_check_reason) |> Enum.reject(&is_nil/1)
-      assert "The provider could not be reached." in reasons and "The API key was refused (401)." in reasons
+      assert "Magalu Cloud gave no answer in 15 seconds when asked to list its availability zones." in reasons and "The API key was refused (401)." in reasons
 
       records = inspect(read(fn -> Enum.flat_map(@entities, &Store.all/1) end), limit: :infinity, printable_limit: :infinity)
       events = inspect(Infrastructure.events(), limit: :infinity, printable_limit: :infinity)

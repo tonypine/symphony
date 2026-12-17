@@ -107,7 +107,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
       end
     end)
 
-    assert Cloudflare.check(input()) == {:refused, "The provider could not be reached."}
+    assert Cloudflare.check(input()) == {:refused, "Cloudflare closed the connection without an answer when asked to check the API token's permissions."}
   end
 
   test "an answer without page information is one page; the pages stop at twenty" do
@@ -158,7 +158,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
     assert Cloudflare.check(input()) == {:refused, "The provider answered with an error (500)."}
 
     Req.Test.stub(Driver, &Req.Test.transport_error(&1, :timeout))
-    assert Cloudflare.check(input()) == {:refused, "The provider could not be reached."}
+    assert Cloudflare.check(input()) == {:refused, "Cloudflare gave no answer in 15 seconds when asked to check the API token."}
   end
 
   test "a zones listing that fails refuses the check" do
@@ -181,7 +181,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
       end
     end)
 
-    assert Cloudflare.check(input()) == {:refused, "The provider could not be reached."}
+    assert Cloudflare.check(input()) == {:refused, "Cloudflare closed the connection without an answer when asked to list the API token's zones."}
     assert_received :zones
   end
 
@@ -235,7 +235,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
       assert Cloudflare.ensure_tunnel(input(), "a1", "symphony") == {:refused, "The API token may not create a tunnel (403)."}
 
       api(%{{"GET", tunnels} => {200, []}, {"POST", tunnels} => {200, %{}}})
-      assert Cloudflare.ensure_tunnel(input(), "a1", "symphony") == {:refused, "The provider's answer could not be read."}
+      assert Cloudflare.ensure_tunnel(input(), "a1", "symphony") == {:unanswered, "Cloudflare gave an answer that could not be read when asked to create a tunnel."}
 
       api(%{{"GET", tunnels} => {200, %{}}})
       assert Cloudflare.ensure_tunnel(input(), "a1", "symphony") == {:refused, "The provider's answer could not be read."}
@@ -288,7 +288,29 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
       assert Cloudflare.delete_tunnel(input(), "a1", "t1") == {:refused, "The API token may not clear the tunnel's connections (403)."}
 
       Req.Test.stub(Driver, &Req.Test.transport_error(&1, :timeout))
-      assert Cloudflare.tunnel_status(input(), "a1", "t1") == {:refused, "The provider could not be reached."}
+      assert Cloudflare.tunnel_status(input(), "a1", "t1") == {:unanswered, "Cloudflare gave no answer in 15 seconds when asked to read the tunnel."}
+      assert Cloudflare.put_ingress(input(), "a1", "t1", rules) == {:unanswered, "Cloudflare gave no answer in 15 seconds when asked to configure the tunnel."}
+
+      # An error of its own, or an answer that can't be read, says nothing of whether a write was or will be done.
+      for status <- [500, 503, 504, 520] do
+        api(%{{"PUT", tunnel <> "/configurations"} => {status, nil}})
+        assert Cloudflare.put_ingress(input(), "a1", "t1", rules) == {:unanswered, "Cloudflare answered with an error (#{status}) when asked to configure the tunnel."}
+      end
+
+      # A read has nothing to be done late: only an answer that means there was none is as none.
+      api(%{{"GET", tunnel} => {504, nil}})
+      assert Cloudflare.tunnel_status(input(), "a1", "t1") == {:unanswered, "Cloudflare answered with an error (504) when asked to read the tunnel."}
+      api(%{{"GET", tunnel} => {500, nil}})
+      assert Cloudflare.tunnel_status(input(), "a1", "t1") == {:refused, "Cloudflare answered with an error (500) when asked to read the tunnel."}
+
+      Req.Test.stub(Driver, fn conn -> Req.Test.json(conn, if(conn.method == "GET", do: %{"result" => []}, else: %{"success" => true})) end)
+      unread = fn doing -> {:unanswered, "Cloudflare gave an answer that could not be read when asked to #{doing}."} end
+      assert Cloudflare.put_ingress(input(), "a1", "t1", rules) == unread.("configure the tunnel")
+      assert Cloudflare.ensure_tunnel(input(), "a1", "symphony") == unread.("create a tunnel")
+      assert Cloudflare.claim_cname(input(), "z1", "a.tp.dev.br", "t1.cfargotunnel.com", "c") == unread.("set the DNS record of a.tp.dev.br")
+      Req.Test.stub(Driver, fn conn -> Req.Test.json(conn, %{"result" => if(conn.method == "GET", do: [], else: %{})}) end)
+      assert Cloudflare.ensure_tunnel(input(), "a1", "symphony") == unread.("create a tunnel")
+      assert Cloudflare.claim_cname(input(), "z1", "a.tp.dev.br", "t1.cfargotunnel.com", "c") == unread.("set the DNS record of a.tp.dev.br")
 
       Req.Test.stub(Driver, &Req.Test.json(&1, %{"success" => true}))
       assert Cloudflare.tunnel_status(input(), "a1", "t1") == {:refused, "The provider's answer could not be read."}
@@ -325,7 +347,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
       assert Cloudflare.ensure_cname(input(), "z1", "s.tp.dev.br", target) == {:refused, "The API token may not set the DNS record of s.tp.dev.br (403)."}
 
       api(%{{"GET", records} => {200, []}, {"POST", records} => {200, %{}}})
-      assert Cloudflare.ensure_cname(input(), "z1", "s.tp.dev.br", target) == {:refused, "The provider's answer could not be read."}
+      assert Cloudflare.ensure_cname(input(), "z1", "s.tp.dev.br", target) == {:unanswered, "Cloudflare gave an answer that could not be read when asked to set the DNS record of s.tp.dev.br."}
     end
 
     test "a CNAME a switch changed is put back; Symphony's own is found by its comment" do

@@ -47,7 +47,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Tailscale do
         {:ok, %{status: 200, body: %{"key" => key}}} when is_binary(key) and key != "" -> {:ok, key}
         {:ok, %{status: 200}} -> Driver.unreadable()
         {:ok, %{status: status}} -> Driver.refusal(status, "OAuth client")
-        {:error, :unreachable} -> Driver.unreachable()
+        {:error, {:unreachable, how}} -> Driver.unreachable("Tailscale", how, "make an auth key")
       end
     end
   end
@@ -60,7 +60,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Tailscale do
       {:ok, %{status: 200}} -> Driver.unreadable()
       {:ok, %{status: 400}} -> Driver.refusal(401, "OAuth client")
       {:ok, %{status: status}} -> Driver.refusal(status, "OAuth client")
-      {:error, :unreachable} -> Driver.unreachable()
+      {:error, {:unreachable, how}} -> Driver.unreachable("Tailscale", how, "check the OAuth client")
     end
   end
 

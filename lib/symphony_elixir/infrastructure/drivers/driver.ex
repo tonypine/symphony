@@ -16,8 +16,9 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Driver do
   `request/1` is the one way a driver reaches its provider: Req with no retry and a short timeout,
   plus `config :symphony_elixir, infrastructure_drivers: [req_options: ...]` (tests set a `Req.Test`
   plug there, so no test reaches a real provider). Whatever goes wrong on the way (a timeout, a
-  refused connection, an answer Req cannot read) is `{:error, :unreachable}`: the exception, which
-  holds the request and its headers, is never returned, logged or inspected.
+  refused connection, an answer Req cannot read) is `{:error, {:unreachable, how}}`, `how` a few words of
+  it (`gave no answer in 15 seconds`): the exception, which holds the request and its headers, is never
+  returned, logged or inspected. A write that ends so may have been done all the same, or be done later.
   """
 
   @typedoc "What `check/1` is given: the account's credentials and its provider's row."
@@ -55,9 +56,9 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Driver do
 
   @doc """
   Sends one request with Req (`options` as `Req.request/1` takes them) and answers its response,
-  or `{:error, :unreachable}` when no answer came back.
+  or `{:error, {:unreachable, how}}` when no answer came back, `how` reading on from the provider's name.
   """
-  @spec request(keyword()) :: {:ok, Req.Response.t()} | {:error, :unreachable}
+  @spec request(keyword()) :: {:ok, Req.Response.t()} | {:error, {:unreachable, String.t()}}
   def request(options) when is_list(options) do
     configured = :symphony_elixir |> Application.get_env(:infrastructure_drivers, []) |> Keyword.get(:req_options, [])
 
@@ -67,11 +68,19 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Driver do
     |> Req.request()
     |> case do
       {:ok, %Req.Response{} = response} -> {:ok, response}
-      {:error, _exception} -> {:error, :unreachable}
+      {:error, exception} -> {:error, {:unreachable, describe_failure(exception)}}
     end
   rescue
-    _exception -> {:error, :unreachable}
+    exception -> {:error, {:unreachable, describe_failure(exception)}}
   end
+
+  # From the reason alone: the exception holds the request.
+  defp describe_failure(%{reason: :timeout}), do: "gave no answer in #{div(@timeout_ms, 1000)} seconds"
+  defp describe_failure(%{reason: :closed}), do: "closed the connection without an answer"
+  defp describe_failure(%{reason: :econnrefused}), do: "refused the connection"
+  defp describe_failure(%{reason: :nxdomain}), do: "was not found by its name"
+  defp describe_failure(%{reason: reason}) when is_atom(reason), do: "could not be reached (#{reason})"
+  defp describe_failure(_exception), do: "could not be reached"
 
   @doc """
   The refusal a driver answers for a response it did not accept, from its status only: `secret`
@@ -81,9 +90,9 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Driver do
   def refusal(status, secret) when status in [401, 403], do: {:refused, "The #{secret} was refused (#{status})."}
   def refusal(status, _secret), do: {:refused, "The provider answered with an error (#{status})."}
 
-  @doc "The refusal for a provider that could not be reached."
-  @spec unreachable() :: {:refused, String.t()}
-  def unreachable, do: {:refused, "The provider could not be reached."}
+  @doc "The refusal for a `provider` that gave no answer: `how`, as `request/1` says it, when asked to do `asked`."
+  @spec unreachable(String.t(), String.t(), String.t()) :: {:refused, String.t()}
+  def unreachable(provider, how, asked), do: {:refused, "#{provider} #{how} when asked to #{asked}."}
 
   @doc "The refusal for an answer whose body is not what the provider's API documents."
   @spec unreadable() :: {:refused, String.t()}

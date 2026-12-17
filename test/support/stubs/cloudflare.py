@@ -5,6 +5,8 @@
   (`--zone`, id `z1`); tunnels and DNS records are kept in memory. A probe (an empty POST) is refused as invalid,
   so any token has every permission. A tunnel's token is one `cloudflared tunnel run` takes; its status is
   `healthy` once a connector dialled the tunnel edge stand-in (below), else `inactive`.
+  `POST /_stub/lose_next_rules` leaves the next write of a tunnel's rules without an answer and refuses those after
+  it; `POST /_stub/land` does that write, late, as often as it is asked.
 - DNS (UDP, on 127.0.0.1 `--dns-port`): a name answers `--address` while a CNAME of the zone points it at a live
   tunnel, else NXDOMAIN, as public DNS would for Symphony's outside check.
 - The tunnel edge (`--tunnel-edge`, UDP and TCP): where cloudflared dials when started with `TUNNEL_EDGE` set to
@@ -79,11 +81,40 @@ class Cloudflare:
         self.log = None
         self.connectors = connectors
         self.passed = 0
+        # The write of a tunnel's rules that gets no answer: "next" while it is awaited, then its tunnel and rules.
+        self.late = None
+        self.refusing = False
+        self.landed = threading.Event()
 
     def state(self):
         with self.lock:
             return {"tunnels": self.tunnels, "records": self.records, "dialled": self.dialled, "dials": self.dials,
-                    "held": sorted(self.held)}
+                    "held": sorted(self.held), "refusing": self.refusing}
+
+    def lose_next_rules(self):
+        """The next write of a tunnel's rules gets no answer, and those after it are refused until `land`."""
+        with self.lock:
+            self.late, self.refusing = "next", False
+            self.landed.clear()
+
+    def loses(self, tunnel_id, rules):
+        """Whether a write of `rules` is the one that gets no answer; it is kept for `land`."""
+        with self.lock:
+            if self.late != "next":
+                return False
+            self.late, self.refusing = (tunnel_id, rules), True
+            return True
+
+    def land(self):
+        """Does the write that got no answer, again each time, and answers the rules it set; None when there was none."""
+        with self.lock:
+            self.refusing = False
+            self.landed.set()
+            if self.late in (None, "next"):
+                return None
+            tunnel_id, rules = self.late
+            self.tunnels[tunnel_id]["ingress"] = rules
+            return rules
 
     def live_tunnel(self, name):
         """The tunnel a CNAME of `name` points at, while it exists; None otherwise."""
@@ -174,6 +205,8 @@ def tunnels(cloudflare, method, rest, query, body):
             return envelope(cloudflare.token(rest[0]))
         case ("GET", ["configurations"]):
             return envelope({"tunnel_id": rest[0], "config": {"ingress": tunnel["ingress"]}})
+        case ("PUT", ["configurations"]) if cloudflare.refusing:
+            return refused(403, "not now")
         case ("PUT", ["configurations"]):
             tunnel["ingress"] = body.get("config", {}).get("ingress", [])
             return envelope({})
@@ -225,6 +258,17 @@ class Handler(StubHandler):
             with cloudflare.lock:
                 (cloudflare.held.add if self.route == "/_stub/hold" else cloudflare.held.discard)(query["name"])
             return self.respond(200, {"held": sorted(cloudflare.held)})
+        if self.route == "/_stub/lose_next_rules":
+            cloudflare.lose_next_rules()
+            return self.respond(200, {})
+        if self.route == "/_stub/land":
+            return self.respond(200, {"ingress": cloudflare.land()})
+        if self.command == "PUT" and self.route.endswith("/configurations"):
+            if cloudflare.loses(self.route.split("/")[-2], body.get("config", {}).get("ingress", [])):
+                # Whoever asked gives up long before; the connection then closes without a word.
+                cloudflare.landed.wait(60)
+                self.close_connection = True
+                return None
         status, answer = api(cloudflare, self.command, self.route, query, body)
         self.respond(status, answer, sent=body or None)
 

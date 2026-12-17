@@ -178,7 +178,8 @@ Other pieces:
 - `drivers/`: the driver behaviour (`driver.ex`) and the five drivers (see "Drivers" below).
 - `compose.ex`: renders the Compose projects: an environment's data (postgres and redis, each reading its
   password from a file), a deploy of its app, and a host's connector to Cloudflare.
-- `deploy_plan.ex`, `deploys.ex`, `deploy_runner.ex`, `registry.ex`, `host_projects.ex`: a deploy; `adoption.ex`,
+- `deploy_plan.ex`, `deploys.ex`, `deploy_runner.ex`, `registry.ex`, `host_projects.ex`, `host_tunnel.ex` (the
+  tunnel's rules and the DNS records), `address_keeper.ex` (both kept once a deploy ended): a deploy; `adoption.ex`,
   `host_reading.ex`: taking over a site put up by hand (see "A deploy" below).
 - `agent_url.ex`: the address cloud-init gives the agent; `agent_binary.ex`: where the agent's binary is.
 - `host_vm.ex`: a machine's host VM (see "A machine and its host VM" below); `host_vm_settings.ex`: the
@@ -212,6 +213,34 @@ a restart of Symphony goes on from the row:
    has, then the service's health path (`/health` unless the environment's `rollout` names another). After 10
    minutes without it the deploy has failed, and the address goes back to the old version (`undo`), its DNS record as
    it was before, or before an earlier failed deploy it took the address over from, and then the new one is taken down. Until Cloudflare takes that, the new one stays up and no other deploy waits for it.
+
+Cloudflare can do a write it never answered (a timeout, a closed connection, any error of its own, an answer that
+can't be read), and do it after a later one it did answer. Such a write is `unanswered`, never refused
+(`host_tunnel.ex`): the switch is read back and tried again for two minutes before the deploy fails, and the host keeps
+when it last happened (`unanswered_write_at`, put there before each write, so that Symphony's own end in the middle
+counts too). For two minutes after it no version on the host is taken down: a failed one stays in `undo`, where the
+tunnel's rules and the DNS record are read and put right again and again, a deploy waits with the old version up before
+it is live, and so does a changed address's old version. The address step's title says until when, and so does the
+refusal of another deploy on the host, which names the one that runs.
+
+Symphony's are the rules of its deploys' hostnames, and nothing else of the tunnel: any other rule, the last one for
+every name and the tunnel's settings stay as they are found. Symphony's come first, so that no rule for `*` takes an
+address. Rules are compared by hostname, path and service, as a request would meet them.
+
+After a deploy, `address_keeper.ex` keeps each address on the host that no deploy is moving: at each report of the
+host, at Symphony's start, and by `DeployRunner`'s timer when the host has said nothing for 45 seconds. It reads the
+tunnel's rules (one request for a host) and each address's DNS record (one each), puts back what is not as the last
+deploy left it, and asks the address from outside. What it put back is the environment's `cause` for a day, or until
+the next deploy is live, and an `infrastructure.deploy_trouble` event; so is, after a minute of it, an address that
+answers errors or that Cloudflare does not let it check. An address that someone else changed again within the hour is put back a minute
+later, then each time twice as long after, up to 15 minutes, and from the third time on the environment says that
+something else keeps changing it. One found on a version or a record target Symphony itself had set, as a late write
+leaves it, is put back at once and does not count. What the person who put a site up has at Cloudflare stays as it is until a deploy
+first comes to the switch.
+
+A site put up by hand is reached by its service's name on the network `symphony_edge`. The agent says whether the
+container has that name there (`adopted[].aliases`). One without it is left as it is, since connecting it again cuts it
+off: the environment says so, the connector is not started beside it, and no address is sent to it.
 
 So a failure at any step leaves the live version serving. The old version is removed once the new one is live, and
 a changed address's old record once the new address answers. What is refused after a deploy ended (the address back,
@@ -676,7 +705,8 @@ account confirms them.
 
 A check answers `{:ok, found}` or `{:refused, reason}`. The reason is a sentence built from the answer's
 status only ("The API key was refused (401).", "The provider answered with an error (500).", "The
-provider could not be reached.", "The provider's answer could not be read."). A provider that cannot be
+provider's answer could not be read."), or, with no answer, from how it failed and what was asked ("Cloudflare gave no
+answer in 15 seconds when asked to check the API token."). A provider that cannot be
 reached is a refusal, never a crash. Every request goes through `Driver.request/1` (Req, no retry, a
 15-second timeout), which never returns, logs or inspects Req's exception or request: their headers hold
 the credential.
@@ -685,7 +715,7 @@ the credential.
 
 1. Add `drivers/<name>.ex` implementing `Drivers.Driver`, and its name to the map in `driver.ex`.
 2. Reach the provider only through `Driver.request/1`, and build a refusal with `Driver.refusal/2`,
-   `Driver.unreachable/0` or `Driver.unreadable/0`, never from the request or the credentials.
+   `Driver.unreachable/3` or `Driver.unreadable/0`, never from the request or the credentials.
 3. Ship the fixture its tests read: its API's answers to its check (accepted, refused, and any page it
    follows) under `test/support/fixtures/infrastructure/drivers/<name>/`, with no real key, token or
    account id in them.

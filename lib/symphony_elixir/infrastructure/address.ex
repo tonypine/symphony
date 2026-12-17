@@ -158,6 +158,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
   @network_interval_ms 30_000
   @max_retry_ms 300_000
   @delete_attempts 5
+  # How many times the tunnel's rules are sent while Cloudflare gives no answer.
+  @ingress_attempts 3
   # How many times Symphony tries to delete what a failed switch left, before it says so and stops.
   @cleanup_tries 5
 
@@ -877,11 +879,24 @@ defmodule SymphonyElixir.Infrastructure.Address do
          {:ok, secret_id} = Infrastructure.put_secret("provider_credential", record.id, %{"token" => token}),
          record = save(record, %{tunnel_secret_id: secret_id, step: "Starting the connector"}),
          :ok <- Tunnels.run(deps.tunnels, tunnel.id, token, path),
-         :ok <- refused(Cloudflare.put_ingress(input, account_id, tunnel.id, ingress(record, tunnel.id, record.port))),
+         :ok <- put_ingress(input, account_id, tunnel.id, ingress(record, tunnel.id, record.port), deps),
          record = step(record, "Setting the DNS record"),
          {:ok, cname} <- refused(Cloudflare.ensure_cname(input, zone_id, record.hostname, target(tunnel.id))) do
       created = record |> made("dns_record", cname.created) |> Map.merge(previous_cname(record, cname))
       {:ok, save(record, %{dns_record_id: cname.id, created: created, checks: Map.put(record.checks || %{}, "dns", true)})}
+    end
+  end
+
+  # Asked again while Cloudflare gives no answer: the rules are the same, done before or not. One done late does no
+  # harm: every rule of this tunnel reaches Symphony itself.
+  defp put_ingress(input, account_id, tunnel_id, rules, deps, attempt \\ 1) do
+    case Cloudflare.put_ingress(input, account_id, tunnel_id, rules) do
+      {:unanswered, _sentence} when attempt < @ingress_attempts ->
+        deps.sleep.(deps.wait_ms)
+        put_ingress(input, account_id, tunnel_id, rules, deps, attempt + 1)
+
+      answer ->
+        refused(answer)
     end
   end
 
@@ -952,7 +967,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
     "https://" <> Funnel.address(dns, on[path] || https_port) <> path
   end
 
-  defp refused({:refused, sentence}), do: {:error, sentence}
+  defp refused({kind, sentence}) when kind in [:refused, :unanswered], do: {:error, sentence}
   defp refused(other), do: other
 
   defp cloudflare_input(account_id) do
@@ -1035,8 +1050,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
            {:ok, status} <- Cloudflare.tunnel_status(input, record.cloudflare_account_id, record.tunnel_id) do
         connected(status)
       else
-        {:refused, sentence} -> {:error, sentence}
-        {:error, sentence} -> {:error, sentence}
+        {_refused, sentence} -> {:error, sentence}
       end
 
     reachable = if connected == :ok, do: deps.reachable.(record.hostname), else: {:error, "Tunnel not connected"}
@@ -1380,10 +1394,10 @@ defmodule SymphonyElixir.Infrastructure.Address do
     with :ok <- delete_cname(old, input), do: delete_tunnel(old, input, deps)
   end
 
-  defp take_down_name([kept | _rest], old, input, _deps) do
+  defp take_down_name([kept | _rest], old, input, deps) do
     rules = ingress_without(old, kept)
 
-    with :ok <- refused(Cloudflare.put_ingress(input, old.cloudflare_account_id, old.tunnel_id, rules)),
+    with :ok <- put_ingress(input, old.cloudflare_account_id, old.tunnel_id, rules, deps),
          do: delete_cname(old, input)
   end
 
@@ -1401,7 +1415,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
       :ok ->
         :ok
 
-      {:refused, sentence} ->
+      {_refused, sentence} ->
         if attempt >= @delete_attempts do
           {:error, sentence}
         else
@@ -1514,7 +1528,7 @@ defmodule SymphonyElixir.Infrastructure.Address do
       {:ok, save(record, Map.put(found, :created, created))}
     else
       {:ok, nil} -> {:ok, save(record, %{created: %{}})}
-      {:refused, sentence} -> {:error, record, sentence}
+      {_refused, sentence} -> {:error, record, sentence}
     end
   end
 

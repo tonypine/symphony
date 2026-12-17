@@ -71,12 +71,33 @@ func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool)
 			if report.State == manifest.AdoptedFailed && !m.Adopted[i].Remove {
 				err = fmt.Errorf("%s: %s", report.Project, report.Error)
 			}
+			if err == nil {
+				err = a.unreachable(m, m.Adopted[i], report)
+			}
 		}
 	}
 	if err == nil {
 		err = applier.Apply(ctx, m, changed)
 	}
 	return errors.Join(err, a.deployer.Converge(ctx, m.Deploys, changed, err))
+}
+
+// unreachable is why the connector must not start beside a project taken over: it could not reach it by the name
+// its address has, and would answer a share of the requests with errors. One that runs already stays, and so does
+// what comes after it: a deploy then replaces the project.
+func (a *Agent) unreachable(m manifest.Manifest, project manifest.Adopted, report manifest.AdoptedReport) error {
+	present, err := a.applier.Projects()
+	if err != nil {
+		return err
+	}
+	for _, join := range project.Joins {
+		starts := slices.ContainsFunc(m.Projects, func(own manifest.Project) bool { return own.Name == join.Network })
+		has, read := report.Aliases[join.Alias]
+		if starts && read && !has && !slices.Contains(present, join.Network) {
+			return fmt.Errorf("%s: %s is on the network %s without the alias %s", project.Project, join.Service, join.Network, join.Alias)
+		}
+	}
+	return nil
 }
 
 // spares is why an update is declined, nil when it may come. A host with projects takes it once its manifest

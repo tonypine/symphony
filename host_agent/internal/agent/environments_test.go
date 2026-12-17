@@ -30,6 +30,8 @@ type siteHost struct {
 	joinFails bool
 	// sick is a project one of whose services is unhealthy, so that Compose refuses to bring up what needs it.
 	sick string
+	// bare has the data project's container on Symphony's network already, with no alias there.
+	bare bool
 	// unread is a project whose containers docker does not list.
 	unread string
 }
@@ -53,6 +55,10 @@ func (h *siteHost) run(_ context.Context, _ string, args ...string) ([]byte, err
 	switch {
 	case strings.HasPrefix(command, "image inspect"):
 		return []byte("No such image"), errors.New("exit status 1")
+	case h.bare && strings.HasPrefix(command, "ps --all --no-trunc") && strings.Contains(command, "project=data "):
+		return []byte("c1|data-db-1|db|/opt/data|running|Up 2 hours (healthy)|data_default,symphony_edge|\n"), nil
+	case h.bare && strings.HasPrefix(command, "inspect --format {{json .NetworkSettings.Networks}}"):
+		return []byte(`{"symphony_edge":{"Aliases":null,"DNSNames":["data-db-1","c1"]}}`), nil
 	case strings.HasPrefix(command, "ps --all --no-trunc") && strings.Contains(command, "project=data "):
 		return []byte("c1|data-db-1|db|/opt/data|running|Up 2 hours (healthy)|data_default|\n"), nil
 	case strings.HasPrefix(command, "inspect "):
@@ -118,6 +124,32 @@ func TestAPassBringsUpTheNetworkTheKeptProjectTheHostsOwnThenTheDeploy(t *testin
 		if _, ok := last.Services[service]; !ok {
 			t.Errorf("%s is not among the services %v", service, last.Services)
 		}
+	}
+}
+
+// Symphony's connector would take a share of the traffic to a name that is not there: it does not start, and one
+// that runs already is left, with all that comes after it.
+func TestTheConnectorDoesNotStartBesideASiteItCanNotReach(t *testing.T) {
+	fake := &symphony{manifest: strings.Replace(siteManifest, `"network":"symphony_edge"}`, `"network":"symphony_edge","alias":"db"}`, 1)}
+	a, host := siteAgent(t, fake)
+	host.bare = true
+	a.Pass(context.Background())
+	starts := func() bool {
+		return slices.ContainsFunc(host.changes, func(change string) bool { return strings.HasPrefix(change, "compose -p symphony_edge up") })
+	}
+	last := fake.reports[len(fake.reports)-1]
+	if starts() || !strings.Contains(last.Deploys[0].Error, "data: db is on the network symphony_edge without the alias db") || !reflect.DeepEqual(last.Adopted[0].Aliases, map[string]bool{"db": false}) {
+		t.Fatalf("%+v\n%s", last, strings.Join(host.changes, "\n"))
+	}
+	host.bare = false
+	a.Pass(context.Background())
+	if !starts() {
+		t.Fatalf("not started: %s", strings.Join(host.changes, "\n"))
+	}
+	host.bare, host.changes = true, nil
+	a.Pass(context.Background())
+	if last := fake.reports[len(fake.reports)-1]; !starts() || slices.ContainsFunc(host.changes, func(change string) bool { return strings.HasPrefix(change, "network connect") }) {
+		t.Fatalf("%+v\n%s", last, strings.Join(host.changes, "\n"))
 	}
 }
 
