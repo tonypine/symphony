@@ -246,6 +246,9 @@ func TestASitesDataIsCopiedWhole(t *testing.T) {
 			t.Fatalf("%s holds %v bytes", container.Service, container.DataBytes)
 		}
 	}
+	if held := h.Applier.DataBytes(context.Background())[from]; held != *facts[0].Containers[0].DataBytes+*facts[0].Containers[1].DataBytes {
+		t.Fatalf("%s holds %d bytes", from, held)
+	}
 	// The copy is read as it was, and takes no write yet.
 	if at := h.read(t, to, "SELECT nextval('notes_id_seq')"); at != "20001" {
 		t.Fatalf("the next id is %s", at)

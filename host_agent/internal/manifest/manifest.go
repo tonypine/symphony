@@ -271,6 +271,8 @@ type Report struct {
 	CarriesDeploys bool            `json:"carries_deploys,omitempty"`
 	Deploys        []DeployReport  `json:"deploys,omitempty"`
 	Adopted        []AdoptedReport `json:"adopted,omitempty"`
+	// DataBytes is how much the data of each Compose project with a Postgres or a Redis holds.
+	DataBytes map[string]int64 `json:"data_bytes,omitempty"`
 	// MovesSites says the host can give a site's data to another host and take one's; SiteData is how the data of each
 	// move is.
 	MovesSites bool             `json:"moves_sites,omitempty"`

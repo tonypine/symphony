@@ -95,6 +95,8 @@ public struct InfrastructurePage: Equatable {
         public var stop: InfrastructureErasure? = nil
         /// Another VM can be added to this machine; nil for a row that is no machine's, or before it said what it has.
         public var newVM: InfrastructureNewVMOffer? = nil
+        /// The sites live on it, a line each.
+        public var sites: [SiteLine] = []
         /// A host VM a person stopped: Start stands in Stop's place.
         public var isStopped: Bool = false
 
@@ -110,6 +112,21 @@ public struct InfrastructurePage: Equatable {
             case .some: .working
             case nil: reporting ? .done : .idle
             }
+        }
+    }
+
+    /// A site under its host: "mayor-profile production", "1.9 GB of memory · 48 MB of data".
+    public struct SiteLine: Equatable, Identifiable {
+        public var id: String { name }
+        public let name: String
+        public let uses: String
+
+        init(_ site: InfrastructureSite) {
+            name = site.name
+            uses = [
+                site.memoryMB.map { "\(InfrastructureMovePlan.size($0 * 1_048_576)) of memory" },
+                site.dataBytes.map { "\(InfrastructureMovePlan.size($0)) of data" },
+            ].compactMap { $0 }.joined(separator: " · ")
         }
     }
 
@@ -319,13 +336,13 @@ public struct InfrastructurePage: Equatable {
         let silent = host.status.map { $0.hasPrefix(Self.stoppedByPrefix) || $0 == Self.makingVM || $0 == Self.makingFailed } ?? false
         return HostRow(
             id: host.id, name: host.name, spec: Self.spec(of: host),
-            repositories: host.repositories.isEmpty ? nil : host.repositories.joined(separator: ", "),
+            repositories: host.repositories.isEmpty || !host.sites.isEmpty ? nil : host.repositories.joined(separator: ", "),
             trail: [first, state, statusValue(host), silent ? nil : heartbeat].compactMap { $0 }.joined(separator: " · "),
             reporting: host.lastReportedAt != nil && !silent, status: host.status, hostVM: hostVM,
             vmSettings: hostVM ? nil : Self.memoryLine(vms) ?? host.vmSettings.map { "VM \($0.line)" },
             vmSettingsEditable: (hostVM || host.isMachine && vms.isEmpty) && host.vmSettingsLimits != nil && !host.isStopped,
             workLimitsEditable: hostVM && host.workLimits != nil, recreate: host.isStopped ? nil : host.recreate, stop: host.stop, newVM: host.newVM,
-            isStopped: host.isStopped
+            sites: host.sites.map(SiteLine.init), isStopped: host.isStopped
         )
     }
 

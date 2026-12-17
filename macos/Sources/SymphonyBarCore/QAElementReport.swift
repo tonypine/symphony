@@ -235,6 +235,8 @@ public enum QAElementNames {
     public static let infrastructureSteps = "infrastructure-steps"
     public static let infrastructureWhere = "infrastructure-where"
     public static let infrastructureDeploy = "infrastructure-deploy"
+    public static let infrastructureMove = "infrastructure-move"
+    public static let infrastructureOldCopy = "infrastructure-old-copy"
     public static let infrastructureDataLoss = "infrastructure-data-loss"
     public static func infrastructureAccount(_ id: String) -> String { "infrastructure-account-" + slug(id) }
     public static func infrastructureHost(_ id: String) -> String { "infrastructure-host-card-" + slug(id) }

@@ -112,6 +112,8 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
     public var deploy: InfrastructureDeploy?
     /// Whether its status is about a site put up by hand that Symphony takes over, or could not.
     public var adoption: Adoption?
+    /// Its last move to another host, nil when it never moved.
+    public var move: InfrastructureMove?
     /// Its host has not been heard: what it last said of the services is old.
     public var hostSilent: Bool
     /// What serves does not answer at its address, asked from outside.
@@ -125,7 +127,7 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
         id: String, repositoryID: String, name: String, hostID: String?, currentRevisionID: String?, appliedRevisionID: String?,
         status: String, steps: [Step] = [], cause: String? = nil, updatedAt: Date? = nil, revision: InfrastructureRevision? = nil,
         health: [String: String] = [:], live: InfrastructureDeploy? = nil, deploy: InfrastructureDeploy? = nil,
-        adoption: Adoption? = nil, hostSilent: Bool = false, addressUnanswered: Bool = false
+        adoption: Adoption? = nil, move: InfrastructureMove? = nil, hostSilent: Bool = false, addressUnanswered: Bool = false
     ) {
         self.id = id
         self.repositoryID = repositoryID
@@ -142,6 +144,7 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
         self.live = live
         self.deploy = deploy
         self.adoption = adoption
+        self.move = move
         self.hostSilent = hostSilent
         self.addressUnanswered = addressUnanswered
     }
@@ -161,6 +164,14 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
     /// The services whose host last said they are not well.
     public var unwell: [String] {
         health.filter { runningServices.contains($0.key) && !["healthy", "running", "starting"].contains($0.value) }.keys.sorted()
+    }
+
+    /// The move that runs now.
+    public var runningMove: InfrastructureMove? { move.flatMap { $0.state == .running ? $0 : nil } }
+
+    /// The move that failed, while nothing was deployed or moved since.
+    public var failedMove: InfrastructureMove? {
+        move.flatMap { status == "failed" && $0.state == .failed && $0.deployID == deploy?.id ? $0 : nil }
     }
 
     /// Its current revision is the one applied.
@@ -227,6 +238,10 @@ public struct InfrastructureEnvironments: Equatable {
             let title: String
             let state: String?
             let seconds: Int?
+
+            var step: InfrastructureEnvironment.Step {
+                InfrastructureEnvironment.Step(title: title, state: state.flatMap(InfrastructureEnvironment.Step.State.init) ?? .pending, seconds: seconds)
+            }
         }
 
         struct Environment: Decodable {
@@ -245,6 +260,7 @@ public struct InfrastructureEnvironments: Equatable {
             let live: InfrastructureDeploy.Payload?
             let deploy: InfrastructureDeploy.Payload?
             let adoption: String?
+            let move: InfrastructureMove.Payload?
             let hostSilent: Bool?
             let addressUnanswered: Bool?
 
@@ -252,12 +268,10 @@ public struct InfrastructureEnvironments: Equatable {
                 InfrastructureEnvironment(
                     id: id, repositoryID: repositoryId, name: name, hostID: hostId, currentRevisionID: currentRevisionId,
                     appliedRevisionID: appliedRevisionId, status: status ?? "draft",
-                    steps: (steps ?? []).map {
-                        InfrastructureEnvironment.Step(title: $0.title, state: $0.state.flatMap(InfrastructureEnvironment.Step.State.init) ?? .pending, seconds: $0.seconds)
-                    },
+                    steps: (steps ?? []).map(\.step),
                     cause: cause, updatedAt: updatedAt.flatMap(SymphonyState.parseDate), revision: currentRevision?.revision,
                     health: health ?? [:], live: live?.deploy, deploy: deploy?.deploy,
-                    adoption: adoption.flatMap(InfrastructureEnvironment.Adoption.init), hostSilent: hostSilent ?? false,
+                    adoption: adoption.flatMap(InfrastructureEnvironment.Adoption.init), move: move?.move, hostSilent: hostSilent ?? false,
                     addressUnanswered: addressUnanswered ?? false
                 )
             }
@@ -791,6 +805,9 @@ public struct RepoInfrastructure: Equatable {
     public enum EnvironmentNote: Equatable {
         case deploying(title: String, steps: [InfrastructureEnvironment.Step])
         case failed(title: String, age: String?, steps: [InfrastructureEnvironment.Step], cause: String, output: String?)
+        case moving(InfrastructureMove)
+        /// The data a move left on the old host: `removable` until a person has it removed.
+        case oldCopy(sentence: String, removable: Bool)
         /// What is not done yet after a deploy, or not deployed yet.
         case attention(String)
     }
@@ -815,6 +832,8 @@ public struct RepoInfrastructure: Equatable {
         public let status: DesignTokens.Status?
         /// Where a click on the value goes.
         public var url: URL? = nil
+        /// Whether the site can be moved from it.
+        public var movable = false
     }
 
     /// The head's line: what serves; while nothing does, the first deploy under way or what it came to. Nil before
@@ -841,7 +860,7 @@ public struct RepoInfrastructure: Equatable {
     public func rows(_ repository: String) -> [EnvironmentRow] {
         environments(of: repository).map { environment in
             let applying = environment.status == "applying"
-            let failed = environment.status == "failed" && environment.adoption == nil
+            let failed = environment.status == "failed" && environment.adoption == nil && environment.failedMove == nil
             let well = serving(environment).status == .done
             let age = well ? environment.servesSince.map(age) : nil
             let commit = environment.live.map { String($0.commit.prefix(7)) }.flatMap { $0.isEmpty ? nil : $0 }
@@ -862,6 +881,7 @@ public struct RepoInfrastructure: Equatable {
     private func serving(_ environment: InfrastructureEnvironment) -> (status: DesignTokens.Status, word: String) {
         if environment.addressUnanswered { return (.problem, "Not answering") }
         if environment.hostSilent { return (.you, "Host silent") }
+        if let move = environment.runningMove { return move.saving ? (.done, "Live") : (.you, "Saving off") }
         let unwell = environment.unwell
         guard let first = unwell.first else { return (.done, "Live") }
         guard unwell.count == 1 else { return (.problem, "\(unwell.count) services not healthy") }
@@ -877,11 +897,16 @@ public struct RepoInfrastructure: Equatable {
         var notes: [EnvironmentNote] = []
         switch environment.status {
         case "applying":
-            if !environment.steps.isEmpty { notes.append(.deploying(title: ["Deploying", version].compactMap { $0 }.joined(separator: " "), steps: environment.steps)) }
+            if let move = environment.runningMove { notes.append(.moving(move)) } else if !environment.steps.isEmpty { notes.append(.deploying(title: ["Deploying", version].compactMap { $0 }.joined(separator: " "), steps: environment.steps)) }
         case "failed" where environment.adoption == .failed:
             notes.append(.failed(
                 title: "The site put up by hand was not taken over", age: environment.updatedAt.map(age), steps: [],
                 cause: environment.cause ?? "Symphony has no cause for it.", output: nil
+            ))
+        case "failed" where environment.failedMove != nil:
+            notes.append(.failed(
+                title: environment.failedMove?.title ?? "", age: environment.failedMove?.finishedAt.map(age), steps: environment.steps.filter { $0.state != .pending },
+                cause: environment.cause ?? "Symphony has no cause for it.", output: environment.deploy?.output
             ))
         case "failed":
             let failed = environment.deploy.flatMap { $0.state == "failed" ? $0 : nil }
@@ -891,6 +916,11 @@ public struct RepoInfrastructure: Equatable {
             ))
         default:
             if let cause = environment.cause { notes.append(.attention(cause)) }
+        }
+        switch environment.move?.oldCopy {
+        case .kept?: notes.append(.oldCopy(sentence: "The old copy of the data is still on \(environment.move?.from ?? "").", removable: true))
+        case .removing?: notes.append(.oldCopy(sentence: "Removing the old copy of the data from \(environment.move?.from ?? "").", removable: false))
+        case .removed?, nil: break
         }
         if environment.serves, !environment.applied, environment.status != "applying", let revision = environment.revision {
             notes.append(.attention(["Changes saved", revision.createdAt.map(age), "are not deployed yet."].compactMap { $0 }.joined(separator: " ")))
@@ -945,7 +975,7 @@ public struct RepoInfrastructure: Equatable {
             let others = repositories(on: host.id).filter { $0 != environment.repositoryID }
             let detail = [host.machine.map(InfrastructurePage.spec), others.isEmpty ? nil : "shared with \(others.joined(separator: ", "))"]
                 .compactMap { $0 }.joined(separator: " · ")
-            rows.append(WhereRow(label: "Host", value: host.name, detail: detail.isEmpty ? nil : detail, mono: true, status: nil))
+            rows.append(WhereRow(label: "Host", value: host.name, detail: detail.isEmpty ? nil : detail, mono: true, status: nil, movable: !moveTargets(environment).isEmpty))
             let heartbeat = host.lastReportedAt.map { "heartbeat \(InfrastructurePage.ago($0, now: now))" } ?? InfrastructurePage.noHeartbeat
             rows.append(WhereRow(
                 label: "Agent", value: [host.agentVersion, heartbeat].compactMap { $0 }.joined(separator: " · "), detail: nil, mono: false, status: nil
@@ -1026,6 +1056,15 @@ public final class RepoInfrastructureModel: ObservableObject {
     @Published public private(set) var saveError: String?
     /// The plan of the deploy being considered, nil when none is.
     @Published public private(set) var deploySheet: InfrastructureDeploySheet?
+    /// The move being considered, nil when none is.
+    @Published public private(set) var moveSheet: InfrastructureMoveSheet?
+    /// The old copy whose removal is being confirmed.
+    @Published public private(set) var oldCopySheet: InfrastructureOldCopySheet?
+    /// Why a move could not be stopped.
+    @Published public private(set) var stopRefusal: String?
+    /// The environment's last move when Move was pressed: another one after it is the one that started.
+    private var moveBefore: String?
+    private var moveGeneration = 0
     /// Bumped by each plan opened or closed, so an answer to an earlier one changes nothing.
     private var planGeneration = 0
     /// Bumped by each read, so a read that answers after a later one changes nothing.
@@ -1066,6 +1105,7 @@ public final class RepoInfrastructureModel: ObservableObject {
             section = RepoInfrastructure(providers: providers, hosts: hosts, environments: environments, now: clock())
             readError = nil
             settleDeploy()
+            settleMove()
         case let (.failure(error), _, _), let (_, .failure(error), _), let (_, _, .failure(error)):
             section = nil
             readError = error
@@ -1132,6 +1172,101 @@ public final class RepoInfrastructureModel: ObservableObject {
         deploySheet = nil
     }
 
+    // MARK: Move
+
+    private func environment(_ id: String) -> InfrastructureEnvironment? {
+        section?.environments.environments.first { $0.id == id }
+    }
+
+    /// Move…: the sheet opens on the first host it can go to, and Symphony works out what that would do.
+    public func openMove(_ environmentID: String) async {
+        guard let section, let environment = environment(environmentID), let first = section.moveTargets(environment).first else { return }
+        moveSheet = InfrastructureMoveSheet(environmentID: environmentID, name: environment.name, targets: section.moveTargets(environment), targetID: first.id)
+        await readMove()
+    }
+
+    /// Another host on the sheet: what moving there would do.
+    public func chooseMoveTarget(_ hostID: String) async {
+        guard moveSheet?.targets.contains(where: { $0.id == hostID }) == true else { return }
+        moveSheet?.targetID = hostID
+        await readMove()
+    }
+
+    /// Reads what the move on the sheet would do, again on Check Again.
+    public func readMove() async {
+        guard let sheet = moveSheet else { return }
+        moveGeneration += 1
+        let generation = moveGeneration
+        moveSheet?.phase = .reading
+        let answer = await api.sendDeploy(.planMove(environmentID: sheet.environmentID, hostID: sheet.targetID))
+        guard generation == moveGeneration else { return }
+        moveSheet?.phase = switch answer {
+        case let .success(data):
+            InfrastructureMovePlan.decode(data).map { $0.blocked.isEmpty ? .ready($0) : .refused($0.blocked) } ?? .refused(["Symphony's plan couldn't be read."])
+        case let .failure(refusal): .refused(refusal.problems.map(\.message))
+        }
+    }
+
+    /// Move on the sheet, as it was read. Its steps show on the section once Symphony took it.
+    public func confirmMove() async {
+        guard let sheet = moveSheet, case let .ready(plan) = sheet.phase else { return }
+        let generation = moveGeneration
+        moveBefore = environment(sheet.environmentID)?.move?.id
+        stopRefusal = nil
+        moveSheet?.phase = .starting(plan)
+        let answer = await api.sendDeploy(.move(environmentID: sheet.environmentID, hostID: sheet.targetID, confirmed: plan.digest, by: person()))
+        if generation == moveGeneration {
+            switch answer {
+            case .success: moveSheet = nil
+            case let .failure(refusal) where refusal.unanswered: moveSheet?.phase = .unanswered
+            case let .failure(refusal): moveSheet?.phase = .refused(refusal.problems.map(\.message))
+            }
+        }
+        await read()
+    }
+
+    private func settleMove() {
+        if section?.environments.environments.contains(where: { $0.runningMove?.canStop == true }) != true { stopRefusal = nil }
+        guard let sheet = moveSheet, sheet.phase == .unanswered, let move = environment(sheet.environmentID)?.move, move.id != moveBefore else { return }
+        dismissMove()
+    }
+
+    public func dismissMove() {
+        moveGeneration += 1
+        moveSheet = nil
+    }
+
+    /// Stop the Move: the site stays on its old host, and saves there again.
+    public func stopMove(_ moveID: String) async {
+        let answer = await api.send(.stopMove(moveID: moveID, by: person()))
+        await read()
+        stopRefusal = switch answer {
+        case .done: nil
+        case let .refused(message), let .failed(message): message
+        }
+    }
+
+    /// Remove… on the old copy of the data: asks first.
+    public func askRemoveOldCopy(_ environmentID: String) {
+        guard let environment = environment(environmentID), let move = environment.move, move.oldCopy == .kept else { return }
+        oldCopySheet = InfrastructureOldCopySheet(moveID: move.id, site: "\(environment.repositoryID) \(environment.name)", host: move.from)
+    }
+
+    public func confirmRemoveOldCopy() async {
+        guard let sheet = oldCopySheet, sheet.phase != .sending else { return }
+        oldCopySheet?.phase = .sending
+        switch await api.send(.removeOldCopy(moveID: sheet.moveID, confirmed: sheet.site, by: person())) {
+        case .done: oldCopySheet = nil
+        case let .refused(message), let .failed(message): oldCopySheet?.phase = .refused(message)
+        }
+        await read()
+    }
+
+    public func dismissRemoveOldCopy() {
+        guard oldCopySheet?.phase != .sending else { return }
+        oldCopySheet = nil
+    }
+
     /// The walk on `repository`, nil when another repository's (or none) is under way.
     public func flow(for repository: String) -> InfrastructureFlow? {
         flow?.repository == repository ? flow : nil
@@ -1163,6 +1298,7 @@ public final class RepoInfrastructureModel: ObservableObject {
         dataLoss = nil
         saveError = nil
         dismissDeploy()
+        dismissMove()
     }
 
     /// Picks the account `id`; a refused one, or Owned with no machine, can't be picked.

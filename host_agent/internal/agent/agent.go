@@ -148,7 +148,10 @@ type heartbeat struct {
 	// contents is what the last pass saw on the host beside its runs, and when, which every report says.
 	contents   *manifest.HostContents
 	contentsAt time.Time
-	sentAt     time.Time
+	// dataBytes is how much the sites' data held when it was last measured (dataBytesAt).
+	dataBytes   map[string]int64
+	dataBytesAt time.Time
+	sentAt      time.Time
 }
 
 // Run enrols when the agent has no identity yet, then holds the command stream open and passes
@@ -487,8 +490,12 @@ type operatorReachable interface {
 func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	readAt := time.Now()
 	contents := a.contents(ctx)
+	dataBytes := a.dataBytes(ctx)
 	a.heartbeat.mu.Lock()
 	a.heartbeat.contents, a.heartbeat.contentsAt = contents, readAt
+	if dataBytes != nil {
+		a.heartbeat.dataBytes, a.heartbeat.dataBytesAt = dataBytes, readAt
+	}
 	a.heartbeat.last, a.heartbeat.known = report, true
 	a.heartbeat.mu.Unlock()
 	a.send(ctx, report)
@@ -503,6 +510,7 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		contents.AgeSeconds = int(time.Since(a.heartbeat.contentsAt).Seconds())
 		report.Contents = &contents
 	}
+	report.DataBytes = a.heartbeat.dataBytes
 	a.heartbeat.mu.Unlock()
 	if !report.ServicesReadAt.IsZero() {
 		age := int(time.Since(report.ServicesReadAt).Milliseconds()) + 1

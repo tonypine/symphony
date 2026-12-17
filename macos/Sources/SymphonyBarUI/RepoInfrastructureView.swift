@@ -29,6 +29,18 @@ public struct RepoInfrastructureActions {
     public var openDeploy: (String) -> Void = { _ in }
     public var confirmDeploy: () -> Void = {}
     public var dismissDeploy: () -> Void = {}
+    /// Move… on an environment, by its id: the move's sheet, on the first host it can go to.
+    public var openMove: (String) -> Void = { _ in }
+    public var chooseMoveTarget: (String) -> Void = { _ in }
+    public var readMove: () -> Void = {}
+    public var confirmMove: () -> Void = {}
+    public var dismissMove: () -> Void = {}
+    /// Stop the Move, by the move's id.
+    public var stopMove: (String) -> Void = { _ in }
+    /// Remove… on the old copy of an environment's data, by the environment's id: asks first.
+    public var askRemoveOldCopy: (String) -> Void = { _ in }
+    public var confirmRemoveOldCopy: () -> Void = {}
+    public var dismissRemoveOldCopy: () -> Void = {}
     /// The live version's address, in the browser.
     public var openURL: (URL) -> Void = { _ in }
 
@@ -68,6 +80,10 @@ public struct RepoInfrastructureContent: Equatable {
     public var saveError: String?
     public var dataLoss: InfrastructureDataLoss?
     public var deploySheet: InfrastructureDeploySheet?
+    public var moveSheet: InfrastructureMoveSheet?
+    public var oldCopySheet: InfrastructureOldCopySheet?
+    /// Why a move could not be stopped.
+    public var stopRefusal: String?
 
     public init(
         repository: String, section: RepoInfrastructure?, readError: InfrastructureReadError? = nil, flow: InfrastructureFlow? = nil,
@@ -81,6 +97,13 @@ public struct RepoInfrastructureContent: Equatable {
         self.saveError = saveError
         self.dataLoss = dataLoss
         self.deploySheet = deploySheet
+    }
+
+    /// The same content, with the sheets of a move and of the old copy it left, and why a move could not be stopped.
+    public func moving(_ sheet: InfrastructureMoveSheet?, oldCopy: InfrastructureOldCopySheet? = nil, stopRefusal: String? = nil) -> RepoInfrastructureContent {
+        var content = self
+        (content.moveSheet, content.oldCopySheet, content.stopRefusal) = (sheet, oldCopy, stopRefusal)
+        return content
     }
 
     /// The same content, for the repository `key`.
@@ -109,7 +132,7 @@ public struct RepoInfrastructureView: View {
                 } else if section.environments(of: content.repository).isEmpty {
                     InfrastructureNoneView(add: actions.add)
                 } else {
-                    InfrastructureEnvironmentsView(section: section, repository: content.repository, actions: actions)
+                    InfrastructureEnvironmentsView(section: section, repository: content.repository, stopRefusal: content.stopRefusal, actions: actions)
                 }
             } else if let error = content.readError {
                 SettingsGroup {
@@ -132,6 +155,16 @@ public struct RepoInfrastructureView: View {
                 sheet: sheet, confirm: actions.confirmDeploy, cancel: actions.dismissDeploy, fix: { fix($0, of: sheet.environmentID) },
                 checkAgain: { actions.openDeploy(sheet.environmentID) }
             )
+                .pointerButtons()
+        }
+        .sheet(item: Binding(get: { content.moveSheet }, set: { if $0 == nil { actions.dismissMove() } })) { sheet in
+            InfrastructureMoveSheetView(
+                sheet: sheet, choose: actions.chooseMoveTarget, confirm: actions.confirmMove, cancel: actions.dismissMove, checkAgain: actions.readMove
+            )
+            .pointerButtons()
+        }
+        .sheet(item: Binding(get: { content.oldCopySheet }, set: { if $0 == nil { actions.dismissRemoveOldCopy() } })) { sheet in
+            InfrastructureOldCopySheetView(sheet: sheet, confirm: actions.confirmRemoveOldCopy, cancel: actions.dismissRemoveOldCopy)
                 .pointerButtons()
         }
     }
@@ -661,6 +694,7 @@ struct InfrastructureServiceTile: View {
 struct InfrastructureEnvironmentsView: View {
     let section: RepoInfrastructure
     let repository: String
+    var stopRefusal: String? = nil
     let actions: RepoInfrastructureActions
 
     var body: some View {
@@ -675,7 +709,11 @@ struct InfrastructureEnvironmentsView: View {
                 ForEach(rows) { row in
                     VStack(alignment: .leading, spacing: 0) {
                         InfrastructureEnvironmentLine(row: row, rows: rows, deploy: { actions.openDeploy(row.id) })
-                        ForEach(Array(row.notes.enumerated()), id: \.offset) { _, note in InfrastructureNoteView(note: note) }
+                        ForEach(Array(row.notes.enumerated()), id: \.offset) { _, note in
+                            InfrastructureNoteView(
+                                note: note, stopRefusal: stopRefusal, stopMove: actions.stopMove, removeOldCopy: { actions.askRemoveOldCopy(row.id) }
+                            )
+                        }
                     }
                 }
             }
@@ -704,6 +742,13 @@ struct InfrastructureEnvironmentsView: View {
                                         .lineLimit(1)
                                         .truncationMode(.middle)
                                         .textSelection(.enabled)
+                                }
+                                if row.movable {
+                                    Button(InfrastructureMoveSheet.openTitle) { actions.openMove(featured.id) }
+                                        .directorButton(.secondary, size: DesignTokens.ReposPage.rowControl)
+                                        .fixedSize()
+                                        .accessibilityLabel("Move \(featured.name) to another host")
+                                        .qaPart("move")
                                 }
                             }
                         }
@@ -867,6 +912,9 @@ struct InfrastructureServiceChip: View {
 /// done yet.
 struct InfrastructureNoteView: View {
     let note: RepoInfrastructure.EnvironmentNote
+    var stopRefusal: String? = nil
+    var stopMove: (String) -> Void = { _ in }
+    var removeOldCopy: () -> Void = {}
 
     @Environment(\.offscreenSnapshot) private var offscreenSnapshot
 
@@ -882,6 +930,24 @@ struct InfrastructureNoteView: View {
                 list(steps)
                 causeText(cause)
                 if let output { outputText(output) }
+            case let .moving(move):
+                HStack(spacing: DesignTokens.Space.s3) {
+                    head(move.title) { StatusDot(.working, live: true) }
+                    if move.canStop { button(InfrastructureMove.stopTitle, part: "stop-move") { stopMove(move.id) } }
+                }
+                list(move.steps)
+                if let stopRefusal { InfrastructureAttention(sentence: stopRefusal) }
+            case let .oldCopy(sentence, removable):
+                HStack(spacing: DesignTokens.Space.s3) {
+                    head(sentence) {
+                        if removable {
+                            Image(systemName: "cylinder").foregroundStyle(DesignTokens.TextColor.secondary.color).accessibilityHidden(true)
+                        } else {
+                            InfrastructureWorkingMark()
+                        }
+                    }
+                    if removable { button(InfrastructureOldCopySheet.openTitle, part: "remove-old-copy", removeOldCopy) }
+                }
             case let .attention(sentence):
                 InfrastructureAttention(sentence: sentence)
             }
@@ -895,9 +961,17 @@ struct InfrastructureNoteView: View {
 
     private var qaName: String {
         switch note {
-        case .deploying: QAElementNames.infrastructureSteps
+        case .deploying, .moving: QAElementNames.infrastructureSteps
+        case .oldCopy: QAElementNames.infrastructureOldCopy
         case .failed, .attention: QAElementNames.infrastructureFailure
         }
+    }
+
+    private func button(_ title: String, part: String, _ action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .directorButton(.secondary, size: DesignTokens.ReposPage.rowControl)
+            .fixedSize()
+            .qaPart(part)
     }
 
     private func head(_ title: String, age: String? = nil, @ViewBuilder mark: () -> some View) -> some View {

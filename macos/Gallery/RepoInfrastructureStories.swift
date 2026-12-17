@@ -55,7 +55,26 @@ let lateInfrastructureFixture = "repos-infrastructure late"
 let takingOverInfrastructureFixture = "repos-infrastructure taking over"
 let notTakenOverInfrastructureFixture = "repos-infrastructure not taken over"
 
+/// `repos-infrastructure` while production moves to another host, with saving off, when the move failed, and when it left
+/// the old copy of the data.
+let movingInfrastructureFixture = "repos-infrastructure moving"
+let notMovedInfrastructureFixture = "repos-infrastructure not moved"
+let movedInfrastructureFixture = "repos-infrastructure moved"
+
+/// The steps of the move to sites-1 with `current` under way: those before it done.
+private func moveSteps(current: Int, failed: Bool = false) -> [InfrastructureEnvironment.Step] {
+    let titles = [
+        "Get sites-1 ready", "Turn saving off", "Copy the data from linux-vm", "Check the copy and start the site on sites-1", "Send visitors to sites-1",
+        "Check that the site answers", "Turn saving back on",
+    ]
+    return titles.enumerated().map { position, title in
+        let state: InfrastructureEnvironment.Step.State = position < current ? .done : position > current ? .pending : failed ? .failed : .current
+        return .init(title: title, state: state, seconds: position < current ? [48, 31, 22, 35, 4, 6, 2][position] : failed && position == current ? 22 : nil)
+    }
+}
+
 private let infrastructureVariants = [
+    movingInfrastructureFixture, notMovedInfrastructureFixture, movedInfrastructureFixture,
     savedInfrastructureFixture, refusedInfrastructureFixture, byHandInfrastructureFixture, unhealthyInfrastructureFixture,
     silentInfrastructureFixture, takingOverInfrastructureFixture, notTakenOverInfrastructureFixture,
     unansweredInfrastructureFixture, correctedInfrastructureFixture, lateInfrastructureFixture,
@@ -116,6 +135,30 @@ func galleryRepoInfrastructure(_ name: String) -> RepoInfrastructure {
         }
         return RepoInfrastructure(providers: live.providers, hosts: hosts, environments: InfrastructureEnvironments(environments: [production]), now: repoInfrastructureNow)
     }
+    if [movingInfrastructureFixture, notMovedInfrastructureFixture, movedInfrastructureFixture].contains(name) {
+        let live = galleryRepoInfrastructure("repos-infrastructure")
+        var (environments, hosts) = (live.environments, live.hosts)
+        var sites = hosts.hosts.first { $0.id == environments.environments[0].hostID }!
+        (sites.id, sites.name) = ("hst_sites", "sites-1")
+        hosts.hosts.append(sites)
+        var move = InfrastructureMove(id: "mov_1", state: .running, from: "linux-vm", to: "sites-1")
+        switch name {
+        case movingInfrastructureFixture:
+            (move.steps, move.canStop, move.saving) = (moveSteps(current: 2), true, false)
+            environments.environments[0].status = "applying"
+        case notMovedInfrastructureFixture:
+            (move.state, move.steps, move.deployID) = (.failed, moveSteps(current: 2, failed: true), environments.environments[0].deploy?.id)
+            move.finishedAt = repoInfrastructureNow.addingTimeInterval(-120)
+            environments.environments[0].status = "failed"
+            environments.environments[0].cause = "The data could not be copied: postgres: no space left on device."
+        default:
+            (move.state, move.oldCopy) = (.done, .kept)
+            environments.environments[0].hostID = "hst_sites"
+        }
+        environments.environments[0].steps = move.steps
+        environments.environments[0].move = move
+        return RepoInfrastructure(providers: live.providers, hosts: hosts, environments: environments, now: repoInfrastructureNow)
+    }
     if name == byHandInfrastructureFixture {
         let live = galleryRepoInfrastructure("repos-infrastructure")
         var production = live.environments.environments[0]
@@ -174,6 +217,9 @@ let repoInfrastructureStates: [(name: String, fixture: String, repo: String, flo
     ("repos-infrastructure-late", lateInfrastructureFixture, "mayor-profile", nil),
     ("repos-infrastructure-taking-over", takingOverInfrastructureFixture, "mayor-profile", nil),
     ("repos-infrastructure-not-taken-over", notTakenOverInfrastructureFixture, "mayor-profile", nil),
+    ("repos-infrastructure-moving", movingInfrastructureFixture, "mayor-profile", nil),
+    ("repos-infrastructure-not-moved", notMovedInfrastructureFixture, "mayor-profile", nil),
+    ("repos-infrastructure-moved", movedInfrastructureFixture, "mayor-profile", nil),
     ("repos-infrastructure-provisioning", "repos-infrastructure-provisioning", "mayor-profile", nil),
     ("repos-infrastructure-live", "repos-infrastructure", "mayor-profile", nil),
     ("repos-infrastructure-failed", "repos-infrastructure-failed", "mayor-profile", nil),
@@ -189,6 +235,31 @@ func repoInfrastructureDataLossSheet() -> some View {
         confirm: {}, cancel: {}
     )
     .background(DesignTokens.Surface.window.color)
+}
+
+/// The move's sheet of production, in each of its states, and the sheet that removes the old copy.
+@MainActor
+func repoInfrastructureMoveSheets() -> [(name: String, view: AnyView)] {
+    let plan = InfrastructureMovePlan(
+        from: "linux-1", to: "sites-1",
+        steps: [
+            "Get sites-1 ready", "Turn saving off", "Copy the data from linux-1", "Check the copy and start the site on sites-1", "Send visitors to sites-1",
+            "Check that the site answers", "Turn saving back on",
+        ],
+        savingOffSeconds: 96, data: [.init(service: "postgres", bytes: 50_331_648), .init(service: "redis", bytes: 1_200_000)], digest: "d"
+    )
+    let phases: [(String, InfrastructureMoveSheet.Phase)] = [
+        ("reading", .reading), ("ready", .ready(plan)), ("starting", .starting(plan)), ("unanswered", .unanswered),
+        ("refused", .refused(["sites-1 has no room for the site: it needs 2.4 GB of memory and 1.1 GB is free."])),
+    ]
+    let targets = [InfrastructureMoveSheet.Target(id: "hst_sites", name: "sites-1"), .init(id: "hst_2", name: "linux-2")]
+    return phases.map { name, phase in
+        ("repos-infrastructure-move-\(name)", AnyView(InfrastructureMoveSheetView(
+            sheet: InfrastructureMoveSheet(environmentID: "env_01M8X6R", name: "production", targets: targets, targetID: "hst_sites", phase: phase), confirm: {}, cancel: {}
+        )))
+    } + [("repos-infrastructure-old-copy", AnyView(InfrastructureOldCopySheetView(
+        sheet: InfrastructureOldCopySheet(moveID: "mov_1", site: "mayor-profile production", host: "linux-1"), confirm: {}, cancel: {}
+    )))]
 }
 
 /// The deploy's sheet of production, in each of its states, with the plan the fixture QA walks answers.

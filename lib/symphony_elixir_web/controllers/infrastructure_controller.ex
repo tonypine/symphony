@@ -123,6 +123,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
           "vm_limits" => work_limits(host),
           vm_settings_limits: vm_settings_limits(host),
           new_vm: new_vm(host),
+          sites: Infrastructure.sites_on_host(host),
           recreate: Infrastructure.recreate_erasure(host),
           stop: Infrastructure.stop_outage(host)
         })

@@ -333,10 +333,12 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     }
   end
 
-  # A deploy saved before plans said their memory says each project's.
-  defp memory_mb(%{"memory_mb" => memory_mb}, _environment), do: memory_mb
+  @doc "The memory the version of `plan` is given, with its data's."
+  @spec memory_mb(map(), map()) :: non_neg_integer()
+  def memory_mb(%{"memory_mb" => memory_mb}, _environment), do: memory_mb
 
-  defp memory_mb(plan, environment) do
+  # A deploy saved before plans said their memory says each project's.
+  def memory_mb(plan, environment) do
     app = plan["adopted"] || plan["app"]["project"]
     data = get_in(plan, ["adopts", "data"]) || plan["data_project"] || Map.get(environment, :adopted_data) || %{}
     (app["memory_mb"] || 0) + (data["memory_mb"] || 0)

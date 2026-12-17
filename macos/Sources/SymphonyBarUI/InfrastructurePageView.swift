@@ -242,7 +242,7 @@ struct InfrastructureDetailView: View {
                 machines
             } else if !detail.hosts.isEmpty {
                 SettingsGroup(InfrastructurePage.hostsTitle) {
-                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0, acting: actingHost == $0.id, actions: actions) }
+                    hostLines
                 }
             }
             if !detail.zones.isEmpty {
@@ -300,6 +300,16 @@ struct InfrastructureDetailView: View {
     }
 
     /// Owned's machines, with Add a machine… beside their title; the card only when a machine enrolled.
+    /// Each host with the sites live on it under it.
+    private var hostLines: some View {
+        ForEach(detail.hosts) { host in
+            VStack(alignment: .leading, spacing: 0) {
+                InfrastructureHostLine(host: host, acting: actingHost == host.id, actions: actions)
+                ForEach(host.sites) { InfrastructureSiteLine(site: $0, inVM: host.hostVM) }
+            }
+        }
+    }
+
     private var machines: some View {
         VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupGap) {
             HStack {
@@ -312,10 +322,37 @@ struct InfrastructureDetailView: View {
             }
             if !detail.hosts.isEmpty {
                 SettingsGroup {
-                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0, acting: actingHost == $0.id, actions: actions) }
+                    hostLines
                 }
             }
         }
+    }
+}
+
+/// A site under the host it is live on: its name, then the memory it is given and how much its data holds.
+struct InfrastructureSiteLine: View {
+    let site: InfrastructurePage.SiteLine
+    let inVM: Bool
+
+    var body: some View {
+        SettingsLine {
+            HStack(spacing: DesignTokens.Space.s3) {
+                Image(systemName: "globe")
+                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                    .accessibilityHidden(true)
+                    .padding(.leading, DesignTokens.Space.s6 * (inVM ? 2 : 1))
+                Text(site.name)
+                    .foregroundStyle(DesignTokens.TextColor.primary.color)
+                Spacer(minLength: DesignTokens.Space.s2)
+                Text(site.uses)
+                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                    .fixedSize()
+            }
+            .textStyle(.body)
+            .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+        .qaName("infrastructure-site-" + QAElementNames.slug(site.name))
     }
 }
 

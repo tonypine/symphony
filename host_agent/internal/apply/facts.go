@@ -94,16 +94,49 @@ var dataSizes = map[string]string{
 func (a Applier) PutDataSizes(ctx context.Context, projects []manifest.ProjectFacts) {
 	for _, project := range projects {
 		for i, container := range project.Containers {
-			size, known := dataSizes[container.Service]
-			if !known || container.State != "running" {
+			if container.State != "running" {
 				continue
 			}
-			output, err := a.Run(ctx, "", "exec", container.ID, "sh", "-c", size)
-			if bytes, unread := strconv.ParseInt(strings.TrimSpace(string(output)), 10, 64); err == nil && unread == nil {
+			if bytes, said := a.dataBytes(ctx, container.ID, container.Service); said {
 				project.Containers[i].DataBytes = &bytes
 			}
 		}
 	}
+}
+
+// DataBytes is how much the data of each Compose project that runs on the host holds, but for a run's own. A service
+// that can't say is left out, and so is its project when none can.
+func (a Applier) DataBytes(ctx context.Context) map[string]int64 {
+	output, err := a.Run(ctx, "", "ps", "--no-trunc", "--filter", "label=com.docker.compose.project", "--format",
+		`{{.ID}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "symphony.ticket"}}`)
+	if err != nil {
+		return nil
+	}
+	held := map[string]int64{}
+	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+		fields := strings.Split(line, "|")
+		if len(fields) != 4 || fields[3] != "" {
+			continue
+		}
+		if bytes, said := a.dataBytes(ctx, fields[0], fields[2]); said {
+			held[fields[1]] += bytes
+		}
+	}
+	return held
+}
+
+// dataBytes is how much the data service of container id holds; false for another service and for one that can't say.
+func (a Applier) dataBytes(ctx context.Context, id, service string) (int64, bool) {
+	size, known := dataSizes[service]
+	if !known {
+		return 0, false
+	}
+	output, err := a.Run(ctx, "", "exec", id, "sh", "-c", size)
+	if err != nil {
+		return 0, false
+	}
+	bytes, err := strconv.ParseInt(strings.TrimSpace(string(output)), 10, 64)
+	return bytes, err == nil
 }
 
 func (a Applier) readProject(ctx context.Context, name string) (manifest.ProjectFacts, error) {

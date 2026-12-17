@@ -304,7 +304,7 @@ let galleryEntries: [GalleryEntry] = [
     GalleryEntry(
         id: "repos-infrastructure", title: "Factory › Repos › Infrastructure", kind: .screen, prefixes: ["repos-infrastructure-"],
         files: [
-            "SymphonyBarUI/RepoInfrastructureView.swift", "SymphonyBarCore/RepoInfrastructure.swift", "SymphonyBarCore/RepoDeploy.swift", "SymphonyBarCore/Infrastructure.swift",
+            "SymphonyBarUI/RepoInfrastructureView.swift", "SymphonyBarCore/RepoInfrastructure.swift", "SymphonyBarCore/RepoDeploy.swift", "SymphonyBarCore/RepoMove.swift", "SymphonyBarUI/RepoMoveView.swift", "SymphonyBarCore/Infrastructure.swift",
             "SymphonyBar/ReposContent.swift",
         ]),
     GalleryEntry(

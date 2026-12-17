@@ -36,6 +36,7 @@ defmodule SymphonyElixir.Infrastructure do
     AgentUrl,
     ClaudeLogin,
     Compose,
+    DeployPlan,
     Deploys,
     DomainProvider,
     DomainProviderAccount,
@@ -344,6 +345,22 @@ defmodule SymphonyElixir.Infrastructure do
   @doc "Every host, oldest first."
   @spec list_hosts() :: [record()] | error()
   def list_hosts, do: Store.read(fn -> Store.all(Host) end)
+
+  @doc "The sites live on `host`: each one's `name`, the memory it is given and how much its data held when its host last measured it."
+  @spec sites_on_host(map()) :: [%{String.t() => String.t() | non_neg_integer() | nil}] | error()
+  def sites_on_host(%{id: host_id} = host) do
+    Store.read(fn ->
+      for environment <- Store.where(Environment, :host_id, host_id), deploy = Deploys.live(environment.id), deploy != nil do
+        data = (Map.get(environment, :adopted_data) || %{})["project"] || Compose.project_name(environment.repository_id, environment.name)
+
+        %{
+          "name" => "#{environment.repository_id} #{environment.name}",
+          "memory_mb" => DeployPlan.memory_mb(deploy.plan, environment),
+          "data_bytes" => get_in(Map.get(host, :last_report) || %{}, ["data_bytes", data])
+        }
+      end
+    end)
+  end
 
   @doc "The repositories with an environment on `host_id`, sorted: a host itself knows none."
   @spec repositories_on_host(String.t()) :: [String.t()] | error()
@@ -1900,6 +1917,7 @@ defmodule SymphonyElixir.Infrastructure do
          carries_deploys: true_or_nil(attr(report, :carries_deploys)),
          moves_sites: true_or_nil(attr(report, :moves_sites)),
          site_data: EnvironmentMove.read_report(attr(report, :site_data)),
+         data_bytes: data_bytes(attr(report, :data_bytes)),
          deploys: Deploys.read_report(attr(report, :deploys), attr(report, :adopted))
        }}
     else
@@ -1910,6 +1928,9 @@ defmodule SymphonyElixir.Infrastructure do
   # Kept only when the agent lists its VMs: that is how an agent that tells one from another is known.
   defp listed_vms(host_vms, entries) when is_list(host_vms), do: Enum.map(entries, & &1.vm)
   defp listed_vms(_none, _entries), do: nil
+
+  defp data_bytes(%{} = held), do: for({project, bytes} when is_binary(project) and is_integer(bytes) <- held, into: %{}, do: {project, bytes})
+  defp data_bytes(_none), do: %{}
 
   # By Symphony's clock: a report says how long before it they were read.
   defp services_read_at(age, now) when is_integer(age) and age >= 0, do: now |> DateTime.add(-age, :millisecond) |> DateTime.to_iso8601()
@@ -1943,6 +1964,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_present("agent_started_at", report.agent_started_at)
           |> put_present("carries_deploys", report.carries_deploys)
           |> put_present("moves_sites", report.moves_sites)
+          |> put_present("data_bytes", if(report.data_bytes != %{}, do: report.data_bytes))
           |> put_present("site_data", if(report.site_data != [], do: report.site_data))
           |> Map.merge(%{"deploys" => report.deploys.deploys, "adopted" => report.deploys.adopted})
 

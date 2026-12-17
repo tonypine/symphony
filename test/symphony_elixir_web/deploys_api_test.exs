@@ -194,6 +194,16 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     assert told("/api/v1/control/infrastructure/moves/mov_none/stop", %{}) |> json_response(404)
   end
 
+  test "a host says which sites are live on it, with their memory and how much their data held", world do
+    sites = fn -> build_conn() |> get("/api/v1/infrastructure/hosts", %{}) |> json_response(200) |> Map.fetch!("hosts") |> Enum.find(&(&1["id"] == world.host.id)) |> Map.fetch!("sites") end
+    assert sites.() == []
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    assert [%{"name" => "shop production", "memory_mb" => memory, "data_bytes" => nil}] = sites.()
+    assert memory > 1024
+    DeployWorld.report!(world.host, %{"data_bytes" => %{"shop-production" => 4096, "another" => "x"}})
+    assert [%{"data_bytes" => 4096}] = sites.()
+  end
+
   test "an adoption is read, then confirmed, through the host's answers", world do
     path = world.path <> "/adoption"
     assert build_conn() |> get(path, %{project: "by-hand"}) |> json_response(401)

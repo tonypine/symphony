@@ -146,6 +146,33 @@ final class RepoInfrastructureViewTests: XCTestCase {
         XCTAssertEqual(pressed, ["check"])
     }
 
+    /// Return pressed twice on Check Again must not move the site.
+    func testReturnNeverMovesASiteNorRemovesItsOldCopy() throws {
+        let plan = InfrastructureMovePlan(from: "a", to: "b", steps: ["Get b ready"], savingOffSeconds: 60, data: [], digest: "d")
+        var pressed: [String] = []
+        let sheet = { (phase: InfrastructureMoveSheet.Phase) in
+            AnyView(InfrastructureMoveSheetView(
+                sheet: InfrastructureMoveSheet(environmentID: "e", name: "production", targets: [.init(id: "b", name: "b")], targetID: "b", phase: phase),
+                confirm: { pressed.append("move") }, cancel: {}, checkAgain: { pressed.append("check") }
+            ))
+        }
+        let oldCopy = AnyView(InfrastructureOldCopySheetView(sheet: InfrastructureOldCopySheet(moveID: "m", site: "shop production", host: "a"), confirm: { pressed.append("remove") }, cancel: {}))
+        for view in [sheet(.refused(["b is silent."])), sheet(.ready(plan)), oldCopy] {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 500), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: view)
+            window.contentView?.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            let key = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: true, keyCode: 36
+            ))
+            _ = window.performKeyEquivalent(with: key)
+            window.close()
+        }
+        XCTAssertEqual(pressed, ["check"])
+    }
+
     /// The host step's cards sit two across at the page's widest, as the prototype's `minmax(290px, 1fr)` host grid
     /// does, never narrower than 290 pt (QA saw three 250 pt cards cutting their text).
     func testTheCardGridTakesThePrototypesColumns() {

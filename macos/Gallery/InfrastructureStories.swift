@@ -97,6 +97,20 @@ func infrastructureMakingPage(failed: String? = nil) -> InfrastructurePage {
     return InfrastructurePage(providers: page.providers, hosts: hosts, now: infrastructureNow)
 }
 
+/// The page with three host VMs, the one for sites started and serving one.
+@MainActor
+func infrastructureSitesPage() -> InfrastructurePage {
+    let page = galleryInfrastructurePage("infrastructure-vms")
+    var hosts = page.hosts
+    let sites = hosts.hosts.firstIndex { $0.name == "web" }!
+    let running = hosts.hosts.first { $0.name == "symphony-host" }!
+    (hosts.hosts[sites].name, hosts.hosts[sites].status, hosts.hosts[sites].isStopped) = ("sites-1", nil, false)
+    (hosts.hosts[sites].lastReportedAt, hosts.hosts[sites].recreate, hosts.hosts[sites].stop) = (running.lastReportedAt, running.recreate, running.stop)
+    hosts.hosts[sites].repositories = ["mayor-profile"]
+    hosts.hosts[sites].sites = [InfrastructureSite(name: "mayor-profile production", memoryMB: 2432, dataBytes: 50_331_648)]
+    return InfrastructurePage(providers: page.providers, hosts: hosts, now: infrastructureNow)
+}
+
 /// The page in a window `window` pt wide, beside the sidebar and the Settings section list, drawn unscrolled at its
 /// whole height.
 @MainActor
@@ -132,6 +146,7 @@ let infrastructureStates: [(name: String, page: InfrastructurePage, selection: S
     ("infrastructure-page-check-refused", galleryInfrastructurePage(), "pac_01M8X6C", nil),
     ("infrastructure-page-owned", galleryInfrastructurePage(), "pac_owned", nil),
     ("infrastructure-page-owned-vms", galleryInfrastructurePage("infrastructure-vms"), "pac_owned", nil),
+    ("infrastructure-page-sites-vm", infrastructureSitesPage(), "pac_owned", nil),
     ("infrastructure-page-making-vm", infrastructureMakingPage(), "pac_owned", nil),
     ("infrastructure-page-making-vm-failed", infrastructureMakingPage(failed: "the disk is full"), "pac_owned", nil),
     ("infrastructure-page-domain", galleryInfrastructurePage(), "dpa_01M8X6E", nil),

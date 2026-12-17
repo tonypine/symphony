@@ -36,7 +36,7 @@ struct ReposContent: View {
                 repository: repos.selection ?? "", section: infrastructure.section, readError: infrastructure.readError,
                 flow: infrastructure.flow, saving: infrastructure.saving, saveError: infrastructure.saveError, dataLoss: infrastructure.dataLoss,
                 deploySheet: infrastructure.deploySheet
-            ),
+            ).moving(infrastructure.moveSheet, oldCopy: infrastructure.oldCopySheet, stopRefusal: infrastructure.stopRefusal),
             infrastructureActions: Self.infrastructureActions(infrastructure, repos: repos, openSettings: host.openInfrastructureSettings)
         )
         // The Infrastructure section reads each time it shows (SY-9), and on Symphony's notices while it does.
@@ -93,6 +93,15 @@ struct ReposContent: View {
         actions.openDeploy = { [weak infrastructure] id in Task { await infrastructure?.openDeploy(id) } }
         actions.confirmDeploy = { [weak infrastructure] in Task { await infrastructure?.confirmDeploy() } }
         actions.dismissDeploy = { [weak infrastructure] in infrastructure?.dismissDeploy() }
+        actions.openMove = { [weak infrastructure] id in Task { await infrastructure?.openMove(id) } }
+        actions.chooseMoveTarget = { [weak infrastructure] id in Task { await infrastructure?.chooseMoveTarget(id) } }
+        actions.readMove = { [weak infrastructure] in Task { await infrastructure?.readMove() } }
+        actions.confirmMove = { [weak infrastructure] in Task { await infrastructure?.confirmMove() } }
+        actions.dismissMove = { [weak infrastructure] in infrastructure?.dismissMove() }
+        actions.stopMove = { [weak infrastructure] id in Task { await infrastructure?.stopMove(id) } }
+        actions.askRemoveOldCopy = { [weak infrastructure] in infrastructure?.askRemoveOldCopy($0) }
+        actions.confirmRemoveOldCopy = { [weak infrastructure] in Task { await infrastructure?.confirmRemoveOldCopy() } }
+        actions.dismissRemoveOldCopy = { [weak infrastructure] in infrastructure?.dismissRemoveOldCopy() }
         actions.openURL = { URLOpener.open($0) }
         return actions
     }

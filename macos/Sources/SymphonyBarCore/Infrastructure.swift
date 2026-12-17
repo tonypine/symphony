@@ -189,6 +189,20 @@ public struct InfrastructureProviders: Equatable {
     }
 }
 
+/// A site live on a host: the memory it is given with its data's, and how much its data holds, nil while its host has not
+/// measured it.
+public struct InfrastructureSite: Equatable {
+    public var name: String
+    public var memoryMB: Int?
+    public var dataBytes: Int?
+
+    public init(name: String, memoryMB: Int?, dataBytes: Int?) {
+        self.name = name
+        self.memoryMB = memoryMB
+        self.dataBytes = dataBytes
+    }
+}
+
 /// A machine the Symphony agent runs on, as `GET /api/v1/infrastructure/hosts` answers it.
 public struct InfrastructureHost: Equatable, Identifiable {
     /// What the agent last said the machine is.
@@ -250,6 +264,8 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var isStopped: Bool
     /// What one more VM on a machine is offered; nil for any other host, and before the machine said what it has.
     public var newVM: InfrastructureNewVMOffer?
+    /// The sites live on it.
+    public var sites: [InfrastructureSite]
     /// Why the machine could not make the VM a person added; nil when it could, or is at it.
     public var makingFailed: String?
 
@@ -261,7 +277,7 @@ public struct InfrastructureHost: Equatable, Identifiable {
         vmSettingsWanted: InfrastructureVMSettings? = nil, vmSettingsFailed: String? = nil,
         vmSettingsLimits: InfrastructureVMSettingsLimits? = nil, workLimits: InfrastructureWorkLimits? = nil, system: String? = nil,
         recreate: InfrastructureErasure? = nil, stop: InfrastructureErasure? = nil, isStopped: Bool = false,
-        newVM: InfrastructureNewVMOffer? = nil, makingFailed: String? = nil
+        newVM: InfrastructureNewVMOffer? = nil, sites: [InfrastructureSite] = [], makingFailed: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -290,6 +306,7 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.stop = stop
         self.isStopped = isStopped
         self.newVM = newVM
+        self.sites = sites
         self.makingFailed = makingFailed
     }
 
@@ -336,7 +353,7 @@ public struct InfrastructureHosts: Equatable {
                 vmSettingsWanted: (host.vmSizeChange ?? host.vmSettingsChange)?.wanted?.settings,
                 vmSettingsFailed: (host.vmSizeChange ?? host.vmSettingsChange)?.failed, vmSettingsLimits: host.vmSettingsLimits?.limits,
                 workLimits: host.vmLimits, system: host.lastReport?.capacity?.hostKind, recreate: host.recreate, stop: host.stop, isStopped: host.stoppedBy != nil,
-                newVM: host.newVm?.offer, makingFailed: host.recovery?.step == "create" ? host.recovery?.failed : nil
+                newVM: host.newVm?.offer, sites: (host.sites ?? []).map { InfrastructureSite(name: $0.name, memoryMB: $0.memoryMb, dataBytes: $0.dataBytes) }, makingFailed: host.recovery?.step == "create" ? host.recovery?.failed : nil
             )
         })
     }
@@ -372,6 +389,12 @@ public struct InfrastructureHosts: Equatable {
         struct SettingsChange: Decodable {
             let wanted: Settings?
             let failed: String?
+        }
+
+        struct Site: Decodable {
+            let name: String
+            let memoryMb: Int?
+            let dataBytes: Int?
         }
 
         struct Limit: Decodable {
@@ -419,6 +442,7 @@ public struct InfrastructureHosts: Equatable {
             let recreate: InfrastructureErasure?
             let stop: InfrastructureErasure?
             let newVm: NewVM?
+            let sites: [Site]?
             let recovery: Recovery?
         }
 
@@ -665,6 +689,14 @@ public enum InfrastructureControl: Equatable {
     case planDeploy(environmentID: String)
     /// Deploys `plan`'s commit to the environment, as `by` pressed it; refused when what the plan was read with changed.
     case deploy(environmentID: String, plan: InfrastructureDeployPlan, by: String)
+    /// Reads what moving the environment to a host would do (`GET`): nothing changes.
+    case planMove(environmentID: String, hostID: String)
+    /// Moves the environment to a host as it was read: `confirmed` is the plan's digest.
+    case move(environmentID: String, hostID: String, confirmed: String, by: String)
+    /// Ends a move before the site is on its new host.
+    case stopMove(moveID: String, by: String)
+    /// Has the old host delete the data a move left there; `confirmed` is the site's repository and environment.
+    case removeOldCopy(moveID: String, confirmed: String, by: String)
     /// Has the machine restart its host VM, a Director move the host's ledger records.
     case restartHost(hostID: String)
     /// Has the machine recreate its host VM from its image. `confirmed` is the digest of what the person was shown it
@@ -703,6 +735,9 @@ public enum InfrastructureControl: Equatable {
         case .saveEnvironment: Self.prefix + "environments"
         case let .planDeploy(id): Self.prefix + "environments/\(id)/plan"
         case let .deploy(id, _, _): Self.prefix + "environments/\(id)/deploy"
+        case let .planMove(id, _), let .move(id, _, _, _): Self.prefix + "environments/\(id)/move"
+        case let .stopMove(id, _): Self.prefix + "moves/\(id)/stop"
+        case let .removeOldCopy(id, _, _): Self.prefix + "moves/\(id)/remove_old_copy"
         case let .restartHost(id): Self.prefix + "hosts/\(id)/restart"
         case let .recreateHost(id, _): Self.prefix + "hosts/\(id)/recreate"
         case let .stopHost(id, _, _): Self.prefix + "hosts/\(id)/stop"
@@ -714,6 +749,12 @@ public enum InfrastructureControl: Equatable {
         case .switchAddress: Self.prefix + "address"
         case .networkChanged: Self.prefix + "network_changed"
         }
+    }
+
+    /// What a read asks for, in its address.
+    public var query: [URLQueryItem] {
+        if case let .planMove(_, hostID) = self { return [URLQueryItem(name: "host_id", value: hostID)] }
+        return []
     }
 
     public var body: [String: Any] {
@@ -742,13 +783,17 @@ public enum InfrastructureControl: Equatable {
             var body = ["by": by]
             body["confirmed"] = confirmed
             return body
-        case let .startHost(_, by):
+        case let .move(_, hostID, confirmed, by):
+            return ["host_id": hostID, "confirmed": confirmed, "by": by]
+        case let .removeOldCopy(_, confirmed, by):
+            return ["confirmed": confirmed, "by": by]
+        case let .startHost(_, by), let .stopMove(_, by):
             return ["by": by]
         case let .deploy(_, plan, by):
             var body: [String: Any] = ["commit": plan.commit, "by": by, "live_id": plan.live?.id ?? NSNull()]
             body["revision_id"] = plan.revisionID
             return body
-        case .restartHost, .planDeploy, .startClaudeLogin, .disconnectClaude, .networkChanged:
+        case .restartHost, .planDeploy, .planMove, .startClaudeLogin, .disconnectClaude, .networkChanged:
             return [:]
         case let .setImagePullCredential(username, token):
             return ["username": username, "token": token]
@@ -766,7 +811,7 @@ public enum InfrastructureControl: Equatable {
     public var method: String {
         switch self {
         case .changeVMSettings, .changeWorkLimits: "PUT"
-        case .planDeploy: "GET"
+        case .planDeploy, .planMove: "GET"
         default: "POST"
         }
     }
@@ -779,7 +824,7 @@ public enum InfrastructureControl: Equatable {
         case .startClaudeLogin: 30 + 15
         case .submitClaudeLoginCode: 120 + 30
         // Symphony asks the registry for each image and Cloudflare for the address, at the plan and again at the deploy.
-        case .planDeploy, .deploy: 90
+        case .planDeploy, .deploy, .planMove, .move: 90
         default: InfrastructureAPI.timeout
         }
     }
@@ -798,6 +843,10 @@ public enum InfrastructureControl: Equatable {
         case .saveEnvironment: "Couldn't save the environment"
         case .planDeploy: "Couldn't plan the deploy"
         case .deploy: "Couldn't deploy"
+        case .planMove: "Couldn't plan the move"
+        case .move: "Couldn't move the site"
+        case .stopMove: "Couldn't stop the move"
+        case .removeOldCopy: "Couldn't remove the old copy"
         case .restartHost: "Couldn't restart the host"
         case .recreateHost: "Couldn't recreate the host"
         case .stopHost: "Couldn't stop the host"
@@ -934,8 +983,9 @@ public struct InfrastructureAPI {
     private func exchange(_ control: InfrastructureControl) async -> (answer: InfrastructureAnswer, status: Int?, body: Data?) {
         guard let endpoint = endpoint() else { return (.failed("\(control.failurePrefix): Symphony isn't answering"), nil, nil) }
         guard let token = endpoint.token else { return (.failed("\(control.failurePrefix): no control token"), nil, nil) }
+        let url = endpoint.base.appendingPathComponent(control.path)
         var request = URLRequest(
-            url: endpoint.base.appendingPathComponent(control.path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: control.timeout
+            url: control.query.isEmpty ? url : url.appending(queryItems: control.query), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: control.timeout
         )
         request.httpMethod = control.method
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")

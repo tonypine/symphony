@@ -2360,6 +2360,9 @@ MainActor.assumeIsolated {
             renderScreen(scheme, to: name) { repoInfrastructureScreen(fixture, repo: repo, flow: flow, window: $0) }
         }
         render(repoInfrastructureDataLossSheet(), scheme, to: "repos-infrastructure-data-loss-\(suffix).png")
+        for (name, view) in repoInfrastructureMoveSheets() {
+            render(view.environment(\.offscreenSnapshot, true).background(DesignTokens.Surface.window.color), scheme, to: "\(name)-\(suffix).png")
+        }
         for (name, sheet) in repoInfrastructureDeploySheets() {
             render(
                 InfrastructureDeploySheetView(sheet: sheet, confirm: {}, cancel: {})

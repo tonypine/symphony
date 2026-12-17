@@ -596,6 +596,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
       "to_host_id" => move.to_host_id,
       "steps" => steps(move),
       "cause" => move.cause,
+      "deploy_id" => move.deploy_id,
+      "stopping" => move.state == "running" and move.stopped_by != nil,
       "can_stop" => move.state == "running" and move.stage not in @moved and move.stopped_by == nil,
       "saving" => off == nil or move.saving_on_at != nil,
       "saving_off_at" => off,
