@@ -103,7 +103,7 @@ func TestADroppedProjectIsTakenDownKeepingItsVolumes(t *testing.T) {
 	if err := a.Apply(context.Background(), manifest.Manifest{}, false); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"mayor-profile-staging: compose -p mayor-profile-staging down --remove-orphans"}; !reflect.DeepEqual(f.calls, want) {
+	if want := []string{"mayor-profile-staging: compose -p mayor-profile-staging --profile * down --remove-orphans"}; !reflect.DeepEqual(f.calls, want) {
 		t.Fatalf("calls = %v", f.calls)
 	}
 	if projects, _ := a.Projects(); len(projects) != 0 {

@@ -4,10 +4,136 @@
 // report fixture, and this package's tests decode and emit them.
 package manifest
 
+import "time"
+
 // Manifest is everything one host runs: one Compose project per environment saved on it.
+//
+// Deploys are the versions of the environments' apps the host runs or is to start, each a project of its
+// own beside the one it replaces. Nil is a Symphony that says nothing of deploys (one from before them),
+// which takes none away; an empty list is a host with none.
 type Manifest struct {
 	ID       string    `json:"id"`
 	Projects []Project `json:"projects"`
+	Deploys  []Deploy  `json:"deploys"`
+	// Adopted are the projects a person started by hand that Symphony took over, in their own folders.
+	Adopted []Adopted `json:"adopted"`
+	// Networks are the Docker networks made before any project: the projects name them, none owns them.
+	Networks []string `json:"networks"`
+	// ReservedMemoryMB is what the projects may use at most, kept from the host's slots for runs.
+	ReservedMemoryMB int `json:"reserved_memory_mb"`
+}
+
+// Deploy is one version of an environment's app: its project, the images it runs by digest, pulled with a
+// credential Symphony hands over for this deploy alone, the project its data is in, which must be healthy
+// first, and the service whose container migrates the data once before the others start (empty for none).
+type Deploy struct {
+	ID        string   `json:"id"`
+	Project   Project  `json:"project"`
+	Images    []string `json:"images"`
+	Data      string   `json:"data"`
+	Migration string   `json:"migration"`
+}
+
+// Adopted is a Compose project started by hand from Folder. With Remove its containers and networks go,
+// never its volumes or files; else Services are kept running as they were made, and Joins adds its
+// containers to networks.
+type Adopted struct {
+	Project  string   `json:"project"`
+	Folder   string   `json:"folder"`
+	Services []string `json:"services"`
+	Joins    []Join   `json:"joins"`
+	Remove   bool     `json:"remove"`
+}
+
+// Join is a service's container put on a network, reached there by Alias.
+type Join struct {
+	Service string `json:"service"`
+	Network string `json:"network"`
+	Alias   string `json:"alias"`
+}
+
+// The states of a DeployReport; its steps are in StepRunning, StepDone or StepFailed.
+const (
+	DeployRunning = "running"
+	DeployStarted = "started"
+	DeployFailed  = "failed"
+)
+
+// The steps of a deploy on its host, in order.
+const (
+	DeployStepPull    = "pull"
+	DeployStepData    = "data"
+	DeployStepMigrate = "migrate"
+	DeployStepStart   = "start"
+)
+
+// DeployReport is where a deploy stands on the host: started once every service is healthy, failed with
+// the reason and what the failed part printed (Output), no secret in either. MigrationOutput is the end of
+// what its migration printed.
+type DeployReport struct {
+	ID              string       `json:"id"`
+	State           string       `json:"state"`
+	Steps           []DeployStep `json:"steps"`
+	Error           string       `json:"error,omitempty"`
+	Output          string       `json:"output,omitempty"`
+	MigrationOutput string       `json:"migration_output,omitempty"`
+}
+
+// DeployStep is a step reached: running, done or failed, and how long it took once it ended.
+type DeployStep struct {
+	Name      string    `json:"name"`
+	State     string    `json:"state"`
+	StartedAt time.Time `json:"started_at"`
+	Seconds   int       `json:"seconds"`
+}
+
+// The states of an AdoptedReport.
+const (
+	AdoptedKept    = "kept"
+	AdoptedRemoved = "removed"
+	AdoptedFailed  = "failed"
+)
+
+// AdoptedReport is what became of an adopted project; Error says why it could not be done.
+type AdoptedReport struct {
+	Project string `json:"project"`
+	State   string `json:"state"`
+	Error   string `json:"error,omitempty"`
+}
+
+// ProjectFacts is what a Compose project is on the host, read and never changed: its containers,
+// networks, volumes, and the files of the folder it was started from, never their content.
+type ProjectFacts struct {
+	Name       string           `json:"name"`
+	Containers []ContainerFacts `json:"containers"`
+	Networks   []string         `json:"networks"`
+	Volumes    []string         `json:"volumes"`
+	Files      []FileFacts      `json:"files"`
+}
+
+// ContainerFacts is one container: Secrets are the files mounted under /run/secrets, by name.
+type ContainerFacts struct {
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Service   string   `json:"service"`
+	Folder    string   `json:"folder"`
+	Image     string   `json:"image"`
+	ImageID   string   `json:"image_id"`
+	State     string   `json:"state"`
+	Health    string   `json:"health"`
+	StartedAt string   `json:"started_at"`
+	Networks  []string `json:"networks"`
+	Volumes   []string `json:"volumes"`
+	Secrets   []string `json:"secrets"`
+}
+
+// FileFacts is one file: its path, size, mode (octal) and owner.
+type FileFacts struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+	Mode string `json:"mode"`
+	UID  int    `json:"uid"`
+	GID  int    `json:"gid"`
 }
 
 // Project is one environment as a Compose project: its files, written into the project's folder,
@@ -74,7 +200,13 @@ type Report struct {
 	// told (it is gone), and what holds the host's desktop now. Symphony tells each on its run's ticket,
 	// and what still runs on the host.
 	UnclosedPasses []UnclosedPass `json:"unclosed_passes,omitempty"`
-	Error          string         `json:"error,omitempty"`
+	// CarriesDeploys says the host carries deploys out: Symphony deploys to no other, such as one whose
+	// agent is from before them. Deploys is where each stands, and Adopted what became of each project
+	// Symphony took over.
+	CarriesDeploys bool            `json:"carries_deploys,omitempty"`
+	Deploys        []DeployReport  `json:"deploys,omitempty"`
+	Adopted        []AdoptedReport `json:"adopted,omitempty"`
+	Error          string          `json:"error,omitempty"`
 }
 
 // UnclosedPass is a QA pass (PassID, its run's id, or "" for what no pass this agent knows left) and what

@@ -51,14 +51,21 @@ type Applier struct {
 	Secret SecretSource
 }
 
-// Apply writes every project and brings it up, then takes down the projects the manifest dropped.
+// Apply makes the networks, writes every project and brings it up, then takes down the projects the
+// manifest dropped; a deploy's project is the Deployer's to bring up, and stays while the manifest has it.
 // fetchSecrets says to read every secret again; otherwise only a secret whose file is missing is
 // read. It stops at the first project that fails, naming it.
 func (a Applier) Apply(ctx context.Context, m manifest.Manifest, fetchSecrets bool) error {
 	if err := privateDir(a.Root); err != nil {
 		return err
 	}
+	if err := a.EnsureNetworks(ctx, m.Networks); err != nil {
+		return err
+	}
 	wanted := map[string]bool{}
+	for _, deploy := range m.Deploys {
+		wanted[deploy.Project.Name] = true
+	}
 	for _, project := range m.Projects {
 		if err := checkName(project.Name); err != nil {
 			return err
@@ -106,7 +113,8 @@ func (a Applier) takeDown(ctx context.Context, name string) error {
 		return err
 	}
 	if len(others) == 0 {
-		return a.compose(ctx, name, "down", "--remove-orphans")
+		// Every profile: a deploy's migration is in one of its own, so that no `up` runs it again.
+		return a.composeWith(ctx, name, []string{"--profile", "*"}, "down", "--remove-orphans")
 	}
 	if len(own) == 0 {
 		return nil
@@ -230,7 +238,11 @@ func removeDroppedFiles(dir string, project manifest.Project) error {
 }
 
 func (a Applier) compose(ctx context.Context, project string, args ...string) error {
-	full := append([]string{"compose", "-p", project}, args...)
+	return a.composeWith(ctx, project, nil, args...)
+}
+
+func (a Applier) composeWith(ctx context.Context, project string, options []string, args ...string) error {
+	full := append(append([]string{"compose", "-p", project}, options...), args...)
 	output, err := a.Run(ctx, filepath.Join(a.Root, project), full...)
 	if err != nil {
 		return fmt.Errorf("docker compose %s: %w: %s", args[0], err, strings.TrimSpace(string(output)))
