@@ -2,18 +2,22 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
   @moduledoc """
   Moves the running deploys on (`SymphonyElixir.Infrastructure.Deploys.advance/2`): at start, since a restart
   may have come in the middle of one, when one starts or its host said something new (`wake/1`), and every few
-  seconds while one is not done. With none left it waits to be woken.
+  seconds while one is not done. With none left it waits to be woken. It also looks at the addresses of a host
+  (`SymphonyElixir.Infrastructure.AddressCheck`) at start and as the host reports (`check_address/2`), one thing at a
+  time, so that no check meets a deploy in the middle of a switch.
   """
 
   use GenServer
 
   require Logger
 
-  alias SymphonyElixir.Infrastructure.Deploys
+  alias SymphonyElixir.Infrastructure.{AddressCheck, Deploys}
 
   @interval_ms 5_000
+  # A host reports every 30 seconds: what came while the runner was busy is one check.
+  @check_interval_ms 20_000
 
-  @doc "Starts the runner; `opts` takes its `:name` and `:interval_ms`."
+  @doc "Starts the runner; `opts` takes its `:name`, `:interval_ms` and `:check_interval_ms`."
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
 
@@ -21,14 +25,29 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
   @spec wake(GenServer.server()) :: :ok
   def wake(server \\ __MODULE__), do: GenServer.cast(server, :wake)
 
-  @impl true
-  def init(opts), do: {:ok, %{interval_ms: Keyword.get(opts, :interval_ms, @interval_ms), timer: nil}, {:continue, :run}}
+  @doc "Has the runner look at the addresses of the host, which has just reported."
+  @spec check_address(GenServer.server(), String.t()) :: :ok
+  def check_address(server \\ __MODULE__, host_id), do: GenServer.cast(server, {:check_address, host_id})
 
   @impl true
-  def handle_continue(:run, state), do: {:noreply, run(state)}
+  def init(opts) do
+    {:ok, %{interval_ms: Keyword.get(opts, :interval_ms, @interval_ms), check_interval_ms: Keyword.get(opts, :check_interval_ms, @check_interval_ms), timer: nil, checked: %{}}, {:continue, :run}}
+  end
+
+  @impl true
+  def handle_continue(:run, state) do
+    state = run(state)
+    {:noreply, Enum.reduce(AddressCheck.host_ids(), state, &check(&2, &1))}
+  end
 
   @impl true
   def handle_cast(:wake, state), do: {:noreply, run(state)}
+
+  def handle_cast({:check_address, host_id}, state) do
+    checked_at = state.checked[host_id]
+    recent? = checked_at != nil and System.monotonic_time(:millisecond) - checked_at < state.check_interval_ms
+    {:noreply, if(recent?, do: state, else: check(state, host_id))}
+  end
 
   @impl true
   def handle_info(:run, state), do: {:noreply, run(state)}
@@ -38,6 +57,17 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
     waiting? = Deploys.unfinished() |> Enum.map(&advance(&1.id)) |> Enum.any?(&(&1 == :wait))
     %{state | timer: if(waiting?, do: Process.send_after(self(), :run, state.interval_ms))}
   end
+
+  defp check(state, host_id) do
+    :ok = AddressCheck.run(host_id, DateTime.utc_now())
+    checked(state, host_id)
+  rescue
+    exception ->
+      Logger.error("Addresses could not be checked host_id=#{host_id} reason=#{Exception.format(:error, exception, __STACKTRACE__)}")
+      checked(state, host_id)
+  end
+
+  defp checked(state, host_id), do: put_in(state, [:checked, host_id], System.monotonic_time(:millisecond))
 
   defp advance(deploy_id) do
     case Deploys.advance(deploy_id, DateTime.utc_now()) do

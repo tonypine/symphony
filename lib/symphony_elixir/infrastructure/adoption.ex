@@ -37,6 +37,7 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
     Host,
     HostProjects,
     HostReading,
+    HostTunnel,
     Store
   }
 
@@ -175,7 +176,7 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
          settings: configuration |> Map.delete("ingress") |> Map.reject(fn {_name, value} -> value in [nil, %{}, %{"enabled" => false}] end)
        }}
     else
-      {:refused, sentence} -> refuse(sentence)
+      {kind, sentence} when kind in [:refused, :unanswered] -> refuse(sentence)
       {:error, {:cannot_adopt, _sentences}} = refused -> refused
       {:error, reason} -> refuse(Infrastructure.refusal_message(reason))
     end
@@ -378,7 +379,8 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
   @doc """
   Carries out the adoption `adopt/3` claimed (`at` as `SymphonyElixir.Infrastructure.Deploys.advance/2` has it): the
   passwords and the tunnel's token to Symphony's secrets, the DNS record's comment, then the app as the live deploy.
-  It waits (`:wait`) for a host that is away, as after Symphony's own restart, for #{div(@away_seconds, 60)} minutes.
+  It waits (`:wait`) for a host that is away, as after Symphony's own restart, and for an answer of Cloudflare's,
+  for #{div(@away_seconds, 60)} minutes.
   """
   @spec carry_out(%{deploy: Deploys.deploy(), environment: map(), host: map(), now: DateTime.t()}) :: :ended | :wait
   def carry_out(%{deploy: %{plan: %{"adopts" => adopts, "address" => address}}, environment: environment, host: host} = at) do
@@ -386,15 +388,17 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
          {:ok, input} <- Infrastructure.domain_account_access(address["domain_provider_account_id"]),
          {:ok, token} <- tunnel_token(input, adopts["tunnel"], host),
          :ok <- put_secrets(token ++ Enum.map(passwords, fn {service, password} -> {password_name(environment, service), password} end)),
-         :ok <- mark(input, address, adopts["record"], DeployPlan.record_comment(environment)) do
+         :ok <- mark(input, adopts["record"], at) do
       taken_over(at)
     else
-      {:away, sentence} -> if(away_too_long?(at), do: given_up(at, sentence), else: :wait)
+      {kind, sentence} when kind in [:away, :unanswered] -> wait_or_give_up(at, sentence)
       {:refused, sentence} -> given_up(at, sentence)
       {:error, {:cannot_adopt, sentences}} -> given_up(at, Enum.join(sentences, " "))
       {:error, reason} -> given_up(at, Infrastructure.refusal_message(reason))
     end
   end
+
+  defp wait_or_give_up(at, sentence), do: if(away_too_long?(at), do: given_up(at, sentence), else: :wait)
 
   defp away_too_long?(%{deploy: deploy, now: now}) do
     {:ok, since, _offset} = DateTime.from_iso8601(deploy.stage_at)
@@ -408,17 +412,20 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
   end
 
   # The record is marked only as it was read, its comment aside: marking it writes it whole.
-  defp mark(input, address, record, comment) do
-    with {:ok, records} <- Cloudflare.records(input, address["zone_id"], address["hostname"]) do
-      marked = Map.put(record, "comment", comment)
+  defp mark(input, record, %{deploy: %{plan: %{"address" => address}}, environment: environment} = at) do
+    marked = Map.put(record, "comment", DeployPlan.record_comment(environment))
 
+    with {:ok, records} <- Cloudflare.records(input, address["zone_id"], address["hostname"]) do
       case Enum.map(records, &Map.take(&1, Map.keys(marked))) do
         [^marked] -> :ok
-        [found] when found == record -> Cloudflare.mark_cname(input, address["zone_id"], record, comment)
+        [^record] -> put_mark(input, address, marked, at)
         _changed -> {:refused, "The DNS record #{address["hostname"]} changed since it was read."}
       end
     end
   end
+
+  defp put_mark(input, address, marked, at),
+    do: HostTunnel.write(at, fn -> Cloudflare.mark_cname(input, address["zone_id"], marked, marked["comment"]) end)
 
   defp passwords(host, project, wanted) do
     with {:ok, passwords} <- HostReading.passwords(host.id, project, Map.new(wanted, &{&1, secret_file(&1)})),

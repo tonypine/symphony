@@ -4,7 +4,19 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{DeployWorld, Infrastructure}
-  alias SymphonyElixir.Infrastructure.{Adoption, CommandStream, Deploy, Deploys, Environment, Host, HostReading, Store}
+
+  alias SymphonyElixir.Infrastructure.{
+    AddressCheck,
+    Adoption,
+    CommandStream,
+    Deploy,
+    DeployRunner,
+    Deploys,
+    Environment,
+    Host,
+    HostReading,
+    Store
+  }
 
   @app "shop-by-hand"
   @data "shop-production"
@@ -234,6 +246,42 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert DeployWorld.records(world) == %{@hostname => "tunhand.cfargotunnel.com"}
   end
 
+  test "a version that was taken down and has the address, as a late switch left it, loses it when Symphony starts", world do
+    {:ok, adopted} = adopt(world)
+    failed = DeployWorld.start!(world)
+    DeployWorld.advance(failed)
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(failed, "started")]})
+    DeployWorld.refuse(world, "PUT", "/accounts/a1/cfd_tunnel/tunhand/configurations", 403)
+    DeployWorld.advance(failed)
+    DeployWorld.refuse(world, "PUT", "/accounts/a1/cfd_tunnel/tunhand/configurations", nil)
+    assert DeployWorld.advance(failed, DateTime.add(DateTime.utc_now(), 10)) == :ended
+
+    # As a Symphony that knew nothing of late writes left it: its rows have no word of one.
+    gone = failed.plan["public"]["upstream"]
+    DeployWorld.change(world, &put_in(&1, [:ingress, "tunhand"], [%{"hostname" => @hostname, "service" => gone}, %{"service" => "http_status:404"}]))
+    {:ok, _before, []} = Store.write(fn -> {:ok, for(%{id: id} = row <- Store.all(Deploy), do: :mnesia.write({Deploy.table(), id, Map.delete(row, :address_check)})), []} end)
+    {:ok, _before, []} = Store.write(fn -> {:ok, for(%{id: id} = row <- Store.all(Host), do: :mnesia.write({Host.table(), id, Map.delete(row, :unanswered_write_at)})), []} end)
+
+    start_supervised!({DeployRunner, name: __MODULE__.Runner})
+    eventually(fn -> is_map(Map.get(DeployWorld.deploy(adopted.id), :address_check)) end)
+    assert [%{"service" => "http_status:204"}, %{"hostname" => @hostname, "service" => "http://site:3000"}, %{"service" => "http_status:404"}] = DeployWorld.outside(world).ingress["tunhand"]
+    assert DeployWorld.records(world) == %{@hostname => "tunhand.cfargotunnel.com"}
+    assert DeployWorld.environment(world).cause =~ "the tunnel sent shop.tp.dev.br to #{gone}, which is not what Symphony set: Symphony put it back."
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    assert %{status: "live", cause: nil} = DeployWorld.environment(world)
+  end
+
+  test "what its person has at Cloudflare stays theirs until the first deploy comes to the switch", world do
+    {:ok, _adopted} = adopt(world)
+    theirs = [%{"hostname" => @hostname, "service" => "http://site:3001"}, %{"service" => "http_status:404"}]
+    DeployWorld.change(world, &(&1 |> put_in([:ingress, "tunhand"], theirs) |> put_in([:records, "rec7", "content"], "elsewhere.cfargotunnel.com")))
+    DeployWorld.change(world, &put_in(&1, [:ingress, "elsewhere"], theirs))
+    AddressCheck.run(world.host.id, DateTime.utc_now())
+    assert DeployWorld.outside(world).ingress["tunhand"] == theirs
+    assert DeployWorld.records(world) == %{@hostname => "elsewhere.cfargotunnel.com"}
+    assert %{status: "live", cause: nil} = DeployWorld.environment(world)
+  end
+
   test "what changed since it was read is not taken over", world do
     %{digest: digest} = read!(world)
     change_facts(world, [@app, "containers"], [container("site", "ghcr.io/acme/shop-site@sha256:#{String.duplicate("c", 64)}") | Enum.reject(containers(world, @app), &(&1["service"] == "site"))])
@@ -419,6 +467,15 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert DeployWorld.deploy(deploy.id).cause == "The DNS record shop.tp.dev.br changed since it was read."
     assert DeployWorld.records(world) == %{@hostname => "elsewhere.cfargotunnel.com"}
     DeployWorld.change(world, &put_in(&1, [:records, "rec7", "content"], "tunhand.cfargotunnel.com"))
+
+    # No answer is no refusal: it is tried again.
+    DeployWorld.change(world, &put_in(&1, [:records, "rec7", "comment"], "mine"))
+    {:ok, deploy} = claim(world)
+    DeployWorld.lose(world, "PATCH", "/zones/z1/dns_records/rec7", :never)
+    assert DeployWorld.advance(deploy) == :wait
+    assert DeployWorld.advance(deploy, DateTime.add(DateTime.utc_now(), 5)) == :ended
+    assert %{state: "live"} = DeployWorld.deploy(deploy.id)
+    {:ok, _undone, []} = Store.write(fn -> {Store.delete(Deploy, deploy.id), :undone, []} end)
 
     {:ok, deploy} = claim(world)
     Infrastructure.Secrets.Store.delete(world.account.credential_secret_id)

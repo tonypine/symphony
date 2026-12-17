@@ -158,7 +158,12 @@ defmodule SymphonyElixir.Infrastructure.Registry do
 
   # The body as it came: the digest is its SHA-256.
   defp get(address, headers, params \\ []) do
-    Driver.request(method: :get, url: address, headers: headers, params: params, decode_body: false, compressed: false)
+    options = [method: :get, url: address, headers: headers, params: params, decode_body: false, compressed: false]
+
+    case Driver.request(options) do
+      {:error, {:unreachable, _how}} -> {:error, :unreachable}
+      answer -> answer
+    end
   end
 
   defp decode(body) do

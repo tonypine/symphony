@@ -107,7 +107,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
       end
     end)
 
-    assert Cloudflare.check(input()) == {:refused, "The provider could not be reached."}
+    assert Cloudflare.check(input()) == {:refused, "Cloudflare closed the connection without an answer when asked to check the API token's permissions."}
   end
 
   test "an answer without page information is one page; the pages stop at twenty" do
@@ -158,7 +158,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
     assert Cloudflare.check(input()) == {:refused, "The provider answered with an error (500)."}
 
     Req.Test.stub(Driver, &Req.Test.transport_error(&1, :timeout))
-    assert Cloudflare.check(input()) == {:refused, "The provider could not be reached."}
+    assert Cloudflare.check(input()) == {:refused, "Cloudflare gave no answer in 15 seconds when asked to check the API token."}
   end
 
   test "a zones listing that fails refuses the check" do
@@ -181,7 +181,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
       end
     end)
 
-    assert Cloudflare.check(input()) == {:refused, "The provider could not be reached."}
+    assert Cloudflare.check(input()) == {:refused, "Cloudflare closed the connection without an answer when asked to list the API token's zones."}
     assert_received :zones
   end
 
@@ -288,7 +288,14 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudflareTest do
       assert Cloudflare.delete_tunnel(input(), "a1", "t1") == {:refused, "The API token may not clear the tunnel's connections (403)."}
 
       Req.Test.stub(Driver, &Req.Test.transport_error(&1, :timeout))
-      assert Cloudflare.tunnel_status(input(), "a1", "t1") == {:refused, "The provider could not be reached."}
+      assert Cloudflare.tunnel_status(input(), "a1", "t1") == {:unanswered, "Cloudflare gave no answer in 15 seconds when asked to read the tunnel."}
+      assert Cloudflare.put_ingress(input(), "a1", "t1", rules) == {:unanswered, "Cloudflare gave no answer in 15 seconds when asked to configure the tunnel."}
+
+      # Its gateway's word that nothing answered behind it is no answer either; an error of its own is one.
+      api(%{{"PUT", tunnel <> "/configurations"} => {504, nil}})
+      assert Cloudflare.put_ingress(input(), "a1", "t1", rules) == {:unanswered, "Cloudflare answered with an error (504) when asked to configure the tunnel."}
+      api(%{{"PUT", tunnel <> "/configurations"} => {500, nil}})
+      assert Cloudflare.put_ingress(input(), "a1", "t1", rules) == {:refused, "Cloudflare answered with an error (500) when asked to configure the tunnel."}
 
       Req.Test.stub(Driver, &Req.Test.json(&1, %{"success" => true}))
       assert Cloudflare.tunnel_status(input(), "a1", "t1") == {:refused, "The provider's answer could not be read."}

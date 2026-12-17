@@ -22,7 +22,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Magalu do
       {:ok, %{status: 200, body: %{"results" => zones}}} when is_list(zones) -> {:ok, %{}}
       {:ok, %{status: 200}} -> Driver.unreadable()
       {:ok, %{status: status}} -> Driver.refusal(status, "API key")
-      {:error, :unreachable} -> Driver.unreachable()
+      {:error, {:unreachable, how}} -> Driver.unreachable("Magalu Cloud", how, "list its availability zones")
     end
   end
 

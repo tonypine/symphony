@@ -163,7 +163,19 @@ defmodule SymphonyElixir.DeployWorld do
   # The public address, outside
 
   defp outside do
-    %{tunnels: %{}, records: %{}, ingress: %{}, next: 1, refuse: %{}, calls: [], down: false, health: 200, images: %{}}
+    %{
+      tunnels: %{},
+      records: %{},
+      ingress: %{},
+      next: 1,
+      refuse: %{},
+      lose: %{},
+      late: [],
+      calls: [],
+      down: false,
+      health: 200,
+      images: %{}
+    }
   end
 
   def outside(world), do: Agent.get(world.outside, & &1)
@@ -171,6 +183,19 @@ defmodule SymphonyElixir.DeployWorld do
 
   @doc "Has Cloudflare refuse `method` on `path` (without its prefix) with `status`; nil has it answer again."
   def refuse(world, method, path, status), do: change(world, &put_in(&1, [:refuse, {method, path}], status))
+
+  @doc """
+  Has the next `method` on `path` get no answer, once: the write is `:applied`, `:never` is, or is `:late`, applied
+  when the test says so (`land!/1`), after whatever came meanwhile.
+  """
+  def lose(world, method, path, outcome), do: change(world, &put_in(&1, [:lose, {method, path}], outcome))
+
+  @doc "Applies the late writes Cloudflare still held."
+  def land!(world) do
+    change(world, fn state ->
+      Enum.reduce(state.late, %{state | late: []}, fn {method, parts, query, body}, state -> state |> cloudflare(method, parts, query, body) |> elem(1) end)
+    end)
+  end
 
   @doc "The public records, by name, to what they point at."
   def records(world), do: for({_id, record} <- outside(world).records, into: %{}, do: {record["name"], record["content"]})
@@ -211,13 +236,26 @@ defmodule SymphonyElixir.DeployWorld do
 
     held(outside, path)
 
-    {status, result} =
-      Agent.get_and_update(outside, fn state ->
-        state = %{state | calls: state.calls ++ [{conn.method, path}]}
-        if refused = state.refuse[{conn.method, path}], do: {{refused, nil}, state}, else: cloudflare(state, conn.method, String.split(path, "/", trim: true), conn.query_params, body)
-      end)
+    call = {conn.method, String.split(path, "/", trim: true), conn.query_params, body}
 
-    conn |> Plug.Conn.put_status(status) |> Req.Test.json(%{"success" => status < 300, "result" => result})
+    case Agent.get_and_update(outside, &taken(%{&1 | calls: &1.calls ++ [{conn.method, path}]}, {conn.method, path}, call)) do
+      :lost -> Req.Test.transport_error(conn, :timeout)
+      {status, result} -> conn |> Plug.Conn.put_status(status) |> Req.Test.json(%{"success" => status < 300, "result" => result})
+    end
+  end
+
+  # What Cloudflare answers `call`, `:lost` for no answer, and what it has after it.
+  defp taken(state, key, {method, parts, query, body} = call) do
+    {lost, lose} = Map.pop(state.lose, key)
+    state = %{state | lose: lose}
+
+    case {state.refuse[key], lost} do
+      {status, _lost} when status != nil -> {{status, nil}, state}
+      {nil, nil} -> cloudflare(state, method, parts, query, body)
+      {nil, :applied} -> {:lost, state |> cloudflare(method, parts, query, body) |> elem(1)}
+      {nil, :never} -> {:lost, state}
+      {nil, :late} -> {:lost, %{state | late: state.late ++ [call]}}
+    end
   end
 
   # The function under `before` is run once, before the answer of its path.

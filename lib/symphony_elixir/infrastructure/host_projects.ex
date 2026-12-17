@@ -7,6 +7,7 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
   is, and its app removed once a deploy replaced it.
 
   A failed deploy is in no host's projects: its agent then takes it down, and what it stood beside never stopped.
+  A replaced one stays while its old address is still being removed, which may reach it until then.
   """
 
   alias SymphonyElixir.Infrastructure.{Compose, Deploy, Entity, Environment, EnvironmentRevision, Host, Store}
@@ -32,12 +33,13 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
 
   defp render_host(host) do
     deploys = Store.where(Deploy, :host_id, host.id)
-    up = Enum.filter(deploys, &(&1.kind == "deploy" and up?(&1)))
+    addressed = addressed(deploys)
+    up = Enum.filter(deploys, &(&1.kind == "deploy" and (up?(&1) or &1.id in addressed)))
     legacy = legacy(host, Enum.map(deploys, & &1.environment_id))
     data = for deploy <- newest(up), project = deploy.plan["data_project"], do: project
     edge = if tunnel(host), do: [Entity.data(Compose.edge(tunnel_secret(host.id)))], else: []
     projects = Enum.sort_by(data ++ edge ++ Enum.map(legacy, &elem(&1, 0)), & &1["name"])
-    adopted = adopted(deploys, edge != [])
+    adopted = adopted(deploys, addressed, edge != [])
     apps = for deploy <- up, do: deploy.plan["app"]["project"]
 
     %{
@@ -45,7 +47,7 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
       revision_ids: legacy |> Enum.sort_by(fn {project, _id} -> project["name"] end) |> Enum.map(&elem(&1, 1)),
       deploys: Enum.map(up, &deploy/1),
       adopted: adopted,
-      networks: if(up != [] or adopted != [] or edge != [], do: [Compose.edge_network()], else: []),
+      networks: networks(up ++ adopted ++ edge),
       reserved_memory_mb: (projects ++ apps ++ adopted) |> Enum.map(&(&1["memory_mb"] || 0)) |> Enum.sum()
     }
   end
@@ -58,6 +60,16 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
   @doc "The application secret that holds the token of the host's tunnel."
   @spec tunnel_secret(String.t()) :: String.t()
   def tunnel_secret(host_id), do: "@symphony/tunnel:#{host_id}"
+
+  defp networks([]), do: []
+  defp networks(_run_there), do: [Compose.edge_network()]
+
+  # The replaced deploys an old address may still reach, as the one that replaced them is yet to remove it.
+  defp addressed(deploys) do
+    for %{state: state, cleanup: [_one | _more] = left} when state in ["live", "replaced"] <- deploys,
+        address <- left,
+        do: address["deploy_id"]
+  end
 
   # A deploy whose tunnel is not there yet starts nothing on the host.
   defp up?(%{state: "live"}), do: true
@@ -95,14 +107,16 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
   end
 
   # The app holds the connector a person made: it goes only while Symphony's own is healthy.
-  defp adopted(deploys, connector?) do
+  defp adopted(deploys, addressed, connector?) do
     data =
       for environment <- Environment |> Store.all(),
           %{} = data <- [Map.get(environment, :adopted_data)],
           Enum.any?(deploys, &(&1.environment_id == environment.id)),
           do: Map.merge(data, %{"joins" => [], "remove" => false})
 
-    apps = for %{kind: "adopted", plan: %{"adopted" => app}, state: state} when state in ["live", "replaced"] <- deploys, do: Map.put(app, "remove", state == "replaced")
+    apps =
+      for %{id: id, kind: "adopted", plan: %{"adopted" => app}, state: state} when state in ["live", "replaced"] <- deploys,
+          do: Map.put(app, "remove", state == "replaced" and id not in addressed)
 
     apps = if connector?, do: Enum.map(apps, &if(&1["remove"], do: Map.put(&1, "connector", Compose.connector()), else: &1)), else: apps
 

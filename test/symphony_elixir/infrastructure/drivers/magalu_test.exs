@@ -47,6 +47,6 @@ defmodule SymphonyElixir.Infrastructure.Drivers.MagaluTest do
     assert Magalu.check(input()) == {:refused, "The provider's answer could not be read."}
 
     Req.Test.stub(Driver, &Req.Test.transport_error(&1, :econnrefused))
-    assert Magalu.check(input()) == {:refused, "The provider could not be reached."}
+    assert Magalu.check(input()) == {:refused, "Magalu Cloud refused the connection when asked to list its availability zones."}
   end
 end

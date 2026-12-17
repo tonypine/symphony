@@ -15,7 +15,8 @@ defmodule SymphonyElixir.Infrastructure.Deploy do
   (a failed one in the stage `undo`, up until then), an old DNS record removed, an app by hand removed. An adoption
   that runs is in the stage `adopt`. `address` is what it did to the public address, `cleanup` the DNS records it left to
   remove, `retry` how often what is left was refused and when it is tried next (`tries`, `at`), and `finished_at`
-  when it ended.
+  when it ended. `address_check` is what Symphony found wrong with its address since
+  (`SymphonyElixir.Infrastructure.AddressCheck`).
   """
 
   @behaviour SymphonyElixir.Infrastructure.Entity
@@ -29,7 +30,7 @@ defmodule SymphonyElixir.Infrastructure.Deploy do
   @impl true
   def fields do
     ~w(environment_id revision_id host_id from_host_id kind commit started_by plan state stage stage_at steps cause output
-       migration_output trouble retry address cleanup finished_at)a
+       migration_output trouble retry address cleanup finished_at address_check)a
   end
 
   @impl true

@@ -68,6 +68,6 @@ defmodule SymphonyElixir.Infrastructure.Drivers.CloudstackTest do
     assert Cloudstack.check(input()) == {:refused, "The provider's answer could not be read."}
 
     Req.Test.stub(Driver, &Req.Test.transport_error(&1, :nxdomain))
-    assert Cloudstack.check(input()) == {:refused, "The provider could not be reached."}
+    assert Cloudstack.check(input()) == {:refused, "The provider was not found by its name when asked to list its zones."}
   end
 end

@@ -16,12 +16,12 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudstack do
   @impl true
   def check(%{credentials: credentials, provider: provider}) do
     case Map.get(provider, :api_url) do
-      api_url when is_binary(api_url) and api_url != "" -> list_zones(api_url, credentials)
+      api_url when is_binary(api_url) and api_url != "" -> list_zones(api_url, credentials, Map.get(provider, :name) || "The provider")
       _none -> {:refused, "The provider has no API address."}
     end
   end
 
-  defp list_zones(api_url, credentials) do
+  defp list_zones(api_url, credentials, name) do
     params = [{"apikey", Map.get(credentials, "api_key", "")}, {"command", "listZones"}, {"response", "json"}]
     url = api_url <> "?" <> signed_query(params, Map.get(credentials, "secret_key", ""))
 
@@ -29,7 +29,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudstack do
       {:ok, %{status: 200, body: %{"listzonesresponse" => %{}}}} -> {:ok, %{}}
       {:ok, %{status: 200}} -> Driver.unreadable()
       {:ok, %{status: status}} -> Driver.refusal(status, "API key")
-      {:error, :unreachable} -> Driver.unreachable()
+      {:error, {:unreachable, how}} -> Driver.unreachable(name, how, "list its zones")
     end
   end
 
