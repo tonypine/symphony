@@ -19,6 +19,8 @@ type fake struct {
 	fetched []string
 	// containers is what docker ps lists of a project: a line each of name|folder.
 	containers string
+	// restart is each container's restart policy, as docker inspect says it.
+	restart map[string]string
 	// psErr is docker ps's failure.
 	psErr error
 }
@@ -31,6 +33,9 @@ func (f *fake) run(_ context.Context, dir string, args ...string) ([]byte, error
 	f.calls = append(f.calls, call)
 	if f.fail != "" && strings.Contains(call, f.fail) {
 		return []byte("no such image"), errors.New("exit status 1")
+	}
+	if args[0] == "inspect" {
+		return []byte(f.restart[args[len(args)-1]] + "\n"), nil
 	}
 	if len(args) > 3 && args[3] == "ps" {
 		return []byte(f.ps[args[2]]), nil
@@ -189,6 +194,27 @@ func TestHealthReadsBothShapesOfComposePs(t *testing.T) {
 	if !reflect.DeepEqual(states, want) {
 		t.Fatalf("states = %v", states)
 	}
+
+	// A one-shot that ended with 0 is finished: one the manifest does not name, declared not to start again.
+	f.ps["deploy"] = `{"ID":"c1","Service":"migrate","State":"exited","ExitCode":0}
+{"ID":"c2","Service":"broken","State":"exited","ExitCode":3}
+{"ID":"c3","Service":"dropped","State":"exited","ExitCode":0}
+{"ID":"c4","Service":"web","State":"exited","ExitCode":0}
+{"ID":"c5","Service":"unborn","State":"created","ExitCode":0}
+`
+	f.restart = map[string]string{"c1": "no", "c2": "no", "c3": "unless-stopped", "c4": "no", "c5": "no"}
+	states, err = a.Health(context.Background(), map[string][]string{"deploy": {"web"}})
+	want = map[string]string{
+		"deploy/migrate": Finished, "deploy/broken": Stopped, "deploy/dropped": Stopped, "deploy/web": Stopped, "deploy/unborn": Stopped,
+	}
+	if err != nil || !reflect.DeepEqual(states, want) {
+		t.Fatalf("states = %v, %v", states, err)
+	}
+	f.fail = "inspect"
+	if states, err = a.Health(context.Background(), map[string][]string{"deploy": {"web"}}); err == nil || states["deploy/migrate"] != Stopped {
+		t.Fatalf("a restart policy that can't be read: %v, %v", states, err)
+	}
+	f.fail = ""
 
 	// One project that can't be read hides no other.
 	f.ps["bad"] = "{not json"
