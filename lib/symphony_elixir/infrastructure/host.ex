@@ -33,6 +33,7 @@ defmodule SymphonyElixir.Infrastructure.Host do
   started before then reports is of a VM being replaced. `tunnel` is the Cloudflare tunnel its environments are
   reached through (`id`, `account_id` and the `domain_provider_account_id` it is of), whose connector the host runs, and
   `unanswered_write_at` when a write to Cloudflare for it last got no answer (`SymphonyElixir.Infrastructure.HostTunnel`).
+  A host VM being replaced keeps `vm_replace`, its replace's stage (`SymphonyElixir.Infrastructure.HostVmReplace`).
   """
 
   @behaviour SymphonyElixir.Infrastructure.Entity
@@ -46,7 +47,7 @@ defmodule SymphonyElixir.Infrastructure.Host do
   @impl true
   def fields,
     do:
-      ~w(name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id enrolled_at agent_credential_id agent_credential_hash agent_version agent_digest agent_arch agent_update last_reported_at last_report kind machine_id recovery vm_settings vm_settings_change vm_name vm_size vm_size_change vm_address vm_limits stopped_by vm_making vm_making_at vm_made heard_since hardware_id start_refusal machine_identity silent_at reached_at operator_access_token_id operator_access_minted_at tunnel unanswered_write_at)a
+      ~w(name provider_account_id created_by region size_id ingress_mode public_ip provider_resource_ids opentofu_state_secret_id enrolled_at agent_credential_id agent_credential_hash agent_version agent_digest agent_arch agent_update last_reported_at last_report kind machine_id recovery vm_settings vm_settings_change vm_name vm_size vm_size_change vm_address vm_limits stopped_by vm_making vm_making_at vm_made heard_since hardware_id start_refusal machine_identity silent_at reached_at operator_access_token_id operator_access_minted_at tunnel unanswered_write_at vm_replace)a
 
   @impl true
   def append_only?, do: false

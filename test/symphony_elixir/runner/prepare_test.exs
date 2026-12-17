@@ -2,7 +2,7 @@ defmodule SymphonyElixir.Runner.PrepareTest do
   # One test puts the run's tokens in this process's environment, which every test shares.
   use ExUnit.Case, async: false
 
-  alias SymphonyElixir.Runner.{Prepare, ReportBuffer}
+  alias SymphonyElixir.Runner.{Prepare, ReportBuffer, SavedWork}
 
   @run_token "run-token-for-tests"
 
@@ -222,6 +222,43 @@ defmodule SymphonyElixir.Runner.PrepareTest do
            ] = ReportBuffer.journal(server)
 
     refute error =~ @run_token
+  end
+
+  test "a clone made new takes the saved work of the ticket's last VM; one that holds the clone already does not",
+       %{spec: spec, workspace: workspace, seed: seed, root: root, server: server} do
+    # The ticket's work on its last VM: a commit origin never got, and a file not yet committed.
+    git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
+    File.write!(Path.join(seed, "done.txt"), "done\n")
+    commit!(seed, "done")
+    File.write!(Path.join(seed, "half.txt"), "half\n")
+    stored = Path.join(root, "stored")
+    File.mkdir_p!(stored)
+    upload = fn name, path, _sha256 -> File.cp(path, Path.join(stored, name)) end
+    {:ok, saved} = SavedWork.save(%{workspace: seed, branch: "tp-1-change", base: "main", session_id: nil}, upload)
+    saved = saved |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end) |> Map.put("run_id", "run-0")
+
+    download = fn name, path -> File.cp(Path.join(stored, name), path) end
+    runner = fn _command, _dir, _timeout -> {:ok, {"", 0}} end
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: runner]
+    options = options ++ [saved_work_download: download]
+    spec = Map.put(spec, "saved_work", saved)
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == saved["head"]
+    assert File.read!(Path.join(workspace, "half.txt")) == "half\n"
+
+    # The sandbox holds the clone: its own work stands, nothing is put back over it.
+    File.write!(Path.join(workspace, "half.txt"), "further\n")
+    assert Prepare.run(spec, options) == :ok
+    assert File.read!(Path.join(workspace, "half.txt")) == "further\n"
+  end
+
+  test "saved work that cannot be put back stops the clone step, saying why", %{spec: spec, root: root, server: server} do
+    saved = %{"branch" => "tp-1-change", "pieces" => [%{"name" => "commits.bundle", "sha256" => String.duplicate("0", 64)}]}
+    options = [workspace: Path.join(root, "workspace"), run_token: fn -> @run_token end, report_buffer: server, saved_work_download: fn _name, path -> File.write(path, "x") end]
+
+    assert {:error, "clone", "The saved work could not be put back: commits.bundle is not the piece saved: its SHA-256 differs"} =
+             Prepare.run(Map.put(spec, "saved_work", saved), options)
   end
 
   test "a failing install command stops preparing at install, before prepare", %{spec: spec, workspace: workspace, server: server} do

@@ -19,7 +19,10 @@ defmodule SymphonyElixir.Runner.Prepare do
        (`SymphonyElixir.Runner.Runtimes.activate/2`) so its shell has them, with the agent's
        environment (`SymphonyElixir.AgentEnv`): the clone's own mise config never sees the run's
        tokens;
-    4. `install` and `prepare`: the toolchain's commands, each in the workspace with those runtimes
+    When the spec carries `saved_work` (the ticket's work from a VM that no longer holds its sandbox) and the clone is
+     made new, its commits are taken in before the checkout and its changes, untracked files and session put back after it
+     (`SymphonyElixir.Runner.SavedWork`).
+  4. `install` and `prepare`: the toolchain's commands, each in the workspace with those runtimes
        (`mise exec`), the way a machine step runs a command (`SymphonyElixir.Workspace.run_step_command/5`).
 
   Each part is reported as a setup step of the run as it begins and ends (`run.setup_step`: "Clone
@@ -31,7 +34,7 @@ defmodule SymphonyElixir.Runner.Prepare do
 
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Toolchain
-  alias SymphonyElixir.Runner.{Git, MemoryKills, ReportBuffer, Runtimes, SecretRedaction}
+  alias SymphonyElixir.Runner.{Git, MemoryKills, ReportBuffer, RunApiClient, Runtimes, SavedWork, SecretRedaction}
   alias SymphonyElixir.Workspace
 
   @command_timeout_ms 1_800_000
@@ -55,7 +58,9 @@ defmodule SymphonyElixir.Runner.Prepare do
 
     buffer = Keyword.get(options, :report_buffer, ReportBuffer)
 
-    with :ok <- setup_step(buffer, "Clone the repository", true, fn -> clone(git, spec, workspace) end),
+    download = Keyword.get(options, :saved_work_download, &RunApiClient.get_saved_work(&1, &2, RunApiClient))
+
+    with :ok <- setup_step(buffer, "Clone the repository", true, fn -> clone(git, spec, workspace, download) end),
          :ok <- setup_step(buffer, "Install the runtimes", runtimes?(toolchain), fn -> install_runtimes(toolchain, workspace, options) end),
          :ok <- setup_step(buffer, "Install dependencies", commands?(toolchain), fn -> install(toolchain, workspace, options) end) do
       _seq = ReportBuffer.append("run.prepared", %{run_id: spec["run_id"]}, nil, server: buffer)
@@ -63,15 +68,23 @@ defmodule SymphonyElixir.Runner.Prepare do
     end
   end
 
-  defp clone(git, spec, workspace) do
+  defp clone(git, spec, workspace, download) do
     repo = spec["repo"]
+    # Saved work goes into a clone made new only: a sandbox that holds the ticket's clone holds its work already.
+    saved = if File.dir?(Path.join(workspace, ".git")), do: nil, else: spec["saved_work"]
 
     with :ok <- clone_or_fetch(git, repo, workspace),
+         :ok <- restored(saved && SavedWork.restore_commits(saved, workspace, download)),
          :ok <- check_out(git, repo, get_in(spec, ["qa", "head"]), workspace),
          :ok <- clear_credential_helpers(git, workspace),
          :ok <- set_commit_identity(git, spec["commit_identity"], workspace),
-         do: merge_base(git, repo, workspace)
+         :ok <- merge_base(git, repo, workspace),
+         do: restored(saved && SavedWork.restore_files(saved, workspace, download))
   end
+
+  defp restored(nil), do: :ok
+  defp restored(:ok), do: :ok
+  defp restored({:error, why}), do: {:error, "clone", "The saved work could not be put back: " <> why}
 
   # A ticket's branch behind the base is brought up to date before anything runs on it: Symphony
   # found at dispatch that git merges the base commit into it cleanly (`git merge-tree`) and sent

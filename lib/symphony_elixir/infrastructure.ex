@@ -56,6 +56,7 @@ defmodule SymphonyElixir.Infrastructure do
     HostReport,
     HostsListener,
     HostVm,
+    HostVmReplace,
     HostVmReports,
     OperatorKey,
     OperatorSession,
@@ -407,6 +408,17 @@ defmodule SymphonyElixir.Infrastructure do
   @spec attach_host_vm(String.t(), [Event.t()]) :: {:ok, record()} | error()
   def attach_host_vm(machine_id, events \\ []) when is_binary(machine_id), do: HostVm.attach(machine_id, now(), events)
 
+  @doc """
+  Starts replacing host VM `host_id` as `by` asks (`SymphonyElixir.Infrastructure.HostVmReplace.start/5`), with `events` in
+  the same transaction, once `confirmed` is the digest of what they were shown.
+  """
+  @spec replace_host_vm(String.t(), String.t(), [Event.t()], String.t() | nil) :: {:ok, record()} | error()
+  def replace_host_vm(host_id, by, events, confirmed) when is_binary(host_id), do: HostVmReplace.start(host_id, by, confirmed, now(), events)
+
+  @doc "What Replace… of `host` asks a person (`SymphonyElixir.Infrastructure.HostVmReplace.offer/1`); nil for none."
+  @spec replace_offer(record()) :: HostVmReplace.offer() | nil
+  def replace_offer(host) when is_map(host), do: HostVmReplace.offer(host)
+
   @doc "What a recreate of `host` erases, as a person confirms it; nil for a host nothing recreates (`HostVm.erasure/1`)."
   @spec recreate_erasure(record()) :: HostContents.erasure() | nil
   def recreate_erasure(host) when is_map(host), do: HostVm.erasure(host)
@@ -565,6 +577,7 @@ defmodule SymphonyElixir.Infrastructure do
       :ok = AgentUpdate.after_report(host.id, now)
       :ok = Deploys.after_report(host.id, report.deploys)
       :ok = EnvironmentMove.after_report(host.id)
+      :ok = HostVmReplace.after_report(host, now)
       {:ok, host}
     end
   end
@@ -815,6 +828,7 @@ defmodule SymphonyElixir.Infrastructure do
   @spec after_run_finished(String.t()) :: :ok
   def after_run_finished(host_id) when is_binary(host_id) do
     :ok = HostVm.apply_size_when_drained(host_id)
+    _advanced_or_gone = HostVmReplace.advance(host_id, now())
     AgentUpdate.after_report(host_id)
   end
 
@@ -967,6 +981,8 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:operator_key_failed, why}) when is_binary(why), do: "Symphony has no usable SSH key for its host VMs: #{why}"
   def refusal_message({:recreate_erases, %{title: _title} = erasure}), do: HostContents.text(erasure)
   def refusal_message({:keep_host_vm, sentence}) when is_binary(sentence), do: sentence
+  def refusal_message({:replace_refused, sentence}) when is_binary(sentence), do: sentence
+  def refusal_message({:replace_changed, %{title: title, message: message}}), do: "What Replace does changed: #{title}\n#{message}"
 
   def refusal_message(:no_vm_to_attach),
     do: "Symphony has no host to give this machine: it holds no VM of one Symphony knows, its earlier machine still reports, or it has a host VM of its own."

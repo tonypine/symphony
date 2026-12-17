@@ -98,7 +98,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostContents}
-  alias SymphonyElixir.Infrastructure.{HostVmReports, HostVmSettings, OperatorSession, Secret, Store}
+  alias SymphonyElixir.Infrastructure.{HostVmReplace, HostVmReports, HostVmSettings, OperatorSession, Secret, Store}
   alias SymphonyElixir.Infrastructure.{VmCheck, VmLimits, VmSetUp}
   alias SymphonyElixir.RemoteRuns.{Placement, Places, Report, UnclosedPasses}
   alias SymphonyElixir.{RunStore, TicketEvents}
@@ -386,7 +386,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   def status(host, %{} = machine, now) do
     if not reporting?(machine, now) and not reporting?(host, now),
       do: "Machine offline",
-      else: recovery_status(Map.get(host, :recovery)) || settings_status(Map.get(host, :vm_size_change), host) || check_status(host, now) || desktop_status(host, now)
+      else: HostVmReplace.status(host) || recovery_status(Map.get(host, :recovery)) || settings_status(Map.get(host, :vm_size_change), host) || check_status(host, now) || desktop_status(host, now)
   end
 
   def status(host, nil, now), do: desktop_status(host, now)
@@ -744,7 +744,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   it is settled or failed, sent or not, since `vm.reconfigure` stops the VM; or a person stopped it.
   """
   @spec draining?(map()) :: boolean()
-  def draining?(host), do: Map.get(host, :stopped_by) != nil or waiting?(Map.get(host, :vm_size_change))
+  def draining?(host), do: Map.get(host, :stopped_by) != nil or waiting?(Map.get(host, :vm_size_change)) or HostVmReplace.draining?(host)
 
   defp waiting?(%{"wanted" => _wanted} = change), do: not is_map_key(change, "failed")
   defp waiting?(_change), do: false
@@ -1057,7 +1057,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp recovered_host(_host, _host_id, _step, _now), do: {:error, :no_machine}
 
   defp record_asked(host, step, by, now, events, confirmed) do
-    reason = "The Director asked to #{step} the host."
+    reason = if by == "director", do: "The Director asked to #{step} the host.", else: "Symphony recreates the host to replace it."
     erasure = if step == :recreate, do: erasure_at(host, now, now)
 
     cond do

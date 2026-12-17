@@ -95,6 +95,10 @@ public struct InfrastructurePage: Equatable {
         public var recreate: InfrastructureErasure? = nil
         /// What Stop takes offline, and asks; nil for a row with no Stop.
         public var stop: InfrastructureErasure? = nil
+        /// What Replace… does, and asks; nil for a row with no Replace….
+        public var replace: InfrastructureErasure? = nil
+        /// Why Replace… is off; nil when it can be picked.
+        public var replaceRefusal: String? = nil
         /// Another VM can be added to this machine; nil for a row that is no machine's, or before it said what it has.
         public var newVM: InfrastructureNewVMOffer? = nil
         /// The sites live on it, a line each.
@@ -153,12 +157,20 @@ public struct InfrastructurePage: Equatable {
     static let checkFailedPrefix = checkFailed + ": "
     static let checkFailed = "Check failed"
 
-    static func isProblem(_ status: String) -> Bool { problemStatuses.contains(status) || status.hasPrefix(checkFailedPrefix) }
+    static func isProblem(_ status: String) -> Bool {
+        problemStatuses.contains(status) || status.hasPrefix(checkFailedPrefix) || status.hasPrefix(replaceStoppedPrefix)
+    }
     public static let restartHostTitle = "Restart"
     public static let stopHostTitle = "Stop"
     public static let startHostTitle = "Start"
     public static let moreTitle = "More"
     public static let recreateHostTitle = "Recreate…"
+    public static let replaceHostTitle = "Replace…"
+    /// The status of a host VM whose replace stopped, before why.
+    static let replaceStoppedPrefix = "Replace stopped: "
+    /// The status of a host VM being replaced, before its stage.
+    static let replacingPrefix = "Replacing: "
+    public static let replaceStopped = "Replace stopped"
     public static let vmSettingsTitle = "VM settings…"
     public static let workLimitsTitle = "Limits…"
     public static let addVMTitle = "Add a VM…"
@@ -344,6 +356,8 @@ public struct InfrastructurePage: Equatable {
         let state = host.isMachine && vms.isEmpty ? host.hostVMState.map { "VM \($0.lowercased())" } : nil
         // A VM that is stopped or not made yet reports nothing, as it should.
         let silent = host.status.map { $0.hasPrefix(Self.stoppedByPrefix) || $0 == Self.makingVM || $0 == Self.makingFailed } ?? false
+        // A VM being replaced is restarted, stopped and recreated by its replace alone.
+        let replacing = host.status?.hasPrefix(Self.replacingPrefix) == true
         return HostRow(
             id: host.id, name: host.name, spec: Self.spec(of: host),
             repositories: host.repositories.isEmpty || !host.sites.isEmpty ? nil : host.repositories.joined(separator: ", "),
@@ -351,7 +365,8 @@ public struct InfrastructurePage: Equatable {
             reporting: host.lastReportedAt != nil && !silent, status: host.status, failure: Self.failure(of: host), hostVM: hostVM,
             vmSettings: hostVM ? nil : Self.memoryLine(vms) ?? host.vmSettings.map { "VM \($0.line)" },
             vmSettingsEditable: (hostVM || host.isMachine && vms.isEmpty) && host.vmSettingsLimits != nil && !host.isStopped,
-            workLimitsEditable: hostVM && host.workLimits != nil, recreate: host.isStopped ? nil : host.recreate, stop: host.stop, newVM: host.newVM,
+            workLimitsEditable: hostVM && host.workLimits != nil, recreate: host.isStopped || replacing ? nil : host.recreate, stop: replacing ? nil : host.stop,
+            replace: host.replace, replaceRefusal: host.replaceRefusal, newVM: host.newVM,
             sites: host.sites.map(SiteLine.init), desktop: host.desktop.flatMap(Self.desktopLine), isStopped: host.isStopped
         )
     }
@@ -386,13 +401,15 @@ public struct InfrastructurePage: Equatable {
 
     /// The engine's status as the row reads it: of a check that failed, that it did.
     static func shortStatus(_ host: InfrastructureHost) -> String? {
-        host.status?.hasPrefix(checkFailedPrefix) == true ? checkFailed : host.status
+        if host.status?.hasPrefix(replaceStoppedPrefix) == true { return replaceStopped }
+        return host.status?.hasPrefix(checkFailedPrefix) == true ? checkFailed : host.status
     }
 
     /// Why the host's status says failed: what its machine's agent answered, or the check that did not pass.
     static func failure(of host: InfrastructureHost) -> String? {
         guard let status = host.status else { return nil }
         if status.hasPrefix(checkFailedPrefix) { return String(status.dropFirst(checkFailedPrefix.count)) }
+        if status.hasPrefix(replaceStoppedPrefix) { return String(status.dropFirst(replaceStoppedPrefix.count)) }
         if status == settingsFailed { return host.vmSettingsFailed }
         return failedSteps.contains(status) ? host.stepFailed : nil
     }
@@ -1198,6 +1215,11 @@ public final class InfrastructureSettings: ObservableObject {
 
     /// Stop on a host VM: the machine shuts it down, and it stays so. `confirmed` is the digest of what the confirmation
     /// showed goes offline, nil when there was none.
+    /// Replace… on a host VM, once confirmed: Symphony saves its tickets' work and has it made again from the saved copy.
+    public func replaceHost(_ hostID: String, confirmed: String) async {
+        await act(.replaceHost(hostID: hostID, by: person(), confirmed: confirmed), onHost: hostID)
+    }
+
     public func stopHost(_ hostID: String, confirmed: String?) async {
         await act(.stopHost(hostID: hostID, by: person(), confirmed: confirmed), onHost: hostID)
     }

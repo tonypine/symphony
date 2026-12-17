@@ -20,6 +20,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/hosts/enrol                  {token, name?, ingress_mode?, agent_version?, kind?} -> {"host": host, "agent_credential"}
       POST /api/v1/control/infrastructure/hosts/:id/restart            {} -> {"host": host}: the Director restarts a host VM through its machine
       POST /api/v1/control/infrastructure/hosts/:id/recreate           {"confirmed": digest, optional} -> {"host": host}: the Director recreates it, or (a machine's id) the VM another pairing left on it; 409 `recreate_erases`, what it erases, unless confirmed with the digest the hosts read gives (`recreate`: holds, title, message, digest, cause)
+      POST /api/v1/control/infrastructure/hosts/:id/replace            {by?, "confirmed": digest} -> {"host": host}: a person replaces a host VM (`HostVmReplace`) once confirmed with the digest the hosts read gives (`replace`: title, message, digest, action; `action` empty when refused, with why); 409 `replace_changed` when what it does changed, 422 `replace_refused`
       PUT  /api/v1/control/infrastructure/hosts/:id/limits             any of {places, tickets, github_jobs, kept_for_github, heavy_steps, place_reserve_mb, place_max_mb, free_memory_floor_mb} -> {"host": host}: how much work host `id` takes at once
       POST /api/v1/control/infrastructure/hosts/:id/stop               {by?, why?, "confirmed": digest, optional} -> {"host": host}: a person stops a host VM, which stays stopped; 422 `runs_on_vm` while a run is on it; 409 `stop_takes_offline`, what goes offline, unless confirmed with the digest the hosts read gives (`stop`)
       POST /api/v1/control/infrastructure/hosts/:id/start              {by?} -> {"host": host}: a person starts a host VM they stopped
@@ -131,6 +132,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
           sites: Infrastructure.sites_on_host(host),
           desktop: DesktopTurns.named(host.last_report),
           recreate: Infrastructure.recreate_erasure(host),
+          replace: Infrastructure.replace_offer(host),
           stop: Infrastructure.stop_outage(host)
         })
       end
@@ -283,6 +285,16 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   @spec recreate_host(Conn.t(), map()) :: Conn.t()
   def recreate_host(conn, %{"id" => id} = params), do: recover_host(conn, id, :recreate, params["confirmed"])
+
+  # A person's Replace… of a host VM, once confirmed with the digest of what they were shown.
+  @spec replace_host(Conn.t(), map()) :: Conn.t()
+  def replace_host(conn, %{"id" => id} = params) do
+    with {:ok, by} <- optional(params, "by"),
+         {:ok, host} <- DirectorMoves.replace_host(id, by: by, confirmed: params["confirmed"]) do
+      {:ok, %{host: Payload.host(host)}}
+    end
+    |> answer(conn)
+  end
 
   # A person's Stop and Start of a host VM, Director moves too (`SymphonyElixir.DirectorMoves.stop_host/2`).
   @spec stop_host(Conn.t(), map()) :: Conn.t()
@@ -541,6 +553,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   defp status({tag, _detail}) when tag in @not_found, do: 404
   defp status({:account_in_use, _users}), do: 409
   defp status({:recreate_erases, _erasure}), do: 409
+  defp status({:replace_changed, _offer}), do: 409
   defp status({:stop_takes_offline, _outage}), do: 409
   defp status(:switch_running), do: 409
   defp status({tag, _sentence}) when tag in [:deploy_running, :plan_outdated], do: 409

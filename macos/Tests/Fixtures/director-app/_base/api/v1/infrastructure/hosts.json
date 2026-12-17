@@ -55,7 +55,9 @@
       "vm_limits": null,
       "new_vm": null,
       "sites": [],
-      "desktop": null
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
     },
     {
       "id": "hst_01M8X6M",
@@ -107,7 +109,9 @@
       "vm_limits": null,
       "new_vm": null,
       "sites": [],
-      "desktop": null
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
     }
   ]
 }

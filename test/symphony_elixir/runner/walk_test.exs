@@ -2,6 +2,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{AgentProcesses, HeavyStepsAgent, McpServer, PhaseSteps, PromptBuilder, RepoManifest, StepList}
+  alias SymphonyElixir.Artifacts.Transcript
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Harnesses.ToolSession
@@ -210,6 +211,10 @@ defmodule SymphonyElixir.Runner.WalkTest do
           record_step(session, "code", %{outcome: "passed"})
         else
           turn_options[:on_message].(%{event: :session_started, session_id: "session-1"})
+          # The agent's session file, which the run's saved work carries.
+          session_file = Transcript.session_path(:claude, session.workspace, "session-1")
+          File.mkdir_p!(Path.dirname(session_file))
+          File.write!(session_file, ~s({"type":"user"}\n))
           turn_options[:on_message].(%{event: :notification, message: "thinking"})
           # The harness streams tuples; the walk reports each count the agent's usage reads as.
           turn_options[:on_message].({:session_started, "session-1"})
@@ -227,6 +232,10 @@ defmodule SymphonyElixir.Runner.WalkTest do
         record_step(session, "handoff", %{outcome: "passed"})
     end
 
+    projects = Path.join(context.root, "claude-projects")
+    Application.put_env(:symphony_elixir, :claude_projects_dir, projects)
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :claude_projects_dir) end)
+    context = put_in(context.spec["subject"], %{"type" => "ticket", "issue_id" => "issue-1"})
     task = start_walk(context, script)
 
     assert_receive {:turn, "code", nil, _prompt}, 5_000
@@ -269,6 +278,41 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert is_binary(workspace["start_head"]) and workspace["start_head"] != head
     assert Enum.count(journal, &(&1["type"] == "run.finished")) == 1
     assert Enum.any?(journal, &(&1["type"] == "run.prepared"))
+
+    # Its work is saved before its end is reported: all of it was pushed, so the session file alone, sent
+    # with its SHA-256.
+    assert_receive {:saved_piece, "session.jsonl", sha256, ~s({"type":"user"}\n)}
+    assert [_saved, %{"type" => "run.finished"}] = Enum.take(journal, -2)
+
+    assert %{"payload" => %{"head" => ^head, "session_id" => "session-1", "pieces" => [%{"name" => "session.jsonl", "sha256" => ^sha256}]}} =
+             Enum.find(journal, &(&1["type"] == "work.saved"))
+  end
+
+  test "a ticket's run whose work cannot be saved says why on the ticket, and still reports its end", context do
+    script = fn
+      "code", _prompt, session, turn_options ->
+        turn_options[:on_message].(%{event: :session_started, session_id: "session-2"})
+        session_file = Transcript.session_path(:claude, session.workspace, "session-2")
+        File.mkdir_p!(Path.dirname(session_file))
+        File.write!(session_file, "{}\n")
+        File.write!(Path.join(session.workspace, "README.md"), "changed\n")
+        commit!(session.workspace, "change")
+        record_step(session, "code", %{outcome: "passed"})
+
+      "handoff", _prompt, session, _turn_options ->
+        record_step(session, "handoff", %{outcome: "passed"})
+    end
+
+    Application.put_env(:symphony_elixir, :claude_projects_dir, Path.join(context.root, "claude-projects"))
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :claude_projects_dir) end)
+    context = put_in(context.spec["subject"], %{"type" => "ticket", "issue_id" => "issue-1"})
+    options = walk_options(context, script) ++ [save_upload: fn _name, _path, _sha256 -> {:error, :closed} end]
+
+    assert Walk.run(context.spec, options) == {:done, :handed_off}
+
+    journal = ReportBuffer.journal(context.names.buffer)
+    assert %{"payload" => %{"error" => "session.jsonl could not be sent: :closed"}} = Enum.find(journal, &(&1["type"] == "work.save_failed"))
+    assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed"}} = List.last(journal)
   end
 
   # SY-17: the agent ended its step paused on an id it made up, then asked the question. The walk
@@ -2535,6 +2579,11 @@ defmodule SymphonyElixir.Runner.WalkTest do
           end
 
           %{"applied_through" => body["reports"] |> List.last() |> Map.fetch!("seq")}
+
+        {"PUT", "/run-api/run-1/saved_work/" <> name} ->
+          [sha256] = Plug.Conn.get_req_header(conn, "x-sha256")
+          send(test, {:saved_piece, name, sha256, raw})
+          %{"kept" => true}
 
         {"POST", "/run-api/run-1/questions"} ->
           send(test, {:question, body})

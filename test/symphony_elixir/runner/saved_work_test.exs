@@ -1,0 +1,156 @@
+defmodule SymphonyElixir.Runner.SavedWorkTest do
+  # A ticket's work saved by its runner (SymphonyElixir.Runner.SavedWork) and put back in a clone made new,
+  # as on another VM.
+  use ExUnit.Case, async: false
+
+  alias SymphonyElixir.Artifacts.Transcript
+  alias SymphonyElixir.Runner.SavedWork
+
+  setup do
+    root = Path.join(System.tmp_dir!(), "saved-work-#{System.unique_integer([:positive])}")
+    projects = Path.join(root, "claude-projects")
+    previous = Application.get_env(:symphony_elixir, :claude_projects_dir)
+    Application.put_env(:symphony_elixir, :claude_projects_dir, projects)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:symphony_elixir, :claude_projects_dir, previous),
+        else: Application.delete_env(:symphony_elixir, :claude_projects_dir)
+
+      File.rm_rf(root)
+    end)
+
+    origin = Path.join(root, "origin.git")
+    workspace = Path.join([root, "vm-a", "workspace"])
+    File.mkdir_p!(workspace)
+    git!(root, ["init", "-q", "--bare", "-b", "main", origin])
+    git!(root, ["clone", "-q", origin, workspace])
+    identity!(workspace)
+    commit_file!(workspace, "README.md", "base\n")
+    git!(workspace, ["push", "-q", "origin", "main"])
+    git!(workspace, ["checkout", "-q", "-b", "tp-1-change"])
+
+    stored = Path.join(root, "stored")
+    File.mkdir_p!(stored)
+    upload = fn name, path, _sha256 -> File.cp(path, Path.join(stored, name)) end
+    download = fn name, path -> File.cp(Path.join(stored, name), path) end
+
+    %{root: root, origin: origin, workspace: workspace, upload: upload, download: download, stored: stored}
+  end
+
+  test "a ticket with one commit, one change and one new file comes back equal, with its session", context do
+    %{workspace: workspace, root: root} = context
+    commit_file!(workspace, "a.txt", "committed\n")
+    File.write!(Path.join(workspace, "README.md"), "base\nchanged\n")
+    File.write!(Path.join(workspace, "new.txt"), "new\n")
+    File.write!(Path.join(workspace, "binary.bin"), <<0, 1, 2, 255>>)
+    session = Transcript.session_path(:claude, workspace, "session-1")
+    File.mkdir_p!(Path.dirname(session))
+    File.write!(session, ~s({"type":"user"}\n))
+    File.mkdir_p!(Path.join(Path.dirname(session), "memory"))
+    File.write!(Path.join([Path.dirname(session), "memory", "MEMORY.md"]), "the word\n")
+
+    clone = %{workspace: workspace, branch: "tp-1-change", base: "main", session_id: "session-1"}
+    assert {:ok, saved} = SavedWork.save(clone, context.upload)
+
+    assert saved.head == head!(workspace)
+    assert saved.session_id == "session-1"
+    assert Enum.map(saved.pieces, & &1["name"]) == SavedWork.pieces()
+    assert Enum.all?(saved.pieces, &(String.length(&1["sha256"]) == 64 and &1["bytes"] > 0))
+
+    # Another VM: a clone made new from the remote, with its own folder.
+    other = Path.join([root, "vm-b", "workspace"])
+    git!(root, ["clone", "-q", context.origin, other])
+    spec_saved = saved |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
+
+    assert :ok = SavedWork.restore_commits(spec_saved, other, context.download)
+    git!(other, ["checkout", "-q", "tp-1-change"])
+    assert :ok = SavedWork.restore_files(spec_saved, other, context.download)
+
+    assert head!(other) == saved.head
+    assert File.read!(Path.join(other, "README.md")) == "base\nchanged\n"
+    assert File.read!(Path.join(other, "new.txt")) == "new\n"
+    assert File.read!(Path.join(other, "binary.bin")) == <<0, 1, 2, 255>>
+    assert File.read!(Path.join(other, "a.txt")) == "committed\n"
+    assert git!(other, ["status", "--porcelain"]) == git!(workspace, ["status", "--porcelain"])
+    assert File.read!(Transcript.session_path(:claude, other, "session-1")) == ~s({"type":"user"}\n)
+    other_folder = Path.dirname(Transcript.session_path(:claude, other, "session-1"))
+    assert File.read!(Path.join([other_folder, "memory", "MEMORY.md"])) == "the word\n"
+    refute Enum.any?(File.ls!(other), &String.starts_with?(&1, ".saved-work"))
+  end
+
+  test "a clean clone whose branch its remote has saves nothing but its head", context do
+    %{workspace: workspace} = context
+    git!(workspace, ["push", "-q", "-u", "origin", "tp-1-change"])
+
+    assert {:ok, %{pieces: [], session_id: nil}} = SavedWork.save(%{workspace: workspace, branch: "tp-1-change", base: "main", session_id: "gone"}, context.upload)
+    assert {:ok, %{pieces: []}} = SavedWork.save(%{workspace: workspace, branch: nil, base: "main", session_id: nil}, context.upload)
+    assert :ok = SavedWork.restore_commits(%{"branch" => "tp-1-change", "pieces" => []}, workspace, context.download)
+    assert :ok = SavedWork.restore_files(%{"pieces" => []}, workspace, context.download)
+  end
+
+  test "a branch with no remote branch saves its commits past the base", context do
+    %{workspace: workspace} = context
+    commit_file!(workspace, "a.txt", "a\n")
+
+    assert {:ok, %{pieces: [%{"name" => "commits.bundle"}]}} = SavedWork.save(%{workspace: workspace, branch: "tp-1-change", base: "gone", session_id: nil}, context.upload)
+    assert {:ok, %{pieces: [%{"name" => "commits.bundle"}]}} = SavedWork.save(%{workspace: workspace, branch: "tp-1-change", session_id: nil}, context.upload)
+    assert {:error, "commits.bundle: git rev-list exited " <> _why} = SavedWork.save(%{workspace: workspace, branch: "none", base: "main", session_id: nil}, context.upload)
+  end
+
+  test "a piece that is not sent, or fails to be made, says which and why", context do
+    %{workspace: workspace} = context
+    File.write!(Path.join(workspace, "new.txt"), "new\n")
+    refusing = fn _name, _path, _sha256 -> {:error, :closed} end
+
+    assert {:error, "untracked.tar could not be sent: :closed"} = SavedWork.save(%{workspace: workspace, branch: "tp-1-change", base: "main", session_id: nil}, refusing)
+    assert {:error, "git rev-parse exited " <> _rest} = SavedWork.save(%{workspace: Path.join(context.root, "none"), branch: nil, base: "main", session_id: nil}, refusing)
+
+    File.mkdir_p!(Path.join(context.root, "empty"))
+    git!(context.root, ["init", "-q", Path.join(context.root, "empty")])
+    File.write!(Path.join([context.root, "empty", "x"]), "x")
+    assert {:error, "git rev-parse exited " <> _rest} = SavedWork.save(%{workspace: Path.join(context.root, "empty"), branch: nil, base: "main", session_id: nil}, refusing)
+  end
+
+  test "a piece whose SHA-256 differs, or that cannot be fetched or applied, stops the restore", context do
+    %{workspace: workspace} = context
+    File.write!(Path.join(workspace, "README.md"), "changed\n")
+    {:ok, saved} = SavedWork.save(%{workspace: workspace, branch: "tp-1-change", base: "main", session_id: nil}, context.upload)
+    saved = saved |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
+
+    File.write!(Path.join(context.stored, "changes.patch"), "tampered")
+    assert {:error, "changes.patch is not the piece saved: its SHA-256 differs"} = SavedWork.restore_files(saved, workspace, context.download)
+    assert {:error, "changes.patch could not be fetched: :enoent"} = SavedWork.restore_files(saved, workspace, fn _name, _path -> {:error, :enoent} end)
+
+    garbage = "garbage\n"
+    piece = %{"name" => "changes.patch", "sha256" => sha256(garbage)}
+    put = fn _name, path -> File.write(path, garbage) end
+    assert {:error, "changes.patch: git apply exited " <> _rest} = SavedWork.restore_files(%{"pieces" => [piece]}, workspace, put)
+
+    session = %{"name" => "session.jsonl", "sha256" => sha256(garbage)}
+    assert {:error, "session.jsonl: the saved work names no session for its session file"} = SavedWork.restore_files(%{"pieces" => [session]}, workspace, put)
+
+    bundle = %{"name" => "commits.bundle", "sha256" => sha256(garbage)}
+    assert {:error, "git fetch exited " <> _rest} = SavedWork.restore_commits(%{"branch" => "tp-1-change", "pieces" => [bundle]}, workspace, put)
+  end
+
+  defp sha256(text), do: :sha256 |> :crypto.hash(text) |> Base.encode16(case: :lower)
+
+  defp identity!(workspace) do
+    git!(workspace, ["config", "user.name", "Test"])
+    git!(workspace, ["config", "user.email", "test@example.com"])
+  end
+
+  defp commit_file!(workspace, name, content) do
+    File.write!(Path.join(workspace, name), content)
+    git!(workspace, ["add", name])
+    git!(workspace, ["commit", "-q", "-m", "add #{name}"])
+  end
+
+  defp head!(workspace), do: workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+  defp git!(dir, args) do
+    {output, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
+    output
+  end
+end

@@ -1,0 +1,111 @@
+defmodule SymphonyElixir.RemoteRuns.SavedWorkTest do
+  # A ticket's work as Symphony keeps it (SymphonyElixir.RemoteRuns.SavedWork): pieces received with their
+  # SHA-256, a save kept once its pieces bear it out, and put back by a run on a VM of the same system that
+  # does not hold its sandbox.
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.Infrastructure
+  alias SymphonyElixir.RemoteRuns.SavedWork
+
+  @ticket %{repo_key: "web", issue_id: "issue-1", identifier: "SY-1"}
+
+  setup do
+    :ok = RunStore.clear()
+    root = Path.join(System.tmp_dir!(), "saved-work-#{System.unique_integer([:positive])}")
+    Application.put_env(:symphony_elixir, :saved_work_root, root)
+
+    on_exit(fn ->
+      Application.delete_env(:symphony_elixir, :saved_work_root)
+      File.rm_rf(root)
+      RunStore.clear()
+    end)
+
+    host = host!("linux-1", "linux", ["web-issue-2"])
+    :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host, ticket: @ticket})
+    %{root: root, host: host}
+  end
+
+  test "a piece is kept when its SHA-256 is the one sent, and a save once every piece it names is there", %{root: root} do
+    assert :ok = put("run-1", "changes.patch", "diff\n")
+    assert :ok = put("run-1", "session.jsonl", "{}\n")
+
+    said = %{"branch" => "sy-1", "head" => "abc", "session_id" => "s-1", "pieces" => [piece("changes.patch", "diff\n"), piece("session.jsonl", "{}\n")]}
+    assert :ok = SavedWork.keep("run-1", said)
+
+    assert %{"run_id" => "run-1", "host_kind" => "linux", "branch" => "sy-1", "head" => "abc", "session_id" => "s-1", "pieces" => pieces} = SavedWork.latest("web", "issue-1")
+    assert [%{"name" => "changes.patch", "bytes" => 5}, %{"name" => "session.jsonl", "bytes" => 3}] = pieces
+    assert SavedWork.root() == root
+
+    # The next run's save replaces it.
+    :ok = RunStore.put_run_spec("run-2", %{run_id: "run-2", host_id: "gone", ticket: @ticket})
+    assert :ok = SavedWork.keep("run-2", %{head: "def", pieces: []})
+    assert %{"run_id" => "run-2", "host_kind" => nil, "pieces" => []} = SavedWork.latest("web", "issue-1")
+    refute File.exists?(Path.join([root, "web", "issue-1", "run-1"]))
+  end
+
+  test "a piece or a save its pieces do not bear out is refused, with why" do
+    file = received("tampered")
+    assert SavedWork.put_piece("run-1", "changes.patch", file, String.duplicate("0", 64)) == {:error, :sha256_differs}
+    refute File.exists?(file)
+    assert SavedWork.put_piece("run-1", "../escape", received("x"), sha256("x")) == {:error, :unknown_piece}
+    assert SavedWork.put_piece("run-none", "changes.patch", received("x"), sha256("x")) == {:error, :unknown_run}
+
+    assert SavedWork.keep("run-none", %{}) == {:error, "Symphony has no ticket for run run-none."}
+    assert SavedWork.keep("run-1", %{"pieces" => [%{"name" => "other"}]}) == {:error, ~s("other" is no piece of saved work.)}
+    assert SavedWork.keep("run-1", %{"pieces" => [piece("changes.patch", "x")]}) == {:error, "changes.patch was never received."}
+
+    :ok = put("run-1", "changes.patch", "diff\n")
+    assert SavedWork.keep("run-1", %{"pieces" => [piece("changes.patch", "other")]}) == {:error, "changes.patch is not the piece the runner saved: its SHA-256 differs."}
+    assert SavedWork.latest("web", "issue-1") == nil
+  end
+
+  test "a run on a VM of the same system that does not hold the ticket's sandbox puts its last save back", %{host: host} do
+    :ok = put("run-1", "session.jsonl", "{}\n")
+    :ok = SavedWork.keep("run-1", %{"head" => "abc", "session_id" => "s-1", "pieces" => [piece("session.jsonl", "{}\n")]})
+
+    assert %{"run_id" => "run-1"} = SavedWork.for_run(@ticket, %{"sandboxes" => ["web-issue-2"]}, :linux)
+    assert SavedWork.for_run(@ticket, %{"sandboxes" => ["web-issue-1"]}, :linux) == nil
+    assert SavedWork.for_run(@ticket, %{"sandboxes" => []}, :macos) == nil
+    # An agent that does not list its sandboxes: whether it holds the ticket's is not known.
+    assert SavedWork.for_run(@ticket, %{}, :linux) == nil
+    assert SavedWork.for_run(%{@ticket | issue_id: "issue-9"}, %{"sandboxes" => []}, :linux) == nil
+
+    # The run that puts it back reads its pieces, and no other.
+    saved = SavedWork.for_run(@ticket, Infrastructure.host_capacity(host), :linux)
+    :ok = RunStore.put_run_spec("run-3", %{run_id: "run-3", ticket: @ticket, saved_work: saved})
+    assert {:ok, path} = SavedWork.piece_path("run-3", "session.jsonl")
+    assert File.read!(path) == "{}\n"
+    assert SavedWork.piece_path("run-3", "changes.patch") == {:error, :none}
+    assert SavedWork.piece_path("run-3", "other") == {:error, :unknown_piece}
+    assert SavedWork.piece_path("run-1", "session.jsonl") == {:error, :none}
+    assert SavedWork.piece_path("run-none", "session.jsonl") == {:error, :unknown_run}
+  end
+
+  test "the agent resumes its saved session, and starts a new one from the saved work and the record when there is none" do
+    assert {:resume, "Its agent goes on in the session it had, from the saved session file."} =
+             SavedWork.continuation(%{"session_id" => "s-1", "pieces" => [%{"name" => "session.jsonl"}]})
+
+    assert {:new_session, "No session file was saved" <> _rest} = SavedWork.continuation(%{"session_id" => "s-1", "pieces" => []})
+    assert {:new_session, "The run before it had no session" <> _rest} = SavedWork.continuation(%{"session_id" => nil, "pieces" => []})
+  end
+
+  defp put(run_id, name, body), do: SavedWork.put_piece(run_id, name, received(body), sha256(body))
+
+  defp received(body) do
+    file = SavedWork.receiving_file()
+    File.write!(file, body)
+    file
+  end
+
+  defp piece(name, body), do: %{"name" => name, "sha256" => sha256(body)}
+
+  defp sha256(body), do: :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)
+
+  defp host!(name, host_kind, sandboxes) do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: name, agent_version: "0.1.4"})
+    capacity = %{host_kind: host_kind, slots_total: 2, slots_used: 0, sandboxes: sandboxes}
+    {:ok, _host} = Infrastructure.report_host(host.id, %{status: "live", services: %{}, machine: %{}, capacity: capacity})
+    host.id
+  end
+end

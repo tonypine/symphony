@@ -195,6 +195,31 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
                RunStore.get_run_spec("run-2").resume
     end
 
+    test "a ticket whose VM was replaced goes on with its session, from the work its last run saved", %{root: root} do
+      saved_root = Path.join(root, "saved-work")
+      Application.put_env(:symphony_elixir, :saved_work_root, saved_root)
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_root) end)
+      saved = Path.join([saved_root, "web", @issue_id, "run-0"])
+      File.mkdir_p!(saved)
+      session_file = %{name: "session.jsonl", sha256: String.duplicate("a", 64), bytes: 3}
+      File.write!(Path.join(saved, "saved.json"), Jason.encode!(%{run_id: "run-0", host_kind: "linux", session_id: "session-0", pieces: [session_file]}))
+
+      # A Linux VM made new: it holds no sandbox of the ticket.
+      host!("linux", 2, 0, %{}, sandboxes: [])
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert %{saved_work: %{"run_id" => "run-0"}, session: %{resume_id: "session-0"}} = RunStore.get_run_spec("run-1")
+
+      assert [%{payload: %{continuation: "resume", saved_by: "run-0", why: "Its agent goes on in the session it had" <> _rest}}] =
+               TicketEvents.query(@issue_id, types: ["work.restored"])
+
+      # No session file saved: a new session, from the saved work and the ticket's record.
+      File.write!(Path.join(saved, "saved.json"), Jason.encode!(%{run_id: "run-0", host_kind: "linux", session_id: "session-0", pieces: []}))
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2") == {:ok, "run-2"}
+      assert %{saved_work: %{"run_id" => "run-0"}, session: %{resume_id: nil}} = RunStore.get_run_spec("run-2")
+      assert %{payload: %{continuation: "new_session"}} = @issue_id |> TicketEvents.query(types: ["work.restored"]) |> List.last()
+    end
+
     test "starts the run from its base branch as origin has it now: the dispatch fetches it first", %{root: root, clone: clone} do
       seed = Path.join(root, "seed")
       File.write!(Path.join(seed, "README.md"), "moved\n")
@@ -1513,6 +1538,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       run_images: Keyword.get(facts, :run_images, images),
       claude_code: Keyword.get(facts, :claude_code, %{version: Release.version(), state: "ready"})
     }
+
+    capacity = if sandboxes = Keyword.get(facts, :sandboxes), do: Map.put(capacity, :sandboxes, sandboxes), else: capacity
 
     report = %{status: "live", services: %{}, machine: %{}, capacity: capacity, agent_started_at: Keyword.get(facts, :agent_started_at)}
     {:ok, _host} = Infrastructure.report_host(host_id, report)

@@ -10,6 +10,11 @@ defmodule SymphonyElixirWeb.RunApiController do
       POST /run-api/:run_id/tools/:name  the MCP arguments -> the MCP result {content, isError}, or 202 {"call_id"}
       GET  /run-api/:run_id/tool_calls/:call_id  -> the MCP result, or 202 {"call_id"} again
       GET  /run-api/:run_id/unproved_checks  -> {"unproved_checks", "refused_checks_answer", "proof_claims"}
+      PUT  /run-api/:run_id/saved_work/:piece  the piece's bytes, `x-sha256` -> {"kept": true}
+      GET  /run-api/:run_id/saved_work/:piece  -> the bytes of the piece of the saved work the run's spec puts back
+
+  Saved work (`SymphonyElixir.RemoteRuns.SavedWork`): a piece is `404` for a run with no ticket, or, read, one the spec does
+  not put back; `422` for a name that is no piece, or a body whose SHA-256 is not `x-sha256`; `413` over 4 GB.
 
   The reports are applied in order by `SymphonyElixir.RemoteRuns.Report`; `applied_through` is the
   last `seq` applied in a row, which the runner resends from. A `protocol` other than this
@@ -48,7 +53,7 @@ defmodule SymphonyElixirWeb.RunApiController do
   alias SymphonyElixir.{ChecksHold, PathUnlock, RunStore}
   alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.{ForwardedTools, Report, RunQuestions, RunSpec, TicketContext}
-  alias SymphonyElixir.RemoteRuns.{ToolCalls, TransferLimits}
+  alias SymphonyElixir.RemoteRuns.{SavedWork, ToolCalls, TransferLimits}
 
   @spec reports(Conn.t(), map()) :: Conn.t()
   def reports(conn, %{"protocol" => protocol, "reports" => reports}) when is_integer(protocol) and is_list(reports) do
@@ -134,6 +139,55 @@ defmodule SymphonyElixirWeb.RunApiController do
     case RunSpec.stored(run_id) do
       {:ok, %{ticket: ticket}} -> json(conn, %{path_unlocks: PathUnlock.for_run(ticket, run_id)})
       {:error, :unknown_run} -> refuse(conn, 404, "not_found", "No such run")
+    end
+  end
+
+  @doc "Keeps a piece of the run's saved work, read from the body into a file, once its SHA-256 is the `x-sha256` sent."
+  @spec put_saved_work(Conn.t(), map()) :: Conn.t()
+  def put_saved_work(conn, %{"piece" => piece}) do
+    received = SavedWork.receiving_file()
+
+    with {:ok, conn} <- receive_body(conn, received, 0),
+         :ok <- SavedWork.put_piece(conn.assigns.run_id, piece, received, conn |> get_req_header("x-sha256") |> List.first("")) do
+      json(conn, %{kept: true})
+    else
+      {:too_large, conn} ->
+        File.rm(received)
+        refuse(conn, 413, "too_large", "A piece of saved work is at most #{saved_piece_max_bytes()} bytes")
+
+      {:error, :unknown_run} ->
+        refuse(conn, 404, "not_found", "No such run")
+
+      {:error, :unknown_piece} ->
+        refuse(conn, 422, "unknown_piece", "#{piece} is no piece of saved work")
+
+      {:error, :sha256_differs} ->
+        refuse(conn, 422, "sha256_differs", "The body's SHA-256 is not x-sha256")
+    end
+  end
+
+  defp receive_body(conn, file, size) do
+    {status, data, conn} = Conn.read_body(conn, length: 8_388_608)
+    size = size + byte_size(data)
+
+    if size > saved_piece_max_bytes(), do: {:too_large, conn}, else: receive_more(status, conn, file, data, size)
+  end
+
+  # 4 GB; a test sets less.
+  defp saved_piece_max_bytes, do: Application.get_env(:symphony_elixir, :saved_piece_max_bytes, 4 * 1_073_741_824)
+
+  defp receive_more(status, conn, file, data, size) do
+    File.write!(file, data, [:append])
+    if status == :more, do: receive_body(conn, file, size), else: {:ok, conn}
+  end
+
+  @doc "Sends a piece of the saved work the run's spec puts back."
+  @spec get_saved_work(Conn.t(), map()) :: Conn.t()
+  def get_saved_work(conn, %{"piece" => piece}) do
+    case SavedWork.piece_path(conn.assigns.run_id, piece) do
+      {:ok, path} -> conn |> put_resp_content_type("application/octet-stream") |> send_file(200, path)
+      {:error, :unknown_piece} -> refuse(conn, 422, "unknown_piece", "#{piece} is no piece of saved work")
+      {:error, _none} -> refuse(conn, 404, "not_found", "The run puts back no such piece")
     end
   end
 

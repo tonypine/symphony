@@ -184,6 +184,9 @@ let infrastructureStates: [(name: String, page: InfrastructurePage, selection: S
     ),
     ("infrastructure-page-checking-vm", infrastructureVMStatusPage("Checking VM"), "pac_owned", nil),
     ("infrastructure-page-check-failed", infrastructureVMStatusPage("Check failed: An app can't be opened, clicked and pictured"), "pac_owned", nil),
+    ("infrastructure-page-replacing", infrastructureVMStatusPage("Replacing: 2 runs or jobs left"), "pac_owned", nil),
+    ("infrastructure-page-replacing-copy", infrastructureVMStatusPage("Replacing: copying"), "pac_owned", nil),
+    ("infrastructure-page-replace-stopped", infrastructureVMStatusPage("Replace stopped: A site or its data is on it. Move it first."), "pac_owned", nil),
     ("infrastructure-page-domain", galleryInfrastructurePage(), "dpa_01M8X6E", nil),
     (
         "infrastructure-page-remove-refused", galleryInfrastructurePage(), "pac_01M8X6A",

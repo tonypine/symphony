@@ -37,6 +37,8 @@ defmodule SymphonyElixir.Infrastructure.DesktopTurnsTest do
     assert holder == %{"kind" => "qa", "name" => "SY-61 QA", "since" => "2026-12-17T10:00:00Z"}
     assert %{"name" => "SY-62 end-to-end test"} = test_run
     assert %{"name" => "macos checks (app)"} = job
+    # A sandbox no spec names reads every spec, the one with no ticket too, and goes by its kind.
+    assert %{"holder" => %{"name" => "QA"}} = named(Map.put(@qa, "sandbox", "web-issue-9"))
   end
 
   test "one Symphony does not know goes by its kind, also while the run store can't be read" do

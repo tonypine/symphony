@@ -244,6 +244,45 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertTrue(row.vmSettingsEditable)
     }
 
+    /// Replace… is offered as the engine says: open with what it does, off with why, and sent with who asked.
+    func testReplaceOnAHostVMIsConfirmedOrOffWithWhyAndNamesTheVM() async throws {
+        let rows = try XCTUnwrap(page("infrastructure-vms").detail("pac_owned")).hosts
+        let vm = try XCTUnwrap(rows.first { $0.id == "hst_01M8X7C" })
+        XCTAssertEqual(vm.replace?.title, "Replace symphony-host?")
+        XCTAssertEqual(vm.replace?.digest, "7e2a")
+        XCTAssertNil(vm.replaceRefusal)
+        let android = try XCTUnwrap(rows.first { $0.id == "hst_01M8X7E" })
+        XCTAssertNil(android.replace)
+        XCTAssertEqual(android.replaceRefusal, "A site or its data is on it. Move it first.")
+        XCTAssertNil(try XCTUnwrap(rows.first { $0.id == "hst_01M8X7G" }).replace)
+
+        let settings = settings("infrastructure-vms")
+        await settings.read()
+        await settings.replaceHost("hst_01M8X7C", confirmed: "7e2a")
+        XCTAssertEqual(requests.filter { $0.hasPrefix("POST") }, ["POST /api/v1/control/infrastructure/hosts/hst_01M8X7C/replace"])
+        let replace = InfrastructureControl.replaceHost(hostID: "h", by: "pat", confirmed: "7e2a")
+        XCTAssertEqual(replace.body as? [String: String], ["by": "pat", "confirmed": "7e2a"])
+        XCTAssertEqual(replace.failurePrefix, "Couldn't replace the host")
+
+        // A replace that stopped reads short on the row, its why as the failure.
+        var stopped = InfrastructureHost(id: "h", name: "vm", accountID: "pac_owned", machineID: "m", status: "Replace stopped: A site is on it.")
+        XCTAssertEqual(InfrastructurePage.shortStatus(stopped), "Replace stopped")
+        XCTAssertEqual(InfrastructurePage.failure(of: stopped), "A site is on it.")
+        XCTAssertTrue(InfrastructurePage.isProblem(stopped.status!))
+        stopped.status = "Replacing: saving work"
+        XCTAssertEqual(InfrastructurePage.shortStatus(stopped), "Replacing: saving work")
+
+        // Its row offers no Restart, Stop or Recreate while it is replaced.
+        let page = try page("infrastructure-vms")
+        var hosts = page.hosts.hosts
+        let index = try XCTUnwrap(hosts.firstIndex { $0.id == "hst_01M8X7C" })
+        hosts[index].status = "Replacing: copying"
+        let replacing = InfrastructurePage(providers: page.providers, hosts: InfrastructureHosts(hosts: hosts), now: page.now)
+        let row = try XCTUnwrap(replacing.detail("pac_owned")?.hosts.first { $0.id == "hst_01M8X7C" })
+        XCTAssertNil(row.recreate)
+        XCTAssertNil(row.stop)
+    }
+
     func testRestartAndRecreateOnAHostVMGoThroughTheControlRoutesAndReadAgain() async throws {
         var actingWhileSent: [String?] = []
         let settings = settings()

@@ -48,7 +48,9 @@
       "vm_limits": null,
       "new_vm": null,
       "sites": [],
-      "desktop": null
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
     },
     {
       "id": "hst_01M8X6P",
@@ -89,7 +91,9 @@
       "vm_limits": null,
       "new_vm": null,
       "sites": [],
-      "desktop": null
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
     },
     {
       "id": "hst_01M8X6M",
@@ -136,7 +140,9 @@
       "vm_limits": null,
       "new_vm": null,
       "sites": [],
-      "desktop": null
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
     },
     {
       "id": "hst_01M8X7A",
@@ -236,7 +242,9 @@
         }
       },
       "sites": [],
-      "desktop": null
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
     },
     {
       "id": "hst_01M8X7C",
@@ -324,7 +332,14 @@
       },
       "new_vm": null,
       "sites": [],
-      "desktop": null
+      "desktop": null,
+      "replace": {
+        "title": "Replace symphony-host?",
+        "message": "It takes no new work, finishes what it runs, and is made again from the saved copy.\nThe work of its 2 tickets is saved first.",
+        "digest": "7e2a",
+        "action": "Replace"
+      },
+      "vm_replace": null
     },
     {
       "id": "hst_01M8X7E",
@@ -412,7 +427,14 @@
       },
       "new_vm": null,
       "sites": [],
-      "desktop": null
+      "desktop": null,
+      "replace": {
+        "title": "android can't be replaced",
+        "message": "A site or its data is on it. Move it first.",
+        "digest": "",
+        "action": ""
+      },
+      "vm_replace": null
     },
     {
       "id": "hst_01M8X7G",
@@ -506,7 +528,9 @@
       },
       "new_vm": null,
       "sites": [],
-      "desktop": null
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
     }
   ]
 }

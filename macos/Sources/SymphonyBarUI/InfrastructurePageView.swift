@@ -18,6 +18,8 @@ public struct InfrastructurePageActions {
     /// Restart and Recreate on a machine's host VM, by the host's id.
     public var restartHost: (String) -> Void
     public var recreateHost: (String, _ confirmed: String) -> Void
+    /// Replace… on a host VM, with the digest of what its confirmation showed.
+    public var replaceHost: (String, _ confirmed: String) -> Void
     /// Stop on a host VM, with the digest of what its confirmation showed (nil when nothing goes offline), and Start on one
     /// that is stopped.
     public var stopHost: (String, _ confirmed: String?) -> Void
@@ -36,6 +38,7 @@ public struct InfrastructurePageActions {
         check: @escaping (String, InfrastructureKind) -> Void, remove: @escaping (String, InfrastructureKind) -> Void,
         addMachine: @escaping () -> Void, restartHost: @escaping (String) -> Void = { _ in },
         recreateHost: @escaping (String, _ confirmed: String) -> Void = { _, _ in },
+        replaceHost: @escaping (String, _ confirmed: String) -> Void = { _, _ in },
         stopHost: @escaping (String, _ confirmed: String?) -> Void = { _, _ in }, startHost: @escaping (String) -> Void = { _ in },
         vmSettings: @escaping (String) -> Void = { _ in }, workLimits: @escaping (String) -> Void = { _ in },
         addVM: @escaping (String) -> Void = { _ in },
@@ -48,6 +51,7 @@ public struct InfrastructurePageActions {
         self.addMachine = addMachine
         self.restartHost = restartHost
         self.recreateHost = recreateHost
+        self.replaceHost = replaceHost
         self.stopHost = stopHost
         self.startHost = startHost
         self.vmSettings = vmSettings
@@ -387,8 +391,9 @@ struct InfrastructureHostDetailLine: View {
 /// A host on one line: its heartbeat dot (live while it reports), its name, what the machine is and the repositories
 /// on it, then its price or when it enrolled, the engine's status, and its heartbeat or that it has none. A machine
 /// shows the memory its host VMs have; each VM is drawn under it, indented, with its size, then Restart and Stop (confirmed
-/// when something more than sandboxes goes offline), or Start once it is stopped, and More: VM settings… and Recreate…
-/// (confirmed: its sandboxes are lost, and what else the engine says lives on it).
+/// when something more than sandboxes goes offline), or Start once it is stopped, and More: VM settings…, Replace… (confirmed:
+/// its tickets' work is saved and it is made again; off, with why, while a site is on it) and Recreate… (confirmed: its
+/// sandboxes are lost, and what else the engine says lives on it).
 struct InfrastructureHostLine: View {
     let host: InfrastructurePage.HostRow
     /// A Restart or Recreate is on its way for it.
@@ -396,6 +401,7 @@ struct InfrastructureHostLine: View {
     var actions: InfrastructurePageActions = .none
     @State private var confirmingRecreate = false
     @State private var confirmingStop = false
+    @State private var confirmingReplace = false
 
     var body: some View {
         SettingsLine {
@@ -475,6 +481,9 @@ struct InfrastructureHostLine: View {
         .modifier(VMConfirmation(erasure: host.stop, action: InfrastructurePage.stopHostTitle, isPresented: $confirmingStop) {
             actions.stopHost(host.id, $0.digest)
         })
+        .modifier(VMConfirmation(erasure: host.replace, action: "Replace", isPresented: $confirmingReplace) {
+            actions.replaceHost(host.id, $0.digest)
+        })
         .accessibilityElement(children: host.hostVM || host.recreate != nil || host.newVM != nil || host.vmSettingsEditable ? .contain : .combine)
         .qaName("infrastructure-host-" + QAElementNames.slug(host.name))
     }
@@ -514,8 +523,13 @@ struct InfrastructureHostLine: View {
         var items: [MenuItem] = []
         if host.vmSettingsEditable { items.append(MenuItem(InfrastructurePage.vmSettingsTitle) { actions.vmSettings(host.id) }) }
         if host.workLimitsEditable { items.append(MenuItem(InfrastructurePage.workLimitsTitle) { actions.workLimits(host.id) }) }
-        if host.recreate != nil {
+        if host.recreate != nil || host.replace != nil || host.replaceRefusal != nil {
             if !items.isEmpty { items.append(.separator) }
+        }
+        if host.replace != nil || host.replaceRefusal != nil {
+            items.append(MenuItem(InfrastructurePage.replaceHostTitle, destructive: true, disabledReason: host.replaceRefusal) { confirmingReplace = true })
+        }
+        if host.recreate != nil {
             items.append(MenuItem(InfrastructurePage.recreateHostTitle, destructive: true) { confirmingRecreate = true })
         }
         return items

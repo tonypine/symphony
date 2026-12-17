@@ -76,7 +76,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{Address, AgentUrl, CommandStream, RunnerBuild, RunnerTarball, VmLimits}
   alias SymphonyElixir.RemoteRuns.{CodingScope, Control, GitEndpoint, Lockfiles, Placement, Places, QaProducts}
-  alias SymphonyElixir.RemoteRuns.{RepoClone, RunnerLoss, RunSpec, RunToken}
+  alias SymphonyElixir.RemoteRuns.{RepoClone, RunnerLoss, RunSpec, RunToken, SavedWork}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest.Product
@@ -175,19 +175,49 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
          {:ok, place} <- host(ticket, run_tree(base, work_tree(base, ticket, kind, opts)), place_opts) do
       api_url = "#{Address.run_api_base(place.host_id, symphony_url)}/run-api/#{run_id}"
       caches = Lockfiles.caches(place.clone, place.tree_commit, place.manifest)
-      spec = spec(ticket, kind, place, caches, [run_id: run_id, api_url: api_url, git_url: api_url <> "/git"] ++ opts)
+      run_opts = [run_id: run_id, api_url: api_url, git_url: api_url <> "/git"] ++ opts
+      spec = ticket |> spec(kind, place, caches, run_opts) |> with_saved_work(ticket, kind, place)
       encoded = RunSpec.encode(spec)
       # A run before it on the branch may have left parts of a push: this one starts without them.
       :ok = GitEndpoint.drop_parts(place.clone, spec.repo.branch)
 
-      with :ok <- RunStore.put_run_spec(run_id, encoded) do
-        start_fields = %{spec: encoded, caches: caches, runner: place.runner, claude_code: place.claude_code}
-        send_start(ticket, kind, place, run_id, Map.merge(start_fields, limits_field(place.vm_limits)))
+      start_fields = %{spec: encoded, caches: caches, runner: place.runner, claude_code: place.claude_code}
+
+      with :ok <- RunStore.put_run_spec(run_id, encoded),
+           {:ok, ^run_id} <- send_start(ticket, kind, place, run_id, Map.merge(start_fields, limits_field(place.vm_limits))) do
+        :ok = record_restored(ticket, spec)
+        {:ok, run_id}
       end
     else
       {:held, {:no_host, _host_kind}} -> {:held, :no_host}
       other -> other
     end
+  end
+
+  # A ticket's run on a VM that does not hold its sandbox puts back the work its last run saved, of the same
+  # system (`SavedWork.for_run/3`); its agent goes on in the saved session or starts a new one, as
+  # `SavedWork.continuation/1` says.
+  defp with_saved_work(%RunSpec{subject: {:ticket, _issue_id}} = spec, ticket, kind, place) when kind != :qa do
+    case SavedWork.for_run(ticket, Infrastructure.host_capacity(place.host_id), place.host_kind) do
+      nil ->
+        spec
+
+      saved ->
+        session_id = if elem(SavedWork.continuation(saved), 0) == :resume, do: saved["session_id"]
+        resume = spec.resume && %{spec.resume | session_id: session_id}
+        %{spec | saved_work: saved, session: %{resume_id: session_id}, resume: resume}
+    end
+  end
+
+  defp with_saved_work(spec, _ticket, _kind, _place), do: spec
+
+  defp record_restored(_ticket, %RunSpec{saved_work: nil}), do: :ok
+
+  defp record_restored(%{repo_key: repo_key, issue_id: issue_id}, %RunSpec{run_id: run_id, saved_work: saved}) do
+    {continuation, why} = SavedWork.continuation(saved)
+    payload = %{run_id: run_id, saved_by: saved["run_id"], continuation: continuation, why: why}
+    {:ok, _event} = TicketEvents.record(repo_key, issue_id, "work.restored", payload, run_id: run_id)
+    :ok
   end
 
   # The limits of the host as they are now: its agent may not have heard of a change of them yet.

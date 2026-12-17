@@ -227,6 +227,10 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("run.setup_step", payload, _event), do: {text(payload, :step) || "Setup step", [text(payload, :state), text(payload, :error)]}
   defp summary("runtime.added", payload, _event), do: {"Runtime added", [text(payload, :runtime)]}
   defp summary("service.started", payload, _event), do: {"Service started", [text(payload, :image), started_by(text(payload, :by))]}
+  defp summary("work.saved", _payload, _event), do: {"Work saved", []}
+  defp summary("work.save_failed", payload, _event), do: {"Work not saved", [text(payload, :error)]}
+  defp summary("work.restored", %{continuation: "resume"} = payload, _event), do: {"Work put back, same session", [text(payload, :why)]}
+  defp summary("work.restored", payload, _event), do: {"Work put back, new session", [text(payload, :why)]}
   defp summary("heavy_step.waiting", payload, _event), do: {"Waiting for #{text(payload, :waiting_for)}", [text(payload, :name)]}
   defp summary("heavy_step.started", payload, _event), do: {"Started after waiting", [text(payload, :name)]}
   defp summary("agent.event", %{kind: "test_command_refused"} = payload, _event), do: {"Test command refused in the agent's shell", [text(payload, :text)]}
@@ -491,6 +495,9 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp summary("infrastructure.host_vm_attached", payload, _event), do: {"Host VM kept through a new pairing", [text(payload, :name)]}
   defp summary("infrastructure.host_recovered", _payload, _event), do: {"Host reporting again", []}
+  defp summary("infrastructure.host_vm_replace", payload, _event), do: {"Host VM replace asked", [text(payload, :by)]}
+  defp summary("infrastructure.host_vm_replace_stopped", payload, _event), do: {"Host VM replace stopped", [text(payload, :why)]}
+  defp summary("infrastructure.host_vm_replaced", _payload, _event), do: {"Host VM replaced", []}
   defp summary("infrastructure.operator_session_started", payload, _event), do: {"SSH session by #{text(payload, :person)}", [text(payload, :command)]}
   defp summary("infrastructure.operator_session_ended", payload, _event), do: {"SSH session ended", ["Exit status #{count(payload, :exit_status)}"]}
   defp summary("infrastructure.host_silent", payload, _event), do: {"Host silent", [suffix("Last reported at ", text(payload, :last_reported_at))]}
@@ -802,6 +809,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp person_action("restart", _to), do: "The Director restarted the ticket"
   defp person_action("restart_host", _to), do: "The Director asked to restart the host"
   defp person_action("recreate_host", _to), do: "The Director asked to recreate the host"
+  defp person_action("replace_host", _to), do: "The Director asked to replace the host"
   defp person_action("create_vm", _to), do: "The Director asked for another VM"
   defp person_action("stop_host", _to), do: "The Director asked to stop the host"
   defp person_action("start_host", _to), do: "The Director asked to start the host"

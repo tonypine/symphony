@@ -104,6 +104,8 @@ defmodule SymphonyElixirWeb.Router do
     get("/tool_calls/:call_id", RunApiController, :tool_call, log: false)
     get("/unproved_checks", RunApiController, :unproved_checks, log: false)
     get("/path_unlocks", RunApiController, :path_unlocks, log: false)
+    put("/saved_work/:piece", RunApiController, :put_saved_work, log: false)
+    get("/saved_work/:piece", RunApiController, :get_saved_work, log: false)
     get("/git/*path", RunGitController, :serve, log: false)
     post("/git/*path", RunGitController, :serve, log: false)
   end
@@ -162,6 +164,7 @@ defmodule SymphonyElixirWeb.Router do
     post("/infrastructure/hosts/ssh_sessions/:id/keep_alive", HostCommandController, :keep_alive, log: false)
     post("/infrastructure/hosts/:id/restart", InfrastructureController, :restart_host, log: false)
     post("/infrastructure/hosts/:id/recreate", InfrastructureController, :recreate_host, log: false)
+    post("/infrastructure/hosts/:id/replace", InfrastructureController, :replace_host, log: false)
     post("/infrastructure/hosts/:id/stop", InfrastructureController, :stop_host, log: false)
     post("/infrastructure/hosts/:id/start", InfrastructureController, :start_host, log: false)
     post("/infrastructure/hosts/:id/vms", InfrastructureController, :create_vm, log: false)

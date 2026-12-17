@@ -244,6 +244,22 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert %{"status" => "Machine offline"} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == host.id))
     end
 
+    test "a person replaces a host VM once they confirmed what Replace does, a Director move" do
+      %{"token" => token} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
+      %{"host" => machine} = ok!("/hosts/enrol", %{token: token, name: "tony-pc", kind: "machine"})
+      {:ok, %{host: host}} = Infrastructure.enrol_host_vm(machine["id"], making: "create")
+
+      [offer] = for %{"replace" => offer} when offer != nil <- read!("hosts")["hosts"], do: offer
+      assert %{"title" => "Replace symphony-host?", "action" => "Replace", "digest" => digest} = offer
+      assert %{"error" => %{"code" => "replace_changed"}} = "/hosts/#{host.id}/replace" |> control(%{}) |> json_response(409)
+      assert %{"host" => %{"vm_replace" => %{"stage" => "copy", "by" => "Tony"}}} = ok!("/hosts/#{host.id}/replace", %{confirmed: digest, by: "Tony"})
+      assert %{"vm_replace" => %{"stage" => "copy"}, "replace" => nil} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == host.id))
+      assert %{"error" => %{"code" => "replace_refused"}} = "/hosts/#{machine["id"]}/replace" |> control(%{}) |> json_response(422)
+
+      actions = for %{type: "person.action", payload: payload} <- Infrastructure.events(), do: payload.action
+      assert actions == ["replace_host"]
+    end
+
     test "a person stops and starts a host VM, told first what goes offline" do
       %{"token" => token} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
       %{"host" => machine} = ok!("/hosts/enrol", %{token: token, name: "tony-pc", kind: "machine"})

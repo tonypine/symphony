@@ -21,7 +21,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
   alias SymphonyElixir.{Infrastructure, TicketEvents}
   alias SymphonyElixir.Infrastructure.VmLimits
-  alias SymphonyElixir.RemoteRuns.Places
+  alias SymphonyElixir.RemoteRuns.{Places, SavedWork}
 
   # How long a host may go without reporting before it is silent: six of its agent's 30-second passes.
   @silent_after_seconds 180
@@ -126,7 +126,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   defp sandbox_of(ticket, run_id, opts),
     do: if(Keyword.get(opts, :own_sandbox, false), do: Places.own_sandbox(run_id), else: Places.ticket_sandbox(ticket.repo_key, ticket.issue_id))
 
-  defp choose_in_order(%{issue_id: issue_id}, entries, opts) do
+  defp choose_in_order(%{issue_id: issue_id} = ticket, entries, opts) do
     all_hosts = Infrastructure.list_hosts()
 
     taking_by_entry =
@@ -143,17 +143,41 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     previous = previous_host(issue_id, opts)
     capable = for {host_kind, hosts} <- capable_by_entry, host <- hosts, do: {host_kind, host}
 
+    anew = fn capable_by_entry ->
+      capable_by_entry
+      |> first_with_room(unmet_refusal(taking_by_entry, entries))
+      |> or_refused(refusing)
+      |> or_stopped(stopped_host(all_hosts, entries))
+    end
+
     case Enum.find(capable, fn {_host_kind, host} -> host.id == previous end) do
       {host_kind, host} ->
-        with {:ok, host_id} <- go_back(host), do: {:ok, host_id, host_kind}
+        ticket |> go_back_or_on(host, host_kind) |> or_elsewhere(fn -> anew.(without(capable_by_entry, host)) end)
 
       nil ->
-        capable_by_entry
-        |> first_with_room(unmet_refusal(taking_by_entry, entries))
-        |> or_refused(refusing)
-        |> or_stopped(stopped_host(all_hosts, entries))
+        anew.(capable_by_entry)
     end
   end
+
+  # Its work is saved: another VM of the same system goes on from it, rather than wait for this one's memory.
+  defp go_back_or_on(ticket, host, host_kind) do
+    case go_back(host) do
+      {:ok, host_id} -> {:ok, host_id, host_kind}
+      {:error, _low} = refused -> if saved?(ticket, host_kind), do: :elsewhere, else: refused
+    end
+  end
+
+  defp or_elsewhere(:elsewhere, place_anew), do: place_anew.()
+  defp or_elsewhere(picked_or_refused, _place_anew), do: picked_or_refused
+
+  defp without(capable_by_entry, host), do: for({kind, hosts} <- capable_by_entry, do: {kind, Enum.reject(hosts, &(&1.id == host.id))})
+
+  defp saved?(%{repo_key: repo_key, issue_id: issue_id}, host_kind) when is_binary(repo_key) do
+    kind = to_string(host_kind)
+    match?(%{"host_kind" => ^kind}, SavedWork.latest(repo_key, issue_id))
+  end
+
+  defp saved?(_ticket, _host_kind), do: false
 
   @doc """
   The host with the most room for a GitHub job on `host_kind`, as `pick/3` picks a run's: one whose agent has GitHub's runner

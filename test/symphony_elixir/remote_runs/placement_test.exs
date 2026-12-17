@@ -222,6 +222,31 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     assert HostHold.describe({:kept_for_github, "linux-1"}) == "linux-1 keeps its free room for GitHub jobs"
   end
 
+  test "a ticket whose last host is low on memory goes on another VM of its system when its work is saved, and waits when not" do
+    low = host!("linux-1", "linux", 0, 0)
+    roomy = host!("linux-2", "linux", 2, 0)
+    _mac = host!("mac", "macos", 4, 0)
+    order = [{:linux, %{}}]
+    report_places!(low, ["web-issue-1"], 1843)
+    limits!(low, %{"places" => 2, "tickets" => 2, "heavy_steps" => 1, "place_reserve_mb" => 2048, "free_memory_floor_mb" => 1024})
+    dispatched!(@ticket, "run-0", low)
+
+    assert Placement.pick_in_order(@ticket, order) == {:error, {:low_memory, "linux-1", 1843, 3072}}
+
+    root = Path.join(System.tmp_dir!(), "placement-saved-#{System.unique_integer([:positive])}")
+    Application.put_env(:symphony_elixir, :saved_work_root, root)
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_root) && File.rm_rf(root) end)
+    saved = Path.join([root, "web", "issue-1", "run-0"])
+    File.mkdir_p!(saved)
+
+    File.write!(Path.join(saved, "saved.json"), Jason.encode!(%{run_id: "run-0", host_kind: "macos", pieces: []}))
+    assert Placement.pick_in_order(@ticket, order) == {:error, {:low_memory, "linux-1", 1843, 3072}}
+
+    File.write!(Path.join(saved, "saved.json"), Jason.encode!(%{run_id: "run-0", host_kind: "linux", pieces: []}))
+    assert Placement.pick_in_order(@ticket, order) == {:ok, roomy, :linux}
+    assert Placement.pick_in_order(Map.delete(@ticket, :repo_key), order) == {:error, {:low_memory, "linux-1", 1843, 3072}}
+  end
+
   defp report_places!(host_id, sandboxes, available_mb) do
     capacity = %{host_kind: "linux", slots_total: 0, slots_used: length(sandboxes), sandboxes: sandboxes}
     capacity = Map.put(capacity, :memory_available_mb, available_mb)

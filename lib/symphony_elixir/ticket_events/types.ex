@@ -377,7 +377,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
 
   @verdict_kinds ~w(code_review qa ci_fix epic_review)
   @host_vm_steps ~w(create restart recreate stop start)
-  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label create_vm restart_host recreate_host stop_host start_host attach_host_vm change_host_vm_settings change_host_limits)
+  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label create_vm restart_host recreate_host replace_host stop_host start_host attach_host_vm change_host_vm_settings change_host_limits)
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}
   # A QA step's result and the environment it was proved in (`fixture`: the committed state
@@ -495,6 +495,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
     state: {:enum, ~w(running live failed)}
   ]
   @signal [signal: :string, signal_details: :map]
+  # A piece of a ticket's saved work, as `work.saved` names it.
+  @saved_piece [name: {:string, 40}, sha256: {:string, 64}, bytes: :non_neg_integer]
   # A note Symphony wrote itself as a wait or status message (`SymphonyElixir.TicketSignals`, the PR
   # head sync): the Director's timeline lists it only with "Show all events".
   @status [status: :boolean]
@@ -759,6 +761,34 @@ defmodule SymphonyElixir.TicketEvents.Types do
       required: [run_id: :string, runtime: {:string, 100}],
       optional: @signal,
       idempotency: :writer
+    },
+    # A ticket's run saved its work at its end (`SymphonyElixir.Runner.SavedWork`), so another VM of the
+    # same system can go on from it: the branch, its head, the session saved, and each piece's name,
+    # SHA-256 and size.
+    "work.saved" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, head: :string, pieces: {:list, {:map, @saved_piece}}],
+      optional: [branch: :string, session_id: :string] ++ @signal,
+      idempotency: {:fields, [:run_id]}
+    },
+    # A ticket's run could not save its work, or Symphony did not keep what it sent: why.
+    "work.save_failed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, error: {:string, 2_000}],
+      optional: @signal,
+      idempotency: {:fields, [:run_id]}
+    },
+    # A run put back the ticket's work saved on another VM (`SymphonyElixir.RemoteRuns.SavedWork`): the run
+    # that saved it, and whether its agent goes on in the saved session (`resume`) or starts a new one
+    # (`new_session`), and why.
+    "work.restored" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, saved_by: :string, continuation: {:enum, ~w(resume new_session)}, why: {:string, 500}],
+      optional: @signal,
+      idempotency: {:fields, [:run_id]}
     },
     # A service started beside the run's sandbox (`SymphonyElixir.Runner.RunServices`): its name, its
     # image and who asked for it (`manifest`: the repository's manifest declares it; `agent`: the
@@ -1737,6 +1767,28 @@ defmodule SymphonyElixir.TicketEvents.Types do
       required: [host_id: :string, session_id: :string, exit_status: :non_neg_integer],
       optional: [cause: {:string, 500}] ++ @signal,
       idempotency: {:fields, [:session_id]}
+    },
+    # A host VM's replace (`SymphonyElixir.Infrastructure.HostVmReplace`): asked, stopped with why, and done.
+    "infrastructure.host_vm_replace" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, by: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_replace_stopped" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, by: :string, why: {:string, 2_000}],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_replaced" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, by: :string],
+      optional: @signal,
+      idempotency: :writer
     },
     "infrastructure.host_recovered" => %{
       writers: [:machine],

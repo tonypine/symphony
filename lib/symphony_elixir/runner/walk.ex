@@ -71,7 +71,8 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, HeavySteps, Mcp, Prepare}
-  alias SymphonyElixir.Runner.{KnownFacts, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices, Steers}
+  alias SymphonyElixir.Runner.{KnownFacts, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices}
+  alias SymphonyElixir.Runner.{SavedWork, Steers}
   alias SymphonyElixir.Runner.{SecretRedaction, TestCommandWrappers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.TestRunner.TestCommands
@@ -205,6 +206,10 @@ defmodule SymphonyElixir.Runner.Walk do
       {__MODULE__, :usage_limit, usage_limit} ->
         supervise(task, step_id, Map.put(context, :usage_limit, usage_limit))
 
+      # The session the agent is in now, whose file the run's saved work carries (`save_work/1`).
+      {__MODULE__, :session_now, session_id} ->
+        supervise(task, step_id, %{context | session_id: session_id})
+
       {__MODULE__, :app_services_asked} ->
         supervise(task, step_id, Map.put(context, :app_services_asked, true))
 
@@ -268,14 +273,36 @@ defmodule SymphonyElixir.Runner.Walk do
     if ReportBuffer.reported?("run.finished", context.report_buffer) do
       :ok
     else
+      facts = end_facts(context, outcome)
+      save_work(context)
+
       payload =
         %{run_id: context.run_id, outcome: outcome, error: error && SecretRedaction.first_characters(error, @error_max), usage_limit: Map.get(context, :usage_limit)}
-        |> Map.merge(end_facts(context, outcome))
+        |> Map.merge(facts)
 
       _seq = ReportBuffer.append("run.finished", Map.reject(payload, fn {_key, value} -> is_nil(value) end), nil, server: context.report_buffer)
       :ok
     end
   end
+
+  # A ticket's run saves its work once its clone is left as its outcome asks, before its end is reported, so
+  # a VM that is replaced loses none of it (`SavedWork`). A QA run changes nothing to save, and a pull
+  # request's run has no ticket to go on.
+  defp save_work(%{kind: kind, spec: %{"subject" => %{"type" => "ticket"}}} = context) when kind != "qa" do
+    clone = %{workspace: context.workspace, branch: context.branch, base: context.base_branch, session_id: Map.get(context, :session_id)}
+    upload = Map.get(context, :save_upload) || fn name, path, sha256 -> RunApiClient.put_saved_work(name, path, sha256, context.run_api) end
+
+    {type, payload} =
+      case SavedWork.save(clone, upload) do
+        {:ok, saved} -> {"work.saved", Map.put(saved, :run_id, context.run_id)}
+        {:error, why} -> {"work.save_failed", %{run_id: context.run_id, error: SecretRedaction.first_characters(why, @error_max)}}
+      end
+
+    _seq = ReportBuffer.append(type, Map.reject(payload, fn {_key, value} -> is_nil(value) end), nil, server: context.report_buffer)
+    :ok
+  end
+
+  defp save_work(_context), do: :ok
 
   # A QA run's clone is left as it is (it commits and pushes nothing), and its end carries the pass;
   # any other run's clone is saved as its outcome asks (`WorkspaceFacts`).
@@ -411,6 +438,7 @@ defmodule SymphonyElixir.Runner.Walk do
       ui_sessions_options: Keyword.get(options, :ui_sessions_options, []),
       app_services: Keyword.get(options, :app_services, AppServices),
       run_services: Keyword.put(Keyword.get(options, :run_services, []), :report_buffer, report_buffer),
+      save_upload: Keyword.get(options, :save_upload),
       spec: spec
     }
     |> Map.merge(FailedCheck.host_context(spec["ci_failure"]))
@@ -945,6 +973,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp report_update(%{event: :session_started, session_id: session_id} = update, owner, context) when is_binary(session_id) do
     if owner, do: send(owner, {__MODULE__, :session, session_id})
+    if walker = Map.get(context, :walker), do: send(walker, {__MODULE__, :session_now, session_id})
     payload = %{run_id: context.run_id, kind: @session_event_kind, data: %{session_id: session_id}}
     _seq = ReportBuffer.append("agent.event", payload, nil, server: context.report_buffer)
     report_activity(update, %{session_id: session_id}, context)

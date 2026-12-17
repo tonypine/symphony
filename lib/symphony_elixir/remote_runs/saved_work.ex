@@ -1,0 +1,193 @@
+defmodule SymphonyElixir.RemoteRuns.SavedWork do
+  @moduledoc """
+  A ticket's work, saved by its runner at the end of each of its runs (`SymphonyElixir.Runner.SavedWork`) and kept by
+  Symphony outside every clone, under `saved-work/<repo_key>/<issue_id>/<run_id>/` of its state folder: so the ticket goes on
+  in another VM of the same system when the VM that held its sandbox is replaced or gone.
+
+  The runner sends each piece first (`put_piece/4`, `PUT /run-api/:run_id/saved_work/:piece`), with its SHA-256, then reports
+  `work.saved` naming them. `keep/2` checks every piece it names is there with that SHA-256, writes `saved.json` and removes
+  every older save of the ticket. A save that failed is the runner's `work.save_failed`, with why, on the ticket.
+
+  A run placed on a host whose last report does not list the ticket's sandbox, on the same system as the save, gets it
+  in its spec (`for_run/3`): its runner fetches the pieces (`piece_path/2`) and puts them back. Whether its agent goes on in
+  the saved session or starts a new one from the saved work and the ticket's record is decided in one place,
+  `continuation/1`.
+  """
+
+  require Logger
+
+  alias SymphonyElixir.Infrastructure.{Host, Store}
+  alias SymphonyElixir.Paths
+  alias SymphonyElixir.RemoteRuns.{Places, RunSpec}
+
+  @pieces ~w(commits.bundle changes.patch untracked.tar session.jsonl memory.tar)
+  @manifest "saved.json"
+
+  @typedoc "A save as kept: the run that made it, its system, branch, head and session, and its pieces."
+  @type saved :: %{required(String.t()) => term()}
+
+  @doc "Where Symphony keeps the tickets' saved work."
+  @spec root() :: Path.t()
+  def root, do: Application.get_env(:symphony_elixir, :saved_work_root) || Path.join(Paths.state_root(), "saved-work")
+
+  @doc """
+  Keeps the file `received` as piece `name` of the work of run `run_id`, when its SHA-256 is `sha256`; the file is moved, or
+  removed when it is refused. `:unknown_run` for a run with no ticket, `:unknown_piece` for a name that is no piece,
+  `:sha256_differs` for a file that is not the one sent.
+  """
+  @spec put_piece(String.t(), String.t(), Path.t(), String.t()) ::
+          :ok | {:error, :unknown_run | :unknown_piece | :sha256_differs}
+  def put_piece(run_id, name, received, sha256) do
+    with {:ok, folder} <- run_folder(run_id),
+         :ok <- known(name),
+         ^sha256 <- digest_file(received) do
+      File.mkdir_p!(folder)
+      File.rename!(received, Path.join(folder, name))
+    else
+      sha when is_binary(sha) ->
+        File.rm(received)
+        {:error, :sha256_differs}
+
+      {:error, _reason} = error ->
+        File.rm(received)
+        error
+    end
+  end
+
+  @doc "A new file to receive a piece into, beside where the pieces are kept."
+  @spec receiving_file() :: Path.t()
+  def receiving_file do
+    folder = Path.join(root(), ".receiving")
+    File.mkdir_p!(folder)
+    Path.join(folder, "#{System.unique_integer([:positive])}")
+  end
+
+  @doc """
+  Keeps the save `work.saved` reported for run `run_id`, once each piece it names is there with its SHA-256; removes the
+  ticket's older saves. Answers why not, in a sentence.
+  """
+  @spec keep(String.t(), map()) :: :ok | {:error, String.t()}
+  def keep(run_id, said) do
+    with {:ok, folder} <- run_folder(run_id),
+         {:ok, spec} <- RunSpec.stored(run_id),
+         {:ok, pieces} <- pieces_there(folder, Map.get(said, "pieces") || Map.get(said, :pieces) || []) do
+      saved = %{
+        "run_id" => run_id,
+        "host_kind" => host_kind(spec),
+        "branch" => field(said, :branch),
+        "head" => field(said, :head),
+        "session_id" => field(said, :session_id),
+        "pieces" => pieces
+      }
+
+      File.mkdir_p!(folder)
+      File.write!(Path.join(folder, @manifest), Jason.encode!(saved))
+      for older <- File.ls!(Path.dirname(folder)), older != run_id, do: File.rm_rf!(Path.join(Path.dirname(folder), older))
+      :ok
+    else
+      {:error, :unknown_run} -> {:error, "Symphony has no ticket for run #{run_id}."}
+      {:error, why} -> {:error, why}
+    end
+  end
+
+  defp pieces_there(folder, said) do
+    Enum.reduce_while(said, {:ok, []}, fn piece, {:ok, kept} ->
+      name = field(piece, :name)
+      path = name && Path.join(folder, name)
+
+      cond do
+        name not in @pieces -> {:halt, {:error, "#{inspect(name)} is no piece of saved work."}}
+        not File.regular?(path) -> {:halt, {:error, "#{name} was never received."}}
+        digest_file(path) != field(piece, :sha256) -> {:halt, {:error, "#{name} is not the piece the runner saved: its SHA-256 differs."}}
+        true -> {:cont, {:ok, kept ++ [%{"name" => name, "sha256" => field(piece, :sha256), "bytes" => File.stat!(path).size}]}}
+      end
+    end)
+  end
+
+  @doc "The ticket's last save, nil when it has none."
+  @spec latest(String.t(), String.t()) :: saved() | nil
+  def latest(repo_key, issue_id) do
+    folder = Path.join([root(), repo_key, issue_id])
+
+    folder
+    |> File.ls()
+    |> case do
+      {:ok, runs} -> Enum.find_value(runs, &read(Path.join([folder, &1, @manifest])))
+      {:error, _none} -> nil
+    end
+  end
+
+  defp read(path) do
+    with {:ok, text} <- File.read(path), {:ok, %{} = saved} <- Jason.decode(text), do: saved, else: (_unread -> nil)
+  end
+
+  @doc """
+  The save a run of `ticket` placed on a host of `host_kind` with `capacity` (its last report's) puts back: the ticket's last
+  one, when the host's sandboxes do not include the ticket's (a VM replaced, or another than the one that held it) and the
+  save is of the same system. Nil otherwise, and for a host whose agent does not list its sandboxes.
+  """
+  @spec for_run(%{repo_key: String.t(), issue_id: String.t()}, map() | nil, atom() | String.t()) :: saved() | nil
+  def for_run(%{repo_key: repo_key, issue_id: issue_id}, capacity, host_kind) do
+    with %{"sandboxes" => sandboxes} when is_list(sandboxes) <- capacity,
+         false <- Places.ticket_sandbox(repo_key, issue_id) in sandboxes,
+         %{"host_kind" => kind} = saved <- latest(repo_key, issue_id),
+         true <- kind == to_string(host_kind) do
+      saved
+    else
+      _held_or_none -> nil
+    end
+  end
+
+  @doc """
+  Whether a run that puts `saved` back goes on in its session (`:resume`) or starts a new one from the saved work and the
+  ticket's record (`:new_session`), and why, in a sentence for the ticket. The one place this is decided. Trial 4 of the VM
+  plan found Claude Code resumes a session whose file came from another sandbox at the same path, finished or cut off in
+  a tool call: it resumes whenever the file was saved.
+  """
+  @spec continuation(saved()) :: {:resume | :new_session, String.t()}
+  def continuation(%{"session_id" => session_id, "pieces" => pieces}) when is_binary(session_id) do
+    if Enum.any?(pieces, &(&1["name"] == "session.jsonl")),
+      do: {:resume, "Its agent goes on in the session it had, from the saved session file."},
+      else: {:new_session, "No session file was saved, so its agent starts a new session from the saved work and the ticket's record."}
+  end
+
+  def continuation(_saved), do: {:new_session, "The run before it had no session, so its agent starts a new session from the saved work and the ticket's record."}
+
+  @doc "The file of piece `name` of the save run `run_id`'s spec puts back, for that run alone."
+  @spec piece_path(String.t(), String.t()) :: {:ok, Path.t()} | {:error, :unknown_run | :unknown_piece | :none}
+  def piece_path(run_id, name) do
+    with {:ok, %{ticket: ticket} = spec} <- RunSpec.stored(run_id),
+         :ok <- known(name),
+         %{"run_id" => from} <- Map.get(spec, :saved_work),
+         path = Path.join([root(), ticket.repo_key, ticket.issue_id, from, name]),
+         true <- File.regular?(path) do
+      {:ok, path}
+    else
+      {:error, _reason} = error -> error
+      _none -> {:error, :none}
+    end
+  end
+
+  defp run_folder(run_id) do
+    with {:ok, %{ticket: ticket}} <- RunSpec.stored(run_id), do: {:ok, Path.join([root(), ticket.repo_key, ticket.issue_id, run_id])}
+  end
+
+  defp known(name) when name in @pieces, do: :ok
+  defp known(_name), do: {:error, :unknown_piece}
+
+  # The system of the host the run was on: its saved work goes back only to one of the same.
+  defp host_kind(%{host_id: host_id}) when is_binary(host_id) do
+    case Store.read(fn -> Store.get(Host, host_id) end) do
+      %{} = host -> get_in(host, [:last_report, "capacity", "host_kind"])
+      _gone_or_unread -> nil
+    end
+  end
+
+  defp host_kind(_spec), do: nil
+
+  defp field(map, key), do: Map.get(map, Atom.to_string(key), Map.get(map, key))
+
+  defp digest_file(path) do
+    path |> File.stream!(65_536) |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1)) |> :crypto.hash_final() |> Base.encode16(case: :lower)
+  end
+end

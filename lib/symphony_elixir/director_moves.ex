@@ -247,6 +247,20 @@ defmodule SymphonyElixir.DirectorMoves do
   end
 
   @doc """
+  A person's Replace… of host VM `host_id` (`SymphonyElixir.Infrastructure.replace_host_vm/4`), recorded as
+  `recover_host/3` is. `opts`: `:by`, the person's name, `:confirmed`, the digest of what they were shown, and `:audit_log`.
+  """
+  @spec replace_host(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def replace_host(host_id, opts) when is_binary(host_id) do
+    events = [host_action("replace_host", host_id)]
+
+    with {:ok, host} <- Infrastructure.replace_host_vm(host_id, person_name(opts), events, opts[:confirmed]) do
+      record_host_audit("replace_host", host, opts)
+      {:ok, host}
+    end
+  end
+
+  @doc """
   A person's Stop of host VM `host_id` (`SymphonyElixir.Infrastructure.stop_host_vm/5`), recorded as `recover_host/3` is.
   `opts`: `:by`, the person's name ("the Director" when nil), `:why`, `:confirmed`, the digest of what goes offline as they
   were shown it, and `:audit_log`.

@@ -260,6 +260,10 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var recreate: InfrastructureErasure?
     /// What stopping a host VM takes offline, in the engine's words; nil for any other host and for one that is stopped.
     public var stop: InfrastructureErasure?
+    /// What Replace does, as a person confirms it; nil for a host it is not offered on.
+    public var replace: InfrastructureErasure?
+    /// Why the host VM can't be replaced now; nil when it can, or Replace isn't offered.
+    public var replaceRefusal: String?
     /// A host VM a person stopped: it stays so until one starts it.
     public var isStopped: Bool
     /// What one more VM on a machine is offered; nil for any other host, and before the machine said what it has.
@@ -278,8 +282,8 @@ public struct InfrastructureHost: Equatable, Identifiable {
         machineID: String? = nil, status: String? = nil, hostVMState: String? = nil, vmSettings: InfrastructureVMSettings? = nil,
         vmSettingsWanted: InfrastructureVMSettings? = nil, vmSettingsFailed: String? = nil,
         vmSettingsLimits: InfrastructureVMSettingsLimits? = nil, workLimits: InfrastructureWorkLimits? = nil, system: String? = nil,
-        recreate: InfrastructureErasure? = nil, stop: InfrastructureErasure? = nil, isStopped: Bool = false,
-        newVM: InfrastructureNewVMOffer? = nil, sites: [InfrastructureSite] = [], desktop: InfrastructureDesktop? = nil, stepFailed: String? = nil
+        recreate: InfrastructureErasure? = nil, stop: InfrastructureErasure? = nil, replace: InfrastructureErasure? = nil,
+        replaceRefusal: String? = nil, isStopped: Bool = false, newVM: InfrastructureNewVMOffer? = nil, sites: [InfrastructureSite] = [], desktop: InfrastructureDesktop? = nil, stepFailed: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -306,6 +310,8 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.system = system
         self.recreate = recreate
         self.stop = stop
+        self.replace = replace
+        self.replaceRefusal = replaceRefusal
         self.isStopped = isStopped
         self.newVM = newVM
         self.sites = sites
@@ -355,7 +361,8 @@ public struct InfrastructureHosts: Equatable {
                 vmSettings: (host.vmSize ?? host.vmSettings)?.settings,
                 vmSettingsWanted: (host.vmSizeChange ?? host.vmSettingsChange)?.wanted?.settings,
                 vmSettingsFailed: (host.vmSizeChange ?? host.vmSettingsChange)?.failed, vmSettingsLimits: host.vmSettingsLimits?.limits,
-                workLimits: host.vmLimits, system: host.lastReport?.capacity?.hostKind, recreate: host.recreate, stop: host.stop, isStopped: host.stoppedBy != nil,
+                workLimits: host.vmLimits, system: host.lastReport?.capacity?.hostKind, recreate: host.recreate, stop: host.stop,
+                replace: host.replace?.confirmation, replaceRefusal: host.replace?.refusal, isStopped: host.stoppedBy != nil,
                 newVM: host.newVm?.offer, sites: (host.sites ?? []).map { InfrastructureSite(name: $0.name, memoryMB: $0.memoryMb, dataBytes: $0.dataBytes) },
                 desktop: host.desktop.map { InfrastructureDesktop(holder: $0.holder?.name, waiting: $0.waiting.map(\.name)) }, stepFailed: host.recovery?.failed
             )
@@ -445,6 +452,7 @@ public struct InfrastructureHosts: Equatable {
             let vmLimits: InfrastructureWorkLimits?
             let recreate: InfrastructureErasure?
             let stop: InfrastructureErasure?
+            let replace: Replace?
             let newVm: NewVM?
             let sites: [Site]?
             let recovery: Recovery?
@@ -473,6 +481,20 @@ public struct InfrastructureHosts: Equatable {
                 guard let limits = limits.limits else { return nil }
                 return .open(system: system, limits: limits, suggested: suggested.settings, workLimits: vmLimits)
             }
+        }
+
+        /// What Replace… asks; an empty `action` is a refusal, `message` saying why.
+        struct Replace: Decodable {
+            let title: String
+            let message: String
+            let digest: String
+            let action: String
+
+            var confirmation: InfrastructureErasure? {
+                action.isEmpty ? nil : InfrastructureErasure(holds: "nothing", title: title, message: message, digest: digest)
+            }
+
+            var refusal: String? { action.isEmpty ? message : nil }
         }
 
         struct Recovery: Decodable {
@@ -727,6 +749,9 @@ public enum InfrastructureControl: Equatable {
     /// Has the machine recreate its host VM from its image. `confirmed` is the digest of what the person was shown it
     /// erases: the engine refuses another.
     case recreateHost(hostID: String, confirmed: String)
+    /// Has Symphony replace a host VM with a new one from its machine's saved copy, its tickets' work saved first.
+    /// `confirmed` is the digest of what the person was shown.
+    case replaceHost(hostID: String, by: String, confirmed: String)
     /// Has the machine stop its host VM, which stays stopped until a Start. `confirmed` is the digest of what the person
     /// was shown goes offline, nil when nothing does.
     case stopHost(hostID: String, by: String, confirmed: String?)
@@ -765,6 +790,7 @@ public enum InfrastructureControl: Equatable {
         case let .removeOldCopy(id, _, _): Self.prefix + "moves/\(id)/remove_old_copy"
         case let .restartHost(id): Self.prefix + "hosts/\(id)/restart"
         case let .recreateHost(id, _): Self.prefix + "hosts/\(id)/recreate"
+        case let .replaceHost(id, _, _): Self.prefix + "hosts/\(id)/replace"
         case let .stopHost(id, _, _): Self.prefix + "hosts/\(id)/stop"
         case let .startHost(id, _): Self.prefix + "hosts/\(id)/start"
         case .setImagePullCredential: Self.prefix + "image_pull_credential"
@@ -804,6 +830,8 @@ public enum InfrastructureControl: Equatable {
             return save.draft.body(savedBy: save.savedBy)
         case let .recreateHost(_, confirmed):
             return ["confirmed": confirmed]
+        case let .replaceHost(_, by, confirmed):
+            return ["by": by, "confirmed": confirmed]
         case let .stopHost(_, by, confirmed):
             var body = ["by": by]
             body["confirmed"] = confirmed
@@ -874,6 +902,7 @@ public enum InfrastructureControl: Equatable {
         case .removeOldCopy: "Couldn't remove the old copy"
         case .restartHost: "Couldn't restart the host"
         case .recreateHost: "Couldn't recreate the host"
+        case .replaceHost: "Couldn't replace the host"
         case .stopHost: "Couldn't stop the host"
         case .startHost: "Couldn't start the host"
         case .setImagePullCredential: "Couldn't set the pull credential"
