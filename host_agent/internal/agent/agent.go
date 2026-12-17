@@ -355,6 +355,7 @@ func (a *Agent) Pass(ctx context.Context) {
 	}
 	report.ServicesReadAt = time.Now()
 	services, unread := a.applier.Health(ctx, a.services(m))
+	a.markPaused(m, services)
 	report.Services = services
 	if err := errors.Join(applied, unread); err != nil {
 		report.Status, report.Error = manifest.StatusFailed, err.Error()

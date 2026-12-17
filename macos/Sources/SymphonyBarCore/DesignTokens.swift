@@ -1752,6 +1752,15 @@ public enum DesignTokens {
         public static let servicesLabelWidth: Double = 80
     }
 
+    /// The sheet of a site's move to another host, wide enough for its steps, and the one that removes the old copy.
+    public enum MoveSheet {
+        public static let width: Double = 520
+        public static let confirmWidth: Double = 460
+        public static let padding = Space.s6
+        public static let labelWidth: Double = 80
+        public static let stepNumber: Double = 14
+    }
+
     /// The catalog's List card (`.list-card`, TP-1530): one thing of the list beside a page, its name and one fact on
     /// top and where it stands under them, after a Status dot.
     public enum ListCard {

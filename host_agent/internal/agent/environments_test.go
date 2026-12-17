@@ -393,6 +393,32 @@ func TestTheCommandStreamAsksForAPassAndForReadings(t *testing.T) {
 	}
 }
 
+// A service a move keeps stopped while its site is read-only is no failure of the host.
+func TestAServiceAMoveKeepsStoppedIsPaused(t *testing.T) {
+	fake := &symphony{manifest: strings.Replace(siteManifest, `"project":{"name":"site-1","services":["web"]`, `"idle":["worker"],"project":{"name":"site-1","services":["web","worker"]`, 1)}
+	a, host := siteAgent(t, fake)
+	a.applier.Run = func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+		command := strings.Join(args, " ")
+		if strings.HasPrefix(command, "compose -p data ps") {
+			return []byte(`{"Service":"db","State":"running","Health":"healthy"}`), nil
+		}
+		if strings.HasPrefix(command, "compose -p site-1 ps") {
+			return []byte(`{"Service":"web","State":"running","Health":"healthy"}` + "\n" + `{"Service":"worker","State":"exited","ExitCode":0}`), nil
+		}
+		return host.run(ctx, dir, args...)
+	}
+	a.deployer.Applier = a.applier
+	// The version starts beside the passes; its services are reported once it has.
+	var last manifest.Report
+	for deadline := time.Now().Add(10 * time.Second); last.Services["site-1/worker"] == "" && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		a.Pass(context.Background())
+		last = fake.reports[len(fake.reports)-1]
+	}
+	if last.Status != manifest.StatusLive || last.Services["site-1/worker"] != apply.Paused {
+		t.Fatalf("%s (%s), services %v", last.Status, last.Error, last.Services)
+	}
+}
+
 // A site that saves again does before its version is brought up, which starts what was idle; data left behind stops after
 // it, and is never taken down.
 func TestAPassBringsTheDataOfSitesThatMoveToItsState(t *testing.T) {

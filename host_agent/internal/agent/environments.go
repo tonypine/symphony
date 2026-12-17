@@ -181,6 +181,17 @@ func (a *Agent) services(m manifest.Manifest) map[string][]string {
 	return services
 }
 
+// markPaused says paused, not stopped, of the services m has idle.
+func (a *Agent) markPaused(m manifest.Manifest, services map[string]string) {
+	for _, deploy := range m.Deploys {
+		for _, idle := range deploy.Idle {
+			if at := deploy.Project.Name + "/" + idle; services[at] == apply.Stopped {
+				services[at] = apply.Paused
+			}
+		}
+	}
+}
+
 // putDeploys adds to report where the host's deploys and the projects taken over stand.
 func (a *Agent) putDeploys(report *manifest.Report) {
 	if a.EnvironmentsOff || a.deployer == nil {

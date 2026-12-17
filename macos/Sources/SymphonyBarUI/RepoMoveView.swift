@@ -24,7 +24,7 @@ public struct InfrastructureMoveSheetView: View {
     }
 
     public var body: some View {
-        let tokens = DesignTokens.RepoInfrastructure.self
+        let tokens = DesignTokens.MoveSheet.self
         VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
             Text(sheet.title)
                 .textStyle(.sentence)
@@ -40,7 +40,7 @@ public struct InfrastructureMoveSheetView: View {
                     .disabled(starting || unanswered)
                 }
                 ForEach(sheet.plan?.lines ?? []) { line in
-                    SettingsRow(line.label, labelMinWidth: tokens.planLabelWidth) {
+                    SettingsRow(line.label, labelMinWidth: tokens.labelWidth) {
                         Text(line.value)
                             .textStyle(.body)
                             .foregroundStyle(DesignTokens.TextColor.secondary.color)
@@ -52,17 +52,17 @@ public struct InfrastructureMoveSheetView: View {
                 case .reading:
                     SettingsLine {
                         HStack(spacing: DesignTokens.Space.s2) {
-                            InfrastructureWorkingMark()
+                            StatusDot(.working, live: true)
                             Text(InfrastructureMoveSheet.readingLine)
                                 .textStyle(.body)
                                 .foregroundStyle(DesignTokens.TextColor.secondary.color)
                         }
                     }
                 case .unanswered:
-                    SettingsLine { InfrastructureAttention(sentence: InfrastructureMoveSheet.unansweredSentence) }
+                    SettingsLine { InfrastructureMoveTroubleLine(sentence: InfrastructureMoveSheet.unansweredSentence, status: .you) }
                 case let .refused(sentences):
                     ForEach(sentences, id: \.self) { sentence in
-                        SettingsLine { InfrastructureProblemLine(sentence: sentence) }
+                        SettingsLine { InfrastructureMoveTroubleLine(sentence: sentence) }
                     }
                 case .ready, .starting: EmptyView()
                 }
@@ -75,7 +75,7 @@ public struct InfrastructureMoveSheetView: View {
                                 Text("\(position + 1)")
                                     .monospacedDigit()
                                     .foregroundStyle(DesignTokens.TextColor.secondary.color)
-                                    .frame(width: tokens.stepMark)
+                                    .frame(width: tokens.stepNumber)
                                 Text(step)
                                     .foregroundStyle(DesignTokens.TextColor.primary.color)
                                     .lineLimit(1)
@@ -89,19 +89,19 @@ public struct InfrastructureMoveSheetView: View {
                 Spacer(minLength: 0)
                 // Once Move is pressed there is nothing left to cancel.
                 if !starting {
-                    Button(refused || unanswered ? InfrastructureDeploySheet.closeTitle : InfrastructureDeploySheet.cancelTitle, action: cancel)
+                    Button(refused || unanswered ? InfrastructureMoveSheet.closeTitle : InfrastructureMoveSheet.cancelTitle, action: cancel)
                         .directorButton(.secondary)
                         .keyboardShortcut(.cancelAction)
                         .fixedSize()
                 }
                 if refused {
-                    Button(InfrastructureDeploySheet.checkAgainTitle, action: checkAgain)
+                    Button(InfrastructureMoveSheet.checkAgainTitle, action: checkAgain)
                         .directorButton(.primary)
                         .keyboardShortcut(.defaultAction)
                         .fixedSize()
                         .qaPart("check-again")
                 } else if sheet.plan != nil {
-                    // Return never presses it: it stops the site's saving.
+                    // Return never presses it: it makes the site read-only.
                     Button(sheet.confirmTitle, action: confirm)
                         .directorButton(.primary, disabledReason: starting ? InfrastructureMoveSheet.startingReason : nil)
                         .fixedSize()
@@ -109,8 +109,8 @@ public struct InfrastructureMoveSheetView: View {
                 }
             }
         }
-        .padding(tokens.sheetPadding)
-        .frame(width: tokens.planWidth)
+        .padding(tokens.padding)
+        .frame(width: tokens.width)
         .interactiveDismissDisabled(starting)
         .qaSection(QAElementNames.infrastructureMove)
     }
@@ -120,14 +120,15 @@ public struct InfrastructureMoveSheetView: View {
     private var starting: Bool { if case .starting = sheet.phase { true } else { false } }
 }
 
-/// What is in the way, behind the red mark.
-struct InfrastructureProblemLine: View {
+/// What is in the way of a move, or not known of it, behind its mark.
+private struct InfrastructureMoveTroubleLine: View {
     let sentence: String
+    var status: DesignTokens.Status = .problem
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: DesignTokens.Space.s2) {
             Image(systemName: DesignTokens.Status.problem.symbol)
-                .foregroundStyle(DesignTokens.Status.problem.tint)
+                .foregroundStyle(status.tint)
                 .accessibilityHidden(true)
             Text(sentence)
                 .textStyle(.body)
@@ -157,14 +158,14 @@ public struct InfrastructureOldCopySheetView: View {
                 .foregroundStyle(DesignTokens.TextColor.primary.color)
                 .accessibilityAddTraits(.isHeader)
             SettingsGroup {
-                SettingsLine { InfrastructureProblemLine(sentence: sheet.line) }
+                SettingsLine { InfrastructureMoveTroubleLine(sentence: sheet.line) }
                 if let refusal = sheet.refusal {
-                    SettingsLine { InfrastructureProblemLine(sentence: refusal) }
+                    SettingsLine { InfrastructureMoveTroubleLine(sentence: refusal) }
                 }
             }
             HStack(spacing: DesignTokens.Space.s3) {
                 Spacer(minLength: 0)
-                Button(InfrastructureDeploySheet.cancelTitle, action: cancel)
+                Button(InfrastructureMoveSheet.cancelTitle, action: cancel)
                     .directorButton(.secondary)
                     .keyboardShortcut(.cancelAction)
                     .fixedSize()
@@ -175,8 +176,8 @@ public struct InfrastructureOldCopySheetView: View {
                     .qaPart("confirm-remove-old-copy")
             }
         }
-        .padding(DesignTokens.RepoInfrastructure.sheetPadding)
-        .frame(width: DesignTokens.RepoInfrastructure.sheetWidth)
+        .padding(DesignTokens.MoveSheet.padding)
+        .frame(width: DesignTokens.MoveSheet.confirmWidth)
         .interactiveDismissDisabled(sheet.phase == .sending)
         .qaSection(QAElementNames.infrastructureOldCopy)
     }

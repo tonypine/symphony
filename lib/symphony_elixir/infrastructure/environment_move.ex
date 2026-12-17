@@ -3,8 +3,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   A site going from one host to another with its data, which a person asks for (`plan/2` says what would happen and
   changes nothing, `start/3` does what was read).
 
-  The version that is live is started on the new host beside the one that serves, the site stops saving, its data is
-  copied and compared, and only then do visitors go to the new host. Pages load all along; saving is off from
+  The version that is live is started on the new host beside the one that serves, the site is made read-only, its data is
+  copied and compared, and only then do visitors go to the new host. Pages load all along; the site is read-only from
   `stop_writes` to `allow_writes`. `SymphonyElixir.Infrastructure.DeployRunner` moves it on (`advance/2`), a stage at a time, each kept
   before anything of it is done, so that Symphony restarting goes on from the row:
 
@@ -412,7 +412,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   defp stage("stop_writes", move, _deploy, now) do
     case said(move, move.from_host_id) do
       %{"state" => "read_only"} -> next(move, "copy", %{}, now)
-      said -> late(move, now, "#{host_name(move.from_host_id)} could not turn saving off: #{said["error"] || "it did not answer"}")
+      said -> late(move, now, "#{host_name(move.from_host_id)} could not make the site read-only: #{said["error"] || "it did not answer"}")
     end
   end
 
@@ -558,12 +558,12 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
     for {name, title, true} <- [
           {"start_beside", "Get #{to} ready", true},
-          {"stop_writes", "Turn saving off", data?},
+          {"stop_writes", "Make the site read-only", data?},
           {"copy", "Copy the data from #{from}", data?},
           {"check", if(data?, do: "Check the copy and start the site on #{to}", else: "Start the site on #{to}"), true},
           {"switch", "Send visitors to #{to}", true},
           {"check_public", "Check that the site answers", true},
-          {"allow_writes", if(data?, do: "Turn saving back on", else: "Stop the old version"), true}
+          {"allow_writes", if(data?, do: "Allow changes again", else: "Stop the old version"), true}
         ],
         do: {name, title}
   end

@@ -146,12 +146,12 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
 
     assert steps == [
              "Get sites-1 ready",
-             "Turn saving off",
+             "Make the site read-only",
              "Copy the data from pc",
              "Check the copy and start the site on sites-1",
              "Send visitors to sites-1",
              "Check that the site answers",
-             "Turn saving back on"
+             "Allow changes again"
            ]
 
     assert {manifest(world.host), manifest(world.to), DeployWorld.outside(world).records} == before
@@ -441,7 +441,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     until!(world, move.id, "stop_writes")
     pass!(world, world.host, %{site_data: %{"state" => "failed", "error" => "worker still runs"}})
     advance(later(301))
-    assert %{state: "failed", stage: "undo", cause: "pc could not turn saving off: worker still runs"} = move(move.id)
+    assert %{state: "failed", stage: "undo", cause: "pc could not make the site read-only: worker still runs"} = move(move.id)
     # The old site is said to save again only once its host says so.
     advance()
     assert %{"saving" => false} = view()["move"]

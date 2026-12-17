@@ -98,7 +98,7 @@ public struct InfrastructureMovePlan: Equatable {
     public var from: String
     public var to: String
     public var steps: [String]
-    /// About how long the site can't save.
+    /// About how long the site is read-only.
     public var savingOffSeconds: Int
     public var data: [DataService]
     /// What is in the way; empty when it can be moved.
@@ -142,16 +142,22 @@ public struct InfrastructureMovePlan: Equatable {
         )
     }
 
-    /// The data that goes with the site, for how long saving is off meanwhile, and what stays behind.
-    public var lines: [InfrastructureDeployPlan.Line] {
+    /// A fact of the move.
+    public struct Line: Equatable, Identifiable {
+        public var id: String { label }
+        public let label: String
+        public let value: String
+    }
+
+    /// The data that goes with the site, for how long the site is read-only meanwhile, and what stays behind.
+    public var lines: [Line] {
         guard !data.isEmpty else { return [] }
         let services = data.map { service in
-            let title = InfrastructureCatalogue(rawValue: service.service)?.title ?? service.service
-            return [title, service.bytes.map(Self.size)].compactMap { $0 }.joined(separator: " ")
+            return [service.service.capitalized, service.bytes.map(Self.size)].compactMap { $0 }.joined(separator: " ")
         }
         return [
             .init(label: "Data copied", value: services.joined(separator: ", ")),
-            .init(label: "Saving off", value: "about \(Self.duration(savingOffSeconds))"),
+            .init(label: "Read-only", value: "about \(Self.duration(savingOffSeconds))"),
             .init(label: "Old copy", value: "kept on \(from) until you remove it"),
         ]
     }
@@ -210,6 +216,9 @@ public struct InfrastructureMoveSheet: Equatable, Identifiable {
     public var title: String { "Move \(name)" }
     public var confirmTitle: String { "Move to \(targets.first { $0.id == targetID }?.name ?? "")" }
     public static let openTitle = "Move…"
+    public static let cancelTitle = "Cancel"
+    public static let closeTitle = "Close"
+    public static let checkAgainTitle = "Check Again"
     public static let targetLabel = "Move to"
     public static let stepsTitle = "Steps"
     public static let readingLine = "Reading both hosts"

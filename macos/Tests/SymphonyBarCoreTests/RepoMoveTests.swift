@@ -27,7 +27,7 @@ final class RepoMoveTests: XCTestCase {
 
     private let production = "env_01M8X6R"
     private static let plan = #"""
-    {"move":{"from":"linux-vm","to":"br-se1-a","steps":["Get br-se1-a ready","Turn saving off"],"saving_off_seconds":96,
+    {"move":{"from":"linux-vm","to":"br-se1-a","steps":["Get br-se1-a ready","Make the site read-only"],"saving_off_seconds":96,
      "data":[{"service":"postgres","bytes":50331648},{"service":"redis","bytes":null}],"blocked":[],"digest":"d1"}}
     """#
 
@@ -76,7 +76,7 @@ final class RepoMoveTests: XCTestCase {
         XCTAssertEqual(model.moveSheet?.title, "Move production")
         XCTAssertEqual(model.moveSheet?.confirmTitle, "Move to br-se1-a")
         let plan = try XCTUnwrap(model.moveSheet?.plan)
-        XCTAssertEqual(plan.lines.map(\.label), ["Data copied", "Saving off", "Old copy"])
+        XCTAssertEqual(plan.lines.map(\.label), ["Data copied", "Read-only", "Old copy"])
         XCTAssertEqual(plan.lines.map(\.value), ["Postgres 48 MB, Redis", "about 2 min", "kept on linux-vm until you remove it"])
         let read = try XCTUnwrap(symphony.requests.last?.url)
         XCTAssertEqual(read.path, "/api/v1/control/infrastructure/environments/env_01M8X6R/move")
@@ -133,7 +133,7 @@ final class RepoMoveTests: XCTestCase {
         let model = model(symphony)
         symphony.status = "applying"
         let running = { (more: String) in
-            #"{"id":"mov_1","state":"running","from":"linux-vm","to":"br-se1-a","steps":[{"title":"Turn saving off","state":"current","seconds":null}],\#(more)}"#
+            #"{"id":"mov_1","state":"running","from":"linux-vm","to":"br-se1-a","steps":[{"title":"Make the site read-only","state":"current","seconds":null}],\#(more)}"#
         }
         symphony.move = running(#""can_stop":true,"saving":true"#)
         await model.read()
@@ -143,11 +143,21 @@ final class RepoMoveTests: XCTestCase {
 
         symphony.move = running(#""can_stop":true,"saving":false"#)
         await model.read()
-        XCTAssertEqual(try row(model).state, "Saving off")
-        XCTAssertEqual(model.section?.situation("mayor-profile")?.word, "Saving off")
+        XCTAssertEqual(try row(model).state, "Read-only")
+        XCTAssertEqual(model.section?.situation("mayor-profile")?.word, "Read-only")
         guard case let .moving(move)? = try row(model).notes.first else { return XCTFail("\(try row(model).notes)") }
         XCTAssertEqual(move.title, "Moving to br-se1-a")
         XCTAssertEqual(move.steps.map(\.state), [.current])
+
+        // The worker stops for as long as the site is read-only, which is no trouble of its own.
+        let production = try XCTUnwrap(model.section?.environments(of: "mayor-profile").first)
+        var paused = production
+        paused.health = ["api": "healthy", "worker": "paused", "site": "healthy"]
+        XCTAssertEqual(paused.unwell, [])
+        let dots = try XCTUnwrap(model.section).health(paused)
+        XCTAssertEqual(dots.first { $0.service.rawValue == "worker" }?.status, .idle)
+        XCTAssertEqual(dots.first { $0.service.rawValue == "worker" }?.said, "paused on its host")
+        XCTAssertEqual(dots.first { $0.service.rawValue == "api" }?.status, .done)
 
         symphony.answers["POST stop"] = (422, #"{"error":{"code":"cannot_move","message":"The site is on its new host already."}}"#)
         await model.stopMove("mov_1")

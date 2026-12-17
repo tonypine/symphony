@@ -55,7 +55,7 @@ let lateInfrastructureFixture = "repos-infrastructure late"
 let takingOverInfrastructureFixture = "repos-infrastructure taking over"
 let notTakenOverInfrastructureFixture = "repos-infrastructure not taken over"
 
-/// `repos-infrastructure` while production moves to another host, with saving off, when the move failed, and when it left
+/// `repos-infrastructure` while production moves to another host, read-only, when the move failed, and when it left
 /// the old copy of the data.
 let movingInfrastructureFixture = "repos-infrastructure moving"
 let notMovedInfrastructureFixture = "repos-infrastructure not moved"
@@ -64,8 +64,8 @@ let movedInfrastructureFixture = "repos-infrastructure moved"
 /// The steps of the move to sites-1 with `current` under way: those before it done.
 private func moveSteps(current: Int, failed: Bool = false) -> [InfrastructureEnvironment.Step] {
     let titles = [
-        "Get sites-1 ready", "Turn saving off", "Copy the data from linux-vm", "Check the copy and start the site on sites-1", "Send visitors to sites-1",
-        "Check that the site answers", "Turn saving back on",
+        "Get sites-1 ready", "Make the site read-only", "Copy the data from linux-vm", "Check the copy and start the site on sites-1", "Send visitors to sites-1",
+        "Check that the site answers", "Allow changes again",
     ]
     return titles.enumerated().map { position, title in
         let state: InfrastructureEnvironment.Step.State = position < current ? .done : position > current ? .pending : failed ? .failed : .current
@@ -145,6 +145,8 @@ func galleryRepoInfrastructure(_ name: String) -> RepoInfrastructure {
         switch name {
         case movingInfrastructureFixture:
             (move.steps, move.canStop, move.saving) = (moveSteps(current: 2), true, false)
+            // No visitor waits for the worker: it is stopped while the site is read-only.
+            environments.environments[0].health["worker"] = "paused"
             environments.environments[0].status = "applying"
         case notMovedInfrastructureFixture:
             (move.state, move.steps, move.deployID) = (.failed, moveSteps(current: 2, failed: true), environments.environments[0].deploy?.id)
@@ -243,14 +245,14 @@ func repoInfrastructureMoveSheets() -> [(name: String, view: AnyView)] {
     let plan = InfrastructureMovePlan(
         from: "linux-1", to: "sites-1",
         steps: [
-            "Get sites-1 ready", "Turn saving off", "Copy the data from linux-1", "Check the copy and start the site on sites-1", "Send visitors to sites-1",
-            "Check that the site answers", "Turn saving back on",
+            "Get sites-1 ready", "Make the site read-only", "Copy the data from linux-1", "Check the copy and start the site on sites-1", "Send visitors to sites-1",
+            "Check that the site answers", "Allow changes again",
         ],
         savingOffSeconds: 96, data: [.init(service: "postgres", bytes: 50_331_648), .init(service: "redis", bytes: 1_200_000)], digest: "d"
     )
     let phases: [(String, InfrastructureMoveSheet.Phase)] = [
         ("reading", .reading), ("ready", .ready(plan)), ("starting", .starting(plan)), ("unanswered", .unanswered),
-        ("refused", .refused(["sites-1 has no room for the site: it needs 2.4 GB of memory and 1.1 GB is free."])),
+        ("refused", .refused(["sites-1 is offline: turn it on, or check its connection."])),
     ]
     let targets = [InfrastructureMoveSheet.Target(id: "hst_sites", name: "sites-1"), .init(id: "hst_2", name: "linux-2")]
     return phases.map { name, phase in

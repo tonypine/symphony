@@ -21,6 +21,8 @@ const (
 	Missing   = "missing"
 	// Finished is a one-shot's that did what it was for, as a deploy's migration: nothing is down.
 	Finished = "finished"
+	// Paused is one a site that moves keeps stopped while it is read-only: nothing is down.
+	Paused = "paused"
 )
 
 // state is how the service at is now, named as Health names it.

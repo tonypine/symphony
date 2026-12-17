@@ -163,7 +163,7 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
 
     /// The services whose host last said they are not well.
     public var unwell: [String] {
-        health.filter { runningServices.contains($0.key) && !["healthy", "running", "starting"].contains($0.value) }.keys.sorted()
+        health.filter { runningServices.contains($0.key) && !["healthy", "running", "starting", "paused"].contains($0.value) }.keys.sorted()
     }
 
     /// The move that runs now.
@@ -881,7 +881,7 @@ public struct RepoInfrastructure: Equatable {
     private func serving(_ environment: InfrastructureEnvironment) -> (status: DesignTokens.Status, word: String) {
         if environment.addressUnanswered { return (.problem, "Not answering") }
         if environment.hostSilent { return (.you, "Host silent") }
-        if let move = environment.runningMove { return move.saving ? (.done, "Live") : (.you, "Saving off") }
+        if let move = environment.runningMove { return move.saving ? (.done, "Live") : (.you, "Read-only") }
         let unwell = environment.unwell
         guard let first = unwell.first else { return (.done, "Live") }
         guard unwell.count == 1 else { return (.problem, "\(unwell.count) services not healthy") }
@@ -946,7 +946,7 @@ public struct RepoInfrastructure: Equatable {
             let status: DesignTokens.Status = switch health {
             case "healthy"?, "running"?: .done
             case "starting"?: .working
-            case nil: .idle
+            case nil, "paused"?: .idle
             default: .problem
             }
             return ServiceHealth(service: service, health: health, status: status)
