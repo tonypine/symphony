@@ -9,6 +9,7 @@ extension ConductorJunction {
         case .afterQAFail: "after QA failed"
         case .afterQABlocked: "after QA was blocked"
         case .afterRework: "after rework"
+        case .afterRunFailed: "after a failed run"
         case .beforeMerge: "before merge"
         case .message: "answering your message"
         case .subTicketEnded: "after a sub-ticket ended"

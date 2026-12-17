@@ -692,6 +692,10 @@ with its pull request as it is, `accept_without_qa`, which records the `qa` verd
 to Merging, and `cancel`), which the decision path performs; a ticket waits on one open question
 about its stage at a time, the Conductor's or QA's own "could not finish its check", and answering
 one withdraws any other open in the same phase as `superseded`; `docs/configuration.md#conductor`;
+a ticket run that failed, of any kind (its `run.ended` says `failed`), is read by the Conductor before
+another run starts (the junction `after_run_failed`), and is retried, held, moved or asked about as the
+turn decides; a turn that cannot run now is waited for, and one that wrote nothing twice, could not
+carry out what it decided, or would try again after 5 failures in a row asks the person; only with that junction off does Symphony retry, hold or self-heal a failure by itself;
 at every junction the answer may move the ticket to a stage (`move`, with its reason), which
 Symphony makes through the Director's free move and its guards, asking nothing, and a turn before a
 run that moved the ticket keeps that run from starting;
@@ -4395,7 +4399,8 @@ app that built but did not start), the `needs_person` access cases, and the QA
   that is off, fails or routes nothing leaves the retry and the hold as they are.
   A run that fails in its own setup before the agent's first turn (any
   `verification_failed`: the dev server's build, start, health check or the bridge to its port) is a
-  setup block: nothing changes between attempts, so it is not retried as a crash and goes to the
+  setup block. With the Conductor's `after_run_failed` junction on, the Conductor reads it before the
+  next run, as every failed run. With it off: nothing changes between attempts, so it is not retried as a crash and goes to the
   same lane straight away, with its hold reason giving the cause in words (`verification.dev_server
   build failed with exit 127: a command it runs is not on the sandbox PATH`), its log line
   `Setup block for <ticket>: <component> — <cause>; self-heal holds it on <fix ticket>`, and the
@@ -4862,7 +4867,7 @@ Backoff formula:
 - Normal continuation retries after a clean worker exit use a short fixed delay of `1000` ms.
 - Failure-driven retries use `delay = min(10000 * 2^(attempt - 1), execution.limits.retry_backoff_max_ms)`.
   A setup block (a `verification_failed` before the agent's first turn) is not a failure-driven
-  retry: it goes to the self-heal lane (§ Self-heal). An unreachable worker host and a failed
+  retry while the Conductor's `after_run_failed` junction is off: it goes to the self-heal lane (§ Self-heal). An unreachable worker host and a failed
   workspace hook still retry, since a retry may pick another host or find the hook's cause gone.
 - Power is capped by the configured max retry backoff (default `300000` / 5m).
 

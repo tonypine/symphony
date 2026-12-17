@@ -94,7 +94,9 @@ send you findings: fix each, in the same session.
    - `runtimes`, `install` (toolchain installs, the frozen lockfile install, generation the
      checks need), `prepare` (env files from their examples, `local.properties`; never git hook
      installs: Symphony runs the checks itself), `secrets` (names only), `network` (hosts
-     beyond the default registry, each found in a file).
+     beyond the default registry, each found in a file). A runtime or a setup command that exists
+     only on some platforms names them: `xcodegen: {version: "2.49.0", platforms: [macos]}`, and
+     `platforms: [macos]` on the command.
    - `host`: `linux` unless most checks need Apple's toolchain. `requires`: capabilities the
      host must have (`android-sdk 35`, `xcode 26.6`, `docker`), each shown by a file.
    - `ignore`: generated and vendored code, as globs from the root.

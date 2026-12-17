@@ -44,6 +44,46 @@ defmodule SymphonyElixir.RepoManifestTest do
     dir
   end
 
+  describe "for_platform/2" do
+    @platforms """
+    version: 7
+    status: empty
+    toolchain:
+      runtimes:
+        go: "1.26"
+        xcodegen: {version: "2.49.0", platforms: [macos]}
+      install:
+        - {run: brew bundle, source: Brewfile, platforms: [macos]}
+        - {run: go mod download, source: go.mod}
+      prepare:
+        - {run: make links, source: Makefile, platforms: [linux, macos]}
+        - {run: xcodegen generate, source: project.yml, platforms: [macos]}
+    """
+
+    test "a Linux run never sees a macOS tool or its commands, and a macOS run gets them all, as plain entries" do
+      {:ok, manifest} = RepoManifest.parse(@platforms)
+
+      linux = RepoManifest.for_platform(manifest, :linux)
+      assert [%Toolchain{runtimes: %{"go" => "1.26"} = runtimes, install: [%{"run" => "go mod download"}], prepare: [links]}] = linux.toolchains
+      assert map_size(runtimes) == 1
+      assert links == %{"run" => "make links", "source" => "Makefile"}
+      refute inspect(linux.raw) =~ "xcodegen"
+
+      macos = RepoManifest.for_platform(manifest, :macos)
+      assert macos.raw["toolchain"]["runtimes"] == %{"go" => "1.26", "xcodegen" => "2.49.0"}
+      assert Enum.map(hd(macos.toolchains).install ++ hd(macos.toolchains).prepare, & &1["run"]) == ["brew bundle", "go mod download", "make links", "xcodegen generate"]
+
+      # The run's document is a manifest of its own: the runner reads it back.
+      assert {:ok, %RepoManifest{toolchains: toolchains}} = RepoManifest.from_document(linux.raw)
+      assert toolchains == linux.toolchains
+    end
+
+    test "a manifest without a toolchain is the same on every platform" do
+      {:ok, manifest} = RepoManifest.parse("version: 7\nstatus: empty\n")
+      assert RepoManifest.for_platform(manifest, :linux) == manifest
+    end
+  end
+
   describe "parse/1" do
     test "the gold Symphony manifest parses to its toolchain, linux host, with macos-only checks" do
       assert {:ok, %RepoManifest{version: 7, toolchains: [%Toolchain{host: :linux} = toolchain]} = manifest} =
@@ -67,6 +107,14 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert {:error, {:invalid, [message]}} = RepoManifest.parse(yaml)
       assert message =~ "cost"
       assert message =~ "toolchain/lint/0"
+    end
+
+    test "a runtime names the platforms it exists on with its version, and only platforms a run can have" do
+      yaml = "version: 7\nstatus: empty\ntoolchain:\n  runtimes: {xcodegen: {version: \"2.49.0\", platforms: [windows]}}\n"
+      assert {:error, {:invalid, ["#/toolchain/runtimes/xcodegen" <> _problem]}} = RepoManifest.parse(yaml)
+
+      assert {:ok, %RepoManifest{toolchains: [%Toolchain{runtimes: %{"xcodegen" => "2.49.0"}}]}} =
+               RepoManifest.parse(String.replace(yaml, "windows", "macos"))
     end
 
     test "a manifest without toolchain has no toolchains" do

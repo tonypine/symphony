@@ -68,6 +68,17 @@ defmodule SymphonyElixir.Handoff do
   end
 
   @doc """
+  The same, counting only a signal recorded at or after `since`: whether the run that started then
+  handed `head` off, and not an earlier one.
+  """
+  @spec emitted_since?(String.t() | nil, String.t() | nil, String.t() | nil, DateTime.t()) :: boolean()
+  def emitted_since?(repo_key, issue_id, head, %DateTime{} = since) do
+    repo_key
+    |> signals(issue_id)
+    |> Enum.any?(&(handoff_for_head?(&1, head) and DateTime.compare(&1.at, since) != :lt))
+  end
+
+  @doc """
   The ticket's recorded verdicts of `kind`, newest first. The reviewer run reads its own past
   verdicts from here to bound its inconclusive retries.
   """

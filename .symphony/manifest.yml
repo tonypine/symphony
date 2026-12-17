@@ -484,7 +484,7 @@ toolchain:
     erlang: "28"
     elixir: "1.19.5-otp-28"
     go: "1.26"
-    xcodegen: "2.49.0"
+    xcodegen: {version: "2.49.0", platforms: [macos]}
     shellcheck: "0.11.0"
   install:
     - run: mise install
@@ -497,6 +497,7 @@ toolchain:
       source: ".github/workflows/backend-ci.yml lint Install dependencies"
   prepare:
     - run: xcodegen generate --spec macos/UITests/project.yml --quiet
+      platforms: [macos]
       source: "macos/UITests/project.yml (Symphony.app's end-to-end suite's Xcode project)"
   ignore:
     - "_build/**"
