@@ -1,6 +1,7 @@
 // Package apply converges the machine on a manifest: each project's files and secrets in its own
 // folder under Root, `docker compose up` for each, and `docker compose down` for a project the
-// manifest no longer has. A down never takes `-v`: an environment's data volumes outlive it. Compose knows a
+// manifest no longer has. A down never takes `-v`: an environment's data volumes outlive it, until Symphony
+// removes the environment (Remove). Compose knows a
 // project by its name alone, so a container someone else started under a project's name (another folder's
 // compose file) is told by its folder: the agent brings no project up over it, and never removes it.
 package apply
