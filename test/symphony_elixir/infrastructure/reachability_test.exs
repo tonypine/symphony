@@ -164,8 +164,51 @@ defmodule SymphonyElixir.Infrastructure.ReachabilityTest do
     assert answer == {:error, "Timed out"}
     assert took in 450..2_000
     assert_received {:udp, ^silent, _address, from_port, _question}
-    assert {:ok, reopened} = :gen_udp.open(from_port, ip: {127, 0, 0, 1})
-    for socket <- [silent, reopened], do: :gen_udp.close(socket)
+    # Its port is free again, as soon as the system has closed it after the question's end.
+    SymphonyElixir.TestSupport.eventually(fn ->
+      with({:ok, reopened} <- :gen_udp.open(from_port, ip: {127, 0, 0, 1}), do: :gen_udp.close(reopened)) == :ok
+    end)
+
+    :gen_udp.close(silent)
+  end
+
+  test "a question that goes wrong is an error to who asked, with its cause in the log, and nothing more" do
+    Process.flag(:trap_exit, true)
+    links = Process.info(self(), :links)
+
+    # What goes wrong, and what the log says of it.
+    wrongs = [
+      {fn _name -> raise "a defect" end, "(RuntimeError) a defect"},
+      {fn _name -> throw(:a_ball) end, ":a_ball"},
+      {fn _name -> exit(:a_call_failed) end, ":a_call_failed"},
+      {fn _name -> Process.exit(spawn_link(fn -> Process.sleep(:infinity) end), :a_helper_died) && Process.sleep(:infinity) end, ":a_helper_died"}
+    ]
+
+    for {resolve, cause} <- wrongs do
+      Application.put_env(:symphony_elixir, :address, reachability: [resolve: resolve])
+      log = ExUnit.CaptureLog.capture_log(fn -> assert Reachability.check("s.tp.dev.br") == {:error, "Not reachable from outside"} end)
+      assert log =~ "Address could not be asked from outside hostname=s.tp.dev.br reason="
+      assert log =~ cause
+    end
+
+    # A name DNS can't carry, asked of the real resolver.
+    Application.put_env(:symphony_elixir, :address, reachability: [nameserver: {{127, 0, 0, 1}, 9}])
+    log = ExUnit.CaptureLog.capture_log(fn -> assert {:error, _cause} = Reachability.status("a..b", "/") end)
+    assert log =~ "hostname=a..b reason="
+
+    assert Process.info(self(), :links) == links
+    refute_received _anything
+  end
+
+  test "a question whose asker is gone ends at its limit all the same" do
+    test = self()
+    resolve = fn _name -> send(test, {:asking, self()}) && Process.sleep(:infinity) end
+    Application.put_env(:symphony_elixir, :address, reachability: [resolve: resolve, timeout_ms: 300])
+    asker = spawn(fn -> Reachability.check("s.tp.dev.br") end)
+    assert_receive {:asking, question}, 2_000
+    ref = Process.monitor(question)
+    Process.exit(asker, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^question, :killed}, 2_000
   end
 
   test "a resolver that doesn't answer gives no address" do

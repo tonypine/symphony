@@ -7,6 +7,8 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
   GitHub's and Linear's deliveries come. It must answer 200 with `{"ok": true}`. A name with a port
   (`machine.tailnet.ts.net:8443`, a Funnel on another port) is asked on that port. A question has 10 seconds in
   all, public DNS and the last byte included: one that takes longer is `Timed out`, and nothing of it is left.
+  One that goes wrong (a name DNS can't carry, a defect) is `Not reachable from outside`, with its cause in the log, and
+  never ends who asked.
 
   `check/1` answers `:ok` or the cause the check found, short enough for one line: `No DNS record
   yet`, `DNS points elsewhere` (something other than Symphony answers there), `TLS refused`,
@@ -16,10 +18,13 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
   check asks for) at start. It is the app's configuration only, never set through the API or the app.
   """
 
+  require Logger
+
   @nameserver {{1, 1, 1, 1}, 53}
   @health_path "/api/v1/health"
   # Of a whole question: who asks does other work, and no limit of a step of it ends an answer that never does.
   @timeout_ms 10_000
+  @unreachable "Not reachable from outside"
 
   @doc "The path asked."
   @spec health_path() :: String.t()
@@ -31,15 +36,37 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
     with {:ok, response} <- request(hostname, @health_path), do: answer(response)
   end
 
-  # In a process of its own, whose end closes what it opened: the sockets to public DNS and to the address.
+  # In a process of its own, whose end closes what it opened: the sockets to public DNS and to the address. It ends by
+  # itself at the limit, whoever asked being there or not, and its end is all that comes of it: it is not linked, so
+  # that nothing that goes wrong in it ends who asked.
   defp request(hostname, path) do
     config = Application.get_env(:symphony_elixir, :address, [])[:reachability] || []
-    question = Task.async(fn -> resolve_and_ask(hostname, path, config) end)
 
-    case Task.yield(question, Keyword.get(config, :timeout_ms, @timeout_ms)) || Task.shutdown(question, :brutal_kill) do
-      {:ok, answer} -> answer
-      nil -> {:error, "Timed out"}
+    {_pid, ref} =
+      spawn_monitor(fn ->
+        {:ok, limit} = :timer.kill_after(Keyword.get(config, :timeout_ms, @timeout_ms))
+        ending = answered_or_crashed(fn -> resolve_and_ask(hostname, path, config) end)
+        {:ok, :cancel} = :timer.cancel(limit)
+        exit(ending)
+      end)
+
+    receive do
+      {:DOWN, ^ref, :process, _pid, {:answered, answer}} -> answer
+      {:DOWN, ^ref, :process, _pid, :killed} -> {:error, "Timed out"}
+      {:DOWN, ^ref, :process, _pid, {:crashed, reason}} -> not_asked(hostname, reason)
+      {:DOWN, ^ref, :process, _pid, reason} -> not_asked(hostname, Exception.format_exit(reason))
     end
+  end
+
+  defp answered_or_crashed(ask) do
+    {:answered, ask.()}
+  catch
+    kind, reason -> {:crashed, Exception.format(kind, reason, __STACKTRACE__)}
+  end
+
+  defp not_asked(hostname, reason) do
+    Logger.error("Address could not be asked from outside hostname=#{hostname} reason=#{reason}")
+    {:error, @unreachable}
   end
 
   defp resolve_and_ask(hostname, path, config) do
@@ -93,8 +120,6 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
       {:ok, response} -> {:ok, response}
       {:error, exception} -> {:error, cause(exception)}
     end
-  rescue
-    exception -> {:error, cause(exception)}
   end
 
   defp answer(%Req.Response{status: 200, body: %{"ok" => true}}), do: :ok
@@ -106,5 +131,5 @@ defmodule SymphonyElixir.Infrastructure.Reachability do
   defp cause(%{reason: :econnrefused}), do: "Connection refused"
   defp cause(%{reason: reason}) when reason in [:timeout, :etimedout], do: "Timed out"
   defp cause(%{reason: reason}) when reason in [:closed, :econnreset], do: "TLS refused"
-  defp cause(_exception), do: "Not reachable from outside"
+  defp cause(_exception), do: @unreachable
 end
