@@ -1115,11 +1115,21 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     File.mkdir_p!(Path.join(world.upstream, "db"))
     for file <- ["0001_a.sql", "0002_b.sql"], do: File.write!(Path.join(world.upstream, "db/#{file}"), "")
     DeployWorld.commit!(world.upstream, manifest, "Second")
-    DeployWorld.finish!(world, DeployWorld.start!(world))
+    second = DeployWorld.finish!(world, DeployWorld.start!(world))
 
     {:ok, back} = Deploys.start(world.environment_id, %{commit: first, by: "tony", undo_migrations: true})
     DeployWorld.finish!(world, back)
-    assert DeployWorld.advance(back) == :wait
+    undo = fn -> for given <- manifest(world).deploys, given["id"] == back.id, do: given["undo"] end
+    set! = fn changes -> {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(Deploy, back.id, changes, DateTime.utc_now()), do: {:ok, row, []}) end) end
+    assert [service] = undo.()
+    assert is_binary(service)
+    # Live, and the newer version not yet found stopped: no undo goes.
+    set!.(%{stage: "stop"})
+    assert undo.() == [nil]
+    # The newer version's old address still taken down keeps it up there: no undo goes meanwhile.
+    set!.(%{stage: "undo_migrations", cleanup: [%{"deploy_id" => second.id}]})
+    assert undo.() == [nil]
+    set!.(%{cleanup: []})
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(back, "started", %{"undo" => %{"state" => "running"}})]})
     assert DeployWorld.advance(back) == :wait
     undo = %{"state" => "failed", "error" => "The undo ended with status 1.", "output" => "relation does not exist", "seconds" => 3}

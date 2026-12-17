@@ -102,12 +102,13 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
   # Asked again, what is done stays done.
   defp begun(nil, hosts, by, now) do
     names = ["address"] ++ Enum.map(hosts, &("host:" <> &1.id)) ++ ["records"]
-    %{"state" => "running", "by" => by, "cause" => nil, "steps" => names |> Enum.map(&pending/1) |> start_next(now)}
+    %{"state" => "running", "attempt" => 1, "by" => by, "cause" => nil, "steps" => names |> Enum.map(&pending/1) |> start_next(now)}
   end
 
   defp begun(%{"state" => "failed", "steps" => steps} = removal, _hosts, by, now) do
     steps = Enum.map(steps, &if(&1["state"] == "failed", do: pending(&1["name"]), else: &1))
-    Map.merge(removal, %{"state" => "running", "by" => by, "cause" => nil, "steps" => start_next(steps, now)})
+    attempt = (removal["attempt"] || 1) + 1
+    Map.merge(removal, %{"state" => "running", "attempt" => attempt, "by" => by, "cause" => nil, "steps" => start_next(steps, now)})
   end
 
   defp begun(running, _hosts, _by, _now), do: running
@@ -136,15 +137,24 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
   def on_host(host_id) do
     for environment <- removing(), Enum.any?(environment.removal["steps"], &(&1["name"] == "host:" <> host_id and &1["state"] != "pending")) do
       deploys = environment.id |> then(&Store.where(Deploy, :environment_id, &1)) |> Enum.filter(&(&1.host_id == host_id))
-      %{"id" => environment.id, "projects" => projects(environment, deploys)}
+      %{"id" => environment.id, "attempt" => environment.removal["attempt"], "projects" => started(environment, deploys), "taken_over" => taken_over(deploys)}
     end
   end
 
-  # Its data, each version of its app, and the projects of a site that was taken over.
-  defp projects(environment, deploys) do
-    apps = for deploy <- deploys, do: deploy.plan["adopted"]["project"] || deploy.plan["app"]["project"]["name"]
-    by_hand = for deploy <- deploys, project = deploy.plan["adopts"]["data"]["project"], do: project
-    Enum.uniq([Compose.project_name(environment.repository_id, environment.name)] ++ by_hand ++ apps)
+  # The projects Symphony started: its data and each version of its app. The agent takes one only when Symphony started
+  # it there, so a person's project of the same name stays. Another environment's taken-over project is never named: its
+  # removal would never finish.
+  defp started(environment, deploys) do
+    apps = for %{kind: "deploy", plan: %{"app" => %{"project" => %{"name" => name}}}} <- deploys, do: name
+    others = Store.all(Deploy) |> Enum.reject(&(&1.environment_id == environment.id)) |> taken_over()
+    Enum.uniq([Compose.project_name(environment.repository_id, environment.name) | apps]) -- others
+  end
+
+  @doc "The projects a person started that the deploys `deploys` took over: their site and their data."
+  @spec taken_over([map()]) :: [String.t()]
+  def taken_over(deploys) do
+    for(deploy <- deploys, project <- [deploy.plan["adopted"]["project"], deploy.plan["adopts"]["data"]["project"]], is_binary(project), do: project)
+    |> Enum.uniq()
   end
 
   @doc "A removal as a page shows it: its `state`, its `steps` and its `cause`. Nil for none."
@@ -196,7 +206,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
   defp take("host:" <> host_id, step, at) do
     case Store.read(fn -> Store.get(Host, host_id) end) do
       nil -> done(at)
-      host -> host |> answer(step, at.environment.id) |> follow(host, step, at)
+      host -> host |> answer(at.environment) |> follow(host, step, at)
     end
   end
 
@@ -228,9 +238,10 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
     end
   end
 
-  # What the host said of the removal in this step; nil while it said nothing. What it said before is of an earlier try.
-  defp answer(host, step, environment_id) do
-    if host.last_reported_at > step["started_at"], do: Enum.find(host.last_report["removals"] || [], &(&1["id"] == environment_id))
+  # What the host said of this attempt at the removal; nil while it said nothing of it. What it said of an earlier one is
+  # no answer.
+  defp answer(host, %{id: id, removal: removal}) do
+    Enum.find(host.last_report["removals"] || [], &(&1["id"] == id and &1["attempt"] == removal["attempt"]))
   end
 
   defp follow(%{"state" => "done"}, _host, _step, at), do: done(at)
@@ -313,5 +324,5 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
   @doc "What the host's report says of its removals; what does not read is left out."
   @spec read_report(term()) :: [map()]
   def read_report(removals),
-    do: for(%{"id" => id, "state" => state} = removal when is_binary(id) and state in ["done", "failed"] <- List.wrap(removals), do: Map.take(removal, ~w(id state error)))
+    do: for(%{"id" => id, "state" => state} = removal when is_binary(id) and state in ["done", "failed"] <- List.wrap(removals), do: Map.take(removal, ~w(id attempt state error)))
 end

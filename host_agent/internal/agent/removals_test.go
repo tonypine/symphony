@@ -90,6 +90,17 @@ func TestWhatIsStoppingIsSaidByTheManifestAReportNamesAndTheUndoWaitsForIt(t *te
 	}
 }
 
+// The version an undo replaced is still named while its old address is taken down: the undo waits for it to go.
+func TestTheUndoWaitsForAnotherDeployOfTheSameData(t *testing.T) {
+	undoing := manifest.Deploy{ID: "dep_2", Data: "shop", Undo: "undo-2"}
+	if !sharesData(manifest.Manifest{Deploys: []manifest.Deploy{{ID: "dep_1", Data: "shop"}, undoing}}) {
+		t.Fatal("the undo would run beside the version it replaced")
+	}
+	if sharesData(manifest.Manifest{Deploys: []manifest.Deploy{{ID: "dep_9", Data: "other"}, undoing, {ID: "dep_8"}}}) {
+		t.Fatal("another environment's deploy holds it up")
+	}
+}
+
 // A version a person put up by hand is the replaced one too: the undo waits until it went.
 func TestTheUndoWaitsForTheProjectStartedByHand(t *testing.T) {
 	adopted := `,"adopted":[{"project":"data","folder":"/elsewhere","services":[],"joins":[],"remove":true}]`
@@ -150,6 +161,22 @@ func TestARemovalThatFailsIsSaidAndTheRestOfTheManifestIsCarriedOut(t *testing.T
 	a.Pass(context.Background())
 	if report := last(fake); len(report.Removals) != 0 {
 		t.Fatalf("removals %+v", report.Removals)
+	}
+}
+
+// A removal asked for again is answered by this attempt only: the last pass's failure is not said of it.
+func TestARemovalAskedAgainForgetsWhatWasSaidOfTheAttemptBefore(t *testing.T) {
+	fake := &symphony{manifest: site("hmf_1", `,"removals":[{"id":"env_1","attempt":1,"projects":["../x"]}]`, "2")}
+	a, _ := siteAgent(t, fake)
+	a.Pass(context.Background())
+	if report := last(fake); len(report.Removals) != 1 || report.Removals[0].State != manifest.RemovalFailed || report.Removals[0].Attempt != 1 {
+		t.Fatalf("removals %+v", report.Removals)
+	}
+	a.keepManifest(manifest.Manifest{ID: "hmf_2", Removals: []manifest.Removal{{ID: "env_1", Attempt: 2}}})
+	report := manifest.Report{}
+	a.putLeaving(&report)
+	if len(report.Removals) != 0 {
+		t.Fatalf("the first attempt's failure is still said: %+v", report.Removals)
 	}
 }
 

@@ -75,7 +75,7 @@ func TestARemovalTakesExactlyTheProjectsItNamesAndCanBeRepeated(t *testing.T) {
 	}
 }
 
-func TestAProjectStartedByHandLosesItsContainersAndKeepsItsFiles(t *testing.T) {
+func TestAProjectTakenOverLosesItsContainersAndKeepsItsFiles(t *testing.T) {
 	docker, a := twoEnvironments(t)
 	folder := t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "compose.yml"), nil, 0o600); err != nil {
@@ -87,7 +87,9 @@ func TestAProjectStartedByHandLosesItsContainersAndKeepsItsFiles(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(a.Root, "shop-pre")); err != nil {
 		t.Fatal(err)
 	}
-	if reports := a.Remove(context.Background(), removalOf("by-hand", "shop-pre")); reports[0].State != manifest.RemovalDone {
+	m := removalOf("shop-pre")
+	m.Removals[0].TakenOver = []string{"by-hand"}
+	if reports := a.Remove(context.Background(), m); reports[0].State != manifest.RemovalDone {
 		t.Fatalf("reports %+v", reports)
 	}
 	for _, left := range append(ids(docker.containers), ids(docker.volumes)...) {
@@ -97,6 +99,30 @@ func TestAProjectStartedByHandLosesItsContainersAndKeepsItsFiles(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(folder, "compose.yml")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A person's project that has the name of one Symphony would have started is said, and nothing of it goes: not its
+// containers, not its volumes.
+func TestAPersonsProjectOfTheSameNameIsNeverRemoved(t *testing.T) {
+	docker, a := twoEnvironments(t)
+	elsewhere := t.TempDir()
+	docker.containers = append(docker.containers, thing{id: "shop-staging-db-1", project: "shop-staging", folder: elsewhere, state: "running"})
+	docker.volumes = append(docker.volumes, thing{id: "shop-staging_data", project: "shop-staging"}, thing{id: "shop-old_data", project: "shop-old"})
+	m := removalOf("shop-staging", "shop-old", "shop-gone", "shop-pre")
+	m.Removals[0].Attempt = 3
+	report := a.Remove(context.Background(), m)[0]
+	if report.State != manifest.RemovalFailed || report.Attempt != 3 ||
+		report.Error != "shop-staging: "+notStartedHere+"; shop-old: "+notStartedHere {
+		t.Fatalf("report %+v", report)
+	}
+	for _, kept := range []string{"shop-staging-db-1", "shop-staging_data", "shop-old_data"} {
+		if !slices.Contains(append(ids(docker.containers), ids(docker.volumes)...), kept) {
+			t.Errorf("%s went", kept)
+		}
+	}
+	if slices.Contains(ids(docker.volumes), "shop-pre_data") {
+		t.Error("shop-pre, Symphony's, stays")
 	}
 }
 

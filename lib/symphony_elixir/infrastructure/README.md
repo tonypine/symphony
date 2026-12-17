@@ -338,8 +338,12 @@ A person removes an environment by typing its name (`EnvironmentRemoval`). `Depl
 
 1. **Take the address down**: the tunnel's rules and the DNS records of its addresses, only those that are as Symphony set them.
 2. **Remove it from a host**, for each host any of its deploys ran on: the host's manifest names its Compose projects under
-   `removals`, and the agent takes their containers, networks, volumes and files away and reports it. A project that the manifest also
-   runs is refused.
+   `removals`, and the agent takes their containers, networks, volumes and files away and reports it. Under `projects` are those
+   Symphony started: one a person started under the same name (its containers are from another folder, or it has no folder under
+   the agent's root) fails the step with its name, and keeps its volumes. Under `taken_over` are those a person started that
+   Symphony took over, which go whoever started them. Another environment's taken-over project is never named, and a new
+   environment can't take a name whose project is on its host already. A project that the manifest also runs is refused.
+   Each try has its `attempt`, which the agent's report repeats: what it said of an earlier try is no answer.
 3. **Forget it**: its secrets, then its deploys, revisions and usage, and the environment last.
 
 A step that fails keeps the environment, with why, and the same request goes on from that step; each one can be done twice. While it goes on,

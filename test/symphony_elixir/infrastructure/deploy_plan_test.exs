@@ -210,6 +210,11 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     assert refused(world) == ["The manifest's deploy block names no public service for the address to reach: add it and merge it."]
   end
 
+  test "a web app that runs with no address is refused: the live one's would be taken away", world do
+    DeployWorld.save_unchecked!(world, %{services: ["site"], addresses: %{}})
+    assert refused(world) == ["site has no address: set one."]
+  end
+
   test "every image the registry does not give is named at once", world do
     DeployWorld.change(world, &%{&1 | images: %{"shop-site" => 404, "shop-api" => 404}})
     assert [api, site] = refused(world)

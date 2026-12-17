@@ -79,6 +79,8 @@ func (d *dockerDouble) run(ctx context.Context, dir string, args ...string) ([]b
 	switch {
 	case strings.HasPrefix(command, "ps --all --no-trunc --format"):
 		return lines(d.containers, project)
+	case strings.HasPrefix(command, "ps --all --no-trunc --filter") && strings.Contains(command, "--format {{.Names}}|"):
+		return lines(d.containers, func(one thing) string { return one.id + "|" + one.project + "|" + one.folder })
 	case strings.HasPrefix(command, "ps --all --no-trunc --filter"):
 		// Compose's own reading of one project is exact.
 		return lines(slices.DeleteFunc(slices.Clone(d.containers), func(one thing) bool { return one.project != asked }), func(one thing) string {

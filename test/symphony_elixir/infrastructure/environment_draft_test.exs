@@ -112,6 +112,14 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
     assert {:error, {:cannot_save, ["Name: Enter a name." | _]}} = EnvironmentDraft.save(new(world, %{name: ""}), nil)
   end
 
+  test "a name whose project a person started on the host is refused, unless the draft takes that one over", world do
+    contents = %{"projects" => [%{"name" => "shop-staging", "containers" => 1, "volumes" => ["shop-staging_data"]}], "read_at" => DateTime.to_iso8601(DateTime.utc_now())}
+    row!(Host, world.host.id, %{last_report: Map.put(DeployWorld.host(world).last_report, "contents", contents)})
+    assert %{name: "shop-staging is on pc already", can_save: false} = check!(new(world, %{name: "staging", environment_id: nil}))
+    assert %{name: nil} = check!(new(world, %{name: "staging", environment_id: nil, takes_over: true}))
+    assert %{name: nil} = check!(new(world, %{name: "qa", environment_id: nil}))
+  end
+
   test "an address that can't be one, that is used, or whose record someone else made", world do
     problem = fn address -> check!(new(world, %{addresses: %{"site" => address}})).addresses["site"] end
     at = &Map.merge(DeployWorld.address(world, "preview"), &1)

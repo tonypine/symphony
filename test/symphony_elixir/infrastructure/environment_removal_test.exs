@@ -110,15 +110,18 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemovalTest do
     live!(world)
     {:ok, _environment} = EnvironmentRemoval.start(world.environment_id, @asked)
     assert advance(world) == :wait
-    said = &%{"removals" => [Map.merge(%{"id" => world.environment_id}, &1)]}
+    said = &%{"removals" => [Map.merge(%{"id" => world.environment_id, "attempt" => DeployWorld.environment(world).removal["attempt"]}, &1)]}
     DeployWorld.report!(world.host, said.(%{"state" => "failed", "error" => "volume is in use"}))
     assert advance(world) == :ended
     assert %{"state" => "failed", "cause" => "volume is in use"} = removal(world)
     assert states(world) == ["done", "failed", "pending"]
 
     {:ok, _environment} = EnvironmentRemoval.start(world.environment_id, @asked)
-    # What was said before is of the try before.
+    assert [%{"attempt" => 2}] = removals(world)
+    # The host reports again before it read the new try: what it says is of the try before.
+    DeployWorld.report!(world.host, said.(%{"state" => "failed", "error" => "volume is in use", "attempt" => 1}))
     assert advance(world) == :wait
+    assert removal(world)["state"] == "running"
     DeployWorld.report!(world.host, said.(%{"state" => "failed"}))
     assert advance(world) == :ended
     assert removal(world)["cause"] == "pc gave no reason."
@@ -149,7 +152,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemovalTest do
     {:ok, _environment} = EnvironmentRemoval.start(world.environment_id, @asked)
     assert Enum.map(removal(world)["steps"], & &1["title"]) == ["Take the address down", "Remove it from pc", "Remove it from old", "Forget it"]
     assert advance(world) == :wait
-    DeployWorld.report!(world.host, %{"removals" => [%{"id" => world.environment_id, "state" => "done"}]})
+    DeployWorld.report!(world.host, %{"removals" => [%{"id" => world.environment_id, "attempt" => 1, "state" => "done"}]})
     assert advance(world) == :wait
     assert {:ok, %{removals: [%{"projects" => ["shop-production" | _]}]}} = Infrastructure.manifest_for_host(old.id)
     # A host that is gone has nothing left to clear.
@@ -165,7 +168,20 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemovalTest do
     {:ok, _environment} = EnvironmentRemoval.start(world.environment_id, @asked)
     assert advance(world) == :wait
     assert DeployWorld.records(world) == %{}
-    assert [%{"projects" => ["shop-production", "by-hand-data", "by-hand"]}] = removals(world)
+    # Symphony's own project goes only as Symphony started it; the taken-over ones go whoever started them.
+    assert [%{"projects" => ["shop-production"], "taken_over" => ["by-hand", "by-hand-data"]}] = removals(world)
+  end
+
+  test "another environment's taken-over project of its name is never its own to remove", world do
+    live = live!(world)
+    other = SavedEnvironments.save!("shop", "other", %{host_id: world.host.id})
+    plan = Map.merge(live.plan, %{"adopted" => %{"project" => "shop-production"}, "adopts" => %{"data" => %{}}})
+    taken = Entity.new(Deploy, %{live | id: nil, environment_id: other.environment_id, kind: "adopted", plan: plan, address: nil}, DateTime.utc_now())
+    {:ok, :put, []} = Store.write(fn -> with(:ok <- Store.insert(Deploy, taken), do: {:ok, :put, []}) end)
+    {:ok, _environment} = EnvironmentRemoval.start(world.environment_id, @asked)
+    assert advance(world) == :wait
+    assert [%{"projects" => projects, "taken_over" => []}] = removals(world)
+    refute "shop-production" in projects
   end
 
   test "its secrets go, and no other environment's", world do

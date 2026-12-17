@@ -61,7 +61,7 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
     %{
       projects: projects,
       revision_ids: legacy |> Enum.sort_by(fn {project, _id} -> project["name"] end) |> Enum.map(&elem(&1, 1)),
-      deploys: Enum.map(up, &deploy/1),
+      deploys: Enum.map(up, &deploy(&1, up)),
       adopted: adopted,
       networks: networks(up ++ adopted ++ edge),
       removals: removals,
@@ -99,15 +99,21 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
   defp newest(deploys), do: deploys |> Enum.group_by(& &1.environment_id) |> Enum.map(fn {_id, own} -> List.last(own) end)
 
   # Only one its host is still to start is `running` there: the address may reach any other.
-  defp deploy(%{id: id, state: state, stage: stage, plan: %{"app" => app, "images" => images}}) do
+  defp deploy(%{id: id, state: state, stage: stage, plan: %{"app" => app, "images" => images}} = deploy, up) do
     %{
       "id" => id,
       "state" => if(state == "running" and stage == "host", do: "running", else: "started"),
       "project" => manifest_project(app["project"]),
       "images" => images |> Enum.map(& &1["digest"]) |> Enum.uniq()
     }
-    |> Map.merge(Map.take(app, ["data", "migration" | if(state == "live", do: ["undo"], else: [])]) |> Map.reject(fn {_key, value} -> value == nil end))
+    |> Map.merge(Map.take(app, ["data", "migration" | if(undoes?(deploy, up), do: ["undo"], else: [])]) |> Map.reject(fn {_key, value} -> value == nil end))
   end
+
+  # The undo goes to the host only once Symphony found the version before stopped, and no other deploy of the
+  # environment is up there: one whose old address is still taken down, or a failed one putting its address back, may
+  # be the newer version.
+  defp undoes?(%{state: "live", stage: "undo_migrations"} = deploy, up), do: not Enum.any?(up, &(&1.environment_id == deploy.environment_id and &1.id != deploy.id))
+  defp undoes?(_deploy, _up), do: false
 
   @doc "The part of a project its host's agent is given."
   @spec manifest_project(map()) :: map()

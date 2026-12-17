@@ -23,6 +23,12 @@ func (a *Agent) keepManifest(m manifest.Manifest) {
 	a.leaving.mu.Lock()
 	defer a.leaving.mu.Unlock()
 	a.leaving.manifest = m
+	// What was said of an earlier attempt is no answer to this one.
+	a.leaving.removals = slices.DeleteFunc(a.leaving.removals, func(report manifest.RemovalReport) bool {
+		return !slices.ContainsFunc(m.Removals, func(removal manifest.Removal) bool {
+			return removal.ID == report.ID && removal.Attempt == report.Attempt
+		})
+	})
 }
 
 // remove takes the environments m removes off the host and says at once what became of them: the rest of the pass may
@@ -43,9 +49,13 @@ func (a *Agent) remove(ctx context.Context, m manifest.Manifest) {
 }
 
 // undo runs the undo of the deploys that serve, once nothing of what they replaced is left: neither a project m no
-// longer names nor one started by hand that m takes away. Until then it waits for the next pass.
+// longer names, nor one started by hand that m takes away, nor another deploy m still names on the same data, as one
+// whose old address is still being taken down. Until then it waits for the next pass.
 func (a *Agent) undo(ctx context.Context, m manifest.Manifest, adopted []manifest.AdoptedReport) {
 	if !slices.ContainsFunc(m.Deploys, func(deploy manifest.Deploy) bool { return deploy.Undo != "" }) {
+		return
+	}
+	if sharesData(m) {
 		return
 	}
 	for i, project := range m.Adopted {
@@ -57,6 +67,19 @@ func (a *Agent) undo(ctx context.Context, m manifest.Manifest, adopted []manifes
 		return
 	}
 	a.deployer.Undo(ctx, m.Deploys)
+}
+
+// sharesData says whether a deploy with an undo has another of m beside it on the same data.
+func sharesData(m manifest.Manifest) bool {
+	for _, deploy := range m.Deploys {
+		sharing := func(other manifest.Deploy) bool {
+			return other.ID != deploy.ID && other.Data != "" && other.Data == deploy.Data
+		}
+		if deploy.Undo != "" && slices.ContainsFunc(m.Deploys, sharing) {
+			return true
+		}
+	}
+	return false
 }
 
 // leaveOutUndos takes the undos out of services: one that failed is the deploy's to say, and the site is not down for it.
