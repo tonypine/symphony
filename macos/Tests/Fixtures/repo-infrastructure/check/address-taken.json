@@ -5,6 +5,13 @@
       "site": "Used by production"
     },
     "service_count": 5,
+    "running": [
+      "api",
+      "postgres",
+      "redis",
+      "site",
+      "worker"
+    ],
     "memory_mb": 2944,
     "hosts": [
       {

@@ -6,6 +6,14 @@
       "admin": null
     },
     "service_count": 6,
+    "running": [
+      "admin",
+      "api",
+      "postgres",
+      "redis",
+      "site",
+      "worker"
+    ],
     "memory_mb": 3200,
     "hosts": [
       {

@@ -55,29 +55,32 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
     assert EnvironmentServices.kind("api", nil) == "service"
   end
 
-  test "data only an off web app needs is not counted; data the migration needs or the live version has is on always", world do
-    always = fn id ->
+  test "data only an off web app needs is not run, as the check and the page both say", world do
+    on = fn id ->
       {:ok, %{services: services}} = EnvironmentDraft.setup("shop", id)
-      for %{always_on: true, name: name} <- services, do: name
+      for %{on: true, name: name} <- services, do: name
     end
 
     merge!(world, String.replace(@two, "stack: [Vite]", "needs: [redis]"))
-    assert always.(nil) == []
     both = %{"web" => DeployWorld.address(world, "preview"), "admin" => DeployWorld.address(world, "admin")}
-    assert %{service_count: 6} = check!(new(world, %{services: %{"web" => %{}, "admin" => %{}}, addresses: both}))
-    assert %{service_count: 4} = check!(new(world, %{services: %{"web" => %{}}, addresses: Map.take(both, ["web"])}))
+    assert %{service_count: 6, running: ~w(admin api jobs postgres redis web)} = check!(new(world, %{services: %{"web" => %{}, "admin" => %{}}, addresses: both}))
+    # A limit sent for data that does not run is not read.
+    only_web = new(world, %{services: %{"web" => %{}, "redis" => %{"memory_mb" => 256}}, addresses: Map.take(both, ["web"])})
+    assert %{service_count: 4, running: ~w(api jobs postgres web), can_save: true} = check!(only_web)
+    assert {:ok, %{revision: revision}} = EnvironmentDraft.save(%{only_web | name: "preview2"}, "tony")
+    assert on.(revision.environment_id) == ~w(web api jobs postgres)
   end
 
-  test "the data of the live version, and what the migration needs, is on always", world do
-    always = fn id ->
+  test "the data of the live version, and what the migration needs, is on though no app needs it", world do
+    data_on = fn id ->
       {:ok, %{services: services}} = EnvironmentDraft.setup("shop", id)
-      for %{always_on: true, name: name} <- services, do: name
+      for %{on: true, kind: kind, name: name} <- services, kind in ["database", "cache"], do: name
     end
 
-    assert always.(nil) == ["postgres", "redis"]
+    assert data_on.(nil) == ["postgres", "redis"]
     DeployWorld.finish!(world, DeployWorld.start!(world))
     merge!(world, @two)
-    assert always.(world.environment_id) == ["postgres", "redis"]
+    assert data_on.(world.environment_id) == ["postgres", "redis"]
   end
 
   test "a web app may be off, and takes no address and no memory; the last one may not", world do

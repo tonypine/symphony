@@ -58,6 +58,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
           name: String.t() | nil,
           addresses: %{String.t() => String.t() | nil},
           service_count: non_neg_integer(),
+          running: [String.t()],
           memory_mb: non_neg_integer(),
           hosts: [map()],
           fits: boolean(),
@@ -110,9 +111,13 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     end
   end
 
+  # Whether each one is on is Symphony's word, as the check says it of a draft (`running`): a web app as it was saved, data
+  # while something that runs needs it, the migration does or the live version has it.
   defp setup_services(manifest, %{revision: revision} = saved) do
     services = if revision, do: revision.services, else: %{}
-    always = DeployPlan.data_services(manifest.deploy, [], saved.live)
+    off = if revision, do: manifest.deploy.public -- Map.keys(services), else: []
+    app = Map.keys(manifest.deploy.services) -- off
+    data = DeployPlan.data_services(manifest.deploy, app, saved.live)
 
     for service <- EnvironmentServices.list(manifest, saved.live) do
       by_hand? = by_hand?(saved.environment, service.name)
@@ -120,9 +125,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
       Map.merge(service, %{
         memory_mb: (by_hand? && limit_by_hand(saved, service.name)) || Compose.memory_mb(service.name, services),
         memory_fixed_reason: if(by_hand?, do: "Put up by hand: it keeps the limit it has"),
-        on: revision == nil or service.kind != "web" or is_map_key(services, service.name),
-        # The migration needs it, or the live version's data has it: on though no app that is on needs it.
-        always_on: service.name in always
+        on: service.name in app or service.name in data
       })
     end
   end
@@ -239,6 +242,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
       name: name,
       addresses: addresses,
       service_count: map_size(services),
+      running: services |> Map.keys() |> Enum.sort(),
       memory_mb: HostMemory.saved_mb(saved.environment || %{}, services),
       hosts: hosts,
       fits: fits,

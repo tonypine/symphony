@@ -218,7 +218,7 @@ defmodule SymphonyElixirWeb.EnvironmentStoryTest do
     assert [%{"id" => ^preview, "projects" => projects}] = manifest(world).removals
     assert Enum.sort(projects) == Enum.sort(["shop-preview" | for(id <- [one, two, back, broken], do: row(id).plan["app"]["project"]["name"])])
     assert neighbour(world) == untouched
-    DeployWorld.report!(world.host, %{"removals" => [%{"id" => preview, "state" => "done"}]})
+    DeployWorld.report!(world.host, %{"removals" => [%{"id" => preview, "attempt" => 1, "state" => "done"}]})
     assert removed(preview) == :ended
 
     assert %{"error" => %{"code" => "not_found"}} = build_conn() |> get("/api/v1/infrastructure/environments/#{preview}") |> json_response(404)

@@ -25,13 +25,12 @@ public struct EnvironmentSetup: Equatable {
         public var memoryMB: Int
         /// Why its memory limit can't be changed.
         public var memoryFixedReason: String?
+        /// Whether it runs as the environment was saved, Symphony's word: for data, whether something that runs needs it.
         public var on: Bool
-        /// A data service that is on whichever web apps are: the migration needs it, or the live version's data has it.
-        public var alwaysOn: Bool
 
         public init(
             name: String, kind: EnvironmentServiceKind, stack: [String] = [], needs: [String] = [], memoryMB: Int, memoryFixedReason: String? = nil,
-            on: Bool = true, alwaysOn: Bool = true
+            on: Bool = true
         ) {
             self.name = name
             self.kind = kind
@@ -40,7 +39,6 @@ public struct EnvironmentSetup: Equatable {
             self.memoryMB = memoryMB
             self.memoryFixedReason = memoryFixedReason
             self.on = on
-            self.alwaysOn = alwaysOn
         }
     }
 
@@ -83,7 +81,6 @@ public struct EnvironmentSetup: Equatable {
                 let memoryMb: Int
                 let memoryFixedReason: String?
                 let on: Bool?
-                let alwaysOn: Bool?
             }
 
             struct Address: Decodable {
@@ -112,7 +109,7 @@ public struct EnvironmentSetup: Equatable {
             services: setup.services.map {
                 Service(
                     name: $0.name, kind: EnvironmentServiceKind($0.kind), stack: $0.stack ?? [], needs: $0.needs ?? [], memoryMB: $0.memoryMb,
-                    memoryFixedReason: $0.memoryFixedReason, on: $0.on ?? true, alwaysOn: $0.alwaysOn ?? true
+                    memoryFixedReason: $0.memoryFixedReason, on: $0.on ?? true
                 )
             },
             addresses: (setup.addresses ?? [:]).mapValues {
@@ -273,18 +270,21 @@ public struct EnvironmentCheck: Equatable {
     /// What is wrong with a web app's address, by the app.
     public var addressProblems: [String: String]
     public var serviceCount: Int
+    /// The services that run with the draft, Symphony's word; nil from a Symphony that does not say.
+    public var running: Set<String>?
     public var memoryMB: Int
     public var hosts: [EnvironmentHostRoom]
     public var fits: Bool
     public var canSave: Bool
 
     public init(
-        nameProblem: String? = nil, addressProblems: [String: String] = [:], serviceCount: Int, memoryMB: Int, hosts: [EnvironmentHostRoom],
-        fits: Bool, canSave: Bool
+        nameProblem: String? = nil, addressProblems: [String: String] = [:], serviceCount: Int, running: Set<String>? = nil, memoryMB: Int,
+        hosts: [EnvironmentHostRoom], fits: Bool, canSave: Bool
     ) {
         self.nameProblem = nameProblem
         self.addressProblems = addressProblems
         self.serviceCount = serviceCount
+        self.running = running
         self.memoryMB = memoryMB
         self.hosts = hosts
         self.fits = fits
@@ -319,6 +319,7 @@ public struct EnvironmentCheck: Equatable {
                 let name: String?
                 let addresses: [String: String?]?
                 let serviceCount: Int
+                let running: [String]?
                 let memoryMb: Int
                 let hosts: [Host]
                 let fits: Bool
@@ -330,7 +331,7 @@ public struct EnvironmentCheck: Equatable {
         guard let check = try? InboxPayload.decoder.decode(Payload.self, from: data).check else { return nil }
         return EnvironmentCheck(
             nameProblem: check.name, addressProblems: (check.addresses ?? [:]).compactMapValues { $0 }, serviceCount: check.serviceCount,
-            memoryMB: check.memoryMb,
+            running: check.running.map(Set.init), memoryMB: check.memoryMb,
             hosts: check.hosts.map { host in
                 EnvironmentHostRoom(
                     id: host.id, name: host.name, machine: host.machine, system: host.system.flatMap(EnvironmentHostRoom.System.init), spec: host.spec,
@@ -425,10 +426,10 @@ public struct EnvironmentForm: Equatable {
     /// What is sent to Symphony, for its answer and to be saved; nil before there is anything to start with.
     public var draft: EnvironmentDraft? {
         guard setup != nil else { return nil }
-        let on = Set(services.filter(isOn).map(\.name))
+        // Every limit but an off web app's: Symphony says which data runs, and reads only those limits.
         return EnvironmentDraft(
             repositoryID: repositoryID, environmentID: environmentID, name: name, hostID: hostID,
-            memoryLimitsMB: memoryLimitsMB.filter { on.contains($0.key) }, addresses: addresses.filter { on.contains($0.key) }
+            memoryLimitsMB: memoryLimitsMB.filter { !offWebApps.contains($0.key) }, addresses: addresses.filter { !offWebApps.contains($0.key) }
         )
     }
 
@@ -462,11 +463,12 @@ public struct EnvironmentForm: Equatable {
     /// The web apps with an address: those that are on.
     public var servedWebApps: [EnvironmentSetup.Service] { webApps.filter(isOn) }
 
-    /// A data service is on while something that is on needs it, as Symphony counts it.
+    /// A web app is on as the page sets it; whether data runs is Symphony's word, from its last check of the draft, or as
+    /// it was saved before the first.
     public func isOn(_ service: EnvironmentSetup.Service) -> Bool {
         switch service.kind {
         case .web: !offWebApps.contains(service.name)
-        case .database, .cache: service.alwaysOn || !users(of: service.name).isEmpty
+        case .database, .cache: check?.running.map { $0.contains(service.name) } ?? service.on
         default: true
         }
     }
@@ -485,7 +487,10 @@ public struct EnvironmentForm: Equatable {
         if !users.isEmpty { return "\(RepoInfrastructure.and(users)) depend\(users.count > 1 ? "" : "s") on it" }
         guard let service = services.first(where: { $0.name == name }) else { return nil }
         guard service.kind == .web else {
-            return isOn(service) ? "Always deployed" : "Used only by \(RepoInfrastructure.and(services.filter { $0.needs.contains(name) }.map(\.name)))"
+            guard !isOn(service) else { return "Always deployed" }
+            let needing = services.filter { $0.needs.contains(name) }.map(\.name)
+            let one = needing.count == 1
+            return "Only \(RepoInfrastructure.and(needing)) \(one ? "uses" : "use") it, and \(one ? needing[0] : "they") \(one ? "is" : "are") off"
         }
         if webApps.count == 1 { return "The only web app" }
         return isOn(service) && servedWebApps.count == 1 ? "At least one web app" : nil

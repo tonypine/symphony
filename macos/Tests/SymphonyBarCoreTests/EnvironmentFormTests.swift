@@ -51,26 +51,36 @@ final class EnvironmentFormTests: XCTestCase {
         XCTAssertEqual(form.switchReason("site"), "At least one web app")
     }
 
-    /// Symphony counts a data service only while something that is on needs it, its migration does, or data is there.
-    func testADataServiceOnlyAnOffWebAppNeedsIsOff() throws {
+    /// Whether data runs is Symphony's word from its check of the draft; a limit picked for what is off is kept.
+    func testADataServiceOnlyAnOffWebAppNeedsIsOffAsSymphonyChecksIt() throws {
         var form = try form("data-of-one-web-app")
         let on = { (form: EnvironmentForm) in form.services.filter(form.isOn).map(\.name) }
         XCTAssertEqual(on(form), ["site", "admin", "api", "postgres", "redis"])
         XCTAssertEqual(form.switchReason("redis"), "admin depends on it")
+        form.choose(memoryMB: 1024, of: "redis")
+        form.choose(memoryMB: 512, of: "admin")
         form.toggle(webApp: "admin")
-        XCTAssertEqual(on(form), ["site", "api", "postgres"])
-        XCTAssertEqual(form.switchReason("redis"), "Used only by admin")
         let draft = try XCTUnwrap(form.draft)
-        XCTAssertEqual(Set(draft.memoryLimitsMB.keys), ["site", "api", "postgres"])
+        XCTAssertEqual(Set(draft.memoryLimitsMB.keys), ["site", "api", "postgres", "redis"], "Symphony reads only the limits of what runs")
         let answer = try check("data-of-one-web-app")
+        form.answered(answer, about: draft)
+        XCTAssertEqual(on(form), ["site", "api", "postgres"])
         XCTAssertEqual(answer.serviceCount, on(form).count)
+        XCTAssertEqual(form.switchReason("redis"), "Only admin uses it, and admin is off")
 
-        var setup = try XCTUnwrap(form.setup)
-        for index in setup.services.indices where setup.services[index].name == "redis" { setup.services[index].alwaysOn = true }
-        var kept = EnvironmentForm(repositoryID: "shop", setup: setup)
-        kept.toggle(webApp: "admin")
-        XCTAssertEqual(on(kept), ["site", "api", "postgres", "redis"], "the live version's data stays")
-        XCTAssertEqual(kept.switchReason("redis"), "Always deployed")
+        // Switched back on, admin and its data have the limits picked for them.
+        form.toggle(webApp: "admin")
+        XCTAssertEqual(form.draft?.memoryLimitsMB["admin"], 512)
+        XCTAssertEqual(form.draft?.memoryLimitsMB["redis"], 1024)
+    }
+
+    func testDataThatRunsThoughNoWebAppNeedsItIsAlwaysDeployed() throws {
+        var form = try form("data-of-one-web-app")
+        form.toggle(webApp: "admin")
+        var answer = try check("data-of-one-web-app")
+        answer.running?.insert("redis")
+        form.answered(answer, about: try XCTUnwrap(form.draft))
+        XCTAssertEqual(form.switchReason("redis"), "Always deployed")
     }
 
     func testAServicesKinAreWhatItNeedsAndWhatNeedsIt() throws {

@@ -5,6 +5,11 @@
       "site": null
     },
     "service_count": 3,
+    "running": [
+      "api",
+      "postgres",
+      "site"
+    ],
     "memory_mb": 2048,
     "hosts": [
       {

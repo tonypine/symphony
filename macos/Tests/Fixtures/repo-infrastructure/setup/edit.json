@@ -36,8 +36,7 @@
         ],
         "memory_mb": 512,
         "memory_fixed_reason": null,
-        "on": true,
-        "always_on": false
+        "on": true
       },
       {
         "name": "api",
@@ -52,8 +51,7 @@
         ],
         "memory_mb": 512,
         "memory_fixed_reason": null,
-        "on": true,
-        "always_on": false
+        "on": true
       },
       {
         "name": "worker",
@@ -67,8 +65,7 @@
         ],
         "memory_mb": 512,
         "memory_fixed_reason": null,
-        "on": true,
-        "always_on": false
+        "on": true
       },
       {
         "name": "postgres",
@@ -79,8 +76,7 @@
         "needs": [],
         "memory_mb": 1024,
         "memory_fixed_reason": "Put up by hand: it keeps the limit it has",
-        "on": true,
-        "always_on": true
+        "on": true
       },
       {
         "name": "redis",
@@ -91,8 +87,7 @@
         "needs": [],
         "memory_mb": 384,
         "memory_fixed_reason": null,
-        "on": true,
-        "always_on": true
+        "on": true
       }
     ],
     "addresses": {
