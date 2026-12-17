@@ -360,7 +360,7 @@ commit, as R19 and R19a watch a PR's checks:
   ticket: **Keep retrying** gives it two more reruns before asking again; **Wait** stops rerunning
   it, and the ticket waits until a person reruns it on GitHub or a newer build is published.
 - Failed for a real reason (a step failed, it ran out of time or failed to start, or it was cancelled
-  once a job had started): Symphony's pause gains an `environment` reason with the failure
+  once a job had started and no newer run exists): Symphony's pause gains an `environment` reason with the failure
   (`release_build:<repo key>:<sha>`) and a person is asked: **Rerun the build** reruns it once and
   asks again if it fails again; **Wait for a fix** clears the reason, and the ticket waits for a newer
   build. The reason also clears once no held ticket waits on the commit. It never stops dispatch.
@@ -378,10 +378,12 @@ ticket, "Rerun the build" or "Wait for a fix", which stops no dispatch. Picking 
 checks the build at once and reruns it; the question is withdrawn once the build starts again on
 GitHub, is published, or a newer merge is the one watched.
 
-A run cancelled before any job started while a newer `release` run on `main` exists was replaced, not
-starved: the workflow's concurrency group cancels an older pending run once a newer push queues behind
-a running release. Symphony never reruns it, never counts it toward the stop line and never asks about
-it; rerunning it would cancel the newer run in turn and could publish an older build after a newer one.
+A run cancelled while a newer `release` run on `main` exists was replaced, whether or not a job of it
+had started: a newer merge cancels the gate of an older run that has not passed it. Symphony never reruns it,
+never counts it toward the stop line, never asks about it and files no fix ticket for it, and the
+tickets held for it wait for the newer build. Rerunning it would cancel the newer run in turn and could
+publish an older build after a newer one. A run with a job that failed on its own before that is a
+failure like any other.
 
 ## What the watcher does
 

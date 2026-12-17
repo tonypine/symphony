@@ -25,10 +25,10 @@ defmodule SymphonyElixir.RepoManifest.SliceTest do
     assert for(connection <- slice.connections, do: connection.id) ==
              ["host-agent>infrastructure", "host-agent>runner", "runner>remote-runs", "runner>ui-adapters", "runner>model-apis"]
 
-    assert %{protocol: "file", scenarios: ["linux-host-e2e", "mac-host-e2e"]} = Enum.find(slice.connections, &(&1.id == "host-agent>runner"))
+    assert %{protocol: "file", scenarios: ["linux-host-e2e", "macos-e2e"]} = Enum.find(slice.connections, &(&1.id == "host-agent>runner"))
     # The model APIs are reached for real: no scenario covers the runner's calls to them.
     assert %{scenarios: []} = Enum.find(slice.connections, &(&1.id == "runner>model-apis"))
-    assert %{workflow: ".github/workflows/macos-host-e2e.yml", run: nil} = Enum.find(slice.scenarios, &(&1.id == "mac-host-e2e"))
+    assert %{workflow: ".github/workflows/macos-e2e.yml", run: nil} = Enum.find(slice.scenarios, &(&1.id == "macos-e2e"))
     refute Enum.any?(slice.scenarios, &(&1.id == "mac-home"))
 
     assert %{chain: ["runner", "server", "mac-app"], delivery: "release", only_after_delivery: after_release} = Enum.find(slice.delivery, &(&1.part == "runner"))

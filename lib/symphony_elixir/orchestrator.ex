@@ -95,6 +95,19 @@ defmodule SymphonyElixir.Orchestrator do
 
   @continuation_retry_delay_ms 1_000
   @failure_retry_base_ms 10_000
+  # The ends a run has for a reason Symphony knows and answers by itself: not failures (`failure?/1`).
+  @known_ends [
+    :stopped,
+    :host_held,
+    :usage_limited,
+    :model_api_unreachable,
+    :linear_unavailable,
+    :ci_pending,
+    :instructions_behind,
+    :budget_exhausted
+  ]
+  # The `exit` of a run that handed its work off.
+  @handoff_exit "handoff"
   # The control API authenticates one shared token, so a Pause or Resume is the Director's.
   @director_setter %{kind: :person, name: "Director"}
   # Symphony sets an update's pause itself once the moment it picks has come (`SymphonyElixir.UpdateWindow`).
@@ -1026,8 +1039,8 @@ defmodule SymphonyElixir.Orchestrator do
             :groom_again ->
               state |> release_unstarted_run(issue_id) |> request_cycle()
 
-            {:groom_wait, why} ->
-              wait_to_groom(state, issue_id, running_entry, why)
+            {:conductor_wait, why} ->
+              wait_for_conductor(state, issue_id, running_entry, why)
 
             {:host_held, hold} ->
               state
@@ -1183,9 +1196,9 @@ defmodule SymphonyElixir.Orchestrator do
   # at once (`handle_agent_down/4`).
   defp held_exit({:shutdown, :groom_again}, _running_entry), do: :groom_again
 
-  # A step of Grooming that could not run now (`SymphonyElixir.Conductor.run/3`): the run it came
-  # before never started, and nothing failed.
-  defp held_exit({:shutdown, {:groom_wait, _why} = wait}, _running_entry), do: wait
+  # A step of Grooming, or the turn after a failed run, that could not run now
+  # (`SymphonyElixir.Conductor.run/3`): the run it came before never started, and nothing failed.
+  defp held_exit({:shutdown, {:conductor_wait, _why} = wait}, _running_entry), do: wait
 
   # A run on a host held by its dispatch, or whose host refused its start for good
   # (`SymphonyElixir.RemoteRuns.HostRun`), did not fail: its ticket is held, not retried
@@ -1224,8 +1237,8 @@ defmodule SymphonyElixir.Orchestrator do
   # While the Conductor's own provider can take no turn, the dispatch gate holds the ticket and says
   # why (its usage limit, a model API it could not reach); any other wait (a record that can't be
   # read) is tried again as a failed run is, later each time.
-  defp wait_to_groom(%State{} = state, issue_id, %{issue: %Issue{} = issue} = running_entry, why) do
-    Logger.info("Grooming waits for issue_id=#{issue_id}: #{why}")
+  defp wait_for_conductor(%State{} = state, issue_id, %{issue: %Issue{} = issue} = running_entry, why) do
+    Logger.info("The Conductor's turn before the run waits for issue_id=#{issue_id}: #{why}")
 
     if groom_gate(issue, state),
       do: release_issue_claim(state, issue_id),
@@ -1234,7 +1247,7 @@ defmodule SymphonyElixir.Orchestrator do
           repo_key: running_entry_repo_key(running_entry),
           identifier: running_entry.identifier,
           title: running_entry_title(running_entry),
-          error: "Its plan waits: #{why}.",
+          error: "The Conductor's turn before the next run waits: #{why}.",
           worker_host: Map.get(running_entry, :worker_host)
         })
   end
@@ -1424,6 +1437,10 @@ defmodule SymphonyElixir.Orchestrator do
 
         emit_run_failed(running_entry, error, nil)
         state
+
+      Conductor.reads_failed_runs?(Config.conductor_settings()) ->
+        Logger.warning("Agent task exited for issue_id=#{issue_id} session_id=#{session_id} reason=#{inspect(reason)}; the Conductor reads it before the next run")
+        retry_failed_run(state, issue_id, running_entry, reason, error)
 
       terminal_tool_failure_circuit_breaker?(reason) ->
         Logger.error(
@@ -3168,6 +3185,8 @@ defmodule SymphonyElixir.Orchestrator do
     next_attempt = next_retry_attempt_from_running(running_entry)
     error = "The agent showed no activity for #{max(div(elapsed_ms, 60_000), 1)} minutes, so Symphony restarted it."
 
+    record_dispatch_outcome(running_entry, {:silent, error})
+
     state =
       terminate_running_issue(state, issue_id, status: "timeout", error: error)
 
@@ -3384,6 +3403,7 @@ defmodule SymphonyElixir.Orchestrator do
     )
 
     emit_run_stuck(running_entry, elapsed_ms, next_attempt)
+    record_dispatch_outcome(running_entry, {:silent, error})
 
     state =
       terminate_running_issue(state, issue_id,
@@ -6252,7 +6272,7 @@ defmodule SymphonyElixir.Orchestrator do
   # recorded once the turn is done, so the turn sits before the run on the timeline. A turn that asked
   # the person a question paused the ticket: the run ends here, before it starts, and the orchestrator
   # reads its normal end as held. A step of Grooming that cannot run now ends it too, to be dispatched
-  # later (`wait_to_groom/4`). A Grooming turn (`SymphonyElixir.Conductor.Grooming`) that left the
+  # later (`wait_for_conductor/4`). A Grooming turn (`SymphonyElixir.Conductor.Grooming`) that left the
   # ticket to its next dispatch, or a turn that moved the ticket to another stage itself, ends the
   # run here too, with an end of its own (`held_exit/2`): no
   # continuation follows it, and a cycle dispatches the ticket again at once, as a first run.
@@ -6263,7 +6283,7 @@ defmodule SymphonyElixir.Orchestrator do
     case Conductor.run(plan, issue, opts) do
       :held -> exit(:normal)
       :again -> exit({:shutdown, :groom_again})
-      {:wait, why} -> exit({:shutdown, {:groom_wait, why}})
+      {:wait, why} -> exit({:shutdown, {:conductor_wait, why}})
       :ok -> record_started.()
     end
 
@@ -6373,6 +6393,9 @@ defmodule SymphonyElixir.Orchestrator do
       tokens: Map.get(running_entry, :total_tokens),
       counted: not uncounted_exit?(reason)
     }
+
+    # A failed run says so: the Conductor reads it before the next one starts (`after_run_failed`).
+    payload = if payload.exit != @handoff_exit and failure?(reason), do: Map.put(payload, :failed, true), else: payload
 
     # A run that spent its budget says so, with the limit and the run's totals.
     payload =
@@ -6494,13 +6517,38 @@ defmodule SymphonyElixir.Orchestrator do
   defp run_exit({:ci_pending, _info}, _repo_key, _issue_id, _head, _running_entry), do: "waiting for CI"
   defp run_exit({:budget_exhausted, %{limit: limit, tokens: tokens}}, _repo_key, _issue_id, _head, _running_entry), do: TokenBudget.exit_text(tokens.total_tokens, limit)
 
+  defp run_exit({:silent, error}, _repo_key, _issue_id, _head, _running_entry), do: "failed (#{error})"
+
   defp run_exit(reason, repo_key, issue_id, head, running_entry) do
     cond do
-      is_binary(head) and Handoff.emitted?(repo_key, issue_id, head) -> "handoff"
+      handed_off?(reason, repo_key, issue_id, head, running_entry) -> @handoff_exit
       reason == :normal -> "ended normally"
       true -> "failed (#{run_end_sentence(running_entry, reason)})"
     end
   end
+
+  # Whether the run ends as a handoff. One that failed does only when it handed the head off itself:
+  # a QA pass, a review or a rework that fails before its push runs on a head an earlier run handed off.
+  defp handed_off?(_reason, _repo_key, _issue_id, head, _running_entry) when not is_binary(head), do: false
+
+  defp handed_off?(reason, repo_key, issue_id, head, running_entry) do
+    case {failure?(reason), Map.get(running_entry, :started_at)} do
+      {false, _started_at} -> Handoff.emitted?(repo_key, issue_id, head)
+      {true, %DateTime{} = started_at} -> Handoff.emitted_since?(repo_key, issue_id, head, started_at)
+      {true, _unknown} -> false
+    end
+  end
+
+  # Whether a run's end is a failure: not an end it was meant to have, a person's or Symphony's stop,
+  # a hold, or a wait Symphony knows the end of (a usage limit, a model API or Linear out of reach,
+  # CI still running, a build to come).
+  defp failure?(reason) when reason in [:normal, :held], do: false
+
+  defp failure?({known, _details})
+       when known in @known_ends,
+       do: false
+
+  defp failure?(_reason), do: true
 
   defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending], do: true
   defp uncounted_exit?({:host_held, {:start_refused, _host, _why}}), do: true
@@ -6656,9 +6704,12 @@ defmodule SymphonyElixir.Orchestrator do
 
     Logger.warning("Retrying issue_id=#{issue_id} issue_identifier=#{identifier} in #{delay_ms}ms (attempt #{next_attempt})#{error_suffix}")
 
+    # A ticket with a retry ahead stays claimed, also one whose run was just stopped, so no poll
+    # starts it before the retry is due.
     %{
       state
-      | retry_attempts:
+      | claimed: MapSet.put(state.claimed, issue_id),
+        retry_attempts:
           Map.put(state.retry_attempts, issue_id, %{
             attempt: next_attempt,
             timer_ref: timer_ref,

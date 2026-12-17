@@ -69,7 +69,7 @@ defmodule SymphonyElixir.MainWorkflows do
   For the `release` workflow, a pass is also read from the builds `SymphonyElixir.ReleaseBuild`
   keeps (the failed commit's and the newest merge's) by `reconcile/3`, in case the delivery was
   missed. A pull request cannot prove a fix for a check its own workflow skips, so while the
-  release gate's last run on `main` failed, the `macos-ci` check runs the whole gate on every pull
+  release gate's last run on `main` failed, the `macos-ci` check runs the gate's Mac checks on every pull
   request (`.github/workflows/macos-ci.yml`, the `changes` job).
 
   Every effect is injectable: `opts[:fixer]`, `opts[:move]`
@@ -818,14 +818,28 @@ defmodule SymphonyElixir.MainWorkflows do
   # Symphony's to watch, and a ticket that asked for it would plan for what no run of it can prove.
   defp acceptance(run), do: "* What made #{run |> step_words() |> String.replace_prefix("The ", "the ")} fail is fixed at its cause.\n" <> @never_loosened
 
+  # The macOS end-to-end test failed, in a release or run by hand.
+  defp macos_e2e?(run), do: ReleaseBuild.macos_e2e_failure?(run) or run.workflow == "macos-e2e"
+
   defp where_to_look(run) do
-    if release?(run) do
-      "* The gate's steps are the job `#{ReleaseBuild.gate_job()}` in `.github/workflows/release.yml`. The failed step's `run:` line is the command that reproduces it.\n" <>
-        "* A step that drives the app's window cannot run inside an agent's sandbox. Run everything else before pushing. While the gate is red on `main`, every pull request's `macos-ci` check runs the whole gate.\n" <>
-        not_this_commit()
-    else
-      "* The workflow is #{workflow_file(run)}. The failed step's `run:` line is the command that reproduces it.\n" <> not_this_commit()
+    cond do
+      macos_e2e?(run) -> macos_e2e_to_look_at()
+      release?(run) -> gate_to_look_at()
+      true -> "* The workflow is #{workflow_file(run)}. The failed step's `run:` line is the command that reproduces it.\n" <> not_this_commit()
     end
+  end
+
+  defp macos_e2e_to_look_at do
+    "* The test is `.github/workflows/macos-e2e.yml` and `scripts/ci/macos-e2e.sh`. Its run keeps the logs of Symphony, the host agent and " <>
+      "the run in the artifact `macos-e2e-logs`.\n" <>
+      "* It installs a host agent as root on a Mac, so it cannot run inside an agent's sandbox, and it runs only in a release and by hand: no pull request shows it.\n" <>
+      not_this_commit()
+  end
+
+  defp gate_to_look_at do
+    "* The gate's steps are the job `#{ReleaseBuild.gate_job()}` in `.github/workflows/release-checks.yml`. The failed step's `run:` line is the command that reproduces it.\n" <>
+      "* A step that drives the app's window cannot run inside an agent's sandbox. Run everything else before pushing. While the gate is red on `main`, every pull request's `macos-ci` check runs the whole gate.\n" <>
+      not_this_commit()
   end
 
   defp workflow_file(%{path: path}) when is_binary(path), do: "`#{path}`"

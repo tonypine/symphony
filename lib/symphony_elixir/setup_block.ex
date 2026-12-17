@@ -7,7 +7,8 @@ defmodule SymphonyElixir.SetupBlock do
   the orchestrator does not retry it as a crash. `SymphonyElixir.AgentRunner` exits with
   `{:setup_block, cause}`, and the orchestrator sends the block to the self-heal lane
   (`SymphonyElixir.SelfHeal`), which files or reuses the fix ticket for the broken component and
-  holds the ticket on it.
+  holds the ticket on it. With the Conductor's `after_run_failed` junction on, the Conductor reads
+  the block before the next run instead, as every failed run, and decides what happens to it.
 
   A failure a retry can change stays on the crash retry path: a worker host that could not be
   reached (the retry may pick another host), a workspace hook that failed, the verification port

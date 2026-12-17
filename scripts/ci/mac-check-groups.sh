@@ -44,7 +44,7 @@ while IFS= read -r path; do
   case "$path" in
     rel/* | mix.exs | mix.lock | mise.toml | Makefile | config/config.exs | config/runtime.exs | lib/symphony_elixir/cli.ex | lib/symphony_elixir/paths.ex | \
       lib/symphony_elixir/release_node.ex | lib/symphony_elixir/release_cookie.ex | scripts/release/* | .xcode-version | macos/Package.swift | \
-      macos/Info.plist | macos/Makefile | symphony.yml | .github/workflows/release.yml) smoke=true ;;
+      macos/Info.plist | macos/Makefile | symphony.yml | .github/workflows/release.yml | .github/workflows/release-checks.yml | .github/workflows/release-publish.yml) smoke=true ;;
   esac
   case "$path" in
     scripts/install-macos.sh) installer=true ;;

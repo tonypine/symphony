@@ -17,7 +17,7 @@ defmodule SymphonyElixir.ReviewAgent.MapSliceTest do
     section = MapSlice.prompt_section(source(File.read!(".symphony/manifest.yml"), ["lib/symphony_elixir/runner/qa_steps.ex"]))
 
     assert section =~ "Confirm that the trace checked every connection in it on both sides"
-    for id <- ~w(host-agent>runner runner>remote-runs runner>ui-adapters runner>model-apis mac-host-e2e), do: assert(section =~ ~s("#{id}"))
+    for id <- ~w(host-agent>runner runner>remote-runs runner>ui-adapters runner>model-apis macos-e2e), do: assert(section =~ ~s("#{id}"))
     assert section =~ ~s("delivery": "release")
     refute section =~ ~s("unknown")
   end

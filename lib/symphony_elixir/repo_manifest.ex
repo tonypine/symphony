@@ -24,7 +24,9 @@ defmodule SymphonyElixir.RepoManifest do
 
   The schema holds one `toolchain` object per repository; `toolchains` is a list so
   callers need not change when a repository gains more than one. A toolchain's `host`
-  is its default host class; a single check can narrow it with `hosts`.
+  is its default host class; a single check can narrow it with `hosts`. A runtime, or an `install` or
+  `prepare` command, that exists only on some platforms names them in `platforms`; a run is given
+  the manifest without those of the other platforms (`for_platform/2`).
   """
 
   alias SymphonyElixir.{Config, GitConfigCommands, RunKind}
@@ -486,6 +488,40 @@ defmodule SymphonyElixir.RepoManifest do
     if Enum.any?(toolchains, &macos?/1), do: :macos, else: :linux
   end
 
+  @doc """
+  The manifest as a run on `platform` reads it: without the runtimes and the `install` and `prepare`
+  commands whose `platforms` leave it out, the rest as plain ones (a version, a command with no
+  `platforms`), so nothing on the host or in the sandbox meets a tool of another platform.
+  """
+  @spec for_platform(t, :linux | :macos) :: t
+  def for_platform(%__MODULE__{raw: %{"toolchain" => %{} = toolchain} = document} = manifest, platform) when platform in [:linux, :macos] do
+    toolchain = toolchain_for_platform(toolchain, Atom.to_string(platform))
+    %{manifest | toolchains: [build_toolchain(toolchain)], raw: %{document | "toolchain" => toolchain}}
+  end
+
+  def for_platform(%__MODULE__{} = manifest, platform) when platform in [:linux, :macos], do: manifest
+
+  defp toolchain_for_platform(toolchain, platform) do
+    Map.new(toolchain, fn
+      {"runtimes", runtimes} -> {"runtimes", runtimes_on(runtimes, platform)}
+      {box, commands} when box in ["install", "prepare"] -> {box, commands_on(commands, platform)}
+      other -> other
+    end)
+  end
+
+  defp runtimes_on(runtimes, platform) do
+    for {name, runtime} <- runtimes, on_platform?(runtime, platform), into: %{}, do: {name, runtime_version(runtime)}
+  end
+
+  defp commands_on(commands, platform),
+    do: for(command <- commands, on_platform?(command, platform), do: Map.delete(command, "platforms"))
+
+  defp on_platform?(%{"platforms" => platforms}, platform), do: platform in platforms
+  defp on_platform?(_on_every_platform, _platform), do: true
+
+  defp runtime_version(%{"version" => version}), do: version
+  defp runtime_version(version), do: version
+
   @typedoc "One place a run may go: a host kind and the host capabilities it needs there."
   @type placement_entry :: {:linux | :macos, %{String.t() => String.t() | true}}
 
@@ -710,7 +746,8 @@ defmodule SymphonyElixir.RepoManifest do
 
   defp build_toolchain(raw) do
     fields = for {key, field} <- @toolchain_fields, Map.has_key?(raw, key), do: {field, raw[key]}
-    struct!(Toolchain, [host: host(raw["host"]), raw: raw] ++ fields)
+    toolchain = struct!(Toolchain, [host: host(raw["host"]), raw: raw] ++ fields)
+    %{toolchain | runtimes: Map.new(toolchain.runtimes, fn {name, runtime} -> {name, runtime_version(runtime)} end)}
   end
 
   defp host("macos"), do: :macos

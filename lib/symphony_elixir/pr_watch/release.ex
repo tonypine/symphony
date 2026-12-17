@@ -49,7 +49,7 @@ defmodule SymphonyElixir.PrWatch.Release do
     known = latest(opts)
 
     if app_repo?(repo) and newer?(tag, published_at, known) do
-      put(%{tag: tag, published_at: published_at, etag: known && known.etag, source: :webhook}, opts)
+      put(%{tag: tag, published_at: published_at, etag: nil, source: :webhook}, opts)
     else
       :ignored
     end
@@ -58,8 +58,26 @@ defmodule SymphonyElixir.PrWatch.Release do
   def record_published(_release, _opts), do: :ignored
 
   defp newer?(_tag, _published_at, nil), do: true
-  defp newer?(tag, %DateTime{} = at, %{published_at: %DateTime{} = known_at, tag: known}), do: tag != known and DateTime.after?(at, known_at)
-  defp newer?(tag, _published_at, %{tag: known}), do: tag != known
+
+  # A tag that names its build is as new as its build: an older build may be published after a newer one
+  # (a release run again), and GitHub's latest stays the newer.
+  defp newer?(tag, published_at, %{tag: known_tag} = known) do
+    case {build_number(tag), build_number(known_tag)} do
+      {build, known_build} when is_integer(build) and is_integer(known_build) -> build > known_build
+      _a_tag_of_its_own_name -> published_later?(tag, published_at, known)
+    end
+  end
+
+  # The build number in the tag of a merge's release: 1302 in v0.0.1.1302.
+  defp build_number(tag) do
+    case Regex.run(~r/\Av\d+\.\d+\.\d+\.(\d+)\z/, tag) do
+      [_tag, build] -> String.to_integer(build)
+      nil -> nil
+    end
+  end
+
+  defp published_later?(tag, %DateTime{} = at, %{published_at: %DateTime{} = known_at, tag: known}), do: tag != known and DateTime.after?(at, known_at)
+  defp published_later?(tag, _published_at, %{tag: known}), do: tag != known
 
   @doc """
   Reads the app repository's newest release, conditionally on the last answer's ETag, and records

@@ -147,6 +147,15 @@ defmodule SymphonyElixir.AgentTools.ManifestCheckTest do
     assert Enum.all?(steps, &is_binary(&1["empty"]))
   end
 
+  test "a tool that exists only on some platforms says so", ctx do
+    path = Path.join(ctx.workspace, ".symphony/manifest.yml")
+    File.mkdir_p!(Path.dirname(path))
+    File.write!(path, "version: 7\nstatus: empty\ntoolchain:\n  runtimes: {go: \"1.26\", xcodegen: {version: \"2.49.0\", platforms: [macos]}}\n")
+
+    assert {true, %{"accepted" => true, "derived" => derived}} = call(%{}, workspace: ctx.workspace)
+    assert derived["toolchain"]["runtimes"] == %{"go" => "1.26", "xcodegen" => %{"version" => "2.49.0", "platforms" => ["macos"]}}
+  end
+
   test "a manifest Symphony refuses answers each error with its place", ctx do
     write!(ctx, String.replace(@manifest, "      test_files: [\"**/*.test.ts\"]\n", "") |> String.replace("host: linux", "host: windows"))
 
