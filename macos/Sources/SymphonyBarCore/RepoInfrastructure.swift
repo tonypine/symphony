@@ -132,9 +132,9 @@ public struct RepoInfrastructure: Equatable {
         return attention
     }
 
-    /// "apps has not answered since 14:02".
+    /// "apps has not answered since 14:02 UTC": Symphony's words, which it refuses a deploy there with.
     private func silence(_ environment: InfrastructureEnvironment) -> String {
-        "\(hostName(environment) ?? "Its host") has not answered" + (lastReport(environment).map { " since \(moment($0))" } ?? "")
+        environment.hostSilence ?? "\(hostName(environment) ?? "Its host") has not answered"
     }
 
     private func lastReport(_ environment: InfrastructureEnvironment) -> Date? { hosts.hosts.first { $0.id == environment.hostID }?.lastReportedAt }

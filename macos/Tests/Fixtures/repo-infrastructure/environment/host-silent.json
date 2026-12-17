@@ -185,6 +185,7 @@
     },
     "adoption": null,
     "host_silent": true,
+    "host_silence": "apps has not answered since 14:02 UTC",
     "address_unanswered": false,
     "undo_late": false,
     "behind": 3,

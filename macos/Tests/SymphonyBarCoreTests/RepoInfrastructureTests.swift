@@ -151,7 +151,7 @@ final class RepoInfrastructureTests: XCTestCase {
 
     func testWhatIsNotRightOnALiveEnvironmentIsSaidWhole() throws {
         let said: [(String, String, DesignTokens.Status, DesignTokens.Status)] = [
-            ("host-silent", "apps has not answered since 14:02", .you, .you),
+            ("host-silent", "apps has not answered since 14:02 UTC", .you, .you),
             ("unanswered", "shop.example.com does not answer from outside: HTTP 502.", .problem, .problem),
             ("unhealthy", "api is unhealthy", .problem, .problem),
             ("undo-failed", "0004_reviews.sql was not undone: its script ended with status 1.", .problem, .done),
@@ -173,7 +173,7 @@ final class RepoInfrastructureTests: XCTestCase {
 
     func testNothingIsDeployedOnOrRemovedFromAHostThatDoesNotAnswer() throws {
         let (section, production) = try environment("host-silent", "production")
-        let reason = "apps has not answered since 14:02"
+        let reason = "apps has not answered since 14:02 UTC"
         XCTAssertEqual(section.deployOffReason(production), reason)
         let row = try XCTUnwrap(section.rows("shop").first)
         XCTAssertEqual([row.editReason, row.removeReason], [nil, reason])

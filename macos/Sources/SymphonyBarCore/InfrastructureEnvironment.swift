@@ -78,6 +78,8 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
     public var adoption: Adoption?
     /// Its host has not been heard: what it last said of the services is old.
     public var hostSilent: Bool
+    /// Symphony's own words for it, which it refuses a deploy there with: "apps has not answered since 14:02 UTC".
+    public var hostSilence: String?
     /// What serves does not answer at its address, asked from outside.
     public var addressUnanswered: Bool
     /// Its host is late with an undo of migrations, which a person may end as not undone.
@@ -121,7 +123,7 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
         id: String, repositoryID: String, name: String, hostID: String?, currentRevisionID: String?, appliedRevisionID: String?,
         status: String, steps: [Step] = [], cause: String? = nil, updatedAt: Date? = nil, revision: InfrastructureRevision? = nil,
         health: [String: String] = [:], live: InfrastructureDeploy? = nil, deploy: InfrastructureDeploy? = nil,
-        adoption: Adoption? = nil, hostSilent: Bool = false, addressUnanswered: Bool = false, undoLate: Bool = false, versionsBehind: Int? = nil,
+        adoption: Adoption? = nil, hostSilent: Bool = false, hostSilence: String? = nil, addressUnanswered: Bool = false, undoLate: Bool = false, versionsBehind: Int? = nil,
         latestCommit: String? = nil, changesWaiting: Bool = false, removal: Removal? = nil, addresses: [String] = [], memoryMB: Int? = nil
     ) {
         self.id = id
@@ -140,6 +142,7 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
         self.deploy = deploy
         self.adoption = adoption
         self.hostSilent = hostSilent
+        self.hostSilence = hostSilence
         self.addressUnanswered = addressUnanswered
         self.undoLate = undoLate
         self.versionsBehind = versionsBehind
@@ -246,6 +249,7 @@ public struct InfrastructureEnvironments: Equatable {
             let deploy: InfrastructureDeploy.Payload?
             let adoption: String?
             let hostSilent: Bool?
+            let hostSilence: String?
             let addressUnanswered: Bool?
             let undoLate: Bool?
             let behind: Int?
@@ -262,7 +266,7 @@ public struct InfrastructureEnvironments: Equatable {
                     steps: (steps ?? []).map(\.step),
                     cause: cause, updatedAt: updatedAt.flatMap(SymphonyState.parseDate), revision: currentRevision?.revision,
                     health: health ?? [:], live: live?.deploy, deploy: deploy?.deploy,
-                    adoption: adoption.flatMap(InfrastructureEnvironment.Adoption.init), hostSilent: hostSilent ?? false,
+                    adoption: adoption.flatMap(InfrastructureEnvironment.Adoption.init), hostSilent: hostSilent ?? false, hostSilence: hostSilence,
                     addressUnanswered: addressUnanswered ?? false, undoLate: undoLate ?? false, versionsBehind: behind, latestCommit: latestCommit,
                     changesWaiting: changesWaiting ?? false,
                     removal: removal.map {

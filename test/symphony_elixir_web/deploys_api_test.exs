@@ -147,7 +147,11 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     DeployWorld.finish!(world, DeployWorld.start!(world))
     assert %{"host_silent" => false} = environment!()
     heard.(long_ago)
-    assert %{"host_silent" => true, "live" => %{"state" => "live"}} = environment!()
+    assert %{"host_silent" => true, "host_silence" => silence, "live" => %{"state" => "live"}} = environment!()
+    # The page says it in the words a deploy there is refused with.
+    assert {:error, {:cannot_deploy, [%{message: ^silence}]}} = Infrastructure.plan_deploy(world.environment_id, nil, false)
+    heard.(DateTime.to_iso8601(DateTime.utc_now()))
+    assert %{"host_silence" => nil} = environment!()
   end
 
   test "the agent is given the deploy in the contract's shape, pulls with its credential and is refused another's", world do

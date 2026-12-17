@@ -49,6 +49,7 @@
     "deploy": null,
     "adoption": "running",
     "host_silent": false,
+    "host_silence": null,
     "address_unanswered": false,
     "undo_late": false,
     "behind": null,
