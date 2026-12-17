@@ -84,7 +84,13 @@ func TestAProjectIsWrittenWithItsSecretsAndBroughtUp(t *testing.T) {
 			t.Errorf("%s mode = %o, want %o", path, info.Mode().Perm(), mode)
 		}
 	}
-	if want := []string{"storefront-staging: compose -p storefront-staging up -d --remove-orphans"}; !reflect.DeepEqual(f.calls, want) {
+	// The first time it reads whether a person has things of that name: none here.
+	want := []string{
+		`.: network ls --no-trunc --format {{.ID}}|{{.Label "com.docker.compose.project"}} --filter label=com.docker.compose.project=storefront-staging`,
+		`.: volume ls --format {{.Name}}|{{.Label "com.docker.compose.project"}} --filter label=com.docker.compose.project=storefront-staging`,
+		"storefront-staging: compose -p storefront-staging up -d --remove-orphans",
+	}
+	if !reflect.DeepEqual(f.calls, want) {
 		t.Fatalf("calls = %v", f.calls)
 	}
 

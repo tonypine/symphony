@@ -231,6 +231,12 @@ func (a Applier) Projects() ([]string, error) {
 // bind-mounts it as it is, and a service that reads it after dropping root (postgres) must open it.
 func (a Applier) write(ctx context.Context, project manifest.Project, fetchSecrets bool) error {
 	dir := filepath.Join(a.Root, project.Name)
+	// The first time: a person's project of the same name is never recorded as the agent's.
+	if _, err := os.Stat(a.startedRecord(project.Name)); os.IsNotExist(err) {
+		if err := a.startedHere(ctx, project.Name, false); err != nil {
+			return err
+		}
+	}
 	if err := a.recordStarted(project.Name); err != nil {
 		return err
 	}

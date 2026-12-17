@@ -129,6 +129,30 @@ func TestSymphonysOwnLeftoverVolumesAreRemoved(t *testing.T) {
 	}
 }
 
+// A person's project that has the name of one the manifest gives is not started, and gets no record: its volumes stay
+// a person's.
+func TestAPersonsProjectOfTheSameNameIsNotRecordedAsTheAgents(t *testing.T) {
+	docker := &dockerDouble{fails: map[string]string{}, held: map[string]string{}}
+	a := docker.applier(filepath.Join(t.TempDir(), "projects"))
+	docker.containers = append(docker.containers, thing{id: "shop-staging-db-1", project: "shop-staging", folder: t.TempDir(), state: "running"})
+	docker.volumes = append(docker.volumes, thing{id: "shop-staging_data", project: "shop-staging"})
+	m := manifest.Manifest{Projects: []manifest.Project{{Name: "shop-staging", Files: map[string]string{"compose.yml": "{}"}}}}
+	if err := a.Apply(context.Background(), m, false); err == nil || !strings.Contains(err.Error(), notStartedHere) {
+		t.Fatalf("applied: %v", err)
+	}
+	if _, err := os.Stat(a.startedRecord("shop-staging")); !os.IsNotExist(err) {
+		t.Fatalf("recorded: %v", err)
+	}
+	// Their containers gone, their volumes are still theirs.
+	docker.containers = nil
+	if report := a.Remove(context.Background(), removalOf("shop-staging"))[0]; report.State != manifest.RemovalFailed {
+		t.Fatalf("report %+v", report)
+	}
+	if !slices.Contains(ids(docker.volumes), "shop-staging_data") {
+		t.Fatal("their volume went")
+	}
+}
+
 // A person's project that has the name of one Symphony would have started is said, and nothing of it goes: not its
 // containers, not its volumes.
 func TestAPersonsProjectOfTheSameNameIsNeverRemoved(t *testing.T) {
