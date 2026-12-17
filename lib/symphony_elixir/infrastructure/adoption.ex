@@ -382,7 +382,7 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
   It waits (`:wait`) for a host that is away, as after Symphony's own restart, and for an answer of Cloudflare's,
   for #{div(@away_seconds, 60)} minutes.
   """
-  @spec carry_out(%{deploy: Deploys.deploy(), environment: map(), host: map(), now: DateTime.t()}) :: :ended | :wait
+  @spec carry_out(%{deploy: Deploys.deploy(), environment: map(), host: map(), now: DateTime.t(), began: integer()}) :: :ended | :wait
   def carry_out(%{deploy: %{plan: %{"adopts" => adopts, "address" => address}}, environment: environment, host: host} = at) do
     with {:ok, passwords} <- passwords(host, adopts["data"]["project"], adopts["data"]["services"]),
          {:ok, input} <- Infrastructure.domain_account_access(address["domain_provider_account_id"]),
