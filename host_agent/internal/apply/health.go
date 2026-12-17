@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 )
 
@@ -25,7 +24,8 @@ const (
 func (a Applier) Health(ctx context.Context, projects map[string][]string) (map[string]string, error) {
 	states := map[string]string{}
 	for project, services := range projects {
-		output, err := a.Run(ctx, filepath.Join(a.Root, project), "compose", "-p", project, "ps", "--all", "--format", "json")
+		// From no folder: a project taken over has none of the agent's, and Compose finds it by its name.
+		output, err := a.Run(ctx, "", "compose", "-p", project, "ps", "--all", "--format", "json")
 		if err != nil {
 			return nil, fmt.Errorf("%s: docker compose ps: %w: %s", project, err, strings.TrimSpace(string(output)))
 		}

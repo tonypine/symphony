@@ -334,6 +334,9 @@ func TestAProjectStartedByHandIsReadKeptJoinedAndRemovedWithoutMakingItAnew(t *t
 			t.Fatalf("reports %v", reports)
 		}
 	}
+	if health, err := h.Applier.Health(ctx, map[string][]string{name: {"postgres"}}); err != nil || health[name+"/postgres"] != Running {
+		t.Fatalf("health %v, %v", health, err)
+	}
 	after, _ := h.Applier.ReadProjects(ctx, []string{name})
 	if now := after[0].Containers[0]; now.ID != container.ID || now.StartedAt != container.StartedAt || !reflect.DeepEqual(now.Networks, []string{network, name + "_default"}) {
 		t.Fatalf("joined %+v", now)
