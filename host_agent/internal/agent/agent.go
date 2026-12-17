@@ -46,8 +46,9 @@ type Agent struct {
 	Hostname func() (string, error)
 	Docker   apply.Runner
 	// FindDocker is the path of the host's docker CLI, empty when it has none and so no container and no
-	// volume; nil on a host that has one for its sandboxes (Docker).
-	FindDocker func() string
+	// volume, and an error when it has one the agent may not run; nil on a host that has one for its
+	// sandboxes (Docker).
+	FindDocker func() (string, error)
 	Machine    interface{ Read() machine.Figures }
 	// Sandboxes is the sandbox driver of the host's kind; nil refuses every command of the
 	// stream (Symphony keeps what is refused, and sends it again at the agent's next start).

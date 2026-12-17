@@ -33,29 +33,6 @@ func DockerAt(path string) Runner {
 	}
 }
 
-// macDockers are where a Mac's docker CLI is when it is installed, whoever's: the agent is a daemon, whose PATH
-// has none of them.
-var macDockers = []string{
-	"/opt/homebrew/bin/docker", "/usr/local/bin/docker", "/usr/bin/docker",
-	"/Users/*/.orbstack/bin/docker", "/var/root/.orbstack/bin/docker", "/Applications/OrbStack.app/Contents/MacOS/xbin/docker",
-	"/Applications/Docker.app/Contents/Resources/bin/docker", "/Users/*/Applications/Docker.app/Contents/Resources/bin/docker",
-}
-
-// FindMacDocker is the path of a Mac's docker CLI, on PATH or in the usual places; empty when it has none.
-func FindMacDocker() string { return findDocker(macDockers) }
-
-func findDocker(places []string) string {
-	if path, err := exec.LookPath("docker"); err == nil {
-		return path
-	}
-	for _, place := range places {
-		if found, _ := filepath.Glob(place); len(found) > 0 {
-			return found[0]
-		}
-	}
-	return ""
-}
-
 // dockerCommand is the docker CLI program with args in dir, with no window.
 func dockerCommand(ctx context.Context, program, dir string, args ...string) *exec.Cmd {
 	command := exec.CommandContext(ctx, program, args...)

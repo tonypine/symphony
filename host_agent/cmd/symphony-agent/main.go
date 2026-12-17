@@ -167,7 +167,7 @@ func main() {
 			Trust:           symphonyTrust,
 		}
 		if runtime.GOOS == "darwin" {
-			a.FindDocker = apply.FindMacDocker
+			a.FindDocker = func() (string, error) { return apply.FindMacDocker(desktopUserOption(*desktopUser, *configDir)) }
 		}
 		return a.Run(ctx)
 	})

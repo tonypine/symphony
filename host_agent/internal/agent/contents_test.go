@@ -72,8 +72,8 @@ func TestEveryReportSaysWhatTheHostHolds(t *testing.T) {
 
 // A Mac with no docker anywhere says so; one whose docker does not answer does not know what it holds.
 func TestAMacWithNoDockerSaysSo(t *testing.T) {
-	found := ""
-	a := &Agent{FindDocker: func() string { return found }}
+	found, refused := "", error(nil)
+	a := &Agent{FindDocker: func() (string, error) { return found, refused }}
 	if got := a.contents(context.Background()); !got.NoDocker || got.Error != "" || got.Projects == nil {
 		t.Fatalf("contents = %+v", got)
 	}
@@ -82,6 +82,11 @@ func TestAMacWithNoDockerSaysSo(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got := a.contents(context.Background()); got.NoDocker || !strings.Contains(got.Error, "Cannot connect") {
+		t.Fatalf("contents = %+v", got)
+	}
+	// One the agent may not run is there: what it holds is not known.
+	found, refused = "", errors.New("docker is at /Users/x/docker")
+	if got := a.contents(context.Background()); got.NoDocker || got.Error != refused.Error() {
 		t.Fatalf("contents = %+v", got)
 	}
 }

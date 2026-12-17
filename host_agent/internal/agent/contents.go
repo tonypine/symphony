@@ -23,7 +23,10 @@ func (a *Agent) contents(ctx context.Context) *manifest.HostContents {
 	if a.FindDocker == nil {
 		return hostContents(ctx, a.Docker)
 	}
-	path := a.FindDocker()
+	path, err := a.FindDocker()
+	if err != nil {
+		return &manifest.HostContents{Error: err.Error()}
+	}
 	if path == "" {
 		return &manifest.HostContents{Projects: []manifest.ProjectContents{}, NoDocker: true}
 	}

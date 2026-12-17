@@ -325,8 +325,8 @@ the step's event), never the agent:
   a VM that never reported, its first boot) → `vm.restart` on the machine's command stream. Silence counts from when the
   machine's reports came without a gap of 90 s (`heard_since`): back from an update, or from its Mac's sleep, Symphony
   waits a whole window before it decides. The machine has a guest that still answers shut down by itself, and turns it
-  off only when it doesn't within 90 s;
-- still silent 300 s after the restart → `vm.recreate` once, only when nothing but runs lives on it;
+  off only when it doesn't within 180 s (a Mac's guest within a minute, and 10 s for each thing it is asked);
+- still silent 480 s after the restart → `vm.recreate` once, only when nothing but runs lives on it;
 - something else lives on it, or Symphony can't tell → the VM is kept
   (`infrastructure.host_vm_kept`, once, with what it holds) and reads `Silent after restart`;
 - then nothing more until the host reports from an agent started after the step (`agent_started_at`), which
@@ -348,7 +348,9 @@ host, and every container and volume its agent reports (`contents`), whoever sta
 counted with the container that has it; a ticket's sandbox is named apart. It holds `nothing`, `something` or
 `unknown`. Nothing is said, never assumed: by the agent within the last 15 minutes, or because no agent ever ran on
 the VM as it is now; any report since it was made ends that. A Mac's VM with no docker, on PATH or in the usual places,
-holds nothing as long as it never reported a container or a volume; docker that doesn't answer leaves it `unknown`. What was
+holds nothing as long as it never reported a container or a volume; docker that doesn't answer leaves it `unknown`,
+and so does one the agent won't run: as root it runs only a docker that root alone can write, or an administrator in
+Homebrew's folder, never one in a user's home, where a ticket's run could have put it. What was
 last known of an unknown one is listed, with its time. The hosts read gives it
 as `recreate` (`holds`, `title`, `message`, `digest`), on the machine's row too when it holds another pairing's VM, as
 does a machine's report answer. The Mac app's dialog and the uninstaller show its words, and the API's refusal says
