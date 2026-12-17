@@ -13,7 +13,9 @@ defmodule SymphonyElixir.Infrastructure.AddressRandomOrderTest do
   # How long a write without an answer may still be done: two minutes, less the moves between two looks at it.
   @late_seconds 100
 
-  @seeds (case String.split(System.get_env("SYMPHONY_RANDOM_ORDERS", "6"), "..") do
+  # 2 and 11 fail when a version is taken down without waiting for a late write.
+  @seeds (case String.split(System.get_env("SYMPHONY_RANDOM_ORDERS", ""), "..") do
+            [""] -> [1, 2, 3, 4, 5, 6, 11]
             [count] -> 1..String.to_integer(count)
             [first, last] -> String.to_integer(first)..String.to_integer(last)
           end)
