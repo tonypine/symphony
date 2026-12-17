@@ -101,6 +101,10 @@ if config_env() == :test do
     # No test watches the network of the machine it runs on (`SymphonyElixir.Infrastructure.NetworkWatch`).
     network_watch: false,
     this_mac: false,
+    # The GitHub jobs' runners (`SymphonyElixir.GitHubRunners`) would ask the machine's own `gh` about a test's
+    # repositories, and also after a test restarts the application; off here. Its tests start their own, with a stand-in
+    # for GitHub.
+    github_runners: false,
     # The orchestrator's check of CI on an epic's base branch before dispatch
     # (`SymphonyElixir.EpicReview.MainCi`) would read the checkout's GitHub repository with `gh`; in
     # tests it reads none, so no epic waits, unless a test gives it its own options.
