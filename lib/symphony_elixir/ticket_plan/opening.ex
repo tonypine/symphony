@@ -1,14 +1,20 @@
 defmodule SymphonyElixir.TicketPlan.Opening do
   @moduledoc """
-  The window's size and the appearance a plan's check opens its client in (`setting.window`,
-  `setting.appearance`). Neither has a default: a check new to the plan names them, from what the
+  The place a plan's check starts from (`setting.place`), and the window's size and the appearance it
+  opens its client in (`setting.window`, `setting.appearance`).
+
+  A client that declares places on the repository's map (`SymphonyElixir.RepoManifest.Places`) is put on
+  one by Symphony before the check is walked: the check names it, with its params, from the ones there
+  are (`unknown_starts/4`).
+
+  The size and the appearance are its own words. Neither has a default: a check new to the plan names them, from what the
   client declares on the repository's map (`SymphonyElixir.RepoManifest.WindowSizes`, and the
   `appearance` of its `SymphonyElixir.RepoManifest.LaunchSettings`). A client with no window of its
   own (a phone) takes no size, and one that declares no appearance takes none.
   """
 
   alias SymphonyElixir.{CheckType, RepoManifest}
-  alias SymphonyElixir.RepoManifest.{LaunchSettings, Part, Product, Reach, WindowSizes}
+  alias SymphonyElixir.RepoManifest.{LaunchSettings, Part, Places, Product, Reach, WindowSizes}
 
   @type map_read :: RepoManifest.t() | :unreadable | nil
   @typedoc "The app a check opens, or the platform alone when no map says more of it."
@@ -38,6 +44,71 @@ defmodule SymphonyElixir.TicketPlan.Opening do
   defp opening(_check, client, checks, clients) do
     named = for %{setting: %{} = setting} = check <- checks, client in clients.(check), do: setting
     Map.new([:window, :appearance], fn key -> {key, Enum.find_value(named, & &1[key])} end)
+  end
+
+  @doc """
+  What `checks` start from that their app does not have, in words for who writes the plan, with the
+  ones it does: a place or a param the client does not declare, no place at all of a client that
+  declares some, and a fixture folder that is not in the repository (`folders` lists a directory's on
+  the base branch, nil when it cannot) and that the check does not say the change adds (`walked_on`). A
+  check of `kept_ids` may go without a place, as it was written before its client had any, and so may a
+  design check.
+  """
+  @spec unknown_starts([map()], [String.t()], (map() -> [client()]), (String.t() -> [String.t()] | nil)) :: [String.t()]
+  def unknown_starts(checks, kept_ids, clients, folders) do
+    for %{setting: %{} = setting} = check <- checks,
+        %Product{} = product <- clients.(check),
+        unknown = unknown_place(check, setting, product, kept_ids),
+        reason <- unknown ++ unknown_fixture(check, setting, product, kept_ids, folders),
+        uniq: true,
+        do: reason
+  end
+
+  defp unknown_place(check, %{place: %{name: name} = place}, product, _kept_ids) do
+    case Places.resolve(product, name, Map.get(place, :params)) do
+      {:ok, %{place: place}} -> conflict(check, place, product)
+      {:error, reason} -> ["check #{check.id}'s `setting.place`: #{reason}"]
+    end
+  end
+
+  # The design check opens each screen it judges by itself: it starts from none.
+  defp unknown_place(%{type: "design_match"}, _setting, _product, _kept_ids), do: []
+
+  defp unknown_place(check, _setting, product, kept_ids) do
+    places = Places.declared(product)
+
+    if places == %{} or check.id in kept_ids,
+      do: [],
+      else: ["check #{check.id} names no `setting.place`, where it starts: one of #{Enum.join(Places.describe_all(places), "; ")}"]
+  end
+
+  defp unknown_fixture(check, %{fixture: fixture}, product, kept_ids, folders) when is_binary(fixture) do
+    directories = LaunchSettings.directories(product)
+    fixture = String.trim_trailing(fixture, "/")
+
+    cond do
+      # An app that takes no folder at launch has its data another way: its server seeds it.
+      check.id in kept_ids or directories == [] or fixture in directories -> []
+      directory = Enum.find(directories, &(Path.dirname(fixture) == &1)) -> if added?(check, fixture), do: [], else: missing_folder(check, fixture, folders.(directory))
+      true -> ["check #{check.id}'s `setting.fixture` #{fixture} is not a folder #{product.name} can be started on: those are in #{Enum.join(directories, ", ")}"]
+    end
+  end
+
+  defp unknown_fixture(_check, _setting, _product, _kept_ids, _folders), do: []
+
+  defp missing_folder(_check, _fixture, nil), do: []
+
+  defp missing_folder(check, fixture, folders) do
+    if Path.basename(fixture) in folders,
+      do: [],
+      else: [
+        "check #{check.id}'s `setting.fixture` #{fixture} is not in the repository, and its `walked_on` does not say the change adds it: #{Path.dirname(fixture)} holds #{Enum.join(folders, ", ")}"
+      ]
+  end
+
+  # The change adds the folder, or a file in it.
+  defp added?(check, fixture) do
+    Enum.any?(Map.get(check, :walked_on) || [], &(&1.holds == "added" and (String.trim_trailing(&1.path, "/") == fixture or String.starts_with?(&1.path, fixture <> "/"))))
   end
 
   @doc """
@@ -95,8 +166,8 @@ defmodule SymphonyElixir.TicketPlan.Opening do
 
   defp with_window_name(check, _map), do: check
 
-  @doc "What the part's app declares to open in, by platform: `window_sizes` and `appearances`, each left out when it declares none."
-  @spec declared(RepoManifest.t(), Part.t()) :: %{optional(:window_sizes) => map(), optional(:appearances) => map()}
+  @doc "What the part's app declares to open in and on, by platform: `window_sizes`, `appearances` and `places`, each left out when it declares none."
+  @spec declared(RepoManifest.t(), Part.t()) :: %{optional(:window_sizes | :appearances | :places) => map()}
   def declared(%RepoManifest{} = map, %Part{id: id, platforms: platforms}) do
     products =
       for platform <- platforms,
@@ -111,7 +182,9 @@ defmodule SymphonyElixir.TicketPlan.Opening do
     appearances =
       for {platform, product} <- products, (values = LaunchSettings.values(product, "appearance")) != [], into: %{}, do: {platform, values}
 
-    Map.reject(%{window_sizes: sizes, appearances: appearances}, fn {_key, value} -> value == %{} end)
+    places = for {platform, product} <- products, (places = Places.list(product)) != [], into: %{}, do: {platform, places}
+
+    Map.reject(%{window_sizes: sizes, appearances: appearances, places: places}, fn {_key, value} -> value == %{} end)
   end
 
   # The product the check drives, on its platform; the platform alone when the map does not hold it.
@@ -135,4 +208,9 @@ defmodule SymphonyElixir.TicketPlan.Opening do
   defp choices(:window, product), do: ", the size its app opens at: #{WindowSizes.choices(product)}"
   defp choices(:appearance, {:unknown, _platform}), do: ": `light` or `dark`"
   defp choices(:appearance, product), do: ": #{LaunchSettings.appearance_choices(product)}"
+
+  defp conflict(check, place, product) do
+    why = Places.setting_conflict(place, check.setting, LaunchSettings.settings(product))
+    if why, do: ["check #{check.id}'s `setting`: #{why}"], else: []
+  end
 end

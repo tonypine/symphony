@@ -24,6 +24,7 @@ import { AdapterError } from "./errors.mjs";
 import { ELEMENT_ENGINE_NAME, elementEngine, elementLocator, locatorOf } from "./locators.mjs";
 import { inPage } from "./page_model.mjs";
 import { FIND_LIMIT, findResult } from "./protocol.mjs";
+import { changedBy } from "./screen_change.mjs";
 
 // The colour scheme Playwright gives a context that names none.
 const UNSET_COLOUR_SCHEME = "light";
@@ -44,6 +45,10 @@ const MAX_FILE_BYTES = 1024 * 1024;
 const SCROLL_STOP_MS = 2_000;
 // How long after an action the tab it opened (a link's) has to show among the browser's.
 const TAB_OPENS_WITHIN_MS = 500;
+// How long the page has to show what a click, a typing or a key did.
+const CHANGES_WITHIN_MS = 500;
+const SHOWN_WITHIN_MS = 1_000;
+const CHANGES_POLL_MS = 25;
 // How long a context menu has to show its items after the right click.
 const MENU_WAIT_MS = 1_000;
 
@@ -123,6 +128,38 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     await Promise.race([action, opened]);
     acted = { at: Date.now(), tabs };
   }
+
+  // What the page shows, as one number to compare: its markup, what its fields hold and how far it is
+  // scrolled. Null when the page does not say in time (a page busy with what the action started).
+  async function fingerprint() {
+    const read = page.evaluate(() => {
+      const fields = Array.from(document.querySelectorAll("input, textarea, select"), (field) => `${field.value}|${field.checked}`);
+      const text = `${location.href}\n${scrollX},${scrollY}\n${fields.join("\n")}\n${document.documentElement.outerHTML}`;
+      let hash = 5381;
+      for (let index = 0; index < text.length; index += 1) hash = (Math.imul(hash, 33) ^ text.charCodeAt(index)) | 0;
+      return hash;
+    });
+    return Promise.race([read.catch(() => null), pause(SHOWN_WITHIN_MS).then(() => null)]);
+  }
+
+  // An action, and whether the screen changed after it, where that is known (screen_change.mjs): the
+  // markup holds no canvas, no iframe's page and no shadow tree, so the page's picture is compared beside
+  // it. Another page, a dialog and a tab it opened are changes no picture has to tell.
+  async function actingOnPage(action) {
+    const view = generation;
+    const tabs = context.pages().length;
+    const { changed } = await changedBy(() => acting(action()), {
+      picture: pagePicture,
+      said: fingerprint,
+      sure: () => openDialog !== null || generation !== view || context.pages().length !== tabs,
+      within: CHANGES_WITHIN_MS,
+      every: CHANGES_POLL_MS,
+    });
+    return changed === undefined ? {} : { changed };
+  }
+
+  // The page as it shows, without its caret; null when it does not draw in time (a busy page).
+  const pagePicture = () => Promise.race([page.screenshot({ timeout: SHOWN_WITHIN_MS }).catch(() => null), pause(SHOWN_WITHIN_MS).then(() => null)]);
 
   // The browser's tabs, once one the last action opened has had its time to show.
   async function openTabs() {
@@ -377,9 +414,9 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
       if (crashed) return { state: "crashed", detail: "the page crashed" };
       // A page waiting on its dialog answers nothing until the dialog is answered; it runs.
       if (openDialog) return { state: "running" };
-      const answered = await Promise.race([page.evaluate(() => true).catch(() => false), pause(RESPONSIVE_WITHIN_MS).then(() => null)]);
+      const answered = await Promise.race([page.evaluate(() => ({ path: location.pathname + location.search, title: document.title })).catch(() => false), pause(RESPONSIVE_WITHIN_MS).then(() => null)]);
       if (answered === null) return { state: "not_responding", detail: `the page did not answer within ${RESPONSIVE_WITHIN_MS} ms` };
-      return answered ? { state: "running" } : { state: "crashed", detail: "the page is gone" };
+      return answered ? { state: "running", report: answered } : { state: "crashed", detail: "the page is gone" };
     },
 
     async relaunch() {
@@ -532,30 +569,30 @@ export function createDriver({ playwright, evidenceDirectory, launchOptions = {}
     async click({ target: clickTarget, button = "left", count = 1 }) {
       if (clickTarget.handle) {
         const node = await element(clickTarget.handle);
-        await acting(node.click({ button, clickCount: count }));
-      } else {
-        await acting(running().mouse.click(clickTarget.point.x, clickTarget.point.y, { button, clickCount: count }));
+        return actingOnPage(() => node.click({ button, clickCount: count }));
       }
-      return {};
+      const { mouse } = running();
+      return actingOnPage(() => mouse.click(clickTarget.point.x, clickTarget.point.y, { button, clickCount: count }));
     },
 
     async type({ target: typeTarget, text, replace = false }) {
       const keyboard = running().keyboard;
-      if (typeTarget?.handle) {
-        const node = await element(typeTarget.handle);
-        if (replace) await node.fill("");
-        else await node.focus();
-      } else {
-        if (typeTarget?.point) await page.mouse.click(typeTarget.point.x, typeTarget.point.y);
-        if (replace) await keyboard.press("ControlOrMeta+A");
-      }
-      await acting(keyboard.type(text));
-      return {};
+      const node = typeTarget?.handle ? await element(typeTarget.handle) : null;
+      return actingOnPage(async () => {
+        if (node) {
+          if (replace) await node.fill("");
+          else await node.focus();
+        } else {
+          if (typeTarget?.point) await page.mouse.click(typeTarget.point.x, typeTarget.point.y);
+          if (replace) await keyboard.press("ControlOrMeta+A");
+        }
+        await keyboard.type(text);
+      });
     },
 
     async key({ key, modifiers = [] }) {
-      await acting(running().keyboard.press([...modifiers.map((modifier) => MODIFIERS[modifier]), key].join("+")));
-      return {};
+      const { keyboard } = running();
+      return actingOnPage(() => keyboard.press([...modifiers.map((modifier) => MODIFIERS[modifier]), key].join("+")));
     },
 
     // A wheel at the target, answering how far the scroll area under it moved once it stopped:

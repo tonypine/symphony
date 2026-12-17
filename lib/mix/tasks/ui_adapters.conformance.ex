@@ -33,7 +33,13 @@ defmodule Mix.Tasks.UiAdapters.Conformance do
   @impl Mix.Task
   def run(args) do
     {opts, arguments} = OptionParser.parse!(args, strict: @switches)
-    adapter = adapter_argument(arguments)
+    tag = if opts[:product], do: "ui_tools_exercise", else: "ui_adapter_conformance"
+    run_suite(adapter_argument(arguments), opts, tag)
+  end
+
+  @doc "Runs the tests of the suite tagged `tag` on `adapter` (`adapters_directory`, `fixture`, `product` and `skip` as the switches), once its folder is sound."
+  @spec run_suite(String.t(), keyword(), String.t()) :: term()
+  def run_suite(adapter, opts, tag) do
     folder = opts |> Keyword.get(:adapters_directory, "adapters") |> Path.join(adapter) |> Path.expand()
     fixture = Keyword.get(opts, :fixture, Adapter.default_fixture())
 
@@ -42,7 +48,6 @@ defmodule Mix.Tasks.UiAdapters.Conformance do
          {:ok, _fixture} <- Adapter.fixture(folder, fixture) do
       System.put_env(%{"UI_ADAPTER" => adapter, "UI_ADAPTER_DIRECTORY" => folder, "UI_ADAPTER_FIXTURE" => fixture})
       System.put_env(%{"UI_PRODUCT" => Keyword.get(opts, :product, ""), "UI_SKIPPED_TOOLS" => Keyword.get(opts, :skip, "")})
-      tag = if opts[:product], do: "ui_tools_exercise", else: "ui_adapter_conformance"
       # Tests swap the runner; `mix test` runs the suite, which the test helper otherwise excludes.
       runner = Application.get_env(:symphony_elixir, :ui_adapters_conformance_runner, &Mix.Task.run("test", &1))
       runner.([@suite, "--include", tag, "--seed", "0", "--max-cases", "1"])

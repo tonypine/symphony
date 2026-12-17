@@ -29,6 +29,7 @@ function toolsOf(method, params) {
   if (method === "look") tools.push(`ui_look.${params.target}`);
   if (method === "look" && "app_report" in params) tools.push("ui_look.app_report");
   if (method === "open" && "component" in params) tools.push("ui_open.catalog");
+  if (method === "open" && "request" in params) tools.push("ui_open.request");
   if (method === "open" && "back" in params) tools.push("ui_open.back");
   if (method === "appearance" && "reduced_motion" in params) tools.push("ui_appearance.reduced_motion");
   if (method === "scroll" && "to" in params) tools.push("ui_scroll.edge");
@@ -40,7 +41,7 @@ function toolsOf(method, params) {
 
 // What the adapter answers: a result, or an error [code, detail].
 function answer(method, params) {
-  if (method === "hello") return { result: { protocol: 6, adapter: capabilities.adapter, version, capabilities } };
+  if (method === "hello") return { result: { protocol: 7, adapter: capabilities.adapter, version, capabilities } };
   if (!(method in TOOLS)) return { error: ["invalid_params", `${method} is not a method of the protocol`] };
 
   const gap = toolsOf(method, params).map((tool) => capabilities.tools[tool]).find((each) => each?.status === "unsupported");

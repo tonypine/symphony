@@ -122,7 +122,7 @@ ExUnit.configure(exclude: [:qa_dashboard_e2e | Keyword.get(ExUnit.configuration(
 # The UI driver conformance suite runs against a real adapter, only through
 # `mix ui_adapters.conformance <adapter>`, which includes it,
 # and the exercise of every QA tool on a real app, through `mix ui_adapters.conformance <adapter> --product <product>`.
-ExUnit.configure(exclude: [:ui_adapter_conformance, :ui_tools_exercise | Keyword.get(ExUnit.configuration(), :exclude, [])])
+ExUnit.configure(exclude: [:ui_adapter_conformance, :ui_tools_exercise, :ui_places_check | Keyword.get(ExUnit.configuration(), :exclude, [])])
 
 # Tests never reach openrouter.ai: a test that needs the models API stubs this itself.
 offline_models_request = fn _url, _opts -> {:error, :network_disabled_in_tests} end

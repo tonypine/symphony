@@ -50,6 +50,13 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettingsTest do
              LaunchSettings.resolve(product(%{}), %{"speed" => "x"}, root)
   end
 
+  test "a fixture folder named by its path in the repository is the setting's value by its name, and the directory itself is left to the app" do
+    assert LaunchSettings.directories(app()) == ["fixtures"]
+    assert LaunchSettings.with_folder_names(app(), %{"fixtures" => "fixtures/busy", "ticket" => "TP-1"}) == %{"fixtures" => "busy", "ticket" => "TP-1"}
+    assert LaunchSettings.with_folder_names(app(), %{"fixtures" => "fixtures"}) == %{}
+    assert LaunchSettings.with_folder_names(app(), %{"fixtures" => "busy"}) == %{"fixtures" => "busy"}
+  end
+
   test "two settings that set one variable differently, or two routes, are refused", %{root: root} do
     assert {:error, "url sets URL, which another setting picked sets to another value"} = LaunchSettings.resolve(app(), %{"environment" => "live", "url" => "other"}, root)
     assert {:error, "start sets the start route, which another setting picked sets already"} = LaunchSettings.resolve(app(), %{"page" => "home", "start" => "new"}, root)

@@ -63,6 +63,8 @@ const ROLES = {
 const CLIPPING = new Set(["ScrollView", "Table", "Outline", "CollectionView", "Window"]);
 const TEXT_ROLES = new Set(["text", "heading", "listitem", "cell", "button", "link", "menuitem", "tab"]);
 const VALUE_ROLES = new Set(["textbox", "checkbox", "switch"]);
+// The controls that show which of their items, or what number, is chosen, as the web's select does.
+const CHOOSER_TYPES = new Set(["PopUpButton", "SegmentedControl", "RadioGroup", "Slider", "Stepper"]);
 const PREFIX = "XCUIElementType";
 
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
@@ -128,7 +130,7 @@ export function matchesFind(node, { role, name, test_id: testId, text }) {
   if (role !== undefined && nodeRole !== role) return false;
   if (testId !== undefined && identifier !== testId) return false;
   if (name !== undefined && label !== name && title !== name && !(nodeRole === "textbox" && placeholderValue === name)) return false;
-  if (text !== undefined && !(TEXT_ROLES.has(nodeRole) && (value === text || label === text || title === text))) return false;
+  if (text !== undefined && !(TEXT_ROLES.has(nodeRole) && ((nodeRole !== "tab" && value === text) || label === text || title === text))) return false;
   return true;
 }
 
@@ -211,22 +213,32 @@ export function scrollAreaOf(node) {
 
 const blank = (text) => (text === undefined || text === "" ? null : text);
 
+// What macOS says of a radio button, a tab, a checkbox or a switch that is on: its value is 1.
+const isOn = (value) => value === "1" || value === "true";
+
+// The name of the segment or radio button that is on among a control's own: the group's own value is
+// that element, which the source cannot write.
+function chosenItemOf(children) {
+  const chosen = children.find(({ type, attributes }) => (type === "RadioButton" || type === "Button") && (isOn(attributes.value) || attributes.selected === "true"));
+  return chosen ? (blank(chosen.attributes.label) ?? blank(chosen.attributes.title)) : null;
+}
+
 // The protocol's element of a node's attributes, frame and whether it shows, without its handle or
 // children. A source that carries focused (not every WebDriverAgentMac's does) gives the state.
-function elementOf({ type, attributes, frame, visible }) {
+function elementOf({ type, attributes, frame, visible, children }) {
   const role = ROLES[type] ?? "other";
   const { identifier, label, title, value, placeholderValue, enabled, selected } = attributes;
   const name = blank(label) ?? blank(title) ?? (role === "textbox" ? blank(placeholderValue) : null);
   let text = null;
-  if (TEXT_ROLES.has(role)) text = blank(value) ?? blank(label) ?? blank(title);
-  let elementValue = null;
+  if (TEXT_ROLES.has(role)) text = (role === "tab" ? null : blank(value)) ?? blank(label) ?? blank(title);
+  let elementValue = CHOOSER_TYPES.has(type) ? (chosenItemOf(children) ?? blank(value)) : null;
   if (VALUE_ROLES.has(role)) {
     if (role === "textbox") elementValue = value ?? "";
-    else elementValue = value === "1" || value === "true";
+    else elementValue = isOn(value);
   }
   const states = [];
   if (enabled !== "false") states.push("enabled");
-  if (selected === "true") states.push("selected");
+  if (selected === "true" || (role === "tab" && isOn(value))) states.push("selected");
   if (attributes.focused === "true") states.push("focused");
   if (role === "checkbox" || role === "switch") {
     if (elementValue === true) states.push("checked");
@@ -237,7 +249,7 @@ function elementOf({ type, attributes, frame, visible }) {
 
 // The protocol's element of one node of a page source, without its handle or children.
 export function describe(node) {
-  return elementOf({ type: node.type, attributes: node.attributes, frame: frameOf(node), visible: isVisible(node) });
+  return elementOf({ type: node.type, attributes: node.attributes, frame: frameOf(node), visible: isVisible(node), children: node.children });
 }
 
 // Every node under (and with) node, depth first.

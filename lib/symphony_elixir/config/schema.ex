@@ -2138,7 +2138,10 @@ defmodule SymphonyElixir.Config.Schema do
       %{check: "macos checks", step: "Test the QA signing identity script", why: "it changes the keychain of the machine it runs on"},
       %{check: "macos checks", step: "Test update, restart and rollback", why: "it signs, installs and launches the app on the machine it runs on"}
     ]
-    @qa_commands ~w(symphony:qa_pre_checks symphony:qa_build symphony:qa_launch symphony:qa_gallery symphony:qa_quit symphony:qa_attach)
+    # The playbooks whose default is the app's step list. `web` and `android_app` join it once a real pass
+    # of each has been walked in steps.
+    @stepped_by_default ~w(macos_app)
+    @qa_commands ~w(symphony:qa_pre_checks symphony:qa_build symphony:qa_places symphony:qa_launch symphony:qa_gallery symphony:qa_quit symphony:qa_attach)
 
     defmodule Step do
       @moduledoc """
@@ -2623,7 +2626,7 @@ defmodule SymphonyElixir.Config.Schema do
     @doc """
     The machine step commands the QA pass runs itself, with the QA host it holds
     (`SymphonyElixir.QaAgent.Steps`): the pre-checks' results, the build, the launch with a health
-    check, the Component Gallery pictures the change changed (drawn and compared with its base's),
+    check, the app's places the change reaches, the Component Gallery pictures the change changed (drawn and compared with its base's),
     quitting every app the pass launched, and the evidence the steps recorded. Only a QA
     playbook's list (`phases.qa.playbooks.<kind>.steps`) runs them.
     """
@@ -2673,27 +2676,37 @@ defmodule SymphonyElixir.Config.Schema do
 
     @doc """
     A QA playbook's default step list, for a stepped pass (`phases.qa.stepped`) whose
-    `symphony.yml` doesn't set `phases.qa.playbooks.<kind>`. Only `macos_app` has one: the
-    pre-checks, the build (before the plan, since the gallery's listing reads the built app), a plan
+    `symphony.yml` doesn't set `phases.qa.playbooks.<kind>`. Only `macos_app` has one, the list any
+    app's pass can walk (`app_qa_steps/1`): the
+    pre-checks, the build (before the plan, since the gallery's listing reads the built app), the places
+    the change reaches, each opened and proved with no agent, a plan
     in the lead session on the run's model, the launch, one fresh turn on the small model for each
     walkthrough step QA walks, the Gallery step (a machine step that draws the Component Gallery of
     the change and of its base and keeps the pictures that changed), the design check, which judges
     them and the app's screens the plan names, quitting the app and keeping the
     evidence, and the review in the lead session, which gives the verdict. Its orchestrated steps'
-    prompts are `priv/qa_steps/macos_app/<id>.md` (`SymphonyElixir.QaAgent.StepPrompts`). Every
-    other playbook has none: its pass is one agent session.
+    prompts are `priv/qa_steps/app/<id>.md` (`SymphonyElixir.QaAgent.StepPrompts`). Every
+    other playbook has none: its pass is one agent session, unless the file gives it a list.
     """
     @spec default_qa_steps(String.t()) :: [Step.t()]
-    def default_qa_steps("macos_app"), do: default_list(default_macos_app_qa_steps(), :qa_playbook)
-    def default_qa_steps(kind) when is_binary(kind), do: []
+    def default_qa_steps(kind) when is_binary(kind), do: if(kind in @stepped_by_default, do: app_qa_steps(kind), else: [])
 
-    defp default_macos_app_qa_steps do
+    @doc """
+    The step list of a pass that drives an app, the same for each playbook of
+    `SymphonyElixir.QaAgent.StepPrompts.app_kinds/0`. A playbook it is not the default of walks it
+    once `phases.qa.playbooks.<kind>.steps` lists it.
+    """
+    @spec app_qa_steps(String.t()) :: [Step.t()]
+    def app_qa_steps(kind), do: kind |> app_step_documents() |> default_list(:qa_playbook)
+
+    defp app_step_documents(kind) do
       judged = %{"status" => "string", "expected" => "string", "actual" => "string", "details" => "string", "evidence" => "list"}
-      prompt = &StepPrompts.prompt("macos_app", &1)
+      prompt = &StepPrompts.prompt(kind, &1)
 
       [
         %{"id" => "pre_checks", "title" => "Pre-checks", "mode" => "machine", "command" => "symphony:qa_pre_checks", "timeout_ms" => 60_000},
         %{"id" => "build", "title" => "Build the app", "mode" => "machine", "command" => "symphony:qa_build", "timeout_ms" => 1_800_000, "on_fail" => "quit"},
+        %{"id" => "places", "title" => "Open the places the change reaches", "mode" => "machine", "command" => "symphony:qa_places", "timeout_ms" => 1_800_000, "on_fail" => "plan"},
         %{
           "id" => "plan",
           "title" => "Plan the pass",

@@ -421,7 +421,7 @@ private struct PhaseStepFields: View {
                     TextArea("Prompt", text: $step.prompt)
                 }
                 if let playbook, step.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text("Empty: Symphony uses its own prompt for this step, priv/qa_steps/\(playbook.rawValue)/\(step.stepID).md.")
+                    Text("Empty: Symphony uses its own prompt for this step, \(playbook.promptFolder)/\(step.stepID).md.")
                         .textStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

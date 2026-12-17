@@ -219,7 +219,7 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     fake = FakeAdapter.scripted([{"hello", {:result, FakeAdapter.hello(FakeAdapter.capabilities(), 1)}}])
     start_agent(context.socket, relay_to(fake))
 
-    assert {:error, {"adapter_fault", "the adapter speaks protocol 1; Symphony needs protocol 6: update the adapter"}} = UiSessions.open_session(desktop_app(), options(context))
+    assert {:error, {"adapter_fault", "the adapter speaks protocol 1; Symphony needs protocol 7: update the adapter"}} = UiSessions.open_session(desktop_app(), options(context))
   end
 
   test "an adapter whose hello brings invalid capabilities is an adapter fault naming why", context do
@@ -271,6 +271,11 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     refute_received {:evidence, _evidence}
     assert %{"success" => true} = UiSessions.call_tool(pass, "ui_look", %{"target" => "window"})
     assert_received {:evidence, [%{kind: :picture}, %{kind: :tree}]}
+
+    # Symphony's check of the places hands no picture over.
+    assert %{"success" => true, "output" => checked} = UiSessions.check_places(pass, %{"product" => web_app().name, "places" => []})
+    assert Jason.decode!(checked) == %{"checked" => []}
+    refute_received {:evidence, _evidence}
 
     send(pass, :unrelated)
     GenServer.stop(pass)

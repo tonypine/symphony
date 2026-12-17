@@ -33,6 +33,9 @@ defmodule SymphonyElixir.UiToolsExercise do
   # The pass's folder in the workspace, removed at the end.
   @folder "ui-tools-exercise"
 
+  # What Symphony asks of an app itself, to open a place: no call of an agent names it.
+  @symphonys_own ["ui_open.request"]
+
   @typedoc """
   What the exercise acts on. Locators (`ui_find`'s fields): `element` and `other`, two elements the
   app shows once started; `row`, one inside a scroll area longer than it shows, with no context menu;
@@ -40,7 +43,7 @@ defmodule SymphonyElixir.UiToolsExercise do
   element with a context menu, an `item` of it, and the launch `settings` that show it when not the first ones; `field`, a text field, on the view `field_page` opens
   when clicked. `opens_at` is what the first start names as its `window` and the size that is, in px, `sizes` the
   sizes a refusal must list, and `window` the size the rest runs at, nil for an app with no window of its own; `catalog` an entry, with the size it is opened at (`opens_at`) where the adapter opens catalogs; `builds` the build to install and
-  its feed. Only for an app that has them: `update` (how a person
+  its feed; `places`, two of the app's places by name, the second the first view. Only for an app that has them: `update` (how a person
   takes an update it offers: the start of its status item's name, the `offer` in that item's menu, the
   `confirm` button, and the file that says the `versions` of both releases, under the workspace), `routes` (the home view first), `uploads` (a file input, a
   drop zone), `dialog` (what opens a confirm that, accepted, opens an alert), `select`, `tab_link` (what
@@ -65,6 +68,7 @@ defmodule SymphonyElixir.UiToolsExercise do
             optional(:opens_at) => {pos_integer(), pos_integer()}
           },
           required(:builds) => %{build: String.t(), feed: String.t()},
+          required(:places) => {String.t(), String.t()},
           optional(:dropped) => String.t(),
           optional(:update) => %{status_item: String.t(), offer: map(), confirm: map(), versions: Path.t()},
           optional(:field_page) => map(),
@@ -118,6 +122,7 @@ defmodule SymphonyElixir.UiToolsExercise do
       # A size that is no screen's, so a gallery that fills its screen shows.
       catalog: %{component: "button", state: "button-primary", opens_at: {1300, 850}},
       builds: %{build: "release pair", feed: "update feed"},
+      places: {"tickets", "home"},
       update: %{
         status_item: "Symphony: ",
         offer: %{"test_id" => "installUpdate:"},
@@ -145,6 +150,7 @@ defmodule SymphonyElixir.UiToolsExercise do
       window: {1440, 900},
       catalog: %{component: "button", state: "default"},
       builds: %{build: "release pair", feed: "update feed"},
+      places: {"other", "home"},
       routes: ["/", "/other"],
       uploads: [%{"test_id" => "attach"}, %{"test_id" => "drop"}],
       dialog: %{"test_id" => "delete"},
@@ -176,6 +182,7 @@ defmodule SymphonyElixir.UiToolsExercise do
       window: nil,
       catalog: %{component: "button", state: "default"},
       builds: %{build: "qa", feed: "update feed"},
+      places: {"other", "home"},
       routes: ["qa-fixture://home", "qa-fixture://other"],
       reveal: %{"text" => "Item 30"}
     }
@@ -203,7 +210,13 @@ defmodule SymphonyElixir.UiToolsExercise do
               - {name: qa, run: "sh test/ui_adapters/fixtures/android/build.sh _build/android-fixture", artifact: _build/android-fixture/qa-fixture.apk, source: "test/ui_adapters/fixtures/android/build.sh"}
               - {name: update feed, run: "true", artifact: build/feed, source: "none: an Android app has no feed"}
           ui:
-            android: {adapter: android-appium, app_id: com.tonypine.symphony.qafixture, target: {build: qa}}
+            android:
+              adapter: android-appium
+              app_id: com.tonypine.symphony.qafixture
+              target: {build: qa}
+              places:
+                home: {description: The home view, open: {deep_link: "qa-fixture://home"}, proof: {test_id: save}}
+                other: {description: The other view, open: {deep_link: "qa-fixture://other"}, proof: {test_id: other}}
       """)
 
     manifest
@@ -236,7 +249,14 @@ defmodule SymphonyElixir.UiToolsExercise do
               - {name: release pair, run: "true", artifact: build/pair, source: "none: a web app has no builds"}
               - {name: update feed, run: "true", artifact: build/feed, source: "none: a web app has no builds"}
           ui:
-            web: {adapter: web-playwright, app_id: "http://127.0.0.1:4174", target: {test_id_attribute: data-cy}, window_sizes: {minimum: {width: 1200, height: 700}}}
+            web:
+              adapter: web-playwright
+              app_id: "http://127.0.0.1:4174"
+              target: {test_id_attribute: data-cy}
+              window_sizes: {minimum: {width: 1200, height: 700}}
+              places:
+                home: {description: The home view, open: {url: /}, proof: {test_id: save}}
+                other: {description: The other view, open: {url: /other}, proof: {test_id: title, report: {path: /other}}}
       """)
 
     manifest
@@ -498,7 +518,18 @@ defmodule SymphonyElixir.UiToolsExercise do
       for(route <- Map.get(subject, :routes, []), do: call("ui_open", %{"route" => route})),
       call("ui_open", %{"back" => true}, :answer, covers: "ui_open.back"),
       for(route <- subject |> Map.get(:routes, []) |> Enum.take(1), do: call("ui_open", %{"route" => route})),
-      call("ui_open", %{}, {:refused, ["ui_open takes a route"]})
+      places(subject.places),
+      call("ui_open", %{}, {:refused, ["ui_open takes a place, a route"]})
+    ]
+  end
+
+  # The app's places: one opened by name and back, and one it does not declare refused with those it does.
+  defp places({there, back}) do
+    [
+      call("ui_places", %{}),
+      call("ui_open", %{"place" => there}),
+      call("ui_open", %{"place" => back}),
+      call("ui_open", %{"place" => "no-such-place"}, {:refused, ["no-such-place", there, back]})
     ]
   end
 
@@ -924,7 +955,7 @@ defmodule SymphonyElixir.UiToolsExercise do
     by_status = Enum.group_by(outcomes, & &1.status)
     failed = by_status |> Map.get(:fail, []) |> Enum.reverse() |> Enum.map(& &1.line)
     called = outcomes |> Enum.flat_map(& &1.covers) |> MapSet.new()
-    uncovered = Enum.reject(Capabilities.declared_tools(), &(&1 in called))
+    uncovered = Enum.reject(Capabilities.declared_tools() -- @symphonys_own, &(&1 in called))
     left_out = by_status |> Map.get(:skip, []) |> Enum.flat_map(& &1.covers) |> Enum.uniq()
 
     IO.puts("""

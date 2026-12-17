@@ -141,6 +141,17 @@ the product itself; v7 keeps `app`, `ui` and `catalog` on the part, and moves `e
   repository root). What a value sets is what the platform takes at launch: `env` (macOS: variables
   over `app.env`), `arguments` (macOS and Android, which passes them on the start intent) and
   `route` (web: the path the first page opens). A pass picks nothing outside the list.
+  `places` names the app's places: its pages, and what else a check is made on (a record's page, a
+  tab, a sheet). Each has a `description`; its `params` (each a `pattern` and an `example` that exists
+  in the place's data); the `launch_settings` it cannot open without (the app is started again in
+  them) and the `test_data` that holds the examples (never a reason to start it again); one way to
+  `open` it: `url` (web), `deep_link` (Android, iOS, a Mac app with a scheme), `request` (what the
+  app's request file says, `target.qa_root.open_request`) or `steps` (recorded actions, replayed by
+  code); the place it opens `over`, for a sheet; its `proof`, an element (`test_id`, `role`, `name`) or
+  what the app's `report` says, which no other place may show; and the `files` its screen is made of,
+  or the `parts`, when the map has their paths already. Load refuses a place that names a setting, param,
+  place or part that does not exist, and the check of the map a `files` glob that matches nothing.
+  `mix ui_places.check <adapter> --product <part>` opens each and proves it.
 - `catalog`: where its components can be seen one by one (`kind`: `storybook`, `gallery` or
   `url`; the catalog's `product`, a `url_template` or `launch_args`). A gallery's `draw_args`
   draw entries with no window, all in one run (`{list}`, required: a file of the entries to draw, each with its

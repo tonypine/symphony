@@ -161,6 +161,20 @@ send you findings: fix each, in the same session.
      `data-test`, `data-qa` the app's own markup uses most (Cypress projects use `data-cy`).
      Leave it out when that is `data-testid`, the default. Never on macOS or Android, which read
      `accessibilityIdentifier` and `resource-id`.
+   - `places`, on a part's `ui` platform: its named places, what QA opens by name. One for each page a
+     person reaches, from the app's router or navigation code, plus the page of each kind of record and
+     Settings, each with:
+     - a name (`orders`, `order`: lower case, `_` between words) and a `description` in a few words;
+     - `params` for a record's id: its `pattern`, and as `example` a value the seed or fixtures hold;
+       the launch settings that serve that data as `test_data`;
+     - `open`, the first of these the app has: `url` (web), `deep_link` (a scheme its Android
+       manifest or `Info.plist` declares), `request` (a request file it reads, as
+       `target.qa_root.open_request`), else `steps`, the clicks from its first page;
+     - `proof`, an element only that place shows: a test id from its markup, else a role and name.
+       Never a header or menu every page has;
+     - `files`, globs of the files its screen is made of.
+     A page whose proof you cannot cite in a file is left out and named in the report. Symphony's
+     check opens each place (`mix ui_places.check`): one that fails is a finding like any other.
    - `catalog`, on a catalog part (or a client drawing its own): where components are seen one by
      one: a Storybook (`kind: storybook`), a gallery app (`kind: gallery`, `launch_args`,
      `draw_args`) or a page (`kind: url`, `url_template`).

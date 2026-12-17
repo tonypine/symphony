@@ -106,6 +106,11 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       context = Map.merge(context, %{run_id: "run", agent_socket: nil, walker: self()})
       context = Map.put(context, :evidence_folder, Path.join(System.tmp_dir!(), "qa-steps-evidence-#{System.unique_integer([:positive])}"))
       assert QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, "mac-app")[:product] == "mac-app"
+
+      # The catalog is drawn in the appearances the design is judged in: the target's, or those the playbook asks for.
+      target = %{window: nil, appearance: "dark"}
+      drawn = &QaSteps.driver_options(context, %{qa_target: target, playbooks: [%{kind: &1}]}, "mac-app")[:catalog_appearances]
+      assert Enum.map(["macos_app", "web", "android_app"], drawn) == [["dark"], ["light", "dark"], ["light", "dark"]]
       assert QaSteps.pages(two, "mac-app") == ["home", "inbox"]
 
       assert {:ok, own} = RepoManifest.parse(File.read!(Path.expand("../../../.symphony/manifest.yml", __DIR__)))
@@ -113,6 +118,21 @@ defmodule SymphonyElixir.Runner.QaStepsTest do
       assert options[:catalog_draw_args] == ["--shot-list", "{list}"]
 
       assert options[:catalog_program?]
+
+      # The places a change reaches, by the files it touches and the base's own places.
+      assert options[:places_reached].(["macos/Sources/SymphonyBar/AuditView.swift"], own) == ["audit"]
+      assert "home" in options[:places_reached].([], %{own | products: []})
+      assert "home" in options[:places_reached].([], nil)
+      of_no_app = QaSteps.driver_options(context, %{qa_target: %{window: nil, appearance: nil}}, nil)
+      assert of_no_app[:places_reached].([], nil) == []
+
+      mac = Enum.find(own.products, &(&1.name == "mac-app"))
+
+      driven = QaSteps.driven_app(mac)
+      assert %{product: "mac-app", platform: :macos, adapter: "macos-appium", places: %{"home" => _home}} = driven
+      assert %{catalog?: true, launch_settings: %{"api_fixtures" => %{directory: "macos/Tests/Fixtures/director-app"}}} = driven
+
+      assert QaSteps.driven_app(nil) == nil
 
       # The base's sessions are its own manifest's; a catalog no program draws is asked on the change's.
       context = %{context | manifest: own, spec: %{"manifest" => %{}}}

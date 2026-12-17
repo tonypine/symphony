@@ -36,8 +36,9 @@ defmodule SymphonyElixir.UiDriver.Protocol do
 
   @typedoc "A method's name, such as `click`."
   @type method :: String.t()
-  @type error_code ::
-          :stale | :not_found | :timeout | :gap | :environment_fault | :app_crashed | :invalid_params | :adapter_fault
+  @typedoc "A code of the closed list: one the app's doing causes, or one of the call, the host or the adapter."
+  @type error_code :: app_error_code() | :gap | :environment_fault | :invalid_params | :adapter_fault
+  @type app_error_code :: :stale | :not_found | :timeout | :app_crashed | :not_shown
   @typedoc "An error as it reaches the QA tools: its code, the adapter's text, and the OS grant it lacks, if that is why."
   @type error :: %{required(:code) => error_code(), required(:detail) => String.t(), optional(:grant) => String.t()}
   @typedoc "A variant tool: its method, the param that asks for it, the one value of it that does (nil: any), and its group."

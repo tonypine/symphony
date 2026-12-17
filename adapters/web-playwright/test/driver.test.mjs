@@ -332,6 +332,7 @@ function tabbedPlaywright() {
         tab.address = location;
         return { status: () => 200 };
       },
+      screenshot: async () => Buffer.from("the page"),
       goBack: async () => {
         if (tab.history.length === 0) return null;
         tab.address = tab.history.pop();
@@ -407,7 +408,7 @@ test("a click that opens a dialog answers at once; the page is refused until the
   const { playwright, driver } = await startedTabbed();
   await assert.rejects(driver.dialog({}), (error) => error.code === "not_found");
 
-  assert.deepEqual(await driver.click({ target: { handle: "0.4" } }), {});
+  assert.deepEqual(await driver.click({ target: { handle: "0.4" } }), { changed: true });
   await assert.rejects(driver.read({ handle: "0.1" }), (error) => error.code === "invalid_params" && /confirm dialog is open/.test(error.detail));
   assert.deepEqual(await driver.status(), { state: "running" });
 

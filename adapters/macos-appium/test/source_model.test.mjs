@@ -36,6 +36,22 @@ test("each node reads as the protocol's element", () => {
   assert.equal(describe(items).role, "list");
 });
 
+test("a control reads what is chosen in it: its value, or its radio button or segment that is on", () => {
+  const item = (name, value) => `<XCUIElementTypeRadioButton label="${name}" value="${value}" enabled="true" x="0" y="0" width="20" height="20"/>`;
+  const source = `<XCUIElementTypeApplication x="0" y="0" width="900" height="900">
+    <XCUIElementTypePopUpButton identifier="options" value="Small" x="0" y="0" width="80" height="20"/>
+    <XCUIElementTypeSlider identifier="volume" value="4" x="0" y="0" width="80" height="20"/>
+    <XCUIElementTypeStepper identifier="count" value="2" x="0" y="0" width="80" height="20"/>
+    <XCUIElementTypeRadioGroup identifier="density" x="0" y="0" width="80" height="20">${item("Regular", 0)}${item("Compact", 1)}</XCUIElementTypeRadioGroup>
+    <XCUIElementTypeRadioGroup identifier="none" x="0" y="0" width="80" height="20">${item("Regular", 0)}</XCUIElementTypeRadioGroup>
+  </XCUIElementTypeApplication>`;
+  const nodes = flatten(parseSource(source));
+  const values = Object.fromEntries(nodes.map(describe).filter((each) => each.test_id).map((each) => [each.test_id, each.value]));
+  assert.deepEqual(values, { options: "Small", volume: "4", count: "2", density: "Compact", none: null });
+  const compact = describe(nodes.find((node) => node.attributes.label === "Compact"));
+  assert.deepEqual([compact.text, compact.states], ["Compact", ["enabled", "selected", "visible"]]);
+});
+
 test("a node scrolled out of its scroll area does not show, and the area is found", () => {
   const all = flatten(parseSource(SOURCE));
   const [first, last] = all.slice(-2);

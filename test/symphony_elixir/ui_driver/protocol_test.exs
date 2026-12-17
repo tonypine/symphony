@@ -33,16 +33,17 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
     "handle" => "h1"
   }
 
-  # Version 6 switches the appearance under the running app and says which it was in, and lists and draws a
+  # Version 7 opens what a request names, says what the app says of itself, and whether an action changed
+  # the screen; 6 switches the appearance under the running app and says which it was in, and lists and draws a
   # catalog with no app started; 5 draws a list of catalog entries in one call, where 4 drew one; 4 speaks layout px,
   # density apart, and takes a target on every look; 3 speaks pixels and uploads to
   # Downloads; 2 spoke points and had put_file; 1 had no find limit.
-  test "speaks version 6 and accepts it alone" do
-    assert Protocol.version() == 6
-    assert Protocol.oldest_version() == 6
-    assert Protocol.accepts?(6)
-    refute Protocol.accepts?(5)
-    refute Protocol.accepts?(7)
+  test "speaks version 7 and accepts it alone" do
+    assert Protocol.version() == 7
+    assert Protocol.oldest_version() == 7
+    assert Protocol.accepts?(7)
+    refute Protocol.accepts?(6)
+    refute Protocol.accepts?(8)
     refute Protocol.accepts?("2")
   end
 
@@ -71,7 +72,7 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
   end
 
   test "has a closed list of error codes, each with its number" do
-    assert Protocol.error_codes() == Enum.sort(~w(stale not_found timeout gap environment_fault app_crashed invalid_params adapter_fault)a)
+    assert Protocol.error_codes() == Enum.sort(~w(stale not_found timeout gap environment_fault app_crashed not_shown invalid_params adapter_fault)a)
     assert Protocol.error_number(:stale) == -32_001
     assert Protocol.error_number(:invalid_params) == -32_602
   end

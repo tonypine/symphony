@@ -229,6 +229,14 @@ defmodule SymphonyElixir.Runner.UiSessions do
   @spec draw_entries(GenServer.server(), map()) :: UiTools.tool_result()
   def draw_entries(server, arguments), do: GenServer.call(server, {:draw_entries, arguments}, :infinity)
 
+  @doc "Symphony's own opening of the place a check starts from (`SymphonyElixir.Runner.UiTools.open_place/2`), its picture kept as evidence."
+  @spec open_place(GenServer.server(), map()) :: UiTools.tool_result()
+  def open_place(server, arguments), do: GenServer.call(server, {:open_place, arguments}, :infinity)
+
+  @doc "Symphony's own check of the app's places (`SymphonyElixir.Runner.UiTools.check_places/2`), kept as evidence no more than a draw is."
+  @spec check_places(GenServer.server(), map()) :: UiTools.tool_result()
+  def check_places(server, arguments), do: GenServer.call(server, {:check_places, arguments}, :infinity)
+
   @doc """
   The `qa_verdict` the agent recorded since the last take, read as `SymphonyElixir.QaAgent.Verdict.from_map/1`
   reads it, and forgets it: a stepped pass takes the review's verdict after its turn, and a verdict
@@ -335,6 +343,19 @@ defmodule SymphonyElixir.Runner.UiSessions do
     {result, tools} = UiTools.draw_entries(arguments, state.tools)
     {_evidence, tools} = UiTools.take_evidence(tools)
     {:reply, result, told_idle(%{state | tools: tools})}
+  end
+
+  def handle_call({:check_places, arguments}, _from, state) do
+    {result, tools} = UiTools.check_places(arguments, state.tools)
+    {_evidence, tools} = UiTools.take_evidence(tools)
+    {:reply, result, told_idle(%{state | tools: tools})}
+  end
+
+  def handle_call({:open_place, arguments}, _from, state) do
+    {result, tools} = UiTools.open_place(arguments, state.tools)
+    {evidence, tools} = UiTools.take_evidence(tools)
+    {_kept?, state} = hand_to_ticket(%{state | tools: tools}, evidence)
+    {:reply, result, told_idle(state)}
   end
 
   def handle_call({:start_app, arguments}, _from, state) do

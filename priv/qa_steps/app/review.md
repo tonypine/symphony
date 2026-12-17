@@ -65,7 +65,12 @@ Rules Symphony keeps on the verdict:
   {{status:unprovable}}, with what it needed in `details`; {{status:blocked}} is for a step that could not be judged
   for any other reason.
 - A QA harness fault (an `environment_fault` answer, or a click refused because of another app)
-  makes the verdict {{status:blocked}} with the tool's message as `reason`.
+  makes the verdict {{status:blocked}} with the tool's message as `reason`. Two exceptions are a
+  {{status:fail}}: a place that did not open in the `places` step (below), and a step whose answer says
+  the app did not show its start place when the change reaches that place, with a finding that names the
+  place and what showed instead.
+- The `places` step opens the places the change reaches. One that did not open, or whose proof also
+  shows elsewhere, is a {{status:fail}}: a finding that names the place and why, as that step says.
 - A pass judges screens at the window size each was opened at, and names it. A hang or a crash a
   walk saw at that size is a {{status:fail}} naming the page and the window size.
   A change with nothing on screen to judge answers {{status:pass}} with `"scope": "none"` and the reason;
