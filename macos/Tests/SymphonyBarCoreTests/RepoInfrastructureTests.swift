@@ -158,6 +158,31 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(waiting.latestOffer(preview)?.commit, preview.latestCommit, "the live version is deployed again with them")
     }
 
+    func testNothingIsDeployedOnOrRemovedFromAHostThatDoesNotAnswer() throws {
+        let (section, production) = try environment("host-silent", "production")
+        let reason = "apps has not answered since 14:02"
+        XCTAssertEqual(section.deployOffReason(production), reason)
+        let row = try XCTUnwrap(section.rows("shop").first)
+        XCTAssertEqual([row.editReason, row.removeReason], [nil, reason])
+        let versions = section.versionRows(try detail("host-silent"), of: production)
+        XCTAssertEqual(versions.compactMap(\.standing).filter { $0 == .quiet("Live at 14:02") }.count, 1)
+        XCTAssertFalse(versions.contains { $0.standing == .state(.done, "Live") })
+
+        for (name, title) in [("step-fails", "Could not deploy c749c2d"), ("remove-failed", "Could not remove preview")] {
+            var (section, preview) = try environment(name, "preview")
+            XCTAssertNil(section.progress(preview, detail: nil)?.retryOffReason)
+            preview.hostSilent = true
+            let progress = try XCTUnwrap(section.progress(preview, detail: nil))
+            XCTAssertEqual(progress.title, title)
+            XCTAssertEqual(progress.retryOffReason.map { $0.hasPrefix("sites has not answered") }, true, name)
+        }
+        var (created, preview) = try environment("created", "preview")
+        preview.hostSilent = true
+        XCTAssertEqual(created.attention(preview).count, 1, "said of one not deployed yet too")
+        created = RepoInfrastructure(environments: InfrastructureEnvironments(environments: [preview]), hosts: created.hosts, now: created.now)
+        XCTAssertNil(created.rows("shop").first?.removeReason, "it has nothing on its host")
+    }
+
     func testATimeIsSaidWithItsDayWhenItWasNotToday() throws {
         let section = try section("behind")
         let date = { (text: String) in try XCTUnwrap(ISO8601DateFormatter().date(from: text)) }

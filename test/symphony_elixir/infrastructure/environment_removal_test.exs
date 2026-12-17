@@ -52,7 +52,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemovalTest do
     row!(Host, world.host.id, %{last_reported_at: "2026-01-01T00:00:00Z"})
     assert {:error, {:cannot_remove, sentence} = reason} = EnvironmentRemoval.start(world.environment_id, @asked)
     assert Infrastructure.refusal_message(reason) == sentence
-    assert sentence == "pc is offline."
+    assert sentence == "pc has not answered since 00:00 UTC on Jan 1"
     assert removal(world) == nil
     assert EnvironmentRemoval.unfinished() == []
   end

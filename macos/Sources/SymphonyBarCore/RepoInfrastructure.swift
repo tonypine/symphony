@@ -72,7 +72,7 @@ public struct RepoInfrastructure: Equatable {
                 id: environment.id, name: environment.name, status: status(environment), hostnames: environment.hostnames,
                 opens: environment.serves && environment.removal == nil, host: hostName(environment), serving: serving(environment),
                 editReason: environment.removal != nil ? Self.removingReason : nil,
-                removeReason: removing ? Self.removingReason : environment.busy ? Self.deployingReason : nil
+                removeReason: removing ? Self.removingReason : environment.busy ? Self.deployingReason : removalSilence(environment)
             )
         }
     }
@@ -119,13 +119,12 @@ public struct RepoInfrastructure: Equatable {
         } else if environment.status != "failed", let cause = environment.cause {
             attention.append(Attention(status: .problem, sentence: cause, output: environment.deploy?.output))
         }
+        if environment.hostSilent { attention.append(Attention(status: .you, sentence: silence(environment))) }
         guard environment.serves else { return attention }
         if environment.addressUnanswered, environment.cause == nil {
             attention.append(Attention(status: .problem, sentence: "\(Self.and(environment.hostnames)) \(environment.hostnames.count > 1 ? "do" : "does") not answer from outside"))
         }
-        if environment.hostSilent {
-            attention.append(Attention(status: .you, sentence: silence(environment)))
-        } else {
+        if !environment.hostSilent {
             attention += environment.unwell.map { Attention(status: .problem, sentence: "\($0) is \(environment.health[$0] ?? "not healthy")") }
         }
         if environment.changesWaiting { attention.append(Attention(status: .you, sentence: "Saved changes are not deployed")) }
@@ -134,8 +133,17 @@ public struct RepoInfrastructure: Equatable {
 
     /// "apps has not answered since 14:02".
     private func silence(_ environment: InfrastructureEnvironment) -> String {
-        let lastReport = hosts.hosts.first { $0.id == environment.hostID }?.lastReportedAt
-        return "\(hostName(environment) ?? "Its host") has not answered" + (lastReport.map { " since \(moment($0))" } ?? "")
+        "\(hostName(environment) ?? "Its host") has not answered" + (lastReport(environment).map { " since \(moment($0))" } ?? "")
+    }
+
+    private func lastReport(_ environment: InfrastructureEnvironment) -> Date? { hosts.hosts.first { $0.id == environment.hostID }?.lastReportedAt }
+
+    /// Why nothing can be deployed on its host now: Symphony refuses it in the same words.
+    public func deployOffReason(_ environment: InfrastructureEnvironment) -> String? { environment.hostSilent ? silence(environment) : nil }
+
+    /// Why it can't be removed now; one that never ran has nothing on its host.
+    private func removalSilence(_ environment: InfrastructureEnvironment) -> String? {
+        environment.live != nil || environment.deploy != nil ? deployOffReason(environment) : nil
     }
 
     /// "Symphony has not answered since 14:02": a deploy it was asked for then may have started.
@@ -159,6 +167,8 @@ public struct RepoInfrastructure: Equatable {
         public let retry: Retry?
         public let cause: String?
         public let output: String?
+        /// Why its button is off.
+        public var retryOffReason: String?
     }
 
     /// What runs on `environment`, or stopped halfway; nil when nothing did.
@@ -167,7 +177,7 @@ public struct RepoInfrastructure: Equatable {
             let failed = removal.state == .failed
             return Progress(
                 title: "\(failed ? "Could not remove" : "Removing") \(environment.name)", steps: removal.steps, retry: failed ? .removeAgain : nil,
-                cause: removal.cause, output: nil
+                cause: removal.cause, output: nil, retryOffReason: removalSilence(environment)
             )
         }
         guard environment.adoption == nil else { return nil }
@@ -176,7 +186,7 @@ public struct RepoInfrastructure: Equatable {
             let failed = environment.deploy?.state == "failed"
             return Progress(
                 title: "Could not deploy\(version)", steps: environment.steps, retry: failed ? .deployAgain : nil, cause: environment.cause,
-                output: failed ? environment.deploy?.output : nil
+                output: failed ? environment.deploy?.output : nil, retryOffReason: deployOffReason(environment)
             )
         }
         guard environment.busy else { return nil }
@@ -207,7 +217,8 @@ public struct RepoInfrastructure: Equatable {
     public func versionRows(_ detail: EnvironmentDetail, of environment: InfrastructureEnvironment) -> [VersionRow] {
         detail.versions.map { version in
             let standing: VersionRow.Standing? = switch version.state {
-            case .live?: .state(.done, "Live")
+            // As it last was: what a silent host serves now is not known.
+            case .live?: environment.hostSilent ? .quiet(lastReport(environment).map { "Live at \(moment($0))" } ?? "Live") : .state(.done, "Live")
             case .deploying?: .state(.working, "Deploying")
             case .rollingBack?: .state(.working, "Rolling back")
             case .failed?: .state(.problem, "Failed")

@@ -88,7 +88,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
       "live" => live && deploy(live),
       "deploy" => view[:deploy] && deploy(view[:deploy]),
       "adoption" => view[:adoption],
-      "host_silent" => live != nil and DeployPlan.silent?(view[:host] || %{}),
+      "host_silent" => if(view[:host], do: DeployPlan.silent?(view[:host]), else: live != nil),
       "address_unanswered" => live != nil and AddressKeeper.unanswered?(live),
       "addresses" => if(live, do: DeployAddresses.hostnames(live), else: []),
       "memory_mb" => view[:memory_mb],

@@ -51,6 +51,28 @@ final class EnvironmentFormTests: XCTestCase {
         XCTAssertEqual(form.switchReason("site"), "At least one web app")
     }
 
+    /// Symphony counts a data service only while something that is on needs it, its migration does, or data is there.
+    func testADataServiceOnlyAnOffWebAppNeedsIsOff() throws {
+        var form = try form("data-of-one-web-app")
+        let on = { (form: EnvironmentForm) in form.services.filter(form.isOn).map(\.name) }
+        XCTAssertEqual(on(form), ["site", "admin", "api", "postgres", "redis"])
+        XCTAssertEqual(form.switchReason("redis"), "admin depends on it")
+        form.toggle(webApp: "admin")
+        XCTAssertEqual(on(form), ["site", "api", "postgres"])
+        XCTAssertEqual(form.switchReason("redis"), "Used only by admin")
+        let draft = try XCTUnwrap(form.draft)
+        XCTAssertEqual(Set(draft.memoryLimitsMB.keys), ["site", "api", "postgres"])
+        let answer = try check("data-of-one-web-app")
+        XCTAssertEqual(answer.serviceCount, on(form).count)
+
+        var setup = try XCTUnwrap(form.setup)
+        for index in setup.services.indices where setup.services[index].name == "redis" { setup.services[index].alwaysOn = true }
+        var kept = EnvironmentForm(repositoryID: "shop", setup: setup)
+        kept.toggle(webApp: "admin")
+        XCTAssertEqual(on(kept), ["site", "api", "postgres", "redis"], "the live version's data stays")
+        XCTAssertEqual(kept.switchReason("redis"), "Always deployed")
+    }
+
     func testAServicesKinAreWhatItNeedsAndWhatNeedsIt() throws {
         let form = try form("new")
         XCTAssertEqual(form.kin(of: "api"), ["site", "postgres"])

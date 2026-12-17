@@ -26,10 +26,12 @@ public struct EnvironmentSetup: Equatable {
         /// Why its memory limit can't be changed.
         public var memoryFixedReason: String?
         public var on: Bool
+        /// A data service that is on whichever web apps are: the migration needs it, or the live version's data has it.
+        public var alwaysOn: Bool
 
         public init(
             name: String, kind: EnvironmentServiceKind, stack: [String] = [], needs: [String] = [], memoryMB: Int, memoryFixedReason: String? = nil,
-            on: Bool = true
+            on: Bool = true, alwaysOn: Bool = true
         ) {
             self.name = name
             self.kind = kind
@@ -38,6 +40,7 @@ public struct EnvironmentSetup: Equatable {
             self.memoryMB = memoryMB
             self.memoryFixedReason = memoryFixedReason
             self.on = on
+            self.alwaysOn = alwaysOn
         }
     }
 
@@ -80,6 +83,7 @@ public struct EnvironmentSetup: Equatable {
                 let memoryMb: Int
                 let memoryFixedReason: String?
                 let on: Bool?
+                let alwaysOn: Bool?
             }
 
             struct Address: Decodable {
@@ -108,7 +112,7 @@ public struct EnvironmentSetup: Equatable {
             services: setup.services.map {
                 Service(
                     name: $0.name, kind: EnvironmentServiceKind($0.kind), stack: $0.stack ?? [], needs: $0.needs ?? [], memoryMB: $0.memoryMb,
-                    memoryFixedReason: $0.memoryFixedReason, on: $0.on ?? true
+                    memoryFixedReason: $0.memoryFixedReason, on: $0.on ?? true, alwaysOn: $0.alwaysOn ?? true
                 )
             },
             addresses: (setup.addresses ?? [:]).mapValues {
@@ -458,10 +462,17 @@ public struct EnvironmentForm: Equatable {
     /// The web apps with an address: those that are on.
     public var servedWebApps: [EnvironmentSetup.Service] { webApps.filter(isOn) }
 
-    public func isOn(_ service: EnvironmentSetup.Service) -> Bool { !offWebApps.contains(service.name) }
+    /// A data service is on while something that is on needs it, as Symphony counts it.
+    public func isOn(_ service: EnvironmentSetup.Service) -> Bool {
+        switch service.kind {
+        case .web: !offWebApps.contains(service.name)
+        case .database, .cache: service.alwaysOn || !users(of: service.name).isEmpty
+        default: true
+        }
+    }
 
-    /// The services that are on and need `name`.
-    public func users(of name: String) -> [String] { services.filter { isOn($0) && $0.needs.contains(name) }.map(\.name) }
+    /// The services that are on and need `name`. Whether one is on is asked only of those: for a data service it asks this.
+    public func users(of name: String) -> [String] { services.filter { $0.needs.contains(name) && isOn($0) }.map(\.name) }
 
     /// The services `name` depends on, and those that depend on it.
     public func kin(of name: String) -> Set<String> {
@@ -472,7 +483,10 @@ public struct EnvironmentForm: Equatable {
     public func switchReason(_ name: String) -> String? {
         let users = users(of: name)
         if !users.isEmpty { return "\(RepoInfrastructure.and(users)) depend\(users.count > 1 ? "" : "s") on it" }
-        guard let service = services.first(where: { $0.name == name }), service.kind == .web else { return "Always deployed" }
+        guard let service = services.first(where: { $0.name == name }) else { return nil }
+        guard service.kind == .web else {
+            return isOn(service) ? "Always deployed" : "Used only by \(RepoInfrastructure.and(services.filter { $0.needs.contains(name) }.map(\.name)))"
+        }
         if webApps.count == 1 { return "The only web app" }
         return isOn(service) && servedWebApps.count == 1 ? "At least one web app" : nil
     }

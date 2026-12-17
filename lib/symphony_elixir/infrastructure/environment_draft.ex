@@ -111,14 +111,17 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
 
   defp setup_services(manifest, %{revision: revision} = saved) do
     services = if revision, do: revision.services, else: %{}
+    always = DeployPlan.data_services(manifest.deploy, [], saved.live)
 
-    for service <- EnvironmentServices.list(manifest) do
+    for service <- EnvironmentServices.list(manifest, saved.live) do
       by_hand? = by_hand?(saved.environment, service.name)
 
       Map.merge(service, %{
         memory_mb: (by_hand? && limit_by_hand(saved, service.name)) || Compose.memory_mb(service.name, services),
         memory_fixed_reason: if(by_hand?, do: "Put up by hand: it keeps the limit it has"),
-        on: revision == nil or service.kind != "web" or is_map_key(services, service.name)
+        on: revision == nil or service.kind != "web" or is_map_key(services, service.name),
+        # The migration needs it, or the live version's data has it: on though no app that is on needs it.
+        always_on: service.name in always
       })
     end
   end

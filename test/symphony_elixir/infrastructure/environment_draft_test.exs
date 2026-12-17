@@ -55,6 +55,31 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
     assert EnvironmentServices.kind("api", nil) == "service"
   end
 
+  test "data only an off web app needs is not counted; data the migration needs or the live version has is on always", world do
+    always = fn id ->
+      {:ok, %{services: services}} = EnvironmentDraft.setup("shop", id)
+      for %{always_on: true, name: name} <- services, do: name
+    end
+
+    merge!(world, String.replace(@two, "stack: [Vite]", "needs: [redis]"))
+    assert always.(nil) == []
+    both = %{"web" => DeployWorld.address(world, "preview"), "admin" => DeployWorld.address(world, "admin")}
+    assert %{service_count: 6} = check!(new(world, %{services: %{"web" => %{}, "admin" => %{}}, addresses: both}))
+    assert %{service_count: 4} = check!(new(world, %{services: %{"web" => %{}}, addresses: Map.take(both, ["web"])}))
+  end
+
+  test "the data of the live version, and what the migration needs, is on always", world do
+    always = fn id ->
+      {:ok, %{services: services}} = EnvironmentDraft.setup("shop", id)
+      for %{always_on: true, name: name} <- services, do: name
+    end
+
+    assert always.(nil) == ["postgres", "redis"]
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    merge!(world, @two)
+    assert always.(world.environment_id) == ["postgres", "redis"]
+  end
+
   test "a web app may be off, and takes no address and no memory; the last one may not", world do
     merge!(world, @two)
     off = new(world, %{services: %{"web" => %{"memory_mb" => 256}}, addresses: %{"web" => DeployWorld.address(world, "preview")}})

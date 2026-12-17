@@ -123,14 +123,14 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     assert %{"deploy" => %{"commit" => ^commit}} = told(path, %{commit: commit}) |> json_response(200)
   end
 
-  test "a live environment says when its host is silent, and one that is not live says nothing of it", world do
+  test "a live environment says when its host is silent, one not deployed yet too", world do
     heard = fn at ->
       {:ok, _host, []} = Store.write(fn -> with {:ok, host} <- Store.update(Host, world.host.id, %{last_reported_at: at}, DateTime.utc_now()), do: {:ok, host, []} end)
     end
 
     long_ago = DateTime.utc_now() |> DateTime.add(-3600) |> DateTime.to_iso8601()
     heard.(long_ago)
-    assert %{"host_silent" => false} = environment!()
+    assert %{"host_silent" => true, "live" => nil} = environment!()
     heard.(DateTime.to_iso8601(DateTime.utc_now()))
     DeployWorld.finish!(world, DeployWorld.start!(world))
     assert %{"host_silent" => false} = environment!()

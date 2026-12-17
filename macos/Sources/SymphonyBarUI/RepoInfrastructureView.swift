@@ -413,17 +413,18 @@ struct InfrastructureMark: View {
     }
 }
 
-/// A status' glyph, the check and the exclamation mark in white.
+/// A status' glyph, the check and the exclamation mark in white. A warning is the problem's triangle, in amber.
 struct StatusMark: View {
     let status: DesignTokens.Status
     let size: Double
 
     var body: some View {
-        Image(systemName: status.symbol)
+        let marked = [.done, .problem, .you].contains(status)
+        Image(systemName: (status == .you ? .problem : status).symbol)
             .resizable()
             .scaledToFit()
-            .symbolRenderingMode(status == .done || status == .problem ? .palette : .monochrome)
-            .foregroundStyle(status == .done || status == .problem ? DesignTokens.ColorToken.textOnAccent.color : status.tint, status.tint)
+            .symbolRenderingMode(marked ? .palette : .monochrome)
+            .foregroundStyle(marked ? DesignTokens.ColorToken.textOnAccent.color : status.tint, status.tint)
             .frame(width: size, height: size)
             .accessibilityHidden(true)
     }
@@ -667,7 +668,7 @@ private struct EnvironmentBlocks: View {
             if let detail {
                 VersionsBlock(
                     environment: environment, rows: section.versionRows(detail, of: environment), problem: detail.versionsProblem,
-                    latest: section.latestOffer(environment), actions: actions
+                    latest: section.latestOffer(environment), offReason: section.deployOffReason(environment), actions: actions
                 )
                 let services = section.serviceRows(detail, of: environment)
                 if !services.isEmpty { ServicesBlock(title: "Services of \(environment.name)", rows: services) }
@@ -694,11 +695,12 @@ private struct ProgressBlock: View {
             switch progress.retry {
             case .deployAgain?:
                 InfrastructureButton(
-                    RepoInfrastructure.tryAgainTitle, kind: .primary, size: .small, offReason: retrying ? RepoInfrastructure.deployingReason : nil, action: retry
+                    RepoInfrastructure.tryAgainTitle, kind: .primary, size: .small, offReason: retrying ? RepoInfrastructure.deployingReason : progress.retryOffReason, action: retry
                 )
                 .qaPart("try-again")
             case .removeAgain?:
-                InfrastructureButton(RepoInfrastructure.removeTitle, kind: .destructive, size: .small, action: retry).qaPart("remove-again")
+                InfrastructureButton(RepoInfrastructure.removeTitle, kind: .destructive, size: .small, offReason: progress.retryOffReason, action: retry)
+                    .qaPart("remove-again")
             case nil: EmptyView()
             }
         } content: {
@@ -749,13 +751,15 @@ private struct VersionsBlock: View {
     let rows: [RepoInfrastructure.VersionRow]
     let problem: String?
     let latest: (commit: String, primary: Bool)?
+    /// Why none of its buttons can be pressed.
+    let offReason: String?
     let actions: RepoInfrastructureActions
 
     var body: some View {
         let columns = DesignTokens.RepoInfrastructure.versionColumns
         InfrastructureBlock(title: "Versions on \(environment.name)") {
             if let latest {
-                InfrastructureButton(RepoInfrastructure.deployLatestTitle, kind: latest.primary ? .primary : .secondary, size: .small) {
+                InfrastructureButton(RepoInfrastructure.deployLatestTitle, kind: latest.primary ? .primary : .secondary, size: .small, offReason: offReason) {
                     actions.openDeploy(environment.id, latest.commit)
                 }
                 .qaPart("deploy-latest")
@@ -776,7 +780,7 @@ private struct VersionsBlock: View {
                     VersionStanding(standing: row.standing)
                     Group {
                         if let action = row.action {
-                            InfrastructureButton(action == .deploy ? RepoInfrastructure.deployTitle : RepoInfrastructure.rollBackTitle, size: .small) {
+                            InfrastructureButton(action == .deploy ? RepoInfrastructure.deployTitle : RepoInfrastructure.rollBackTitle, size: .small, offReason: offReason) {
                                 actions.openDeploy(environment.id, row.commit)
                             }
                             .accessibilityLabel(action == .deploy ? "Deploy \(row.hash)…" : "Roll back to \(row.hash)…")

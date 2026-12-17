@@ -99,7 +99,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     report = Map.get(host, :last_report) || %{}
 
     cond do
-      silent?(host) -> refuse("#{host.name} is offline: turn it on, or check its connection.")
+      silent?(host) -> refuse(silence(host))
       report["carries_deploys"] != true -> refuse("The agent on #{host.name} is too old to deploy: it updates itself within minutes, so check again then.")
       platform = platform(host, report) -> {:ok, platform}
       true -> refuse("#{host.name} has not said which platform it runs: check again in a minute.")
@@ -114,6 +114,16 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   end
 
   def silent?(_host), do: true
+
+  @doc "Since when a host that is `silent?/1` has not answered, as a person reads it: \"pc has not answered since 14:02 UTC\"."
+  @spec silence(map()) :: String.t()
+  def silence(%{name: name, last_reported_at: at}) when is_binary(at) do
+    {:ok, at, _offset} = DateTime.from_iso8601(at)
+    day = if DateTime.to_date(at) != Date.utc_today(), do: Calendar.strftime(at, " on %b %-d")
+    "#{name} has not answered since #{Calendar.strftime(at, "%H:%M UTC")}#{day}"
+  end
+
+  def silence(%{name: name}), do: "#{name} has not answered"
 
   defp platform(_host, %{"capacity" => %{"platform" => "linux-" <> _arch = platform}}), do: platform
   defp platform(%{agent_arch: arch}, _report) when arch in ["amd64", "arm64"], do: "linux-" <> arch

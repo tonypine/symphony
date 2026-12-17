@@ -152,9 +152,9 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
   test "a host that is silent, whose agent is too old or that named no platform", world do
     report = DeployWorld.host(world).last_report
     set_host!(world, %{last_reported_at: "2026-01-01T00:00:00Z"})
-    assert refused(world) == ["pc is offline: turn it on, or check its connection."]
+    assert refused(world) == ["pc has not answered since 00:00 UTC on Jan 1"]
     set_host!(world, %{last_reported_at: nil})
-    assert refused(world) == ["pc is offline: turn it on, or check its connection."]
+    assert refused(world) == ["pc has not answered"]
     set_host!(world, %{last_reported_at: DateTime.to_iso8601(DateTime.utc_now()), last_report: Map.delete(report, "carries_deploys")})
     assert refused(world) == ["The agent on pc is too old to deploy: it updates itself within minutes, so check again then."]
     set_host!(world, %{last_report: report, agent_arch: nil})

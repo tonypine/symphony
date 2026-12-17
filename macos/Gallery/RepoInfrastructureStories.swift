@@ -160,6 +160,7 @@ let repoInfrastructureStories: [RepoInfrastructureStory] = {
         .init("name-taken", infrastructureForm("new", check: "name-taken") { $0.write(name: "production") }),
         .init("address-taken", infrastructureForm("new", check: "address-taken") { $0.write(subdomain: "shop", of: "site") }),
         .init("one-web-app-off", infrastructureForm("two-web-apps", check: "one-web-app-off") { $0.toggle(webApp: "admin") }),
+        .init("data-of-one-web-app-off", infrastructureForm("data-of-one-web-app", check: "data-of-one-web-app") { $0.toggle(webApp: "admin") }),
         .init("edit", infrastructureForm("edit", check: "edit", edits: true)),
         .init("no-host", infrastructureForm("new", check: "no-host")),
         .init("setup-failed", setupFailed),

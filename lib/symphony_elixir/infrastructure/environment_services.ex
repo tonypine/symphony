@@ -38,10 +38,10 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentServices do
     end
   end
 
-  @doc "The services of `manifest`: its web apps in its own order, the other app services by name, then the data services."
-  @spec list(RepoManifest.t()) :: [service()]
-  def list(%{deploy: deploy} = manifest) do
-    names = deploy.public ++ Enum.sort(Map.keys(deploy.services) -- deploy.public) ++ DeployPlan.data_services(deploy, Map.keys(deploy.services))
+  @doc "The services of `manifest`: its web apps in its own order, the other app services by name, then the data services, those of the `live` version too."
+  @spec list(RepoManifest.t(), map() | nil) :: [service()]
+  def list(%{deploy: deploy} = manifest, live \\ nil) do
+    names = deploy.public ++ Enum.sort(Map.keys(deploy.services) -- deploy.public) ++ DeployPlan.data_services(deploy, Map.keys(deploy.services), live)
 
     for name <- names do
       service = deploy.services[name]

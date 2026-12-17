@@ -92,7 +92,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
   defp can_remove(hosts) do
     Enum.find_value(hosts, :ok, fn host ->
       cond do
-        DeployPlan.silent?(host) -> {:error, {:cannot_remove, "#{host.name} is offline."}}
+        DeployPlan.silent?(host) -> {:error, {:cannot_remove, DeployPlan.silence(host)}}
         host.last_report["carries_removals"] != true -> {:error, {:cannot_remove, "The agent on #{host.name} is too old to remove an environment."}}
         true -> nil
       end
