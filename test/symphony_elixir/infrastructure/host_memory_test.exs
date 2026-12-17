@@ -48,6 +48,8 @@ defmodule SymphonyElixir.Infrastructure.HostMemoryTest do
     SavedEnvironments.save!("shop", "production", %{host_id: host.id, services: %{"site" => %{"memory_mb" => 4096}, "postgres" => %{"memory_mb" => 4096}}})
     assert Placement.slots(host) == 2
     assert HostMemory.fit(host, [], 8192).tickets == 2
+    # With the environments out of reach, a ticket goes by what the agent says, as it does with the runs out of reach.
+    assert run_store_table_unreadable(Environment.table(), fn -> Placement.slots(host) end) == 4
 
     SavedEnvironments.save!("shop", "preview", %{host_id: host.id, services: %{"site" => %{"memory_mb" => 4096}, "postgres" => %{"memory_mb" => 4096}}})
     assert Placement.slots(host) == 0

@@ -1,7 +1,7 @@
 defmodule SymphonyElixirWeb.EnvironmentFixturesTest do
   # The Mac app draws an environment's page from `macos/Tests/Fixtures/repo-infrastructure/`, in its Gallery and its
-  # tests. Here those files are held to what the API answers: the same fields at the same places, of the same types, so
-  # that neither side changes alone. Symphony is taken through the states the files show (`SymphonyElixir.DeployWorld`).
+  # tests. Here each field of those files is held to what the API answers: at the same place, of the same type, so that
+  # neither side changes alone. A field the app does not draw may be left out of them. Symphony is taken through the states the files show (`SymphonyElixir.DeployWorld`).
   use SymphonyElixir.TestSupport
 
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, json_response: 2]
@@ -14,7 +14,7 @@ defmodule SymphonyElixirWeb.EnvironmentFixturesTest do
   @endpoint SymphonyElixirWeb.Endpoint
   @fixtures Path.expand("../../macos/Tests/Fixtures/repo-infrastructure", __DIR__)
   # Maps by the name of something: their keys are data.
-  @named ~w(addresses health)
+  @named ~w(addresses health services rollout)
 
   setup {Req.Test, :set_req_test_to_shared}
   setup {DeployWorld, :start}
@@ -53,19 +53,13 @@ defmodule SymphonyElixirWeb.EnvironmentFixturesTest do
 
   defp fixtures(folder), do: for(file <- Path.wildcard(Path.join([@fixtures, folder, "*.json"])), do: file |> File.read!() |> Jason.decode!())
 
-  # What differs between the API's answers and the app's files of `folder`: a place only one has, or of another type.
+  # What the app's files of `folder` have that the API's answers do not, or have as another type.
   defp differences(api, folder) do
     api = shape(api)
-    fixtures = shape(fixtures(folder))
-    said = fn places, who -> for place <- places, do: "#{folder}: #{Enum.join(place, ".")} is in #{who} only" end
 
-    types =
-      for {place, types} <- api,
-          seen = fixtures[place],
-          seen != nil and types != [] and seen != [] and seen != types,
-          do: "#{folder}: #{Enum.join(place, ".")} is #{inspect(types)}, and #{inspect(seen)} in the app's files"
-
-    said.(Map.keys(fixtures) -- Map.keys(api), "the app's files") ++ said.(Map.keys(api) -- Map.keys(fixtures), "the API") ++ types
+    for {place, types} <- shape(fixtures(folder)), seen = api[place], seen == nil or (seen != [] and types != [] and seen != types) do
+      "#{folder}: #{Enum.join(place, ".")} is #{inspect(types)} in the app's files, and #{inspect(seen)} in the API"
+    end
   end
 
   test "each file is what the API answers", world do
@@ -103,6 +97,7 @@ defmodule SymphonyElixirWeb.EnvironmentFixturesTest do
     unread = control() |> get("/api/v1/control/infrastructure/environments/#{world.environment_id}/plan") |> json_response(200)
     File.rename!(world.upstream <> "-away", world.upstream)
 
+    refused = control() |> get("/api/v1/control/infrastructure/environments/#{world.environment_id}/plan?commit=nope") |> json_response(422)
     broken = DeployWorld.start!(world)
     DeployWorld.advance(broken)
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(broken, "failed", %{"error" => "unhealthy", "output" => "Error"})]})
@@ -127,7 +122,7 @@ defmodule SymphonyElixirWeb.EnvironmentFixturesTest do
       [
         {lists, "environments"},
         {pages, "environment"},
-        {[unread | plans], "plan"},
+        {[refused, unread | plans], "plan"},
         {[setup.(""), setup.("&environment_id=" <> world.environment_id)], "setup"},
         {checks, "check"}
       ]

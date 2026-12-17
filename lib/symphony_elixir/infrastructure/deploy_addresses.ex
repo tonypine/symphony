@@ -36,8 +36,6 @@ defmodule SymphonyElixir.Infrastructure.DeployAddresses do
     end
   end
 
-  defp slot_changes(_row, _slot, changes) when changes == %{}, do: %{}
-
   defp slot_changes(row, slot, changes) do
     kept = Enum.at(row.more_addresses, slot)
 

@@ -61,6 +61,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemovalTest do
     assert %{"state" => "failed", "cause" => cause} = removal(world)
     assert cause =~ "403"
     assert states(world) == ["failed", "pending", "pending"]
+    assert advance(world) == :ended
     assert removals(world) == []
     assert Deploys.plan(world.environment_id) == {:error, {:environment_removing, "production is being removed."}}
     assert [%{payload: %{cause: ^cause}}] = for(event <- Infrastructure.events(), event.type == "infrastructure.environment_removing", event.payload.state == "failed", do: event)
@@ -156,7 +157,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemovalTest do
     assert [%{"projects" => ["shop-production", "by-hand-data", "by-hand"]}] = removals(world)
   end
 
-  test "its secrets go, and no other environment.s", world do
+  test "its secrets go, and no other environment's", world do
     SavedEnvironments.save!("shop", "other", %{host_id: world.host.id})
     :ok = Infrastructure.generate_passwords(["shop/production/POSTGRES_PASSWORD", "shop/other/POSTGRES_PASSWORD"])
     {:ok, _environment} = EnvironmentRemoval.start(world.environment_id, @asked)
@@ -171,5 +172,26 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemovalTest do
            ]
 
     assert EnvironmentRemoval.read_report(nil) == []
+  end
+
+  test "a secret that can't be deleted keeps the environment, with its names", world do
+    :ok = Infrastructure.generate_passwords(["shop/production/POSTGRES_PASSWORD"])
+    {:ok, _environment} = EnvironmentRemoval.start(world.environment_id, @asked)
+    SymphonyElixir.TestSupport.unreadable_secrets!()
+    assert advance(world) == :ended
+    assert %{"state" => "failed", "cause" => "Symphony can't read its saved secrets" <> _} = removal(world)
+    assert [%{name: "shop/production/POSTGRES_PASSWORD"}] = Store.read(fn -> Enum.filter(Store.all(Secret), &(&1.name == "shop/production/POSTGRES_PASSWORD")) end)
+  end
+
+  test "a rule something else puts back at once is no removal", world do
+    live!(world)
+    rules = "/accounts/a1/cfd_tunnel/tun1/configurations"
+    theirs = DeployWorld.outside(world).ingress["tun1"]
+    at_the_next = fn event -> DeployWorld.change(world, &Map.put(&1, :before, {rules, event})) end
+    again = fn -> DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], theirs)) end
+    at_the_next.(fn -> at_the_next.(fn -> at_the_next.(again) end) end)
+    {:ok, _environment} = EnvironmentRemoval.start(world.environment_id, @asked)
+    assert advance(world) == :ended
+    assert %{"state" => "failed", "cause" => "Cloudflare took what Symphony set for the address, and has something else."} = removal(world)
   end
 end

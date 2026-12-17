@@ -113,10 +113,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
   defp pending(name), do: %{"name" => name, "state" => "pending", "started_at" => nil, "seconds" => nil}
 
   defp start_next(steps, now) do
-    case Enum.find_index(steps, &(&1["state"] == "pending")) do
-      nil -> steps
-      index -> List.update_at(steps, index, &%{&1 | "state" => "running", "started_at" => DateTime.to_iso8601(now)})
-    end
+    index = Enum.find_index(steps, &(&1["state"] == "pending"))
+    List.update_at(steps, index, &%{&1 | "state" => "running", "started_at" => DateTime.to_iso8601(now)})
   end
 
   # Reading

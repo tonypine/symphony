@@ -1187,4 +1187,13 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     DeployWorld.save_unchecked!(world, %{services: %{"site" => %{"memory_mb" => 1024}, "api" => %{"memory_mb" => 1024}}})
     assert {:error, {:cannot_deploy, [%{message: "pc is " <> _}]}} = Deploys.plan(world.environment_id)
   end
+
+  test "the steps name what they start", world do
+    title = fn data_services ->
+      deploy = DeployWorld.deploy(DeployWorld.start!(world).id)
+      Enum.at(Deploys.steps(%{deploy | plan: Map.put(deploy.plan, "data_services", data_services)}), 2)["title"]
+    end
+
+    assert Enum.map([[], ["postgres"], ["postgres", "redis"], ["a", "b", "c"]], title) == ["Start the data", "Start postgres", "Start postgres and redis", "Start a, b and c"]
+  end
 end

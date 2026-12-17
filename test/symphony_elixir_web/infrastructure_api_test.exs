@@ -330,7 +330,9 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
         {"/hosts/enrolment_tokens", %{}, 422, "missing_field"},
         {"/hosts/enrol", %{token: "sec_nothing.value"}, 422, "invalid_enrolment_token"},
         {"/environments", %{repository_id: "mayor-profile", name: "preview", host_id: "hst_nothing", services: %{}, addresses: %{}}, 422, "cannot_save"},
-        {"/environments", %{repository_id: "mayor-profile", host_id: s.vm["id"], domain: %{}}, 422, "invalid_field"}
+        {"/environments", %{repository_id: "mayor-profile", host_id: s.vm["id"], domain: %{}}, 422, "invalid_field"},
+        {"/environments", %{repository_id: "mayor-profile", host_id: s.vm["id"], services: ["site"]}, 422, "invalid_field"},
+        {"/environments/check", %{name: "preview"}, 422, "missing_field"}
       ]
 
       for {route, body, status, code} <- refusals do
@@ -338,6 +340,9 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
         refute message =~ code
         refute message =~ "_"
       end
+
+      setup = build_conn() |> put_req_header("authorization", "Bearer " <> control_token()) |> get("/api/v1/control/infrastructure/environments/setup")
+      assert %{"error" => %{"code" => "missing_field"}} = json_response(setup, 422)
     end
 
     test "a Remove refused while the account is used says what uses it, and an add that requires an accepted check keeps nothing when it is refused" do

@@ -56,7 +56,7 @@ defmodule SymphonyElixir.Infrastructure.VersionsTest do
   end
 
   test "a version between two others that did not run there can't be rolled back to, nor one without images", world do
-    bare = merge!(world, "Bare", nil, String.replace(manifest(), ~r/deploy:.*/s, ""))
+    bare = merge!(world, "Bare", nil, nil)
     merge!(world, "Between")
     live = merge!(world, "Live")
     DeployWorld.finish!(world, DeployWorld.start!(world))
