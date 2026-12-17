@@ -351,6 +351,14 @@ final class QAModeTests: XCTestCase {
         XCTAssertEqual(qaStores([QAMode.symphonyLogsRootKey: " "]).environment[QAMode.symphonyLogsRootKey], path + "/symphony-logs")
     }
 
+    func testQAModesSymphonyServesHostsOnAFreePortUnlessSet() {
+        XCTAssertEqual(qaStores().environment[QAMode.hostsPortKey], "0")
+        XCTAssertEqual(qaStores([QAMode.hostsPortKey: " "]).environment[QAMode.hostsPortKey], "0")
+        XCTAssertEqual(qaStores([QAMode.hostsPortKey: "off"]).environment[QAMode.hostsPortKey], "off")
+        // A normal launch keeps Symphony's own port.
+        XCTAssertNil(AppStores(environment: [:], home: home).environment[QAMode.hostsPortKey])
+    }
+
     func testTheUpdateHelperGetsTheQAEnvironment() {
         // So the app it relaunches is in QA mode too, with the same folders.
         let helper = qaStores(["PATH": "/opt/bin:/usr/bin", "HOME": "/Users/me"]).updateHelperEnvironment
@@ -524,5 +532,6 @@ final class QAModeTests: XCTestCase {
         XCTAssertEqual(launch.executable, "/app/symphony")
         XCTAssertEqual(launch.environment[StateRoot.environmentKey], path + "/state")
         XCTAssertEqual(launch.environment[QAMode.symphonyLogsRootKey], path + "/symphony-logs")
+        XCTAssertEqual(launch.environment[QAMode.hostsPortKey], "0")
     }
 }

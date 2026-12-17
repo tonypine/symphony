@@ -246,6 +246,113 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeperTest do
     assert ingress(world) != taken
   end
 
+  test "a person's rule for a path of the address, set again and again, is taken away less and less often", world do
+    live!(world)
+    theirs = [%{"hostname" => @hostname, "path" => "^/old", "service" => "http://theirs:80"} | ingress(world)]
+    puts = fn -> Enum.count(writes(world), &(&1 == {"PUT", @rules})) end
+    before = puts.()
+
+    for seconds <- 0..1800//30 do
+      DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], theirs))
+      check(world, seconds)
+    end
+
+    assert (puts.() - before) in 5..7
+    assert cause(world) =~ "Something else keeps changing shop.tp.dev.br"
+  end
+
+  test "an address with no rule or no record, which reaches nobody, is put back within a minute, however often it was changed", world do
+    live!(world)
+    set = ingress(world)
+    put = fn rules -> DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], rules)) end
+    theirs = [%{"hostname" => @hostname, "service" => "http://theirs:80"}, @catch_all]
+    for seconds <- 0..1860//30, do: put.(theirs) && check(world, seconds)
+    assert live_check(world)["kept_changing"]["times"] == 7
+    assert ingress(world) == theirs
+
+    # Every name's last rule, written with a star, is no rule of the address's either.
+    for {last, seconds} <- [{@catch_all, 1890}, {%{"hostname" => "*", "service" => "http_status:503"}, 1950}] do
+      put.([last])
+      check(world, seconds)
+      assert ingress(world) == List.replace_at(set, -1, last)
+      put.([last])
+      check(world, seconds + 30)
+      assert ingress(world) == [last]
+    end
+
+    put.(set)
+    DeployWorld.change(world, &%{&1 | records: %{}})
+    check(world, 2000)
+    assert DeployWorld.records(world) == %{}
+    check(world, 2010)
+    assert DeployWorld.records(world) == %{@hostname => "tun1.cfargotunnel.com"}
+
+    # What someone else has there instead still waits its time.
+    put.(theirs)
+    check(world, 2100)
+    assert ingress(world) == theirs
+  end
+
+  test "an address deleted again and again is put back every minute, and said only at the pace of the back-off", world do
+    live!(world)
+    no_rule = &put_in(&1, [:ingress, "tun1"], [@catch_all])
+    no_record = &%{&1 | records: %{}}
+
+    for {remove, hour} <- [{no_rule, 0}, {no_record, 1}] do
+      {before, said} = {length(writes(world)), length(troubles())}
+      from = hour * 8000
+
+      for seconds <- from..(from + 3600)//30 do
+        DeployWorld.change(world, remove)
+        check(world, seconds)
+      end
+
+      put_back = length(writes(world)) - before
+      assert put_back in 59..62
+      # Each time it is said, with one more for that something keeps changing it.
+      assert (length(troubles()) - said) in 4..9
+      # The times that were not said count in the next sentence.
+      assert live_check(world)["kept_changing"]["times"] > 20
+      assert live_check(world)["kept_changing"]["times"] + (live_check(world)["kept_changing"]["unsaid"] || 0) == put_back
+      check(world, from + 3700)
+    end
+  end
+
+  test "a person's last rule that serves every name is no address that reaches nobody: it waits as any other", world do
+    live!(world)
+
+    for {last, from} <- [{%{"service" => "http://every:80"}, 0}, {%{"hostname" => "*", "service" => "http://every:80"}, 8000}] do
+      before = length(writes(world))
+
+      for seconds <- from..(from + 1800)//30 do
+        DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], [last]))
+        check(world, seconds)
+      end
+
+      assert (length(writes(world)) - before) in 5..7
+      assert cause(world) =~ "the tunnel sent shop.tp.dev.br to http://every:80, which is not what Symphony set"
+    end
+  end
+
+  test "a record that is gone is no late write of Symphony's own, whatever deploys the address had", world do
+    first = live!(world)
+
+    # One that never came to have a target.
+    {:ok, _deploy, []} =
+      Store.write(fn ->
+        :ok = Store.insert(Deploy, %{first | id: first.id <> "_before", state: "replaced", address: %{"hostname" => @hostname}})
+        {:ok, nil, []}
+      end)
+
+    for seconds <- [0, 30, 60] do
+      DeployWorld.change(world, &%{&1 | records: %{}})
+      check(world, seconds)
+    end
+
+    assert live_check(world)["kept_changing"]["times"] == 2
+    assert DeployWorld.records(world) == %{}
+  end
+
   test "a late write of Symphony's own is put back at once, however often a person changed the address before", world do
     live!(world)
     first_rules = ingress(world)

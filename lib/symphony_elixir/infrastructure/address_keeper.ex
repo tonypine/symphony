@@ -11,14 +11,16 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
 
   That is at most one request to Cloudflare for the host and one for each address, every 30 seconds. An
   address that is being switched, put back or removed is left to the deploy that does it, its rules as they are found.
-  One that someone else changed again within the hour is put back later each time, by a quarter of an hour at most; one
-  found on what Symphony itself had set, as a late write leaves it, at once and uncounted.
+  One that someone else changed again within the hour is put back later each time, by a quarter of an hour at most, and
+  by a minute while it has no rule or no record, when it reaches nobody, though it is said at the slower pace; one found
+  on what Symphony itself had set, as a late write leaves it, at once and uncounted.
 
   What was put back is said on the environment for a day, or until the next deploy is live, and as an event. An
   address that does not answer, or that Cloudflare does not let Symphony keep, is said once it has been so for a minute.
   It is all on the deploy that stands for the address (`address_check`): `corrected` and `corrected_at`, and
   `unkept` and `unanswered`, each with its `sentence`, `since` when, and whether it is `said`. `kept_changing` counts
-  the `times` it was put back `since` when, and `next_at` is when it is again; `changed_at` was the last time.
+  the `times` it was put back `since` when, and `next_at` is when it is again; `changed_at` was
+  the last time, and `unsaid` how many times it was put back before its next one, since it reached nobody.
   """
 
   require Logger
@@ -64,7 +66,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
       at = %{host: host, now: now, began: System.monotonic_time(:second)}
       moving = Enum.flat_map(deploys, &moving/1)
       standing = Enum.reject(standing, fn {deploy, _environment} -> deploy.address["hostname"] in moving end)
-      rest = for {deploy, _environment} <- standing, resting?(deploy, now), do: deploy.address["hostname"]
+      rest = for {deploy, _environment} <- standing, into: %{}, do: {deploy.address["hostname"], rest(deploy, now)}
       rules = if Enum.any?(deploys, &switched?/1), do: keep_rules(at, leave: moving, rest: rest), else: :ok
       for {deploy, environment} <- standing, do: keep_address(deploy, environment, rules, deploys, at)
     end
@@ -78,8 +80,8 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   """
   @spec keep_switched(map()) :: :ok
   def keep_switched(%{deploy: deploy, environment: environment, now: now} = at) do
-    rest = if resting?(deploy, now), do: [deploy.address["hostname"]], else: []
-    found = kept(deploy, keep_rules(at, rest: rest), fn -> keep_record(deploy, environment, at) end)
+    rules = keep_rules(at, rest: %{deploy.address["hostname"] => rest(deploy, now)})
+    found = kept(deploy, rules, fn -> keep_record(deploy, environment, at) end)
     save_findings(deploy, environment, deploy |> checked() |> note_correction(found, now), now)
   end
 
@@ -101,14 +103,20 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   defp moving(%{state: state, cleanup: [_one | _more] = left}) when state in ["live", "replaced"], do: Enum.map(left, & &1["hostname"])
   defp moving(_deploy), do: []
 
-  # Put back not long ago, and changed again and again by someone: the next time is later, but for a late write of
-  # Symphony's own, which is put back whenever it comes.
-  defp resting?(deploy, now) do
-    case checked(deploy)["kept_changing"] do
-      %{"next_at" => next_at} -> seconds_since(next_at, now) < 0
-      nil -> false
+  # Put back not long ago, and changed again and again by someone: the next time is later, but no later than a minute
+  # for an address that reaches nobody.
+  defp rest(deploy, now) do
+    check = checked(deploy)
+
+    cond do
+      not waiting?(check, now) -> nil
+      seconds_since(check["changed_at"], now) < @rest_seconds -> :always
+      true -> :while_served
     end
   end
+
+  defp waiting?(%{"kept_changing" => %{"next_at" => next_at}}, now), do: seconds_since(next_at, now) < 0
+  defp waiting?(_seldom, _now), do: false
 
   defp keep_address(%{address: %{"hostname" => hostname}} = deploy, environment, rules, deploys, %{now: now} = at) do
     ours? = Enum.any?(deploys, &(switched?(&1) and &1.address["hostname"] == hostname))
@@ -134,7 +142,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
 
   defp keep_record(deploy, environment, at) do
     with {:ok, input} <- access(deploy.address),
-         do: HostTunnel.keep_record(input, deploy, environment, at, resting?(deploy, at.now))
+         do: HostTunnel.keep_record(input, deploy, environment, at, rest(deploy, at.now))
   end
 
   defp access(%{"domain_provider_account_id" => account_id}) do
@@ -186,7 +194,16 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
 
   defp checked(deploy), do: Map.get(deploy, :address_check) || %{}
 
-  defp note_correction(check, found, now), do: check |> note_changes(found.changes, now) |> count_change(found.someone_elses?, now)
+  # An address that reached nobody is put back before its next time: that is said, and paces the times after it, only
+  # with the next one.
+  defp note_correction(check, %{someone_elses?: someone_elses?, changes: changes}, now) do
+    if someone_elses? and waiting?(check, now) do
+      unsaid = Map.get(check["kept_changing"], "unsaid", 0) + 1
+      Map.merge(check, %{"kept_changing" => Map.put(check["kept_changing"], "unsaid", unsaid), "changed_at" => DateTime.to_iso8601(now)})
+    else
+      check |> note_changes(changes, now) |> count_change(someone_elses?, now)
+    end
+  end
 
   defp note_changes(check, [], now), do: drop_after(check, "corrected_at", @corrected_seconds, ["corrected", "corrected_at"], now)
 
@@ -202,7 +219,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   defp count_change(check, true, now) do
     at = DateTime.to_iso8601(now)
     before = count_change(check, false, now)["kept_changing"] || %{"times" => 0, "since" => at}
-    times = before["times"] + 1
+    times = before["times"] + Map.get(before, "unsaid", 0) + 1
     next_at = now |> DateTime.add(rest_seconds(times)) |> DateTime.to_iso8601()
     Map.merge(check, %{"kept_changing" => %{"times" => times, "since" => before["since"], "next_at" => next_at}, "changed_at" => at})
   end

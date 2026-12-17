@@ -234,7 +234,7 @@ deploy left it, and asks the address from outside. What it put back is the envir
 the next deploy is live, and an `infrastructure.deploy_trouble` event; so is, after a minute of it, an address that
 answers errors or that Cloudflare does not let it check. An address that someone else changed again within the hour is put back a minute
 later, then each time twice as long after, up to 15 minutes, and from the third time on the environment says that
-something else keeps changing it. One found on a version or a record target Symphony itself had set, as a late write
+something else keeps changing it. With no rule or no record it reaches nobody, and never waits more than that minute, though it is said no more often. One found on a version or a record target Symphony itself had set, as a late write
 leaves it, is put back at once and does not count. What the person who put a site up has at Cloudflare stays as it is until a deploy
 first comes to the switch.
 
