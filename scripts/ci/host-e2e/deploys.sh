@@ -4,8 +4,8 @@
 # cloudflared so that no container of the test dials Cloudflare.
 #
 # The stages: the dry run of the adoption changes nothing; the adoption; two deploys and a third whose migration
-# fails; a restart of Docker. The address is asked several times a second from before the adoption to after the third
-# deploy, and must answer every time. The database is the one made by hand, to its container.
+# fails; Symphony restarted with another version of cloudflared; a restart of Docker. The address is asked several
+# times a second from before the adoption to the restart of Docker, and must answer every time. The database is the one made by hand, to its container.
 
 shop_registry=127.0.0.1:5001
 shop_host=shop.e2e.test
@@ -218,6 +218,18 @@ deploys() {
   running() { sudo docker ps -a --filter "label=com.docker.compose.project" --format '{{.Label "com.docker.compose.project"}}' | grep '^shop-production-' | sort -u | wc -l; }
   for _ in $(seq 60); do [ "$(running)" = 1 ] && break; sleep 1; done
   [ "$(running)" = 1 ] || shop_failed "the failed version left containers"
+  shop_says "site two, api two: $notes"
+
+  log "stage: another version of the connector"
+  connectors() { sudo docker ps -a --filter label=com.docker.compose.project=symphony_edge --format '{{.Image}} {{.Status}}'; }
+  shop_connector="${connector%:*}:next"
+  sudo docker tag "$connector" "$shop_connector"
+  kill "$(cat "$work/engine.pid")"
+  for _ in $(seq 150); do kill -0 "$(cat "$work/engine.pid")" 2>/dev/null || break; sleep 0.2; done
+  start_engine
+  for _ in $(seq 120); do case "$(connectors)" in "$shop_connector "*"(healthy)") break ;; esac; sleep 1; done
+  case "$(connectors)" in "$shop_connector "*"(healthy)") ;; *) shop_failed "the host's connector was not replaced: $(connectors)" ;; esac
+  log "stage passed: another version of the connector"
   shop_says "site two, api two: $notes"
 
   touch "$work/shop-watched"

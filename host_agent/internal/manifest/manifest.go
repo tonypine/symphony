@@ -144,6 +144,8 @@ type Project struct {
 	Services []string          `json:"services"`
 	Files    map[string]string `json:"files"`
 	Secrets  []Secret          `json:"secrets"`
+	// KeepUntilHealthy keeps the containers the project no longer names until those it names are healthy.
+	KeepUntilHealthy bool `json:"keep_until_healthy"`
 }
 
 // Secret names a secret of the vault and the file, relative to the project's folder, it is

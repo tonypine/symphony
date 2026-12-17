@@ -99,9 +99,23 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
   test "the connector reads its token from a file and publishes nothing" do
     project = Compose.edge("@symphony/tunnel:hst_1")
     assert project.secrets == [%{name: "@symphony/tunnel:hst_1", file: "secrets/tunnel_token"}]
-    connector = compose(%{project: project})["services"]["cloudflared"]
+    assert [service] = project.services
+    assert Compose.connector() == "symphony_edge/" <> service
+    connector = compose(%{project: project})["services"][service]
     assert connector["environment"] == %{"TUNNEL_TOKEN_FILE" => "/run/secrets/tunnel_token"}
     refute Map.has_key?(connector, "ports")
+  end
+
+  test "another version of the connector is another service, which the host runs beside the old one until it is connected" do
+    old = Compose.edge("@symphony/tunnel:hst_1")
+    Application.put_env(:symphony_elixir, :connector_image, "cloudflare/cloudflared:later")
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :connector_image) end)
+    new = Compose.edge("@symphony/tunnel:hst_1")
+
+    assert {old.name, old.keep_until_healthy} == {new.name, new.keep_until_healthy}
+    assert new.services != old.services
+    assert Map.keys(compose(%{project: new})["services"]) == new.services
+    assert new.images == ["cloudflare/cloudflared:later"]
   end
 
   test "the connection addresses are made from the passwords, escaped" do

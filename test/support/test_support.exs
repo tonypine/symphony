@@ -141,6 +141,12 @@ defmodule SymphonyElixir.TestSupport do
     end
   end
 
+  defp clear_config_cache! do
+    Cache.clear()
+  catch
+    :exit, reason -> raise "Symphony's config cache was gone: #{inspect(reason)}. #{SymphonyElixir.AppFailures.said()}"
+  end
+
   def write_workflow_file!(path, overrides \\ []) do
     overrides = Keyword.put_new(overrides, :workspace_root, Path.join(Path.dirname(path), "workspaces"))
     {system_config, repo_config, prompt} = split_workflow_content(path, overrides)
@@ -148,7 +154,7 @@ defmodule SymphonyElixir.TestSupport do
     symphony_path = SymphonyElixir.Workflow.symphony_file_path()
     write_atomically!(path, repo_workflow_content(repo_config, prompt))
     write_atomically!(symphony_path, symphony_content(system_config, path))
-    Cache.clear()
+    clear_config_cache!()
 
     if Process.whereis(SymphonyElixir.WorkflowStore) do
       try do

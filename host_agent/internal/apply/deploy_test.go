@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -221,6 +222,77 @@ func TestAFailedStepTakesAwayOnlyWhatTheDeployStartedAndSaysWhatItPrinted(t *tes
 	}
 	if now := h.containersOf(t, live.Project.Name); now[0].id != kept[0].id || !strings.Contains(now[0].status+now[1].status, "healthy") {
 		t.Fatalf("the live one changed: %v, then %v", kept, now)
+	}
+}
+
+// A connector of another version starts beside the old one. Requests to whichever answers, as Cloudflare's edge
+// sends them, never find none, and one that never gets healthy leaves the old one alone.
+func TestAProjectKeptUntilHealthyIsReplacedWithoutAMomentUnanswered(t *testing.T) {
+	h := newDeployHost(t)
+	ctx := context.Background()
+	name := h.prefix + "-edge"
+	version := func(service, command string) manifest.Manifest {
+		compose, _ := json.Marshal(map[string]any{"name": name, "services": map[string]any{service: map[string]any{
+			"image": testImage, "init": true, "command": []string{"sh", "-c", command}, "restart": "unless-stopped", "stop_grace_period": "1s",
+			"networks":    map[string]any{"default": map[string]any{"aliases": []string{"connector"}}},
+			"healthcheck": map[string]any{"test": []string{"CMD-SHELL", "echo | nc -w 1 127.0.0.1 8080 | grep -q ok"}, "interval": "1s", "retries": 1},
+		}}})
+		return manifest.Manifest{Projects: []manifest.Project{{Name: name, Services: []string{service}, Files: map[string]string{"compose.yml": string(compose)}, KeepUntilHealthy: true}}}
+	}
+	serving := "sleep 2; exec nc -lk -p 8080 -e echo ok"
+	services := func() (names []string) {
+		for _, container := range h.containersOf(t, name) {
+			names = append(names, container.service)
+		}
+		sort.Strings(names)
+		return names
+	}
+	until := func(m manifest.Manifest, want ...string) {
+		t.Helper()
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(200 * time.Millisecond) {
+			if err := h.Applier.Apply(ctx, m, false); err != nil {
+				t.Fatal(err)
+			}
+			if reflect.DeepEqual(services(), want) {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("services %v, not %v", services(), want)
+			}
+		}
+	}
+	first := version("one", serving)
+	until(first, "one")
+	t.Cleanup(func() {
+		_, _ = Docker(context.Background(), "", "rm", "-f", name+"-asker")
+		_ = h.Applier.Apply(context.Background(), manifest.Manifest{}, false)
+	})
+	// It waits for the first answer, then counts each ask that no address of the name answered.
+	ask := `any() { for at in $(nslookup connector 2> /dev/null | sed -n 's/^Address: \([0-9.]*\)$/\1/p'); do echo | nc -w 1 "$at" 8080 2> /dev/null | grep -q ok && return 0; done; return 1; }
+until any; do sleep 0.1; done; echo begun; while true; do if any; then echo answered; else echo none; fi; done`
+	if output, err := Docker(ctx, "", "run", "-d", "--init", "--name", name+"-asker", "--network", name+"_default", testImage, "sh", "-c", ask); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	asked := func() string {
+		output, _ := Docker(ctx, "", "logs", name+"-asker")
+		return string(output)
+	}
+	for !strings.Contains(asked(), "answered") {
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	until(version("broken", "sleep 600"), "broken", "one")
+	time.Sleep(3 * time.Second)
+	until(version("broken", "sleep 600"), "broken", "one")
+	until(version("two", serving), "two")
+	time.Sleep(time.Second)
+	if told := asked(); strings.Contains(told, "none") || strings.Count(told, "answered") < 10 {
+		t.Fatalf("asked %s", told)
+	}
+	// The asker is on the project's network, which goes with it.
+	_, _ = Docker(ctx, "", "rm", "-f", name+"-asker")
+	if err := h.Applier.Apply(ctx, manifest.Manifest{}, false); err != nil {
+		t.Fatal(err)
 	}
 }
 

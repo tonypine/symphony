@@ -141,7 +141,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
   test "an address answered through another connector is not live until Symphony's own is connected", world do
     deploy = DeployWorld.start!(world)
     assert DeployWorld.advance(deploy) == :wait
-    unconnected = %{"deploys" => [DeployWorld.said(deploy, "started")], "services" => %{"symphony_edge/cloudflared" => "unhealthy"}}
+    unconnected = %{"deploys" => [DeployWorld.said(deploy, "started")], "services" => %{Infrastructure.Compose.connector() => "unhealthy"}}
     DeployWorld.report!(world.host, unconnected)
     for _asked <- 1..5, do: assert(DeployWorld.advance(deploy) == :wait)
     assert %{state: "running", stage: "address"} = DeployWorld.deploy(deploy.id)

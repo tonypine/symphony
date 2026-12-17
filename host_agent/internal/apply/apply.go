@@ -86,7 +86,7 @@ func (a Applier) Apply(ctx context.Context, m manifest.Manifest, fetchSecrets bo
 		if len(others) > 0 {
 			return fmt.Errorf("%s: containers the agent did not start have this project's name, and are kept: %s", project.Name, strings.Join(others, ", "))
 		}
-		if err := a.compose(ctx, project.Name, "up", "-d", "--remove-orphans"); err != nil {
+		if err := a.up(ctx, project); err != nil {
 			return fmt.Errorf("%s: %w", project.Name, err)
 		}
 		if err := removeDroppedFiles(filepath.Join(a.Root, project.Name), project); err != nil {
@@ -109,6 +109,26 @@ func (a Applier) Apply(ctx context.Context, m manifest.Manifest, fetchSecrets bo
 		}
 	}
 	return nil
+}
+
+// up starts the project's services and removes the containers it no longer names: at once, or, for a project
+// that keeps them until then, at the first pass that finds its own services healthy.
+func (a Applier) up(ctx context.Context, project manifest.Project) error {
+	if project.KeepUntilHealthy {
+		if err := a.compose(ctx, project.Name, "up", "-d"); err != nil {
+			return err
+		}
+		health, err := a.Health(ctx, map[string][]string{project.Name: project.Services})
+		if err != nil {
+			return err
+		}
+		for _, service := range project.Services {
+			if health[project.Name+"/"+service] != Healthy {
+				return nil
+			}
+		}
+	}
+	return a.compose(ctx, project.Name, "up", "-d", "--remove-orphans")
 }
 
 // takeDown removes the agent's containers of the project name, and its networks unless others are in it.

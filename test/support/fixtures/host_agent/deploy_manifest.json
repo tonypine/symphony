@@ -58,8 +58,9 @@
     },
     {
       "files": {
-        "compose.yml": "{\n  \"name\": \"symphony_edge\",\n  \"networks\": {\n    \"edge\": {\n      \"external\": true,\n      \"name\": \"symphony_edge\"\n    }\n  },\n  \"secrets\": {\n    \"tunnel_token\": {\n      \"file\": \"./secrets/tunnel_token\"\n    }\n  },\n  \"services\": {\n    \"cloudflared\": {\n      \"command\": [\n        \"tunnel\",\n        \"--no-autoupdate\",\n        \"--metrics\",\n        \"127.0.0.1:2000\",\n        \"run\"\n      ],\n      \"environment\": {\n        \"TUNNEL_TOKEN_FILE\": \"/run/secrets/tunnel_token\"\n      },\n      \"healthcheck\": {\n        \"interval\": \"10s\",\n        \"retries\": 3,\n        \"test\": [\n          \"CMD\",\n          \"cloudflared\",\n          \"tunnel\",\n          \"--metrics\",\n          \"127.0.0.1:2000\",\n          \"ready\"\n        ],\n        \"timeout\": \"5s\"\n      },\n      \"image\": \"cloudflare/cloudflared:2026.12.1\",\n      \"logging\": {\n        \"driver\": \"json-file\",\n        \"options\": {\n          \"max-file\": \"5\",\n          \"max-size\": \"10m\"\n        }\n      },\n      \"mem_limit\": \"256m\",\n      \"networks\": [\n        \"edge\"\n      ],\n      \"restart\": \"unless-stopped\",\n      \"secrets\": [\n        \"tunnel_token\"\n      ]\n    }\n  }\n}\n"
+        "compose.yml": "{\n  \"name\": \"symphony_edge\",\n  \"networks\": {\n    \"edge\": {\n      \"external\": true,\n      \"name\": \"symphony_edge\"\n    }\n  },\n  \"secrets\": {\n    \"tunnel_token\": {\n      \"file\": \"./secrets/tunnel_token\"\n    }\n  },\n  \"services\": {\n    \"cloudflared-9031d3ab\": {\n      \"command\": [\n        \"tunnel\",\n        \"--no-autoupdate\",\n        \"--metrics\",\n        \"127.0.0.1:2000\",\n        \"run\"\n      ],\n      \"environment\": {\n        \"TUNNEL_TOKEN_FILE\": \"/run/secrets/tunnel_token\"\n      },\n      \"healthcheck\": {\n        \"interval\": \"10s\",\n        \"retries\": 3,\n        \"test\": [\n          \"CMD\",\n          \"cloudflared\",\n          \"tunnel\",\n          \"--metrics\",\n          \"127.0.0.1:2000\",\n          \"ready\"\n        ],\n        \"timeout\": \"5s\"\n      },\n      \"image\": \"cloudflare/cloudflared:2026.12.1\",\n      \"logging\": {\n        \"driver\": \"json-file\",\n        \"options\": {\n          \"max-file\": \"5\",\n          \"max-size\": \"10m\"\n        }\n      },\n      \"mem_limit\": \"256m\",\n      \"networks\": [\n        \"edge\"\n      ],\n      \"restart\": \"unless-stopped\",\n      \"secrets\": [\n        \"tunnel_token\"\n      ],\n      \"stop_grace_period\": \"35s\"\n    }\n  }\n}\n"
       },
+      "keep_until_healthy": true,
       "name": "symphony_edge",
       "secrets": [
         {
@@ -68,7 +69,7 @@
         }
       ],
       "services": [
-        "cloudflared"
+        "cloudflared-9031d3ab"
       ]
     }
   ],

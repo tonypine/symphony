@@ -52,8 +52,9 @@
 #      orphan left); chosen again, it comes up, the host is moved there (its agent's url) and one is
 #      retired (no DNS record, the edge answers 404 there);
 #   7. deploys (scripts/ci/host-e2e/deploys.sh, which says how): a site put up on the host by hand is taken
-#      over and deployed twice without a moment down, a third deploy's failed migration keeps the second, and
-#      the site comes back from a restart of Docker;
+#      over and deployed twice without a moment down, a third deploy's failed migration keeps the second,
+#      Symphony restarted as a release with another cloudflared replaces the host's connector, and the site
+#      comes back from a restart of Docker;
 #   8. teardown: no sandbox container, network, volume or network monitor (`ip monitor`) left; after
 #      the restart in 6 only the new Symphony's monitor runs.
 #
@@ -164,7 +165,7 @@ start_engine() {
     TUNNEL_EDGE=127.0.0.1:7844 \
     ERL_AFLAGS="-symphony_elixir managed_clone_url_base '<<\"file://$work/origins/\">>' \
 -symphony_elixir cloudflare '[{api_url,<<\"$cloudflare/client/v4\">>}]' \
--symphony_elixir image_registry '[{host,<<\"$shop_registry\">>},{url,<<\"http://$shop_registry\">>}]' \
+-symphony_elixir image_registry '[{host,<<\"$shop_registry\">>},{url,<<\"http://$shop_registry\">>}]'${shop_connector:+ -symphony_elixir connector_image '<<\"$shop_connector\">>'} \
 -symphony_elixir address '[{reachability,[{nameserver,{{127,0,0,1},15353}},{req_options,[{connect_options,[{transport_opts,[{cacertfile,\"$work/state/hosts-tls/ca.pem\"}]}]}]}]}]'" \
       exec "$release/bin/symphony-app" --config "$work/symphony.yml" --port "$port" \
         >>"$work/logs/engine.log" 2>&1

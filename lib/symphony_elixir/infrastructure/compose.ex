@@ -29,6 +29,7 @@ defmodule SymphonyElixir.Infrastructure.Compose do
   @images %{"postgres" => "postgres:17-alpine", "redis" => "redis:7-alpine"}
   @rendered Map.keys(@images)
   @edge "symphony_edge"
+  # The end-to-end test names another (`config :symphony_elixir, :connector_image`), as a later release would.
   @cloudflared "cloudflare/cloudflared:2026.12.1"
   # Where the connector says whether it is connected, inside its own container only.
   @connector_metrics "127.0.0.1:2000"
@@ -42,7 +43,8 @@ defmodule SymphonyElixir.Infrastructure.Compose do
           secrets: [%{name: String.t(), file: String.t()}],
           services: [String.t()],
           images: [String.t()],
-          memory_mb: pos_integer()
+          memory_mb: pos_integer(),
+          keep_until_healthy: boolean()
         }
 
   @typedoc """
@@ -100,29 +102,45 @@ defmodule SymphonyElixir.Infrastructure.Compose do
 
   @doc "The connector's service as a host's report names it: healthy while it has a connection to Cloudflare."
   @spec connector() :: String.t()
-  def connector, do: "#{@edge}/cloudflared"
+  def connector, do: "#{@edge}/#{connector_service()}"
 
-  @doc "The project of a host's connector to Cloudflare, which reads its tunnel's token from the secret `token_name`."
+  # Another version is another service, so that the agent runs it beside the one it replaces.
+  defp connector_service do
+    definition = :crypto.hash(:sha256, Jason.encode!(connector_container()))
+    "cloudflared-" <> (definition |> Base.encode16(case: :lower) |> binary_part(0, 8))
+  end
+
+  defp connector_image, do: Application.get_env(:symphony_elixir, :connector_image, @cloudflared)
+
+  defp connector_container do
+    Map.merge(common("cloudflared"), %{
+      "image" => connector_image(),
+      "command" => ["tunnel", "--no-autoupdate", "--metrics", @connector_metrics, "run"],
+      "healthcheck" => %{
+        "test" => ["CMD", "cloudflared", "tunnel", "--metrics", @connector_metrics, "ready"],
+        "interval" => "10s",
+        "timeout" => "5s",
+        "retries" => 3
+      },
+      # cloudflared ends what it serves before it goes, for 30 s at most.
+      "stop_grace_period" => "35s",
+      "environment" => %{"TUNNEL_TOKEN_FILE" => "/run/secrets/tunnel_token"},
+      "secrets" => ["tunnel_token"],
+      "networks" => ["edge"]
+    })
+  end
+
+  @doc """
+  The project of a host's connector to Cloudflare, which reads its tunnel's token from the secret `token_name`.
+  A tunnel takes several connectors, so the one a release replaces stays until the new one is connected.
+  """
   @spec edge(String.t()) :: project()
   def edge(token_name) do
+    service = connector_service()
+
     compose = %{
       "name" => @edge,
-      "services" => %{
-        "cloudflared" =>
-          Map.merge(common("cloudflared"), %{
-            "image" => @cloudflared,
-            "command" => ["tunnel", "--no-autoupdate", "--metrics", @connector_metrics, "run"],
-            "healthcheck" => %{
-              "test" => ["CMD", "cloudflared", "tunnel", "--metrics", @connector_metrics, "ready"],
-              "interval" => "10s",
-              "timeout" => "5s",
-              "retries" => 3
-            },
-            "environment" => %{"TUNNEL_TOKEN_FILE" => "/run/secrets/tunnel_token"},
-            "secrets" => ["tunnel_token"],
-            "networks" => ["edge"]
-          })
-      },
+      "services" => %{service => connector_container()},
       "networks" => %{"edge" => external(@edge)},
       "secrets" => %{"tunnel_token" => %{"file" => "./secrets/tunnel_token"}}
     }
@@ -131,9 +149,10 @@ defmodule SymphonyElixir.Infrastructure.Compose do
       name: @edge,
       files: %{"compose.yml" => Jason.encode!(compose, pretty: true) <> "\n"},
       secrets: [%{name: token_name, file: "secrets/tunnel_token"}],
-      services: ["cloudflared"],
-      images: [@cloudflared],
-      memory_mb: @memory_mb["cloudflared"]
+      services: [service],
+      images: [connector_image()],
+      memory_mb: @memory_mb["cloudflared"],
+      keep_until_healthy: true
     }
   end
 

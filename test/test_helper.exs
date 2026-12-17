@@ -16,6 +16,8 @@ File.rm_rf!(own_tmp_dir)
 File.mkdir_p!(own_tmp_dir)
 System.put_env("TMPDIR", own_tmp_dir)
 
+Code.require_file("support/app_failures.exs", __DIR__)
+SymphonyElixir.AppFailures.keep()
 Code.require_file("support/snapshot_support.exs", __DIR__)
 Code.require_file("support/test_support.exs", __DIR__)
 Code.require_file("support/workspace_test_support.exs", __DIR__)
