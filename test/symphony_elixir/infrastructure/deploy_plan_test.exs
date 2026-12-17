@@ -155,6 +155,10 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     DeployWorld.save!(world, %{domain: %{"name" => "shop.example.com", "domain_provider_account_id" => world.account.id}})
     assert refused(world) == ["The API token sees no zone shop.example.com is in."]
     DeployWorld.save!(world)
+    DeployWorld.change(world, &%{&1 | records: %{}})
+    # One Symphony was only about to make holds the host to no account.
+    set_host!(world, %{tunnel: %{"making" => "symphony-host-x", "account_id" => "a2"}})
+    assert {:ok, _plan} = Infrastructure.plan_deploy(world.environment_id)
     set_host!(world, %{tunnel: %{"id" => "tun1", "account_id" => "a2"}})
     assert refused(world) == ["tp.dev.br is in another Cloudflare account than the tunnel of pc."]
     Vault.delete(world.account.credential_secret_id)

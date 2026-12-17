@@ -12,7 +12,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   """
 
   alias SymphonyElixir.{Config, Infrastructure, RepoManifest, Workspace}
-  alias SymphonyElixir.Infrastructure.{Compose, Registry}
+  alias SymphonyElixir.Infrastructure.{Compose, HostProjects, Registry}
   alias SymphonyElixir.Infrastructure.Drivers.Cloudflare
   alias SymphonyElixir.RemoteRuns.{Placement, RepoClone}
 
@@ -195,7 +195,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
 
     with {:ok, input} <- Infrastructure.domain_account_access(account_id),
          {:ok, zone} <- Cloudflare.zone_of(input, hostname),
-         :ok <- tunnel_account(host, zone),
+         :ok <- tunnel_account(HostProjects.tunnel(host), host, zone),
          {:ok, _record} <- Cloudflare.own_record(input, zone.zone_id, hostname, record_comment(environment)) do
       {%{"hostname" => hostname, "zone_id" => zone.zone_id, "account_id" => zone.account_id, "domain_provider_account_id" => account_id}, []}
     else
@@ -205,10 +205,10 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   end
 
   # A host is reached through one tunnel, and so through the Cloudflare account that holds it.
-  defp tunnel_account(%{tunnel: %{"account_id" => held}} = host, %{account_id: account_id, zone: zone}) when held != account_id,
+  defp tunnel_account(%{"account_id" => held}, host, %{account_id: account_id, zone: zone}) when held != account_id,
     do: {:refused, "#{zone} is in another Cloudflare account than the tunnel of #{host.name}."}
 
-  defp tunnel_account(_host, _zone), do: :ok
+  defp tunnel_account(_tunnel, _host, _zone), do: :ok
 
   @doc "What the DNS record Symphony makes for `environment` says of itself: only such a record is its to change."
   @spec record_comment(map()) :: String.t()

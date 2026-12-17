@@ -136,7 +136,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
              "cloudflared in shop-by-hand (cloudflare/cloudflared:2026.12.0, running)",
              "site in shop-by-hand (ghcr.io/acme/shop-site@bbbbbbbbbbbb, running)",
              "tunnel tunhand",
-             "DNS record shop.tp.dev.br, to that tunnel"
+             "DNS record shop.tp.dev.br, to the tunnel tunhand"
            ]
 
     assert reading.changes == [
@@ -344,6 +344,23 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert refusal(world, digest) == "The environment is deployed already."
   end
 
+  test "another environment's deploy on the host is waited for, and one that begins before the write too", world do
+    domain = %{"name" => "other.tp.dev.br", "domain_provider_account_id" => world.account.id}
+    {:ok, other} = Infrastructure.save_environment("shop", "other", %{DeployWorld.settings(world) | domain: domain})
+    deploy = DeployWorld.start!(%{world | environment_id: other.environment_id})
+    assert refusal(world) == "Another deploy is running on this host: wait for it to end."
+    {:ok, _deploy, []} = Store.write(fn -> with({:ok, deploy} <- Store.update(Deploy, deploy.id, %{state: "failed", stage: nil}, DateTime.utc_now()), do: {:ok, deploy, []}) end)
+
+    test = self()
+    %{digest: digest, blocked: []} = read!(world)
+    DeployWorld.change(world, &Map.put(&1, :before, {"/accounts/a1/cfd_tunnel/tunhand/configurations", fn -> send(test, {:held, self()}) && receive(do: (:go -> :ok)) end}))
+    asked = Task.async(fn -> claim(world, digest) end)
+    assert_receive {:held, held}, 5_000
+    DeployWorld.start!(%{world | environment_id: other.environment_id})
+    send(held, :go)
+    assert Task.await(asked) == {:error, {:cannot_adopt, ["Another deploy is running on this host: wait for it to end."]}}
+  end
+
   test "what changes between the check and the write is not claimed", world do
     %{digest: digest} = read!(world)
     test = self()
@@ -394,7 +411,8 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     # The passwords are there by now, and reading says they are replaced.
     assert "The shop/production/POSTGRES_PASSWORD Symphony already holds is replaced by the host's." in read!(world).changes
     {:ok, deploy} = claim(world)
-    DeployWorld.change(world, &put_in(&1, [:records, "rec7", "content"], "elsewhere.cfargotunnel.com"))
+    # Marked as Symphony's already or not, one that points elsewhere by now is not what was read.
+    DeployWorld.change(world, &update_in(&1, [:records, "rec7"], fn record -> Map.merge(record, %{"content" => "elsewhere.cfargotunnel.com", "comment" => "Symphony: shop/production"}) end))
     assert DeployWorld.advance(deploy) == :ended
     assert DeployWorld.deploy(deploy.id).cause == "The DNS record shop.tp.dev.br changed since it was read."
     assert DeployWorld.records(world) == %{@hostname => "elsewhere.cfargotunnel.com"}
@@ -419,6 +437,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert reading.blocked == []
     assert "At the first deploy, shop.tp.dev.br moves to #{own}, the tunnel pc has. tunhand stays at Cloudflare with nothing connected to it." in reading.changes
     refute Enum.any?(reading.changes, &(&1 =~ "token"))
+    refute "tunnel tunhand" in reading.adopts
     {:ok, %{state: "live"}} = adopt(world)
     assert DeployWorld.host(world).tunnel["id"] == own
     assert DeployWorld.records(world) == %{@hostname => "tunhand.cfargotunnel.com"}

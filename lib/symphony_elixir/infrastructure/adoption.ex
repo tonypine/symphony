@@ -199,7 +199,8 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
         for(container <- facts.data["containers"], do: "#{container["service"]} in #{facts.data["name"]} (#{container["image"]}, #{state(container)})") ++
           Enum.map(volumes, &"volume #{&1}") ++
           for(container <- running(facts.app), do: "#{container["service"]} in #{app_project} (#{short(container["image"])}, #{state(container)})") ++
-          ["tunnel #{address.tunnel_id}", "DNS record #{address.hostname}, to that tunnel"],
+          if(moved_to(subject.host, address), do: [], else: ["tunnel #{address.tunnel_id}"]) ++
+          ["DNS record #{address.hostname}, to the tunnel #{address.tunnel_id}"],
       changes: changes(subject, found),
       stays: ["No container of #{facts.data["name"]} is restarted or made again.", "Every volume, and every file in #{folders(facts)}."],
       blocked: blocked,
@@ -400,8 +401,10 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
   # The record is marked only as it was read, its comment aside: marking it writes it whole.
   defp mark(input, address, record, comment) do
     with {:ok, records} <- Cloudflare.records(input, address["zone_id"], address["hostname"]) do
-      case Enum.map(records, &Map.take(&1, Map.keys(record))) do
-        [%{"comment" => ^comment}] -> :ok
+      marked = Map.put(record, "comment", comment)
+
+      case Enum.map(records, &Map.take(&1, Map.keys(marked))) do
+        [^marked] -> :ok
         [found] when found == record -> Cloudflare.mark_cname(input, address["zone_id"], record, comment)
         _changed -> {:refused, "The DNS record #{address["hostname"]} changed since it was read."}
       end
