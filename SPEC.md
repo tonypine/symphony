@@ -6276,6 +6276,13 @@ Scoped GitHub tool extension contract:
   MUST stop at the first repeat that fails and name it, or that passed nothing (every test skipped, no
   result), which MUST NOT count as passed, and MUST record `repeat`, `repeats_passed` and
   `failed_repeat`.
+- On a host, `run_tests` and `run_checks` MUST run each command with the manifest's runtimes and every
+  runtime added during the run (`runtime_add`'s included), read at each command. A command whose missing
+  program is on the service's allow list MUST get that runtime before it answers (at the version the
+  repository pins, else the latest), looked for before the command runs and, when its shell says a
+  program it called is not found, once after, with one rerun; a program off the list MUST fail as before.
+  While the run has a runtime the change's manifest does not declare, both answers MUST name it and ask
+  that it be declared.
 - The shell of an agent that has `run_tests` on a host MUST refuse the repository's test commands: the
   `run` and `related` commands of its manifest's `toolchain.tests` and the own commands of the tools
   they name. A refusal MUST say why and name `run_tests`, and MUST be recorded on the ticket as an
