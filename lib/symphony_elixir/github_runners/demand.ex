@@ -7,7 +7,13 @@ defmodule SymphonyElixir.GitHubRunners.Demand do
   """
 
   @typedoc "Runners to start: `count` more of `repository_id` with `labels`; a release's wait for nobody."
-  @type missing :: %{repository_id: String.t(), labels: [String.t()], count: pos_integer(), release?: boolean(), since: String.t() | nil}
+  @type missing :: %{
+          repository_id: String.t(),
+          labels: [String.t()],
+          count: pos_integer(),
+          release?: boolean(),
+          since: String.t() | nil
+        }
 
   @doc """
   The runners missing for `jobs` beside `runners` (the rows), the releases' first, then the longest wait. `githubs` are the

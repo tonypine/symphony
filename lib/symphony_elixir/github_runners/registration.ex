@@ -54,8 +54,9 @@ defmodule SymphonyElixir.GitHubRunners.Registration do
   Removes `runner`'s registration, so that GitHub gives it no job: `:ok` too for one that is gone already, as one whose job ended is.
   `:busy` when GitHub has given it a job.
   """
-  @spec delete(map(), keyword()) :: :ok | :busy | {:error, term()}
   def delete(runner, opts \\ [])
+
+  @spec delete(map(), keyword()) :: :ok | :busy | {:error, term()}
   def delete(%{github_runner_id: nil}, _opts), do: :ok
 
   def delete(%{github: github, github_runner_id: id}, opts) do

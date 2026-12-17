@@ -212,7 +212,8 @@ defmodule SymphonyElixir.GitHub.WebhookSetup do
     webhooks = ctx.settings.().github.webhooks
 
     if webhooks.enabled and record.turned_on_at != nil and ctx.secret.() != nil do
-      for repo <- connected(record, ctx), do: if(forward?(ctx), do: start_relay(repo, ctx), else: update_events(repo, record, ctx))
+      keep_up = if forward?(ctx), do: &start_relay(&1, ctx), else: &update_events(&1, record, ctx)
+      Enum.each(connected(record, ctx), keep_up)
     end
 
     :ok

@@ -8,9 +8,9 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, get: 3, post: 3, put: 3, json_response: 2, response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.{BuildInfo, ControlToken, DeployWorld, Infrastructure}
   alias SymphonyElixir.ClaudeCode.Release
+  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure.{Entity, Environment, Host, HostManifest, Store}
   alias SymphonyElixirWeb.Plugs.AgentCredential
 

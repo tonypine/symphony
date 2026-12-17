@@ -46,8 +46,8 @@ defmodule SymphonyElixir.Infrastructure.VmSetUp do
     Enum.join(lines, "\n") <> "\n"
   end
 
-  # The VM turns itself off once the script ended, however it did, which is how the machine knows: what failed is then on
-  # the seed disk, which the machine reads (`setUpSaid` in the agent's `internal/hyperv`).
+  # The VM turns itself off once the script ended, however it did, which is how the machine knows: what failed is then
+  # on the seed disk, which the machine reads (`setUpSaid` in the agent's `internal/hyperv`).
   def script(_linux, %{agent_url: agent_url} = source) do
     ca_pem = source[:ca_pem]
     files = [{"#{@folder}/url", agent_url}] ++ if(ca_pem, do: [{"#{@folder}/ca.pem", ca_pem}], else: [])

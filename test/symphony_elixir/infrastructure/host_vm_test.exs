@@ -3,8 +3,8 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
   # (SymphonyElixir.Infrastructure.HostVm), and the machine's agent carries it out.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.{AuditLog, DirectorMoves, Infrastructure, TicketEvents}
+  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostContents, HostVm, HostVmReports}
   alias SymphonyElixir.Infrastructure.{OperatorKey, Secret, Store}
   alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, Placement}
@@ -813,7 +813,9 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
                # Every command for a VM, which it names: restart, stop and start keep the disk,
                # reconfigure only grows it; recreate erases nothing before the yes to its step_id.
                {"host_vm.ex", "{:ok, _id} = CommandStream.send(machine_id(host), command)"},
-               {"runner_loss.ex", ~S|{:ok, _command_id} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id}, command_stream)|}
+               {"runner_loss.ex", ~S|{:ok, _command_id} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id}, command_stream)|},
+               # github_runner.start: a runner beside what the VM holds.
+               {"runners.ex", "{:ok, _id} = CommandStream.send(host_id, command)"}
              ]
     end
   end

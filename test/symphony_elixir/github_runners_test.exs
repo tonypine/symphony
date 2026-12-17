@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.GitHubRunnersTest do
-  # The GitHub jobs that ask for one of Symphony's runners, and the runners started for them, against a stand-in for GitHub's
-  # API that keeps jobs and registrations. The hosts are rows whose reports the tests send, as their agents would.
+  # The GitHub jobs that ask for one of Symphony's runners, and the runners started for them, against a stand-in for
+  # GitHub's API that keeps jobs and registrations. The hosts are rows whose reports the tests send, as
+  # their agents would.
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{BuildInfo, DirectorMoves, GitHubRunners, Infrastructure, Pauses, Questions}
@@ -17,7 +18,19 @@ defmodule SymphonyElixir.GitHubRunnersTest do
   setup do
     :ok = RunStore.clear()
     on_exit(fn -> RunStore.clear() end)
-    github = start_supervised!({Agent, fn -> %{jobs: %{}, heads: %{}, registered: %{}, next: 900, private: false, approval: "all_external_contributors", fails: %{}, calls: []} end})
+
+    world = %{
+      jobs: %{},
+      heads: %{},
+      registered: %{},
+      next: 900,
+      private: false,
+      approval: "all_external_contributors",
+      fails: %{},
+      calls: []
+    }
+
+    github = start_supervised!({Agent, fn -> world end})
     %{github: github, gh: [gh_runner: &answer(github, &1, &2)]}
   end
 
@@ -35,7 +48,8 @@ defmodule SymphonyElixir.GitHubRunnersTest do
     test "a delivery of one that asks for none, or does not read, is no job of Symphony's" do
       assert parsed(job(1, "queued", %{"labels" => ["ubuntu-latest"]})) == {:ok, :ignored}
       assert parsed(%{"id" => "one"}) == {:ok, :ignored}
-      assert {:ok, {:job, %{repo: "acme/web", job: %{github_job_id: 1, state: "queued", runner_name: nil}}}} = parsed(job(1, "queued", %{"runner_name" => ""}))
+      assert {:ok, {:job, %{repo: "acme/web", job: read}}} = parsed(job(1, "queued", %{"runner_name" => ""}))
+      assert %{github_job_id: 1, state: "queued", runner_name: nil} = read
     end
 
     test "a completed that arrives before its in_progress leaves the job completed" do
@@ -62,7 +76,8 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
     test "a job that can't be kept is said in the log", %{} do
       {:ok, {:job, job}} = parsed(job(1, "queued"))
-      log = capture_log(fn -> table_unreadable(:symphony_infrastructure_github_jobs, fn -> assert GitHubRunners.delivered({:job, job}, self(), [@repository]) == :ignored end) end)
+      take = fn -> assert GitHubRunners.delivered({:job, job}, self(), [@repository]) == :ignored end
+      log = capture_log(fn -> table_unreadable(:symphony_infrastructure_github_jobs, take) end)
       assert log =~ "A GitHub job could not be kept github_job_id=1"
     end
   end
@@ -359,7 +374,8 @@ defmodule SymphonyElixir.GitHubRunnersTest do
     end
 
     test "rows that can't be read count none, and say so" do
-      log = capture_log(fn -> table_unreadable(:symphony_infrastructure_runners, fn -> assert Runners.unended() == [] end) end)
+      count = fn -> assert Runners.unended() == [] end
+      log = capture_log(fn -> table_unreadable(:symphony_infrastructure_runners, count) end)
       assert log =~ "The GitHub runners could not be read"
     end
   end
@@ -611,7 +627,18 @@ defmodule SymphonyElixir.GitHubRunnersTest do
     {available, more} = Map.pop(more, :memory_available_mb, 16_000)
     capacity = %{host_kind: "linux", slots_total: 3, slots_used: 0, sandboxes: [], memory_available_mb: available}
     digest = String.duplicate("a", 64)
-    base = %{status: "live", services: %{}, machine: %{}, capacity: capacity, agent_digest: digest, agent_arch: "amd64", github_runner: %{"ready" => true}, github_runners: runners}
+
+    base = %{
+      status: "live",
+      services: %{},
+      machine: %{},
+      capacity: capacity,
+      agent_digest: digest,
+      agent_arch: "amd64",
+      github_runner: %{"ready" => true},
+      github_runners: runners
+    }
+
     {:ok, _host} = Infrastructure.report_host(host_id, Map.merge(base, more))
   end
 

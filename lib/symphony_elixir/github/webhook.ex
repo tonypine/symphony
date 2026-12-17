@@ -9,8 +9,8 @@ defmodule SymphonyElixir.GitHub.Webhook do
   """
 
   alias SymphonyElixir.{Config, Paths, Secret}
-  alias SymphonyElixir.GitHubRunners.Jobs
   alias SymphonyElixir.Config.Schema.GitHub.Webhooks
+  alias SymphonyElixir.GitHubRunners.Jobs
 
   @signature_prefix "sha256="
 

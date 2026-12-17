@@ -74,14 +74,26 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   @doc "Starts a runner on `host_id` for a job of `repository` with `labels`: its row, then the command to the host."
   @spec start(String.t(), %{key: String.t(), github: String.t()}, [String.t()], DateTime.t()) :: :ok | {:error, term()}
   def start(host_id, repository, labels, now) do
-    fields = %{host_id: host_id, repository_id: repository.key, github: repository.github, labels: labels, state: "starting", state_at: DateTime.to_iso8601(now), lost: false}
-    runner = Entity.new(Runner, fields, now)
+    fields = %{
+      host_id: host_id,
+      repository_id: repository.key,
+      github: repository.github,
+      labels: labels,
+      state: "starting",
+      state_at: DateTime.to_iso8601(now),
+      lost: false
+    }
 
-    with {:ok, _runner, []} <- Store.write(fn -> with(:ok <- Store.insert(Runner, runner), do: {:ok, runner, []}) end), do: send_start(runner)
+    runner = Entity.new(Runner, fields, now)
+    with {:ok, _runner, []} <- Store.write(fn -> insert(runner) end), do: send_start(runner)
   end
 
+  defp insert(runner), do: with(:ok <- Store.insert(Runner, runner), do: {:ok, runner, []})
+
   defp send_start(runner) do
-    {:ok, _id} = CommandStream.send(runner.host_id, %{type: "github_runner.start", host_id: runner.host_id, runner_id: runner.id, repository: runner.repository_id})
+    %{host_id: host_id, id: runner_id, repository_id: repository_id} = runner
+    command = %{type: "github_runner.start", host_id: host_id, runner_id: runner_id, repository: repository_id}
+    {:ok, _id} = CommandStream.send(host_id, command)
     :ok
   end
 
@@ -94,7 +106,8 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   The configuration the program of `runner_id` starts with, for the agent of `host_id` alone, while the runner is starting. A second
   fetch removes the first registration and makes another: what the first answered may have been lost, and works once.
   """
-  @spec configuration(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, :not_found | {:registration, String.t()}}
+  @spec configuration(String.t(), String.t(), keyword()) ::
+          {:ok, String.t()} | {:error, :not_found | {:registration, String.t()}}
   def configuration(host_id, runner_id, opts \\ []) do
     with %{host_id: ^host_id, state: "starting"} = runner <- Store.read(fn -> Store.get(Runner, runner_id) end),
          :ok <- Registration.delete(runner, opts),
@@ -175,9 +188,17 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   end
 
   defp check(runner, host, job, now, opts) do
+    case host_gone(host, now) do
+      nil -> check(runner, job, now, opts)
+      why -> finish(runner, %{lost: true, ended_why: why}, now)
+    end
+  end
+
+  defp host_gone(nil, _now), do: "Its VM was removed."
+  defp host_gone(host, now), do: if(since(host.last_reported_at, now) > @silent_seconds, do: "#{host.name} stopped answering.")
+
+  defp check(runner, job, now, opts) do
     cond do
-      host == nil -> finish(runner, %{lost: true, ended_why: "Its VM was removed."}, now)
-      since(host.last_reported_at, now) > @silent_seconds -> finish(runner, %{lost: true, ended_why: "#{host.name} stopped answering."}, now)
       runner.state == "starting" -> check_start(runner, now)
       runner.state == "waiting" and since(runner.state_at, now) > @idle_seconds -> stop_idle(runner, opts)
       job != nil and job.state == "completed" and since(job.updated_at, now) > @idle_seconds -> send_stop(runner.host_id, runner.id)
@@ -185,8 +206,8 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
     end
   end
 
-  # The command is sent again until the grace is over: a restart of Symphony loses the ones not taken, and an agent that knows
-  # the runner already does nothing.
+  # The command is sent again until the grace is over: a restart of Symphony loses the ones not taken, and an agent that
+  # knows the runner already does nothing.
   defp check_start(runner, now) do
     if since(runner.state_at, now) > @start_grace_seconds,
       do: finish(runner, %{lost: false, ended_why: "Its VM did not start it."}, now),

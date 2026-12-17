@@ -38,9 +38,9 @@ defmodule SymphonyElixir.GitHubRunners do
   def wake(server \\ __MODULE__), do: GenServer.cast(server, :wake)
 
   @doc "Takes a delivery of GitHub's: a job of a configured repository is kept, and a ping has the jobs read again. `:ignored` for any other."
-  @spec delivered(SymphonyElixir.GitHub.Webhook.delivery(), GenServer.server(), [%{key: String.t(), github: String.t() | nil}] | nil) :: :ok | :ignored
   def delivered(delivery, server \\ __MODULE__, repositories \\ nil)
 
+  @spec delivered(SymphonyElixir.GitHub.Webhook.delivery(), GenServer.server(), [%{key: String.t(), github: String.t() | nil}] | nil) :: :ok | :ignored
   def delivered({:job, %{repo: repo, job: job}}, server, repositories) do
     with %{key: key} <- Enum.find(repositories || WebhookSetup.repositories(), &GitHubRepo.same?(&1.github, repo)),
          :ok <- Jobs.record(job, key) do
@@ -73,8 +73,9 @@ defmodule SymphonyElixir.GitHubRunners do
   that takes GitHub jobs, and why it gets none (`SymphonyElixir.GitHubRunners.OutsideCode.approval/2`), nil when it does or that was not
   read yet. Nil when no VM takes GitHub jobs, or with no `github` repository.
   """
-  @spec offer(String.t(), String.t() | nil, atom()) :: %{labels: [String.t()], refused: String.t() | nil} | nil
   def offer(key, github, table \\ __MODULE__)
+
+  @spec offer(String.t(), String.t() | nil, atom()) :: %{labels: [String.t()], refused: String.t() | nil} | nil
   def offer(_key, nil, _table), do: nil
 
   def offer(key, _github, table) do
@@ -177,11 +178,14 @@ defmodule SymphonyElixir.GitHubRunners do
     held = for job <- jobs, why = Demand.hold(job, jobs, githubs), into: %{}, do: {job.id, why}
 
     waits =
-      for missing <- Demand.missing(jobs, Runners.unended(), githubs), why = start(missing, by_key[missing.repository_id], state, now), reduce: held do
-        waits -> jobs |> Enum.filter(&(&1.repository_id == missing.repository_id and &1.labels == missing.labels)) |> Map.new(&{&1.id, why}) |> Map.merge(waits)
-      end
+      for missing <- Demand.missing(jobs, Runners.unended(), githubs),
+          why = start(missing, by_key[missing.repository_id], state, now),
+          %{repository_id: repository_id, labels: labels, id: id} <- jobs,
+          repository_id == missing.repository_id and labels == missing.labels,
+          into: %{},
+          do: {id, why}
 
-    %{state | waits: waits}
+    %{state | waits: Map.merge(waits, held)}
   end
 
   # Why one of `missing` could not start, when one could not.

@@ -3,9 +3,9 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
   # (SymphonyElixir.Infrastructure.HostVm), and a VM a person stopped stays stopped.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.{DirectorMoves, Infrastructure}
   alias SymphonyElixir.Dispatch.HostHold
+  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostVm}
   alias SymphonyElixir.Infrastructure.{HostVmReports, Store, VmLimits}
   alias SymphonyElixir.RemoteRuns.{Control, Placement, Places}

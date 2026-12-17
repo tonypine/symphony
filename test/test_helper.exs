@@ -255,6 +255,6 @@ System.at_exit(fn _status ->
   File.rm_rf(own_tmp_dir)
 end)
 
-# With a VM that takes GitHub jobs it would ask the machine's own `gh` about a test's repositories: the tests that want it
-# start their own, with a stand-in for GitHub.
+# With a VM that takes GitHub jobs it would ask the machine's own `gh` about a test's repositories: the tests that want
+# it start their own, with a stand-in for GitHub.
 :ok = Supervisor.terminate_child(SymphonyElixir.Supervisor, SymphonyElixir.GitHubRunners)

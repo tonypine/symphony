@@ -576,6 +576,28 @@ session) waits for its turn on the agent (`POST /run/heavy-step` on the socket o
 sharing a turn, given back when the connection closes. The ticket says what it waits for, and the wait counts against no
 time limit. A build an agent starts itself in its shell takes no turn: only its memory and its cores hold it.
 
+### GitHub jobs
+
+A workflow's job whose `runs-on` is `symphony-linux` or `symphony-macos` runs on a VM that takes GitHub jobs (`vm_limits`), in GitHub's
+own runner program, registered for that one job (`SymphonyElixir.GitHubRunners` and its modules say the rules). Two tables hold it:
+`symphony_infrastructure_github_jobs`, what GitHub said of each job, and `symphony_infrastructure_runners`, the runners started.
+
+- A runner is missing when a repository has more queued jobs with the same labels than runners waiting with them. GitHub hands a runner
+  any job its labels fit, so none is ever started for one job. Releases go first. Runners that end without a job one after the other wait longer each time.
+- The host gets `github_runner.start`, fetches the configuration from `GET /agent/github_runners/:id/configuration`, where GitHub makes it at
+  that moment, and lists its runners in every report. One it no longer lists is gone. The configuration works once, and is
+  never stored, logged or on a command line.
+- On Linux (`host_agent/internal/githubrunner/`) a job is a container under Sysbox with a Docker of its own, on a network that
+  reaches the internet and neither the VM nor any private network. A VM without Sysbox, made before this, says so and takes none.
+- On macOS (`host_agent/internal/sandbox/macuser/githubjobs.go`) a job is an account, without administrator rights, of its repository
+  and place, off the private networks by `pf`. It reaches what other accounts serve on the VM's loopback, but not the sandboxes'
+  proxies. Its memory has no limit, as macOS has none to give.
+- What the tools fetched stays for the repository's next job in the same place; the work folder and the processes do not.
+- A running job holds an update of the agent, a stop, a recreate and a change of size.
+- A job whose runner broke runs again once. A job of `release.yml` never does by itself: a question asks a person.
+- An outside contributor's code never runs: a repository whose settings let it run without an approval gets no runner, and a job
+  of a fork gets none, nor do the jobs beside it that ask for the same one.
+
 ## The agent's own build
 
 Symphony keeps every agent on the build it serves (`agent_update.ex`). Each report carries the agent's

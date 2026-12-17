@@ -168,6 +168,8 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.readings = map[string]string{}
 		}
 		s.readings[strings.TrimPrefix(r.URL.Path, "/agent/readings/")] = string(bytes.TrimSpace(body))
+	case "/agent/github_runners/rnr_1/configuration":
+		_, _ = w.Write([]byte(`{"configuration":"works-once"}`))
 	case "/agent/commands/41/ack", "/agent/commands/42/ack", "/agent/commands/43/ack":
 		s.acks = append(s.acks, r.URL.Path)
 	case "/agent/report":

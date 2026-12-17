@@ -85,6 +85,11 @@ checks for the update on its next status poll instead of waiting for its own tim
 `workflow_run` that finished on a commit a held ticket waits on checks that commit's release build at
 once (`docs/pr-ci-decisions.md`, "Release builds"), as the poll otherwise does on its next cycle.
 
+A `workflow_job` is the moment a job asks for a runner: one that names `symphony-linux` or `symphony-macos` gets a runner on a VM that
+takes GitHub jobs (`lib/symphony_elixir/infrastructure/README.md`, "GitHub jobs"). Symphony always listens to it, whatever `events` says;
+a hook Symphony made is given it at the next start, and one made by hand needs "Workflow jobs" ticked. Without it a job waits for the
+read of GitHub's jobs every five minutes.
+
 A push to a configured repository's base branch (or a pull request merged into it) also fetches
 that base into Symphony's clone of the repository, the one runs on hosts start from, and runs a
 dispatch cycle on the repository at once (`SymphonyElixir.RemoteRuns.BasePush`). The dispatch gate
@@ -258,7 +263,7 @@ Access bypass rule for that one path if the hostname is behind Access.
 ```sh
 gh extension install cli/gh-webhook
 gh webhook forward --repo <owner>/<repo> \
-  --events check_suite,check_run,workflow_run,pull_request,push,release \
+  --events check_suite,check_run,workflow_run,workflow_job,pull_request,push,release \
   --secret "$GITHUB_WEBHOOK_SECRET" \
   --url http://127.0.0.1:4040/api/v1/github/webhook
 ```

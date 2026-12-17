@@ -20,7 +20,12 @@ defmodule SymphonyElixir.GitHubRunners.Jobs do
   @kept_days 7
 
   @typedoc "A job as GitHub says it: `GitHubJob`'s fields that it knows, `repository` (`owner/name`) beside them in a delivery."
-  @type job :: %{required(:github_job_id) => pos_integer(), required(:labels) => [String.t()], required(:state) => String.t(), optional(atom()) => term()}
+  @type job :: %{
+          required(:github_job_id) => pos_integer(),
+          required(:labels) => [String.t()],
+          required(:state) => String.t(),
+          optional(atom()) => term()
+        }
 
   @doc "The label that asks for a runner on a VM of `host_kind`."
   @spec label(:linux | :macos) :: String.t()
@@ -72,25 +77,29 @@ defmodule SymphonyElixir.GitHubRunners.Jobs do
   def read(_other), do: nil
 
   @doc "Keeps what GitHub says of `job`, of the repository `repository_id`. One still held by GitHub is not kept yet."
-  @spec record(job(), String.t(), DateTime.t()) :: :ok | {:error, term()}
   def record(job, repository_id, now \\ DateTime.utc_now())
+
+  @spec record(job(), String.t(), DateTime.t()) :: :ok | {:error, term()}
   def record(%{state: "held"}, _repository_id, _now), do: :ok
 
   def record(%{state: state} = job, repository_id, now) when is_map_key(@order, state) do
-    result =
+    written =
       Store.write(fn ->
-        case Enum.find(Store.where(GitHubJob, :github_job_id, job.github_job_id), &(&1.repository_id == repository_id)) do
-          nil ->
-            kept = Entity.new(GitHubJob, Map.put(job, :repository_id, repository_id), now)
-            with :ok <- Store.insert(GitHubJob, kept), do: {:ok, kept, []}
-
-          kept ->
-            said = if @order[state] < @order[kept.state], do: %{}, else: Map.reject(job, fn {_field, value} -> value == nil end)
-            with {:ok, kept} <- Store.update(GitHubJob, kept.id, said, now), do: {:ok, kept, []}
-        end
+        kept = Enum.find(Store.where(GitHubJob, :github_job_id, job.github_job_id), &(&1.repository_id == repository_id))
+        keep(kept, Map.put(job, :repository_id, repository_id), now)
       end)
 
-    with {:ok, _job, _events} <- result, do: :ok
+    with {:ok, _job, _events} <- written, do: :ok
+  end
+
+  defp keep(nil, job, now) do
+    kept = Entity.new(GitHubJob, job, now)
+    with :ok <- Store.insert(GitHubJob, kept), do: {:ok, kept, []}
+  end
+
+  defp keep(kept, job, now) do
+    said = if @order[job.state] < @order[kept.state], do: %{}, else: Map.reject(job, fn {_field, value} -> value == nil end)
+    with {:ok, kept} <- Store.update(GitHubJob, kept.id, said, now), do: {:ok, kept, []}
   end
 
   @doc "The jobs kept, oldest first: those of `state`, or all with none."
