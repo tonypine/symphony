@@ -17,8 +17,9 @@ drive them), steps 1 to 4 below; (b) the `Design check` of every UI deliverable,
 and dark (step 5); (c) the console check (step 6).
 
 1. Run `ui_start_app` with `window`, the size the page opens at: one the product declares, or
-   `{"width": ..., "height": ...}` in px, the design's when it names one; there is no default. Then `ui_open` with the route the step needs (`route: "/"` for the home
-   page). A page that does not load (connection refused, a 500, a blank body) is a failing step;
+   `{"width": ..., "height": ...}` in px, the design's when it names one; there is no default. Then `ui_open` with the
+   place the step starts from (`place`, and its `params`; `ui_places` lists them), or, when the
+   product declares none, with the route (`route: "/"` for the home page). A page that does not load (connection refused, a 500, a blank body) is a failing step;
    quote what `ui_look` or `ui_logs` shows.
 2. Follow the ticket's `## User walkthrough` step by step. When there is no walkthrough, open each
    page the change touches (from the acceptance criteria and the changed files) and use the

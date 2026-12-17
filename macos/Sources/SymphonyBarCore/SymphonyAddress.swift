@@ -553,6 +553,13 @@ public final class SymphonyAddressModel: ObservableObject {
         refusal = nil
     }
 
+    /// The fields follow the address again: what was typed and not sent is gone.
+    public func forgetEdits() {
+        edited = false
+        draft = SymphonyAddressDraft()
+        refusal = nil
+    }
+
     public func editSubdomain(_ subdomain: String) {
         edited = true
         draft.subdomain = subdomain

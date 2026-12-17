@@ -33,7 +33,8 @@
           "request_logs": [
             "api-requests.jsonl",
             "api-reads.jsonl"
-          ]
+          ],
+          "open_request": "open.json"
         }
       },
       "views": {
@@ -52,6 +53,13 @@
       },
       "catalog_shows": "catalog-entry",
       "rebuilt": "rebuild",
+      "choices": [
+        {"control": {"test_id": "options"}, "shows": "Small", "clicks": [{"test_id": "options"}, {"role": "menuitem", "name": "Large"}], "then": "Large"},
+        {"control": {"test_id": "density"}, "shows": "Regular", "clicks": [{"role": "tab", "name": "Compact"}], "then": "Compact"},
+        {"control": {"test_id": "volume"}, "shows": "4"},
+        {"control": {"test_id": "count"}, "shows": "2"}
+      ],
+      "unsaid": ["agree", "options"],
       "opens": {
         "menu": {
           "button": "options",
@@ -168,6 +176,57 @@
             ]
           }
         }
+      },
+      "places": {
+        "home": {
+          "description": "The home view",
+          "open": {
+            "deep_link": "qa-fixture://home"
+          },
+          "proof": {
+            "test_id": "save"
+          }
+        },
+        "other": {
+          "description": "The other view",
+          "open": {
+            "request": {
+              "view": "other"
+            }
+          },
+          "proof": {
+            "test_id": "other-view",
+            "report": {
+              "page": "other"
+            }
+          }
+        },
+        "saved": {
+          "description": "The home view, saved",
+          "open": {
+            "steps": [
+              {
+                "open": "home"
+              },
+              {
+                "click": {
+                  "test_id": "save"
+                }
+              }
+            ]
+          },
+          "over": "home",
+          "proof": {
+            "test_id": "status",
+            "text": "Saved"
+          }
+        }
+      },
+      "open_request": {
+        "view": "other"
+      },
+      "missing_request": {
+        "view": "nowhere"
       }
     }
   }

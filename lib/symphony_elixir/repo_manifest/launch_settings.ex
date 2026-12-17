@@ -24,12 +24,15 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
   @typedoc "What a pass's picks set when the app starts."
   @type effect :: Product.Ui.launch_effect()
 
+  @typedoc "A product's launch settings, by name."
+  @type declared :: %{optional(String.t()) => Product.Ui.launch_setting()}
+
   @appearance "appearance"
   @nothing %{env: %{}, arguments: [], route: nil}
   @value_segment ~r/^[A-Za-z0-9][A-Za-z0-9_.-]*$/
 
   @doc "A product's launch settings, by name; none for a product with no `ui`."
-  @spec settings(Product.t()) :: %{optional(String.t()) => Product.Ui.launch_setting()}
+  @spec settings(Product.t()) :: declared()
   def settings(%Product{ui: %Product.Ui{launch_settings: settings}}), do: settings
   def settings(%Product{}), do: %{}
 
@@ -53,6 +56,83 @@ defmodule SymphonyElixir.RepoManifest.LaunchSettings do
         {:error, _reason} = refused -> {:halt, refused}
       end
     end)
+  end
+
+  @doc """
+  `picks` with each directory setting's value as its folder's name: a plan and a brief name a fixture
+  folder by its path in the repository. The directory itself names no folder, so it is left to the app.
+  """
+  @spec with_folder_names(Product.t(), map()) :: map()
+  def with_folder_names(%Product{} = product, picks) do
+    settings = settings(product)
+
+    for {name, value} <- picks, reduce: %{} do
+      named ->
+        put_named(named, name, folder_name(settings, name, value), value)
+    end
+  end
+
+  defp put_named(named, _name, "", value) when value != "", do: named
+  defp put_named(named, name, as_named, _value), do: Map.put(named, name, as_named)
+
+  defp folder_in(directory, value) do
+    value = String.trim_trailing(value, "/")
+    if value == directory, do: "", else: String.replace_prefix(value, directory <> "/", "")
+  end
+
+  @doc "The directories whose folders an app can be started on, each once: those of its directory settings (a product's, or `settings/1`'s)."
+  @spec directories(Product.t() | declared()) :: [String.t()]
+  def directories(%Product{} = product), do: product |> settings() |> directories()
+  def directories(%{} = settings), do: settings |> directory_settings() |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+
+  @doc "The settings that take a folder of a directory, as `{name, directory}`, in their names' order."
+  @spec directory_settings(declared()) :: [{String.t(), String.t()}]
+  def directory_settings(settings), do: for({name, %{directory: directory}} <- Enum.sort(settings), is_binary(directory), do: {name, directory})
+
+  @doc """
+  The launch settings that put an app on the data a check's `setting` names (`source`, `fixture`), by
+  the names the app declares them by: `environment` when it has one, and the directory setting that
+  holds the fixture's folder, whatever its name. Refused with why when the app has such settings and no
+  one of them holds it: started without it, it would show its default data in the fixture's place. An app
+  that has none is started as it is, its data held another way (its server seeds it).
+  """
+  @spec for_data(declared(), map()) :: {:ok, %{optional(String.t()) => String.t()}} | {:error, String.t()}
+  def for_data(settings, %{source: source} = setting) do
+    environment = if is_map_key(settings, "environment"), do: %{"environment" => source}, else: %{}
+
+    case Map.get(setting, :fixture) do
+      fixture when is_binary(fixture) and source == "fixture" -> with {:ok, named} <- fixture_setting(directory_settings(settings), fixture), do: {:ok, Map.merge(environment, named)}
+      _live_or_none -> {:ok, environment}
+    end
+  end
+
+  # The directory setting of `all` that holds the folder `fixture`, given by its path or, when the app
+  # has one such setting, by its name; none for an app with no such setting.
+  defp fixture_setting([], _fixture), do: {:ok, %{}}
+
+  defp fixture_setting(all, fixture) do
+    folder = String.trim_trailing(fixture, "/")
+    holding = for {name, directory} <- all, folder == directory or Path.dirname(folder) == directory, do: name
+
+    by_name? = Path.basename(folder) == folder
+
+    case {holding, all} do
+      {[name], _all} -> {:ok, %{name => fixture}}
+      {[], [{name, _directory}]} when by_name? -> {:ok, %{name => fixture}}
+      {_none_or_several, _all} -> {:error, not_held(folder, all)}
+    end
+  end
+
+  defp not_held(folder, all),
+    do: "no one launch setting of the app holds the fixture `#{folder}`: " <> Enum.map_join(all, ", ", fn {name, directory} -> "`#{name}` takes a folder of `#{directory}`" end)
+
+  @doc "`value` as the setting `name` of `settings` takes it: for a directory setting, its folder's name, empty for the directory itself."
+  @spec folder_name(declared(), String.t(), term()) :: term()
+  def folder_name(settings, name, value) do
+    case settings[name] do
+      %{directory: directory} when is_binary(directory) and is_binary(value) -> folder_in(directory, value)
+      _closed_or_unknown -> value
+    end
   end
 
   @doc """

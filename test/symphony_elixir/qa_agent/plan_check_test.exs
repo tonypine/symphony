@@ -11,7 +11,16 @@ defmodule SymphonyElixir.QaAgent.PlanCheckTest do
     worktree = Path.join(System.tmp_dir!(), "plan-check-#{System.unique_integer([:positive])}")
     File.mkdir_p!(Path.join(worktree, "macos/Tests/Fixtures/director-app/running"))
     on_exit(fn -> File.rm_rf(worktree) end)
-    %{facts: %{tools: ["qa_launch_app", "qa_click"], live: false, live_reason: "no QA check of the plan is set to the live server", worktree: worktree}}
+
+    %{
+      facts: %{
+        tools: ["qa_launch_app", "qa_click"],
+        live: false,
+        live_reason: "no QA check of the plan is set to the live server",
+        worktree: worktree,
+        fixture_folders: ["macos/Tests/Fixtures/director-app"]
+      }
+    }
   end
 
   defp target(number, setting \\ nil) do

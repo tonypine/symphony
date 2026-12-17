@@ -106,7 +106,7 @@ function fakeSession(world) {
       // UiObject2's visible bounds, where they differ from the page source's for a hidden element.
       return world.rectsDiffer ? { ...frame, x: frame.x + 1 } : frame;
     },
-    takeScreenshot: async () => png(1080, 2400).toString("base64"),
+    takeScreenshot: async () => (world.picture ?? png(1080, 2400)).toString("base64"),
     elementClear: record("elementClear"),
     elementSendKeys: record("elementSendKeys"),
     performActions: record("performActions"),
@@ -902,4 +902,19 @@ test("pushing a download pushes it, scans it and checks its size on the device",
     "shell stat -c %s /sdcard/Download/a.txt",
   ]);
   await assert.rejects(pushDownload({}, "a.txt", Buffer.from("hello!"), adbTool), (error) => error.code === "adapter_fault" && /holds 5 bytes/.test(error.detail));
+});
+
+test("an action says whether the app showed something else after it, and nothing when the app does not say", async () => {
+  const { driver, world } = await fixture();
+  await driver.start({ target });
+  const point = { target: { point: { x: 10, y: 10 } } };
+  assert.deepEqual(await driver.click(point), { changed: false });
+  world.answers["mobile: clickGesture"] = () => {
+    world.source = SOURCE.replace("Save", "Saved");
+    world.picture = png(1080, 2401);
+  };
+  assert.deepEqual(await driver.click(point), { changed: true });
+  assert.deepEqual(await driver.key({ key: "Tab" }), { changed: false });
+  world.answers["mobile: clickGesture"] = () => void (world.hang = true);
+  assert.deepEqual(await driver.click(point), {});
 });

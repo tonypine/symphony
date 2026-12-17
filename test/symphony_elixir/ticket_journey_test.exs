@@ -222,6 +222,15 @@ defmodule SymphonyElixir.TicketJourneyTest do
       assert TicketJourney.live_checks(issue()) == []
     end
 
+    test "a check's place rides on its step, its params by name whether stored with atoms or texts" do
+      setting = %{source: "fixture", window: %{width: 1440, height: 900, name: "minimum"}, appearance: "dark"}
+      at = &Map.put(setting, :place, &1)
+      plan!(%{@plan | checks: [@outcome, Map.put(@walk, :setting, at.(%{name: "ticket", params: %{id: "SHOP-410"}})), @attached, Map.put(@design, :setting, at.(%{name: "home"}))]})
+
+      assert [%{setting: %{place: %{name: "ticket", params: %{"id" => "SHOP-410"}}}}, %{setting: %{place: %{name: "home", params: params}}}] = TicketJourney.steps(issue())
+      assert params == %{}
+    end
+
     test "a stored plan's free-text page is read once into where the walk starts, and nothing is refused (TP-1695)" do
       setting = %{source: "fixture", fixture: "macos/Tests/Fixtures/director-app/ticket-steps", window: %{width: 2560, height: 1440}, appearance: "dark"}
       at = &Map.put(setting, :page, &1)

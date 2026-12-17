@@ -25,7 +25,8 @@ import { AdapterError, fromWebDriver } from "./errors.mjs";
 import { keyPress } from "./keys.mjs";
 import { CALL_BUDGET_MS, FIND_LIMIT, findResult } from "./protocol.mjs";
 import { createNightMode } from "./night_mode.mjs";
-import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, describe, describeNative, flatten, frameOf, nodeAt, nodesAlike, parseSource, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround } from "./source_model.mjs";
+import { changedBy } from "./screen_change.mjs";
+import { NATIVE_ATTRIBUTES, appWindowsOf, boundQueryOf, chosenItemXpathOf, describe, describeNative, flatten, frameOf, nodeAt, nodesAlike, parseSource, xpathOf, xpathOfElementsAlike, xpathOfScrollAreasAround } from "./source_model.mjs";
 
 // How long one WebDriver call may take before it is a timeout; Symphony bounds every call too.
 const ACTION_TIMEOUT_MS = 15_000;
@@ -45,6 +46,12 @@ const SWIPE_WIDTH = 100;
 const MOVE_WAIT_MS = 1_000;
 // The longest a view change waits for the app's windows to stop changing.
 const SETTLED_WITHIN_MS = 5_000;
+// How long one read of what the app shows may take beside an action, and how long the action has to show.
+// A page's read takes a fraction of a second; one of about 2,000 nodes, 1 to 2 s on an emulator.
+const SHOWN_WITHIN_MS = 3_000;
+const CHANGES_WITHIN_MS = 600;
+// The status bar at its tallest (a cut-out's), in layout px: its clock changes by itself.
+const STATUS_BAR_LAYOUT_PX = 56;
 // The most scroll gestures a reveal makes, how much of its area each one scrolls, and how long it
 // goes on making them: the call's budget, less the reads that check the element once it stops.
 const REVEAL_SWIPES = 20;
@@ -172,6 +179,25 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
   // Where each node of a source is.
   const placesOf = (root) => flatten(root).map((node) => `${node.key}@${node.attributes.bounds ?? ""}`).join("\n");
 
+  // What a source shows, as one text to compare: each node, its attributes and where it is.
+  const shownBy = (root) => JSON.stringify(flatten(root).map((node) => [node.key, node.attributes]));
+
+  // What the app shows, or null when it does not say within SHOWN_WITHIN_MS (an app busy with what the action began).
+  const shownNow = () => Promise.race([source().then(shownBy, () => null), pause(SHOWN_WITHIN_MS).then(() => null)]);
+
+  // An action, and whether the screen changed after it, where that is known (screen_change.mjs): a page
+  // source holds no drawn content, so the screen's picture is compared beside it.
+  async function acted(action) {
+    const strip = STATUS_BAR_LAYOUT_PX * (await pixelDensity());
+    const { changed } = await changedBy(action, { picture: screenPicture, said: shownNow, within: CHANGES_WITHIN_MS, strip, every: SETTLE_MS });
+    return changed === undefined ? {} : { changed };
+  }
+
+  const screenPicture = async () => {
+    const taken = running().then((live) => live.takeScreenshot()).then((picture) => Buffer.from(picture, "base64"));
+    return Promise.race([taken.catch(() => null), pause(SHOWN_WITHIN_MS).then(() => null)]);
+  };
+
   // Waits, after a view change, until two sources a moment apart show the app's windows alike.
   // UiAutomator2 does not wait for the app to be idle (waitForIdleTimeout 0, so a hung app still
   // answers), so a source read while an activity opens holds a window still animating in, at other
@@ -268,7 +294,16 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
   // One element as the protocol's, from its own attributes and rect.
   async function nativeElement(elementId) {
     const [attributes, rect] = await Promise.all([nativeAttributes(elementId), rectOf(elementId)]);
-    return describeNative(attributes, rect);
+    return withChosenItem(describeNative(attributes, rect), attributes, elementId);
+  }
+
+  // A spinner's or a radio group's element, its value the text of the item chosen in it, which its own
+  // attributes don't have: one more call, for those alone.
+  async function withChosenItem(element, attributes, elementId) {
+    const query = chosenItemXpathOf(attributes);
+    if (query === null) return element;
+    const [chosen] = (await bounded((await running()).findElementsFromElement(elementId, "xpath", query))) ?? [];
+    return chosen ? { ...element, value: (await nativeFound(chosen)).attributes.text } : element;
   }
 
   // One element a find answered, as the protocol's: from the attributes the answer carries, else
@@ -284,7 +319,8 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
 
   async function describeFound(found) {
     const { attributes, rect } = await nativeFound(found);
-    return { ...describeNative(attributes, rect), handle: handleFor({ elementId: idOfFound(found) }) };
+    const element = await withChosenItem(describeNative(attributes, rect), attributes, idOfFound(found));
+    return { ...element, handle: handleFor({ elementId: idOfFound(found) }) };
   }
 
   // The first `limit` elements a find's fields match, from the root or from an element, each with
@@ -631,33 +667,32 @@ export function createDriver({ servers, remote, evidenceDirectory, host, logsDir
     // A touch screen has one button: right is a long press, which opens a context menu.
     async click({ target: clickTarget, button = "left", count = 1 }) {
       const where = await located(clickTarget);
-      if (button === "right") await execute("mobile: longClickGesture", where);
-      else if (count === 2) await execute("mobile: doubleClickGesture", where);
-      else for (let click = 0; click < count; click += 1) await execute("mobile: clickGesture", where);
-      return {};
+      return acted(async () => {
+        if (button === "right") await execute("mobile: longClickGesture", where);
+        else if (count === 2) await execute("mobile: doubleClickGesture", where);
+        else for (let click = 0; click < count; click += 1) await execute("mobile: clickGesture", where);
+      });
     },
 
     async type({ target: typeTarget, text, replace = false }) {
-      if (typeTarget) {
-        const where = await located(typeTarget);
-        await execute("mobile: clickGesture", where);
-        if (replace && where.elementId) {
+      const where = typeTarget ? await located(typeTarget) : null;
+      return acted(async () => {
+        if (where) await execute("mobile: clickGesture", where);
+        if (replace && where?.elementId) {
           await bounded((await running()).elementClear(where.elementId));
           if (text !== "") await bounded((await running()).elementSendKeys(where.elementId, text));
-          return {};
+          return;
         }
-      }
-      if (replace) {
-        await execute("mobile: pressKey", keyPress("a", ["control"]));
-        await execute("mobile: pressKey", keyPress("Backspace"));
-      }
-      if (text !== "") await typeKeys(text);
-      return {};
+        if (replace) {
+          await execute("mobile: pressKey", keyPress("a", ["control"]));
+          await execute("mobile: pressKey", keyPress("Backspace"));
+        }
+        if (text !== "") await typeKeys(text);
+      });
     },
 
     async key({ key, modifiers = [] }) {
-      await execute("mobile: pressKey", keyPress(key, modifiers));
-      return {};
+      return acted(() => execute("mobile: pressKey", keyPress(key, modifiers)));
     },
 
     // A swipe of the area by the distance asked, answering how far the content moved: by the texts

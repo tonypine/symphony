@@ -258,7 +258,7 @@ defmodule SymphonyElixir.Conductor.MessageTest do
 
       assert Message.write_plan(turn, issue(record), answer, "run-qa-2") ==
                {:error,
-                "its plan was refused: QA check c3 has no setting (its `source`, `page`, `window` and `appearance`); QA check c3 has no walked_on (each seed or fixture `path` and what it `holds`)"}
+                "its plan was refused: QA check c3 has no setting (its `source`, its `place` or `page`, its `window` and `appearance`); QA check c3 has no walked_on (each seed or fixture `path` and what it `holds`)"}
     end
 
     test "a plan written again on a repository with a map names its parts, as Grooming's does; a version that leaves them out keeps them", ctx do

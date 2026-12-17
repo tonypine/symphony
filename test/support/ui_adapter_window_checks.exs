@@ -26,9 +26,9 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
 
   The scroll cases scroll as the old QA driver's edge and delta scrolls did, with `scroll`'s `to`
   and `lines`, and check its answer (`at_edge`, `scroll_area`, `visible`, `moved`) against the pad.
-  The drag cases ask for 30 steps and check, as the old drag tests did, that the pad got at least
-  30 moves, ended within a point of where it was aimed, and that the drag went through the OS's
-  input system (`via: hid`).
+  The drag cases ask for 30 steps and check that the adapter sent them through the OS's input system
+  (`via: hid`), and that the pad got one press, one release within a point of where it was aimed, and
+  clearly more than one move: AppKit merges the moves of one frame, so the pad counts fewer than 30.
   """
 
   import ExUnit.Assertions
@@ -39,6 +39,8 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
   @call_timeout_ms 30_000
   @settle_ms 5_000
   @drag_steps 30
+  # A pointer that jumps gives the pad one move; one that travels, several, however many AppKit merges.
+  @least_moves 5
   # Three wheel lines, at 8 to 40 points a line, in pixels at a backing scale of 1 or 2.
   @three_lines_pixels 24..240
   # The drag pad's width in the app's points (DragPad.swift): its frame on the wire, in pixels, over
@@ -371,16 +373,15 @@ defmodule SymphonyElixir.UiAdapterWindowChecks do
     )
   end
 
-  # The pad's label after one press, at least @drag_steps moves and one release, ending within a
-  # point of dx and dy away.
-  defp one_drag?(label, dx, dy) do
+  @doc "Whether the pad's label tells one drag: one press, several moves and one release, ending within a point of `dx` and `dy` away."
+  def one_drag?(label, dx, dy) do
     case Regex.run(~r/^Drag: down (\d+) moved (\d+) up (\d+) dx (-?\d+) dy (-?\d+)$/, label, capture: :all_but_first) do
       nil ->
         false
 
       counts ->
         [down, moved, up, got_dx, got_dy] = Enum.map(counts, &String.to_integer/1)
-        down == 1 and up == 1 and moved >= @drag_steps and abs(got_dx - dx) <= 1 and abs(got_dy - dy) <= 1
+        down == 1 and up == 1 and moved >= @least_moves and abs(got_dx - dx) <= 1 and abs(got_dy - dy) <= 1
     end
   end
 

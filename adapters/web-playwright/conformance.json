@@ -3,11 +3,20 @@
     "main": {
       "target": { "base_url": "http://127.0.0.1:4173", "test_id_attribute": "data-cy" },
       "views": { "home": "/", "other": "/other" },
+      "places": {
+        "home": {"description": "The home view", "open": {"url": "/"}, "proof": {"test_id": "save"}},
+        "other": {"description": "The other view", "open": {"url": "/other"}, "proof": {"test_id": "title", "report": {"path": "/other"}}},
+        "saved": {"description": "The home view, saved", "open": {"steps": [{"open": "home"}, {"click": {"test_id": "save"}}]}, "over": "home", "proof": {"test_id": "status", "text": "Saved"}}
+      },
       "request": { "method": "GET", "path": "/api/items" },
       "move": { "method": "POST", "path": "/api/drafts", "body": { "name": "Draft" } },
       "files": { "input": "attach", "drop": "drop", "shows": "attached" },
       "dialog": { "opens": "delete", "shows": "answer" },
       "select": { "target": "size", "option": "Large", "value": "l" },
+      "choices": [
+        {"control": {"test_id": "size"}, "shows": "Small", "select": "Large", "then": "Large"}
+      ],
+      "unsaid": ["canvas", "shadow"],
       "tab_link": "other-tab",
       "motion": "motion",
       "rebuilt": "rebuild"

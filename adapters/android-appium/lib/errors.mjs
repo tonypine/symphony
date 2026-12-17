@@ -8,6 +8,7 @@ export const ERROR_NUMBERS = {
   gap: -32004,
   environment_fault: -32005,
   app_crashed: -32006,
+  not_shown: -32007,
   invalid_params: -32602,
   adapter_fault: -32603,
 };

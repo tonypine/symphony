@@ -26,7 +26,8 @@ defmodule SymphonyElixir.RepoManifest do
 
   alias SymphonyElixir.{Config, GitConfigCommands, RunKind}
   alias SymphonyElixir.RemoteRuns.RepoClone
-  alias SymphonyElixir.RepoManifest.{MapRules, Ownership, Part, Product, Reach, Scenario, Schema, Upgrade, WindowSizes}
+  alias SymphonyElixir.RepoManifest.{MapRules, Ownership, Part, Places, Product, Reach, Scenario, Schema, Upgrade}
+  alias SymphonyElixir.RepoManifest.WindowSizes
 
   @manifest_path ".symphony/manifest.yml"
   @coding_kinds RunKind.coding_kinds()
@@ -139,6 +140,19 @@ defmodule SymphonyElixir.RepoManifest do
   end
 
   def read_at_base(_repo_key), do: nil
+
+  @doc "The folders in `directory` of `repo_key`'s base branch, by name; nil when they cannot be read."
+  @spec folders_at_base(String.t() | nil, String.t()) :: [String.t()] | nil
+  def folders_at_base(repo_key, directory) when is_binary(repo_key) do
+    with {:ok, clone} <- RepoClone.path(repo_key),
+         {:ok, listed} <- git(clone, ["ls-tree", "-d", "--name-only", "origin/" <> Config.base_branch(repo_key), directory <> "/"]) do
+      listed |> String.split("\n", trim: true) |> Enum.map(&Path.basename/1)
+    else
+      _not_read -> nil
+    end
+  end
+
+  def folders_at_base(_repo_key, _directory), do: nil
 
   defp fetched_base(clone, base) do
     :ok = RepoClone.fetch_base(clone, base)
@@ -279,6 +293,7 @@ defmodule SymphonyElixir.RepoManifest do
          :ok <- validate(document, 7),
          :ok <- launch_settings(document),
          :ok <- window_sizes(document),
+         :ok <- places(document),
          :ok <- map_rules(document),
          do: {:ok, build(document)}
   end
@@ -319,6 +334,13 @@ defmodule SymphonyElixir.RepoManifest do
           do: "#/parts/#{index}/ui/#{platform}/window_sizes: only a #{Enum.join(windowed, " or ")} app has a window of its own to size"
 
     if problems == [], do: :ok, else: {:error, {:invalid, problems}}
+  end
+
+  defp places(document) do
+    case Places.problems(document) do
+      [] -> :ok
+      problems -> {:error, {:invalid, problems}}
+    end
   end
 
   defp launch_setting_problems(setting, platform) do

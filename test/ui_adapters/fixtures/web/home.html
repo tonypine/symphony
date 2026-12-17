@@ -57,6 +57,11 @@
       <option value="l">Large</option>
     </select>
 
+    <!-- What the markup does not say changed: a canvas (`canvas`) and a shadow tree (`shadow`) that draw a
+         box at a click. -->
+    <canvas id="canvas" data-cy="canvas" width="40" height="24" aria-label="Canvas"></canvas>
+    <span id="shadow" data-cy="shadow" role="group" aria-label="Shadow"></span>
+
     <!-- The tabs group: a link that opens the other view in a new tab. -->
     <a href="/other" target="_blank" data-cy="other-tab" id="other-tab">Other in a new tab</a>
 
@@ -98,6 +103,12 @@
       document.getElementById("save").addEventListener("click", () => {
         document.getElementById("status").textContent = "Saved";
       });
+
+      const canvas = document.getElementById("canvas");
+      canvas.addEventListener("click", () => canvas.getContext("2d").fillRect(4, 4, 16, 16));
+      const shadow = document.getElementById("shadow").attachShadow({ mode: "closed" });
+      shadow.innerHTML = '<button type="button">Shadow</button> <b></b>';
+      shadow.querySelector("button").addEventListener("click", () => (shadow.querySelector("b").textContent = "drawn"));
 
       const rebuildOnClick = (button, times) =>
         button.addEventListener("click", () => {

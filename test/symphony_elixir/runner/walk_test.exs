@@ -32,7 +32,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     def stop_session(_session), do: :ok
 
-    defp step_of(prompt), do: prompt |> then(&Regex.run(~r/This turn is the `([a-z_]+)` step/, &1)) |> List.last()
+    defp step_of(prompt), do: prompt |> then(&Regex.run(~r/This turn is the `([a-z0-9_]+)` step/, &1)) |> List.last()
   end
 
   # The host agent's desktop socket, where HomeTests.testDrag fails on any code.
@@ -70,6 +70,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
     git!(root, ["init", "-q", "--bare", "-b", "main", origin])
     git!(seed, ["init", "-q", "-b", "main"])
     File.write!(Path.join(seed, "README.md"), "base\n")
+    File.mkdir_p!(Path.join(seed, "fixtures/shop"))
+    File.write!(Path.join(seed, "fixtures/shop/orders.json"), "[]\n")
     commit!(seed, "base")
     git!(seed, ["push", "-q", origin, "main"])
     base_commit = seed |> git!(["rev-parse", "HEAD"]) |> String.trim()
@@ -1069,6 +1071,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
     defp evidence_options(context, script) do
       folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
       fake = FixtureApp.start(evidence_directory: folder)
+      send(self(), {:app, fake})
 
       open_session = fn _product ->
         {:ok, session} = Session.open(fake.connect)
@@ -1641,7 +1644,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
   end
 
   describe "a stepped QA pass" do
-    defp stepped_spec(context, steps) do
+    defp stepped_spec(context, steps, of_pass \\ %{}) do
       job = %{
         issue: %Issue{id: "issue-1", identifier: "TP-1", title: "A page", description: "1. Open it.", state: "QA"},
         sha: "abc123",
@@ -1658,28 +1661,73 @@ defmodule SymphonyElixir.Runner.WalkTest do
         pages: ["home"]
       }
 
-      blob = %{job: job, steps: steps, parent: nil} |> :erlang.term_to_binary() |> Base.encode64()
+      blob = %{job: Map.merge(job, of_pass), steps: steps, parent: nil} |> :erlang.term_to_binary() |> Base.encode64()
       spec = qa_spec(context, [])
       Map.put(spec, "qa", %{"stepped" => %{"pass" => blob}})
+    end
+
+    # A site's own settings: its data is a folder of `fixtures`, by a name that is not Symphony's.
+    defp launch_settings do
+      %{"data" => %{"description" => "The shop's data", "directory" => "fixtures", "effect" => %{"route" => "/?data={value}"}}}
     end
 
     defp review_step do
       %Phases.Step{id: "review", title: "Review", mode: "orchestrated", prompt: "Give the verdict."}
     end
 
-    test "walks Symphony's steps with the run's tools, and its end rides on run.finished", context do
+    test "walks Symphony's steps with the run's tools, its app put on the place a check starts from, and its end rides on run.finished", context do
       verdict = %{"verdict" => "pass", "summary" => "Saved.", "steps" => [%{"name" => "Open it", "status" => "pass", "details" => "shown"}]}
       test = self()
 
-      script = fn _step, prompt, session, turn_options ->
-        send(test, {:stepped_turn, prompt, session.options})
-        turn_options[:on_message].(%{event: :session_started, session_id: "session-review"})
+      script = fn step, prompt, session, turn_options ->
         %{call: call} = session.options[:runner_tools]
-        assert %{"success" => true} = call.("qa_verdict", verdict)
-        {:ok, %{session_id: "session-review"}}
+        turn_options[:on_message].(%{event: :session_started, session_id: "session-1"})
+        answer = &File.write!(Path.join(session.options[:agent_tmp_dir], "symphony-step-answer-#{&1}.json"), Jason.encode!(&2))
+
+        case step do
+          "plan" ->
+            brief = %{step: 1, where: "Other", do: "Open it", expect: "It shows", screenshots: []}
+            answer.("plan", %{needs_app: true, walk: [brief], screens: []})
+
+          "walk_1" ->
+            %{"success" => true, "output" => places} = call.("ui_places", %{})
+            send(test, {:walked, prompt, Jason.decode!(places)})
+            answer.("walk_1", %{status: "pass", expected: "It shows", actual: "It shows", details: "shown", evidence: []})
+
+          "review" ->
+            send(test, {:stepped_turn, prompt, session.options})
+            assert %{"success" => true} = call.("qa_verdict", verdict)
+        end
+
+        {:ok, %{session_id: "session-1"}}
       end
 
-      assert run_walk(%{context | spec: stepped_spec(context, [review_step()])}, script) == {:done, :handed_off}
+      # The list every app's pass walks, on the web here.
+      steps = Enum.reject(Phases.app_qa_steps("web"), &(&1.id == "review")) ++ [review_step()]
+      setting = %{source: "fixture", fixture: "fixtures/shop", place: %{name: "other", params: %{}}, window: %{width: 1440, height: 900}}
+      walked = %{number: 1, text: "1. Open it.", check_id: "c1", setting: setting}
+      journey = %{source: "the plan", text: "1. Open it.", steps: [walked]}
+      playbooks = [%{kind: "web", prompt: "Intro."}]
+      spec = stepped_spec(context, steps, %{playbooks: playbooks, journey: journey})
+      places = Map.take(FixtureApp.fixture()["places"], ["home", "other"])
+      ui = %{"app_id" => "http://web.test", "target" => %{"test_id_attribute" => "data-cy"}, "places" => places, "launch_settings" => launch_settings()}
+      site = %{"id" => "web", "kind" => "client", "platforms" => ["web"], "paths" => ["**"], "delivery" => "deploy", "source" => "package.json", "ui" => %{"web" => ui}}
+      manifest = %{"version" => 7, "status" => "mapped", "facts_hash" => "0123456789abcdef", "parts" => [site], "toolchain" => spec["manifest"]["toolchain"]}
+      spec = %{spec | "manifest" => manifest}
+      {_folder, options} = evidence_options(context, script)
+
+      assert Walk.run(spec, options) == {:done, :handed_off}
+
+      # The walk's session finds the app there.
+      assert_received {:walked, prompt, %{"showing" => showing}}
+      assert "other" in Enum.map(showing, & &1["place"])
+      assert prompt =~ "Symphony put it on the place your step starts from"
+      # On the check's fixture, in the setting the site declares for it.
+      assert prompt =~ "in this step's setting: on the fixture `fixtures/shop`"
+      assert_received {:app, fake}
+      assert "/?data=fixtures/shop" in for({"start", started} <- FakeAdapter.calls(fake), do: started["target"]["start_route"])
+      assert prompt =~ "You drive web on web, through the `ui_*` tools, which its web-playwright adapter answers."
+
       assert_received {:stepped_turn, prompt, options}
       assert prompt =~ "Give the verdict."
       assert options[:sandbox] == :host_provided
@@ -1687,7 +1735,7 @@ defmodule SymphonyElixir.Runner.WalkTest do
       journal = ReportBuffer.journal(context.names.buffer)
       assert %{"type" => "run.finished", "payload" => %{"outcome" => "passed", "qa" => %{"stepped" => stepped}}} = List.last(journal)
       assert %{"result" => %{"verdict" => "pass"}} = stepped
-      assert {:ok, %{result: %{verdict: :pass, steps: [%{name: "Open it", status: "pass"}]}}} = SteppedQa.read_result(Jason.decode!(Jason.encode!(stepped)))
+      assert {:ok, %{result: %{verdict: :pass, steps: [%{name: "Open it", status: "pass"} | _]}}} = SteppedQa.read_result(Jason.decode!(Jason.encode!(stepped)))
       assert Enum.any?(journal, &(&1["type"] == "agent.event"))
     end
 

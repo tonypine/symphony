@@ -17,7 +17,7 @@ The form of a plan:
      "setting": <optional: as a qa_step's, the window and the appearance the screen is judged in>},
     {"kind": "outcome" or "evidence", "statement": "<what is checked>", "type": "qa_step",
      "needs": "<the app state it needs>", "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide",
-     "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
+     "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "place": {"name": "<one of the client's `places`>", "params": {"<param>": "<value>"}}, or, only for a client with no `places`, "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
                  "window": {"width": <whole px, 320 to 8192>, "height": <whole px, 320 to 8192>}, "appearance": "light" or "dark"},
      "walked_on": [{"path": "<repo-relative path of a seed or fixture file or directory>", "holds": "present" or "added"}],
      "part": "<the client of the repository's map it drives>", "platform": "<one of that client's platforms>"}
@@ -40,6 +40,8 @@ about another), and the appearance from that part's `appearances`. A client that
 `appearances` takes none, and a phone takes no `window`. A new QA check gives its
 `setting` and its `walked_on`, in the shapes above (a repo-relative path is never absolute and holds
 no `~`, `./` or `..`), and, when the plan names `parts` of the repository's map, the client it
-drives (`part`) and the `platform`, or Symphony refuses the plan. Its `page` is where the walk
-starts, as data: a check about a ticket's page names that ticket (`{"ticket": "SHOP-410"}`), and
-Symphony opens the app on it, so the walk needs no navigation to get there.
+drives (`part`) and the `platform`, or Symphony refuses the plan. Its `place` is where the walk
+starts: one of the `places` its client's part lists on the `map`, with its `params`
+(`{"name": "ticket", "params": {"id": "SHOP-410"}}`). The walk starts with the app on it,
+so the `action` says no way to it. A screen the change itself adds has no place yet: name the place
+it is reached from. Only a client that lists no `places` takes a `page` in its stead.

@@ -11,6 +11,7 @@ import Foundation
 /// `SYMPHONY_BAR_CONTROL_URL` and `SYMPHONY_BAR_CONTROL_TOKEN` it talks to a live Symphony, the QA pass's own server,
 /// instead of the fixtures (see `LiveControl`). With `SYMPHONY_BAR_QA_OPEN_TICKET` the app opens its window on that
 /// ticket's page at launch, with `SYMPHONY_BAR_QA_OPEN_VIEW` on that page, by its name or its title (`audit`, `Home`).
+/// Once open, it goes where `<dir>/open.json` says and answers there (see `QAOpenRequest`).
 public struct QAMode: Equatable {
     /// The directory QA mode keeps everything under. QA mode is on while it is set and not blank.
     public static let environmentKey = "SYMPHONY_BAR_QA_ROOT"

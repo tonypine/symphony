@@ -2700,8 +2700,41 @@ The QA agent:
   pass with no check to walk, what no one names is left to the app when Symphony opens it to see that it
   starts, the start's record says so, and the catalog is drawn in every appearance the app declares. It MUST judge another appearance or size only when the ticket is about it (its ask or plan names
   that appearance, a small window or a specific size, or the change is to how the app adapts to
-  them). `ui_start_app` MUST start the app only in the settings the product's `ui.launch_settings`
+  them), or, for the design, when the app's playbook asks for it: a `web` and an `android_app` design
+  check MUST judge light and dark. `ui_start_app` MUST start the app only in the settings the product's `ui.launch_settings`
   allows, and `ui_resize` sizes its window.
+- A part's `ui` MAY name the app's places (`places`): each with its params, the launch settings it
+  cannot open without, the test data that holds its params' examples, one way to open it (`url`,
+  `deep_link`, `request` or `steps`) and a proof. Opening one MUST be the same on every platform:
+  Symphony's shared code opens it through the adapter's methods and answers the place only once its
+  proof is read on screen (an app's own answer to a request is never the proof), else an error of the
+  closed list with what was expected and what is shown. It MUST NOT start the app again unless the place
+  names launch settings the app does not run in, and then it says so. A place's proof MUST use each of its
+  params, so one record's page never passes for another's. An app that takes requests opens what one asks
+  for as its first launch would (no filter, search, selection or sheet of before), and takes each once.
+- An action's answer MUST say the screen changed, or did not, only where the adapter knows it, and
+  otherwise leave it out.
+- A plan's new check on a client that declares places MUST name one (`setting.place`), and a place, a
+  param or a fixture folder that does not exist (nor is added by the change) MUST be refused when
+  the plan is written, naming the ones there are; so MUST a check set on other data, another appearance
+  or another page than the launch settings its place opens in, and neither silently wins over the other.
+- A check's fixture MUST reach the app in the directory setting of its `ui.launch_settings` that holds
+  the folder, whatever the app names it. A fixture no one of them holds, or a setting the app does not
+  declare, MUST end the step as an environment fault: the app MUST NOT be started without it. An app
+  with no directory setting MUST be started as it is, on a check with a fixture too: its data is held
+  another way (its server seeds it), and the plan and the walk MUST be told no fixture was applied.
+- In a stepped pass Symphony MUST put the app on a check's place, at its window size and in its
+  appearance, and read the proof, before the step's session starts. An app another step drove that does
+  not get there is started anew once; one that still does not ends the step as an environment fault with
+  what is shown and its picture, with no session. When the app failed to show the place (its
+  proof did not show, or the app said so, ended or hung as it was opened) and the change reaches it (as `symphony:qa_places` reads it), what the review raises on it stays a finding and the pass
+  fails, with the fault and its picture on the step. Otherwise (a place the change does not reach, or any other
+  cause, which Symphony MUST NOT say the change may have had a part in) it is no finding about the change: the pass is `blocked`, and the review's text MUST be kept on the ticket
+  with the fault.
+- The stepped pass's `symphony:qa_places` step opens, with no agent, every place the change reaches (its
+  entry, or a file of its screen; every place, for a change to the code that opens them,
+  `places_opened_by`), each from another one, and proves it: a proof that also
+  holds elsewhere fails. It names each place that failed and why.
 - A plan's new check whose `setting` names no window size, for a client with a window of its own, or no
   appearance, for one that declares any, MUST be refused when the plan is written, naming the ones the
   client declares. A stored check that names no size runs at the app's `minimum`, when it
@@ -3593,7 +3626,7 @@ An agent step MAY set what its turn runs with (`model`, `effort`), the session i
 A QA pass walks a step list instead of being one agent session when `phases.qa.stepped` is on and
 the pass (not an epic review) runs one playbook with a list, alone or beside the `cli` playbook, whose
 walkthrough steps the plan MAY give to the command line (`surface: "cli"`) (`phases.qa.playbooks.<kind>.steps`, or
-the `macos_app` default: pre-checks, build, plan, launch, one walk per walkthrough step, design
+the `macos_app` default, one list any app kind (`web`, `android_app`) MAY be given there: pre-checks, build, plan, launch, one walk per walkthrough step, design
 check, quit, attach, review; a list that still names the retired `wide_pass` step with no prompt of
 its own loads without it). Off, it MUST run as one agent session as before
 (`SymphonyElixir.QaAgent.Steps`, `docs/configuration.md#stepped-qa-passes`). Every step MUST be

@@ -20,10 +20,10 @@ defmodule SymphonyElixir.Runner.QaSteps do
   """
 
   alias SymphonyElixir.PhaseSteps.RemoteSink
-  alias SymphonyElixir.QaAgent.{PassServices, Selection, Steps}
-  alias SymphonyElixir.RemoteRuns.SteppedQa
+  alias SymphonyElixir.QaAgent.{PassServices, Selection, StepPrompts, Steps}
+  alias SymphonyElixir.RemoteRuns.{QaProducts, SteppedQa}
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.RepoManifest.{LaunchSettings, Product, Reach}
+  alias SymphonyElixir.RepoManifest.{LaunchSettings, Places, Product, Reach}
   alias SymphonyElixir.Runner.{Mcp, Prepare, QaEvidence, QaStepDriver, QaTarget, UiSessions, UiTools, Walk}
   alias SymphonyElixir.TicketPlan.Opening
 
@@ -41,7 +41,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
     with {:ok, pass} <- SteppedQa.read_pass(get_in(context.spec, ["qa", "stepped"])),
          {:ok, product} <- pass_product(context.manifest, passes(context.spec)) do
       driven = driven_product(context.manifest, product)
-      pass = %{pass | job: pass.job |> Map.put(:pages, pages(context.manifest, product)) |> QaTarget.read(driven)}
+      pass = %{pass | job: pass.job |> Map.put(:pages, pages(context.manifest, product)) |> Map.put(:app, driven_app(driven)) |> QaTarget.read(driven)}
       tmp_dir = Path.join(System.tmp_dir!(), "symphony-qa-steps-#{context.run_id}")
       :ok = File.mkdir_p(tmp_dir)
       {:ok, driver} = QaStepDriver.start_link(driver_options(context, pass.job, product))
@@ -60,6 +60,33 @@ defmodule SymphonyElixir.Runner.QaSteps do
   def pages(%RepoManifest{products: products}, product) do
     Enum.find_value(products, [], &(&1.ui && &1.name == product && LaunchSettings.values(&1, "page")))
   end
+
+  @doc """
+  What the pass's prompts say of the app it drives: its product, its platform, the adapter that drives
+  it, its places, whether a catalog shows its components, and the launch settings it declares; nil for no app.
+  """
+  @spec driven_app(Product.t() | nil) ::
+          %{
+            product: String.t(),
+            platform: atom(),
+            adapter: String.t(),
+            places: map(),
+            catalog?: boolean(),
+            launch_settings: LaunchSettings.declared()
+          }
+          | nil
+  def driven_app(%Product{ui: %Product.Ui{}} = product) do
+    %{
+      product: product.name,
+      platform: product.platform,
+      adapter: QaProducts.adapter_name(product),
+      places: Places.declared(product),
+      catalog?: product.catalogs != [],
+      launch_settings: LaunchSettings.settings(product)
+    }
+  end
+
+  def driven_app(_no_app), do: nil
 
   @doc """
   The product a stepped pass on `manifest` drives: the client the change reaches that the pass's
@@ -140,7 +167,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
   The options of the pass's driver (`QaStepDriver.start_link/1`) in the walk's `context` for `job`:
   its UI sessions, the product it drives (`product`, `pass_product/2` of the walk's manifest and passes), the
   job's target (`qa_target`, `SymphonyElixir.Runner.QaTarget.read/2`) and what it leaves to the app,
-  the appearances its catalog is drawn in (the target's, else every one it declares), and the base's own pass of sessions for the Gallery's comparison
+  the appearances its catalog is drawn in (those its playbook has the design judged in, else the target's, else every one it declares), and the base's own pass of sessions for the Gallery's comparison
   (`open_base`, on the base's manifest it is given), whose pictures are compared, not kept.
   """
   @spec driver_options(map(), map(), String.t() | nil) :: keyword()
@@ -155,14 +182,30 @@ defmodule SymphonyElixir.Runner.QaSteps do
       target: window && {window.width, window.height},
       appearance: appearance,
       left_to_app: Opening.left_to_app(target, driven),
+      places_reached: &places_reached(context.manifest, driven, &1, &2),
       catalog_program?: UiTools.catalog_program?(context.manifest, product),
       catalog_draw_args: if(driven, do: Enum.flat_map(driven.catalogs, & &1.draw_args), else: []),
-      catalog_appearances: catalog_appearances(appearance, driven),
+      catalog_appearances: with([] <- StepPrompts.design_appearances(job), do: catalog_appearances(appearance, driven)),
       workspace: context.workspace,
       base_branch: context.base_branch,
       open_base: &open_base(context, &1, &2),
       close_base: &close_base(context, &1)
     ]
+  end
+
+  defp places_reached(_manifest, nil, _changed_files, _base), do: []
+
+  defp places_reached(manifest, driven, changed_files, base),
+    do: Places.reached(manifest, driven, base_places(base, driven), changed_files)
+
+  defp base_places(%RepoManifest{products: products}, driven) do
+    if product = driven_product_in(products, driven), do: Places.declared(product), else: %{}
+  end
+
+  defp base_places(_none, _driven), do: nil
+
+  defp driven_product_in(products, %Product{name: name, platform: platform}) do
+    with %Product{} = product <- Enum.find(products, &(&1.name == name)), do: Product.get_on_platform(product, platform)
   end
 
   # A catalog is drawn in an appearance its call names: every one the app declares when no check names

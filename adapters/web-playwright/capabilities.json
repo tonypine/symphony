@@ -1,6 +1,6 @@
 {
   "adapter": "web-playwright",
-  "protocol": 6,
+  "protocol": 7,
   "tools": {
     "ui_start_app": { "status": "supported" },
     "ui_stop_app": { "status": "supported" },
@@ -42,6 +42,7 @@
     "ui_dialog": { "status": "supported" },
     "ui_select": { "status": "supported" },
     "ui_tabs": { "status": "supported" },
+    "ui_open.request": { "status": "unsupported", "reason": "a page opens at its URL: no web app reads requests from a file" },
     "ui_open.back": { "status": "supported" },
     "ui_appearance.reduced_motion": { "status": "supported" }
   },

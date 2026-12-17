@@ -679,6 +679,7 @@ defmodule SymphonyElixir.TicketJourney do
     %{
       source: field(setting, :source),
       fixture: field(setting, :fixture),
+      place: start_place(field(setting, :place)),
       page: start_page(field(setting, :page)),
       window: if(is_map(window), do: window(window)),
       appearance: field(setting, :appearance)
@@ -693,6 +694,13 @@ defmodule SymphonyElixir.TicketJourney do
     size = %{width: field(window, :width), height: field(window, :height)}
     if name = field(window, :name), do: Map.put(size, :name, name), else: size
   end
+
+  defp start_place(%{} = place) do
+    params = Map.new(field(place, :params) || %{}, fn {name, value} -> {to_string(name), value} end)
+    %{name: field(place, :name), params: params}
+  end
+
+  defp start_place(_none), do: nil
 
   defp start_page(page) do
     case QaPages.start(page) do

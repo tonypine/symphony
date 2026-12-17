@@ -140,12 +140,14 @@ How to groom, in order:
    - `setting`: `source` is `fixture` (the app draws a committed state fixture) or `live`
      (Symphony's own server runs over the QA seed, for what happens after a move). With `fixture`,
      `fixture` is the repo-relative path of the fixture directory; with `live`, leave `fixture`
-     out. `page` is where the walk starts, as data, never words: `{"view": "<a page of the
-     window>"}` (`overview` for Home, `tickets`, `inbox`, `initiatives`, `settings`…), or
-     `{"ticket": "<identifier>"}` for a ticket's page, or both, `{"ticket": "SHOP-410", "view":
-     "tickets"}`, for a ticket's page opened over that page. A check about a ticket's page names
-     that ticket, one its state holds (with a fixture, one the fixture serves): Symphony opens the
-     app right there, and the walk starts with no navigation to get there. `window` is the size
+     out. `place` is where the walk starts: one of the `places` the client's part lists on the
+     `map`, by its `name`, with its `params` (leave `params` out when it takes none), such as
+     `{"name": "ticket", "params": {"id": "SHOP-410"}}`. A param names something the check's state
+     holds (with a fixture, something the fixture serves). The walk starts with the app on it, so the
+     `action` starts from that place and says no way to it. A screen this change itself
+     adds has no place yet: name the place it is reached from, and let the `action` say the way.
+     Only for a client whose part lists no `places`, give `page` in its stead: `{"view": "<a page of
+     the window>"}`, `{"ticket": "<identifier>"}`, or both. `window` is the size
      the app opens at, its `width` and `height` in whole px, from 320 to 8192, and `appearance` is
      `light` or `dark`. Neither has a default: name both. The client's part on the `map` lists the
      sizes its app is made for (`window_sizes`) and the `appearances` it declares: take the one the
@@ -236,7 +238,7 @@ Write your answer as one JSON object and nothing else:
        "setting": <optional: as a qa_step's, the window and the appearance the screen is judged in>},
       {"kind": "outcome" or "evidence", "statement": "<what is checked>", "type": "qa_step", "needs": "<the app state it needs>",
        "action": "<what the person does>", "expect": "<what they see>", "size": "normal" or "wide",
-       "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
+       "setting": {"source": "fixture" or "live", "fixture": "<only with fixture: the repo-relative fixture directory>", "place": {"name": "<one of the client's `places`>", "params": {"<param>": "<value>"}}, or, only for a client with no `places`, "page": {"view": "<a page of the window>"} or {"ticket": "<the identifier of the ticket whose page it is about>"} or both,
                    "window": {"width": <whole px, 320 to 8192>, "height": <whole px, 320 to 8192>}, "appearance": "light" or "dark"},
        "walked_on": [{"path": "<repo-relative path of a seed or fixture file or directory>", "holds": "present" or "added"}],
        "part": "<the client of the map it drives>", "platform": "<one of that client's platforms>"}
@@ -267,7 +269,7 @@ steps, walked on the fixture that serves SHOP-410:
 {"kind": "evidence", "statement": "A run's steps read as a conversation on the ticket page.", "type": "qa_step",
  "needs": "SHOP-410 with a finished run of several steps", "action": "Open the run's steps",
  "expect": "Each step reads as one line, its notes folded", "size": "normal",
- "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app/ticket-steps", "page": {"ticket": "SHOP-410"},
+ "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app/ticket-steps", "place": {"name": "ticket", "params": {"id": "SHOP-410"}},
              "window": {"width": 1440, "height": 900}, "appearance": "dark"},
  "walked_on": [{"path": "macos/Tests/Fixtures/director-app/ticket-steps", "holds": "present"}]}
 
@@ -281,7 +283,7 @@ A small example, for the ask "The ticket list forgets my filter when I reload. K
     {"kind": "evidence", "statement": "The list shows the same filtered tickets after a reload.", "type": "qa_step",
      "needs": "The ticket list with tickets in 2 or more states", "action": "Pick the Done filter, then reload the window",
      "expect": "The Done filter is still picked and only Done tickets are listed", "size": "normal",
-     "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app", "page": {"view": "tickets"},
+     "setting": {"source": "fixture", "fixture": "macos/Tests/Fixtures/director-app", "place": {"name": "tickets"},
                  "window": {"width": 1440, "height": 900}, "appearance": "dark"},
      "walked_on": [{"path": "macos/Tests/Fixtures/director-app", "holds": "present"}]}],
   "size": {"tokens": 3000000, "runs": 3}},

@@ -88,6 +88,13 @@ final class SettingsPage: ObservableObject {
         section = .first
     }
 
+    /// The page as a first launch opens it: what was picked or typed and not saved is gone.
+    func forgetChoices() {
+        leave()
+        infrastructure?.forgetChoices()
+        address?.forgetEdits()
+    }
+
     private func load() {
         let model = readForm(secrets) { [weak self] in self?.onSecretsChanged() }
         model.onSettingsSaved = { [weak self] settings in self?.onSettingsSaved(settings) }
