@@ -49,6 +49,8 @@ struct GalleryVariation: Identifiable {
     let id: String
     let view: AnyView
     var sized: (@MainActor (CGFloat) -> AnyView)?
+    /// The height a screen is drawn at when the window's 16:10 would cut what is looked at.
+    var height: CGFloat?
 }
 
 /// The window widths a screen is looked at in.
@@ -81,9 +83,9 @@ func render(_ view: some View, _ scheme: ColorScheme, to name: String) {
 
 /// Names one variation of a screen that follows its window's width: `draw` draws it for a window that wide.
 @MainActor
-func renderScreen<Content: View>(_ scheme: ColorScheme, to name: String, _ draw: @escaping @MainActor (CGFloat) -> Content) {
+func renderScreen<Content: View>(_ scheme: ColorScheme, to name: String, height: CGFloat? = nil, _ draw: @escaping @MainActor (CGFloat) -> Content) {
     guard scheme == .light else { return }
-    galleryVariations.append(GalleryVariation(id: name, view: AnyView(draw(GalleryWidth.least)), sized: { AnyView(draw($0)) }))
+    galleryVariations.append(GalleryVariation(id: name, view: AnyView(draw(GalleryWidth.least)), sized: { AnyView(draw($0)) }, height: height))
 }
 
 @MainActor
@@ -408,7 +410,7 @@ func shoot(
             let view = variation.sized?(width) ?? variation.view
             // A wide screen is already a large picture: twice the size only when it is narrow.
             let scale: CGFloat = autoreleasepool { NSHostingView(rootView: view).fittingSize.width } > 1600 ? 1 : 2
-            let shown = bounded(view, height: variation.sized == nil ? nil : GalleryWidth.height(width))
+            let shown = bounded(view, height: variation.sized == nil ? nil : variation.height ?? GalleryWidth.height(width))
             return write(shown, scheme: appearance, scale: scale, to: folder.appendingPathComponent("\(name)-\(suffix).png"))
         }
     }
