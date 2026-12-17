@@ -2,9 +2,10 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
   @moduledoc """
   Moves the running deploys on (`SymphonyElixir.Infrastructure.Deploys.advance/2`): at start, since a restart
   may have come in the middle of one, when one starts or its host said something new (`wake/1`), and every few
-  seconds while one is not done. With none left it waits to be woken. It also looks at the addresses of a host
-  (`SymphonyElixir.Infrastructure.AddressKeeper`) at start and as the host reports (`keep_addresses/2`), one thing at a
-  time, so that no check meets a deploy in the middle of a switch.
+  seconds while one is not done. It also looks at the addresses of a host
+  (`SymphonyElixir.Infrastructure.AddressKeeper`) at start, as the host reports (`keep_addresses/2`) and, by the same
+  timer, when the host has said nothing for a while, one thing at a time, so that no check meets a deploy in the
+  middle of a switch. With no deploy to move and no host with a tunnel it waits to be woken.
   """
 
   use GenServer
@@ -16,8 +17,10 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
   @interval_ms 5_000
   # A host reports every 30 seconds: what came while the runner was busy is one check.
   @check_interval_ms 20_000
+  # A host that has not reported for this long has its addresses looked at all the same: a late write waits for none.
+  @silent_interval_ms 45_000
 
-  @doc "Starts the runner; `opts` takes its `:name`, `:interval_ms` and `:check_interval_ms`."
+  @doc "Starts the runner; `opts` takes its `:name`, `:interval_ms`, `:check_interval_ms` and `:silent_interval_ms`."
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
 
@@ -31,22 +34,27 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
 
   @impl true
   def init(opts) do
-    {:ok, %{interval_ms: Keyword.get(opts, :interval_ms, @interval_ms), check_interval_ms: Keyword.get(opts, :check_interval_ms, @check_interval_ms), timer: nil, checked: %{}}, {:continue, :run}}
+    state = %{
+      interval_ms: Keyword.get(opts, :interval_ms, @interval_ms),
+      check_interval_ms: Keyword.get(opts, :check_interval_ms, @check_interval_ms),
+      silent_interval_ms: Keyword.get(opts, :silent_interval_ms, @silent_interval_ms),
+      timer: nil,
+      checked: %{}
+    }
+
+    {:ok, state, {:continue, :run}}
   end
 
   @impl true
   def handle_continue(:run, state) do
-    state = run(state)
-    {:noreply, Enum.reduce(AddressKeeper.host_ids(), state, &check(&2, &1))}
+    {:noreply, run(state)}
   end
 
   @impl true
   def handle_cast(:wake, state), do: {:noreply, run(state)}
 
   def handle_cast({:keep_addresses, host_id}, state) do
-    checked_at = state.checked[host_id]
-    recent? = checked_at != nil and System.monotonic_time(:millisecond) - checked_at < state.check_interval_ms
-    {:noreply, if(recent?, do: state, else: check(state, host_id))}
+    {:noreply, if(checked_within?(state, host_id, state.check_interval_ms), do: state, else: check(state, host_id))}
   end
 
   @impl true
@@ -55,11 +63,26 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
   defp run(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
     waiting? = Deploys.unfinished() |> Enum.map(&advance(&1.id)) |> Enum.any?(&(&1 == :wait))
-    %{state | timer: if(waiting?, do: Process.send_after(self(), :run, state.interval_ms))}
+    host_ids = AddressKeeper.host_ids()
+    state = host_ids |> Enum.reject(&checked_within?(state, &1, state.silent_interval_ms)) |> Enum.reduce(state, &check(&2, &1))
+
+    interval_ms =
+      cond do
+        waiting? -> state.interval_ms
+        host_ids != [] -> state.silent_interval_ms
+        true -> nil
+      end
+
+    %{state | timer: interval_ms && Process.send_after(self(), :run, interval_ms)}
+  end
+
+  defp checked_within?(state, host_id, milliseconds) do
+    checked_at = state.checked[host_id]
+    checked_at != nil and System.monotonic_time(:millisecond) - checked_at < milliseconds
   end
 
   defp check(state, host_id) do
-    :ok = AddressKeeper.run(host_id, DateTime.utc_now())
+    :ok = AddressKeeper.keep(host_id, DateTime.utc_now())
     checked(state, host_id)
   rescue
     exception ->

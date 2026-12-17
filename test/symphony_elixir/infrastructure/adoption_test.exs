@@ -158,7 +158,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
              ~s(The comment of the DNS record shop.tp.dev.br becomes "Symphony: shop/production". It points where it did.),
              # postgres' own limit, and for what has none what Symphony gives a data service.
              "2432 MB of pc's memory are kept for it, so fewer tickets run there at once.",
-             "At the first deploy, the rules of the tunnel tunhand are rewritten: shop.tp.dev.br to the new version, and no answer for a name Symphony did not deploy.",
+             "At the first deploy, the tunnel tunhand sends shop.tp.dev.br to the new version. Its rules for other names, and its last one for every name without a rule, stay as they are then.",
              "Once the first deploy is live, the containers and networks of shop-by-hand are removed."
            ]
 
@@ -246,6 +246,42 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert DeployWorld.records(world) == %{@hostname => "tunhand.cfargotunnel.com"}
   end
 
+  test "an app by hand whose container lost its name on Symphony's network is said, and the address is not sent to it", world do
+    {:ok, adopted} = adopt(world)
+    reported = fn aliases -> %{"adopted" => [%{"project" => @app, "state" => "kept", "aliases" => aliases}]} end
+    upstreams = fn -> for(%{"service" => "http://" <> _ = service} <- DeployWorld.outside(world).ingress["tunhand"], do: service) end
+    DeployWorld.report!(world.host, reported.(%{"site" => false}))
+
+    lost =
+      "shop-by-hand: site is on the network symphony_edge without its name site there, so Symphony's connector can't reach it. " <>
+        "Symphony leaves it, as connecting it again cuts it off for a moment: disconnect it from that network and connect it with --alias site."
+
+    assert %{status: "live", cause: ^lost} = DeployWorld.environment(world)
+    assert %{state: "live", trouble: ^lost} = DeployWorld.deploy(adopted.id)
+
+    deploy = DeployWorld.start!(world)
+    DeployWorld.advance(deploy)
+    DeployWorld.report!(world.host, Map.put(reported.(%{"site" => false}), "deploys", [DeployWorld.said(deploy, "started")]))
+    DeployWorld.change(world, &%{&1 | down: true})
+    later = fn seconds -> DateTime.add(DateTime.utc_now(), seconds) end
+    assert DeployWorld.advance(deploy, later.(0)) == :wait
+    assert DeployWorld.advance(deploy, later.(601)) == :wait
+    assert upstreams.() == [deploy.plan["public"]["upstream"]]
+    assert %{stage: "undo", trouble: "The address is not back yet: site of shop-by-hand has no name" <> _} = DeployWorld.deploy(deploy.id)
+
+    DeployWorld.report!(world.host, reported.(%{"site" => true}))
+    assert DeployWorld.deploy(adopted.id).trouble == nil
+    assert DeployWorld.advance(deploy, later.(610)) == :ended
+    assert upstreams.() == ["http://site:3000"]
+
+    # A check doesn't move it to a name that is not there either.
+    DeployWorld.report!(world.host, reported.(%{"site" => false}))
+    DeployWorld.change(world, &put_in(&1, [:ingress, "tunhand"], [%{"hostname" => @hostname, "service" => "http://gone:3000"}, %{"service" => "http_status:404"}]))
+    AddressKeeper.keep(world.host.id, later.(700))
+    assert upstreams.() == ["http://gone:3000"]
+    assert DeployWorld.environment(world).cause =~ lost
+  end
+
   test "a version that was taken down and has the address, as a late switch left it, loses it when Symphony starts", world do
     {:ok, adopted} = adopt(world)
     failed = DeployWorld.start!(world)
@@ -276,7 +312,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     theirs = [%{"hostname" => @hostname, "service" => "http://site:3001"}, %{"service" => "http_status:404"}]
     DeployWorld.change(world, &(&1 |> put_in([:ingress, "tunhand"], theirs) |> put_in([:records, "rec7", "content"], "elsewhere.cfargotunnel.com")))
     DeployWorld.change(world, &put_in(&1, [:ingress, "elsewhere"], theirs))
-    AddressKeeper.run(world.host.id, DateTime.utc_now())
+    AddressKeeper.keep(world.host.id, DateTime.utc_now())
     assert DeployWorld.outside(world).ingress["tunhand"] == theirs
     assert DeployWorld.records(world) == %{@hostname => "elsewhere.cfargotunnel.com"}
     assert %{status: "live", cause: nil} = DeployWorld.environment(world)
@@ -398,7 +434,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     domain = %{"name" => "other.tp.dev.br", "domain_provider_account_id" => world.account.id}
     {:ok, other} = Infrastructure.save_environment("shop", "other", %{DeployWorld.settings(world) | domain: domain})
     deploy = DeployWorld.start!(%{world | environment_id: other.environment_id})
-    assert refusal(world) == "Another deploy is running on this host: wait for it to end."
+    assert refusal(world) == "shop other is being deployed on this host: wait for it to end."
     {:ok, _deploy, []} = Store.write(fn -> with({:ok, deploy} <- Store.update(Deploy, deploy.id, %{state: "failed", stage: nil}, DateTime.utc_now()), do: {:ok, deploy, []}) end)
 
     test = self()
@@ -408,7 +444,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     assert_receive {:held, held}, 5_000
     DeployWorld.start!(%{world | environment_id: other.environment_id})
     send(held, :go)
-    assert Task.await(asked) == {:error, {:cannot_adopt, ["Another deploy is running on this host: wait for it to end."]}}
+    assert Task.await(asked) == {:error, {:cannot_adopt, ["shop other is being deployed on this host: wait for it to end."]}}
   end
 
   test "what changes between the check and the write is not claimed", world do
@@ -520,7 +556,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(cut, "started")]})
     made = fn -> DeployWorld.change(world, &put_in(&1, [:records, "rec7", "content"], own <> ".cfargotunnel.com")) end
     DeployWorld.change(world, &Map.put(&1, :before, {"/accounts/a1/cfd_tunnel/#{own}/configurations", made}))
-    DeployWorld.refuse(world, "PATCH", "/zones/z1/dns_records/rec7", 500)
+    DeployWorld.refuse(world, "PATCH", "/zones/z1/dns_records/rec7", 400)
     assert DeployWorld.advance(cut) == :wait
     assert DeployWorld.records(world) == %{@hostname => own <> ".cfargotunnel.com"}
     DeployWorld.refuse(world, "PATCH", "/zones/z1/dns_records/rec7", nil)
@@ -534,7 +570,7 @@ defmodule SymphonyElixir.Infrastructure.AdoptionTest do
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(stuck, "started")]})
     DeployWorld.change(world, &%{&1 | down: true})
     DeployWorld.advance(stuck)
-    DeployWorld.refuse(world, "PATCH", "/zones/z1/dns_records/rec7", 500)
+    DeployWorld.refuse(world, "PATCH", "/zones/z1/dns_records/rec7", 400)
     assert DeployWorld.advance(stuck, DateTime.add(DateTime.utc_now(), 601)) == :wait
     DeployWorld.refuse(world, "PATCH", "/zones/z1/dns_records/rec7", nil)
     DeployWorld.change(world, &%{&1 | down: false})

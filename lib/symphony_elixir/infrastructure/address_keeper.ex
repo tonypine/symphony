@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   @moduledoc """
   Keeps the addresses of a host's environments as the last deploy left them, once it ended. Each time the host
-  reports, and when Symphony starts, `SymphonyElixir.Infrastructure.DeployRunner` runs it for the host:
+  reports, when it has said nothing for a while, and when Symphony starts, `SymphonyElixir.Infrastructure.DeployRunner` runs it for the host:
 
   - the rules of the host's tunnel and each address's DNS record are read, and put back when they are not what
     Symphony set (a write of its own done late, or anyone's). Until a deploy has been at the switch, both are as the
@@ -9,13 +9,15 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
     record once one of that address did;
   - the live version's address is asked from outside, as a visitor would.
 
-  That is at most one request to Cloudflare for the host and one for each address, every 30 seconds. A host whose
-  address is being switched, put back or removed is left to the deploy that does it.
+  That is at most one request to Cloudflare for the host and one for each address, every 30 seconds. An
+  address that is being switched, put back or removed is left to the deploy that does it, its rules as they are found.
+  One that is changed again within the hour is put back later each time, by a quarter of an hour at most.
 
   What was put back is said on the environment for a day, or until the next deploy is live, and as an event. An
   address that does not answer, or that Cloudflare does not let Symphony keep, is said once it has been so for a minute.
   It is all on the deploy that stands for the address (`address_check`): `corrected` and `corrected_at`, and
-  `unkept` and `unanswered`, each with its `sentence`, `since` when, and whether it is `said`.
+  `unkept` and `unanswered`, each with its `sentence`, `since` when, and whether it is `said`. `kept_changing` counts
+  the `times` it was put back `since` when, and `next_at` is when it is again; `changed_at` was the last time.
   """
 
   require Logger
@@ -36,23 +38,33 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   # How long something is wrong before it is said: one check may meet a passing failure.
   @said_after_seconds 60
   @corrected_seconds 24 * 60 * 60
+  # How long an address changed again is left before it is put back once more, each time twice as long, and
+  # for how long nothing changes it before it counts as left alone.
+  @rest_seconds 60
+  @longest_rest_seconds 15 * 60
+  @left_alone_seconds 60 * 60
+  # From this many times on it is no late write of Symphony's own.
+  @kept_changing_times 3
 
   @doc "The hosts whose addresses are Symphony's to look at: those with a tunnel."
   @spec host_ids() :: [String.t()]
   def host_ids, do: Store.read(fn -> for host <- Store.all(Host), HostProjects.tunnel(host), do: host.id end)
 
   @doc "Looks at every address of the host `host_id`, and puts back what is not as it was set."
-  @spec run(String.t(), DateTime.t()) :: :ok
-  def run(host_id, %DateTime{} = now) when is_binary(host_id) do
+  @spec keep(String.t(), DateTime.t()) :: :ok
+  def keep(host_id, %DateTime{} = now) when is_binary(host_id) do
     {host, deploys, standing} =
       Store.read(fn ->
         deploys = Store.where(Deploy, :host_id, host_id)
         {Store.get(Host, host_id), deploys, for(deploy <- standing(deploys), do: {deploy, Store.get(Environment, deploy.environment_id)})}
       end)
 
-    if host != nil and HostProjects.tunnel(host) != nil and standing != [] and not Enum.any?(deploys, &moving?/1) do
+    if host != nil and HostProjects.tunnel(host) != nil and standing != [] do
       at = %{host: host, now: now, began: System.monotonic_time(:second)}
-      rules = if Enum.any?(deploys, &switched?/1), do: keep_rules(at), else: :ok
+      moving = Enum.flat_map(deploys, &moving/1)
+      standing = Enum.reject(standing, fn {deploy, _environment} -> deploy.address["hostname"] in moving end)
+      leave = moving ++ for {deploy, _environment} <- standing, resting?(deploy, now), do: deploy.address["hostname"]
+      rules = if Enum.any?(deploys, &switched?/1), do: keep_rules(at, leave: leave), else: :ok
       for {deploy, environment} <- standing, do: keep_address(deploy, environment, rules, deploys, at)
     end
 
@@ -65,8 +77,12 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   """
   @spec keep_switched(map()) :: :ok
   def keep_switched(%{deploy: deploy, environment: environment, now: now} = at) do
-    found = kept(deploy, keep_rules(at), fn -> keep_record(deploy, environment, at) end)
-    save_findings(deploy, environment, deploy |> checked() |> note_correction(found, now), now)
+    if resting?(deploy, now) do
+      :ok
+    else
+      found = kept(deploy, keep_rules(at, []), fn -> keep_record(deploy, environment, at) end)
+      save_findings(deploy, environment, deploy |> checked() |> note_correction(found, now), now)
+    end
   end
 
   # For each address the deploy that stands for it: the live one, else the last that came to the switch, if it failed.
@@ -81,16 +97,26 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   # What the address was before is kept just before the switch, so a deploy that has it may have changed it.
   defp switched?(deploy), do: is_map(deploy.address) and is_map_key(deploy.address, "before")
 
-  defp moving?(%{state: "running", stage: "address"}), do: true
-  defp moving?(%{state: "failed", stage: "undo"}), do: true
-  defp moving?(%{state: state, cleanup: [_one | _more]}) when state in ["live", "replaced"], do: true
-  defp moving?(_deploy), do: false
+  # The hostnames that are a deploy's own to move now: being switched, put back or removed.
+  defp moving(%{state: "running", stage: "address", address: %{"hostname" => hostname}}), do: [hostname]
+  defp moving(%{state: "failed", stage: "undo", address: %{"hostname" => hostname}}), do: [hostname]
+  defp moving(%{state: state, cleanup: [_one | _more] = left}) when state in ["live", "replaced"], do: Enum.map(left, & &1["hostname"])
+  defp moving(_deploy), do: []
+
+  # Put back not long ago, and changed again and again: the next time is later.
+  defp resting?(deploy, now) do
+    case checked(deploy)["kept_changing"] do
+      %{"next_at" => next_at} -> seconds_since(next_at, now) < 0
+      nil -> false
+    end
+  end
 
   defp keep_address(%{address: %{"hostname" => hostname}} = deploy, environment, rules, deploys, %{now: now} = at) do
     ours? = Enum.any?(deploys, &(switched?(&1) and &1.address["hostname"] == hostname))
-    found = kept(deploy, rules, fn -> if(ours?, do: keep_record(deploy, environment, at), else: :ok) end)
+    record? = ours? and not resting?(deploy, now)
+    found = kept(deploy, rules, fn -> if(record?, do: keep_record(deploy, environment, at), else: :ok) end)
     # A site taken over on a tunnel of its own gets its rules on the host's here: nothing of its address was changed.
-    found = if ours?, do: found, else: %{found | changes: []}
+    found = if ours?, do: found, else: %{found | changes: [], undone?: false}
     before = checked(deploy)
 
     check =
@@ -103,7 +129,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
 
   # Cloudflare
 
-  defp keep_rules(%{host: %{tunnel: tunnel}} = at), do: with({:ok, input} <- access(tunnel), do: HostTunnel.keep_rules(input, at))
+  defp keep_rules(%{host: %{tunnel: tunnel}} = at, options), do: with({:ok, input} <- access(tunnel), do: HostTunnel.keep_rules(input, at, options))
 
   defp keep_record(deploy, environment, at) do
     with {:ok, input} <- access(deploy.address) do
@@ -121,13 +147,19 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   # What was changed of the deploy's address, and why the rest could not be kept, nil when it is as it was set. The
   # record is not asked for when the rules failed: Cloudflare is the same for both.
   defp kept(deploy, rules, keep_record) do
+    rules = own(rules, deploy.address["hostname"])
     results = if failure(rules), do: [rules], else: [rules, keep_record.()]
     all = Enum.flat_map(results, &if(match?({:changed, _changes}, &1), do: elem(&1, 1), else: []))
     own = for %{hostname: hostname, was: was} <- all, hostname == deploy.address["hostname"], do: was
-    %{changes: own, failure: Enum.find_value(results, &failure/1)}
+    %{changes: own, undone?: Enum.any?(results, &match?({:undone, _sentence, _hostnames}, &1)), failure: Enum.find_value(results, &failure/1)}
   end
 
+  # What could not be kept of another address is not this one's.
+  defp own({:undone, _sentence, hostnames} = undone, hostname), do: if(hostname in hostnames, do: undone, else: :ok)
+  defp own(rules, _hostname), do: rules
+
   defp failure({kind, sentence}) when kind in [:refused, :unanswered], do: sentence
+  defp failure({:undone, sentence, _hostnames}), do: sentence
   defp failure(_kept), do: nil
 
   defp unkept(%{failure: nil}), do: nil
@@ -151,14 +183,36 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
 
   defp checked(deploy), do: Map.get(deploy, :address_check) || %{}
 
-  defp note_correction(check, %{changes: []}, now) do
-    if check["corrected_at"] != nil and seconds_since(check["corrected_at"], now) > @corrected_seconds, do: Map.drop(check, ["corrected", "corrected_at"]), else: check
+  defp note_correction(check, %{changes: [], undone?: false}, now) do
+    check
+    |> drop_after("corrected_at", @corrected_seconds, ["corrected", "corrected_at"], now)
+    |> drop_after("changed_at", @left_alone_seconds, ["kept_changing", "changed_at"], now)
   end
 
   defp note_correction(check, %{changes: changes}, now) do
-    sentence = "At #{Calendar.strftime(now, "%H:%M")} UTC #{Enum.join(changes, " and ")}, which is not what Symphony set: Symphony put it back."
-    Map.merge(check, %{"corrected" => sentence, "corrected_at" => DateTime.to_iso8601(now)})
+    at = DateTime.to_iso8601(now)
+    check = drop_after(check, "changed_at", @left_alone_seconds, ["kept_changing"], now)
+    before = check["kept_changing"] || %{"times" => 0, "since" => at}
+    times = before["times"] + 1
+    next_at = now |> DateTime.add(rest_seconds(times)) |> DateTime.to_iso8601()
+    check = Map.merge(check, %{"kept_changing" => %{before | "times" => times} |> Map.put("next_at", next_at), "changed_at" => at})
+
+    if changes == [] do
+      check
+    else
+      sentence = "At #{clock(at)} UTC #{Enum.join(changes, " and ")}, which is not what Symphony set: Symphony put it back."
+      Map.merge(check, %{"corrected" => sentence, "corrected_at" => at})
+    end
   end
+
+  # A late write of Symphony's own comes once: the first time is looked at again as ever.
+  defp rest_seconds(1), do: 0
+  defp rest_seconds(times), do: min(@rest_seconds * 2 ** min(times - 2, 10), @longest_rest_seconds)
+
+  defp drop_after(check, name, seconds, names, now),
+    do: if(check[name] != nil and seconds_since(check[name], now) > seconds, do: Map.drop(check, names), else: check)
+
+  defp clock(at), do: String.slice(at, 11, 5)
 
   defp track_fault(_before, nil, _now), do: nil
 
@@ -178,7 +232,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   end
 
   defp write_findings(deploy, environment, check, now) do
-    new = sentences(%{address_check: check}) -- sentences(deploy)
+    new = said_first(Map.put(deploy, :address_check, check)) -- said_first(deploy)
     if new != [], do: Logger.warning("address_keeper.wrong deploy_id=#{deploy.id} environment_id=#{environment.id} #{Enum.join(new, " ")}")
 
     {:ok, _noted, _events} =
@@ -191,11 +245,23 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
     :ok
   end
 
+  # What an event says: that something keeps changing the address once, not each time with its count.
+  defp said_first(deploy) do
+    kept_changing = kept_changing(deploy, checked(deploy)["kept_changing"])
+    (sentences(deploy) -- kept_changing) ++ Enum.map(kept_changing, &hd(String.split(&1, ": ")))
+  end
+
   @doc "What its page says is wrong with the address `deploy` stands for, or was and was put back."
   @spec sentences(map()) :: [String.t()]
   def sentences(deploy) do
     check = checked(deploy)
     wrong = for name <- ["unanswered", "unkept"], %{"said" => true, "sentence" => sentence} <- [check[name]], do: sentence
-    wrong ++ List.wrap(check["corrected"])
+    wrong ++ List.wrap(check["corrected"]) ++ kept_changing(deploy, check["kept_changing"])
   end
+
+  defp kept_changing(deploy, %{"times" => times, "since" => since, "next_at" => next_at}) when times >= @kept_changing_times do
+    ["Something else keeps changing #{deploy.address["hostname"]}: Symphony put it back #{times} times since #{clock(since)} UTC, and looks again at #{clock(next_at)} UTC."]
+  end
+
+  defp kept_changing(_deploy, _seldom), do: []
 end

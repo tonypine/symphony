@@ -113,7 +113,7 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
       {:error, reason} -> {:error, reason}
       [%{kind: "adopted", state: "running"} = going | _others] -> {:error, {:going, going}}
       [_deployed | _others] -> refuse("The environment is deployed already.")
-      %{state: "running"} -> refuse("Another deploy is running on this host: wait for it to end.")
+      %{state: "running"} = running -> refuse(Deploys.busy_message(running))
     end
   end
 
@@ -224,7 +224,8 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
       "The comment of the DNS record #{address.hostname} becomes \"#{DeployPlan.record_comment(environment)}\". It points where it did.",
       "#{memory_mb(subject, facts.data) + memory_mb(subject, facts.app)} MB of #{host.name}'s memory are kept for it, so fewer tickets run there at once.",
       if(moved, do: "At the first deploy, #{address.hostname} moves to #{moved}, the tunnel #{host.name} has. #{address.tunnel_id} stays at Cloudflare with nothing connected to it.", else: []),
-      "At the first deploy, the rules of the tunnel #{moved || address.tunnel_id} are rewritten: #{address.hostname} to the new version, and no answer for a name Symphony did not deploy.",
+      "At the first deploy, the tunnel #{moved || address.tunnel_id} sends #{address.hostname} to the new version. " <>
+        "Its rules for other names, and its last one for every name without a rule, stay as they are then.",
       "Once the first deploy is live, the containers and networks of #{app_project} are removed."
     ]
     |> List.flatten()
@@ -274,7 +275,8 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
     ]) ++ tunnel_blocks(host, address, upstream) ++ Enum.flat_map(wanted, &data_blocks(subject, &1, data))
   end
 
-  # The first deploy writes the tunnel's rules: one that is more than a service for the address would be lost.
+  # The first deploy writes the address's rules, so that one that is more than a service for it would be lost, and the
+  # connector by hand goes with it, which reaches what the tunnel's other names are sent to.
   defp tunnel_blocks(host, address, upstream) do
     tunnel = HostProjects.tunnel(host)
 

@@ -200,7 +200,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
   defp create_tunnel(input, account_id, name) do
     case call(input, :post, "/accounts/#{account_id}/cfd_tunnel", json: %{name: name, config_src: "cloudflare"}) do
       {:ok, %{"id" => id}} when is_binary(id) -> {:ok, %{id: id, created: true}}
-      {:ok, _other} -> Driver.unreadable()
+      {:ok, _other} -> refused(unread(:post), "create a tunnel")
       {:error, status} -> refused(status, "create a tunnel")
     end
   end
@@ -215,10 +215,15 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
     end
   end
 
-  @doc "Replaces the tunnel's ingress rules with `rules`."
+  @doc "Replaces the tunnel's ingress rules with `rules`, and what else is set of it with nothing."
   @spec put_ingress(input(), String.t(), String.t(), [ingress_rule()]) :: :ok | failure()
-  def put_ingress(input, account_id, tunnel_id, rules) when is_list(rules) do
-    case call(input, :put, "/accounts/#{account_id}/cfd_tunnel/#{tunnel_id}/configurations", json: %{config: %{ingress: rules}}) do
+  def put_ingress(input, account_id, tunnel_id, rules) when is_list(rules),
+    do: put_configuration(input, account_id, tunnel_id, %{"ingress" => rules})
+
+  @doc "Replaces the tunnel's whole configuration, as `configuration/3` gives it."
+  @spec put_configuration(input(), String.t(), String.t(), map()) :: :ok | failure()
+  def put_configuration(input, account_id, tunnel_id, %{"ingress" => _rules} = configuration) do
+    case call(input, :put, "/accounts/#{account_id}/cfd_tunnel/#{tunnel_id}/configurations", json: %{config: configuration}) do
       {:ok, _result} -> :ok
       {:error, status} -> refused(status, "configure the tunnel")
     end
@@ -424,7 +429,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
   defp write_cname(input, method, path, record) do
     case call(input, method, path, json: record) do
       {:ok, %{"id" => id}} when is_binary(id) -> {:ok, id}
-      {:ok, _other} -> Driver.unreadable()
+      {:ok, _other} -> refused(unread(method), "set the DNS record of #{record.name}")
       {:error, status} -> refused(status, "set the DNS record of #{record.name}")
     end
   end
@@ -450,18 +455,23 @@ defmodule SymphonyElixir.Infrastructure.Drivers.Cloudflare do
 
   # One request: `{:ok, result}` for a 2xx answer that carries `result`, `{:error, status}` for any
   # other status, `{:error, {:unreachable, how}}` when none came back, `{:error, :unreadable}` for a 2xx
-  # answer without its `result`.
+  # answer without its `result`. An answer that says nothing of whether a write was done, an error of
+  # Cloudflare's own or one that can't be read, is as none: it may be done yet.
   defp call(%{credentials: credentials, provider: provider}, method, path, options \\ []) do
     api_url = api_url(provider)
     headers = [{"authorization", "Bearer " <> Map.get(credentials, "api_token", "")}]
 
     case Driver.request([method: method, url: api_url <> path, headers: headers] ++ options) do
       {:ok, %{status: status, body: %{"result" => result}}} when status in 200..299 -> {:ok, result}
-      {:ok, %{status: status}} when status in 200..299 -> {:error, :unreadable}
+      {:ok, %{status: status}} when status in 200..299 -> {:error, unread(method)}
+      {:ok, %{status: status}} when status >= 500 and method != :get -> {:error, {:unreachable, "answered with an error (#{status})"}}
       {:ok, %{status: status}} -> {:error, status}
       {:error, {:unreachable, _how}} = unreachable -> unreachable
     end
   end
+
+  defp unread(:get), do: :unreadable
+  defp unread(_write), do: {:unreachable, "gave an answer that could not be read"}
 
   # What Cloudflare's edge answers when it heard nothing from its API.
   @gateway_statuses [502, 504, 520, 521, 522, 523, 524]

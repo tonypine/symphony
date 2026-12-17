@@ -9,6 +9,8 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
 
   - each function here that keeps something reads it first, writes only what differs, and reads it again: `:ok` when
     nothing was to be done, `{:changed, changes}` when it was, each change a phrase of what was there instead;
+  - the rules of a deploy's hostname are Symphony's. Every other one, and what else is set of the tunnel, stays as it
+    is found;
   - a write without an answer (`{:unanswered, sentence}`) is kept on the host (`unanswered_write_at`), and so is one
     that Symphony's end cut short: it is put there before the write and taken away by the answer. For
     two minutes after it, the time given to a late write, `late_write_until/2` says so, and no version
@@ -37,8 +39,11 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   @typedoc "What was changed at Cloudflare: the `hostname`, and `was`, what it had instead (`the tunnel sent ...`)."
   @type change :: %{hostname: String.t(), was: String.t()}
 
-  @typedoc "How keeping something went."
-  @type kept :: :ok | {:changed, [change()]} | Cloudflare.failure()
+  @typedoc """
+  How keeping something went: `undone` when it was changed, and is not as it was set when it is read again, with the
+  hostnames that are not.
+  """
+  @type kept :: :ok | {:changed, [change()]} | {:undone, String.t(), [String.t()]} | Cloudflare.failure()
 
   # Writes that may have no answer
 
@@ -103,28 +108,84 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
     end
   end
 
-  @doc "Has the host's tunnel send each address to the version that is live, or that it was switched to."
-  @spec keep_rules(Cloudflare.input(), at()) :: kept()
-  def keep_rules(input, at), do: read_again(fn -> put_rules(input, nil, at) end)
+  @doc """
+  Has the host's tunnel send each address to the version that is live, or that it was switched to. The rules of the
+  hostnames in `leave` stay as they are found. `back` is one whose failed deploy waits for it: refused when the site
+  by hand it goes back to can't be reached there.
+  """
+  @spec keep_rules(Cloudflare.input(), at(), leave: [String.t()], back: String.t()) :: kept()
+  def keep_rules(input, at, options \\ []), do: read_again(fn -> put_rules(input, nil, at, options) end)
 
-  defp put_rules(input, switching, %{host: %{tunnel: %{"account_id" => account_id, "id" => tunnel_id}} = host} = at) do
-    wanted = rules(host, switching)
-
+  defp put_rules(input, switching, %{host: %{tunnel: %{"account_id" => account_id, "id" => tunnel_id}} = host} = at, options \\ []) do
     with {:ok, configuration} <- Cloudflare.configuration(input, account_id, tunnel_id),
-         found when found != wanted <- Enum.map(configuration["ingress"] || [], &plain/1),
-         :ok <- write_marking_unanswered(at, fn -> Cloudflare.put_ingress(input, account_id, tunnel_id, wanted) end) do
-      {:changed, rule_changes(found, wanted)}
+         found = configuration["ingress"] || [],
+         served = served(host, switching),
+         nameless = for({hostname, deploy} <- served, nameless?(host, deploy), do: hostname),
+         nil <- stranded(served[options[:back]], nameless, found),
+         wanted = rules(found, served, gone(host, found), nameless ++ Keyword.get(options, :leave, [])),
+         [_one | _more] = changes <- rule_changes(found, wanted),
+         configuration = Map.put(configuration, "ingress", wanted),
+         put = fn -> Cloudflare.put_configuration(input, account_id, tunnel_id, configuration) end,
+         :ok <- write_marking_unanswered(at, put) do
+      {:changed, changes}
     else
-      ^wanted -> :ok
+      [] -> :ok
       failure -> failure
     end
   end
 
-  # A rule as it is sent: Cloudflare gives what was not set too, empty.
+  # Which deploy each address is sent to: the live versions on the host, with the one the address is being switched to,
+  # `switching` or another deploy that did already, in the place of the one it replaces. A site taken over is
+  # among them though its address may be on a tunnel of its own: it answers through this one too when a switch fails.
+  defp served(host, switching) do
+    own = on_host(host)
+    live = Enum.filter(own, &(&1.state == "live"))
+    switched = Enum.filter(own, &(&1.state == "running" and &1.address["switched"] == true))
+    for %{address: %{"hostname" => hostname}} = deploy <- live ++ switched ++ List.wrap(switching), into: %{}, do: {hostname, deploy}
+  end
+
+  defp on_host(host), do: Store.read(fn -> Store.where(Deploy, :host_id, host.id) end)
+
+  # The whole list the tunnel is to have: Symphony's rules first, so that none for `*` takes an address before them,
+  # then every other rule as it was found and in its order, the last one for what has none.
+  defp rules(found, served, gone, leave) do
+    {others, last} = found |> Enum.reject(&own?(&1, Map.keys(served) ++ gone, leave)) |> Enum.split_while(&(not catch_all?(&1)))
+    own = for {hostname, deploy} <- Enum.sort(served), hostname not in leave, rule <- deploy_rules(hostname, deploy), do: found_rule(found, rule)
+    Enum.map(own ++ others ++ if(last == [], do: [%{"service" => "http_status:404"}], else: last), &Map.delete(&1, "id"))
+  end
+
+  defp own?(rule, hostnames, leave), do: rule["hostname"] in hostnames and rule["hostname"] not in leave
+  defp catch_all?(rule), do: rule |> plain() |> Map.keys() == ["service"]
+
+  # With what else is set of it.
+  defp found_rule(found, rule), do: Enum.find(found, rule, &(plain(&1) == rule))
+
+  # The hostnames whose rules are Symphony's to take away when no deploy serves them: those with the path only its
+  # deploys answer, and the one of a site taken over that was removed since, as its person had set it.
+  defp gone(host, found) do
+    removed = for %{kind: "adopted", state: state} = deploy when state in ["replaced", "removed"] <- on_host(host), do: deploy
+    reached = fn %{address: address, plan: plan} -> service(found, address["hostname"]) == plan["public"]["upstream"] end
+    by_hand = for deploy <- removed, reached.(deploy), do: deploy.address["hostname"]
+    marked = for %{"path" => "^" <> _ = path} = rule <- found, String.starts_with?(path, marker_rule("")), do: rule["hostname"]
+    marked ++ by_hand
+  end
+
+  defp deploy_rules(hostname, deploy) do
+    [
+      %{"hostname" => hostname, "path" => marker_rule(deploy.id) <> "$", "service" => "http_status:204"},
+      %{"hostname" => hostname, "service" => deploy.plan["public"]["upstream"]}
+    ]
+  end
+
+  defp marker_rule(deploy_id), do: "^#{Regex.escape(Deploys.marker_path(deploy_id))}"
+
+  # What matters of a rule: Cloudflare gives what was not set too, empty.
   defp plain(rule), do: rule |> Map.take(["hostname", "path", "service"]) |> Map.reject(fn {_name, value} -> value in [nil, ""] end)
 
+  # What differs for an address, not for the list: where a rule stands counts only when it is met.
   defp rule_changes(found, wanted) do
-    for hostname <- Enum.uniq(for(%{"hostname" => hostname} <- found ++ wanted, do: hostname)), of(found, hostname) != of(wanted, hostname) do
+    for hostname <- Enum.uniq(for(%{"hostname" => hostname} <- wanted ++ found, is_binary(hostname), not String.contains?(hostname, "*"), hostname != "", do: hostname)),
+        met(found, hostname) != met(wanted, hostname) do
       %{hostname: hostname, was: rules_were(hostname, service(found, hostname), service(wanted, hostname))}
     end
   end
@@ -133,31 +194,40 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   defp rules_were(hostname, nil, _wanted), do: "the tunnel sent #{hostname} nowhere"
   defp rules_were(hostname, service, _wanted), do: "the tunnel sent #{hostname} to #{service}"
 
-  defp of(rules, hostname), do: Enum.filter(rules, &(&1["hostname"] == hostname))
-  defp service(rules, hostname), do: Enum.find_value(of(rules, hostname), &(not is_map_key(&1, "path") && &1["service"]))
-
-  # What the host's tunnel sends where: the live versions on the host, with the one the address is being switched to,
-  # `switching` or another deploy that did already, in the place of the one it replaces. A site taken over is
-  # among them though its address may be on a tunnel of its own: it answers through this one too when a switch fails.
-  defp rules(host, switching) do
-    own = Store.read(fn -> Store.where(Deploy, :host_id, host.id) end)
-    live = Enum.filter(own, &(&1.state == "live"))
-    switched = Enum.filter(own, &(&1.state == "running" and &1.address["switched"] == true))
-
-    rules =
-      (live ++ switched ++ List.wrap(switching))
-      |> Enum.filter(& &1.address)
-      |> Map.new(&{&1.address["hostname"], &1})
-      |> Enum.sort_by(&elem(&1, 0))
-      |> Enum.flat_map(fn {hostname, deploy} ->
-        [
-          %{"hostname" => hostname, "path" => "^#{Regex.escape(Deploys.marker_path(deploy.id))}$", "service" => "http_status:204"},
-          %{"hostname" => hostname, "service" => deploy.plan["public"]["upstream"]}
-        ]
-      end)
-
-    rules ++ [%{"service" => "http_status:404"}]
+  # The rules a request for `hostname` meets, in their order, to the one that takes every path.
+  defp met(rules, hostname) do
+    {some_paths, every_path} = rules |> Enum.map(&plain/1) |> Enum.filter(&takes?(&1["hostname"], hostname)) |> Enum.split_while(&is_map_key(&1, "path"))
+    some_paths ++ Enum.take(every_path, 1)
   end
+
+  defp takes?(nil, _hostname), do: true
+  defp takes?("*" <> ending, hostname), do: String.ends_with?(hostname, ending)
+  defp takes?(name, hostname), do: name == hostname
+
+  # nil for the one that takes what has no rule.
+  defp service(rules, hostname) do
+    case rules |> met(hostname) |> List.last() do
+      %{"hostname" => _name, "service" => service} -> service
+      _none -> nil
+    end
+  end
+
+  # Whether the host's agent found the site by hand on Symphony's network without the name its address has.
+  defp nameless?(%{last_report: %{"adopted" => reports}}, %{kind: "adopted", plan: %{"adopted" => %{"project" => project}, "public" => %{"service" => service}}}),
+    do: Enum.any?(reports, &match?(%{"project" => ^project, "aliases" => %{^service => false}}, &1))
+
+  defp nameless?(_host, _deploy), do: false
+
+  # Its own tunnel, when it has one, reaches it all the same.
+  defp stranded(%{address: %{"hostname" => hostname} = address, plan: plan} = deploy, nameless, found) do
+    reached? = service(found, hostname) == plan["public"]["upstream"]
+    here? = address["target"] == target(Store.read(fn -> Store.get(Host, deploy.host_id) end))
+
+    if hostname in nameless and here? and not reached?,
+      do: {:refused, "#{plan["public"]["service"]} of #{plan["adopted"]["project"]} has no name on Symphony's network, where the address would look for it."}
+  end
+
+  defp stranded(nil, _nameless, _found), do: nil
 
   # The DNS record
 
@@ -213,7 +283,8 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   # `change` is given the record, nil for none, and answers nil when it is right.
   defp change_record(input, address, environment, change) do
     read_again(fn ->
-      with {:ok, record} <- find_environment_record(input, address, environment), do: changed(change.(record), address["hostname"], record)
+      with {:ok, record} <- find_environment_record(input, address, environment),
+           do: changed(change.(record), address["hostname"], record)
     end)
   end
 
@@ -231,7 +302,7 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
 
       case keep.() do
         :ok -> {:changed, changes}
-        {:changed, _again} -> {:refused, "Cloudflare took what Symphony set for the address, and has something else."}
+        {:changed, again} -> {:undone, "Cloudflare took what Symphony set for the address, and has something else.", Enum.map(again, & &1.hostname)}
         failure -> failure
       end
     end

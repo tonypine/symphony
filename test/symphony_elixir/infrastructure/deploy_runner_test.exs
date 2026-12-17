@@ -7,6 +7,10 @@ defmodule SymphonyElixir.Infrastructure.DeployRunnerTest do
   setup {Req.Test, :set_req_test_to_shared}
   setup {DeployWorld, :start}
 
+  test "Symphony's settings are read in this world, as its processes that read them again do" do
+    assert {:ok, _settings} = SymphonyElixir.Config.settings()
+  end
+
   test "a runner started over a running deploy, as after a restart, takes it to live as its host reports", world do
     deploy = DeployWorld.start!(world)
     runner = start_supervised!({DeployRunner, name: __MODULE__.Runner, interval_ms: 5})
@@ -39,6 +43,15 @@ defmodule SymphonyElixir.Infrastructure.DeployRunnerTest do
     send(runner, :run)
     _state = :sys.get_state(runner)
     assert DeployWorld.deploy(deploy.id).stage == "host"
+  end
+
+  test "a host that says nothing has its addresses looked at all the same, so that a late write is put back", world do
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    set = DeployWorld.outside(world).ingress
+    runner = start_supervised!({DeployRunner, name: __MODULE__.Runner, check_interval_ms: 1, silent_interval_ms: 5})
+    _started = :sys.get_state(runner)
+    DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], [%{"service" => "http_status:404"}]))
+    eventually(fn -> DeployWorld.outside(world).ingress == set end)
   end
 
   test "a host's report has its addresses looked at, once for all that came meanwhile; a defect of it stops nothing", world do
