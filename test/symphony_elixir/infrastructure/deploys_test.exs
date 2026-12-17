@@ -185,8 +185,13 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     said = &%{"deploys" => [DeployWorld.said(deploy, "started")], "services_age_ms" => &1}
     move = fn -> Deploys.advance(deploy.id, DateTime.utc_now()) end
     DeployWorld.report!(world.host, said.(0))
+    {:ok, pending} = CommandStream.connect(world.host.id, nil)
+    for %{id: id} <- pending, do: {:ok, _command} = CommandStream.ack(world.host.id, id)
     assert move.() == :again
     assert %{stage: "address"} = DeployWorld.deploy(deploy.id)
+    # The host is asked to read its connector again at once, here and at the switch.
+    assert_receive {CommandStream, :command, %{type: "environments.changed", id: id}}
+    {:ok, _command} = CommandStream.ack(world.host.id, id)
 
     # Healthy, as it was before: by the report that came earlier, by one that repeats an old reading, by one of an
     # agent that says no time.
@@ -200,11 +205,8 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert ingress(world) == nil
     DeployWorld.report!(world.host, said.(0))
     assert move.() == :again
-    {:ok, pending} = CommandStream.connect(world.host.id, nil)
-    for %{id: id} <- pending, do: {:ok, _command} = CommandStream.ack(world.host.id, id)
     assert move.() == :wait
     assert ingress(world) != nil
-    # The host is asked to read it again at once.
     assert_receive {CommandStream, :command, %{type: "environments.changed"}}
 
     # The address answers, and what was read before the switch counts no more.

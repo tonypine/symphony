@@ -356,7 +356,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     case {said["state"], deploy.plan["address"]} do
       {"failed", _address} -> failed(at, %{told | cause: told.cause || "#{host.name} gave no reason."})
       {"started", nil} -> live(at, told)
-      {"started", address} -> move(at, Map.merge(told, %{stage: "address", steps: told.steps ++ [running("address", now)], address: address}))
+      {"started", address} -> to_address(at, Map.merge(told, %{stage: "address", steps: told.steps ++ [running("address", now)], address: address}))
       {_not_ended, _address} -> awaited(at, seconds_since(last_heard(deploy, host, said), now))
     end
   end
@@ -385,6 +385,13 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
       :ok when is_map_key(address, "before") -> switch(at)
       :ok -> look(at)
     end
+  end
+
+  # The connector counts by what the host reads of it from here on, so it is asked to read at once; so at the switch.
+  defp to_address(%{host: host} = at, changes) do
+    moved = move(at, changes)
+    :ok = tell(host.id)
+    moved
   end
 
   # Nothing is switched to a tunnel nobody is at the other end of. What was looked at may be switched already: by the
@@ -422,7 +429,6 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
          {:ok, record} <- Cloudflare.claim_cname(input, zone_id, hostname, target, comment) do
       address = Map.merge(address, %{"switched" => true, "answers" => 0, "record_id" => record.id})
       _moved = move(at, %{stage_at: DateTime.to_iso8601(now), address: address})
-      # The connector counts by what the host reads of it from now on.
       :ok = tell(host.id)
       :wait
     else
