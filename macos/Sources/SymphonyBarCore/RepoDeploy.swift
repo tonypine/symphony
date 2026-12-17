@@ -213,9 +213,11 @@ public struct InfrastructureDeployPlan: Equatable {
         return lines
     }
 
-    /// The commits between the two versions, a line each, then how many more there are.
+    /// The commits between the two versions, a line each, then how many more there are. The newest is the new version's
+    /// own, which its line says.
     public var commitLines: [String] {
-        commitCount > commits.count ? commits + ["and \(commitCount - commits.count) more"] : commits
+        let between = Array(commits.dropFirst())
+        return commitCount > commits.count ? between + ["and \(commitCount - commits.count) more"] : between
     }
 
     public static let commitsTitle = "Commits in between"

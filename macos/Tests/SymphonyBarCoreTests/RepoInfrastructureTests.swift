@@ -2,8 +2,7 @@ import XCTest
 @testable import SymphonyBarCore
 
 /// The Repos page's Infrastructure section (SY-9), from the fixtures QA walks and the Gallery draws:
-/// `repos-infrastructure` (the design's scenario, section 3.2 of docs/design/infrastructure.md: mayor-profile with
-/// production on br-se1-a and staging on windows-vm, both live; docs-site and billing-api with no environment; and the
+/// `repos-infrastructure` (mayor-profile with production on a PC's own VM, linux-vm, and staging on br-se1-a, both live; docs-site and billing-api with no environment; and the
 /// Save's answer with the read after it), `repos-infrastructure-provisioning` (production mid-deploy, with its steps),
 /// `repos-infrastructure-failed` (production's deploy failed, with its cause) and `infrastructure-empty` (the provider
 /// rows, Owned with no machine).
@@ -280,15 +279,14 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(body["saved_by"] as? String, "tony")
         XCTAssertEqual(Set(((body["services"] as? [String: Any]) ?? [:]).keys), ["site", "api", "postgres"])
 
-        // The read after the Save shows the revision, who saved it, when, and that it isn't applied.
+        // The read after the Save says once that nothing is deployed, where its button is.
         let section = try XCTUnwrap(model.section)
-        let situation = try XCTUnwrap(section.situation("docs-site"))
-        XCTAssertEqual(situation.word, "Revision 1 saved")
-        XCTAssertEqual(situation.cause, "production on br-se1-a · not applied yet")
-        XCTAssertEqual(situation.status, .you)
-        XCTAssertTrue(try XCTUnwrap(situation.age).hasPrefix("by tony · "))
-        XCTAssertEqual(section.rows("docs-site").map(\.revision), [nil])
-        XCTAssertEqual(section.rows("docs-site").map(\.state), ["Not deployed yet"])
+        XCTAssertNil(section.situation("docs-site"))
+        let row = try XCTUnwrap(section.rows("docs-site").first)
+        XCTAssertEqual([row.state, row.versionedState], ["Not deployed yet", "Not deployed yet"])
+        XCTAssertEqual(row.status, .you)
+        XCTAssertEqual(row.notes, [])
+        XCTAssertTrue(row.deployFirst)
     }
 
     func testAnEngineRefusalStaysOnTheDraftUnderSave() async throws {
@@ -338,20 +336,26 @@ final class RepoInfrastructureTests: XCTestCase {
 
     // MARK: - c5: the environments
 
-    func testARepositoryWithEnvironmentsShowsEachWithItsHostItsRevisionAndItsStatus() throws {
+    func testARepositoryWithEnvironmentsShowsEachWithItsHostItsVersionAndItsStatus() throws {
         let section = try section()
         let rows = section.rows("mayor-profile")
         XCTAssertEqual(rows.map(\.name), ["production", "staging"])
-        XCTAssertEqual(rows.map(\.host), ["br-se1-a", "windows-vm"])
-        XCTAssertEqual(rows.map(\.revision), [nil, nil])
+        XCTAssertEqual(rows.map(\.host), ["linux-vm", "br-se1-a"])
         XCTAssertEqual(rows.map(\.domain), ["mayor.com.br", "staging.mayor.com.br"])
         XCTAssertEqual(rows.map(\.state), ["Live · 2 min ago", "Live · 4 h ago"])
+        XCTAssertEqual(rows.map(\.versionedState), ["Live · 3f9c1d7 · 2 min ago", "Live · 3f9c1d7 · 4 h ago"])
         XCTAssertEqual(rows.map(\.status), [.done, .done])
         XCTAssertEqual(rows.map(\.deployTitle), ["Deploy…", "Deploy…"])
+        XCTAssertEqual(rows.map(\.deployFirst), [false, false])
+        XCTAssertEqual(rows.map(\.notes), [[], []])
         let situation = try XCTUnwrap(section.situation("mayor-profile"))
         XCTAssertEqual(situation.word, "Live")
         XCTAssertEqual(situation.cause, "production and staging")
-        XCTAssertEqual(situation.age, "deployed 2 min ago")
+        XCTAssertNil(situation.age, "each has its own")
+        var production = section.environments
+        production.environments.removeLast()
+        let alone = try XCTUnwrap(self.section(of: production).situation("mayor-profile"))
+        XCTAssertEqual([alone.cause, alone.age], ["production on linux-vm", "2 min ago"])
         // A repository with none shows the empty block.
         XCTAssertEqual(section.rows("docs-site"), [])
         XCTAssertNil(section.situation("docs-site"))
@@ -369,49 +373,78 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(health.map(\.health), ["healthy", "healthy", "running", "healthy", "healthy"])
         XCTAssertEqual(health.map(\.status), [.done, .done, .done, .done, .done])
         let rows = section.whereRows(production)
-        XCTAssertEqual(rows.map(\.label), ["Version", "Provider", "Host", "Agent", "Domain", "Rollout"])
-        XCTAssertEqual(rows.map(\.value), ["Show the mayor's agenda by week · 3f9c1d7", "Magalu · main", "br-se1-a", "0.1.4 · heartbeat 30 s ago", "https://mayor.com.br", "health /healthz · drain 15 s"])
+        XCTAssertEqual(rows.map(\.label), ["Version", "Host", "Agent", "Domain", "Rollout"], "a machine of one's own has no provider")
+        XCTAssertEqual(rows.map(\.value), ["Show the mayor's agenda by week · 3f9c1d7", "linux-vm", "0.1.4 · heartbeat 48 s ago", "https://mayor.com.br", "health /healthz · drain 15 s"])
         XCTAssertEqual(rows.compactMap(\.url).map(\.absoluteString), ["https://mayor.com.br"])
         XCTAssertEqual(rows.first { $0.label == "Domain" }?.detail, "Cloudflare · tonypine, proxied")
-        XCTAssertEqual(rows.first { $0.label == "Host" }?.detail, "2 vCPU · 4 GB · 50 GB")
-        XCTAssertNil(section.applying("mayor-profile"))
-        XCTAssertNil(section.failure("mayor-profile"))
+        XCTAssertEqual(rows.first { $0.label == "Host" }?.detail, "4 vCPU · 8 GB · 80 GB")
+        let staging = try XCTUnwrap(section.environments(of: "mayor-profile").last)
+        XCTAssertEqual(section.whereRows(staging).first { $0.label == "Provider" }?.value, "Magalu · main")
     }
 
-    func testARunningDeployShowsItsStepsAndWhatIsLiveMeanwhile() throws {
+    func testARunningDeployShowsItsStepsUnderItsEnvironmentWhichIsStillLive() throws {
         let section = try section("repos-infrastructure-provisioning")
-        let applying = try XCTUnwrap(section.applying("mayor-profile"))
-        XCTAssertEqual(applying.steps.map(\.state), [.done, .done, .done, .current, .pending, .pending])
-        XCTAssertEqual(applying.steps.map(\.seconds), [0, 12, 1, nil, nil, nil])
-        XCTAssertEqual(applying.steps.first?.title, "Set up the tunnel")
+        let rows = section.rows("mayor-profile")
+        XCTAssertEqual(rows.map(\.state), ["Live · 1 day ago", "Live · 4 h ago"])
+        XCTAssertEqual(rows.map(\.status), [.done, .done])
+        XCTAssertEqual(rows.map(\.deployTitle), [nil, "Deploy…"])
+        guard case let .deploying(title, steps)? = rows[0].notes.first else { return XCTFail("notes \(rows[0].notes)") }
+        XCTAssertEqual(rows.map(\.notes.count), [1, 0])
+        XCTAssertEqual(title, "Deploying Publish decrees from the API · b81e6f2")
+        XCTAssertEqual(steps.map(\.state), [.done, .done, .done, .current, .pending, .pending])
+        XCTAssertEqual(steps.map(\.seconds), [0, 12, 1, nil, nil, nil])
+        XCTAssertEqual(steps.first?.title, "Make the host reachable")
         XCTAssertEqual(section.featured("mayor-profile")?.live?.commit.prefix(7), "3f9c1d7")
-        let situation = try XCTUnwrap(section.situation("mayor-profile"))
-        XCTAssertEqual(situation.word, "Deploying")
-        XCTAssertEqual(situation.cause, "production on br-se1-a")
-        XCTAssertEqual(situation.status, .working)
-        XCTAssertEqual(section.rows("mayor-profile").map(\.state), ["Deploying", "Live · 4 h ago"])
-        XCTAssertEqual(section.rows("mayor-profile").map(\.revision), [nil, nil])
-        XCTAssertEqual(section.rows("mayor-profile").map(\.deployTitle), [nil, "Deploy…"])
+        XCTAssertEqual(section.situation("mayor-profile")?.word, "Live")
     }
 
-    func testAFailedDeployShowsItsStepItsCauseAndWhatThatStepSaid() throws {
+    func testAFailedDeployIsSaidUnderItsEnvironmentWhichIsStillLive() throws {
         let section = try section("repos-infrastructure-failed")
-        let failure = try XCTUnwrap(section.failure("mayor-profile"))
-        XCTAssertEqual(failure.environment.name, "production")
-        XCTAssertEqual(failure.cause, "The migration ended with status 1.")
-        XCTAssertEqual(failure.environment.steps.first { $0.state == .failed }?.title, "Migrate the database")
-        XCTAssertTrue(try XCTUnwrap(failure.environment.deploy?.output).hasPrefix("Applying 0007_decrees.sql\nerror:"))
-        XCTAssertEqual(failure.environment.live?.commit.prefix(7), "3f9c1d7")
         let rows = section.rows("mayor-profile")
         XCTAssertEqual(rows.map(\.deployTitle), ["Try Again…", "Deploy…"])
-        XCTAssertEqual(rows.map(\.state), ["Failed · 24 min ago", "Live · 4 h ago"])
-        XCTAssertEqual(rows.map(\.status), [.problem, .done])
-        let situation = try XCTUnwrap(section.situation("mayor-profile"))
-        XCTAssertEqual(situation.word, "Deploy failed")
-        XCTAssertEqual(situation.status, .problem)
-        // The host's last word says which service fails.
-        let health = section.health(failure.environment)
-        XCTAssertEqual(health.first { $0.service == .api }?.status, .problem)
+        XCTAssertEqual(rows.map(\.state), ["Live · 1 day ago", "Live · 4 h ago"])
+        XCTAssertEqual(rows.map(\.status), [.done, .done])
+        guard case let .failed(title, age, steps, cause, output)? = rows[0].notes.first else { return XCTFail("notes \(rows[0].notes)") }
+        XCTAssertEqual(title, "Publish decrees from the API · b81e6f2 was not deployed")
+        XCTAssertEqual(age, "24 min ago")
+        XCTAssertEqual(steps.map(\.state), [.done, .done, .done, .failed], "what never began is not said")
+        XCTAssertEqual(steps.last?.title, "Update the database")
+        XCTAssertEqual(cause, "The migration ended with status 1.")
+        XCTAssertTrue(try XCTUnwrap(output).hasPrefix("Applying 0007_decrees.sql\nerror:"))
+        XCTAssertEqual(section.situation("mayor-profile")?.status, .done)
+    }
+
+    /// Red is for an environment nothing serves.
+    func testAnEnvironmentIsRedOnlyWhenNothingServes() throws {
+        var environments = try section("repos-infrastructure-failed").environments
+        environments.environments = [environments.environments[0]]
+        environments.environments[0].live = nil
+        let down = try section(of: environments)
+        XCTAssertEqual(down.rows("mayor-profile").map(\.status), [.problem])
+        XCTAssertEqual(down.rows("mayor-profile").map(\.state), ["Not live"])
+        XCTAssertEqual(down.situation("mayor-profile")?.word, "Not live")
+        XCTAssertNil(down.featured("mayor-profile"))
+        environments.environments[0].status = "applying"
+        let first = try section(of: environments)
+        XCTAssertEqual(first.rows("mayor-profile").map(\.status), [.working])
+        XCTAssertEqual(first.situation("mayor-profile")?.word, "Deploying")
+    }
+
+    func testWhatIsNotDoneYetIsSaidUnderALiveEnvironment() throws {
+        var environments = try section().environments
+        environments.environments[0].cause = "The old address is not removed yet: Cloudflare did not answer. Symphony tries again by itself."
+        environments.environments[0].appliedRevisionID = "enr_before"
+        let row = try XCTUnwrap(section(of: environments).rows("mayor-profile").first)
+        XCTAssertEqual(row.status, .done)
+        XCTAssertEqual(row.notes, [
+            .attention("The old address is not removed yet: Cloudflare did not answer. Symphony tries again by itself."),
+            .attention("Changes saved 2 min ago are not deployed yet."),
+        ])
+    }
+
+    private func section(of environments: InfrastructureEnvironments) throws -> RepoInfrastructure {
+        let read = try section()
+        return RepoInfrastructure(providers: read.providers, hosts: read.hosts, environments: environments, now: now)
     }
 
     // MARK: - c7: a Save that loses data
@@ -425,7 +458,7 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertEqual(flow.step, .environment)
         XCTAssertTrue(flow.draft.editing)
         XCTAssertEqual(flow.draft.onServices, [.site, .api, .worker, .postgres, .redis])
-        XCTAssertEqual(flow.draft.host, .existing("hst_01M8X6G"))
+        XCTAssertEqual(flow.draft.host, .existing("hst_01M8X6M"))
         XCTAssertEqual(flow.draft.drainSeconds, "15")
 
         model.update { draft in
@@ -477,9 +510,9 @@ final class RepoInfrastructureTests: XCTestCase {
         XCTAssertFalse(live.hostCards("pac_01M8X6A").isEmpty)
         XCTAssertNotNil(live.newHost("pac_01M8X6A"))
         // provisioning, live, failed.
-        XCTAssertNotNil(try section("repos-infrastructure-provisioning").applying("mayor-profile"))
+        XCTAssertEqual(try section("repos-infrastructure-provisioning").rows("mayor-profile").first?.notes.count, 1)
         XCTAssertEqual(live.situation("mayor-profile")?.word, "Live")
-        XCTAssertNotNil(try section("repos-infrastructure-failed").failure("mayor-profile"))
+        XCTAssertEqual(try section("repos-infrastructure-failed").rows("mayor-profile").first?.notes.count, 1)
         // Every one of them serves the repos the page lists.
         for fixture in ["repos-infrastructure", "repos-infrastructure-provisioning", "repos-infrastructure-failed"] {
             let repos = try Data(contentsOf: Self.fixtures.appendingPathComponent("\(fixture)/api/v1/repos.json"))

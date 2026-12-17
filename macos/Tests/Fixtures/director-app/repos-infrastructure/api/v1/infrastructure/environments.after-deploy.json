@@ -4,28 +4,28 @@
       "id": "env_01M8X6R",
       "repository_id": "mayor-profile",
       "name": "production",
-      "host_id": "hst_01M8X6G",
+      "host_id": "hst_01M8X6M",
       "current_revision_id": "enr_01M8X6S",
       "applied_revision_id": "enr_01M8X6S",
       "status": "applying",
       "steps": [
         {
-          "title": "Set up the tunnel",
+          "title": "Make the host reachable",
           "state": "done",
           "seconds": 0
         },
         {
-          "title": "Pull the images",
+          "title": "Download the new version",
           "state": "done",
           "seconds": 12
         },
         {
-          "title": "Check the data",
+          "title": "Connect to the data",
           "state": "done",
           "seconds": 1
         },
         {
-          "title": "Migrate the database",
+          "title": "Update the database",
           "state": "current",
           "seconds": null
         },
@@ -35,7 +35,7 @@
           "seconds": null
         },
         {
-          "title": "Switch the address",
+          "title": "Send visitors to the new version",
           "state": "pending",
           "seconds": null
         }
@@ -52,7 +52,7 @@
         "id": "dep_01M8X7B",
         "environment_id": "env_01M8X6R",
         "revision_id": "enr_01M8X6S",
-        "host_id": "hst_01M8X6G",
+        "host_id": "hst_01M8X6M",
         "from_host_id": null,
         "kind": "deploy",
         "commit": "3f9c1d7ab2e84560c1d2e3f4a5b6c7d8e9f0a1b2",
@@ -65,22 +65,22 @@
         "finished_at": "2026-12-03T06:12:40Z",
         "steps": [
           {
-            "title": "Set up the tunnel",
+            "title": "Make the host reachable",
             "state": "done",
             "seconds": 0
           },
           {
-            "title": "Pull the images",
+            "title": "Download the new version",
             "state": "done",
             "seconds": 14
           },
           {
-            "title": "Check the data",
+            "title": "Connect to the data",
             "state": "done",
             "seconds": 1
           },
           {
-            "title": "Migrate the database",
+            "title": "Update the database",
             "state": "done",
             "seconds": 3
           },
@@ -90,7 +90,7 @@
             "seconds": 9
           },
           {
-            "title": "Switch the address",
+            "title": "Send visitors to the new version",
             "state": "done",
             "seconds": 4
           }
@@ -105,7 +105,7 @@
         "id": "dep_01M8X7D",
         "environment_id": "env_01M8X6R",
         "revision_id": "enr_01M8X6S",
-        "host_id": "hst_01M8X6G",
+        "host_id": "hst_01M8X6M",
         "from_host_id": null,
         "kind": "deploy",
         "commit": "b81e6f24c09d7a3355e6f7a8b9c0d1e2f3a4b5c6",
@@ -118,22 +118,22 @@
         "finished_at": null,
         "steps": [
           {
-            "title": "Set up the tunnel",
+            "title": "Make the host reachable",
             "state": "done",
             "seconds": 0
           },
           {
-            "title": "Pull the images",
+            "title": "Download the new version",
             "state": "done",
             "seconds": 12
           },
           {
-            "title": "Check the data",
+            "title": "Connect to the data",
             "state": "done",
             "seconds": 1
           },
           {
-            "title": "Migrate the database",
+            "title": "Update the database",
             "state": "current",
             "seconds": null
           },
@@ -143,7 +143,7 @@
             "seconds": null
           },
           {
-            "title": "Switch the address",
+            "title": "Send visitors to the new version",
             "state": "pending",
             "seconds": null
           }
@@ -215,7 +215,7 @@
       "id": "env_01M8X6T",
       "repository_id": "mayor-profile",
       "name": "staging",
-      "host_id": "hst_01M8X6M",
+      "host_id": "hst_01M8X6G",
       "current_revision_id": "enr_01M8X6U",
       "applied_revision_id": "enr_01M8X6U",
       "status": "live",
@@ -230,7 +230,7 @@
         "id": "dep_01M8X7C",
         "environment_id": "env_01M8X6T",
         "revision_id": "enr_01M8X6U",
-        "host_id": "hst_01M8X6M",
+        "host_id": "hst_01M8X6G",
         "from_host_id": null,
         "kind": "deploy",
         "commit": "3f9c1d7ab2e84560c1d2e3f4a5b6c7d8e9f0a1b2",
@@ -243,22 +243,22 @@
         "finished_at": "2026-12-03T02:02:10Z",
         "steps": [
           {
-            "title": "Set up the tunnel",
+            "title": "Make the host reachable",
             "state": "done",
             "seconds": 2
           },
           {
-            "title": "Pull the images",
+            "title": "Download the new version",
             "state": "done",
             "seconds": 21
           },
           {
-            "title": "Check the data",
+            "title": "Connect to the data",
             "state": "done",
             "seconds": 6
           },
           {
-            "title": "Migrate the database",
+            "title": "Update the database",
             "state": "done",
             "seconds": 3
           },
@@ -268,7 +268,7 @@
             "seconds": 9
           },
           {
-            "title": "Switch the address",
+            "title": "Send visitors to the new version",
             "state": "done",
             "seconds": 12
           }
@@ -283,7 +283,7 @@
         "id": "dep_01M8X7C",
         "environment_id": "env_01M8X6T",
         "revision_id": "enr_01M8X6U",
-        "host_id": "hst_01M8X6M",
+        "host_id": "hst_01M8X6G",
         "from_host_id": null,
         "kind": "deploy",
         "commit": "3f9c1d7ab2e84560c1d2e3f4a5b6c7d8e9f0a1b2",
@@ -296,22 +296,22 @@
         "finished_at": "2026-12-03T02:02:10Z",
         "steps": [
           {
-            "title": "Set up the tunnel",
+            "title": "Make the host reachable",
             "state": "done",
             "seconds": 2
           },
           {
-            "title": "Pull the images",
+            "title": "Download the new version",
             "state": "done",
             "seconds": 21
           },
           {
-            "title": "Check the data",
+            "title": "Connect to the data",
             "state": "done",
             "seconds": 6
           },
           {
-            "title": "Migrate the database",
+            "title": "Update the database",
             "state": "done",
             "seconds": 3
           },
@@ -321,7 +321,7 @@
             "seconds": 9
           },
           {
-            "title": "Switch the address",
+            "title": "Send visitors to the new version",
             "state": "done",
             "seconds": 12
           }

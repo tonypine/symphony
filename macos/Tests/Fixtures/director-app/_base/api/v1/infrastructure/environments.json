@@ -34,22 +34,22 @@
         "finished_at": "2026-12-03T06:12:40Z",
         "steps": [
           {
-            "title": "Set up the tunnel",
+            "title": "Make the host reachable",
             "state": "done",
             "seconds": 0
           },
           {
-            "title": "Pull the images",
+            "title": "Download the new version",
             "state": "done",
             "seconds": 14
           },
           {
-            "title": "Check the data",
+            "title": "Connect to the data",
             "state": "done",
             "seconds": 1
           },
           {
-            "title": "Migrate the database",
+            "title": "Update the database",
             "state": "done",
             "seconds": 3
           },
@@ -59,7 +59,7 @@
             "seconds": 9
           },
           {
-            "title": "Switch the address",
+            "title": "Send visitors to the new version",
             "state": "done",
             "seconds": 4
           }
@@ -87,22 +87,22 @@
         "finished_at": "2026-12-03T06:12:40Z",
         "steps": [
           {
-            "title": "Set up the tunnel",
+            "title": "Make the host reachable",
             "state": "done",
             "seconds": 0
           },
           {
-            "title": "Pull the images",
+            "title": "Download the new version",
             "state": "done",
             "seconds": 14
           },
           {
-            "title": "Check the data",
+            "title": "Connect to the data",
             "state": "done",
             "seconds": 1
           },
           {
-            "title": "Migrate the database",
+            "title": "Update the database",
             "state": "done",
             "seconds": 3
           },
@@ -112,7 +112,7 @@
             "seconds": 9
           },
           {
-            "title": "Switch the address",
+            "title": "Send visitors to the new version",
             "state": "done",
             "seconds": 4
           }
@@ -191,22 +191,22 @@
         "finished_at": "2026-12-03T02:02:10Z",
         "steps": [
           {
-            "title": "Set up the tunnel",
+            "title": "Make the host reachable",
             "state": "done",
             "seconds": 2
           },
           {
-            "title": "Pull the images",
+            "title": "Download the new version",
             "state": "done",
             "seconds": 21
           },
           {
-            "title": "Check the data",
+            "title": "Connect to the data",
             "state": "done",
             "seconds": 6
           },
           {
-            "title": "Migrate the database",
+            "title": "Update the database",
             "state": "done",
             "seconds": 3
           },
@@ -216,7 +216,7 @@
             "seconds": 9
           },
           {
-            "title": "Switch the address",
+            "title": "Send visitors to the new version",
             "state": "done",
             "seconds": 12
           }
@@ -244,22 +244,22 @@
         "finished_at": "2026-12-03T02:02:10Z",
         "steps": [
           {
-            "title": "Set up the tunnel",
+            "title": "Make the host reachable",
             "state": "done",
             "seconds": 2
           },
           {
-            "title": "Pull the images",
+            "title": "Download the new version",
             "state": "done",
             "seconds": 21
           },
           {
-            "title": "Check the data",
+            "title": "Connect to the data",
             "state": "done",
             "seconds": 6
           },
           {
-            "title": "Migrate the database",
+            "title": "Update the database",
             "state": "done",
             "seconds": 3
           },
@@ -269,7 +269,7 @@
             "seconds": 9
           },
           {
-            "title": "Switch the address",
+            "title": "Send visitors to the new version",
             "state": "done",
             "seconds": 12
           }

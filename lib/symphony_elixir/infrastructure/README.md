@@ -28,8 +28,9 @@ OpenTofu. An environment can't move to another host once it is deployed, a deplo
 nothing watches a live site. The Mac app's Settings › Infrastructure lists the accounts and hosts and adds, checks and
 removes accounts and mints enrolment tokens; the Repos page's Infrastructure section walks a repository from no
 environment to a saved revision (an account, a host, the services, the domain, the rollout) and saves it through the
-control API, and draws a deploy's steps, its services' health and its failure's cause from the reads. It has no Deploy
-button yet: a deploy and an adoption are control API calls. A new host can't be saved (the section says so).
+control API. Its Deploy… opens the plan and its Deploy starts it; an environment reads as what serves, with the deploy
+that runs or failed, and what is still refused after one, under it. An adoption is a control API call only. A new host
+can't be saved (the section says so).
 
 ## Ways in
 
@@ -75,7 +76,7 @@ still uses an account) is the message.
 | `GET …/hosts/ssh_sessions/:id/output?after=` | none | `HostCommand.read_output/2` → `pieces` (`number`, `stream`, `data`), `ending` (`exit_status`, `cause`) or null |
 | `POST …/hosts/ssh_sessions/:id/keep_alive` | none | `HostCommand.keep_alive/1`: the CLI is still there; not heard for 15 s, the command is stopped |
 | `POST …/environments` | `repository_id`, `name`, `host_id`, `services`, `domain`, `rollout`, `saved_by`, `status` | `save_environment/3` |
-| `GET …/environments/:id/plan?commit=` | none | `plan_deploy/2` → `plan`: what a deploy of `commit` (its hash; the newest of the base branch when absent) would do, with `changes` (`what`, `from`, `to`); it changes nothing. What stands in the way is `422` `cannot_deploy`, a sentence a line |
+| `GET …/environments/:id/plan?commit=` | none | `plan_deploy/2` → `plan`: what a deploy of `commit` (its hash; the newest of the base branch when absent) would do, with `changes` (`what`, `from`, `to`), `from` (the version that is live: `commit`, `title`, `memory_mb`), `commits` (the newest `titles` between the two, and their `count`) and `migrations` (the new files, when the manifest's `deploy.migrate.files` says where they are, else null); it changes nothing. What stands in the way is `422` `cannot_deploy`, a sentence a line |
 | `POST …/environments/:id/deploy` | `commit`, `by` | `start_deploy/2` → `deploy`: a person's Deploy. The same press again answers the one that runs; `409` `deploy_running` while another one runs on the host |
 | `GET …/environments/:id/adoption?project=` | none | `Adoption.read/2` → `adoption` (`adopts`, `changes`, `stays`, `blocked`, `digest`): what taking over the site a person put up in the Compose project `project` would do; it changes nothing |
 | `POST …/environments/:id/adoption` | `project`, `confirmed` (the `digest` read), `by` | `Adoption.adopt/3` → `deploy`, `running`: the environment's `status` says when it is `live`, or `failed` with its `cause`. The same asked again answers it; `422` `cannot_adopt` with what is in the way, or when anything changed since it was read |

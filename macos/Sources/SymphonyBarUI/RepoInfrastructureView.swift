@@ -656,8 +656,8 @@ struct InfrastructureServiceTile: View {
 
 // MARK: - The environments
 
-/// The head's line with Edit Environment… and Add an Environment…, what an apply left, the environments, and where
-/// production runs.
+/// The head's line with Edit… and Add an Environment…, the environments, each with what its last deploy came to, and
+/// where production runs.
 struct InfrastructureEnvironmentsView: View {
     let section: RepoInfrastructure
     let repository: String

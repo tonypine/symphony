@@ -50,10 +50,13 @@ final class RepoDeployTests: XCTestCase {
 
         let plan = try XCTUnwrap(model.deploySheet?.plan)
         XCTAssertEqual(model.deploySheet?.title, "Deploy production")
-        XCTAssertEqual(plan.lines.map(\.label), ["Version", "API", "Site", "Worker", "Migration"])
-        XCTAssertEqual(plan.lines[0].value, "Publish decrees from the API · b81e6f2")
-        XCTAssertEqual(plan.lines[1].value, "51c8e07d93ab → d4a96f1370be")
-        XCTAssertEqual(plan.lines[4].value, "node dist/migrate.js")
+        XCTAssertEqual(plan.lines.map(\.label), ["Live now", "New version", "Services", "Migrations"])
+        XCTAssertEqual(plan.lines.map(\.value), [
+            "Show the mayor's agenda by week · 3f9c1d7", "Publish decrees from the API · b81e6f2", "API, Site and Worker", "0007_decrees.sql",
+        ])
+        XCTAssertEqual(plan.commitLines, [
+            "Sort decrees by their date of publication", "Keep the agenda's week when a filter changes", "Show a decree's number in the search",
+        ], "the new version's own is said once")
         let read = try XCTUnwrap(symphony.requests.last)
         XCTAssertEqual(read.httpMethod, "GET")
         XCTAssertNil(read.httpBody)
@@ -69,33 +72,52 @@ final class RepoDeployTests: XCTestCase {
         XCTAssertEqual(symphony.requests.count, 4, "then the section's three reads")
     }
 
-    func testWhatIsNewIsSaidAsNewAndWhatGoesAsRemoved() {
-        let plan = InfrastructureDeployPlan(commit: "b81e6f24c09d", title: nil, changes: [
-            InfrastructureChange(what: "postgres", from: nil, to: "started"), InfrastructureChange(what: "mailer", from: "aa", to: nil),
-        ])
-        XCTAssertEqual(plan.lines.map(\.label), ["Version", "Postgres", "Mailer"])
-        XCTAssertEqual(plan.lines.map(\.value), ["b81e6f2", "new", "removed"])
+    func testAPlanSaysOnlyWhatTheDeployChanges() {
+        let change = InfrastructureChange.init(what:from:to:)
+        let first = InfrastructureDeployPlan(
+            commit: "b81e6f24c09d", title: nil, changes: [change("postgres", nil, "started"), change("migration", nil, "migrate"), change("address", nil, "a.br")], memoryMB: 1536
+        )
+        XCTAssertEqual(first.lines.map(\.label), ["Version", "Services", "Memory", "Address"], "no migration is said where its files are not known")
+        XCTAssertEqual(first.lines.map(\.value), ["b81e6f2", "Postgres", "1.5 GB", "a.br"])
+        XCTAssertEqual(first.commitLines, [])
+
+        let later = InfrastructureDeployPlan(
+            commit: "b81e6f24c09d", title: "New", changes: [change("api", "aa", "bb"), change("mailer", "aa", nil), change("address", "a.br", "b.br")],
+            from: .init(commit: nil, title: nil, memoryMB: 512), commits: ["one", "two"], commitCount: 9, migrations: ["1.sql", "2.sql", "3.sql"], memoryMB: 1024
+        )
+        XCTAssertEqual(later.lines.map(\.value), ["put up by hand", "New · b81e6f2", "API", "Mailer", "1.sql and 2 more", "512 MB → 1 GB", "a.br → b.br"])
+        XCTAssertEqual(later.commitLines, ["two", "and 7 more"])
+
+        // Only its settings change: one version is said.
+        let same = InfrastructureDeployPlan(commit: "b81e6f24c09d", title: "New", changes: [], from: .init(commit: "b81e6f24c09d", title: "New", memoryMB: 512), migrations: [], memoryMB: 512)
+        XCTAssertEqual(same.lines.map(\.label), ["Version", "Migrations"])
+        XCTAssertEqual(same.lines.last?.value, "none new")
     }
 
-    func testARefusalSaysEachReasonAtThePlanAndAtTheDeploy() async {
+    func testARefusalSaysEachReasonWithWhereItIsPutRight() async {
         let symphony = Symphony()
         let model = model(symphony)
         await model.read()
-        symphony.answers["plan"] = (422, #"{"error":{"code":"cannot_deploy","message":"No image for api.\nSymphony has no image pull credential."}}"#)
+        let refusal = #"{"error":{"code":"cannot_deploy","message":"x","problems":[{"message":"No image.","fix":null},{"message":"Add one in Settings.","fix":"settings"},{"message":"Turn it on.","fix":"environment"},{"message":"Later.","fix":"elsewhere"}]}}"#
+        symphony.answers["plan"] = (422, refusal)
         await model.openDeploy(production)
-        XCTAssertEqual(model.deploySheet?.phase, .refused(["No image for api.", "Symphony has no image pull credential."]))
+        XCTAssertEqual(model.deploySheet?.phase, .refused([
+            InfrastructureProblem("No image."), InfrastructureProblem("Add one in Settings.", fix: .settings),
+            InfrastructureProblem("Turn it on.", fix: .environment), InfrastructureProblem("Later."),
+        ]))
+        XCTAssertEqual([InfrastructureProblem.Fix.settings.title, InfrastructureProblem.Fix.environment.title], ["Open Settings…", "Edit…"])
         await model.confirmDeploy()
         XCTAssertFalse(symphony.requests.contains { $0.httpMethod == "POST" }, "a refused plan deploys nothing")
 
         symphony.answers["plan"] = (200, "{}")
         await model.openDeploy(production)
-        XCTAssertEqual(model.deploySheet?.phase, .refused(["Symphony's plan couldn't be read."]))
+        XCTAssertEqual(model.deploySheet?.phase, .refused([InfrastructureProblem("Symphony's plan couldn't be read.")]))
 
         symphony.answers["plan"] = nil
         symphony.answers["deploy"] = (409, #"{"error":{"code":"deploy_running","message":"A deploy runs on br-se1-a."}}"#)
         await model.openDeploy(production)
         await model.confirmDeploy()
-        XCTAssertEqual(model.deploySheet?.phase, .refused(["A deploy runs on br-se1-a."]))
+        XCTAssertEqual(model.deploySheet?.phase, .refused([InfrastructureProblem("A deploy runs on br-se1-a.")]))
         model.dismissDeploy()
         XCTAssertNil(model.deploySheet)
     }
@@ -128,20 +150,5 @@ final class RepoDeployTests: XCTestCase {
         XCTAssertEqual(symphony.requests.count, 15)
         model.disappeared()
         XCTAssertNil(model.noticed(step))
-    }
-
-    func testALiveEnvironmentSaysWhatIsStillRefusedAfterItsDeploy() {
-        let environment = { (status: String, cause: String?) in
-            InfrastructureEnvironment(id: status, repositoryID: "shop", name: status, hostID: nil, currentRevisionID: nil, appliedRevisionID: nil, status: status, cause: cause)
-        }
-        let section = { (environments: [InfrastructureEnvironment]) in
-            RepoInfrastructure(
-                providers: InfrastructureProviders.decode(Data(#"{"providers": [], "domain_providers": []}"#.utf8))!, hosts: InfrastructureHosts.decode(Data(#"{"hosts": []}"#.utf8))!, environments: InfrastructureEnvironments(environments: environments), now: Date()
-            )
-        }
-        XCTAssertNil(section([environment("live", nil)]).failure("shop"))
-        let refused = section([environment("live", "The old address is not removed yet.")])
-        XCTAssertEqual(refused.failure("shop")?.cause, "The old address is not removed yet.")
-        XCTAssertEqual(section([environment("live", "x"), environment("failed", nil)]).failure("shop")?.cause, "The deploy failed.", "a failure first")
     }
 }

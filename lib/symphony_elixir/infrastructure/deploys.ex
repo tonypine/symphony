@@ -68,7 +68,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
 
   @typedoc "Why a deploy was refused: nothing changed."
   @type refusal ::
-          {:error, {:not_found, String.t()} | {:cannot_deploy, [DeployPlan.problem()]} | {:deploy_running, String.t()} | term()}
+          {:error, {:not_found | :deploy_running, String.t()} | {:cannot_deploy, [DeployPlan.problem()]} | term()}
 
   # Asking for a deploy
 

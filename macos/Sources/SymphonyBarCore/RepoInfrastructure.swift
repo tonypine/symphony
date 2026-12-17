@@ -791,8 +791,9 @@ public struct RepoInfrastructure: Equatable {
         let environments = environments(of: repository)
         let live = environments.filter(\.serves)
         if let first = live.first {
-            let age = live.compactMap(\.servesSince).max().map(age)
-            return Situation(status: .done, word: "Live", cause: live.count == 1 ? on(first) : Self.and(live.map(\.name)), age: age, live: true)
+            // Each of several has its own age, on its line.
+            let one = live.count == 1
+            return Situation(status: .done, word: "Live", cause: one ? on(first) : Self.and(live.map(\.name)), age: one ? first.servesSince.map(age) : nil, live: true)
         }
         if let applying = environments.first(where: { $0.status == "applying" }) {
             return Situation(status: .working, word: "Deploying", cause: on(applying), age: nil, live: true)
@@ -1075,7 +1076,7 @@ public final class RepoInfrastructureModel: ObservableObject {
         saveError = nil
     }
 
-    /// Edit Environment…: the environment step, from the environment's current revision.
+    /// Edit…: the environment step, from the environment's current revision.
     public func edit(_ environment: InfrastructureEnvironment) {
         let account = section?.host(environment.hostID)?.accountID
         var draft = InfrastructureDraft(editing: environment, accountID: account)

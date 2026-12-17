@@ -47,11 +47,14 @@ defmodule SymphonyElixir.RepoManifest.Deploy do
     %__MODULE__{
       services: Map.new(services, fn {name, service} -> {name, service(name, service)} end),
       public: deploy["public"],
-      migrate: with(%{"service" => service, "command" => command} = migrate <- deploy["migrate"], do: %{service: service, command: command, files: migrate["files"]})
+      migrate: migrate(deploy["migrate"])
     }
   end
 
   def from_document(_document), do: nil
+
+  defp migrate(nil), do: nil
+  defp migrate(%{"service" => service, "command" => command} = migrate), do: %{service: service, command: command, files: migrate["files"]}
 
   defp service(name, %{"image" => image, "port" => port} = service) do
     %Service{name: name, image: image, port: port, env: service["env"] || %{}, needs: service["needs"] || []}

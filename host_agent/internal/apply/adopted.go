@@ -181,7 +181,11 @@ func (a Applier) remove(ctx context.Context, project manifest.Adopted) error {
 	if len(ids) > 0 {
 		for _, args := range [][]string{{"stop", "-t", removeGrace}, {"rm"}} {
 			if output, err := a.Run(ctx, "", append(args, ids...)...); err != nil {
-				return fmt.Errorf("docker %s: %w: %s", args[0], err, strings.TrimSpace(string(output)))
+				said := strings.TrimPrefix(strings.TrimSpace(string(output)), "Error response from daemon: ")
+				if said == "" {
+					said = err.Error()
+				}
+				return fmt.Errorf("Docker could not %s it: %s", map[string]string{"stop": "stop", "rm": "remove"}[args[0]], said)
 			}
 		}
 	}

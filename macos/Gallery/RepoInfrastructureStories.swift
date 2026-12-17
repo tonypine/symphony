@@ -3,9 +3,9 @@ import SymphonyBarCore
 import SymphonyBarUI
 
 // The Repos page's Infrastructure section (SY-9), from the fixtures QA walks and the app draws: `repos-infrastructure`
-// (mayor-profile with production on br-se1-a and staging on windows-vm, both live; docs-site and billing-api with no
-// environment), `repos-infrastructure-provisioning` (production mid-deploy) and `repos-infrastructure-failed`
-// (production's deploy failed). Each story is one state of the prototype's section
+// (mayor-profile with production on a PC's own VM, linux-vm, and staging on br-se1-a, both live; docs-site and
+// billing-api with no environment), `repos-infrastructure-provisioning` (production mid-deploy) and
+// `repos-infrastructure-failed` (production's deploy failed); the live version serves through both. Each story is one state of the prototype's section
 // (`docs/design/prototypes/repos-infrastructure`, Page = Repos, Section = Infrastructure): none, provider, host,
 // environment, provisioning, live, failed, and the Save sheet of a revision that loses data.
 
@@ -50,7 +50,7 @@ func galleryRepoInfrastructure(_ name: String) -> RepoInfrastructure {
     if name == refusedInfrastructureFixture {
         let live = galleryRepoInfrastructure("repos-infrastructure")
         var environments = live.environments
-        environments.environments[0].cause = "shop-by-hand: docker stop: site did not end within 30 seconds."
+        environments.environments[0].cause = "The old copy of the site could not be removed: Docker could not stop it: tried to kill container, but did not receive an exit event. Symphony tries again by itself."
         return RepoInfrastructure(providers: live.providers, hosts: live.hosts, environments: environments, now: repoInfrastructureNow)
     }
     let api = here.appendingPathComponent("../Tests/Fixtures/director-app/\(name)/api/v1/infrastructure").standardizedFileURL
@@ -66,7 +66,7 @@ func galleryRepoInfrastructure(_ name: String) -> RepoInfrastructure {
 func galleryInfrastructureFlow(_ step: InfrastructureStep, newHost: Bool = false) -> InfrastructureFlow {
     var draft = InfrastructureDraft(repositoryID: "docs-site", name: "production", accountID: "pac_01M8X6A", domainAccountID: "dpa_01M8X6E")
     draft.host = newHost ? .new(region: "br-se1", sizeID: "cloud-bs1.small") : .existing("hst_01M8X6G")
-    if step == .environment { draft.domainName = "docs.mayor.com.br" }
+    if step == .environment { draft.domainName = "docs.tp.dev.br" }
     return InfrastructureFlow(repository: "docs-site", step: step, draft: draft)
 }
 
@@ -117,20 +117,31 @@ func repoInfrastructureDataLossSheet() -> some View {
 /// The deploy's sheet of production, in each of its states, with the plan the fixture QA walks answers.
 @MainActor
 func repoInfrastructureDeploySheets() -> [(name: String, sheet: InfrastructureDeploySheet)] {
-    let digest = InfrastructureChange.init(what:from:to:)
+    let change = InfrastructureChange.init(what:from:to:)
     let commit = "b81e6f24c09d7a3355e6f7a8b9c0d1e2f3a4b5c6"
-    let update = InfrastructureDeployPlan(commit: commit, title: "Publish decrees from the API", changes: [
-        digest("api", "51c8e07d93ab", "d4a96f1370be"), digest("site", "0c7be21f5a84", "7e35b9d8c162"),
-        digest("worker", "aa10f4c36e57", "18fd62b7e093"), digest("migration", nil, "node dist/migrate.js"),
-    ])
-    let first = InfrastructureDeployPlan(commit: commit, title: update.title, changes: [
-        digest("api", nil, "d4a96f1370be"), digest("site", nil, "7e35b9d8c162"), digest("worker", nil, "18fd62b7e093"),
-        digest("postgres", nil, "started"), digest("redis", nil, "started"), digest("migration", nil, "node dist/migrate.js"),
-        digest("address", nil, "mayor.com.br"),
-    ])
+    let update = InfrastructureDeployPlan(
+        commit: commit, title: "Publish decrees from the API", changes: ["api", "site", "worker"].map { change($0, "51c8e07d93ab", "d4a96f1370be") },
+        from: .init(commit: "3f9c1d7ab2e84560c1d2e3f4a5b6c7d8e9f0a1b2", title: "Show the mayor's agenda by week", memoryMB: 1024),
+        commits: [
+            "Publish decrees from the API", "Sort decrees by their date of publication", "Keep the agenda's week when a filter changes",
+            "Show a decree's number in the search", "Say when a decree was last changed",
+        ], commitCount: 12, migrations: ["0007_decrees.sql"], memoryMB: 1024
+    )
+    let first = InfrastructureDeployPlan(
+        commit: commit, title: update.title,
+        changes: ["api", "site", "worker", "postgres", "redis", "address"].map { change($0, nil, $0 == "address" ? "mayor.com.br" : "new") },
+        migrations: ["0001_init.sql", "0002_news.sql", "0003_agenda.sql", "0007_decrees.sql"], memoryMB: 1024
+    )
+    let adopted = InfrastructureDeployPlan(
+        commit: commit, title: update.title, changes: update.changes, from: .init(commit: nil, title: nil, memoryMB: 768), migrations: ["0007_decrees.sql"], memoryMB: 1024
+    )
     let phases: [(String, InfrastructureDeploySheet.Phase)] = [
-        ("reading", .reading), ("first", .ready(first)), ("update", .ready(update)), ("starting", .starting(update)),
-        ("refused", .refused(["ghcr.io/tonypine/mayor-profile-api has no image for b81e6f2.", "Symphony has no image pull credential."])),
+        ("reading", .reading), ("first", .ready(first)), ("by-hand", .ready(adopted)), ("update", .ready(update)), ("starting", .starting(update)),
+        ("refused", .refused([
+            InfrastructureProblem("The API's image is not published for b81e6f2 yet: wait for the repository's build."),
+            InfrastructureProblem("Symphony has no image pull credential: add one in Settings.", fix: .settings),
+            InfrastructureProblem("The API needs Redis, which is off: turn it on.", fix: .environment),
+        ])),
     ]
     return phases.map { ("repos-infrastructure-deploy-\($0.0)", InfrastructureDeploySheet(environmentID: "env_01M8X6R", name: "production", phase: $0.1)) }
 }
