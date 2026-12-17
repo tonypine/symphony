@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -65,5 +67,21 @@ func TestEveryReportSaysWhatTheHostHolds(t *testing.T) {
 	a.Pass(context.Background())
 	if last := fake.reports[len(fake.reports)-1]; last.Contents == nil || !strings.Contains(last.Contents.Error, "executable file not found") {
 		t.Fatalf("a host with no docker: %+v", last.Contents)
+	}
+}
+
+// A Mac with no docker anywhere says so; one whose docker does not answer does not know what it holds.
+func TestAMacWithNoDockerSaysSo(t *testing.T) {
+	found := ""
+	a := &Agent{FindDocker: func() string { return found }}
+	if got := a.contents(context.Background()); !got.NoDocker || got.Error != "" || got.Projects == nil {
+		t.Fatalf("contents = %+v", got)
+	}
+	found = filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(found, []byte("#!/bin/sh\necho 'Cannot connect to the Docker daemon' >&2\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.contents(context.Background()); got.NoDocker || !strings.Contains(got.Error, "Cannot connect") {
+		t.Fatalf("contents = %+v", got)
 	}
 }

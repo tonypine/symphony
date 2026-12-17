@@ -36,9 +36,11 @@ type VM interface {
 	// Create makes the VM where there is none, or where there is one whose making never ended.
 	// Recreate erases the one there is, whatever it holds: only with Symphony's yes (recreate).
 	Recreate(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) error
-	// SetOwner gives the VM another pairing made to owner, and Finished ends a making left noted.
+	// SetOwner gives the VM another pairing made to owner, whole, and Finished ends a making left noted.
 	SetOwner(ctx context.Context, owner hostvm.Owner) error
 	Finished() error
+	// Hardware is which hardware the machine is, the same through a new pairing.
+	Hardware(ctx context.Context) (string, error)
 	Reconfigure(ctx context.Context, settings hostvm.Settings) error
 	RemoveSeed(ctx context.Context) error
 }
@@ -96,6 +98,10 @@ type machineState struct {
 	// paired is closed once a pairing code was traded (Pair); pairing is held while one is.
 	paired  chan struct{}
 	pairing sync.Mutex
+	// hardwareID is which hardware the machine is; empty until it was read.
+	hardwareID string
+	// setup is the installed copy of the installer (keepSetupProgram).
+	setup setupProgram
 	// wake has the next pass run now rather than after Interval.
 	wake chan struct{}
 }
@@ -121,11 +127,6 @@ func (a *Agent) RunMachine(ctx context.Context) error {
 	}
 	a.Board.Record("Agent started", "")
 	go a.watchTrial(ctx)
-	go func() {
-		if err := a.refreshSetupProgram(ctx); err != nil {
-			a.Log.Printf("%v; tried again at the agent's next start", err)
-		}
-	}()
 	var stream sync.WaitGroup
 	stream.Add(1)
 	go func() {
@@ -419,11 +420,11 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ours := state.Exists && state.Owner.MachineID == machineID
+	if state.Exists && state.Owner.MachineID != "" {
+		return a.keepWholeVM(ctx, state, machineID)
+	}
 	switch {
 	case state.Unfinished:
-	case ours:
-		return a.VM.EnsureAutoStart(ctx)
 	case state.Exists:
 		return errAnotherPairingsVM
 	case state.LeftDisk != "":
@@ -448,13 +449,6 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 		making.What = channel.MakingOver
 	}
 	enrolment, err := a.client.HostVMEnrolment(ctx, a.VM.GuestPlatform(), making)
-	if ours && channel.KeepsHostVM(err) != "" {
-		// Its host has run: it is whole, and only the note that it was being made stayed.
-		if err := a.VM.Finished(); err != nil {
-			return err
-		}
-		return a.VM.EnsureAutoStart(ctx)
-	}
 	if err != nil {
 		return fmt.Errorf("the host VM's enrolment: %w", err)
 	}
@@ -475,6 +469,27 @@ func (a *Agent) prepareVM(ctx context.Context) error {
 	a.madeVM()
 	a.Log.Printf("replaced a host VM that was never finished with one for host %s", enrolment.HostID)
 	a.Board.Record("Replaced the host VM", "It was never finished.")
+	return nil
+}
+
+// keepWholeVM prepares a VM that names its owner: it is whole, whatever its making left noted (an erasing that
+// was cut short before it removed the VM notes it too), so it is never made over. This machine's starts with it,
+// and runs again if the erasing stopped it.
+func (a *Agent) keepWholeVM(ctx context.Context, state hostvm.State, machineID string) error {
+	if state.Unfinished {
+		if err := a.VM.Finished(); err != nil {
+			return err
+		}
+	}
+	if state.Owner.MachineID != machineID {
+		return errAnotherPairingsVM
+	}
+	if err := a.VM.EnsureAutoStart(ctx); err != nil {
+		return err
+	}
+	if state.Unfinished && state.State != "Running" {
+		return a.VM.Restart(ctx)
+	}
 	return nil
 }
 
@@ -560,7 +575,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 		// Not this pairing's VM: none of its figures are this machine's host VM's.
 		foreign = state.Owner
 		hostVM.State, hostVM.OwnerMachineID, hostVM.OwnerHostID = status.ForeignVM, foreign.MachineID, foreign.HostID
-		if state.Unfinished {
+		if state.Unfinished && foreign.MachineID == "" {
 			// Nobody's yet: this machine's agent left it half made.
 			hostVM = manifest.HostVM{State: status.UnfinishedVM}
 		}
@@ -583,6 +598,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 		AgentVersion:   a.Version,
 		AgentStartedAt: a.StartedAt.UTC().Format(time.RFC3339),
 		HostVM:         &hostVM,
+		HardwareID:     a.hardwareID(ctx),
 	}
 	a.machine.mu.Lock()
 	report.Error = a.machine.lastError
@@ -607,6 +623,26 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	a.machine.mu.Unlock()
 	a.removeSeedOnceEnrolled(ctx, answer.HostVM)
 	a.adopt(ctx, foreign, answer.HostVM)
+	a.keepSetupProgram(ctx, answer.InstallerSHA256)
+}
+
+// hardwareID is the machine's hardware, read once; empty while it can't be.
+func (a *Agent) hardwareID(ctx context.Context) string {
+	a.machine.mu.Lock()
+	known := a.machine.hardwareID
+	a.machine.mu.Unlock()
+	if known != "" {
+		return known
+	}
+	found, err := a.VM.Hardware(ctx)
+	if err != nil {
+		a.Log.Printf("%v", err)
+		return ""
+	}
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	a.machine.hardwareID = found
+	return found
 }
 
 // adopt takes the VM an earlier pairing of this machine made, once Symphony's answer says its host is this
@@ -797,6 +833,9 @@ func (a *Agent) readyToRecreate(ctx context.Context, stepID string) (enrolment c
 		if kept := channel.KeepsHostVM(tried); kept != "" {
 			return enrolment, errors.New(kept)
 		}
+		if errors.Is(tried, channel.ErrNoYes) {
+			return enrolment, channel.ErrNoYes
+		}
 		// A try the time limit cut short says less than the one before it.
 		if err == nil || ctx.Err() == nil {
 			err = tried
@@ -820,14 +859,11 @@ func (a *Agent) networkAndEnrolment(ctx context.Context, stepID string) (enrolme
 	return enrolment, nil
 }
 
-// errNoYes: a Symphony that names no step answers any ask for an enrolment, so its answer is no yes.
-var errNoYes = errors.New("the host VM is kept: this Symphony can't say whether it may be erased")
-
 // recreate erases the VM and makes it again, as step stepID of Symphony's says: the one place that erases a
 // VM whose making ended.
 func (a *Agent) recreate(ctx context.Context, stepID string) error {
 	if stepID == "" {
-		return errNoYes
+		return channel.ErrNoYes
 	}
 	settings, err := a.currentSettings()
 	if err != nil {

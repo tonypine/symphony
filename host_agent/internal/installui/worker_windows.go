@@ -198,7 +198,7 @@ func UninstallAsAdministrator(ctx context.Context, self string, vm VMRemoval, ev
 		events.Emit(Event{Kind: EventFailed, Text: err.Error()})
 		return err
 	}
-	if err := refuseRemoval(vm, func() (bool, error) { return hostVMThere(ctx, paths) }); err != nil {
+	if err := refuseRemoval(vm, func() (bool, error) { return askHyperV(ctx, paths) }); err != nil {
 		events.Emit(Event{Kind: EventFailed, Text: err.Error()})
 		return err
 	}
@@ -219,6 +219,9 @@ func UninstallAsAdministrator(ctx context.Context, self string, vm VMRemoval, ev
 	events.Emit(Event{Kind: EventDone})
 	return nil
 }
+
+// askHyperV is hostVMThere, which a test answers for.
+var askHyperV = hostVMThere
 
 // hostVMThere asks Hyper-V whether there is a host VM, and looks for a disk of one.
 func hostVMThere(ctx context.Context, paths Paths) (bool, error) {

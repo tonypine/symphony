@@ -18,6 +18,18 @@ const contentsWithin = 20 * time.Second
 // them.
 const unnamedVolumes = "unnamed volumes"
 
+// contents is what lives on the host beside its runs.
+func (a *Agent) contents(ctx context.Context) *manifest.HostContents {
+	if a.FindDocker == nil {
+		return hostContents(ctx, a.Docker)
+	}
+	path := a.FindDocker()
+	if path == "" {
+		return &manifest.HostContents{Projects: []manifest.ProjectContents{}, NoDocker: true}
+	}
+	return hostContents(ctx, apply.DockerAt(path))
+}
+
 // hostContents is what lives on the host that Symphony's runs did not put there: the containers,
 // stopped ones too, and the volumes, by the Compose project that made them, whoever started it, or by their
 // own name; a volume made without a name is its container's. What docker did not say, in full and as asked,

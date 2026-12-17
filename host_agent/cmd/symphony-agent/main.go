@@ -166,6 +166,9 @@ func main() {
 			OnTrial:         onTrial,
 			Trust:           symphonyTrust,
 		}
+		if runtime.GOOS == "darwin" {
+			a.FindDocker = apply.FindMacDocker
+		}
 		return a.Run(ctx)
 	})
 	if err != nil {

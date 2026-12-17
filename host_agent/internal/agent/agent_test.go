@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -49,6 +50,10 @@ type symphony struct {
 	// why Symphony has the VM kept.
 	vmMakings []string
 	keepVM    string
+	// beforeTheQuestion is a Symphony that answers any ask for the enrolment.
+	beforeTheQuestion bool
+	// installerSHA256 is the installer's digest Symphony answers a report with.
+	installerSHA256 string
 	// pairings are the pairing requests' bodies; vmSettings is what Symphony answers of the host
 	// VM's settings (at pairing, to a report, to a change) and changes the changes it was asked.
 	pairings   []map[string]any
@@ -121,7 +126,7 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "keep_host_vm", "message": s.keepVM}})
 			return
 		}
-		_, _ = w.Write([]byte(`{"host_id":"hst_vm","user_data":"#cloud-config\n"}`))
+		_, _ = fmt.Fprintf(w, `{"host_id":"hst_vm","user_data":"#cloud-config\n","allowed":%t}`, !s.beforeTheQuestion)
 	case "/agent/commands/41/ack", "/agent/commands/42/ack":
 		s.acks = append(s.acks, r.URL.Path)
 	case "/agent/report":
@@ -133,6 +138,8 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"host_vm":` + s.hostVM + `}`))
 		case s.vmSettings != "":
 			_, _ = w.Write([]byte(`{"vm_settings":` + s.vmSettings + `}`))
+		case s.installerSHA256 != "":
+			_, _ = w.Write([]byte(`{"installer_sha256":"` + s.installerSHA256 + `"}`))
 		case s.claudeCode != "":
 			_, _ = w.Write([]byte(`{"claude_code":` + s.claudeCode + `}`))
 		default:

@@ -2,60 +2,83 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/installer"
 )
 
-// The uninstaller Add/Remove Programs runs is the installer's copy: an updated agent brings it to its own
-// build, once, and a download that is not whole leaves the copy as it was.
-func TestTheInstalledUninstallerFollowsTheAgentsBuild(t *testing.T) {
-	address := "https://symphony.example/agent"
-	whole := binary.BigEndian.AppendUint32([]byte("MZ new"+address), uint32(len(address)))
-	whole = append(whole, installer.AddressMarker...)
-	served, asked := []byte("half a down"), 0
+// The uninstaller Add/Remove Programs runs is the installer's copy: the agent brings it to the program Symphony
+// says it serves, and nothing else: one cut short, or another, leaves the copy as it was and is tried again.
+func TestTheInstalledUninstallerFollowsWhatSymphonyServes(t *testing.T) {
+	served := func(program string) []byte {
+		address := "https://symphony.example/agent"
+		data := binary.BigEndian.AppendUint32([]byte(program+address), uint32(len(address)))
+		return append(data, installer.AddressMarker...)
+	}
+	digest := func(program string) string {
+		sum := sha256.Sum256([]byte(program))
+		return hex.EncodeToString(sum[:])
+	}
+	answer, asked := []byte("MZ half"), 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		asked++
 		if r.URL.Path != "/join/windows/installer.exe" {
 			t.Errorf("asked %s", r.URL.Path)
 		}
-		_, _ = w.Write(served)
+		_, _ = w.Write(answer)
 	}))
 	defer server.Close()
+	defer func(previous time.Duration) { PrepareRetry = previous }(PrepareRetry)
+	PrepareRetry = 0
 	program := filepath.Join(t.TempDir(), installer.SetupProgram)
-	client := channel.New(server.URL+"/agent", "agc_1.secret")
-	a := &Agent{SetupProgram: program, Digest: "build2", client: client}
-	ctx := context.Background()
-
-	// Where the installer put no copy there is none to replace.
-	if err := a.refreshSetupProgram(ctx); err != nil || asked != 0 {
-		t.Fatalf("%v, asked %d", err, asked)
-	}
-	if err := os.WriteFile(program, []byte("MZ old"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	content := func() string {
+	a := &Agent{SetupProgram: program, client: channel.New(server.URL+"/agent", "agc_1.secret"), Log: log.New(io.Discard, "", 0)}
+	keep := func(want string) string {
+		a.keepSetupProgram(context.Background(), want)
+		a.machine.work.Wait()
 		data, _ := os.ReadFile(program)
 		return string(data)
 	}
-	if err := a.refreshSetupProgram(ctx); err == nil || !strings.Contains(err.Error(), "stays as it was") || content() != "MZ old" {
-		t.Fatalf("%v, %q", err, content())
+
+	// Where the installer put no copy, or Symphony says none, there is nothing to replace.
+	if got := keep(digest("MZ new")); got != "" || asked != 0 {
+		t.Fatalf("%q, asked %d", got, asked)
 	}
-	served = whole
+	old := string(served("MZ old"))
+	if err := os.WriteFile(program, []byte(old), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := keep(""); got != old || asked != 0 {
+		t.Fatalf("%q, asked %d", got, asked)
+	}
+
+	if got := keep(digest("MZ new")); got != old || asked != 1 {
+		t.Fatalf("half a download: %q, asked %d", got, asked)
+	}
+	answer = served("MZ another")
+	if got := keep(digest("MZ new")); got != old || asked != 2 {
+		t.Fatalf("another program: %q, asked %d", got, asked)
+	}
+	PrepareRetry = time.Hour
+	a.machine.setup.next = time.Now().Add(time.Hour)
+	if got := keep(digest("MZ new")); got != old || asked != 2 {
+		t.Fatalf("before its next try: %q, asked %d", got, asked)
+	}
+	a.machine.setup.next = time.Time{}
+	answer = served("MZ new")
 	for range 2 {
-		if err := a.refreshSetupProgram(ctx); err != nil || content() != string(whole) || asked != 2 {
-			t.Fatalf("%v, %q, asked %d", err, content(), asked)
+		if got := keep(digest("MZ new")); got != string(answer) || asked != 3 {
+			t.Fatalf("%q, asked %d", got, asked)
 		}
-	}
-	a.Digest = "build3"
-	if err := a.refreshSetupProgram(ctx); err != nil || asked != 3 {
-		t.Fatalf("%v, asked %d", err, asked)
 	}
 }

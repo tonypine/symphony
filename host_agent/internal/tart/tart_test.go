@@ -426,6 +426,17 @@ func (s silentAfterSync) Run(ctx context.Context, stdin, program string, args ..
 	return output, err
 }
 
+// goneAfterShutdown is a guest that answers until it was told to shut down.
+type goneAfterShutdown struct{ *fakeRunner }
+
+func (g goneAfterShutdown) Run(ctx context.Context, stdin, program string, args ...string) (string, error) {
+	output, err := g.fakeRunner.Run(ctx, stdin, program, args...)
+	if strings.HasSuffix(g.seen(), "symphony-host /usr/bin/true") {
+		return "", errors.New("no guest")
+	}
+	return output, err
+}
+
 // A provisioning that worked leaves its output in the machine's log: what it installed and skipped.
 func TestAProvisioningThatWorkedIsLogged(t *testing.T) {
 	run := &fakeRunner{answers: map[string]string{get: imageDisk, "tart exec -i": "installed: node 22\nskipped: pf anchor (in place)\n"}, fail: map[string]int{"launchctl print": -1}}
@@ -456,14 +467,26 @@ func TestEnsureAutoStartLoadsTheJobOnlyWhenItIsNot(t *testing.T) {
 // Restart gives a stopped VM its screen, which one made before has not; a tart that refuses it stops
 // no restart.
 func TestRestartStopsTheJobSetsTheScreenAndStartsTheJobAgain(t *testing.T) {
-	run := &fakeRunner{fail: map[string]int{"tart stop": -1, "tart set": -1}}
+	run := &fakeRunner{fail: map[string]int{"tart exec": -1, "tart stop": -1, "tart set": -1}}
 	vm := testVM(t, run)
 	if err := vm.Restart(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if run.seen() != "launchctl bootout gui/501/"+Label+"\ntart stop symphony-host\ntart set symphony-host --display 2560x1440\nlaunchctl bootstrap gui/501 "+filepath.Join(vm.LaunchAgents, Label+".plist") {
+	restarted := "launchctl bootout gui/501/" + Label + "\ntart stop symphony-host\ntart set symphony-host --display 2560x1440\nlaunchctl bootstrap gui/501 " + filepath.Join(vm.LaunchAgents, Label+".plist")
+	if run.seen() != "tart exec symphony-host /bin/sync\n"+restarted {
 		t.Fatalf("commands:\n%s", run.seen())
 	}
+
+	// A guest that answers shuts down by itself first.
+	answering := &fakeRunner{}
+	vm.Run = goneAfterShutdown{answering}
+	if err := vm.Restart(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if answering.seen() != "tart exec symphony-host /bin/sync\ntart exec symphony-host /usr/bin/sudo -n /sbin/shutdown -h now\ntart exec symphony-host /usr/bin/true\n"+restarted {
+		t.Fatalf("commands:\n%s", answering.seen())
+	}
+	vm.Run = run
 	run.fail = map[string]int{"launchctl bootstrap": -1}
 	if err := vm.Restart(context.Background()); err == nil || !strings.Contains(err.Error(), "restarting the host VM") {
 		t.Fatalf("err = %v", err)
@@ -631,5 +654,21 @@ func TestAVMIsGivenToANewPairing(t *testing.T) {
 	vm.Dir = filepath.Join(vm.Dir, "none")
 	if err := vm.SetOwner(context.Background(), owner); err == nil {
 		t.Fatal("an owner that can't be kept is an error")
+	}
+}
+
+func TestHardwareIsTheMacsUUID(t *testing.T) {
+	ask := func(answer string, fail map[string]int) (string, error) {
+		return testVM(t, &fakeRunner{answers: map[string]string{"ioreg": answer}, fail: fail}).Hardware(context.Background())
+	}
+	id, err := ask(`    "IOPlatformUUID" = "AAAA-1"`, nil)
+	if err != nil || id == "" || strings.Contains(id, "AAAA") {
+		t.Fatalf("%q, %v", id, err)
+	}
+	if _, err := ask("+-o J614s", nil); err == nil {
+		t.Fatal("no UUID is an error")
+	}
+	if _, err := ask("", map[string]int{"ioreg": -1}); err == nil {
+		t.Fatal("no ioreg is an error")
 	}
 }

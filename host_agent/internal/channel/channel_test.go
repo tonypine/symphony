@@ -111,7 +111,7 @@ func TestAMachineEnrolsAsOneAndAsksForItsHostVM(t *testing.T) {
 			if r.Method != http.MethodPost || r.Header.Get("Authorization") != "Bearer agc_1.secret" || body["platform"] != "macos" || body["making"] != "recreate" || body["step_id"] != "vms_1" {
 				t.Errorf("request = %s %q %v", r.Method, r.Header.Get("Authorization"), body)
 			}
-			_, _ = w.Write([]byte(`{"host_id":"hst_vm","user_data":"#cloud-config\n"}`))
+			_, _ = w.Write([]byte(`{"host_id":"hst_vm","user_data":"#cloud-config\n","allowed":true}`))
 		case "/agent/report":
 			_, _ = w.Write([]byte(`{"host_id":"hst_m","reported_at":"now","host_vm":{"host_id":"hst_vm","name":"symphony-host","status":"Restarting host","last_reported_at":null,"slots_used":2}}`))
 		}
@@ -121,7 +121,7 @@ func TestAMachineEnrolsAsOneAndAsksForItsHostVM(t *testing.T) {
 		t.Fatalf("enrolment = %+v, %v", enrolment, err)
 	}
 	vm, err := client.HostVMEnrolment(ctx, "macos", Making{What: MakingAgain, StepID: "vms_1"})
-	if err != nil || vm != (HostVMEnrolment{HostID: "hst_vm", UserData: "#cloud-config\n"}) {
+	if err != nil || vm != (HostVMEnrolment{HostID: "hst_vm", UserData: "#cloud-config\n", Allowed: true}) {
 		t.Fatalf("host VM enrolment = %+v, %v", vm, err)
 	}
 	answer, err := client.Report(ctx, manifest.Report{Status: manifest.StatusLive, HostVM: &manifest.HostVM{State: "Running"}})

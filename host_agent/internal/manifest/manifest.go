@@ -53,6 +53,9 @@ type Report struct {
 	AgentStartedAt string `json:"agent_started_at,omitempty"`
 	// HostVM is a machine's host VM as Hyper-V shows it; only a machine's agent sends it.
 	HostVM *HostVM `json:"host_vm,omitempty"`
+	// HardwareID is which hardware a machine is, the same through a new pairing: Symphony gives a machine
+	// paired again the VM it made before.
+	HardwareID string `json:"hardware_id,omitempty"`
 	// OperatorAccess is how a person's SSH session reaches the host (symphony host ssh); only a macOS
 	// host sends it.
 	OperatorAccess *OperatorAccess `json:"operator_access,omitempty"`
@@ -93,6 +96,8 @@ type HostContents struct {
 	Error    string            `json:"error,omitempty"`
 	// AgeSeconds is counted on the host, so Symphony dates it by its own clock.
 	AgeSeconds int `json:"age_seconds"`
+	// NoDocker: a Mac with no docker anywhere, so no container and no volume (apply.FindMacDocker).
+	NoDocker bool `json:"no_docker,omitempty"`
 }
 
 // ProjectContents is one Compose project's containers and volumes, or those of one container or

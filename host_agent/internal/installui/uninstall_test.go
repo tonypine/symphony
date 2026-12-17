@@ -240,3 +240,35 @@ func TestAVMThePersonWasNotShownIsNotRemoved(t *testing.T) {
 		t.Fatal(script)
 	}
 }
+
+// What was said of the VM stays shown while the agent no longer answers; an uninstall that found a VM the window
+// had shown as absent leaves the window not knowing.
+func TestTheUninstallWindowForgetsNothingItWasToldAndUnlearnsWhatWasWrong(t *testing.T) {
+	site := &status.Snapshot{VM: status.VM{Looked: true, Exists: true}, HostVM: &status.HostVM{Recreate: &channel.Erasure{Holds: "something", Message: "a site"}}}
+	answers := true
+	flow := &UninstallFlow{Agent: func(ctx context.Context) (*status.Snapshot, error) {
+		if answers {
+			return site, nil
+		}
+		return noAnswer(ctx)
+	}}
+	flow.LookAtHostVM(context.Background())
+	answers = false
+	flow.LookAtHostVM(context.Background())
+	if view := flow.View(true); view.Warning != "a site" {
+		t.Fatalf("%+v", view)
+	}
+
+	flow = &UninstallFlow{
+		Agent: func(context.Context) (*status.Snapshot, error) {
+			return &status.Snapshot{VM: status.VM{Looked: true}}, nil
+		},
+		Uninstall: func(context.Context, VMRemoval, func(Event)) error { return errVMFound },
+	}
+	flow.LookAtHostVM(context.Background())
+	flow.Start(context.Background(), true)
+	waitUninstall(t, flow, func(v UninstallView) bool { return v.Action == "Retry" })
+	if view := flow.View(true); view.Warning != unknownOnVM || view.Action != "Erase" {
+		t.Fatalf("%+v", view)
+	}
+}

@@ -45,7 +45,10 @@ type Agent struct {
 	Version  string
 	Hostname func() (string, error)
 	Docker   apply.Runner
-	Machine  interface{ Read() machine.Figures }
+	// FindDocker is the path of the host's docker CLI, empty when it has none and so no container and no
+	// volume; nil on a host that has one for its sandboxes (Docker).
+	FindDocker func() string
+	Machine    interface{ Read() machine.Figures }
 	// Sandboxes is the sandbox driver of the host's kind; nil refuses every command of the
 	// stream (Symphony keeps what is refused, and sends it again at the agent's next start).
 	Sandboxes sandbox.Driver
@@ -88,7 +91,7 @@ type Agent struct {
 	TrialTimeout time.Duration
 	Exit         func(code int)
 	// SetupProgram is the installer's copy on a Windows machine, kept on Symphony's build
-	// (refreshSetupProgram); empty elsewhere.
+	// (keepSetupProgram); empty elsewhere.
 	SetupProgram string
 
 	client *channel.Client
@@ -447,7 +450,7 @@ type operatorReachable interface {
 // report sends a pass's report and keeps it as what the heartbeat repeats.
 func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	readAt := time.Now()
-	contents := hostContents(ctx, a.Docker)
+	contents := a.contents(ctx)
 	a.heartbeat.mu.Lock()
 	a.heartbeat.contents, a.heartbeat.contentsAt = contents, readAt
 	a.heartbeat.last, a.heartbeat.known = report, true

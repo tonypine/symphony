@@ -34,6 +34,9 @@ type fakeVM struct {
 	// unfinished: its making never ended; leftDisk is a disk with no VM.
 	unfinished bool
 	leftDisk   string
+	// hardware is the machine's, or why it can't be read.
+	hardware    string
+	hardwareErr error
 	// hold, when set, keeps a restart going until it is closed.
 	hold chan struct{}
 	// platform is what the VM runs: empty as a Windows machine's tests leave it, macos as a Mac's.
@@ -106,9 +109,10 @@ func (f *fakeVM) SetOwner(_ context.Context, owner hyperv.Owner) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.owner = owner
+	f.owner, f.unfinished = owner, false
 	return nil
 }
+func (f *fakeVM) Hardware(context.Context) (string, error) { return f.hardware, f.hardwareErr }
 func (f *fakeVM) Finished() error {
 	f.mu.Lock()
 	f.unfinished = false
@@ -1385,35 +1389,90 @@ func TestARecreateErasesOnlyOnSymphonysYes(t *testing.T) {
 	if last := ask(`{"step_id":"vms_1"}`); last.OK || last.StepID != "vms_1" || last.Error != fake.keepVM || strings.Join(fake.vmMakings, ",") != "recreate vms_1" {
 		t.Fatalf("outcome %+v, asked %v", last, fake.vmMakings)
 	}
-	if last := ask(`{}`); last.OK || last.Error != errNoYes.Error() || len(fake.vmMakings) != 1 {
+	if last := ask(`{}`); last.OK || last.Error != channel.ErrNoYes.Error() || len(fake.vmMakings) != 1 {
 		t.Fatalf("no step: outcome %+v, asked %v", last, fake.vmMakings)
+	}
+	// A Symphony from before the question answers any ask: that is no yes.
+	fake.keepVM, fake.beforeTheQuestion = "", true
+	if last := ask(`{"step_id":"vms_1"}`); last.OK || last.Error != channel.ErrNoYes.Error() || len(fake.vmMakings) != 2 {
+		t.Fatalf("an older Symphony: outcome %+v, asked %v", last, fake.vmMakings)
 	}
 	if strings.Contains(vm.seen(), "recreate") {
 		t.Fatalf("calls = %s", vm.seen())
 	}
-	fake.keepVM = ""
+	fake.beforeTheQuestion = false
 	if last := ask(`{"step_id":"vms_2"}`); !last.OK || last.StepID != "vms_2" || !strings.HasSuffix(vm.seen(), "image network recreate") {
 		t.Fatalf("outcome %+v, calls = %s", last, vm.seen())
 	}
 }
 
-// A note left on a VM whose host has run: Symphony has it kept, and the agent drops the note. One that is
-// no one's stays as it is.
-func TestAVMNotedAsUnfinishedWhoseHostHasRunIsKept(t *testing.T) {
+// A VM that names its owner is whole, whatever the note says: this pairing's is kept without asking, and runs
+// again if an erasing cut short stopped it; another pairing's is another pairing's.
+func TestANoteLeftOnAWholeVMErasesNothing(t *testing.T) {
+	old := hyperv.Owner{MachineID: "hst_old", HostID: "hst_site"}
 	for name, c := range map[string]struct {
-		owner hyperv.Owner
-		kept  bool
-	}{"its own": {madeForThisMachine, true}, "no one's": {hyperv.Owner{}, false}} {
-		fake := &symphony{keepVM: "symphony-host is kept."}
-		vm := &fakeVM{exists: true, state: "Running", owner: c.owner, unfinished: true}
+		state    string
+		owner    hyperv.Owner
+		calls    string
+		reported string
+	}{
+		"its own":            {"Running", madeForThisMachine, "lockdown network inspect finished autostart", "Running"},
+		"its own, stopped":   {"Off", madeForThisMachine, "lockdown network inspect finished autostart restart", "Running"},
+		"an earlier pairing": {"Running", old, "lockdown network inspect finished", status.ForeignVM},
+	} {
+		fake := &symphony{}
+		vm := &fakeVM{exists: true, state: c.state, owner: c.owner, unfinished: true}
 		a := machineAgent(t, fake, vm)
 		if err := a.Start(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 		a.PrepareVM(context.Background())
-		if strings.Contains(vm.seen(), "recreate") || a.machine.prepared != c.kept || vm.unfinished == c.kept || strings.Join(fake.vmMakings, ",") != "replace" {
-			t.Fatalf("%s: calls = %s, prepared %v, asked %v", name, vm.seen(), a.machine.prepared, fake.vmMakings)
+		if vm.seen() != c.calls || fake.vmEnrolments != 0 || vm.unfinished {
+			t.Fatalf("%s: calls = %s, enrolments %d", name, vm.seen(), fake.vmEnrolments)
 		}
+		vm.unfinished, vm.state = true, "Running"
+		a.MachinePass(context.Background())
+		a.machine.work.Wait()
+		if got := fake.reports[len(fake.reports)-1].HostVM; got.State != c.reported || c.owner == old && got.OwnerHostID != "hst_site" {
+			t.Fatalf("%s: reported %+v", name, got)
+		}
+	}
+}
+
+// One begun that names no one is replaced only with Symphony's yes.
+func TestAVMNeverFinishedIsKeptWithoutSymphonysYes(t *testing.T) {
+	for name, fake := range map[string]*symphony{"no": {keepVM: "symphony-host is kept."}, "an older Symphony": {beforeTheQuestion: true}} {
+		vm := &fakeVM{exists: true, state: "Running", unfinished: true}
+		a := machineAgent(t, fake, vm)
+		if err := a.Start(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		a.PrepareVM(context.Background())
+		if strings.Contains(vm.seen(), "recreate") || a.machine.prepared || strings.Join(fake.vmMakings, ",") != "replace" {
+			t.Fatalf("%s: calls = %s, asked %v", name, vm.seen(), fake.vmMakings)
+		}
+	}
+}
+
+// The machine says which hardware it is with every report, once it could be read.
+func TestAReportSaysWhichHardwareTheMachineIs(t *testing.T) {
+	fake := &symphony{}
+	vm := &fakeVM{exists: true, state: "Running", owner: madeForThisMachine, hardwareErr: errors.New("WMI is busy")}
+	a := machineAgent(t, fake, vm)
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	a.MachinePass(context.Background())
+	vm.hardware, vm.hardwareErr = "board-1", nil
+	a.MachinePass(context.Background())
+	vm.hardware = "read again"
+	a.MachinePass(context.Background())
+	var said []string
+	for _, report := range fake.reports {
+		said = append(said, report.HardwareID)
+	}
+	if strings.Join(said, ",") != ",board-1,board-1" {
+		t.Fatalf("said %q", said)
 	}
 }
 

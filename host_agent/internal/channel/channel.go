@@ -326,6 +326,9 @@ type ReportAnswer struct {
 	// ClaudeCode is the Claude Code Symphony pins, for the platform the host reported: the host
 	// fetches it ahead of its runs. Nil when the host reported no platform Symphony pins one for.
 	ClaudeCode *ClaudeCodePin `json:"claude_code"`
+	// InstallerSHA256 is the digest of the installer Symphony serves, without the address after it, which a
+	// Windows machine keeps to uninstall with; empty for any other and from a Symphony that has none.
+	InstallerSHA256 string `json:"installer_sha256"`
 }
 
 // ClaudeCodePin is a Claude Code version, the platform it is for and its binary's SHA-256.
@@ -375,7 +378,12 @@ func (c *Client) Report(ctx context.Context, report manifest.Report) (ReportAnsw
 type HostVMEnrolment struct {
 	HostID   string `json:"host_id"`
 	UserData string `json:"user_data"`
+	// Allowed says Symphony looked at what the VM holds: an older one answers any ask.
+	Allowed bool `json:"allowed"`
 }
+
+// ErrNoYes is an answer of a Symphony that does not say whether the VM may be erased.
+var ErrNoYes = errors.New("the host VM is kept: this Symphony can't say whether it may be erased")
 
 // What a machine is about to do when it asks for its host VM's enrolment (Making.What).
 const (
@@ -392,15 +400,21 @@ type Making struct{ What, StepID string }
 
 // HostVMEnrolment mints the host VM's enrolment (a machine's agent only), for a VM that runs platform
 // (hostvm.PlatformLinux: cloud-init; hostvm.PlatformMacOS: a provisioning script). It is also Symphony's yes
-// to erase the VM there is, so it is asked right before: KeepsHostVM reads its no.
+// to erase the VM there is, so it is asked right before: KeepsHostVM reads its no, and an answer that is neither
+// is ErrNoYes.
 func (c *Client) HostVMEnrolment(ctx context.Context, platform string, making Making) (HostVMEnrolment, error) {
 	var enrolment HostVMEnrolment
 	body := map[string]string{"platform": platform, "making": making.What}
 	if making.StepID != "" {
 		body["step_id"] = making.StepID
 	}
-	err := c.do(ctx, http.MethodPost, "/host_vm/enrolment", body, true, &enrolment)
-	return enrolment, err
+	if err := c.do(ctx, http.MethodPost, "/host_vm/enrolment", body, true, &enrolment); err != nil {
+		return enrolment, err
+	}
+	if making.What != MakingNew && !enrolment.Allowed {
+		return enrolment, ErrNoYes
+	}
+	return enrolment, nil
 }
 
 // KeepsHostVM is why Symphony has the machine keep its host VM when err is that answer; empty when not.

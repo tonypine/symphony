@@ -327,10 +327,12 @@ Copy-Item -Path (Join-Path %[6]s '*') -Destination $drive
 Dismount-VHD -Path %[2]s
 
 New-VM -Name %[7]s -Generation 2 -MemoryStartupBytes %[8]dGB -VHDPath %[1]s -SwitchName %[9]s | Out-Null
-Set-VM -Name %[7]s -ProcessorCount %[10]d -StaticMemory -AutomaticCheckpointsEnabled $false -AutomaticStartAction Start -AutomaticStartDelay 0 -AutomaticStopAction ShutDown -Notes %[11]s
+Set-VM -Name %[7]s -ProcessorCount %[10]d -StaticMemory -AutomaticCheckpointsEnabled $false -AutomaticStartAction Start -AutomaticStartDelay 0 -AutomaticStopAction ShutDown
 Set-VMFirmware -VMName %[7]s -SecureBootTemplate MicrosoftUEFICertificateAuthority
 Add-VMHardDiskDrive -VMName %[7]s -Path %[2]s
-Start-VM -Name %[7]s`,
+Start-VM -Name %[7]s
+# Last: a VM that names its owner is whole.
+Set-VM -Name %[7]s -Notes %[11]s`,
 		quote(disk), quote(seed), quote(v.QemuImg), quote(image), settings.DiskGB, quote(v.seedDir()),
 		quote(v.Name), settings.MemoryGB, quote(v.Switch), settings.CPUCores, quote(owner.Notes()))
 	if _, err := v.Run.Run(ctx, script); err != nil {
@@ -368,11 +370,18 @@ func (v *VM) stage(name string, done, total int64) {
 	}
 }
 
-// Restart turns the VM off and starts it again: a silent guest may not shut down by itself, and
-// a database on it recovers from a hard stop as from a power cut.
+// shutdownSeconds is how long a guest has to shut down by itself before it is turned off.
+const shutdownSeconds = 90
+
+// Restart has the guest shut down, when it still answers (its heartbeat, or a ping), and starts the VM
+// again. One that does not answer, or does not end in time, is turned off: what runs on it recovers as from a
+// power cut.
 func (v *VM) Restart(ctx context.Context) error {
-	script := fmt.Sprintf(`Stop-VM -Name %[1]s -TurnOff -Force -ErrorAction SilentlyContinue
-Start-VM -Name %[1]s`, quote(v.Name))
+	script := fmt.Sprintf(`$vm = Get-VM -Name %[1]s
+$answers = "$($vm.Heartbeat)" -like 'Ok*' -or (Test-Connection -ComputerName %[2]s -Count 1 -Quiet -ErrorAction SilentlyContinue)
+if ($vm.State -eq 'Running' -and $answers) { Stop-VM -Name %[1]s -Force -AsJob | Wait-Job -Timeout %[3]d | Out-Null }
+if ((Get-VM -Name %[1]s).State -ne 'Off') { Stop-VM -Name %[1]s -TurnOff -Force -ErrorAction SilentlyContinue }
+Start-VM -Name %[1]s`, quote(v.Name), quote(GuestAddress), shutdownSeconds)
 	if _, err := v.Run.Run(ctx, script); err != nil {
 		return fmt.Errorf("restarting the host VM: %w", err)
 	}
@@ -380,13 +389,27 @@ Start-VM -Name %[1]s`, quote(v.Name))
 }
 
 // SetOwner writes owner in the notes of the VM: one an earlier pairing made, which Symphony says is this
-// one's.
+// one's. It is whole then.
 func (v *VM) SetOwner(ctx context.Context, owner Owner) error {
 	script := fmt.Sprintf("Get-VM | Where-Object { $_.Name -eq %s } | Set-VM -Notes %s", quote(v.Name), quote(owner.Notes()))
 	if _, err := v.Run.Run(ctx, script); err != nil {
 		return fmt.Errorf("the host VM's notes: %w", err)
 	}
-	return nil
+	return v.Finished()
+}
+
+// Hardware is which machine this is: its board's UUID and its Windows' own id, so neither a board that has no
+// UUID of its own nor a copied Windows reads as another machine.
+func (v *VM) Hardware(ctx context.Context) (string, error) {
+	output, err := v.Run.Run(ctx, `"$((Get-CimInstance Win32_ComputerSystemProduct).UUID) $((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Cryptography').MachineGuid)"`)
+	if err != nil {
+		return "", fmt.Errorf("the machine's hardware: %w", err)
+	}
+	ids := strings.Fields(output)
+	if len(ids) != 2 {
+		return "", fmt.Errorf("the machine's hardware: %q", output)
+	}
+	return hostvm.HardwareID(ids...), nil
 }
 
 // Finished says the VM is whole, whatever a making that was cut short left noted.

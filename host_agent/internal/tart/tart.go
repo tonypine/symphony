@@ -29,6 +29,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -351,7 +352,7 @@ func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settin
 	if err := v.making().End(); err != nil {
 		return err
 	}
-	if err := v.Restart(ctx); err != nil {
+	if err := v.stopAndStart(ctx); err != nil {
 		return err
 	}
 	return v.awaitGuest(ctx)
@@ -435,9 +436,26 @@ func (v *VM) stage(name string, done, total int64) {
 	}
 }
 
-// Restart stops the VM's job (and with it the VM) and starts it again: a silent guest may not shut
-// down by itself.
+// Restart has the guest shut down, when it still answers, and starts the VM again. tart has no clean stop of its
+// own, so the guest is told, and given a minute to end what runs in it before the VM is stopped.
 func (v *VM) Restart(ctx context.Context) error {
+	inGuest := func(args ...string) error {
+		_, err := v.Run.Run(ctx, "", v.Tart, append([]string{"exec", v.Name}, args...)...)
+		return err
+	}
+	if inGuest("/bin/sync") == nil {
+		_ = inGuest("/usr/bin/sudo", "-n", "/sbin/shutdown", "-h", "now")
+		for wait := 0; wait < 12 && inGuest("/usr/bin/true") == nil; wait++ {
+			v.Sleep(5 * time.Second)
+		}
+		// Its agent ends before its disks are closed.
+		v.Sleep(5 * time.Second)
+	}
+	return v.stopAndStart(ctx)
+}
+
+// stopAndStart stops the VM's job, and with it the VM, and starts it again.
+func (v *VM) stopAndStart(ctx context.Context) error {
 	v.stopVM(ctx)
 	// A VM made before it had a screen of its own gets it here; one that cannot is restarted as it is.
 	_, _ = v.Run.Run(ctx, "", v.Tart, "set", v.Name, "--display", screen)
@@ -450,12 +468,29 @@ func (v *VM) Restart(ctx context.Context) error {
 	return nil
 }
 
-// SetOwner writes owner beside the VM: one an earlier pairing made, which Symphony says is this one's.
+// SetOwner writes owner beside the VM: one an earlier pairing made, which Symphony says is this one's. It
+// is whole then.
 func (v *VM) SetOwner(_ context.Context, owner hostvm.Owner) error {
 	if err := os.WriteFile(v.ownerPath(), []byte(owner.Notes()+"\n"), 0o600); err != nil {
 		return fmt.Errorf("the host VM's owner: %w", err)
 	}
-	return nil
+	return v.Finished()
+}
+
+// platformUUID is the Mac's hardware UUID in ioreg's answer.
+var platformUUID = regexp.MustCompile(`"IOPlatformUUID" = "([^"]+)"`)
+
+// Hardware is which Mac this is: its hardware UUID.
+func (v *VM) Hardware(ctx context.Context) (string, error) {
+	output, err := v.Run.Run(ctx, "", "/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice")
+	if err != nil {
+		return "", fmt.Errorf("the machine's hardware: %w", err)
+	}
+	found := platformUUID.FindStringSubmatch(output)
+	if found == nil {
+		return "", fmt.Errorf("the machine's hardware: ioreg names no IOPlatformUUID")
+	}
+	return hostvm.HardwareID(found[1]), nil
 }
 
 // Finished says the VM is whole, whatever a making that was cut short left noted.

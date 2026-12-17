@@ -5,6 +5,8 @@
 package hostvm
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 )
@@ -77,6 +79,12 @@ type ErrKept struct{ What string }
 
 func (e *ErrKept) Error() string {
 	return e.What + " is there and may hold an environment's data, so it is kept: move or delete it by hand to have a new host VM"
+}
+
+// HardwareID is the hardware ids name as one text that gives none of them away.
+func HardwareID(ids ...string) string {
+	sum := sha256.Sum256([]byte(strings.Join(ids, " ")))
+	return hex.EncodeToString(sum[:])
 }
 
 // Owner is the enrolment a VM was made for: the machine's host (its agent's identity, new at every
