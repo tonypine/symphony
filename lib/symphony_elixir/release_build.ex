@@ -79,6 +79,7 @@ defmodule SymphonyElixir.ReleaseBuild do
 
   @workflow "release"
   @gate_job "release gate"
+  @macos_e2e_job @gate_job <> " / macos e2e"
   @branch "main"
   @latest {:release_build, :latest}
   @latest_every_seconds 60
@@ -165,6 +166,14 @@ defmodule SymphonyElixir.ReleaseBuild do
   # The gate calls a reusable workflow, whose jobs GitHub names `<calling job> / <job>`.
   def gate_failure?(%{failure: %{job: @gate_job <> " / " <> _called}}), do: true
   def gate_failure?(_build), do: false
+
+  @doc """
+  Whether the step that failed `build`'s run is in the gate's macOS end-to-end test, which no pull
+  request runs (`.github/workflows/macos-e2e.yml`).
+  """
+  @spec macos_e2e_failure?(t() | term()) :: boolean()
+  def macos_e2e_failure?(%{failure: %{job: @macos_e2e_job <> " / " <> _called}}), do: true
+  def macos_e2e_failure?(_build), do: false
 
   @doc """
   Checks the build of every merge commit a ticket among `issues` waits on (the `UpdateHold` reasons

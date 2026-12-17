@@ -1,8 +1,8 @@
 #!/bin/sh
-# Setup of a macOS VM for the macos-host-e2e job, run from the Mac that holds the VM (no person in
+# Setup of a macOS VM for the macos-e2e job, run from the Mac that holds the VM (no person in
 # the VM, no password typed):
 #
-#   scripts/ci/macos-host-e2e-setup.sh [vm]        (ci-macos by default)
+#   scripts/ci/macos-e2e-setup.sh [vm]        (ci-macos by default)
 #
 # Through `tart exec` (which runs as the image's admin user, the user the GitHub runners run as in
 # ci-macos), it:

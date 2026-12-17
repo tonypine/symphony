@@ -201,6 +201,18 @@ defmodule SymphonyElixir.MainWorkflowsTest do
              }
   end
 
+  test "a failed macOS end-to-end test asks for no pull request check: none runs it", %{opts: opts} do
+    in_release = build(%{failure: %{job: "release gate / macos e2e / macos end-to-end test", step: "Run a ticket on this Mac, end to end"}})
+
+    for run <- [in_release, %{in_release | workflow: "macos-e2e", failure: %{job: "macos end-to-end test", step: nil}}] do
+      capture_log(fn -> assert {:filed, _identifier} = MainWorkflows.failed(run, opts) end)
+      assert_received {:create, %{description: description}, _opts}
+      assert description =~ "no check of the pull request runs it, so wait for none"
+      assert description =~ "`macos-e2e-logs`"
+      refute description =~ "passes on this ticket's pull request"
+    end
+  end
+
   test "while that ticket is open, the next failure is added to it; once it is closed, a new one is filed", %{opts: opts} do
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(build(), opts) end)
     assert_received {:create, _attrs, _opts}

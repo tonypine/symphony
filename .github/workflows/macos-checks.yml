@@ -8,7 +8,8 @@ name: macos-checks
 #                       update test, the install script, and the scripts' tests that need a Mac.
 #   macos checks (tests)  the Swift tests, the gallery, the agent-sandbox build and the QA
 #                       appearance library.
-#   macos checks (scripts) on ubuntu-latest: the Xcode selection script and the shared test helpers.
+#   macos checks (scripts) on ubuntu-latest: the Xcode selection script, the shared test helpers and the
+#                       macOS end-to-end test's scripts.
 # The two Mac jobs share one login session, so a step that uses the screen, the keyboard, the
 # keychain search list or the Symphony app runs under the desktop lock (scripts/ci/desktop-lock.sh,
 # its `shell:`): one such step at a time on the VM, while builds and tests run beside it. Its
@@ -54,7 +55,7 @@ on:
         type: boolean
         default: false
       helpers:
-        description: The script tests (Xcode selection, shared test helpers, build store, desktop lock, update helper, QA signing identity).
+        description: The script tests (Xcode selection, shared test helpers, the macOS end-to-end test's scripts, build store, desktop lock, update helper, QA signing identity).
         type: boolean
         default: false
       update:
@@ -101,6 +102,17 @@ jobs:
       - name: Test the shared test helpers
         if: ${{ inputs.fail_fast && success() || !inputs.fail_fast && !cancelled() }}
         run: python3 --version && make support-test
+
+      # What the macOS end-to-end test (macos-e2e.yml) is run with: what decides whether a release
+      # needs it, what puts ci-macos back after a killed job, and the model it talks to, on scratch
+      # folders and stand-in tools. The test itself never runs on a pull request.
+      - name: Test the macOS end-to-end test's scripts
+        if: ${{ inputs.fail_fast && success() || !inputs.fail_fast && !cancelled() }}
+        run: |
+          sh scripts/ci/last-release-commit-test.sh
+          sh scripts/ci/macos-host-leftovers-test.sh
+          sh scripts/ci/macos-host-remote-login-test.sh
+          python3 -I scripts/ci/host-e2e/scripted_model_test.py
 
   # The app's executable and everything that runs on it or on the Symphony release.
   app:

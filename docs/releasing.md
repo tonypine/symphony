@@ -143,12 +143,34 @@ clean build, in three jobs that start together (TP-1591):
   in the build store; the update test's two releases compile on top of it in the same job.
 - `release gate / macos checks (tests)`, on the other runner: the Swift tests from a clean debug
   build, the gallery on that build, the agent-sandbox build and the QA driver's tests.
-- `release gate / macos checks (scripts)`, on Linux: the Xcode selection script and the shared test
-  helpers.
+- `release gate / macos checks (scripts)`, on Linux: the Xcode selection script, the shared test
+  helpers and the macOS end-to-end test's scripts.
 
-The `release` job needs all three, so a red gate publishes nothing. It takes the app's executable
+Two more parts of the gate start with them: the UI adapters' conformance (`release gate / ui
+adapters`) and the macOS end-to-end test (`release gate / macos e2e`, below).
+
+The `release` job needs all of it, so a red gate publishes nothing. It takes the app's executable
 and the smoke-tested release from the build store (building either from nothing when the store has
 none), signs, smoke-tests the signed app, packages and publishes.
+
+## The macOS end-to-end test
+
+[`macos-e2e`](../.github/workflows/macos-e2e.yml) runs a real ticket on a real Mac host: this tree's
+host agent, installed on the self-hosted Mac, takes the run from a headless Symphony. It is
+expensive, so it runs at two moments only:
+
+- **In a release**, as `release gate / macos e2e`. On a merge to `main` it runs when the changes since
+  the last published release reach the architecture map's `macos-e2e` scenario
+  (`mix manifest.reached_scenarios`), and is skipped otherwise. A commit whose release failed or was
+  superseded is still counted by the next one. On a `v*` tag, on a release started by hand, and when
+  the last release or the map cannot be read, it runs. Failed or cancelled, it publishes nothing, and
+  a failure files the gate's fix ticket.
+- **By hand**: **Actions → macos-e2e → Run workflow**, or `gh workflow run macos-e2e.yml --ref <branch>`,
+  to prove a branch before its merge. It always runs then.
+
+One runs at a time, since two host agents cannot share a Mac; one that waits holds no runner, and a
+run by hand never cancels a release's. The steps that use the screen share the Mac's desktop lock
+with the other jobs, each with a time limit. No pull request shows this test, so none waits for it.
 
 ## Going back to an older release
 

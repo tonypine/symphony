@@ -1,8 +1,8 @@
 #!/bin/sh
-# The macos-host-e2e job (.github/workflows/macos-host-e2e.yml), inside ci-macos:
+# The macos-e2e job (.github/workflows/macos-e2e.yml), inside ci-macos:
 #
-#   scripts/ci/macos-host-e2e.sh <work dir>             the run
-#   scripts/ci/macos-host-e2e.sh --teardown <work dir>  stops and removes what the run installed
+#   scripts/ci/macos-e2e.sh <work dir>             the run
+#   scripts/ci/macos-e2e.sh --teardown <work dir>  stops and removes what the run installed
 #
 # The path, as it is meant to run:
 #   1. build the PR's host agent (darwin-arm64), its runner release (scripts/build-runner.sh
@@ -66,7 +66,7 @@ owner_repo=e2e/greet
 agent_desktop_lock=/var/run/symphony-desktop.lock
 
 usage() {
-  echo "usage: scripts/ci/macos-host-e2e.sh [--teardown] <work dir>" >&2
+  echo "usage: scripts/ci/macos-e2e.sh [--teardown] <work dir>" >&2
   exit 2
 }
 
@@ -96,7 +96,7 @@ teardown() {
   done
 }
 
-log() { echo "macos-host-e2e: $*" >&2; }
+log() { echo "macos-e2e: $*" >&2; }
 
 # Waits for the first line of `file` matching `pattern` (sed -n s///p), printing what it captured.
 wait_line() {

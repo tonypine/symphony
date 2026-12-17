@@ -300,6 +300,10 @@ defmodule SymphonyElixir.ReleaseBuildTest do
       assert ReleaseBuild.gate_failure?(gate.("release gate / ui adapters / ui adapters (web: playwright)"))
       assert ReleaseBuild.gate_failure?(gate.("release gate / ui adapters / changes"))
 
+      assert ReleaseBuild.gate_failure?(gate.("release gate / macos e2e / macos end-to-end test"))
+      assert ReleaseBuild.macos_e2e_failure?(gate.("release gate / macos e2e / macos end-to-end test"))
+      refute ReleaseBuild.macos_e2e_failure?(gate.("release gate / macos checks (app)"))
+
       refute ReleaseBuild.gate_failure?(gate.("release"))
       refute ReleaseBuild.gate_failure?(%{failure: nil})
       refute ReleaseBuild.gate_failure?(nil)
@@ -307,6 +311,7 @@ defmodule SymphonyElixir.ReleaseBuildTest do
       workflow = File.read!(Path.join(File.cwd!(), ".github/workflows/release.yml"))
       assert workflow =~ ~r/^    name: #{Regex.escape(ReleaseBuild.gate_job())}$/m
       assert workflow =~ ~r/^    name: #{Regex.escape(ReleaseBuild.gate_job())} \/ ui adapters$/m
+      assert workflow =~ ~r/^    name: #{Regex.escape(ReleaseBuild.gate_job())} \/ macos e2e$/m
     end
 
     test "the release waits for every adapter job, skipped only when no adapter tree is left to publish" do
@@ -331,6 +336,14 @@ defmodule SymphonyElixir.ReleaseBuildTest do
       # The run image and the Linux runners jobs run at every release: never skipped.
       assert condition =~ "needs.run-image.result == 'success'"
       assert condition =~ "needs.linux-runners.result == 'success'"
+    end
+
+    test "the release waits for the macOS end-to-end test: passed or skipped publishes, failed or cancelled does not" do
+      release = YamlElixir.read_from_file!(Path.join(File.cwd!(), ".github/workflows/release.yml"))["jobs"]["release"]
+
+      assert "macos-e2e" in release["needs"]
+      condition = String.replace(release["if"], ~r/\s+/, " ")
+      assert condition =~ "&& (needs.macos-e2e.result == 'success' || needs.macos-e2e.result == 'skipped') &&"
     end
 
     test "a gate of several jobs: a failed one files the fix ticket naming its job and step (TP-1591)", %{github: github, opts: opts} do

@@ -68,7 +68,7 @@ defmodule SymphonyElixir.MainWorkflows do
   For the `release` workflow, a pass is also read from the builds `SymphonyElixir.ReleaseBuild`
   keeps (the failed commit's and the newest merge's) by `reconcile/3`, in case the delivery was
   missed. A pull request cannot prove a fix for a check its own workflow skips, so while the
-  release gate's last run on `main` failed, the `macos-ci` check runs the whole gate on every pull
+  release gate's last run on `main` failed, the `macos-ci` check runs the gate's Mac checks on every pull
   request (`.github/workflows/macos-ci.yml`, the `changes` job).
 
   Every effect is injectable: `opts[:fixer]`, `opts[:move]`
@@ -804,27 +804,52 @@ defmodule SymphonyElixir.MainWorkflows do
                     "never skipped, loosened or removed to get it green. A check that fails at random is a defect in the check: fix it there."
 
   defp acceptance(run) do
-    if release?(run) do
-      "* #{step_words(run)} passes on this ticket's pull request. While the gate is red on `main`, every pull request's " <>
-        "`macos-ci` check runs the whole gate, so the pull request proves the fix before the merge.\n" <>
-        "* After the merge, the `release` run on `main` is green through the job `#{ReleaseBuild.gate_job()}` and publishes a build.\n" <>
-        @never_loosened
-    else
-      "* #{step_words(run)} passes on this ticket's pull request when `#{run.workflow}` runs on pull requests; when it does not, " <>
-        "the pull request shows the step's command passing on the branch, with its output.\n" <>
-        "* After the merge, the next `#{run.workflow}` run on `main` passes.\n" <>
-        @never_loosened
+    after_merge =
+      if release?(run),
+        do: "the `release` run on `main` is green through the job `#{ReleaseBuild.gate_job()}` and publishes a build",
+        else: "the next `#{run.workflow}` run on `main` passes"
+
+    "* #{proof_before_merge(run)}\n* After the merge, #{after_merge}.\n" <> @never_loosened
+  end
+
+  defp proof_before_merge(run) do
+    cond do
+      macos_e2e?(run) ->
+        "The pull request states the cause and proves what it can of the fix with the tests nearest to it. #{step_words(run)} is part of " <>
+          "the macOS end-to-end test, which runs only in a release and by hand: no check of the pull request runs it, so wait for none."
+
+      release?(run) ->
+        "#{step_words(run)} passes on this ticket's pull request. While the gate is red on `main`, every pull request's " <>
+          "`macos-ci` check runs the whole gate, so the pull request proves the fix before the merge."
+
+      true ->
+        "#{step_words(run)} passes on this ticket's pull request when `#{run.workflow}` runs on pull requests; when it does not, " <>
+          "the pull request shows the step's command passing on the branch, with its output."
     end
   end
 
+  # The macOS end-to-end test failed, in a release or run by hand.
+  defp macos_e2e?(run), do: ReleaseBuild.macos_e2e_failure?(run) or run.workflow == "macos-e2e"
+
   defp where_to_look(run) do
-    if release?(run) do
-      "* The gate's steps are the job `#{ReleaseBuild.gate_job()}` in `.github/workflows/release.yml`. The failed step's `run:` line is the command that reproduces it.\n" <>
-        "* A step that drives the app's window cannot run inside an agent's sandbox. Run everything else before pushing, and read that step's result on the pull request's `macos-ci` check.\n" <>
-        not_this_commit()
-    else
-      "* The workflow is #{workflow_file(run)}. The failed step's `run:` line is the command that reproduces it.\n" <> not_this_commit()
+    cond do
+      macos_e2e?(run) -> macos_e2e_to_look_at()
+      release?(run) -> gate_to_look_at()
+      true -> "* The workflow is #{workflow_file(run)}. The failed step's `run:` line is the command that reproduces it.\n" <> not_this_commit()
     end
+  end
+
+  defp macos_e2e_to_look_at do
+    "* The test is `.github/workflows/macos-e2e.yml` and `scripts/ci/macos-e2e.sh`. Its run keeps the logs of Symphony, the host agent and " <>
+      "the run in the artifact `macos-e2e-logs`.\n" <>
+      "* It installs a host agent as root on a Mac, so it cannot run inside an agent's sandbox.\n" <>
+      not_this_commit()
+  end
+
+  defp gate_to_look_at do
+    "* The gate's steps are the job `#{ReleaseBuild.gate_job()}` in `.github/workflows/release.yml`. The failed step's `run:` line is the command that reproduces it.\n" <>
+      "* A step that drives the app's window cannot run inside an agent's sandbox. Run everything else before pushing, and read that step's result on the pull request's `macos-ci` check.\n" <>
+      not_this_commit()
   end
 
   defp workflow_file(%{path: path}) when is_binary(path), do: "`#{path}`"

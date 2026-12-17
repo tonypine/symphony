@@ -1,0 +1,140 @@
+name: macos-e2e
+
+# The macOS end-to-end test, on our own runners in the ci-macos tart VM: ci-macos itself is the
+# host (no nested VM). The tree's host agent is installed as a launchd daemon and enrolled against a
+# headless Symphony (bin/symphony, no Mac app) beside it; a ticket's coding run is dispatched to it,
+# the real runner and the real Claude Code run in the sandbox, and only the model is faked
+# (scripts/ci/host-e2e/scripted_model.py). While the run waits for the Director's answer, a relayed
+# macOS UI session is opened on its sandbox's desktop socket (scripts/ci/host-e2e/ui_session.py): the
+# agent runs this tree's macOS adapter, packed and cached as a host holds it, as the desktop user,
+# which starts TextEdit and looks, and the picture is read back through the agent. It asserts what is
+# Mac-specific only (the Linux job proves dispatch, push, pull request and review), and the ticket
+# is cancelled once its End-to-end tests step passed.
+#
+# It is an expensive test, so it runs only as a gate of releases and by hand, never on a pull request
+# or a push of its own. release.yml calls it as `release gate / macos e2e`: nothing is published when
+# it fails or is cancelled, and Symphony files the gate's fix ticket
+# (`SymphonyElixir.ReleaseBuild.gate_failure?/1`).
+#
+# In a release it runs when the changes since the last published release reach the architecture map's
+# `macos-e2e` scenario (a part or connection it covers, its own test files, this workflow file, or the
+# manifest itself: `mix manifest.reached_scenarios`). Counting from the last published release, not
+# from the pushed commit alone, keeps a commit whose own release failed or was superseded from
+# going out with the next one untested. On a tag, by hand (here or on release.yml), and when what
+# changed cannot be read, it runs.
+#
+# One at a time across the whole repository: ci-macos has two runners, and two host agents cannot
+# share a machine. The runner user needs sudo without a password: scripts/ci/macos-e2e-setup.sh,
+# run from the Mac that holds the VM, makes sure of it through tart exec.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One release's run and one by hand at most (github.workflow is the caller's: `release`, or this
+# one). GitHub keeps one pending job per group and cancels the one a newer job replaces, so with no
+# more than two runs in the job's own group below, a run by hand never cancels a release's.
+concurrency:
+  group: macos-e2e-${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      # Skipped (by hand, on a tag, no release read) or failed, the read says nothing: the test runs.
+      reached: ${{ steps.reach.outcome != 'success' || contains(fromJSON(steps.reach.outputs.scenarios || '[]'), 'macos-e2e') }}
+
+    steps:
+      # The whole history and the tags: the last published release may be many commits back.
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Read the last published release's commit
+        id: last-release
+        if: ${{ github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if commit="$(sh scripts/ci/last-release-commit.sh)"; then
+            echo "commit=$commit" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "::warning::The last published release could not be read (above): the macOS end-to-end test runs."
+          fi
+
+      - name: Read the scenarios the changes since then reach
+        id: reach
+        if: ${{ steps.last-release.outputs.commit != '' }}
+        continue-on-error: true
+        uses: ./.github/actions/reached-scenarios
+        with:
+          base: ${{ steps.last-release.outputs.commit }}
+
+  test:
+    name: macos end-to-end test
+    needs: changes
+    if: ${{ needs.changes.outputs.reached == 'true' }}
+    runs-on: [self-hosted, macOS, tahoe]
+    timeout-minutes: 100
+    # One at a time across the whole repository (see the top). While it waits it holds no runner.
+    concurrency:
+      group: macos-e2e
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Erlang, Elixir and Go from mise.toml, for the release, the runner and the host agent the job
+      # builds. ci-macos keeps mise's installs between jobs, so no cache.
+      - name: Set up mise tools
+        uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c # v4.3.0
+        with:
+          install: true
+          cache: false
+
+      - name: Sudo without a password
+        run: |
+          sudo -n true 2>/dev/null || {
+            echo "::error::The runner user needs sudo without a password: run scripts/ci/macos-e2e-setup.sh on the Mac that holds ci-macos."
+            exit 1
+          }
+
+      - name: Nothing left by an earlier job
+        run: scripts/ci/macos-host-leftovers.sh
+
+      # A step that runs out of time fails, where a job that does reads cancelled: the gate's fix ticket
+      # is filed and the teardown below still has its time.
+      - name: Run a ticket on this Mac, end to end
+        timeout-minutes: 80
+        run: scripts/ci/macos-e2e.sh "$RUNNER_TEMP/macos-e2e"
+
+      - name: Teardown
+        if: always()
+        run: scripts/ci/macos-e2e.sh --teardown "$RUNNER_TEMP/macos-e2e"
+
+      - name: Nothing left behind
+        if: always()
+        run: scripts/ci/macos-host-leftovers.sh
+
+      # A failed job removes what it left, so the next job starts on a clean machine; this job stays
+      # red and the step names each leftover.
+      - name: Remove what a failed job left
+        if: failure()
+        run: scripts/ci/macos-host-leftovers.sh --remove || true
+
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-e2e-logs
+          path: ${{ runner.temp }}/macos-e2e/logs
+          if-no-files-found: ignore
+          retention-days: 7

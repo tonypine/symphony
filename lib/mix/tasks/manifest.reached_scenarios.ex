@@ -18,15 +18,15 @@ defmodule Mix.Tasks.Manifest.ReachedScenarios do
   skips its end-to-end job when its own id is not in the list:
 
       mix manifest.reached_scenarios --base HEAD^1 | tee -a "$GITHUB_OUTPUT"
-      if: contains(fromJSON(needs.changes.outputs.scenarios), 'mac-host-e2e')
+      if: contains(fromJSON(needs.changes.outputs.scenarios), 'linux-host-e2e')
 
   Usage:
 
       mix manifest.reached_scenarios --base <commit> [--head HEAD] [--repo PATH]
 
   `--repo` is the git repository to read, the current directory by default. A commit that is not
-  there, or a head with no manifest Symphony can read, fails the task: the workflow's gate then
-  fails, never skips.
+  there, or a head with no manifest Symphony can read, fails the task, and no workflow skips on
+  that: a pull request's gate fails, and the release's macOS end-to-end test runs.
   """
 
   alias SymphonyElixir.{GitConfigCommands, RepoManifest}

@@ -3863,10 +3863,11 @@ The poller:
   (`GET repos/{owner}/{repo}/rules/branches/{branch}`) and branch protection
   (`GET repos/{owner}/{repo}/branches/{branch}`, unless its enforcement is `off`). Once every
   required check reported and passed, the head is ready to land while checks the branch doesn't
-  require are still queued or running, so a check that must hold the merge (a scenario's
-  end-to-end workflow, `scenarios[].workflow`) is required on the branch; the workflow runs on
-  every pull request and skips its end-to-end job, which a gate job reads as passed, when
-  `mix manifest.reached_scenarios` says the change reaches none of what the scenario covers. A failed check still holds it, required or not. When the
+  require are still queued or running, so a check that must hold the merge (an
+  end-to-end workflow a pull request runs, `scenarios[].workflow`) is required on the branch; the
+  workflow runs on every pull request and skips its end-to-end job, which a gate job reads as passed,
+  when `mix manifest.reached_scenarios` says the change reaches none of what the scenario covers. One
+  that runs only at a release (`macos-e2e`) reports nothing on a pull request and is never required. A failed check still holds it, required or not. When the
   branch requires no check, or the read fails (logged as `Could not read the required checks of
   <branch>; waiting on every check`), the landing waits on every check as above. The poller
   records the head it last saw ready to land for each `Merging` issue, and the orchestrator

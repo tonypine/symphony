@@ -135,8 +135,8 @@ One line per piece: yes, no or unused (in the code, never used), what it is here
 
 ### Build and delivery
 
-- **CI:** GitHub Actions. `backend-ci` (format, lint, tests at 100% line coverage, Dialyzer), `macos-ci` and `ui-adapters-ci` (each UI adapter's conformance), and the host end-to-end jobs `linux-host-e2e` and `macos-host-e2e`. Each end-to-end scenario's workflow runs on every pull request and is skipped by its gate job when the change reaches none of what the map says it covers (`mix manifest.reached_scenarios`, `.github/actions/reached-scenarios`). `.github/workflows/`, `lib/mix/tasks/manifest.reached_scenarios.ex`
-- **Release:** every merge to main builds, checks, signs and publishes the app. `.github/workflows/release.yml`
+- **CI:** GitHub Actions. `backend-ci` (format, lint, tests at 100% line coverage, Dialyzer), `macos-ci` and `ui-adapters-ci` (each UI adapter's conformance), and the Linux host end-to-end test `linux-host-e2e`. An end-to-end job is skipped when the change reaches none of what the map says it covers (`mix manifest.reached_scenarios`, `.github/actions/reached-scenarios`). The macOS end-to-end test, `macos-e2e`, never runs on a pull request: only as a gate of releases, and by hand. `.github/workflows/`, `lib/mix/tasks/manifest.reached_scenarios.ex`
+- **Release:** every merge to main builds, checks, signs and publishes the app; the macOS end-to-end test gates it when the changes since the last published release reach it. `.github/workflows/release.yml`
 - **Tests:** ExUnit; Swift unit and snapshot tests.
 
 ## Flows

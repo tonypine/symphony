@@ -98,6 +98,16 @@ jobs:
     with:
       all: ${{ github.event_name != 'push' || startsWith(github.ref, 'refs/tags/') }}
 
+  # The macOS end-to-end test (macos-e2e.yml): a real ticket run on a real Mac host. It runs here and
+  # by hand only. On a push to main it is skipped when nothing since the last published release
+  # reaches it; on a tag or by hand it always runs. Part of the release gate by its name, as the
+  # adapters are, and `release` needs it.
+  macos-e2e:
+    name: release gate / macos e2e
+    uses: ./.github/workflows/macos-e2e.yml
+    permissions:
+      contents: read
+
   # Each UI adapter's artifact (scripts/build-adapter.sh): its folder at /adapter in an image of
   # nothing else, pushed as ghcr.io/tonypine/symphony-ui-adapter-<adapter>:<tree>, <tree> being
   # adapters/<adapter>'s git tree, the artifact the released app's runs name, for every host
@@ -321,11 +331,13 @@ jobs:
 
   release:
     name: release
-    needs: [gate, run-image, linux-runners, adapter-trees, adapter-macos, adapter-images]
+    needs: [gate, macos-e2e, run-image, linux-runners, adapter-trees, adapter-macos, adapter-images]
     # The adapter jobs are skipped only when no adapter tree is left to publish; otherwise each must
-    # pass, so no release names an adapter artifact that is not there.
+    # pass, so no release names an adapter artifact that is not there. The macOS end-to-end test must
+    # pass or be skipped (the changes reach nothing it covers); failed or cancelled, nothing is published.
     if: >-
-      ${{ !cancelled() && needs.gate.result == 'success' && needs.run-image.result == 'success'
+      ${{ !cancelled() && needs.gate.result == 'success'
+      && (needs.macos-e2e.result == 'success' || needs.macos-e2e.result == 'skipped') && needs.run-image.result == 'success'
       && needs.linux-runners.result == 'success' && needs.adapter-trees.result == 'success'
       && ((needs.adapter-trees.outputs.adapters == '' && needs.adapter-macos.result == 'skipped' && needs.adapter-images.result == 'skipped')
       || (needs.adapter-trees.outputs.adapters != '' && needs.adapter-macos.result == 'success' && needs.adapter-images.result == 'success')) }}
