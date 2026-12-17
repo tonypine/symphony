@@ -54,6 +54,28 @@ defmodule SymphonyElixir.Infrastructure.DeployRunnerTest do
     eventually(fn -> DeployWorld.outside(world).ingress == set end)
   end
 
+  test "an address that can't even be asked stops nothing: the runner goes on, with the cause in the log", world do
+    live = DeployWorld.finish!(world, DeployWorld.start!(world))
+    broken = &Map.merge(&1, %{"hostname" => "a..b"})
+
+    {:ok, _broken, []} =
+      Store.write(fn -> with({:ok, deploy} <- Store.update(Deploy, live.id, %{address: broken.(live.address)}, DateTime.utc_now()), do: {:ok, deploy, []}) end)
+
+    Application.put_env(:symphony_elixir, :address, reachability: [nameserver: {{127, 0, 0, 1}, 9}])
+
+    log =
+      capture_log(fn ->
+        runner = start_supervised!({DeployRunner, name: __MODULE__.Runner, check_interval_ms: 0})
+        _started = :sys.get_state(runner)
+        DeployRunner.keep_addresses(runner, world.host.id)
+        _checked = :sys.get_state(runner)
+        assert Process.whereis(__MODULE__.Runner) == runner
+      end)
+
+    assert log =~ "Address could not be asked from outside hostname=a..b reason="
+    assert %{address_check: %{"unanswered" => %{"sentence" => "a..b does not answer from outside: Not reachable from outside."}}} = DeployWorld.deploy(live.id)
+  end
+
   test "a host's report has its addresses looked at, once for all that came meanwhile; a defect of it stops nothing", world do
     live = DeployWorld.finish!(world, DeployWorld.start!(world))
     runner = start_supervised!({DeployRunner, name: __MODULE__.Runner, check_interval_ms: 60_000})

@@ -1490,7 +1490,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: :writer
     },
-    # What a `deploy_trouble` said, or a failed deploy at the address, is no more: the page reads again.
+    # What a `deploy_trouble` said is no more, or a failed deploy gave the address back: the page reads again.
     "infrastructure.deploy_trouble_over" => %{
       writers: [:machine],
       run_kinds: [],
@@ -1501,7 +1501,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
         name: :string,
         host_id: :string
       ],
-      optional: @signal,
+      optional: [outcome: {:enum, ~w(address_put_back put_right changed)}] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.environment_adopted" => %{

@@ -86,15 +86,15 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   end
 
   @doc """
-  Asks the address of the live `deploy` again when it was found not to answer: a deploy that failed has just given it
-  back, and what was found before that says nothing of now.
+  Asks the address of the live `deploy` from outside while a failed deploy puts it back. With `at_once?` the answer is
+  said as it is, down or not; else as ever: what was not said yet is once it has been so for a minute.
   """
-  @spec ask_again(map(), map(), DateTime.t()) :: :ok
-  def ask_again(deploy, environment, now) do
-    case checked(deploy) do
-      %{"unanswered" => before} = check -> save_findings(deploy, environment, Map.put(check, "unanswered", track_fault(before, unanswered(deploy), now)), now)
-      _answers -> :ok
-    end
+  @spec ask(map(), map(), DateTime.t(), boolean()) :: :ok
+  def ask(deploy, environment, now, at_once?) do
+    check = checked(deploy)
+    fault = track_fault(check["unanswered"], unanswered(deploy), now)
+    fault = if fault != nil and at_once?, do: %{fault | "said" => true}, else: fault
+    save_findings(deploy, environment, Map.put(check, "unanswered", fault), now)
   end
 
   # For each address the deploy that stands for it: the live one, else the last that came to the switch, if it failed.
@@ -249,7 +249,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
 
   defp track_fault(before, sentence, now) do
     since = before["since"] || DateTime.to_iso8601(now)
-    %{"sentence" => sentence, "since" => since, "said" => seconds_since(since, now) >= @said_after_seconds}
+    %{"sentence" => sentence, "since" => since, "said" => before["said"] == true or seconds_since(since, now) >= @said_after_seconds}
   end
 
   defp seconds_since(at, now) do
@@ -271,13 +271,19 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
       Store.write(fn ->
         {:ok, noted} = Store.update(Deploy, deploy.id, %{address_check: check}, now)
         :ok = Deploys.show(environment.id, now)
-        over? = new == [] and before -- after_it != []
-        over = if over?, do: [Deploys.trouble_over_event(noted, environment, now)], else: []
         wrong = for sentence <- new, do: Deploys.trouble_event(noted, environment, sentence, now)
-        {:ok, noted, wrong ++ over}
+        {:ok, noted, if(new == [], do: gone(before -- after_it, deploy, noted, now), else: wrong)}
       end)
 
     :ok
+  end
+
+  # What was put back is no more said after a day: nothing was put right then.
+  defp gone([], _deploy, _noted, _now), do: []
+
+  defp gone(sentences, deploy, noted, now) do
+    what = if sentences == List.wrap(checked(deploy)["corrected"]), do: :changed, else: :put_right
+    [Deploys.trouble_over_event(noted, what, now)]
   end
 
   # What an event says: that something keeps changing the address once, not each time with its count.
@@ -294,9 +300,17 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   @spec sentences(map()) :: [String.t()]
   def sentences(deploy) do
     check = checked(deploy)
-    wrong = for name <- ["unanswered", "unkept"], %{"said" => true, "sentence" => sentence} <- [check[name]], do: sentence
-    wrong ++ List.wrap(check["corrected"]) ++ kept_changing(deploy, check["kept_changing"])
+    wrong(check) ++ List.wrap(check["corrected"]) ++ kept_changing(deploy, check["kept_changing"])
   end
+
+  @doc "Whether something is wrong now with the address `deploy` stands for: not what was, and was put back."
+  @spec wrong?(map()) :: boolean()
+  def wrong?(deploy) do
+    check = checked(deploy)
+    wrong(check) != [] or kept_changing(deploy, check["kept_changing"]) != []
+  end
+
+  defp wrong(check), do: for(name <- ["unanswered", "unkept"], %{"said" => true, "sentence" => sentence} <- [check[name]], do: sentence)
 
   defp kept_changing(deploy, %{"times" => times, "since" => since, "next_at" => next_at}) when times >= @kept_changing_times do
     ["Something else keeps changing #{deploy.address["hostname"]}: Symphony put it back #{times} times since #{clock(since)} UTC, and looks again at #{clock(next_at)} UTC."]
