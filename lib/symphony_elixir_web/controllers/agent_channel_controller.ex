@@ -6,14 +6,14 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       POST /agent/enrol          {token, name, agent_version?, kind?} -> {"host_id", "agent_credential"}
       POST /agent/pairing        {code, name, agent_version?, cpu_cores, memory_gb, disk_free_gb}
                                                                  -> {"host_id", "agent_credential", "vm_settings"}
-      PUT  /agent/vm_settings    {cpu_cores, memory_gb, disk_gb} (a machine) -> {"vm_settings"}
+      PUT  /agent/vm_settings    {cpu_cores, memory_gb, disk_gb, host_id?} (a machine) -> {"vm_settings"}
       GET  /agent/manifest                                       -> {"id", "projects": [{name, files, secrets, services}], "deploys", "adopted",
                                                                      "networks", "reserved_memory_mb"} (`SymphonyElixir.Infrastructure.HostProjects`)
       GET  /agent/secrets?name=  (a secret a project names)      -> {"name", "value"}
       POST /agent/report         {status, host_manifest_id, services, machine, error?, agent_version?, agent_digest?, agent_arch?,
-                                  agent_started_at?, host_vm?, carries_deploys?, deploys?, adopted?}
-                                                                 -> {"host_id", "reported_at", "host_vm"?, "vm_settings"?, "claude_code"?}
-      POST /agent/host_vm/enrolment {agent_url?, platform?, making?, step_id?} (a machine) -> {"host_id", "user_data"}, its yes to make the VM; 409 `keep_host_vm`
+                                  agent_started_at?, host_vm?, host_vms?, carries_deploys?, deploys?, adopted?}
+                                                                 -> {"host_id", "reported_at", "host_vm"?, "host_vms"?, "vm_settings"?, "claude_code"?}
+      POST /agent/host_vm/enrolment {agent_url?, platform?, making?, step_id?, host_id?, name?} (a machine) -> {"host_id", "user_data"}, its yes to make the VM; 409 `keep_host_vm`
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary
       GET  /agent/binary/:arch/sha256                           -> its SHA-256, lowercase hex (text)
       GET  /agent/runner/:tree/:platform  (linux-amd64, linux-arm64, darwin-arm64) -> the runner release's tarball
@@ -113,13 +113,19 @@ defmodule SymphonyElixirWeb.AgentChannelController do
 
   @spec vm_settings(Conn.t(), map()) :: Conn.t()
   def vm_settings(%{assigns: %{host: %{kind: "machine"} = machine}} = conn, params) do
-    case DirectorMoves.change_host_vm_settings(machine.id, Map.take(params, ~w(cpu_cores memory_gb disk_gb)), "machine_page") do
-      {:ok, _machine} -> json(conn, %{vm_settings: Infrastructure.host_vm_settings(machine.id)})
+    with {:ok, host_id} <- own_vm(machine.id, params["host_id"]),
+         {:ok, host} <- DirectorMoves.change_host_vm_settings(host_id, Map.take(params, ~w(cpu_cores memory_gb disk_gb)), "machine_page") do
+      json(conn, %{vm_settings: Infrastructure.host_vm_settings(host.id)})
+    else
       {:error, reason} -> refuse(conn, 422, reason)
     end
   end
 
   def vm_settings(conn, _params), do: refuse(conn, 422, :not_a_machine)
+
+  # A page that names no VM means the machine's only one.
+  defp own_vm(machine_id, nil), do: {:ok, machine_id}
+  defp own_vm(machine_id, host_id), do: if(Enum.any?(Infrastructure.host_vm_views(machine_id), &(&1.host_id == host_id)), do: {:ok, host_id}, else: {:error, {:unknown_host, host_id}})
 
   @spec manifest(Conn.t(), map()) :: Conn.t()
   def manifest(conn, _params) do
@@ -156,6 +162,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
           host_id: host.id,
           reported_at: host.last_reported_at,
           host_vm: Infrastructure.host_vm_summary(host.id),
+          host_vms: Infrastructure.host_vm_views(host.id),
           vm_settings: Infrastructure.host_vm_settings(host.id),
           installer_sha256: installer_sha256(host)
         })
@@ -185,7 +192,8 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   def host_vm_enrolment(conn, params) do
     opts = if is_binary(params["agent_url"]), do: [agent_url: params["agent_url"]], else: []
     opts = if params["platform"] == "macos", do: [{:platform, "macos"} | opts], else: opts
-    opts = [making: params["making"], step_id: params["step_id"]] ++ opts
+    asked_vm = for {field, name} <- [host_id: "host_id", name: "name"], is_binary(params[name]), do: {field, params[name]}
+    opts = [making: params["making"], step_id: params["step_id"]] ++ asked_vm ++ opts
 
     case Infrastructure.enrol_host_vm(conn.assigns.host.id, opts) do
       {:ok, %{host: host, user_data: user_data}} -> json(conn, %{host_id: host.id, user_data: user_data, allowed: true})

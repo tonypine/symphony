@@ -18,6 +18,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   waiting on a question keeps its slot. A dispatch's pick reserves its host's slot (`reserve_for`)
   until the run's spec is kept or the dispatch gives up (`release/1`), and the pick and the
   reservation are made under one lock, so dispatches at the same time never take one free slot twice.
+  A host VM a person stops is stopped under the same lock (`exclusively/1`).
   """
 
   require Logger
@@ -35,7 +36,13 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   @doc "How long a host may go without reporting before it is silent, in seconds."
   @spec silent_after_seconds() :: pos_integer()
   def silent_after_seconds, do: @silent_after_seconds
-  @type refusal :: :no_host | :no_free_slot | {:missing, [String.t()]} | {:refused, String.t(), String.t()}
+
+  @type refusal ::
+          :no_host
+          | :no_free_slot
+          | {:missing, [String.t()]}
+          | {:refused, String.t(), String.t()}
+          | {:stopped, String.t(), String.t()}
 
   @typedoc "Host capabilities a run needs, each with the least version it needs or `true` for any."
   @type requirements :: %{String.t() => String.t() | true}
@@ -87,7 +94,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   A host whose agent declined a start permanently refuses runs
   (`SymphonyElixir.Infrastructure.run_start_refusal/1`) and meets no entry, the ticket's last host
   included; when it is a host that would have met one and no other host has room, `{:refused,
-  host_name, reason}`, rather than send it a run it declines again.
+  host_name, reason}`, rather than send it a run it declines again. A host VM a person stopped takes no run either,
+  however recently it reported; when it would have met an entry and no host does, `{:stopped, host_name, who}`.
   Options are `pick/3`'s, `requires` aside, and `reserve_for`, the run a dispatch picks for: the
   host's slot is reserved for it, by the calling process, until `release/1` or the process ends.
   """
@@ -95,9 +103,17 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   def pick_in_order(ticket, [_ | _] = entries, opts \\ []) do
     case Keyword.get(opts, :reserve_for) do
       nil -> choose_in_order(ticket, entries, opts)
-      run_id -> :global.trans({__MODULE__, self()}, fn -> ticket |> choose_in_order(entries, opts) |> reserve(run_id) end)
+      run_id -> exclusively(fn -> ticket |> choose_in_order(entries, opts) |> reserve(run_id) end)
     end
   end
+
+  @doc "Runs `fun` while no dispatch picks a host, and answers what it answers."
+  @spec exclusively((-> result)) :: result when result: term()
+  def exclusively(fun) when is_function(fun, 0), do: :global.trans({__MODULE__, self()}, fun)
+
+  @doc "The runs whose dispatch reserved a slot of host `host_id` and whose spec is not kept yet."
+  @spec run_ids_placed_on(String.t()) :: [String.t()]
+  def run_ids_placed_on(host_id) when is_binary(host_id), do: for({run_id, ^host_id} <- reserved_hosts(), do: run_id)
 
   @doc "Releases the slot `pick_in_order/3` reserved for run `run_id` (its spec is kept, or its dispatch gave up)."
   @spec release(String.t()) :: :ok
@@ -127,10 +143,29 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     previous = previous_host(issue_id, opts)
 
     case Enum.find(capable_by_entry, fn {_host_kind, capable} -> Enum.any?(capable, &(&1.id == previous)) end) do
-      {host_kind, _capable} -> {:ok, previous, host_kind}
-      nil -> capable_by_entry |> first_with_room(unmet_refusal(taking_by_entry, entries)) |> or_refused(refusing)
+      {host_kind, _capable} ->
+        {:ok, previous, host_kind}
+
+      nil ->
+        capable_by_entry
+        |> first_with_room(unmet_refusal(taking_by_entry, entries))
+        |> or_refused(refusing)
+        |> or_stopped(stopped_host(all_hosts, entries))
     end
   end
+
+  # A host VM a person stopped that would meet an entry.
+  defp stopped_host(all_hosts, entries) do
+    Enum.find(all_hosts, fn host ->
+      Map.get(host, :stopped_by) != nil and Enum.any?(entries, fn {host_kind, requirements} -> takes?(host, host_kind) and lacking(host, requirements) == [] end)
+    end)
+  end
+
+  # It is why a run no other host could take is held: a start of it lets the run go.
+  defp or_stopped({:error, unmet}, %{stopped_by: %{"by" => who}} = host) when unmet == :no_host or elem(unmet, 0) == :missing,
+    do: {:error, {:stopped, host.name, who}}
+
+  defp or_stopped(result, _host), do: result
 
   # A host that refuses runs is why a run that found no room elsewhere is held: it would meet an
   # entry but for its refusal. A full host elsewhere is the nearer cause: a slot comes free.
@@ -176,7 +211,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   # The hosts that take runs of `host_kind` now: enrolled, of the kind, reporting, not draining.
   defp taking_hosts(host_kind, all_hosts, opts) do
     reported_since = opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> DateTime.add(-@silent_after_seconds, :second)
-    Enum.filter(all_hosts, &(takes?(&1, host_kind) and reporting?(&1, reported_since) and not Infrastructure.host_draining?(&1, all_hosts)))
+    Enum.filter(all_hosts, &(takes?(&1, host_kind) and reporting?(&1, reported_since) and not Infrastructure.host_draining?(&1)))
   end
 
   @doc "The status of a run held for host capabilities no host has: \"No host with node 22\"."

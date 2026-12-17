@@ -11,7 +11,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   needs (`:no_capable_host`, such as the Android emulator of a QA pass), while every such host is
   full (`:no_free_slot`), while the only hosts that would take it refuse runs since their agent
   declined a start permanently (`:start_refused`, until the agent restarts or Symphony runs another
-  build), while the host reports no platform (`:no_platform`), while Symphony does not hold the
+  build), while a person has the only host that would take it stopped (`:host_stopped`), while the host reports no platform (`:no_platform`), while Symphony does not hold the
   runner tarball of its build for the host's platform, which the host would fetch: Symphony is
   building it (`:runner_building`, from a source checkout,
   `SymphonyElixir.Infrastructure.RunnerBuild`), its build failed and is tried again later
@@ -26,7 +26,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   a sandbox reaches Symphony only through its egress proxy, which tunnels HTTPS), and while Symphony has
   no Claude token to hand to the run (`:claude_not_connected`) or only an expired one
   (`:claude_connection_expired`, `SymphonyElixir.Infrastructure.claude_connection/0`). The status reads the gate (`SymphonyElixir.Situation`): "No clone", "Clone missing", "No manifest", "Invalid manifest",
-  "No host for linux", "No host with android-emulator", "Host full", "Host refuses runs", "No host platform", "Building the runner", "Runner build
+  "No host for linux", "No host with android-emulator", "Host full", "Host refuses runs", "Host stopped", "No host platform", "Building the runner", "Runner build
   failed", "No runner in this build", "No Claude
   Code", "Claude Code checksum mismatch", "No image pull credential", "Image pull
   credential refused", "Symphony not on HTTPS", "Claude not connected", "Claude connection expired". A run of any other kind starts on the Mac and is never held here.
@@ -48,6 +48,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
           | :no_capable_host
           | :no_free_slot
           | :start_refused
+          | :host_stopped
           | :no_platform
           | :runner_building
           | :runner_build_failed
@@ -106,6 +107,7 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   defp line({:missing, capabilities}), do: {Placement.missing_status(capabilities), :no_capable_host}
   defp line(:no_free_slot), do: {"every host that takes its runs is full", :no_free_slot}
   defp line({:start_refused, host, reason}), do: {"host #{host} refuses its runs: #{reason}", :start_refused}
+  defp line({:host_stopped, host, who}), do: {"host #{host} is stopped, by #{who}", :host_stopped}
   defp line(:no_platform), do: {"its host reports no platform to fetch the runner for", :no_platform}
 
   defp line({:no_runner, platform, {:building, nil}}), do: {"Symphony is building the #{RunnerTarball.platform_name(platform)} runner for this version", :runner_building}

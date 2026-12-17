@@ -58,7 +58,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
     assert %{agent_digest: @old, agent_arch: "amd64", agent_update: update} = get(host)
     assert %{"to" => ^served, "from" => @old, "attempts" => 1, "sent_at" => _at} = update
     assert [%{host_id: ^host_id, from: @old, to: ^served, outcome: "sent"}] = updates()
-    assert Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+    assert Infrastructure.host_draining?(get(host))
 
     # In flight: the reports that follow from the same agent send nothing more, nor does one whose
     # start does not read as a time.
@@ -71,7 +71,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
     report!(host, %{"agent_digest" => served, "agent_started_at" => DateTime.to_iso8601(later(5))})
     assert %{agent_update: nil, agent_digest: ^served} = get(host)
     assert [_sent, %{outcome: "updated", from: @old, to: ^served}] = updates()
-    refute Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+    refute Infrastructure.host_draining?(get(host))
   end
 
   test "an agent on the served build, or one that says nothing of its build, is left alone", %{served: served} do
@@ -174,7 +174,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
     assert %{"error" => "The agent started again on its old build.", "retry_at" => retry_at, "attempts" => 1} = get(host).agent_update
     refute Map.has_key?(get(host).agent_update, "sent_at")
     assert [_sent, %{outcome: "failed", error: "The agent started again on its old build."}] = updates()
-    refute Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+    refute Infrastructure.host_draining?(get(host))
 
     # Backing off for a minute: a report now sends nothing.
     report!(host)

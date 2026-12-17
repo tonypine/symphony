@@ -157,6 +157,8 @@ defmodule SymphonyElixirWeb.Router do
     post("/infrastructure/hosts/ssh_sessions/:id/keep_alive", HostCommandController, :keep_alive, log: false)
     post("/infrastructure/hosts/:id/restart", InfrastructureController, :restart_host, log: false)
     post("/infrastructure/hosts/:id/recreate", InfrastructureController, :recreate_host, log: false)
+    post("/infrastructure/hosts/:id/stop", InfrastructureController, :stop_host, log: false)
+    post("/infrastructure/hosts/:id/start", InfrastructureController, :start_host, log: false)
     post("/infrastructure/hosts/:id/attach_vm", InfrastructureController, :attach_host_vm, log: false)
     post("/infrastructure/pairing_codes", InfrastructureController, :mint_pairing_code, log: false)
     put("/infrastructure/hosts/:id/vm_settings", InfrastructureController, :change_host_vm_settings, log: false)

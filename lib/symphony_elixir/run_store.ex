@@ -8,7 +8,7 @@ defmodule SymphonyElixir.RunStore do
 
   alias SymphonyElixir.{Config, Paths, Pauses, TicketMerge, TicketState}
   alias SymphonyElixir.Dispatch.{Queue, SortKey}
-  alias SymphonyElixir.Infrastructure.Seed
+  alias SymphonyElixir.Infrastructure.{Seed, VmRecordsMigration}
   alias SymphonyElixir.RunStore.RunIndex
   alias SymphonyElixir.TicketEvents.Event
 
@@ -2918,7 +2918,8 @@ defmodule SymphonyElixir.RunStore do
              :ok <- place_queue(),
              :ok <- key_queue(),
              :ok <- transaction(fn -> drop_usage_readings_before(DateTime.utc_now()) end),
-             :ok <- seed_infrastructure() do
+             :ok <- seed_infrastructure(),
+             :ok <- durable_transaction(fn -> VmRecordsMigration.run(DateTime.utc_now()) end) do
           :persistent_term.put({__MODULE__, :ready}, self())
           {:ok, %State{dir: dir}}
         else

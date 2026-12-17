@@ -26,7 +26,7 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   """
 
   alias SymphonyElixir.{HostSsh, Infrastructure, TicketEvents}
-  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostCommand, OperatorKey, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostCommand, HostVmReports, OperatorKey, Store}
 
   @user "symphony-operator"
   @interactive "interactive"
@@ -292,9 +292,10 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   end
 
   defp mac_host_vm(%{kind: "machine"} = machine, name, hosts) do
-    case Enum.find(hosts, &(Map.get(&1, :machine_id) == machine.id)) do
-      nil -> refuse("#{name} is a machine with no host VM: a session opens on a host VM.")
-      host_vm -> refuse("#{name} is a machine: a session opens on its host VM, #{full_name(host_vm, hosts)} [#{host_vm.id}].")
+    case Enum.filter(hosts, &(Map.get(&1, :machine_id) == machine.id)) do
+      [] -> refuse("#{name} is a machine with no host VM: a session opens on a host VM.")
+      [host_vm] -> refuse("#{name} is a machine: a session opens on its host VM, #{listed([host_vm], hosts)}.")
+      host_vms -> refuse("#{name} is a machine: a session opens on one of its host VMs, #{listed(host_vms, hosts)}.")
     end
   end
 
@@ -308,7 +309,7 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
 
   defp address(host, name, hosts) do
     machine = Enum.find(hosts, &(&1.id == Map.get(host, :machine_id)))
-    host_vm = get_in(machine || %{}, [:last_report, "host_vm"]) || %{}
+    host_vm = HostVmReports.of_host(machine || %{}, host) || %{}
     state = host_vm["state"]
     address = host_vm["address"]
 

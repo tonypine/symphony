@@ -267,8 +267,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   @doc """
   Connects the calling process as `host_id`'s stream (`CommandStream.connect/3`): the commands not
   yet acked after `last_event_id`. The answers its runs' questions got that its agent never acked,
-  and its runs' pending steers, are then sent down it, and a machine's settings change sent and not
-  settled (`HostVm.resend_settings/1`). A store that cannot be read sends none of them and is logged:
+  and its runs' pending steers, are then sent down it, and what a machine was sent for its VMs and has not
+  settled (`HostVm.resend_unsettled/1`). A store that cannot be read sends none of them and is logged:
   the stream connects all the same. `opts[:run_store]` overrides the store the runs and the answers
   their agents acked are read from.
   """
@@ -276,7 +276,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   def connect(host_id, last_event_id, opts \\ []) when is_binary(host_id) do
     {:ok, commands} = CommandStream.connect(host_id, last_event_id)
     send_undelivered_answers(host_id, Keyword.get(opts, :run_store, RunStore))
-    HostVm.resend_settings(host_id)
+    HostVm.resend_unsettled(host_id)
     {:ok, commands}
   end
 
@@ -307,7 +307,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   Takes `host_id`'s agent's decline of command `command_id`, saying `why` no runner on the host will
   take it: the command is not sent again, a declined steer is recorded as undelivered with `why`, a
   declined `run.start` ends its run lost with it (`RunnerLoss.start_declined/4`), and a declined
-  `vm.reconfigure` records the machine's settings change failed with it, and a declined
+  command for a host VM records what it was for failed with it (`HostVm.command_declined/2`), and a declined
   `agent.update` records the update refused (`AgentUpdate.declined/3`), and a declined `agent.address`
   names the host on Symphony's address (`Address.host_declined/3`). A `run.start` declined
   permanently (`{:permanent, agent_started_at}`: no start can succeed on the host until a person
@@ -359,7 +359,8 @@ defmodule SymphonyElixir.RemoteRuns.Control do
 
   defp record_delivered(_command), do: :ok
 
-  defp record_declined(machine_id, %{type: "vm.reconfigure"}, why, _permanence), do: HostVm.settings_declined(machine_id, why)
+  defp record_declined(_machine_id, %{type: "vm." <> _step} = command, why, _permanence), do: HostVm.command_declined(command, why)
+  defp record_declined(_machine_id, %{type: "named_vm." <> _step} = command, why, _permanence), do: HostVm.command_declined(command, why)
   defp record_declined(host_id, %{type: "agent.update"}, why, _permanence), do: AgentUpdate.declined(host_id, why)
   defp record_declined(host_id, %{type: "agent.address"}, why, _permanence), do: Address.host_declined(host_id, why)
 

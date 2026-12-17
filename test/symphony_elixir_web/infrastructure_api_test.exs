@@ -244,8 +244,41 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert %{"status" => "Machine offline"} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == host.id))
     end
 
+    test "a person stops and starts a host VM, told first what goes offline" do
+      %{"token" => token} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
+      %{"host" => machine} = ok!("/hosts/enrol", %{token: token, name: "tony-pc", kind: "machine"})
+      {:ok, %{host: host}} = Infrastructure.enrol_host_vm(machine["id"], making: "create")
+      {:ok, _} = Infrastructure.report_host(machine["id"], %{status: "live", host_vms: [%{"name" => "symphony-host", "state" => "Running"}]})
+      site = %{"projects" => [%{"name" => "cycle-dev", "containers" => 2, "volumes" => ["data"]}], "age_seconds" => 0}
+      {:ok, _} = Infrastructure.report_host(host.id, %{status: "live", contents: site})
+
+      refused = "/hosts/#{host.id}/stop" |> control(%{by: "Tony"}) |> json_response(409)
+      assert %{"error" => %{"code" => "stop_takes_offline", "message" => message}} = refused
+      %{"stop" => shown, "vm_size" => nil, "stopped_by" => nil} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == host.id))
+      assert message == shown["title"] <> "\n" <> shown["message"]
+      assert message =~ "cycle-dev: 2 containers, 1 volume"
+
+      assert %{"error" => %{"code" => "invalid_field"}} = "/hosts/#{host.id}/stop" |> control(%{by: 3}) |> json_response(422)
+      stop = %{by: "Tony", why: "maintenance", confirmed: shown["digest"]}
+      assert %{"host" => %{"stopped_by" => %{"by" => "Tony", "why" => "maintenance"}, "vm_name" => "symphony-host"}} = ok!("/hosts/#{host.id}/stop", stop)
+      assert %{"status" => "Stopping host", "stop" => nil} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == host.id))
+      assert %{"error" => %{"code" => "vm_stopped"}} = "/hosts/#{host.id}/restart" |> control(%{}) |> json_response(422)
+      assert %{"host" => %{"stopped_by" => nil, "recovery" => %{"step" => "start"}}} = ok!("/hosts/#{host.id}/start", %{by: "Tony"})
+      assert %{"error" => %{"code" => "vm_not_stopped"}} = "/hosts/#{host.id}/start" |> control(%{}) |> json_response(422)
+    end
+
     test "refuses every write without the control token" do
-      routes = ["/provider_accounts", "/provider_accounts/pac_owned/check", "/provider_accounts/pac_owned/remove", "/hosts/enrolment_tokens", "/hosts/enrol", "/environments", "/pairing_codes"]
+      routes = [
+        "/provider_accounts",
+        "/provider_accounts/pac_owned/check",
+        "/provider_accounts/pac_owned/remove",
+        "/hosts/enrolment_tokens",
+        "/hosts/enrol",
+        "/environments",
+        "/pairing_codes",
+        "/hosts/hst_any/stop",
+        "/hosts/hst_any/start"
+      ]
 
       for route <- routes do
         conn = build_conn() |> put_req_header("content-type", "application/json") |> post("/api/v1/control/infrastructure" <> route, "{}")

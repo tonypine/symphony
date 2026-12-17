@@ -790,6 +790,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp person_action("restart", _to), do: "The Director restarted the ticket"
   defp person_action("restart_host", _to), do: "The Director asked to restart the host"
   defp person_action("recreate_host", _to), do: "The Director asked to recreate the host"
+  defp person_action("stop_host", _to), do: "The Director asked to stop the host"
+  defp person_action("start_host", _to), do: "The Director asked to start the host"
   defp person_action("attach_host_vm", _to), do: "The Director gave the machine its earlier host VM"
   defp person_action("change_host_vm_settings", _to), do: "The Director changed the host VM's settings"
   defp person_action("add_blocker", blocker), do: "The Director added " <> (blocker || "a ticket") <> " as a blocker"
@@ -1015,10 +1017,14 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp host_vm_step_title("recreate", "director"), do: "Host recreate asked by you"
   defp host_vm_step_title("recreate", _by), do: "Host recreate asked by Symphony"
+  defp host_vm_step_title("stop", _by), do: "Host stop asked by you"
+  defp host_vm_step_title("start", _by), do: "Host start asked by you"
   defp host_vm_step_title(_step, "director"), do: "Host restart asked by you"
   defp host_vm_step_title(_step, _by), do: "Host restart asked by Symphony"
 
   defp host_vm_failure_title("recreate"), do: "Host recreate failed"
+  defp host_vm_failure_title("stop"), do: "Host stop failed"
+  defp host_vm_failure_title("start"), do: "Host start failed"
   defp host_vm_failure_title(_step), do: "Host restart failed"
 
   defp agent_update_title("sent"), do: "Agent update sent"

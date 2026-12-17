@@ -102,6 +102,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | {:missing, [String.t()]}
           | :no_free_slot
           | {:start_refused, String.t(), String.t()}
+          | {:host_stopped, String.t(), String.t()}
           | :no_platform
           | {:no_runner, String.t(), RunnerBuild.status()}
           | {:no_claude_code, claude_code_status()}
@@ -120,6 +121,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | {:missing, [String.t()]}
           | :no_free_slot
           | {:start_refused, String.t(), String.t()}
+          | {:host_stopped, String.t(), String.t()}
           | :no_platform
           | {:no_runner, String.t(), RunnerBuild.status()}
           | {:no_claude_code, claude_code_status()}
@@ -859,6 +861,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       {:error, {:missing, capabilities}} -> {:held, {:missing, capabilities}}
       {:error, :no_free_slot} -> {:held, :no_free_slot}
       {:error, {:refused, host_name, reason}} -> {:held, {:start_refused, host_name, reason}}
+      {:error, {:stopped, host_name, who}} -> {:held, {:host_stopped, host_name, who}}
     end
   end
 

@@ -721,6 +721,7 @@ defmodule SymphonyElixir.SituationTest do
       {:invalid_manifest, "Symphony does not take the .symphony/manifest.yml on its repository's base branch: #/apps: Schema does not allow additional properties.", "paused_by_rule",
        "Invalid manifest"},
       {:start_refused, "host linux-vm refuses its runs: this host has no runner cache", "paused_by_rule", "Host refuses runs"},
+      {:host_stopped, "host linux-vm is stopped, by Tony", "paused_by_rule", "Host stopped"},
       {:no_linux_host, "no enrolled host takes linux runs", "paused_by_rule", "No host for linux"},
       {:no_macos_host, "no enrolled host takes macos runs", "paused_by_rule", "No host for macos"},
       {:no_platform, "its host reports no platform to fetch the runner for", "paused_by_rule", "No host platform"},

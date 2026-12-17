@@ -10,7 +10,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
 
   alias SymphonyElixir.{BuildInfo, ControlToken, DeployWorld, Infrastructure}
   alias SymphonyElixir.ClaudeCode.Release
-  alias SymphonyElixir.Infrastructure.{Environment, Host, HostManifest, Store}
+  alias SymphonyElixir.Infrastructure.{Entity, Environment, Host, HostManifest, Store}
   alias SymphonyElixirWeb.Plugs.AgentCredential
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -493,6 +493,47 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
 
       refute Map.has_key?(kept, "last_command")
       assert %{"status" => "Restart failed"} = Enum.find(hosts["hosts"], &(&1["id"] == host_vm.id))
+    end
+
+    test "with several host VMs, the agent reads each one's, asks for one by its host or name, and changes one by its host", context do
+      %{machine_id: machine_id, credential: credential} = context
+      {:ok, %{host: first}} = Infrastructure.enrol_host_vm(machine_id)
+      second = Entity.new(Host, %{name: "android", kind: "host", machine_id: machine_id, vm_name: "android", vm_address: "192.168.231.11", enrolled_at: "2026-12-17T09:00:00Z"}, DateTime.utc_now())
+      {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(Host, second), []} end)
+
+      report = "machine_report.json" |> contract() |> put_in(["machine", "disk_free_gb"], 400)
+      vms = for {vm, host} <- Enum.zip(report["host_vms"], [first, second]), do: Map.put(vm, "host_id", host.id)
+      answer = post_json("/agent/report", %{report | "host_vm" => hd(vms), "host_vms" => vms}, credential) |> json_response(200)
+      {first_id, second_id} = {first.id, second.id}
+
+      assert [
+               %{"host_id" => ^first_id, "name" => "symphony-host", "address" => nil, "vm_settings" => %{"current" => nil}},
+               %{"host_id" => ^second_id, "name" => "android", "address" => "192.168.231.11", "vm_settings" => %{"limits" => _limits}}
+             ] = answer["host_vms"]
+
+      # The first one alone, as an agent from before several reads it.
+      assert %{"host_id" => ^first_id} = answer["host_vm"]
+
+      hosts = build_conn() |> get("/api/v1/infrastructure/hosts") |> json_response(200)
+      machine = Enum.find(hosts["hosts"], &(&1["id"] == machine_id))
+      assert [%{"state" => "Running"} = kept, %{"state" => "Off", "stopped" => true}] = machine["last_report"]["host_vms"]
+      refute Map.has_key?(kept, "last_command")
+
+      ask = fn vm -> post_json("/agent/host_vm/enrolment", Map.merge(%{agent_url: "http://192.168.1.20:4000/agent", making: "create"}, vm), credential) end
+      assert %{"error" => %{"code" => "name_the_vm"}} = ask.(%{}) |> json_response(422)
+      assert %{"host_id" => ^second_id} = ask.(%{name: "android"}) |> json_response(200)
+      assert %{"host_id" => ^second_id} = ask.(%{host_id: second_id}) |> json_response(200)
+
+      change = fn vm ->
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> credential)
+        |> put_req_header("content-type", "application/json")
+        |> put("/agent/vm_settings", Jason.encode!(Map.merge(%{cpu_cores: 4, memory_gb: 8, disk_gb: 100}, vm)))
+      end
+
+      assert %{"error" => %{"code" => "name_the_vm"}} = change.(%{}) |> json_response(422)
+      assert %{"error" => %{"code" => "unknown_host"}} = change.(%{host_id: "hst_another_machines"}) |> json_response(422)
+      assert %{"vm_settings" => %{"current" => %{"memory_gb" => 8}}} = change.(%{host_id: second_id}) |> json_response(200)
     end
 
     test "only a machine has a host VM", %{} do

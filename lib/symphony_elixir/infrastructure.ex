@@ -50,6 +50,7 @@ defmodule SymphonyElixir.Infrastructure do
     HostReport,
     HostsListener,
     HostVm,
+    HostVmReports,
     OperatorKey,
     OperatorSession,
     Pairing,
@@ -116,6 +117,8 @@ defmodule SymphonyElixir.Infrastructure do
     unknown_platform: "Symphony has no build for that machine.",
     unknown_tree: "Symphony has no build of that version.",
     no_machine: "That host runs on no machine.",
+    two_macos_vms: "macOS runs two VMs at once.",
+    vm_being_made: "The host VM is being made again: wait for it to report.",
     not_a_machine: "That host isn't a machine.",
     invalid_report: "The host's report isn't valid.",
     invalid_command: "That command isn't valid.",
@@ -381,9 +384,27 @@ defmodule SymphonyElixir.Infrastructure do
   @spec recreate_erasure(record()) :: HostContents.erasure() | nil
   def recreate_erasure(host) when is_map(host), do: HostVm.erasure(host)
 
+  @doc "What stopping `host` takes offline, as a person confirms it; nil for a host nobody can stop (`HostVm.outage/1`)."
+  @spec stop_outage(record()) :: HostContents.erasure() | nil
+  def stop_outage(host) when is_map(host), do: HostVm.outage(host)
+
+  @doc """
+  Stops host VM `host_id` as `by` (a person's name) asks, for `why`, through its machine: it stays stopped until
+  `start_host_vm/3` (`HostVm.stop/6`). `events` go in the same transaction. Refused while a run or a deploy is on it, and
+  with `{:stop_takes_offline, outage}` for one that holds more than runs, unless `confirmed` is that outage's digest.
+  """
+  @spec stop_host_vm(String.t(), String.t(), String.t() | nil, [Event.t()], String.t() | nil) ::
+          {:ok, record()} | error()
+  def stop_host_vm(host_id, by, why, events \\ [], confirmed \\ nil) when is_binary(host_id) and is_binary(by),
+    do: HostVm.stop(host_id, by, why, now(), events, confirmed)
+
+  @doc "Starts host VM `host_id`, which a person stopped, as `by` asks (`HostVm.start/4`), with `events` in the same transaction."
+  @spec start_host_vm(String.t(), String.t(), [Event.t()]) :: {:ok, record()} | error()
+  def start_host_vm(host_id, by, events \\ []) when is_binary(host_id) and is_binary(by), do: HostVm.start(host_id, by, now(), events)
+
   @doc """
   The status a person reads for `host` beside its heartbeat: "Machine offline", "Restart failed",
-  "Recreate failed", "Silent after restart", "Restarting host", "Recreating host", or nil (`SymphonyElixir.Infrastructure.HostVm.status/3`).
+  "Recreate failed", "Silent after restart", "Restarting host", "Recreating host", "Stopped by " and who, or nil (`SymphonyElixir.Infrastructure.HostVm.status/3`).
   """
   @spec host_status(record()) :: String.t() | nil
   def host_status(host) when is_map(host), do: HostVm.status(host)
@@ -391,6 +412,10 @@ defmodule SymphonyElixir.Infrastructure do
   @doc "What machine `machine_id` reads of its host VM with each report: nil before it has one."
   @spec host_vm_summary(String.t()) :: map() | nil
   def host_vm_summary(machine_id) when is_binary(machine_id), do: HostVm.summary(machine_id)
+
+  @doc "What machine `machine_id`'s agent reads of every host VM it holds, with each report (`HostVm.views/1`)."
+  @spec host_vm_views(String.t()) :: [map()]
+  def host_vm_views(machine_id) when is_binary(machine_id), do: HostVm.views(machine_id)
 
   @doc """
   Host `host_id`'s name as a person reads it: its own, then its machine's in parentheses for a host
@@ -469,8 +494,8 @@ defmodule SymphonyElixir.Infrastructure do
   `error` when it failed, its `agent_version`, the SHA-256 of its agent's program (`agent_digest`)
   and the architecture it was built for (`agent_arch`, as `GET /agent/binary/:arch` names them),
   and when its agent started (`agent_started_at`). A
-  machine's report also carries its host VM (`host_vm`: `state`, `heartbeat`, `guest_reachable`,
-  `address`). A host with sandboxes reports the runs it holds (`runs`: each one's `run_id`, whether
+  machine's report also carries its host VMs (`host_vms`, or the one `host_vm` of an agent from before several:
+  `SymphonyElixir.Infrastructure.HostVmReports`). A host with sandboxes reports the runs it holds (`runs`: each one's `run_id`, whether
   its run.start is still `starting`, and for each sandbox's latest started run whether its
   `runner_gone`, with how the runner ended when the host saw it end: `runner_end`, its exit
   `status` and the end of its `output`), which ends a run whose runner is gone, or that the host
@@ -493,8 +518,8 @@ defmodule SymphonyElixir.Infrastructure do
   (`SymphonyElixir.Infrastructure.AgentUpdate`).
 
   A host VM's report from an agent started after its recovery step ends the recovery; a machine's
-  report records a step its agent could not carry out (`host_vm.last_command`) and decides its host
-  VM's recovery (`SymphonyElixir.Infrastructure.HostVm`).
+  report records a step its agent could not carry out (a VM's `last_command`) and decides each of its host
+  VMs' recovery (`SymphonyElixir.Infrastructure.HostVm`).
 
   `credential_id` is the id of the agent credential the report came with: a host that enrolled again
   since holds another, and the old agent's report is refused (`:unauthorized`).
@@ -505,7 +530,7 @@ defmodule SymphonyElixir.Infrastructure do
 
     with {:ok, report} <- read_report(report, now),
          {:ok, host} <- fn -> record_report(host_id, report, credential_id, now) end |> Store.write() |> drop_events() do
-      if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, report.host_vm_command, now)
+      if Map.get(host, :kind) == "machine", do: HostVm.after_machine_report(host.id, report.host_vm_entries, now)
       UnclosedPasses.tell(host)
       RunnerLoss.after_host_report(host, report.runs, now)
       :ok = notify_setup_steps(report.runs)
@@ -688,18 +713,18 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   @doc """
-  Changes the settings of a machine's host VM (`host_id`: the machine or its host VM) to `settings`
+  Changes the settings of a host VM (`host_id`: the VM, or a machine for its only one) to `settings`
   (`cpu_cores`, `memory_gb`, `disk_gb`), as `by` asks: `mac_app` (Settings › Infrastructure) or
   `machine_page` (the agent's page on the machine). The one write path for both: the wanted settings
   and a `person.action` (`change_host_vm_settings`, with `by`) in one transaction, then the VM drains
-  and they are applied once it holds no run (`SymphonyElixir.Infrastructure.HostVm.change_settings/5`).
+  and they are applied once it holds no run (`SymphonyElixir.Infrastructure.HostVm.change_size/5`).
   """
   @spec change_host_vm_settings(String.t(), map(), String.t()) :: {:ok, record()} | error()
   def change_host_vm_settings(host_id, settings, by) when is_binary(host_id) and is_map(settings) and by in ["mac_app", "machine_page"] do
     {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
     payload = Map.merge(%{action: "change_host_vm_settings", host_id: host_id, by: by}, settings_fields(settings))
     {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", payload, actor: {:person, "the Director"})
-    HostVm.change_settings(host_id, settings, by, now(), [action])
+    HostVm.change_size(host_id, settings, by, now(), [action])
   end
 
   defp settings_fields(settings) do
@@ -707,25 +732,21 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   @doc """
-  What machine `machine_id`'s page reads of its host VM's settings: `current`, `wanted`, `failed`,
+  What a person reads of the settings of host VM `host_id` (a machine's: its first VM's): `current`, `wanted`, `failed`,
   `limits` and `suggested` (`SymphonyElixir.Infrastructure.HostVm.settings_view/1`); nil for a host
-  that is no machine, or one that has not said what it has.
+  of no machine, or while the machine has not said what it has.
   """
   @spec host_vm_settings(String.t()) :: map() | nil
-  def host_vm_settings(machine_id) when is_binary(machine_id) do
-    case Store.read(fn -> Store.get(Host, machine_id) end) do
-      %{kind: "machine"} = machine -> HostVm.settings_view(machine)
-      _other -> nil
-    end
+  def host_vm_settings(host_id) when is_binary(host_id) do
+    with %{} = host <- Store.read(fn -> Store.get(Host, host_id) end), do: HostVm.settings_view(host)
   end
 
   @doc """
-  Whether the host `host` drains, `hosts` being every host (`list_hosts/0`): a host VM for a settings
-  change of its machine, any host while an update of its agent is in flight. Placement puts no new
-  run on it.
+  Whether placement puts no new run on `host`: a host VM whose size changes or that a person stopped, any host while an
+  update of its agent is in flight.
   """
-  @spec host_draining?(record(), [record()]) :: boolean()
-  def host_draining?(host, hosts) when is_map(host) and is_list(hosts), do: HostVm.draining?(host, hosts) or AgentUpdate.updating?(host)
+  @spec host_draining?(record()) :: boolean()
+  def host_draining?(host) when is_map(host), do: HostVm.draining?(host) or AgentUpdate.updating?(host)
 
   @doc """
   After a run on host `host_id` finished (its spec forgotten): a settings change its machine waits
@@ -734,7 +755,7 @@ defmodule SymphonyElixir.Infrastructure do
   """
   @spec after_run_finished(String.t()) :: :ok
   def after_run_finished(host_id) when is_binary(host_id) do
-    :ok = HostVm.apply_settings_when_drained(host_id)
+    :ok = HostVm.apply_size_when_drained(host_id)
     AgentUpdate.after_report(host_id)
   end
 
@@ -903,6 +924,13 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:account_in_use, [_ | _] = users}), do: "#{Enum.join(users, ", ")} still use this account."
   def refusal_message(:no_agent_url), do: "Symphony has no address a machine can reach it at: start Tailscale on this Mac, or set SYMPHONY_AGENT_URL."
   def refusal_message({:invalid_settings, reasons}) when is_list(reasons), do: Enum.join(reasons, " ")
+  def refusal_message(:name_the_vm), do: "This machine has several host VMs: say which one."
+  def refusal_message({:one_vm_agent, machine}), do: "The agent on #{machine} is too old for a second VM: it updates itself within minutes."
+  def refusal_message({:agent_too_old, machine}), do: "The agent on #{machine} is too old to stop a VM: it updates itself within minutes."
+  def refusal_message({:vm_stopped, name}), do: "#{name} is stopped: start it first."
+  def refusal_message({:vm_not_stopped, name}), do: "#{name} isn't stopped."
+  def refusal_message({:runs_on_vm, sentence}), do: sentence
+  def refusal_message({:stop_takes_offline, %{title: _title} = outage}), do: HostContents.text(outage)
   def refusal_message(:settings_being_applied), do: "The host VM is applying its settings; change them once it has."
   def refusal_message(:no_machine_facts), do: "The machine has not said what it has yet."
   def refusal_message(:expired), do: "This code has expired: mint another in Symphony."
@@ -1803,6 +1831,7 @@ defmodule SymphonyElixir.Infrastructure do
     status = attr(report, :status)
     services = attr(report, :services) || %{}
     machine = attr(report, :machine) || %{}
+    host_vm_entries = HostVmReports.read(attr(report, :host_vms), attr(report, :host_vm))
 
     if status in @report_statuses and is_map(services) and is_map(machine) and Enum.all?(services, fn {_name, state} -> is_binary(state) end) do
       {:ok,
@@ -1818,12 +1847,13 @@ defmodule SymphonyElixir.Infrastructure do
          agent_digest: digest_or_nil(attr(report, :agent_digest)),
          agent_arch: if(attr(report, :agent_arch) in AgentBinary.arches(), do: attr(report, :agent_arch)),
          agent_started_at: text_or_nil(attr(report, :agent_started_at)),
-         host_vm: HostVm.read_report(attr(report, :host_vm)),
+         host_vm: HostVmReports.read_vm(attr(report, :host_vm)),
+         host_vms: listed_vms(attr(report, :host_vms), host_vm_entries),
          hardware_id: text_or_nil(attr(report, :hardware_id)),
          operator_access: OperatorSession.read_report(attr(report, :operator_access)),
          contents: HostContents.read_report(attr(report, :contents), now),
          host_commands: true_or_nil(attr(report, :host_commands)),
-         host_vm_command: HostVm.read_command(attr(report, :host_vm)),
+         host_vm_entries: host_vm_entries,
          runs: runs(attr(report, :runs)),
          unclosed_passes: UnclosedPasses.read(attr(report, :unclosed_passes)),
          carries_deploys: true_or_nil(attr(report, :carries_deploys)),
@@ -1833,6 +1863,10 @@ defmodule SymphonyElixir.Infrastructure do
       {:error, :invalid_report}
     end
   end
+
+  # Kept only when the agent lists its VMs: that is how an agent that tells one from another is known.
+  defp listed_vms(host_vms, entries) when is_list(host_vms), do: Enum.map(entries, & &1.vm)
+  defp listed_vms(_none, _entries), do: nil
 
   # By Symphony's clock: a report says how long before it they were read.
   defp services_read_at(age, now) when is_integer(age) and age >= 0, do: now |> DateTime.add(-age, :millisecond) |> DateTime.to_iso8601()
@@ -1857,6 +1891,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_present("services_read_at", report.services_read_at)
           |> put_capacity(report.capacity)
           |> put_present("host_vm", report.host_vm)
+          |> put_present("host_vms", report.host_vms)
           |> put_present("operator_access", OperatorSession.accept_report(host, report.operator_access, report.agent_started_at))
           |> put_present("contents", HostContents.keep((Map.get(host, :last_report) || %{})["contents"], report.contents))
           |> put_present("host_commands", report.host_commands)
@@ -1872,7 +1907,7 @@ defmodule SymphonyElixir.Infrastructure do
         build = %{agent_version: agent_version, agent_digest: report.agent_digest, agent_arch: report.agent_arch}
         heartbeat = Map.merge(%{last_reported_at: reported_at, last_report: last_report, silent_at: nil}, build) |> Map.merge(recovered) |> Map.merge(HostVm.heard(host, now))
         heartbeat = put_present(heartbeat, :hardware_id, report.hardware_id)
-        vm_events = host_vm_state_events(host, report.host_vm, now) ++ desktop_events(host, last_report, now)
+        vm_events = host_vm_state_events(host, last_report, now) ++ desktop_events(host, last_report, now)
         host_silent_at = Map.get(host, :silent_at)
         {:ok, host} = Store.update(Host, host_id, heartbeat, now)
         heard_again = heard_again_events(host_id, host_silent_at, now)
@@ -1886,16 +1921,16 @@ defmodule SymphonyElixir.Infrastructure do
 
   defp heard_again_events(_host_id, nil, _now), do: []
 
-  # A machine's host VM that changed state (off, running…) since its last report: an event, so a client
+  # Each host VM of a machine that changed state (off, running…) since its last report: an event, so a client
   # showing it reads it again.
-  defp host_vm_state_events(machine, %{"state" => state}, now) when is_binary(state) do
-    case get_in(Map.get(machine, :last_report) || %{}, ["host_vm", "state"]) do
-      ^state -> []
-      previous -> [event("infrastructure.host_vm_state_changed", put_present(%{machine_id: machine.id, state: state}, :previous_state, previous), now)]
+  defp host_vm_state_events(machine, last_report, now) do
+    previous = Map.new(HostVmReports.vms(machine), &{&1["name"], &1["state"]})
+
+    for %{"state" => state, "name" => name} = vm <- HostVmReports.vms_in(last_report), previous[name] != state do
+      payload = %{machine_id: machine.id, name: name, state: state} |> put_present(:previous_state, previous[name]) |> put_present(:host_id, vm["host_id"])
+      event("infrastructure.host_vm_state_changed", payload, now)
     end
   end
-
-  defp host_vm_state_events(_machine, _host_vm, _now), do: []
 
   # A host whose desktop is held, held by another program or free again, since its last report: an event, so a
   # client showing the host reads its status again. One that comes back under another pid is no change.

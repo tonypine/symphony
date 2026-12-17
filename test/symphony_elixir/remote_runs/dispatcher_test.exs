@@ -7,7 +7,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Orchestrator, Questions, Situation}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Dispatch.HostHold
-  alias SymphonyElixir.Infrastructure.{CommandStream, RunnerBuild, RunnerTarball, Secret, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Host, RunnerBuild, RunnerTarball, Secret, Store}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrWatch.Ingest
   alias SymphonyElixir.RemoteRuns.{BasePush, Dispatcher, GitEndpoint, Placement, RunSpec, RunToken}
@@ -681,6 +681,18 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       report_facts!(host_id, agent_started_at: "2026-12-08T10:00:00Z")
       assert Dispatcher.hold(@ticket) == nil
+    end
+
+    test "a host VM a person stopped takes no run: the ticket is held naming who stopped it" do
+      host_id = host!("linux", 2, 0)
+      [%{name: name}] = Infrastructure.list_hosts()
+      stop = fn -> with {:ok, host} <- Store.update(Host, host_id, %{stopped_by: %{"by" => "Tony"}}, DateTime.utc_now()), do: {:ok, host, []} end
+      {:ok, _host, []} = Store.write(stop)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, {:host_stopped, name, "Tony"}}
+
+      assert HostHold.reason(%Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}, "web") ==
+               {"host #{name} is stopped, by Tony", :host_stopped}
     end
 
     test "the gate reads the manifest at the base commit its caller read for the poll, and none read is no hold", %{clone: clone, base_commit: base_commit} do

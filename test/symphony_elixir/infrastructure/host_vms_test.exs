@@ -1,0 +1,424 @@
+defmodule SymphonyElixir.Infrastructure.HostVmsTest do
+  # A machine with several host VMs: what is said, asked and done of one is of that one only
+  # (SymphonyElixir.Infrastructure.HostVm), and a VM a person stopped stays stopped.
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.{DirectorMoves, Infrastructure}
+  alias SymphonyElixir.Dispatch.HostHold
+  alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostVm, HostVmReports, Store}
+  alias SymphonyElixir.RemoteRuns.{Control, Placement}
+
+  # A 32 GB machine, as its agent reports it.
+  @facts %{"vcpu" => 12, "ram_gb" => 31.7, "disk_free_gb" => 400}
+  @size %{"cpu_cores" => 4, "memory_gb" => 11, "disk_gb" => 100}
+
+  setup do
+    :ok = RunStore.clear()
+    on_exit(fn -> RunStore.clear() end)
+    heard = %{last_report: @facts, last_reported_at: before_now(30), heard_since: before_now(7_200)}
+    machine = insert!(Map.merge(heard, %{name: "example-pc", kind: "machine", agent_arch: "windows-amd64"}))
+    first = vm!(machine, "symphony-host", "192.168.231.10")
+    second = vm!(machine, "android", "192.168.231.11")
+    {:ok, []} = CommandStream.connect(machine.id, nil)
+    %{machine: machine, first: first, second: second}
+  end
+
+  defp before_now(seconds), do: DateTime.utc_now() |> DateTime.add(-seconds) |> DateTime.to_iso8601()
+
+  defp insert!(fields) do
+    host = Entity.new(Host, Map.merge(%{provider_account_id: "pac_owned", enrolled_at: before_now(7_200)}, fields), DateTime.utc_now())
+    {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(Host, host), []} end)
+    host
+  end
+
+  # A VM whose agent just said that nothing but runs lives there.
+  defp vm!(machine, name, address \\ nil, size \\ @size) do
+    capacity = %{"host_kind" => "linux", "slots_total" => 4, "slots_used" => 0, "capabilities" => %{}}
+    report = %{"capacity" => capacity, "contents" => %{"projects" => [], "read_at" => before_now(0)}}
+    insert!(%{name: name, kind: "host", machine_id: machine.id, vm_name: name, vm_address: address, vm_size: size, last_reported_at: before_now(5), last_report: report})
+  end
+
+  defp set!(host, changes) do
+    {:ok, host, []} = Store.write(fn -> with {:ok, host} <- Store.update(Host, host.id, changes, DateTime.utc_now()), do: {:ok, host, []} end)
+    host
+  end
+
+  defp get(%{id: id}), do: Store.read(fn -> Store.get(Host, id) end)
+  defp silent!(host), do: set!(host, %{last_reported_at: before_now(400)})
+
+  # A report of the machine's agent: one that tells its VMs apart says each one's name and host.
+  defp report!(machine, vms) do
+    vms = for {host, said} <- vms, do: Map.merge(%{"host_id" => host.id, "name" => host.vm_name, "state" => "Running"}, said)
+    {:ok, _} = Infrastructure.report_host(machine.id, %{"status" => "live", "machine" => @facts, "agent_arch" => "windows-amd64", "host_vm" => hd(vms), "host_vms" => vms})
+  end
+
+  # One from before several VMs says what its one VM is, and names none.
+  defp report_one_vm!(machine, said \\ %{}) do
+    {:ok, _} = Infrastructure.report_host(machine.id, %{"status" => "live", "machine" => @facts, "host_vm" => Map.put(said, "state", "Running")})
+  end
+
+  defp commands do
+    receive do
+      {CommandStream, :command, command} -> [command | commands()]
+    after
+      30 -> []
+    end
+  end
+
+  defp both(context, first \\ %{}, second \\ %{}), do: [{context.first, first}, {context.second, second}]
+
+  describe "recovery" do
+    test "a silent VM is restarted and its sibling is left alone", %{machine: machine, first: first, second: second} = context do
+      silent!(second)
+      report!(machine, both(context))
+      second_id = second.id
+      assert [%{type: "named_vm.restart", host_id: ^second_id, name: "android"}] = commands()
+      assert %{"step" => "restart"} = get(second).recovery
+      assert get(first) == first
+
+      # The first one too, in its turn: its own step, the sibling's neither sent again nor withdrawn.
+      silent!(first)
+      report!(machine, both(context))
+      first_id = first.id
+      assert [%{type: "vm.restart", host_id: ^first_id, name: "symphony-host"}] = commands()
+      assert {:ok, pending} = CommandStream.connect(machine.id, nil)
+      assert Enum.map(pending, & &1.host_id) == [second_id, first_id]
+
+      # One reports again: what was sent for the other stays.
+      {:ok, _} = Infrastructure.report_host(first.id, %{"status" => "live", "agent_started_at" => before_now(-5)})
+      assert get(first).recovery == nil
+      assert {:ok, [%{host_id: ^second_id}]} = CommandStream.connect(machine.id, nil)
+    end
+
+    test "how a command ended is that VM's", %{machine: machine, first: first, second: second} = context do
+      report!(machine, both(context))
+      {:ok, %{recovery: %{"id" => first_step}}} = Infrastructure.recover_host_vm(first.id, :restart, "director")
+      {:ok, _} = Infrastructure.recover_host_vm(second.id, :restart, "director")
+      report!(machine, both(context, %{"last_command" => %{"type" => "vm.restart", "ok" => false, "error" => "Start-VM failed", "step_id" => first_step}}))
+      assert Infrastructure.host_status(get(first)) == "Restart failed"
+      assert Infrastructure.host_status(get(second)) == "Restarting host"
+    end
+
+    test "a machine agent that reports only host_vm is never sent a command for a second VM", %{machine: machine, first: first, second: second} do
+      silent!(second)
+      report_one_vm!(machine)
+      assert commands() == []
+      assert get(second).recovery == nil
+
+      sentence = "The agent on example-pc is too old for a second VM: it updates itself within minutes."
+
+      for asked <- [
+            fn -> Infrastructure.recover_host_vm(second.id, :restart, "director") end,
+            fn -> Infrastructure.recover_host_vm(second.id, :recreate, "director") end,
+            fn -> Infrastructure.change_host_vm_settings(second.id, %{@size | "cpu_cores" => 6}, "mac_app") end
+          ] do
+        assert {:error, reason} = asked.()
+        assert Infrastructure.refusal_message(reason) == sentence
+      end
+
+      assert {:error, {:agent_too_old, "example-pc"} = reason} = Infrastructure.stop_host_vm(first.id, "Tony", nil)
+      assert Infrastructure.refusal_message(reason) =~ "too old to stop a VM"
+      assert commands() == []
+
+      # Its first VM is the one it has.
+      silent!(first)
+      report_one_vm!(machine)
+      assert [%{type: "vm.restart"}] = commands()
+    end
+
+    # A command waits in memory for the machine's stream, so it can reach an agent that went back a version. That one
+    # takes any `vm.*` as meant for its one VM: a second VM's has a type it does not know, and declines.
+    test "a command for a second VM is one an earlier agent declines, whichever way it reaches it", %{machine: machine, second: second} = context do
+      report!(machine, both(context))
+      {:ok, _} = Infrastructure.recover_host_vm(second.id, :recreate, "director")
+      assert [%{type: "named_vm.recreate", id: id}] = commands()
+      {:ok, _} = Control.decline(machine.id, id, "a machine takes no named_vm.recreate")
+      assert %{"failed" => "a machine takes no named_vm.recreate"} = get(second).recovery
+
+      {:ok, _} = Infrastructure.change_host_vm_settings(second.id, %{@size | "cpu_cores" => 6}, "mac_app")
+      assert [%{type: "named_vm.reconfigure", cpu_cores: 6, id: id}] = commands()
+      {:ok, _} = Control.decline(machine.id, id, "a machine takes no named_vm.reconfigure")
+      assert %{"failed" => "a machine takes no named_vm.reconfigure"} = get(second).vm_size_change
+      # A decline of something that is no longer asked changes nothing.
+      assert :ok = HostVm.command_declined(%{type: "named_vm.restart", host_id: second.id, step_id: "vms_earlier"}, "late")
+      assert get(second).recovery["failed"] == "a machine takes no named_vm.recreate"
+    end
+  end
+
+  describe "the yes to make a VM" do
+    test "names the VM it is for", %{machine: machine, first: first, second: second} do
+      assert {:error, :name_the_vm} = Infrastructure.enrol_host_vm(machine.id, making: "create")
+      assert {:error, :name_the_vm} = Infrastructure.enrol_host_vm(machine.id, making: "create", name: "unknown")
+      assert {:error, {:unknown_host, "hst_none"}} = Infrastructure.enrol_host_vm(machine.id, making: "create", host_id: "hst_none")
+      assert Infrastructure.refusal_message(:name_the_vm) =~ "say which one"
+
+      assert {:ok, %{host: %{id: id}}} = Infrastructure.enrol_host_vm(machine.id, making: "create", host_id: second.id)
+      assert id == second.id
+      assert {:ok, %{host: %{id: id}}} = Infrastructure.enrol_host_vm(machine.id, making: "create", name: "symphony-host")
+      assert id == first.id
+    end
+
+    # The agent that names none has one VM, the first: a machine left with another only is not asked about that one.
+    test "that names none is never of a VM the agent does not know" do
+      machine = insert!(%{name: "other-pc", kind: "machine", last_report: @facts})
+      vm!(machine, "android")
+      assert {:error, :name_the_vm} = Infrastructure.enrol_host_vm(machine.id, making: "create")
+      assert {:error, :name_the_vm} = Infrastructure.enrol_host_vm(machine.id, making: "create", name: "symphony-host")
+    end
+  end
+
+  describe "sizes" do
+    test "are each VM's own, and a machine with several is asked which", %{machine: machine, first: first, second: second} = context do
+      report!(machine, both(context))
+      bigger = %{@size | "cpu_cores" => 8}
+      assert {:error, :name_the_vm} = Infrastructure.change_host_vm_settings(machine.id, bigger, "mac_app")
+      {:ok, _} = Infrastructure.change_host_vm_settings(second.id, bigger, "mac_app")
+      assert Infrastructure.host_status(get(second)) == "Applying settings"
+      assert Infrastructure.host_draining?(get(second))
+      refute Infrastructure.host_draining?(get(first))
+      # Only the first one's is what the version before this one reads of the machine.
+      assert get(machine).vm_settings_change == nil
+
+      # The sibling that has those figures settles nothing; the VM's own do.
+      figures = Map.new(bigger)
+      report!(machine, both(context, figures, @size))
+      assert %{vm_size_change: %{"sent_at" => _sent}} = get(second)
+      report!(machine, both(context, @size, figures))
+      assert %{vm_size: ^bigger, vm_size_change: nil} = get(second)
+      assert get(first).vm_size == @size
+    end
+
+    test "share the machine's memory, and not its cores", %{machine: machine, first: first, second: second} = context do
+      report!(machine, both(context))
+      # 31 GB said, 4 kept for the machine: 11 and 11 leave 5.
+      third = vm!(machine, "staging", nil, nil)
+      assert %{"min" => 4, "max" => 5} = Infrastructure.host_vm_settings(third.id).limits["memory_gb"]
+      assert %{"max" => 10} = Infrastructure.host_vm_settings(third.id).limits["cpu_cores"]
+      {:ok, _} = Infrastructure.change_host_vm_settings(third.id, %{"cpu_cores" => 10, "memory_gb" => 4, "disk_gb" => 100}, "mac_app")
+
+      fourth = vm!(machine, "preview", nil, nil)
+      assert {:error, reason} = Infrastructure.change_host_vm_settings(fourth.id, %{"cpu_cores" => 2, "memory_gb" => 4, "disk_gb" => 40}, "mac_app")
+      assert Infrastructure.refusal_message(reason) =~ "1 GB is left"
+
+      # A change on its way counts with what it will take, and a VM nobody gave a size with what it has.
+      set!(third, %{vm_size: nil})
+      set!(fourth, %{vm_size: %{"cpu_cores" => 1, "memory_gb" => 0, "disk_gb" => 40}, vm_size_change: %{"wanted" => %{"memory_gb" => 1}}})
+      report!(machine, both(context) ++ [{third, %{"memory_gb" => 2}}])
+      assert Infrastructure.host_vm_settings(second.id).limits["memory_gb"]["max"] == 27 - 11 - 2 - 1
+      assert Infrastructure.host_vm_settings(first.id).limits["memory_gb"]["max"] == 27 - 11 - 2 - 1
+    end
+  end
+
+  describe "a VM a person stops" do
+    setup %{machine: machine} = context do
+      report!(machine, both(context))
+      :ok
+    end
+
+    defp stopped!(host, machine, siblings) do
+      {:ok, %{recovery: %{"id" => step_id}} = host} = Infrastructure.stop_host_vm(host.id, "Tony", "quiet hours")
+      report!(machine, [{host, %{"state" => "Off", "last_command" => %{"type" => "vm.stop", "ok" => true, "step_id" => step_id}}} | siblings])
+      _sent = commands()
+      get(host)
+    end
+
+    test "a VM a person stopped is neither restarted nor recreated after an hour of silence", %{machine: machine, first: first, second: second} do
+      {:ok, _} = Infrastructure.stop_host_vm(first.id, "Tony", "quiet hours")
+      first_id = first.id
+      assert [%{type: "vm.stop", host_id: ^first_id, name: "symphony-host", step_id: step_id, reason: "Stopped by Tony. quiet hours"}] = commands()
+      assert Infrastructure.host_status(get(first)) == "Stopping host"
+
+      # Its agent's last word on the way down ends nothing, whatever started when.
+      {:ok, _} = Infrastructure.report_host(first.id, %{"status" => "live", "agent_started_at" => before_now(7_200)})
+      assert %{"by" => "Tony", "why" => "quiet hours"} = get(first).stopped_by
+
+      report!(machine, [{first, %{"state" => "Off", "last_command" => %{"type" => "vm.stop", "ok" => true, "step_id" => step_id}}}, {second, %{}}])
+      assert Infrastructure.host_status(get(first)) == "Stopped by Tony"
+
+      later = DateTime.add(DateTime.utc_now(), 3_600)
+      machine = set!(machine, %{last_reported_at: DateTime.to_iso8601(later), heard_since: before_now(7_200)})
+      host = set!(first, %{last_reported_at: before_now(400)})
+      assert HostVm.decide(machine, host, later) == :none
+      # The version before this one knows no stopped_by: it leaves a VM that is kept alone.
+      assert is_binary(host.recovery["kept"])
+      report!(machine, both(%{first: first, second: second}))
+      assert commands() == []
+      assert get(second).recovery == nil
+    end
+
+    test "a stopped VM takes no run, and the hold says who stopped it", %{machine: machine, first: first, second: second} do
+      linux = [{:linux, %{}}]
+      assert {:ok, _host, :linux} = Placement.pick_in_order(%{issue_id: "issue-1"}, linux)
+      stopped!(first, machine, [{second, %{}}])
+      second_id = second.id
+      assert {:ok, ^second_id, :linux} = Placement.pick_in_order(%{issue_id: "issue-1"}, linux)
+
+      stopped!(second, machine, [{first, %{"state" => "Off"}}])
+      assert {:error, {:stopped, "symphony-host", "Tony"}} = Placement.pick_in_order(%{issue_id: "issue-1"}, linux)
+      assert HostHold.describe({:host_stopped, "symphony-host", "Tony"}) == "host symphony-host is stopped, by Tony"
+      # It is not why a run that no such VM could take waits.
+      assert {:error, :no_host} = Placement.pick_in_order(%{issue_id: "issue-1"}, [{:linux, %{"xcode" => true}}])
+      assert {:error, :no_host} = Placement.pick_in_order(%{issue_id: "issue-1"}, [{:macos, %{}}])
+    end
+
+    test "has no run on it, kept or being placed, no deploy, and nothing on its way", %{first: first, second: second} do
+      {:ok, host_id, :linux} = Placement.pick_in_order(%{issue_id: "issue-1"}, [{:linux, %{}}], reserve_for: "run-1")
+      placed = Enum.find([first, second], &(&1.id == host_id))
+      assert {:error, {:runs_on_vm, sentence} = reason} = Infrastructure.stop_host_vm(host_id, "Tony", nil)
+      assert sentence == "#{placed.name} has a run on it: stop it once the run ended."
+      assert Infrastructure.refusal_message(reason) == sentence
+      :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host_id})
+      :ok = RunStore.put_run_spec("run-2", %{run_id: "run-2", host_id: host_id})
+      :ok = Placement.release("run-1")
+      assert {:error, {:runs_on_vm, sentence}} = Infrastructure.stop_host_vm(host_id, "Tony", nil)
+      assert sentence =~ "2 runs on it: stop it once they ended"
+
+      free = Enum.find([first, second], &(&1.id != host_id))
+      deploy = Entity.new(Deploy, %{host_id: free.id, environment_id: "env_1", state: "running"}, DateTime.utc_now())
+      {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(Deploy, deploy), []} end)
+      assert {:error, {:deploy_running, "A deploy is going on " <> _name}} = Infrastructure.stop_host_vm(free.id, "Tony", nil)
+      {:ok, _, []} = Store.write(fn -> with {:ok, deploy} <- Store.update(Deploy, deploy.id, %{finished_at: before_now(0)}, DateTime.utc_now()), do: {:ok, deploy, []} end)
+
+      set!(free, %{vm_size_change: %{"wanted" => @size, "sent_at" => before_now(10)}})
+      assert {:error, :settings_being_applied} = Infrastructure.stop_host_vm(free.id, "Tony", nil)
+      set!(free, %{vm_size_change: nil, recovery: %{"step" => "recreate", "allowed_at" => before_now(5)}})
+      assert {:error, :vm_being_made} = Infrastructure.stop_host_vm(free.id, "Tony", nil)
+      assert commands() == []
+    end
+
+    test "that holds a site asks first, saying what goes offline, and a yes to erasing it is no yes to that", %{first: first} do
+      environment = Entity.new(Environment, %{repository_id: "example-site", name: "production", host_id: first.id}, DateTime.utc_now())
+      {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(Environment, environment), []} end)
+
+      assert %{title: "Stop symphony-host on example-pc?", message: message, digest: digest} = Infrastructure.stop_outage(get(first))
+      assert message == "These go offline until it starts again:\nexample-site-production"
+      assert {:error, {:stop_takes_offline, %{digest: ^digest}} = reason} = DirectorMoves.stop_host(first.id, by: "Tony")
+      assert Infrastructure.refusal_message(reason) =~ "example-site-production"
+      assert {:error, {:stop_takes_offline, _}} = DirectorMoves.stop_host(first.id, confirmed: Infrastructure.recreate_erasure(get(first)).digest)
+      assert get(first).stopped_by == nil
+      assert {:ok, %{stopped_by: %{"by" => "the Director"}}} = DirectorMoves.stop_host(first.id, confirmed: digest)
+      assert Infrastructure.stop_outage(get(first)) == nil
+    end
+
+    test "whose contents Symphony can't tell asks too", %{first: first} do
+      set!(first, %{last_report: %{}})
+      assert %{holds: "unknown", message: "Symphony can't tell what is on this VM. Everything on it goes offline until it starts again."} = Infrastructure.stop_outage(get(first))
+      known = %{"error" => "docker: timeout", "last_known" => %{"projects" => [%{"name" => "by-hand", "containers" => 1}], "read_at" => before_now(900)}}
+      set!(first, %{last_report: %{"contents" => known}})
+      assert Infrastructure.stop_outage(get(first)).message =~ "\n\nLast known:\nby-hand: 1 container"
+      assert {:error, {:stop_takes_offline, _}} = Infrastructure.stop_host_vm(first.id, "Tony", nil)
+      assert Infrastructure.stop_outage(%{id: "hst_1"}) == nil
+    end
+
+    test "can't be restarted, recreated, resized or deployed to until it is started", %{machine: machine, first: first, second: second} do
+      stopped!(first, machine, [{second, %{}}])
+
+      for {:error, reason} <- [
+            Infrastructure.recover_host_vm(first.id, :restart, "director"),
+            Infrastructure.recover_host_vm(first.id, :recreate, "director"),
+            Infrastructure.stop_host_vm(first.id, "Tony", nil),
+            Infrastructure.change_host_vm_settings(first.id, %{@size | "cpu_cores" => 6}, "mac_app")
+          ] do
+        assert Infrastructure.refusal_message(reason) == "symphony-host is stopped: start it first."
+      end
+
+      assert commands() == []
+    end
+
+    test "is started by a person, and then boots as a restarted one does", %{machine: machine, first: first, second: second} = context do
+      assert {:error, {:vm_not_stopped, "symphony-host"} = reason} = Infrastructure.start_host_vm(first.id, "Tony")
+      assert Infrastructure.refusal_message(reason) == "symphony-host isn't stopped."
+      assert {:error, {:unknown_host, "hst_none"}} = Infrastructure.start_host_vm("hst_none", "Tony")
+
+      stopped!(first, machine, [{second, %{}}])
+      silent!(first)
+      {:ok, _} = DirectorMoves.start_host(first.id, by: "Tony")
+      assert [%{type: "vm.start", reason: "Started by Tony."}] = commands()
+      assert %{stopped_by: nil} = get(first)
+      assert Infrastructure.host_status(get(first)) == "Starting host"
+      report!(machine, both(context))
+      assert commands() == []
+
+      # The boot window over, it is recovered like any other; its first report ends the start.
+      started = get(first).recovery
+      set!(first, %{recovery: %{started | "at" => before_now(481)}})
+      assert HostVm.decide(get(machine), get(first), DateTime.utc_now()) == :recreate
+      set!(first, %{recovery: started})
+      {:ok, _} = Infrastructure.report_host(first.id, %{"status" => "live", "agent_started_at" => before_now(7_200)})
+      assert get(first).recovery == nil
+    end
+
+    test "or started by hand on the machine, is no longer stopped", %{machine: machine, first: first, second: second} do
+      stopped!(first, machine, [{second, %{}}])
+      {:ok, _} = Infrastructure.report_host(first.id, %{"status" => "live", "agent_started_at" => before_now(-30)})
+      assert %{stopped_by: nil, recovery: nil} = get(first)
+    end
+
+    test "says a stop or a start that failed, and keeps what the person asked", %{machine: machine, first: first, second: second} do
+      {:ok, %{recovery: %{"id" => step_id}}} = Infrastructure.stop_host_vm(first.id, "Tony", nil)
+      report!(machine, [{first, %{"last_command" => %{"type" => "vm.stop", "ok" => false, "error" => "Stop-VM failed", "step_id" => step_id}}}, {second, %{}}])
+      assert Infrastructure.host_status(get(first)) == "Stop failed"
+      assert %{"by" => "Tony"} = get(first).stopped_by
+      # Off all the same, as its machine says: stopped.
+      report!(machine, [{first, %{"state" => "Off", "stopped" => true}}, {second, %{}}])
+      assert Infrastructure.host_status(get(first)) == "Stopped by Tony"
+
+      {:ok, %{recovery: %{"id" => step_id}}} = Infrastructure.start_host_vm(first.id, "Tony")
+      report!(machine, [{first, %{"last_command" => %{"type" => "vm.start", "ok" => false, "error" => "Start-VM failed", "step_id" => step_id}}}, {second, %{}}])
+      assert Infrastructure.host_status(get(first)) == "Start failed"
+    end
+
+    test "is asked again when the machine's stream connects before it said so", %{machine: machine, first: first, second: second} do
+      {:ok, _} = Infrastructure.stop_host_vm(first.id, "Tony", nil)
+      assert [%{type: "vm.stop", id: id, step_id: step_id}] = commands()
+      {:ok, _} = CommandStream.ack(machine.id, id)
+      {:ok, _} = Control.connect(machine.id, nil)
+      assert [%{type: "vm.stop", step_id: ^step_id}] = commands()
+
+      report!(machine, [{first, %{"state" => "Off", "stopped" => true}}, {second, %{}}])
+      {:ok, _} = Control.connect(machine.id, nil)
+      assert commands() == []
+    end
+
+    test "is in the history as the person's, with how it went", %{machine: machine, first: first, second: second} do
+      stopped!(first, machine, [{second, %{}}])
+      {:ok, _} = DirectorMoves.start_host(first.id, by: "Tony")
+      titles = Enum.map(Infrastructure.events(), & &1.summary.title)
+      assert "Host stop asked by you" in titles
+      assert "The Director asked to start the host" in titles
+      assert "Host start asked by you" in titles
+    end
+
+    test "on a Mac makes room for another: macOS runs two" do
+      mac = insert!(%{name: "example-mac", kind: "machine", agent_arch: "darwin-arm64", last_report: @facts, last_reported_at: before_now(10)})
+      [one, _two, third] = for name <- ["symphony-host", "two", "three"], do: vm!(mac, name)
+      set!(third, %{stopped_by: %{"by" => "Tony"}})
+      assert {:error, :two_macos_vms} = Infrastructure.start_host_vm(third.id, "Tony")
+      assert Infrastructure.refusal_message(:two_macos_vms) == "macOS runs two VMs at once."
+      set!(one, %{stopped_by: %{"by" => "Tony"}})
+      assert {:ok, _} = Infrastructure.start_host_vm(third.id, "Tony")
+    end
+  end
+
+  describe "a new pairing" do
+    test "gets each of the hardware's VMs back, a stopped one still stopped", %{machine: old, first: first, second: second} do
+      set!(old, %{hardware_id: "board-1", last_reported_at: before_now(900)})
+      set!(second, %{stopped_by: %{"by" => "Tony"}, recovery: %{"step" => "stop", "done" => before_now(60)}})
+      new = insert!(%{name: "example-pc", kind: "machine", last_report: @facts})
+
+      vms = for host <- [first, second], do: %{"name" => host.vm_name, "state" => "Foreign", "owner_machine_id" => old.id, "owner_host_id" => host.id}
+      {:ok, _} = Infrastructure.report_host(new.id, %{"status" => "live", "machine" => @facts, "hardware_id" => "board-1", "host_vm" => hd(vms), "host_vms" => vms})
+      new_id = new.id
+      assert %{machine_id: ^new_id, vm_size: @size} = get(first)
+      assert %{machine_id: ^new_id, vm_size: @size, stopped_by: %{"by" => "Tony"}} = get(second)
+      assert get(new).vm_settings == @size
+    end
+  end
+
+  test "a report's entry with no name is no VM's, and what is not a list is the one VM's" do
+    assert [%{vm: %{"name" => "a"}, command: nil}] = HostVmReports.read([%{"name" => "a"}, %{"state" => "Off"}, "nonsense"], nil)
+    assert [%{vm: %{"name" => "symphony-host", "state" => "Off"}}] = HostVmReports.read("nonsense", %{"state" => "Off"})
+    assert HostVmReports.read(nil, nil) == []
+    assert HostVmReports.vms(%{}) == []
+  end
+end

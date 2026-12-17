@@ -17,6 +17,9 @@ defmodule SymphonyElixir.Infrastructure.HostContents do
 
   A person confirms an erasure by its `digest`, which changes with what the VM holds, each volume by name: a
   confirmation is of what was shown and of nothing else.
+
+  Stopping a VM erases nothing and takes the same offline (`outage/2`): said and confirmed the same way, with a digest of
+  its own, so the one never confirms the other.
   """
 
   alias SymphonyElixir.Infrastructure.{Compose, Entity}
@@ -27,7 +30,7 @@ defmodule SymphonyElixir.Infrastructure.HostContents do
   # What a clock may be set back by without a time it gave earlier reading as one to come.
   @clock_seconds 60
 
-  @typedoc "What a recreate erases: the words a person reads, and the digest that confirms them."
+  @typedoc "What a recreate erases, or a stop takes offline: the words a person reads, and the digest that confirms them."
   @type erasure :: %{
           holds: String.t(),
           title: String.t(),
@@ -136,6 +139,29 @@ defmodule SymphonyElixir.Infrastructure.HostContents do
     }
   end
 
+  @doc "What stopping host VM `host` takes offline, by what its agent last reported and `facts`."
+  @spec outage(%{required(:name) => String.t(), optional(atom()) => term()}, facts()) :: erasure()
+  def outage(host, facts) do
+    {holds, known, cause} = held((Map.get(host, :last_report) || %{})["contents"], facts)
+
+    %{
+      holds: holds,
+      title: "Stop #{host.name} on #{facts.machine}?",
+      message: outage_message(holds, known, facts),
+      digest: digest({:stop, holds}, known, facts),
+      cause: cause
+    }
+  end
+
+  defp outage_message("nothing", _known, _facts), do: ""
+  defp outage_message("something", known, facts), do: Enum.join(["These go offline until it starts again:" | lines(known, facts.environments)], "\n")
+
+  defp outage_message("unknown", known, facts) do
+    unknown = "Symphony can't tell what is on this VM. Everything on it goes offline until it starts again."
+    lines = lines(known, facts.environments)
+    if lines == [], do: unknown, else: Enum.join([unknown, "", "Last known:" | lines], "\n")
+  end
+
   @doc "An erasure in one text, for a record, a refusal or a log: its title and what it says."
   @spec text(erasure()) :: String.t()
   def text(%{title: title, message: message, cause: cause}), do: [title, message, cause] |> Enum.reject(&(&1 in [nil, ""])) |> Enum.join("\n")
@@ -202,10 +228,11 @@ defmodule SymphonyElixir.Infrastructure.HostContents do
   end
 
   # When it was last known is part of what was shown only while it is not known now.
-  defp digest(holds, known, facts) do
+  defp digest(asked, known, facts) do
+    holds = if is_tuple(asked), do: elem(asked, 1), else: asked
     projects = for project <- projects(known), do: {project["name"], project["containers"], Enum.sort(project["volumes"] || [])}
     known_at = if holds == "unknown", do: (known || %{})["read_at"]
-    shown = {facts.machine_id, holds, Enum.sort(projects), environment_names(facts.environments), facts.foreign, known_at}
+    shown = {facts.machine_id, asked, Enum.sort(projects), environment_names(facts.environments), facts.foreign, known_at}
     :sha256 |> :crypto.hash(:erlang.term_to_binary(shown, [:deterministic])) |> Base.encode16(case: :lower)
   end
 end

@@ -65,6 +65,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     report = Map.get(host, :last_report) || %{}
 
     cond do
+      Map.get(host, :stopped_by) != nil -> refuse(["#{host.name} is stopped: start it first."])
       silent?(host) -> refuse(["#{host.name} is offline."])
       report["carries_deploys"] != true -> refuse(["The agent on #{host.name} is too old to deploy: it updates itself within minutes."])
       platform = platform(host, report) -> {:ok, platform}

@@ -30,6 +30,8 @@ defmodule SymphonyElixir.MixProject do
           "lib/symphony_elixir/agent_tools/ticket_ledger.ex" => ["test/symphony_elixir/agent_tools/run_tests_test.exs"],
           # The map's findings are read when a run pushes its branch, which the GitHub tools' tests drive.
           "lib/symphony_elixir/repo_manifest.ex" => ["test/symphony_elixir/agent_tools_github_test.exs"],
+          # A host whose machine can't be sent its VM's size after a run ended is read through the run's report.
+          "lib/symphony_elixir/remote_runs/dispatcher.ex" => ["test/symphony_elixir/remote_runs/report_test.exs"],
           "lib/symphony_elixir/config/schema.ex" => [
             "test/symphony_elixir/agent_tools_linear_test.exs",
             "test/symphony_elixir/claude_code/app_server_test.exs",

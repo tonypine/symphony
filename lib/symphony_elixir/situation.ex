@@ -856,6 +856,8 @@ defmodule SymphonyElixir.Situation do
     base("paused_by_rule", "Host refuses runs", skip_cause(skip), "It starts once the host's agent restarts or Symphony runs another build.", skip[:since])
   end
 
+  defp skipped(:host_stopped, skip, _ctx), do: base("paused_by_rule", "Host stopped", skip_cause(skip), "It starts once a person starts the host.", skip[:since])
+
   defp skipped(:no_platform, skip, _ctx) do
     base("paused_by_rule", "No host platform", skip_cause(skip), "It starts once its host reports the platform its sandboxes run.", skip[:since])
   end

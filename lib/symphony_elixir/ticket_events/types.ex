@@ -375,7 +375,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @type error :: {:unknown_type, term()} | {:invalid_payload, [atom() | String.t()]} | {:not_allowed, String.t()}
 
   @verdict_kinds ~w(code_review qa ci_fix epic_review)
-  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label restart_host recreate_host attach_host_vm change_host_vm_settings)
+  @host_vm_steps ~w(restart recreate stop start)
+  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label restart_host recreate_host stop_host start_host attach_host_vm change_host_vm_settings)
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}
   # A QA step's result and the environment it was proved in (`fixture`: the committed state
@@ -1528,7 +1529,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
     "infrastructure.host_vm_recovery" => %{
       writers: [:machine],
       run_kinds: [],
-      required: [host_id: :string, machine_id: :string, step: {:enum, ~w(restart recreate)}, by: {:enum, ~w(symphony director)}, reason: :string],
+      required: [
+        host_id: :string,
+        machine_id: :string,
+        step: {:enum, @host_vm_steps},
+        by: {:enum, ~w(symphony director)},
+        reason: :string
+      ],
       optional: [lost_run_ids: {:list, :string}] ++ @signal,
       idempotency: :writer
     },
@@ -1549,7 +1556,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
     "infrastructure.host_vm_step_failed" => %{
       writers: [:machine],
       run_kinds: [],
-      required: [host_id: :string, machine_id: :string, step: {:enum, ~w(restart recreate)}, error: :string],
+      required: [host_id: :string, machine_id: :string, step: {:enum, @host_vm_steps}, error: :string],
       optional: @signal,
       idempotency: :writer
     },
@@ -1591,7 +1598,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
         memory_gb: :non_neg_integer,
         disk_gb: :non_neg_integer
       ],
-      optional: @signal,
+      optional: [host_id: :string] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.host_vm_settings_applied" => %{
@@ -1603,14 +1610,14 @@ defmodule SymphonyElixir.TicketEvents.Types do
         memory_gb: :non_neg_integer,
         disk_gb: :non_neg_integer
       ],
-      optional: @signal,
+      optional: [host_id: :string] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.host_vm_settings_failed" => %{
       writers: [:machine],
       run_kinds: [],
       required: [machine_id: :string, error: :string],
-      optional: @signal,
+      optional: [host_id: :string] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.agent_update" => %{
@@ -1638,7 +1645,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [machine_id: :string, state: :string],
-      optional: [previous_state: :string] ++ @signal,
+      optional: [previous_state: :string, name: :string, host_id: :string] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.host_desktop_changed" => %{
@@ -1665,7 +1672,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
     "infrastructure.host_recovered" => %{
       writers: [:machine],
       run_kinds: [],
-      required: [host_id: :string, step: {:enum, ~w(restart recreate)}],
+      required: [host_id: :string, step: {:enum, @host_vm_steps}],
       optional: @signal,
       idempotency: :writer
     },
