@@ -18,7 +18,11 @@ public struct InfrastructurePageActions {
     /// Restart and Recreate on a machine's host VM, by the host's id.
     public var restartHost: (String) -> Void
     public var recreateHost: (String, _ confirmed: String) -> Void
-    /// VM settings… on a machine, by the machine's id.
+    /// Stop on a host VM, with the digest of what its confirmation showed (nil when nothing goes offline), and Start on one
+    /// that is stopped.
+    public var stopHost: (String, _ confirmed: String?) -> Void
+    public var startHost: (String) -> Void
+    /// VM settings… on a host VM, or on a machine before its first is made, by its id.
     public var vmSettings: (String) -> Void
     /// Set… or Replace… beside the run image's pull credential.
     public var setPullCredential: () -> Void
@@ -27,7 +31,9 @@ public struct InfrastructurePageActions {
         select: @escaping (String) -> Void, add: @escaping (InfrastructureKind) -> Void,
         check: @escaping (String, InfrastructureKind) -> Void, remove: @escaping (String, InfrastructureKind) -> Void,
         addMachine: @escaping () -> Void, restartHost: @escaping (String) -> Void = { _ in },
-        recreateHost: @escaping (String, _ confirmed: String) -> Void = { _, _ in }, vmSettings: @escaping (String) -> Void = { _ in },
+        recreateHost: @escaping (String, _ confirmed: String) -> Void = { _, _ in },
+        stopHost: @escaping (String, _ confirmed: String?) -> Void = { _, _ in }, startHost: @escaping (String) -> Void = { _ in },
+        vmSettings: @escaping (String) -> Void = { _ in },
         setPullCredential: @escaping () -> Void = {}
     ) {
         self.select = select
@@ -37,6 +43,8 @@ public struct InfrastructurePageActions {
         self.addMachine = addMachine
         self.restartHost = restartHost
         self.recreateHost = recreateHost
+        self.stopHost = stopHost
+        self.startHost = startHost
         self.vmSettings = vmSettings
         self.setPullCredential = setPullCredential
     }
@@ -306,7 +314,8 @@ struct InfrastructureDetailView: View {
 
 /// A host on one line: its heartbeat dot (live while it reports), its name, what the machine is and the repositories
 /// on it, then its price or when it enrolled, the engine's status, and its heartbeat or that it has none. A machine
-/// shows its host VM's settings with VM settings…; its host VM is drawn under it, indented, with Restart and Recreate…
+/// shows the memory its host VMs have; each VM is drawn under it, indented, with its size, then Restart and Stop (confirmed
+/// when something more than sandboxes goes offline), or Start once it is stopped, and More: VM settings… and Recreate…
 /// (confirmed: its sandboxes are lost, and what else the engine says lives on it).
 struct InfrastructureHostLine: View {
     let host: InfrastructurePage.HostRow
@@ -314,6 +323,7 @@ struct InfrastructureHostLine: View {
     var acting = false
     var actions: InfrastructurePageActions = .none
     @State private var confirmingRecreate = false
+    @State private var confirmingStop = false
 
     var body: some View {
         SettingsLine {
@@ -355,7 +365,7 @@ struct InfrastructureHostLine: View {
                         .fixedSize()
                         .qaPart("vm-settings")
                 }
-                if host.vmSettingsEditable {
+                if host.vmSettingsEditable, !host.hostVM {
                     Button(InfrastructurePage.vmSettingsTitle) { actions.vmSettings(host.id) }
                         .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
                         .fixedSize()
@@ -366,33 +376,83 @@ struct InfrastructureHostLine: View {
                     InfrastructureWorkingMark()
                 }
                 if host.hostVM {
-                    Button(InfrastructurePage.restartHostTitle) { actions.restartHost(host.id) }
-                        .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
-                        .fixedSize()
-                        .accessibilityLabel("Restart \(host.name)")
-                        .qaPart("restart")
-                }
-                if let erasure = host.recreate {
+                    vmActions
+                } else if host.recreate != nil {
                     Button(InfrastructurePage.recreateHostTitle) { confirmingRecreate = true }
                         .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
                         .fixedSize()
                         .accessibilityLabel("Recreate \(host.name)")
                         .qaPart("recreate")
-                        .confirmationDialog(erasure.title, isPresented: $confirmingRecreate, titleVisibility: .visible) {
-                            Button(erasure.action, role: .destructive) { actions.recreateHost(host.id, erasure.digest) }
-                                .directorButton(.destructiveFilled)
-                            // Return never erases.
-                            Button("Cancel", role: .cancel) {}
-                                .directorButton(.quiet)
-                                .keyboardShortcut(.defaultAction)
-                        } message: {
-                            Text(erasure.message)
-                        }
                 }
             }
         }
+        .modifier(VMConfirmation(erasure: host.recreate, action: host.recreate?.action ?? "", isPresented: $confirmingRecreate) {
+            actions.recreateHost(host.id, $0.digest)
+        })
+        .modifier(VMConfirmation(erasure: host.stop, action: InfrastructurePage.stopHostTitle, isPresented: $confirmingStop) {
+            actions.stopHost(host.id, $0.digest)
+        })
         .accessibilityElement(children: host.hostVM || host.recreate != nil || host.vmSettingsEditable ? .contain : .combine)
         .qaName("infrastructure-host-" + QAElementNames.slug(host.name))
+    }
+
+    @ViewBuilder private var vmActions: some View {
+        if host.isStopped {
+            vmButton(InfrastructurePage.startHostTitle, part: "start") { actions.startHost(host.id) }
+        } else {
+            vmButton(InfrastructurePage.restartHostTitle, part: "restart") { actions.restartHost(host.id) }
+            if host.stop != nil {
+                vmButton(InfrastructurePage.stopHostTitle, part: "stop") {
+                    if host.stopAsks { confirmingStop = true } else { actions.stopHost(host.id, nil) }
+                }
+            }
+        }
+        if host.vmSettingsEditable || host.recreate != nil {
+            MenuButton(
+                InfrastructurePage.moreTitle, glyph: "ellipsis", size: DesignTokens.ReposPage.rowControl, quiet: true, alignment: .trailing,
+                accessibilityLabel: "\(InfrastructurePage.moreTitle), \(host.name)"
+            ) { moreItems }
+                .qaPart("more")
+        }
+    }
+
+    private func vmButton(_ title: String, part: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
+            .fixedSize()
+            .accessibilityLabel("\(title) \(host.name)")
+            .qaPart(part)
+    }
+
+    private var moreItems: [MenuItem] {
+        var items: [MenuItem] = []
+        if host.vmSettingsEditable { items.append(MenuItem(InfrastructurePage.vmSettingsTitle) { actions.vmSettings(host.id) }) }
+        if host.recreate != nil {
+            if !items.isEmpty { items.append(.separator) }
+            items.append(MenuItem(InfrastructurePage.recreateHostTitle, destructive: true) { confirmingRecreate = true })
+        }
+        return items
+    }
+}
+
+/// Asks before a host VM's Recreate or Stop, in the engine's words: what goes, and the button that does it.
+private struct VMConfirmation: ViewModifier {
+    let erasure: InfrastructureErasure?
+    let action: String
+    @Binding var isPresented: Bool
+    let confirm: (InfrastructureErasure) -> Void
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(erasure?.title ?? "", isPresented: $isPresented, titleVisibility: .visible, presenting: erasure) { erasure in
+            Button(action, role: .destructive) { confirm(erasure) }
+                .directorButton(.destructiveFilled)
+            // Return never erases, nor stops.
+            Button("Cancel", role: .cancel) {}
+                .directorButton(.quiet)
+                .keyboardShortcut(.defaultAction)
+        } message: { erasure in
+            Text(erasure.message)
+        }
     }
 }
 

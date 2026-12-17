@@ -68,6 +68,8 @@ still uses an account) is the message.
 | `POST …/hosts/enrol` | `token`, `name`, `ingress_mode`, `agent_version` | `enrol_host/2` (the agent credential, answered once) |
 | `POST …/hosts/:id/restart` | none | `recover_host_vm/3` (`:restart`, by `director`): a machine's host VM restarted, the step on the host's ledger; `422` `unknown_host` or `no_machine` for a host that is not a host VM |
 | `POST …/hosts/:id/recreate` | `confirmed` (the `digest` of what the person was shown it erases) | `recover_host_vm/5` (`:recreate`, by `director`): the host VM recreated from its image; `409` `recreate_erases`, saying what it erases, when the VM holds something, or may, and `confirmed` is not that digest. A machine's id recreates the VM it holds that another pairing made |
+| `POST …/hosts/:id/stop` | `by`, `why` (optional), `confirmed` (the `digest` of what the person was shown goes offline) | `stop_host_vm/5`: the host VM shut down, to stay so; `422` `runs_on_vm` while a run is on it, `409` `stop_takes_offline`, saying what, unless `confirmed` is that digest |
+| `POST …/hosts/:id/start` | `by` (optional) | `start_host_vm/3`: a host VM a person stopped runs again; `422` `vm_not_stopped` for any other |
 | `POST …/hosts/:id/attach_vm` | none | `attach_host_vm/2` (by `director`): the VM machine `:id` holds, which its earlier pairing made, is its own, as a person says: its host is the machine's from then on; `422` `no_vm_to_attach` |
 | `GET …/hosts/ssh_sessions` | none | `list_operator_sessions/0`: each session a person opened on a host, the latest first; `end_recorded` false when the ledger holds no end (open, or its launcher was killed) |
 | `POST …/hosts/ssh_sessions` | `host` (id or name), `command` (optional), `person`, `time_limit_seconds` (optional, a Linux host's) | `start_operator_session/4`: recorded as started, then answered with a Mac's VM's address, its host key and the key's path, never the key; on a Linux host the command starts (`HostCommand`) and the answer says `carried`; `422` `operator_session_refused` with why |
@@ -109,12 +111,12 @@ accept the other, the agent's tests decode the one and emit the other (`deploy_m
 | `GET /agent/image_pull_credential?run_id=` | → `username`, `token`: the credential a host pulls the private run image (`ghcr.io/tonypine/symphony-run`) with, only for run `run_id` placed on the caller's host with a run image, asked when the image is not on the host; `404` `not_found` for any other run, `404` `no_pull_credential` when none is set, `409` `pull_credential_refused` once ghcr refused it, `409` with the secret store's own sentence when it can't be read (`503` while it starts); `set_at` names this credential for a refusal | `image_pull_credential/2` |
 | `POST /agent/image_pull_credential/refused` | `run_id`, `set_at` → `refused: true`: ghcr refused the credential set at `set_at` for run `run_id`'s pull; Symphony records it on the secret (`refused_at`, event `infrastructure.secret_refused`), hands it out no more and holds the runs that need a pull (`Image pull credential refused`) until a person replaces it; one replaced since is left as it is | `refuse_image_pull_credential/3` |
 | `POST /agent/host_commands/:id/claim`, `GET …/input?offset=`, `POST …/output`, `GET …/stop`, `POST …/end` | a person's command on the caller's host, whose `host.command` gave its session id: taken once (`claim`; `409` after), its input by offset, its output in numbered pieces (`number`, `stream`, `data`; `503` with no room yet), whether to stop it, its end (`exit_status`, `cause`); `404` for another host's, or once Symphony gave it up | `HostCommand` |
-| `POST /agent/host_vm/enrolment` | `agent_url` (optional), `platform` (`macos` for a Mac's VM, else Linux), `making` (`create`, `replace`, `recreate`) and the recreate's `step_id`, a machine only → `host_id`, `allowed` (true: an agent erases nothing on an answer without it), `user_data`: the host VM's host (made once) and the cloud-init it boots with (a Mac's: the shell script that provisions its macOS guest, `macos_enrolment_script/2`), a fresh token each time; `422` `not_a_machine`, `409` `keep_host_vm` when the VM the machine has may not be erased (below) | `enrol_host_vm/2` |
+| `POST /agent/host_vm/enrolment` | `agent_url` (optional), `platform` (`macos` for a Mac's VM, else Linux), `making` (`create`, `replace`, `recreate`) the recreate's `step_id` and the VM's `host_id` and `name` (none for the first), a machine only → `host_id`, `allowed` (true: an agent erases nothing on an answer without it), `user_data`: the host VM's host (made once) and the cloud-init it boots with (a Mac's: the shell script that provisions its macOS guest, `macos_enrolment_script/2`), a fresh token each time; `422` `not_a_machine`, `409` `keep_host_vm` when the VM the machine has may not be erased (below) | `enrol_host_vm/2` |
 | `POST /agent/pairing` | `code`, `name`, `agent_version`, `cpu_cores`, `memory_gb`, `disk_free_gb`, no credential → `host_id`, `agent_credential` (once), `vm_settings`; `422` `expired`/`used`/`unknown`, `429` `too_many_attempts` | `Pairing.redeem/3` |
-| `PUT /agent/vm_settings` | `cpu_cores`, `memory_gb`, `disk_gb`, a machine only → `vm_settings` (`current`, `wanted`, `failed`, `limits`, `suggested`); `422` outside the limits or while a change is sent | `change_host_vm_settings/3` (`by` `machine_page`) |
+| `PUT /agent/vm_settings` | `cpu_cores`, `memory_gb`, `disk_gb`, `host_id` (the VM; none for the first), a machine only → `vm_settings` (`current`, `wanted`, `failed`, `limits`, `suggested`); `422` outside the limits or while a change is sent | `change_host_vm_settings/3` (`by` `machine_page`) |
 | `GET /agent/binary/:arch` | the agent for Linux `amd64` or `arm64`, macOS `darwin-arm64` or Windows `windows-amd64`, no credential (`agent_binary.ex`) | none |
 | `GET /agent/binary/:arch/sha256` | that binary's SHA-256 in lowercase hex, no credential: the Windows installer compares it with the running agent's (`AgentBinary.sha256/1`) | none |
-| `GET /agent/commands` | `text/event-stream` held open: each command (`id`, `type` `run.start`/`run.stop`/`run.remove`/`answer` with its `run_id`, or a machine's `vm.restart`/`vm.recreate` with its `host_id` and `reason`, or `vm.reconfigure` with its `cpu_cores`, `memory_gb`, `disk_gb`, and its fields, or `agent.update` with its `host_id`, `arch` and `sha256`) as `id:` and `data:`, the unacked ones after `Last-Event-ID` first; `: ping` every 15 s (`agent_command_stream_controller.ex`) | `command_stream.ex`, `RemoteRuns.Control.connect/2` |
+| `GET /agent/commands` | `text/event-stream` held open: each command (`id`, `type` `run.start`/`run.stop`/`run.remove`/`answer` with its `run_id`, or a machine's `vm.restart`/`vm.recreate`/`vm.stop`/`vm.start` with its VM's `host_id` and `name`, its `step_id` and `reason`, or `vm.reconfigure` with the VM's `cpu_cores`, `memory_gb`, `disk_gb` (`named_vm.*` for any VM but the machine's first), or `agent.update` with its `host_id`, `arch` and `sha256`) as `id:` and `data:`, the unacked ones after `Last-Event-ID` first; `: ping` every 15 s (`agent_command_stream_controller.ex`) | `command_stream.ex`, `RemoteRuns.Control.connect/2` |
 | `POST /agent/commands/:id/ack` | → `id`, once the agent's driver accepted the command; `404` for one not waiting | `RemoteRuns.Control.acknowledge/2` |
 | `POST /agent/commands/:id/decline` | `reason`, `permanent`?, `agent_started_at`?, `step`? → `id`: no runner on the host will take the command; a `run.start` names the setup step that failed (`step`), recorded as a failed `run.setup_step` and read in the run's loss; a `run.start` declined with `permanent: true` (no try can succeed until a person acts) makes the host refuse runs until its agent restarts or Symphony runs another build (keyed on the declining agent's `agent_started_at`: `Infrastructure.refuse_run_starts/4`, `run_start_refusal/1`); the declined run's ticket is held, not retried; `404` for one not waiting, `422` without a reason | `RemoteRuns.Control.decline/5` |
 
@@ -183,7 +185,8 @@ Other pieces:
   tunnel's rules and the DNS records), `address_keeper.ex` (both kept once a deploy ended): a deploy; `adoption.ex`,
   `host_reading.ex`: taking over a site put up by hand (see "A deploy" below).
 - `agent_url.ex`: the address cloud-init gives the agent; `agent_binary.ex`: where the agent's binary is.
-- `host_vm.ex`: a machine's host VM (see "A machine and its host VM" below); `host_vm_settings.ex`: the
+- `host_vm.ex`: a machine's host VMs (see "A machine and its host VM" below); `host_vm_reports.ex`: what a
+  machine's agent says of each; `vm_records_migration.ex`: the sizes a machine kept for its one VM, given to the VM; `host_vm_settings.ex`: the
   host VM's cores, memory and disk, and the limits that keep the machine usable; `pairing.ex`: the codes a
   machine joins with.
 - `operator_key.ex`: the one SSH key a person reaches Mac host VMs with; `operator_session.ex`: a person's
@@ -462,6 +465,31 @@ with why it can't take an environment's data, in `host_agent/internal/hostvm/era
 `test/symphony_elixir/infrastructure/host_vm_test.exs`: a new one fails there.
 The agent's apply removes only containers started from its own project folders: a project whose name someone
 else's containers have is not brought up, and the report names them. `vm.reconfigure` keeps the disk, so it erases nothing.
+
+### Several host VMs on one machine
+
+A machine holds its first VM, `symphony-host`, and others beside it. Each is a host row of its own with the machine's
+`machine_id`: its name there (`vm_name`), its size and a waiting change (`vm_size`, `vm_size_change`), its fixed
+address on a PC's switch (`vm_address`, nil for the first), its `recovery` and who stopped it (`stopped_by`). What one
+does or has done to it never touches another:
+
+- **A command names its VM** by `host_id` and `name`. The first takes `vm.*`, any other `named_vm.*`: an agent from
+  before several VMs does any `vm.*` to the one it has, and refuses the rest as unknown. Symphony also sends such an
+  agent (its report has no `host_vms`) nothing for another VM. The agent declines a command for a VM it does not have,
+  or that is another host's; one that names none is for a machine's only VM.
+- **The report** lists every VM (`host_vms`: `host_id`, `name`, `state`, `stopped`, its size, its `last_command`) and
+  repeats the first as `host_vm`; the answer does the same with each VM's host, address and settings.
+- **On the machine** the first VM keeps its files, its launchd label and its address; another's are in
+  `vms/<name>` beside them (its disk, seed, owner and address), under the label `com.tonypine.symphony.host-vm.<name>`
+  on a Mac. The switch, the NAT and the image are made once. A VM a person made by hand is none of the agent's.
+- **Memory is shared**: a VM's limit is what the machine has for VMs less what its others have, and a Mac has two
+  macOS VMs at most.
+- **Stop** shuts a VM down, and it stays so whatever restarts: nothing recovers it, no run is placed on it, and no
+  deploy goes there until **Start**. It waits for no run: it is refused while one is there, and asks first when an
+  environment goes offline.
+
+The machine's row keeps its first VM's size too (`vm_settings`, `vm_settings_change`), so a Symphony from before several
+VMs reads it. `VmRecordsMigration` runs at every start and writes only where the two differ: the machine's stands.
 
 ## The agent's own build
 

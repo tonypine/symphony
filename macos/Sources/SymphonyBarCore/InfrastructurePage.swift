@@ -68,7 +68,8 @@ public struct InfrastructurePage: Equatable {
     }
 
     /// A host on one line: its heartbeat dot, its name, what the machine is, the repositories on it, and its price or
-    /// when it enrolled with its heartbeat. A machine's host VM follows its machine, nested, with Restart and Recreate.
+    /// when it enrolled with its heartbeat. A machine's host VMs follow it, nested, each with its own settings, Restart, Stop
+    /// or Start, and Recreate.
     public struct HostRow: Equatable, Identifiable {
         public let id: String
         public let name: String
@@ -79,20 +80,28 @@ public struct InfrastructurePage: Equatable {
         public let reporting: Bool
         /// The engine's status beside the heartbeat ("Restarting host", "Machine offline"), nil when none.
         public var status: String? = nil
-        /// A machine's host VM: drawn under its machine, with Restart and Recreate.
+        /// A machine's host VM: drawn under its machine, with Restart, Stop or Start, and Recreate.
         public var hostVM: Bool = false
-        /// A machine's host VM settings ("8 cores · 16 GB · 100 GB"), the ones the VM has (a change waiting or failed
-        /// is the host VM's status), nil before any.
+        /// What a machine gives its host VMs: the memory of each, of what they may have together ("VMs 11 + 11 + 4 of 27
+        /// GB"), or the settings its first is made with ("VM 8 cores · 16 GB · 100 GB"); nil before any.
         public var vmSettings: String? = nil
-        /// A machine whose host VM settings can be changed here: it said what it has.
+        /// A host VM whose settings can be changed here, or a machine's whose first is not made: the machine said what it has.
         public var vmSettingsEditable: Bool = false
         /// What Recreate… erases, and asks; nil for a row with no Recreate….
         public var recreate: InfrastructureErasure? = nil
+        /// What Stop takes offline, and asks; nil for a row with no Stop.
+        public var stop: InfrastructureErasure? = nil
+        /// A host VM a person stopped: Start stands in Stop's place.
+        public var isStopped: Bool = false
 
-        /// A problem while its machine is offline or a step failed, working while the engine restarts, recreates or
-        /// applies settings to it, done while it reports, else idle.
+        /// Stop asks first, unless nothing goes offline.
+        public var stopAsks: Bool { stop.map { $0.holds != "nothing" } ?? false }
+
+        /// A problem while its machine is offline or a step failed, idle once a person stopped it, working while the engine
+        /// restarts, stops, recreates or applies settings to it, done while it reports, else idle.
         public var dot: DesignTokens.Status {
             switch status {
+            case let status? where status.hasPrefix(InfrastructurePage.stoppedByPrefix): .idle
             case let status? where InfrastructurePage.problemStatuses.contains(status): .problem
             case .some: .working
             case nil: reporting ? .done : .idle
@@ -104,11 +113,18 @@ public struct InfrastructurePage: Equatable {
     public static let restartFailed = "Restart failed"
     public static let recreateFailed = "Recreate failed"
     public static let settingsFailed = "Settings failed"
+    public static let stopFailed = "Stop failed"
+    public static let startFailed = "Start failed"
+    /// What the engine's status of a VM a person stopped starts with, their name after it.
+    static let stoppedByPrefix = "Stopped by "
     /// The engine kept a silent host VM that holds more than sandboxes: a person acts.
     public static let silentAfterRestart = "Silent after restart"
     /// The engine's statuses for a step that will not proceed: the row shows a problem, not a step under way.
-    public static let problemStatuses: Set<String> = [machineOffline, restartFailed, recreateFailed, settingsFailed, silentAfterRestart]
+    public static let problemStatuses: Set<String> = [machineOffline, restartFailed, recreateFailed, settingsFailed, stopFailed, startFailed, silentAfterRestart]
     public static let restartHostTitle = "Restart"
+    public static let stopHostTitle = "Stop"
+    public static let startHostTitle = "Start"
+    public static let moreTitle = "More"
     public static let recreateHostTitle = "Recreate…"
     public static let vmSettingsTitle = "VM settings…"
 
@@ -284,24 +300,40 @@ public struct InfrastructurePage: Equatable {
 
     private func hostRow(_ host: InfrastructureHost, owned: Bool, provider: InfrastructureProvider) -> HostRow {
         let heartbeat = host.lastReportedAt.map { Self.ago($0, now: now) } ?? Self.noHeartbeat
-        let first: String? = owned
+        let hostVM = host.machineID != nil
+        let vms = hosts.hosts.filter { $0.machineID == host.id }
+        // A host VM's row keeps its width for what is done to it: its machine says when it enrolled.
+        let first: String? = hostVM ? nil : owned
             ? host.enrolledAt.map { "enrolled \(Self.ago($0, now: now))" }
             : host.sizeID.flatMap { provider.prices[$0] }.map(Self.price)
-        let vm = host.isMachine ? host.hostVMState.map { "VM \($0.lowercased())" } : nil
+        let state = host.isMachine && vms.isEmpty ? host.hostVMState.map { "VM \($0.lowercased())" } : nil
+        // A VM that is stopped reports nothing, as it should.
+        let silent = host.status?.hasPrefix(Self.stoppedByPrefix) ?? false
         return HostRow(
-            id: host.id, name: host.name, spec: host.machine.map(Self.spec),
+            id: host.id, name: host.name, spec: (hostVM ? host.vmSettings?.line : nil) ?? host.machine.map(Self.spec),
             repositories: host.repositories.isEmpty ? nil : host.repositories.joined(separator: ", "),
-            trail: [first, vm, statusValue(host), heartbeat].compactMap { $0 }.joined(separator: " · "), reporting: host.lastReportedAt != nil,
-            status: host.status, hostVM: host.machineID != nil, vmSettings: host.vmSettings.map { "VM \($0.line)" },
-            vmSettingsEditable: host.isMachine && host.vmSettingsLimits != nil, recreate: host.recreate
+            trail: [first, state, statusValue(host), silent ? nil : heartbeat].compactMap { $0 }.joined(separator: " · "),
+            reporting: host.lastReportedAt != nil && !silent, status: host.status, hostVM: hostVM,
+            vmSettings: hostVM ? nil : Self.memoryLine(vms) ?? host.vmSettings.map { "VM \($0.line)" },
+            vmSettingsEditable: (hostVM || host.isMachine && vms.isEmpty) && host.vmSettingsLimits != nil && !host.isStopped,
+            recreate: host.isStopped ? nil : host.recreate, stop: host.stop, isStopped: host.isStopped
         )
+    }
+
+    /// The memory a machine gives each of its VMs, of what they may have together: "VMs 11 + 11 + 4 of 27 GB". What one
+    /// may have beside the others, and the others', is all there is.
+    static func memoryLine(_ vms: [InfrastructureHost]) -> String? {
+        let given = vms.compactMap { $0.vmSettings?.memoryGB }
+        guard !given.isEmpty else { return nil }
+        let limited = vms.first { $0.vmSettings != nil && $0.vmSettingsLimits != nil }
+        let total = limited.map { vm in vm.vmSettingsLimits!.memoryGB.upperBound + given.reduce(0, +) - vm.vmSettings!.memoryGB }
+        let line = given.map(String.init).joined(separator: " + ") + (total.map { " of \($0)" } ?? "")
+        return "\(vms.count == 1 ? "VM" : "VMs") \(line) GB"
     }
 
     /// The engine's status as the row reads it: "Settings failed" carries why its machine's agent could not apply them.
     private func statusValue(_ host: InfrastructureHost) -> String? {
-        guard host.status == Self.settingsFailed,
-            let reason = hosts.hosts.first(where: { $0.id == host.machineID })?.vmSettingsFailed ?? host.vmSettingsFailed
-        else { return host.status }
+        guard host.status == Self.settingsFailed, let reason = host.vmSettingsFailed else { return host.status }
         return "\(Self.settingsFailed): \(reason)"
     }
 
@@ -485,6 +517,8 @@ public struct InfrastructureVMSettingsDraft: Equatable {
 
     public let hostID: String
     public let machineName: String
+    /// The VM's name; nil for the first of a machine, not made yet.
+    public let vmName: String?
     public let current: InfrastructureVMSettings?
     /// The change waiting for the VM's runs, nil when none waits (a failed one doesn't).
     public let waiting: InfrastructureVMSettings?
@@ -499,19 +533,20 @@ public struct InfrastructureVMSettingsDraft: Equatable {
     public static let savingTitle = "Saving…"
 
     public init(
-        hostID: String, machineName: String, current: InfrastructureVMSettings?, waiting: InfrastructureVMSettings? = nil,
+        hostID: String, machineName: String, vmName: String? = nil, current: InfrastructureVMSettings?, waiting: InfrastructureVMSettings? = nil,
         limits: InfrastructureVMSettingsLimits, chosen: InfrastructureVMSettings
     ) {
         self.hostID = hostID
         self.machineName = machineName
+        self.vmName = vmName
         self.current = current
         self.waiting = waiting
         self.limits = limits
         self.chosen = chosen
     }
 
-    /// "Host VM · tony-pc".
-    public var title: String { "Host VM · \(machineName)" }
+    /// "android · tony-pc", and "Host VM · tony-pc" for the first one before it is made.
+    public var title: String { "\(vmName ?? "Host VM") · \(machineName)" }
 
     /// Why Save is off: nothing changed, a value out of what the machine allows, or the change on its way. Nothing
     /// changed is measured against what the engine will apply: the change waiting, else the VM's settings. So choosing
@@ -615,6 +650,8 @@ public final class InfrastructureSettings: ObservableObject {
     private let api: InfrastructureAPI
     private let clock: () -> Date
     private let copy: (String) -> Void
+    /// Who a Stop and a Start are recorded as asked by.
+    private let person: () -> String
     /// The page is on screen: only then does a notice read it again.
     public private(set) var shown = false
     /// A read a notice started is on its way; another notice meanwhile reads once more after it.
@@ -626,7 +663,11 @@ public final class InfrastructureSettings: ObservableObject {
     private var channel: EventStreamState = .stopped
     private var cancellables = Set<AnyCancellable>()
 
-    public init(api: InfrastructureAPI, now: @escaping () -> Date = Date.init, copy: @escaping (String) -> Void) {
+    public init(
+        api: InfrastructureAPI, now: @escaping () -> Date = Date.init, person: @escaping () -> String = { NSUserName() },
+        copy: @escaping (String) -> Void
+    ) {
+        self.person = person
         self.api = api
         clock = now
         self.copy = copy
@@ -835,15 +876,17 @@ public final class InfrastructureSettings: ObservableObject {
 
     // MARK: A machine's host VM settings
 
-    /// VM settings… on a machine: the sheet with its settings (the ones waiting while a change is, the ones that failed
-    /// with why when the last change failed), within what it allows.
+    /// VM settings… on a host VM, or on a machine before its first is made: the sheet with its settings (the ones waiting
+    /// while a change is, the ones that failed with why when the last change failed), within what the machine allows.
     public func openVMSettings(_ hostID: String) {
-        guard let host = page?.hosts.hosts.first(where: { $0.id == hostID }), host.isMachine, let limits = host.vmSettingsLimits else { return }
+        guard let host = page?.hosts.hosts.first(where: { $0.id == hostID }), let limits = host.vmSettingsLimits else { return }
+        let machine = page?.hosts.hosts.first { $0.id == host.machineID }
         let chosen = host.vmSettingsWanted ?? host.vmSettings
             ?? InfrastructureVMSettings(cpuCores: limits.cpuCores.lowerBound, memoryGB: limits.memoryGB.lowerBound, diskGB: limits.diskGB.lowerBound)
         let waiting = host.vmSettingsFailed == nil ? host.vmSettingsWanted : nil
         var draft = InfrastructureVMSettingsDraft(
-            hostID: hostID, machineName: host.name, current: host.vmSettings, waiting: waiting, limits: limits, chosen: chosen
+            hostID: hostID, machineName: machine?.name ?? host.name, vmName: machine == nil ? nil : host.name, current: host.vmSettings,
+            waiting: waiting, limits: limits, chosen: chosen
         )
         if let failure = host.vmSettingsFailed { draft.phase = .refused(failure) }
         sheet = .vmSettings(draft)
@@ -886,6 +929,17 @@ public final class InfrastructureSettings: ObservableObject {
     /// digest of what the confirmation showed.
     public func recreateHost(_ hostID: String, confirmed: String) async {
         await act(.recreateHost(hostID: hostID, confirmed: confirmed), onHost: hostID)
+    }
+
+    /// Stop on a host VM: the machine shuts it down, and it stays so. `confirmed` is the digest of what the confirmation
+    /// showed goes offline, nil when there was none.
+    public func stopHost(_ hostID: String, confirmed: String?) async {
+        await act(.stopHost(hostID: hostID, by: person(), confirmed: confirmed), onHost: hostID)
+    }
+
+    /// Start on a host VM a person stopped.
+    public func startHost(_ hostID: String) async {
+        await act(.startHost(hostID: hostID, by: person()), onHost: hostID)
     }
 
     /// An action on a host VM: its row shows the working mark until the read after it.

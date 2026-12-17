@@ -5,7 +5,7 @@ import SymphonyBarUI
 // Settings › Infrastructure (SY-8), from the fixtures QA walks: `infrastructure` (the design's scenario: Magalu checked
 // with br-se1-a reporting and br-se1-b with no heartbeat, Locaweb refused, Owned with the Windows VM enrolled,
 // Cloudflare with two zones, and the control answers for a refused add, a refused Remove and a minted enrolment token)
-// and `infrastructure-empty` (the provider rows, and Owned with no machine). Each story is one state of the prototype's
+// `infrastructure-vms` (tony-pc with three host VMs, one of them stopped) and `infrastructure-empty` (the provider rows, and Owned with no machine). Each story is one state of the prototype's
 // Settings page (`docs/design/prototypes/repos-infrastructure`, Page = Settings).
 
 /// The fixtures' clock: Thursday 3 December 2026, 06:15 UTC.
@@ -39,13 +39,12 @@ func galleryEnrolment() -> InfrastructureEnrolment {
     )
 }
 
-/// VM settings… on the fixture's machine (tony-pc), its cores raised, or refused while a change is applied.
+/// VM settings… on the fixture's host VM (symphony-host on tony-pc), its cores raised, or refused while a change is applied.
 @MainActor
 func infrastructureVMSettingsSheet(refused: String? = nil) -> some View {
-    let machine = galleryInfrastructurePage().hosts.hosts.first { $0.name == "tony-pc" }!
+    let vm = galleryInfrastructurePage().hosts.hosts.first { $0.name == "symphony-host" }!
     var draft = InfrastructureVMSettingsDraft(
-        hostID: machine.id, machineName: machine.name, current: machine.vmSettings, limits: machine.vmSettingsLimits!,
-        chosen: machine.vmSettings!
+        hostID: vm.id, machineName: "tony-pc", vmName: vm.name, current: vm.vmSettings, limits: vm.vmSettingsLimits!, chosen: vm.vmSettings!
     )
     draft.chosen.cpuCores = 10
     if let refused { draft.phase = .refused(refused) }
@@ -87,6 +86,7 @@ let infrastructureStates: [(name: String, page: InfrastructurePage, selection: S
     ("infrastructure-page-healthy", galleryInfrastructurePage(), "pac_01M8X6A", nil),
     ("infrastructure-page-check-refused", galleryInfrastructurePage(), "pac_01M8X6C", nil),
     ("infrastructure-page-owned", galleryInfrastructurePage(), "pac_owned", nil),
+    ("infrastructure-page-owned-vms", galleryInfrastructurePage("infrastructure-vms"), "pac_owned", nil),
     ("infrastructure-page-domain", galleryInfrastructurePage(), "dpa_01M8X6E", nil),
     (
         "infrastructure-page-remove-refused", galleryInfrastructurePage(), "pac_01M8X6A",

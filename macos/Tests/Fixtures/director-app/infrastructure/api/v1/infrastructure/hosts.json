@@ -38,7 +38,13 @@
       ],
       "status": null,
       "recreate": null,
-      "vm_settings_limits": null
+      "vm_settings_limits": null,
+      "vm_name": null,
+      "vm_size": null,
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
+      "stop": null
     },
     {
       "id": "hst_01M8X6P",
@@ -69,7 +75,13 @@
       "repositories": [],
       "status": null,
       "recreate": null,
-      "vm_settings_limits": null
+      "vm_settings_limits": null,
+      "vm_name": null,
+      "vm_size": null,
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
+      "stop": null
     },
     {
       "id": "hst_01M8X6M",
@@ -106,7 +118,13 @@
       ],
       "status": null,
       "recreate": null,
-      "vm_settings_limits": null
+      "vm_settings_limits": null,
+      "vm_name": null,
+      "vm_size": null,
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
+      "stop": null
     },
     {
       "id": "hst_01M8X7A",
@@ -154,7 +172,7 @@
       "vm_settings_limits": {
         "cpu_cores": {
           "min": 1,
-          "max": 14
+          "max": 10
         },
         "memory_gb": {
           "min": 4,
@@ -164,7 +182,13 @@
           "min": 100,
           "max": 480
         }
-      }
+      },
+      "vm_name": null,
+      "vm_size": null,
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
+      "stop": null
     },
     {
       "id": "hst_01M8X7C",
@@ -210,7 +234,36 @@
         "digest": "5c1f0d8e3b7a4926",
         "cause": null
       },
-      "vm_settings_limits": null
+      "vm_settings_limits": {
+        "cpu_cores": {
+          "min": 1,
+          "max": 10
+        },
+        "memory_gb": {
+          "min": 4,
+          "max": 28
+        },
+        "disk_gb": {
+          "min": 100,
+          "max": 480
+        }
+      },
+      "vm_name": "symphony-host",
+      "vm_size": {
+        "cpu_cores": 8,
+        "memory_gb": 16,
+        "disk_gb": 100
+      },
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
+      "stop": {
+        "holds": "something",
+        "title": "Stop symphony-host on tony-pc?",
+        "message": "These go offline until it starts again:\ncycle-dev: 2 containers, 1 volume",
+        "digest": "2b7de1c09a5f3348",
+        "cause": null
+      }
     }
   ]
 }
