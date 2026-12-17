@@ -1,8 +1,9 @@
-# Its app and the connector of its tunnel, which sends the address to http://site:3000.
+# Its app and the connector of its tunnel, which sends the address to http://site:3000. The
+# images are named in .env beside it.
 name: shop-by-hand
 services:
   migrate:
-    image: 127.0.0.1:5001/e2e/shop-api:by-hand
+    image: ${API_IMAGE:?set API_IMAGE in .env}
     command: ["/app/migrate"]
     restart: "no"
     healthcheck: { disable: true }
@@ -10,14 +11,14 @@ services:
     secrets: [database_url]
     networks: [data]
   api:
-    image: 127.0.0.1:5001/e2e/shop-api:by-hand
+    image: ${API_IMAGE:?set API_IMAGE in .env}
     restart: unless-stopped
     environment: { DATABASE_URL_FILE: /run/secrets/database_url }
     secrets: [database_url]
     networks: [default, data]
     depends_on: { migrate: { condition: service_completed_successfully } }
   site:
-    image: 127.0.0.1:5001/e2e/shop-site:by-hand
+    image: ${SITE_IMAGE:?set SITE_IMAGE in .env}
     restart: unless-stopped
     environment: { API_URL: "http://api:3001" }
     depends_on: { api: { condition: service_healthy } }

@@ -143,6 +143,7 @@ deploys() {
   curl -fsS "$cloudflare/client/v4/accounts/a1/cfd_tunnel/$tunnel/token" | jq -rj .result | sudo tee /opt/shop/app/secrets/tunnel_token >/dev/null
   sudo cp "$repo/test/fixtures/deploy_e2e/by-hand/data.yml" /opt/shop/data/compose.yml
   sudo cp "$repo/test/fixtures/deploy_e2e/by-hand/app.yml" /opt/shop/app/compose.yml
+  printf 'API_IMAGE=%s\nSITE_IMAGE=%s\n' "$shop_registry/e2e/shop-api:by-hand" "$shop_registry/e2e/shop-site:by-hand" | sudo tee /opt/shop/app/.env >/dev/null
   for project in data app; do
     sudo docker compose --project-directory "/opt/shop/$project" -f "/opt/shop/$project/compose.yml" up -d --wait >>"$work/logs/shop-by-hand.log" 2>&1 \
       || { tail -30 "$work/logs/shop-by-hand.log" >&2; shop_failed "the site put up by hand"; }
