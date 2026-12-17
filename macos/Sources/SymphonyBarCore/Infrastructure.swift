@@ -469,6 +469,10 @@ public enum InfrastructureControl: Equatable {
     case changeVMSettings(hostID: String, settings: InfrastructureVMSettings)
     /// Saves an environment's next revision (the Repos page's Infrastructure section, SY-9).
     case saveEnvironment(InfrastructureEnvironmentSave)
+    /// Reads what a deploy of the environment's newest commit would change (`GET`): nothing changes.
+    case planDeploy(environmentID: String)
+    /// Deploys `plan`'s commit to the environment, as `by` pressed it; refused when what the plan was read with changed.
+    case deploy(environmentID: String, plan: InfrastructureDeployPlan, by: String)
     /// Has the machine restart its host VM, a Director move the host's ledger records.
     case restartHost(hostID: String)
     /// Has the machine recreate its host VM from its image. `confirmed` is the digest of what the person was shown it
@@ -499,6 +503,8 @@ public enum InfrastructureControl: Equatable {
         case .mintPairingCode: Self.prefix + "pairing_codes"
         case let .changeVMSettings(id, _): Self.prefix + "hosts/\(id)/vm_settings"
         case .saveEnvironment: Self.prefix + "environments"
+        case let .planDeploy(id): Self.prefix + "environments/\(id)/plan"
+        case let .deploy(id, _, _): Self.prefix + "environments/\(id)/deploy"
         case let .restartHost(id): Self.prefix + "hosts/\(id)/restart"
         case let .recreateHost(id, _): Self.prefix + "hosts/\(id)/recreate"
         case .setImagePullCredential: Self.prefix + "image_pull_credential"
@@ -528,7 +534,11 @@ public enum InfrastructureControl: Equatable {
             return save.draft.body(savedBy: save.savedBy)
         case let .recreateHost(_, confirmed):
             return ["confirmed": confirmed]
-        case .restartHost, .startClaudeLogin, .disconnectClaude, .networkChanged:
+        case let .deploy(_, plan, by):
+            var body: [String: Any] = ["commit": plan.commit, "by": by, "live_id": plan.live?.id ?? NSNull()]
+            body["revision_id"] = plan.revisionID
+            return body
+        case .restartHost, .planDeploy, .startClaudeLogin, .disconnectClaude, .networkChanged:
             return [:]
         case let .setImagePullCredential(username, token):
             return ["username": username, "token": token]
@@ -542,10 +552,13 @@ public enum InfrastructureControl: Equatable {
         }
     }
 
-    /// The request's method: a settings change replaces them, every other write is a `POST`.
+    /// The request's method: a settings change replaces them, a plan reads, every other one is a `POST`.
     public var method: String {
-        if case .changeVMSettings = self { return "PUT" }
-        return "POST"
+        switch self {
+        case .changeVMSettings: "PUT"
+        case .planDeploy: "GET"
+        default: "POST"
+        }
     }
 
     /// How long the request may take. Symphony waits up to 30 s for Claude Code's sign-in address and up to 120 s for
@@ -555,6 +568,8 @@ public enum InfrastructureControl: Equatable {
         switch self {
         case .startClaudeLogin: 30 + 15
         case .submitClaudeLoginCode: 120 + 30
+        // Symphony asks the registry for each image and Cloudflare for the address, at the plan and again at the deploy.
+        case .planDeploy, .deploy: 90
         default: InfrastructureAPI.timeout
         }
     }
@@ -569,6 +584,8 @@ public enum InfrastructureControl: Equatable {
         case .mintPairingCode: "Couldn't make a pairing code"
         case .changeVMSettings: "Couldn't change the host VM's settings"
         case .saveEnvironment: "Couldn't save the environment"
+        case .planDeploy: "Couldn't plan the deploy"
+        case .deploy: "Couldn't deploy"
         case .restartHost: "Couldn't restart the host"
         case .recreateHost: "Couldn't recreate the host"
         case .setImagePullCredential: "Couldn't set the pull credential"
@@ -695,8 +712,14 @@ public struct InfrastructureAPI {
     /// Sends `control` and gives the HTTP status beside the answer (nil when nothing answered): a 404 is also how a
     /// Symphony older than the route answers.
     public func sendAnswering(_ control: InfrastructureControl) async -> (answer: InfrastructureAnswer, status: Int?) {
-        guard let endpoint = endpoint() else { return (.failed("\(control.failurePrefix): Symphony isn't answering"), nil) }
-        guard let token = endpoint.token else { return (.failed("\(control.failurePrefix): no control token"), nil) }
+        let (answer, status, _) = await exchange(control)
+        return (answer, status)
+    }
+
+    /// The body is nil when the request never reached Symphony, and empty when it may have and no answer came.
+    private func exchange(_ control: InfrastructureControl) async -> (answer: InfrastructureAnswer, status: Int?, body: Data?) {
+        guard let endpoint = endpoint() else { return (.failed("\(control.failurePrefix): Symphony isn't answering"), nil, nil) }
+        guard let token = endpoint.token else { return (.failed("\(control.failurePrefix): no control token"), nil, nil) }
         var request = URLRequest(
             url: endpoint.base.appendingPathComponent(control.path), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: control.timeout
         )
@@ -704,14 +727,32 @@ public struct InfrastructureAPI {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: control.body, options: [.sortedKeys])
-        guard let (data, response) = try? await transport(request) else {
-            return (.failed("\(control.failurePrefix): nothing answered at \(endpoint.base.absoluteString)"), nil)
+        if control.method != "GET" { request.httpBody = try? JSONSerialization.data(withJSONObject: control.body, options: [.sortedKeys]) }
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await transport(request)
+        } catch {
+            let never: [URLError.Code] = [.cannotConnectToHost, .cannotFindHost, .notConnectedToInternet]
+            let reached = !never.contains((error as? URLError)?.code ?? .unknown)
+            return (.failed("\(control.failurePrefix): nothing answered at \(endpoint.base.absoluteString)"), nil, reached ? Data() : nil)
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        if status == 200 { return (.done(data), status) }
-        if let message = Self.errorMessage(data) { return (.refused(message), status) }
-        return (.failed("\(control.failurePrefix): HTTP \(status)"), status)
+        if status == 200 { return (.done(data), status, data) }
+        if let message = Self.errorMessage(data) { return (.refused(message), status, data) }
+        return (.failed("\(control.failurePrefix): HTTP \(status)"), status, data)
+    }
+
+    /// Sends a deploy's plan or start: its answer, or what stands in its way, each with where it is put right.
+    public func sendDeploy(_ control: InfrastructureControl) async -> Result<Data, InfrastructureDeployRefusal> {
+        let (answer, _, body) = await exchange(control)
+        switch answer {
+        case let .done(data): return .success(data)
+        case let .failed(message) where body != nil:
+            return .failure(InfrastructureDeployRefusal(problems: [InfrastructureProblem(message)], unanswered: true))
+        case let .refused(message), let .failed(message):
+            let problems = body.flatMap(InfrastructureDeployRefusal.problems) ?? []
+            return .failure(InfrastructureDeployRefusal(problems: problems.isEmpty ? [InfrastructureProblem(message)] : problems))
+        }
     }
 
     static func errorMessage(_ data: Data) -> String? {

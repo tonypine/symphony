@@ -41,7 +41,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.TailscaleTest do
     assert Tailscale.check(input()) == Driver.unreadable()
 
     Req.Test.stub(Driver, &Req.Test.transport_error(&1, :econnrefused))
-    assert Tailscale.check(%{credentials: %{}, provider: %{api_url: "https://tailscale.test"}}) == Driver.unreachable()
+    assert Tailscale.check(%{credentials: %{}, provider: %{api_url: "https://tailscale.test"}}) == {:refused, "Tailscale refused the connection when asked to check the OAuth client."}
   end
 
   test "an auth key is single use, pre-authorized, tagged and expires with the enrolment" do
@@ -84,7 +84,7 @@ defmodule SymphonyElixir.Infrastructure.Drivers.TailscaleTest do
       end
     end)
 
-    assert Tailscale.auth_key(Map.put(input(), :seconds, 60)) == Driver.unreachable()
+    assert Tailscale.auth_key(Map.put(input(), :seconds, 60)) == {:refused, "Tailscale gave no answer in 15 seconds when asked to make an auth key."}
     assert_received :keys
   end
 

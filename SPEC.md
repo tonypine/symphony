@@ -692,18 +692,26 @@ with its pull request as it is, `accept_without_qa`, which records the `qa` verd
 to Merging, and `cancel`), which the decision path performs; a ticket waits on one open question
 about its stage at a time, the Conductor's or QA's own "could not finish its check", and answering
 one withdraws any other open in the same phase as `superseded`; `docs/configuration.md#conductor`;
+a ticket run that failed, of any kind (its `run.ended` says `failed`), is read by the Conductor before
+another run starts (the junction `after_run_failed`), and is retried, held, moved or asked about as the
+turn decides; a turn that cannot run now is waited for, and one that wrote nothing twice, could not
+carry out what it decided, or would try again after 5 failures in a row asks the person; only with that junction off does Symphony retry, hold or self-heal a failure by itself;
 at every junction the answer may move the ticket to a stage (`move`, with its reason), which
 Symphony makes through the Director's free move and its guards, asking nothing, and a turn before a
 run that moved the ticket keeps that run from starting;
 at `grooming`, before the first run of a ticket with no plan and no run of its own, the turn runs
 in the ticket's workspace with read-only tools and its answer holds the ticket's plan, which
 Symphony records as a draft (`plan.drafted`) after recording the ask as `ask.recorded`; a draft is
-not a plan, and a loop of steps, one at each dispatch, makes it one: a fresh read-only session with
-none of Symphony's tools traces the newest draft from end to end (`plan.traced`: the segments of its
+not a plan, and a loop of steps, one at each dispatch, makes it one: a fresh read-only session, with
+Symphony's tools that read the code, its CI and its services and none that reads the ticket's record or its pull
+request, traces the newest draft from end to end (`plan.traced`: the segments of its
 path and its gaps, `major` or `minor`, with each major gap of the trace before marked closed, partly
 closed or open), a draft with an open major gap is drafted again, and one with none is written as
 `plan.written`, asking no model (one Symphony refuses by then is a `plan.publish_refused`, which the
-next draft reads). An ask, a message or an answer in a person's own words that comes after the newest
+next draft reads). A segment that is not there is a major gap only when the trace names no owner for it;
+one a limit of the plan covers, or that is the pipeline's own (a run on `main`, a published build), needs
+none. An ask, a message, an answer in a person's own words or, on a red main's fix ticket, another run
+of its workflow on `main` that comes after the newest
 draft's turn began is drafted again before anything is published. When the repository has an
 architecture map, Grooming's facts hold it (`map`) and the draft names the `parts` it touches,
 which Symphony refuses when the map does not hold one, and each new `qa_step` check names the client
@@ -3863,10 +3871,11 @@ The poller:
   (`GET repos/{owner}/{repo}/rules/branches/{branch}`) and branch protection
   (`GET repos/{owner}/{repo}/branches/{branch}`, unless its enforcement is `off`). Once every
   required check reported and passed, the head is ready to land while checks the branch doesn't
-  require are still queued or running, so a check that must hold the merge (a scenario's
-  end-to-end workflow, `scenarios[].workflow`) is required on the branch; the workflow runs on
-  every pull request and skips its end-to-end job, which a gate job reads as passed, when
-  `mix manifest.reached_scenarios` says the change reaches none of what the scenario covers. A failed check still holds it, required or not. When the
+  require are still queued or running, so a check that must hold the merge (an
+  end-to-end workflow a pull request runs, `scenarios[].workflow`) is required on the branch; the
+  workflow runs on every pull request and skips its end-to-end job, which a gate job reads as passed,
+  when `mix manifest.reached_scenarios` says the change reaches none of what the scenario covers. One
+  that runs only at a release (`macos-e2e`) reports nothing on a pull request and is never required. A failed check still holds it, required or not. When the
   branch requires no check, or the read fails (logged as `Could not read the required checks of
   <branch>; waiting on every check`), the landing waits on every check as above. The poller
   records the head it last saw ready to land for each `Merging` issue, and the orchestrator
@@ -4081,7 +4090,9 @@ every published build.
   `/control/queue/move`); a redelivery of the run and attempt already added adds nothing. A failure
   after the ticket is terminal files a new one.
 - The release build watch names the gate's failed job and step from the same jobs API, with the
-  jobs' times, so a job that only waited on a failed one is not the one named.
+  jobs' times, so a job that only waited on a failed one is not the one named. A release run cancelled
+  while a newer one exists on `main` was replaced by it, whether or not a job had started: it files
+  nothing, asks nothing and is not run again, and the tickets held for it wait for the newer build.
 - A fix ticket MUST NOT hold any other ticket at dispatch: it goes first by its queue place, and
   the rest is dispatched as usual. No update hold waits on it (Section 8.2).
 - A run of the workflow on a later commit that passes on `main` while its fix ticket is open adds a
@@ -4388,7 +4399,8 @@ app that built but did not start), the `needs_person` access cases, and the QA
   that is off, fails or routes nothing leaves the retry and the hold as they are.
   A run that fails in its own setup before the agent's first turn (any
   `verification_failed`: the dev server's build, start, health check or the bridge to its port) is a
-  setup block: nothing changes between attempts, so it is not retried as a crash and goes to the
+  setup block. With the Conductor's `after_run_failed` junction on, the Conductor reads it before the
+  next run, as every failed run. With it off: nothing changes between attempts, so it is not retried as a crash and goes to the
   same lane straight away, with its hold reason giving the cause in words (`verification.dev_server
   build failed with exit 127: a command it runs is not on the sandbox PATH`), its log line
   `Setup block for <ticket>: <component> — <cause>; self-heal holds it on <fix ticket>`, and the
@@ -4855,7 +4867,7 @@ Backoff formula:
 - Normal continuation retries after a clean worker exit use a short fixed delay of `1000` ms.
 - Failure-driven retries use `delay = min(10000 * 2^(attempt - 1), execution.limits.retry_backoff_max_ms)`.
   A setup block (a `verification_failed` before the agent's first turn) is not a failure-driven
-  retry: it goes to the self-heal lane (§ Self-heal). An unreachable worker host and a failed
+  retry while the Conductor's `after_run_failed` junction is off: it goes to the self-heal lane (§ Self-heal). An unreachable worker host and a failed
   workspace hook still retry, since a retry may pick another host or find the hook's cause gone.
 - Power is capped by the configured max retry backoff (default `300000` / 5m).
 
@@ -5972,7 +5984,7 @@ Optional client-side tool extension:
   `^[a-zA-Z0-9_-]+$`, such as `linear_update_state`, `linear_add_comment`, and
   `linear_create_subissue`, and scoped GitHub tools such as `github_get_pull_request`,
   `github_fetch_origin`, `github_sync_base`, `github_push_branch`, `github_merge_pull_request`,
-  and `github_ci_log`.
+  `github_ci_log` and `github_ci_runs`.
 - If implemented, supported tools SHOULD be advertised to the agent session during startup using the
   protocol mechanism supported by the configured adapter.
 - Unsupported tool names SHOULD still return a failure result using the targeted protocol and
@@ -6225,6 +6237,12 @@ Scoped GitHub tool extension contract:
   steps of the job printed more; when they cannot be told apart, the job MUST say so and name the
   steps, and its log MUST be labelled the whole job's. It is a read tool, so every run kind has it, the reviewer
   and QA included; it gives no other `gh` access.
+- `github_ci_runs`, if exposed, MUST read only the session's `origin` repository, or its ticket's when the
+  session has no checkout (as `github_ci_log` does), and MUST change nothing: it lists the workflow runs of any branch (filtered by workflow, `on_branch`, commit and
+  result), each with its earlier attempts, or returns one run's attempts, their jobs and its
+  artifacts (`run_id`), or an artifact's text files (`artifact_id`, `file`). It MUST be bounded: at
+  most 20 runs, 5 attempts of a run, and an artifact of at most 20 MB that unpacks to at most 50 MB, in
+  memory, of which an answer holds at most 60,000 characters and names the files it left out. It is a read tool, so every run kind has it, the reviewer of a plan's draft included.
 - `run_tests`, if exposed, MUST be a coding run's tool only (never the reviewer's or QA's). It MUST take
   test files relative to the workspace (a path with `..`, a folder or a path that is not a file is
   refused) and single tests, each a file and a name the service itself lists for it: another name MUST be

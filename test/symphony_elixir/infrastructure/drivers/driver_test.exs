@@ -39,21 +39,29 @@ defmodule SymphonyElixir.Infrastructure.Drivers.DriverTest do
     assert {:ok, %Req.Response{status: 418, body: %{"ok" => false}}} = Driver.request(method: :get, url: "https://provider.test/x")
   end
 
-  test "a request that gets no answer is unreachable, and carries nothing of the request" do
-    Req.Test.stub(@stub, &Req.Test.transport_error(&1, :timeout))
-    assert Driver.request(method: :get, url: "https://provider.test/x", headers: [{"authorization", "Bearer marker"}]) == {:error, :unreachable}
+  test "a request that gets no answer is unreachable, says how, and carries nothing of the request" do
+    for {reason, how} <- [
+          timeout: "gave no answer in 15 seconds",
+          closed: "closed the connection without an answer",
+          econnrefused: "refused the connection",
+          nxdomain: "was not found by its name",
+          ehostunreach: "could not be reached (ehostunreach)"
+        ] do
+      Req.Test.stub(@stub, &Req.Test.transport_error(&1, reason))
+      assert Driver.request(method: :get, url: "https://provider.test/x", headers: [{"authorization", "Bearer marker"}]) == {:error, {:unreachable, how}}
+    end
   end
 
   test "a request that raises on its way is unreachable too" do
     # No stub for this process: Req.Test raises, as a broken connection pool would.
-    assert Driver.request(method: :get, url: "https://provider.test/x") == {:error, :unreachable}
+    assert Driver.request(method: :get, url: "https://provider.test/x") == {:error, {:unreachable, "could not be reached"}}
   end
 
   test "a refusal is a sentence built from the status only" do
     assert Driver.refusal(401, "API key") == {:refused, "The API key was refused (401)."}
     assert Driver.refusal(403, "API token") == {:refused, "The API token was refused (403)."}
     assert Driver.refusal(500, "API key") == {:refused, "The provider answered with an error (500)."}
-    assert Driver.unreachable() == {:refused, "The provider could not be reached."}
+    assert Driver.unreachable("Cloudflare", "closed the connection", "read the tunnel") == {:refused, "Cloudflare closed the connection when asked to read the tunnel."}
     assert Driver.unreadable() == {:refused, "The provider's answer could not be read."}
   end
 end

@@ -128,6 +128,37 @@ defmodule SymphonyElixir.RemoteRuns.RepoCloneTest do
     assert SymphonyElixir.RepoManifest.read_at_base("own") == :unreadable
   end
 
+  test "a newest commit that could not be fetched says why, and when the last one came", %{root: root, loose: loose} do
+    git!(loose, ["remote", "add", "origin", "https://person:token-marker@127.0.0.1:9/acme/loose.git"])
+    assert {:error, %{error: error, fetched_at: nil}} = RepoClone.fetch_newest(loose, "main")
+    assert error =~ "unable to access 'https://127.0.0.1:9/acme/loose.git/'"
+    assert RepoClone.fetch_base(loose, "main") == :ok
+
+    git!(loose, ["remote", "set-url", "origin", Path.join(root, "other")])
+    git!(root, ["init", "-q", "-b", "main", Path.join(root, "other")])
+    git!(Path.join(root, "other"), ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "One"])
+    assert RepoClone.fetch_newest(loose, "main") == :ok
+    File.rm_rf!(Path.join(root, "other"))
+    assert {:error, %{fetched_at: at}} = RepoClone.fetch_newest(loose, "main")
+    assert {:ok, _at, _offset} = DateTime.from_iso8601(at)
+  end
+
+  test "git's reason is the line it or ssh ends on, not the advice after it, and says no credential" do
+    advice = "\nPlease make sure you have the correct access rights\nand the repository exists.\n"
+    assert RepoClone.git_error("git@github.com: Permission denied (publickey).\r\nfatal: Could not read from remote repository.\n" <> advice) == "Could not read from remote repository"
+
+    unresolved = "ssh: Could not resolve hostname github.com: nodename nor servname provided"
+    assert RepoClone.git_error(unresolved <> "\nfatal: Could not read from remote repository.\n" <> advice) == unresolved
+
+    for credential <- ["person:token-marker@", "token-marker@", "person:token@marker@"] do
+      assert RepoClone.git_error("fatal: Authentication failed for 'https://#{credential}github.com/acme/loose.git/'") ==
+               "Authentication failed for 'https://github.com/acme/loose.git/'"
+    end
+
+    assert RepoClone.git_error("error: one\nerror: two\n") == "error: two"
+    assert RepoClone.git_error("") == "git gave no reason"
+  end
+
   test "workspaces.repo serves a repository that names none of its own", %{root: root, own: own} do
     write!(root, "  - key: own\n    route: {projects: [own]}\n", "  repo: #{own}\n")
 

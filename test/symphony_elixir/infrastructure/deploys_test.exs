@@ -4,10 +4,12 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{DeployWorld, Infrastructure}
-  alias SymphonyElixir.Infrastructure.{CommandStream, Compose, Deploy, Deploys, Secret, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Compose, Deploy, Deploys, HostTunnel, Secret, Store}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
 
   @hostname DeployWorld.hostname()
+  @rules "/accounts/a1/cfd_tunnel/tun1/configurations"
+  @records "/zones/z1/dns_records"
 
   setup {Req.Test, :set_req_test_to_shared}
   setup {DeployWorld, :start}
@@ -20,6 +22,12 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
   defp upstream(deploy), do: deploy.plan["public"]["upstream"]
 
   defp events(type), do: Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure." <> type))
+
+  # Whether the live version reaches nobody, as the read API says it to the page.
+  defp unanswered? do
+    [view] = Infrastructure.environments(:all)
+    Infrastructure.Payload.environment(view)["address_unanswered"]
+  end
 
   test "saving starts nothing; the first deploy makes the tunnel, waits for its host, switches the address and is live once that answers", world do
     assert %{projects: [], deploys: [], networks: []} = manifest(world)
@@ -46,7 +54,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     {:ok, password} = Infrastructure.agent_secret(world.host.id, "shop/production/POSTGRES_PASSWORD")
     assert Infrastructure.agent_secret(world.host.id, "shop/production/DATABASE_URL") == {:ok, "postgres://app:#{password}@postgres:5432/app"}
     refute inspect(given, limit: :infinity, printable_limit: :infinity) =~ password
-    assert states(deploy) |> Enum.take(2) == [{"Set up the tunnel", "done"}, {"Pull the images", "current"}]
+    assert states(deploy) |> Enum.take(2) == [{"Make the host reachable", "done"}, {"Download the new version", "current"}]
 
     # Nothing was made public yet.
     assert DeployWorld.records(world) == %{}
@@ -55,7 +63,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
       "deploys" => [DeployWorld.said(deploy, "running", %{"steps" => [%{"name" => "pull", "state" => "done", "seconds" => 9}, %{"name" => "data", "state" => "running"}]})]
     })
 
-    assert states(deploy) |> Enum.slice(1, 3) == [{"Pull the images", "done"}, {"Check the data", "current"}, {"Migrate the database", "pending"}]
+    assert states(deploy) |> Enum.slice(1, 3) == [{"Download the new version", "done"}, {"Connect to the data", "current"}, {"Update the database", "pending"}]
     assert DeployWorld.advance(deploy) == :wait
 
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "started")]})
@@ -134,7 +142,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert DeployWorld.advance(second) == :ended
 
     assert %{state: "failed", cause: "the migration ended with status 1", output: "column does not exist"} = DeployWorld.deploy(second.id)
-    assert states(second) |> Enum.drop(3) == [{"Migrate the database", "failed"}, {"Start the new version", "pending"}, {"Switch the address", "pending"}]
+    assert states(second) |> Enum.drop(3) == [{"Update the database", "failed"}, {"Start the new version", "pending"}, {"Send visitors to the new version", "pending"}]
     assert %{status: "failed", cause: "the migration ended with status 1"} = DeployWorld.environment(world)
     assert %{state: "live"} = DeployWorld.deploy(first.id)
     assert Enum.map(manifest(world).deploys, & &1["id"]) == [first.id]
@@ -161,7 +169,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert %{state: "failed", stage: nil, cause: cause} = DeployWorld.deploy(deploy.id)
     assert cause == "shop.tp.dev.br was not switched to the new version: the connector on pc has no connection to Cloudflare."
     assert length(DeployWorld.outside(world).calls) == asked
-    assert states(deploy) |> List.last() == {"Switch the address", "failed"}
+    assert states(deploy) |> List.last() == {"Send visitors to the new version", "failed"}
   end
 
   test "the new version has its whole time to answer from when the address was switched", world do
@@ -245,7 +253,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(first, "started")]})
     DeployWorld.change(world, &%{&1 | down: true})
     assert DeployWorld.advance(first) == :wait
-    DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", 500)
+    DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", 400)
     assert DeployWorld.advance(first, later(601)) == :wait
 
     DeployWorld.change(world, &%{&1 | down: false})
@@ -296,7 +304,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(first, "started")]})
     DeployWorld.change(world, &%{&1 | down: true})
     assert DeployWorld.advance(first) == :wait
-    DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", 500)
+    DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", 400)
     assert DeployWorld.advance(first, later(601)) == :wait
 
     second = DeployWorld.start!(world)
@@ -317,7 +325,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(first, "started")]})
     DeployWorld.change(world, &%{&1 | down: true})
     assert DeployWorld.advance(first) == :wait
-    DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", 500)
+    DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", 400)
     assert DeployWorld.advance(first, later(601)) == :wait
 
     second = DeployWorld.start!(world)
@@ -343,7 +351,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "started")]})
     DeployWorld.change(world, &%{&1 | down: true})
     assert DeployWorld.advance(deploy) == :wait
-    DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", 500)
+    DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", 400)
     tries = fn -> Enum.count(DeployWorld.outside(world).calls, &(elem(&1, 0) == "DELETE")) end
 
     for second <- 601..1200, do: assert(DeployWorld.advance(deploy, later(second)) == :wait)
@@ -351,7 +359,9 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert tries.() == 7
     for second <- 1201..1500, do: assert(DeployWorld.advance(deploy, later(second)) == :wait)
     assert tries.() == 8
-    assert DeployWorld.environment(world).cause =~ ~r/The address is not back yet: .*\(500\).*\. Symphony keeps trying\.$/
+    assert DeployWorld.environment(world).cause =~ ~r/The address is not put back yet: .*\(400\).*\. Symphony tries again by itself\.$/
+    # Nothing was live before it.
+    refute unanswered?()
 
     DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", nil)
     assert DeployWorld.advance(deploy, later(1900)) == :ended
@@ -370,26 +380,373 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert DeployWorld.advance(second, later(60)) == :wait
 
     # Cloudflare does not take the way back at once: the new version stays up until it does.
-    DeployWorld.refuse(world, "PUT", "/accounts/a1/cfd_tunnel/tun1/configurations", 500)
+    DeployWorld.refuse(world, "PUT", "/accounts/a1/cfd_tunnel/tun1/configurations", 400)
     assert DeployWorld.advance(second, later(601)) == :wait
-    assert %{state: "failed", stage: "undo", trouble: "The address is not back yet: " <> refused} = DeployWorld.deploy(second.id)
-    assert refused =~ "500"
+    assert %{state: "failed", stage: "undo", trouble: "The address is not put back yet: " <> refused} = DeployWorld.deploy(second.id)
+    assert refused =~ "400"
     assert DeployWorld.advance(second, later(605)) == :wait
     assert %{status: "failed", cause: cause} = DeployWorld.environment(world)
-    assert cause == "shop.tp.dev.br does not answer the new version: it answered 502. The address is not back yet: " <> refused
-    assert [%{payload: %{cause: "The address is not back yet: " <> _, deploy_state: "failed"}}] = events("deploy_trouble")
+    assert cause == "shop.tp.dev.br does not answer the new version: it answered 502. The address is not put back yet: " <> refused <> " shop.tp.dev.br answers 502 from outside."
+
+    # The next try is kept before the address is asked, which may take its time.
+    assert ["The address is not put back yet: " <> _, "shop.tp.dev.br answers 502 from outside."] = for(%{payload: payload} <- events("deploy_trouble"), do: payload.cause)
+
     assert [%{id: id}] = Deploys.unfinished()
     assert id == second.id
+    # The old version is live, and its visitors get the one that failed.
+    assert unanswered?()
+    assert events("deploy_trouble_over") == []
+    DeployWorld.change(world, &%{&1 | down: false})
     assert [%{"state" => "started"}, %{"state" => "started"}] = manifest(world).deploys
     DeployWorld.refuse(world, "PUT", "/accounts/a1/cfd_tunnel/tun1/configurations", nil)
     assert DeployWorld.advance(second, later(610)) == :ended
 
     assert %{state: "failed", stage: nil, trouble: nil, cause: "shop.tp.dev.br does not answer the new version: it answered 502." = cause} = DeployWorld.deploy(second.id)
     assert %{status: "failed", cause: ^cause} = DeployWorld.environment(world)
+    refute unanswered?()
+    # The deploy failed: nothing says that it was put right.
+    outcomes = for %{payload: payload} <- events("deploy_trouble_over"), payload.deploy_id == id, do: payload.outcome
+    assert outcomes == ["address_put_back", "changed"]
+    refute Enum.any?(events("deploy_trouble_over"), &(&1.payload.outcome == "put_right"))
     assert Enum.map(manifest(world).deploys, & &1["id"]) == [first.id]
     assert services(world) == [upstream(first)]
     assert DeployWorld.records(world) == %{@hostname => "tun1.cfargotunnel.com"}
-    assert states(second) |> List.last() == {"Switch the address", "failed"}
+    assert states(second) |> List.last() == {"Send visitors to the new version", "failed"}
+  end
+
+  describe "a write whose answer is lost" do
+    setup world do
+      first = DeployWorld.finish!(world, DeployWorld.start!(world))
+      DeployWorld.commit!(world.upstream, "Second version")
+      second = DeployWorld.start!(world)
+      assert DeployWorld.advance(second) == :wait
+      DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(second, "started")]})
+      Map.merge(world, %{first: first, second: second})
+    end
+
+    # The deploy's time, 5 seconds a step as the runner's, `at` holding what happens at a second. At every step the
+    # address must be on a version its host keeps up.
+    defp pass(world, deploy, seconds, at \\ %{}) do
+      for second <- Enum.take_every(seconds, 5) do
+        if event = at[second], do: event.()
+        moved = DeployWorld.advance(deploy, later(second))
+        up = for %{"id" => id} <- manifest(world).deploys, do: upstream(DeployWorld.deploy(id))
+        assert services(world) -- up == [], "after #{second} s the address is on a version that is down"
+        moved
+      end
+    end
+
+    defp puts(world), do: Enum.count(DeployWorld.outside(world).calls, &(&1 == {"PUT", @rules}))
+    defp live?(deploy), do: DeployWorld.deploy(deploy.id).state == "live"
+
+    test "a switch done and not answered goes on, and the old version stays while that write may still come", %{first: first, second: second} = world do
+      before = puts(world)
+      DeployWorld.lose(world, "PUT", @rules, :applied)
+      assert DeployWorld.advance(second, later(0)) == :wait
+      assert %{state: "running", stage: "address", cause: nil, address: address} = DeployWorld.deploy(second.id)
+      refute address["switched"]
+      pass(world, second, 5..115)
+      # What was done is read, not done again.
+      assert puts(world) == before + 1
+      assert %{state: "running", address: %{"switched" => true, "answers" => 2}} = DeployWorld.deploy(second.id)
+      assert length(manifest(world).deploys) == 2
+      pass(world, second, 120..130)
+      assert live?(second)
+      assert %{state: "replaced"} = DeployWorld.deploy(first.id)
+      assert services(world) == [upstream(second)]
+    end
+
+    test "a switch that never came is made again", %{second: second} = world do
+      DeployWorld.lose(world, "PUT", @rules, :never)
+      pass(world, second, 0..130)
+      assert live?(second)
+      assert services(world) == [upstream(second)]
+    end
+
+    test "a switch Cloudflare never answers fails after two minutes, naming what was asked and how it failed", %{first: first, second: second} = world do
+      lose = fn -> DeployWorld.lose(world, "PUT", @rules, :never) end
+      pass(world, second, 0..115, Map.new(0..115, &{&1, lose}))
+      assert %{state: "running"} = DeployWorld.deploy(second.id)
+      lose.()
+      assert DeployWorld.advance(second, later(121)) == :wait
+      assert %{state: "failed", stage: "undo", cause: "Cloudflare gave no answer in 15 seconds when asked to configure the tunnel."} = DeployWorld.deploy(second.id)
+      pass(world, second, 125..250)
+      assert %{state: "failed", stage: nil, trouble: nil} = DeployWorld.deploy(second.id)
+      assert Enum.map(manifest(world).deploys, & &1["id"]) == [first.id]
+      assert services(world) == [upstream(first)]
+    end
+
+    test "a record that can't be read before the switch is read again, and nothing is put back when it never is", %{second: second} = world do
+      lose = fn -> DeployWorld.lose(world, "GET", @records, :never) end
+      lose.()
+      assert DeployWorld.advance(second, later(0)) == :wait
+      assert %{state: "running", address: %{"unanswered_since" => _since}} = DeployWorld.deploy(second.id)
+      lose.()
+      assert DeployWorld.advance(second, later(121)) == :ended
+      assert %{state: "failed", stage: nil, cause: cause} = DeployWorld.deploy(second.id)
+      assert cause == "Cloudflare gave no answer in 15 seconds when asked to read the DNS records of shop.tp.dev.br."
+    end
+
+    for {answer, outcome} <- [{"no answer", :late}, {"a 503", {503, :late}}, {"an answer that can't be read", {:unreadable, :late}}] do
+      @outcome outcome
+      test "a switch that got #{answer} and comes after the way back is put back before the failed version goes", %{first: first, second: second} = world do
+        # Switched, and then not answering from outside, with the switch of another try still on its way.
+        DeployWorld.lose(world, "PUT", @rules, @outcome)
+        assert DeployWorld.advance(second, later(0)) == :wait
+        # Refused at the next try: the way back begins at once, and Cloudflare takes it.
+        DeployWorld.refuse(world, "PUT", @rules, 403)
+        assert DeployWorld.advance(second, later(5)) == :wait
+        DeployWorld.refuse(world, "PUT", @rules, nil)
+        assert %{state: "failed", stage: "undo", cause: cause} = DeployWorld.deploy(second.id)
+        assert cause =~ "403"
+        pass(world, second, 10..60)
+        assert services(world) == [upstream(first)]
+        assert %{stage: "undo", trouble: "The address is back. Cloudflare gave no answer to a change of it" <> _} = DeployWorld.deploy(second.id)
+        assert DeployWorld.environment(world).cause =~ "Symphony keeps the failed version up until"
+
+        # All of it is in the rows: what runs next knows no more than them.
+        assert [%{id: id}] = Deploys.unfinished()
+        assert id == second.id
+        pass(world, second, 65..115, %{65 => fn -> DeployWorld.land!(world) end})
+        assert services(world) == [upstream(first)]
+        assert length(manifest(world).deploys) == 2
+        pass(world, second, 120..130)
+        assert %{stage: nil, trouble: nil} = DeployWorld.deploy(second.id)
+        assert Enum.map(manifest(world).deploys, & &1["id"]) == [first.id]
+      end
+    end
+
+    # How often it is to change, in seconds: at each step, and at the worst moments, each time it is asked.
+    for changes_every <- [5, 30] do
+      @changes_every changes_every
+      test "a site that comes and goes every #{changes_every} s while the way back is refused is asked every 30 s, and says little", %{second: second} = world do
+        DeployWorld.change(world, &%{&1 | down: true})
+        assert DeployWorld.advance(second, later(0)) == :wait
+        DeployWorld.refuse(world, "PUT", @rules, 400)
+        assert DeployWorld.advance(second, later(601)) == :wait
+        said = fn -> length(events("deploy_trouble")) + length(events("deploy_trouble_over")) end
+        asked_at = fn -> DeployWorld.deploy(second.id).address["asked_at"] end
+        before = said.()
+
+        asked =
+          for seconds <- 5..300//5, reduce: [asked_at.()] do
+            asked ->
+              DeployWorld.change(world, &%{&1 | down: rem(div(seconds, @changes_every), 2) == 0})
+              assert DeployWorld.advance(second, later(601 + seconds)) == :wait
+              Enum.uniq([asked_at.() | asked])
+          end
+
+        # Never later than a try that comes between.
+        assert length(asked) == 11
+        assert said.() - before <= 10
+      end
+    end
+
+    test "a switch nobody confirmed is no reason to read live while the site is down", %{second: second} = world do
+      DeployWorld.lose(world, "PUT", @rules, :applied)
+      assert DeployWorld.advance(second, later(0)) == :wait
+      DeployWorld.change(world, &%{&1 | down: true})
+      DeployWorld.refuse(world, "GET", @rules, 403)
+      assert DeployWorld.advance(second, later(5)) == :wait
+      assert %{state: "failed", stage: "undo", address: address} = DeployWorld.deploy(second.id)
+      refute address["switched"]
+      assert unanswered?()
+    end
+
+    test "an address that is back stays so when it can't be read, until it is read elsewhere", %{first: first, second: second} = world do
+      DeployWorld.change(world, &%{&1 | down: true})
+      assert DeployWorld.advance(second, later(0)) == :wait
+      DeployWorld.lose(world, "PUT", @rules, :late)
+      assert DeployWorld.advance(second, later(601)) == :wait
+      DeployWorld.change(world, &%{&1 | down: false})
+      assert DeployWorld.advance(second, later(610)) == :wait
+      assert %{address: %{"back" => true}} = DeployWorld.deploy(second.id)
+      refute unanswered?()
+
+      DeployWorld.refuse(world, "GET", @rules, 400)
+      assert DeployWorld.advance(second, later(615)) == :wait
+      assert %{address: %{"back" => true}, trouble: "The address is back, and can't be checked again: " <> _} = DeployWorld.deploy(second.id)
+      refute unanswered?()
+
+      # The late write sends it elsewhere, and Cloudflare does not take it back: that was read.
+      DeployWorld.refuse(world, "GET", @rules, nil)
+      DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], [%{"hostname" => @hostname, "service" => upstream(second)}]))
+      DeployWorld.refuse(world, "PUT", @rules, 400)
+      assert DeployWorld.advance(second, later(630)) == :wait
+      assert %{address: address, trouble: "The address is not put back yet: " <> _} = DeployWorld.deploy(second.id)
+      refute address["back"]
+
+      DeployWorld.refuse(world, "PUT", @rules, nil)
+      assert DeployWorld.advance(second, later(660)) == :wait
+      assert %{address: %{"back" => true}} = DeployWorld.deploy(second.id)
+      assert services(world) == [upstream(first)]
+    end
+
+    test "a way back that something else undoes at once is tried again, less and less often", %{first: first, second: second} = world do
+      DeployWorld.change(world, &%{&1 | down: true})
+      assert DeployWorld.advance(second, later(0)) == :wait
+      # At the read after the write that puts them back, the rules are another's again.
+      theirs = fn -> DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], [%{"hostname" => @hostname, "service" => "http://theirs:80"}])) end
+      at_the_next = fn event -> DeployWorld.change(world, &Map.put(&1, :before, {@rules, event})) end
+      at_the_next.(fn -> at_the_next.(fn -> at_the_next.(theirs) end) end)
+      assert DeployWorld.advance(second, later(601)) == :wait
+
+      assert %{trouble: "The address is not put back yet: Cloudflare took what Symphony set for the address, and has something else. Symphony tries again by itself."} =
+               DeployWorld.deploy(second.id)
+
+      # Again, and this time Cloudflare does not take what puts them back either.
+      at_the_next.(fn -> at_the_next.(fn -> at_the_next.(fn -> theirs.() && DeployWorld.refuse(world, "PUT", @rules, 400) end) end) end)
+      DeployWorld.change(world, &put_in(&1, [:ingress, "tun1"], [%{"hostname" => @hostname, "service" => "http://theirs:80"}]))
+      assert DeployWorld.advance(second, later(610)) == :wait
+      assert %{trouble: "The address is not put back yet: " <> refused, address: address} = DeployWorld.deploy(second.id)
+      assert refused =~ "400"
+      refute address["back"]
+
+      DeployWorld.refuse(world, "PUT", @rules, nil)
+      assert DeployWorld.advance(second, later(630)) == :ended
+      assert services(world) == [upstream(first)]
+    end
+
+    test "the step says what it waits for, and so does the refusal of another site's deploy meanwhile", %{second: second} = world do
+      title = fn -> second.id |> DeployWorld.deploy() |> Deploys.steps() |> List.last() |> Map.fetch!("title") end
+      other = DeployWorld.another_site!(world, "blog")
+      refused = fn -> elem(Deploys.start(other.environment_id, %{commit: nil, by: nil}), 1) |> Infrastructure.refusal_message() end
+      assert title.() == "Send visitors to the new version"
+      assert refused.() == "shop production is being deployed on this host: wait for it to end."
+
+      DeployWorld.lose(world, "PUT", @rules, :applied)
+      pass(world, second, 0..30)
+      until = Calendar.strftime(HostTunnel.late_write_until(world.host.id, later(0)), "%H:%M")
+      waits = "Cloudflare gave no answer to a change of the address, and may still make it: the version before stays up until #{until} UTC"
+      assert title.() == "Send visitors to the new version. #{waits}"
+      assert Enum.any?(DeployWorld.environment(world).steps, &(&1["title"] == "Send visitors to the new version. #{waits}"))
+      assert refused.() == "shop production is being deployed on this host: wait for it to end. #{waits}."
+      pass(world, second, 120..130)
+      assert live?(second)
+      assert title.() == "Send visitors to the new version"
+      assert {:ok, _deploy} = Deploys.start(other.environment_id, %{commit: nil, by: nil})
+    end
+
+    test "what a person added to the tunnel stays through a switch and its way back", %{first: first, second: second} = world do
+      theirs = %{"hostname" => "theirs.tp.dev.br", "service" => "http://theirs:80", "originRequest" => %{"httpHostHeader" => "x"}}
+      last = %{"service" => "http_status:503"}
+      DeployWorld.change(world, fn state -> state |> Map.put(:settings, %{"warp-routing" => %{"enabled" => true}}) |> update_in([:ingress, "tun1"], &(Enum.drop(&1, -1) ++ [theirs, last])) end)
+      DeployWorld.change(world, &%{&1 | down: true})
+      assert DeployWorld.advance(second, later(0)) == :wait
+      assert services(world) == [upstream(second), "http://theirs:80"]
+      assert Enum.take(ingress(world), -2) == [theirs, last]
+      assert DeployWorld.advance(second, later(601)) == :ended
+      assert services(world) == [upstream(first), "http://theirs:80"]
+      assert Enum.take(ingress(world), -2) == [theirs, last]
+      assert DeployWorld.outside(world).settings == %{"warp-routing" => %{"enabled" => true}}
+    end
+
+    test "a write Symphony's own end cut short counts as one without an answer", %{second: second} = world do
+      at = %{host: world.host, now: DateTime.utc_now()}
+      assert catch_exit(HostTunnel.write_marking_unanswered(at, fn -> exit(:killed) end)) == :killed
+      pass(world, second, 0..100)
+      refute live?(second)
+      pass(world, second, 120..130)
+      assert live?(second)
+    end
+
+    test "the late way back of a failed deploy never takes the address from the next one", %{first: first, second: second} = world do
+      DeployWorld.change(world, &%{&1 | down: true})
+      assert DeployWorld.advance(second, later(0)) == :wait
+      DeployWorld.lose(world, "PUT", @rules, :late)
+      assert DeployWorld.advance(second, later(601)) == :wait
+      assert %{state: "failed", stage: "undo", trouble: "The address is not put back yet: Cloudflare gave no answer" <> _} = DeployWorld.deploy(second.id)
+      assert unanswered?()
+      DeployWorld.change(world, &%{&1 | down: false})
+      assert DeployWorld.advance(second, later(610)) == :wait
+      # It is back, and only a late write is still waited for.
+      assert %{stage: "undo"} = DeployWorld.deploy(second.id)
+      refute unanswered?()
+      assert services(world) == [upstream(first)]
+
+      DeployWorld.commit!(world.upstream, "Third version")
+      third = DeployWorld.start!(world)
+      assert DeployWorld.advance(third, later(615)) == :wait
+      DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(third, "started")]})
+      pass(world, third, 620..630)
+      assert services(world) == [upstream(third)]
+      pass(world, third, 635..700, %{635 => fn -> DeployWorld.land!(world) end})
+      assert services(world) == [upstream(third)]
+      refute live?(third)
+      pass(world, third, 725..740)
+      assert live?(third)
+      assert DeployWorld.deploy(third.id).address_check["corrected"] =~ "the tunnel sent shop.tp.dev.br to #{upstream(first)}, which is not what Symphony set"
+    end
+  end
+
+  describe "a DNS record's write whose answer is lost" do
+    defp at_the_address(world) do
+      deploy = DeployWorld.start!(world)
+      assert DeployWorld.advance(deploy) == :wait
+      DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "started")]})
+      deploy
+    end
+
+    test "one made and not answered is found by its name, not made twice", world do
+      deploy = at_the_address(world)
+      DeployWorld.lose(world, "POST", @records, :applied)
+      assert DeployWorld.advance(deploy, later(0)) == :wait
+      assert %{state: "running"} = DeployWorld.deploy(deploy.id)
+      for seconds <- [5, 10, 15, 121], do: DeployWorld.advance(deploy, later(seconds))
+      assert %{state: "live", address: %{"record_id" => "rec2"}} = DeployWorld.deploy(deploy.id)
+      assert Map.keys(DeployWorld.outside(world).records) == ["rec2"]
+    end
+
+    test "one made after the way back goes before the failed version does", world do
+      deploy = at_the_address(world)
+      DeployWorld.lose(world, "POST", @records, :late)
+      assert DeployWorld.advance(deploy, later(0)) == :wait
+      DeployWorld.refuse(world, "POST", @records, 403)
+      assert DeployWorld.advance(deploy, later(5)) == :wait
+      assert DeployWorld.records(world) == %{}
+      DeployWorld.land!(world)
+      assert map_size(DeployWorld.records(world)) == 1
+      assert DeployWorld.advance(deploy, later(10)) == :wait
+      assert DeployWorld.records(world) == %{}
+      assert [%{"state" => "started"}] = manifest(world).deploys
+      assert DeployWorld.advance(deploy, later(121)) == :ended
+      assert manifest(world).deploys == []
+    end
+
+    test "the old address's record that something else makes again at once is removed again", world do
+      DeployWorld.finish!(world, DeployWorld.start!(world))
+      DeployWorld.save!(world, %{domain: %{"name" => "new.tp.dev.br", "domain_provider_account_id" => world.account.id}})
+      second = at_the_address(world)
+      for seconds <- [0, 5, 10], do: DeployWorld.advance(second, later(seconds))
+      old = DeployWorld.outside(world).records["rec2"]
+      at_the_next = fn event -> DeployWorld.change(world, &Map.put(&1, :before, {@records, event})) end
+      at_the_next.(fn -> at_the_next.(fn -> DeployWorld.change(world, &put_in(&1, [:records, "rec9"], old)) end) end)
+      DeployWorld.advance(second, later(15))
+
+      assert %{state: "live", trouble: "The old address is not removed yet: Cloudflare took what Symphony set for the address, and has something else." <> _} =
+               DeployWorld.deploy(second.id)
+
+      assert DeployWorld.advance(second, later(30)) == :ended
+      assert Map.keys(DeployWorld.records(world)) == ["new.tp.dev.br"]
+    end
+
+    test "the old address's record removed and not answered keeps the version it reached up until that is sure", world do
+      first = DeployWorld.finish!(world, DeployWorld.start!(world))
+      DeployWorld.save!(world, %{domain: %{"name" => "new.tp.dev.br", "domain_provider_account_id" => world.account.id}})
+      second = at_the_address(world)
+      DeployWorld.lose(world, "DELETE", "/zones/z1/dns_records/rec2", :applied)
+      for seconds <- [0, 5, 10, 15], do: DeployWorld.advance(second, later(seconds))
+
+      assert %{state: "live", trouble: "The old address is not removed yet: Cloudflare gave no answer in 15 seconds when asked to delete the DNS record. Symphony tries again by itself."} =
+               DeployWorld.deploy(second.id)
+
+      assert Enum.map(manifest(world).deploys, & &1["id"]) == [first.id, second.id]
+      assert DeployWorld.advance(second, later(30)) == :wait
+      assert %{trouble: "The old address is removed. Cloudflare gave no answer" <> _} = DeployWorld.deploy(second.id)
+      assert DeployWorld.advance(second, later(136)) == :ended
+      assert Enum.map(manifest(world).deploys, & &1["id"]) == [second.id]
+      assert Map.keys(DeployWorld.records(world)) == ["new.tp.dev.br"]
+    end
   end
 
   test "a first deploy that fails at the address leaves no DNS record", world do
@@ -431,7 +788,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert DeployWorld.advance(deploy) == :ended
     assert %{state: "failed", cause: cause} = DeployWorld.deploy(deploy.id)
     assert cause =~ "403"
-    assert hd(states(deploy)) == {"Set up the tunnel", "failed"}
+    assert hd(states(deploy)) == {"Make the host reachable", "failed"}
     assert %{deploys: [], projects: []} = manifest(world)
   end
 
@@ -450,7 +807,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "started")]})
     assert DeployWorld.advance(deploy) == :ended
     assert %{state: "live"} = DeployWorld.deploy(deploy.id)
-    assert states(deploy) |> Enum.map(&elem(&1, 0)) == ["Pull the images", "Check the data", "Migrate the database", "Start the new version"]
+    assert states(deploy) |> Enum.map(&elem(&1, 0)) == ["Download the new version", "Connect to the data", "Update the database", "Start the new version"]
   end
 
   test "a changed address answers before the old one's record goes, and a refusal to remove it is tried again", world do
@@ -463,10 +820,10 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert Map.keys(DeployWorld.records(world)) == ["new.tp.dev.br", @hostname]
     assert length(services(world)) == 2
 
-    DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", 500)
+    DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", 400)
     for _answer <- 1..3, do: assert(DeployWorld.advance(second) == :wait)
     assert %{state: "live", cleanup: [_old], trouble: "The old address is not removed yet: " <> refused = trouble} = DeployWorld.deploy(second.id)
-    assert refused =~ "500"
+    assert refused =~ "400"
     assert %{status: "live", cause: ^trouble} = DeployWorld.environment(world)
     assert [%{payload: %{cause: ^trouble}}] = events("deploy_trouble")
     assert [%{id: id}] = Deploys.unfinished()
@@ -485,7 +842,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(first, "started")]})
     DeployWorld.change(world, &%{&1 | down: true})
     assert DeployWorld.advance(first) == :wait
-    DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", 500)
+    DeployWorld.refuse(world, "DELETE", "/zones/z1/dns_records/rec2", 400)
     assert DeployWorld.advance(first, later(601)) == :wait
     assert %{state: "failed", stage: "undo"} = DeployWorld.deploy(first.id)
 
@@ -521,8 +878,8 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     Vault.delete(world.account.credential_secret_id)
     DeployWorld.change(world, &%{&1 | down: true})
     assert DeployWorld.advance(deploy, later(601)) == :wait
-    assert %{state: "failed", stage: "undo", trouble: "The address is not back yet: " <> why} = DeployWorld.deploy(deploy.id)
-    assert why =~ "Symphony keeps trying."
+    assert %{state: "failed", stage: "undo", trouble: "The address is not put back yet: " <> why} = DeployWorld.deploy(deploy.id)
+    assert why =~ "Symphony tries again by itself."
   end
 
   test "what a failed step printed is kept when the runner reads the host's report before the deploy is brought to it", world do
@@ -536,7 +893,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
 
     assert DeployWorld.advance(deploy) == :ended
     assert %{state: "failed", cause: "the data is not healthy", output: "disk full"} = DeployWorld.deploy(deploy.id)
-    assert {"Check the data", "failed"} in states(deploy)
+    assert {"Connect to the data", "failed"} in states(deploy)
   end
 
   test "a failure the host gives no reason for says so", world do
@@ -561,7 +918,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
 
     # Made, its answer lost: it is the host's own at the next deploy.
     DeployWorld.change(world, &%{&1 | tunnels: Map.delete(&1.tunnels, "tunx")})
-    DeployWorld.refuse(world, "POST", "/accounts/a1/cfd_tunnel", 502)
+    DeployWorld.refuse(world, "POST", "/accounts/a1/cfd_tunnel", 400)
     cut = DeployWorld.start!(%{world | environment_id: revision.environment_id})
     assert DeployWorld.advance(cut) == :ended
     assert %{deploys: [], networks: []} = elem(Infrastructure.manifest_for_host(twin.id), 1)
@@ -579,6 +936,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     assert DeployWorld.start!(world).id == first.id
     DeployWorld.commit!(world.upstream, "Other")
     assert {:error, {:deploy_running, sentence} = reason} = Deploys.start(world.environment_id, %{commit: nil, by: nil})
+    assert sentence == "shop production is being deployed on this host: wait for it to end."
     assert Infrastructure.refusal_message(reason) == sentence
     assert Deploys.plan("env_none") == {:error, {:not_found, "env_none"}}
   end
@@ -640,7 +998,9 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
     deploy = DeployWorld.finish!(world, DeployWorld.start!(world))
     project = deploy.plan["app"]["project"]["name"]
     site = Compose.app_service("site", deploy.id)
-    DeployWorld.report!(world.host, %{"services" => %{"#{project}/#{site}" => "healthy", "shop-production/postgres" => "starting"}})
+    # Its migration, which ended, is no service of it.
+    ended = %{"#{project}/#{String.replace_prefix(site, "site", "migrate")}" => "finished", "#{project}/migrate" => "finished"}
+    DeployWorld.report!(world.host, %{"services" => Map.merge(ended, %{"#{project}/#{site}" => "healthy", "shop-production/postgres" => "starting"})})
 
     [view] = Infrastructure.environments("shop")
     assert view.live.id == deploy.id
@@ -656,7 +1016,7 @@ defmodule SymphonyElixir.Infrastructure.DeploysTest do
         {:ok, environment, []}
       end)
 
-    assert {:error, {:cannot_deploy, ["Symphony no longer holds shop/production/POSTGRES_PASSWORD and shop/production/REDIS_PASSWORD."]}} =
+    assert {:error, {:cannot_deploy, [%{message: "Symphony no longer holds shop/production/POSTGRES_PASSWORD and shop/production/REDIS_PASSWORD."}]}} =
              Deploys.start(world.environment_id, %{commit: nil, by: nil})
   end
 end

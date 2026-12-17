@@ -452,6 +452,23 @@ defmodule SymphonyElixir.Infrastructure.AddressTest do
     assert %{reason: "Symphony's web server isn't listening yet."} = by_hostname("symphony.tp.dev.br")
   end
 
+  test "rules Cloudflare gives no answer to are sent again, and only three times", ctx do
+    unanswered = %{{"PUT", @api <> "/accounts/a1/cfd_tunnel/tun1/configurations"} => 504}
+    Agent.update(ctx.cloudflare, &%{&1 | refuse: unanswered})
+    :ok = switch(cloudflare(ctx), %{ctx.deps | sleep: fn 0 -> Agent.update(ctx.cloudflare, fn state -> %{state | refuse: %{}} end) end})
+    assert %{state: "active"} = by_hostname("symphony.tp.dev.br")
+    assert [%{"service" => "http://127.0.0.1:" <> _port} | _rest] = cloudflare_state(ctx.cloudflare).ingress["tun1"]
+  end
+
+  test "rules Cloudflare never answers fail the switch with what was asked", ctx do
+    unanswered = %{{"PUT", @api <> "/accounts/a1/cfd_tunnel/tun1/configurations"} => 504}
+    Agent.update(ctx.cloudflare, &%{&1 | refuse: unanswered})
+    _failed = switch(cloudflare(ctx), ctx.deps)
+    assert %{state: "failed", reason: "Cloudflare answered with an error (504) when asked to configure the tunnel."} = by_hostname("symphony.tp.dev.br")
+    for _sent <- 1..3, do: assert_received({:cloudflare, "PUT", _configurations})
+    refute_received {:cloudflare, "PUT", _configurations}
+  end
+
   test "at start a Tailscale address has Funnel publish today's port; a lost tunnel token says so", ctx do
     :ok = switch(tailscale(ctx), ctx.deps)
     assert Address.boot(%{ctx.deps | port: fn -> 4300 end}) == :ok

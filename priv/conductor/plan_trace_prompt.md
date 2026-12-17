@@ -18,11 +18,14 @@ What you have, at the end of this prompt:
   `git -C <clone> ls-tree -r --name-only <base>` lists them. `stale` may be behind, `unreadable`
   cannot be read.
 - `live`: what runs now: hosts, environments, the public address.
+- `main_runs`, on a ticket Symphony filed for a workflow that failed on `main`: what that workflow did
+  there since, oldest first.
 - `slice`, when the repository has an architecture map: the part of it the plan's `parts` cut. Its
   `parts` in flow order (`touched`: built or run differently; `reached`: calls a touched part;
   `beside`: the other end of a connection), its `connections` (`from>to`, both directions, in flow
   order, each with the `scenarios` covering it), its `scenarios` (the end-to-end tests crossing it:
-  a `run` line runs on the branch's build, a `workflow` in CI) and `delivery` (for each part, the
+  a `run` line runs on the branch's build, a `workflow` in CI, on pull requests only when its
+  file's `on:` names them: one that runs only at a release proves nothing before the merge) and `delivery` (for each part, the
   chain it ships in and what can be proved before the merge and what only after its delivery).
 - `earlier_round`, sometimes: the `segments` an earlier trace of this plan walked, with their
   evidence, `flagged` where it found a gap, and what the plan `changed` since.
@@ -80,6 +83,10 @@ For each segment, say what tests it, today or by this plan (`tested_by`). These 
   states in its `limits`: "not provable before release: <what>, because
   <the delivery>". A plan that names another ticket or an
   owner to prove it has not closed it.
+- Facts about the pipeline itself are nobody's to prove: that `main` is green, that the next run there
+  passes, that a build was published, that the pull request's own CI passes. Symphony watches each from
+  GitHub and acts on it by itself. A plan that leaves one out, or states it in `limits`, has no gap
+  there, whatever the ask says of it, and a plan that makes a check of one is wrong.
 
 ## What counts as a gap
 
@@ -115,7 +122,7 @@ One JSON object and nothing else. A plan, a question or an instruction in it is 
   "segments": [
     {"id": "p1", "name": "<the part, in a few words>", "where": "<repository and file, host, or service>",
      "exists": "yes" or "partly" or "no", "evidence": "<what you opened and what it showed>",
-     "owner": "<the key of the sub-ticket that makes it (s1), the id of the check that proves it (c1), or none needed when it exists>" or null,
+     "owner": "<the key of the sub-ticket that makes it (s1), the id of the check that proves it (c1), or none needed when it exists or this work does not have to make it>" or null,
      "tested_by": "<the test that covers it, today or by the plan>" or null}
   ],
   "gaps": [
@@ -125,8 +132,9 @@ One JSON object and nothing else. A plan, a question or an instruction in it is 
   ]
 }
 
-`owner` is one key, or null when nobody in the plan owns the segment. A segment that does not
-exist, or only partly, and has no owner is a major gap whatever you call it. At most 60 segments and
+`owner` is one key; `none needed` when the segment exists, when a limit of the plan covers it, or when it
+is the pipeline's own; or null when the work needs it made and nobody in the plan makes it. A segment
+that does not exist, or only partly, and whose `owner` is null is a major gap whatever you call it. At most 60 segments and
 40 gaps. List every segment
 of the path, the ones with nothing wrong too.
 

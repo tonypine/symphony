@@ -48,6 +48,22 @@ defmodule SymphonyElixir.AgentTools.TicketRepoTest do
       assert "ticket_repo" in Enum.map(DynamicTool.tool_specs(nil), & &1["name"])
     end
 
+    # A Conductor turn that answers a message runs in an empty folder: no checkout names a repository.
+    test "the CI tools of a session with no checkout read the repository of its ticket", ctx do
+      gh_runner = fn
+        ["api", "repos/acme/other/actions/runs?per_page=10"], _opts -> {~s({"total_count": 0, "workflow_runs": []}), 0}
+        ["run", "view", "7", "-R", "acme/other" | _fields], _opts -> {~s({"url": "https://github.com/acme/other/actions/runs/7", "jobs": []}), 0}
+      end
+
+      opts = [issue_id: ctx.issue.id, tool_scope: :conductor, gh_runner: gh_runner]
+      assert %{"repo" => "acme/other", "runs" => []} = Jason.decode!(DynamicTool.execute("github_ci_runs", %{}, opts)["output"])
+      assert %{"error" => %{"code" => "no_failed_jobs"}} = Jason.decode!(DynamicTool.execute("github_ci_log", %{"run_id" => 7}, opts)["output"])
+
+      unknown = DynamicTool.execute("github_ci_runs", %{}, Keyword.put(opts, :issue_id, "issue-with-no-record"))
+      assert unknown["success"] == false
+      assert unknown["output"] =~ "missing_github_origin_repo"
+    end
+
     test "names the remote base branch a repository's workflow is read from by default" do
       :ok = put_ticket_record("issue-ticket-repo-default", "default")
 

@@ -59,5 +59,7 @@ fi
 
 # A Symphony agent environment turns the orchestrator and its HTTP server off.
 unset SYMPHONY_AGENT_RUNTIME SYMPHONY_DISABLE_ORCHESTRATOR
+# No HTTPS listener for hosts (4443): this dashboard serves no host.
+export SYMPHONY_HOSTS_PORT=off
 exec "$@" ./bin/symphony --config "$root/symphony.yml" --state-root "$root/state" --logs-root "$root/logs" \
   --host "$host" --port "$listen_port"

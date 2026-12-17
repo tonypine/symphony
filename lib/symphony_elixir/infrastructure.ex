@@ -240,7 +240,8 @@ defmodule SymphonyElixir.Infrastructure do
           revision: record() | nil,
           host: record() | nil,
           live: record() | nil,
-          deploy: record() | nil
+          deploy: record() | nil,
+          adoption: String.t() | nil
         }
 
   # Providers
@@ -461,7 +462,7 @@ defmodule SymphonyElixir.Infrastructure do
   @doc """
   Records what a host's agent reported on one loop: its `status` (`live`, `applying`, `failed`),
   the `host_manifest_id` it applied, each service's state (`services`, `<project>/<service>` to
-  `healthy`, `running`, `unhealthy`...), the `machine` (#{Enum.join(@machine_fields, ", ")}, and `vm_platform`: #{Enum.join(@vm_platforms, ", ")}), the
+  `healthy`, `running`, `unhealthy`, `finished` for a one-shot that ended with 0...), the `machine` (#{Enum.join(@machine_fields, ", ")}, and `vm_platform`: #{Enum.join(@vm_platforms, ", ")}), the
   run slots it has (`capacity`: `host_kind` `linux` or `macos`, `slots_total`, `slots_used`, the
   `capabilities` it offers runs, such as `node` with its version, the `platform` its sandboxes run,
   which picks the runner a run on it gets, and the `run_images` it holds, whose runs need no image
@@ -929,8 +930,9 @@ defmodule SymphonyElixir.Infrastructure do
 
   def refusal_message({:missing_credential_fields, [_ | _] = fields}), do: "Enter the #{listed(fields)}."
   def refusal_message({:unknown_credential_fields, [_ | _] = fields}), do: "This provider takes no #{listed(fields)}."
-  def refusal_message({tag, sentences}) when tag in [:cannot_deploy, :cannot_adopt], do: Enum.join(sentences, "\n")
-  def refusal_message({:deploy_running, sentence}), do: sentence
+  def refusal_message({:cannot_deploy, problems}), do: Enum.map_join(problems, "\n", & &1.message)
+  def refusal_message({:cannot_adopt, sentences}), do: Enum.join(sentences, "\n")
+  def refusal_message({tag, sentence}) when tag in [:deploy_running, :plan_outdated], do: sentence
   def refusal_message({:environment_deployed, sentence}), do: sentence
   def refusal_message({:unknown_services, _names}), do: "An environment's services are #{Enum.join(@catalogue, ", ")}."
   def refusal_message({tag, _detail}) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)
@@ -1024,7 +1026,7 @@ defmodule SymphonyElixir.Infrastructure do
   defdelegate plan_deploy(environment_id, commit \\ nil), to: Deploys, as: :plan
 
   @doc "Deploys to an environment, which only a person asks for: `SymphonyElixir.Infrastructure.Deploys.start/2`."
-  @spec start_deploy(String.t(), %{commit: String.t() | nil, by: String.t() | nil}) :: {:ok, record()} | error()
+  @spec start_deploy(String.t(), map()) :: {:ok, record()} | error()
   defdelegate start_deploy(environment_id, asked), to: Deploys, as: :start
 
   @doc """
@@ -2100,14 +2102,21 @@ defmodule SymphonyElixir.Infrastructure do
   # Environments
 
   defp environment_view(environment) do
+    deploys = Deploys.of_environment(environment.id)
+
     %{
       environment: environment,
       revision: environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id),
       host: environment.host_id && Store.get(Host, environment.host_id),
-      live: Enum.find(Deploys.of_environment(environment.id), &(&1.state == "live")),
-      deploy: environment.id |> Deploys.of_environment() |> Enum.filter(&(&1.kind == "deploy")) |> List.last()
+      live: Enum.find(deploys, &(&1.state == "live")),
+      deploy: deploys |> Enum.filter(&(&1.kind == "deploy")) |> List.last(),
+      adoption: deploys |> List.last() |> adoption()
     }
   end
+
+  # A site being taken over, or that could not be: what the environment's status is then about.
+  defp adoption(%{kind: "adopted", state: state}) when state in ["running", "failed"], do: state
+  defp adoption(_last), do: nil
 
   defp save_revision(repository_id, name, attrs, now) do
     environment = Environment |> Store.where(:repository_id, repository_id) |> Enum.find(&(&1.name == name))

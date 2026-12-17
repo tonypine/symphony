@@ -134,21 +134,68 @@ repo that doesn't exist.
 
 ## The release run
 
-A merge to `main` starts one `release` run. Its gate is the Mac checks with every group on, from a
-clean build, in three jobs that start together (TP-1591):
+A merge to `main` starts one `release` run. It has two phases:
 
-- `release gate / macos checks (app)`, on one self-hosted runner: the script tests that need a Mac,
+1. **The gate** ([`release-checks.yml`](../.github/workflows/release-checks.yml)), with the Linux
+   runners' builds beside it. A newer merge cancels the whole gate of the run before it, and its own
+   starts as soon as the cancelled jobs cleaned up. The cancelled run publishes nothing; the newer one
+   carries its commits, and reads what to test from the last published release.
+2. **Publishing** ([`release-publish.yml`](../.github/workflows/release-publish.yml)), once the gate
+   passed: everything that pushes or signs (the UI adapters' artifacts, the run image, the app).
+   Nothing cancels it. One run publishes at a time, in the order they reach it, which is not always the
+   order of their builds. A release is made the latest only when no newer build is
+   ([`is-newest-build.sh`](../scripts/release/is-newest-build.sh)), so `releases/latest` is always the
+   newest build published.
+
+A release published by hand without a `version.json` stops every later one if it becomes the latest: the
+publish job can't tell which build is newer, fails at "Read whether this is the newest build" and names the
+release. To recover, make the last release that has one the latest again
+(`gh release edit <its tag> --latest`), or delete the one published by hand, then rerun the failed
+jobs of the newest `release` run. Publish one by hand with `--latest=false` to avoid it.
+
+A merge never cancels the release of a `v*` tag, one started by hand or one run again, and none of them
+cancels a merge's. GitHub runs a release again for 30 days, and the runners' artifacts are kept as long.
+Symphony reads a cancelled run as replaced by the newer one: it asks nothing, files no ticket, reruns
+nothing, and the tickets held for it wait for the newer build. Two merges seconds apart may join the
+gate's group in either order; when the older one cancels the newer, Symphony reruns the newer.
+
+The gate is the Mac checks with every group on, from a clean build, in three jobs that start together
+(TP-1591):
+
+- `release gate / macos / macos checks (app)`, on one self-hosted runner: the script tests that need a Mac,
   the app's clean release build, the release smoke test, the app's end-to-end tests, the update test and the install script.
   The smoke test builds the Symphony release for this run's build number from nothing and files it
   in the build store; the update test's two releases compile on top of it in the same job.
-- `release gate / macos checks (tests)`, on the other runner: the Swift tests from a clean debug
+- `release gate / macos / macos checks (tests)`, on the other runner: the Swift tests from a clean debug
   build, the gallery on that build, the agent-sandbox build and the QA driver's tests.
-- `release gate / macos checks (scripts)`, on Linux: the Xcode selection script and the shared test
-  helpers.
+- `release gate / macos / macos checks (scripts)`, on Linux: the Xcode selection script, the shared test
+  helpers and the macOS end-to-end test's scripts.
 
-The `release` job needs all three, so a red gate publishes nothing. It takes the app's executable
+Two more parts of the gate start with them: the UI adapters' conformance (`release gate / ui
+adapters`) and the macOS end-to-end test (`release gate / macos e2e`, below).
+
+Publishing needs all of it, so a red gate publishes nothing. The `release` job takes the app's executable
 and the smoke-tested release from the build store (building either from nothing when the store has
 none), signs, smoke-tests the signed app, packages and publishes.
+
+## The macOS end-to-end test
+
+[`macos-e2e`](../.github/workflows/macos-e2e.yml) runs a real ticket on a real Mac host: this tree's
+host agent, installed on the self-hosted Mac, takes the run from a headless Symphony. It is
+expensive, so it runs at two moments only:
+
+- **In a release**, as `release gate / macos e2e`. On a merge to `main` it runs when the changes since
+  the last published release reach the architecture map's `macos-e2e` scenario
+  (`mix manifest.reached_scenarios`), and is skipped otherwise. A commit whose release failed or was
+  cancelled by a newer merge is still counted by the next one. On a `v*` tag, on a release started by hand, and when
+  the last release or the map cannot be read, it runs. Failed or cancelled, it publishes nothing, and
+  a failure files the gate's fix ticket.
+- **By hand**: **Actions → macos-e2e → Run workflow**, or `gh workflow run macos-e2e.yml --ref <branch>`,
+  to prove a branch before its merge. It always runs then.
+
+One runs at a time, since two host agents cannot share a Mac; one that waits holds no runner, and a
+run by hand never cancels a release's. The steps that use the screen share the Mac's desktop lock
+with the other jobs, each with a time limit. No pull request shows this test, so none waits for it.
 
 ## Going back to an older release
 
@@ -164,7 +211,8 @@ merges that touch its paths, and the scheduled ones such as `sandbox-profile-che
 A run that fails there, whatever started it, files one Urgent fix ticket for that workflow, in
 Todo, through Symphony's record, with the commit, the workflow, job and step that failed, the first
 error line and the end of the step's log, and what done means. A later failure of the same
-workflow is added to that ticket while it is open; another workflow's failure files its own. A
+workflow is added to that ticket while it is open, as a comment and on its history, and a plan not
+yet written is drafted again with it; another workflow's failure files its own. A
 cancelled run, a run no machine took, and a pull request's run file nothing.
 
 A fix ticket holds nothing back: every other ticket is dispatched as usual. It is filed at the top

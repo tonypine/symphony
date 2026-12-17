@@ -250,6 +250,8 @@ final class SymphonyWindowController: NSObject, NSWindowDelegate, NSMenuItemVali
         settingsPage?.infrastructure?.listen(to: eventStream)
         // So does the address, each step of a switch among them.
         settingsPage?.address?.listen(to: eventStream)
+        // And the Repos page's Infrastructure section, each step of a deploy among them.
+        reposPage?.infrastructure.listen(to: eventStream)
         model.reposPage = reposPage
         if let claudeConnection { model.claudeConnection = claudeConnection }
         model.scope = OverviewScope.load(from: AppStores.current.defaults)

@@ -150,6 +150,10 @@ func TestADeployMigratesOnceThenStartsHealthyAndIsTakenAwayWhenDropped(t *testin
 	if report.MigrationOutput != "1\n…" {
 		t.Fatalf("migration output %q", report.MigrationOutput)
 	}
+	health, err := h.Applier.Health(ctx, map[string][]string{deploy.Project.Name: deploy.Project.Services})
+	if want := map[string]string{deploy.Project.Name + "/web": Healthy, deploy.Project.Name + "/migrate": Finished}; err != nil || !reflect.DeepEqual(health, want) {
+		t.Fatalf("health %v, %v", health, err)
+	}
 
 	// Another agent on the same folder goes on from there: nothing runs twice.
 	again := &Deployer{Applier: h.Applier, Dir: h.Dir, Log: h.Log, Pull: h.Pull}
@@ -515,7 +519,7 @@ func TestAProjectStartedByHandIsReadKeptJoinedAndRemovedWithoutMakingItAnew(t *t
 	}
 	adopted := manifest.Adopted{Project: name, Folder: folder, Services: []string{"postgres"}, Joins: []manifest.Join{{Service: "postgres", Network: network, Alias: "db"}}}
 	for range 2 {
-		if reports := h.Applier.Adopt(ctx, []manifest.Adopted{adopted}); reports[0] != (manifest.AdoptedReport{Project: name, State: manifest.AdoptedKept}) {
+		if reports := h.Applier.Adopt(ctx, []manifest.Adopted{adopted}); !reflect.DeepEqual(reports[0], manifest.AdoptedReport{Project: name, State: manifest.AdoptedKept, Aliases: map[string]bool{"db": true}}) {
 			t.Fatalf("reports %v", reports)
 		}
 	}
@@ -525,6 +529,22 @@ func TestAProjectStartedByHandIsReadKeptJoinedAndRemovedWithoutMakingItAnew(t *t
 	after, _ := h.Applier.ReadProjects(ctx, []string{name})
 	if now := after[0].Containers[0]; now.ID != container.ID || now.StartedAt != container.StartedAt || !reflect.DeepEqual(now.Networks, []string{network, name + "_default"}) {
 		t.Fatalf("joined %+v", now)
+	}
+
+	// Put on the network again without its alias, as by a person: it is said, and the container is not cut off for it.
+	for _, args := range [][]string{{"network", "disconnect", network, container.ID}, {"network", "connect", network, container.ID}} {
+		if output, err := Docker(ctx, "", args...); err != nil {
+			t.Fatalf("%v: %s", err, output)
+		}
+	}
+	if report := h.Applier.Adopt(ctx, []manifest.Adopted{adopted})[0]; report.State != manifest.AdoptedKept || !reflect.DeepEqual(report.Aliases, map[string]bool{"db": false}) {
+		t.Fatalf("report %+v", report)
+	}
+	if bare, _ := h.Applier.ReadProjects(ctx, []string{name}); !reflect.DeepEqual(bare[0].Containers[0].Networks, []string{network, name + "_default"}) || bare[0].Containers[0].StartedAt != container.StartedAt {
+		t.Fatalf("it was touched: %+v", bare[0].Containers[0])
+	}
+	if _, err := Docker(ctx, "", "network", "disconnect", network, container.ID); err != nil {
+		t.Fatal(err)
 	}
 
 	// A command someone ran on the service is not the service: it is never started again, joined or read.

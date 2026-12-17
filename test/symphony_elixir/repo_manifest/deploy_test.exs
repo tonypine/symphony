@@ -23,7 +23,7 @@ defmodule SymphonyElixir.RepoManifest.DeployTest do
     for version <- [7, 6] do
       assert {:ok, %RepoManifest{deploy: %Deploy{} = deploy}} = RepoManifest.from_document(document(@deploy, version))
       assert deploy.public == "site"
-      assert deploy.migrate == %{service: "api", command: ["bin/migrate", "up"]}
+      assert deploy.migrate == %{service: "api", command: ["bin/migrate", "up"], files: nil}
       assert %Deploy.Service{image: "ghcr.io/acme/shop-site", port: 3000, env: %{"API_URL" => "http://api:3001"}, needs: ["api"]} = deploy.services["site"]
       assert %Deploy.Service{env: %{}, needs: ["postgres"]} = deploy.services["api"]
     end

@@ -25,11 +25,12 @@ A person deploys an environment at a commit (see "A deploy" below); nothing is d
 Not built yet: a driver's `sizes/0` (sizes and prices from a provider's API), `resources/1` (OpenTofu
 modules) and `user_data/1` (cloud-init) answer `{:error, :not_yet}`, and so does `create_host/2`, which needs
 OpenTofu. An environment can't move to another host once it is deployed, a deploy can't be rolled back, and
-nothing watches a live site. The Mac app's Settings › Infrastructure lists the accounts and hosts and adds, checks and
+a live site that goes down is said on its page only, with no alert. The Mac app's Settings › Infrastructure lists the accounts and hosts and adds, checks and
 removes accounts and mints enrolment tokens; the Repos page's Infrastructure section walks a repository from no
 environment to a saved revision (an account, a host, the services, the domain, the rollout) and saves it through the
-control API, and draws a deploy's steps, its services' health and its failure's cause from the reads. It has no Deploy
-button yet: a deploy and an adoption are control API calls. A new host can't be saved (the section says so).
+control API. Its Deploy… opens the plan and its Deploy starts it; an environment reads as what serves, with the deploy
+that runs or failed, and what is still refused after one, under it. An adoption is a control API call only. A new host
+can't be saved (the section says so).
 
 ## Ways in
 
@@ -44,7 +45,7 @@ agent-credential hash.
 | --- | --- | --- |
 | `GET /api/v1/infrastructure/providers` | `providers` and `domain_providers`, each with its `accounts` | `list_providers/0`, `list_provider_accounts/0`, `list_domain_providers/0`, `list_domain_provider_accounts/0` |
 | `GET /api/v1/infrastructure/hosts` | `hosts`, each with the `repositories` that have an environment on it | `list_hosts/0`, `repositories_on_host/1` |
-| `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision`, its running or failed deploy's `steps` and `cause`, the `health` of its services as its host last said it, the version that is `live` and the last `deploy` a person started (null for none) | `environments/1` (`:all`) |
+| `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision`, its running or failed deploy's `steps` and `cause`, the `health` of its services as its host last said it, the version that is `live`, the last `deploy` a person started, and the `adoption` its status is about (`running` or `failed`), each null for none, `host_silent`, when the `health` is an old one, and `address_unanswered`, when the live version has not answered at its address from outside for a minute, or at once while a failed deploy gives it back | `environments/1` (`:all`) |
 | `GET /api/v1/infrastructure/image_pull_credential` | `set`: whether the image pull credential is set, `refused`: whether ghcr refused it (until it is replaced), never its value | `image_pull_credential_state/0` |
 | `GET /api/v1/infrastructure/claude` | `connected`, `expired`, `set_at`, `expires_at`: where Symphony's Claude connection stands, never the token | `claude_connection/1` |
 | `GET /api/v1/infrastructure/address` | `active`, `pending` (a switch under way, or the last one that failed), `retiring`, `choices` (each Tailscale network account with this Mac's name, each Cloudflare account with its zones), `funnel_ports` | `Address.view/1` |
@@ -75,8 +76,8 @@ still uses an account) is the message.
 | `GET …/hosts/ssh_sessions/:id/output?after=` | none | `HostCommand.read_output/2` → `pieces` (`number`, `stream`, `data`), `ending` (`exit_status`, `cause`) or null |
 | `POST …/hosts/ssh_sessions/:id/keep_alive` | none | `HostCommand.keep_alive/1`: the CLI is still there; not heard for 15 s, the command is stopped |
 | `POST …/environments` | `repository_id`, `name`, `host_id`, `services`, `domain`, `rollout`, `saved_by`, `status` | `save_environment/3` |
-| `GET …/environments/:id/plan?commit=` | none | `plan_deploy/2` → `plan`: what a deploy of `commit` (its hash; the newest of the base branch when absent) would do, with `changes` (`what`, `from`, `to`); it changes nothing. What stands in the way is `422` `cannot_deploy`, a sentence a line |
-| `POST …/environments/:id/deploy` | `commit`, `by` | `start_deploy/2` → `deploy`: a person's Deploy. The same press again answers the one that runs; `409` `deploy_running` while another one runs on the host |
+| `GET …/environments/:id/plan?commit=` | none | `plan_deploy/2` → `plan`: what a deploy of `commit` (its hash; the newest of the base branch when absent) would do, with `changes` (`what`, `from`, `to`), `live` (the deploy that is live: `id`, `commit`, `title`, `memory_mb`), `commits` (the newest `titles` between the two, neither one's own, and their `count`; null when not known), `migrations` (the new files; null when not known, as when the manifest's `deploy.migrate.files` does not say where they are), `revision_id`, and `unread` when the newest commit could not be read (git's `error`, and `fetched_at`, when the one it is of came); it changes nothing. What stands in the way is `422` `cannot_deploy`, a sentence a line |
+| `POST …/environments/:id/deploy` | `commit`, `by`, and optionally the plan's `revision_id` and `live_id` (its `live`'s `id`, null for none) | `start_deploy/2` → `deploy`: a person's Deploy. `409` `plan_outdated` when one of those that was sent is another by now; a caller that sends only the commit is not asked. The same press again answers the one that runs; `409` `deploy_running` while another one runs on the host |
 | `GET …/environments/:id/adoption?project=` | none | `Adoption.read/2` → `adoption` (`adopts`, `changes`, `stays`, `blocked`, `digest`): what taking over the site a person put up in the Compose project `project` would do; it changes nothing |
 | `POST …/environments/:id/adoption` | `project`, `confirmed` (the `digest` read), `by` | `Adoption.adopt/3` → `deploy`, `running`: the environment's `status` says when it is `live`, or `failed` with its `cause`. The same asked again answers it; `422` `cannot_adopt` with what is in the way, or when anything changed since it was read |
 | `POST …/image_pull_credential` | `username`, `token` | `put_image_pull_credential/2`: the GitHub token (`read:packages`) hosts pull the private run image with, kept as the application secret `@symphony/image-pull:ghcr.io`; write-only, `GET /api/v1/infrastructure/image_pull_credential` answers only `set` and `refused`; a put clears a refusal and runs a dispatch cycle at once |
@@ -101,7 +102,7 @@ accept the other, the agent's tests decode the one and emit the other (`deploy_m
 | `GET /agent/manifest` | → `id`, `projects` (each `name`, `services`, `files`, `secrets` as `{name, file}`, and `keep_until_healthy` when the containers it no longer names stay until its own are healthy), `deploys` (each its `id`, its `state` (`running` for one the host is to start, `started` for one to keep up), its `project`, its `images` by digest, the `data` project it waits for and the `migration` service it runs once), `adopted` (a person's projects: `project`, `folder`, `services`, `joins`, `remove`), `networks` and `reserved_memory_mb` (what the projects may use, kept from the slots for runs) | `manifest_for_host/1` |
 | `GET /agent/secrets?name=` | → `name`, `value`: only a secret the caller's last manifest names, else `404`; `…/DATABASE_URL` and `…/REDIS_URL` are made from the password when they are asked for | `agent_secret/2` |
 | `GET /agent/secrets?name=&run_id=` | → `name`, `value`: a credential or manifest secret the spec of run `run_id`, placed on the caller's host, names; the value is the application secret `<repository>/<name>`, for a credential else Symphony's own `@symphony/<name>`; `CLAUDE_CODE_OAUTH_TOKEN`, which every run on a host names, is the token Connect Claude stored (`@symphony/CLAUDE_CODE_OAUTH_TOKEN`) when the repository has none of its own; a dispatch holds `Claude not connected` while there is none and `Claude connection expired` once it is past `expires_at`; else `404` | `run_secret/3` |
-| `POST /agent/report` | `status` (`live`, `applying`, `failed`), `host_manifest_id`, `services` (and `services_age_ms`, how many milliseconds before the report they were read), `machine`, `agent_version`, `agent_digest` and `agent_arch` (the SHA-256 of the agent's program and the architecture it was built for: `AgentUpdate`), `host_commands` (true from an agent that runs a person's commands), `contents` (what lives on the host beside its runs: `projects`, each with its `name`, `containers` and `volumes`, and `age_seconds`, how long before the report the agent read it; `no_docker` from a Mac with none; or the `error` that kept it from reading it: `HostContents`), `error`, `agent_started_at`, a machine's `hardware_id`; a host with sandboxes also `runs` (each run being started, `starting`, and each sandbox's latest started run: `run_id`, `starting`, `runner_gone`, and `runner_end` when the host saw the runner's process end: its exit `status` and the end of its `output`, which become the lost run's reason; a starting run is never lost; a run whose runner is gone, or that the host does not list past its start's grace, ends `lost`: `RemoteRuns.RunnerLoss`) and, when there are any, `unclosed_passes` (the QA passes it ended for a runner that is gone, and what holds its desktop: `pass_id`, `state` (`still_running`, `not_checked`, `gone`), `holds_desktop`, `programs`, `detail`: `RemoteRuns.UnclosedPasses`); a machine's also `host_vm` (`state`, `owner_machine_id` and `owner_host_id` for a VM another pairing made (`Foreign`), `heartbeat`, `guest_reachable`, `address`, the VM's `cpu_cores`, `memory_gb` and `disk_gb`, and on a Mac `image_disk_gb`, the least disk a VM made now has) → `host_id`, `reported_at`, a host's `claude_code` (the Claude Code Symphony pins for its reported platform: `version`, `platform`, `sha256`, or null), a machine's `host_vm` (its host, `status`, `last_reported_at`, `slots_used`, `recreate`: what a recreate erases) and, for a Windows machine, `installer_sha256` (the program it keeps to uninstall with) | `report_host/2`, `claude_code_pin/1`, `host_vm_summary/1` |
+| `POST /agent/report` | `status` (`live`, `applying`, `failed`), `host_manifest_id`, `services` (and `services_age_ms`, how many milliseconds before the report they were read; one that is `stopped`, `unhealthy` or `missing` makes the status `failed`, and a one-shot that ended with 0, whose restart policy is `no` and which the manifest does not name, is `finished`), `machine`, `agent_version`, `agent_digest` and `agent_arch` (the SHA-256 of the agent's program and the architecture it was built for: `AgentUpdate`), `host_commands` (true from an agent that runs a person's commands), `contents` (what lives on the host beside its runs: `projects`, each with its `name`, `containers` and `volumes`, and `age_seconds`, how long before the report the agent read it; `no_docker` from a Mac with none; or the `error` that kept it from reading it: `HostContents`), `error`, `agent_started_at`, a machine's `hardware_id`; a host with sandboxes also `runs` (each run being started, `starting`, and each sandbox's latest started run: `run_id`, `starting`, `runner_gone`, and `runner_end` when the host saw the runner's process end: its exit `status` and the end of its `output`, which become the lost run's reason; a starting run is never lost; a run whose runner is gone, or that the host does not list past its start's grace, ends `lost`: `RemoteRuns.RunnerLoss`) and, when there are any, `unclosed_passes` (the QA passes it ended for a runner that is gone, and what holds its desktop: `pass_id`, `state` (`still_running`, `not_checked`, `gone`), `holds_desktop`, `programs`, `detail`: `RemoteRuns.UnclosedPasses`); a machine's also `host_vm` (`state`, `owner_machine_id` and `owner_host_id` for a VM another pairing made (`Foreign`), `heartbeat`, `guest_reachable`, `address`, the VM's `cpu_cores`, `memory_gb` and `disk_gb`, and on a Mac `image_disk_gb`, the least disk a VM made now has) → `host_id`, `reported_at`, a host's `claude_code` (the Claude Code Symphony pins for its reported platform: `version`, `platform`, `sha256`, or null), a machine's `host_vm` (its host, `status`, `last_reported_at`, `slots_used`, `recreate`: what a recreate erases) and, for a Windows machine, `installer_sha256` (the program it keeps to uninstall with) | `report_host/2`, `claude_code_pin/1`, `host_vm_summary/1` |
 | `GET /agent/runner/:tree/:platform` | the runner release tarball of runner tree `tree` for the platform `linux-amd64`, `linux-arm64` or `darwin-arm64`, with the agent credential: a host reports its `platform` in `capacity` (on Linux the Docker daemon's architecture), and `run.start` carries `runner`: `tree`, `platform`, `sha256` of that one tarball; the host checks it, caches it by tree and checks its cache against the digest again at each use; `run.start` also carries `claude_code`: `version`, `platform`, `sha256` of the Claude Code Symphony pins (`ClaudeCode.Release`), which the host fetches from Anthropic's native releases, checks and caches by version the same way; the host fetches the pinned version ahead of its runs (the report's answer names it, `claude_code`) and reports how it stands in `capacity.claude_code`, and a dispatch to it holds `No Claude Code` until that reads `ready` for the pinned version (`Claude Code checksum mismatch` on a mismatch); `404` when Symphony holds no such tarball, and a dispatch to a host whose platform has none holds: from a source checkout Symphony builds it itself (`scripts/build-runner.sh <platform>` into `_build/runner-dist`, one build per runner tree and platform, `RunnerBuild`), the hold reading `Building the runner` (since when) or `Runner build failed` (why in a plain sentence: uncommitted changes, Docker not running, past its 20-minute deadline, else "see the Symphony log", which has its output; tried again ten minutes later, at a restart, or once uncommitted changes are gone), and the build's end runs a dispatch cycle at once; a release builds none and holds `No runner in this build` ("Update Symphony") | `RunnerTarball.path/2`, `RunnerTarball.digest/2` |
 | `GET /agent/image_pull_credential?deploy_id=`, `POST …/refused` with `deploy_id` | as for a run, below: only for a deploy the caller's host is carrying out | `deploy_pull_credential/2`, `refuse_deploy_pull_credential/3` |
 | `POST /agent/readings/:id` | `projects`, `passwords` or `error` → `taken: true`: the answer to `host.read_projects` or `host.read_passwords` (`HostReading`), from the host that was asked, once | `HostReading.answer/3` |
@@ -178,7 +179,8 @@ Other pieces:
 - `drivers/`: the driver behaviour (`driver.ex`) and the five drivers (see "Drivers" below).
 - `compose.ex`: renders the Compose projects: an environment's data (postgres and redis, each reading its
   password from a file), a deploy of its app, and a host's connector to Cloudflare.
-- `deploy_plan.ex`, `deploys.ex`, `deploy_runner.ex`, `registry.ex`, `host_projects.ex`: a deploy; `adoption.ex`,
+- `deploy_plan.ex`, `deploys.ex`, `deploy_runner.ex`, `registry.ex`, `host_projects.ex`, `host_tunnel.ex` (the
+  tunnel's rules and the DNS records), `address_keeper.ex` (both kept once a deploy ended): a deploy; `adoption.ex`,
   `host_reading.ex`: taking over a site put up by hand (see "A deploy" below).
 - `agent_url.ex`: the address cloud-init gives the agent; `agent_binary.ex`: where the agent's binary is.
 - `host_vm.ex`: a machine's host VM (see "A machine and its host VM" below); `host_vm_settings.ex`: the
@@ -213,11 +215,43 @@ a restart of Symphony goes on from the row:
    minutes without it the deploy has failed, and the address goes back to the old version (`undo`), its DNS record as
    it was before, or before an earlier failed deploy it took the address over from, and then the new one is taken down. Until Cloudflare takes that, the new one stays up and no other deploy waits for it.
 
+Cloudflare can do a write it never answered (a timeout, a closed connection, any error of its own, an answer that
+can't be read), and do it after a later one it did answer. Such a write is `unanswered`, never refused
+(`host_tunnel.ex`): the switch is read back and tried again for two minutes before the deploy fails, and the host keeps
+when it last happened (`unanswered_write_at`, put there before each write, so that Symphony's own end in the middle
+counts too). For two minutes after it no version on the host is taken down: a failed one stays in `undo`, where the
+tunnel's rules and the DNS record are read and put right again and again, a deploy waits with the old version up before
+it is live, and so does a changed address's old version. The address step's title says until when, and so does the
+refusal of another deploy on the host, which names the one that runs.
+
+Symphony's are the rules of its deploys' hostnames, and nothing else of the tunnel: any other rule, the last one for
+every name and the tunnel's settings stay as they are found. Symphony's come first, so that no rule for `*` takes an
+address. Rules are compared by hostname, path and service, as a request would meet them.
+
+After a deploy, `address_keeper.ex` keeps each address on the host that no deploy is moving: at each report of the
+host, at Symphony's start, and by `DeployRunner`'s timer when the host has said nothing for 45 seconds. It reads the
+tunnel's rules (one request for a host) and each address's DNS record (one each), puts back what is not as the last
+deploy left it, and asks the address from outside. What it put back is the environment's `cause` for a day, or until
+the next deploy is live, and an `infrastructure.deploy_trouble` event; so is, after a minute of it, an address that
+answers errors or that Cloudflare does not let it check. An address that someone else changed again within the hour is put back a minute
+later, then each time twice as long after, up to 15 minutes, and from the third time on the environment says that
+something else keeps changing it. With no rule or no record it reaches nobody, and never waits more than that minute, though it is said no more often. One found on a version or a record target Symphony itself had set, as a late write
+leaves it, is put back at once and does not count. What the person who put a site up has at Cloudflare stays as it is until a deploy
+first comes to the switch.
+
+A site put up by hand is reached by its service's name on the network `symphony_edge`. The agent says whether the
+container has that name there (`adopted[].aliases`). One without it is left as it is, since connecting it again cuts it
+off: the environment says so, the connector is not started beside it, and no address is sent to it.
+
 So a failure at any step leaves the live version serving. The old version is removed once the new one is live, and
 a changed address's old record once the new address answers. What is refused after a deploy ended (the address back,
 an old record or an app put up by hand removed) is its `trouble`: shown as the environment's `cause`, an
 `infrastructure.deploy_trouble` event, and tried again until it is done: after 5 seconds, then each time after twice
-as long, up to 5 minutes.
+as long, up to 5 minutes. When what was said is no more, an `infrastructure.deploy_trouble_over` event has the page read
+again; it reads "Address put back" for a failed deploy's, and "Deploy put right" only when nothing else is wrong.
+While a deploy gives the address back, the live version's is asked from outside every 30 seconds, and
+`address_unanswered` is that answer. A question from outside takes 10 seconds at most, public DNS included
+(`reachability.ex`): one process does the deploys of every host.
 
 A live version that breaks is what a fix is deployed for, so the agent's report says how every service is (`services`)
 whatever came of its pass, the connector's health first of all.
@@ -676,7 +710,8 @@ account confirms them.
 
 A check answers `{:ok, found}` or `{:refused, reason}`. The reason is a sentence built from the answer's
 status only ("The API key was refused (401).", "The provider answered with an error (500).", "The
-provider could not be reached.", "The provider's answer could not be read."). A provider that cannot be
+provider's answer could not be read."), or, with no answer, from how it failed and what was asked ("Cloudflare gave no
+answer in 15 seconds when asked to check the API token."). A provider that cannot be
 reached is a refusal, never a crash. Every request goes through `Driver.request/1` (Req, no retry, a
 15-second timeout), which never returns, logs or inspects Req's exception or request: their headers hold
 the credential.
@@ -685,7 +720,7 @@ the credential.
 
 1. Add `drivers/<name>.ex` implementing `Drivers.Driver`, and its name to the map in `driver.ex`.
 2. Reach the provider only through `Driver.request/1`, and build a refusal with `Driver.refusal/2`,
-   `Driver.unreachable/0` or `Driver.unreadable/0`, never from the request or the credentials.
+   `Driver.unreachable/3` or `Driver.unreadable/0`, never from the request or the credentials.
 3. Ship the fixture its tests read: its API's answers to its check (accepted, refused, and any page it
    follows) under `test/support/fixtures/infrastructure/drivers/<name>/`, with no real key, token or
    account id in them.

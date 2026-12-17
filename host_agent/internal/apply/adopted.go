@@ -2,6 +2,7 @@ package apply
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -92,6 +93,9 @@ func (a Applier) Adopt(ctx context.Context, adopted []manifest.Adopted) []manife
 		if err := adopt(ctx, project); err != nil {
 			report.State, report.Error = manifest.AdoptedFailed, err.Error()
 		}
+		if !project.Remove {
+			report.Aliases = a.aliases(ctx, project)
+		}
 		reports = append(reports, report)
 	}
 	return reports
@@ -130,6 +134,30 @@ func (a Applier) keep(ctx context.Context, project manifest.Adopted) error {
 		}
 	}
 	return nil
+}
+
+// aliases says of each alias the project's joins ask for whether the service's container has it on that network.
+// One that is there without it is left so: a container gets an alias only as it is connected, and to disconnect
+// it first would cut off a site that may have no other container.
+func (a Applier) aliases(ctx context.Context, project manifest.Adopted) map[string]bool {
+	found := map[string]bool{}
+	for _, join := range project.Joins {
+		if join.Alias == "" {
+			continue
+		}
+		container, err := a.containerOf(ctx, project.Project, join.Service)
+		if err != nil || container.id == "" {
+			continue
+		}
+		output, err := a.Run(ctx, "", "inspect", "--format", "{{json .NetworkSettings.Networks}}", container.id)
+		var networks map[string]struct{ Aliases, DNSNames []string }
+		if err != nil || json.Unmarshal(output, &networks) != nil {
+			continue
+		}
+		on := networks[join.Network]
+		found[join.Alias] = slices.Contains(on.Aliases, join.Alias) || slices.Contains(on.DNSNames, join.Alias)
+	}
+	return found
 }
 
 // join connects the container to the network, below its own for the way out: Docker else takes the default
@@ -181,7 +209,11 @@ func (a Applier) remove(ctx context.Context, project manifest.Adopted) error {
 	if len(ids) > 0 {
 		for _, args := range [][]string{{"stop", "-t", removeGrace}, {"rm"}} {
 			if output, err := a.Run(ctx, "", append(args, ids...)...); err != nil {
-				return fmt.Errorf("docker %s: %w: %s", args[0], err, strings.TrimSpace(string(output)))
+				said := strings.TrimPrefix(strings.TrimSpace(string(output)), "Error response from daemon: ")
+				if said == "" {
+					said = err.Error()
+				}
+				return fmt.Errorf("Docker could not %s it: %s", map[string]string{"stop": "stop", "rm": "remove"}[args[0]], said)
 			}
 		}
 	}

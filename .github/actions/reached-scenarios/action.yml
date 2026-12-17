@@ -1,11 +1,16 @@
 name: reached-scenarios
 description: >-
-  The end-to-end scenarios of the architecture map (.symphony/manifest.yml) the run's change reaches,
-  as `mix manifest.reached_scenarios` reads them: a JSON list of scenario ids. The checkout must hold
-  HEAD^1 (fetch-depth 2): HEAD is the pull request merged into its base, or the commit pushed to
-  main, so HEAD^1 is what it changed. A scenario's workflow skips its end-to-end job when its id is
-  not in the list (a skipped job counts as passed), and its gate job, the required check, fails
-  when this step fails, so a change is never let through on a map that could not be read.
+  The end-to-end scenarios of the architecture map (.symphony/manifest.yml) the change from `base` to
+  HEAD reaches, as `mix manifest.reached_scenarios` reads them: a JSON list of scenario ids. The
+  checkout must hold `base`: by default HEAD^1 (fetch-depth 2), since HEAD is the pull request merged
+  into its base, or the commit pushed to main. A scenario's workflow skips its end-to-end job when its
+  id is not in the list. This step fails when the map could not be read, and no workflow skips on
+  that: a required check's gate job fails, and the release's macOS end-to-end test runs.
+
+inputs:
+  base:
+    description: The commit the change starts from.
+    default: HEAD^1
 
 outputs:
   scenarios:
@@ -40,8 +45,10 @@ runs:
     - name: Read the scenarios the change reaches
       id: reach
       shell: bash
+      env:
+        BASE: ${{ inputs.base }}
       run: |
-        git diff --name-only --no-renames HEAD^1 HEAD
+        git diff --name-only --no-renames "$BASE" HEAD
         # The compiler prints to stdout too: the output is the task's one `scenarios=` line.
-        mix manifest.reached_scenarios --base HEAD^1 --head HEAD > reached.txt
+        mix manifest.reached_scenarios --base "$BASE" --head HEAD > reached.txt
         grep '^scenarios=' reached.txt | tail -1 | tee -a "$GITHUB_OUTPUT"

@@ -138,7 +138,12 @@ defmodule SymphonyElixir.GitHub.CiLog do
     end
   end
 
-  defp parse_repo(repo) do
+  @typedoc "A repository's host, owner and name, and the text they were read from."
+  @type repo_parts :: %{host: String.t(), owner: String.t(), name: String.t(), repo: String.t()}
+
+  @doc "The host, owner and name of `repo` (`owner/repo` or `host/owner/repo`)."
+  @spec parse_repo(String.t()) :: {:ok, repo_parts()} | {:error, term()}
+  def parse_repo(repo) do
     parts = String.split(repo, "/")
 
     case if("" in parts, do: [], else: parts) do
@@ -363,10 +368,14 @@ defmodule SymphonyElixir.GitHub.CiLog do
     }
   end
 
-  defp clip(line), do: if(String.length(line) > @line_chars, do: String.slice(line, 0, @line_chars - 1) <> "…", else: line)
+  @doc "A log line, cut to `line_chars/0` characters."
+  @spec clip(String.t()) :: String.t()
+  def clip(line), do: if(String.length(line) > @line_chars, do: String.slice(line, 0, @line_chars - 1) <> "…", else: line)
 
-  defp api_args(%{host: "github.com"}, endpoint), do: ["api", endpoint]
-  defp api_args(%{host: host}, endpoint), do: ["api", "--hostname", host, endpoint]
+  @doc "The `gh` arguments that read `endpoint` on the host of `parse_repo/1`'s answer."
+  @spec api_args(repo_parts(), String.t()) :: [String.t()]
+  def api_args(%{host: "github.com"}, endpoint), do: ["api", endpoint]
+  def api_args(%{host: host}, endpoint), do: ["api", "--hostname", host, endpoint]
 
   defp decode(output, error) do
     case Jason.decode(output) do

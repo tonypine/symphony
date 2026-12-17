@@ -92,7 +92,7 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       assert %Part{kind: :runtime} = Enum.find(manifest.parts, &(&1.id == "vm-sandbox"))
 
       workflows = for %{workflow: workflow} when is_binary(workflow) <- manifest.scenarios, do: workflow
-      assert ".github/workflows/macos-host-e2e.yml" in workflows
+      assert ".github/workflows/macos-e2e.yml" in workflows
       assert ".github/workflows/linux-host-e2e.yml" in workflows
     end
 
@@ -174,10 +174,10 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
 
       assert File.exists?("macos/UITests/SymphonyE2ETests/HomeTests.swift")
 
-      # The scenarios CI runs, required checks skipped when a change reaches none of what they cover
+      # The scenarios CI runs, skipped when a change reaches none of what they cover
       # (mix manifest.reached_scenarios): the host jobs for the engine, the runner, the host agent,
       # the GitHub stand-in and their own files; never for the app, the gallery or the docs.
-      host_jobs = ~w(linux-host-e2e mac-host-e2e)
+      host_jobs = ~w(linux-host-e2e macos-e2e)
       reached = fn files -> manifest |> RepoManifest.reached_scenarios(files) |> Enum.map(& &1.id) end
 
       for {files, scenarios} <- [
@@ -192,15 +192,15 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
             # The runner runs in the run image, so a change to it reaches what the runner reaches.
             {["images/run/Dockerfile"], host_jobs ++ ["ui-adapters-conformance"]},
             {["scripts/ci/host-e2e/scripted_model.py"], ["linux-host-e2e"]},
-            {["scripts/ci/host-e2e/macos-run.json"], ["mac-host-e2e"]},
-            {["scripts/ci/host-e2e/ui_session.py"], ["mac-host-e2e"]},
-            {["test/fixtures/remote_run_e2e/mac_repo/App/Hello/main.swift"], ["mac-host-e2e"]},
-            {[".github/workflows/macos-host-e2e.yml"], ["mac-host-e2e"]},
+            {["scripts/ci/host-e2e/macos-run.json"], ["macos-e2e"]},
+            {["scripts/ci/host-e2e/ui_session.py"], ["macos-e2e"]},
+            {["test/fixtures/remote_run_e2e/mac_repo/App/Hello/main.swift"], ["macos-e2e"]},
+            {[".github/workflows/macos-e2e.yml"], ["macos-e2e"]},
             {["adapters/web-playwright/index.js"], ["ui-adapters-conformance"]},
             {["macos/Sources/SymphonyBarUI/Row.swift"], ["mac-home"]},
             {["macos/Gallery/RowStories.swift"], []},
             {["test/support/stubs/cloudflare.py"], ["linux-host-e2e"]},
-            {["scripts/ci/host-e2e-gate.sh"], host_jobs},
+            {["scripts/ci/host-e2e-gate.sh"], ["linux-host-e2e"]},
             {[".github/actions/reached-scenarios/action.yml"], host_jobs ++ ["ui-adapters-conformance"]},
             # The End-to-end tests step runs in the server and in the runner: it reaches both.
             {["lib/symphony_elixir/phase_steps/end_to_end_tests.ex"], host_jobs ++ ["ui-adapters-conformance"]},
@@ -217,7 +217,7 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       assert {:ok, graph} = DirectCalls.read_graph(File.cwd!(), mix_env: Mix.env())
       called_by = DirectCalls.called_by(manifest, graph)
       reached = fn file -> manifest |> RepoManifest.reached_scenarios([file], called_by: called_by) |> Enum.map(& &1.id) end
-      host_jobs = ~w(linux-host-e2e mac-host-e2e)
+      host_jobs = ~w(linux-host-e2e macos-e2e)
 
       assert called_by["lib/symphony_elixir/phase_steps.ex"] == ["runner"]
       assert host_jobs -- reached.("lib/symphony_elixir/phase_steps.ex") == []

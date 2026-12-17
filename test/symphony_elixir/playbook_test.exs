@@ -47,7 +47,7 @@ defmodule SymphonyElixir.PlaybookTest do
   end
 
   test "every prompt that plans, writes or reviews tests holds the list of what gets one exactly once" do
-    junctions = ~w(grooming message child_message sub_ticket_ended final_check during_run before_park) ++ ~w(after_coding after_qa_fail after_qa_blocked after_rework before_merge)
+    junctions = ~w(grooming message child_message sub_ticket_ended final_check during_run before_park) ++ ~w(after_coding after_qa_fail after_qa_blocked after_rework after_run_failed before_merge)
     conductor = for junction <- junctions, do: {junction, Conductor.prompt(junction, %{})}
 
     runs =

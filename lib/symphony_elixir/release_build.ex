@@ -9,16 +9,20 @@ defmodule SymphonyElixir.ReleaseBuild do
   Symphony watches the run as the PR watcher's R19 watches a PR's checks
   (`docs/pr-ci-decisions.md`):
 
-    * a run GitHub cancelled before any job started while a newer `release` run on `main` exists was
-      replaced by that run (the workflow's concurrency group cancels an older pending run when a
-      newer push queues): it is `:superseded`, never rerun, never asked about;
+    * a run GitHub cancelled while a newer `release` run on `main` exists was replaced by that run (a
+      newer merge cancels the gate of an older run that has not passed it, `.github/workflows/release.yml`),
+      whether or not a job had started: it is `:superseded`, never rerun, never asked about, with no
+      fix ticket. A run with a job that failed is a failure, whatever came after it;
+    * a run cancelled once a job had started, with no newer run but an older one on `main` that outlived
+      it, was cancelled by that older run (two merges seconds apart join the gate's group in either
+      order): Symphony reruns it as below;
     * a run GitHub cancelled before any job started (no machine to run it) is rerun by Symphony, at
       most twice, whether GitHub ended it as `cancelled` or as `failure` (TP-1368): whether a job
       ran a step decides it, not the conclusion, with no attempt spent; cancelled again, it asks a person on the first held
       ticket through the one decision path (`SymphonyElixir.DecisionRequest`): keep retrying, or
       wait, as R19a asks;
     * a run that failed for a real reason (a build or signing step failed, it ran out of time, or it
-      was cancelled once a job had started) asks a person on the first held ticket, naming the job
+      was cancelled once a job had started with no other run to blame) asks a person on the first held ticket, naming the job
       and step that failed when the run says: rerun the build, or wait for a fix. While a held ticket waits on it, it also puts an `:environment` reason on
       Symphony's pause with the failure (`waits_on: %{condition: "release_build:<repo key>:<sha>"}`).
       The reason clears once the build is rerun, a person chose to wait, or no held ticket waits on
@@ -79,12 +83,16 @@ defmodule SymphonyElixir.ReleaseBuild do
 
   @workflow "release"
   @gate_job "release gate"
+  @macos_e2e_job @gate_job <> " / macos e2e"
   @branch "main"
   @latest {:release_build, :latest}
   @latest_every_seconds 60
   @max_reruns 2
   # The conclusions GitHub gives a run whose job it cancelled before a machine took it.
   @starved_conclusions ["CANCELLED", "FAILURE"]
+
+  # The conclusions of a job that failed.
+  @failed_conclusions ["FAILURE", "TIMED_OUT"]
   @condition_prefix "release_build:"
   @setter %{kind: :rule, name: "Release build watch"}
   @keep_retrying "Keep retrying"
@@ -98,7 +106,7 @@ defmodule SymphonyElixir.ReleaseBuild do
   @typedoc """
   What the build's run is at: `:not_started` (no run yet), `:queued`, `:running`, `:built`,
   `:cancelled` (cancelled for lack of a machine, its rerun not sent yet), `:superseded` (cancelled
-  before it started because a newer `release` run on `main` queued behind it; never rerun), `:asked`
+  while a newer `release` run on `main` exists, which replaced it; never rerun), `:asked`
   (cancelled again after its reruns, a person asked), `:waiting` (a person chose to wait) or `:failed`.
   """
   @type state :: :not_started | :queued | :running | :built | :cancelled | :superseded | :asked | :waiting | :failed
@@ -165,6 +173,14 @@ defmodule SymphonyElixir.ReleaseBuild do
   # The gate calls a reusable workflow, whose jobs GitHub names `<calling job> / <job>`.
   def gate_failure?(%{failure: %{job: @gate_job <> " / " <> _called}}), do: true
   def gate_failure?(_build), do: false
+
+  @doc """
+  Whether the step that failed `build`'s run is in the gate's macOS end-to-end test, which no pull
+  request runs (`.github/workflows/macos-e2e.yml`).
+  """
+  @spec macos_e2e_failure?(t() | term()) :: boolean()
+  def macos_e2e_failure?(%{failure: %{job: @macos_e2e_job <> " / " <> _called}}), do: true
+  def macos_e2e_failure?(_build), do: false
 
   @doc """
   Checks the build of every merge commit a ticket among `issues` waits on (the `UpdateHold` reasons
@@ -554,33 +570,81 @@ defmodule SymphonyElixir.ReleaseBuild do
     end
   end
 
-  # Whether a job started decides starvation, not the run's conclusion: GitHub ends a run whose
-  # job it cancelled for lack of a machine as `cancelled` or as `failure`. A run whose jobs ran no
-  # step was starved; once a job ran a step, whatever the conclusion, it is a failure, kept with the
-  # job and step that failed. The attempt's jobs come from the jobs API with their times, so a job
-  # that only waited on a failed one and summed it up is not the one named
-  # (`SymphonyElixir.MainWorkflows.failure/1`).
+  # Whether a job started decides starvation, not the run's conclusion: GitHub ends a run whose job
+  # it cancelled for lack of a machine as `cancelled` or as `failure`. A run a newer one replaced is
+  # neither, started or not. Of the others, one whose jobs ran no step was starved; once a job ran a
+  # step, whatever the conclusion, it is a failure, kept with the job and step that failed. The
+  # attempt's jobs come from the jobs API with their times, so a job that only waited on a failed one
+  # and summed it up is not the one named (`SymphonyElixir.MainWorkflows.failure/1`).
   defp unsuccessful(record, run) do
     case github(record).attempt_jobs(record.repo, run.id, run.attempt, gh_opts(record)) do
       {:ok, jobs} ->
-        if run.conclusion in @starved_conclusions and not Enum.any?(jobs, &(&1.steps != [])),
-          do: starved(record, run),
-          else: failed(Map.put(record, :failure, MainWorkflows.failure(jobs)), run)
+        if cancelled?(jobs, run),
+          do: cancelled(record, run, jobs),
+          else: failed_at(record, run, MainWorkflows.failure(jobs))
 
       {:error, _reason} ->
         record
     end
   end
 
-  defp starved(record, run) do
+  # No job failed: what did not pass was cancelled. A cancelled job's cleanup steps may fail, so the
+  # jobs' conclusions say it, never their steps'.
+  defp cancelled?(jobs, run) do
+    failed? = Enum.any?(jobs, &(&1.conclusion in @failed_conclusions))
+    run.conclusion in @starved_conclusions and (starved?(jobs) or not failed?)
+  end
+
+  defp starved?(jobs), do: not Enum.any?(jobs, &(&1.steps != []))
+
+  defp cancelled(record, run, jobs) do
     case superseded?(record, run) do
-      false -> starved_alone(record, run)
       true -> %{record | state: :superseded}
+      :unknown -> record
+      false -> if starved?(jobs), do: starved(record, run), else: cancelled_at_work(record, run)
+    end
+  end
+
+  # Cancelled with no newer run, once a job had started. Two merges seconds apart may join the gate's
+  # group in either order, and the older one then cancels the newer: Symphony reruns it, in a group of
+  # its own. Otherwise someone cancelled it, or it ran out of time, and a person says what next.
+  defp cancelled_at_work(record, run) do
+    case outlived?(record, run) do
+      true -> starved(record, run)
+      false -> failed_at(record, run, nil)
       :unknown -> record
     end
   end
 
-  defp starved_alone(record, run) do
+  # Whether an older `release` run on `main` is still going, or ended after this one without being
+  # cancelled itself.
+  defp outlived?(record, run) do
+    case github(record).branch_workflow_runs(record.repo, @branch, @workflow, gh_opts(record.opts)) do
+      {:ok, runs} ->
+        case Enum.find(runs, &(&1.id == run.id)) do
+          %{number: number, updated_at: %DateTime{} = ended} when is_integer(number) ->
+            Enum.any?(runs, &(is_integer(&1.number) and &1.number < number and outlives?(&1, ended)))
+
+          _not_a_run_on_main ->
+            false
+        end
+
+      {:error, reason} ->
+        Logger.debug("Could not read the release builds on #{@branch} of #{record.repo}: #{inspect(reason)}")
+        :unknown
+    end
+  end
+
+  defp outlives?(%{status: status}, _ended) when status != "COMPLETED", do: true
+  defp outlives?(%{conclusion: "CANCELLED"}, _ended), do: false
+  defp outlives?(%{updated_at: %DateTime{} = at}, ended), do: DateTime.after?(at, ended)
+  defp outlives?(_no_end_time, _ended), do: false
+
+  # `failure` is nil for a run that was only cancelled: naming a cancelled job's cleanup step would
+  # file a fix ticket for a gate nothing failed in.
+  defp failed_at(record, run, failure), do: failed(Map.put(record, :failure, failure), run)
+
+  defp starved(record, run) do
     cond do
       answered?(record, :cancelled, run.attempt) -> %{record | state: :waiting}
       record.reruns < @max_reruns -> rerun(record, run, &%{&1 | reruns: &1.reruns + 1})
@@ -589,10 +653,9 @@ defmodule SymphonyElixir.ReleaseBuild do
     end
   end
 
-  # A newer `release` run on `main`: with the workflow's concurrency group, GitHub cancels an older
-  # run still pending when a newer push queues, before any job of it starts. That run was replaced,
-  # not starved of a machine: rerunning it would cancel the newer one in turn and could publish an
-  # older build after a newer one.
+  # A newer `release` run on `main`: its gate cancels an older run's that has not passed
+  # (`.github/workflows/release.yml`). That run was replaced, not starved of a machine: the
+  # newer one carries its commits, so rerunning it would only test and publish an older build.
   defp superseded?(record, run) do
     case github(record).branch_workflow_run(record.repo, @branch, @workflow, gh_opts(record.opts)) do
       {:ok, %{number: newest}} when is_integer(newest) and is_integer(run.number) ->

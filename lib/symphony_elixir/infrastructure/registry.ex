@@ -59,19 +59,23 @@ defmodule SymphonyElixir.Infrastructure.Registry do
   end
 
   @doc "The sentence of a `reason` for `image` at `commit` on a host that runs `platform`."
-  @spec reason_message(reason(), %{image: String.t(), commit: String.t(), platform: String.t()}) :: String.t()
-  def reason_message(:other_registry, %{image: image}), do: "#{image} is not on #{host()}, the registry Symphony pulls from."
+  @spec reason_message(reason(), %{services: [String.t()], commit: String.t(), platform: String.t()}) :: String.t()
+  def reason_message(:other_registry, asked), do: "The image of #{names(asked)} is not on #{host()}, the registry Symphony pulls from: change it in the manifest."
 
-  def reason_message(:not_published, %{image: image, commit: commit}),
-    do: "#{image} has no image for #{String.slice(commit, 0, 7)}: the repository's CI has not published it."
+  def reason_message(:not_published, %{commit: commit} = asked),
+    do: "The image of #{names(asked)} for #{String.slice(commit, 0, 7)} is not published: wait for the repository's CI, or run it again."
 
-  def reason_message({:other_platforms, platforms}, %{image: image, platform: platform}),
-    do: "#{image} is built for #{Enum.join(platforms, " and ")}, not for #{platform}, which the host runs."
+  def reason_message({:other_platforms, platforms}, %{platform: platform} = asked),
+    do: "The image of #{names(asked)} is built for #{Enum.join(platforms, " and ")}, not for #{platform}, which the host runs: have the repository's CI build it."
 
-  def reason_message({:refused, status}, %{image: image}), do: "#{host()} refused Symphony's image pull credential for #{image} (#{status})."
-  def reason_message({:answered, status}, %{image: image}), do: "#{host()} answered with an error (#{status}) when asked for #{image}."
-  def reason_message(:unreachable, _asked), do: "#{host()} could not be reached."
-  def reason_message(:unreadable, %{image: image}), do: "#{host()}'s answer for #{image} could not be read."
+  def reason_message({:refused, status}, asked),
+    do: "#{host()} refused Symphony's image pull credential for the image of #{names(asked)} (#{status}): put one that may read it in Settings."
+
+  def reason_message({:answered, status}, asked), do: "#{host()} answered with an error (#{status}) for the image of #{names(asked)}: check again in a minute."
+  def reason_message(:unreachable, _asked), do: "#{host()} could not be reached: check again in a minute."
+  def reason_message(:unreadable, asked), do: "#{host()}'s answer for the image of #{names(asked)} could not be read: check again in a minute."
+
+  defp names(%{services: services}), do: Enum.join(services, " and ")
 
   defp name(image) do
     case String.split(image, "/", parts: 2) do
@@ -158,7 +162,12 @@ defmodule SymphonyElixir.Infrastructure.Registry do
 
   # The body as it came: the digest is its SHA-256.
   defp get(address, headers, params \\ []) do
-    Driver.request(method: :get, url: address, headers: headers, params: params, decode_body: false, compressed: false)
+    options = [method: :get, url: address, headers: headers, params: params, decode_body: false, compressed: false]
+
+    case Driver.request(options) do
+      {:error, {:unreachable, _how}} -> {:error, :unreachable}
+      answer -> answer
+    end
   end
 
   defp decode(body) do

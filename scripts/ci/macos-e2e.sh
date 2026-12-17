@@ -1,8 +1,8 @@
 #!/bin/sh
-# The macos-host-e2e job (.github/workflows/macos-host-e2e.yml), inside ci-macos:
+# The macos-e2e job (.github/workflows/macos-e2e.yml), inside ci-macos:
 #
-#   scripts/ci/macos-host-e2e.sh <work dir>             the run
-#   scripts/ci/macos-host-e2e.sh --teardown <work dir>  stops and removes what the run installed
+#   scripts/ci/macos-e2e.sh <work dir>             the run
+#   scripts/ci/macos-e2e.sh --teardown <work dir>  stops and removes what the run installed
 #
 # The path, as it is meant to run:
 #   1. build the PR's host agent (darwin-arm64), its runner release (scripts/build-runner.sh
@@ -50,7 +50,7 @@
 #      POST /api/v1/control/providers/anthropic/base_url, reaches every run as ANTHROPIC_BASE_URL and
 #      its host:port the sandbox's egress. The scripted model serves TLS (--tls-cert/--tls-key) on
 #      the VM's address, under a certificate Symphony's own authority signs.
-#   C. Symphony over HTTPS: Symphony's own listener (SYMPHONY_HOSTS_PORT, 4443) under its own
+#   C. Symphony over HTTPS: Symphony's own listener (a free port, or E2E_HOSTS_PORT) under its own
 #      authority; the mint answers agent_url and ca_pem, written to /etc/symphony-agent/{url,ca.pem};
 #      the agent and every sandbox trust it (/etc/symphony-agent/ca-bundle.pem). /etc/ssl/cert.pem
 #      is never touched.
@@ -66,7 +66,7 @@ owner_repo=e2e/greet
 agent_desktop_lock=/var/run/symphony-desktop.lock
 
 usage() {
-  echo "usage: scripts/ci/macos-host-e2e.sh [--teardown] <work dir>" >&2
+  echo "usage: scripts/ci/macos-e2e.sh [--teardown] <work dir>" >&2
   exit 2
 }
 
@@ -96,7 +96,7 @@ teardown() {
   done
 }
 
-log() { echo "macos-host-e2e: $*" >&2; }
+log() { echo "macos-e2e: $*" >&2; }
 
 # Waits for the first line of `file` matching `pattern` (sed -n s///p), printing what it captured.
 wait_line() {
@@ -250,7 +250,7 @@ YAML
     SYMPHONY_STATE_ROOT="$work/state" SYMPHONY_LOGS_ROOT="$work/logs/symphony" \
     SYMPHONY_GITHUB_WEBHOOK_SECRET=e2e-github SYMPHONY_LINEAR_WEBHOOK_SECRET=e2e-linear \
     SYMPHONY_SECRETS_KEY_SOURCE=file SYMPHONY_THIS_MAC=off \
-    SYMPHONY_HOSTS_PORT="${E2E_HOSTS_PORT:-4443}" \
+    SYMPHONY_HOSTS_PORT="${E2E_HOSTS_PORT:-0}" \
     SYMPHONY_CLAUDE_TOKEN=e2e-scripted-model \
     ERL_AFLAGS="-symphony_elixir managed_clone_url_base '<<\"file://$work/origins/\">>'" \
       exec "$release/bin/symphony-app" --config "$work/symphony.yml" --port "$port" \

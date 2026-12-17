@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.ConductorTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{Conductor, TicketEvents, TicketServices, TicketState}
+  alias SymphonyElixir.{Conductor, ConductorGate, Questions, TicketEvents, TicketServices, TicketState}
   alias SymphonyElixir.Conductor.{Answer, Facts, Steer}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Infrastructure.CommandStream
@@ -56,6 +56,12 @@ defmodule SymphonyElixir.ConductorTest do
     run_id = "run-#{System.unique_integer([:positive])}"
     record!(issue_id, "run.started", %{run_id: run_id, run_kind: kind}, run_id: run_id)
     record!(issue_id, "run.ended", Map.merge(%{run_id: run_id, run_kind: kind, exit: "normal"}, Map.new(opts)), run_id: run_id)
+  end
+
+  defp conductor_turn!(issue_id, junction, exit) do
+    run_id = "conductor-#{System.unique_integer([:positive])}"
+    record!(issue_id, "run.started", %{run_id: run_id, run_kind: "conductor", junction: junction}, run_id: run_id)
+    record!(issue_id, "run.ended", %{run_id: run_id, run_kind: "conductor", exit: exit, counted: false}, run_id: run_id)
   end
 
   defp plan(ctx, attrs \\ %{}) do
@@ -184,6 +190,146 @@ defmodule SymphonyElixir.ConductorTest do
       assert Conductor.run_end_junction(:qa, %{ctx.record | phase: "Merging"}, events) == nil
     end
 
+    test "a failed run of any kind meets the Conductor before whatever run starts next, once", ctx do
+      for kind <- ~w(implementation qa code_review rework ci_fix), next <- [kind, "rework"] do
+        ran!(ctx.issue_id, kind, exit: "failed (its host declined to start the run.)", failed: true)
+        assert Conductor.dispatch_junction(next, Facts.events(ctx.issue_id)) == "after_run_failed"
+      end
+
+      # A turn at another junction never had the failure, and one that wrote nothing decided nothing.
+      conductor_turn!(ctx.issue_id, "message", "answered")
+      conductor_turn!(ctx.issue_id, "after_run_failed", "timed out")
+      assert Conductor.dispatch_junction(:implementation, Facts.events(ctx.issue_id)) == "after_run_failed"
+
+      conductor_turn!(ctx.issue_id, "after_run_failed", "answered")
+      assert Conductor.dispatch_junction(:implementation, Facts.events(ctx.issue_id)) == nil
+
+      # The next failure is read again; a run that ended well is not.
+      ran!(ctx.issue_id, "implementation", failed: true)
+      assert Conductor.dispatch_junction(:implementation, Facts.events(ctx.issue_id)) == "after_run_failed"
+      ran!(ctx.issue_id, "implementation")
+      assert Conductor.dispatch_junction(:implementation, Facts.events(ctx.issue_id)) == nil
+    end
+
+    test "no run starts after a failed one while no provider can take the Conductor's turn", ctx do
+      ran!(ctx.issue_id, "implementation", failed: true)
+      plan = Conductor.plan(ctx.issue, :implementation, "default", settings: @on, available?: fn _profile -> false end)
+
+      assert %{junction: "after_run_failed", unavailable: why} = plan
+      assert Conductor.run(plan, ctx.issue, []) == {:wait, why}
+      assert events(ctx.issue_id, "run.started") |> Enum.filter(&(&1.payload.run_kind == "conductor")) == []
+    end
+
+    test "a question the turn after a failed run asks keeps the next run from starting", ctx do
+      ran!(ctx.issue_id, "implementation", failed: true)
+      plan = Conductor.plan(ctx.issue, :implementation, "default", settings: @on)
+      assert plan.junction == "after_run_failed"
+      assert Conductor.prompt("after_run_failed", %{}) =~ "The junction now: after_run_failed (the last run failed; you decide what happens before another one starts)"
+
+      question = %{
+        acting_question()
+        | "title" => "The run needs xcodegen, which does not exist on Linux",
+          "options" => [
+            %{"label" => "Run it again", "effect" => "Another run starts.", "recommended" => true, "action" => "continue"},
+            %{"label" => "Cancel it", "effect" => "The ticket is cancelled.", "action" => "cancel"}
+          ]
+      }
+
+      asked = {:ok, [answer(%{"instructions" => nil, "ask_person" => question})], 10}
+      assert Conductor.run(plan, ctx.issue, turn: turn(asked), facts: %{}) == :held
+    end
+
+    test "a turn after a failed run that meets its provider's limit, or a closing Symphony, is waited for and is no try", ctx do
+      ran!(ctx.issue_id, "qa", failed: true)
+      plan = Conductor.plan(ctx.issue, :qa, "default", settings: @on)
+
+      limited = {:error, {:usage_limited, %{provider: "anthropic"}}, 0}
+      options = [turn: turn(limited), facts: %{}, usage_limit_seen: fn _info, _ticket -> :ok end]
+      assert Conductor.run(plan, ctx.issue, options) == {:wait, "the Conductor's provider is at its usage limit"}
+      assert events(ctx.issue_id, "note") == []
+
+      gate = start_supervised!({ConductorGate, name: :"gate_#{ctx.issue_id}"})
+      :ok = ConductorGate.handover(gate)
+      assert Conductor.run(plan, ctx.issue, gate: gate, facts: %{}) == {:wait, "Symphony is about to restart"}
+
+      assert Conductor.dispatch_junction(:qa, Facts.events(ctx.issue_id)) == "after_run_failed"
+    end
+
+    test "a failed run whose turn fails twice is put to the person with its error, and starts again on their answer", ctx do
+      ran!(ctx.issue_id, "implementation", exit: "failed (mise: xcodegen is not available on linux)", failed: true)
+      plan = Conductor.plan(ctx.issue, :implementation, "default", settings: @on)
+
+      capture_log(fn ->
+        assert {:wait, "the Conductor's turn on the failed run wrote nothing (timed out)"} =
+                 Conductor.run(plan, ctx.issue, turn: turn({:error, :timeout, 0}), facts: %{})
+
+        limited = turn({:error, {:usage_limited, %{provider: "anthropic"}}, 0})
+        broken = fn _info, _ticket -> raise "boom" end
+        assert Conductor.run(plan, ctx.issue, turn: limited, facts: %{}, usage_limit_seen: broken) == {:wait, "the Conductor's turn failed"}
+      end)
+
+      never = fn _plan, _issue, _run, _prompt -> flunk("no third turn") end
+      assert Conductor.run(plan, ctx.issue, turn: never, facts: %{}) == :held
+
+      assert [%{title: "A failed run needs your decision", question: question}] = Questions.open({:ticket, "default", ctx.issue_id})
+      assert question =~ "mise: xcodegen is not available on linux"
+      assert question =~ "its turn failed 2 times"
+      assert Conductor.dispatch_junction(:implementation, Facts.events(ctx.issue_id)) == nil
+    end
+
+    test "what the turn decided after a failed run and Symphony could not carry out is put to the person, not dropped", ctx do
+      refusals = [
+        {%{"route" => ticket_route()}, [settings: %{@on | file_tickets: false}], "wanted to file a ticket to fix it first"},
+        {%{"move" => %{"stage" => "Nowhere", "reason" => "It is fixed there."}}, [], "wanted to move the ticket to Nowhere"},
+        {%{"ask_person" => acting_question()}, [], "its question could not be asked"}
+      ]
+
+      for {attrs, options, said} <- refusals do
+        %{issue_id: issue_id, issue: issue} = fresh_ticket!("In Progress")
+        ran!(issue_id, "implementation", failed: true)
+        plan = Conductor.plan(issue, :implementation, "default", settings: @on)
+        reply = {:ok, [answer(Map.put(attrs, "instructions", nil))], 10}
+
+        capture_log(fn -> assert Conductor.run(plan, issue, [turn: turn(reply), facts: %{}] ++ options) == :held end)
+        assert [%{question: question}] = Questions.open({:ticket, "default", issue_id})
+        assert question =~ said
+      end
+
+      assert ctx.issue_id
+    end
+
+    test "after five failed runs in a row a turn that would try again asks the person instead", ctx do
+      again = turn({:ok, [answer()], 10})
+      for _run <- 1..4, do: ran!(ctx.issue_id, "implementation", failed: true)
+      plan = Conductor.plan(ctx.issue, :implementation, "default", settings: @on)
+      assert Conductor.run(plan, ctx.issue, turn: again, facts: %{}) == :ok
+
+      ran!(ctx.issue_id, "implementation", failed: true)
+      assert Conductor.run(plan, ctx.issue, turn: again, facts: %{}) == :held
+      assert [%{question: question}] = Questions.open({:ticket, "default", ctx.issue_id})
+      assert question =~ "5 runs or more failed in a row"
+    end
+
+    test "the next run waits while the question about its failed run cannot be asked", ctx do
+      for _run <- 1..5, do: ran!(ctx.issue_id, "implementation", failed: true)
+      plan = Conductor.plan(ctx.issue, :implementation, "default", settings: @on)
+
+      capture_log(fn ->
+        run_store_table_unreadable(:symphony_run_store_ticket_index, fn ->
+          options = [turn: turn({:ok, [answer()], 10}), facts: %{}, record: ctx.record]
+          assert Conductor.run(plan, ctx.issue, options) == {:wait, "the question about the failed run could not be asked"}
+        end)
+      end)
+
+      assert Questions.open({:ticket, "default", ctx.issue_id}) == []
+    end
+
+    test "failed runs go to the Conductor only while it is on and has the junction" do
+      assert Conductor.reads_failed_runs?(@on)
+      refute Conductor.reads_failed_runs?(%{@on | junctions: ["after_coding"]})
+      refute Conductor.reads_failed_runs?(%{@on | enabled: false})
+    end
+
     test "a Conductor turn since the last run ended means the junction is met", ctx do
       ran!(ctx.issue_id, "implementation")
       ran!(ctx.issue_id, "conductor", counted: false)
@@ -226,7 +372,15 @@ defmodule SymphonyElixir.ConductorTest do
       log = capture_log(fn -> assert Conductor.plan(ctx.issue, :code_review, "default", settings: @on, available?: fn _run -> false end) == nil end)
       assert log =~ "Conductor skipped issue_id=#{ctx.issue_id}"
 
-      log = capture_log(fn -> assert Conductor.plan(ctx.issue, :code_review, "default", settings: @on, events: :not_a_list) == nil end)
+      # What could not be planned may be the turn after a failed run, so the next run waits, unless that turn is off.
+      log =
+        capture_log(fn ->
+          unplanned = Conductor.plan(ctx.issue, :code_review, "default", settings: @on, events: :not_a_list)
+          assert %{junction: "after_run_failed", unavailable: "Symphony could not plan the turn"} = unplanned
+          other = %{@on | junctions: ["after_coding"]}
+          assert Conductor.plan(ctx.issue, :code_review, "default", settings: other, events: :not_a_list) == nil
+        end)
+
       assert log =~ "Conductor could not plan a turn issue_id=#{ctx.issue_id}"
     end
 
@@ -330,7 +484,7 @@ defmodule SymphonyElixir.ConductorTest do
       other = %{question | "title" => "The budget is nearly spent", "question" => "Should the next run go on?"}
       log = capture_log(fn -> assert Conductor.run(plan(ctx), ctx.issue, turn: turn({:ok, [answer(%{"ask_person" => other})], 10}), facts: %{}) == :held end)
       assert log =~ ~s(the ticket already waits on "Login failed three times")
-      assert [%{title: "Login failed three times"}] = SymphonyElixir.Questions.open({:ticket, "default", ctx.issue_id})
+      assert [%{title: "Login failed three times"}] = Questions.open({:ticket, "default", ctx.issue_id})
 
       fresh = fresh_ticket!("Code Review")
       log = capture_log(fn -> assert Conductor.run(plan(fresh), fresh.issue, turn: turn({:ok, [answer(%{"ask_person" => other})], 10}), facts: %{}) == :held end)
@@ -351,7 +505,7 @@ defmodule SymphonyElixir.ConductorTest do
       fresh = fresh_ticket!("QA")
       Conductor.run(plan(fresh), fresh.issue, turn: turn({:ok, [answer(%{"ask_person" => acting_question()})], 10}), facts: %{})
 
-      assert [%{asked_by: %{name: "Conductor", run_id: run_id}, asked_in: "QA", options: options}] = SymphonyElixir.Questions.open({:ticket, "default", fresh.issue_id})
+      assert [%{asked_by: %{name: "Conductor", run_id: run_id}, asked_in: "QA", options: options}] = Questions.open({:ticket, "default", fresh.issue_id})
       assert [accept, rework, rerun, cancel] = options
       merging = SymphonyElixir.TransitionGuard.target(:qa_pass, %{settings: Config.settings_for_repo!("default")})
       assert %{to: ^merging, verdict: %{kind: "qa", outcome: "skip", head_sha: nil, reason: "skipped by decision"}} = accept.move
@@ -372,18 +526,18 @@ defmodule SymphonyElixir.ConductorTest do
 
       fresh = fresh_ticket!("Rework")
       Conductor.run(plan(fresh), fresh.issue, turn: turn({:ok, [answer(%{"ask_person" => question})], 10}), facts: %{})
-      assert [%{options: [back, keep]}] = SymphonyElixir.Questions.open({:ticket, "default", fresh.issue_id})
+      assert [%{options: [back, keep]}] = Questions.open({:ticket, "default", fresh.issue_id})
       assert %{to: "Code Review", handoff: %{head: _head}} = back.move
       refute Map.has_key?(keep, :move)
 
       elsewhere = fresh_ticket!("QA")
       log = capture_log(fn -> Conductor.run(plan(elsewhere), elsewhere.issue, turn: turn({:ok, [answer(%{"ask_person" => question})], 10}), facts: %{}) end)
       assert log =~ "sends the pull request back to review unchanged, but the ticket is in QA, not Rework"
-      assert SymphonyElixir.Questions.open({:ticket, "default", elsewhere.issue_id}) == []
+      assert Questions.open({:ticket, "default", elsewhere.issue_id}) == []
     end
 
     test "every turn's prompt says it may move its ticket to a stage, and how to write the move (TP-1656)", _ctx do
-      junctions = ~w(grooming message child_message sub_ticket_ended final_check after_coding after_qa_fail after_qa_blocked after_rework before_merge during_run)
+      junctions = ~w(grooming message child_message sub_ticket_ended final_check after_coding after_qa_fail after_qa_blocked after_rework after_run_failed before_merge during_run)
 
       for junction <- junctions do
         prompt = Conductor.prompt(junction, %{})
@@ -395,7 +549,7 @@ defmodule SymphonyElixir.ConductorTest do
     end
 
     test "every turn's prompt gives the whole form of a plan, once, and how a kept check is written", _ctx do
-      for junction <- ~w(message child_message sub_ticket_ended final_check after_coding after_qa_fail after_qa_blocked after_rework before_merge during_run) do
+      for junction <- ~w(message child_message sub_ticket_ended final_check after_coding after_qa_fail after_qa_blocked after_rework after_run_failed before_merge during_run) do
         prompt = Conductor.prompt(junction, %{})
         for field <- ~w(setting walked_on window appearance part platform needs action expect search), do: assert(prompt =~ ~s("#{field}": ), "#{junction} does not give `#{field}`")
         assert length(String.split(prompt, "The form of a plan:")) == 2, junction
@@ -427,7 +581,7 @@ defmodule SymphonyElixir.ConductorTest do
     end
 
     test "every turn but Grooming's may look at the code, at most 5 times, and says what it could not check", _ctx do
-      for junction <- ~w(message child_message sub_ticket_ended final_check after_coding after_qa_fail after_qa_blocked after_rework before_merge during_run) do
+      for junction <- ~w(message child_message sub_ticket_ended final_check after_coding after_qa_fail after_qa_blocked after_rework after_run_failed before_merge during_run) do
         {instructions, _facts} = junction |> Conductor.prompt(%{}) |> SymphonyElixir.PromptBuilder.split()
         assert instructions =~ "the repository's code (`code_search`,\n`code_read`, at most 5 lookups in this turn)", junction
         assert instructions =~ "say what you could not check", junction
@@ -492,7 +646,7 @@ defmodule SymphonyElixir.ConductorTest do
         log = capture_log(fn -> assert Conductor.run(plan(fresh), fresh.issue, turn: turn({:ok, [answer(%{"ask_person" => question})], 10}), facts: %{}) == :ok end)
         assert log =~ "Conductor's question was not asked"
         assert log =~ why
-        assert SymphonyElixir.Questions.open({:ticket, "default", fresh.issue_id}) == []
+        assert Questions.open({:ticket, "default", fresh.issue_id}) == []
         assert [%{payload: %{text: "Check the empty list first."}}] = events(fresh.issue_id, "conductor.instructions")
       end
     end
@@ -1253,8 +1407,8 @@ defmodule SymphonyElixir.ConductorTest do
         options: [%{label: "Set them aside until CI runs", effect: "The ticket hands off.", recommended: true, waives: ["c1", "c2"]}, %{label: "Keep them", effect: "The ticket waits."}]
       }
 
-      {:ok, %{id: id}} = SymphonyElixir.Questions.ask(ticket, request)
-      {:ok, _answered} = SymphonyElixir.Questions.answer(ticket, id, "1")
+      {:ok, %{id: id}} = Questions.ask(ticket, request)
+      {:ok, _answered} = Questions.answer(ticket, id, "1")
       assert [%{id: "c1", state: :waived}, %{id: "c2", state: :waived}] = SymphonyElixir.TicketChecks.list(ctx.issue_id)
 
       # The plan words c2 again, as an outcome, so it is open again: the person's pick still stands for it.

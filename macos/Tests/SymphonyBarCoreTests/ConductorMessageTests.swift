@@ -45,7 +45,7 @@ final class ConductorMessageTests: XCTestCase {
         XCTAssertEqual(
             ConductorJunction.allCases.map(\.words),
             [
-                "grooming", "after coding", "after QA failed", "after QA was blocked", "after rework", "before merge", "answering your message",
+                "grooming", "after coding", "after QA failed", "after QA was blocked", "after rework", "after a failed run", "before merge", "answering your message",
                 "after a sub-ticket ended", "at the final check", "after a message on a sub-ticket", "during a run",
             ]
         )

@@ -896,11 +896,14 @@ defmodule SymphonyElixir.GitHub.PullRequestTest do
   defp step(name, conclusion), do: %{name: name, number: nil, conclusion: conclusion, started_at: nil, completed_at: nil}
 
   test "branch_workflow_run reads the newest push run of a workflow on a branch, with its commit" do
-    fields = "databaseId,number,attempt,status,conclusion,url,createdAt,headSha"
+    fields = "databaseId,number,attempt,status,conclusion,url,createdAt,updatedAt,headSha"
 
     runner = fn
       ["run", "list", "-R", "acme/symphony", "--branch", "main", "--workflow", "release", "--event", "push", "--limit", "1", "--json", ^fields], _opts ->
         {Jason.encode!([%{"databaseId" => 41, "number" => 785, "attempt" => 2, "status" => "queued", "headSha" => "C90734A1"}]), 0}
+
+      ["run", "list", "-R", "acme/symphony", "--branch", "main", "--workflow", "release", "--event", "push", "--limit", "20", "--json", ^fields], _opts ->
+        {Jason.encode!([%{"databaseId" => 41, "number" => 785, "updatedAt" => "2026-12-17T18:50:05Z"}, %{"databaseId" => 40, "number" => 784}]), 0}
 
       ["run", "list", "-R", "acme/empty", "--branch", "main" | _rest], _opts ->
         {"[]", 0}
@@ -911,6 +914,9 @@ defmodule SymphonyElixir.GitHub.PullRequestTest do
 
     assert {:ok, %{id: "41", number: 785, attempt: 2, status: "QUEUED", head_sha: "C90734A1"}} =
              PullRequest.branch_workflow_run("acme/symphony", "main", "release", gh_runner: runner)
+
+    assert {:ok, [%{number: 785, updated_at: ~U[2026-12-17 18:50:05Z]}, %{number: 784, updated_at: nil}]} =
+             PullRequest.branch_workflow_runs("acme/symphony", "main", "release", gh_runner: runner)
 
     assert {:ok, nil} = PullRequest.branch_workflow_run("acme/empty", "main", "release", gh_runner: runner)
     assert {:error, :invalid_workflow_runs_payload} = PullRequest.branch_workflow_run("acme/odd", "main", "release", gh_runner: runner)

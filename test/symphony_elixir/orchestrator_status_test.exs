@@ -5236,6 +5236,10 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
              error: "The agent showed no activity for " <> _
            } = state.retry_attempts[issue_id]
 
+    # Its end is on the ticket's history as a failure, which the Conductor reads before the next run.
+    assert [%{payload: %{run_id: "run-stall", failed: true, exit: "failed (The agent showed no activity for " <> _}}] =
+             RunStore.list_ticket_events(issue_id, types: ["run.ended"])
+
     # The first failure retry backs off 10 s from when the stall check ran.
     assert is_integer(due_at_ms)
     assert (due_at_ms - 10_000) in checked_from_ms..checked_by_ms
@@ -5673,6 +5677,7 @@ defmodule SymphonyElixir.OrchestratorStatusTest do
         end)
 
       assert log =~ "Agent run stuck: issue_id=issue-tool-call-stuck"
+      assert [%{payload: %{failed: true, exit: "failed (stuck for " <> _}}] = RunStore.list_ticket_events(issue.id, types: ["run.ended"])
       assert log =~ ~r/elapsed_ms=\d+ pending_tool=github_sync_base pending_tool_age_ms=\d+; restarting with backoff/
       assert_receive {:DOWN, ^worker_ref, :process, ^worker_pid, :shutdown}, @min_wait_ms
     end

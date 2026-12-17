@@ -37,6 +37,7 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
     Host,
     HostProjects,
     HostReading,
+    HostTunnel,
     Store
   }
 
@@ -112,7 +113,7 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
       {:error, reason} -> {:error, reason}
       [%{kind: "adopted", state: "running"} = going | _others] -> {:error, {:going, going}}
       [_deployed | _others] -> refuse("The environment is deployed already.")
-      %{state: "running"} -> refuse("Another deploy is running on this host: wait for it to end.")
+      %{state: "running"} = running -> refuse(Deploys.busy_message(running))
     end
   end
 
@@ -175,7 +176,7 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
          settings: configuration |> Map.delete("ingress") |> Map.reject(fn {_name, value} -> value in [nil, %{}, %{"enabled" => false}] end)
        }}
     else
-      {:refused, sentence} -> refuse(sentence)
+      {kind, sentence} when kind in [:refused, :unanswered] -> refuse(sentence)
       {:error, {:cannot_adopt, _sentences}} = refused -> refused
       {:error, reason} -> refuse(Infrastructure.refusal_message(reason))
     end
@@ -223,7 +224,8 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
       "The comment of the DNS record #{address.hostname} becomes \"#{DeployPlan.record_comment(environment)}\". It points where it did.",
       "#{memory_mb(subject, facts.data) + memory_mb(subject, facts.app)} MB of #{host.name}'s memory are kept for it, so fewer tickets run there at once.",
       if(moved, do: "At the first deploy, #{address.hostname} moves to #{moved}, the tunnel #{host.name} has. #{address.tunnel_id} stays at Cloudflare with nothing connected to it.", else: []),
-      "At the first deploy, the rules of the tunnel #{moved || address.tunnel_id} are rewritten: #{address.hostname} to the new version, and no answer for a name Symphony did not deploy.",
+      "At the first deploy, the tunnel #{moved || address.tunnel_id} sends #{address.hostname} to the new version. " <>
+        "Its rules for other names, and its last one for every name without a rule, stay as they are then.",
       "Once the first deploy is live, the containers and networks of #{app_project} are removed."
     ]
     |> List.flatten()
@@ -273,7 +275,8 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
     ]) ++ tunnel_blocks(host, address, upstream) ++ Enum.flat_map(wanted, &data_blocks(subject, &1, data))
   end
 
-  # The first deploy writes the tunnel's rules: one that is more than a service for the address would be lost.
+  # The first deploy writes the address's rules, so that one that is more than a service for it would be lost, and the
+  # connector by hand goes with it, which reaches what the tunnel's other names are sent to.
   defp tunnel_blocks(host, address, upstream) do
     tunnel = HostProjects.tunnel(host)
 
@@ -378,23 +381,26 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
   @doc """
   Carries out the adoption `adopt/3` claimed (`at` as `SymphonyElixir.Infrastructure.Deploys.advance/2` has it): the
   passwords and the tunnel's token to Symphony's secrets, the DNS record's comment, then the app as the live deploy.
-  It waits (`:wait`) for a host that is away, as after Symphony's own restart, for #{div(@away_seconds, 60)} minutes.
+  It waits (`:wait`) for a host that is away, as after Symphony's own restart, and for an answer of Cloudflare's,
+  for #{div(@away_seconds, 60)} minutes.
   """
-  @spec carry_out(%{deploy: Deploys.deploy(), environment: map(), host: map(), now: DateTime.t()}) :: :ended | :wait
+  @spec carry_out(%{deploy: Deploys.deploy(), environment: map(), host: map(), now: DateTime.t(), began: integer()}) :: :ended | :wait
   def carry_out(%{deploy: %{plan: %{"adopts" => adopts, "address" => address}}, environment: environment, host: host} = at) do
     with {:ok, passwords} <- passwords(host, adopts["data"]["project"], adopts["data"]["services"]),
          {:ok, input} <- Infrastructure.domain_account_access(address["domain_provider_account_id"]),
          {:ok, token} <- tunnel_token(input, adopts["tunnel"], host),
          :ok <- put_secrets(token ++ Enum.map(passwords, fn {service, password} -> {password_name(environment, service), password} end)),
-         :ok <- mark(input, address, adopts["record"], DeployPlan.record_comment(environment)) do
+         :ok <- mark(input, adopts["record"], at) do
       taken_over(at)
     else
-      {:away, sentence} -> if(away_too_long?(at), do: given_up(at, sentence), else: :wait)
+      {kind, sentence} when kind in [:away, :unanswered] -> wait_or_give_up(at, sentence)
       {:refused, sentence} -> given_up(at, sentence)
       {:error, {:cannot_adopt, sentences}} -> given_up(at, Enum.join(sentences, " "))
       {:error, reason} -> given_up(at, Infrastructure.refusal_message(reason))
     end
   end
+
+  defp wait_or_give_up(at, sentence), do: if(away_too_long?(at), do: given_up(at, sentence), else: :wait)
 
   defp away_too_long?(%{deploy: deploy, now: now}) do
     {:ok, since, _offset} = DateTime.from_iso8601(deploy.stage_at)
@@ -408,17 +414,20 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
   end
 
   # The record is marked only as it was read, its comment aside: marking it writes it whole.
-  defp mark(input, address, record, comment) do
-    with {:ok, records} <- Cloudflare.records(input, address["zone_id"], address["hostname"]) do
-      marked = Map.put(record, "comment", comment)
+  defp mark(input, record, %{deploy: %{plan: %{"address" => address}}, environment: environment} = at) do
+    marked = Map.put(record, "comment", DeployPlan.record_comment(environment))
 
+    with {:ok, records} <- Cloudflare.records(input, address["zone_id"], address["hostname"]) do
       case Enum.map(records, &Map.take(&1, Map.keys(marked))) do
         [^marked] -> :ok
-        [found] when found == record -> Cloudflare.mark_cname(input, address["zone_id"], record, comment)
+        [^record] -> put_mark(input, address, marked, at)
         _changed -> {:refused, "The DNS record #{address["hostname"]} changed since it was read."}
       end
     end
   end
+
+  defp put_mark(input, address, marked, at),
+    do: HostTunnel.write_marking_unanswered(at, fn -> Cloudflare.mark_cname(input, address["zone_id"], marked, marked["comment"]) end)
 
   defp passwords(host, project, wanted) do
     with {:ok, passwords} <- HostReading.passwords(host.id, project, Map.new(wanted, &{&1, secret_file(&1)})),

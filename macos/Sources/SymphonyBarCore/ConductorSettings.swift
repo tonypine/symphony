@@ -38,6 +38,8 @@ public enum ConductorJunction: String, CaseIterable, Identifiable {
     case afterQABlocked = "after_qa_blocked"
     /// A rework run handed off.
     case afterRework = "after_rework"
+    /// The ticket's last run failed, before another one starts.
+    case afterRunFailed = "after_run_failed"
     /// QA passed or was skipped, before Merging.
     case beforeMerge = "before_merge"
     /// A person wrote to the ticket: the Conductor answers.
@@ -69,6 +71,7 @@ public enum ConductorJunction: String, CaseIterable, Identifiable {
         case .afterQAFail: return "After a QA fail"
         case .afterQABlocked: return "After a blocked QA"
         case .afterRework: return "After rework"
+        case .afterRunFailed: return "After a run fails"
         case .beforeMerge: return "Before merge"
         }
     }
