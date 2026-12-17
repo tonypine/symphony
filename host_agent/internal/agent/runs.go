@@ -727,6 +727,14 @@ func (r *Runs) PlaceMaxMB() int {
 	return 0
 }
 
+// FreeMemoryFloorMB is the memory that stays free on the host, 0 while Symphony set no limits.
+func (r *Runs) FreeMemoryFloorMB() int {
+	if limits := r.limits.Load(); limits != nil {
+		return limits.FreeMemoryFloorMB
+	}
+	return 0
+}
+
 // Held are the names of the sandboxes on this host, each of which holds a place. It reads Dir without waiting for
 // a command being carried out (a sandbox's image may take minutes to pull).
 func (r *Runs) Held() []string {

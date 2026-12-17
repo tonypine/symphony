@@ -259,6 +259,12 @@ func (s *Sessions) SweepForJob() (ended func(), err error) {
 	}, nil
 }
 
+// EndLeftovers ends what the desktop user still runs, for the holder of the lock.
+func (s *Sessions) EndLeftovers() error {
+	_, _, err := s.sweep(nil)
+	return err
+}
+
 // SweepAtStart ends what a pass or a desktop job of an agent that died left on the desktop, before this
 // agent gives it to anyone: what will not end keeps the desktop, named to every take, until it is gone.
 // A lock held by another program (a CI job on this Mac) is left to it: the next take sweeps. It answers

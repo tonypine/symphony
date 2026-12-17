@@ -37,7 +37,8 @@ func newGitHubJobs(t *testing.T, program string) (*GitHubJobs, *fixture) {
 	}
 	f.driver.Tools.Pfctl, f.driver.Tools.Sysctl = filepath.Join(bin, "pfctl"), filepath.Join(bin, "sysctl")
 	root := filepath.Dir(f.state)
-	jobs := &GitHubJobs{Driver: f.driver, Root: filepath.Join(root, "github"), Programs: &runnerrelease.Cache{Root: filepath.Join(root, "programs")}, Log: log.New(io.Discard, "", 0)}
+	jobs := &GitHubJobs{Driver: f.driver, Root: filepath.Join(root, "github"), Programs: &runnerrelease.Cache{Root: filepath.Join(root, "programs")}, Log: log.New(io.Discard, "", 0),
+		CheckFence: func(context.Context, *GitHubJobs, account) error { return nil }}
 	// In the cache already, as it is after its first fetch (TestTheProgramIsGitHubsOwnAndChecked).
 	folder := filepath.Join(jobs.Programs.Root, githubrunner.Version)
 	if err := os.MkdirAll(folder, 0o755); err != nil {
@@ -105,7 +106,8 @@ exit 4`)
 	if argv := strings.Join(f.argv(t), "\n"); strings.Contains(argv, "secret") || !strings.Contains(argv, "pkill -KILL -U 501") {
 		t.Fatalf("argv\n%s", argv)
 	}
-	if rules, _ := os.ReadFile(filepath.Join(f.state, "rules")); !strings.Contains(string(rules), "192.168.0.0/16") || !strings.Contains(string(rules), "user { 501 501 }") {
+	if rules, _ := os.ReadFile(filepath.Join(f.state, "rules")); !strings.Contains(string(rules), "192.168.0.0/16") || !strings.Contains(string(rules), "user { 501 501 }") ||
+		!strings.Contains(string(rules), "block return in quick on lo0 proto { tcp udp } from any to any tagged symphony_gh_501") {
 		t.Fatalf("rules\n%s", rules)
 	}
 	for range 2 {
@@ -193,9 +195,58 @@ func TestTheProgramIsGitHubsOwnAndChecked(t *testing.T) {
 	}
 }
 
+func TestTheMemoryOfAJobIsWhatItsAccountsProcessesUse(t *testing.T) {
+	jobs, f := newGitHubJobs(t, `while [ ! -f "$HOME/go" ]; do sleep 0.02; done`)
+	f.driver.Tools.Top = filepath.Join(filepath.Dir(f.driver.Tools.ID), "top")
+	printed := "Processes: 738 total\\nPID    UID MEM\\n10 501 5216K\\n11 501 44M+\\n12 501 2G-\\n13 501 100B\\n14 502 8G\\n15 501 N/A\\n16 501 +\\n"
+	if err := os.WriteFile(f.driver.Tools.Top, []byte("#!/bin/sh\nprintf '"+printed+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := jobs.Start(ctx, githubrunner.Start{ID: "rnr_1", Repository: "web", Configuration: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	if used, err := jobs.UsedMB(ctx); err != nil || len(used) != 1 || used["rnr_1"] != 2048+44+5 {
+		t.Fatalf("used %v, err = %v", used, err)
+	}
+	// What this Mac's own top prints reads.
+	printedHere, err := exec.Command("/usr/bin/top", "-l", "1", "-stats", "pid,uid,mem").Output()
+	if err != nil || readUsedKB(string(printedHere))["0"] == 0 {
+		t.Fatalf("root uses %v, err = %v", readUsedKB(string(printedHere)), err)
+	}
+	if err := os.WriteFile(filepath.Join(f.driver.HomeRoot, "symphony-gh-web-1", "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ended(t, jobs, "rnr_1")
+}
+
+// Nothing fences this test's own user, so the check, which makes real connections, has to say so.
+func TestTheFenceIsCheckedWithRealConnectionsBeforeAJob(t *testing.T) {
+	jobs, f := newGitHubJobs(t, "echo ran")
+	jobs.CheckFence = checkFence
+	err := jobs.Start(context.Background(), githubrunner.Start{ID: "rnr_1", Repository: "web", Configuration: "x"})
+	if err == nil || !strings.Contains(err.Error(), "a job reaches what other accounts serve on the VM") {
+		t.Fatalf("err = %v", err)
+	}
+	if output := readFrom(filepath.Join(jobs.folder("rnr_1"), githubLog), 0); output != "" {
+		t.Fatalf("the job ran: %s", output)
+	}
+	for status, want := range map[string]string{"0": "", "3": "does not reach a server of its own", "9": "could not be checked"} {
+		if err := os.WriteFile(f.driver.Tools.Launchctl, []byte("#!/bin/sh\nexit "+status+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkFence(context.Background(), jobs, account{name: "symphony-gh-web-1", uid: "501", gid: "501"}); (err == nil) != (want == "") || err != nil && !strings.Contains(err.Error(), want) {
+			t.Fatalf("status %s: err = %v", status, err)
+		}
+	}
+}
+
 // pf reads the rules as they are written; -n loads nothing and needs no root.
 func TestPfReadsTheFence(t *testing.T) {
-	rules := fenceRules([]string{"501", "502"}, DefaultProxyPorts, PortRange{First: 80, Last: 80})
+	rules := fenceRules([]string{"501", "502"}, "502", "503", DefaultProxyPorts, PortRange{First: 80, Last: 80})
+	if !strings.Contains(rules, "user 501 no state tag symphony_gh_501") || !strings.Contains(rules, "user { 502 503 } no state tagged symphony_gh_502") {
+		t.Fatalf("rules\n%s", rules)
+	}
 	command := exec.Command("/sbin/pfctl", "-n", "-f", "-")
 	command.Stdin = strings.NewReader(rules)
 	if said, err := command.CombinedOutput(); err != nil && !strings.Contains(string(said), "Permission denied") {

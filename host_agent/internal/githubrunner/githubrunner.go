@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"regexp"
 	"strings"
 	"sync"
@@ -74,10 +75,11 @@ type Runners struct {
 	Log     *log.Logger
 
 	mu sync.Mutex
-	// starting are those whose start goes on, failed why a start did not work until a report said it, and stopped those
+	// starting are those whose start goes on, ended what a report has to say of those that could not start or were ended for
+	// memory, and stopped those
 	// Symphony stopped, whose end is no breakdown.
 	starting map[string]bool
-	failed   map[string]string
+	ended    map[string]manifest.GitHubRunner
 	stopped  map[string]bool
 	updating bool
 	ready    error
@@ -146,7 +148,7 @@ func (r *Runners) start(ctx context.Context, id, repository string) {
 	r.mu.Lock()
 	delete(r.starting, id)
 	if err != nil {
-		set(&r.failed, id, err.Error())
+		set(&r.ended, id, manifest.GitHubRunner{ID: id, State: manifest.GitHubRunnerEnded, Why: "It could not start: " + err.Error()})
 		r.Log.Printf("GitHub runner %s did not start: %v", id, err)
 	}
 	r.mu.Unlock()
@@ -213,9 +215,10 @@ func (r *Runners) Reported(ctx context.Context) []manifest.GitHubRunner {
 	for id := range r.starting {
 		reported = append(reported, manifest.GitHubRunner{ID: id, State: manifest.GitHubRunnerStarting})
 	}
-	for id, why := range r.failed {
-		reported = append(reported, manifest.GitHubRunner{ID: id, State: manifest.GitHubRunnerEnded, Why: "It could not start: " + why})
+	for _, runner := range r.ended {
+		reported = append(reported, runner)
 	}
+	said := maps.Clone(r.ended)
 	r.mu.Unlock()
 	found, err := r.Machine.List(ctx)
 	if err != nil {
@@ -226,7 +229,7 @@ func (r *Runners) Reported(ctx context.Context) []manifest.GitHubRunner {
 	defer r.mu.Unlock()
 	for _, runner := range found {
 		switch {
-		case r.starting[runner.ID] || r.failed[runner.ID] != "":
+		case r.starting[runner.ID] || said[runner.ID].ID != "":
 		case runner.Running:
 			reported = append(reported, manifest.GitHubRunner{ID: runner.ID, State: manifest.GitHubRunnerRunning})
 		default:
@@ -260,7 +263,7 @@ func (r *Runners) Taken(ctx context.Context, said []manifest.GitHubRunner) {
 			continue
 		}
 		r.mu.Lock()
-		delete(r.failed, runner.ID)
+		delete(r.ended, runner.ID)
 		delete(r.stopped, runner.ID)
 		r.mu.Unlock()
 	}

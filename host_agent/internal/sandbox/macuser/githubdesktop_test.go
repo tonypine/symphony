@@ -72,6 +72,13 @@ echo "outside its home it ended with $?"`)
 	if count(argv, "chmod +a "+f.driver.desktopOpen()+" "+home) != 1 || count(argv, "chmod -a "+f.driver.desktopOpen()+" "+home) != 1 {
 		t.Fatalf("the home was not opened and closed once\n%s", strings.Join(argv, "\n"))
 	}
+	// The last rules loaded are those without a step; the step's had the desktop user with the job.
+	if loads := count(argv, "pfctl -a "+githubPfAnchor+" -f -"); loads != 3 {
+		t.Fatalf("the fence was loaded %d times", loads)
+	}
+	if rules, _ := os.ReadFile(filepath.Join(f.state, "rules")); strings.Contains(string(rules), "501 502") {
+		t.Fatalf("the desktop user is still in the job's fence\n%s", rules)
+	}
 	if f.driver.DesktopTurns().Holder != nil {
 		t.Fatal("the desktop is still held")
 	}

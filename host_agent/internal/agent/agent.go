@@ -187,6 +187,9 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.beat(ctx)
 	}()
 	defer beating.Wait()
+	if a.githubRunners != nil {
+		go a.githubRunners.WatchMemory(ctx, func() (int, int) { return machine.AvailableMB(), a.runs.FreeMemoryFloorMB() })
+	}
 	// The heartbeat reports the host while its sandboxes are set up again, which may wait on a
 	// slow docker or a runtime's fill: a silent host's runs are ended. The run commands wait for it.
 	a.runs.Restore(ctx)

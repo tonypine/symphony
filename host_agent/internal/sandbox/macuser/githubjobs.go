@@ -52,6 +52,8 @@ type GitHubJobs struct {
 	Programs *runnerrelease.Cache
 	Download runnerrelease.Download
 	Log      *log.Logger
+	// CheckFence shows, before each job, that the fence holds for its account (checkFence).
+	CheckFence func(ctx context.Context, jobs *GitHubJobs, user account) error
 
 	// starting is one at a time: two would take the same place.
 	starting sync.Mutex
@@ -59,6 +61,10 @@ type GitHubJobs struct {
 	mu sync.Mutex
 	// desktops are the runners' desktop sockets (serveDesktop).
 	desktops map[string]*http.Server
+
+	// fencing is held while the rules change: stepping is the account whose step has the desktop, "" for none.
+	fencing           sync.Mutex
+	stepping, desktop string
 }
 
 // NewGitHubJobs is driver's host's GitHub jobs, with the host's folders.
@@ -69,6 +75,8 @@ func NewGitHubJobs(driver *Driver, logger *log.Logger) *GitHubJobs {
 		Programs: &runnerrelease.Cache{Root: "/opt/symphony/github-runner"},
 		Download: runnerrelease.GitHubRunnerDownload(runnerrelease.GitHubRunnerReleases, http.DefaultClient, 0),
 		Log:      logger,
+
+		CheckFence: checkFence,
 	}
 }
 
@@ -128,7 +136,7 @@ func (g *GitHubJobs) Start(ctx context.Context, start githubrunner.Start) error 
 	if err != nil {
 		return fmt.Errorf("the account %s: %w", name, err)
 	}
-	if err := g.fence(ctx); err != nil {
+	if err := g.fenceIn(ctx); err != nil {
 		return fmt.Errorf("fencing it in: %w", err)
 	}
 	folder := g.folder(start.ID)
@@ -144,6 +152,10 @@ func (g *GitHubJobs) Start(ctx context.Context, start githubrunner.Start) error 
 	}
 	if err := g.killProcesses(ctx, user); err != nil {
 		return fmt.Errorf("ending what an earlier job left: %w", err)
+	}
+	// Now that nothing of the account runs: a rule pf takes and does not apply would let the job reach a ticket's app.
+	if err := g.CheckFence(ctx, g, user); err != nil {
+		return fmt.Errorf("the fence around it: %w", err)
 	}
 	if err := g.serveDesktop(ctx, start.ID, user); err != nil {
 		return fmt.Errorf("its way to the desktop: %w", err)
@@ -359,20 +371,34 @@ func (g *GitHubJobs) killProcesses(ctx context.Context, user account) error {
 	return g.Driver.killUserProcesses(ctx, user, "")
 }
 
-// fenceRules keep the accounts uids off the private networks and off what Symphony serves on the loopback (the ports first to
-// last); the internet they reach.
-func fenceRules(uids []string, ports ...PortRange) string {
+// fenceRules keep the accounts uids off the private networks, off what Symphony serves on the loopback (the ports first to
+// last) and off what every other account serves there; the internet they reach. Of the loopback an account reaches its own
+// alone: what it sends there is tagged, and passes only into a socket of its own. desktop, when not "", is the desktop user,
+// which is as the account stepping while a step of that one's runs.
+//
+// No state is kept on the loopback: each packet passes it twice, out and in, and the second is judged by whose socket it is for.
+func fenceRules(uids []string, stepping, desktop string, ports ...PortRange) string {
 	users := "user { " + strings.Join(uids, " ") + " }\n"
 	rules := "block return out quick inet proto { tcp udp } from any to { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 } " + users +
 		"block return out quick inet6 proto { tcp udp } from any to { fc00::/7 fe80::/10 } " + users
 	for _, port := range ports {
 		rules += fmt.Sprintf("block return out quick inet proto tcp from any to 127.0.0.1 port %d:%d ", port.First, port.Last) + users
 	}
+	for _, uid := range uids {
+		own, tag := "user "+uid, "symphony_gh_"+uid
+		if uid == stepping && desktop != "" {
+			own = "user { " + uid + " " + desktop + " }"
+		}
+		rules += "pass out quick on lo0 proto { tcp udp } from any to any " + own + " no state tag " + tag + "\n" +
+			"pass in quick on lo0 proto { tcp udp } from any to any " + own + " no state tagged " + tag + "\n" +
+			"block return in quick on lo0 proto { tcp udp } from any to any tagged " + tag + "\n"
+	}
 	return rules
 }
 
-// fence loads the rules of every account of GitHub jobs the host has, at each start: pf forgets them when the VM starts.
-func (g *GitHubJobs) fence(ctx context.Context) error {
+// fence loads the rules of every account of GitHub jobs the host has, at each start: pf forgets them when the VM starts. desktop
+// is the desktop user's while a step of the account stepping has the desktop; both are "" for none.
+func (g *GitHubJobs) fence(ctx context.Context, stepping, desktop string) error {
 	d := g.Driver
 	homes, err := os.ReadDir(d.HomeRoot)
 	if err != nil {
@@ -391,7 +417,7 @@ func (g *GitHubJobs) fence(ctx context.Context) error {
 			uids = append(uids, user.uid)
 		}
 	}
-	rules := fenceRules(uids, d.ProxyPorts, PortRange{First: statusPort(), Last: statusPort()})
+	rules := fenceRules(uids, stepping, desktop, d.ProxyPorts, PortRange{First: statusPort(), Last: statusPort()})
 	if _, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Pfctl, args: []string{"-a", githubPfAnchor, "-f", "-"}, stdin: rules}); err != nil {
 		return err
 	}
@@ -402,3 +428,58 @@ func (g *GitHubJobs) fence(ctx context.Context) error {
 	_, err = runStepCommand(ctx, stepCommand{tool: d.Tools.Pfctl, args: []string{"-E"}})
 	return err
 }
+
+// UsedMB is githubrunner.Metered: what the processes of each runner's account use, compressed memory too.
+func (g *GitHubJobs) UsedMB(ctx context.Context) (map[string]int, error) {
+	records, err := g.records()
+	if err != nil {
+		return nil, err
+	}
+	printed, err := g.Driver.run(ctx, g.Driver.Tools.Top, "-l", "1", "-stats", "pid,uid,mem")
+	if err != nil {
+		return nil, err
+	}
+	byUID := readUsedKB(string(printed))
+	used := map[string]int{}
+	for id, record := range records {
+		user, found, err := g.Driver.lookup(ctx, record.Account)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			used[id] = byUID[user.uid] >> 10
+		}
+	}
+	return used, nil
+}
+
+// readUsedKB adds up, by user, the lines `<pid> <uid> <memory>` of top, whose memory is "5216K", "44M" or "1G", with a + or
+// a - after it once it changed.
+func readUsedKB(printed string) map[string]int {
+	used := map[string]int{}
+	for _, line := range strings.Split(printed, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 {
+			continue
+		}
+		if _, err := strconv.Atoi(fields[0]); err != nil {
+			continue
+		}
+		memory := strings.TrimRight(fields[2], "+-")
+		if memory == "" {
+			continue
+		}
+		amount, err := strconv.Atoi(memory[:len(memory)-1])
+		shift, known := map[byte]int{'B': -10, 'K': 0, 'M': 10, 'G': 20}[memory[len(memory)-1]]
+		if err != nil || !known {
+			continue
+		}
+		if shift < 0 {
+			amount, shift = amount>>10, 0
+		}
+		used[fields[1]] += amount << shift
+	}
+	return used
+}
+
+var _ githubrunner.Metered = (*GitHubJobs)(nil)

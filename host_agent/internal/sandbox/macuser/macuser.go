@@ -74,8 +74,10 @@ type Tools struct {
 	Stat        string
 	Pkill       string
 	// Lsof and Ps name the process holding a port, for a sandbox's runner (portholder.go).
-	Lsof        string
-	Ps          string
+	Lsof string
+	Ps   string
+	// Top says what each process uses of the memory (githubjobs.go).
+	Top         string
 	Launchctl   string
 	Taskpolicy  string
 	SandboxExec string
@@ -129,6 +131,7 @@ func SystemTools() Tools {
 		Pkill:         "/usr/bin/pkill",
 		Lsof:          "/usr/sbin/lsof",
 		Ps:            "/bin/ps",
+		Top:           "/usr/bin/top",
 		Launchctl:     "/bin/launchctl",
 		Taskpolicy:    "/usr/sbin/taskpolicy",
 		SandboxExec:   "/usr/bin/sandbox-exec",

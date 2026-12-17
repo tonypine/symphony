@@ -86,6 +86,15 @@ type memoryReading struct {
 	availableKnown bool
 }
 
+// AvailableMB is the memory new work may still have on this machine, 0 where it can't be read.
+func AvailableMB() int {
+	memory, ok := (&Sampler{Proc: "/proc"}).readMemory()
+	if !ok || !memory.availableKnown {
+		return 0
+	}
+	return int(memory.available >> 20)
+}
+
 // readMemory reads /proc/meminfo, or asks the kernel where there is none.
 func (s *Sampler) readMemory() (memoryReading, bool) {
 	file, err := os.Open(s.Proc + "/meminfo")

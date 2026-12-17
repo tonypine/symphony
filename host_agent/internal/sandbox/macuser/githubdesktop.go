@@ -137,8 +137,34 @@ func (g *GitHubJobs) stepJob(ctx context.Context, user account, request desktops
 	argv = append(argv, console.uid, console.gid, "--", "/usr/bin/env", "--")
 	return desktop.Job{
 		Argv: append(argv, request.Argv...), Dir: dir, Env: environment, Timeout: request.Limit(), Wait: request.Wait(),
-		Sweep: d.sessions().SweepForJob, Open: d.openDesktop(user.name, home),
+		Sweep: d.sessions().SweepForJob, Open: g.openStep(user, console, home),
 	}, nil
+}
+
+// openStep opens the desktop to a step of user's. Its close ends what the step left running first, so nothing of the job's
+// code outlives the step with the desktop user's reach.
+func (g *GitHubJobs) openStep(user, desktopUser account, home string) func() (func(), error) {
+	open := g.Driver.openDesktop(user.name, home)
+	return func() (func(), error) {
+		closeHome, err := open()
+		if err != nil {
+			return nil, err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+		defer cancel()
+		endFence, err := g.fenceStep(ctx, user, desktopUser)
+		if err != nil {
+			closeHome()
+			return nil, err
+		}
+		return func() {
+			if err := g.Driver.sessions().EndLeftovers(); err != nil {
+				g.Log.Printf("what a step of %s left at the desktop: %v", user.name, err)
+			}
+			endFence()
+			closeHome()
+		}, nil
+	}
 }
 
 // putStepProgram puts symphony-desktop-step, the agent's own program, in a folder every job has on its PATH.
