@@ -33,8 +33,13 @@ defmodule SymphonyElixir.Infrastructure.Compose do
   @cloudflared "cloudflare/cloudflared:2026.12.1"
   # Where the connector says whether it is connected, inside its own container only.
   @connector_metrics "127.0.0.1:2000"
+  # What answers a site's visitors while it is stopped for a move (`maintenance/3`); images/base/images.txt has it too,
+  # for the host end-to-end test.
+  @maintenance_image "nginx:1.30.9-alpine"
+  # How many seconds the maintenance page asks a visitor to wait before asking again.
+  @retry_after_seconds 120
   # A container's memory limit, in MB: far above what it uses, so one gone wrong takes no more.
-  @memory_mb %{"postgres" => 1024, "redis" => 384, "app" => 512, "cloudflared" => 256}
+  @memory_mb %{"postgres" => 1024, "redis" => 384, "app" => 512, "cloudflared" => 256, "maintenance" => 32}
 
   @typedoc "A rendered project: its name, its files by path, the secrets it reads, its services and images."
   @type project :: %{
@@ -182,6 +187,61 @@ defmodule SymphonyElixir.Infrastructure.Compose do
       migration: migration && migration |> Map.keys() |> hd(),
       data: if(app.data != [], do: app.data_project)
     }
+  end
+
+  @doc """
+  The maintenance page of the environment `name` of `repository_id` (`<project>-maintenance`), which stands in for its
+  app while a move holds it stopped. It joins the edge network under the name and port the connector reaches the public
+  service by (`upstream`, `http://<service>:<port>`), so the address is not touched, and answers every request with
+  503, a plain page and `Retry-After`. It joins no other network and reads no secret: it can't reach the site's data.
+  """
+  @spec maintenance(String.t(), String.t(), String.t()) :: project()
+  def maintenance(repository_id, name, upstream) when is_binary(upstream) do
+    %URI{host: service, port: port} = URI.parse(upstream)
+
+    page =
+      Map.merge(common("maintenance"), %{
+        "image" => @maintenance_image,
+        # nginx itself, without the image's start scripts: it listens as soon as its name is on the network.
+        "entrypoint" => ["nginx", "-g", "daemon off;"],
+        "volumes" => ["./maintenance.conf:/etc/nginx/conf.d/default.conf:ro"],
+        "networks" => %{"edge" => %{"aliases" => [service]}},
+        # busybox's wget says the status it was refused with.
+        "healthcheck" => healthcheck("wget -O /dev/null http://127.0.0.1:#{port}/ 2>&1 | grep -q 'HTTP/1.1 503'")
+      })
+
+    compose = %{"name" => project_name(repository_id, name) <> "-maintenance", "services" => %{"maintenance" => page}, "networks" => %{"edge" => external(@edge)}}
+
+    %{
+      name: compose["name"],
+      files: %{"compose.yml" => Jason.encode!(compose, pretty: true) <> "\n", "maintenance.conf" => maintenance_config(port)},
+      secrets: [],
+      services: ["maintenance"],
+      images: [@maintenance_image],
+      memory_mb: @memory_mb["maintenance"]
+    }
+  end
+
+  # Every path and method gets the page: no file is served, so no extension picks another type.
+  defp maintenance_config(port) do
+    """
+    server {
+        listen #{port} default_server;
+        server_tokens off;
+        location / {
+            types { }
+            default_type "text/html; charset=utf-8";
+            add_header Retry-After #{@retry_after_seconds} always;
+            add_header Cache-Control "no-store" always;
+            return 503 '#{maintenance_page()}';
+        }
+    }
+    """
+  end
+
+  defp maintenance_page do
+    ~s(<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Down for maintenance</title></head>) <>
+      ~s(<body><h1>Down for maintenance</h1><p>This site will be back in a few minutes.</p></body></html>)
   end
 
   @doc "The name the connector reaches `service` of the deploy `id` by."

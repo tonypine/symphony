@@ -3,18 +3,25 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   A site going from one host to another with its data, which a person asks for (`plan/2` says what would happen and
   changes nothing, `start/3` does what was read).
 
-  The version that is live is started on the new host beside the one that serves, the site is made read-only, its data is
-  copied and compared, and only then do visitors go to the new host. Pages load all along; the site is read-only from
-  `stop_writes` to `allow_writes`. `SymphonyElixir.Infrastructure.DeployRunner` moves it on (`advance/2`), a stage at a time, each kept
-  before anything of it is done, so that Symphony restarting goes on from the row:
+  The version that is live is started on the new host beside the one that serves, the site is stopped on the old host
+  behind a maintenance page, its data is copied and compared, and only then do visitors go to the new host.
+  `SymphonyElixir.Infrastructure.DeployRunner` moves it on (`advance/2`), a stage at a time, each kept before anything
+  of it is done, so that Symphony restarting goes on from the row:
 
   - `start_beside`: the new host downloads the version and starts empty data services, which take no write
     (`SymphonyElixir.Infrastructure.Deploys` carries the version there, held by its agent);
-  - `stop_writes`: the old host stops the services no visitor waits for, then has the data take no write;
+  - `stop_writes`: the old host starts the site's maintenance page (`Compose.maintenance/3`) beside the site, and once
+    it answers (`saving_off_at`) stops every service of the site, its data running for the copy and taking no write;
   - `copy`: the data goes from one host to the other (`SymphonyElixir.Infrastructure.DataCopy`);
   - `check`: both read the same bytes, rows and keys, and the version starts on the new host;
   - `switch` and `check_public`: the address goes to it, and answers from outside;
   - `allow_writes`: the site is on the new host from here on, and saves there once its agent says so.
+
+  **The hold.** From `saving_off_at` to the switch, nothing of the old site runs that could write: its app and worker
+  containers are stopped, whatever its database account could do, and visitors of the old host get the maintenance page
+  (503, `Retry-After`), which answers by the public service's name on the edge network, so no rule of the tunnel
+  changes. The data's read-only setting stays under it as a second layer: it costs nothing, the new host needs it
+  anyway, and it holds a move the release before had begun.
 
   **One side writes.** What each host's data may do is made from the row (`site_data/2`), and the write that begins
   `allow_writes` makes the new version live, the new data writable and the old data stopped, all at once. Until then the
@@ -45,9 +52,10 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
   # From here on the site is on the new host.
   @moved ["allow_writes"]
-  # The old site does not save, and nothing runs that no visitor waits for.
+  # The old site does not save: its maintenance page is up, and once it answers the site is stopped.
   @saving_off ~w(stop_writes copy check switch check_public)
-  # How long the old host may take to have its data take no write, and the new one to have its empty data ready.
+  # How long the old host may take to show the maintenance page and stop the site, the new one to have its empty data
+  # ready, and the old site, given back, to be healthy before its page goes.
   @writes_seconds 5 * 60
   # A copy that Symphony's restart ended is started again this many times.
   @most_copies 5
@@ -326,7 +334,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   defp wanted(%{from_host_id: host_id} = move, host_id), do: {"from", old_state(move)}
   defp wanted(move, _host_id), do: {"to", new_state(move)}
 
-  defp old_state(%{state: "running", stage: stage}) when stage in @saving_off, do: "read_only"
+  defp old_state(%{state: "running", stage: stage, saving_off_at: off}) when stage in @saving_off and off != nil, do: "read_only"
   defp old_state(%{state: "running", stage: stage}) when stage in @moved, do: "stopped"
   defp old_state(%{stage: "undo"}), do: "writable"
   defp old_state(%{state: "done", old_copy: "kept"}), do: "stopped"
@@ -339,12 +347,44 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
   @doc "What `deploy` must not do yet by any of `moves`, for its manifest: `hold`, `idle`."
   @spec deploy_limits([move()], map()) :: map()
-  def deploy_limits(moves, %{id: id}) do
+  def deploy_limits(moves, %{id: id} = deploy) do
     case Enum.find(moves, &(&1.state == "running" and id in [&1.deploy_id, &1.live_id])) do
       nil -> %{}
       %{deploy_id: ^id} = move -> Map.merge(if(move.released, do: %{}, else: %{"hold" => true}), if(move.stage in @moved, do: %{}, else: idle(move, id)))
-      move -> if(move.stage in @saving_off, do: idle(move, id), else: %{})
+      move -> live_limits(move, deploy)
     end
+  end
+
+  defp live_limits(move, deploy) do
+    cond do
+      held?(move) -> %{"idle" => deploy.plan["app"]["project"]["services"]}
+      move.stage in @saving_off -> idle(move, deploy.id)
+      true -> %{}
+    end
+  end
+
+  # Whether the old site is stopped: its maintenance page answered, and the site is not on the new host yet.
+  defp held?(move), do: move.state == "running" and move.stage in @saving_off and move.saving_off_at != nil and move.data["services"] != []
+
+  @doc """
+  The maintenance pages the host `host_id` runs for the sites that move away from it with their data: from the moment
+  the site is to stop until it is on the new host, or, when the move failed, until the old site runs again. A site
+  with no address has none. Runs inside a transaction.
+  """
+  @spec maintenance_pages([move()], String.t()) :: [Compose.project()]
+  def maintenance_pages(moves, host_id) do
+    moves |> Enum.filter(&(&1.from_host_id == host_id and shows_maintenance?(&1))) |> Enum.map(&maintenance_page/1) |> Enum.reject(&is_nil/1)
+  end
+
+  defp shows_maintenance?(%{data: %{"services" => []}}), do: false
+  defp shows_maintenance?(%{state: "running", stage: stage}), do: stage in @saving_off
+  defp shows_maintenance?(move), do: move.stage == "undo"
+
+  defp maintenance_page(move) do
+    with %{plan: %{"public" => %{"upstream" => upstream}}} <- Store.get(Deploy, move.live_id),
+         %{repository_id: repository_id, name: name} <- Store.get(Environment, move.environment_id),
+         do: Compose.maintenance(repository_id, name, upstream),
+         else: (_none -> nil)
   end
 
   defp idle(%{background: []}, _id), do: %{}
@@ -405,16 +445,24 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
     case {downloaded?, move.data["services"], said(move, move.to_host_id)} do
       {true, [], _none} -> next(move, "check", %{released: true, saving_off_at: nil}, now)
-      {true, _services, %{"state" => "read_only"}} -> next(move, "stop_writes", %{saving_off_at: DateTime.to_iso8601(now)}, now)
+      {true, _services, %{"state" => "read_only"}} -> next(move, "stop_writes", %{}, now)
       {true, _services, %{"state" => "failed", "error" => error}} -> late(move, now, "#{host_name(move.to_host_id)} could not start the data: #{error}")
       _not_yet -> :wait
+    end
+  end
+
+  # The site stops only once its maintenance page answers, so that no visitor ever gets an error.
+  defp stage("stop_writes", %{saving_off_at: nil} = move, _deploy, now) do
+    case maintenance_answers(move) do
+      :ok -> hold(move, now)
+      {:error, why} -> late(move, now, "#{host_name(move.from_host_id)} could not start the maintenance page: #{why}")
     end
   end
 
   defp stage("stop_writes", move, _deploy, now) do
     case said(move, move.from_host_id) do
       %{"state" => "read_only"} -> next(move, "copy", %{}, now)
-      said -> late(move, now, "#{host_name(move.from_host_id)} could not make the site read-only: #{said["error"] || "it did not answer"}")
+      said -> late(move, now, "#{host_name(move.from_host_id)} could not stop the site: #{said["error"] || "it did not answer"}")
     end
   end
 
@@ -441,6 +489,35 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
   defp stage("allow_writes", move, _deploy, now) do
     if move.data["services"] == [] or said(move, move.to_host_id)["state"] == "writable", do: done(move, now), else: :wait
+  end
+
+  # Whether the old host's maintenance page answers, by what the host read of its services since the stage began.
+  defp maintenance_answers(move) do
+    {page, host} = Store.read(fn -> {maintenance_page(move), Store.get(Host, move.from_host_id)} end)
+    report = Map.get(host, :last_report) || %{}
+
+    cond do
+      page == nil -> :ok
+      not read_since?(report, move.stage_at) -> {:error, "it did not answer"}
+      true -> answers(report["services"]["#{page.name}/maintenance"])
+    end
+  end
+
+  defp answers("healthy"), do: :ok
+  defp answers(nil), do: {:error, "it did not start"}
+  defp answers(state), do: {:error, "it is #{state}"}
+
+  defp read_since?(report, at), do: is_binary(report["services_read_at"]) and not DateTime.before?(time(report["services_read_at"]), time(at))
+
+  defp time(at) do
+    {:ok, time, _offset} = DateTime.from_iso8601(at)
+    time
+  end
+
+  defp hold(move, now) do
+    :ok = change(move, %{saving_off_at: DateTime.to_iso8601(now)}, now)
+    :ok = Deploys.tell(move.from_host_id)
+    :again
   end
 
   defp copy_end(%{"failed" => why}), do: {:failed, why}
@@ -570,8 +647,21 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
   defp undone(%{saving_off_at: nil} = move, now), do: saves_again(move, nil, now)
 
+  # The old site's data saves first, then its services run, and only then does its maintenance page go.
   defp undone(move, now) do
-    if said(move, move.from_host_id)["state"] == "writable", do: saves_again(move, DateTime.to_iso8601(now), now), else: :wait
+    if said(move, move.from_host_id)["state"] == "writable" and site_runs?(move, now),
+      do: saves_again(move, DateTime.to_iso8601(now), now),
+      else: :wait
+  end
+
+  # Whether the old host says every service of the old site runs again: while the site was held they were paused, so
+  # no reading of before says so. A site that does not come back within the time a host is given has its page taken
+  # away all the same.
+  defp site_runs?(move, now) do
+    {live, host} = Store.read(fn -> {Store.get(Deploy, move.live_id), Store.get(Host, move.from_host_id)} end)
+    services = (Map.get(host, :last_report) || %{})["services"] || %{}
+    %{"name" => project, "services" => names} = live.plan["app"]["project"]
+    Enum.all?(names, &(services["#{project}/#{&1}"] in ["healthy", "running"])) or seconds_since(move.stage_at, now) > @writes_seconds
   end
 
   defp saves_again(move, at, now) do
@@ -587,7 +677,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
     for {name, title, true} <- [
           {"start_beside", "Get #{to} ready", true},
-          {"stop_writes", "Make the site read-only", data?},
+          {"stop_writes", "Stop the site and show a maintenance page", data?},
           {"copy", "Copy the data from #{from}", data?},
           {"check", if(data?, do: "Check the copy and start the site on #{to}", else: "Start the site on #{to}"), true},
           {"switch", "Send visitors to #{to}", true},

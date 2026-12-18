@@ -99,6 +99,44 @@ func TestTheContractOfAMoveIsDecodedAndReported(t *testing.T) {
 	}
 }
 
+// The maintenance page a move starts on the old host is a project like any other, which reaches nothing of the site's:
+// only the edge network, under the public service's name, and no secret.
+func TestTheContractOfAMaintenancePageIsAPlainProject(t *testing.T) {
+	var fixture struct {
+		Maintenance Project `json:"maintenance"`
+	}
+	if err := json.Unmarshal(contract(t, "move.json"), &fixture); err != nil {
+		t.Fatal(err)
+	}
+	page := fixture.Maintenance
+	if page.Name != "shop-production-maintenance" || !reflect.DeepEqual(page.Services, []string{"maintenance"}) || len(page.Secrets) != 0 {
+		t.Fatalf("page = %+v", page)
+	}
+	var compose struct {
+		Services map[string]struct {
+			Networks map[string]struct {
+				Aliases []string `json:"aliases"`
+			} `json:"networks"`
+			Volumes []string `json:"volumes"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal([]byte(page.Files["compose.yml"]), &compose); err != nil {
+		t.Fatal(err)
+	}
+	service := compose.Services["maintenance"]
+	if len(service.Networks) != 1 || !reflect.DeepEqual(service.Networks["edge"].Aliases, []string{"site-contract00"}) {
+		t.Fatalf("networks = %+v", service.Networks)
+	}
+	if !reflect.DeepEqual(service.Volumes, []string{"./maintenance.conf:/etc/nginx/conf.d/default.conf:ro"}) {
+		t.Fatalf("volumes = %v", service.Volumes)
+	}
+	for _, text := range []string{"listen 3000 default_server;", "add_header Retry-After 120 always;", "return 503 '"} {
+		if !strings.Contains(page.Files["maintenance.conf"], text) {
+			t.Errorf("maintenance.conf lacks %q:\n%s", text, page.Files["maintenance.conf"])
+		}
+	}
+}
+
 func TestAReportEncodesAsTheContractReport(t *testing.T) {
 	age, available := 2000, 5120
 	report := Report{

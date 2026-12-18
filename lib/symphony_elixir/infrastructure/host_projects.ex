@@ -11,7 +11,8 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
 
   While a site moves to another host (`SymphonyElixir.Infrastructure.EnvironmentMove`), the data on either host is in the
   state its move wants (`site_data`), the version on the new one is held until that data is there, and the services no
-  visitor waits for are idle on both for as long as the site can't save.
+  visitor waits for are idle on both for as long as the site can't save. The old host runs the site's maintenance page
+  (`EnvironmentMove.maintenance_pages/2`) while the site is stopped there, every service of it idle.
   """
 
   alias SymphonyElixir.Infrastructure.{
@@ -52,10 +53,11 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
     legacy = legacy(host, Enum.map(deploys, & &1.environment_id))
     data = for deploy <- newest(up), project = deploy.plan["data_project"], do: project
     edge = if tunnel(host), do: [Entity.data(Compose.edge(tunnel_secret(host.id)))], else: []
-    projects = Enum.sort_by(data ++ edge ++ Enum.map(legacy, &elem(&1, 0)), & &1["name"])
+    moves = EnvironmentMove.on_host(host.id)
+    pages = for page <- EnvironmentMove.maintenance_pages(moves, host.id), do: Entity.data(page)
+    projects = Enum.sort_by(data ++ edge ++ pages ++ Enum.map(legacy, &elem(&1, 0)), & &1["name"])
     adopted = adopted(deploys, addressed, edge != [])
     apps = for deploy <- up, do: deploy.plan["app"]["project"]
-    moves = EnvironmentMove.on_host(host.id)
 
     %{
       projects: projects,

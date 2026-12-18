@@ -118,6 +118,30 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
     assert new.images == ["cloudflare/cloudflared:later"]
   end
 
+  test "the maintenance page answers by the public service's name and port with a 503, and reaches nothing of the site's" do
+    project = Compose.maintenance("Shop", "Production", "http://site-abcdefghjk:3000")
+
+    assert %{name: "shop-production-maintenance", services: ["maintenance"], secrets: [], images: [image], memory_mb: 32} = project
+    assert image =~ ~r/^nginx:\d+\.\d+\.\d+-alpine$/
+    compose = Jason.decode!(project.files["compose.yml"])
+    assert compose["networks"] == %{"edge" => %{"name" => Compose.edge_network(), "external" => true}}
+    page = compose["services"]["maintenance"]
+    # Only the edge network, under the name the connector reaches the site by: no data network, no secret, no port.
+    assert page["networks"] == %{"edge" => %{"aliases" => ["site-abcdefghjk"]}}
+    refute Map.has_key?(page, "secrets") or Map.has_key?(page, "ports") or Map.has_key?(page, "environment")
+    assert page["volumes"] == ["./maintenance.conf:/etc/nginx/conf.d/default.conf:ro"]
+    assert ["CMD-SHELL", check] = page["healthcheck"]["test"]
+    assert check =~ "http://127.0.0.1:3000/" and check =~ "503"
+
+    config = project.files["maintenance.conf"]
+    assert config =~ "listen 3000 default_server;"
+    assert config =~ "add_header Retry-After 120 always;"
+    assert config =~ "return 503 '<!DOCTYPE html>"
+    # Whatever is asked, the page is the answer.
+    assert config =~ "types { }"
+    refute config =~ "proxy_pass"
+  end
+
   test "the connection addresses are made from the passwords, escaped" do
     assert {"shop/production/POSTGRES_PASSWORD", url} = Compose.derived_secret("shop/production/DATABASE_URL")
     assert url.("a/b@c") == "postgres://app:a%2Fb%40c@postgres:5432/app"

@@ -3,6 +3,8 @@ package apply
 import (
 	"context"
 	"errors"
+	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -299,5 +301,31 @@ pg_restore: warning: errors ignored on restore: 1`
 	}
 	if long := toldOf(strings.Repeat("x", 3*maxSaid)); len(long) != maxSaid {
 		t.Fatalf("%d bytes told, not the last %d", len(long), maxSaid)
+	}
+}
+
+// A site a move holds has every service idle: each that runs is stopped and none is started, and its data says it takes
+// no write only once none of them runs.
+func TestADeployHeldWholeStopsEveryServiceAndStartsNone(t *testing.T) {
+	a, f := applier(t)
+	ctx := context.Background()
+	deployer := &Deployer{Applier: a, Dir: t.TempDir(), Log: log.New(io.Discard, "", 0)}
+	deploy := manifest.Deploy{
+		ID: "dep_live", State: manifest.DeployStarted, Data: "shop-production", Idle: []string{"site-x", "api-x"},
+		Project: manifest.Project{Name: "shop-production-x", Services: []string{"site-x", "api-x"}, Files: map[string]string{"compose.yml": "{}"}},
+	}
+	f.containers = "c1|shop-production-x-site-x-1|site-x|/w|running|Up|symphony_edge|False\nc2|shop-production-x-api-x-1|api-x|/w|running|Up|default|False\n"
+	data := []manifest.SiteData{{ID: "mov_1", Project: "shop-production", Services: []string{"postgres"}, State: manifest.SiteDataReadOnly}}
+	if reports := a.SiteData(ctx, data, []manifest.Deploy{deploy}); reports[0].State != manifest.SiteDataFailed || reports[0].Error != "site-x, api-x still runs" {
+		t.Fatalf("reports = %+v", reports)
+	}
+	if err := deployer.keepUp(ctx, deploy); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(f.calls, []string{".: stop -t 30 c1", ".: stop -t 30 c2"}) {
+		t.Fatalf("calls = %v", f.calls)
+	}
+	if len(Awake(deploy)) != 0 {
+		t.Fatalf("awake = %v", Awake(deploy))
 	}
 }

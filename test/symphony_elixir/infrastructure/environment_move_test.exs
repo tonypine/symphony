@@ -42,10 +42,13 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
 
   # The agents
 
-  # One pass of the agent of `host`: what its manifest says is done, but for what `broken` says of it.
+  # One pass of the agent of `host`: what its manifest says is done, but for what `broken` says of it (`maintenance`:
+  # how its maintenance page is, `app`: how the site's services it runs are).
   defp pass!(world, host, broken \\ %{}) do
     {:ok, manifest} = Infrastructure.manifest_for_host(host.id)
     site_data = Map.get(manifest, :site_data) || []
+    services = services(manifest, broken)
+    visited!(world, host, manifest, services)
 
     for %{"state" => state} <- site_data, not is_map_key(broken, :site_data), state in ["read_only", "writable"] do
       Agent.update(world.data, &Map.put(&1, host.id, String.to_existing_atom(state)))
@@ -57,15 +60,55 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
       for %{"id" => id} = deploy <- manifest.deploys, do: DeployWorld.said(%{id: id}, Map.get(broken, :deploy, if(deploy["hold"], do: "running", else: "started")), held(deploy))
 
     said = for %{"id" => id, "state" => state} <- site_data, do: Map.merge(%{"id" => id, "state" => state}, Map.get(broken, :site_data, %{}))
-    DeployWorld.report!(host, %{"moves_sites" => true, "deploys" => deploys, "site_data" => said, "services_age_ms" => 0})
+    DeployWorld.report!(host, %{"moves_sites" => true, "deploys" => deploys, "site_data" => said, "services" => services, "services_age_ms" => 0})
     manifest
   end
+
+  # As the agent reads its services: each maintenance page, each service of a deploy (`paused` when it is to be idle).
+  defp services(manifest, broken) do
+    pages =
+      for %{"name" => name} <- manifest.projects,
+          String.ends_with?(name, "-maintenance"),
+          broken[:maintenance] != :missing,
+          into: %{},
+          do: {"#{name}/maintenance", Map.get(broken, :maintenance, "healthy")}
+
+    apps =
+      for %{"project" => %{"name" => project, "services" => services}} = deploy <- manifest.deploys, service <- services, into: %{} do
+        {"#{project}/#{service}", if(service in (deploy["idle"] || []), do: "paused", else: Map.get(broken, :app, "healthy"))}
+      end
+
+    %{Compose.connector() => "healthy"} |> Map.merge(pages) |> Map.merge(apps)
+  end
+
+  # What a visitor of the old host gets while the address is there, as its connector reaches the public service's name:
+  # the site, the maintenance page that answers by that name, or nothing.
+  defp visited!(world, host, manifest, services) do
+    if host.id == world.host.id and DeployWorld.records(world) == %{@hostname => tunnel(world.host)} do
+      answer = answer(manifest, services)
+      Agent.update(world.data, &Map.update(&1, :answers, [answer], fn answers -> [answer | answers] end))
+    end
+  end
+
+  defp answer(manifest, services) do
+    site? = Enum.any?(manifest.deploys, &(services["#{&1["project"]["name"]}/#{Compose.app_service("site", &1["id"])}"] == "healthy"))
+    page? = Enum.any?(services, fn {name, state} -> String.ends_with?(name, "-maintenance/maintenance") and state == "healthy" end)
+
+    cond do
+      site? -> :site
+      page? -> :maintenance
+      true -> :nothing
+    end
+  end
+
+  defp answers(world), do: world.data |> Agent.get(&Map.get(&1, :answers, [])) |> Enum.reverse()
+  defp pages(host), do: for(%{"name" => name} <- manifest(host).projects, String.ends_with?(name, "-maintenance"), do: name)
 
   defp held(%{"hold" => true}), do: %{"steps" => for(name <- ["pull", "data"], do: %{"name" => name, "state" => "done", "seconds" => 2})}
   defp held(_deploy), do: %{}
 
   defp one_side_writes!(world) do
-    sides = Agent.get(world.data, & &1)
+    sides = Agent.get(world.data, &Map.delete(&1, :answers))
     assert Enum.count(sides, fn {_host, state} -> state == :writable end) <= 1, inspect(sides)
     # Once the new side took writes, the old one never does again.
     moved? = Agent.get(world.data, &Map.get(&1, :moved, false))
@@ -146,7 +189,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
 
     assert steps == [
              "Get sites-1 ready",
-             "Make the site read-only",
+             "Stop the site and show a maintenance page",
              "Copy the data from pc",
              "Check the copy and start the site on sites-1",
              "Send visitors to sites-1",
@@ -176,12 +219,25 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     assert Map.get(manifest(world.host), :site_data) == nil
     assert %{"status" => "applying", "move" => %{"saving" => true, "can_stop" => true, "steps" => [%{"state" => "current"} | _rest]}} = view()
 
+    # The maintenance page first, beside the site, which runs and saves as it did.
     until!(world, move.id, "stop_writes")
+    assert pages(world.host) == ["shop-production-maintenance"]
+    assert Map.get(manifest(world.host), :site_data) == nil
+    assert [serving] = manifest(world.host).deploys
+    refute is_map_key(serving, "idle")
+    assert %{"saving" => true, "saving_off_at" => nil} = view()["move"]
+
+    # Once the page answers, the site stops, every service of it, and only then is its data read.
+    round!(world, move.id, "stop_writes")
+    assert [%{"idle" => idle}] = manifest(world.host).deploys
+    assert Enum.sort(idle) == Enum.sort(for(service <- ["site", "api"], do: Compose.app_service(service, world.live.id)))
     assert [%{"state" => "read_only"}] = manifest(world.host).site_data
     assert %{"saving" => false, "saving_off_at" => off} = view()["move"]
     assert is_binary(off)
 
     until!(world, move.id, "copy")
+    round!(world, move.id, "copy")
+    assert List.last(answers(world)) == :maintenance
     until!(world, move.id, "check")
     assert [released] = manifest(world.to).deploys
     refute is_map_key(released, "hold")
@@ -197,6 +253,9 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     assert [%{"state" => "stopped"}] = manifest(world.host).site_data
     assert [%{"state" => "writable"}] = manifest(world.to).site_data
     assert manifest(world.host).deploys == []
+    assert pages(world.host) == []
+    # A visitor of the old host had the site, then the maintenance page, and never nothing.
+    assert answers(world) |> Enum.dedup() == [:site, :maintenance]
 
     assert %{state: "done", old_copy: "kept"} = until!(world, move.id, nil)
     assert %{"host_id" => host_id, "status" => "live", "live" => %{"id" => live_id}, "move" => shown} = view()
@@ -237,6 +296,13 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     until!(world, move.id, "stop_writes")
     worker = Compose.app_service("worker", live.id)
     assert idle.(world.host) == [[worker]]
+    # The maintenance page, as the agent's own tests decode it.
+    [page] = for %{"name" => "shop-production-maintenance"} = page <- manifest(world.host).projects, do: Map.take(page, ~w(name services files secrets))
+    assert page |> Jason.encode!() |> String.replace(Compose.app_service("site", live.id), "site-contract00") |> Jason.decode!() == contract["maintenance"]
+    # Once the maintenance page answers, every one is.
+    round!(world, move.id, "stop_writes")
+    assert [all] = idle.(world.host)
+    assert Enum.sort(all) == Enum.sort(for(service <- ["site", "api", "worker"], do: Compose.app_service(service, live.id)))
     until!(world, move.id, "allow_writes")
     assert idle.(world.to) == [nil]
   end
@@ -288,6 +354,10 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
       assert Map.get(manifest(world.host), :site_data) == nil
       assert [%{"project" => _app} = serving] = manifest(world.host).deploys
       refute is_map_key(serving, "idle")
+      # The old site is as it was: its services run, the address reaches them, and the maintenance page is gone.
+      assert pages(world.host) == []
+      assert List.last(answers(world)) == :site
+      refute :nothing in answers(world)
       # It can be tried again, and arrives.
       assert %{state: "done"} = until!(world, start!(world).id, nil)
     end
@@ -295,8 +365,10 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     test "Symphony killed at #{stage} goes on, and only one side ever takes writes", world do
       move = start!(world)
       at = until!(world, move.id, unquote(stage))
-      # All that is in memory: the copy.
+      held = manifest(world.host)
+      # All that is in memory: the copy. What the hosts are given is made from the rows alone.
       if at.copy, do: kill_copy(at.copy["id"])
+      assert manifest(world.host).id == held.id
       assert %{state: "done"} = until!(world, move.id, nil)
       assert view()["host_id"] == world.to.id
     end
@@ -472,14 +544,90 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
 
     move = start!(world)
     until!(world, move.id, "stop_writes")
+    round!(world, move.id, "stop_writes")
     pass!(world, world.host, %{site_data: %{"state" => "failed", "error" => "worker still runs"}})
     advance(later(301))
-    assert %{state: "failed", stage: "undo", cause: "pc could not make the site read-only: worker still runs"} = move(move.id)
+    assert %{state: "failed", stage: "undo", cause: "pc could not stop the site: worker still runs"} = move(move.id)
     # The old site is said to save again only once its host says so.
     advance()
     assert %{"saving" => false} = view()["move"]
     assert refused(EnvironmentMove.plan(world.environment_id, world.to.id)) == "shop production is moving to sites-1: wait for it to end."
     assert %{stage: nil} = until!(world, move.id, nil)
+  end
+
+  test "the site stops only once its maintenance page answers: a page that never does ends the move, the site untouched", world do
+    move = start!(world)
+    until!(world, move.id, "stop_writes")
+    for _round <- 1..2, do: pass!(world, world.host, %{maintenance: "unhealthy"})
+    advance()
+    assert %{stage: "stop_writes", saving_off_at: nil} = move(move.id)
+    assert [serving] = manifest(world.host).deploys
+    refute is_map_key(serving, "idle")
+
+    pass!(world, world.host, %{maintenance: "unhealthy"})
+    advance(later(301))
+    assert %{state: "failed", cause: "pc could not start the maintenance page: it is unhealthy", saving_off_at: nil} = move(move.id)
+    assert %{stage: nil, saving_on_at: nil} = until!(world, move.id, nil)
+    assert pages(world.host) == []
+    assert answers(world) |> Enum.uniq() == [:site]
+
+    move = start!(world)
+    until!(world, move.id, "stop_writes")
+    pass!(world, world.host, %{maintenance: :missing})
+    advance(later(301))
+    assert %{state: "failed", cause: "pc could not start the maintenance page: it did not start"} = move(move.id)
+  end
+
+  test "a move stopped while the site is held brings it back as it was: its services first, then the page goes", world do
+    move = start!(world)
+    until!(world, move.id, "copy")
+    :ok = EnvironmentMove.undo(move.id, "Tony")
+    advance()
+    assert %{state: "failed", stage: "undo"} = move(move.id)
+
+    # Its services start again; until they are healthy the page stays, and still answers.
+    for _round <- 1..2 do
+      pass!(world, world.host, %{app: "starting"})
+      advance()
+    end
+
+    assert %{stage: "undo", saving_on_at: nil} = move(move.id)
+    assert pages(world.host) == ["shop-production-maintenance"]
+    assert [serving] = manifest(world.host).deploys
+    refute is_map_key(serving, "idle")
+    assert List.last(answers(world)) == :maintenance
+
+    pass!(world, world.host)
+    advance()
+    assert %{stage: nil, saving_on_at: on} = move(move.id)
+    assert is_binary(on)
+    pass!(world, world.host)
+    assert pages(world.host) == []
+    assert List.last(answers(world)) == :site
+    refute :nothing in answers(world)
+
+    # A site whose services do not come back keeps the page only so long: the move ends all the same.
+    move = start!(world)
+    until!(world, move.id, "copy")
+    :ok = EnvironmentMove.undo(move.id, "Tony")
+    advance()
+    pass!(world, world.host, %{app: "unhealthy"})
+    advance()
+    assert %{stage: "undo"} = move(move.id)
+    advance(later(301))
+    assert %{stage: nil} = move(move.id)
+  end
+
+  test "a move the release before kept with its saving already off is held at once, and arrives", world do
+    move = start!(world)
+    until!(world, move.id, "stop_writes")
+    # The release before wrote the moment saving went off as the stage began.
+    began = move(move.id).stage_at
+    {:ok, _move, []} = Store.write(fn -> with({:ok, move} <- Store.update(Move, move.id, %{saving_off_at: began}, DateTime.utc_now()), do: {:ok, move, []}) end)
+    assert pages(world.host) == ["shop-production-maintenance"]
+    assert [%{"idle" => [_one | _more]}] = manifest(world.host).deploys
+    assert [%{"state" => "read_only"}] = manifest(world.host).site_data
+    assert %{state: "done"} = until!(world, move.id, nil)
   end
 
   test "a version that does not start on the new host ends the move with its words", world do
