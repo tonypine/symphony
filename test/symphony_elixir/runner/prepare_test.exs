@@ -252,8 +252,8 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert Prepare.run(Map.delete(spec, "saved_work"), options) == :ok
     assert File.read!(Path.join(workspace, "half.txt")) == "further\n"
 
-    # A to B to A: the sandbox holds the ticket's clone as it was before the ticket went on elsewhere (a commit, a change
-    # and a file of its own), and Symphony sends the save made since: the save's work replaces the older clone's.
+    # A to B to A: the sandbox holds the ticket's clone as it was before the ticket went on elsewhere (a commit, a
+    # change and a file of its own), and Symphony sends the save made since: the save's work replaces the older clone's.
     File.write!(Path.join(workspace, "older.txt"), "older\n")
     commit!(workspace, "older")
     File.write!(Path.join(workspace, "half.txt"), "older\n")
@@ -295,8 +295,9 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     moved = other |> git!(["rev-parse", "HEAD"]) |> String.trim()
 
     download = fn name, path -> File.cp(Path.join(stored, name), path) end
-    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, saved_work_download: download]
-    options = options ++ [command_runner: fn _command, _dir, _timeout -> {:ok, {"", 0}} end]
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
+    runner = fn _command, _dir, _timeout -> {:ok, {"", 0}} end
+    options = options ++ [saved_work_download: download, command_runner: runner]
     spec = spec |> Map.put("saved_work", saved) |> update_in(["repo"], &Map.merge(&1, %{"merge_base" => true, "base_commit" => newer_base}))
 
     assert Prepare.run(spec, options) == :ok

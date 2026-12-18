@@ -262,7 +262,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       Application.put_env(:symphony_elixir, :saved_work_root, Path.join(root, "saved-work"))
       on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_root) end)
 
-      # Both VMs hold a sandbox of the ticket: A's from before it went to B, B's with its last run's work. B is full now.
+      # Both VMs hold a sandbox of the ticket: A's from before it went to B, B's with its last run's work.
+      # B is full now.
       host_a = host!("linux", 2, 0, %{}, sandboxes: ["web-#{@issue_id}"])
       host_b = host!("linux", 2, 2, %{}, sandboxes: ["web-#{@issue_id}"])
       {:ok, _pending} = CommandStream.connect(host_a, nil)
