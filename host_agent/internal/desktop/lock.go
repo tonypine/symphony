@@ -164,7 +164,8 @@ var ErrPersonHolds = errors.New("another person holds this VM's desktop from the
 // HoldForPerson gives a person the desktop from a Watch window, at once: whatever holds it keeps it (a QA
 // step under way runs again, ControlledSince), and no other turn starts until the function it answers gives
 // it back. The lock's file is held for the person too, so another program waits as well: taken now when free, or
-// handed over from the turn under them when it ends. Another person's hold is refused (ErrPersonHolds).
+// handed over from the turn under them when it ends, or as soon as another program that holds it lets go
+// (awaitFileForPerson). Another person's hold is refused (ErrPersonHolds).
 func (l *Lock) HoldForPerson() (release func(), err error) {
 	l.mu.Lock()
 	if l.person {
@@ -182,7 +183,7 @@ func (l *Lock) HoldForPerson() (release func(), err error) {
 			if syscall.Flock(int(opened.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
 				l.personFile = opened
 			} else {
-				opened.Close()
+				go l.awaitFileForPerson(own, opened)
 			}
 		}
 	}
@@ -203,6 +204,23 @@ func (l *Lock) HoldForPerson() (release func(), err error) {
 			l.tellTurnsChanged()
 		})
 	}, nil
+}
+
+// awaitFileForPerson waits for the lock's file another program holds as a person takes the desktop, and keeps it for them
+// once that program lets go, so a third program, which polls for it, does not take it first. Given back once the hold ended
+// meanwhile.
+func (l *Lock) awaitFileForPerson(own *hold, file *os.File) {
+	err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX)
+	for errors.Is(err, syscall.EINTR) {
+		err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if err == nil && own.to.IsZero() && l.personFile == nil {
+		l.personFile = file
+		return
+	}
+	unlock(file)
 }
 
 // IsRunWaitingForPerson is whether a person holds the desktop while a turn waits for it: a run waits for the person.
