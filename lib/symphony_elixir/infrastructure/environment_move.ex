@@ -55,7 +55,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   # The old site does not save: its maintenance page is up, and once it answers the site is stopped.
   @saving_off ~w(stop_writes copy check switch check_public)
   # How long the old host may take to show the maintenance page and stop the site, the new one to have its empty data
-  # ready, and the old site, given back, to be healthy before its page goes.
+  # ready, and the old site, given back, to be healthy before the move says it did not come back.
   @writes_seconds 5 * 60
   # A copy that Symphony's restart ended is started again this many times.
   @most_copies 5
@@ -299,6 +299,13 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   @doc "The move of the environment that runs, or that failed and whose site does not save yet; nil for none. Runs inside a transaction."
   @spec going(String.t()) :: move() | nil
   def going(environment_id), do: Enum.find(Store.where(Move, :environment_id, environment_id), &unfinished?/1)
+
+  @doc """
+  The move of the environment a deploy waits for, nil for none: one whose old site did not come back leaves the
+  environment free, since a version a person deploys may be what brings the site back. Runs inside a transaction.
+  """
+  @spec find_deploy_blocker(String.t()) :: move() | nil
+  def find_deploy_blocker(environment_id), do: Enum.find(Store.where(Move, :environment_id, environment_id), &(unfinished?(&1) and Map.get(&1, :not_back) == nil))
 
   @doc "The last move of the environment, nil for none. Runs inside a transaction."
   @spec last(String.t()) :: move() | nil
@@ -641,12 +648,13 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     :again
   end
 
-  defp change(move, changes, now, type \\ "infrastructure.move_step") do
+  # `said` is what the event of this change alone says beside the move's state.
+  defp change(move, changes, now, type \\ "infrastructure.move_step", said \\ %{}) do
     {:ok, _move, _events} =
       Store.write(fn ->
         {:ok, move} = Store.update(Move, move.id, changes, now)
         :ok = Deploys.show(move.environment_id, now)
-        {:ok, move, [event(type, move, now)]}
+        {:ok, move, [event(type, move, now, said)]}
       end)
 
     :ok
@@ -673,21 +681,33 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
   defp undone(%{saving_off_at: nil} = move, now), do: saves_again(move, nil, now)
 
-  # The old site's data saves first, then its services run, and only then does its maintenance page go.
+  # The old site's data saves first, then its services run, and only then does its maintenance page go: visitors get
+  # the page, never an error. A site that does not come back keeps the page, and the move says so once, until it runs
+  # or a version a person deploys meanwhile is live in its place.
   defp undone(move, now) do
-    if said(move, move.from_host_id)["state"] == "writable" and site_runs?(move, now),
-      do: saves_again(move, DateTime.to_iso8601(now), now),
-      else: :wait
+    {live, host} = Store.read(fn -> {Store.get(Deploy, move.live_id), Store.get(Host, move.from_host_id)} end)
+    not_running = not_running(live, host)
+
+    cond do
+      said(move, move.from_host_id)["state"] != "writable" -> :wait
+      not_running == [] or live.state != "live" -> saves_again(move, DateTime.to_iso8601(now), now)
+      Map.get(move, :not_back) != nil or seconds_since(move.stage_at, now) <= @writes_seconds -> :wait
+      true -> say_not_back(move, host, not_running, now)
+    end
   end
 
-  # Whether the old host says every service of the old site runs again: while the site was held they were paused, so
-  # no reading of before says so. A site that does not come back within the time a host is given has its page taken
-  # away all the same.
-  defp site_runs?(move, now) do
-    {live, host} = Store.read(fn -> {Store.get(Deploy, move.live_id), Store.get(Host, move.from_host_id)} end)
+  # The services of the old site its host does not say run, each with what it says of it: while the site was held they
+  # were paused, so no reading of before says they run.
+  defp not_running(live, host) do
     services = (Map.get(host, :last_report) || %{})["services"] || %{}
     %{"name" => project, "services" => names} = live.plan["app"]["project"]
-    Enum.all?(names, &(services["#{project}/#{&1}"] in ["healthy", "running"])) or seconds_since(move.stage_at, now) > @writes_seconds
+    for name <- Enum.sort(names), (state = services["#{project}/#{name}"]) not in ["healthy", "running"], do: "#{name} is #{state || "not reported"}"
+  end
+
+  defp say_not_back(move, host, not_running, now) do
+    sentence = "The site did not come back on #{host.name} within #{div(@writes_seconds, 60)} minutes: #{Enum.join(not_running, ", ")}."
+    :ok = change(move, %{not_back: sentence}, now, "infrastructure.move_step", %{not_back: sentence})
+    :wait
   end
 
   defp saves_again(move, at, now) do
@@ -772,7 +792,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     max(DateTime.diff(now, at), 0)
   end
 
-  defp event(type, move, now) do
+  defp event(type, move, now, said \\ %{}) do
     environment = Store.get(Environment, move.environment_id)
     {repo_key, issue_id} = TicketEvents.stream(:infrastructure)
 
@@ -790,7 +810,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
           stage: move.stage,
           cause: move.cause,
           old_copy: move.old_copy
-        },
+        }
+        |> Map.merge(said),
         fn {_key, value} -> value == nil end
       )
 

@@ -623,16 +623,50 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     assert pages(world.host) == []
     assert List.last(answers(world)) == :site
     refute :nothing in answers(world)
+  end
 
-    # A site whose services do not come back keeps the page only so long: the move ends all the same.
+  test "a site that does not come back after a move keeps its maintenance page, and says so, until it runs or a version replaces it", world do
     move = start!(world)
     until!(world, move.id, "copy")
     :ok = EnvironmentMove.undo(move.id, "Tony")
     advance()
     pass!(world, world.host, %{app: "unhealthy"})
     advance()
-    assert %{stage: "undo"} = move(move.id)
+    assert %{stage: "undo", not_back: nil} = move(move.id)
+
+    # Five minutes on, the page stays, and the move says what of the site does not run.
     advance(later(301))
+    site = Compose.app_service("site", world.live.id)
+    api = Compose.app_service("api", world.live.id)
+    sentence = "The site did not come back on pc within 5 minutes: #{api} is unhealthy, #{site} is unhealthy."
+    assert %{stage: "undo", not_back: ^sentence} = move(move.id)
+    assert pages(world.host) == ["shop-production-maintenance"]
+    # It is not moved again meanwhile: it has a move that still holds its page.
+    assert refused(EnvironmentMove.plan(world.environment_id, world.to.id)) == "shop production is moving to sites-1: wait for it to end."
+    assert [%{payload: %{not_back: ^sentence}}] = for(%{type: "infrastructure.move_step", payload: %{not_back: _said}} = event <- Infrastructure.events(), do: event)
+    advance(later(400))
+    assert length(for(%{type: "infrastructure.move_step", payload: %{not_back: _said}} = event <- Infrastructure.events(), do: event)) == 1
+
+    # Once it runs, the page goes, and that is said as ever.
+    pass!(world, world.host)
+    advance(later(401))
+    assert %{stage: nil} = move(move.id)
+    assert %{type: "infrastructure.move_step", payload: last} = List.last(Infrastructure.events())
+    refute is_map_key(last, :not_back)
+    pass!(world, world.host)
+    assert pages(world.host) == []
+
+    # And a version a person deploys meanwhile takes its place: the page goes once it is live.
+    move = start!(world)
+    until!(world, move.id, "copy")
+    :ok = EnvironmentMove.undo(move.id, "Tony")
+    advance()
+    pass!(world, world.host, %{app: "unhealthy"})
+    advance(later(301))
+    assert %{stage: "undo", not_back: "The site did not come back" <> _rest} = move(move.id)
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    pass!(world, world.host, %{app: "unhealthy"})
+    advance()
     assert %{stage: nil} = move(move.id)
   end
 

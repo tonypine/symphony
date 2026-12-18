@@ -517,7 +517,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
       to: :string,
       state: {:enum, ~w(running done failed)}
     ],
-    optional: [stage: :string, cause: :string, old_copy: {:enum, ~w(kept removing removed)}] ++ @signal,
+    optional: [stage: :string, cause: :string, old_copy: {:enum, ~w(kept removing removed)}, not_back: :string] ++ @signal,
     idempotency: :writer
   }
   @note_machine_fields @machine_fields ++ Keyword.keys(@status)

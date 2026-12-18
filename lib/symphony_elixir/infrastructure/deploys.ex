@@ -137,7 +137,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
         Enum.any?(of_environment(environment_id), &(&1.kind == "adopted" and &1.state == "running")) ->
           {:error, {:deploy_running, "The site is being taken over: wait for it to end."}}
 
-        move = EnvironmentMove.going(environment_id) ->
+        move = EnvironmentMove.find_deploy_blocker(environment_id) ->
           {:error, {:deploy_running, EnvironmentMove.busy_message(move)}}
 
         true ->
@@ -178,7 +178,7 @@ defmodule SymphonyElixir.Infrastructure.Deploys do
     current = %{revision_id: Store.get(Environment, environment.id).current_revision_id, live_id: live_id(live(environment.id))}
     outdated? = current != Map.merge(%{revision_id: revision_id, live_id: live_id(live)}, planned)
 
-    case EnvironmentMove.going(environment.id) || Enum.find(Store.where(Deploy, :host_id, plan["host_id"]), &(&1.state == "running")) do
+    case EnvironmentMove.find_deploy_blocker(environment.id) || Enum.find(Store.where(Deploy, :host_id, plan["host_id"]), &(&1.state == "running")) do
       %{to_host_id: _host_id} = move ->
         {:error, {:deploy_running, EnvironmentMove.busy_message(move)}}
 

@@ -323,7 +323,10 @@ holds only the deploy whose data it is. While the page is up, the check of the a
 
 When a held move fails or is stopped, the old site comes back as it was: its data takes writes first, then the agent
 starts every service of the live version again, and the page goes only once the old host reads those services
-running (or after five minutes, so that a site that does not come back is not shown as being moved). The data's
+running: visitors get the page, never an error. A site that does not run again within five minutes keeps its page,
+and the move says so once (`not_back`: "The site did not come back on <host> within 5 minutes: <service> is
+<health>, …"); from then a person may deploy it again, and the page goes once the site runs, or once a version
+deployed meanwhile is live in its place. The data's
 read-only setting (postgres by its role's setting and new connections, Redis by asking for more replicas than it can
 have) stays under the hold as a second layer: it costs nothing, the new host's data needs it until `allow_writes`
 anyway, and it holds a move a release before the hold had begun, whose site still ran.
