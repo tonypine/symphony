@@ -37,6 +37,9 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
           output: String.t() | nil
         }
 
+  @typedoc "A repository by its key and its name on GitHub: nil for one Symphony no longer has."
+  @type repository :: %{key: String.t(), github: String.t() | nil}
+
   ## What an agent reports
 
   @doc "Whether a host can run GitHub jobs, as its agent says: `ready`, or its `problem` in words; nil from one that says neither."
@@ -290,17 +293,41 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   end
 
   @doc """
-  Takes every runner of `repository_id` with `labels` that has no job yet away from GitHub, as a job whose code is not the
-  repository's own (`why`) waits for one: GitHub would give it to any of them. Its registration goes, then a waiting one is stopped
-  and a starting one ends. One GitHub has just given a job keeps it; one GitHub could not be asked about is asked again at the next look.
+  Takes every runner of `repository` (its key and GitHub name) that has all of `labels` and no job yet away from GitHub, as a job
+  whose code is not the repository's own (`why`) waits for one: GitHub would give it to any of them. Its registration goes, then a
+  waiting one is stopped and a starting one ends. One GitHub has just given a job keeps it; one GitHub could not be asked about is
+  asked again at the next look. While the rows can't be read, the registrations GitHub lists as free go
+  (`SymphonyElixir.GitHubRunners.Registration.delete_free/3`), and their runners stop at a later look.
   """
-  @spec withdraw_free_runners(String.t(), [String.t()], String.t(), DateTime.t(), keyword()) :: :ok
-  def withdraw_free_runners(repository_id, labels, why, now, opts) do
-    for %{repository_id: ^repository_id, labels: ^labels, state: state} = runner <- unended(), state in ["starting", "waiting"] do
-      if delete_registration(runner, opts) == :ok, do: withdraw(runner, why, now)
+  @spec withdraw_free_runners(repository(), [String.t()], String.t(), DateTime.t(), keyword()) :: :ok
+  def withdraw_free_runners(%{key: repository_id} = repository, labels, why, now, opts) do
+    case read_unended() do
+      {:ok, unended} ->
+        for %{repository_id: ^repository_id, state: state} = runner <- unended,
+            state in ["starting", "waiting"],
+            Jobs.fits?(labels, Jobs.runner_labels(runner.labels)),
+            do: withdraw_registered(runner, why, now, opts)
+
+      {:error, _reason} ->
+        withdraw_listed(repository, labels, opts)
     end
 
     :ok
+  end
+
+  defp withdraw_registered(runner, why, now, opts) do
+    if delete_registration(runner, opts) == :ok, do: withdraw(runner, why, now)
+  end
+
+  # A repository Symphony no longer has is not asked about: GitHub's name of it is gone with it.
+  defp withdraw_listed(%{key: key, github: nil}, _labels, _opts),
+    do: Logger.warning("The free runners of a repository Symphony no longer has could not be withdrawn repository_id=#{key}")
+
+  defp withdraw_listed(%{github: github}, labels, opts) do
+    case Registration.delete_free(github, labels, opts) do
+      {:ok, ids} -> Logger.info("Removed the registrations GitHub lists as free repository=#{github} github_runner_ids=#{inspect(ids)}")
+      {:error, reason} -> Logger.warning("The registrations GitHub lists as free could not be removed repository=#{github} reason=#{Registration.sentence(reason)}")
+    end
   end
 
   defp withdraw(%{state: "starting"} = runner, why, now) do

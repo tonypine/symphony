@@ -79,6 +79,8 @@ defmodule SymphonyElixir.Infrastructure.RunRecordsTest do
     for {id, seconds} <- [{"ghj-0", 100}, {"ghj-00", 300}], do: job!(id, "completed", started: -10_000, completed: -10_000 + seconds)
     job!("ghj-2", "queued", queued: -30)
     job!("ghj-3", "queued", queued: -10)
+    # A fork's job that asks only for `self-hosted` is kept for the runners it fits, and waits for none of Symphony's.
+    job!("ghj-4", "queued", queued: -5, labels: ["self-hosted"])
 
     assert %{running: [job], waiting: [first, second]} = RunRecords.read(@now, snapshot: %{}, job_waits: %{"ghj-2" => "Waits for a place on a Linux VM"})
     assert %{id: "ghj-1", by: "github", name: "CI", what: "Job", title: "main", step: "tests", vm: "vm-linux"} = job
@@ -169,7 +171,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecordsTest do
       workflow: "CI",
       name: "tests",
       url: "https://github.com/acme/web/actions/runs/1/job/1",
-      labels: ["self-hosted", "symphony-linux"],
+      labels: times[:labels] || ["self-hosted", "symphony-linux"],
       head_branch: "main",
       state: state,
       queued_at: at.(times[:queued] || -20_000),

@@ -6,6 +6,8 @@ defmodule SymphonyElixir.GitHubRunners.Demand do
   take another, and the first still needs one.
   """
 
+  alias SymphonyElixir.GitHubRunners.Jobs
+
   @typedoc "Runners to start: `count` more of `repository_id` with `labels`; a release's wait for nobody."
   @type missing :: %{
           repository_id: String.t(),
@@ -24,15 +26,16 @@ defmodule SymphonyElixir.GitHubRunners.Demand do
     free = runners |> Enum.filter(&(&1.state in ["starting", "waiting"])) |> Enum.frequencies_by(&group/1)
 
     queued(jobs)
+    |> Enum.filter(&Jobs.host_kind(&1.labels))
     |> Enum.group_by(&group/1)
-    |> Enum.reject(fn {_group, jobs} -> Enum.any?(jobs, &(find_hold_reason(&1, jobs, githubs) != nil)) end)
-    |> Enum.map(fn {{repository_id, labels} = group, jobs} ->
+    |> Enum.reject(fn {_group, grouped} -> Enum.any?(grouped, &(find_hold_reason(&1, jobs, githubs) != nil)) end)
+    |> Enum.map(fn {{repository_id, labels} = group, grouped} ->
       %{
         repository_id: repository_id,
         labels: labels,
-        count: length(jobs) - Map.get(free, group, 0),
-        release?: Enum.any?(jobs, &release?/1),
-        since: jobs |> Enum.map(& &1.queued_at) |> Enum.min()
+        count: length(grouped) - Map.get(free, group, 0),
+        release?: Enum.any?(grouped, &release?/1),
+        since: grouped |> Enum.map(& &1.queued_at) |> Enum.min()
       }
     end)
     |> Enum.filter(&(&1.count > 0))
@@ -41,13 +44,14 @@ defmodule SymphonyElixir.GitHubRunners.Demand do
 
   @doc """
   Why the queued `job` gets no runner among `jobs`, in a sentence: its code is a fork's, or not known yet, or a job like that waits for the same
-  runner; nil when nothing of it does.
+  runner, one whose labels are all among those of a runner started for `job`; nil when nothing of it does.
   """
   @spec find_hold_reason(map(), [map()], %{String.t() => String.t()}) :: String.t() | nil
   def find_hold_reason(job, jobs, githubs) do
     case outside(job, githubs) do
       nil ->
-        other = jobs |> queued() |> Enum.find(&(group(&1) == group(job) and outside(&1, githubs) != nil))
+        runner_labels = Jobs.runner_labels(job.labels)
+        other = jobs |> queued() |> Enum.find(&(&1.repository_id == job.repository_id and Jobs.fits?(&1.labels, runner_labels) and outside(&1, githubs) != nil))
         other && "Waits for #{other.name}, which asks for the same runner: #{outside(other, githubs)}"
 
       why ->
@@ -57,7 +61,7 @@ defmodule SymphonyElixir.GitHubRunners.Demand do
 
   @doc """
   The repositories and labels of the queued `jobs` whose code is not known to be the repository's own, each with why: the runners
-  of each that have no job yet must not wait for one, as GitHub would give it to any of them.
+  of each that have no job yet and have those labels, among others or not, must not wait for one, as GitHub would give it to any of them.
   """
   @spec find_outside_groups([map()], %{String.t() => String.t()}) :: [{String.t(), [String.t()], String.t()}]
   def find_outside_groups(jobs, githubs) do

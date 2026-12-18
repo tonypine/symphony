@@ -6,7 +6,11 @@ defmodule SymphonyElixir.GitHubRunners.Registration do
   take a job of the repository.
   """
 
-  alias SymphonyElixir.GitHubRunners.Api
+  alias SymphonyElixir.GitHubRunners.{Api, Jobs}
+  alias SymphonyElixir.Infrastructure.Runner
+
+  # A runner's name at GitHub is its row's id.
+  @runner_prefix Runner.prefix() <> "_"
 
   # The group every repository of a person's account has, and the only one.
   @default_group 1
@@ -63,6 +67,30 @@ defmodule SymphonyElixir.GitHubRunners.Registration do
       {:error, reason} -> refused(Api.status(reason), reason)
     end
   end
+
+  @doc """
+  Removes each registration of Symphony's runners of `github` that GitHub lists with no job and with all of `labels`, as GitHub would
+  give a job of `labels` to any of them: what stands in for the rows while they can't be read. Answers GitHub's ids of those removed,
+  or why GitHub could not be asked or refused one, after the others were tried.
+  """
+  @spec delete_free(String.t(), [String.t()], keyword()) :: {:ok, [pos_integer()]} | {:error, term()}
+  def delete_free(github, labels, opts) do
+    case Api.call(github, "actions/runners?per_page=100", [], opts) do
+      {:ok, %{"runners" => listed}} when is_list(listed) ->
+        free = for %{"id" => id, "name" => @runner_prefix <> _, "busy" => false, "labels" => said} <- listed, Jobs.fits?(labels, label_names(said)), do: id
+        deleted = Map.new(free, &{&1, delete(%{github: github, github_runner_id: &1}, opts)})
+        error = Enum.find_value(deleted, fn {_id, done} -> match?({:error, _reason}, done) && done end)
+        error || {:ok, for({id, :ok} <- deleted, do: id)}
+
+      {:ok, _unread} ->
+        {:error, :unreadable_answer}
+
+      error ->
+        error
+    end
+  end
+
+  defp label_names(said), do: for(%{"name" => name} when is_binary(name) <- said, do: name)
 
   defp refused(404, _reason), do: :ok
   defp refused(422, _reason), do: :busy

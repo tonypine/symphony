@@ -5,7 +5,9 @@ defmodule SymphonyElixir.GitHubRunners.Jobs do
   while Symphony was away.
 
   A job asks for one by its labels: `symphony-linux` or `symphony-macos`, alone or beside labels every runner of
-  that system has (`self-hosted`, the system and the processor). Any other job is GitHub's own business and is not kept.
+  that system has (`self-hosted`, the system and the processor). GitHub gives a job to any runner that has all of its labels,
+  so a job whose labels are only some of a runner's, such as `self-hosted` alone, is kept too: no runner starts for it, but one
+  that waits could take it (`SymphonyElixir.GitHubRunners.OutsideCode`). Any other job is GitHub's own business and is not kept.
 
   Deliveries come late and out of order, so a job only goes forward: a `queued` that arrives after its `completed` changes
   nothing.
@@ -61,12 +63,45 @@ defmodule SymphonyElixir.GitHubRunners.Jobs do
   defp system_labels(:linux), do: ~w(self-hosted linux x64 arm64)
   defp system_labels(:macos), do: ~w(self-hosted macos arm64)
 
-  @doc "A job GitHub's API or a delivery describes, as `record/3` takes it; nil for one that asks for no runner of Symphony's, or does not read."
+  @doc """
+  The labels a runner Symphony starts for `labels` has at GitHub, in lower case: those, and the ones GitHub gives every runner of
+  its system, with both processors' when `labels` name neither.
+  """
+  @spec runner_labels([String.t()]) :: [String.t()]
+  def runner_labels(labels) do
+    asked = Enum.map(labels, &String.downcase/1)
+
+    added =
+      case {host_kind(labels), find_architecture(labels)} do
+        {nil, _architecture} -> []
+        {kind, nil} -> system_labels(kind)
+        {kind, _architecture} -> system_labels(kind) -- ~w(x64 arm64)
+      end
+
+    Enum.uniq(asked ++ added)
+  end
+
+  @doc "Whether GitHub may give a job that asks for `job_labels` to a runner with `runner_labels`: one that has each of them, in any case."
+  @spec fits?([String.t()], [String.t()]) :: boolean()
+  def fits?(job_labels, runner_labels) do
+    has = MapSet.new(runner_labels, &String.downcase/1)
+    Enum.all?(job_labels, &MapSet.member?(has, String.downcase(&1)))
+  end
+
+  # A job GitHub may give one of Symphony's runners, whatever it asks for: `self-hosted` alone fits each.
+  defp reaches_a_runner?([]), do: false
+  defp reaches_a_runner?(labels), do: Enum.any?(Map.keys(@host_labels), &fits?(labels, runner_labels([&1])))
+
+  @doc """
+  A job GitHub's API or a delivery describes, as `record/3` takes it; nil for one GitHub would give none of Symphony's runners, or
+  that does not read. One that fits a runner without asking for one (`host_kind/1` is nil), as a fork's that asks only for
+  `self-hosted`, is kept all the same: its runner is withdrawn while it waits, though none starts for it.
+  """
   @spec read(term()) :: job() | nil
   def read(%{"id" => id, "run_id" => run_id, "labels" => labels} = said) when is_integer(id) and is_integer(run_id) and is_list(labels) do
     labels = Enum.filter(labels, &is_binary/1)
 
-    if host_kind(labels) do
+    if reaches_a_runner?(labels) do
       %{
         github_job_id: id,
         run_id: run_id,

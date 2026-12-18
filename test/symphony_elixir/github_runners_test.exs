@@ -6,7 +6,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
   alias SymphonyElixir.{BuildInfo, DirectorMoves, GitHubRunners, Infrastructure, Pauses, Questions}
   alias SymphonyElixir.GitHub.Webhook
-  alias SymphonyElixir.GitHubRunners.{Api, Jobs, Registration, Runners}
+  alias SymphonyElixir.GitHubRunners.{Api, Demand, Jobs, Registration, Runners}
   alias SymphonyElixir.Infrastructure.{CommandStream, GitHubJob, Host, Runner, Store}
   alias SymphonyElixir.PrWatch.Ingest
   alias SymphonyElixir.RemoteRuns.{Control, Placement, Places}
@@ -23,6 +23,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       jobs: %{},
       heads: %{},
       registered: %{},
+      registered_labels: %{},
       next: 900,
       private: false,
       approval: "all_external_contributors",
@@ -43,10 +44,22 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       # A runner with the labels Symphony's have would not take it.
       assert Jobs.host_kind(["symphony-linux", "gpu"]) == nil
       assert Enum.map([:linux, :macos], &Jobs.label/1) == ["symphony-linux", "symphony-macos"]
+
+      # GitHub gives a job to a runner that has each of its labels, in any case, and adds its system's to a
+      # runner's own.
+      assert Jobs.runner_labels(["Symphony-Linux", "X64"]) == ["symphony-linux", "x64", "self-hosted", "linux"]
+      assert Jobs.runner_labels(["symphony-macos"]) == ["symphony-macos", "self-hosted", "macos", "arm64"]
+      assert Jobs.runner_labels(["gpu"]) == ["gpu"]
+      assert Jobs.fits?(["Self-Hosted", "linux"], Jobs.runner_labels(["symphony-linux"]))
+      refute Jobs.fits?(["self-hosted", "arm64"], Jobs.runner_labels(["symphony-linux", "x64"]))
     end
 
     test "a delivery of one that asks for none, or does not read, is no job of Symphony's" do
       assert parsed(job(1, "queued", %{"labels" => ["ubuntu-latest"]})) == {:ok, :ignored}
+      assert parsed(job(1, "queued", %{"labels" => ["self-hosted", "gpu"]})) == {:ok, :ignored}
+      assert parsed(job(1, "queued", %{"labels" => []})) == {:ok, :ignored}
+      # One a runner of Symphony's would take though it asks for none, as a fork's may, is kept.
+      assert {:ok, {:job, %{job: %{labels: ["self-hosted"]}}}} = parsed(job(1, "queued", %{"labels" => ["self-hosted"]}))
       assert parsed(%{"id" => "one"}) == {:ok, :ignored}
       assert {:ok, {:job, %{repo: "acme/web", job: read}}} = parsed(job(1, "queued", %{"runner_name" => ""}))
       assert %{github_job_id: 1, state: "queued", runner_name: nil} = read
@@ -667,12 +680,13 @@ defmodule SymphonyElixir.GitHubRunnersTest do
   describe "outside code" do
     test "a fork's job gets no runner, and while one waits with the same labels no runner of that repository starts on them", %{github: github} = world do
       host!("linux-1")
-      github!(github, [job(1, "queued"), job(2, "queued", %{"run_id" => 66, "name" => "theirs"}), job(3, "queued", %{"labels" => ["symphony-linux"]})])
+      theirs = job(2, "queued", %{"run_id" => 66, "name" => "theirs", "labels" => ["self-hosted", "symphony-linux", "arm64"]})
+      github!(github, [job(1, "queued"), theirs, job(3, "queued", %{"labels" => ["symphony-linux", "x64"]})])
       Agent.update(github, &put_in(&1, [:heads, 66], {"stranger/web", ".github/workflows/ci.yml"}))
       start!(world)
 
-      # Only the job that asks with other labels, which no runner of the fork's job has.
-      assert [%{labels: ["symphony-linux"]}] = Runners.unended()
+      # Only the job whose runner would not have each of the fork's job's labels: one on x64. Job 1's could be on arm64.
+      assert [%{labels: ["symphony-linux", "x64"]}] = Runners.unended()
       waits = waits_by_job()
       assert waits[2] == "It runs the code of stranger/web, not of this repository: cancel it on GitHub."
       assert waits[1] == "Waits for theirs, which asks for the same runner: It runs the code of stranger/web, not of this repository: cancel it on GitHub."
@@ -719,9 +733,80 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert id == waiting.id
     end
 
+    test "a fork's job that asks for fewer labels, or only self-hosted, unregisters a runner that has them all", %{github: github} = world do
+      host = host!("linux-1")
+      labels = ["self-hosted", "symphony-linux", "x64"]
+      github!(github, [job(1, "queued", %{"labels" => labels})])
+      start!(world)
+      [waiting] = Runners.unended()
+      configured!(world, host, waiting)
+      report!(host, [%{"id" => waiting.id, "state" => "running"}])
+
+      fork = job(2, "queued", %{"run_id" => 66, "name" => "theirs", "labels" => ["self-hosted"]})
+      github!(github, [job(1, "queued", %{"labels" => labels}), fork])
+      Agent.update(github, &put_in(&1, [:heads, 66], {"stranger/web", ".github/workflows/ci.yml"}))
+      record!(fork)
+      look!()
+
+      assert registered(github) == []
+      assert Enum.any?(commands(host), &match?(%{type: "github_runner.stop", runner_id: id} when id == waiting.id, &1))
+      # No runner starts for the repository's own job while the fork's waits, and the fork's asks for none of
+      # Symphony's.
+      assert [%{id: id}] = Runners.unended()
+      assert id == waiting.id
+      waits = waits_by_job()
+      assert waits[1] == "Waits for theirs, which asks for the same runner: It runs the code of stranger/web, not of this repository: cancel it on GitHub."
+      refute Map.has_key?(waits, 2)
+      assert Demand.missing(Jobs.list("queued"), [], %{"web" => "acme/web"}) == []
+    end
+
+    test "while the rows can't be read, a fork's job unregisters the free runners GitHub lists", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      [waiting] = Runners.unended()
+      configured!(world, host, waiting)
+      report!(host, [%{"id" => waiting.id, "state" => "running"}])
+      # A registration that is not Symphony's stays.
+      Agent.update(github, &%{&1 | registered: Map.put(&1.registered, 5, "the-own-runner"), registered_labels: Map.put(&1.registered_labels, 5, ["symphony-linux"])})
+
+      fork = job(2, "queued", %{"run_id" => 66, "name" => "theirs", "labels" => ["symphony-linux"]})
+      github!(github, [job(1, "queued"), fork])
+      Agent.update(github, &put_in(&1, [:heads, 66], {"stranger/web", ".github/workflows/ci.yml"}))
+      record!(fork)
+      log = capture_log(fn -> run_store_table_unreadable(:symphony_infrastructure_runners, &look!/0) end)
+
+      assert registered(github) == ["the-own-runner"]
+      assert log =~ "The GitHub runners could not be read reason="
+      assert log =~ "Removed the registrations GitHub lists as free repository=acme/web"
+
+      # What GitHub does not answer, or refuses, is said with why; a repository Symphony no longer has is not asked
+      # about.
+      withdraw = fn repository -> :ok = Runners.withdraw_free_runners(repository, ["self-hosted"], "theirs", DateTime.utc_now(), world.gh) end
+      Agent.update(github, &%{&1 | registered: Map.put(&1.registered, 6, "rnr_6"), registered_labels: Map.put(&1.registered_labels, 6, ["symphony-linux"])})
+      fail!(github, "actions/runners/6", "gh: Server Error (HTTP 502)")
+
+      log =
+        capture_log(fn ->
+          run_store_table_unreadable(:symphony_infrastructure_runners, fn ->
+            withdraw.(@repository)
+            fail!(github, "actions/runners?per_page=100", "gh: Forbidden (HTTP 403)")
+            withdraw.(@repository)
+            withdraw.(%{key: "gone", github: nil})
+          end)
+        end)
+
+      assert log =~ "The registrations GitHub lists as free could not be removed repository=acme/web reason=GitHub answered: gh: Server Error (HTTP 502)"
+      assert log =~ "The registrations GitHub lists as free could not be removed repository=acme/web reason=GitHub refused it: gh: Forbidden (HTTP 403)"
+      assert log =~ "The free runners of a repository Symphony no longer has could not be withdrawn repository_id=gone"
+      garbled = [gh_runner: fn _args, _opts -> {"[]", 0} end]
+      assert Registration.delete_free("acme/web", ["self-hosted"], garbled) == {:error, :unreadable_answer}
+    end
+
     test "a job whose code could not be read, or is a deleted fork's, gets none", %{github: github} = world do
       host!("linux-1")
-      github!(github, [job(1, "queued"), job(2, "queued", %{"run_id" => 66, "labels" => ["symphony-linux"]})])
+      own = ["self-hosted", "symphony-linux", "x64"]
+      github!(github, [job(1, "queued", %{"labels" => own}), job(2, "queued", %{"run_id" => 66, "labels" => ["symphony-linux", "arm64"]})])
       Agent.update(github, &put_in(&1, [:heads, 66], nil))
       fail!(github, "actions/runs/10", "gh: Server Error (HTTP 500)")
       log = capture_log(fn -> start!(world) end)
@@ -731,7 +816,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       unfail!(github)
       look!()
       assert waits_by_job()[2] == "It runs the code of deleted, not of this repository: cancel it on GitHub."
-      assert [%{labels: @linux}] = Runners.unended()
+      assert [%{labels: ^own}] = Runners.unended()
     end
 
     test "a job whose head could not be kept is said with why", %{github: github} do
@@ -1064,8 +1149,20 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       {{"gh: Already exists (HTTP 409)", 1}, state}
     else
       id = state.next
-      {json(%{runner: %{id: id, name: name}, encoded_jit_config: "jit-#{id}"}), %{state | next: id + 1, registered: Map.put(state.registered, id, name)}}
+      labels = for "labels[]=" <> label <- args, do: label
+      registered = %{state | registered: Map.put(state.registered, id, name), registered_labels: Map.put(state.registered_labels, id, labels)}
+      {json(%{runner: %{id: id, name: name}, encoded_jit_config: "jit-#{id}"}), %{registered | next: id + 1}}
     end
+  end
+
+  # GitHub adds the labels of the runner's system to those it was registered with.
+  defp said(state, "actions/runners?per_page=100", _args) do
+    runners =
+      for {id, name} <- state.registered do
+        %{id: id, name: name, busy: false, labels: Enum.map(Enum.uniq(state.registered_labels[id] ++ ["self-hosted", "Linux", "X64"]), &%{name: &1})}
+      end
+
+    {json(%{total_count: length(runners), runners: runners}), state}
   end
 
   defp said(state, "actions/runners?name=" <> name, _args), do: {json(%{runners: for({id, ^name} <- state.registered, do: %{id: id, name: name})}), state}

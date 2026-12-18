@@ -13,7 +13,7 @@ defmodule SymphonyElixir.GitHubRunners do
   Nothing of GitHub is asked while no VM takes GitHub jobs (`SymphonyElixir.Infrastructure.VmLimits`). Pauses of Symphony's queue
   hold tickets, not GitHub's jobs. No runner starts for a repository whose outside contributors' workflows run
   without an approval (`SymphonyElixir.GitHubRunners.OutsideCode`), and while a job whose code is not known to be the
-  repository's own is queued, the runners with its labels that have no job yet are taken away from GitHub.
+  repository's own is queued, the runners that have all its labels and no job yet are taken away from GitHub.
   """
 
   use GenServer
@@ -193,10 +193,13 @@ defmodule SymphonyElixir.GitHubRunners do
     jobs = Jobs.list("queued")
     githubs = Map.new(repositories, &{&1.key, &1.github})
     by_key = Map.new(repositories, &{&1.key, &1})
-    held = for job <- jobs, why = Demand.find_hold_reason(job, jobs, githubs), into: %{}, do: {job.id, why}
+    # A job that asks for no runner of Symphony's waits for none here, though it holds the runners it fits.
+    held = for job <- jobs, Jobs.host_kind(job.labels), why = Demand.find_hold_reason(job, jobs, githubs), into: %{}, do: {job.id, why}
 
-    for {repository_id, labels, why} <- Demand.find_outside_groups(jobs, githubs),
-        do: Runners.withdraw_free_runners(repository_id, labels, why, now, state.gh_opts)
+    for {repository_id, labels, why} <- Demand.find_outside_groups(jobs, githubs) do
+      repository = %{key: repository_id, github: githubs[repository_id]}
+      Runners.withdraw_free_runners(repository, labels, why, now, state.gh_opts)
+    end
 
     waits =
       for missing <- Demand.missing(jobs, Runners.unended(), githubs),

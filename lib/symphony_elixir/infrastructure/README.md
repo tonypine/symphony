@@ -636,7 +636,9 @@ own runner program, registered for that one job (`SymphonyElixir.GitHubRunners` 
 - A running job holds an update of the agent, a stop, a recreate and a change of size.
 - A job whose runner broke runs again once. A job of `release.yml` never does by itself: a question asks a person.
 - An outside contributor's code never runs: a repository whose settings let it run without an approval gets no runner, and a job
-  of a fork gets none, nor do the jobs beside it that ask for the same one.
+  of a fork gets none, nor do the jobs beside it whose runner would have all its labels. GitHub gives a job to any runner that has
+  each of its labels, so a fork's job that asks for fewer, `self-hosted` alone, is kept too, and the free runners it fits are
+  withdrawn. While Symphony can't read its runners, a report stops none of them, and the withdrawal goes by GitHub's own list.
 
 ## The agent's own build
 

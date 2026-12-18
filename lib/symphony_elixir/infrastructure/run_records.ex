@@ -17,6 +17,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
 
   alias SymphonyElixir.{Artifacts, GitHubRunners, Orchestrator, RunStore, TicketEvents}
   alias SymphonyElixir.Dispatch.HostHold
+  alias SymphonyElixir.GitHubRunners.Jobs
   alias SymphonyElixir.Infrastructure.{GitHubJob, Host, Runner, Store}
 
   @usual_of 20
@@ -271,7 +272,9 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
   defp same_job?(past, job), do: past.repository_id == job.repository_id and past.name == job.name and past.labels == job.labels
 
   defp jobs_waiting(job_waits, now) do
-    for %{state: "queued"} = job <- Store.read(fn -> Store.all(GitHubJob) end) do
+    # A job kept only because a runner of Symphony's would fit it, as a fork's asking for `self-hosted`, waits for
+    # none here.
+    for %{state: "queued"} = job <- Store.read(fn -> Store.all(GitHubJob) end), Jobs.host_kind(job.labels) do
       %{
         id: job.id,
         by: "github",
