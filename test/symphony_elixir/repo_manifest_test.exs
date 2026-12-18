@@ -381,8 +381,9 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert RepoManifest.placement(no_kit_platform, :implementation, files: ["mac/View.swift"]) == [{:macos, %{}}]
       assert RepoManifest.placement(no_kit_platform, :implementation, files: ["kit/Row.swift"]) == [{:linux, %{}}]
 
-      # A change to the map itself may change every check: the repository's placement.
-      assert RepoManifest.placement(manifest, :implementation, files: [".symphony/manifest.yml"]) == repository_wide
+      # The map is Symphony's own file: a change to it alone needs nothing beyond Linux.
+      assert RepoManifest.placement(manifest, :implementation, files: [".symphony/manifest.yml"]) == [{:linux, %{}}]
+      refute repository_wide == [{:linux, %{}}]
 
       # A run that is not a coding run keeps its kind's placement.
       assert RepoManifest.placement(manifest, :landing, files: ["api/server.ts"]) == RepoManifest.placement(manifest, :landing)
@@ -551,7 +552,7 @@ defmodule SymphonyElixir.RepoManifestTest do
       assert ids.(["apps/api/server.ts"]) == ["contract", "in-ci"]
       assert ids.(["e2e/web/home.spec.ts"]) == ["web-e2e"]
       assert ids.(["apps/docs/index.md", "docs/a.md", "nowhere/x"]) == []
-      assert ids.([".symphony/manifest.yml"]) == ["web-e2e", "contract", "in-ci"]
+      assert ids.([".symphony/manifest.yml"]) == []
     end
 
     test "a scenario CI runs is reached by a change to its own workflow file, which reaches no part" do
@@ -566,7 +567,7 @@ defmodule SymphonyElixir.RepoManifestTest do
       {:ok, manifest} = RepoManifest.parse(@reach)
 
       assert manifest |> StepList.e2e_scenarios(["apps/api/server.ts"]) |> Enum.map(& &1.id) == ["contract"]
-      assert manifest |> StepList.e2e_scenarios([".symphony/manifest.yml"]) |> Enum.map(& &1.id) == ["web-e2e", "contract"]
+      assert manifest |> StepList.e2e_scenarios([".symphony/manifest.yml"]) == []
     end
   end
 

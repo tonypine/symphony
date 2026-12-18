@@ -75,8 +75,7 @@ defmodule SymphonyElixir.RepoManifest.ReachTest do
   test "a shared path reaches the parts it names; a runtime reaches what runs in it; a file no entry owns is named", %{manifest: manifest} do
     assert %Reach{code_parts: ["api", "jobs"]} = Reach.trace(manifest, ["pnpm-lock.yaml"])
     assert %Reach{code_parts: ["runtime"], qa_passes: []} = Reach.trace(manifest, ["images/Dockerfile"])
-    assert %Reach{unowned_files: ["Makefile"], manifest_changed?: false} = Reach.trace(manifest, ["Makefile"])
-    assert %Reach{manifest_changed?: true} = Reach.trace(manifest, [".symphony/manifest.yml"])
+    assert %Reach{unowned_files: ["Makefile"]} = Reach.trace(manifest, ["Makefile"])
   end
 
   test "a command line client gets one pass with no platform, and no catalog" do

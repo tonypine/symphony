@@ -63,9 +63,9 @@ defmodule Mix.Tasks.Manifest.ReachedScenariosTest do
     assert reached(repo) == ~s(scenarios=["host-e2e"]\n)
   end
 
-  test "a change to the manifest reaches every scenario, read from the head's map", %{repo: repo} do
+  test "a change to the manifest alone reaches no scenario", %{repo: repo} do
     commit_files!(repo, %{".symphony/manifest.yml" => @manifest <> "# a comment\n"})
-    assert reached(repo) == ~s(scenarios=["app-e2e","host-e2e"]\n)
+    assert reached(repo) == ~s(scenarios=[]\n)
   end
 
   test "a rename reaches what the path it leaves owned", %{repo: repo} do

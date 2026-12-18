@@ -7,8 +7,8 @@ defmodule Mix.Tasks.Manifest.ReachedScenarios do
   Prints the end-to-end scenarios (`scenarios[]` of `.symphony/manifest.yml`) the change from
   `--base` to `--head` reaches, as `SymphonyElixir.RepoManifest.reached_scenarios/2` reaches them on
   the map `--head` holds: a scenario whose own test files or workflow file changed, one that covers
-  a part the change reaches through code or a connection to or from one, and every one when the
-  manifest itself changed. A part whose `reach` is `direct_calls` is also reached by a change to a
+  a part the change reaches through code or a connection to or from one; a change to the manifest
+  itself reaches none. A part whose `reach` is `direct_calls` is also reached by a change to a
   file its code calls directly, read from the repository's compiled code with `mix xref`
   (`SymphonyElixir.RepoManifest.DirectCalls`) in the checkout, which holds the head in CI: when that
   graph cannot be read the task fails, never reads the part as unreached.

@@ -264,7 +264,7 @@ and `answer`, a machine's `vm.restart`, `vm.recreate` and `vm.reconfigure`, any 
 (D19). A run's secrets are read as `GET /agent/secrets?name=&run_id=`. The report carries the host's
 `capacity` (`slots_total`: the configured maximum, no more than one per 2 CPUs and per 4 GB;
 `slots_used`: tickets with a sandbox on the host), and the agent's build (`agent_digest`, `agent_arch`): a
-build that is not the one Symphony serves gets `agent.update` once the host holds no run, and the agent
+build that is not the one Symphony serves gets `agent.update` once the host holds no run going (a run waiting on a person's answer is paused, not going: it holds no update), and the agent
 swaps its own program and exits for its service manager to start the new one
 (`lib/symphony_elixir/infrastructure/README.md`, The agent's own build).
 

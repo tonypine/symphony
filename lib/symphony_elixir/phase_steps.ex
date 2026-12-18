@@ -1426,7 +1426,9 @@ defmodule SymphonyElixir.PhaseSteps do
   The step a new run of `context`'s ticket resumes at: when the ticket's last step event is a
   `step.completed` paused on a Question that is now answered, that step of `steps` with every
   Question the run that paused it asked at it and nobody withdrew, oldest first: the answered ones,
-  and the ones still open, which the new run waits for before the step goes on; else nil. It is how
+  and the ones still open, which the new run waits for before the step goes on; else nil, and nil
+  when the answer picked the option that paused the ticket (`Questions.paused_by_pick?/1`): the
+  run after the Director's Unblock walks from the start, as after their Stop. It is how
   a step paused by a run that is gone (Symphony restarted while it waited, its runner was lost)
   resumes on its answers.
   """
@@ -1438,7 +1440,8 @@ defmodule SymphonyElixir.PhaseSteps do
            Enum.max_by(step_events, &event_order/1),
          %_{} = step <- Enum.find(steps, &(&1.id == id)),
          ticket = {:ticket, context.repo_key, context.issue_id},
-         %{state: :answered} = question <- Questions.find(ticket, question_id) do
+         %{state: :answered} = question <- Questions.find(ticket, question_id),
+         false <- Questions.paused_by_pick?(question) do
       {step, step_questions(ticket, step.id, question, pause_started(step_events, paused))}
     else
       _none -> nil
