@@ -2,8 +2,8 @@ defmodule SymphonyElixir.Runner.QaEvidence do
   @moduledoc """
   The one folder a QA pass writes in: the pictures and reports of the `ui_*` tools, the Gallery
   pictures to judge, what its agents write and the files the app is given to open. It stands beside
-  the ticket's clone, never in it, so nothing of a pass is the ticket's work. Its place is the
-  sandbox user's home (the ticket's volume in a container), not `$TMPDIR`: on a macOS host the app
+  the ticket's clone, never in it, so nothing of a pass is the ticket's work
+  (`SymphonyElixir.Runner.Prepare.beside_workspace/2`). Its place is the sandbox user's home, not `$TMPDIR`: on a macOS host the app
   runs as the desktop user, which reaches the sandbox's home while the pass has the desktop and
   never its temp folder.
 
@@ -15,12 +15,14 @@ defmodule SymphonyElixir.Runner.QaEvidence do
 
   require Logger
 
+  alias SymphonyElixir.Runner.Prepare
+
   @marker "{{evidence_folder}}"
   @marker_name "evidence_folder"
 
   @doc "The evidence folder of `issue_id`'s pass in the clone `workspace`."
   @spec folder(Path.t(), String.t() | nil) :: Path.t()
-  def folder(workspace, issue_id), do: Path.join(Path.dirname(Path.expand(workspace)), "qa-evidence-#{issue_id}")
+  def folder(workspace, issue_id), do: Prepare.beside_workspace(workspace, "qa-evidence-#{issue_id}")
 
   @doc "The marker a prompt names the folder with, as `SymphonyElixir.QaAgent.PromptTerms` keeps it."
   @spec marker_name() :: String.t()

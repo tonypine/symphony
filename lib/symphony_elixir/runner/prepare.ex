@@ -150,6 +150,21 @@ defmodule SymphonyElixir.Runner.Prepare do
     end
   end
 
+  @doc """
+  Where a pass keeps `name` beside the clone `workspace`, never in it (`SymphonyElixir.Runner.QaEvidence`):
+  the clone's parent folder, else, when the sandbox user may not write there, the user's home folder. A
+  Linux sandbox's clone is at the root of its volume (`/work`), whose parent is the container's `/`.
+  """
+  @spec beside_workspace(Path.t(), String.t()) :: Path.t()
+  def beside_workspace(workspace, name) do
+    parent = workspace |> Path.expand() |> Path.dirname()
+
+    case File.stat(parent) do
+      {:ok, %File.Stat{access: access}} when access in [:read, :none] -> Path.join(System.get_env("HOME") || System.user_home!(), name)
+      _writable_or_not_made_yet -> Path.join(parent, name)
+    end
+  end
+
   defp clone_or_fetch(git, repo, workspace) do
     if File.dir?(Path.join(workspace, ".git")) do
       # `origin` is the first run's URL, which is per run: this run's token is refused there.
