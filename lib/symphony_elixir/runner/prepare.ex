@@ -136,9 +136,18 @@ defmodule SymphonyElixir.Runner.Prepare do
 
   defp commands?(toolchain), do: commands(toolchain, "install") != [] or commands(toolchain, "prepare") != []
 
-  @doc "Where the clone goes when the caller names no workspace: `workspace` in the sandbox user's home folder."
+  @doc """
+  Where the clone goes when the caller names no workspace: the folder the sandbox names in
+  `SYMPHONY_WORKSPACE` (a Linux sandbox's volume, which outlives its container), else `workspace`
+  in the sandbox user's home folder.
+  """
   @spec default_workspace() :: Path.t()
-  def default_workspace, do: Path.join(System.user_home!(), "workspace")
+  def default_workspace do
+    case System.get_env("SYMPHONY_WORKSPACE") do
+      folder when folder in [nil, ""] -> Path.join(System.user_home!(), "workspace")
+      folder -> folder
+    end
+  end
 
   defp clone_or_fetch(git, repo, workspace) do
     if File.dir?(Path.join(workspace, ".git")) do
