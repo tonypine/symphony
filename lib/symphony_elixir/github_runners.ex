@@ -43,7 +43,7 @@ defmodule SymphonyElixir.GitHubRunners do
   @spec wake(GenServer.server()) :: :ok
   def wake(server \\ __MODULE__), do: GenServer.cast(server, :wake)
 
-  @doc "Takes a delivery of GitHub's: a job of a configured repository is kept, and a ping has the jobs read again. `:ignored` for any other."
+  @doc "Takes a delivery of GitHub's: a job of a configured repository is kept, and the process looks. `:ignored` for any other."
   def delivered(delivery, server \\ __MODULE__, repositories \\ nil)
 
   @spec delivered(SymphonyElixir.GitHub.Webhook.delivery(), GenServer.server(), [%{key: String.t(), github: String.t() | nil}] | nil) :: :ok | :ignored
