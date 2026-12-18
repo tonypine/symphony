@@ -503,9 +503,15 @@ func (d *Driver) addAccount(ctx context.Context, name, fullName, home string) (a
 // addUser makes the user name, full name fullName, with sysadminctl's other options, one user at a
 // time (usersMu), and answers its ids. sysadminctl says why it made no user, as for a full name
 // another user has, and still exits 0: the error says what it said.
+//
+// A record of the name with no user id, which a refused try leaves, is removed before and after
+// (removeHalfMadeUser): left, sysadminctl refuses the name at every later try.
 func (d *Driver) addUser(ctx context.Context, name, fullName string, options ...string) (account, error) {
 	d.usersMu.Lock()
 	defer d.usersMu.Unlock()
+	if err := d.removeHalfMadeUser(ctx, name); err != nil {
+		return account{}, err
+	}
 	args := append([]string{"-addUser", name, "-fullName", fullName}, options...)
 	said, err := d.runSaying(ctx, d.Tools.Sysadminctl, args...)
 	if err != nil {
@@ -517,8 +523,31 @@ func (d *Driver) addUser(ctx context.Context, name, fullName string, options ...
 			said = "nothing"
 		}
 		err = fmt.Errorf("user %s is not there after sysadminctl made it; sysadminctl said: %s", name, said)
+		if removeErr := d.removeHalfMadeUser(ctx, name); removeErr != nil {
+			err = fmt.Errorf("%w; the record it left could not be removed: %v", err, removeErr)
+		}
 	}
 	return user, err
+}
+
+// removeHalfMadeUser removes the record of the user name when it has no user id: one a refused
+// sysadminctl left. A user with an id, or no record, is left as it is. dscl says a key a record has
+// not on standard error and exits 0; it exits 56 for no record.
+func (d *Driver) removeHalfMadeUser(ctx context.Context, name string) error {
+	record := "/Users/" + name
+	stdout, stderr, err := d.runBoth(ctx, d.Tools.Dscl, ".", "-read", record, "UniqueID")
+	switch {
+	case err != nil && exitCode(err) == 56:
+		return nil
+	case err != nil && !strings.Contains(err.Error(), "No such key"):
+		return err
+	case err == nil && strings.HasPrefix(strings.TrimSpace(string(stdout)), "UniqueID:"):
+		return nil
+	case err == nil && !strings.Contains(stderr, "No such key"):
+		return fmt.Errorf("dscl read %s's UniqueID as %q: %s", name, strings.TrimSpace(string(stdout)), stderr)
+	}
+	_, err = d.run(ctx, d.Tools.Dscl, ".", "-delete", record)
+	return err
 }
 
 // ownGroup makes the user's primary group a group of its own, named and numbered as the user, so a

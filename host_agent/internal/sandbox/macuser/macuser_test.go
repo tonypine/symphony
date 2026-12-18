@@ -58,8 +58,12 @@ sysadminctl)
     for other in "$state"/users/*.RealName; do
       [ -f "${other%.RealName}" ] && [ "$(cat "$other")" = "$4" ] && taken=1
     done
-    if [ "$3" = -fullName ] && [ -n "$taken" ]; then
+    # A refused user leaves a record with no id behind, a bare one (<root>/s/users/<name>.RecordName).
+    if [ -f "$state/users/$2" ] || [ -f "$state/users/$2.RecordName" ]; then
+      echo "User named '$2' already exists." >&2
+    elif [ "$3" = -fullName ] && [ -n "$taken" ]; then
       echo "User with full name '$4' already exists." >&2
+      touch "$state/users/$2.RecordName"
     else
       echo 501 > "$state/users/$2"; [ "$3" = -fullName ] && printf '%s' "$4" > "$state/users/$2.RealName"
     fi
@@ -80,8 +84,18 @@ dscl)
   "-search /Groups") cat "$state/groups-taken" 2> /dev/null ;;
   "-create /Groups/"*) touch "$state/groups/${3#/Groups/}" ;;
   "-delete /Groups/"*) rm -f "$state/groups/${3#/Groups/}" ;;
+  "-delete /Users/"*) [ $# -eq 3 ] && rm -f "$state/users/${3#/Users/}" "$state/users/${3#/Users/}".* ;;
   "-create /Users/"*) case "$4" in PrimaryGroupID) echo "$5" > "$state/users/${3#/Users/}.gid" ;; Comment|RealName) printf '%s' "$5" > "$state/users/${3#/Users/}.$4" ;; esac ;;
-  "-read /Users/"*) [ -f "$state/users/${3#/Users/}.$4" ] || { echo "No such key: $4" >&2; exit 181; }; printf '%s: %s\n' "$4" "$(cat "$state/users/${3#/Users/}.$4")" ;;
+  "-read /Users/"*)
+    # As macOS's: a key a record has not is said on standard error, exiting 0; no record exits 56.
+    user="$state/users/${3#/Users/}"
+    if [ "$4" = UniqueID ]; then
+      if [ -f "$user" ]; then printf 'UniqueID: %s\n' "$(cat "$user")"
+      elif [ -f "$user.RecordName" ]; then echo "No such key: UniqueID" >&2
+      else echo "<dscl_cmd> DS Error: -14136 (eDSRecordNotFound)" >&2; exit 56; fi
+      exit 0
+    fi
+    [ -f "$state/users/${3#/Users/}.$4" ] || { echo "No such key: $4" >&2; exit 181; }; printf '%s: %s\n' "$4" "$(cat "$state/users/${3#/Users/}.$4")" ;;
   esac
   exit 0 ;;
 chmod)
@@ -1423,5 +1437,58 @@ func TestUsersAreMadeOneAtATime(t *testing.T) {
 		if err := <-errs; err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestARecordARefusedUserLeftIsRemovedSoTheNextTryMakesIt(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if _, err := f.driver.addAccount(ctx, "first", "Same name", "/var/empty"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.driver.addAccount(ctx, "second", "Same name", "/var/empty"); err == nil {
+		t.Fatal("a user whose full name another has was made")
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "users", "second.RecordName")); !os.IsNotExist(err) {
+		t.Fatalf("the refused user's record is still there: %v", err)
+	}
+	if _, err := f.driver.addAccount(ctx, "second", "Another name", "/var/empty"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestABareRecordOfTheNameIsRemovedBeforeTheUserIsMade(t *testing.T) {
+	f := newFixture(t)
+	if err := os.MkdirAll(filepath.Join(f.state, "users"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.state, "users", "left.RecordName"), []byte("left"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.driver.addAccount(context.Background(), "left", "Left", "/var/empty"); err != nil {
+		t.Fatal(err)
+	}
+	if argv := strings.Join(f.argv(t), "\n"); !strings.Contains(argv, "dscl . -delete /Users/left\n") {
+		t.Fatalf("argv\n%s", argv)
+	}
+}
+
+func TestAWholeUserIsNeverRemovedAsHalfMade(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if _, err := f.driver.addAccount(ctx, "whole", "Whole", "/var/empty"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.driver.removeHalfMadeUser(ctx, "whole"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.driver.removeHalfMadeUser(ctx, "nobody-at-all"); err != nil {
+		t.Fatal(err)
+	}
+	if argv := strings.Join(f.argv(t), "\n"); strings.Contains(argv, "-delete /Users/whole\n") || strings.Contains(argv, "-delete /Users/nobody-at-all") {
+		t.Fatalf("argv\n%s", argv)
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "users", "whole")); err != nil {
+		t.Fatal(err)
 	}
 }
