@@ -154,7 +154,8 @@ defmodule SymphonyElixir.AgentSandboxAppKitTest do
   end
 
   # Prints `bootstrap_look_up`'s result for the service: 0 when found, 1100 when the sandbox
-  # refuses it.
+  # refuses it. The python3 shim writes an xcrun cache complaint to stderr inside the sandbox, so
+  # stderr is dropped: only the printed result matters.
   defp lookup_command(service) do
     python = """
     import ctypes
@@ -164,7 +165,7 @@ defmodule SymphonyElixir.AgentSandboxAppKitTest do
     print(libc.bootstrap_look_up(bootstrap, b"#{service}", ctypes.byref(port)))
     """
 
-    "python3 -c '#{python}'"
+    "python3 -c '#{python}' 2>/dev/null"
   end
 
   # Runs `fun` and lists the owners of the windows on screen and the apps LaunchServices knows every
