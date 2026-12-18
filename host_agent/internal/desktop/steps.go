@@ -3,6 +3,7 @@
 package desktop
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/beneath"
 )
@@ -20,6 +22,10 @@ import (
 // user's reach, into the next repository's step. So what the user runs, its launchd jobs and its LaunchAgents are recorded
 // when the step opens (OpenStep), and whatever is new at its end is the step's, wherever its program is: every sweep ends it
 // (sweep), and the record goes only once it is all gone. Until then each take is refused, as for a process that will not end.
+//
+// A job and a LaunchAgents file are told by what they are, not by name: a step may load its own program under a label that
+// was loaded at its open, or rewrite a plist that was there. Each job is recorded as launchd describes it (LaunchdJob.sameAs),
+// and each file's bytes, so one the step changed is undone and the file put back.
 
 // stepRecord is what the desktop user had when a step opened, and the boot it opened in.
 type stepRecord struct {
@@ -27,6 +33,10 @@ type stepRecord struct {
 	Processes    []Process `json:"processes"`
 	Launchd      []string  `json:"launchd"`
 	LaunchAgents []string  `json:"launch_agents"`
+	// LaunchdJobs are the jobs loaded at the open as launchd described them, and LaunchAgentFiles the bytes of each file of
+	// the LaunchAgents; both nil in a record an agent before them wrote, which is then read by names alone.
+	LaunchdJobs      map[string]LaunchdJob `json:"launchd_jobs,omitempty"`
+	LaunchAgentFiles map[string][]byte     `json:"launch_agent_files,omitempty"`
 
 	// earlierBoot: the host restarted since, which ended every process the step left; its pids name others now.
 	earlierBoot bool
@@ -54,7 +64,7 @@ func (s *Sessions) OpenStep() error {
 	if s.Processes == nil {
 		return errors.New("a step needs the desktop user's processes listed: " + notListed)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), launchdWithin)
+	ctx, cancel := context.WithTimeout(context.Background(), stepLookWithin)
 	defer cancel()
 	var record stepRecord
 	var err error
@@ -68,9 +78,25 @@ func (s *Sessions) OpenStep() error {
 		if record.Launchd, err = s.Launchd.Labels(ctx); err != nil {
 			return fmt.Errorf("the launchd jobs of %s: %w", s.User, err)
 		}
+		record.LaunchdJobs = map[string]LaunchdJob{}
+		for _, label := range record.Launchd {
+			job, loaded, err := s.Launchd.Describe(ctx, label)
+			if err != nil {
+				return fmt.Errorf("the launchd job %s of %s: %w", label, s.User, err)
+			}
+			if loaded {
+				record.LaunchdJobs[label] = job
+			}
+		}
 	}
 	if record.LaunchAgents, err = s.launchAgents(); err != nil {
 		return err
+	}
+	record.LaunchAgentFiles = map[string][]byte{}
+	for _, name := range record.LaunchAgents {
+		if record.LaunchAgentFiles[name], err = s.readLaunchAgent(name); err != nil {
+			return fmt.Errorf("%s, in the LaunchAgents of %s: %w", name, s.User, err)
+		}
 	}
 	data, err := json.Marshal(record)
 	if err != nil {
@@ -117,39 +143,85 @@ func (r *stepRecord) newSince(process Process) bool {
 func (r *stepRecord) tracksProcesses() bool { return r != nil && !r.earlierBoot }
 
 // keptAliveSinceBefore is whether process, which came back each time it was ended, is a program launchd keeps alive in the
-// desktop user's session and not the step's: its program ran when the step opened, is not the system's (a step may run
-// /bin/sh), and is not where runs put theirs.
-func (r *stepRecord) keptAliveSinceBefore(process Process, inRunFolder func(string) bool) bool {
-	return !systemExecutable(process.Path) && !inRunFolder(process.Path) &&
-		slices.ContainsFunc(r.Processes, func(running Process) bool { return running.Path == process.Path })
+// desktop user's session and not the step's: launchd runs it now (running, its jobs by pid) under a job that is as it was at
+// the step's open, and its program is not the system's (a step may run /bin/sh) nor where runs put theirs. A record without
+// jobs, an agent's before them, asks only that its program ran at the open.
+func (r *stepRecord) keptAliveSinceBefore(process Process, inRunFolder func(string) bool, running map[int]LaunchdJob) bool {
+	if systemExecutable(process.Path) || inRunFolder(process.Path) {
+		return false
+	}
+	if r.LaunchdJobs == nil {
+		return slices.ContainsFunc(r.Processes, func(was Process) bool { return was.Path == process.Path })
+	}
+	job, found := running[process.PID]
+	was, recorded := r.LaunchdJobs[job.Label]
+	return found && recorded && was.sameAs(job)
 }
 
+// launchdJobsByPID are the desktop user's jobs that run a program now, by its pid.
+func (s *Sessions) launchdJobsByPID() (map[int]LaunchdJob, error) {
+	running := map[int]LaunchdJob{}
+	if s.Launchd == nil {
+		return running, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), stepLookWithin)
+	defer cancel()
+	labels, err := s.Launchd.Labels(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the launchd jobs of %s could not be listed: %w", s.User, err)
+	}
+	for _, label := range labels {
+		job, loaded, err := s.Launchd.Describe(ctx, label)
+		if err != nil {
+			return nil, fmt.Errorf("the launchd job %s of %s: %w", label, s.User, err)
+		}
+		if loaded && job.PID > 0 {
+			running[job.PID] = job
+		}
+	}
+	return running, nil
+}
+
+// stepLookWithin bounds one look at what the desktop user has: every launchd job described, and the LaunchAgents read.
+const stepLookWithin = time.Minute
+
+// launchAgentLimit is the most a LaunchAgents file may hold for a step to open: its bytes are kept in the record.
+const launchAgentLimit = 1 << 20
+
 // undoStep unloads the launchd jobs the step loaded, whoever's program they run (the system's are no exception: a step may
-// submit /bin/sh), and removes what it added to the LaunchAgents, which would start at the next login. Its error says what is
-// left.
+// submit /bin/sh), and puts the LaunchAgents back as they were: what the step added goes, and what it rewrote or removed is
+// written back, so nothing of it starts at the next login. A job is the step's when it was not loaded at the open, or is not
+// as it was then, unless its plist is the host's; and in any boot when it was loaded from a plist the step added or changed.
+// Its error says what is left.
 //
 // After a restart, what the step submitted is gone, and the login loaded jobs that were not loaded when it opened (an app's
-// own, a person's): only a job loaded from a plist the step added to the LaunchAgents is its.
+// own, a person's): only one from a plist the step added or changed is its.
 func (s *Sessions) undoStep(record *stepRecord) error {
 	names, err := s.launchAgents()
 	if err != nil {
 		return err
 	}
-	added := slices.DeleteFunc(names, func(name string) bool { return slices.Contains(record.LaunchAgents, name) })
+	added := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return slices.Contains(record.LaunchAgents, name) })
+	changed := s.changedLaunchAgents(record)
+	folder := filepath.Join(s.LaunchAgents...)
+	var stepPlists []string
+	for _, name := range append(slices.Clone(added), changed...) {
+		stepPlists = append(stepPlists, filepath.Join(folder, name))
+	}
 	var errs []error
 	if s.Launchd != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), launchdWithin)
+		ctx, cancel := context.WithTimeout(context.Background(), stepLookWithin)
 		defer cancel()
 		labels, err := s.Launchd.Labels(ctx)
 		if err != nil {
 			return fmt.Errorf("the launchd jobs of %s could not be listed: %w", s.User, err)
 		}
 		for _, label := range labels {
-			if !record.earlierBoot && slices.Contains(record.Launchd, label) || record.earlierBoot && len(added) == 0 {
+			if !record.mayHaveLoaded(label, len(stepPlists) > 0) {
 				continue
 			}
 			job, loaded, err := s.Launchd.Describe(ctx, label)
-			if err == nil && loaded && s.stepLoaded(record, job, added) {
+			if err == nil && loaded && record.loaded(job, stepPlists) {
 				if err = s.Launchd.Unload(ctx, job); err == nil {
 					s.logf("desktop: unloaded launchd job %s of %s, loaded by a step (%s, program %s)", label, s.User, job.Path, job.Program)
 				}
@@ -166,17 +238,51 @@ func (s *Sessions) undoStep(record *stepRecord) error {
 			s.logf("desktop: removed %s, put in the LaunchAgents of %s by a step", name, s.User)
 		}
 	}
+	for _, name := range changed {
+		if err := s.putLaunchAgentBack(name, record.LaunchAgentFiles[name]); err != nil {
+			errs = append(errs, fmt.Errorf("%s, changed in the LaunchAgents of %s by a step, could not be put back: %w", name, s.User, err))
+		} else {
+			s.logf("desktop: put back %s, changed in the LaunchAgents of %s by a step", name, s.User)
+		}
+	}
 	return errors.Join(errs...)
 }
 
-// stepLoaded is whether job, loaded now and not when the step opened, is the step's: in its boot, any but one from a plist of
-// the host's; after a restart, one from a plist the step added to the LaunchAgents.
-func (s *Sessions) stepLoaded(record *stepRecord, job LaunchdJob, added []string) bool {
-	if !record.earlierBoot {
-		return !job.fromHostPlist()
+// changedLaunchAgents are the files of the LaunchAgents at the open that are no longer as they were: rewritten, removed, or
+// no longer read as a file.
+func (s *Sessions) changedLaunchAgents(record *stepRecord) []string {
+	var changed []string
+	for name, was := range record.LaunchAgentFiles {
+		if now, err := s.readLaunchAgent(name); err != nil || !bytes.Equal(now, was) {
+			changed = append(changed, name)
+		}
 	}
-	folder := filepath.Join(s.LaunchAgents...)
-	return slices.ContainsFunc(added, func(name string) bool { return job.Path == filepath.Join(folder, name) })
+	slices.Sort(changed)
+	return changed
+}
+
+// mayHaveLoaded is whether the job of label may be the step's, before it is described: in the step's boot, one not loaded at
+// the open, or any when jobs were recorded as they were; after a restart, any while the step left a plist.
+func (r *stepRecord) mayHaveLoaded(label string, leftPlists bool) bool {
+	if r.earlierBoot {
+		return leftPlists
+	}
+	return r.LaunchdJobs != nil || leftPlists || !slices.Contains(r.Launchd, label)
+}
+
+// loaded is whether job, loaded now, is the step's (undoStep).
+func (r *stepRecord) loaded(job LaunchdJob, stepPlists []string) bool {
+	if slices.Contains(stepPlists, job.Path) {
+		return true
+	}
+	if r.earlierBoot || job.fromHostPlist() {
+		return false
+	}
+	if r.LaunchdJobs == nil {
+		return !slices.Contains(r.Launchd, job.Label)
+	}
+	was, recorded := r.LaunchdJobs[job.Label]
+	return !recorded || !was.sameAs(job)
 }
 
 // forgetStep drops the record once what the step left is gone.
@@ -217,6 +323,30 @@ func (s *Sessions) launchAgents() ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+// readLaunchAgent is the bytes of the LaunchAgents file name: a file of one name, through no link.
+func (s *Sessions) readLaunchAgent(name string) ([]byte, error) {
+	folder, err := beneath.Open(s.LaunchAgents[0], s.LaunchAgents[1:]...)
+	if err != nil {
+		return nil, err
+	}
+	defer folder.Close()
+	return folder.Read(name, nil, launchAgentLimit)
+}
+
+// putLaunchAgentBack writes the LaunchAgents file name as it was, the folder's owner's, as launchd loads it.
+func (s *Sessions) putLaunchAgentBack(name string, was []byte) error {
+	folder, err := beneath.Open(s.LaunchAgents[0], s.LaunchAgents[1:]...)
+	if err != nil {
+		return err
+	}
+	defer folder.Close()
+	owner, err := folder.Owner()
+	if err != nil {
+		return err
+	}
+	return folder.Replace(name, was, func(file *os.File) error { return file.Chown(owner, -1) })
 }
 
 func (s *Sessions) removeLaunchAgent(name string) error {

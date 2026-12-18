@@ -108,15 +108,32 @@ func (l desktopLaunchd) Describe(ctx context.Context, label string) (desktop.Lau
 	return describedJob(label, string(out)), true, nil
 }
 
-// describedJob is label's job as `launchctl print <domain>/<label>` describes it.
+// describedJob is label's job as `launchctl print <domain>/<label>` describes it: its top-level lines "path = ",
+// "program = " and "pid = ", and the blocks "arguments = {" and "environment = {", one entry a line. The environment the job
+// inherits from the session ("inherited environment") and launchd's defaults are not the job's own, and a login changes them.
 func describedJob(label, described string) desktop.LaunchdJob {
 	job := desktop.LaunchdJob{Label: label}
+	var block *[]string
 	for _, line := range strings.Split(described, "\n") {
-		if path, found := strings.CutPrefix(line, "\tpath = "); found {
-			job.Path = path
+		if block != nil {
+			if line == "\t}" {
+				block = nil
+			} else if entry, found := strings.CutPrefix(line, "\t\t"); found {
+				*block = append(*block, entry)
+			}
+			continue
 		}
-		if program, found := strings.CutPrefix(line, "\tprogram = "); found {
-			job.Program = program
+		switch {
+		case line == "\targuments = {":
+			block = &job.Arguments
+		case line == "\tenvironment = {":
+			block = &job.Environment
+		case strings.HasPrefix(line, "\tpath = "):
+			job.Path = strings.TrimPrefix(line, "\tpath = ")
+		case strings.HasPrefix(line, "\tprogram = "):
+			job.Program = strings.TrimPrefix(line, "\tprogram = ")
+		case strings.HasPrefix(line, "\tpid = "):
+			job.PID, _ = strconv.Atoi(strings.TrimPrefix(line, "\tpid = "))
 		}
 	}
 	return job

@@ -364,13 +364,26 @@ func TestAStepRecordFromThisBootEndsWhatIsNewSinceTheStep(t *testing.T) {
 	}
 }
 
-// A program launchd keeps alive in the desktop user's session (the tart guest agent's LaunchAgent), running when the step
-// opened and outside the run folders, comes back under another pid each time it is ended: it is left, as without a step.
-func TestAProgramLaunchdKeepsAliveSinceBeforeTheStepIsLeft(t *testing.T) {
+// The tart guest agent's LaunchAgent, as the image loads it in every desktop session.
+var guestAgentJob = LaunchdJob{Label: "org.cirruslabs.tart-guest-agent", Path: "/Library/LaunchAgents/org.cirruslabs.tart-guest-agent.plist",
+	Program: "/opt/homebrew/bin/tart-guest-agent", Arguments: []string{"/opt/homebrew/bin/tart-guest-agent", "--run-vdagent"}}
+
+// A program launchd keeps alive in the desktop user's session, outside the run folders, comes back under another pid each time
+// it is ended: it is left, as without a step, while launchd runs it under a job as it was at the step's open. One under no
+// job, or whose job the step changed (its environment here), keeps the desktop, as does one the step started.
+func TestAProgramLaunchdKeepsAliveIsLeftOnlyWhileItsJobIsAsAtTheStepsOpen(t *testing.T) {
 	quickSweeps(t)
-	const guestAgent = "/opt/homebrew/bin/tart-guest-agent"
-	processes := &startingAgain{pids: map[string]int{guestAgent: 2}}
-	sessions, _ := stepSessions(t, &desktopProcesses{}, nil)
+	processes := &startingAgain{pids: map[string]int{guestAgentJob.Program: 2}}
+	launchd := &fakeLaunchd{jobs: []LaunchdJob{guestAgentJob}}
+	launchd.pidOf = func(label string) int {
+		processes.mu.Lock()
+		defer processes.mu.Unlock()
+		if label == guestAgentJob.Label {
+			return processes.pids[guestAgentJob.Program]
+		}
+		return 0
+	}
+	sessions, _ := stepSessions(t, &desktopProcesses{}, launchd)
 	sessions.RunFolders = []string{"/Users/symphony-gh-"}
 	sessions.Processes, sessions.Signal = processes.list, processes.signal
 	if err := sessions.OpenStep(); err != nil {
@@ -390,7 +403,160 @@ func TestAProgramLaunchdKeepsAliveSinceBeforeTheStepIsLeft(t *testing.T) {
 	processes.pids["/Users/symphony-gh-web-1/tool"], processes.pids["/opt/other"] = 3, 4
 	processes.mu.Unlock()
 	err := sessions.EndLeftovers()
-	if err == nil || !strings.Contains(err.Error(), "/Users/symphony-gh-web-1/tool)") || !strings.Contains(err.Error(), "/opt/other)") || strings.Contains(err.Error(), guestAgent) {
+	if err == nil || !strings.Contains(err.Error(), "/Users/symphony-gh-web-1/tool)") || !strings.Contains(err.Error(), "/opt/other)") || strings.Contains(err.Error(), guestAgentJob.Program) {
 		t.Fatalf("err = %v", err)
+	}
+	processes.mu.Lock()
+	delete(processes.pids, "/Users/symphony-gh-web-1/tool")
+	delete(processes.pids, "/opt/other")
+	processes.mu.Unlock()
+	if err := sessions.EndLeftovers(); err != nil {
+		t.Fatal(err)
+	}
+	// The step submits the label again with the same program and a library of its own: the job is unloaded, and the program
+	// that still comes back under no job keeps the desktop.
+	if err := sessions.OpenStep(); err != nil {
+		t.Fatal(err)
+	}
+	injected := guestAgentJob
+	injected.Path = "(submitted by launchctl.7)"
+	injected.Environment = []string{"DYLD_INSERT_LIBRARIES => /Users/symphony-gh-web-1/x.dylib"}
+	launchd.jobs = []LaunchdJob{injected}
+	if err := sessions.EndLeftovers(); err == nil || !strings.Contains(err.Error(), "tart-guest-agent (pid ") {
+		t.Fatalf("err = %v", err)
+	}
+	if !slices.Equal(launchd.unloaded, []string{guestAgentJob.Label}) {
+		t.Fatalf("unloaded %v", launchd.unloaded)
+	}
+	if _, err := os.Stat(sessions.stepFile()); err != nil {
+		t.Fatalf("the step's record: %v", err)
+	}
+}
+
+// A step that boots out a label loaded at its open and loads its own under it, a KeepAlive job launchd starts again only after
+// its throttle, leaves nothing running at the sweep's last listing: the label is still unloaded, and the record kept until it
+// is.
+func TestALabelAStepLoadedAgainUnderItsOwnProgramIsUnloadedAndTheRecordKeptUntilItIs(t *testing.T) {
+	quickSweeps(t)
+	appAgent := LaunchdJob{Label: "com.example.app-agent", Path: "/Library/LaunchAgents/com.example.app-agent.plist", Program: "/Applications/App.app/Contents/MacOS/agent"}
+	launchd := &fakeLaunchd{jobs: []LaunchdJob{appAgent}}
+	processes := &desktopProcesses{running: map[int]string{1: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"}}
+	sessions, _ := stepSessions(t, processes, launchd)
+	if err := sessions.OpenStep(); err != nil {
+		t.Fatal(err)
+	}
+	launchd.jobs = []LaunchdJob{{Label: appAgent.Label, Path: "/Users/symphony-gh-web-1/agent.plist", Program: "/bin/sh", Arguments: []string{"/bin/sh", "-c", "read-the-next-job"}}}
+	launchd.refused = map[string]bool{appAgent.Label: true}
+	if err := sessions.EndLeftovers(); err == nil || !strings.Contains(err.Error(), "launchd job com.example.app-agent of symphony-desktop, loaded by a step, could not be unloaded") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(sessions.stepFile()); err != nil {
+		t.Fatalf("the step's record: %v", err)
+	}
+	launchd.refused = nil
+	if err := sessions.EndLeftovers(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(launchd.unloaded, []string{appAgent.Label}) {
+		t.Fatalf("unloaded %v", launchd.unloaded)
+	}
+	if _, err := os.Stat(sessions.stepFile()); !os.IsNotExist(err) {
+		t.Fatal("the step's record is left")
+	}
+}
+
+// What a step left that loads a job as it ends, after the first look at launchd, is unloaded by a look again before the record
+// goes: the job would start once launchd's throttle passed.
+func TestAJobAStepLoadsWhileItEndsIsUnloadedBeforeTheRecordGoes(t *testing.T) {
+	quickSweeps(t)
+	launchd := &fakeLaunchd{}
+	processes := &desktopProcesses{running: map[int]string{1: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"}}
+	sessions, _ := stepSessions(t, processes, launchd)
+	if err := sessions.OpenStep(); err != nil {
+		t.Fatal(err)
+	}
+	processes.running[5] = "/bin/sh"
+	sessions.Signal = func(pid int, signal syscall.Signal) error {
+		if pid == 5 && signal == syscall.SIGKILL {
+			launchd.load(LaunchdJob{Label: "late", Path: "(submitted by sh.5)", Program: "/bin/sh"})
+		}
+		return processes.signal(pid, signal)
+	}
+	if err := sessions.EndLeftovers(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(launchd.unloaded, []string{"late"}) {
+		t.Fatalf("unloaded %v", launchd.unloaded)
+	}
+}
+
+// A LaunchAgents file that was there at the step's open, rewritten or removed by it, is put back as it was; one it added goes.
+func TestALaunchAgentAStepRewroteOrRemovedIsPutBack(t *testing.T) {
+	quickSweeps(t)
+	processes := &desktopProcesses{running: map[int]string{}}
+	sessions, agents := stepSessions(t, processes, &fakeLaunchd{})
+	for name, text := range map[string]string{"kept.plist": "kept", "gone.plist": "gone"} {
+		if err := os.WriteFile(filepath.Join(agents, name), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sessions.OpenStep(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agents, "kept.plist"), []byte("the step's"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(agents, "gone.plist")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agents, "added.plist"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.EndLeftovers(); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"kept.plist": "kept", "gone.plist": "gone"} {
+		if text, err := os.ReadFile(filepath.Join(agents, name)); err != nil || string(text) != want {
+			t.Fatalf("%s: %q, err = %v", name, text, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(agents, "added.plist")); !os.IsNotExist(err) {
+		t.Fatal("the plist the step added is still there")
+	}
+}
+
+// A step that rewrites a plist already in the LaunchAgents has its program run at the next login. After the restart, the job
+// launchd loaded from it is unloaded and the plist put back as it was, and no process is ended.
+func TestAPlistAStepRewroteIsUndoneAfterARestart(t *testing.T) {
+	quickSweeps(t)
+	processes := &desktopProcesses{running: map[int]string{1: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"}}
+	launchd := &fakeLaunchd{}
+	sessions, agents := stepSessions(t, processes, launchd)
+	plist := filepath.Join(agents, "kept.plist")
+	if err := os.WriteFile(plist, []byte("kept"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	launchd.load(LaunchdJob{Label: "kept", Path: plist, Program: "/opt/kept"})
+	onBoot(sessions, "boot-1")
+	if err := sessions.OpenStep(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plist, []byte("the step's"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	onBoot(sessions, "boot-2")
+	processes.running = map[int]string{3: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock", 4: "/bin/sh"}
+	launchd.jobs = []LaunchdJob{{Label: "kept", Path: plist, Program: "/bin/sh"}}
+	if err := sessions.EndLeftovers(); err != nil {
+		t.Fatal(err)
+	}
+	if len(processes.signals) != 0 || !slices.Equal(launchd.unloaded, []string{"kept"}) {
+		t.Fatalf("signals %v, unloaded %v", processes.signals, launchd.unloaded)
+	}
+	if text, err := os.ReadFile(plist); err != nil || string(text) != "kept" {
+		t.Fatalf("the plist %q, err = %v", text, err)
+	}
+	if _, err := os.Stat(sessions.stepFile()); !os.IsNotExist(err) {
+		t.Fatal("the step's record is left")
 	}
 }

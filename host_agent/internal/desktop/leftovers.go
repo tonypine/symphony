@@ -192,6 +192,12 @@ func (s *Sessions) endLeftovers(keptAlive map[string]bool) (comeBack []Process, 
 	}
 	defer func() {
 		if step != nil && err == nil && unswept == "" {
+			// Look at launchd again, now that nothing of the step runs: a job it loaded as it ended would start once launchd's
+			// throttle passed, with nothing running at the last listing.
+			if err = s.undoStep(step); err != nil {
+				err = fmt.Errorf("what a step at the desktop left: %w", err)
+				return
+			}
 			err = s.forgetStep()
 		}
 	}()
@@ -247,11 +253,15 @@ func (s *Sessions) endLeftovers(keptAlive map[string]bool) (comeBack []Process, 
 			others = append(others, process)
 		}
 	}
-	if step.tracksProcesses() {
+	if step.tracksProcesses() && len(others) > 0 {
 		// While a step's record is kept, only a program launchd kept alive since before the step opened is left.
+		running, err := s.launchdJobsByPID()
+		if err != nil {
+			return nil, "", err
+		}
 		var kept []Process
 		for _, process := range others {
-			if step.keptAliveSinceBefore(process, s.inRunFolder) {
+			if step.keptAliveSinceBefore(process, s.inRunFolder, running) {
 				kept = append(kept, process)
 			} else {
 				passes = append(passes, process)

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -256,6 +257,33 @@ func launchdDomain(t *testing.T, f *fixture, jobs map[string]string) (calls stri
 	return calls
 }
 
+// A job is told by what `launchctl print <domain>/<label>` says it is: its plist, program, arguments and own environment, and
+// the pid it runs, not the environment it inherits from the session, which a login changes. (The shape is macOS 15's.)
+func TestALaunchdJobIsReadAsLaunchctlPrintsIt(t *testing.T) {
+	printed := "gui/502/org.cirruslabs.tart-guest-agent = {\n" +
+		"\tactive count = 1\n" +
+		"\tpath = /Library/LaunchAgents/org.cirruslabs.tart-guest-agent.plist\n" +
+		"\ttype = LaunchAgent\n" +
+		"\tstate = running\n\n" +
+		"\tprogram = /opt/homebrew/bin/tart-guest-agent\n" +
+		"\targuments = {\n\t\t/opt/homebrew/bin/tart-guest-agent\n\t\t--run-vdagent\n\t}\n\n" +
+		"\tinherited environment = {\n\t\tSSH_AUTH_SOCK => /private/tmp/com.apple.launchd.x/Listeners\n\t}\n\n" +
+		"\tdefault environment = {\n\t\tPATH => /usr/bin:/bin:/usr/sbin:/sbin\n\t}\n\n" +
+		"\tenvironment = {\n\t\tPATH => /bin:/usr/bin\n\t\tXPC_SERVICE_NAME => org.cirruslabs.tart-guest-agent\n\t}\n\n" +
+		"\tdomain = gui/502 [100005]\n" +
+		"\tpid = 812\n" +
+		"\tendpoints = {\n\t\t\"com.example.x\" = {\n\t\t\tport = 0x1\n\t\t}\n\t}\n" +
+		"}\n"
+	want := desktop.LaunchdJob{
+		Label: "org.cirruslabs.tart-guest-agent", Path: "/Library/LaunchAgents/org.cirruslabs.tart-guest-agent.plist",
+		Program: "/opt/homebrew/bin/tart-guest-agent", Arguments: []string{"/opt/homebrew/bin/tart-guest-agent", "--run-vdagent"},
+		Environment: []string{"PATH => /bin:/usr/bin", "XPC_SERVICE_NAME => org.cirruslabs.tart-guest-agent"}, PID: 812,
+	}
+	if job := describedJob("org.cirruslabs.tart-guest-agent", printed); !reflect.DeepEqual(job, want) {
+		t.Fatalf("%+v", job)
+	}
+}
+
 // The desktop user's jobs are read and unloaded with launchctl, in that user's domain; the plist an app left in
 // the user's LaunchAgents goes, so the next login does not load it.
 func TestTheDesktopUsersLaunchdIsAskedWithLaunchctl(t *testing.T) {
@@ -274,7 +302,7 @@ func TestTheDesktopUsersLaunchdIsAskedWithLaunchctl(t *testing.T) {
 		t.Fatalf("%v %v", labels, err)
 	}
 	job, loaded, err := launchd.Describe(context.Background(), "com.example.a")
-	if err != nil || !loaded || job != (desktop.LaunchdJob{Label: "com.example.a", Path: plist, Program: "/opt/a b"}) {
+	if err != nil || !loaded || !reflect.DeepEqual(job, desktop.LaunchdJob{Label: "com.example.a", Path: plist, Program: "/opt/a b", PID: 3}) {
 		t.Fatalf("%+v %v %v", job, loaded, err)
 	}
 	if _, loaded, err := launchd.Describe(context.Background(), "gone"); loaded || err != nil {
