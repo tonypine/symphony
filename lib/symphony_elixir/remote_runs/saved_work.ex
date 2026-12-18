@@ -24,6 +24,9 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
   @pieces ~w(commits.bundle changes.patch untracked.tar session.jsonl memory.tar)
   @manifest "saved.json"
 
+  @typedoc "The ticket a run works for, with whatever else the caller holds of it."
+  @type ticket :: %{required(:repo_key) => String.t(), required(:issue_id) => String.t(), optional(atom()) => term()}
+
   @typedoc "A save as kept: the run that made it, its system, branch, head and session, and its pieces."
   @type saved :: %{required(String.t()) => term()}
 
@@ -190,7 +193,7 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
   than the one that held it), or when the save was made on another host (the ticket's sandbox there is older than the
   save: it went on elsewhere since). Nil otherwise, and for a host whose agent does not list its sandboxes.
   """
-  @spec for_run(%{repo_key: String.t(), issue_id: String.t()}, map() | nil, atom() | String.t(), String.t() | nil) ::
+  @spec for_run(ticket(), map() | nil, atom() | String.t(), String.t() | nil) ::
           saved() | nil
   def for_run(%{repo_key: repo_key, issue_id: issue_id}, capacity, host_kind, host_id) do
     with %{"sandboxes" => sandboxes} when is_list(sandboxes) <- capacity,

@@ -232,15 +232,16 @@ defmodule SymphonyElixir.Infrastructure do
 
   @typedoc """
   What cloud-init, or a macOS guest's script, carries besides the token: the agent channel's address,
-  when a network account exists, the single-use key the machine joins the tailnet with and, for a
+  when a network account exists, the single-use key the machine joins the tailnet with, for a
   macOS guest, the public half of the key a person's SSH sessions open with
-  (`SymphonyElixir.Infrastructure.OperatorKey`).
+  (`SymphonyElixir.Infrastructure.OperatorKey`), and the name the guest takes (`computer_name`).
   """
   @type enrolment :: %{
           :agent_url => String.t(),
           :tailnet_auth_key => String.t() | nil,
           optional(:ca_pem) => String.t() | nil,
-          optional(:operator_public_key) => String.t() | nil
+          optional(:operator_public_key) => String.t() | nil,
+          optional(:computer_name) => String.t() | nil
         }
 
   @typedoc """
@@ -389,7 +390,8 @@ defmodule SymphonyElixir.Infrastructure do
   `mint_enrolment_token/2` takes it; `making` and `step_id`, what the machine's agent is about to do, for
   Symphony's yes to it (`HostVm.enrol/2`): `{:keep_host_vm, sentence}` when the VM it has must stay.
   """
-  @spec enrol_host_vm(String.t(), keyword()) :: {:ok, %{host: record(), user_data: String.t()}} | error()
+  @spec enrol_host_vm(String.t(), keyword()) ::
+          {:ok, %{host: record(), user_data: String.t(), set_up: String.t()}} | error()
   def enrol_host_vm(machine_id, opts \\ []) when is_binary(machine_id), do: HostVm.enrol(machine_id, opts)
 
   @doc """
