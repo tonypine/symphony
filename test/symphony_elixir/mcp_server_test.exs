@@ -1256,6 +1256,34 @@ defmodule SymphonyElixir.McpServerTest do
     end
   end
 
+  test "run_tests waits for its turn on the host before its time starts" do
+    server = unique_server()
+    start_supervised!({McpServer, name: server})
+    test_pid = self()
+
+    context = %{
+      issue_id: "issue-1",
+      workspace: System.tmp_dir!(),
+      heavy_steps: fn name, run ->
+        send(test_pid, {:heavy_step, name})
+        run.()
+      end
+    }
+
+    session = start_transport_session!(context, server)
+    socket = connect_session!(session)
+
+    try do
+      assert %{"result" => %{"content" => [%{"text" => _answer}]}} = request!(socket, 1, "tools/call", %{"name" => "run_tests", "arguments" => %{"files" => []}})
+      assert_received {:heavy_step, "tests"}
+      request!(socket, 2, "tools/call", %{"name" => "run_checks", "arguments" => %{}})
+      refute_received {:heavy_step, _name}
+    after
+      close_socket(socket)
+      McpServer.stop_session(session, server: server)
+    end
+  end
+
   test "run_checks outlives its own commands' timeout by a minute, whatever the operator's tool timeout" do
     server = unique_server()
     start_supervised!({McpServer, name: server})

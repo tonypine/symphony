@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/apply"
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
@@ -32,6 +34,8 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/status"
 	"github.com/tonypine/symphony/host_agent/internal/trust"
 	"github.com/tonypine/symphony/host_agent/internal/usage"
+	"github.com/tonypine/symphony/host_agent/internal/vmcheck"
+	"github.com/tonypine/symphony/host_agent/internal/vmsession"
 )
 
 // Agent is one machine's agent.
@@ -60,7 +64,11 @@ type Agent struct {
 	// (runnerrelease.ClaudeCodeDownload from Anthropic's releases when nil).
 	Runners            *runnerrelease.Cache
 	DownloadClaudeCode runnerrelease.Download
-	// MaxSlots is the most tickets the host takes at once (capacity.Slots).
+	// GitHubJobs is where the host runs GitHub jobs; nil for a host that runs none.
+	GitHubJobs githubrunner.Machine
+	// VMChecks are what a new host VM passes before it takes work; nil for none.
+	VMChecks *vmcheck.Checks
+	// MaxSlots is the most tickets the host takes at once (capacity.Slots) until Symphony sends its limits (Runs.SetLimits).
 	MaxSlots int
 	// HostKind is the kind of runs the host takes (capacity.HostKind), reported with its slots.
 	HostKind string
@@ -73,8 +81,10 @@ type Agent struct {
 	// Kind is what the agent enrols as: "machine" for a machine's agent, which owns the host VM
 	// (VM) and takes no run itself; empty for a host's.
 	Kind string
-	// VM is the host VM a machine's agent owns; set, the agent runs as a machine (RunMachine).
-	VM VM
+	// VM is the first host VM a machine's agent owns; set, the agent runs as a machine (RunMachine). Fleet is the VMs
+	// beside it; nil for a machine that keeps none.
+	VM    VM
+	Fleet Fleet
 	// Trust is what the agent's calls to Symphony trust (trust.Load of ConfigDir when nil): the
 	// system's roots, and Symphony's own CA when the config folder holds one.
 	Trust *trust.Trust
@@ -104,8 +114,15 @@ type Agent struct {
 	hostID        string
 	commandStream *commands.Stream
 	runs          *Runs
+	githubRunners *githubrunner.Runners
 	// hostCommands runs the commands a person gives the host (symphony host ssh).
 	hostCommands hostcommand.Runner
+	// vmSessions runs a person's live sessions on the VM: its shell, and a Mac's desktop (session.open).
+	vmSessions vmsession.Sessions
+	// dataCopier carries a site's data to or from another host. converging is held by a pass that brings the host to its
+	// manifest and by the copy while a service of the data is stopped.
+	dataCopier   apply.DataCopier
+	converging   sync.Mutex
 	applier      apply.Applier
 	lastManifest string
 	machine      machineState
@@ -147,7 +164,10 @@ type heartbeat struct {
 	// contents is what the last pass saw on the host beside its runs, and when, which every report says.
 	contents   *manifest.HostContents
 	contentsAt time.Time
-	sentAt     time.Time
+	// dataBytes is how much the sites' data held when it was last measured (dataBytesAt).
+	dataBytes   map[string]int64
+	dataBytesAt time.Time
+	sentAt      time.Time
 }
 
 // Run enrols when the agent has no identity yet, then holds the command stream open and passes
@@ -168,6 +188,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}()
 	// Once the stream stopped, the commands a person gave the host are ended with the agent.
 	defer a.hostCommands.Wait()
+	defer a.vmSessions.Wait()
 	defer stream.Wait()
 	var beating sync.WaitGroup
 	beating.Add(1)
@@ -176,10 +197,23 @@ func (a *Agent) Run(ctx context.Context) error {
 		a.beat(ctx)
 	}()
 	defer beating.Wait()
+	if a.githubRunners != nil {
+		go a.githubRunners.WatchDisk(ctx, func() (float64, float64) { return machine.DiskGB(), machine.DiskFreeGB() })
+		go a.githubRunners.WatchMemory(ctx, func() (int, int) { return machine.AvailableMB(), a.runs.FreeMemoryFloorMB() })
+	}
 	defer a.readUsage(ctx)()
 	// The heartbeat reports the host while its sandboxes are set up again, which may wait on a
 	// slow docker or a runtime's fill: a silent host's runs are ended. The run commands wait for it.
 	a.runs.Restore(ctx)
+	if a.VMChecks != nil {
+		var checking sync.WaitGroup
+		checking.Add(1)
+		go func() {
+			defer checking.Done()
+			a.VMChecks.Run(ctx, a.askReport)
+		}()
+		defer checking.Wait()
+	}
 	if a.keepsClaudeCode() {
 		var keeping sync.WaitGroup
 		keeping.Add(1)
@@ -253,11 +287,21 @@ func (a *Agent) Start(ctx context.Context) error {
 		PullCredential: a.client.ImagePullCredential, PullRefused: a.client.RefuseImagePullCredential, Secret: a.client.RunSecret, Dir: filepath.Join(a.StateDir, "runs"), Log: a.Log,
 		PinnedClaudeCode: a.claudeCode.Folder, Changed: a.askReport,
 	}
+	if a.GitHubJobs != nil {
+		a.githubRunners = &githubrunner.Runners{Machine: a.GitHubJobs, Configure: a.client.GitHubRunnerConfiguration, MemoryMB: a.runs.PlaceMaxMB, CPUs: a.runs.PlaceCPUs, DiskGB: a.runs.PlaceDiskGB, Changed: a.askReport, Log: a.Log}
+	}
 	a.hostCommands.Symphony, a.hostCommands.Log = a.client, a.Log
 	a.hostCommands.Scopes = hostcommand.SystemdScopes(filepath.Join(a.StateDir, "host-commands"))
 	a.hostCommands.Scopes.EndLeftovers(ctx, a.Log)
+	a.setUpVMSessions()
 	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
 	a.deployer = a.newDeployer()
+	a.dataCopier.Applier, a.dataCopier.Symphony, a.dataCopier.Stream, a.dataCopier.Log = a.applier, a.client, apply.DockerStream, a.Log
+	a.dataCopier.Alone = func(do func() error) error {
+		a.converging.Lock()
+		defer a.converging.Unlock()
+		return do()
+	}
 	a.Log.Printf("host %s, channel %s", enrolled.HostID, url)
 	return nil
 }
@@ -338,6 +382,7 @@ func (a *Agent) Pass(ctx context.Context) {
 	a.watchUsage(m)
 	report.ServicesReadAt = time.Now()
 	services, unread := a.applier.Health(ctx, a.services(m))
+	a.markPaused(m, services)
 	leaveOutUndos(m, services)
 	report.Services = services
 	if err := errors.Join(applied, unread); err != nil {
@@ -477,6 +522,11 @@ type passEnding interface {
 	UnclosedPassesReported()
 }
 
+// desktopSharing is a sandbox driver whose host has one desktop, which its work has in turn.
+type desktopSharing interface {
+	DesktopTurns() *manifest.Desktop
+}
+
 // operatorReachable is a sandbox driver whose host a person reaches over SSH.
 type operatorReachable interface {
 	OperatorAccess() manifest.OperatorAccess
@@ -486,8 +536,12 @@ type operatorReachable interface {
 func (a *Agent) report(ctx context.Context, report manifest.Report) {
 	readAt := time.Now()
 	contents := a.contents(ctx)
+	dataBytes := a.dataBytes(ctx)
 	a.heartbeat.mu.Lock()
 	a.heartbeat.contents, a.heartbeat.contentsAt = contents, readAt
+	if dataBytes != nil {
+		a.heartbeat.dataBytes, a.heartbeat.dataBytesAt = dataBytes, readAt
+	}
 	a.heartbeat.last, a.heartbeat.known = report, true
 	a.heartbeat.mu.Unlock()
 	a.send(ctx, report)
@@ -502,6 +556,7 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		contents.AgeSeconds = int(time.Since(a.heartbeat.contentsAt).Seconds())
 		report.Contents = &contents
 	}
+	report.DataBytes = a.heartbeat.dataBytes
 	a.heartbeat.mu.Unlock()
 	if !report.ServicesReadAt.IsZero() {
 		age := int(time.Since(report.ServicesReadAt).Milliseconds()) + 1
@@ -513,7 +568,12 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 	report.Capacity = &manifest.Capacity{HostKind: a.HostKind}
 	if a.Sandboxes != nil {
 		report.Capacity.SlotsTotal = a.slots(figures)
-		report.Capacity.SlotsUsed = a.runs.SlotsUsed()
+		report.Capacity.Sandboxes = a.runs.Held()
+		report.Capacity.SlotsUsed = len(report.Capacity.Sandboxes)
+		if figures.RAMAvailableMB > 0 {
+			available := int(figures.RAMAvailableMB)
+			report.Capacity.MemoryAvailableMB = &available
+		}
 		report.Runs = a.runs.Reported(ctx, time.Now())
 		if offering, ok := a.Sandboxes.(capabilityOffering); ok {
 			report.Capacity.Capabilities = offering.Capabilities()
@@ -525,9 +585,19 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		if ending, ok := a.Sandboxes.(passEnding); ok {
 			report.UnclosedPasses = ending.UnclosedPasses()
 		}
+		if sharing, ok := a.Sandboxes.(desktopSharing); ok {
+			report.Desktop = sharing.DesktopTurns()
+		}
 		a.reportImages(ctx, report.Capacity)
 	}
 	a.putDeploys(&report)
+	if a.VMChecks != nil {
+		report.VMCheck = a.VMChecks.Report()
+	}
+	if a.githubRunners != nil {
+		report.GitHubRunner = a.githubRunners.Readiness(ctx)
+		report.GitHubRunners = a.githubRunners.Reported(ctx)
+	}
 	usageAccepted := a.putUsage(&report)
 	report.AgentVersion = a.Version
 	report.AgentStartedAt = a.StartedAt.UTC().Format(time.RFC3339)
@@ -538,9 +608,13 @@ func (a *Agent) send(ctx context.Context, report manifest.Report) {
 		return
 	}
 	a.reportTaken()
+	if a.githubRunners != nil {
+		a.githubRunners.Taken(ctx, report.GitHubRunners)
+	}
 	usageAccepted()
 	if a.runs != nil {
 		a.runs.SetupStepsReported()
+		a.runs.SetLimits(answer.VMLimits)
 	}
 	if ending, ok := a.Sandboxes.(passEnding); ok {
 		ending.UnclosedPassesReported()
@@ -577,7 +651,37 @@ func (a *Agent) putBuild(report *manifest.Report) {
 		report.AgentDigest, report.AgentArch = a.Digest, selfupdate.Arch()
 	}
 	report.HostCommands = hostcommand.Supported
+	report.VMSessions = a.takesVMSessions()
 }
+
+// desktopWatching is a sandbox driver whose VM has a desktop a person watches and takes control of.
+type desktopWatching interface {
+	WatchedDesktop() vmsession.Desktop
+}
+
+// sessionAccount is whose login shell a session opens: root on a Linux VM, the operator's user on a Mac's, as
+// `symphony host ssh` is.
+func sessionAccount() string {
+	if runtime.GOOS == "darwin" {
+		return "symphony-operator"
+	}
+	return "root"
+}
+
+// setUpVMSessions readies the VM's live sessions: only a host that takes runs (a VM) opens one.
+func (a *Agent) setUpVMSessions() {
+	a.vmSessions.Symphony, a.vmSessions.Log = vmsession.Channel{Client: a.client}, a.Log
+	if !a.takesVMSessions() {
+		return
+	}
+	a.vmSessions.Shell = vmsession.LoginShell(sessionAccount())
+	if watching, ok := a.Sandboxes.(desktopWatching); ok {
+		a.vmSessions.Desktop = watching.WatchedDesktop()
+	}
+}
+
+// takesVMSessions is whether this agent opens a person's live sessions: a VM's that takes runs.
+func (a *Agent) takesVMSessions() bool { return vmsession.Supported && a.Sandboxes != nil }
 
 func readText(path string) (string, error) {
 	data, err := os.ReadFile(path)

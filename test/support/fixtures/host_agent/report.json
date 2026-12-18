@@ -20,6 +20,8 @@
     "platform": "linux-amd64",
     "slots_total": 2,
     "slots_used": 1,
+    "sandboxes": ["mayor-profile-SY-1"],
+    "memory_available_mb": 5120,
     "capabilities": {"node": "24", "android-emulator": "kvm"},
     "run_images": ["ghcr.io/tonypine/symphony-run:0123456789abcdef0123456789abcdef01234567"],
     "claude_code": {
@@ -50,6 +52,7 @@
   "agent_digest": "5f2b000000000000000000000000000000000000000000000000000000000000",
   "agent_arch": "amd64",
   "host_commands": true,
+  "github_runners": null,
   "carries_deploys": true,
   "carries_undo": true,
   "carries_removals": true,

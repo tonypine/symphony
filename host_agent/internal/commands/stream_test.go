@@ -390,6 +390,22 @@ func TestADeclineOfARunsStartNamesTheSetupStepItFailedIn(t *testing.T) {
 	}
 }
 
+func TestADeclineOfAFullHostSaysSo(t *testing.T) {
+	fake := &symphony{serve: func(_ int, w http.ResponseWriter) bool {
+		_, _ = fmt.Fprint(w, event(9, "run.start"))
+		return true
+	}}
+	_, cancel, done := start(t, fake, func(Command) error { return &Declined{Reason: "no place left", Code: DeclinedFull} })
+
+	waitFor(t, func() bool { _, acks := fake.seen(); return len(acks) == 1 })
+	cancel()
+	<-done
+	want := `9/decline {"reason":"no place left","permanent":false,"agent_started_at":"2026-12-08T10:00:00Z","code":"full"}`
+	if _, acks := fake.seen(); acks[0] != want {
+		t.Fatalf("answers %q", acks)
+	}
+}
+
 func TestAFailedAckReconnectsAndAcksAgainWithoutHandlingTwice(t *testing.T) {
 	fake := &symphony{ackStatus: http.StatusBadGateway, serve: func(_ int, w http.ResponseWriter) bool {
 		_, _ = fmt.Fprint(w, event(5, "run.remove"))

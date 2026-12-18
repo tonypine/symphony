@@ -7,7 +7,7 @@ defmodule SymphonyElixirWeb.AgentCommandStreamTest do
   import Phoenix.ConnTest, only: [build_conn: 0, post: 3, json_response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.ControlToken
+  alias SymphonyElixir.{ControlToken, TicketEvents}
   alias SymphonyElixir.Infrastructure.{Address, CommandStream, Entity, PublicAddress, Store}
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -105,6 +105,23 @@ defmodule SymphonyElixirWeb.AgentCommandStreamTest do
     assert Infrastructure.run_start_refusal(host) == "this host has no runner cache"
     # The refusal is keyed on the declining agent's start, the run it declined with it.
     assert %{"agent_started_at" => "2026-12-08T10:00:00Z", "run_id" => "run-2"} = host.start_refusal
+  end
+
+  test "a run.start declined because the host is full refuses no run after it", %{host_id: host_id, credential: credential} do
+    :ok = RunStore.put_run_spec("run-1", %{run_id: "run-1", host_id: host_id, ticket: %{repo_key: "web", issue_id: "issue-full"}})
+    on_exit(fn -> RunStore.delete_run_spec("run-1") end)
+    {:ok, id} = CommandStream.send(host_id, %{type: "run.start", run_id: "run-1", spec: %{"protocol" => 1}})
+
+    capture_log(fn ->
+      body = %{"reason" => "the host has no place left", "permanent" => false, "code" => "full", "agent_started_at" => "2026-12-08T10:00:00Z"}
+      assert %{"id" => ^id} = decline(id, credential, body) |> json_response(200)
+    end)
+
+    assert [host] = SymphonyElixir.Infrastructure.list_hosts()
+    assert SymphonyElixir.Infrastructure.run_start_refusal(host) == nil
+    assert RunStore.get_run_spec("run-1") == nil
+    assert [%{payload: %{ended_because: "host_full"}}] = TicketEvents.query("issue-full", types: ["run.finished"])
+    assert [%{payload: %{host_id: ^host_id}}] = TicketEvents.query("issue-full", types: ["run.removed"])
   end
 
   test "a command sent while the agent is disconnected comes on connect, and once acked never again", %{port: port, host_id: host_id, credential: credential} do

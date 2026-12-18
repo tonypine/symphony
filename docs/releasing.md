@@ -164,8 +164,8 @@ The gate is the Mac checks with every group on, from a clean build, in three job
 
 - `release gate / macos / macos checks (app)`, on one self-hosted runner: the script tests that need a Mac,
   the app's clean release build, the release smoke test, the app's end-to-end tests, the update test and the install script.
-  The smoke test builds the Symphony release for this run's build number from nothing and files it
-  in the build store; the update test's two releases compile on top of it in the same job.
+  The smoke test builds the Symphony release for this run's build number from nothing, and the run
+  keeps it with the app's executable as its `tested-build` artifact; the update test's two releases compile on top of it in the same job.
 - `release gate / macos / macos checks (tests)`, on the other runner: the Swift tests from a clean debug
   build, the gallery on that build, the agent-sandbox build and the QA driver's tests.
 - `release gate / macos / macos checks (scripts)`, on Linux: the Xcode selection script, the shared test
@@ -174,9 +174,22 @@ The gate is the Mac checks with every group on, from a clean build, in three job
 Two more parts of the gate start with them: the UI adapters' conformance (`release gate / ui
 adapters`) and the macOS end-to-end test (`release gate / macos e2e`, below).
 
-Publishing needs all of it, so a red gate publishes nothing. The `release` job takes the app's executable
-and the smoke-tested release from the build store (building either from nothing when the store has
-none), signs, smoke-tests the signed app, packages and publishes.
+Publishing needs all of it, so a red gate publishes nothing. The `release` job takes that artifact
+([`tested-build.sh`](../scripts/ci/tested-build.sh)), refuses one whose SHA-256, commit or build number is not the gate's,
+and builds nothing itself. It signs, smoke-tests the signed app, packages and publishes.
+
+## Which Macs the jobs run on
+
+Every Mac job takes its runner's labels from a repository variable, a JSON list: `MACOS_RUNNER`, and `MACOS_HOST_RUNNER`
+for the macOS end-to-end test, which installs a host agent of its own with `sudo` and so needs a Mac where nothing else
+runs. With the variable unset, and in a pull request from a fork, which gets no variables, the labels are
+`["self-hosted","macOS","tahoe"]`. `MACOS_RUNNER` set to `["self-hosted","symphony-macos"]` sends the others to the Mac VMs whose
+GitHub jobs Symphony runs ([GitHub jobs](../lib/symphony_elixir/infrastructure/README.md#github-jobs)), each job in an account of its own.
+
+A step that needs the screen, or changes the login session, runs through
+[`desktop-step.sh`](../scripts/ci/desktop-step.sh), which works on both. On Symphony's VMs the command runs as the desktop's
+user with the variables it names by `--env` alone, so each such step names all of its `env:`
+(`scripts/ci/desktop-steps-test.py` checks it). A step marked `--no-screen` (the signing) runs in the job's own account.
 
 ## The macOS end-to-end test
 
@@ -202,6 +215,13 @@ with the other jobs, each with a time limit. No pull request shows this test, so
 A release from before deploys (its manifest has no `deploys`) runs beside a site a newer one deployed or took over:
 the host's agent takes nothing down for it and refuses the older agent it serves. See
 [Rollback](../macos/README.md#rollback). An older agent installed on the host by hand would take the site down.
+
+Go back to a release from before sites moved between hosts only with no move running: it would leave the old site
+without its writes.
+
+Going back to a release from before several VMs per machine ends a person's Stop of a host VM at the VM's next
+report: that release knows no `stopped_by`. Going forward again keeps it ended
+(`SymphonyElixir.Infrastructure.VmRecordsMigration`), so the VM can be restarted. Stop the VM again after going forward.
 
 ## When a workflow fails on main
 

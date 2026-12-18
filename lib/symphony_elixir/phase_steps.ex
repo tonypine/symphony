@@ -204,7 +204,8 @@ defmodule SymphonyElixir.PhaseSteps do
   hears the step start and end (`on_step`), on an agent step the lines of its turns so far
   (`transcript_lines`) and where its answer goes (`answer_dir`, `answer_path/2`), the walk's own
   commands (`builtins`), and on a CI Fix run the red head's failure it was sent for (`ci_failure`),
-  the merge conflict it was sent for (`pr_conflict`) and its pull request (`pr_url`), which the
+  the merge conflict it was sent for (`pr_conflict`), how a heavy step waits for its turn on the host
+  (`heavy_steps`, given the step's name and what runs it) and its pull request (`pr_url`), which the
   failed-check step reads. A caller keeps keys of its own in it too (the runner's walk does).
   """
   @type context :: %{
@@ -232,6 +233,7 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:manifest) => RepoManifest.t() | nil,
           optional(:host) => MachinePlatform.t(),
           optional(:last_failures) => [String.t()],
+          optional(:heavy_steps) => (String.t(), (-> term()) -> term()),
           optional(atom()) => term()
         }
 
@@ -628,10 +630,21 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp execute(step, context, attempt) do
     commands = commands(step, context)
+    record(context, "step.started", Map.put(step_payload(step), :command, command_line(commands)), [])
+    in_its_turn(step, context, fn -> execute(step, commands, context, attempt) end)
+  end
+
+  # A heavy step waits for its turn on its host first (`heavy_steps`), so its time starts with its turn.
+  defp in_its_turn(step, context, run) do
+    case {StepList.heavy_name(step), Map.get(context, :heavy_steps)} do
+      {name, heavy_steps} when is_binary(name) and is_function(heavy_steps, 2) -> heavy_steps.(name, run)
+      _runs_beside_others -> run.()
+    end
+  end
+
+  defp execute(step, commands, context, attempt) do
     started_ms = System.monotonic_time(:millisecond)
     deadline = DateTime.add(DateTime.utc_now(), step.timeout_ms, :millisecond)
-
-    record(context, "step.started", Map.put(step_payload(step), :command, command_line(commands)), [])
     if shell_command?(step, context), do: notify(context, {:started, step, deadline})
 
     result = run_step(step, commands, context, step_env(context.changes), started_ms + step.timeout_ms)

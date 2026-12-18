@@ -1,0 +1,332 @@
+defmodule SymphonyElixir.Infrastructure.RunRecords do
+  @moduledoc """
+  What runs on Symphony's VMs and what waits for them, read from what Symphony keeps: the Runs tab.
+
+  Every process Symphony runs on a VM has one record (`t:record/0`): a ticket's or a pull request's run (its spec,
+  `SymphonyElixir.RunStore.list_run_specs/0`, and its steps on the ticket's ledger) and a GitHub job (its row and the
+  runner that took it, `SymphonyElixir.Infrastructure.GitHubJob`, `SymphonyElixir.Infrastructure.Runner`). A record
+  names its owner, its VM, the step it is on and how long it has been on it, its total, and each step with its time and
+  its usual time: the median of the last #{20} of the same step for the same repository and system, read from its
+  #{50} most recently updated tickets, so a page read costs the same however long the repository's past (a GitHub job is
+  one step: its job). A step is slow at 1.5 times its usual time.
+
+  The waiting list (`t:waiting/0`) is the tickets the dispatch holds for a place on a VM, as the orchestrator published
+  them (`slot_waiting`, and `dispatch_skipped` on a host's gate, `SymphonyElixir.Dispatch.HostHold`), with the ticket
+  ahead of each in the dispatch order, and the GitHub jobs queued for a runner, with why (`SymphonyElixir.GitHubRunners.waits/1`).
+  """
+
+  alias SymphonyElixir.{Artifacts, GitHubRunners, Orchestrator, RunStore, TicketEvents}
+  alias SymphonyElixir.Dispatch.HostHold
+  alias SymphonyElixir.GitHubRunners.Jobs
+  alias SymphonyElixir.Infrastructure.{GitHubJob, Host, Runner, Store}
+
+  @usual_of 20
+  @usual_from_tickets 50
+  @slow_at 1.5
+  @step_types ~w(run.dispatched step.started step.completed)
+  @setup "Set up"
+  @kind_words %{"qa" => "QA", "code_review" => "Review", "landing" => "Landing", "epic_review" => "Review", "save_work" => "Save"}
+
+  @typedoc "One step of a record: its title, its seconds so far (nil before it started), its usual seconds, and where it is."
+  @type step :: %{
+          title: String.t(),
+          seconds: non_neg_integer() | nil,
+          usual_seconds: non_neg_integer() | nil,
+          state: String.t(),
+          slow: boolean()
+        }
+
+  @typedoc "A process Symphony runs on a VM (see the moduledoc)."
+  @type record :: %{
+          id: String.t(),
+          by: String.t(),
+          name: String.t(),
+          what: String.t(),
+          title: String.t() | nil,
+          repository: String.t() | nil,
+          host_id: String.t(),
+          vm: String.t() | nil,
+          step: String.t(),
+          step_seconds: non_neg_integer(),
+          usual_seconds: non_neg_integer() | nil,
+          slow: boolean(),
+          total_seconds: non_neg_integer(),
+          steps: [step()],
+          issue_id: String.t() | nil,
+          url: String.t() | nil
+        }
+
+  @typedoc "A ticket or a GitHub job waiting for a VM: why, behind whom, and for how long."
+  @type waiting :: %{
+          id: String.t(),
+          by: String.t(),
+          name: String.t(),
+          what: String.t(),
+          title: String.t() | nil,
+          why: String.t(),
+          behind: String.t() | nil,
+          waiting_seconds: non_neg_integer()
+        }
+
+  @doc """
+  The records running and the waiting list, as of `now`. Options: `snapshot`, the orchestrator's (its published one by
+  default, none when it does not answer), and `job_waits`, why each queued GitHub job waits (`GitHubRunners.waits/1`).
+  """
+  @spec read(DateTime.t(), keyword()) :: %{running: [record()], waiting: [waiting()]}
+  def read(%DateTime{} = now, opts \\ []) do
+    hosts = Store.read(fn -> Map.new(Store.all(Host), &{&1.id, &1}) end)
+    snapshot = opts |> Keyword.get_lazy(:snapshot, &Orchestrator.snapshot/0) |> snapshot_or_none()
+    job_waits = Keyword.get_lazy(opts, :job_waits, &GitHubRunners.waits/0)
+
+    %{
+      running: Enum.sort_by(runs(hosts, now) ++ jobs(hosts, now), &(-&1.total_seconds)),
+      waiting: Enum.sort_by(tickets_waiting(snapshot, now) ++ jobs_waiting(job_waits, now), &(-&1.waiting_seconds))
+    }
+  end
+
+  # An orchestrator that does not answer (`:timeout`, `:unavailable`) says nothing waits.
+  defp snapshot_or_none(%{} = snapshot), do: snapshot
+  defp snapshot_or_none(_none), do: %{}
+
+  # ---------- Runs of tickets and pull requests ----------
+
+  defp runs(hosts, now) do
+    specs =
+      for %{run_id: run_id, host_id: host_id, ticket: %{issue_id: _issue}} = spec <- List.wrap(RunStore.list_run_specs()),
+          is_binary(run_id) and is_binary(host_id),
+          do: spec
+
+    usual = specs |> Enum.map(&{&1.ticket.repo_key, host_kind(hosts[&1.host_id])}) |> Enum.uniq() |> Map.new(&{&1, usual_steps(&1, hosts)})
+
+    for spec <- specs do
+      host = hosts[spec.host_id]
+      events = run_events(spec.ticket.issue_id, spec.run_id)
+      steps = steps(spec, events, Map.get(usual, {spec.ticket.repo_key, host_kind(host)}, %{}), now)
+      now_step = Enum.find(steps, &(&1.state == "now")) || List.last(steps)
+
+      %{
+        id: spec.run_id,
+        by: "symphony",
+        name: spec.ticket[:identifier] || spec.ticket.issue_id,
+        what: Map.get(@kind_words, to_string(spec[:kind]), "Coding"),
+        title: ticket_title(spec.ticket.issue_id),
+        repository: spec.ticket.repo_key,
+        host_id: spec.host_id,
+        vm: host && host.name,
+        step: now_step.title,
+        step_seconds: now_step.seconds || 0,
+        usual_seconds: now_step.usual_seconds,
+        slow: now_step.slow,
+        total_seconds: since(dispatched_at(events), now),
+        steps: steps,
+        issue_id: spec.ticket.issue_id,
+        url: nil
+      }
+    end
+  end
+
+  defp run_events(issue_id, run_id), do: List.wrap(TicketEvents.query(issue_id, types: @step_types, run_id: run_id, limit: :all))
+
+  defp dispatched_at(events), do: Enum.find_value(events, &(&1.type == "run.dispatched" && &1.at))
+
+  defp ticket_title(issue_id) do
+    case RunStore.get_ticket_state(issue_id) do
+      %{} = record -> Map.get(record, :title)
+      _none -> nil
+    end
+  end
+
+  # The run's set-up (from its dispatch to its first step), then each step of its list, done, under way or to come.
+  defp steps(spec, events, usual, now) do
+    started = for %{type: "step.started", payload: %{step_id: id}, at: at} <- events, into: %{}, do: {id, at}
+    completed = for %{type: "step.completed", payload: %{step_id: id}, at: at} <- events, into: %{}, do: {id, at}
+    listed = for step <- List.wrap(spec[:steps]), id = step[:id] || step["id"], do: {id, step[:title] || step["title"] || id}
+    first = listed |> Enum.map(&started[elem(&1, 0)]) |> Enum.reject(&is_nil/1) |> Enum.min(DateTime, fn -> nil end)
+    dispatched = dispatched_at(events)
+
+    setup = step(@setup, dispatched, first, usual[@setup], now)
+    [setup | for({id, title} <- listed, do: step(title, started[id], completed[id], usual[id], now))]
+  end
+
+  defp step(title, nil, _ended, usual, _now), do: %{title: title, seconds: nil, usual_seconds: usual, state: "next", slow: false}
+
+  defp step(title, started, ended, usual, now) do
+    seconds = since(started, ended || now)
+    state = if ended, do: "done", else: "now"
+    %{title: title, seconds: seconds, usual_seconds: usual, state: state, slow: slow?(seconds, usual)}
+  end
+
+  defp slow?(_seconds, nil), do: false
+  defp slow?(seconds, usual), do: seconds > usual * @slow_at
+
+  # The usual seconds of each step of `repo_key`'s runs on a host of `kind`: the median of the last of each, by its id
+  # (the set-up by its title), from the repository's most recently updated tickets, the only ones read out of the store.
+  defp usual_steps({repo_key, kind}, hosts) do
+    durations =
+      for %{issue_id: issue_id} <- repo_key |> RunStore.list_recent_ticket_states(@usual_from_tickets) |> List.wrap(),
+          {_run_id, events} <- issue_id |> TicketEvents.query(types: @step_types, limit: :all) |> List.wrap() |> Enum.group_by(& &1.run_id),
+          run_kind(events, hosts) == kind,
+          duration <- run_durations(events),
+          do: duration
+
+    durations
+    |> Enum.group_by(&elem(&1, 0), &Tuple.delete_at(&1, 0))
+    |> Map.new(fn {id, ended} -> {id, ended |> Enum.sort_by(&elem(&1, 0), DateTime) |> Enum.take(-@usual_of) |> Enum.map(&elem(&1, 1)) |> median()} end)
+  end
+
+  defp run_kind(events, hosts) do
+    case Enum.find(events, &(&1.type == "run.dispatched")) do
+      %{payload: %{host_id: host_id}} -> host_kind(hosts[host_id])
+      _none -> nil
+    end
+  end
+
+  # Each step a run ended, and its set-up once its first step started: `{id, ended at, seconds}`.
+  defp run_durations(events) do
+    started = for %{type: "step.started", payload: %{step_id: id}, at: at} <- events, into: %{}, do: {id, at}
+
+    steps =
+      for %{type: "step.completed", payload: %{step_id: id}, at: at} <- events, from = started[id], do: {id, at, since(from, at)}
+
+    first = started |> Map.values() |> Enum.min(DateTime, fn -> nil end)
+
+    case {dispatched_at(events), first} do
+      {%DateTime{} = dispatched, %DateTime{}} -> [{@setup, first, since(dispatched, first)} | steps]
+      _not_both -> steps
+    end
+  end
+
+  @doc """
+  The newest picture run `run_id`'s QA pass kept (a `screenshot` artifact of the run), nil when it kept none or
+  Symphony keeps no spec of the run: what a Linux VM's Watch window shows, the VM having no desktop to watch live.
+  """
+  @spec latest_picture(String.t()) :: %{artifact_id: String.t(), captured_at: DateTime.t()} | nil
+  def latest_picture(run_id) when is_binary(run_id) do
+    with %{ticket: %{repo_key: repo_key, issue_id: issue_id}} <- RunStore.get_run_spec(run_id),
+         [_one | _more] = pictures <- run_pictures(repo_key, issue_id, run_id) do
+      newest = Enum.max_by(pictures, & &1.captured_at, DateTime)
+      %{artifact_id: newest.id, captured_at: newest.captured_at}
+    else
+      _none -> nil
+    end
+  end
+
+  # A list that could not be read (an error, wrapped in a list) holds no picture.
+  defp run_pictures(repo_key, issue_id, run_id) do
+    artifacts = List.wrap(Artifacts.list(repo_key: repo_key, issue_id: issue_id, expired: false))
+    for %{kind: "screenshot", run_id: ^run_id} = picture <- artifacts, do: picture
+  end
+
+  @doc "The median of `seconds`, nil for none."
+  @spec median([number()]) :: non_neg_integer() | nil
+  def median([]), do: nil
+
+  def median(seconds) do
+    sorted = Enum.sort(seconds)
+    middle = div(length(sorted), 2)
+    if rem(length(sorted), 2) == 1, do: Enum.at(sorted, middle), else: div(Enum.at(sorted, middle - 1) + Enum.at(sorted, middle), 2)
+  end
+
+  defp host_kind(%{last_report: %{"capacity" => %{"host_kind" => kind}}}), do: kind
+  defp host_kind(_host), do: nil
+
+  # ---------- GitHub jobs ----------
+
+  defp jobs(hosts, now) do
+    {jobs, runners} = Store.read(fn -> {Store.all(GitHubJob), Store.all(Runner)} end)
+    on = for %{github_job_id: job_id, host_id: host_id} <- runners, job_id != nil, into: %{}, do: {job_id, host_id}
+
+    for %{state: "in_progress"} = job <- jobs, host_id = on[job.github_job_id], is_binary(host_id) do
+      seconds = since(parse(job.started_at), now)
+      usual = jobs |> past_jobs(job) |> Enum.take(-@usual_of) |> Enum.map(&since(parse(&1.started_at), parse(&1.completed_at))) |> median()
+      step = %{title: job.name, seconds: seconds, usual_seconds: usual, state: "now", slow: slow?(seconds, usual)}
+
+      %{
+        id: job.id,
+        by: "github",
+        name: job.workflow || job.name,
+        what: "Job",
+        title: job.head_branch,
+        repository: job.repository_id,
+        host_id: host_id,
+        vm: hosts[host_id] && hosts[host_id].name,
+        step: job.name,
+        step_seconds: seconds,
+        usual_seconds: usual,
+        slow: step.slow,
+        total_seconds: seconds,
+        steps: [step],
+        issue_id: nil,
+        url: job.url
+      }
+    end
+  end
+
+  # The same job ended before, on a runner of the same labels: oldest first.
+  defp past_jobs(jobs, job) do
+    jobs
+    |> Enum.filter(&(&1.state == "completed" and same_job?(&1, job) and is_binary(&1.started_at) and is_binary(&1.completed_at)))
+    |> Enum.sort_by(& &1.completed_at)
+  end
+
+  defp same_job?(past, job), do: past.repository_id == job.repository_id and past.name == job.name and past.labels == job.labels
+
+  defp jobs_waiting(job_waits, now) do
+    # A job kept only because a runner of Symphony's would fit it, as a fork's asking for `self-hosted`, waits for
+    # none here.
+    for %{state: "queued"} = job <- Store.read(fn -> Store.all(GitHubJob) end), Jobs.host_kind(job.labels) do
+      %{
+        id: job.id,
+        by: "github",
+        name: job.workflow || job.name,
+        what: "Job",
+        title: job.head_branch,
+        why: Map.get(job_waits, job.id) || "A runner is on its way",
+        behind: nil,
+        waiting_seconds: since(parse(job.queued_at), now)
+      }
+    end
+  end
+
+  # ---------- Tickets waiting ----------
+
+  defp tickets_waiting(snapshot, now) do
+    behind = behind_by_issue(Map.get(snapshot, :dispatch_order))
+    slot = snapshot |> Map.get(:slot_waiting) |> entries()
+    held = snapshot |> Map.get(:dispatch_skipped) |> entries() |> Enum.filter(&(Map.get(&1, :gate) in HostHold.gates()))
+
+    for entry <- slot ++ held do
+      %{
+        id: entry.issue_id,
+        by: "symphony",
+        name: Map.get(entry, :identifier) || entry.issue_id,
+        what: "Ticket",
+        title: Map.get(entry, :title),
+        why: entry.reason,
+        behind: behind[entry.issue_id],
+        waiting_seconds: since(Map.get(entry, :since), now)
+      }
+    end
+  end
+
+  # The orchestrator keeps them by issue; its published snapshot lists them, each with its issue.
+  defp entries(%{} = by_issue), do: for({issue_id, entry} <- by_issue, do: Map.put(entry, :issue_id, issue_id))
+  defp entries(list) when is_list(list), do: list
+  defp entries(_none), do: []
+
+  defp behind_by_issue(%{entries: entries}) when is_list(entries) do
+    for %{issue_id: issue_id, behind: behind} <- entries, is_binary(behind), into: %{}, do: {issue_id, behind}
+  end
+
+  defp behind_by_issue(_none), do: %{}
+
+  # ---------- Times ----------
+
+  defp parse(nil), do: nil
+
+  # GitHub's and the store's times are ISO 8601.
+  defp parse(at) when is_binary(at), do: at |> DateTime.from_iso8601() |> elem(1)
+
+  defp since(%DateTime{} = from, %DateTime{} = to), do: max(DateTime.diff(to, from), 0)
+  defp since(_unknown, _to), do: 0
+end

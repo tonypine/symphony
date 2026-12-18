@@ -721,6 +721,7 @@ defmodule SymphonyElixir.SituationTest do
       {:invalid_manifest, "Symphony does not take the .symphony/manifest.yml on its repository's base branch: #/apps: Schema does not allow additional properties.", "paused_by_rule",
        "Invalid manifest"},
       {:start_refused, "host linux-vm refuses its runs: this host has no runner cache", "paused_by_rule", "Host refuses runs"},
+      {:host_stopped, "host linux-vm is stopped, by Tony", "paused_by_rule", "Host stopped"},
       {:no_linux_host, "no enrolled host takes linux runs", "paused_by_rule", "No host for linux"},
       {:no_macos_host, "no enrolled host takes macos runs", "paused_by_rule", "No host for macos"},
       {:no_platform, "its host reports no platform to fetch the runner for", "paused_by_rule", "No host platform"},
@@ -807,6 +808,15 @@ defmodule SymphonyElixir.SituationTest do
 
       assert %{kind: "paused_by_rule", word: "Claude connection expired", next: "Reconnect Claude on the Providers page"} =
                compute(record(), [], gate_skip(:claude_connection_expired, "Symphony's Claude connection has expired"))
+    end
+
+    test "a run whose host has no place for it but for GitHub, or too little memory, waits for a slot and says which" do
+      for {gate, reason, word, cause} <- [
+            {:place_kept_for_github, "linux-1 keeps its free room for GitHub jobs", "Room kept for GitHub jobs", "Linux-1 keeps its free room for GitHub jobs."},
+            {:low_memory, "linux-1 is low on memory (1.8 GB free, a run needs 3)", "Host low on memory", "Linux-1 is low on memory (1.8 GB free, a run needs 3)."}
+          ] do
+        assert %{kind: "waiting_for_slot", word: ^word, cause: ^cause, since: @later} = compute(record(), [], gate_skip(gate, reason))
+      end
     end
 
     test "a run whose hosts are all full waits for a slot: Host full" do
@@ -1022,6 +1032,40 @@ defmodule SymphonyElixir.SituationTest do
                since: @later,
                waits_on: %{slot: "work slots full"}
              } = compute(record(), [], slot_facts(%{running: running}))
+    end
+
+    test "names the tickets that hold a slot while they wait, with no run" do
+      holder = fn id, running, slot -> %{issue_id: id, identifier: String.upcase(id), running: running, slot: slot} end
+      at = DateTime.utc_now()
+
+      cause = fn total, holders, running ->
+        snapshot = %{
+          slot_waiting: [%{issue_id: @id, since: at, reason: "work slots full"}],
+          running: Enum.map(running, &%{issue_id: &1, run_kind: :work, started_at: at}),
+          concurrency: %{max_total: total},
+          dispatch_order: %{entries: [], slots: %{free: total - length(holders), holders: holders}}
+        }
+
+        compute(record(), [], Situation.live_facts(snapshot, at)).cause
+      end
+
+      assert cause.(1, [holder.("tm-1", false, 1)], []) == "The implementation run is next. TM-1 holds a slot while it waits; Symphony runs one at a time."
+
+      assert cause.(2, [holder.("tm-1", false, 1), holder.("tm-2", false, 2)], []) ==
+               "The implementation run is next. TM-1 and TM-2 hold slots while they wait; Symphony runs two at a time."
+
+      assert cause.(2, [holder.("tm-1", false, 1), holder.("tm-2", true, 2)], ["tm-2"]) ==
+               "The implementation run is next. One run is ahead of it and TM-1 holds a slot while it waits; Symphony runs two at a time."
+
+      # A parent's slot its sub-ticket's run works through is that run's, and with a slot free no holder is the wait.
+      assert cause.(1, [holder.("tm-1", false, 1), holder.("tm-2", true, 1)], ["tm-2"]) =~ "One run is ahead of it; Symphony"
+      assert cause.(3, [holder.("tm-1", false, 1)], []) =~ "No runs are ahead of it; Symphony"
+
+      # Next in line, before the dispatch pass held it for the slot.
+      in_line = %{issue_id: @id, outcome: :waits, position: 1, wait: "work slots full", behind: nil}
+      order = %{entries: [in_line], slots: %{free: 0, holders: [holder.("tm-1", false, 1), holder.(@id, false, nil)]}}
+      live = Situation.live_facts(%{concurrency: %{max_total: 1}, dispatch_order: order}, at)
+      assert compute(record(), [], live).cause == "The implementation run is next. It is next in line: TM-1 holds a slot while it waits."
     end
 
     test "a Merging hold is no run ahead" do

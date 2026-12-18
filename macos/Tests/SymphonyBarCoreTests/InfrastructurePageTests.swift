@@ -93,7 +93,7 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(owned.state.word, "2 machines")
         XCTAssertEqual(owned.state.cause, "every one with a heartbeat")
         XCTAssertEqual(owned.hosts.map(\.name), ["windows-vm", "tony-pc", "symphony-host"])
-        XCTAssertEqual(owned.hosts.map(\.spec), ["4 vCPU · 8 GB · 80 GB", "12 vCPU · 32 GB · 931 GB", "6 vCPU · 16 GB · 100 GB"])
+        XCTAssertEqual(owned.hosts.map(\.spec), ["4 vCPU · 8 GB · 80 GB", "12 vCPU · 32 GB · 931 GB", "8 cores · 16 GB · 100 GB"])
         XCTAssertEqual(owned.hosts.first?.trail, "enrolled 4 h 34 min ago · 48 s ago")
         XCTAssertEqual(try page().ownedAccountID, "pac_owned")
     }
@@ -103,26 +103,30 @@ final class InfrastructurePageTests: XCTestCase {
         let machine = try XCTUnwrap(owned.hosts.first { $0.name == "tony-pc" })
         let vm = try XCTUnwrap(owned.hosts.first { $0.name == "symphony-host" })
         XCTAssertFalse(machine.hostVM)
-        XCTAssertEqual(machine.trail, "enrolled 12 h 13 min ago · VM running · 10 s ago")
+        XCTAssertEqual(machine.trail, "enrolled 12 h 13 min ago · 10 s ago")
         XCTAssertEqual(machine.dot, .done)
         XCTAssertTrue(vm.hostVM)
         XCTAssertEqual(vm.status, "Restarting host")
         XCTAssertEqual(vm.dot, .working)
-        XCTAssertEqual(vm.trail, "enrolled 11 h 55 min ago · Restarting host · 5 min ago")
+        XCTAssertEqual(vm.trail, "Restarting host · 5 min ago")
+        XCTAssertEqual(machine.vmSettings, "VM 16 of 28 GB")
+        XCTAssertFalse(machine.vmSettingsEditable)
+        XCTAssertTrue(vm.vmSettingsEditable)
+        XCTAssertNil(vm.vmSettings)
 
         let offline = InfrastructurePage.HostRow(
             id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: InfrastructurePage.machineOffline
         )
         XCTAssertEqual(offline.dot, .problem)
         // A step that failed will not proceed: a problem, never a step under way.
-        for failed in [InfrastructurePage.restartFailed, InfrastructurePage.recreateFailed, InfrastructurePage.settingsFailed, InfrastructurePage.silentAfterRestart] {
+        for failed in [InfrastructurePage.restartFailed, InfrastructurePage.recreateFailed, InfrastructurePage.settingsFailed, InfrastructurePage.silentAfterRestart, InfrastructurePage.stopFailed, InfrastructurePage.startFailed] {
             let row = InfrastructurePage.HostRow(id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: failed)
             XCTAssertEqual(row.dot, .problem, failed)
         }
         XCTAssertEqual(["Restart failed", "Recreate failed", "Settings failed"], [
             InfrastructurePage.restartFailed, InfrastructurePage.recreateFailed, InfrastructurePage.settingsFailed,
         ])
-        for working in ["Restarting host", "Recreating host", "Applying settings", "Applying settings · waiting for 1 run"] {
+        for working in ["Restarting host", "Stopping host", "Starting host", "Recreating host", "Applying settings", "Applying settings · waiting for 1 run"] {
             let row = InfrastructurePage.HostRow(id: "h", name: "symphony-host", spec: nil, repositories: nil, trail: "", reporting: true, status: working)
             XCTAssertEqual(row.dot, .working, working)
         }
@@ -142,6 +146,91 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(InfrastructurePage.machinesFirst([orphan, host]).map(\.id), ["v", "h"])
     }
 
+    /// A machine with three host VMs: its line says what memory each has of what they may have together, and each VM is a row
+    /// of its own, with its own size and its own moves.
+    func testAMachineShowsEachOfItsVMs() throws {
+        let page = try page("infrastructure-vms")
+        let rows = try XCTUnwrap(page.detail("pac_owned")).hosts
+        XCTAssertEqual(rows.map(\.name), ["windows-vm", "tony-pc", "symphony-host", "android", "web"])
+        XCTAssertEqual(rows.map(\.hostVM), [false, false, true, true, true])
+        XCTAssertEqual(rows[1].vmSettings, "VMs 11 + 11 + 4 of 27 GB")
+        XCTAssertEqual(rows[2...].map(\.spec), [
+            "6 cores · 11 GB · 100 GB · 5 at once", "6 cores · 11 GB · 100 GB · 5 at once", "4 cores · 4 GB · 100 GB",
+        ])
+        // Stop asks where something more than sandboxes goes offline.
+        XCTAssertEqual(rows[2...].map(\.stopAsks), [true, false, false])
+        XCTAssertEqual(rows[2].stop?.message, "These go offline until it starts again:\ncycle-dev: 2 containers, 1 volume")
+        // A stopped VM is started, and nothing else is done to it.
+        let stopped = rows[4]
+        XCTAssertTrue(stopped.isStopped)
+        XCTAssertEqual(stopped.trail, "Stopped by tonypine")
+        XCTAssertEqual(stopped.dot, .idle)
+        XCTAssertFalse(stopped.reporting)
+        XCTAssertFalse(stopped.vmSettingsEditable)
+        XCTAssertNil(stopped.recreate)
+        XCTAssertNil(stopped.stop)
+        XCTAssertEqual(page.hostCards.first { $0.id == "pac_owned" }?.fact, "2 machines")
+        // The size of each alone, when the machine did not say what it has.
+        let unlimited = page.hosts.hosts.filter { $0.machineID != nil }.map { vm in
+            var vm = vm
+            vm.vmSettingsLimits = nil
+            return vm
+        }
+        XCTAssertEqual(InfrastructurePage.memoryLine(unlimited), "VMs 11 + 11 + 4 GB")
+        XCTAssertNil(InfrastructurePage.memoryLine([]))
+    }
+
+    /// Watch and Shell open their windows on the run's VM by its name, a Mac's watched live.
+    func testWatchAndShellOpenTheirWindowsOnTheRunsVM() async throws {
+        let settings = settings("infrastructure-vms")
+        var watched: [(String, String, Bool, String?)] = []
+        var shells: [String] = []
+        settings.openWatchWindow = { watched.append(($0, $1, $2, $3?.id)) }
+        settings.openShellWindow = { shells.append("\($0) \($1)") }
+        let run = try XCTUnwrap(InfrastructureRuns.decode(Data(contentsOf: Self.fixtures.appendingPathComponent("infrastructure-vms/api/v1/infrastructure/runs.json")))).running[0]
+        settings.watch(run)
+        settings.shell(run.hostId)
+        XCTAssertTrue(watched.isEmpty && shells.isEmpty, "nothing opens before the page is read")
+
+        await settings.read()
+        settings.watch(run)
+        settings.shell(run.hostId)
+        settings.shell("hst_none")
+        let vm = try XCTUnwrap(settings.page?.runsVMs.first { $0.id == run.hostId })
+        XCTAssertEqual(watched.map(\.0), [run.hostId])
+        XCTAssertEqual(watched.map(\.1), [vm.name])
+        XCTAssertEqual(watched.map(\.2), [vm.system == "macOS"])
+        XCTAssertEqual(watched.map(\.3), [run.id])
+        XCTAssertEqual(shells, ["\(run.hostId) \(vm.name)"])
+    }
+
+    /// Stop and Start of a VM go to that VM, with who asked, and VM settings… sends its id.
+    func testStopStartAndVMSettingsNameTheVM() async throws {
+        let settings = settings("infrastructure-vms")
+        await settings.read()
+        await settings.stopHost("hst_01M8X7C", confirmed: "2b7d")
+        await settings.startHost("hst_01M8X7G")
+        XCTAssertEqual(
+            requests.filter { $0.hasPrefix("POST") },
+            ["POST /api/v1/control/infrastructure/hosts/hst_01M8X7C/stop", "POST /api/v1/control/infrastructure/hosts/hst_01M8X7G/start"]
+        )
+        let stop = InfrastructureControl.stopHost(hostID: "h", by: "pat", confirmed: "2b7d")
+        XCTAssertEqual(stop.body as? [String: String], ["by": "pat", "confirmed": "2b7d"])
+        XCTAssertEqual(InfrastructureControl.stopHost(hostID: "h", by: "pat", confirmed: nil).body as? [String: String], ["by": "pat"])
+        XCTAssertEqual(stop.failurePrefix, "Couldn't stop the host")
+        let start = InfrastructureControl.startHost(hostID: "h", by: "pat")
+        XCTAssertEqual(start.body as? [String: String], ["by": "pat"])
+        XCTAssertEqual(start.failurePrefix, "Couldn't start the host")
+
+        settings.openVMSettings("hst_01M8X7E")
+        guard case let .vmSettings(draft)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(draft.title, "android · tony-pc")
+        XCTAssertEqual(draft.limits.memoryGB, 4...12)
+        settings.editVMSettings { $0.chosen.memoryGB = 12 }
+        await settings.submitVMSettings()
+        XCTAssertEqual(requests.last { $0.hasPrefix("PUT") }, "PUT /api/v1/control/infrastructure/hosts/hst_01M8X7E/vm_settings")
+    }
+
     /// The Mac Symphony runs on is a machine Symphony enrolled itself, with a host VM in tart: it reads as a Windows
     /// PC's does, the same row, its VM under it, the same settings.
     func testTheMacSymphonyRunsOnIsAMachineLikeAWindowsPC() throws {
@@ -152,22 +241,70 @@ final class InfrastructurePageTests: XCTestCase {
             + #""vm_settings":{"cpu_cores":4,"memory_gb":8,"disk_gb":120},"#
             + #""vm_settings_limits":{"cpu_cores":{"min":1,"max":10},"memory_gb":{"min":4,"max":32},"disk_gb":{"min":120,"max":400}}},"#
             + #"{"id":"v","name":"symphony-host","provider_account_id":"pac_owned","kind":"host","machine_id":"m","created_by":"symphony","#
-            + #""enrolled_at":"2026-12-03T06:05:00Z","last_reported_at":"2026-12-03T06:14:00Z","last_report":{"vcpu":4,"ram_gb":8}}]}"#
+            + #""enrolled_at":"2026-12-03T06:05:00Z","last_reported_at":"2026-12-03T06:14:00Z","last_report":{"vcpu":4,"ram_gb":8},"#
+            + #""vm_size":{"cpu_cores":4,"memory_gb":8,"disk_gb":120},"#
+            + #""vm_settings_limits":{"cpu_cores":{"min":1,"max":10},"memory_gb":{"min":4,"max":32},"disk_gb":{"min":120,"max":400}}}]}"#
         let page = InfrastructurePage(providers: providers, hosts: try XCTUnwrap(InfrastructureHosts.decode(Data(hosts.utf8))), now: now)
         let owned = try XCTUnwrap(page.detail("pac_owned"))
 
         XCTAssertEqual(owned.hosts.map(\.name), ["tony-mac", "symphony-host"])
         let machine = owned.hosts[0]
         XCTAssertFalse(machine.hostVM)
-        XCTAssertEqual(machine.trail, "enrolled 15 min ago · VM running · 10 s ago")
+        XCTAssertEqual(machine.trail, "enrolled 15 min ago · 10 s ago")
         XCTAssertEqual(machine.dot, .done)
-        XCTAssertEqual(machine.vmSettings, "VM 4 cores · 8 GB · 120 GB")
-        XCTAssertTrue(machine.vmSettingsEditable)
+        XCTAssertEqual(machine.vmSettings, "VM 8 of 32 GB")
+        XCTAssertFalse(machine.vmSettingsEditable)
         // The disk control starts from the image's disk, the least Symphony allows: tart only grows one.
-        let host = try XCTUnwrap(page.hosts.hosts.first { $0.id == "m" })
+        let host = try XCTUnwrap(page.hosts.hosts.first { $0.id == "v" })
         XCTAssertEqual(host.vmSettingsLimits?.diskGB, 120...400)
         XCTAssertTrue(owned.hosts[1].hostVM)
-        XCTAssertFalse(owned.hosts[1].vmSettingsEditable)
+        XCTAssertTrue(owned.hosts[1].vmSettingsEditable)
+
+        // Before its VM is made, the machine's line says what it makes it with, and has its settings.
+        let alone = InfrastructurePage(providers: providers, hosts: InfrastructureHosts(hosts: page.hosts.hosts.filter { $0.id == "m" }), now: now)
+        let row = try XCTUnwrap(alone.detail("pac_owned")?.hosts.first)
+        XCTAssertEqual(row.trail, "enrolled 15 min ago · VM running · 10 s ago")
+        XCTAssertEqual(row.vmSettings, "VM 4 cores · 8 GB · 120 GB")
+        XCTAssertTrue(row.vmSettingsEditable)
+    }
+
+    /// Replace… is offered as the engine says: open with what it does, off with why, and sent with who asked.
+    func testReplaceOnAHostVMIsConfirmedOrOffWithWhyAndNamesTheVM() async throws {
+        let rows = try XCTUnwrap(page("infrastructure-vms").detail("pac_owned")).hosts
+        let vm = try XCTUnwrap(rows.first { $0.id == "hst_01M8X7C" })
+        XCTAssertEqual(vm.replace?.title, "Replace symphony-host?")
+        XCTAssertEqual(vm.replace?.digest, "7e2a")
+        XCTAssertNil(vm.replaceRefusal)
+        let android = try XCTUnwrap(rows.first { $0.id == "hst_01M8X7E" })
+        XCTAssertNil(android.replace)
+        XCTAssertEqual(android.replaceRefusal, "A site or its data is on it. Move it first.")
+        XCTAssertNil(try XCTUnwrap(rows.first { $0.id == "hst_01M8X7G" }).replace)
+
+        let settings = settings("infrastructure-vms")
+        await settings.read()
+        await settings.replaceHost("hst_01M8X7C", confirmed: "7e2a")
+        XCTAssertEqual(requests.filter { $0.hasPrefix("POST") }, ["POST /api/v1/control/infrastructure/hosts/hst_01M8X7C/replace"])
+        let replace = InfrastructureControl.replaceHost(hostID: "h", by: "pat", confirmed: "7e2a")
+        XCTAssertEqual(replace.body as? [String: String], ["by": "pat", "confirmed": "7e2a"])
+        XCTAssertEqual(replace.failurePrefix, "Couldn't replace the host")
+
+        // A replace that stopped reads short on the row, its why as the failure.
+        var stopped = InfrastructureHost(id: "h", name: "vm", accountID: "pac_owned", machineID: "m", status: "Replace stopped: A site is on it.")
+        XCTAssertEqual(InfrastructurePage.shortStatus(stopped), "Replace stopped")
+        XCTAssertEqual(InfrastructurePage.failure(of: stopped), "A site is on it.")
+        XCTAssertTrue(InfrastructurePage.isProblem(stopped.status!))
+        stopped.status = "Replacing: saving work"
+        XCTAssertEqual(InfrastructurePage.shortStatus(stopped), "Replacing: saving work")
+
+        // Its row offers no Restart, Stop or Recreate while it is replaced.
+        let page = try page("infrastructure-vms")
+        var hosts = page.hosts.hosts
+        let index = try XCTUnwrap(hosts.firstIndex { $0.id == "hst_01M8X7C" })
+        hosts[index].status = "Replacing: copying"
+        let replacing = InfrastructurePage(providers: page.providers, hosts: InfrastructureHosts(hosts: hosts), now: page.now)
+        let row = try XCTUnwrap(replacing.detail("pac_owned")?.hosts.first { $0.id == "hst_01M8X7C" })
+        XCTAssertNil(row.recreate)
+        XCTAssertNil(row.stop)
     }
 
     func testRestartAndRecreateOnAHostVMGoThroughTheControlRoutesAndReadAgain() async throws {
@@ -188,7 +325,7 @@ final class InfrastructurePageTests: XCTestCase {
                 "POST /api/v1/control/infrastructure/hosts/hst_01M8X7C/recreate",
             ]
         )
-        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 3 * 3)
+        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 4 * 3)
         XCTAssertNil(settings.notice(for: "pac_owned"))
         XCTAssertEqual(InfrastructureControl.restartHost(hostID: "h").body.count, 0)
         XCTAssertEqual(InfrastructureControl.recreateHost(hostID: "h", confirmed: "5c1f").body["confirmed"] as? String, "5c1f")
@@ -484,22 +621,19 @@ final class InfrastructurePageTests: XCTestCase {
 
     // MARK: - A machine's host VM settings
 
-    func testAMachineShowsItsVMSettingsAndChangesThemWithinItsLimits() async throws {
+    func testAHostVMShowsItsSettingsAndChangesThemWithinItsMachinesLimits() async throws {
         let owned = try XCTUnwrap(page().detail("pac_owned"))
-        let machine = try XCTUnwrap(owned.hosts.first { $0.name == "tony-pc" })
-        XCTAssertEqual(machine.vmSettings, "VM 8 cores · 16 GB · 100 GB")
-        XCTAssertTrue(machine.vmSettingsEditable)
-        XCTAssertEqual(owned.hosts.filter(\.vmSettingsEditable).map(\.name), ["tony-pc"])
+        XCTAssertEqual(owned.hosts.filter(\.vmSettingsEditable).map(\.name), ["symphony-host"])
 
         let settings = settings()
         await settings.read()
         settings.openVMSettings("hst_01M8X6G")
-        XCTAssertNil(settings.sheet, "a host is no machine")
-        settings.openVMSettings("hst_01M8X7A")
+        XCTAssertNil(settings.sheet, "a host on no machine has none")
+        settings.openVMSettings("hst_01M8X7C")
         guard case let .vmSettings(draft)? = settings.sheet else { return XCTFail("no sheet") }
-        XCTAssertEqual(draft.title, "Host VM · tony-pc")
+        XCTAssertEqual(draft.title, "symphony-host · tony-pc")
         XCTAssertEqual(draft.chosen, InfrastructureVMSettings(cpuCores: 8, memoryGB: 16, diskGB: 100))
-        XCTAssertEqual(draft.limits, InfrastructureVMSettingsLimits(cpuCores: 1...14, memoryGB: 4...28, diskGB: 100...480))
+        XCTAssertEqual(draft.limits, InfrastructureVMSettingsLimits(cpuCores: 1...10, memoryGB: 4...28, diskGB: 100...480))
         XCTAssertEqual(draft.waitReason, "Nothing changed")
 
         settings.editVMSettings { $0.chosen.cpuCores = 15 }
@@ -511,7 +645,7 @@ final class InfrastructurePageTests: XCTestCase {
         settings.editVMSettings { $0.chosen.cpuCores = 6 }
         await settings.submitVMSettings()
         XCTAssertNil(settings.sheet)
-        XCTAssertEqual(requests.filter { $0.hasPrefix("PUT") }, ["PUT /api/v1/control/infrastructure/hosts/hst_01M8X7A/vm_settings"])
+        XCTAssertEqual(requests.filter { $0.hasPrefix("PUT") }, ["PUT /api/v1/control/infrastructure/hosts/hst_01M8X7C/vm_settings"])
         let control = InfrastructureControl.changeVMSettings(hostID: "h", settings: InfrastructureVMSettings(cpuCores: 6, memoryGB: 16, diskGB: 100))
         XCTAssertEqual(control.method, "PUT")
         XCTAssertEqual(control.body as? [String: Int], ["cpu_cores": 6, "memory_gb": 16, "disk_gb": 100])
@@ -554,6 +688,7 @@ final class InfrastructurePageTests: XCTestCase {
         // A machine whose VM has no settings yet starts from the least it allows.
         settings.openVMSettings("n")
         guard case let .vmSettings(fresh)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(fresh.title, "Host VM · new-pc")
         XCTAssertEqual(fresh.chosen, InfrastructureVMSettings(cpuCores: 1, memoryGB: 4, diskGB: 120))
         XCTAssertNil(fresh.waitReason)
 
@@ -579,11 +714,15 @@ final class InfrastructurePageTests: XCTestCase {
         let hosts = #"{"hosts":[{"id":"m","name":"tony-pc","provider_account_id":"pac_owned","kind":"machine","#
             + #""vm_settings":{"cpu_cores":8,"memory_gb":16,"disk_gb":120},"#
             + #""vm_settings_change":{"wanted":{"cpu_cores":8,"memory_gb":32,"disk_gb":120},"failed":"Hyper-V refused 32 GB"}},"#
-            + #"{"id":"v","name":"symphony-host","provider_account_id":"pac_owned","kind":"host","machine_id":"m","status":"Settings failed"}]}"#
+            + #"{"id":"v","name":"symphony-host","provider_account_id":"pac_owned","kind":"host","machine_id":"m","status":"Settings failed","#
+            + #""vm_size":{"cpu_cores":8,"memory_gb":16,"disk_gb":120},"#
+            + #""vm_size_change":{"wanted":{"cpu_cores":8,"memory_gb":32,"disk_gb":120},"failed":"Hyper-V refused 32 GB"}}]}"#
         let page = InfrastructurePage(providers: providers, hosts: try XCTUnwrap(InfrastructureHosts.decode(Data(hosts.utf8))), now: now)
         let rows = try XCTUnwrap(page.detail("pac_owned")).hosts
-        XCTAssertEqual(rows[0].vmSettings, "VM 8 cores · 16 GB · 120 GB")
-        XCTAssertEqual(rows[1].trail, "Settings failed: Hyper-V refused 32 GB · No heartbeat")
+        XCTAssertEqual(rows[0].vmSettings, "VM 16 GB")
+        XCTAssertEqual(rows[1].spec, "8 cores · 16 GB · 120 GB")
+        XCTAssertEqual(rows[1].trail, "Settings failed · No heartbeat")
+        XCTAssertEqual(rows[1].failure, "Hyper-V refused 32 GB")
         XCTAssertEqual(rows[1].dot, .problem)
     }
 
@@ -595,6 +734,257 @@ final class InfrastructurePageTests: XCTestCase {
         let providers = try XCTUnwrap(InfrastructureProviders.decode(Self.data("infrastructure-empty", "providers")))
         let page = InfrastructurePage(providers: providers, hosts: InfrastructureHosts(hosts: [host]), now: now)
         XCTAssertEqual(try XCTUnwrap(page.detail("pac_owned")).hosts.first?.vmSettingsEditable, false)
+    }
+
+    // MARK: - What a host VM takes
+
+    func testAVMIsAddedToAMachineThatHasRoom() async throws {
+        let rows = try XCTUnwrap(page("infrastructure").detail("pac_owned")).hosts
+        XCTAssertEqual(rows.map { $0.newVM != nil }, [false, true, false], "only a machine takes another VM")
+
+        let settings = settings("infrastructure")
+        await settings.read()
+        settings.openNewVM("hst_01M8X7B")
+        XCTAssertNil(settings.sheet)
+        settings.editNewVM { $0.name = "web" }
+        await settings.submitNewVM()
+        settings.openNewVM("hst_01M8X7A")
+        guard case let .newVM(opened)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(opened.title, "New VM · tony-pc")
+        XCTAssertEqual(opened.size, InfrastructureVMSettings(cpuCores: 6, memoryGB: 12, diskGB: 100))
+        XCTAssertEqual(opened.work.places, 5)
+        XCTAssertTrue(opened.holdsMemoryPerPlace)
+        XCTAssertEqual(opened.waitReason, "Enter a name")
+        XCTAssertNil(opened.nameError)
+        XCTAssertNil(opened.ticketsBesideGitHubJobs, "a Linux VM takes tickets and GitHub jobs")
+
+        var draft = opened
+        for name in ["Web", "-web", "web-", "web 1", "wéb", String(repeating: "a", count: 41)] {
+            draft.name = name
+            XCTAssertEqual(draft.nameError, "Only a-z, 0-9 and -.", name)
+        }
+        draft.name = "symphony-host"
+        XCTAssertEqual(draft.nameError, "Already used.")
+        XCTAssertEqual(draft.waitReason, "Choose another name")
+        draft.name = "web"
+        XCTAssertNil(draft.waitReason)
+        draft.size.memoryGB = 8
+        XCTAssertEqual(draft.waitReason, "Too much memory", "five at once no longer fit")
+        draft.size.memoryGB = 13
+        XCTAssertEqual(draft.waitReason, "Outside what this machine allows")
+
+        settings.editNewVM {
+            $0.name = "web"
+            $0.size.memoryGB = 4
+            $0.work = $0.work.setting(\.places, to: 1)
+        }
+        guard case let .newVM(named)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(named.refused?.label, "Tickets and GitHub jobs at once")
+        XCTAssertEqual(named.control.body["name"] as? String, "web")
+        XCTAssertEqual(named.control.body["size"] as? [String: Int], ["cpu_cores": 6, "memory_gb": 4, "disk_gb": 100])
+        XCTAssertEqual((named.control.body["limits"] as? [String: Int])?["places"], 1)
+        XCTAssertEqual((named.control.body["limits"] as? [String: Int])?.count, 8)
+        XCTAssertEqual(named.control.failurePrefix, "Couldn't add the VM")
+        await settings.submitNewVM()
+        XCTAssertEqual(requests.last { $0.hasPrefix("POST") }, "POST /api/v1/control/infrastructure/hosts/hst_01M8X7A/vms")
+        XCTAssertNil(settings.sheet)
+    }
+
+    func testARefusedVMKeepsTheSheetUntilItIsChanged() async throws {
+        let hosts = try Self.data("infrastructure", "hosts")
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: "t") },
+                transport: { request in
+                    let refused = request.httpMethod == "POST"
+                    let data = refused ? Data(#"{"error":{"code":"two_macos_vms","message":"macOS runs two VMs at once."}}"#.utf8)
+                        : request.url?.path.hasSuffix("hosts") == true ? hosts : try Self.data("infrastructure", (request.url!.path as NSString).lastPathComponent)
+                    return (data, HTTPURLResponse(url: request.url!, statusCode: refused ? 422 : 200, httpVersion: nil, headerFields: nil)!)
+                }
+            ),
+            now: { APIFixtures.clockStart }, copy: { _ in }
+        )
+        await settings.read()
+        settings.openNewVM("hst_01M8X7A")
+        settings.editNewVM { $0.name = "web" }
+        await settings.submitNewVM()
+        guard case let .newVM(refused)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertTrue(refused.refusal?.contains("macOS runs two VMs at once.") ?? false)
+        XCTAssertNil(refused.refused, "no limit was changed: the refusal goes under the name")
+        settings.editNewVM { $0.size.memoryGB = 12 }
+        guard case let .newVM(edited)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertNil(edited.refusal)
+    }
+
+    func testAFullMachineSaysWhyItTakesNoVM() async throws {
+        let machine = try XCTUnwrap(page("infrastructure-vms").detail("pac_owned")?.hosts.first { $0.name == "tony-pc" })
+        XCTAssertEqual(machine.newVM?.refusal, "1 GB is left beside the machine's other VMs, and a VM takes at least 4.")
+        let settings = settings("infrastructure-vms")
+        await settings.read()
+        settings.openNewVM("hst_01M8X7A")
+        XCTAssertNil(settings.sheet)
+    }
+
+    func testAVMBeingMadeSaysSoAndWhyItFailed() throws {
+        let read = { (recovery: String, status: String) in
+            try XCTUnwrap(InfrastructureHosts.decode(Data(#"{"hosts":[{"id":"v","name":"web","provider_account_id":"pac_owned","kind":"host","#.utf8)
+                + Data(#""machine_id":"m","status":"\#(status)","recovery":\#(recovery)}]}"#.utf8)))
+        }
+        let row = { (hosts: InfrastructureHosts) in
+            try XCTUnwrap(InfrastructurePage(providers: self.page("infrastructure").providers, hosts: hosts, now: Date()).detail("pac_owned")?.hosts.first)
+        }
+        let making = try row(read(#"{"step":"create"}"#, "Making VM"))
+        XCTAssertEqual(making.dot, .working)
+        XCTAssertNil(making.recreate, "there is no VM to act on yet")
+        let failed = try row(read(#"{"step":"create","failed":"the disk is full"}"#, "Making failed"))
+        XCTAssertEqual(failed.dot, .problem)
+        XCTAssertEqual(failed.trail, "Making failed")
+        XCTAssertEqual(failed.failure, "the disk is full")
+        let recreated = try row(read(#"{"step":"recreate","failed":"no Xcode"}"#, "Recreate failed"))
+        XCTAssertEqual(recreated.trail, "Recreate failed · No heartbeat")
+        XCTAssertEqual(recreated.failure, "no Xcode")
+        XCTAssertEqual(try row(read(#"{"step":"recreate"}"#, "Recreating host")).dot, .working)
+
+        let checked = try row(read("null", "Check failed: A container can't be started"))
+        XCTAssertEqual(checked.dot, .problem)
+        XCTAssertEqual(checked.trail, "Check failed · No heartbeat")
+        XCTAssertEqual(checked.failure, "A container can't be started")
+        XCTAssertNil(making.failure)
+        XCTAssertEqual(try row(read("null", "Checking VM")).dot, .working)
+    }
+
+    func testTheDesktopSaysWhoseTurnItIsAndWhatComesNext() throws {
+        func line(_ desktop: String) throws -> String? {
+            let host = #"{"id": "hst_2", "name": "mac", "provider_account_id": "pac_owned", "machine_id": "hst_1", "desktop": \#(desktop)}"#
+            let hosts = try XCTUnwrap(InfrastructureHosts.decode(Data(#"{"hosts": [\#(host)]}"#.utf8)))
+            return try hosts.hosts[0].desktop.flatMap(InfrastructurePage.desktopLine)
+        }
+        XCTAssertNil(try line("null"))
+        XCTAssertEqual(try line(#"{"holder": {"kind": "qa", "name": "SY-61 QA", "since": null}, "waiting": []}"#), "SY-61 QA")
+        let waiting = #"[{"name": "SY-62 end-to-end test"}, {"name": "macos checks (app)"}]"#
+        XCTAssertEqual(try line(#"{"holder": {"name": "SY-61 QA"}, "waiting": \#(waiting)}"#), "SY-61 QA, then SY-62 end-to-end test, macos checks (app)")
+        XCTAssertEqual(try line(#"{"holder": null, "waiting": \#(waiting)}"#), "Next SY-62 end-to-end test, macos checks (app)")
+        XCTAssertNil(InfrastructurePage.desktopLine(InfrastructureDesktop(holder: nil)))
+    }
+
+    func testAMacVMTakesTicketsOrGitHubJobsNotBothALinuxVMTakesBoth() {
+        let both = InfrastructureWorkLimits(
+            places: 3, tickets: 2, githubJobs: 1, keptForGithub: 0, heavySteps: 2, placeReserveMb: 2_048, placeMaxMb: 4_096, freeMemoryFloorMb: 1_024
+        )
+        let sentence = "A Mac VM takes tickets or GitHub jobs, not both: a job could reach a ticket's app on it."
+        XCTAssertEqual(both.ticketsBesideGitHubJobs(onMac: true), sentence)
+        XCTAssertNil(both.ticketsBesideGitHubJobs(onMac: false))
+        XCTAssertNil(both.setting(\.githubJobs, to: 0).ticketsBesideGitHubJobs(onMac: true))
+        XCTAssertNil(both.setting(\.tickets, to: 0).ticketsBesideGitHubJobs(onMac: true))
+
+        let ticketsOnly = both.setting(\.githubJobs, to: 0)
+        var mac = InfrastructureWorkLimitsDraft(hostID: "hst_1", machineName: "tony-mac", vmName: "mac-1", holdsMemoryPerPlace: false, current: ticketsOnly)
+        XCTAssertNil(mac.ticketsBesideGitHubJobs)
+        mac.chosen = both
+        XCTAssertEqual(mac.ticketsBesideGitHubJobs, sentence)
+        XCTAssertEqual(mac.waitReason, "Tickets or GitHub jobs")
+        XCTAssertFalse(mac.canSubmit)
+
+        var linux = InfrastructureWorkLimitsDraft(hostID: "hst_2", machineName: "tony-pc", vmName: "linux-1", holdsMemoryPerPlace: true, current: ticketsOnly)
+        linux.chosen = both
+        XCTAssertNil(linux.ticketsBesideGitHubJobs)
+        XCTAssertNil(linux.waitReason)
+    }
+
+    func testLimitsChangesOnlyTheOnesChosen() async throws {
+        let rows = try XCTUnwrap(page("infrastructure-vms").detail("pac_owned")).hosts
+        XCTAssertEqual(rows.map(\.workLimitsEditable), [false, false, true, true, true])
+
+        let settings = settings("infrastructure-vms")
+        await settings.read()
+        settings.openWorkLimits("hst_01M8X7A")
+        XCTAssertNil(settings.sheet, "a machine takes no work itself")
+        settings.editWorkLimits { $0.chosen.places = 1 }
+        await settings.submitWorkLimits()
+        settings.openWorkLimits("hst_01M8X7E")
+        guard case let .workLimits(draft)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(draft.title, "android · tony-pc")
+        XCTAssertTrue(draft.holdsMemoryPerPlace)
+        XCTAssertEqual(draft.waitReason, "Nothing changed")
+        XCTAssertEqual(draft.vmMemoryGB, 11)
+        XCTAssertEqual(InfrastructureWorkLimits.memory.map { draft.chosen.gigabytes($0.value) }, [2, 4, 1])
+        XCTAssertNil(InfrastructureWorkLimits.changedRow(draft.chosen, from: draft.current, memory: true))
+
+        settings.editWorkLimits {
+            $0.chosen = $0.chosen.setting(\.placeReserveMb, toGigabytes: 3).setting(\.placeMaxMb, toGigabytes: 4)
+        }
+        // Five of 3 GB are more than the VM has: Save is off and the row says by how much.
+        guard case let .workLimits(tooMuch)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(tooMuch.waitReason, "Too much memory")
+        XCTAssertEqual(tooMuch.chosen.memorySum(ofVM: 11), "5 × 3 GB + 1 GB free = 16 of 11 GB")
+        XCTAssertEqual(tooMuch.chosen.missingMemory(ofVM: 11), "5 GB more than the VM has.")
+        XCTAssertEqual(InfrastructureWorkLimits.changedRow(tooMuch.chosen, from: tooMuch.current, memory: true)?.label, "Reserved for each")
+        XCTAssertNil(InfrastructureWorkLimits.changedRow(tooMuch.chosen, from: tooMuch.current, memory: false))
+        await settings.submitWorkLimits()
+        XCTAssertTrue(requests.filter { $0.hasPrefix("PUT") }.isEmpty)
+        settings.editWorkLimits { $0.chosen = $0.chosen.setting(\.places, to: 3) }
+        guard case let .workLimits(edited)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(edited.control, .changeWorkLimits(hostID: "hst_01M8X7E", changes: ["places": 3, "tickets": 3, "place_reserve_mb": 3_072]))
+        XCTAssertEqual(edited.control.body as? [String: Int], ["places": 3, "tickets": 3, "place_reserve_mb": 3_072])
+        XCTAssertEqual(edited.control.failurePrefix, "Couldn't change what the host takes")
+        await settings.submitWorkLimits()
+        XCTAssertNil(settings.sheet)
+        XCTAssertEqual(requests.last { $0.hasPrefix("PUT") }, "PUT /api/v1/control/infrastructure/hosts/hst_01M8X7E/limits")
+    }
+
+    func testARefusedLimitKeepsTheSheetUntilItIsChanged() async throws {
+        var draft = InfrastructureWorkLimitsDraft(
+            hostID: "v", machineName: "tony-mac", vmName: "mac-1", holdsMemoryPerPlace: false,
+            current: InfrastructureWorkLimits(
+                places: 3, tickets: 2, githubJobs: 2, keptForGithub: 1, heavySteps: 2, placeReserveMb: 1_536, placeMaxMb: 4_096, freeMemoryFloorMb: 1_024
+            )
+        )
+        // A limit that is a part of a gigabyte stays as it is while its field says the same.
+        XCTAssertEqual(draft.chosen.gigabytes(\.placeReserveMb), 2)
+        draft.chosen = draft.chosen.setting(\.placeReserveMb, toGigabytes: 2)
+        XCTAssertEqual(draft.chosen, draft.current)
+        XCTAssertEqual(draft.chosen.memorySum(ofVM: 12), "3 × 1.5 GB + 1 GB free = 5.5 of 12 GB")
+        XCTAssertEqual(draft.chosen.memorySum(ofVM: nil), "3 × 1.5 GB + 1 GB free = 5.5 GB")
+        XCTAssertNil(draft.chosen.missingMemory(ofVM: nil))
+        draft.phase = .saving
+        XCTAssertEqual(draft.waitReason, "Saving")
+        // A VM that takes none, as one that only serves sites, needs no memory for them, and raising it again raises nothing else.
+        let none = draft.chosen.setting(\.places, to: 0)
+        XCTAssertEqual([none.tickets, none.githubJobs, none.keptForGithub, none.heavySteps], [0, 0, 0, 0])
+        XCTAssertEqual(none.memorySum(ofVM: 4), "0 of 4 GB")
+        XCTAssertEqual(none.setting(\.places, to: 2).tickets, 0)
+
+        let vm = #"{"hosts":[{"id":"m","name":"tony-mac","provider_account_id":"pac_owned","kind":"machine"},{"id":"v","name":"mac-1","#
+            + #""provider_account_id":"pac_owned","kind":"host","machine_id":"m","last_report":{"capacity":{"host_kind":"macos"}},"#
+            + #""vm_limits":{"places":1,"tickets":1,"github_jobs":0,"kept_for_github":0,"heavy_steps":1,"place_reserve_mb":2048,"#
+            + #""place_max_mb":4096,"free_memory_floor_mb":1024}}]}"#
+        let settings = InfrastructureSettings(
+            api: InfrastructureAPI(
+                endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: "t") },
+                transport: { request in
+                    let path = request.url?.path ?? ""
+                    let refused = request.httpMethod == "PUT"
+                    let data = refused ? Data(#"{"error":{"code":"invalid_settings","message":"Tickets can't be more than what runs at once."}}"#.utf8)
+                        : path.hasSuffix("hosts") ? Data(vm.utf8)
+                        : try Self.data("infrastructure-empty", (path as NSString).lastPathComponent)
+                    return (data, HTTPURLResponse(url: request.url!, statusCode: refused ? 422 : 200, httpVersion: nil, headerFields: nil)!)
+                }
+            ),
+            copy: { _ in }
+        )
+        await settings.read()
+        XCTAssertEqual(try XCTUnwrap(settings.page?.detail("pac_owned")).hosts.last?.spec, "1 at once")
+        settings.openWorkLimits("v")
+        guard case let .workLimits(opened)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertFalse(opened.holdsMemoryPerPlace)
+        XCTAssertNil(opened.refusal)
+        settings.editWorkLimits { $0.chosen.tickets = 2 }
+        await settings.submitWorkLimits()
+        guard case let .workLimits(refused)? = settings.sheet else { return XCTFail("the sheet stays") }
+        XCTAssertEqual(refused.refusal, "Tickets can't be more than what runs at once.")
+        settings.editWorkLimits { $0.chosen.places = 2 }
+        guard case let .workLimits(edited)? = settings.sheet else { return XCTFail("no sheet") }
+        XCTAssertEqual(edited.phase, .editing)
     }
 
     func testAWaitingChangeIsWithdrawnByChoosingTheSettingsTheVMHas() {
@@ -620,9 +1010,9 @@ final class InfrastructurePageTests: XCTestCase {
 
     private var reads: Int { requests.filter { $0.hasPrefix("GET ") }.count }
 
-    /// Waits until the page has made `count` reads (each of three requests), at most a second.
+    /// Waits until the page has made `count` reads (each of four requests), at most a second.
     private func waitForReads(_ count: Int) async throws {
-        for _ in 0..<200 where reads < count * 3 { try await Task.sleep(nanoseconds: 5_000_000) }
+        for _ in 0..<200 where reads < count * 4 { try await Task.sleep(nanoseconds: 5_000_000) }
     }
 
     func testANoticeOfAnInfrastructureWriteReadsThePageAgainOnlyWhileItShows() async throws {
@@ -633,13 +1023,13 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(reads, 0)
 
         await settings.appeared()
-        XCTAssertEqual(reads, 3)
+        XCTAssertEqual(reads, 4)
         // A ticket's notice is not the page's.
         settings.noticed(infrastructureNotice("i-410"))
-        XCTAssertEqual(reads, 3)
+        XCTAssertEqual(reads, 4)
         settings.noticed(infrastructureNotice())
         try await waitForReads(2)
-        XCTAssertEqual(reads, 3 * 2)
+        XCTAssertEqual(reads, 4 * 2)
 
         // The channel connecting again reads what was written while it was down; staying connected reads nothing.
         settings.channelChanged(.connecting)
@@ -647,12 +1037,12 @@ final class InfrastructurePageTests: XCTestCase {
         try await waitForReads(3)
         settings.channelChanged(.connected)
         try await waitForReads(4)
-        XCTAssertEqual(reads, 3 * 3)
+        XCTAssertEqual(reads, 4 * 3)
 
         settings.disappeared()
         settings.noticed(infrastructureNotice())
         XCTAssertNil(settings.refresh())
-        XCTAssertEqual(reads, 3 * 3)
+        XCTAssertEqual(reads, 4 * 3)
     }
 
     func testNoticesDuringARefreshReadOnceMoreAfterIt() async throws {
@@ -687,7 +1077,7 @@ final class InfrastructurePageTests: XCTestCase {
         settings.noticed(infrastructureNotice())
         held?.resume()
         await first.value
-        XCTAssertEqual(count, 3 * 3, "the first read, the refresh, and once more for both notices that came during it")
+        XCTAssertEqual(count, 4 * 3, "the first read, the refresh, and once more for both notices that came during it")
     }
 
     func testThePageListensToTheLiveChannel() async throws {
@@ -704,15 +1094,15 @@ final class InfrastructurePageTests: XCTestCase {
         )
         settings.listen(to: stream)
         stream.start()
-        for _ in 0..<200 where reads < 6 { try await Task.sleep(nanoseconds: 5_000_000) }
-        XCTAssertEqual(reads, 6, "connecting reads again")
+        for _ in 0..<200 where reads < 8 { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(reads, 8, "connecting reads again")
         body?.yield(Data(#"event: ticket\#ndata: {"issue_id":"infrastructure","event_id":"ev-2","type":"infrastructure.host_reported"}\#n\#n"#.utf8))
-        for _ in 0..<200 where reads < 9 { try await Task.sleep(nanoseconds: 5_000_000) }
-        XCTAssertEqual(reads, 9, "an infrastructure notice reads again")
+        for _ in 0..<200 where reads < 12 { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(reads, 12, "an infrastructure notice reads again")
         stream.stop()
     }
 
-    func testThePageReadsOnlyItsThreeReadsActsOnlyThroughTheControlRoutesAndReadsAgainAfterEachAction() async throws {
+    func testThePageReadsOnlyItsFourReadsActsOnlyThroughTheControlRoutesAndReadsAgainAfterEachAction() async throws {
         let settings = settings()
         await settings.read()
         await settings.check("pac_01M8X6C", kind: .host)
@@ -722,7 +1112,7 @@ final class InfrastructurePageTests: XCTestCase {
         await settings.submitAdd()
         await settings.closeSheet()
 
-        let reads = Set([InfrastructureProviders.path, InfrastructureHosts.path, InfrastructureSettings.pullCredentialPath].map { "GET /" + $0 })
+        let reads = Set([InfrastructureProviders.path, InfrastructureHosts.path, InfrastructureSettings.pullCredentialPath, InfrastructureRuns.path].map { "GET /" + $0 })
         for request in requests {
             if request.hasPrefix("GET ") {
                 XCTAssertTrue(reads.contains(request), request)
@@ -730,8 +1120,8 @@ final class InfrastructurePageTests: XCTestCase {
                 XCTAssertTrue(request.hasPrefix("POST /" + InfrastructureControl.prefix) || request.hasPrefix("PUT /" + InfrastructureControl.prefix), request)
             }
         }
-        // Each action is followed by the three reads: the first read, then one per check, remove, add and closed sheet.
-        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 3 * 5)
+        // Each action is followed by the four reads: the first read, then one per check, remove, add and closed sheet.
+        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 4 * 5)
         XCTAssertEqual(requests.filter { $0.hasPrefix("POST ") }.count, 3)
     }
 
@@ -810,7 +1200,7 @@ final class InfrastructurePageTests: XCTestCase {
                 endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: nil) },
                 transport: { request in
                     let path = request.url?.path ?? ""
-                    if path.hasSuffix("image_pull_credential") {
+                    if path.hasSuffix("image_pull_credential") || path.hasSuffix("runs") {
                         return (Data(), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
                     }
                     answers += 1

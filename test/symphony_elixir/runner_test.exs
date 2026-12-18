@@ -458,8 +458,10 @@ defmodule SymphonyElixir.RunnerTest do
 
     stderr =
       capture_io(:stderr, fn ->
-        task = Task.async(fn -> Runner.main(argv(context), halt, options(context)) end)
-        wait_for(fn -> File.exists?(context.socket) end)
+        # The socket is there before its processes have all started; the walk runs once they have.
+        walk = fn spec -> send(test, :walking) && walk_until_stopped(spec) end
+        task = Task.async(fn -> Runner.main(argv(context), halt, Keyword.put(options(context), :walk, walk)) end)
+        assert_receive :walking, 5_000
         Process.exit(Process.whereis(SymphonyElixir.Runner.Application), :kill)
         Task.await(task)
       end)

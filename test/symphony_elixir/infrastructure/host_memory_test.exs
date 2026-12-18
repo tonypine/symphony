@@ -3,8 +3,8 @@ defmodule SymphonyElixir.Infrastructure.HostMemoryTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{Infrastructure, SavedEnvironments}
-  alias SymphonyElixir.Infrastructure.{Deploy, Entity, Environment, HostMemory, Store}
-  alias SymphonyElixir.RemoteRuns.Placement
+  alias SymphonyElixir.Infrastructure.{Compose, Deploy, Entity, Environment, Host, HostMemory, Move, Store, VmLimits}
+  alias SymphonyElixir.RemoteRuns.{Placement, Places}
 
   setup do
     :ok = RunStore.clear()
@@ -19,6 +19,9 @@ defmodule SymphonyElixir.Infrastructure.HostMemoryTest do
     {:ok, host} = Infrastructure.report_host(host.id, %{"status" => "live", "services" => %{}, "machine" => machine, "capacity" => capacity})
     host
   end
+
+  # The tickets placed on an empty host.
+  defp slots(host), do: host |> Places.free(:ticket, %{}) |> elem(0)
 
   defp promises(host), do: Store.read(fn -> HostMemory.promises(host.id) end)
 
@@ -50,16 +53,45 @@ defmodule SymphonyElixir.Infrastructure.HostMemoryTest do
   end
 
   test "a ticket is placed by the same number the card says, though the agent still says more", %{host: host} do
-    assert Placement.slots(host) == 4
+    assert slots(host) == 4
     SavedEnvironments.save!("shop", "production", %{host_id: host.id, services: %{"site" => %{"memory_mb" => 4096}, "postgres" => %{"memory_mb" => 4096}}})
-    assert Placement.slots(host) == 2
+    assert slots(host) == 2
     assert HostMemory.fit(host, [], 8192).tickets == 2
     # With the environments out of reach, a ticket goes by what the agent says, as it does with the runs out of reach.
-    assert run_store_table_unreadable(Environment.table(), fn -> Placement.slots(host) end) == 4
+    assert run_store_table_unreadable(Environment.table(), fn -> slots(host) end) == 4
 
     SavedEnvironments.save!("shop", "preview", %{host_id: host.id, services: %{"site" => %{"memory_mb" => 4096}, "postgres" => %{"memory_mb" => 4096}}})
-    assert Placement.slots(host) == 0
+    assert slots(host) == 0
     assert Placement.pick(%{issue_id: "issue-none"}, :linux) == {:error, :no_free_slot}
+  end
+
+  test "a site on its way to a host is promised its memory there from the moment its move starts, and no more once it failed", %{host: host} do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: old}} = Infrastructure.enrol_host(token, %{name: "old"})
+    %{environment_id: id} = SavedEnvironments.save!("shop", "production", %{host_id: old.id, services: %{"site" => %{"memory_mb" => 4096}, "postgres" => %{"memory_mb" => 4096}}})
+    assert {promises(host), slots(host)} == {[], 4}
+
+    fields = %{environment_id: id, from_host_id: old.id, to_host_id: host.id, state: "running"}
+    move = Entity.new(Move, fields, DateTime.utc_now())
+    {:ok, _move, []} = Store.write(fn -> with(:ok <- Store.insert(Move, move), do: {:ok, move, []}) end)
+    assert [%{environment_id: ^id, label: "shop, production", memory_mb: 8192}] = promises(host)
+    assert [%{memory_mb: 8192}] = promises(old)
+    assert slots(host) == 2
+
+    {:ok, _move, []} = Store.write(fn -> with({:ok, move} <- Store.update(Move, move.id, %{state: "failed"}, DateTime.utc_now()), do: {:ok, move, []}) end)
+    assert {promises(host), slots(host)} == {[], 4}
+  end
+
+  test "limits a person set hold beside what the sites are promised", %{host: host} do
+    set = %{places: 3, tickets: 3, github_jobs: 1, kept_for_github: 1}
+    limits = :linux |> VmLimits.default(%{"memory_gb" => 20}) |> struct!(set) |> VmLimits.to_map()
+    {:ok, host, []} = Store.write(fn -> with({:ok, host} <- Store.update(Host, host.id, %{vm_limits: limits}, DateTime.utc_now()), do: {:ok, host, []}) end)
+    assert HostMemory.tickets_at_once(host, []) == 2
+    SavedEnvironments.save!("shop", "production", %{host_id: host.id, services: %{"site" => %{"memory_mb" => 4096}, "postgres" => %{"memory_mb" => 4096}}})
+    set = VmLimits.of(host)
+    room = div(20_480 - 8192 - Compose.connector_memory_mb() - set.free_memory_floor_mb, set.place_reserve_mb)
+    assert HostMemory.places_at_once(host, set, promises(host)) == min(3, room)
+    assert HostMemory.tickets_at_once(host, promises(host)) == min(2, room - 1)
   end
 
   test "what a host has left, and what it is short of", %{host: host} do
@@ -73,7 +105,7 @@ defmodule SymphonyElixir.Infrastructure.HostMemoryTest do
     silent = reporting!(host, %{}, 3)
     assert HostMemory.reported_mb(silent) == nil
     SavedEnvironments.save!("shop", "production", %{host_id: host.id, services: ["site"]})
-    assert Placement.slots(silent) == 3
+    assert slots(silent) == 3
     assert HostMemory.most_tickets(%{last_report: nil}) == 0
     assert HostMemory.reported_mb(%{last_report: nil}) == nil
   end

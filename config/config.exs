@@ -59,6 +59,9 @@ if config_env() == :test do
     # this machine's Tailscale (`SymphonyElixir.Infrastructure.AgentUrl`). No HTTPS listener for
     # hosts binds a port in tests (`SymphonyElixir.Infrastructure.HostsListener`); its tests start one.
     host_agent: [url: "https://symphony.test/agent", tls_port: false],
+    # No host agent is built in tests, whatever release build is on this machine's disk
+    # (`SymphonyElixir.Infrastructure.AgentBinary`): a test that needs one writes its own.
+    agent_build_dirs: [Path.join(System.tmp_dir!(), "symphony-elixir-test-no-agent-builds")],
     # A git fetch that fails on `cannot lock ref` is retried at once in tests.
     repo_fetch_retry_delay_ms: 0,
     # The app starts no config file watcher in tests: a watcher per folder bloats the host's file
@@ -101,6 +104,10 @@ if config_env() == :test do
     # No test watches the network of the machine it runs on (`SymphonyElixir.Infrastructure.NetworkWatch`).
     network_watch: false,
     this_mac: false,
+    # The GitHub jobs' runners (`SymphonyElixir.GitHubRunners`) would ask the machine's own `gh` about a test's
+    # repositories, and also after a test restarts the application; off here. Its tests start their own, with a stand-in
+    # for GitHub.
+    github_runners: false,
     # The orchestrator's check of CI on an epic's base branch before dispatch
     # (`SymphonyElixir.EpicReview.MainCi`) would read the checkout's GitHub repository with `gh`; in
     # tests it reads none, so no epic waits, unless a test gives it its own options.

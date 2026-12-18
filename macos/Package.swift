@@ -9,6 +9,10 @@ let package = Package(
         .library(name: "SymphonyBarCore", targets: ["SymphonyBarCore"]),
         .library(name: "SymphonyBarUI", targets: ["SymphonyBarUI"]),
     ],
+    // SwiftTerm (MIT, licence in macos/ThirdParty/SwiftTerm/LICENSE): the terminal of a VM's Shell window.
+    dependencies: [
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm", exact: "1.99.6"),
+    ],
     targets: [
         .executableTarget(
             name: "SymphonyBar",
@@ -16,7 +20,7 @@ let package = Package(
         ),
         .target(name: "SymphonyBarCore"),
         // AppKit views the app wraps for SwiftUI, kept out of the executable so they are tested without a window.
-        .target(name: "SymphonyBarUI", dependencies: ["SymphonyBarCore"]),
+        .target(name: "SymphonyBarUI", dependencies: ["SymphonyBarCore", .product(name: "SwiftTerm", package: "SwiftTerm")]),
         .testTarget(
             name: "SymphonyBarCoreTests",
             dependencies: ["SymphonyBarCore"],

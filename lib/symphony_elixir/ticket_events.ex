@@ -290,12 +290,12 @@ defmodule SymphonyElixir.TicketEvents do
   end
 
   @doc """
-  The event stream of a subject that is not a ticket: Symphony itself (`:symphony`) or a repository
-  (`{:repository, repo_key}`), whose questions (`SymphonyElixir.Questions`) record the same
-  `question.*` events a ticket's do. Its events carry `stream/1`'s `repo_key` and `issue_id`, and
+  Builds an event of a subject that is not a ticket: the infrastructure module (`:infrastructure`),
+  Symphony itself (`:symphony`) or a repository (`{:repository, repo_key}`). The questions of the last
+  two (`SymphonyElixir.Questions`) record the same `question.*` events a ticket's do. Its events carry `stream/1`'s `repo_key` and `issue_id`, and
   `SymphonyElixir.RunStore` keeps them apart from every ticket's.
   """
-  @spec build_subject(SymphonyElixir.Pauses.subject(), String.t(), map(), [record_opt()]) :: {:ok, Event.t()} | {:error, Types.error() | term()}
+  @spec build_subject(:symphony | :infrastructure | {:repository, String.t()}, String.t(), map(), [record_opt()]) :: {:ok, Event.t()} | {:error, Types.error() | term()}
   def build_subject(subject, type, payload, opts) do
     {repo_key, issue_id} = stream(subject)
     build(repo_key, issue_id, type, payload, opts)

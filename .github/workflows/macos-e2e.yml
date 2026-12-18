@@ -74,7 +74,7 @@ jobs:
     name: macos end-to-end test
     needs: changes
     if: ${{ needs.changes.outputs.reached == 'true' }}
-    runs-on: [self-hosted, macOS, tahoe]
+    runs-on: ${{ fromJSON(vars.MACOS_HOST_RUNNER || '["self-hosted","macOS","tahoe"]') }}
     timeout-minutes: 100
     # One at a time across the whole repository (see the top), the others in line: `queue: max`, since
     # by default a job that comes to wait cancels the one already waiting, and a run by hand would

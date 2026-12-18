@@ -64,11 +64,31 @@ defmodule SymphonyElixir.Infrastructure.AgentBinaryTest do
     assert AgentBinary.path("darwin-arm64") == {:error, :not_built}
   end
 
-  test "with no folder configured, the release's priv folder, then the checkout's build" do
+  test "with no folder configured, the first build folder that has the binary answers", %{tmp_dir: tmp_dir} do
     Application.put_env(:symphony_elixir, :host_agent, [])
-    built = Path.join(File.cwd!(), "host_agent/dist/symphony-agent-linux-amd64")
-    expected = if File.regular?(built), do: {:ok, built}, else: {:error, :not_built}
-    assert AgentBinary.path("amd64") == expected
+    previous = Application.get_env(:symphony_elixir, :agent_build_dirs)
+    on_exit(fn -> Application.put_env(:symphony_elixir, :agent_build_dirs, previous) end)
+    [release, checkout] = dirs = for name <- ["release", "checkout"], do: Path.join(tmp_dir, name)
+    Enum.each(dirs, &File.mkdir_p!/1)
+    Application.put_env(:symphony_elixir, :agent_build_dirs, dirs)
+    assert AgentBinary.path("amd64") == {:error, :not_built}
+
+    File.write!(Path.join(checkout, "symphony-agent-linux-amd64"), "built here")
+    assert AgentBinary.path("amd64") == {:ok, Path.join(checkout, "symphony-agent-linux-amd64")}
+    File.write!(Path.join(release, "symphony-agent-linux-amd64"), "released")
+    assert AgentBinary.path("amd64") == {:ok, Path.join(release, "symphony-agent-linux-amd64")}
+  end
+
+  test "a release build on disk is out of every test's reach: the tests' build folder holds none" do
+    Application.put_env(:symphony_elixir, :host_agent, [])
+    assert [dir] = Application.get_env(:symphony_elixir, :agent_build_dirs)
+    refute File.exists?(dir)
+    for arch <- AgentBinary.arches(), do: assert(AgentBinary.path(arch) == {:error, :not_built})
+    assert AgentBinary.installer_path() == {:error, :not_built}
+
+    # Symphony itself looks where the release and `make host-agent` put them.
+    assert [priv, dist] = AgentBinary.build_dirs()
+    assert String.ends_with?(priv, "/priv/host_agent") and dist == Path.join(File.cwd!(), "host_agent/dist")
   end
 
   test "the Windows installer answers when built, and is served with Symphony's address after it", %{tmp_dir: tmp_dir} do

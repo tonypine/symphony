@@ -166,6 +166,7 @@ defmodule SymphonyElixir.Situation do
           skipped: %{optional(String.t()) => map()},
           order: %{optional(String.t()) => place_in_line()},
           limit: pos_integer() | nil,
+          waiting_holders: [%{issue_id: String.t(), identifier: String.t()}],
           symphony_pause: %{optional(:reason) => String.t() | nil, optional(:paused_at) => DateTime.t() | nil} | nil,
           max_tries: pos_integer(),
           terminal_states: [String.t()]
@@ -200,6 +201,7 @@ defmodule SymphonyElixir.Situation do
       skipped: by_issue(snapshot, :dispatch_skipped, &Map.take(&1, [:since, :reason, :rule, :gate, :provider, :reserve, :cause, :error, :sign_in_since])),
       order: snapshot |> Map.get(:dispatch_order) |> waiting_in_line(),
       limit: snapshot |> Map.get(:concurrency) |> max_total(),
+      waiting_holders: snapshot |> Map.get(:dispatch_order) |> waiting_holders(),
       symphony_pause: snapshot |> Map.get(:pause) |> symphony_pause(),
       max_tries: settings.watchdog.dispatch_loop_runs,
       terminal_states: settings.tracker.terminal_states
@@ -217,6 +219,19 @@ defmodule SymphonyElixir.Situation do
   end
 
   defp waiting_in_line(_order), do: %{}
+
+  # The tickets that keep a slot another ticket waits for while they wait with no run (`slots` of the
+  # dispatch order, `SymphonyElixir.Dispatch.Slots.read/4`). A slot a run works through, as a
+  # sub-ticket's does through its parent's, is that run's. None while a slot is free.
+  defp waiting_holders(%{slots: %{free: 0, holders: holders}}) do
+    worked_slots = for %{running: true, slot: slot} <- holders, do: slot
+
+    for %{running: false} = holder <- holders, is_nil(holder.slot) or holder.slot not in worked_slots do
+      %{issue_id: holder.issue_id, identifier: holder.identifier || holder.issue_id}
+    end
+  end
+
+  defp waiting_holders(_order), do: []
 
   defp max_total(%{max_total: max_total}), do: max_total
   defp max_total(_concurrency), do: nil
@@ -719,7 +734,7 @@ defmodule SymphonyElixir.Situation do
 
   defp situation("waiting_for_slot", ctx) do
     ahead = runs_ahead(ctx)
-    cause = slots_sentence(ahead, ctx.live.limit)
+    cause = slots_sentence(ahead, ctx)
     cause = if run = due_run(ctx), do: "#{next_words(run)} #{cause}", else: cause
 
     base("waiting_for_slot", "Waiting for a slot", cause, "Starts when a slot frees.", ctx.slot[:since], %{slot: ctx.slot[:reason]})
@@ -852,9 +867,16 @@ defmodule SymphonyElixir.Situation do
 
   defp skipped(:no_free_slot, skip, _ctx), do: base("waiting_for_slot", "Host full", skip_cause(skip), "It starts when a run on its host ends.", skip[:since])
 
+  defp skipped(:place_kept_for_github, skip, _ctx),
+    do: base("waiting_for_slot", "Room kept for GitHub jobs", skip_cause(skip), "It starts when a run on its host ends.", skip[:since])
+
+  defp skipped(:low_memory, skip, _ctx), do: base("waiting_for_slot", "Host low on memory", skip_cause(skip), "It starts once its host has the memory free.", skip[:since])
+
   defp skipped(:start_refused, skip, _ctx) do
     base("paused_by_rule", "Host refuses runs", skip_cause(skip), "It starts once the host's agent restarts or Symphony runs another build.", skip[:since])
   end
+
+  defp skipped(:host_stopped, skip, _ctx), do: base("paused_by_rule", "Host stopped", skip_cause(skip), "It starts once a person starts the host.", skip[:since])
 
   defp skipped(:no_platform, skip, _ctx) do
     base("paused_by_rule", "No host platform", skip_cause(skip), "It starts once its host reports the platform its sandboxes run.", skip[:since])
@@ -1020,10 +1042,10 @@ defmodule SymphonyElixir.Situation do
   defp due(run, ctx) do
     cond do
       place = in_line(ctx) ->
-        base("waiting_for_slot", "Waiting for a slot", "#{next_words(run)} #{place_sentence(place)}", "Starts when a slot frees.", run.since)
+        base("waiting_for_slot", "Waiting for a slot", "#{next_words(run)} #{place_sentence(place, ctx)}", "Starts when a slot frees.", run.since)
 
       slots_full?(ctx) ->
-        base("waiting_for_slot", "Waiting for a slot", "#{next_words(run)} #{slots_sentence(map_size(ctx.live.running), ctx.live.limit)}", "Starts when a slot frees.", run.since)
+        base("waiting_for_slot", "Waiting for a slot", "#{next_words(run)} #{slots_sentence(map_size(ctx.live.running), ctx)}", "Starts when a slot frees.", run.since)
 
       run.silent? ->
         why = if is_binary(run.why), do: ": #{sentence(run.why)}", else: "."
@@ -1044,8 +1066,8 @@ defmodule SymphonyElixir.Situation do
 
   defp place_in_line(live, issue_id), do: live |> Map.get(:order, %{}) |> Map.get(issue_id)
 
-  defp place_sentence(%{position: 1, wait: wait}), do: "It is next in line: #{sentence(to_string(wait))}"
-  defp place_sentence(%{position: position, behind: behind}), do: "It is #{Order.ordinal(position)} in line, behind #{behind}."
+  defp place_sentence(%{position: 1, wait: wait}, ctx), do: "It is next in line: #{sentence(holders_words(ctx) || to_string(wait))}"
+  defp place_sentence(%{position: position, behind: behind}, _ctx), do: "It is #{Order.ordinal(position)} in line, behind #{behind}."
 
   # The decision waits on something that is not a run, and says on what in its own words.
   defp undecided(%{owner: owner, reason: reason} = decision, _ctx) when owner in [:ci, :github] do
@@ -1261,15 +1283,28 @@ defmodule SymphonyElixir.Situation do
     map_size(live.running) + waiting_before
   end
 
-  defp slots_sentence(ahead, limit) do
+  defp slots_sentence(ahead, %{live: %{limit: limit}} = ctx) do
     ahead_words =
-      case ahead do
-        0 -> "No runs are ahead of it"
-        1 -> "One run is ahead of it"
-        n -> "#{String.capitalize(number(n))} runs are ahead of it"
+      case {ahead, holders_words(ctx)} do
+        {0, nil} -> "No runs are ahead of it"
+        {0, holders} -> holders
+        {ahead, nil} -> runs_ahead_words(ahead)
+        {ahead, holders} -> "#{runs_ahead_words(ahead)} and #{holders}"
       end
 
     if limit, do: "#{ahead_words}; Symphony runs #{number(limit)} at a time.", else: "#{ahead_words}."
+  end
+
+  defp runs_ahead_words(1), do: "One run is ahead of it"
+  defp runs_ahead_words(n), do: "#{String.capitalize(number(n))} runs are ahead of it"
+
+  # The other tickets that hold a slot while they wait, with no run; nil with none.
+  defp holders_words(%{live: live, record: record}) do
+    case for(%{issue_id: id, identifier: name} <- Map.get(live, :waiting_holders, []), id != record.issue_id, do: name) do
+      [] -> nil
+      [name] -> "#{name} holds a slot while it waits"
+      names -> "#{names |> Enum.drop(-1) |> Enum.join(", ")} and #{List.last(names)} hold slots while they wait"
+    end
   end
 
   defp number(n) when n in 1..12, do: Enum.at(@numbers, n - 1)

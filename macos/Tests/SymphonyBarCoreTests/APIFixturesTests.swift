@@ -64,9 +64,9 @@ final class APIFixturesTests: XCTestCase {
             let (data, _) = journal.answer(URLRequest(url: URL(string: "/" + query.path(), relativeTo: APIFixtures.baseURL)!))
             return JournalPayload.decode(data)?.events.count
         }
-        XCTAssertEqual(count(JournalQuery()), 16)
+        XCTAssertEqual(count(JournalQuery()), 18)
         XCTAssertEqual(count(JournalQuery(epic: "TP-1381")), 12)
-        XCTAssertEqual(count(JournalQuery(everything: true)), 21)
+        XCTAssertEqual(count(JournalQuery(everything: true)), 23)
         XCTAssertEqual(count(JournalQuery(epic: "TP-1381", everything: true)), 17)
     }
 

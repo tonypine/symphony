@@ -28,7 +28,10 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   a run a person started while it waits (`taken_over?/2`).
   While a run waits, its ticket is not dispatched (`SymphonyElixir.Dispatch.HostRunHold`), and a
   decision tells the orchestrator, which dispatches the ticket's next run at once
-  (`SymphonyElixir.Orchestrator.request_refresh/2`).
+  (`SymphonyElixir.Orchestrator.request_refresh/2`). So does a wait only the ticket's next run ends
+  (`next_run`), as that of a run that pushed its head and opened no pull request: its `run.awaiting`
+  says what it `owes`, the next run is told to open it (`pull_request_owed?/1`,
+  `SymphonyElixir.RemoteRuns.TicketContext`), and when that one opens none either it is parked.
 
   A passed run's pending review comments are done with as its `run.finished` arrives, before its end
   is decided, as a run's are when its task ends: the run answered them (a comment whose review read a
@@ -80,7 +83,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   @doc """
   The run `run_id` of `spec` (as kept, `SymphonyElixir.RemoteRuns.RunSpec.encode/1`) ended with the
-  `run.finished` `payload`: its end is decided in a task of `SymphonyElixir.TaskSupervisor`. A pull
+  `run.finished` `payload`: its end is decided in a task of `SymphonyElixir.TaskSupervisor`. A run that only saved its
+  ticket's work (`save_work`) decides nothing. A pull
   request's run (its `subject`) has its end applied to the pull request, with no ticket move
   (`SymphonyElixir.RemoteRuns.FinishedPullRequestRun`), and a QA run its verdict to its ticket
   (`SymphonyElixir.RemoteRuns.QaPass.apply_end/4`). A spec that names no ticket decides nothing.
@@ -88,6 +92,10 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   @spec start(String.t(), map() | nil, map(), keyword()) :: :ok
   def start(run_id, spec, payload, opts \\ []) do
     case spec do
+      # A run that only saved its ticket's work (`Dispatcher.save_work/3`) decides nothing of the ticket.
+      %{kind: "save_work"} ->
+        :ok
+
       %{subject: %{type: "pull_request"}} ->
         :ok = CommentRegistry.forget_run(run_id)
         decide_in_task(run_id, fn -> FinishedPullRequestRun.apply_end(spec, payload) end, opts)
@@ -275,6 +283,28 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
     end
   end
 
+  @doc """
+  Whether a run of the ticket `issue_id` pushed its work and opened no pull request since the ticket
+  entered its phase, so its next run is told to open it. False when its events cannot be read.
+  """
+  @spec pull_request_owed?(String.t()) :: boolean()
+  def pull_request_owed?(issue_id) when is_binary(issue_id), do: owed_since(issue_id, ["phase.entered"], nil) != nil
+
+  # The newest run but `run_id` that owes the ticket's pull request, with none of `ends` after it.
+  defp owed_since(issue_id, ends, run_id) do
+    case TicketEvents.query(issue_id, types: @types, limit: :all) do
+      events when is_list(events) ->
+        events
+        |> Enum.reverse()
+        |> Enum.take_while(&(&1.type not in ends))
+        |> Enum.find(&(&1.type == "run.awaiting" and field(&1.payload, :owes) == "pull_request" and field(&1.payload, :run_id) != run_id))
+
+      {:error, reason} ->
+        Logger.warning("Whether ticket #{issue_id} owes a pull request could not be read reason=#{inspect(reason)}")
+        nil
+    end
+  end
+
   defp decide_passed(finished, opts) do
     case still_open(finished) do
       :open ->
@@ -318,7 +348,16 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
     case TicketRecord.fetch(issue_id) do
       {:ok, issue} ->
         run_end = run_end(finished)
-        defaults = [repo_key: finished.repo_key, run_id: finished.run_id, park_waiting: over_bound?(finished, opts)]
+        # A decision in between (a park the person lifted) starts the count again.
+        owed_before? = owed_since(issue_id, ["phase.entered", "run.decided"], finished.run_id) != nil
+
+        defaults = [
+          repo_key: finished.repo_key,
+          run_id: finished.run_id,
+          park_waiting: over_bound?(finished, opts),
+          pull_request_owed_before: owed_before?
+        ]
+
         issue |> RunEnd.decide_after_remote_run(run_end, Keyword.merge(defaults, opts)) |> record(finished, opts)
 
       {:error, reason} ->
@@ -349,6 +388,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   defp record({:continue, cause}, finished, opts), do: awaiting(finished, {"github", cause}, nil, opts)
   defp record({:next_run, cause}, finished, opts), do: awaiting(finished, {"next_run", cause}, nil, opts)
+  defp record({:pull_request_owed, cause}, finished, opts), do: awaiting(finished, {"next_run", cause}, nil, opts, %{owes: "pull_request"})
   defp record({:error, {:ci_pending, %{sha: sha}}}, finished, opts), do: awaiting(finished, {"github", "CI runs on the run's head"}, sha, opts)
 
   defp record({:error, reason}, finished, opts) do
@@ -360,7 +400,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
       failure ->
         wait_ms = linear_wait_ms(failure, opts)
         Logger.info("Deciding the end of run #{finished.run_id} of ticket #{finished.issue_id} again in #{wait_ms}ms: Linear did not take its decision reason=#{inspect(reason)}")
-        answer = awaiting(finished, {"linear", linear_wait_reason(failure)}, nil, opts, owed_note(reason))
+        answer = awaiting(finished, {"linear", linear_wait_reason(failure)}, nil, opts, %{owed_note: owed_note(reason)})
         in_task(fn -> redecide_after(finished, wait_ms, opts) end, opts)
         answer
     end
@@ -437,10 +477,11 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   # A wait is recorded when what it waits on changes, its reason or its head; the first starts its bound.
   # `ends_on` says what ends it: GitHub's next report (`github`), Linear's reset (`linear`), or the
   # ticket's next run (`next_run`), which the dispatch gate lets start (`Dispatch.HostRunHold`).
-  defp awaiting(finished, {ends_on, reason}, head, opts, owed_note \\ nil) do
+  # `owed` is what is still to do: a park's note (`owed_note`), the pull request (`owes`).
+  defp awaiting(finished, {ends_on, reason}, head, opts, owed \\ %{}) do
     payload =
       %{handed_off: finished.handed_off, head: head || run_head(finished), reason: reason, ends_on: ends_on}
-      |> Map.put(:owed_note, owed_note)
+      |> Map.merge(owed)
       |> Map.reject(fn {_key, value} -> is_nil(value) end)
 
     if Enum.all?([:reason, :head, :owed_note], &(Map.get(finished, &1) == Map.get(payload, &1))) do
@@ -458,8 +499,9 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
       Logger.warning("The decision on run #{finished.run_id} was not recorded (#{type}) reason=#{inspect(reason)}")
     end
 
-    # A decision lifts the ticket's dispatch gate (`HostRunHold`): its next run starts now.
-    if type == "run.decided", do: Orchestrator.request_refresh(finished.repo_key, due: :now)
+    # A decision lifts the ticket's dispatch gate (`HostRunHold`), and a wait on its next run closes
+    # none: that run starts now.
+    if type == "run.decided" or Map.get(payload, :ends_on) == "next_run", do: Orchestrator.request_refresh(finished.repo_key, due: :now)
     :ok = HostRun.notify_end(finished.run_id, host_run_end(answer, payload))
     answer
   end

@@ -207,6 +207,25 @@ final class RunStepsTests: XCTestCase {
         XCTAssertEqual(group.meta, "Claude Opus 5.5 · \(sentence)")
     }
 
+    func testAStepThatWaitsForItsTurnOnItsHostSaysWhoseItWaitsForUntilItStarts() {
+        func event(_ id: String, _ type: String, summary: String? = nil, _ payload: TicketEventsPayload.Payload = .init()) -> TicketEventsPayload.Event {
+            TicketEventsPayload.Event(id: id, seq: nil, at: "2026-10-07T10:00:0\(id)Z", type: type, runID: "r", parent: nil, actor: nil,
+                                      summary: .init(title: summary, detail: nil), payload: payload, artifacts: [])
+        }
+        let run = TicketEventsPayload.Run(runID: "r", runKind: "implementation", runNumber: 1, status: "running", exit: nil, verdict: nil,
+                                          startedAt: nil, endedAt: nil, head: nil)
+        let waiting = event("3", "heavy_step.waiting", summary: "Waiting for SY-12's build")
+        let events = [
+            event("1", "heavy_step.waiting", summary: "Waiting for SY-12's build"), event("2", "step.started", .init(stepID: "build", title: "Build")), waiting,
+        ]
+        let held = RunGroupModel.group(run, events: events, reference: reference)
+        XCTAssertEqual(held.steps.map(\.title), ["Build"])
+        XCTAssertEqual(held.steps.first?.reason, "Waiting for SY-12's build")
+        XCTAssertEqual(held.steps.first?.state, .current)
+        let started = RunGroupModel.group(run, events: events + [event("4", "heavy_step.started", summary: "Started after waiting")], reference: reference)
+        XCTAssertNil(started.steps.first?.reason)
+    }
+
     func testAStepARunEndedInFailedThereAndARepeatedStepIsNumbered() {
         func event(_ id: String, _ type: String, _ at: String, _ payload: TicketEventsPayload.Payload) -> TicketEventsPayload.Event {
             TicketEventsPayload.Event(id: id, seq: nil, at: at, type: type, runID: "r", parent: nil, actor: nil, summary: nil, payload: payload, artifacts: [])

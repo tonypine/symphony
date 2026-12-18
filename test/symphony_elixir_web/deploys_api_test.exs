@@ -190,6 +190,41 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     |> Map.put("id", "hmf_contract")
   end
 
+  test "a move is read, started as it was read, stopped, and its old copy removed only by the site's name", world do
+    to = DeployWorld.host!("sites-1")
+    for host <- [world.host, to], do: DeployWorld.report!(host, %{"moves_sites" => true})
+    assert %{"error" => %{"code" => "cannot_move", "message" => "shop production is not live: deploy it first."}} = asked(world.path <> "/move", %{host_id: to.id}) |> json_response(422)
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    DeployWorld.report!(world.host, %{"moves_sites" => true})
+
+    assert build_conn() |> get(world.path <> "/move", %{host_id: to.id}) |> json_response(401)
+    assert asked(world.path <> "/move") |> json_response(422)
+
+    assert %{"move" => %{"digest" => digest, "blocked" => [], "steps" => [_ | _], "data" => [%{"service" => "postgres", "bytes" => nil} | _]}} =
+             asked(world.path <> "/move", %{host_id: to.id}) |> json_response(200)
+
+    assert told(world.path <> "/move", %{host_id: to.id, confirmed: "another"}) |> json_response(422)
+    assert told(world.path <> "/move", %{host_id: to.id, confirmed: digest, by: "Tony"}) |> json_response(200) == %{"ok" => true}
+
+    assert %{"move" => %{"id" => id, "state" => "running", "from" => "pc", "to" => "sites-1", "can_stop" => true}} = environment!()
+    assert told("/api/v1/control/infrastructure/moves/#{id}/stop", %{by: "Tony"}) |> json_response(200) == %{"ok" => true}
+    assert environment!()["move"]["can_stop"] == false
+    remove = "/api/v1/control/infrastructure/moves/#{id}/remove_old_copy"
+    assert told(remove, %{}) |> json_response(422)
+    assert %{"error" => %{"code" => "cannot_move"}} = told(remove, %{confirmed: "shop production"}) |> json_response(422)
+    assert told("/api/v1/control/infrastructure/moves/mov_none/stop", %{}) |> json_response(404)
+  end
+
+  test "a host says which sites are live on it, with their memory and how much their data held", world do
+    sites = fn -> build_conn() |> get("/api/v1/infrastructure/hosts", %{}) |> json_response(200) |> Map.fetch!("hosts") |> Enum.find(&(&1["id"] == world.host.id)) |> Map.fetch!("sites") end
+    assert sites.() == []
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    assert [%{"name" => "shop production", "memory_mb" => memory, "data_bytes" => nil}] = sites.()
+    assert memory > 1024
+    DeployWorld.report!(world.host, %{"data_bytes" => %{"shop-production" => 4096, "another" => "x"}})
+    assert [%{"data_bytes" => 4096}] = sites.()
+  end
+
   test "an adoption is read, then confirmed, through the host's answers", world do
     path = world.path <> "/adoption"
     assert build_conn() |> get(path, %{project: "by-hand"}) |> json_response(401)

@@ -9,6 +9,7 @@ defmodule SymphonyElixir.QaSeedTest do
   alias SymphonyElixir.Infrastructure.{AddressKeeper, DeployRunner, Payload}
   alias SymphonyElixir.QaSeed
   alias SymphonyElixir.{Questions, RunStore, Situation, SubIssueWait, TicketEvents, Tracker, UsageLimit}
+  alias SymphonyElixir.TicketEvents.Journal
   alias SymphonyElixir.Workflow
   alias SymphonyElixirWeb.ControlApiController
 
@@ -404,6 +405,14 @@ defmodule SymphonyElixir.QaSeedTest do
     assert {:error, {:infrastructure, _reason}} = QaSeed.load(seed_copy(repo_key, bad_rows))
   end
 
+  test "the Journal has GitHub runners that keep failing on a host, and a job not run again", %{dir: dir} do
+    assert :ok = QaSeed.load(dir)
+    {:ok, %{entries: entries}} = Journal.read(notable: true, classes: ["run"])
+    titles = Enum.map(entries, & &1.event.summary.title)
+    assert "3 GitHub runners in a row failed on br-se1-qa for the same reason" in titles
+    assert "build (macos) was not run again" in titles
+  end
+
   test "a usage-limit hold without a reserve is the limit the provider's own message reported", %{repo_key: repo_key} do
     limit = %{"provider" => "opencode-go", "window" => "seven_day", "resets_in_minutes" => 911, "issue" => "QA-101"}
     dir = seed_copy(repo_key, &Map.put(&1, "usage_limits", [limit]))
@@ -442,6 +451,9 @@ defmodule SymphonyElixir.QaSeedTest do
     bad_event = &Map.put(&1, "events", [%{"issue" => "QA-105", "type" => "step.completed", "payload" => %{}}])
     assert {:error, {{:event, "QA-105", "step.completed"}, {:invalid_payload, _fields}}} = QaSeed.load(seed_copy(repo_key, bad_event))
     assert {:error, {:issue, "QA-999", :issue_not_found}} = QaSeed.load(seed_copy(repo_key, &Map.put(&1, "events", [%{"issue" => "QA-999", "type" => "note"}])))
+
+    bad_stream_event = &Map.put(&1, "events", [%{"stream" => "infrastructure", "type" => "infrastructure.github_job_not_rerun"}])
+    assert {:error, {{:event, "infrastructure", "infrastructure.github_job_not_rerun"}, {:invalid_payload, _fields}}} = QaSeed.load(seed_copy(repo_key, bad_stream_event))
 
     no_action = fn seed ->
       [conductor | _] = Enum.filter(seed["questions"], &(&1["issue"] == "QA-112"))

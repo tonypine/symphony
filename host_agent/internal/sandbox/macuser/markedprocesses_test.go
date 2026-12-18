@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strconv"
@@ -152,7 +153,7 @@ func TestADeletedUserRunsNothing(t *testing.T) {
 	if err := f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.driver.killUserProcesses(context.Background(), user, ""); err != nil {
+	if err := f.driver.endAccountProcesses(context.Background(), user); err != nil {
 		t.Fatal(err)
 	}
 
@@ -161,7 +162,7 @@ func TestADeletedUserRunsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.driver.Tools.ID = id
-	for _, err := range []error{f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine", nil), f.driver.killUserProcesses(context.Background(), user, "")} {
+	for _, err := range []error{f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine", nil), f.driver.endAccountProcesses(context.Background(), user)} {
 		if !errors.As(err, new(uisession.NotChecked)) || !strings.Contains(err.Error(), "id: signal: killed") {
 			t.Fatalf("%v", err)
 		}
@@ -243,14 +244,44 @@ func launchdDomain(t *testing.T, f *fixture, jobs map[string]string) (calls stri
 		script += "\\t\\t 12 - \\t" + label + "\\n"
 	}
 	script += "\\t}\\n\\tdisabled services = {\\n\\t\\tx => y z\\n\\t}\\n}\\n' ;;\n"
+	// The user domain holds one job of its own.
+	script += "\"print user/502\") printf 'user/502 = {\\n\\tservices = {\\n\\t\\t 0 - \\tcom.example.u\\n\\t}\\n}\\n' ;;\n"
+	script += "\"print user/502/com.example.u\") printf '{\\n\\tpath = (submitted by launchctl.3)\\n}\\n' ;;\n"
 	for label, says := range jobs {
 		script += fmt.Sprintf("\"print gui/502/%s\") printf '%s' ;;\n", label, says)
 	}
-	script += "bootout*) ;;\n*) echo 'Could not find service' >&2; exit 113 ;;\nesac\n"
+	script += "bootout*) ;;\n\"bootstrap gui/502 /Library/LaunchAgents/broken.plist\") echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5 ;;\n" +
+		"bootstrap*) ;;\n*) echo 'Could not find service' >&2; exit 113 ;;\nesac\n"
 	if err := os.WriteFile(f.driver.Tools.Launchctl, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return calls
+}
+
+// A job is told by what `launchctl print <domain>/<label>` says it is: its plist, program, arguments and own environment, and
+// the pid it runs, not the environment it inherits from the session, which a login changes, nor launchd's defaults. The first is
+// what a macOS VM of Symphony's image printed, whole (its inherited SSH_AUTH_SOCK taken out); the second has the lines of a
+// job submitted there.
+func TestALaunchdJobIsReadAsLaunchctlPrintsIt(t *testing.T) {
+	for file, want := range map[string]desktop.LaunchdJob{
+		"launchctl-print-agent.txt": {
+			Label: "org.cirruslabs.tart-guest-agent", Path: "/Library/LaunchAgents/org.cirruslabs.tart-guest-agent.plist",
+			Program: "/opt/homebrew/bin/tart-guest-agent", Arguments: []string{"/opt/homebrew/bin/tart-guest-agent", "--run-vdagent"},
+			Environment: []string{"OSLogRateLimit => 64", "PATH => /bin:/usr/bin:/usr/sbin:/usr/local/bin:/opt/homebrew/bin", "XPC_SERVICE_NAME => org.cirruslabs.tart-guest-agent"}, PID: 1093,
+		},
+		"launchctl-print-submitted.txt": {
+			Label: "sy.trial", Path: "(submitted by launchctl[1277])", Program: "/bin/sh", Arguments: []string{"/bin/sh", "-c", "sleep 600"},
+			Environment: []string{"OSLogRateLimit => 64", "XPC_SERVICE_NAME => sy.trial"}, PID: 1278,
+		},
+	} {
+		printed, err := os.ReadFile(filepath.Join("testdata", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if job := describedJob(want.Label, string(printed)); !reflect.DeepEqual(job, want) {
+			t.Errorf("%s: %+v", file, job)
+		}
+	}
 }
 
 // The desktop user's jobs are read and unloaded with launchctl, in that user's domain; the plist an app left in
@@ -267,11 +298,11 @@ func TestTheDesktopUsersLaunchdIsAskedWithLaunchctl(t *testing.T) {
 	}
 	calls := launchdDomain(t, f, map[string]string{"com.example.a": "{\\n\\tpath = " + plist + "\\n\\tprogram = /opt/a b\\n\\tpid = 3\\n}\\n"})
 	launchd := desktopLaunchd{driver: f.driver}
-	if labels, err := launchd.Labels(context.Background()); err != nil || !slices.Equal(labels, []string{"com.example.a"}) {
+	if labels, err := launchd.Labels(context.Background()); err != nil || !slices.Equal(labels, []string{"com.example.a", "user/502/com.example.u"}) {
 		t.Fatalf("%v %v", labels, err)
 	}
 	job, loaded, err := launchd.Describe(context.Background(), "com.example.a")
-	if err != nil || !loaded || job != (desktop.LaunchdJob{Label: "com.example.a", Path: plist, Program: "/opt/a b"}) {
+	if err != nil || !loaded || !reflect.DeepEqual(job, desktop.LaunchdJob{Label: "com.example.a", Path: plist, Program: "/opt/a b", PID: 3}) {
 		t.Fatalf("%+v %v %v", job, loaded, err)
 	}
 	if _, loaded, err := launchd.Describe(context.Background(), "gone"); loaded || err != nil {
@@ -286,12 +317,39 @@ func TestTheDesktopUsersLaunchdIsAskedWithLaunchctl(t *testing.T) {
 	if _, err := os.Stat(plist); !os.IsNotExist(err) {
 		t.Fatal("the plist is still there")
 	}
+	// One of the user domain is asked for there.
+	user, loaded, err := launchd.Describe(context.Background(), "user/502/com.example.u")
+	if err != nil || !loaded || user.Path != "(submitted by launchctl.3)" {
+		t.Fatalf("%+v %v %v", user, loaded, err)
+	}
+	if err := launchd.Unload(context.Background(), user); err != nil {
+		t.Fatal(err)
+	}
+	if said, _ := os.ReadFile(calls); !strings.Contains(string(said), "bootout user/502/com.example.u\n") {
+		t.Fatalf("%s", said)
+	}
+	// A job unloaded by a step is loaded again from its plist into its domain, or says why not.
+	if err := launchd.Load(context.Background(), desktop.LaunchdJob{Label: "com.example.h", Path: "/Library/LaunchAgents/h.plist"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := launchd.Load(context.Background(), desktop.LaunchdJob{Label: "user/502/com.example.u", Path: "/Library/LaunchAgents/u.plist"}); err != nil {
+		t.Fatal(err)
+	}
+	if said, _ := os.ReadFile(calls); !strings.Contains(string(said), "bootstrap gui/502 /Library/LaunchAgents/h.plist\n") ||
+		!strings.Contains(string(said), "bootstrap user/502 /Library/LaunchAgents/u.plist\n") {
+		t.Fatalf("%s", said)
+	}
+	if err := launchd.Load(context.Background(), desktop.LaunchdJob{Label: "b", Path: "/Library/LaunchAgents/broken.plist"}); err == nil ||
+		!strings.Contains(err.Error(), "launchctl bootstrap gui/502 /Library/LaunchAgents/broken.plist") || !strings.Contains(err.Error(), "Input/output error") {
+		t.Fatalf("err = %v", err)
+	}
 	// A job from elsewhere keeps its plist: only the domain forgets it.
 	if err := launchd.Unload(context.Background(), desktop.LaunchdJob{Label: "b", Path: filepath.Join(f.state, "ps")}); err != nil {
 		t.Fatal(err)
 	}
-	if f.driver.sessions().Launchd == nil {
-		t.Fatal("the desktop's sessions do not know launchd")
+	f.driver.DesktopStepRecord = filepath.Join(f.state, "desktop-step.json")
+	if sessions := f.driver.sessions(); sessions.Launchd == nil || sessions.StepRecordPath != f.driver.DesktopStepRecord {
+		t.Fatal("the desktop's sessions do not know launchd, or where a step's record is kept")
 	}
 }
 

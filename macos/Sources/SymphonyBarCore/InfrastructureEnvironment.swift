@@ -76,6 +76,8 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
     public var deploy: InfrastructureDeploy?
     /// Whether its status is about a site put up by hand that Symphony takes over, or could not.
     public var adoption: Adoption?
+    /// Its last move to another host, nil when it never moved.
+    public var move: InfrastructureMove?
     /// Its host has not been heard: what it last said of the services is old.
     public var hostSilent: Bool
     /// Symphony's own words for it, which it refuses a deploy there with: "apps has not answered since 14:02 UTC".
@@ -123,7 +125,7 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
         id: String, repositoryID: String, name: String, hostID: String?, currentRevisionID: String?, appliedRevisionID: String?,
         status: String, steps: [Step] = [], cause: String? = nil, updatedAt: Date? = nil, revision: InfrastructureRevision? = nil,
         health: [String: String] = [:], live: InfrastructureDeploy? = nil, deploy: InfrastructureDeploy? = nil,
-        adoption: Adoption? = nil, hostSilent: Bool = false, hostSilence: String? = nil, addressUnanswered: Bool = false, undoLate: Bool = false, versionsBehind: Int? = nil,
+        adoption: Adoption? = nil, move: InfrastructureMove? = nil, hostSilent: Bool = false, hostSilence: String? = nil, addressUnanswered: Bool = false, undoLate: Bool = false, versionsBehind: Int? = nil,
         latestCommit: String? = nil, changesWaiting: Bool = false, removal: Removal? = nil, addresses: [String] = [], memoryMB: Int? = nil
     ) {
         self.id = id
@@ -141,6 +143,7 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
         self.live = live
         self.deploy = deploy
         self.adoption = adoption
+        self.move = move
         self.hostSilent = hostSilent
         self.hostSilence = hostSilence
         self.addressUnanswered = addressUnanswered
@@ -165,9 +168,17 @@ public struct InfrastructureEnvironment: Equatable, Identifiable {
     /// A deploy of it runs, or a site put up by hand is being taken over.
     public var busy: Bool { status == "applying" }
 
-    /// The services whose host last said they are not well.
+    /// The move that runs now.
+    public var runningMove: InfrastructureMove? { move.flatMap { $0.state == .running ? $0 : nil } }
+
+    /// The move that failed, while nothing was deployed or moved since.
+    public var failedMove: InfrastructureMove? {
+        move.flatMap { status == "failed" && $0.state == .failed && $0.deployID == deploy?.id ? $0 : nil }
+    }
+
+    /// The services whose host last said they are not well; one its move stopped is said paused.
     public var unwell: [String] {
-        health.filter { runningServices.contains($0.key) && !["healthy", "running", "starting"].contains($0.value) }.keys.sorted()
+        health.filter { runningServices.contains($0.key) && !["healthy", "running", "starting", "paused"].contains($0.value) }.keys.sorted()
     }
 }
 
@@ -248,6 +259,7 @@ public struct InfrastructureEnvironments: Equatable {
             let live: InfrastructureDeploy.Payload?
             let deploy: InfrastructureDeploy.Payload?
             let adoption: String?
+            let move: InfrastructureMove.Payload?
             let hostSilent: Bool?
             let hostSilence: String?
             let addressUnanswered: Bool?
@@ -266,7 +278,7 @@ public struct InfrastructureEnvironments: Equatable {
                     steps: (steps ?? []).map(\.step),
                     cause: cause, updatedAt: updatedAt.flatMap(SymphonyState.parseDate), revision: currentRevision?.revision,
                     health: health ?? [:], live: live?.deploy, deploy: deploy?.deploy,
-                    adoption: adoption.flatMap(InfrastructureEnvironment.Adoption.init), hostSilent: hostSilent ?? false, hostSilence: hostSilence,
+                    adoption: adoption.flatMap(InfrastructureEnvironment.Adoption.init), move: move?.move, hostSilent: hostSilent ?? false, hostSilence: hostSilence,
                     addressUnanswered: addressUnanswered ?? false, undoLate: undoLate ?? false, versionsBehind: behind, latestCommit: latestCommit,
                     changesWaiting: changesWaiting ?? false,
                     removal: removal.map {

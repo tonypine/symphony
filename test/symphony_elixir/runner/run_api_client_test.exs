@@ -65,6 +65,39 @@ defmodule SymphonyElixir.Runner.RunApiClientTest do
     for _ <- 1..n, do: ReportBuffer.append("agent.event", %{kind: "message"}, nil, server: context.buffer)
   end
 
+  test "a piece of saved work goes up with its SHA-256 and comes down into a file; a refusal says its status", context do
+    test = self()
+    file = Path.join(context.directory, "piece")
+    File.mkdir_p!(context.directory)
+    File.write!(file, "bundle bytes")
+
+    plug = fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      send(test, {conn.method, conn.request_path, Plug.Conn.get_req_header(conn, "x-sha256"), raw})
+
+      case {conn.method, conn.request_path} do
+        {"PUT", "/run-api/run-1/saved_work/commits.bundle"} -> Req.Test.json(conn, %{kept: true})
+        {"GET", "/run-api/run-1/saved_work/commits.bundle"} -> Plug.Conn.send_resp(conn, 200, "bundle bytes")
+        {"GET", "/run-api/run-1/saved_work/refused"} -> Plug.Conn.send_resp(conn, 404, "{}")
+        {_method, _path} -> Req.Test.transport_error(conn, :econnrefused)
+      end
+    end
+
+    context = Map.put(context, :plug, plug)
+    start_buffer(context)
+    start_client(context)
+
+    assert RunApiClient.put_saved_work("commits.bundle", file, "abc", context.client) == :ok
+    assert_receive {"PUT", _path, ["abc"], "bundle bytes"}
+    assert {:error, %Req.TransportError{}} = RunApiClient.put_saved_work("changes.patch", file, "abc", context.client)
+
+    into = Path.join(context.directory, "fetched")
+    assert RunApiClient.get_saved_work("commits.bundle", into, context.client) == :ok
+    assert File.read!(into) == "bundle bytes"
+    assert RunApiClient.get_saved_work("refused", into, context.client) == {:error, {:status, 404}}
+    assert {:error, %Req.TransportError{}} = RunApiClient.get_saved_work("other", into, context.client)
+  end
+
   test "a refused connection then 200 delivers the reports once and acks them", context do
     context = answer_with(context, [:refused, {200, %{"applied_through" => 3}}])
     start_buffer(context)

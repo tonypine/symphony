@@ -2,14 +2,14 @@ defmodule SymphonyElixirWeb.RunApiTest do
   # The Run API (SymphonyElixirWeb.RunApiController): a runner posts its reports with its run token.
   use SymphonyElixir.TestSupport
 
-  import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, json_response: 2]
+  import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, put: 3, json_response: 2, response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.Conductor.{Facts, Message}
   alias SymphonyElixir.{DirectorMoves, Inbox, Paths, PathUnlock, Pauses, Questions, TicketEvents, TicketPlan}
   alias SymphonyElixir.Infrastructure.CommandStream
   alias SymphonyElixir.Linear.Issue
-  alias SymphonyElixir.RemoteRuns.{Control, RunQuestions, RunToken, ToolCalls, TransferLimits}
+  alias SymphonyElixir.RemoteRuns.{Control, RunQuestions, RunToken, SavedWork, ToolCalls, TransferLimits}
   alias SymphonyElixirWeb.ControlApiController
   alias SymphonyElixirWeb.Plugs.{RawBodyReader, RunCredential}
 
@@ -1045,5 +1045,113 @@ defmodule SymphonyElixirWeb.RunApiTest do
       {unrecorded, _digest} = RunToken.mint("run-9")
       assert %{"error" => %{"code" => "not_found"}} = read.("run-9", unrecorded) |> json_response(404)
     end
+  end
+
+  describe "saved work" do
+    setup do
+      root = Path.join(System.tmp_dir!(), "run-api-saved-#{System.unique_integer([:positive])}")
+      Application.put_env(:symphony_elixir, :saved_work_root, root)
+
+      on_exit(fn ->
+        Application.delete_env(:symphony_elixir, :saved_work_root)
+        File.rm_rf(root)
+      end)
+
+      # The host the run is on, of a system its save goes back to.
+      {:ok, %{token: enrolment}} = SymphonyElixir.Infrastructure.mint_enrolment_token("pac_owned")
+      {:ok, %{host: host}} = SymphonyElixir.Infrastructure.enrol_host(enrolment, %{name: "linux-1", agent_version: "0.1.4"})
+      report = %{status: "live", services: %{}, machine: %{}, capacity: %{host_kind: "linux", slots_total: 2, slots_used: 0}}
+      {:ok, _host} = SymphonyElixir.Infrastructure.report_host(host.id, report)
+
+      ticket = %{repo_key: "symphony", issue_id: @issue_id, identifier: "SY-1"}
+      spec = %{run_id: "run-1", host_id: host.id, ticket: ticket, kind: "implementation", steps: []}
+      :ok = RunStore.put_run_spec("run-1", spec)
+      %{spec: spec}
+    end
+
+    defp put_piece(token, run_id, name, body, sha256) do
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> token)
+      |> put_req_header("content-type", "application/octet-stream")
+      |> put_req_header("x-sha256", sha256)
+      |> put("/run-api/#{run_id}/saved_work/#{name}", body)
+    end
+
+    defp get_piece(token, run_id, name), do: build_conn() |> put_req_header("authorization", "Bearer " <> token) |> get("/run-api/#{run_id}/saved_work/#{name}")
+
+    defp digest(body), do: :sha256 |> :crypto.hash(body) |> Base.encode16(case: :lower)
+
+    test "a run sends its pieces, reports work.saved, and the next run on another VM reads them back", %{token: token, spec: spec} do
+      body = :crypto.strong_rand_bytes(9_000_000)
+      assert put_piece(token, "run-1", "commits.bundle", body, digest(body)) |> json_response(200) == %{"kept" => true}
+
+      saved = %{"run_id" => "run-1", "head" => "abc", "pieces" => [%{"name" => "commits.bundle", "sha256" => digest(body), "bytes" => byte_size(body)}]}
+      batch = %{"protocol" => 1, "reports" => [%{"seq" => 1, "type" => "work.saved", "payload" => saved}]}
+      assert post_reports(batch, token) |> json_response(200) == %{"applied_through" => 1}
+      assert [%{type: "work.saved"}] = TicketEvents.query(@issue_id, types: ["work.saved"])
+      assert %{"run_id" => "run-1", "head" => "abc"} = SavedWork.latest("symphony", @issue_id)
+
+      :ok = RunStore.put_run(%{repo_key: "symphony", run_id: "run-2", issue_id: @issue_id, started_at: DateTime.utc_now()})
+      :ok = RunStore.put_run_spec("run-2", Map.merge(spec, %{run_id: "run-2", saved_work: SavedWork.latest("symphony", @issue_id)}))
+      {token_2, _digest} = RunToken.mint("run-2")
+      assert get_piece(token_2, "run-2", "commits.bundle") |> response(200) == body
+      assert %{"error" => %{"code" => "not_found"}} = get_piece(token_2, "run-2", "changes.patch") |> json_response(404)
+      assert %{"error" => %{"code" => "unknown_piece"}} = get_piece(token_2, "run-2", "other") |> json_response(422)
+    end
+
+    test "a body cut off, or one that cannot be written, is answered with why and leaves no file behind", %{token: token} do
+      receiving = Path.join(SavedWork.root(), ".receiving")
+
+      cut_off =
+        :put
+        |> Phoenix.ConnTest.build_conn("/run-api/run-1/saved_work/changes.patch", "")
+        |> then(fn %{adapter: {_test_adapter, state}} = conn -> %{conn | adapter: {__MODULE__.CutOffBody, state}} end)
+        |> Plug.Conn.assign(:run_id, "run-1")
+        |> SymphonyElixirWeb.RunApiController.put_saved_work(%{"piece" => "changes.patch"})
+
+      assert %{"error" => %{"code" => "body_unread", "message" => "The piece could not be read whole: :timeout"}} = json_response(cut_off, 400)
+      assert File.ls!(receiving) == []
+
+      File.chmod!(receiving, 0o500)
+      on_exit(fn -> File.chmod(receiving, 0o700) end)
+      unwritten = put_piece(token, "run-1", "changes.patch", "x", digest("x"))
+      assert %{"error" => %{"code" => "unwritten", "message" => "The piece could not be written: permission denied"}} = json_response(unwritten, 500)
+      File.chmod!(receiving, 0o700)
+      assert File.ls!(receiving) == []
+    end
+
+    test "a piece that is not the one sent, no piece, of no run or too large is refused; a save not borne out is on the ticket", %{token: token} do
+      assert %{"error" => %{"code" => "sha256_differs"}} = put_piece(token, "run-1", "changes.patch", "x", digest("y")) |> json_response(422)
+      assert %{"error" => %{"code" => "unknown_piece"}} = put_piece(token, "run-1", "other", "x", digest("x")) |> json_response(422)
+
+      :ok = RunStore.put_run(%{repo_key: "symphony", run_id: "run-9", issue_id: @issue_id, started_at: DateTime.utc_now()})
+      {unrecorded, _digest} = RunToken.mint("run-9")
+      assert %{"error" => %{"code" => "not_found"}} = put_piece(unrecorded, "run-9", "changes.patch", "x", digest("x")) |> json_response(404)
+
+      Application.put_env(:symphony_elixir, :saved_piece_max_bytes, 4)
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_piece_max_bytes) end)
+      assert %{"error" => %{"code" => "too_large"}} = put_piece(token, "run-1", "changes.patch", "12345", digest("12345")) |> json_response(413)
+
+      saved = %{"run_id" => "run-1", "head" => "abc", "pieces" => [%{"name" => "changes.patch", "sha256" => digest("x"), "bytes" => 1}]}
+      batch = %{"protocol" => 1, "reports" => [%{"seq" => 1, "type" => "work.saved", "payload" => saved}]}
+      assert post_reports(batch, token) |> json_response(200) == %{"applied_through" => 1}
+      assert [%{payload: %{error: "changes.patch was never received."}}] = TicketEvents.query(@issue_id, types: ["work.save_failed"])
+      assert SavedWork.latest("symphony", @issue_id) == nil
+
+      # A run's pieces together have a most too.
+      Application.put_env(:symphony_elixir, :saved_work_max_bytes, 5)
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_max_bytes) end)
+      assert put_piece(token, "run-1", "changes.patch", "123", digest("123")) |> json_response(200) == %{"kept" => true}
+
+      assert %{"error" => %{"code" => "too_large", "message" => "A run's saved work is at most 5 bytes"}} =
+               put_piece(token, "run-1", "session.jsonl", "123", digest("123")) |> json_response(413)
+    end
+  end
+
+  defmodule CutOffBody do
+    @moduledoc false
+    # The test adapter, but its body is cut off: Bandit answers a read that timed out or a closed connection so.
+    def read_req_body(_state, _opts), do: {:error, :timeout}
+    defdelegate send_resp(state, status, headers, body), to: Plug.Adapters.Test.Conn
   end
 end

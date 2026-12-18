@@ -27,6 +27,21 @@ defmodule SymphonyElixir.Infrastructure.HostReading do
     end
   end
 
+  @doc "How many bytes each data service of the Compose project `project` on `host_id` holds, by service; one that can't be read is left out."
+  @spec data_sizes(String.t(), String.t()) :: {:ok, %{String.t() => non_neg_integer()}} | {:error, String.t()}
+  def data_sizes(host_id, project) when is_binary(host_id) and is_binary(project) do
+    case ask(host_id, %{type: "host.read_projects", projects: [project], sizes: true}) do
+      {:ok, %{"projects" => [%{"containers" => containers}]}} when is_list(containers) ->
+        {:ok, for(%{"service" => service, "data_bytes" => bytes} when is_integer(bytes) <- containers, into: %{}, do: {service, bytes})}
+
+      {:away, sentence} ->
+        {:error, sentence}
+
+      refused ->
+        unread(refused)
+    end
+  end
+
   @doc "The passwords of `project`'s services on `host_id`, by service: `secrets` names the file each one mounts. `:away` is a host that is not connected, or that left without answering."
   @spec passwords(String.t(), String.t(), %{String.t() => String.t()}) ::
           {:ok, %{String.t() => String.t()}} | {:away, String.t()} | {:error, String.t()}

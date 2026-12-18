@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/heavy"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
@@ -74,7 +75,7 @@ func TestARunnersEndStopsItsUsersProcessesBeforeTheEndIsTold(t *testing.T) {
 		t.Fatalf("end %+v", end)
 	}
 	for _, line := range argv {
-		if strings.HasPrefix(line, "pkill") && line != "pkill -KILL -U 501" {
+		if strings.HasPrefix(line, "pkill") && line != "pkill -STOP -U 501" && line != "pkill -KILL -U 501" {
 			t.Fatalf("another user's processes were stopped: %q", line)
 		}
 	}
@@ -152,9 +153,9 @@ func TestAStartWaitsForTheLastRunnersEndToBeCleanedUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.resetArgv()
-	// pkill's second call, the first runner's end, takes a second; every call says itself once done.
+	// pkill's KILL of the first runner's end (each stop is a STOP, then a KILL) takes a second; every call says itself once done.
 	script := "#!/bin/sh\nstate=\"$(dirname \"$(dirname \"$0\")\")/s\"\nn=$(cat \"$state/pkills\" 2> /dev/null || echo 0); n=$((n+1)); echo $n > \"$state/pkills\"\n" +
-		"[ $n -eq 2 ] && sleep 1\nprintf 'pkill %s\\n' \"$*\" >> \"$state/argv\"\nexit 1\n"
+		"[ $n -eq 4 ] && sleep 1\nprintf 'pkill %s\\n' \"$*\" >> \"$state/argv\"\nexit 1\n"
 	if err := os.WriteFile(f.driver.Tools.Pkill, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +171,7 @@ func TestAStartWaitsForTheLastRunnersEndToBeCleanedUp(t *testing.T) {
 	awaitTold(t, told)
 	argv := f.argv(t)
 	second := lineFrom(argv, "launchctl asuser", lineFrom(argv, "launchctl asuser", 0)+1)
-	if second < 0 || count(argv[:second], "pkill") != 3 {
+	if second < 0 || count(argv[:second], "pkill -KILL") != 3 {
 		t.Fatalf("the second runner started before the first one's end was cleaned up: %v", argv)
 	}
 	// A start whose context ends while it waits is refused.
@@ -296,4 +297,13 @@ func jsonEqual(a, b any) bool {
 	left, _ := json.Marshal(a)
 	right, _ := json.Marshal(b)
 	return bytes.Equal(left, right)
+}
+
+func TestTheDesktopSocketAnswersHeavySteps(t *testing.T) {
+	f := newFixture(t)
+	recorder := httptest.NewRecorder()
+	f.driver.desktopHandler(ticket).ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, heavy.Path, strings.NewReader(`{}`)))
+	if recorder.Code != http.StatusBadRequest || f.driver.HeavySteps() == nil {
+		t.Fatalf("answer %d %s", recorder.Code, recorder.Body)
+	}
 }

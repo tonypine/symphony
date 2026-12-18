@@ -31,6 +31,17 @@ public struct RepoInfrastructureActions {
     public var typeRemovalName: (String) -> Void = { _ in }
     public var confirmRemoval: () -> Void = {}
     public var dismissRemoval: () -> Void = {}
+    /// Move…: the move's sheet, on the first host it can go to.
+    public var openMove: (_ environmentID: String) -> Void = { _ in }
+    public var chooseMoveTarget: (_ hostID: String) -> Void = { _ in }
+    public var readMove: () -> Void = {}
+    public var confirmMove: () -> Void = {}
+    public var dismissMove: () -> Void = {}
+    public var stopMove: (_ moveID: String) -> Void = { _ in }
+    /// Remove… on the old copy of an environment's data: asks first.
+    public var askRemoveOldCopy: (_ environmentID: String) -> Void = { _ in }
+    public var confirmRemoveOldCopy: () -> Void = {}
+    public var dismissRemoveOldCopy: () -> Void = {}
     /// Settings › Infrastructure, where hosts and accounts are added.
     public var openSettings: () -> Void = {}
     /// An environment's address, in the browser.
@@ -56,6 +67,10 @@ public struct RepoInfrastructureContent: Equatable {
     public var removalSheet: EnvironmentRemovalSheet?
     public var retrying: String?
     public var retryProblems: [String: [InfrastructureProblem]]
+    public var moveSheet: InfrastructureMoveSheet?
+    public var oldCopySheet: InfrastructureOldCopySheet?
+    /// Why a move could not be stopped.
+    public var stopRefusal: String?
 
     public init(
         repository: String, section: RepoInfrastructure?, readError: InfrastructureReadError? = nil, pickedID: String? = nil,
@@ -74,6 +89,13 @@ public struct RepoInfrastructureContent: Equatable {
         self.removalSheet = removalSheet
         self.retrying = retrying
         self.retryProblems = retryProblems
+    }
+
+    /// The same content, with the sheets of a move and of the old copy it left, and why a move could not be stopped.
+    public func moving(_ sheet: InfrastructureMoveSheet?, oldCopy: InfrastructureOldCopySheet? = nil, stopRefusal: String? = nil) -> RepoInfrastructureContent {
+        var content = self
+        (content.moveSheet, content.oldCopySheet, content.stopRefusal) = (sheet, oldCopy, stopRefusal)
+        return content
     }
 
     /// The same content, for the repository `key`.
@@ -165,6 +187,16 @@ public struct RepoInfrastructureView: View {
         }
         .sheet(item: Binding(get: { content.removalSheet }, set: { if $0 == nil { actions.dismissRemoval() } })) { sheet in
             EnvironmentRemovalSheetView(sheet: sheet, actions: actions)
+                .pointerButtons()
+        }
+        .sheet(item: Binding(get: { content.moveSheet }, set: { if $0 == nil { actions.dismissMove() } })) { sheet in
+            InfrastructureMoveSheetView(
+                sheet: sheet, choose: actions.chooseMoveTarget, confirm: actions.confirmMove, cancel: actions.dismissMove, checkAgain: actions.readMove
+            )
+            .pointerButtons()
+        }
+        .sheet(item: Binding(get: { content.oldCopySheet }, set: { if $0 == nil { actions.dismissRemoveOldCopy() } })) { sheet in
+            InfrastructureOldCopySheetView(sheet: sheet, confirm: actions.confirmRemoveOldCopy, cancel: actions.dismissRemoveOldCopy)
                 .pointerButtons()
         }
     }
@@ -593,7 +625,7 @@ private struct EnvironmentRowView: View {
     }
 }
 
-/// An environment's menu: Edit… and Remove….
+/// An environment's menu: Edit…, Move… while there is a host it can go to, and Remove….
 private struct EnvironmentMenuButton: View {
     let row: RepoInfrastructure.EnvironmentRow
     let actions: RepoInfrastructureActions
@@ -618,8 +650,8 @@ private struct EnvironmentMenuButton: View {
     }
 
     private var items: [MenuItem] {
-        [
-            MenuItem(RepoInfrastructure.editTitle, disabledReason: row.editReason) { actions.openEditForm(row.id) },
+        let move = row.movable ? [MenuItem(InfrastructureMoveSheet.openTitle) { actions.openMove(row.id) }] : []
+        return [MenuItem(RepoInfrastructure.editTitle, disabledReason: row.editReason) { actions.openEditForm(row.id) }] + move + [
             .separator,
             MenuItem(RepoInfrastructure.removeTitle, destructive: true, disabledReason: row.removeReason) { actions.openRemoval(row.id) },
         ]
@@ -636,6 +668,12 @@ private struct EnvironmentBlocks: View {
     let actions: RepoInfrastructureActions
     let fix: (InfrastructureProblem.Fix) -> Void
 
+    /// What stood in the way of the last Try Again, or of stopping the move.
+    private var problems: [InfrastructureProblem] {
+        let refused = environment.runningMove == nil ? nil : content.stopRefusal
+        return (content.retryProblems[environment.id] ?? []) + (refused.map { [InfrastructureProblem($0)] } ?? [])
+    }
+
     private var detail: EnvironmentDetail? { content.detail.flatMap { $0.environmentID == environment.id ? $0 : nil } }
 
     var body: some View {
@@ -645,7 +683,10 @@ private struct EnvironmentBlocks: View {
             InfrastructureBlock(title: RepoInfrastructure.attentionTitle) {
                 ForEach(Array(attention.enumerated()), id: \.offset) { index, item in
                     if index > 0 { RowSeparator() }
-                    InfrastructureProblemRow(message: item.sentence, status: item.status)
+                    InfrastructureProblemRow(
+                        message: item.sentence, status: item.status,
+                        button: item.removesOldCopy ? (InfrastructureOldCopySheet.openTitle, "remove-old-copy", { actions.askRemoveOldCopy(environment.id) }) : nil
+                    )
                     if let output = item.output {
                         RowSeparator()
                         CommandOutput(output: output, leading: tokens.leadingPadding + tokens.stepMarkWidth + tokens.stepGap)
@@ -656,11 +697,12 @@ private struct EnvironmentBlocks: View {
         }
         if let progress = section.progress(environment, detail: detail) {
             ProgressBlock(
-                progress: progress, problems: content.retryProblems[environment.id] ?? [], retrying: content.retrying == environment.id, retry: {
+                progress: progress, problems: problems, retrying: content.retrying == environment.id, retry: {
                     switch progress.retry {
                     case .deployAgain?: actions.retryDeploy(environment.id)
                     case .removeAgain?: actions.openRemoval(environment.id)
                     case .endUndo?: actions.endUndo(environment.id)
+                    case .stopMove?: environment.runningMove.map { actions.stopMove($0.id) }
                     case nil: break
                     }
                 }, fix: fix
@@ -683,7 +725,7 @@ private struct EnvironmentBlocks: View {
     }
 }
 
-/// A deploy, a rollback or a removal, step by step, or where it stopped with what its step printed.
+/// A deploy, a rollback, a move or a removal, step by step, or where it stopped with what its step printed.
 private struct ProgressBlock: View {
     let progress: RepoInfrastructure.Progress
     let problems: [InfrastructureProblem]
@@ -706,6 +748,8 @@ private struct ProgressBlock: View {
             case .endUndo?:
                 InfrastructureButton(RepoInfrastructure.endUndoTitle, kind: .secondary, size: .small, offReason: retrying ? RepoInfrastructure.deployingReason : nil, action: retry)
                     .qaPart("end-undo")
+            case .stopMove?:
+                InfrastructureButton(InfrastructureMove.stopTitle, size: .small, action: retry).qaPart("stop-move")
             case nil: EmptyView()
             }
         } content: {

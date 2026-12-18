@@ -34,6 +34,8 @@ defmodule SymphonyElixir.Harnesses.ToolSession do
     context = if forward = Keyword.get(opts, :forward_tool), do: Map.put(context, :forward_tool, forward), else: context
     # A remote QA run's runner also answers its own `ui_*` tools (`SymphonyElixir.Runner.UiTools`).
     context = if runner_tools = Keyword.get(opts, :runner_tools), do: Map.put(context, :runner_tools, runner_tools), else: context
+    # Its heavy tools wait for their turn on its host (`SymphonyElixir.Runner.HeavySteps`).
+    context = if heavy_steps = Keyword.get(opts, :heavy_steps), do: Map.put(context, :heavy_steps, heavy_steps), else: context
 
     mcp_opts =
       [

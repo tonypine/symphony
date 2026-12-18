@@ -39,7 +39,7 @@ concurrency:
 jobs:
   macos-dialog-check:
     name: macos-dialog-check
-    runs-on: [self-hosted, macOS, tahoe]
+    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","macOS","tahoe"]') }}
     timeout-minutes: 45
 
     steps:
@@ -85,7 +85,7 @@ jobs:
       # The image unloads the notification agent; load it back, best effort, in case the dialog
       # needs it.
       - name: Turn on crash dialogs
-        shell: bash scripts/ci/desktop-lock.sh --wait 15 --limit 1 -- bash -e {0}
+        shell: bash scripts/ci/desktop-step.sh --wait 15 --limit 1 --env SRT_PACKAGE_DIR --env APPKIT_PROBE_ARTIFACTS -- bash -e {0}
         timeout-minutes: 16
         run: |
           defaults write com.apple.CrashReporter DialogType basic
@@ -109,7 +109,7 @@ jobs:
         run: time mix compile
 
       - name: Run the AppKit probe
-        shell: bash scripts/ci/desktop-lock.sh --wait 15 --limit 10 -- bash -e {0}
+        shell: bash scripts/ci/desktop-step.sh --wait 15 --limit 10 --env SRT_PACKAGE_DIR --env APPKIT_PROBE_ARTIFACTS -- bash -e {0}
         timeout-minutes: 25
         run: mix test test/symphony_elixir/agent_sandbox_appkit_test.exs --only appkit_dialog
 

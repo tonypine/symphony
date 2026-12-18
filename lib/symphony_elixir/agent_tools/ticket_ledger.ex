@@ -11,7 +11,8 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   it answers with `ticket_record`'s `item.answered`; an answer to no item of the ticket
   (`unknown_item`), to another run kind's (`not_allowed`) or to one answered already
   (`already_answered`) is refused. A `step.completed` of the step `code` or `handoff` `passed` is
-  refused while one of the run kind's items is open (`items_open`, naming them).
+  refused while one of the run kind's items is open (`items_open`, naming them), and one of `handoff`
+  while the ticket's branch has commits no pull request carries (`no_pull_request`).
   `ticket_repo` reads the repository the ticket's record belongs to: its key, GitHub repository,
   base branch and workflow (`SymphonyElixir.AgentTools.TicketRepo.attributes/2`).
 
@@ -51,24 +52,29 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   alias SymphonyElixir.{
     Artifacts,
     CheckType,
+    Linear.Issue,
     PathSafety,
     PromptSafety,
     QaPreCheck,
     Questions,
+    RunEnd,
     RunStore,
     TicketChecks,
     TicketEvents,
     TicketItems,
     TicketPlan,
+    TicketPullRequest,
     WorkspaceHead
   }
+
+  require Logger
 
   # The ends of a step the walk goes on from as passed (`SymphonyElixir.Runner.Walk`, `SymphonyElixir.AgentRunner`).
   @handing_off_outcomes ~w(passed skipped)
   # Who proves a check of each type (`SymphonyElixir.CheckType`), as a refusal says it.
   @proved_by %{"test" => "a test", "qa_step" => "QA, which walks it in its own run", "design_match" => "QA, which judges it against its design", "removed" => "Symphony's own search"}
 
-  alias SymphonyElixir.AgentTools.{RunTests, TicketRepo}
+  alias SymphonyElixir.AgentTools.{GitHub, RunTests, TicketRepo}
   alias SymphonyElixir.TicketEvents.{Event, Types}
 
   @max_limit 200
@@ -311,10 +317,11 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   end
 
   @doc """
-  `ticket_record`: records `args`' event on the current ticket (see the moduledoc).
+  `ticket_record`: records `args`' event on the current ticket (see the moduledoc). `opts` say how
+  GitHub is read (`gh_runner`, `cwd`), as the pull request tools take them.
   """
   @spec record(context(), map(), keyword()) :: {:ok, map()} | {:error, error() | term()}
-  def record(context, args, _opts \\ []) do
+  def record(context, args, opts \\ []) do
     type = Map.get(args, "type")
     run_kind = Map.get(context, :run_kind)
 
@@ -330,6 +337,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
          :ok <- paused_on(type, payload, ticket, context),
          :ok <- tests_hold_handoff(type, payload, ticket, context),
          :ok <- items_hold_handoff(type, payload, stored, run_kind),
+         :ok <- missing_pull_request_holds_handoff(type, payload, ticket, context, opts),
          :ok <- proof_test(type, payload, context),
          {:ok, parent} <- parent(type, Map.get(args, "parent"), stored),
          {:ok, sources} <- sources(type, Map.get(args, "artifacts"), context),
@@ -558,6 +566,51 @@ defmodule SymphonyElixir.AgentTools.TicketLedger do
   end
 
   defp items_hold_handoff(_type, _payload, _stored, _run_kind), do: :ok
+
+  # The `handoff` step ends `passed` (or `skipped`) only once the ticket's pull request is open:
+  # Symphony pushes the branch of a run on a host and opens no pull request itself, and a run that ended without
+  # one left its ticket waiting for nothing. Read from Symphony's record, then from GitHub, at the call.
+  # Nothing is held for a branch with nothing to open one for (`GitHub.owed_pull_request/2`), for a
+  # ticket that waits on a person (a question the run asked, dependency changes to approve), or while
+  # GitHub cannot be read: the run's end decides then (`SymphonyElixir.RunEnd`).
+  defp missing_pull_request_holds_handoff("step.completed" = type, %{step_id: "handoff", outcome: outcome}, ticket, context, opts)
+       when outcome in @handing_off_outcomes do
+    if recorded_open?(ticket) or waits_on_person?(ticket, context),
+      do: :ok,
+      else: context |> GitHub.owed_pull_request(opts) |> hold_for_pull_request(type, ticket)
+  end
+
+  defp missing_pull_request_holds_handoff(_type, _payload, _ticket, _context, _opts), do: :ok
+
+  defp recorded_open?(ticket), do: match?(%{state: "open"}, TicketPullRequest.get(ticket.repo_key, ticket.issue_id))
+
+  defp waits_on_person?(ticket, context) do
+    RunEnd.waiting_on_hold?(%Issue{id: ticket.issue_id}, repo_key: ticket.repo_key, linear_comment_registry: Map.get(context, :comment_registry))
+  end
+
+  defp hold_for_pull_request({:ok, :owed}, type, _ticket) do
+    refusal(
+      "no_pull_request",
+      "The ticket's branch has no open pull request, and Symphony does not open it for you. Open it with github_create_pull_request, then end the step again.",
+      type
+    )
+  end
+
+  # One Symphony had not heard of yet: the run's end reads it from the record.
+  defp hold_for_pull_request({:ok, {:open, url, branch}}, _type, ticket) do
+    with {:error, reason} <- TicketPullRequest.put(ticket.repo_key, ticket.issue_id, %{pr_url: url, branch: branch, source: "github_lookup"}) do
+      Logger.warning("The open pull request #{url} of issue_id=#{ticket.issue_id} could not be recorded: #{inspect(reason)}")
+    end
+
+    :ok
+  end
+
+  defp hold_for_pull_request({:ok, :none_owed}, _type, _ticket), do: :ok
+
+  defp hold_for_pull_request({:error, reason}, _type, ticket) do
+    Logger.warning("The handoff of issue_id=#{ticket.issue_id} was taken without knowing whether its pull request is open: #{inspect(reason)}")
+    :ok
+  end
 
   defp unknown_question(type, id, question) do
     why = if question, do: "is not a question this run asked that is still open or answered", else: "is not a question of this ticket"

@@ -124,6 +124,36 @@ defmodule SymphonyElixir.Runner.RunApiClient do
   @spec path_unlocks(GenServer.server()) :: {:ok, map()} | {:error, term()}
   def path_unlocks(server \\ __MODULE__), do: request(server, :get, "/path_unlocks", [])
 
+  @doc "Sends a piece of the ticket's saved work (`SymphonyElixir.Runner.SavedWork`): its file, with its SHA-256."
+  @spec put_saved_work(String.t(), Path.t(), String.t(), GenServer.server()) :: :ok | {:error, term()}
+  def put_saved_work(name, path, sha256, server) do
+    headers = [{"content-type", "application/octet-stream"}, {"content-length", Integer.to_string(File.stat!(path).size)}, {"x-sha256", sha256}]
+
+    case request(server, :put, "/saved_work/" <> name, body: File.stream!(path, 65_536), headers: headers) do
+      {:ok, _answer} -> :ok
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @doc "Fetches a piece of the saved work the run's spec names into `path`."
+  @spec get_saved_work(String.t(), Path.t(), GenServer.server()) :: :ok | {:error, term()}
+  def get_saved_work(name, path, server) do
+    connection = GenServer.call(server, :connection)
+
+    case send_request(:get, "/saved_work/" <> name, [receive_timeout: :infinity, decode_body: false, into: File.stream!(path)], connection) do
+      {:ok, %{status: 200}} ->
+        :ok
+
+      {:ok, %{status: status}} ->
+        File.rm(path)
+        {:error, {:status, status}}
+
+      {:error, exception} ->
+        File.rm(path)
+        {:error, exception}
+    end
+  end
+
   defp request(server, method, path, options) do
     connection = GenServer.call(server, :connection)
 

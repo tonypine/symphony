@@ -9,7 +9,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
   - `address`: the DNS records Symphony made for it, then its rules at the tunnel of each host, so that visitors stop first;
   - `host:<id>`, one for each host that has anything of it: the host's agent takes its Compose projects away with their
     volumes and folders, named one by one (`on_host/1`);
-  - `records`: its secrets, samples, deploys, revisions and the environment itself, last, so that whatever fails before can
+  - `records`: its secrets, samples, moves, deploys, revisions and the environment itself, last, so that whatever fails before can
     be named and done again.
 
   Each step reads what is there and does only what is left, so one that failed is simply done again: the environment
@@ -27,9 +27,11 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
     DeployPlan,
     DeployRunner,
     Environment,
+    EnvironmentMove,
     EnvironmentRevision,
     Host,
     HostTunnel,
+    Move,
     Secret,
     ServiceUsage,
     Store
@@ -57,6 +59,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
         with %{} = environment <- Store.get(Environment, environment_id) || {:error, {:not_found, environment_id}},
              :ok <- named(environment, name),
              deploys = Store.where(Deploy, :environment_id, environment_id),
+             :ok <- stays(environment_id),
              :ok <- nothing_runs(deploys),
              hosts = hosts(environment, deploys),
              :ok <- can_remove(hosts) do
@@ -79,6 +82,13 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
     if Enum.any?(deploys, &(&1.state == "running" or (&1.state == "live" and &1.stage == "undo_migrations"))),
       do: {:error, {:deploy_running, "A deploy of it is running."}},
       else: :ok
+  end
+
+  defp stays(environment_id) do
+    case EnvironmentMove.find_unfinished(environment_id) do
+      nil -> :ok
+      move -> {:error, {:deploy_running, EnvironmentMove.busy_message(move)}}
+    end
   end
 
   # The hosts with anything of it, each once: where it is saved, if anything was applied there, and where its deploys
@@ -224,6 +234,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentRemoval do
           Store.write(fn ->
             :ok = Store.erase(Secret, secret?)
             :ok = Store.erase(ServiceUsage, own?)
+            :ok = Store.erase(Move, own?)
             :ok = Store.erase(Deploy, own?)
             :ok = Store.erase(EnvironmentRevision, own?)
             :ok = Store.delete(Environment, environment.id)

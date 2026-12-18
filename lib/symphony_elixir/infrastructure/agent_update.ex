@@ -45,6 +45,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
 
   require Logger
 
+  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure.{AgentBinary, CommandStream, Host, Store}
   alias SymphonyElixir.RemoteRuns.HostRun
   alias SymphonyElixir.{RunStore, TicketEvents}
@@ -215,15 +216,23 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
     end
   end
 
-  # A run going on the host: a run spec placed on it (a machine: on its host VM), or a run its last
-  # report lists whose runner is alive or starting; never one that waits on a person's answer.
+  # A run going on the host: a run spec placed on it (a machine: on its host VM), a run its last
+  # report lists whose runner is alive or starting, never one that waits on a person's answer, or a
+  # GitHub runner on it. Runners that can't be read may be on it: it waits (the log has why).
   defp busy?(host) do
     hosts = [host | host_vms(host)]
     host_ids = MapSet.new(hosts, & &1.id)
     waiting = MapSet.new(waiting_runs())
     specs = for spec <- List.wrap(RunStore.list_run_specs()), is_map(spec), not MapSet.member?(waiting, Map.get(spec, :run_id)), do: spec
     placed = Enum.any?(specs, &MapSet.member?(host_ids, Map.get(&1, :host_id)))
-    placed or Enum.any?(hosts, &running_reported?(&1, waiting))
+    placed or Enum.any?(hosts, &running_reported?(&1, waiting)) or runner_on?(host_ids)
+  end
+
+  defp runner_on?(host_ids) do
+    case Runners.fetch_unended() do
+      {:ok, runners} -> Enum.any?(runners, &MapSet.member?(host_ids, &1.host_id))
+      {:error, _reason} -> true
+    end
   end
 
   # The runs whose runner waits on a person's answer to a question it asked on its ticket.

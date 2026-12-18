@@ -1,10 +1,13 @@
-"""The code-signing identity both releases are signed with: given, or a throwaway self-signed one.
+"""The code-signing identity both releases are signed with: given, the host VM's own, or a throwaway self-signed one.
 
 Only test identities: the given one comes from the environment, and the throwaway one lives in a temporary keychain
 for one build or test run. Never the release key or Symphony's signing certificate.
 
   SYMPHONY_E2E_SIGNING_IDENTITY  sign with this identity (a name or its SHA-1) instead of a throwaway one
   SYMPHONY_E2E_KEYCHAIN          the keychain that holds it, when it isn't in the search list
+A host VM has a test certificate its set-up made and trusted (VM_IDENTITY, host_agent's vmsetup.go): there the build's
+temporary keychain holds that one, and nothing asks for sudo.
+
   SYMPHONY_E2E_TRUST_CERT=1      trust the throwaway certificate for code signing until cleanup (uses sudo)
 """
 
@@ -21,6 +24,7 @@ KEYCHAIN_ENV = "SYMPHONY_E2E_KEYCHAIN"
 TRUST_ENV = "SYMPHONY_E2E_TRUST_CERT"
 SHA1 = re.compile(r"[0-9A-Fa-f]{40}")
 OPENSSL = "/usr/bin/openssl"
+VM_IDENTITY = Path("/opt/symphony/test-signing")
 
 
 def find_identities(keychain=None):
@@ -80,14 +84,17 @@ def trust_requested(env):
     return env.get(TRUST_ENV) == "1"
 
 
-def select(folder, env=None, create=None):
-    """The identity the environment names, else a throwaway one made in `folder` (`create(folder, trust=...)`)."""
+def select(folder, env=None, create=None, vm_identity=VM_IDENTITY):
+    """The identity the environment names, else the host VM's, else a throwaway one made in `folder`.
+
+    `create(folder, trust=..., made=...)` puts the last two in a keychain of `folder`; `made` is the VM's folder."""
     env = os.environ if env is None else env
     identity = given_identity(env)
     if identity:
         log(f"signing with the given identity {identity.identity}")
         return identity
-    return (create or ThrowawayIdentity.create)(Path(folder), trust=trust_requested(env))
+    made = vm_identity if vm_identity.is_dir() else None
+    return (create or ThrowawayIdentity.create)(Path(folder), trust=trust_requested(env), made=made)
 
 
 class ThrowawayIdentity(Identity):
@@ -101,9 +108,41 @@ class ThrowawayIdentity(Identity):
         self.trusted = False
 
     @classmethod
-    def create(cls, folder, trust=False):
+    def create(cls, folder, trust=False, made=None):
         folder.mkdir(parents=True)
-        password = secrets.token_hex(16)
+        if made:
+            password, cert, p12 = (made / "password").read_text(), made / "certificate.pem", made / "identity.p12"
+        else:
+            password = secrets.token_hex(16)
+            cert, p12 = cls._make(folder, password)
+        keychain = folder / "e2e.keychain-db"
+        run(["security", "create-keychain", "-p", password, keychain])
+        run(["security", "set-keychain-settings", "-lut", "21600", keychain])
+        run(["security", "unlock-keychain", "-p", password, keychain])
+        run(["security", "import", p12, "-k", keychain, "-f", "pkcs12", "-P", password, "-T", "/usr/bin/codesign"])
+        run(["security", "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", password,
+             keychain])
+        # codesign only finds an identity in a keychain on the search list, even with --keychain.
+        output = run(["security", "list-keychains", "-d", "user"]).stdout
+        search_list = [line.strip().strip('"') for line in output.splitlines() if line.strip()]
+        run(["security", "list-keychains", "-d", "user", "-s", keychain, *search_list])
+        # The keychain is new: what it holds is the one just imported.
+        sha, name = next(iter(find_identities(keychain)), (None, None))
+        identity = cls(folder, sha, keychain, cert, search_list)
+        if sha is None:
+            identity.cleanup()
+            raise BuildError(f"the keychain {keychain} has no code-signing identity")
+        log(f"signing with '{name}' ({sha}) from {keychain}")
+        try:
+            identity._check_trust(trust)
+        except BaseException:
+            identity.cleanup()
+            raise
+        return identity
+
+    @staticmethod
+    def _make(folder, password):
+        """A self-signed code-signing certificate, and it with its key under `password`."""
         name = f"Symphony E2E {secrets.token_hex(4)}"
         config = folder / "cert.cnf"
         config.write_text(
@@ -117,29 +156,7 @@ class ThrowawayIdentity(Identity):
              "-days", "2", "-config", config])
         run([OPENSSL, "pkcs12", "-export", "-inkey", key, "-in", cert, "-out", p12,
              "-passout", f"pass:{password}", "-name", name])
-        keychain = folder / "e2e.keychain-db"
-        run(["security", "create-keychain", "-p", password, keychain])
-        run(["security", "set-keychain-settings", "-lut", "21600", keychain])
-        run(["security", "unlock-keychain", "-p", password, keychain])
-        run(["security", "import", p12, "-k", keychain, "-f", "pkcs12", "-P", password, "-T", "/usr/bin/codesign"])
-        run(["security", "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", password,
-             keychain])
-        # codesign only finds an identity in a keychain on the search list, even with --keychain.
-        output = run(["security", "list-keychains", "-d", "user"]).stdout
-        search_list = [line.strip().strip('"') for line in output.splitlines() if line.strip()]
-        run(["security", "list-keychains", "-d", "user", "-s", keychain, *search_list])
-        sha = next((sha for sha, found in find_identities(keychain) if found == name), None)
-        identity = cls(folder, sha, keychain, cert, search_list)
-        if sha is None:
-            identity.cleanup()
-            raise BuildError(f"the keychain {keychain} has no code-signing identity '{name}'")
-        log(f"created the throwaway signing identity '{name}' ({sha}) in {keychain}")
-        try:
-            identity._check_trust(trust)
-        except BaseException:
-            identity.cleanup()
-            raise
-        return identity
+        return cert, p12
 
     def _check_trust(self, trust):
         """Trusts the certificate only where `codesign --verify`, which the build and the app run, refuses it untrusted.

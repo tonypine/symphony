@@ -512,6 +512,43 @@ defmodule SymphonyElixir.CLITest do
 
       refute_received {:started, _host, _command, _person}
     end
+
+    test "vm shell hands the launcher the agent's carrier of the VM's live session; vm run is host ssh's command", %{folder: folder, deps: deps} do
+      platform = Cloudflared.platform()
+      binary = Path.join(folder, "symphony-agent-#{platform}")
+      configured = Application.get_env(:symphony_elixir, :host_agent)
+      Application.put_env(:symphony_elixir, :host_agent, Keyword.put(configured || [], :binary_dir, folder))
+
+      on_exit(fn ->
+        if configured,
+          do: Application.put_env(:symphony_elixir, :host_agent, configured),
+          else: Application.delete_env(:symphony_elixir, :host_agent)
+      end)
+
+      assert {:error, missing} = CLI.evaluate(["vm", "shell", "linux-1"], deps)
+      assert missing =~ "holds no host agent for #{platform}"
+      File.write!(binary, "")
+
+      assert {:halt, 0} = CLI.evaluate(["vm", "shell", "linux-1"], deps)
+      assert File.read!(Path.join(folder, "vm-session")) == "linux-1\n"
+      assert File.read!(Path.join(folder, "ssh.sh")) == "exec '#{binary}' 'carry-vm-session' '#{folder}/session.json'\n"
+
+      assert %{"control_url" => "http://127.0.0.1:4000", "vm" => "linux-1", "person" => "tony", "token_file" => token_file} =
+               folder |> Path.join("session.json") |> File.read!() |> Jason.decode!()
+
+      assert token_file == Paths.control_token_file()
+      # Symphony records the session itself: nothing is started here.
+      refute_received {:started, _host, _command, _person}
+
+      assert {:error, "symphony vm shell runs from the packaged symphony" <> _rest} = CLI.evaluate(["vm", "shell", "linux-1"], %{deps | host_ssh_handoff_folder: fn -> nil end})
+
+      assert {:halt, 0} = CLI.evaluate(["vm", "run", "symphony-host", "--", "uptime"], deps)
+      assert_received {:started, "symphony-host", "uptime", "tony"}
+
+      for args <- [[], ["shell"], ["shell", "--help"], ["run", "lab"], ["run", "lab", "--"], ["ls"]] do
+        assert {:error, "Usage: symphony vm shell <VM name or id>\n" <> _rest} = CLI.evaluate(["vm" | args], deps)
+      end
+    end
   end
 
   test "openrouter-stub serves the stub and prints how to point a QA run at it" do

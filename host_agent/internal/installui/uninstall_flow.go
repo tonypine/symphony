@@ -2,25 +2,29 @@ package installui
 
 import (
 	"context"
+	"strings"
 	"sync"
 
 	"github.com/tonypine/symphony/host_agent/internal/channel"
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 	"github.com/tonypine/symphony/host_agent/internal/status"
 )
 
-// VMRemoval is whether an uninstall removes the host VM too, and what the person was told it holds.
-type VMRemoval string
+// VMRemoval is whether an uninstall removes the machine's host VMs too (What), what the person was told they hold, and
+// the names of those beside the first that they were shown, comma separated (Others).
+type VMRemoval struct{ What, Others string }
 
-const (
+// The removals.
+var (
 	// KeepVM leaves the host VM, its disk and its network.
-	KeepVM VMRemoval = ""
+	KeepVM = VMRemoval{}
 	// RemoveNoVM removes the network and what else there is: the person was shown no VM, so one that is
 	// there after all is not removed.
-	RemoveNoVM VMRemoval = "none"
+	RemoveNoVM = VMRemoval{What: "none"}
 	// RemoveEmptyVM removes a VM Symphony said holds nothing.
-	RemoveEmptyVM VMRemoval = "empty"
+	RemoveEmptyVM = VMRemoval{What: "empty"}
 	// EraseVM removes the VM whatever it holds: the person was shown that and pressed Erase.
-	EraseVM VMRemoval = "erase"
+	EraseVM = VMRemoval{What: "erase"}
 )
 
 // Uninstaller runs the uninstall as administrator, the host VM too as vm says, telling report its events,
@@ -61,23 +65,48 @@ func (o onVM) known() onVM {
 	return o
 }
 
-// readOnVM is what the agent's status says of the host VM. That there is none, or nothing on it, counts only
-// when it is said: by the agent that looked, and by a Symphony it reaches.
+// readOnVM is what the agent's status says of the machine's host VMs: the removal goes by the one that holds the most,
+// and says what it deletes of each.
 func readOnVM(snapshot *status.Snapshot) onVM {
-	vm := snapshot.VM
+	first := readOnOneVM(snapshot.VM, snapshot.HostVM, snapshot.SymphonyReachable)
+	if len(snapshot.OtherVMs) == 0 {
+		return first
+	}
+	all := first.known()
+	var names, deletes []string
+	if all.deletes != "" {
+		deletes = append(deletes, hostvm.FirstName+": "+all.deletes)
+	}
+	for _, other := range snapshot.OtherVMs {
+		found := readOnOneVM(other.VM, other.HostVM, snapshot.SymphonyReachable).known()
+		if found.removal == EraseVM || all.removal == RemoveNoVM {
+			all.removal = found.removal
+		}
+		if found.deletes != "" {
+			deletes = append(deletes, other.Name+": "+found.deletes)
+		}
+		names = append(names, other.Name)
+	}
+	all.removal.Others, all.deletes = strings.Join(names, ","), strings.Join(deletes, "\n")
+	return all
+}
+
+// readOnOneVM is what is known of one host VM. That there is none, or nothing on it, counts only when it is said: by the
+// agent that looked, and by a Symphony it reaches.
+func readOnOneVM(vm status.VM, hostVM *status.HostVM, reachable bool) onVM {
 	switch {
 	case !vm.Looked:
 		return onVM{}
 	case !vm.Exists && !vm.LeftDisk:
 		return onVM{removal: RemoveNoVM}
-	case vm.LeftDisk || vm.State == status.ForeignVM || snapshot.HostVM == nil || snapshot.HostVM.Recreate == nil:
+	case vm.LeftDisk || vm.State == status.ForeignVM || hostVM == nil || hostVM.Recreate == nil:
 		return onVM{}
 	}
-	erasure := snapshot.HostVM.Recreate
+	erasure := hostVM.Recreate
 	switch {
 	case erasure.Holds == channel.HoldsSomething:
 		return onVM{EraseVM, erasure.Message}
-	case erasure.Holds == channel.HoldsNothing && snapshot.SymphonyReachable:
+	case erasure.Holds == channel.HoldsNothing && reachable:
 		return onVM{RemoveEmptyVM, erasure.Message}
 	}
 	return onVM{}
@@ -92,7 +121,7 @@ func (f *UninstallFlow) LookAtHostVM(ctx context.Context) {
 		found = readOnVM(snapshot)
 	}
 	f.mu.Lock()
-	if err == nil || f.onVM.removal != EraseVM {
+	if err == nil || f.onVM.removal.What != EraseVM.What {
 		f.onVM = found
 	}
 	f.mu.Unlock()
@@ -151,7 +180,7 @@ func (f *UninstallFlow) Start(ctx context.Context, withVM bool) {
 		if err != nil && !failedIn(f.events) {
 			f.events = append(f.events, Event{Kind: EventFailed, Text: err.Error()})
 		}
-		if err != nil && removal == RemoveNoVM {
+		if err != nil && removal.What == RemoveNoVM.What {
 			// There may be one after all (vmFound).
 			f.onVM = onVM{}
 		}
@@ -186,7 +215,7 @@ func (f *UninstallFlow) View(withVM bool) UninstallView {
 	}
 	if onVM := f.onVM.known(); withVM {
 		view.Warning = onVM.deletes
-		if onVM.removal == EraseVM {
+		if onVM.removal.What == EraseVM.What {
 			view.Action = "Erase"
 		}
 	}

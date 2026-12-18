@@ -72,6 +72,7 @@ func testVM(t *testing.T, run Runner) (*VM, *int) {
 	t.Helper()
 	vm := New(t.TempDir(), run)
 	vm.Now = func() time.Time { return time.Unix(1_800_000_000, 0) }
+	vm.FreeDiskGB = func() float64 { return 500 }
 	fetched := 0
 	vm.Fetch = func(_ context.Context, image Image, path string) error {
 		fetched++
@@ -291,10 +292,10 @@ func TestCreate(t *testing.T) {
 	run := &seedRunner{}
 	vm, fetched := testVM(t, run)
 	run.dir = vm.Dir
-	if err := vm.Create(context.Background(), "#cloud-config\n", settings, owner); err != nil {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "#cloud-config\n"}, settings, owner); err != nil {
 		t.Fatal(err)
 	}
-	if err := vm.Create(context.Background(), "#cloud-config\n", settings, owner); err != nil {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "#cloud-config\n"}, settings, owner); err != nil {
 		t.Fatal(err)
 	}
 	if *fetched != 1 {
@@ -343,7 +344,7 @@ func TestCreate(t *testing.T) {
 func TestAFailedScriptAbortsItsStep(t *testing.T) {
 	run := &fakeRunner{fail: "New-VM"}
 	vm, _ := testVM(t, run)
-	if err := vm.Create(context.Background(), "#cloud-config\n", settings, owner); err == nil || !strings.Contains(err.Error(), "creating the host VM") {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "#cloud-config\n"}, settings, owner); err == nil || !strings.Contains(err.Error(), "creating the host VM") {
 		t.Fatalf("err = %v", err)
 	}
 	if len(run.scripts) != 1 {
@@ -355,7 +356,7 @@ func TestAFailedScriptAbortsItsStep(t *testing.T) {
 
 	run = &fakeRunner{fail: "Remove-VM"}
 	vm, _ = testVM(t, run)
-	if err := vm.Recreate(context.Background(), "x", settings, owner); err == nil || len(run.scripts) != 1 {
+	if err := vm.Recreate(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err == nil || len(run.scripts) != 1 {
 		t.Fatalf("err = %v, scripts:\n%s", err, run.all())
 	}
 }
@@ -412,18 +413,18 @@ func TestRemoveSeedDetachesAndDeletesTheSeedDisk(t *testing.T) {
 
 func TestCreateReportsWhatFails(t *testing.T) {
 	vm, _ := testVM(t, &fakeRunner{fail: "New-VM"})
-	if err := vm.Create(context.Background(), "x", settings, owner); err == nil {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err == nil {
 		t.Fatal("a refused New-VM is an error")
 	}
 	vm, _ = testVM(t, &fakeRunner{})
 	vm.Fetch = func(context.Context, Image, string) error { return errors.New("offline") }
-	if err := vm.Create(context.Background(), "x", settings, owner); err == nil || !strings.Contains(err.Error(), "offline") {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err == nil || !strings.Contains(err.Error(), "offline") {
 		t.Fatalf("err = %v", err)
 	}
 	vm, _ = testVM(t, &fakeRunner{})
 	vm.Dir = filepath.Join(vm.Dir, "file")
 	os.WriteFile(vm.Dir, nil, 0o600)
-	if err := vm.Create(context.Background(), "x", settings, owner); err == nil {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err == nil {
 		t.Fatal("a folder that cannot be made is an error")
 	}
 }
@@ -458,7 +459,7 @@ func TestRestartTurnsTheVMOffAndOn(t *testing.T) {
 func TestRecreateRemovesTheVMThenMakesItAgain(t *testing.T) {
 	run := &fakeRunner{}
 	vm, _ := testVM(t, run)
-	if err := vm.Recreate(context.Background(), "#cloud-config\n", settings, owner); err != nil {
+	if err := vm.Recreate(context.Background(), hostvm.Provisioning{Identity: "#cloud-config\n"}, settings, owner); err != nil {
 		t.Fatal(err)
 	}
 	if len(run.scripts) != 2 {
@@ -475,7 +476,7 @@ func TestRecreateRemovesTheVMThenMakesItAgain(t *testing.T) {
 
 	for _, fail := range []string{"Remove-VM", "New-VM"} {
 		vm, _ = testVM(t, &fakeRunner{fail: fail})
-		if err := vm.Recreate(context.Background(), "x", settings, owner); err == nil {
+		if err := vm.Recreate(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err == nil {
 			t.Fatalf("a refused %s is an error", fail)
 		}
 	}
@@ -633,7 +634,7 @@ func TestCreateTellsItsStages(t *testing.T) {
 	var stages []string
 	vm.Stage = func(stage string, _, _ int64) { stages = append(stages, stage) }
 	for i := 0; i < 2; i++ {
-		if err := vm.Create(context.Background(), "x", settings, owner); err != nil {
+		if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -688,7 +689,7 @@ func TestFetchImageDownloadsOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := vm.Create(context.Background(), "x", settings, owner); err != nil {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err != nil {
 		t.Fatal(err)
 	}
 	if fetches != 1 {
@@ -722,7 +723,7 @@ func TestCreateKeepsADiskThatIsThere(t *testing.T) {
 		t.Fatalf("state %+v, %v", state, err)
 	}
 	var kept *hostvm.ErrKept
-	if err := vm.Create(context.Background(), "u", settings, owner); !errors.As(err, &kept) || strings.Contains(run.all(), "Remove-Item") {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "u"}, settings, owner); !errors.As(err, &kept) || strings.Contains(run.all(), "Remove-Item") {
 		t.Fatalf("err = %v, scripts:\n%s", err, run.all())
 	}
 
@@ -730,7 +731,7 @@ func TestCreateKeepsADiskThatIsThere(t *testing.T) {
 	if state, _ := vm.Inspect(context.Background()); !state.Unfinished {
 		t.Fatalf("state %+v", state)
 	}
-	if err := vm.Create(context.Background(), "u", settings, owner); err != nil || vm.making().Unfinished() {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "u"}, settings, owner); err != nil || vm.making().Unfinished() {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -740,7 +741,7 @@ func TestCreateKeepsADiskThatIsThere(t *testing.T) {
 func TestAMakingCutShortStaysNoted(t *testing.T) {
 	for _, fail := range []string{"New-VM", "Remove-VM"} {
 		vm, _ := testVM(t, &fakeRunner{fail: fail})
-		if err := vm.Recreate(context.Background(), "u", settings, owner); err == nil || !vm.making().Unfinished() {
+		if err := vm.Recreate(context.Background(), hostvm.Provisioning{Identity: "u"}, settings, owner); err == nil || !vm.making().Unfinished() {
 			t.Fatalf("%s: err = %v", fail, err)
 		}
 		if err := vm.Finished(); err != nil || vm.making().Unfinished() {

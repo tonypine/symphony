@@ -159,8 +159,13 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     assert refused(world) == ["pc has not answered"]
     set_host!(world, %{last_reported_at: DateTime.to_iso8601(DateTime.utc_now()), last_report: Map.delete(report, "carries_deploys")})
     assert refused(world) == ["The agent on pc is too old to deploy: it updates itself within minutes, so check again then."]
+    set_host!(world, %{last_report: Map.put(report, "vm_check", %{"state" => "running"})})
+    assert refused(world) == ["pc is a new VM being checked: it takes work once its checks pass."]
     set_host!(world, %{last_report: report, agent_arch: nil})
     assert refused(world) == ["pc has not said which platform it runs: check again in a minute."]
+    set_host!(world, %{stopped_by: %{"by" => "Tony"}})
+    assert refused(world) == ["pc is stopped: start it first."]
+    set_host!(world, %{stopped_by: nil})
     set_host!(world, %{last_report: Map.put(report, "capacity", %{"platform" => "linux-arm64"})})
     assert Enum.all?(refused(world), &(&1 =~ "not for linux-arm64"))
   end
