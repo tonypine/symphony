@@ -100,6 +100,16 @@ defmodule SymphonyElixir.RemoteRuns.SavedWorkTest do
     assert SavedWork.for_run(@ticket, %{"sandboxes" => ["web-issue-1"]}, :linux, host_b) == nil
   end
 
+  test "a save from before saves named their host is taken as the host's own sandbox's", %{root: root, host: host} do
+    :ok = put("run-1", "changes.patch", "diff\n")
+    :ok = SavedWork.keep("run-1", %{"head" => "abc", "pieces" => [piece("changes.patch", "diff\n")]})
+    [manifest] = Path.wildcard(Path.join(root, "**/saved.json"))
+    File.write!(manifest, manifest |> File.read!() |> Jason.decode!() |> Map.delete("host_id") |> Jason.encode!())
+
+    assert SavedWork.for_run(@ticket, %{"sandboxes" => ["web-issue-1"]}, :linux, host) == nil
+    assert %{"run_id" => "run-1"} = SavedWork.for_run(@ticket, %{"sandboxes" => []}, :linux, host)
+  end
+
   test "a run's pieces together are kept up to the most, a piece sent again counting once" do
     Application.put_env(:symphony_elixir, :saved_work_max_bytes, 6)
     on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_max_bytes) end)
