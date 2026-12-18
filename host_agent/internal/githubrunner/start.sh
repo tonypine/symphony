@@ -17,6 +17,9 @@ fi
 docker system prune --all --force --filter until=168h > /dev/null 2>&1
 mkdir -p /opt/cache/tools
 chown runner:runner /opt/cache /opt/cache/tools
+# GitHub's program reads it from its environment, and its jobs' steps do not inherit it. It stays in the program's starting
+# environment, which a process of the same user can read (/proc/<pid>/environ): it registers the runner once, at the start,
+# and is worth nothing after.
 export ACTIONS_RUNNER_INPUT_JITCONFIG="$configuration"
 export HOME=/home/runner USER=runner RUNNER_TOOL_CACHE=/opt/cache/tools AGENT_TOOLSDIRECTORY=/opt/cache/tools
 # What setup actions read to know the system.

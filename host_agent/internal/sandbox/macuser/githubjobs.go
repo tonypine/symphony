@@ -189,7 +189,9 @@ func (g *GitHubJobs) Start(ctx context.Context, start githubrunner.Start) error 
 		desktopstep.SocketVariable + "=" + filepath.Join(g.Driver.control(start.ID), desktopSocket),
 		"PATH=" + programs + ":/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
 		"RUNNER_TOOL_CACHE=" + filepath.Join(home, "tools"), "AGENT_TOOLSDIRECTORY=" + filepath.Join(home, "tools"),
-		// GitHub's program reads it from here and takes it out of what its jobs get.
+		// GitHub's program reads it from here, and its jobs' steps do not inherit it. It stays in the program's starting
+		// environment, which a process of the same account can read (ps -E): it registers the runner once, at the start,
+		// and is worth nothing after.
 		"ACTIONS_RUNNER_INPUT_JITCONFIG=" + start.Configuration,
 	}
 	command.Stdout, command.Stderr = output, output
