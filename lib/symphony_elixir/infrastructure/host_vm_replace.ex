@@ -12,14 +12,17 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
        (`SymphonyElixir.RemoteRuns.SavedWork`), which a run sent for it makes, whatever its last run was
        (`SymphonyElixir.RemoteRuns.Dispatcher.save_work/3`); a save that fails stops the replace with the ticket and
        why. The ticket's next run goes on in another VM of the same system, or in the new one;
-    4. `delete`: the VM's recreate (`SymphonyElixir.Infrastructure.HostVm.recover/6`), which deletes it;
-    5. `copy`: until the machine made the new VM from its saved copy;
+    4. `delete`: the VM's recreate (`SymphonyElixir.Infrastructure.HostVm.recover/7`), which deletes it, marked as the
+       replace's (`replace_id`): the old VM's reports until then do not end it;
+    5. `copy`: until the machine made the new VM from its saved copy; a recreate that ended before (an agent of the old
+       VM started since, a person's Restart or Recreate) stops the replace with why;
     6. `identity`: until the new VM's agent enrolled and reported;
     7. `proof`: until its checks passed (`SymphonyElixir.Infrastructure.VmCheck`); then the replace ends.
 
   Refused while a site or its kept data is on the VM: while its recreate would erase anything more than tickets'
   sandboxes (`SymphonyElixir.Infrastructure.HostVm.erasure/1`), or a site's move left its old copy there. The same is
-  asked again before `delete`: what came since stops the replace there, with why.
+  asked again before `delete`: what came since stops the replace there, with why. From `save` on, a person's Stop of the
+  VM is refused (`past_its_work?/1`).
   """
 
   alias SymphonyElixir.Infrastructure.{Entity, Host, HostVm, Move, Store}
@@ -120,6 +123,13 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   # A replace that stopped holds nothing back: the VM works again, and Replace… is offered again.
   defp under_way?(host), do: match?(%{} = replace when not is_map_key(replace, "stopped"), Map.get(host, :vm_replace))
 
+  @doc """
+  Whether `host`'s replace under way is past waiting for its work: it saves the tickets' work, or deletes and makes the
+  VM again, which a person's Stop would undo halfway.
+  """
+  @spec past_its_work?(map()) :: boolean()
+  def past_its_work?(host), do: under_way?(host) and host.vm_replace["stage"] not in ["stop_new_work", "wait_for_jobs"]
+
   @doc "What a person reads of `host`'s replace: its stage and what it waits for, or why it stopped; nil for none."
   @spec status(map()) :: String.t() | nil
   def status(%{vm_replace: %{"stopped" => why}}), do: "Replace stopped: " <> why
@@ -214,7 +224,13 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
     end
   end
 
-  defp step("copy", host, replace, _now), do: if(made_since?(host, replace["recreate_at"]), do: {:next, %{}}, else: {:wait, nil})
+  defp step("copy", host, replace, _now) do
+    cond do
+      made_since?(host, replace["recreate_at"]) -> {:next, %{}}
+      recreating?(host, replace["recreate_id"]) -> {:wait, nil}
+      true -> {:stop, "its recreate ended before the machine made the new VM"}
+    end
+  end
 
   defp step("identity", host, _replace, _now) do
     if Map.get(host, :recovery) == nil and reported_since?(host, host.vm_made["at"]), do: {:next, %{}}, else: {:wait, nil}
@@ -296,21 +312,26 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
 
   # The recreate is asked once: after Symphony's restart, one asked since the stage began is found on the host, or the
   # VM it made.
-  defp recreate(host, %{"stage_at" => since}, now) do
+  defp recreate(host, %{"stage_at" => since} = replace, now) do
     case Map.get(host, :recovery) do
       %{"step" => "recreate", "id" => step_id, "at" => at} ->
-        if later?(at, since), do: {:next, %{"recreate_id" => step_id, "recreate_at" => at}}, else: ask_recreate(host, now)
+        if later?(at, since), do: {:next, %{"recreate_id" => step_id, "recreate_at" => at}}, else: ask_recreate(host, replace, now)
 
       _none ->
-        if made_since?(host, since), do: {:next, %{"recreate_at" => since}}, else: ask_recreate(host, now)
+        if made_since?(host, since), do: {:next, %{"recreate_at" => since}}, else: ask_recreate(host, replace, now)
     end
   end
 
-  defp ask_recreate(host, now) do
-    case HostVm.recover(host.id, :recreate, "symphony", now, [], nil) do
+  defp ask_recreate(host, replace, now) do
+    case HostVm.recover(host.id, :recreate, "symphony", now, [], nil, replace_id: replace["id"]) do
       {:ok, %{recovery: %{"id" => step_id, "at" => at}}} -> {:next, %{"recreate_id" => step_id, "recreate_at" => at}}
       {:error, reason} -> {:stop, "its recreate was refused: #{inspect(reason)}"}
     end
+  end
+
+  # The replace's recreate is the VM's step still, or the machine makes the new VM for it.
+  defp recreating?(host, step_id) do
+    match?(%{"step" => "recreate", "id" => ^step_id}, Map.get(host, :recovery)) or match?(%{"step_id" => ^step_id}, Map.get(host, :vm_making))
   end
 
   defp made_since?(host, since), do: match?(%{"at" => at} when is_binary(at), Map.get(host, :vm_made)) and later?(host.vm_made["at"], since)

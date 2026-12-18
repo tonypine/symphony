@@ -172,6 +172,35 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplaceTest do
     assert refused.vm_replace["stopped"] =~ "work could not be saved: :closed"
   end
 
+  test "the old VM reporting between the recreate's ask and the new VM's enrolment ends nothing; a Stop is refused, a recreate gone stops the replace" do
+    machine = machine!()
+    host = host_vm!(machine, [])
+    {:ok, []} = CommandStream.connect(machine.id, nil)
+    # The old VM's agent started long before the replace, and reports every 30 s while the machine makes the new one.
+    old_agent = DateTime.utc_now() |> DateTime.add(-3_600) |> DateTime.to_iso8601()
+    {:ok, replacing} = Infrastructure.replace_host_vm(host.id, "Tony", [], Infrastructure.replace_offer(get(host)).digest)
+    assert %{"stage" => "copy", "recreate_id" => step_id} = replacing.vm_replace
+
+    {:ok, _host} = report!(host, %{"agent_started_at" => old_agent})
+    assert %{"step" => "recreate", "id" => ^step_id} = get(host).recovery
+
+    # A person's Stop would take the place of the recreate: refused until the replace ends or stops.
+    assert {:error, {:vm_being_replaced, "symphony-host"} = reason} = Infrastructure.stop_host_vm(host.id, "Tony", nil)
+    assert Infrastructure.refusal_message(reason) == "symphony-host is being replaced: stop it once the replace ended."
+    assert %{"id" => ^step_id} = get(host).recovery
+
+    assert {:ok, _} = Infrastructure.enrol_host_vm(machine.id, making: "recreate", step_id: step_id)
+    {:ok, _host} = report!(host, %{"agent_started_at" => old_agent})
+    {:ok, _machine} = Infrastructure.report_host(machine.id, machine_report(%{"last_command" => %{"type" => "vm.recreate", "ok" => true, "step_id" => step_id}}))
+    assert get(host).vm_replace["stage"] == "identity"
+
+    # A replace whose recreate ended before the machine made anything stops there, with why.
+    gone = host_vm!(machine!("tony-pc-2"), [])
+    {:ok, %{vm_replace: %{"stage" => "copy"}}} = Infrastructure.replace_host_vm(gone.id, "Tony", [], Infrastructure.replace_offer(get(gone)).digest)
+    set!(gone, %{recovery: nil})
+    assert {:ok, %{vm_replace: %{"stopped" => "its recreate ended before the machine made the new VM"}}} = HostVmReplace.advance(gone.id, DateTime.utc_now())
+  end
+
   test "a recreate asked before the replace's delete began is not its own: it asks its own" do
     host = host_vm!(machine!(), [])
     {:ok, []} = CommandStream.connect(host.machine_id, nil)

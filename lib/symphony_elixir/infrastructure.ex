@@ -1030,6 +1030,7 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:vm_not_made, name}), do: "#{name} isn't made yet."
   def refusal_message({:vm_stopped, name}), do: "#{name} is stopped: start it first."
   def refusal_message({:vm_not_stopped, name}), do: "#{name} isn't stopped."
+  def refusal_message({:vm_being_replaced, name}), do: "#{name} is being replaced: stop it once the replace ended."
   def refusal_message({:runs_on_vm, sentence}), do: sentence
   def refusal_message({:registration, sentence}), do: sentence
   def refusal_message({:stop_takes_offline, %{title: _title} = outage}), do: HostContents.text(outage)

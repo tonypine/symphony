@@ -1030,13 +1030,18 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   `{:recreate_erases, erasure}`. A machine's id recreates the first VM it holds that is another pairing's. Refused for
   a VM a person stopped (`{:vm_stopped, name}`), for one not made yet (`{:vm_not_made, name}`) and for one its machine's
   agent does not know (`{:one_vm_agent, machine_name}`).
+
+  `opts`' `replace_id` marks the step as a replace's (`SymphonyElixir.Infrastructure.HostVmReplace`): the VM it
+  recreates is healthy and reports until it is deleted, so its reports do not end the step as they end one Symphony
+  decided for a silence; only an agent started after the step does (`end_recovery/3`).
   """
-  @spec recover(String.t(), step(), String.t(), DateTime.t(), [TicketEvents.Event.t()], String.t() | nil) :: {:ok, Entity.record()} | {:error, term()}
-  def recover(host_id, step, by, %DateTime{} = now, events, confirmed) when step in [:restart, :recreate] and by in ["symphony", "director"] do
+  @spec recover(String.t(), step(), String.t(), DateTime.t(), [TicketEvents.Event.t()], String.t() | nil, keyword()) ::
+          {:ok, Entity.record()} | {:error, term()}
+  def recover(host_id, step, by, %DateTime{} = now, events, confirmed, opts \\ []) when step in [:restart, :recreate] and by in ["symphony", "director"] do
     write =
       Store.write(fn ->
         with {:ok, host, added} <- recovered_host(Store.get(Host, host_id), host_id, step, now),
-             {:ok, asked, recorded} <- record_asked(host, step, by, now, events, confirmed),
+             {:ok, asked, recorded} <- record_asked(host, step, by, now, events, confirmed, opts[:replace_id]),
              do: {:ok, asked, added ++ recorded}
       end)
 
@@ -1056,21 +1061,20 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   defp recovered_host(_host, _host_id, _step, _now), do: {:error, :no_machine}
 
-  defp record_asked(host, step, by, now, events, confirmed) do
+  defp record_asked(host, step, by, now, events, confirmed, replace_id) do
     reason = if by == "director", do: "The Director asked to #{step} the host.", else: "Symphony recreates the host to replace it."
     erasure = if step == :recreate, do: erasure_at(host, now, now)
+    marks = if replace_id, do: %{"replace_id" => replace_id}, else: %{}
 
     cond do
-      erasure == nil or erasure.holds == "nothing" -> record_step(host, step, by, reason, now, events)
-      erasure.digest == confirmed -> record_step(host, step, by, reason <> " " <> HostContents.text(erasure), now, events, confirmed)
+      erasure == nil or erasure.holds == "nothing" -> record_step(host, step, by, reason, now, events, marks)
+      erasure.digest == confirmed -> record_step(host, step, by, reason <> " " <> HostContents.text(erasure), now, events, Map.put(marks, "confirmed", confirmed))
       true -> {:error, {:recreate_erases, erasure}}
     end
   end
 
-  defp record_step(host, step, by, reason, now, events \\ [], confirmed \\ nil) do
-    recovery = new_step(step, by, reason, now)
-    recovery = if confirmed, do: Map.put(recovery, "confirmed", confirmed), else: recovery
-    record_recovery(host, %{recovery: recovery}, now, events)
+  defp record_step(host, step, by, reason, now, events \\ [], marks \\ %{}) do
+    record_recovery(host, %{recovery: Map.merge(new_step(step, by, reason, now), marks)}, now, events)
   end
 
   defp new_step(step, by, reason, now) do
@@ -1218,7 +1222,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   Stops host VM `host_id` as `by` (a person's name) asks, for `why` (nil for none), with `events` in the same
   transaction: `stopped_by` on its row, the stop on its ledger, then `vm.stop` on its machine's stream. It stays stopped
   until `start/4`. Refused: while a run is on it or is being placed on it (`{:runs_on_vm, sentence}`), while its size is
-  applied (`:settings_being_applied`), while it is made again (`:vm_being_made`), while a deploy goes on there
+  applied (`:settings_being_applied`), while it is made again (`:vm_being_made`), while a replace of it saves its
+  tickets' work or deletes it (`{:vm_being_replaced, name}`), while a deploy goes on there
   (`{:deploy_running, sentence}`), when its machine's agent is from before stops (`{:agent_too_old, machine_name}`), and,
   for a VM that holds more than runs, or may, until `confirmed` is the digest of what the person was shown goes offline
   (`{:stop_takes_offline, outage}`).
@@ -1232,6 +1237,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   defp record_stop(host, host_id, asked, now, events, confirmed) do
     with {:ok, host, []} <- recovered_host(host, host_id, :stop, now),
+         :ok <- if(HostVmReplace.past_its_work?(host), do: {:error, {:vm_being_replaced, host.name}}, else: :ok),
          :ok <- knows_stops(machine_of(host)),
          :ok <- if(sent_unsettled?(Map.get(host, :vm_size_change)), do: {:error, :settings_being_applied}, else: :ok),
          :ok <- if(match?(%{"allowed_at" => _at}, host.recovery), do: {:error, :vm_being_made}, else: :ok),
@@ -1339,6 +1345,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   defp for_silence?(%{"step" => step}) when step in ["create", "start"], do: true
+  # A replace's recreate is of a VM that reports until it is deleted.
+  defp for_silence?(%{"replace_id" => _replace}), do: false
   defp for_silence?(%{"by" => "symphony"} = recovery), do: not is_map_key(recovery, "allowed_at")
   defp for_silence?(recovery), do: is_map_key(recovery, "kept")
 

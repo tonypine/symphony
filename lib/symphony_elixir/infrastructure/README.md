@@ -501,7 +501,7 @@ the step's event), never the agent:
   (`infrastructure.host_vm_kept`, once, with what it holds) and reads `Silent after restart`;
 - then nothing more until the host reports from an agent started after the step (`agent_started_at`), which
   ends the episode (`infrastructure.host_recovered`); any report ends a step Symphony decided (a recreate until it said
-  yes to it), and a VM kept.
+  yes to it), but not a replace's recreate (`replace_id`), whose VM reports until it is deleted, and a VM kept.
 
 Each step is an `infrastructure.host_vm_recovery` event on the host's ledger (`by` `symphony` or `director`,
 with the reason). The machine's agent acks a command when it takes it and reports how it ended with its next
@@ -557,8 +557,8 @@ does or has done to it never touches another:
 - **Memory is shared**: a VM's limit is what the machine has for VMs less what its others have, and a Mac has two
   macOS VMs at most.
 - **Stop** shuts a VM down, and it stays so whatever restarts: nothing recovers it, no run is placed on it, and no
-  deploy goes there until **Start**. It is refused while a run or a deploy is there, and asks first when an
-  environment goes offline.
+  deploy goes there until **Start**. It is refused while a run or a deploy is there, or a replace saves its tickets'
+  work or deletes it (`vm_being_replaced`), and asks first when an environment goes offline.
 - **Add a VM…** on the machine's row (`POST …/hosts/:id/vms`) gives the VM its row at once, with its size, its fixed address
   (a Windows machine's, the first free one from .11) and what it takes. The machine makes it on `named_vm.create`, or from
   the answer to its next report, which names every VM. Its `recovery` is the step `create` until its agent first reports:
