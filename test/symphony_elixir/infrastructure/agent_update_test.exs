@@ -41,6 +41,16 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
     assert_receive {CommandStream, :command, %{type: "agent.update", sha256: ^served}}
   end
 
+  test "a host whose GitHub runners can't be read waits: one may have a job on it", %{served: served} do
+    host = host!()
+    log = capture_log(fn -> run_store_table_unreadable(:symphony_infrastructure_runners, fn -> report!(host) end) end)
+    assert log =~ "The GitHub runners could not be read reason="
+    refute_received {CommandStream, :command, %{type: "agent.update"}}
+
+    report!(host)
+    assert_receive {CommandStream, :command, %{type: "agent.update", sha256: ^served}}
+  end
+
   defp digest(content), do: Base.encode16(:crypto.hash(:sha256, content), case: :lower)
 
   defp host!(kind \\ "host") do

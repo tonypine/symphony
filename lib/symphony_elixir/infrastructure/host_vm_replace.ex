@@ -7,7 +7,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   each report of the host or its machine, and at Symphony's start):
 
     1. `stop_new_work`: the VM takes no new run or GitHub job (`draining?/1`);
-    2. `wait_for_jobs`: until no run or GitHub job holds a place on it (`SymphonyElixir.RemoteRuns.Places.held/0`);
+    2. `wait_for_jobs`: until no run or GitHub job holds a place on it (`SymphonyElixir.RemoteRuns.Places.read_held/0`);
     3. `save`: until the work of every ticket whose sandbox is on it has a save newer than its last change
        (`SymphonyElixir.RemoteRuns.SavedWork`), which a run sent for it makes, whatever its last run was
        (`SymphonyElixir.RemoteRuns.Dispatcher.save_work/3`); a save that fails stops the replace with the ticket and
@@ -206,10 +206,11 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   # Each stage says whether the replace goes on (`:next`), waits for something (`:wait`), stops (`:stop`) or is done.
   defp step("stop_new_work", _host, _replace, _now), do: {:next, %{}}
 
+  # Runners that can't be read may be on it: it waits for them (the log has why).
   defp step("wait_for_jobs", host, _replace, _now) do
-    case host.id |> held() |> MapSet.size() do
-      0 -> {:next, %{}}
-      count -> {:wait, "#{count} #{plural(count, "run")} or #{plural(count, "job")} left"}
+    case Places.read_held() do
+      {:ok, held} -> wait_for_jobs(held |> Map.get(host.id, MapSet.new()) |> MapSet.size())
+      {:error, _reason} -> {:wait, "Symphony could not read its GitHub runners"}
     end
   end
 
@@ -247,7 +248,8 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
     end
   end
 
-  defp held(host_id), do: Map.get(Places.held(), host_id, MapSet.new())
+  defp wait_for_jobs(0), do: {:next, %{}}
+  defp wait_for_jobs(count), do: {:wait, "#{count} #{plural(count, "run")} or #{plural(count, "job")} left"}
 
   # The tickets whose sandbox is on the VM and has no save newer than its last change: its last run, or the last
   # run sent to save it.

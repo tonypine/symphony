@@ -429,9 +429,10 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   defp settings_status(%{"wanted" => _wanted}, host) do
     case runs_and_jobs_on(host.id) do
-      0 -> "Applying settings"
-      1 -> "Applying settings · waiting for 1 run"
-      runs -> "Applying settings · waiting for #{runs} runs"
+      {:ok, 1} -> "Applying settings · waiting for 1 run"
+      {:ok, runs} when runs > 1 -> "Applying settings · waiting for #{runs} runs"
+      # None, or runners that can't be read: the change waits for them all the same (`mark_sent/2`).
+      _none_or_unread -> "Applying settings"
     end
   end
 
@@ -767,7 +768,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp mark_sent({:error, _no_vm}, _now), do: []
 
   defp mark_sent({:ok, rows}, now) do
-    for sized <- rows, change = size_change(sized), waiting?(change), not is_map_key(change, "sent_at"), commandable(sized) == :ok, runs_and_jobs_on(sized.id) == 0 do
+    for sized <- rows, change = size_change(sized), waiting?(change), not is_map_key(change, "sent_at"), commandable(sized) == :ok, runs_and_jobs_on(sized.id) == {:ok, 0} do
       {:ok, sized} = put_size(sized, %{vm_size_change: Map.put(change, "sent_at", DateTime.to_iso8601(now))}, now)
       sized
     end
@@ -1277,7 +1278,11 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   defp no_github_jobs(host) do
-    if runs_and_jobs_on(host.id) == 0, do: :ok, else: {:error, {:runs_on_vm, "#{host.name} has a GitHub job on it: stop it once the job ended."}}
+    case runs_and_jobs_on(host.id) do
+      {:ok, 0} -> :ok
+      {:ok, _jobs} -> {:error, {:runs_on_vm, "#{host.name} has a GitHub job on it: stop it once the job ended."}}
+      {:error, _reason} -> {:error, {:runs_on_vm, "Symphony could not read its GitHub runners, so it can't tell whether #{host.name} has a GitHub job on it."}}
+    end
   end
 
   defp no_deploy(host) do
@@ -1331,7 +1336,10 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   end
 
   # The runs whose sandboxes the host held: a recreate loses them.
-  defp runs_and_jobs_on(host_id), do: length(run_ids_on(host_id)) + Enum.count(Runners.unended(), &(&1.host_id == host_id))
+  # Or why the GitHub runners could not be read (the log has it): one may be on it.
+  defp runs_and_jobs_on(host_id) do
+    with {:ok, runners} <- Runners.read_unended(), do: {:ok, length(run_ids_on(host_id)) + Enum.count(runners, &(&1.host_id == host_id))}
+  end
 
   defp run_ids_on(host_id) do
     for %{host_id: ^host_id, run_id: run_id} <- List.wrap(RunStore.list_run_specs()), is_binary(run_id), do: run_id

@@ -7,7 +7,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
   alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostVm, Move}
-  alias SymphonyElixir.Infrastructure.{HostVmReports, Store, VmLimits}
+  alias SymphonyElixir.Infrastructure.{HostVmReports, Runner, Store, VmLimits}
   alias SymphonyElixir.RemoteRuns.{Control, Placement, Places}
 
   # A 32 GB machine, as its agent reports it.
@@ -276,6 +276,14 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
       :ok = Runners.start(first.id, %{key: "web", github: "acme/web"}, ["symphony-linux"], DateTime.utc_now())
       assert {:error, {:runs_on_vm, sentence}} = Infrastructure.stop_host_vm(first.id, "Tony", nil)
       assert sentence == "#{first.name} has a GitHub job on it: stop it once the job ended."
+    end
+
+    test "is refused while its GitHub runners can't be read: one may have a job on it", %{first: first} do
+      stop = fn -> Infrastructure.stop_host_vm(first.id, "Tony", nil) end
+      log = capture_log(fn -> send(self(), {:stopped, run_store_table_unreadable(Runner.table(), stop)}) end)
+      assert_received {:stopped, {:error, {:runs_on_vm, sentence}}}
+      assert sentence == "Symphony could not read its GitHub runners, so it can't tell whether #{first.name} has a GitHub job on it."
+      assert log =~ "The GitHub runners could not be read reason="
     end
 
     test "has no run on it, kept or being placed, no deploy, and nothing on its way", %{first: first, second: second} do

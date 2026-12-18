@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplaceTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{DirectorMoves, HostDispatchDouble, Infrastructure, TicketEvents}
-  alias SymphonyElixir.Infrastructure.{CommandStream, Host, HostVmReplace, Move, Secret, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Host, HostVmReplace, Move, Runner, Secret, Store}
 
   @ticket %{repo_key: "web", issue_id: "issue-1", identifier: "SY-1"}
 
@@ -203,6 +203,21 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplaceTest do
     {:ok, %{vm_replace: %{"stage" => "copy"}}} = Infrastructure.replace_host_vm(gone.id, "Tony", [], Infrastructure.replace_offer(get(gone)).digest)
     set!(gone, %{recovery: nil})
     assert {:ok, %{vm_replace: %{"stopped" => "its recreate ended before the machine made the new VM"}}} = HostVmReplace.advance(gone.id, DateTime.utc_now())
+  end
+
+  test "a replace waits while the GitHub runners can't be read: one may have a job on the VM" do
+    machine = machine!()
+    host = host_vm!(machine, [])
+    {:ok, []} = CommandStream.connect(machine.id, nil)
+    digest = Infrastructure.replace_offer(get(host)).digest
+    replace = fn -> Infrastructure.replace_host_vm(host.id, "Tony", [], digest) end
+
+    log = capture_log(fn -> send(self(), {:replacing, run_store_table_unreadable(Runner.table(), replace)}) end)
+    assert_received {:replacing, {:ok, %{vm_replace: %{"stage" => "wait_for_jobs", "waiting" => "Symphony could not read its GitHub runners"}}}}
+    assert log =~ "The GitHub runners could not be read reason="
+
+    :ok = HostVmReplace.advance_all(DateTime.utc_now())
+    assert get(host).vm_replace["stage"] != "wait_for_jobs"
   end
 
   test "a recreate asked before the replace's delete began is not its own: it asks its own" do

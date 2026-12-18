@@ -212,13 +212,21 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
     end
   end
 
-  # A run going on the host: a run spec placed on it (a machine: on its host VM), or a run its last
-  # report lists whose runner is alive or starting.
+  # A run going on the host: a run spec placed on it (a machine: on its host VM), a run its last
+  # report lists whose runner is alive or starting, or a GitHub runner on it. Runners that can't be
+  # read may be on it: it waits (the log has why).
   defp busy?(host) do
     hosts = [host | host_vms(host)]
     host_ids = MapSet.new(hosts, & &1.id)
     placed = Enum.any?(List.wrap(RunStore.list_run_specs()), &(is_map(&1) and MapSet.member?(host_ids, Map.get(&1, :host_id))))
-    placed or Enum.any?(hosts, &running_reported?/1) or Enum.any?(Runners.unended(), &MapSet.member?(host_ids, &1.host_id))
+    placed or Enum.any?(hosts, &running_reported?/1) or runner_on?(host_ids)
+  end
+
+  defp runner_on?(host_ids) do
+    case Runners.read_unended() do
+      {:ok, runners} -> Enum.any?(runners, &MapSet.member?(host_ids, &1.host_id))
+      {:error, _reason} -> true
+    end
   end
 
   defp host_vms(%{kind: "machine", id: machine_id}), do: Enum.filter(Store.all(Host), &(Map.get(&1, :machine_id) == machine_id))

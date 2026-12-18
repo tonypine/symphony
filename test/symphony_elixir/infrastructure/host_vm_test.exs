@@ -1165,6 +1165,21 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert_receive {CommandStream, :command, %{type: "vm.reconfigure"}}
     end
 
+    test "while its GitHub runners can't be read it waits: one may have a job on it" do
+      {machine, host} = sized_machine!()
+
+      change = fn ->
+        {:ok, _} = Infrastructure.change_host_vm_settings(machine.id, @bigger, "mac_app")
+        assert Infrastructure.host_status(get(host)) == "Applying settings"
+      end
+
+      capture_log(fn -> run_store_table_unreadable(:symphony_infrastructure_runners, change) end)
+      refute_receive {CommandStream, :command, %{type: "vm.reconfigure"}}, 50
+
+      {:ok, _} = Infrastructure.report_host(machine.id, settings_report(nil))
+      assert_receive {CommandStream, :command, %{type: "vm.reconfigure"}}
+    end
+
     test "with one run left it waits for it; the run's end sends vm.reconfigure" do
       {machine, host} = sized_machine!()
       :ok = RunStore.put_run_spec("run-last", %{run_id: "run-last", host_id: host.id})
