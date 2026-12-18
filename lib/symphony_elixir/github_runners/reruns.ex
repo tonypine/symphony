@@ -3,7 +3,8 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
   A job whose runner broke, or whose VM did, runs again: once, when GitHub has called it failed and its workflow run is over,
   since GitHub reruns no job before. A job on its second attempt already is left failed.
 
-  A release's job is never rerun by itself, as it may have published something before it broke: Symphony asks a person
+  A job whose workflow Symphony could not read is neither: it may be a release's. A release's job is never rerun by itself,
+  as it may have published something before it broke: Symphony asks a person
   (`SymphonyElixir.Questions`, step `github_job:<row id>`). The release of Symphony's own repository is asked about by
   `SymphonyElixir.ReleaseBuild`, as any failure of it is.
   """
@@ -22,17 +23,37 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
   def look(repositories, opts) do
     lost = for %{lost: true, id: name} <- Runners.list(), into: MapSet.new(), do: name
     githubs = Map.new(repositories, &{&1.key, &1.github})
+    for {job, github} <- broken_jobs(lost, githubs), job.workflow_path == nil, do: read_workflow(job, github, opts)
 
-    for %{state: "completed", conclusion: "failure", runner_name: name, rerun: rerun} = job <- Jobs.list(), rerun != "asked", name in lost, github = githubs[job.repository_id] do
-      cond do
-        (job.run_attempt || 1) > 1 -> :ok
-        not Demand.release?(job) -> rerun(job, github, opts)
-        own?(github, opts) -> :ok
-        true -> ask(job, github, opts)
-      end
-    end
-
+    # A job whose workflow is not read yet may be a release's: it waits for the next look.
+    for {job, github} <- broken_jobs(lost, githubs), job.workflow_path != nil, do: rerun_or_ask(job, github, opts)
     :ok
+  end
+
+  # The failed jobs of the `lost` runners that were not rerun yet, each with its repository's GitHub name.
+  defp broken_jobs(lost, githubs) do
+    for %{state: "completed", conclusion: "failure", runner_name: name, rerun: rerun} = job <- Jobs.list(),
+        rerun != "asked",
+        name in lost,
+        github = githubs[job.repository_id],
+        do: {job, github}
+  end
+
+  defp rerun_or_ask(job, github, opts) do
+    cond do
+      (job.run_attempt || 1) > 1 -> :ok
+      not Demand.release?(job) -> rerun(job, github, opts)
+      own?(github, opts) -> :ok
+      true -> ask(job, github, opts)
+    end
+  end
+
+  # Its queued delivery, which has it read, may have been lost.
+  defp read_workflow(job, github, opts) do
+    case Jobs.read_runs(github, [job], opts) do
+      :ok -> :ok
+      {:error, reason} -> Logger.warning("The workflow of a job whose runner broke could not be read github_job_id=#{job.github_job_id} repository=#{github} reason=#{Api.sentence(reason)}")
+    end
   end
 
   defp own?(github, opts) do

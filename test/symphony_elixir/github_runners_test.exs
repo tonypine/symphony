@@ -681,6 +681,29 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert [%{rerun: "asked"}] = Jobs.list()
     end
 
+    test "a release's job first seen completed is read before anything is done of it", %{github: github} = world do
+      Agent.update(github, &put_in(&1, [:heads, 10], {"acme/web", ".github/workflows/release.yml"}))
+      host = host!("linux-1")
+      # Its queued delivery was lost: Symphony never read its workflow.
+      :ok = Runners.start(host, @repository, @linux, DateTime.utc_now())
+      [runner] = Runners.unended()
+      report!(host, [%{"id" => runner.id, "state" => "running"}])
+      report!(host, [%{"id" => runner.id, "state" => "ended", "broke" => true, "why" => "It was killed."}])
+      record!(job(1, "completed", %{"conclusion" => "failure", "runner_name" => runner.id}))
+      fail!(github, "actions/runs/10", "gh: Server Error (HTTP 500)")
+
+      log = capture_log(fn -> start!(world) end)
+      assert log =~ "The workflow of a job whose runner broke could not be read github_job_id=1"
+      assert Questions.open(:symphony) == []
+      refute Enum.any?(calls(github), &("repos/acme/web/actions/jobs/1/rerun" in &1))
+
+      unfail!(github)
+      look!()
+      assert [%{workflow_path: ".github/workflows/release.yml"}] = Jobs.list()
+      assert [%{title: "acme/web's release broke off"}] = Questions.open(:symphony)
+      refute Enum.any?(calls(github), &("repos/acme/web/actions/jobs/1/rerun" in &1))
+    end
+
     test "a question about a release that can't be kept is said, and asked at the next look", %{github: github} = world do
       Agent.update(github, &put_in(&1, [:heads, 10], {"acme/web", ".github/workflows/release.yml"}))
       broken!(world, job(1, "queued"))

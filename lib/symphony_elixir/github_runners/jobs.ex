@@ -151,8 +151,16 @@ defmodule SymphonyElixir.GitHubRunners.Jobs do
   @spec read_heads(%{key: String.t(), github: String.t()}, keyword()) :: :ok | {:error, term()}
   def read_heads(%{key: key, github: github}, opts) do
     unread = for %{repository_id: ^key, head_repository: nil} = job <- list("queued"), do: job
+    read_runs(github, unread, opts)
+  end
 
-    with {:ok, _read} <- each(Enum.uniq_by(unread, & &1.run_id), &read_head(&1, unread, github, opts)), do: :ok
+  @doc """
+  Reads the workflow run of each of `jobs` (rows of the repository named `github` on GitHub): whose code it runs
+  (`head_repository`) and its workflow (`workflow_path`).
+  """
+  @spec read_runs(String.t(), [map()], keyword()) :: :ok | {:error, term()}
+  def read_runs(github, jobs, opts) do
+    with {:ok, _read} <- each(Enum.uniq_by(jobs, & &1.run_id), &read_head(&1, jobs, github, opts)), do: :ok
   end
 
   defp read_head(%{run_id: run_id}, unread, github, opts) do
