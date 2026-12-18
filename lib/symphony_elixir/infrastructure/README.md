@@ -507,7 +507,8 @@ Each step is an `infrastructure.host_vm_recovery` event on the host's ledger (`b
 with the reason). The machine's agent acks a command when it takes it and reports how it ended with its next
 report (`host_vm.last_command`: `type`, `ok`, `error`); a step it could not carry out is recorded on the host
 (`recovery.failed`) and its ledger (`infrastructure.host_vm_step_failed`). A failed restart is still followed by
-the recreate; after a failed recreate Symphony waits, and the machine prepares the VM again by itself. The
+the recreate; after a failed recreate Symphony waits, and the machine prepares the VM again by itself. A failed
+start is followed by nothing (`Start failed`) until a person acts or the VM's agent reports. The
 host's `status` in the hosts read is `Restarting host`, `Recreating host`, `Restart failed`, `Recreate failed`, `Silent after restart`,
 `Desktop held: …`, naming it, while something a QA pass left holds a macOS host's desktop, or `Machine offline` when the machine itself is silent. The Director's Restart and Recreate… on the host VM's
 row are Director moves (`DirectorMoves.recover_host/3`): the same step, with a `director_move` audit record and

@@ -32,7 +32,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     (`recovery["failed"]`) and its ledger (`infrastructure.host_vm_step_failed`), and the host reads
     "Restart failed" or "Recreate failed" until a step or a report of its agent ends it. A failed
     restart is still followed by the recreate; after a failed recreate Symphony waits (the machine
-    prepares the VM again by itself), and the Director may act.
+    prepares the VM again by itself), and the Director may act. A failed start is followed by nothing: it reads
+    "Start failed" until a person acts or the VM's agent reports.
 
   **Nothing erases a VM without Symphony's yes at that moment** (`enrol/2`). The machine's agent asks for
   the new VM's enrolment as the last step before it removes the old one, with what it is about to do
@@ -339,6 +340,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   # Made, and silent for a first boot since.
   defp next_step(%{"step" => "create"}, _machine, _now), do: :restart
   defp next_step(%{"kept" => _why}, _machine, _now), do: :none
+  # A start that failed fails the recreate the same way (a Mac's two-VM limit, its disk), and erases its sandboxes.
+  defp next_step(%{"step" => "start", "failed" => _error}, _machine, _now), do: :none
 
   # A VM a person started has as long to boot as a restarted one.
   defp next_step(%{"step" => step, "at" => at}, machine, now) when step in ["restart", "start"],

@@ -383,6 +383,16 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
       {:ok, %{recovery: %{"id" => step_id}}} = Infrastructure.start_host_vm(first.id, "Tony")
       report!(machine, [{first, %{"last_command" => %{"type" => "vm.start", "ok" => false, "error" => "Start-VM failed", "step_id" => step_id}}}, {second, %{}}])
       assert Infrastructure.host_status(get(first)) == "Start failed"
+
+      # A start that failed is no silence to recover from: a recreate would erase its sandboxes and fail the same way.
+      failed = get(first).recovery
+      silent!(first)
+      set!(first, %{recovery: %{failed | "at" => before_now(481)}})
+      assert HostVm.decide(get(machine), get(first), DateTime.utc_now()) == :none
+      _sent = commands()
+      report!(machine, [{first, %{"state" => "Off"}}, {second, %{}}])
+      assert commands() == []
+      assert Infrastructure.host_status(get(first)) == "Start failed"
     end
 
     test "is asked again when the machine's stream connects before it said so", %{machine: machine, first: first, second: second} do
