@@ -342,9 +342,13 @@ func (c *session) shell(ctx context.Context, cols, rows int) (int, string) {
 			}
 			switch {
 			case frame.Size != nil:
-				_ = terminal.Resize(frame.Size.Cols, frame.Size.Rows)
+				if err := terminal.Resize(frame.Size.Cols, frame.Size.Rows); err != nil {
+					c.logf("the terminal could not be resized: %v", err)
+				}
 			case len(frame.Input) > 0:
-				_, _ = terminal.Write(frame.Input)
+				if _, err := terminal.Write(frame.Input); err != nil {
+					c.logf("what was typed could not reach the shell: %v", err)
+				}
 			}
 		case <-ctx.Done():
 			// Ended here, not by the shell: its status says it was lost, so the window shows why.
@@ -369,9 +373,24 @@ func (c *session) watch(ctx context.Context) (int, string) {
 	changed, stopWatching := desktop.Watch()
 	defer stopWatching()
 	view := ViewDesktop
-	// A refusal says the person does not hold control (Symphony lets it go); a notice changes nothing.
+	// A refusal says the person does not hold control (Symphony lets it go); a notice changes nothing. Pictures the
+	// desktop cannot give are told with every state until one comes.
+	var noPicture string
 	tell := func(refusal, notice string) {
+		if notice == "" {
+			notice = noPicture
+		}
 		c.out.desktop(channel.SessionDesktop{RunWaiting: hands != nil && desktop.RunWaiting(), Controlled: hands != nil, Refusal: refusal, Notice: notice})
+	}
+	picture := func() {
+		failure := ""
+		if err := c.picture(ctx, view); err != nil {
+			failure = "No picture of the desktop: " + err.Error()
+		}
+		if failure != noPicture {
+			noPicture = failure
+			tell("", "")
+		}
 	}
 	// The hands stopped taking events: they are given back, and the person told why.
 	letGo := func(why error) {
@@ -382,11 +401,11 @@ func (c *session) watch(ctx context.Context) (int, string) {
 	}
 	ticker := time.NewTicker(c.owner.pictureEvery())
 	defer ticker.Stop()
-	c.picture(ctx, view)
+	picture()
 	for {
 		select {
 		case <-ticker.C:
-			c.picture(ctx, view)
+			picture()
 		case <-changed:
 			tell("", "")
 		case why := <-stopped:
@@ -401,7 +420,7 @@ func (c *session) watch(ctx context.Context) (int, string) {
 				tell("", "While you control the desktop, the window shows all of it.")
 			case frame.View == ViewDesktop || frame.View == ViewApp:
 				view = frame.View
-				c.picture(ctx, view)
+				picture()
 			case frame.Control == "take" && hands == nil:
 				taken, err := desktop.TakeControl(ctx)
 				if err != nil {
@@ -413,7 +432,7 @@ func (c *session) watch(ctx context.Context) (int, string) {
 				hands, stopped = taken, taken.Stopped()
 				if view != ViewDesktop {
 					view = ViewDesktop
-					c.picture(ctx, view)
+					picture()
 				}
 				tell("", "")
 			case frame.Control == "release" && hands != nil:
@@ -431,13 +450,14 @@ func (c *session) watch(ctx context.Context) (int, string) {
 	}
 }
 
-func (c *session) picture(ctx context.Context, view string) {
+func (c *session) picture(ctx context.Context, view string) error {
 	picture, err := c.owner.Desktop.Picture(ctx, view)
 	if err != nil {
 		c.logf("no picture of the desktop: %v", err)
-		return
+		return err
 	}
 	c.out.picture(picture)
+	return nil
 }
 
 func (c *session) logf(format string, args ...any) {

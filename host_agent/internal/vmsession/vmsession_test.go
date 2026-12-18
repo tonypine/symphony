@@ -216,14 +216,18 @@ type desktop struct {
 	waiting  bool
 	refuse   error
 	changed  chan struct{}
-	// stopped is told when the hands stop on their own; sendErr is what a Send answers.
-	stopped chan error
-	sendErr error
+	// stopped is told when the hands stop on their own; sendErr is what a Send answers; pictureErr what a Picture does.
+	stopped    chan error
+	sendErr    error
+	pictureErr error
 }
 
 func (d *desktop) Picture(_ context.Context, view string) ([]byte, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.pictureErr != nil {
+		return nil, d.pictureErr
+	}
 	d.pictures++
 	d.views = append(d.views, view)
 	return []byte{0xff, 0xd8, byte(d.pictures)}, nil
@@ -430,4 +434,37 @@ func TestADesktopStateWithARefusalOrANoticeIsSentEvenWhenANewerOneCameBeforeTheS
 	if !slices.Equal(told, want) {
 		t.Fatalf("told %+v, not %+v", told, want)
 	}
+}
+
+func TestAPictureTheDesktopCannotGiveIsToldToTheWindowUntilOneComes(t *testing.T) {
+	s := newSymphony(t)
+	screen := &desktop{changed: make(chan struct{}, 1), pictureErr: errors.New("Screen Recording is not granted")}
+	sessions := s.sessions(false, screen)
+	open(t, sessions, "watch")
+	told := func(check func(channel.SessionDesktop) bool) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); !slices.ContainsFunc(s.desktopStates(), check); runtime.Gosched() {
+			if time.Now().After(deadline) {
+				t.Fatalf("the window was not told: %+v", s.desktopStates())
+			}
+		}
+	}
+	failed := "No picture of the desktop: Screen Recording is not granted"
+	told(func(d channel.SessionDesktop) bool { return d.Notice == failed })
+	// Told once, not at each picture; and still told with any other change of the desktop.
+	time.Sleep(100 * time.Millisecond)
+	screen.changed <- struct{}{}
+	told(func(d channel.SessionDesktop) bool { return len(s.desktopStates()) >= 2 })
+	for _, state := range s.desktopStates() {
+		if state.Notice != failed {
+			t.Fatalf("the failure was not kept: %+v", s.desktopStates())
+		}
+	}
+	screen.mu.Lock()
+	screen.pictureErr = nil
+	screen.mu.Unlock()
+	told(func(d channel.SessionDesktop) bool { return d.Notice == "" })
+	s.input <- map[string]any{"end": true}
+	waitEnd(t, s)
+	sessions.Wait()
 }

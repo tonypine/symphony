@@ -95,7 +95,8 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
         {:ok, _pid} ->
           {:ok, opened}
 
-        {:error, _reason} ->
+        {:error, reason} ->
+          Logger.warning("The VM session did not start session_id=#{opened.session_id} host_id=#{opened.host_id} reason=#{inspect(reason)}")
           cause = "Symphony could not send the session to the VM's agent: try again."
           _recorded = OperatorSession.finish(opened.session_id, @lost_status, DateTime.utc_now(), cause)
           {:error, {:operator_session_refused, cause}}

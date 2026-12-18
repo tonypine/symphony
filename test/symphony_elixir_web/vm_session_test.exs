@@ -471,7 +471,14 @@ defmodule SymphonyElixirWeb.VmSessionTest do
 
   test "one Symphony can't start is refused, its end recorded", %{linux: linux} do
     down!(Carriers)
-    assert person("", %{vm: linux.name, kind: "shell", cols: 80, rows: 24, person: "tony"}) |> refusal() =~ "could not send the session"
+
+    log =
+      capture_log(fn ->
+        assert person("", %{vm: linux.name, kind: "shell", cols: 80, rows: 24, person: "tony"}) |> refusal() =~ "could not send the session"
+      end)
+
+    assert log =~ "The VM session did not start"
+    assert log =~ "reason=:down"
     assert [%{end_recorded: true, exit_status: 255}] = Infrastructure.list_operator_sessions()
   end
 
