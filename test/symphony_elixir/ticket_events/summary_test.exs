@@ -242,6 +242,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
      %{title: "Host recreate failed", detail: "the cloud image: offline"}},
     {"infrastructure.host_vm_kept", %{host_id: "hst_2", machine_id: "hst_1", reason: "symphony-host holds app (1 container)."}, [],
      %{title: "Host silent after its restart, and not recreated", detail: "symphony-host holds app (1 container)."}},
+    {"infrastructure.github_job_not_rerun", %{github_job_id: 7, repository_id: "web", name: "build (macos)", cause: "gh: Not Found (HTTP 404)"}, [],
+     %{title: "build (macos) was not run again: GitHub could not show its workflow run (gh: Not Found (HTTP 404)).", detail: nil}},
     {"infrastructure.host_vm_erase_allowed", %{host_id: "hst_2", machine_id: "hst_1", lost_run_ids: ["run-1", "run-2"]}, [],
      %{title: "Host VM erased to be made again", detail: "Ended as lost: 2 runs"}},
     {"infrastructure.host_vm_attached", %{host_id: "hst_2", machine_id: "hst_1", previous_machine_id: "hst_0", name: "symphony-host"}, [],
@@ -1003,6 +1005,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.host_vm_recovery", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", by: "director", reason: "The Director asked to recreate the host."}},
       {"infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", error: "the cloud image: offline"}},
       {"infrastructure.host_vm_kept", %{host_id: "hst_2", machine_id: "hst_1", reason: "symphony-host holds app (1 container)."}},
+      {"infrastructure.github_job_not_rerun", %{github_job_id: 7, repository_id: "web", cause: "GitHub's answer could not be read"}},
       {"infrastructure.host_vm_erase_allowed", %{host_id: "hst_2", machine_id: "hst_1", lost_run_ids: []}},
       {"infrastructure.host_vm_attached", %{host_id: "hst_2", machine_id: "hst_1", previous_machine_id: "hst_0", name: "symphony-host"}},
       {"infrastructure.host_recovered", %{host_id: "hst_2", step: "recreate"}},
@@ -1091,6 +1094,9 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("infrastructure.enrolment_token_minted", %{secret_id: "sec_1"}) == %{title: "Enrolment token minted", detail: nil}
       assert render("infrastructure.provider_account_checked", %{name: "Locaweb", result: "refused"}) == %{title: "Provider credential checked", detail: "Locaweb · refused"}
       assert render("infrastructure.provider_account_checked", %{name: "Locaweb"}) == %{title: "Provider credential checked", detail: "Locaweb"}
+
+      assert render("infrastructure.github_job_not_rerun", %{github_job_id: 7, repository_id: "web", cause: "GitHub's answer could not be read"}) ==
+               %{title: "GitHub job 7 was not run again: GitHub could not show its workflow run (GitHub's answer could not be read).", detail: nil}
     end
 
     test "the design files kept at filing are counted and named" do

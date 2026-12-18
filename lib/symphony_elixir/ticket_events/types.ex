@@ -262,7 +262,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   account, the zones it sees), an enrolment token minted,
   a host enrolled, a machine's host VM added, a step of its recovery (restart or recreate, by
   Symphony or the Director, with the runs a recreate loses) and its end, a person's session on a
-  host started (who, and the command or `interactive`) and ended (the exit status, and why when a command did not end by itself), an environment saved as a
+  host started (who, and the command or `interactive`) and ended (the exit status, and why when a command did not end by itself),
+  a GitHub job whose runner broke not run again as its workflow run could not be read (`cause`), an environment saved as a
   new revision, a secret put. Their payloads carry ids
   and names only, never a secret's value.
 
@@ -1674,6 +1675,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
       run_kinds: [],
       required: [host_id: :string, machine_id: :string, reason: :string],
       optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.github_job_not_rerun" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [github_job_id: :non_neg_integer, repository_id: :string, cause: {:string, 500}],
+      optional: [name: {:string, 300}] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.pairing_code_minted" => %{

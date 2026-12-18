@@ -650,7 +650,9 @@ own runner program, registered for that one job (`SymphonyElixir.GitHubRunners` 
   order they asked. It runs as the desktop's user, with the variables the job names alone, while the job's folder is open to that user.
 - What the tools fetched stays for the repository's next job in the same place; the work folder and the processes do not.
 - A running job holds an update of the agent, a stop, a recreate and a change of size.
-- A job whose runner broke runs again once. A job of `release.yml` never does by itself: a question asks a person.
+- A job whose runner broke runs again once. A job of `release.yml` never does by itself: a question asks a person. A job whose
+  workflow run GitHub answers 404 for, or could not be read three times (counted on the job), is not run again and no one is
+  asked: `infrastructure.github_job_not_rerun` records it, with the cause.
 - An outside contributor's code never runs: a repository whose settings let it run without an approval gets no runner, and a job
   of a fork gets none, nor do the jobs beside it whose runner would have all its labels. GitHub gives a job to any runner that has
   each of its labels, so a fork's job that asks for fewer, `self-hosted` alone, is kept too, and the free runners it fits are

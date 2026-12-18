@@ -5593,6 +5593,10 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   something else than the last one of what holds the host's desktop, or of whose turn it is there and
   who waits, records `infrastructure.host_desktop_changed` (`host_id`, `held_by` while something left
   there holds it, and `turn`, the ticket or GitHub job that has it).
+- A GitHub job whose runner broke runs again once, after its workflow run is read (a release's asks a person first). One whose
+  workflow run GitHub answers 404 for, or that could not be read three times (counted on the job's row, so a restart goes on
+  from them), is not run again and no person is asked: `infrastructure.github_job_not_rerun` (`github_job_id`,
+  `repository_id`, `name`, `cause`, the 404 or the last read's error) is recorded on the infrastructure stream.
 - A person's SSH session on a macOS host VM (`symphony host ssh`) is recorded on the infrastructure
   stream before it opens, `infrastructure.operator_session_started` (`host_id`, `session_id`,
   `person`, `command`, which is `interactive` for a shell), and once it ends,

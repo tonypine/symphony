@@ -912,16 +912,8 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
     test "a release's job first seen completed is read before anything is done of it", %{github: github} = world do
       Agent.update(github, &put_in(&1, [:heads, 10], {"acme/web", ".github/workflows/release.yml"}))
-      host = host!("linux-1")
-      # Its queued delivery was lost: Symphony never read its workflow.
-      :ok = Runners.start(host, @repository, @linux, DateTime.utc_now())
-      [runner] = Runners.unended()
-      report!(host, [%{"id" => runner.id, "state" => "running"}])
-      report!(host, [%{"id" => runner.id, "state" => "ended", "broke" => true, "why" => "It was killed."}])
-      record!(job(1, "completed", %{"conclusion" => "failure", "runner_name" => runner.id}))
       fail!(github, "actions/runs/10", "gh: Server Error (HTTP 500)")
-
-      log = capture_log(fn -> start!(world) end)
+      log = capture_log(fn -> broken_unread!(world) end)
       assert log =~ "The workflow of a job whose runner broke could not be read github_job_id=1"
       assert Questions.open(:symphony) == []
       refute Enum.any?(calls(github), &("repos/acme/web/actions/jobs/1/rerun" in &1))
@@ -931,6 +923,55 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert [%{workflow_path: ".github/workflows/release.yml"}] = Jobs.list()
       assert [%{title: "acme/web's release broke off"}] = Questions.open(:symphony)
       refute Enum.any?(calls(github), &("repos/acme/web/actions/jobs/1/rerun" in &1))
+    end
+
+    test "a job whose workflow run GitHub no longer has is not run again, and an event says why", %{github: github} = world do
+      fail!(github, "actions/runs/10", "gh: Not Found (HTTP 404)")
+      log = capture_log(fn -> broken_unread!(world) end)
+      assert log =~ "A GitHub job whose runner broke is not run again: its workflow run could not be read github_job_id=1"
+      assert [%{rerun: "unreadable", workflow_read_failures: 1}] = Jobs.list()
+
+      assert [%{payload: payload, summary: %{title: title}}] = not_run_again_events()
+      assert payload == %{github_job_id: 1, repository_id: "web", name: "test 1", cause: "gh: Not Found (HTTP 404)"}
+      assert title == "test 1 was not run again: GitHub could not show its workflow run (gh: Not Found (HTTP 404))."
+
+      # Nothing is read or run of it again, and no person is asked.
+      unfail!(github)
+      read = length(calls(github))
+      look!()
+      assert length(calls(github)) == read
+      assert Questions.open(:symphony) == []
+      assert [_once] = not_run_again_events()
+    end
+
+    test "a job whose workflow run could not be read three times is not run again, across a restart", %{github: github} = world do
+      fail!(github, "actions/runs/10", "gh: Server Error (HTTP 500)")
+      # Symphony's start looks twice.
+      broken_unread!(world)
+      assert [%{rerun: nil, workflow_read_failures: 2}] = Jobs.list()
+      assert not_run_again_events() == []
+
+      # The failures are counted on the job: a restart of Symphony goes on from them. The event says the last one.
+      :ok = stop_supervised(GitHubRunners)
+      fail!(github, "actions/runs/10", {"<html>", 0})
+      start!(world)
+      assert [%{rerun: "unreadable", workflow_read_failures: 3}] = Jobs.list()
+      assert [%{payload: %{cause: "GitHub's answer could not be read"}}] = not_run_again_events()
+
+      unfail!(github)
+      look!()
+      refute Enum.any?(calls(github), &("repos/acme/web/actions/jobs/1/rerun" in &1))
+      assert Questions.open(:symphony) == []
+    end
+
+    test "a job whose workflow run is read after a failure is run again", %{github: github} = world do
+      fail!(github, "actions/runs/10", "gh: Server Error (HTTP 500)")
+      broken_unread!(world)
+      assert [%{rerun: nil, workflow_read_failures: 2}] = Jobs.list()
+      unfail!(github)
+      look!()
+      assert [%{rerun: "asked", workflow_path: ".github/workflows/ci.yml"}] = Jobs.list()
+      assert not_run_again_events() == []
     end
 
     test "a question about a release that can't be kept is said, and asked at the next look", %{github: github} = world do
@@ -1062,6 +1103,19 @@ defmodule SymphonyElixir.GitHubRunnersTest do
     %{host: host, runner: runner}
   end
 
+  # A job whose runner broke, first seen completed: its queued delivery was lost, so its workflow is read at the look.
+  defp broken_unread!(world) do
+    host = host!("linux-1")
+    :ok = Runners.start(host, @repository, @linux, DateTime.utc_now())
+    [runner] = Runners.unended()
+    report!(host, [%{"id" => runner.id, "state" => "running"}])
+    report!(host, [%{"id" => runner.id, "state" => "ended", "broke" => true, "why" => "It was killed."}])
+    record!(job(1, "completed", %{"conclusion" => "failure", "runner_name" => runner.id}))
+    start!(world)
+  end
+
+  defp not_run_again_events, do: Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.github_job_not_rerun"))
+
   defp commands(host_id) do
     test = self()
 
@@ -1107,6 +1161,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
       case state.fails[path] do
         nil -> said(state, path, args)
+        {output, status} -> {{output, status}, state}
         output -> {{output, 1}, state}
       end
     end)
