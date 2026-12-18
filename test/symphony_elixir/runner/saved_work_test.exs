@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Runner.SavedWorkTest do
   use ExUnit.Case, async: false
 
   alias SymphonyElixir.Artifacts.Transcript
-  alias SymphonyElixir.Runner.SavedWork
+  alias SymphonyElixir.Runner.{SavedWork, SecretRedaction}
 
   setup do
     root = Path.join(System.tmp_dir!(), "saved-work-#{System.unique_integer([:positive])}")
@@ -77,6 +77,37 @@ defmodule SymphonyElixir.Runner.SavedWorkTest do
     other_folder = Path.dirname(Transcript.session_path(:claude, other, "session-1"))
     assert File.read!(Path.join([other_folder, "memory", "MEMORY.md"])) == "the word\n"
     refute Enum.any?(File.ls!(other), &String.starts_with?(&1, ".saved-work"))
+  end
+
+  test "the saved session and notes do not hold the run's secrets; a note that cannot be redacted fails the save, saying which", context do
+    %{workspace: workspace, stored: stored} = context
+    secret = "secret-value-of-the-run"
+    SecretRedaction.hold([secret])
+    on_exit(fn -> SecretRedaction.hold([]) end)
+
+    session = Transcript.session_path(:claude, workspace, "session-1")
+    notes = Path.join(Path.dirname(session), "memory")
+    File.mkdir_p!(Path.join(notes, "more"))
+    File.write!(session, ~s({"type":"user","message":"the token is #{secret}"}\n))
+    File.write!(Path.join(notes, "MEMORY.md"), "token: #{secret}\n")
+    File.write!(Path.join([notes, "more", "plain.md"]), "nothing secret\n")
+
+    clone = %{workspace: workspace, branch: "tp-1-change", base: "main", session_id: "session-1"}
+    assert {:ok, %{pieces: pieces}} = SavedWork.save(clone, context.upload)
+    assert "session.jsonl" in Enum.map(pieces, & &1["name"])
+    refute File.read!(Path.join(stored, "session.jsonl")) =~ secret
+    assert File.read!(Path.join(stored, "session.jsonl")) =~ "the token is [redacted]"
+    {listed, 0} = System.cmd("tar", ["-tf", Path.join(stored, "memory.tar")])
+    assert "memory/more/plain.md" in String.split(listed)
+    refute File.read!(Path.join(stored, "memory.tar")) =~ secret
+
+    File.write!(Path.join([notes, "more", "picture.bin"]), <<0, 1>> <> secret)
+    assert {:error, "memory.tar: more/picture.bin: it holds the value of one of the run's secrets" <> _rest} = SavedWork.save(clone, context.upload)
+
+    File.rm!(Path.join([notes, "more", "picture.bin"]))
+    File.chmod!(Path.join(notes, "MEMORY.md"), 0o000)
+    on_exit(fn -> File.chmod(Path.join(notes, "MEMORY.md"), 0o600) end)
+    assert {:error, "memory.tar: MEMORY.md: it could not be read: permission denied"} = SavedWork.save(clone, context.upload)
   end
 
   test "a clean clone whose branch its remote has saves nothing but its head", context do

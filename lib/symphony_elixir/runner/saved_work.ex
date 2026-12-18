@@ -12,6 +12,8 @@ defmodule SymphonyElixir.Runner.SavedWork do
     * `memory.tar`: the notes Claude Code keeps for the clone's folder (`memory/` beside the session files); none when
       it wrote none.
 
+  Neither holds the run's secrets: the session is redacted as a report's transcript is, each note as a text, and a note
+  that is not text and holds one fails the save, saying so (`SymphonyElixir.Runner.SecretRedaction.redact_file/2`).
   Both go back in the projects folder Claude Code names after the clone's path, so the agent resumes there (trial 4 of
   the VM plan: a session saved this way, finished or cut off in a tool call, resumes in another sandbox).
 
@@ -23,6 +25,7 @@ defmodule SymphonyElixir.Runner.SavedWork do
   """
 
   alias SymphonyElixir.Artifacts.Transcript
+  alias SymphonyElixir.Runner.SecretRedaction
 
   @pieces ~w(commits.bundle changes.patch untracked.tar session.jsonl memory.tar)
 
@@ -109,7 +112,7 @@ defmodule SymphonyElixir.Runner.SavedWork do
 
   defp session(%{workspace: workspace, session_id: session_id}, path) when is_binary(session_id) do
     case Transcript.locate(:claude, workspace, session_id, nil) do
-      {:ok, found} -> written(File.cp(found, path))
+      {:ok, found} -> redacted_copy(found, path, :transcript)
       :none -> :none
     end
   end
@@ -118,7 +121,46 @@ defmodule SymphonyElixir.Runner.SavedWork do
 
   defp memory(%{workspace: workspace}, path) do
     folder = Path.join(project_folder(workspace), "memory")
-    if File.dir?(folder), do: made(run("tar", ["-cf", path, "-C", Path.dirname(folder), "memory"])), else: :none
+    if File.dir?(folder), do: redacted_tar(folder, path), else: :none
+  end
+
+  # The notes are redacted into a copy beside the piece, which is what is put in the tar.
+  defp redacted_tar(folder, path) do
+    copy = Path.join(Path.dirname(path), "memory")
+
+    with :ok <- redacted_tree(folder, copy), do: made(run("tar", ["-cf", path, "-C", Path.dirname(copy), "memory"]))
+  end
+
+  defp redacted_tree(from, to) do
+    File.mkdir_p!(to)
+
+    from
+    |> Path.join("**")
+    |> Path.wildcard(match_dot: true)
+    |> Enum.reject(&File.dir?/1)
+    |> Enum.reduce_while(:ok, fn source, :ok ->
+      relative = Path.relative_to(source, from)
+      target = Path.join(to, relative)
+      File.mkdir_p!(Path.dirname(target))
+
+      case redacted_copy(source, target, :text) do
+        :made -> {:cont, :ok}
+        {:error, why} -> {:halt, {:error, "#{relative}: #{why}"}}
+      end
+    end)
+  end
+
+  defp redacted_copy(source, target, kind) do
+    with {:ok, bytes} <- read(source),
+         {:ok, clean} <- SecretRedaction.redact_file(bytes, kind),
+         do: written(File.write(target, clean))
+  end
+
+  defp read(source) do
+    case File.read(source) do
+      {:ok, bytes} -> {:ok, bytes}
+      {:error, reason} -> {:error, "it could not be read: #{:file.format_error(reason)}"}
+    end
   end
 
   # The folder Claude Code keeps a working directory's sessions and notes in.
