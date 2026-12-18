@@ -69,8 +69,15 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
         mark(job, "asked")
 
       {:error, reason} ->
-        Logger.info("GitHub does not rerun the job yet github_job_id=#{job.github_job_id} repository=#{github} reason=#{Api.sentence(reason)}")
+        said(reason, "github_job_id=#{job.github_job_id} repository=#{github} reason=#{Api.sentence(reason)}")
     end
+  end
+
+  # GitHub refuses while the run goes on; any other refusal stays until a person changes something.
+  defp said(reason, fields) do
+    if match?({:gh_failed, _args, _status, output} when is_binary(output), reason) and elem(reason, 3) =~ "already running",
+      do: Logger.info("GitHub does not rerun the job yet #{fields}"),
+      else: Logger.warning("GitHub refused to rerun the job #{fields}")
   end
 
   defp ask(%{rerun: nil} = job, github, _opts) do

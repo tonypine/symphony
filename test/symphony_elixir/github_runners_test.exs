@@ -287,6 +287,23 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert Runners.configuration(host, "rnr_none", world.gh) == {:error, :not_found}
     end
 
+    test "a configuration GitHub would not make is said with why", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      [runner] = Runners.unended()
+      fail!(github, "actions/runners/generate-jitconfig", "gh: Server Error (HTTP 500)")
+      log = capture_log(fn -> assert {:error, {:registration, _sentence}} = Runners.configuration(host, runner.id, world.gh) end)
+      assert log =~ "A GitHub runner could not be registered runner_id=#{runner.id} repository=acme/web reason=GitHub answered: gh: Server Error (HTTP 500)"
+
+      # One whose registration GitHub has given a job has started already.
+      unfail!(github)
+      configured!(world, host, runner)
+      %{github_runner_id: registration} = row(runner)
+      fail!(github, "actions/runners/#{registration}", "gh: is currently running a job (HTTP 422)")
+      assert Runners.configuration(host, runner.id, world.gh) == {:error, :not_found}
+    end
+
     test "two fetches of the configuration at once leave the row with the registration GitHub keeps", %{github: github} = world do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
@@ -467,7 +484,8 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       record!(job(1, "completed", %{"conclusion" => "cancelled"}))
       :ok = Runners.declined(runner.id, "No room.", DateTime.utc_now())
       fail!(github, "actions/runners/#{registration}", "gh: Server Error (HTTP 502)")
-      look!()
+      log = capture_log(fn -> look!() end)
+      assert log =~ "A GitHub runner's registration could not be removed runner_id=#{runner.id} repository=acme/web reason=GitHub answered: gh: Server Error (HTTP 502)"
       assert %{github_runner_id: ^registration} = row(runner)
       unfail!(github)
       look!()
@@ -683,6 +701,19 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert [%{labels: @linux}] = Runners.unended()
     end
 
+    test "a job whose head could not be kept is said with why", %{github: github} do
+      record!(job(1, "queued"))
+      [kept] = Jobs.list()
+
+      gone_meanwhile = fn args, opts ->
+        if Enum.any?(args, &String.ends_with?(&1, "actions/runs/10")), do: Store.write(fn -> {:ok, Store.delete(GitHubJob, kept.id), []} end)
+        answer(github, args, opts)
+      end
+
+      log = capture_log(fn -> assert Jobs.read_heads(@repository, gh_runner: gone_meanwhile) == :ok end)
+      assert log =~ "Whose code a GitHub job runs could not be kept github_job_id=1 reason="
+    end
+
     test "a repository that runs an outside contributor's workflow without an approval gets no runner", %{github: github} = world do
       host!("linux-1")
       github!(github, [job(1, "queued")])
@@ -725,6 +756,14 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       record!(job(5, "completed", %{"conclusion" => "failure", "run_attempt" => 2, "runner_name" => runner.id}))
       look!()
       refute Enum.any?(calls(github), &("repos/acme/web/actions/jobs/5/rerun" in &1))
+    end
+
+    test "a rerun GitHub refuses for good is said as a warning", %{github: github} = world do
+      fail!(github, "actions/jobs/1/rerun", "gh: Resource not accessible by integration (HTTP 403)")
+      broken!(world, job(1, "queued"))
+      log = capture_log(fn -> look!() end)
+      assert log =~ "[warning] GitHub refused to rerun the job github_job_id=1 repository=acme/web"
+      assert [%{rerun: nil}] = Jobs.list()
     end
 
     test "a job that failed by itself is not rerun", %{github: github} = world do

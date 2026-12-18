@@ -128,13 +128,24 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   end
 
   defp configure(host_id, runner_id, opts) do
-    with %{host_id: ^host_id, state: "starting"} = runner <- Store.read(fn -> Store.get(Runner, runner_id) end),
-         :ok <- Registration.delete(runner, opts),
+    case Store.read(fn -> Store.get(Runner, runner_id) end) do
+      %{host_id: ^host_id, state: "starting"} = runner -> register(runner, opts)
+      _ended_or_anothers -> {:error, :not_found}
+    end
+  end
+
+  defp register(runner, opts) do
+    with :ok <- Registration.delete(runner, opts),
          {:ok, %{github_runner_id: id, config: config}} <- Registration.create(%{runner | github_runner_id: nil}, opts) do
       registered(runner, id, config, opts)
     else
-      {:error, reason} -> {:error, {:registration, Registration.sentence(reason)}}
-      _ended_or_anothers -> {:error, :not_found}
+      :busy ->
+        {:error, :not_found}
+
+      {:error, reason} ->
+        why = Registration.sentence(reason)
+        Logger.warning("A GitHub runner could not be registered runner_id=#{runner.id} repository=#{runner.github} reason=#{why}")
+        {:error, {:registration, why}}
     end
   end
 
@@ -284,7 +295,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   # One GitHub does not answer for is tried again at the next look.
   defp unregister(runner, opts) do
-    with :ok <- Registration.delete(runner, opts), {:ok, _runner} <- write(runner.id, fn _runner -> %{github_runner_id: nil} end), do: :ok
+    with :ok <- delete_registration(runner, opts), {:ok, _runner} <- write(runner.id, fn _runner -> %{github_runner_id: nil} end), do: :ok
   end
 
   @doc "Forgets the runners that ended more than #{@kept_days} days before `now`."

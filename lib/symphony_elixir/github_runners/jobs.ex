@@ -11,6 +11,8 @@ defmodule SymphonyElixir.GitHubRunners.Jobs do
   nothing.
   """
 
+  require Logger
+
   alias SymphonyElixir.GitHubRunners.Api
   alias SymphonyElixir.Infrastructure.{Entity, GitHubJob, Store}
 
@@ -180,7 +182,11 @@ defmodule SymphonyElixir.GitHubRunners.Jobs do
       # A fork that was deleted names no repository: its code is a stranger's all the same.
       head = get_in(run, ["head_repository", "full_name"]) || "deleted"
       jobs = Enum.filter(unread, &(&1.run_id == run_id))
-      {:ok, _jobs, _events} = Store.write(fn -> {:ok, Enum.map(jobs, &Store.update(GitHubJob, &1.id, %{head_repository: head, workflow_path: run["path"]}, DateTime.utc_now())), []} end)
+      {:ok, updated, _events} = Store.write(fn -> {:ok, Enum.map(jobs, &Store.update(GitHubJob, &1.id, %{head_repository: head, workflow_path: run["path"]}, DateTime.utc_now())), []} end)
+
+      for {job, {:error, reason}} <- Enum.zip(jobs, updated),
+          do: Logger.warning("Whose code a GitHub job runs could not be kept github_job_id=#{job.github_job_id} reason=#{inspect(reason)}")
+
       {:ok, head}
     end
   end
