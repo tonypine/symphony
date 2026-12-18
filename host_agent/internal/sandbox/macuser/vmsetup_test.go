@@ -5,6 +5,7 @@ package macuser
 import (
 	"bytes"
 	"context"
+	"encoding/xml"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -244,12 +245,35 @@ func TestTartExecIsAnsweredFromBootWithNoOneLoggedIn(t *testing.T) {
 		t.Fatalf("mode %v", info.Mode())
 	}
 	for _, plist := range []string{paths.GuestAgentDaemon, paths.GuestAgentSessionJob} {
-		if said, err := exec.Command("/usr/bin/plutil", "-lint", plist).CombinedOutput(); err != nil {
-			t.Fatalf("%s: %s", plist, said)
-		}
+		checkPlist(t, plist)
 	}
 	if !strings.Contains(progress.String(), "tart exec answered from boot") {
 		t.Fatalf("progress %q", progress.String())
+	}
+}
+
+// checkPlist reads the property list at path as XML, and as macOS does where its plutil is.
+func checkPlist(t *testing.T, path string) {
+	t.Helper()
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plist struct {
+		XMLName xml.Name `xml:"plist"`
+		Dict    struct {
+			Keys []string `xml:"key"`
+		} `xml:"dict"`
+	}
+	if err := xml.Unmarshal(text, &plist); err != nil || !slices.Contains(plist.Dict.Keys, "Label") || !slices.Contains(plist.Dict.Keys, "ProgramArguments") {
+		t.Fatalf("%s: keys %v, err = %v\n%s", path, plist.Dict.Keys, err, text)
+	}
+	const plutil = "/usr/bin/plutil"
+	if _, err := os.Stat(plutil); err != nil {
+		return
+	}
+	if said, err := exec.Command(plutil, "-lint", path).CombinedOutput(); err != nil {
+		t.Fatalf("%s: %s", path, said)
 	}
 }
 

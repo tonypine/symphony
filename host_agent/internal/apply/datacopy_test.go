@@ -278,7 +278,15 @@ func TestASitesDataIsCopiedWhole(t *testing.T) {
 	if output, err := exec.Command("docker", "restart", h.container(t, to, "redis")).CombinedOutput(); err != nil {
 		t.Fatal(string(output))
 	}
-	time.Sleep(time.Second)
+	for deadline := time.Now().Add(time.Minute); ; time.Sleep(50 * time.Millisecond) {
+		said, err := h.Applier.redis(context.Background(), h.container(t, to, "redis"), "ping")
+		if err == nil && said == "PONG" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("redis does not answer: %q, %v", said, err)
+		}
+	}
 	if said := h.redis(t, to, "-n 3 lrange queue 0 -1"); said != "a\nb\nc" {
 		t.Fatalf("the queue is %q", said)
 	}
@@ -344,29 +352,38 @@ func TestConnectionsFollowTheSitesWrites(t *testing.T) {
 	if err := h.save(t, project, "CREATE TABLE notes (note text)"); err != nil {
 		t.Fatal(err)
 	}
-	session := func() (io.WriteCloser, func() string) {
+	// await returns once the session printed line.
+	session := func() (input io.WriteCloser, await func(line string), end func() string) {
 		command := exec.Command("docker", "exec", "-i", h.container(t, project, "postgres"), "psql", "-X", "-q", "-U", "app", "-d", "app", "-tA")
-		input, _ := command.StdinPipe()
-		var said strings.Builder
-		command.Stdout, command.Stderr = &said, &said
+		input, _ = command.StdinPipe()
+		said := &saidSoFar{}
+		command.Stdout, command.Stderr = said, said
 		if err := command.Start(); err != nil {
 			t.Fatal(err)
 		}
-		fmt.Fprintln(input, "SELECT 1;")
-		time.Sleep(500 * time.Millisecond)
-		return input, func() string { _ = input.Close(); _ = command.Wait(); return said.String() }
+		await = func(line string) {
+			t.Helper()
+			for deadline := time.Now().Add(time.Minute); !strings.Contains(said.String(), line+"\n"); time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("the session did not print %q: %q", line, said.String())
+				}
+			}
+		}
+		fmt.Fprintln(input, "SELECT 'connected';")
+		await("connected")
+		return input, await, func() string { _ = input.Close(); _ = command.Wait(); return said.String() }
 	}
-	input, ended := session()
+	input, _, ended := session()
 	h.settled(t, "mov_1", project, manifest.SiteDataReadOnly)
 	fmt.Fprintln(input, "INSERT INTO notes VALUES ('late');")
 	if said := ended(); h.read(t, project, "SELECT count(*) FROM notes") != "0" {
 		t.Fatalf("a connection from before wrote: %s", said)
 	}
-	input, ended = session()
+	input, await, ended := session()
 	// The next pass ends no connection.
 	h.settled(t, "mov_1", project, manifest.SiteDataReadOnly)
 	fmt.Fprintln(input, "SELECT 'read';")
-	time.Sleep(300 * time.Millisecond)
+	await("read")
 	h.settled(t, "mov_1", project, manifest.SiteDataWritable)
 	if said := ended(); !strings.Contains(said, "read") {
 		t.Fatalf("a read was cut: %s", said)
@@ -540,4 +557,22 @@ func TestACopySymphonyForgotIsGivenUp(t *testing.T) {
 	if len(way.results) != 1 || way.results[0].Error != "Symphony carries no such copy" {
 		t.Fatalf("results = %+v", way.results)
 	}
+}
+
+// saidSoFar keeps what a command prints, read while it runs.
+type saidSoFar struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (s *saidSoFar) Write(text []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.text.Write(text)
+}
+
+func (s *saidSoFar) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.text.String()
 }

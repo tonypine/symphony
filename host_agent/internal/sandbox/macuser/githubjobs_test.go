@@ -211,9 +211,9 @@ func TestAJobTheVMsRestartEndedBroke(t *testing.T) {
 // A cleaner that a signal ended says who did: the agent that stops, or something else.
 func TestAWorkFolderThatCouldNotBeEmptiedSaysWhy(t *testing.T) {
 	for script, want := range map[string]string{
-		"kill -KILL $$":   "emptying the work folder of symphony-gh-web-1: something other than this removal ended it: signal: killed",
-		"echo no; exit 3": "emptying the work folder of symphony-gh-web-1: exit status 3: no",
-		"exec sleep 30":   "emptying the work folder of symphony-gh-web-1: cut short, as the agent stops: signal: killed",
+		"kill -KILL $$":                     "emptying the work folder of symphony-gh-web-1: something other than this removal ended it: signal: killed",
+		"echo no; exit 3":                   "emptying the work folder of symphony-gh-web-1: exit status 3: no",
+		"touch \"$0.begun\"; exec sleep 30": "emptying the work folder of symphony-gh-web-1: cut short, as the agent stops: signal: killed",
 	} {
 		jobs, f := newGitHubJobs(t, "exit 0")
 		if err := jobs.Start(context.Background(), githubrunner.Start{ID: "rnr_1", Repository: "web", Configuration: "secret"}); err != nil {
@@ -223,7 +223,16 @@ func TestAWorkFolderThatCouldNotBeEmptiedSaysWhy(t *testing.T) {
 		if err := os.WriteFile(f.driver.Tools.Launchctl, []byte("#!/bin/sh\ncase \"$1\" in asuser) "+script+" ;; esac\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		// The agent stops once the cleaner that does not end has begun.
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			for ctx.Err() == nil {
+				if _, err := os.Stat(f.driver.Tools.Launchctl + ".begun"); err == nil {
+					cancel()
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
 		err := jobs.Remove(ctx, "rnr_1")
 		cancel()
 		if err == nil || !strings.HasPrefix(err.Error(), want) {
@@ -445,7 +454,7 @@ func TestAFenceCheckThatHangsSaysWhereAndHowLong(t *testing.T) {
 	waysInNothingServes(t)
 	jobs, f := newGitHubJobs(t, "echo ran")
 	defer func(within time.Duration) { fenceCheckWithin = within }(fenceCheckWithin)
-	fenceCheckWithin = 300 * time.Millisecond
+	fenceCheckWithin = 3 * time.Second
 	if err := os.WriteFile(f.driver.Tools.Launchctl, []byte("#!/bin/sh\necho 'its own server 48700: reached'\necho \"the agent's port 47201\"\nexec sleep 30\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -456,6 +465,7 @@ func TestAFenceCheckThatHangsSaysWhereAndHowLong(t *testing.T) {
 	if err := os.WriteFile(f.driver.Tools.Launchctl, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	fenceCheckWithin = 300 * time.Millisecond
 	if err := checkFence(context.Background(), jobs, account{name: "symphony-gh-web-1", uid: "501", gid: "501"}); err == nil || !strings.Contains(err.Error(), "before it printed anything") {
 		t.Fatalf("err = %v", err)
 	}

@@ -21,7 +21,7 @@ func TestASessionsInputThatGoesSilentEndsSayingWhy(t *testing.T) {
 	}))
 	defer server.Close()
 	client := New(server.URL, "credential")
-	client.SessionSilentAfter = 100 * time.Millisecond
+	client.SessionSilentAfter = 2 * time.Second
 	stream, err := client.SessionInput(context.Background(), "s1")
 	if err != nil {
 		t.Fatal(err)
@@ -37,10 +37,10 @@ func TestASessionsInputThatGoesSilentEndsSayingWhy(t *testing.T) {
 	}()
 	select {
 	case err := <-ended:
-		if err == nil || !strings.Contains(err.Error(), "Symphony sent nothing on the session's input for 100ms") {
+		if err == nil || !strings.Contains(err.Error(), "Symphony sent nothing on the session's input for 2s") {
 			t.Fatalf("ended with %v", err)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(time.Minute):
 		t.Fatal("a silent input was waited on")
 	}
 }

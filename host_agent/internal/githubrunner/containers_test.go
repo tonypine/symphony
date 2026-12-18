@@ -200,11 +200,12 @@ func TestWhatARunnersProgramSaidIsFoundInALogFullOfItsTrace(t *testing.T) {
 		"[WORKER 2026-12-18 21:00:20Z INFO Worker] Listening for cancel message from the channel.\n"
 	noise := strings.Repeat("[RUNNER 2026-12-18 21:05:00Z ERR  BrokerServer] System.IO.IOException: Operation canceled\n", 5000)
 	text := said + noise + "An error occurred: the registration was deleted.\n" + noise
-	containers, calls := fakeHost(t, `case "$1 $2" in
+	containers, _ := fakeHost(t, `case "$1 $2" in
 "ps --all") echo running ended never unread ;;
 "logs never") tail -n 5000 `+log+` ;;
 "logs unread") echo "no such file" >&2; exit 1 ;;
-"logs "*) cat `+log+` && echo "to its end" >> "$(dirname "$0")/calls" ;;
+"logs running") cat `+log+`; while echo "[RUNNER 2026-12-18 21:06:00Z INFO Terminal] goes on"; do :; done ;;
+"logs "*) cat `+log+` ;;
 "container inspect")
   status=exited; [ "$3" = running ] && status=running
   echo "[{\"Config\":{\"Labels\":{\"symphony.github-runner\":\"rnr_$3\"}},\"State\":{\"Status\":\"$status\"}}]" ;;
@@ -213,9 +214,12 @@ esac
 	if err := os.WriteFile(log, []byte(text), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	found, err := containers.List(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	// The running one's log never ends: it is read no further than the line, or this does not either.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	found, err := containers.List(ctx)
+	if err != nil || ctx.Err() != nil {
+		t.Fatalf("err = %v, %v", err, ctx.Err())
 	}
 	want := []Found{
 		{ID: "rnr_running", Running: true, TookJob: true},
@@ -226,10 +230,6 @@ esac
 	}
 	if fmt.Sprint(found) != fmt.Sprint(want) {
 		t.Fatalf("found %+v", found)
-	}
-	// A running one's log is read no further than the line.
-	if strings.Count(calls(), "to its end") != 1 {
-		t.Fatalf("calls\n%s", calls())
 	}
 }
 

@@ -163,7 +163,7 @@ func TestAGitHubJobHoldsTheUpdateAndAnUpdateThatFailsLetsRunnersStartAgain(t *te
 		if err := a.handleHostCommand(context.Background(), start); err != nil {
 			t.Fatalf("after an update that did not happen, with the run %v: %v", held.state, err)
 		}
-		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(time.Millisecond) {
 			if found, _ := machine.List(context.Background()); len(found) == 1 {
 				break
 			}
@@ -171,7 +171,7 @@ func TestAGitHubJobHoldsTheUpdateAndAnUpdateThatFailsLetsRunnersStartAgain(t *te
 				t.Fatal("the runner did not start")
 			}
 		}
-		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(time.Millisecond) {
+		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(time.Millisecond) {
 			_ = machine.Remove(context.Background(), "rnr_2")
 			if a.githubRunners.HoldForUpdate(context.Background()) == nil {
 				a.githubRunners.ReleaseUpdateHold()

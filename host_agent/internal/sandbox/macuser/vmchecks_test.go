@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // uiDriverStandIn is a WebDriverAgentMac whose screen shows a magenta window, green once clicked.
@@ -27,6 +28,8 @@ type uiDriverStandIn struct {
 	clicked, deleted atomic.Bool
 	// blind is a runner without the Screen Recording grant, deaf one whose clicks reach nothing.
 	blind, deaf, closed bool
+	// pictures is how many pictures it takes before it fails; 0 for no end.
+	pictures, taken int32
 }
 
 func (u *uiDriverStandIn) ServeHTTP(w http.ResponseWriter, request *http.Request) {
@@ -52,6 +55,10 @@ func (u *uiDriverStandIn) ServeHTTP(w http.ResponseWriter, request *http.Request
 		u.clicked.Store(!u.deaf)
 		answer(nil)
 	case "GET /session/s1/screenshot":
+		if taken := atomic.AddInt32(&u.taken, 1); u.pictures > 0 && taken > u.pictures {
+			http.Error(w, "no picture", http.StatusInternalServerError)
+			return
+		}
 		screen := image.NewRGBA(image.Rect(0, 0, 256, 144))
 		if !u.blind {
 			window := color.RGBA{0xff, 0, 0xff, 0xff}
@@ -73,19 +80,23 @@ func (u *uiDriverStandIn) ServeHTTP(w http.ResponseWriter, request *http.Request
 
 func TestAnAppIsOpenedClickedAndPictured(t *testing.T) {
 	for name, test := range map[string]struct {
-		driver *uiDriverStandIn
-		fails  string
+		driver   *uiDriverStandIn
+		settling time.Duration
+		fails    string
 	}{
-		"all of it":      {&uiDriverStandIn{}, ""},
-		"no app":         {&uiDriverStandIn{closed: true}, "opening an app"},
-		"no picture":     {&uiDriverStandIn{blind: true}, "the app's window in a picture: it is not there: the screen's middle is #000000"},
-		"no click lands": {&uiDriverStandIn{deaf: true}, "the click in a picture"},
+		"all of it": {&uiDriverStandIn{}, settling, ""},
+		"no app":    {&uiDriverStandIn{closed: true}, settling, "opening an app"},
+		// The time to settle is over before the first picture came, as on a loaded VM: what it shows is said all the same.
+		"no picture":     {&uiDriverStandIn{blind: true}, 0, "the app's window in a picture: it is not there: the screen's middle is #000000"},
+		"no click lands": {&uiDriverStandIn{deaf: true}, 0, "the click in a picture: it is not there: the screen's middle is #ff00ff"},
+		"no second picture": {&uiDriverStandIn{blind: true, pictures: 1}, settling,
+			"the app's window in a picture: it is not there: the screen's middle is #000000; the next picture failed: WebDriverAgentMac answered 500: no picture"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			server := httptest.NewServer(test.driver)
 			defer server.Close()
-			err := checkApp(context.Background(), server.URL, "/tmp/Check.app")
+			err := checkApp(context.Background(), server.URL, "/tmp/Check.app", test.settling)
 			if test.fails == "" && err != nil || test.fails != "" && (err == nil || !strings.Contains(err.Error(), test.fails)) {
 				t.Fatalf("err = %v", err)
 			}

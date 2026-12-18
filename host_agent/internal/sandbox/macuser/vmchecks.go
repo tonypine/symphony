@@ -44,6 +44,8 @@ const (
 	uiDriverStart = 90 * time.Second
 	// settling is how long the window has to be drawn, or drawn again after the click.
 	settling = 10 * time.Second
+	// pictureWithin is how long one picture may take, beside settling: a loaded VM takes seconds for it.
+	pictureWithin = time.Minute
 )
 
 // VMChecks are what a new macOS host VM shows before it takes work: what a desktop test needs, through
@@ -91,7 +93,7 @@ func (d *Driver) checkDesktopTest(ctx context.Context) error {
 		return err
 	}
 	defer stop()
-	return checkApp(ctx, driver, app)
+	return checkApp(ctx, driver, app, settling)
 }
 
 func (d *Driver) buildVMCheckApp(ctx context.Context, folder string) (string, error) {
@@ -244,8 +246,8 @@ func freePort() (int, error) {
 }
 
 // checkApp opens app through the WebDriverAgentMac at driver and looks for its button in pictures of the screen:
-// magenta before a click, green after.
-func checkApp(ctx context.Context, driver, app string) error {
+// magenta before a click, green after, each within settling.
+func checkApp(ctx context.Context, driver, app string, settling time.Duration) error {
 	opened, err := callUIDriver(ctx, http.MethodPost, driver+"/session", map[string]any{
 		"capabilities": map[string]any{"alwaysMatch": map[string]any{"bundleId": vmCheckBundleID, "appPath": app}, "firstMatch": []any{map[string]any{}}},
 	})
@@ -266,13 +268,13 @@ func checkApp(ctx context.Context, driver, app string) error {
 	var id string
 	for _, id = range element {
 	}
-	if err := awaitColour(ctx, session, isMagenta); err != nil {
+	if err := awaitColour(ctx, session, isMagenta, settling); err != nil {
 		return fmt.Errorf("the app's window in a picture: %w", err)
 	}
 	if _, err := callUIDriver(ctx, http.MethodPost, session+"/element/"+id+"/click", map[string]any{}); err != nil {
 		return fmt.Errorf("clicking the app: %w", err)
 	}
-	if err := awaitColour(ctx, session, isGreen); err != nil {
+	if err := awaitColour(ctx, session, isGreen, settling); err != nil {
 		return fmt.Errorf("the click in a picture: %w", err)
 	}
 	return nil
@@ -283,35 +285,52 @@ func isMagenta(r, g, b uint32) bool { return r > 0xb000 && g < 0x7000 && b > 0xb
 func isGreen(r, g, b uint32) bool { return r < 0xa000 && g > 0xb000 && b < 0xa000 }
 
 // awaitColour takes pictures of the screen until its middle, where the window is, has the colour. A picture taken
-// without the Screen Recording grant shows the desktop only.
-func awaitColour(ctx context.Context, session string, is func(r, g, b uint32) bool) error {
-	ctx, cancel := context.WithTimeout(ctx, settling)
-	defer cancel()
+// without the Screen Recording grant shows the desktop only. The end of settling cuts no picture short: what the last one
+// shows is the answer, and one that fails after it says both.
+func awaitColour(ctx context.Context, session string, is func(r, g, b uint32) bool, settling time.Duration) error {
+	settled := time.After(settling)
+	var notThere error
 	for {
-		taken, err := callUIDriver(ctx, http.MethodGet, session+"/screenshot", nil)
+		r, g, b, err := readMiddleColour(ctx, session)
+		if err != nil && notThere != nil {
+			return fmt.Errorf("%w; the next picture failed: %w", notThere, err)
+		}
 		if err != nil {
 			return err
 		}
-		var encoded string
-		if err := json.Unmarshal(taken.Value, &encoded); err != nil {
-			return err
-		}
-		picture, _, err := image.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(encoded)))
-		if err != nil {
-			return err
-		}
-		bounds := picture.Bounds()
-		// A little off the middle, which the button's title covers.
-		r, g, b, _ := picture.At(bounds.Min.X+bounds.Dx()/2, bounds.Min.Y+bounds.Dy()/2-bounds.Dy()/20).RGBA()
 		if is(r, g, b) {
 			return nil
 		}
+		notThere = fmt.Errorf("it is not there: the screen's middle is #%02x%02x%02x", r>>8, g>>8, b>>8)
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("it is not there: the screen's middle is #%02x%02x%02x", r>>8, g>>8, b>>8)
+			return notThere
+		case <-settled:
+			return notThere
 		case <-time.After(500 * time.Millisecond):
 		}
 	}
+}
+
+// readMiddleColour takes a picture of the screen and reads its colour a little off the middle, which the button's title covers.
+func readMiddleColour(ctx context.Context, session string) (r, g, b uint32, err error) {
+	ctx, cancel := context.WithTimeout(ctx, pictureWithin)
+	defer cancel()
+	taken, err := callUIDriver(ctx, http.MethodGet, session+"/screenshot", nil)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	var encoded string
+	if err := json.Unmarshal(taken.Value, &encoded); err != nil {
+		return 0, 0, 0, err
+	}
+	picture, _, err := image.Decode(base64.NewDecoder(base64.StdEncoding, strings.NewReader(encoded)))
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	bounds := picture.Bounds()
+	r, g, b, _ = picture.At(bounds.Min.X+bounds.Dx()/2, bounds.Min.Y+bounds.Dy()/2-bounds.Dy()/20).RGBA()
+	return r, g, b, nil
 }
 
 type uiDriverAnswer struct {

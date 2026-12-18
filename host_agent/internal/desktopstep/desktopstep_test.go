@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -87,24 +88,39 @@ func TestAStepThatWaitsSaysSoAndItsEndEndsTheCommand(t *testing.T) {
 	noticeEvery = 5 * time.Millisecond
 	defer func() { noticeEvery = before }()
 	ended := make(chan struct{})
+	said := &notices{waits: make(chan struct{})}
 	serve(t, func(ctx context.Context, _ Request, turned func(), output io.Writer) (int, error) {
-		time.Sleep(50 * time.Millisecond)
+		<-said.waits
 		turned()
 		_, _ = io.WriteString(output, "running")
 		<-ctx.Done()
 		close(ended)
 		return 0, ctx.Err()
 	})
-	var notices bytes.Buffer
 	// What reads the job's output is gone.
-	if status := Run([]string{"--", "sleep", "60"}, broken{}, &notices); status != 1 || !strings.Contains(notices.String(), "waiting for the desktop") {
-		t.Fatalf("status %d, %s", status, notices.String())
+	if status := Run([]string{"--", "sleep", "60"}, broken{}, said); status != 1 {
+		t.Fatalf("status %d, %s", status, said.text.String())
 	}
 	select {
 	case <-ended:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the command goes on")
 	}
+}
+
+// notices keeps what the command says, and closes waits once it says that it waits.
+type notices struct {
+	text  bytes.Buffer
+	waits chan struct{}
+	once  sync.Once
+}
+
+func (n *notices) Write(text []byte) (int, error) {
+	written, err := n.text.Write(text)
+	if strings.Contains(n.text.String(), "waiting for the desktop") {
+		n.once.Do(func() { close(n.waits) })
+	}
+	return written, err
 }
 
 type broken struct{}
