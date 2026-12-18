@@ -716,6 +716,77 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     assert %{stage: nil} = move(move.id)
   end
 
+  test "a failed move stops the copied data on the new host, and keeps asking until that host says it stopped", world do
+    move = start!(world)
+    until!(world, move.id, "check")
+    pass!(world, world.to, %{deploy: "failed"})
+    advance()
+    # The old site comes back without a word from the new host.
+    for _round <- 1..3, do: {pass!(world, world.host), advance()}
+    assert %{state: "failed", stage: nil, new_copy: "stopping"} = move(move.id)
+
+    # The version is gone from the new host, its data's project too, and what is left of it is to stop.
+    assert %{deploys: [], site_data: [%{"id" => id, "project" => "shop-production", "state" => "stopped"}]} = manifest(world.to)
+    assert id == move.id
+    refute "shop-production" in Enum.map(manifest(world.to).projects, & &1["name"])
+
+    pass!(world, world.to, %{site_data: %{"state" => "failed", "error" => "postgres: docker stop: exit status 1"}})
+    assert %{new_copy: "stopping"} = move(move.id)
+    assert [%{"state" => "stopped"}] = manifest(world.to).site_data
+    pass!(world, world.to)
+    assert %{new_copy: "stopped"} = move(move.id)
+    assert (Map.get(manifest(world.to), :site_data) || []) == []
+  end
+
+  test "a site moved again to the host whose copy was still to stop has its data there", world do
+    move = start!(world)
+    until!(world, move.id, "check")
+    :ok = EnvironmentMove.undo(move.id, "Tony")
+    for _round <- 1..3, do: {pass!(world, world.host), advance()}
+    assert %{stage: nil, new_copy: "stopping"} = move(move.id)
+
+    again = start!(world)
+    assert %{new_copy: nil} = move(move.id)
+    assert [%{"id" => id, "state" => "read_only"}] = manifest(world.to).site_data
+    assert id == again.id
+    assert %{state: "done"} = until!(world, again.id, nil)
+  end
+
+  # A row the release before wrote has none of the fields this one added.
+  for stage <- ["stop_writes", "copy", "check"] do
+    test "a move the release before kept at #{stage} goes on, and one that fails gives the site back", world do
+      forget = fn id ->
+        {:ok, _move, []} =
+          Store.write(fn ->
+            row = Map.drop(Store.get(Move, id), [:not_back, :maintenance_restarts, :maintenance_restarted_at, :new_copy])
+            :ok = Store.delete(Move, id)
+            :ok = Store.insert(Move, row)
+            {:ok, row, []}
+          end)
+      end
+
+      failing = start!(world)
+      until!(world, failing.id, unquote(stage))
+      forget.(failing.id)
+      :ok = EnvironmentMove.undo(failing.id, "Tony")
+      advance()
+      forget.(failing.id)
+      pass!(world, world.host, %{app: "unhealthy"})
+      advance(later(301))
+      for host <- [world.host, world.to], do: pass!(world, host)
+      advance(later(302))
+      assert %{state: "failed", stage: nil} = move(failing.id)
+
+      moving = start!(world)
+      until!(world, moving.id, unquote(stage))
+      forget.(moving.id)
+      assert %{state: "done"} = until!(world, moving.id, nil)
+      # What an ended row of before says of a host is as it was.
+      forget.(failing.id)
+      assert (Map.get(manifest(world.to), :site_data) || []) == []
+    end
+  end
+
   test "a move the release before kept with its saving already off is held at once, and arrives", world do
     move = start!(world)
     until!(world, move.id, "stop_writes")

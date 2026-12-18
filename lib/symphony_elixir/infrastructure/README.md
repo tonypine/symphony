@@ -326,6 +326,10 @@ host reads unhealthy, stopped or gone is started again (a label that counts the 
 at most once a minute, and the move's event says so. The page's project is `<project>-maintenance`, so an
 environment whose own project would end so (one called `maintenance`, or `<anything>-maintenance`) is refused at save.
 
+What a failed move copied is stopped on the new host (`new_copy: stopping`): once the failed version is gone from it,
+its manifest asks for the data `stopped` until the host says so, then `new_copy` is `stopped` and its volumes are kept.
+The undo does not wait for it, as that host may be why the move failed, and a move to it again takes the data over.
+
 When a held move fails or is stopped, the old site comes back as it was: its data takes writes first, then the agent
 starts every service of the live version again, and the page goes only once the old host reads those services
 running: visitors get the page, never an error. A site that does not run again within five minutes keeps its page,

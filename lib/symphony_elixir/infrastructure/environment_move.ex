@@ -279,6 +279,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
           )
 
         :ok = Store.insert(Move, move)
+        :ok = take_over_copies(move, now)
         {_deploy, events} = Deploys.insert_running(environment, live, plan, %{id: deploy_id, started_by: by, move_id: move.id}, now)
         :ok = Deploys.show(environment.id, now)
         {:ok, move, [event("infrastructure.move_started", move, now) | events]}
@@ -289,6 +290,15 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
       refused ->
         refused
     end
+  end
+
+  # The data a failed move left to stop on the same host is this move's now, and is not to stop.
+  defp take_over_copies(%{environment_id: environment_id, to_host_id: host_id}, now) do
+    for %{new_copy: "stopping", to_host_id: ^host_id} = earlier <- Store.where(Move, :environment_id, environment_id) do
+      {:ok, _earlier} = Store.update(Move, earlier.id, %{new_copy: nil}, now)
+    end
+
+    :ok
   end
 
   defp data_project(environment), do: get_in(environment, [:adopted_data, "project"]) || Compose.project_name(environment.repository_id, environment.name)
@@ -323,7 +333,11 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
   @doc "The moves that say something of the host `host_id`. Runs inside a transaction."
   @spec on_host(String.t()) :: [move()]
-  def on_host(host_id), do: Enum.filter(Store.all(Move), &((unfinished?(&1) or &1.old_copy in ["kept", "removing"]) and host_id in [&1.from_host_id, &1.to_host_id]))
+  def on_host(host_id) do
+    Enum.filter(Store.all(Move), &((unfinished?(&1) or holds_copy?(&1)) and host_id in [&1.from_host_id, &1.to_host_id]))
+  end
+
+  defp holds_copy?(move), do: move.old_copy in ["kept", "removing"] or Map.get(move, :new_copy) == "stopping"
 
   @doc "Why nothing else is done to the site of `move`. Runs inside a transaction."
   @spec busy_message(move()) :: String.t()
@@ -352,7 +366,11 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
   defp new_state(%{state: "running", stage: stage}) when stage in @moved, do: "writable"
   defp new_state(%{state: "running"}), do: "read_only"
+  defp new_state(%{state: "failed", new_copy: "stopping"} = move), do: if(gone_from_new_host?(move), do: "stopped")
   defp new_state(_ended), do: nil
+
+  # The version that failed is kept up until its address is put back, and its data with it.
+  defp gone_from_new_host?(move), do: not match?(%{state: "failed", stage: "undo"}, Store.get(Deploy, move.deploy_id))
 
   @doc "What `deploy` must not do yet by any of `moves`, for its manifest: `hold`, `idle`."
   @spec deploy_limits([move()], map()) :: map()
@@ -427,7 +445,15 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     moves = Store.read(fn -> on_host(host_id) end)
     removing = Enum.filter(moves, &(&1.old_copy == "removing" and &1.from_host_id == host_id))
     for move <- removing, said(move, host_id)["state"] == "removed", do: :ok = removed(move, now())
+    stopping = Enum.filter(moves, &(Map.get(&1, :new_copy) == "stopping" and &1.to_host_id == host_id))
+    for move <- stopping, said(move, host_id)["state"] == "stopped", do: :ok = keep_new_copy_stopped(move, now())
     if Enum.any?(moves, &unfinished?/1), do: DeployRunner.wake(), else: :ok
+  end
+
+  # The new host needs no word of the failed move's data any more: its containers are stopped, its volumes kept.
+  defp keep_new_copy_stopped(move, now) do
+    {:ok, _move, []} = Store.write(fn -> with({:ok, move} <- Store.update(Move, move.id, %{new_copy: "stopped"}, now), do: {:ok, move, []}) end)
+    Deploys.tell(move.to_host_id)
   end
 
   defp removed(move, now) do
@@ -726,6 +752,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   defp failed(move, cause, now) do
     at = DateTime.to_iso8601(now)
     changes = %{state: "failed", stage: "undo", stage_at: at, cause: cause, steps: end_step(move, "failed", now), finished_at: at}
+    # What was copied is stopped on the new host, however long that takes to say so: the undo does not wait for it.
+    changes = if move.data["services"] == [], do: changes, else: Map.put(changes, :new_copy, "stopping")
     :ok = change(move, changes, now, "infrastructure.move_finished")
 
     if move.copy, do: DataCopy.give_up(move.copy["id"], "the move was given up")

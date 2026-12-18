@@ -14,7 +14,9 @@ defmodule SymphonyElixir.Infrastructure.Move do
   `stopped_by` is who asked for it to end before the site was on the new host. `not_back` says, of a failed one, that
   the old site did not run again within 5 minutes and what of it did not: its maintenance page stays until it runs, or
   until a version a person deploys meanwhile is live. `maintenance_restarts` is how many times its maintenance page
-  was started again while it stood in for the site, the last at `maintenance_restarted_at`.
+  was started again while it stood in for the site, the last at `maintenance_restarted_at`. `new_copy` is what the new host holds of the data once
+  the move failed: `stopping` until that host says its containers stopped, then `stopped` (its volumes are kept). A row
+  of an earlier release has none of the fields added since: they are read with `Map.get/2`.
   """
 
   @behaviour SymphonyElixir.Infrastructure.Entity
@@ -28,7 +30,7 @@ defmodule SymphonyElixir.Infrastructure.Move do
   @impl true
   def fields do
     ~w(environment_id from_host_id to_host_id live_id deploy_id started_by state stage stage_at steps cause data background copy
-       released saving_off_at saving_on_at finished_at old_copy stopped_by not_back maintenance_restarts maintenance_restarted_at)a
+       released saving_off_at saving_on_at finished_at old_copy stopped_by not_back maintenance_restarts maintenance_restarted_at new_copy)a
   end
 
   @impl true
