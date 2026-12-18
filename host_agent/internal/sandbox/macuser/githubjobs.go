@@ -297,10 +297,13 @@ func (g *GitHubJobs) List(context.Context) ([]githubrunner.Found, error) {
 	found := []githubrunner.Found{}
 	for id := range records {
 		runner := githubrunner.Found{ID: id, Running: isLocked(filepath.Join(g.folder(id), githubLock))}
-		output := readFrom(filepath.Join(g.folder(id), githubLog), 0)
-		runner.TookJob = githubrunner.SaysItTookAJob(output)
+		printed, err := readPrinted(filepath.Join(g.folder(id), githubLog), runner.Running)
+		runner.TookJob = printed.TookJob
 		if !runner.Running {
-			runner.Output = output[max(0, len(output)-githubrunner.OutputBytes):]
+			runner.Output = printed.Last()
+			if err != nil {
+				runner.Output += "What it printed could not be read: " + err.Error()
+			}
 			status, err := os.ReadFile(filepath.Join(g.folder(id), githubStatus))
 			if err == nil {
 				runner.Status, err = strconv.Atoi(strings.TrimSpace(string(status)))
@@ -319,6 +322,19 @@ func (g *GitHubJobs) List(context.Context) ([]githubrunner.Found, error) {
 		found = append(found, runner)
 	}
 	return found, nil
+}
+
+func readPrinted(path string, isRunning bool) (*githubrunner.Printed, error) {
+	log, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		// Its start was cut short before it printed anything.
+		return &githubrunner.Printed{}, nil
+	}
+	if err != nil {
+		return &githubrunner.Printed{}, err
+	}
+	defer log.Close()
+	return githubrunner.ReadPrinted(log, isRunning)
 }
 
 // AwaitEnd is githubrunner.Machine: the end of the process keepScript runs in frees the runner's lock.

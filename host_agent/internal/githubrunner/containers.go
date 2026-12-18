@@ -151,7 +151,9 @@ func (c *Containers) Start(ctx context.Context, start Start) error {
 		"--dns", "1.1.1.1", "--dns", "8.8.8.8",
 		"--pids-limit", strconv.Itoa(jobPIDs),
 		// What it prints goes to the VM's disk, where the disk watch does not see it.
-		"--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=2"}, mounts...)
+		"--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=2",
+		// The image has GitHub's program print its whole trace too, which buries what it says and rolls it out of the log.
+		"--env", "ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=0"}, mounts...)
 	if start.MemoryMB > 0 {
 		limit := strconv.Itoa(start.MemoryMB) + "m"
 		args = append(args, "--memory", limit, "--memory-swap", limit)
@@ -288,13 +290,13 @@ func (c *Containers) List(ctx context.Context) ([]Found, error) {
 			found = append(found, runner)
 			continue
 		}
-		printed, err := run(ctx, nil, "docker", "logs", "--tail", "60", container)
-		if err != nil {
-			printed = "What it printed could not be read: " + err.Error()
-		}
-		runner.TookJob = SaysItTookAJob(printed)
+		printed, err := readPrinted(ctx, container, runner.Running)
+		runner.TookJob = printed.TookJob
 		if !runner.Running {
-			runner.Output = printed[max(0, len(printed)-OutputBytes):]
+			runner.Output = printed.Last()
+			if err != nil {
+				runner.Output += "What it printed could not be read: " + err.Error()
+			}
 			switch {
 			case state.ExitCode != 0 && state.OOMKilled:
 				runner.Why = "It used all the memory it may."
@@ -305,6 +307,18 @@ func (c *Containers) List(ctx context.Context) ([]Found, error) {
 		found = append(found, runner)
 	}
 	return found, nil
+}
+
+// readPrinted reads container's log as ReadPrinted does.
+func readPrinted(ctx context.Context, container string, isRunning bool) (*Printed, error) {
+	said := &Printed{untilJob: isRunning}
+	command := exec.CommandContext(ctx, "docker", "logs", container)
+	// One writer for both, so that one goroutine alone writes to it. Its errJobFound ends docker too.
+	command.Stdout, command.Stderr = said, said
+	if err := command.Run(); err != nil && !said.isDone() {
+		return said, err
+	}
+	return said, nil
 }
 
 // AwaitEnd is Machine.
@@ -380,10 +394,6 @@ func run(ctx context.Context, stdin []byte, program string, args ...string) (str
 	}
 	var output, failures bytes.Buffer
 	command.Stdout, command.Stderr = &output, &failures
-	// What a container printed is in both.
-	if len(args) > 0 && args[0] == "logs" {
-		command.Stderr = &output
-	}
 	if err := command.Run(); err != nil {
 		said := strings.TrimSpace(failures.String())
 		return output.String(), fmt.Errorf("%s %s: %w: %s", program, args[0], err, said[max(0, len(said)-2000):])

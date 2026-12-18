@@ -74,6 +74,8 @@ func TestAJobsContainerIsFencedInBeforeItStartsAndHoldsNothingOfTheVMs(t *testin
 		"--pids-limit 8192",
 		// What it prints is on the VM's disk too.
 		"--log-driver json-file --log-opt max-size=10m --log-opt max-file=2",
+		// The image has GitHub's program print its trace, thousands of lines of it.
+		"--env ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT=0",
 		// Place 1 is another runner's.
 		"src=symphony-github-web-2-docker,dst=/var/lib/docker",
 		"/home/runner/run.sh",
@@ -164,7 +166,7 @@ exit 0
 func TestHowEachContainerStands(t *testing.T) {
 	containers, _ := fakeHost(t, `case "$1 $2" in
 "ps --all") echo a b c d e f ;;
-"logs --tail") [ "$4" = f ] && echo "2026-12-18 20:37:50Z: Running job: build"; echo out; echo err >&2 ;;
+"logs "*) [ "$2" = f ] && echo "2026-12-18 20:37:50Z: Running job: build"; echo out; echo err >&2 ;;
 "container inspect")
   state() { echo "[{\"Config\":{\"Labels\":{\"symphony.github-runner\":\"rnr_$1\"}},\"State\":{\"Status\":\"$2\",\"ExitCode\":$3,\"OOMKilled\":$4}}]"; }
   case "$3" in
@@ -187,6 +189,59 @@ esac
 	}
 	if fmt.Sprint(found) != fmt.Sprint(want) {
 		t.Fatalf("found %+v", found)
+	}
+}
+
+// The log of a container made while its program still printed its trace, as one on a host has it.
+func TestWhatARunnersProgramSaidIsFoundInALogFullOfItsTrace(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "log")
+	said := "[RUNNER 2026-12-18 21:00:19Z INFO Terminal] WRITE LINE: 2026-12-18 21:00:19Z: Running job: ci-gate\n" +
+		"2026-12-18 21:00:19Z: Running job: ci-gate\n" +
+		"[WORKER 2026-12-18 21:00:20Z INFO Worker] Listening for cancel message from the channel.\n"
+	noise := strings.Repeat("[RUNNER 2026-12-18 21:05:00Z ERR  BrokerServer] System.IO.IOException: Operation canceled\n", 5000)
+	text := said + noise + "An error occurred: the registration was deleted.\n" + noise
+	containers, calls := fakeHost(t, `case "$1 $2" in
+"ps --all") echo running ended never unread ;;
+"logs never") tail -n 5000 `+log+` ;;
+"logs unread") echo "no such file" >&2; exit 1 ;;
+"logs "*) cat `+log+` && echo "to its end" >> "$(dirname "$0")/calls" ;;
+"container inspect")
+  status=exited; [ "$3" = running ] && status=running
+  echo "[{\"Config\":{\"Labels\":{\"symphony.github-runner\":\"rnr_$3\"}},\"State\":{\"Status\":\"$status\"}}]" ;;
+esac
+`)
+	if err := os.WriteFile(log, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	found, err := containers.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []Found{
+		{ID: "rnr_running", Running: true, TookJob: true},
+		{ID: "rnr_ended", TookJob: true, Output: "2026-12-18 21:00:19Z: Running job: ci-gate\nAn error occurred: the registration was deleted.\n"},
+		// The trace alone says nothing a person reads, and no job.
+		{ID: "rnr_never"},
+		{ID: "rnr_unread", Output: "no such file\nWhat it printed could not be read: exit status 1"},
+	}
+	if fmt.Sprint(found) != fmt.Sprint(want) {
+		t.Fatalf("found %+v", found)
+	}
+	// A running one's log is read no further than the line.
+	if strings.Count(calls(), "to its end") != 1 {
+		t.Fatalf("calls\n%s", calls())
+	}
+}
+
+func TestOnlyTheEndOfWhatARunnersProgramSaidIsKept(t *testing.T) {
+	said := &Printed{}
+	for _, text := range []string{strings.Repeat("x", 3*longestLine), "\nthe e", "nd"} {
+		if _, err := said.Write([]byte(text)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if last := said.Last(); len(last) != OutputBytes || !strings.HasSuffix(last, "x\nthe end") {
+		t.Fatalf("%d bytes, ending %q", len(last), last[max(0, len(last)-20):])
 	}
 }
 

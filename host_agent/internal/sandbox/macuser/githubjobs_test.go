@@ -141,6 +141,7 @@ exit 4`)
 
 func TestARunnerSaysWhetherItTookAJobAndItsEndIsWaitedFor(t *testing.T) {
 	jobs, f := newGitHubJobs(t, `echo "2026-12-18 20:37:50Z: Running job: build"
+yes "what it says later" | head -n 5000
 while [ ! -f "$HOME/go" ]; do sleep 0.02; done`)
 	ctx, cancel := context.WithCancel(context.Background())
 	if err := jobs.Start(ctx, githubrunner.Start{ID: "rnr_1", Repository: "web", Configuration: "secret"}); err != nil {

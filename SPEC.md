@@ -5613,7 +5613,7 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `repository_id`, `failures`, `cause`), once until another end comes between, and no person is asked. Starts go on being tried,
   each after a longer wait, and the queued job says the last reason meanwhile. Of several jobs queued with the same labels, the
   ones queued last say why they wait, as many as have no runner on its way.
-- A host's report says of each GitHub runner whether it took a job (`took_job`), as GitHub's own runner program printed it, and
+- A host's report says of each GitHub runner whether it took a job (`took_job`), as GitHub's own runner program printed it (looked for in its whole log, however much follows the line), and
   comes at once when one ends. A runner that took a job counts as no failed start. A report that a runner took a job, or ended
   after one, has GitHub asked for the repository's jobs in the same look when GitHub has not said so itself, again each 10 seconds
   at most and for five minutes at most, so a lost webhook delays no next job.
