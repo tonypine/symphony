@@ -73,10 +73,14 @@ defmodule SymphonyElixir.Conductor.WatchTest do
       assert Watch.trigger([agent_answer], run, @watch, MapSet.new()) == nil
     end
 
-    test "a run past its minutes or its tokens counts while it stays over", %{run: run} do
+    test "a run past its minutes or its tokens counts while it stays over and waits on no one", %{run: run} do
       old = %{run | started_at: DateTime.add(DateTime.utc_now(), -31 * 60, :second)}
       assert {"run_minutes", _seen} = Watch.trigger([], old, @watch, MapSet.new())
       assert {"run_tokens", _seen} = Watch.trigger([], %{run | total_tokens: 1_000}, @watch, MapSet.new())
+      # A run that waits on a person's answer: its time and tokens are no reason to look.
+      waiting = %{step: %{id: "code", waiting: "answer", question_id: "q1"}}
+      assert Watch.trigger([], Map.merge(old, waiting), @watch, MapSet.new()) == nil
+      assert Watch.trigger([], Map.merge(%{run | total_tokens: 1_000}, waiting), @watch, MapSet.new()) == nil
       assert Watch.trigger([], Map.delete(run, :started_at), @watch, MapSet.new()) == nil
     end
   end

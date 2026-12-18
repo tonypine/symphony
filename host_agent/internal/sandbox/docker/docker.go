@@ -104,6 +104,9 @@ type Driver struct {
 
 	unclosedOnce sync.Once
 	unclosed     *uisession.Unclosed
+	// askedEvery and againEvery stand in for runnerAskedEvery and unclosedAgainEvery when set (unclosed.go):
+	// a test's own, so no driver of another test reads them as they change.
+	askedEvery, againEvery time.Duration
 }
 
 // The sandbox's side of its mounts.
@@ -174,6 +177,21 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		return box, err
 	}
 	reused := container != nil
+	// A sandbox made from another image (an older run image), or before a cache was mounted in
+	// sandboxes, is made again: the ticket's workspace is in its volume, which stays. Not while its
+	// runner still answers (the agent restarted under a live run): that run keeps the sandbox.
+	if reused && container.outdated(spec.Image) {
+		state, err := d.Health(ctx, box)
+		if err != nil {
+			return box, err
+		}
+		if state != sandbox.StateRunning {
+			if _, err := run(ctx, nil, nil, "rm", "-f", containerName(ticket)); err != nil {
+				return box, err
+			}
+			container, reused = nil, false
+		}
+	}
 	if reused && !container.mounts(runnersDir) {
 		return box, fmt.Errorf("sandbox %s was made before the runner cache was mounted in sandboxes: remove it, and its next run makes it again", ticket)
 	}
@@ -190,6 +208,13 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		}
 	}
 	if container == nil || container.State.Status != "running" {
+		// The control folder is on /run, a tmpfs a reboot clears: a stopped container's bind source
+		// may be gone, and Docker refuses to start it without one.
+		if container != nil {
+			if err := sharedDir(d.ControlRoot, filepath.Join(d.ControlRoot, ticket)); err != nil {
+				return box, err
+			}
+		}
 		if _, err := run(ctx, nil, nil, "start", containerName(ticket)); err != nil {
 			return box, err
 		}
@@ -373,6 +398,9 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 		// The sandbox's temp folder, named as the macOS sandbox names its own: a run reads
 		// $TMPDIR for where it may write the files it attaches to the ticket.
 		"-e", "TMPDIR="+tmpDir,
+		// The runner clones the ticket's repository into the volume, so a sandbox made again (a
+		// newer run image) keeps its work, commits not yet pushed included.
+		"-e", "SYMPHONY_WORKSPACE="+workDir,
 		"--pull", "never", "--workdir", workDir, "--entrypoint", "sleep", spec.Image, "infinity")
 	_, err := run(ctx, nil, nil, args...)
 	return err
@@ -624,6 +652,9 @@ func (d *Driver) Health(ctx context.Context, box sandbox.Sandbox) (sandbox.State
 }
 
 type containerState struct {
+	Config struct {
+		Image string `json:"Image"`
+	} `json:"Config"`
 	State struct {
 		Status string `json:"Status"`
 	} `json:"State"`
@@ -645,6 +676,12 @@ func (c containerState) mounts(destination string) bool {
 		}
 	}
 	return false
+}
+
+// outdated says whether the container was made from an image other than image, or lacks a mount
+// every sandbox now has.
+func (c containerState) outdated(image string) bool {
+	return c.Config.Image != image || !c.mounts(runnersDir) || !c.mounts(miseSharedDir)
 }
 
 func (c containerState) address(network string) string {

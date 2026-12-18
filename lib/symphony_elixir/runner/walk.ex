@@ -66,12 +66,13 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.PromptBuilder
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, Prepare}
+  alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, MissingRuntimes, Prepare, Runtimes}
   alias SymphonyElixir.Runner.{KnownFacts, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices, Steers}
   alias SymphonyElixir.Runner.{SecretRedaction, TestCommandWrappers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.TestRunner.TestCommands
   alias SymphonyElixir.UsageLimit
+  alias SymphonyElixir.Workspace
 
   @session_event_kind "session"
   # The most of one message or tool result a run on a host forwards as its activity.
@@ -104,7 +105,9 @@ defmodule SymphonyElixir.Runner.Walk do
   `app_services` (a module with `start/3` and `stop/2`, `SymphonyElixir.Runner.AppServices` by
   default), `ui_sessions_options` (more options for a QA run's `UiSessions`, ahead of the
   walk's own: a test's `open_session` or `app_options`), `run_services` (options for `SymphonyElixir.Runner.RunServices`, the sandbox user's
-  `home` among them), and the runner's processes:
+  `home` among them), `run_command`, `added_runtimes` and `install_runtime` (how a machine step's
+  command runs and installs a missing runtime, `SymphonyElixir.Runner.MissingRuntimes.workspace_runner/2`),
+  and the runner's processes:
   `report_buffer`, `run_api`, `answers` and `steers`.
   """
   @spec run(map(), keyword()) :: result()
@@ -370,7 +373,18 @@ defmodule SymphonyElixir.Runner.Walk do
   defp context(spec, options) do
     workspace = Keyword.get(options, :workspace) || Prepare.default_workspace()
     report_buffer = Keyword.get(options, :report_buffer, ReportBuffer)
-    run_command = Prepare.command_runner(Prepare.toolchain(spec["manifest"]))
+    # A machine step's command gets a missing runtime of the allow list installed, as the agent's
+    # run_tests does (`SymphonyElixir.Runner.MissingRuntimes`).
+    {run_command, _attempts} =
+      MissingRuntimes.workspace_runner(Prepare.toolchain(spec["manifest"]),
+        workspace: workspace,
+        run_command: Keyword.get(options, :run_command, &Workspace.run_step_command/5),
+        added_runtimes: Keyword.get(options, :added_runtimes, &Runtimes.added/0),
+        install: Keyword.get(options, :install_runtime),
+        agent_socket: Keyword.get(options, :agent_socket),
+        report_buffer: report_buffer
+      )
+
     ticket = spec["ticket"] || %{}
     evidence_folder = QaEvidence.folder(workspace, ticket["issue_id"])
 
