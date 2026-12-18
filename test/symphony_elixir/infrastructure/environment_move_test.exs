@@ -579,6 +579,25 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     assert %{state: "failed", cause: "pc could not start the maintenance page: it did not start"} = move(move.id)
   end
 
+  test "a move fails for lateness only on what a host said since Symphony started, not on a report from before its downtime", world do
+    move = start!(world)
+    until!(world, move.id, "stop_writes")
+    pass!(world, world.host, %{maintenance: "unhealthy"})
+    # Symphony was down longer than the time a host is given: the last report it has was read before it started.
+    {:ok, _host, []} =
+      Store.write(fn ->
+        {:ok, host} = Store.update(Host, world.host.id, %{last_reported_at: "2000-01-01T00:00:00Z"}, DateTime.utc_now())
+        {:ok, host, []}
+      end)
+
+    advance(later(301))
+    assert %{state: "running", stage: "stop_writes"} = move(move.id)
+
+    pass!(world, world.host, %{maintenance: "unhealthy"})
+    advance(later(302))
+    assert %{state: "failed", cause: "pc could not start the maintenance page: it is unhealthy"} = move(move.id)
+  end
+
   test "the page's image is pulled ahead on the old host, and a page that can't start says the host's own words", world do
     move = start!(world)
     advance()

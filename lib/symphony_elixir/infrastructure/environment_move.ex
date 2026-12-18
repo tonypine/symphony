@@ -471,7 +471,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     case {downloaded?, move.data["services"], said(move, move.to_host_id)} do
       {true, [], _none} -> next(move, "check", %{released: true, saving_off_at: nil}, now)
       {true, _services, %{"state" => "read_only"}} -> next(move, "stop_writes", %{}, now)
-      {true, _services, %{"state" => "failed", "error" => error}} -> late(move, now, "#{host_name(move.to_host_id)} could not start the data: #{error}")
+      {true, _services, %{"state" => "failed", "error" => error}} -> late(move, move.to_host_id, now, "#{host_name(move.to_host_id)} could not start the data: #{error}")
       _not_yet -> :wait
     end
   end
@@ -480,14 +480,14 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   defp stage("stop_writes", %{saving_off_at: nil} = move, _deploy, now) do
     case maintenance_answers(move) do
       :ok -> hold(move, now)
-      {:error, why} -> late(move, now, "#{host_name(move.from_host_id)} could not start the maintenance page: #{why}")
+      {:error, why} -> late(move, move.from_host_id, now, "#{host_name(move.from_host_id)} could not start the maintenance page: #{why}")
     end
   end
 
   defp stage("stop_writes", move, _deploy, now) do
     case said(move, move.from_host_id) do
       %{"state" => "read_only"} -> next(move, "copy", %{}, now)
-      said -> late(move, now, "#{host_name(move.from_host_id)} could not stop the site: #{said["error"] || "it did not answer"}")
+      said -> late(move, move.from_host_id, now, "#{host_name(move.from_host_id)} could not stop the site: #{said["error"] || "it did not answer"}")
     end
   end
 
@@ -579,7 +579,23 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
   defp keep_copy_end(_gone_or_on, _copy_id, _outcome, _now), do: {:ok, nil, []}
 
-  defp late(move, now, cause), do: if(seconds_since(move.stage_at, now) > @writes_seconds, do: failed(move, cause, now), else: :wait)
+  # A host that does not do what the stage asks within the time it is given fails the move, on what it said since
+  # Symphony started: a report from before a downtime of Symphony's is no answer to the stage.
+  defp late(move, host_id, now, cause) do
+    late? = seconds_since(move.stage_at, now) > @writes_seconds and heard_since_start?(host_id)
+    if late?, do: failed(move, cause, now), else: :wait
+  end
+
+  defp heard_since_start?(host_id) do
+    reported_at = Store.read(fn -> Store.get(Host, host_id) end) |> Map.get(:last_reported_at)
+    is_binary(reported_at) and DateTime.after?(time(reported_at), started_at())
+  end
+
+  # When this Symphony started: the time its runtime has run, back from now.
+  defp started_at do
+    {ran_ms, _since_last} = :erlang.statistics(:wall_clock)
+    DateTime.add(DateTime.utc_now(), -ran_ms, :millisecond)
+  end
 
   # The copy is kept before it starts: a restart of Symphony ends it, and another takes its place.
   defp copy(move, now) do
