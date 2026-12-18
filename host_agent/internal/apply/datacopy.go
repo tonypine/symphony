@@ -64,11 +64,16 @@ func DockerStream(ctx context.Context, stdin io.Reader, stdout io.Writer, args .
 }
 
 // toldOf is what of a failed program's output goes to Symphony, which keeps it and shows it: its end, without the
-// lines Postgres puts a row's values in (a key's, a COPY line's, a statement's).
+// lines Postgres puts a row's values in (a key's, a COPY line's, a statement's), nor the lines they go on over, up to
+// the next message.
 func toldOf(said string) string {
 	kept := []string{}
+	quoting := false
 	for _, line := range strings.Split(strings.TrimSpace(said), "\n") {
-		if !holdsValues(line) {
+		if startsMessage(line) || holdsValues(line) {
+			quoting = holdsValues(line)
+		}
+		if !quoting {
 			kept = append(kept, line)
 		}
 	}
@@ -82,6 +87,19 @@ func toldOf(said string) string {
 // valueLines begin the lines of a Postgres message that quote data: its detail, its context, its hint, the statement
 // and the place in it.
 var valueLines = []string{"DETAIL:", "CONTEXT:", "HINT:", "QUERY:", "LINE ", "COMMAND WAS:", "^"}
+
+// messageStarts begin a line that starts a message of its own: a program's, or a level's of Postgres.
+var messageStarts = []string{"PG_RESTORE:", "PG_DUMP:", "PSQL:", "ERROR:", "WARNING:", "FATAL:", "PANIC:", "NOTICE:", "INFO:", "LOG:"}
+
+func startsMessage(line string) bool {
+	line = strings.ToUpper(strings.TrimSpace(line))
+	for _, begins := range messageStarts {
+		if strings.HasPrefix(line, begins) {
+			return true
+		}
+	}
+	return false
+}
 
 func holdsValues(line string) bool {
 	line = strings.TrimSpace(line)

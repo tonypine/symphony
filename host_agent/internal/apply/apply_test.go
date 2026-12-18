@@ -280,6 +280,7 @@ func TestAFailedProgramTellsNoRowValues(t *testing.T) {
 	said := `pg_restore: error: could not execute query: ERROR:  duplicate key value violates unique constraint "users_email_key"
 DETAIL:  Key (email)=(someone@example.com) already exists.
 CONTEXT:  COPY users, line 3: "3	someone@example.com	Someone"
+COPY users, line 4: "4	other@example.com	Other"
 Command was: COPY public.users (id, email, name) FROM stdin;
 pg_restore: detail: Key (id)=(3) already exists.
 pg_restore: hint: the row 3 someone@example.com
@@ -287,7 +288,8 @@ LINE 1: SELECT 'someone@example.com'
                ^
 pg_restore: warning: errors ignored on restore: 1`
 	told := toldOf(said)
-	if strings.Contains(told, "someone@example.com") || strings.Contains(told, "Key (id)") {
+	// A message's detail or context may go on over several lines: they all stay.
+	if strings.Contains(told, "someone@example.com") || strings.Contains(told, "other@example.com") || strings.Contains(told, "Key (id)") {
 		t.Fatalf("a row's values are told: %q", told)
 	}
 	for _, kept := range []string{`duplicate key value violates unique constraint "users_email_key"`, "errors ignored on restore: 1"} {
