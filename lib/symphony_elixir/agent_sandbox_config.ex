@@ -4,8 +4,9 @@ defmodule SymphonyElixir.AgentSandboxConfig do
   @moduledoc """
   Shared sandbox defaults for agent runtimes.
 
-  Produces Claude Code `sandbox.filesystem` settings, Claude Code `Edit(<path>)`
-  deny rules for its file tools, and Codex `permissions.workspace_write.*`
+  Produces Claude Code `sandbox.filesystem` settings, Claude Code `Edit(<path>)` and `Read(<path>)`
+  deny rules for its file tools (on the Mac, `Read`, `Grep` and `Glob` are refused the same
+  `denyRead` list as the shell, `claude_read_deny_rules/1`), and Codex `permissions.workspace_write.*`
   `--config` overrides from a single deny list so both adapters stay in sync. Operator-supplied
   `workspace.sandbox.allow_read_paths` entries are subtracted from the
   shared `denyRead` set for both runtimes. Operator-supplied
@@ -121,9 +122,9 @@ defmodule SymphonyElixir.AgentSandboxConfig do
     "~/.node_repl_history"
   ]
 
-  # Claude's file tools run in the Claude process, outside the shell sandbox's `denyRead`. These
-  # get `Read(<path>)` rules too, so a Grep or Glob over the home folder doesn't make macOS ask the
-  # operator to let Symphony into their cloud drives.
+  # The file-tool `Read` rules of a host session (`claude_cloud_read_deny_rules/1`): the host's
+  # sandbox bounds its file tools, and these keep a Grep or Glob over the home folder from making
+  # macOS ask the operator to let Symphony into their cloud drives.
   @claude_read_deny_paths [
     "~/Library/CloudStorage",
     "~/Library/Mobile Documents"
@@ -571,14 +572,32 @@ defmodule SymphonyElixir.AgentSandboxConfig do
   end
 
   @doc """
-  Claude Code `permissions.deny` rules that refuse its file tools on the cloud-synced folders,
-  but the ones an operator's `allow_read_paths` opens.
+  Claude Code `permissions.deny` rules that refuse its file tools every path the shell's
+  `denyRead` refuses (`deny_read_paths/0`), but the ones an operator's `allow_read_paths` opens.
 
   Claude Code applies a `Read(<path>)` rule to `Read`, `Grep` and `Glob`, which run in the Claude
-  process and so outside `sandbox.filesystem.denyRead`.
+  process and so outside `sandbox.filesystem.denyRead`: without these rules a session on the Mac
+  could open with `Read` the keys, sign-ins and other sessions' history its shell is refused.
+  `~/.claude/projects` is refused whole, the session's own folder included: a deny rule beats an
+  allow rule, and the settings are written before the session has an id, so no rule can tell this
+  session's saved long outputs apart from earlier sessions' files. The agent then sees only the
+  preview of a long output. An absolute path takes the `//` form, a `~/` one stays as written.
   """
   @spec claude_read_deny_rules([String.t()]) :: [String.t()]
   def claude_read_deny_rules(allow_read_paths \\ []) do
+    allow_read_paths = normalize_allow_read_paths(allow_read_paths)
+
+    for path <- @deny_read_paths, path not in allow_read_paths, do: "Read(#{claude_rule_path(path)})"
+  end
+
+  @doc """
+  The file-tool `Read` rules of a session the host's sandbox bounds (`sandbox: :host_provided`):
+  only the cloud-synced folders, but the ones an operator's `allow_read_paths` opens. There Claude
+  and its file tools run inside the host's sandbox, which keeps them from the host's keys as it
+  keeps the shell, and `~/.claude/projects` is the sandbox user's own session folder.
+  """
+  @spec claude_cloud_read_deny_rules([String.t()]) :: [String.t()]
+  def claude_cloud_read_deny_rules(allow_read_paths \\ []) do
     allow_read_paths = normalize_allow_read_paths(allow_read_paths)
 
     for path <- @claude_read_deny_paths, path not in allow_read_paths, do: "Read(#{path})"
