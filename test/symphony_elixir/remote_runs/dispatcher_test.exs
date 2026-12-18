@@ -1130,6 +1130,24 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       refute_receive {CommandStream, :command, _command}
     end
 
+    test "a removal that failed keeps the ticket's saved work, which a removal that succeeds then forgets", %{root: root} do
+      Application.put_env(:symphony_elixir, :saved_work_root, Path.join(root, "saved-work"))
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_root) end)
+      saved = Path.join([root, "saved-work", "web", @issue_id, "run-1"])
+      File.mkdir_p!(saved)
+      File.write!(Path.join(saved, "saved.json"), Jason.encode!(%{run_id: "run-1", host_kind: "linux", pieces: []}))
+      table = :symphony_run_store_ticket_events
+      on_exit(fn -> :mnesia.change_table_access_mode(table, :read_write) end)
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_only)
+
+      assert {:error, _reason} = Dispatcher.remove_sandbox(@ticket)
+      assert %{"run_id" => "run-1"} = SavedWork.latest("web", @issue_id)
+
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_write)
+      assert Dispatcher.remove_sandbox(@ticket) == :ok
+      assert SavedWork.latest("web", @issue_id) == nil
+    end
+
     test "a removal the ledger cannot record still cleans up the run: no token, no spec, no slot held", %{host_id: host_id} do
       other = %{@ticket | issue_id: "issue-2", identifier: "SY-2"}
       table = :symphony_run_store_ticket_events
