@@ -26,7 +26,7 @@ var erasing = map[string]struct {
 	"internal/apply/apply.go":                         {3, "the agent's own containers and folders of a project, never with volumes"},
 	"internal/apply/adopted.go":                       {1, "the containers and networks of an app a person put up, once Symphony says a deploy replaced it; never its data's project, a volume or a file"},
 	"internal/apply/removal.go":                       {3, "an environment's containers, volumes and folders, data too: only the projects a removal of Symphony's manifest names, which a person asked for by the environment's name, each thing's own label compared, and none the manifest also keeps"},
-	"internal/sandbox/docker/docker.go":               {5, "a ticket's sandbox, by its name; an image no container uses"},
+	"internal/sandbox/docker/docker.go":               {6, "a ticket's sandbox, by its name, and its container alone when made from an older image (its workspace volume stays); an image no container uses"},
 	"internal/sandbox/docker/services.go":             {1, "a ticket's services, by their label"},
 	"internal/sandbox/docker/adapters.go":             {3, "the container an adapter's image was copied from, and the copy"},
 	"internal/sandbox/macuser/macuser.go":             {1, "a ticket's folders"},
