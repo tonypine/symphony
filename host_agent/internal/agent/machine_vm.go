@@ -35,6 +35,9 @@ type machineVM struct {
 	lastError   string
 	// lastCommand is how the last command Symphony sent for the VM ended, until a report has carried it.
 	lastCommand *manifest.HostVMCommand
+	// lastCommandDone is closed once the last command received for the VM was carried out: the next waits for it, so
+	// they are carried out in the order they came (changing alone does not keep it). Nil before the first.
+	lastCommandDone chan struct{}
 	// seedPending: the VM may still hold its cloud-init seed, removed once its host has reported
 	// after it was made (hostReported). reportBaseline is the host's last report Symphony answered
 	// first after that; nil until an answer is read.
@@ -402,6 +405,16 @@ func (v *machineVM) madeVM(hostID string) {
 	v.madeAt = time.Now()
 	v.failedCreations = 0
 	v.hostID, v.owned = hostID, true
+}
+
+// takeTurn places a command received now after those received before it: it waits on before, and closes done once it
+// was carried out.
+func (v *machineVM) takeTurn() (before <-chan struct{}, done chan struct{}) {
+	v.agent.machine.mu.Lock()
+	defer v.agent.machine.mu.Unlock()
+	before, done = v.lastCommandDone, make(chan struct{})
+	v.lastCommandDone = done
+	return before, done
 }
 
 // stoppedVMSince is whether a person's stop of the VM was carried out after since.

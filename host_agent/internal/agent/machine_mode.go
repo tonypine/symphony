@@ -339,7 +339,7 @@ func (a *Agent) hardwareID(ctx context.Context) string {
 }
 
 // HandleVM takes one command of the machine's stream: one for a VM (vm.create, vm.restart, vm.stop, vm.start,
-// vm.recreate, or vm.reconfigure with the settings to give it), carried out on the VM it names (vmOf) beside the passes,
+// vm.recreate, or vm.reconfigure with the settings to give it), carried out on the VM it names (vmOf) beside the passes, in the order they came,
 // one change of a VM at a time, with Symphony's reason on the status page; or agent.update (Update), declined while a
 // change of a VM is going; or agent.address (MoveAddress). Symphony sends named_vm.* for any VM but the first: an agent
 // that knows one VM refuses those, where it would do a vm.* to the one it has. The command is acked when taken; how it
@@ -366,12 +366,18 @@ func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 	}
 	vm.record("Symphony asked: "+step, body.Reason)
 	received := time.Now()
+	before, done := vm.takeTurn()
 	a.machine.work.Add(1)
 	go func() {
 		defer a.machine.work.Done()
 		// The pass is woken once the change is over and changing is free: it reports what the
 		// change did, and makes a VM it left missing at once when new settings made that due.
 		defer a.wakeUp()
+		// A stop sent right after a start is carried out after it, not before.
+		if before != nil {
+			<-before
+		}
+		defer close(done)
 		vm.changing.Lock()
 		defer vm.changing.Unlock()
 		// A VM made while the recreate waited (the start's replacement) is the new VM it asked for.

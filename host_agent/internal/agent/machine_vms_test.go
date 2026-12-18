@@ -379,3 +379,33 @@ func TestAVMMadeByHandIsLeftAlone(t *testing.T) {
 		}
 	}
 }
+
+// Commands for one VM are carried out in the order Symphony sent them: a stop sent right after a start leaves it stopped,
+// and a start right after a stop leaves it running.
+func TestAVMsCommandsAreCarriedOutInTheOrderTheyCame(t *testing.T) {
+	a, _, android := machineWithTwoVMs(t, &symphony{})
+	vm := a.knownVM("android")
+	const named = `{"host_id":"hst_android","name":"android"}`
+	for round := range 40 {
+		order := []string{"named_vm.start", "named_vm.stop"}
+		if round%2 == 1 {
+			order = []string{"named_vm.stop", "named_vm.start"}
+		}
+		vm.changing.Lock()
+		for _, kind := range order {
+			if err := a.HandleVM(context.Background(), commands.Command{Type: kind, Data: []byte(named)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// Each command waits its turn while another change holds the VM.
+		time.Sleep(time.Millisecond)
+		vm.changing.Unlock()
+		a.machine.work.Wait()
+		android.mu.Lock()
+		stopped := android.stopped
+		android.mu.Unlock()
+		if wantStopped := order[1] == "named_vm.stop"; stopped != wantStopped {
+			t.Fatalf("round %d, %v: stopped = %v", round, order, stopped)
+		}
+	}
+}
