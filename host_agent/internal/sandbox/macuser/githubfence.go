@@ -43,22 +43,30 @@ func (g *GitHubJobs) fenceStep(ctx context.Context, desktop account) (end func()
 }
 
 // fenceScript is run as a job's account: it has to reach a port of its own on the loopback, $1, and not the agent's, $2,
-// nor a server on the VM's private address $3, port $4. Its status says which was wrong.
+// nor a server on the VM's private address $3, port $4. Its status says which was wrong, and it says each try before it
+// makes it. A port the fence closes drops the connection on macOS, so every try has a connect time of its own (-G: -w
+// does not bound a connect, which would wait TCP's 75 s).
 const fenceScript = `/usr/bin/nc -l 127.0.0.1 "$1" > /dev/null 2>&1 < /dev/null & own=$!
 trap 'kill $own 2> /dev/null' EXIT
+echo "its own server $1"
 for try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-  /usr/bin/nc -z -w 2 127.0.0.1 "$1" > /dev/null 2>&1 && reached=1 && break
+  /usr/bin/nc -z -G 2 -w 2 127.0.0.1 "$1" > /dev/null 2>&1 && reached=1 && break
   sleep 0.1
 done
 [ -n "$reached" ] || exit 3
-/usr/bin/nc -z -w 2 127.0.0.1 "$2" > /dev/null 2>&1 && exit 4
-/usr/bin/nc -z -w 2 "$3" "$4" > /dev/null 2>&1 && exit 5
+echo "the agent's port $2"
+/usr/bin/nc -z -G 2 -w 2 127.0.0.1 "$2" > /dev/null 2>&1 && exit 4
+echo "the VM's private address $3 $4"
+/usr/bin/nc -z -G 2 -w 2 "$3" "$4" > /dev/null 2>&1 && exit 5
 exit 0`
+
+// fenceCheckWithin is how long the check may take: its tries take 2 s each at most.
+var fenceCheckWithin = 30 * time.Second
 
 // checkFence shows with real connections that user reaches a server of its own on the loopback, and not one of the agent's
 // ports nor the VM's private address, which any process could reach without the fence. The agent listens on both for it.
 func checkFence(ctx context.Context, g *GitHubJobs, user account) error {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, fenceCheckWithin)
 	defer cancel()
 	agent, err := listenIn(g.Driver.ProxyPorts)
 	if err != nil {
@@ -81,6 +89,7 @@ func checkFence(ctx context.Context, g *GitHubJobs, user account) error {
 	argv := g.asUser(user, fenceScript, strconv.Itoa(own), listeningPort(agent), address, listeningPort(private))
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	command.Dir, command.Env, command.WaitDelay = "/", []string{"PATH=/usr/bin:/bin"}, time.Second
+	started := time.Now()
 	said, err := command.CombinedOutput()
 	var exit *exec.ExitError
 	switch {
@@ -92,8 +101,19 @@ func checkFence(ctx context.Context, g *GitHubJobs, user account) error {
 		return errors.New("a job reaches the agent's ports")
 	case errors.As(err, &exit) && exit.ExitCode() == 5:
 		return errors.New("a job reaches the VM's private network")
+	case ctx.Err() != nil:
+		return fmt.Errorf("it could not be checked: ended after %.1f s, %s (%w)", time.Since(started).Seconds(), lastTry(string(said)), err)
 	}
 	return fmt.Errorf("it could not be checked: %w: %s", err, strings.TrimSpace(string(said)))
+}
+
+// lastTry is where a check that was ended was, from the last line it printed.
+func lastTry(said string) string {
+	lines := strings.Split(strings.TrimSpace(said), "\n")
+	if last := strings.TrimSpace(lines[len(lines)-1]); last != "" {
+		return "while trying " + last
+	}
+	return "before it printed anything"
 }
 
 // listenIn listens on the loopback on the first port of ports that is free.

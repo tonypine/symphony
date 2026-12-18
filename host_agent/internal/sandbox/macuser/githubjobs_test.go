@@ -292,3 +292,40 @@ func TestPfReadsTheFence(t *testing.T) {
 		t.Fatalf("%v: %s\n%s", err, said, rules)
 	}
 }
+
+// A port the fence closes drops the connection on macOS: nc then waits for TCP's own 75 s unless told otherwise (-G; -w
+// does not bound a connect). Every try has a connect time, or the check outlives its own limit (trial 3.4, 2026-12-18).
+func TestEveryTryOfTheFenceCheckHasAConnectTime(t *testing.T) {
+	tries := 0
+	for _, line := range strings.Split(fenceScript, "\n") {
+		if strings.Contains(line, "/usr/bin/nc -z") {
+			tries++
+			if !strings.Contains(line, "-G 2") {
+				t.Fatalf("no connect time: %s", line)
+			}
+		}
+	}
+	if tries != 3 {
+		t.Fatalf("%d tries", tries)
+	}
+}
+
+// A check ended by its limit says how long it ran and where it was, from what it printed last.
+func TestAFenceCheckThatHangsSaysWhereAndHowLong(t *testing.T) {
+	jobs, f := newGitHubJobs(t, "echo ran")
+	defer func(within time.Duration) { fenceCheckWithin = within }(fenceCheckWithin)
+	fenceCheckWithin = 300 * time.Millisecond
+	if err := os.WriteFile(f.driver.Tools.Launchctl, []byte("#!/bin/sh\necho 'its own server 48700: reached'\necho \"the agent's port 47201\"\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	err := checkFence(context.Background(), jobs, account{name: "symphony-gh-web-1", uid: "501", gid: "501"})
+	if err == nil || !strings.Contains(err.Error(), "it could not be checked: ended after ") || !strings.Contains(err.Error(), "while trying the agent's port 47201") {
+		t.Fatalf("err = %v", err)
+	}
+	if err := os.WriteFile(f.driver.Tools.Launchctl, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkFence(context.Background(), jobs, account{name: "symphony-gh-web-1", uid: "501", gid: "501"}); err == nil || !strings.Contains(err.Error(), "before it printed anything") {
+		t.Fatalf("err = %v", err)
+	}
+}
