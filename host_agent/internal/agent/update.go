@@ -28,7 +28,8 @@ type updateCommand struct {
 
 // Update carries out agent.update: it holds the agent's work (hold: no run going, none started
 // from then on; declined when the agent is busy), downloads the build from Symphony, checks its
-// SHA-256 and swaps the agent's program for it (selfupdate.Install). Once Symphony has the ack, the
+// SHA-256 and swaps the agent's program for it (selfupdate.Install), then ends a person's open sessions
+// (vmsession.Sessions.EndForUpdate). Once Symphony has the ack, the
 // agent exits for its supervisor to start the new build (restartAfterUpdate). A command for another
 // architecture, a download that fails or does not match, is declined, and the hold released; one
 // for the build the agent runs is accepted and changes nothing.
@@ -65,6 +66,8 @@ func (a *Agent) Update(ctx context.Context, command commands.Command, hold func(
 		return commands.Decline(err.Error())
 	}
 	a.updateInstalled.Store(true)
+	// Only now that the new build is in place: an install that fails leaves a person's sessions open.
+	a.vmSessions.EndForUpdate()
 	a.Log.Printf("agent.update from=%s to=%s outcome=installed: the agent exits once Symphony has the ack", a.Digest, fields.SHA256)
 	if a.Board != nil {
 		a.Board.Record("Installed the agent's new build", "It starts once this agent exits.")
@@ -182,7 +185,8 @@ func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command)
 }
 
 // holdForUpdate holds the host's work for the update: its runs, the commands a person gives it and the copies of sites'
-// data. The sessions a person has open are held last, once nothing else held the update off: holding them ends them.
+// data. The sessions a person has open are held last, once nothing else held the update off: none opens, and those
+// open end only once the new build is installed (Update).
 func (a *Agent) holdForUpdate(ctx context.Context) error {
 	if err := a.hostCommands.HoldForUpdate(); err != nil {
 		return err

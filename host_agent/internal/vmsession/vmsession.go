@@ -150,12 +150,19 @@ func (s *Sessions) Start(ctx context.Context, command commands.Command) error {
 	return nil
 }
 
-// HoldForUpdate has no session open until ReleaseUpdateHold, and ends those open, each told why (UpdateCause):
-// the agent's exit for its new build would end them anyway, and a person's session never holds an update off. It
-// waits up to EndWithin for their ends to be sent.
+// HoldForUpdate has no session open until ReleaseUpdateHold. Those open go on: a person's session never holds an
+// update off, and an update whose install fails leaves them as they are. EndForUpdate ends them once it is installed.
 func (s *Sessions) HoldForUpdate() error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.held = true
+	return nil
+}
+
+// EndForUpdate ends the sessions open once the agent's new build is installed, each told why (UpdateCause): the
+// agent's exit for it would end them anyway. It waits up to EndWithin for their ends to be sent.
+func (s *Sessions) EndForUpdate() {
+	s.mu.Lock()
 	ending := make(map[*session]context.CancelFunc, len(s.open))
 	maps.Copy(ending, s.open)
 	s.mu.Unlock()
@@ -173,7 +180,6 @@ func (s *Sessions) HoldForUpdate() error {
 	case <-time.After(s.endWithin()):
 		s.logf("update: the sessions ended for it did not send their end within %s", s.endWithin())
 	}
-	return nil
 }
 
 // ReleaseUpdateHold ends the hold of an update that failed.

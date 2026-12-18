@@ -162,23 +162,28 @@ func TestThePersonEndingTheSessionHangsTheShellUp(t *testing.T) {
 	sessions.ReleaseUpdateHold()
 }
 
-func TestAnUpdateThatWaitsEndsTheOpenSessionsSayingWhyAndOpensNoNewOne(t *testing.T) {
+func TestAnUpdateOpensNoNewSessionAndEndsTheOpenOnesSayingWhyOnceInstalled(t *testing.T) {
 	s := newSymphony(t)
 	sessions := s.sessions(true, nil)
 	open(t, sessions, "shell")
+	if err := sessions.HoldForUpdate(); err != nil {
+		t.Fatalf("an open session held the update off: %v", err)
+	}
+	if err := sessions.Start(context.Background(), commands.Command{Type: Type, Data: []byte(`{"session_id":"s2","kind":"shell","cols":80,"rows":24}`)}); err == nil {
+		t.Fatal("a session opened while the agent updates")
+	}
+	// Held, the open session goes on: the update may still fail.
 	s.input <- map[string]any{"input": []byte("echo ready\n")}
 	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(s.printed(), "ready") && time.Now().Before(deadline); {
 		runtime.Gosched()
 	}
-	if err := sessions.HoldForUpdate(); err != nil {
-		t.Fatalf("an open session held the update off: %v", err)
+	if !strings.Contains(s.printed(), "ready") {
+		t.Fatalf("the held session stopped: printed %q", s.printed())
 	}
+	sessions.EndForUpdate()
 	end := waitEnd(t, s)
 	if *end.Exit != StatusLost || end.Cause != UpdateCause {
 		t.Fatalf("ended with %d, %q", *end.Exit, end.Cause)
-	}
-	if err := sessions.Start(context.Background(), commands.Command{Type: Type, Data: []byte(`{"session_id":"s2","kind":"shell","cols":80,"rows":24}`)}); err == nil {
-		t.Fatal("a session opened while the agent updates")
 	}
 	sessions.ReleaseUpdateHold()
 	sessions.Wait()

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
+	"github.com/tonypine/symphony/host_agent/internal/vmsession"
 )
 
 const newBuild = "the new build"
@@ -379,5 +381,86 @@ func TestANewBuildWhoseTrialDidNotEndInTimeExitsToBeStartedAgain(t *testing.T) {
 	(&Agent{}).watchTrial(ctx)
 	if len(*stoppedExits) != 0 {
 		t.Fatalf("a stopped agent exited: %v", *stoppedExits)
+	}
+}
+
+// sessionSymphony is Symphony's side of a person's session: no frame from the person, and the session's end kept.
+type sessionSymphony struct{ ended chan channel.SessionOutput }
+
+func (s sessionSymphony) SessionInput(ctx context.Context, _ string) (vmsession.InputStream, error) {
+	return quietInput{ctx: ctx}, nil
+}
+
+func (s sessionSymphony) SendSessionOutput(_ context.Context, _ string, frames []channel.SessionOutput) error {
+	for _, frame := range frames {
+		if frame.Exit != nil {
+			s.ended <- frame
+		}
+	}
+	return nil
+}
+
+type quietInput struct{ ctx context.Context }
+
+func (q quietInput) Next() (channel.SessionInput, error) {
+	<-q.ctx.Done()
+	return channel.SessionInput{}, q.ctx.Err()
+}
+
+func (quietInput) Close() error { return nil }
+
+// quietShell is a shell that prints nothing and ends once hung up.
+type quietShell struct {
+	hungUp chan struct{}
+	once   sync.Once
+}
+
+func (s *quietShell) Read([]byte) (int, error) {
+	<-s.hungUp
+	return 0, io.EOF
+}
+
+func (s *quietShell) Write(typed []byte) (int, error) { return len(typed), nil }
+func (s *quietShell) Resize(int, int) error           { return nil }
+func (s *quietShell) Hangup()                         { s.once.Do(func() { close(s.hungUp) }) }
+func (s *quietShell) Wait() int {
+	<-s.hungUp
+	return 0
+}
+
+func TestAnUpdateWhoseInstallFailsLeavesThePersonsSessionOpenAndOneInstalledEndsIt(t *testing.T) {
+	a, _, _, _, _ := updating(t)
+	symphony := sessionSymphony{ended: make(chan channel.SessionOutput, 1)}
+	a.vmSessions.Symphony, a.vmSessions.Log = symphony, a.Log
+	a.vmSessions.Shell = func(context.Context, int, int) (vmsession.Terminal, error) {
+		return &quietShell{hungUp: make(chan struct{})}, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		a.vmSessions.Wait()
+	}()
+	opening := commands.Command{Type: vmsession.Type, Data: []byte(`{"session_id":"s1","kind":"shell","cols":80,"rows":24}`)}
+	if err := a.handleHostCommand(ctx, opening); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.handleHostCommand(ctx, update(t, selfupdate.Arch(), sha("another build"))); !declined(err) {
+		t.Fatalf("err = %v", err)
+	}
+	select {
+	case end := <-symphony.ended:
+		t.Fatalf("an update that was not installed ended the session: %q", end.Cause)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := a.handleHostCommand(ctx, update(t, selfupdate.Arch(), sha(newBuild))); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case end := <-symphony.ended:
+		if *end.Exit != vmsession.StatusLost || end.Cause != vmsession.UpdateCause {
+			t.Fatalf("ended with %d, %q", *end.Exit, end.Cause)
+		}
+	default:
+		t.Fatal("the installed update returned before the session's end was sent")
 	}
 }
