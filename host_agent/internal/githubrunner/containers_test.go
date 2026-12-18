@@ -29,8 +29,8 @@ func fakeHost(t *testing.T, docker string) (*Containers, func() string) {
 		return path
 	}
 	program("docker", docker)
-	firewall := program("iptables", `[ "$2" = -S ] && echo "-A $3 -s 172.30.0.0/16 -m comment --comment \"symphony-github-rnr_1\" -j DROP
--A $3 -s 172.31.0.0/16 -m comment --comment symphony-github-rnr_10 -j DROP"
+	firewall := program("iptables", `[ "$2" = -S ] && echo "-A $3 -i br-3f1c9a7be2d0 -m comment --comment \"symphony-github-rnr_1\" -j DROP
+-A $3 -i br-5e6f7a8b9c0d -m comment --comment symphony-github-rnr_10 -j DROP"
 exit 0
 `)
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
@@ -41,7 +41,7 @@ exit 0
 }
 
 const dockerOK = `case "$1 $2" in
-"network inspect") echo 172.30.0.0/16 ;;
+"network inspect") echo 3f1c9a7be2d04c5a8e6b1f2a3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d ;;
 "ps --all") [ "$3" = --filter ] && echo 1 ;;
 "cp -") cat > "$(dirname "$0")/copied" ;;
 esac
@@ -58,8 +58,9 @@ func TestAJobsContainerIsFencedInBeforeItStartsAndHoldsNothingOfTheVMs(t *testin
 		t.Fatalf("the configuration is on a command line:\n%s", seen)
 	}
 	for _, want := range []string{
-		"iptables -w -I INPUT -s 172.30.0.0/16 -m comment --comment symphony-github-rnr_1 -j DROP",
-		"iptables -w -I DOCKER-USER -s 172.30.0.0/16 -d 192.168.0.0/16",
+		// By the bridge it comes in on, whatever source address a packet says.
+		"iptables -w -I INPUT -i br-3f1c9a7be2d0 -m comment --comment symphony-github-rnr_1 -j DROP",
+		"iptables -w -I DOCKER-USER -i br-3f1c9a7be2d0 -d 192.168.0.0/16",
 		"--runtime sysbox-runc",
 		"--dns 1.1.1.1",
 		"--memory 4096m --memory-swap 4096m",
@@ -79,6 +80,12 @@ func TestAJobsContainerIsFencedInBeforeItStartsAndHoldsNothingOfTheVMs(t *testin
 	if strings.Index(seen, "DOCKER-USER") > strings.Index(seen, "docker start") {
 		t.Errorf("started before it was fenced in:\n%s", seen)
 	}
+	unnamed, _ := fakeHost(t, `[ "$1 $2" = "network inspect" ] && echo short
+exit 0
+`)
+	if err := unnamed.Start(context.Background(), Start{ID: "rnr_1", Repository: "web"}); err == nil || !strings.Contains(err.Error(), "short") {
+		t.Fatalf("err = %v: a network with no bridge to fence is started", err)
+	}
 }
 
 func TestOnlyTheRunnersOwnRulesGoWithIt(t *testing.T) {
@@ -86,7 +93,7 @@ func TestOnlyTheRunnersOwnRulesGoWithIt(t *testing.T) {
 	if err := containers.Remove(context.Background(), "rnr_1"); err != nil {
 		t.Fatal(err)
 	}
-	if seen := calls(); strings.Count(seen, "iptables -w -D") != 2 || strings.Contains(seen, "172.31") || strings.Contains(seen, "volume") {
+	if seen := calls(); strings.Count(seen, "iptables -w -D") != 2 || strings.Contains(seen, "br-5e6f7a8b9c0d") || strings.Contains(seen, "volume") {
 		t.Fatalf("calls\n%s", seen)
 	}
 	missing, _ := fakeHost(t, `case "$1" in rm) echo "No such container" >&2 ;; *) echo "network not found" >&2 ;; esac

@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -162,11 +163,12 @@ func (c *Containers) freePlace(ctx context.Context) (int, error) {
 	return place, nil
 }
 
-// fenceRules keep what comes from subnet out of the VM itself (INPUT) and out of every private network (DOCKER-USER, which
-// Docker passes what it forwards through first). Each has the runner's name as its comment.
-func fenceRules(name, subnet string) [][]string {
+// fenceRules keep what comes in on bridge, the runner's own network's, out of the VM itself (INPUT) and out of every private
+// network (DOCKER-USER, which Docker passes what it forwards through first), whatever source address a packet says: a job's
+// root may forge one. Each has the runner's name as its comment.
+func fenceRules(name, bridge string) [][]string {
 	rule := func(chain string, match ...string) []string {
-		return append(append([]string{chain, "-s", subnet}, match...), "-m", "comment", "--comment", name, "-j", "DROP")
+		return append(append([]string{chain, "-i", bridge}, match...), "-m", "comment", "--comment", name, "-j", "DROP")
 	}
 	rules := [][]string{rule("INPUT")}
 	for _, network := range privateNetworks {
@@ -175,12 +177,18 @@ func fenceRules(name, subnet string) [][]string {
 	return rules
 }
 
+// networkIDForm is a Docker network's id, whose first 12 characters name its bridge on the VM.
+var networkIDForm = regexp.MustCompile(`^[0-9a-f]{12}`)
+
 func (c *Containers) fence(ctx context.Context, name string) error {
-	subnet, err := run(ctx, nil, "docker", "network", "inspect", "--format", "{{(index .IPAM.Config 0).Subnet}}", name)
+	id, err := run(ctx, nil, "docker", "network", "inspect", "--format", "{{.Id}}", name)
 	if err != nil {
 		return err
 	}
-	for _, rule := range fenceRules(name, strings.TrimSpace(subnet)) {
+	if !networkIDForm.MatchString(strings.TrimSpace(id)) {
+		return fmt.Errorf("its network's id names no bridge: %q", strings.TrimSpace(id))
+	}
+	for _, rule := range fenceRules(name, "br-"+strings.TrimSpace(id)[:12]) {
 		if _, err := run(ctx, nil, c.Firewall, append([]string{"-w", "-I"}, rule...)...); err != nil {
 			return err
 		}
