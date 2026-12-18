@@ -21,7 +21,7 @@ import (
 //
 // SYMPHONY_TRIAL_TART is tart's path when it is not Homebrew's (the machine agent's -tart).
 //
-//	SYMPHONY_TRIAL_VM=macos-trial SYMPHONY_TRIAL_VM_DIR=... SYMPHONY_TRIAL_PROVISIONING=... SYMPHONY_TRIAL_HOST_ID=hst_... \
+//	SYMPHONY_TRIAL_VM=trial-vm SYMPHONY_TRIAL_VM_DIR=... SYMPHONY_TRIAL_PROVISIONING=... SYMPHONY_TRIAL_HOST_ID=hst_... \
 //	  SYMPHONY_TRIAL_CPU=6 SYMPHONY_TRIAL_MEMORY_GB=12 SYMPHONY_TRIAL_DISK_GB=120 go test -count=1 -timeout 4h -v -run TestTrialMakesAMacVM ./internal/tart
 func TestTrialMakesAMacVM(t *testing.T) {
 	name, dir, provisioning := os.Getenv("SYMPHONY_TRIAL_VM"), os.Getenv("SYMPHONY_TRIAL_VM_DIR"), os.Getenv("SYMPHONY_TRIAL_PROVISIONING")
