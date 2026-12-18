@@ -47,7 +47,24 @@ id)
   exit 0 ;;
 sysadminctl)
   case "$1" in
-  -addUser) echo 501 > "$state/users/$2"; [ "$3" = -fullName ] && printf '%s' "$4" > "$state/users/$2.RealName" ;;
+  -addUser)
+    # As macOS's: a user whose full name another has is not made, and it says so but exits 0. Two
+    # at once are found when <root>/s/one-at-a-time is there: the second fails, saying so.
+    if [ -f "$state/one-at-a-time" ]; then
+      mkdir "$state/adding" 2> /dev/null || { echo "sysadminctl: two at once" >&2; exit 1; }
+      sleep 0.3
+    fi
+    taken=
+    for other in "$state"/users/*.RealName; do
+      [ -f "${other%.RealName}" ] && [ "$(cat "$other")" = "$4" ] && taken=1
+    done
+    if [ "$3" = -fullName ] && [ -n "$taken" ]; then
+      echo "User with full name '$4' already exists." >&2
+    else
+      echo 501 > "$state/users/$2"; [ "$3" = -fullName ] && printf '%s' "$4" > "$state/users/$2.RealName"
+    fi
+    rmdir "$state/adding" 2> /dev/null
+    ;;
   -deleteUser)
     rm -f "$state/users/$2" "$state/users/$2.gid"
     # Killed once the record is gone, as the agent's stop does to it.
@@ -1375,5 +1392,36 @@ func TestTheRunnersRootsAreSymphonysBundleWhenItHasACA(t *testing.T) {
 	// Under /private/etc, which every sandbox's profile reads.
 	if !slices.Contains(systemReads("/r", "/m"), resolve("/private/etc")) {
 		t.Fatal("the bundle's folder is not read by sandboxes")
+	}
+}
+
+func TestAUserSysadminctlDidNotMakeIsAnErrorSayingWhatItSaid(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if _, err := f.driver.addAccount(ctx, "first", "Same name", "/var/empty"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.driver.addAccount(ctx, "second", "Same name", "/var/empty")
+	if err == nil || !strings.Contains(err.Error(), "user second is not there after sysadminctl made it; sysadminctl said: User with full name 'Same name' already exists.") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestUsersAreMadeOneAtATime(t *testing.T) {
+	f := newFixture(t)
+	if err := os.WriteFile(filepath.Join(f.state, "one-at-a-time"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 2)
+	for _, name := range []string{"first", "second"} {
+		go func() {
+			_, err := f.driver.addAccount(context.Background(), name, "Run "+name, "/var/empty")
+			errs <- err
+		}()
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
 	}
 }

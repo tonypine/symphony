@@ -146,13 +146,7 @@ func (d *Driver) EnsureDesktopUser(ctx context.Context) (DesktopState, error) {
 		if name != DesktopUser {
 			fullName += " " + name
 		}
-		if _, err := d.run(ctx, d.Tools.Sysadminctl, "-addUser", name, "-fullName", fullName, "-home", home); err != nil {
-			return state, err
-		}
-		if user, found, err = d.lookup(ctx, name); err == nil && !found {
-			err = fmt.Errorf("user %s is not there after sysadminctl made it", name)
-		}
-		if err != nil {
+		if user, err = d.addUser(ctx, name, fullName, "-home", home); err != nil {
 			return state, err
 		}
 		state.Made = true

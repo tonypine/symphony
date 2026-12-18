@@ -220,7 +220,8 @@ func (g *GitHubJobs) ensureAccount(ctx context.Context, name string) (account, e
 		return user, err
 	}
 	if !found {
-		if user, err = d.addAccount(ctx, name, "GitHub jobs", g.home(name)); err != nil {
+		// Its own full name: sysadminctl makes no user whose full name another has.
+		if user, err = d.addAccount(ctx, name, "GitHub jobs "+name, g.home(name)); err != nil {
 			return user, err
 		}
 	}

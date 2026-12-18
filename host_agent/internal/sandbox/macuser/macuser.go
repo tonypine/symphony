@@ -273,6 +273,9 @@ type Driver struct {
 
 	// portsMu keeps two sandboxes from taking the same proxy port at once (listen).
 	portsMu sync.Mutex
+	// usersMu keeps two users from being made at once (addUser): sysadminctl gives each the next
+	// free id, so two made together may be given the same one.
+	usersMu sync.Mutex
 
 	// lastGrantsFileError is the last error reading GrantsFile was logged with (grants), so the same
 	// error is logged once, not at every report.
@@ -481,8 +484,7 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 // addAccount makes a user that is only ever started into (a ticket's, the runtime fills'): hidden,
 // not an admin, no shell, no password.
 func (d *Driver) addAccount(ctx context.Context, name, fullName, home string) (account, error) {
-	if _, err := d.run(ctx, d.Tools.Sysadminctl, "-addUser", name, "-fullName", fullName,
-		"-shell", "/usr/bin/false", "-home", home); err != nil {
+	if _, err := d.addUser(ctx, name, fullName, "-shell", "/usr/bin/false", "-home", home); err != nil {
 		return account{}, err
 	}
 	record := "/Users/" + name
@@ -494,9 +496,27 @@ func (d *Driver) addAccount(ctx context.Context, name, fullName, home string) (a
 	if _, err := d.run(ctx, d.Tools.Dscl, ".", "-create", record, "Password", "*"); err != nil {
 		return account{}, err
 	}
+	user, _, err := d.lookup(ctx, name)
+	return user, err
+}
+
+// addUser makes the user name, full name fullName, with sysadminctl's other options, one user at a
+// time (usersMu), and answers its ids. sysadminctl says why it made no user, as for a full name
+// another user has, and still exits 0: the error says what it said.
+func (d *Driver) addUser(ctx context.Context, name, fullName string, options ...string) (account, error) {
+	d.usersMu.Lock()
+	defer d.usersMu.Unlock()
+	args := append([]string{"-addUser", name, "-fullName", fullName}, options...)
+	said, err := d.runSaying(ctx, d.Tools.Sysadminctl, args...)
+	if err != nil {
+		return account{}, err
+	}
 	user, found, err := d.lookup(ctx, name)
 	if err == nil && !found {
-		err = fmt.Errorf("user %s is not there after sysadminctl made it", name)
+		if said == "" {
+			said = "nothing"
+		}
+		err = fmt.Errorf("user %s is not there after sysadminctl made it; sysadminctl said: %s", name, said)
 	}
 	return user, err
 }
@@ -1678,11 +1698,26 @@ func saysNothingRuns(err error) bool {
 // run runs tool with args and answers its standard output. The error names the tool only: a
 // command line is not logged.
 func (d *Driver) run(ctx context.Context, tool string, args ...string) ([]byte, error) {
+	stdout, _, err := d.runBoth(ctx, tool, args...)
+	return stdout, err
+}
+
+// runSaying is run for a tool that says why it did nothing even when it succeeds: it answers all
+// the tool printed, standard output then standard error.
+func (d *Driver) runSaying(ctx context.Context, tool string, args ...string) (string, error) {
+	stdout, stderr, err := d.runBoth(ctx, tool, args...)
+	return strings.TrimSpace(strings.TrimSpace(string(stdout)) + "\n" + stderr), err
+}
+
+// runBoth is run answering standard error too.
+func (d *Driver) runBoth(ctx context.Context, tool string, args ...string) ([]byte, string, error) {
 	command := exec.CommandContext(ctx, tool, args...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
-	if err := command.Run(); err != nil {
-		return stdout.Bytes(), &commandError{tool: filepath.Base(tool), err: err, stderr: strings.TrimSpace(stderr.String())}
+	err := command.Run()
+	said := strings.TrimSpace(stderr.String())
+	if err != nil {
+		return stdout.Bytes(), said, &commandError{tool: filepath.Base(tool), err: err, stderr: said}
 	}
-	return stdout.Bytes(), nil
+	return stdout.Bytes(), said, nil
 }
