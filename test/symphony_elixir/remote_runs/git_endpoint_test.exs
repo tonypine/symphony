@@ -518,6 +518,29 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       assert [%{payload: %{head: ^head}}] = TicketEvents.query(@issue_id, types: ["git.pushed"], limit: :all)
     end
 
+    test "a check step with nothing to run at the head counts as passed, from Symphony's steps alone", %{root: root, url: url, token: token} do
+      work = clone_and_commit!(root, url, token)
+      head = rev!(work, "HEAD")
+      # The agent's own word for a step is no proof.
+      {:ok, _event} =
+        TicketEvents.record("web", @issue_id, "step.completed", %{step_id: "fast_checks", title: "Format and lint", mode: "delegated", outcome: "skipped", reason: "said so"},
+          run_id: "run-1",
+          head_sha: head
+        )
+
+      record_step!("types", "empty", head)
+
+      capture_log(fn ->
+        assert {_output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+        assert status != 0
+      end)
+
+      # No fast check of the manifest applies to the change: Symphony's step skipped it.
+      record_step!("fast_checks", "skipped", head)
+      assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      assert_received {:github_push, _args, _cd}
+    end
+
     test "a run whose spec has no types step needs only fast_checks", %{root: root, url: url, token: token} do
       :ok = put_spec("run-1", "web", [%{id: "fast_checks"}])
       work = clone_and_commit!(root, url, token)
@@ -692,6 +715,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
   defp record_step!(step_id, outcome, head) do
     payload = %{step_id: step_id, title: step_id, mode: "machine", outcome: outcome}
     payload = if outcome == "failed", do: Map.merge(payload, %{returns_to: "code", returns_to_title: "Write the code", reason: "a check failed"}), else: payload
+    payload = if outcome in ["skipped", "empty"], do: Map.put(payload, :reason, "no check of the repository's manifest applies to the changed files"), else: payload
     {:ok, _event} = TicketEvents.record("web", @issue_id, "step.completed", payload, run_id: "run-1", head_sha: head)
   end
 
