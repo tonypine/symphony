@@ -69,8 +69,50 @@ defmodule SymphonyElixir.Infrastructure.RunRecordsTest do
     record!("issue-1", "run.dispatched", %{run_id: "run-1", host_id: host, kind: "implementation"}, "run-1", DateTime.add(@now, -60))
     record!("issue-1", "step.started", step("code"), "run-1", DateTime.add(@now, -30))
 
-    assert %{running: [%{step: "code", usual_seconds: nil}]} = RunRecords.read(@now, snapshot: %{}, job_waits: %{})
+    {read, ticket_reads} = ticket_index_reads(fn -> RunRecords.read(@now, snapshot: %{}, job_waits: %{}) end)
+    assert %{running: [%{step: "code", usual_seconds: nil}]} = read
+    # Only the 50 newest ticket records are read out of the store (and the run's own, for its title): never all of them.
+    refute :all in ticket_reads
+    assert length(ticket_reads) <= 51
   end
+
+  @ticket_index :symphony_run_store_ticket_index
+
+  # The ticket records `fun` reads out of the run store's ticket index, one entry per key read, `:all` for a read of
+  # every record (a match on the whole table).
+  defp ticket_index_reads(fun) do
+    test = self()
+    tracer = spawn_link(fn -> collect_ticket_index_reads(test, []) end)
+    :erlang.trace_pattern({:mnesia, :read, :_}, true, [:global])
+    :erlang.trace_pattern({:mnesia, :match_object, :_}, true, [:global])
+    :erlang.trace(self(), true, [:call, {:tracer, tracer}])
+
+    try do
+      result = fun.()
+      :erlang.trace(self(), false, [:call])
+      send(tracer, :done)
+      assert_receive {:ticket_index_reads, reads}
+      {result, reads}
+    after
+      :erlang.trace_pattern({:mnesia, :_, :_}, false, [:global])
+    end
+  end
+
+  defp collect_ticket_index_reads(test, reads) do
+    receive do
+      {:trace, _pid, :call, {:mnesia, function, args}} ->
+        collect_ticket_index_reads(test, ticket_index_read(function, args) ++ reads)
+
+      :done ->
+        send(test, {:ticket_index_reads, reads})
+    end
+  end
+
+  defp ticket_index_read(:read, [@ticket_index, key | _lock]), do: [key]
+  defp ticket_index_read(:read, [{@ticket_index, key} | _lock]), do: [key]
+  defp ticket_index_read(:match_object, [@ticket_index | _rest]), do: [:all]
+  defp ticket_index_read(:match_object, [pattern | _rest]) when elem(pattern, 0) == @ticket_index, do: [:all]
+  defp ticket_index_read(_function, _args), do: []
 
   test "a GitHub job on a VM is one step, beside the median of the same job's last runs; a queued one waits with why" do
     host = host!("linux")

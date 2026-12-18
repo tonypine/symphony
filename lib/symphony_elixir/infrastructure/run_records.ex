@@ -160,10 +160,10 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
   defp slow?(seconds, usual), do: seconds > usual * @slow_at
 
   # The usual seconds of each step of `repo_key`'s runs on a host of `kind`: the median of the last of each, by its id
-  # (the set-up by its title), from the repository's most recently updated tickets (they come newest first).
+  # (the set-up by its title), from the repository's most recently updated tickets, the only ones read out of the store.
   defp usual_steps({repo_key, kind}, hosts) do
     durations =
-      for %{issue_id: issue_id} <- repo_key |> RunStore.list_ticket_states() |> List.wrap() |> Enum.take(@usual_from_tickets),
+      for %{issue_id: issue_id} <- repo_key |> RunStore.list_recent_ticket_states(@usual_from_tickets) |> List.wrap(),
           {_run_id, events} <- issue_id |> TicketEvents.query(types: @step_types, limit: :all) |> List.wrap() |> Enum.group_by(& &1.run_id),
           run_kind(events, hosts) == kind,
           duration <- run_durations(events),
