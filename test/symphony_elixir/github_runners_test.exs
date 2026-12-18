@@ -308,10 +308,12 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       fail!(github, "actions/runners/generate-jitconfig", "gh: Server Error (HTTP 500)")
       log = capture_log(fn -> assert {:error, {:registration, _sentence}} = Runners.configuration(host, runner.id, world.gh) end)
       assert log =~ "A GitHub runner could not be registered runner_id=#{runner.id} repository=acme/web reason=GitHub answered: gh: Server Error (HTTP 500)"
+      assert %{last_error: "It could not be registered: GitHub answered: gh: Server Error (HTTP 500)"} = row(runner)
 
       # One whose registration GitHub has given a job has started already.
       unfail!(github)
       configured!(world, host, runner)
+      assert %{last_error: nil} = row(runner)
       %{github_runner_id: registration} = row(runner)
       fail!(github, "actions/runners/#{registration}", "gh: is currently running a job (HTTP 422)")
       assert Runners.configuration(host, runner.id, world.gh) == {:error, :not_found}
@@ -514,10 +516,10 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       fail!(github, "actions/runners/#{registration}", "gh: Server Error (HTTP 502)")
       log = capture_log(fn -> look!() end)
       assert log =~ "A GitHub runner's registration could not be removed runner_id=#{runner.id} repository=acme/web reason=GitHub answered: gh: Server Error (HTTP 502)"
-      assert %{github_runner_id: ^registration} = row(runner)
+      assert %{github_runner_id: ^registration, last_error: "Its registration could not be removed: GitHub answered: gh: Server Error (HTTP 502)"} = row(runner)
       unfail!(github)
       look!()
-      assert %{github_runner_id: nil} = row(runner)
+      assert %{github_runner_id: nil, last_error: nil} = row(runner)
     end
 
     test "rows older than a week are forgotten", %{gh: gh} do
@@ -715,6 +717,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       fail!(github, "actions/runners/#{registration}", "gh: Server Error (HTTP 502)")
       log = capture_log(fn -> look!() end)
       assert log =~ "A GitHub runner's registration could not be removed runner_id=#{waiting.id}"
+      assert %{last_error: "Its registration could not be removed: GitHub answered: gh: Server Error (HTTP 502)"} = row(waiting)
       assert registered(github) == [waiting.id]
       assert %{state: "ended", lost: false, ended_why: "Symphony has not read whose code it runs yet."} = row(starting)
 
@@ -901,10 +904,21 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
     test "a rerun GitHub refuses for good is said as a warning", %{github: github} = world do
       fail!(github, "actions/jobs/1/rerun", "gh: Resource not accessible by integration (HTTP 403)")
-      broken!(world, job(1, "queued"))
-      log = capture_log(fn -> look!() end)
+      # The look a report wakes may ask before the test's own.
+      log =
+        capture_log(fn ->
+          broken!(world, job(1, "queued"))
+          look!()
+        end)
+
       assert log =~ "[warning] GitHub refused to rerun the job github_job_id=1 repository=acme/web"
-      assert [%{rerun: nil}] = Jobs.list()
+      assert [%{rerun: nil, rerun_refusal: "gh: Resource not accessible by integration (HTTP 403)"}] = Jobs.list()
+
+      # Said once: the next looks are asked again, quietly while GitHub says the same.
+      assert capture_log(fn -> look!() end) == ""
+      unfail!(github)
+      look!()
+      assert [%{rerun: "asked", rerun_refusal: nil}] = Jobs.list()
     end
 
     test "a job that failed by itself is not rerun", %{github: github} = world do

@@ -10,7 +10,8 @@ defmodule SymphonyElixir.Infrastructure.GitHubJob do
   code is another repository's, a fork's, gets no runner. `rerun` is `asked` for one whose runner broke and that Symphony had
   GitHub run again, `question` for one a person decides on, and `unreadable` for one that is not run again because its
   workflow run could not be read: GitHub answered 404, or failed `workflow_read_failures` (counted here, so a restart goes on
-  from them) three times. `queued_at`, `started_at` and `completed_at` are GitHub's times.
+  from them) three times. `rerun_refusal` is GitHub's answer when it refused to run it again for a reason other than its run
+  going on, nil once it did. `queued_at`, `started_at` and `completed_at` are GitHub's times.
   """
 
   @behaviour SymphonyElixir.Infrastructure.Entity
@@ -24,7 +25,7 @@ defmodule SymphonyElixir.Infrastructure.GitHubJob do
   @impl true
   def fields do
     ~w(github_job_id repository_id run_id run_attempt workflow workflow_path name url labels head_repository head_branch head_sha state conclusion
-       runner_name queued_at started_at completed_at rerun workflow_read_failures)a
+       runner_name queued_at started_at completed_at rerun workflow_read_failures rerun_refusal)a
   end
 
   @impl true

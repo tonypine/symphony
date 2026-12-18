@@ -157,13 +157,14 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
       {:error, reason} ->
         why = Registration.sentence(reason)
         Logger.warning("A GitHub runner could not be registered runner_id=#{runner.id} repository=#{runner.github} reason=#{why}")
+        _written = write(runner.id, fn _runner -> %{last_error: "It could not be registered: #{why}"} end)
         {:error, {:registration, why}}
     end
   end
 
   # The runner may have ended while GitHub was asked: then nothing is to start with its configuration.
   defp registered(runner, id, config, opts) do
-    case write(runner.id, &if(&1.state == "starting" and &1.github_runner_id == runner.github_runner_id, do: %{github_runner_id: id})) do
+    case write(runner.id, &if(&1.state == "starting" and &1.github_runner_id == runner.github_runner_id, do: %{github_runner_id: id, last_error: nil})) do
       {:ok, _runner} ->
         {:ok, config}
 
@@ -343,8 +344,15 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   defp delete_registration(runner, opts) do
     case Registration.delete(runner, opts) do
       {:error, reason} = error ->
-        Logger.warning("A GitHub runner's registration could not be removed runner_id=#{runner.id} repository=#{runner.github} reason=#{Registration.sentence(reason)}")
+        why = Registration.sentence(reason)
+        Logger.warning("A GitHub runner's registration could not be removed runner_id=#{runner.id} repository=#{runner.github} reason=#{why}")
+        _written = write(runner.id, fn _runner -> %{last_error: "Its registration could not be removed: #{why}"} end)
         error
+
+      # Rows from before the field have none.
+      :ok when is_map_key(runner, :last_error) and is_binary(runner.last_error) ->
+        _written = write(runner.id, fn _runner -> %{last_error: nil} end)
+        :ok
 
       deleted_or_busy ->
         deleted_or_busy

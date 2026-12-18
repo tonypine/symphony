@@ -98,15 +98,25 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
         mark(job, "asked")
 
       {:error, reason} ->
-        log_refusal(reason, "github_job_id=#{job.github_job_id} repository=#{github} reason=#{Api.sentence(reason)}")
+        keep_refusal(job, reason, "github_job_id=#{job.github_job_id} repository=#{github} reason=#{Api.sentence(reason)}")
     end
   end
 
-  # GitHub refuses while the run goes on; any other refusal stays until a person changes something.
-  defp log_refusal(reason, fields) do
-    if match?({:gh_failed, _args, _status, output} when is_binary(output), reason) and elem(reason, 3) =~ "already running",
-      do: Logger.info("GitHub does not rerun the job yet #{fields}"),
-      else: Logger.warning("GitHub refused to rerun the job #{fields}")
+  # GitHub refuses while the run goes on. Any other refusal stays until a person changes something: it is kept on
+  # the job, and said once while GitHub says the same.
+  defp keep_refusal(job, reason, fields) do
+    refusal = cause(reason)
+
+    cond do
+      refusal =~ "already running" -> Logger.info("GitHub does not rerun the job yet #{fields}")
+      Map.get(job, :rerun_refusal) == refusal -> :ok
+      true -> refuse(job, refusal, fields)
+    end
+  end
+
+  defp refuse(job, refusal, fields) do
+    Logger.warning("GitHub refused to rerun the job #{fields}")
+    update(job, %{rerun_refusal: refusal}, [])
   end
 
   defp ask(%{rerun: nil} = job, github, _opts) do
@@ -139,7 +149,7 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
     }
   end
 
-  defp mark(job, rerun), do: update(job, %{rerun: rerun}, [])
+  defp mark(job, rerun), do: update(job, %{rerun: rerun, rerun_refusal: nil}, [])
 
   defp update(job, changes, events), do: {:ok, _job, _events} = Store.write(fn -> with({:ok, job} <- Store.update(GitHubJob, job.id, changes, DateTime.utc_now()), do: {:ok, job, events}) end)
 end
