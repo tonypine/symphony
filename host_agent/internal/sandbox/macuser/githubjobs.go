@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,6 +25,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/desktopstep"
 	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
+	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
 // githubPrefix starts the name of every account GitHub jobs run as; GitHubJobs ends no other user's processes.
@@ -373,7 +376,49 @@ func (g *GitHubJobs) killProcesses(ctx context.Context, user account) error {
 	if !strings.HasPrefix(user.name, githubPrefix) || user.uid == "" || user.uid == "0" {
 		return fmt.Errorf("%q is no account of GitHub jobs: its processes are never ended", user.name)
 	}
-	return g.Driver.killUserProcesses(ctx, user, "")
+	return g.Driver.endAccountProcesses(ctx, user)
+}
+
+// endAccountProcesses ends every process of user, and what would start them again. Its launchd domains go first: a job of
+// its own there (launchctl submit, KeepAlive) would start its program again under another pid. Then its processes are stopped,
+// so none forks, and killed, by uid, again until ps lists none: a child forked meanwhile is the next round's. Its error names
+// each process still running past killedWithin, with why a domain could not be booted out (one the user has not is none).
+func (d *Driver) endAccountProcesses(ctx context.Context, user account) error {
+	var bootouts []error
+	for _, domain := range []string{"gui/" + user.uid, "user/" + user.uid} {
+		if said, err := d.run(ctx, d.Tools.Launchctl, "bootout", domain); err != nil {
+			bootouts = append(bootouts, fmt.Errorf("launchctl bootout %s: %w: %s", domain, err, strings.TrimSpace(string(said))))
+		}
+	}
+	deadline := time.Now().Add(killedWithin)
+	for {
+		running, err := d.userProcesses(ctx, user, "")
+		if err != nil {
+			return err
+		}
+		if len(running) == 0 {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			still := make([]string, 0, len(running))
+			for pid, command := range running {
+				still = append(still, "pid "+pid+" ("+command+")")
+			}
+			sort.Strings(still)
+			detail := fmt.Sprintf("%s of %s still running %s after SIGKILL", strings.Join(still, ", "), user.name, killedWithin)
+			if len(bootouts) > 0 {
+				detail += "; " + errors.Join(bootouts...).Error()
+			}
+			return uisession.StillRunning{Programs: slices.Collect(maps.Values(running)), Detail: detail}
+		}
+		for _, signal := range []string{"-STOP", "-KILL"} {
+			// pkill answers 1 when nothing matched.
+			if _, err := d.run(ctx, d.Tools.Pkill, signal, "-U", user.uid); err != nil && exitCode(err) != 1 {
+				return err
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // fenceRules keep the accounts uids off the private networks and off the loopback's ports first to last: what the agent

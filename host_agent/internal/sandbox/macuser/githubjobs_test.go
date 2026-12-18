@@ -106,7 +106,7 @@ exit 4`)
 		t.Fatalf("ended %+v", runner)
 	}
 	ended(t, after, "rnr_2")
-	if argv := strings.Join(f.argv(t), "\n"); strings.Contains(argv, "secret") || !strings.Contains(argv, "pkill -KILL -U 501") {
+	if argv := strings.Join(f.argv(t), "\n"); strings.Contains(argv, "secret") || !strings.Contains(argv, "ps -ww -U 501 -o pid=,stat=,command=") {
 		t.Fatalf("argv\n%s", argv)
 	}
 	rules, _ := os.ReadFile(filepath.Join(f.state, "rules"))
@@ -166,6 +166,70 @@ func TestNoOtherAccountsProcessesAreEnded(t *testing.T) {
 	}
 	if strings.Contains(strings.Join(f.argv(t), "\n"), "pkill") {
 		t.Fatal("pkill ran")
+	}
+}
+
+// An account's processes are ended whatever they do meanwhile: a child forked while they are killed, and a job of the account's
+// launchd that starts its program again each time it is ended. One that will not end fails the removal, named.
+func TestEveryProcessOfAJobsAccountIsEndedEvenOneForkedDuringTheKill(t *testing.T) {
+	jobs, f := newGitHubJobs(t, "exit 0")
+	bin := filepath.Dir(f.driver.Tools.ID)
+	running := filepath.Join(f.state, "ps")
+	// pkill -KILL ends what ps lists; the first time, a child was forked meanwhile. Without the account's domains booted out,
+	// launchd starts a program again under a new pid each time.
+	pkill := `#!/bin/sh
+echo "pkill $*" >> ` + f.state + `/argv
+[ "$1" = -KILL ] || exit 0
+[ -f ` + f.state + `/stubborn ] && exit 0
+if [ ! -f ` + f.state + `/forked ]; then touch ` + f.state + `/forked; echo "101 S /bin/sh -c child" > ` + running + `
+elif [ -f ` + f.state + `/kept-alive ] && [ ! -f ` + f.state + `/booted-out ]; then echo "$(( $(cut -d' ' -f1 ` + running + `) + 1 )) S /bin/sh -c again" > ` + running + `
+else : > ` + running + `; fi
+exit 0
+`
+	launchctl := "#!/bin/sh\necho \"launchctl $*\" >> " + f.state + "/argv\n[ \"$*\" = 'bootout user/501' ] && touch " + f.state + "/booted-out\nexit 0\n"
+	for name, body := range map[string]string{"pkill": pkill, "launchctl": launchctl} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	user := account{name: githubPrefix + "web-1", uid: "501", gid: "501"}
+	for _, kept := range []bool{false, true} {
+		for _, name := range []string{"forked", "booted-out"} {
+			_ = os.Remove(filepath.Join(f.state, name))
+		}
+		if kept {
+			if err := os.WriteFile(filepath.Join(f.state, "kept-alive"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.resetArgv()
+		if err := os.WriteFile(running, []byte("100 S /bin/sh job\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := jobs.killProcesses(context.Background(), user); err != nil {
+			t.Fatalf("kept alive %v: %v", kept, err)
+		}
+		if left, _ := os.ReadFile(running); len(left) != 0 {
+			t.Fatalf("kept alive %v: still running %s", kept, left)
+		}
+		argv := strings.Join(f.argv(t), "\n")
+		if !strings.HasPrefix(argv, "launchctl bootout gui/501\nlaunchctl bootout user/501\n") || !strings.Contains(argv, "pkill -STOP -U 501\npkill -KILL -U 501") {
+			t.Fatalf("kept alive %v:\n%s", kept, argv)
+		}
+	}
+
+	defer func(within time.Duration) { killedWithin = within }(killedWithin)
+	killedWithin = 300 * time.Millisecond
+	for _, name := range []string{"stubborn"} {
+		if err := os.WriteFile(filepath.Join(f.state, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(running, []byte("100 S /bin/sh job\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := jobs.killProcesses(context.Background(), user); err == nil || !strings.Contains(err.Error(), "pid 100 (/bin/sh job)") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
