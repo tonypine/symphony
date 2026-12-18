@@ -181,12 +181,19 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
   @doc """
   The host with the most room for a GitHub job on `host_kind`, as `pick/3` picks a run's: one whose agent has GitHub's runner
-  program ready (`last_report["github_runner"]`). Else why none takes it, in a sentence.
+  program ready (`last_report["github_runner"]`), and runs on the processor the job asks for (`:architecture`, as the agent
+  names it in `agent_arch`), when it asks for one. Else why none takes it, in a sentence.
   """
   @spec place_github_job(atom(), keyword()) :: {:ok, String.t()} | {:error, String.t()}
   def place_github_job(host_kind, opts \\ []) do
     held = Places.held()
-    hosts = host_kind |> taking_hosts(Infrastructure.list_hosts(), opts) |> Enum.filter(&takes_github_jobs?/1)
+    architecture = Keyword.get(opts, :architecture)
+
+    hosts =
+      host_kind
+      |> taking_hosts(Infrastructure.list_hosts(), opts)
+      |> Enum.filter(&(takes_github_jobs?(&1) and runs_on?(&1, architecture)))
+
     {open, refusing} = Enum.split_with(hosts, &(github_job_refusal(&1) == nil))
 
     case open |> Enum.map(&{&1, Places.free(&1, :github_job, held)}) |> Enum.max_by(fn {_host, {free, reason}} -> {free, nearness(reason)} end, fn -> nil end) do
@@ -194,9 +201,13 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
       {host, {0, {:low_memory, free, needed}}} -> {:error, "#{host.name} has #{VmLimits.gigabytes(max(free, 0))} GB of memory free and a job needs #{VmLimits.gigabytes(needed)}."}
       {_host, _full} -> {:error, "Every VM is full."}
       nil when refusing != [] -> {:error, "#{hd(refusing).name}: #{github_job_refusal(hd(refusing))}"}
-      nil -> {:error, "No #{if host_kind == :macos, do: "macOS", else: "Linux"} VM takes GitHub jobs."}
+      nil -> {:error, "No #{if host_kind == :macos, do: "macOS", else: "Linux"} VM#{if architecture, do: " on #{architecture}"} takes GitHub jobs."}
     end
   end
+
+  # A Mac's agent names its processor with its system: `darwin-arm64`.
+  defp runs_on?(_host, nil), do: true
+  defp runs_on?(host, architecture), do: String.replace_prefix(Map.get(host, :agent_arch) || "", "darwin-", "") == architecture
 
   @doc "Whether a person has `host` take GitHub jobs (`SymphonyElixir.Infrastructure.VmLimits`)."
   @spec takes_github_jobs?(map()) :: boolean()

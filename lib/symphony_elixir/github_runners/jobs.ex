@@ -44,6 +44,18 @@ defmodule SymphonyElixir.GitHubRunners.Jobs do
     end
   end
 
+  @doc "The processor `labels` ask for, by the name a host's agent gives it (`agent_arch`): nil when they ask for none."
+  @spec find_architecture([String.t()]) :: String.t() | nil
+  def find_architecture(labels) do
+    asked = Enum.map(labels, &String.downcase/1)
+
+    cond do
+      "arm64" in asked -> "arm64"
+      "x64" in asked -> "amd64"
+      true -> nil
+    end
+  end
+
   defp system_labels(:linux), do: ~w(self-hosted linux x64 arm64)
   defp system_labels(:macos), do: ~w(self-hosted macos arm64)
 

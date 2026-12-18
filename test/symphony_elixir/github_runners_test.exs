@@ -534,6 +534,18 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert Runners.failing("api", @linux, DateTime.utc_now()) == nil
     end
 
+    test "a job that asks for a processor goes to a VM of that processor only", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued", %{"labels" => ["symphony-linux", "arm64"]}), job(2, "queued", %{"labels" => ["symphony-linux", "X64"]})])
+      start!(world)
+      assert [%{labels: ["X64", "symphony-linux"], host_id: ^host}] = Runners.unended()
+      assert waits_by_job()[1] == "No Linux VM on arm64 takes GitHub jobs."
+
+      arm = host!("linux-arm", %{}, %{agent_arch: "arm64"})
+      look!()
+      assert [%{host_id: ^host}, %{labels: ["arm64", "symphony-linux"], host_id: ^arm}] = Runners.unended()
+    end
+
     test "a VM with too little memory says how much" do
       host = host!("linux-1")
       report!(host, [], %{memory_available_mb: 1024})
