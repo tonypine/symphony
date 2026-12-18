@@ -242,3 +242,44 @@ func TestReadinessIsReadOnceAMinute(t *testing.T) {
 		t.Fatalf("%+v", said)
 	}
 }
+
+func TestAStopDuringAStartEndsTheRunnerOnceItStarted(t *testing.T) {
+	runners, machine := newRunners()
+	machine.wait = make(chan struct{})
+	ctx := context.Background()
+	if err := runners.Handle(ctx, command(StartType, "rnr_1", "web")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runners.Handle(ctx, command(StopType, "rnr_1", "")); err != nil {
+		t.Fatal(err)
+	}
+	close(machine.wait)
+	reported := awaited(t, runners)
+	if slices.ContainsFunc(reported, func(runner manifest.GitHubRunner) bool {
+		return runner.State == manifest.GitHubRunnerRunning || runner.Broke
+	}) {
+		t.Fatalf("reported %+v", reported)
+	}
+	if found, _ := machine.List(ctx); len(found) != 0 {
+		t.Fatalf("still on the machine: %+v", found)
+	}
+
+	machine.wait = make(chan struct{})
+	if err := runners.Handle(ctx, command(StartType, "rnr_2", "web")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runners.Handle(ctx, command(StopType, "rnr_2", "")); err != nil {
+		t.Fatal(err)
+	}
+	machine.removes = errors.New("busy")
+	close(machine.wait)
+	reported = awaited(t, runners)
+	if len(reported) != 1 || reported[0].State != manifest.GitHubRunnerEnded || reported[0].Broke || !strings.Contains(reported[0].Why, "busy") {
+		t.Fatalf("reported %+v", reported)
+	}
+	machine.removes = nil
+	runners.Taken(ctx, reported)
+	if found, _ := machine.List(ctx); len(found) != 0 {
+		t.Fatalf("still on the machine: %+v", found)
+	}
+}

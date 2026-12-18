@@ -77,8 +77,9 @@ type Runners struct {
 	mu sync.Mutex
 	// starting are those whose start goes on, ended what a report has to say of those that could not start or were ended for
 	// memory, and stopped those
-	// Symphony stopped, whose end is no breakdown.
+	// Symphony stopped, whose end is no breakdown. cancels ends a start that goes on, when Symphony stops its runner.
 	starting map[string]bool
+	cancels  map[string]context.CancelFunc
 	ended    map[string]manifest.GitHubRunner
 	stopped  map[string]bool
 	updating bool
@@ -124,7 +125,9 @@ func (r *Runners) Handle(ctx context.Context, command commands.Command) error {
 		return nil
 	}
 	set(&r.starting, asked.RunnerID, true)
-	go r.start(ctx, asked.RunnerID, asked.Repository)
+	starting, cancel := context.WithCancel(ctx)
+	set(&r.cancels, asked.RunnerID, cancel)
+	go r.start(starting, asked.RunnerID, asked.Repository)
 	return nil
 }
 
@@ -146,7 +149,16 @@ func (r *Runners) start(ctx context.Context, id, repository string) {
 		err = r.startConfigured(ctx, start)
 	}
 	r.mu.Lock()
+	stopped := r.stopped[id]
+	r.mu.Unlock()
+	if stopped {
+		// Symphony stopped it while it started: what the start made is taken away, and its end is no breakdown.
+		err = r.removeStopped(ctx, id)
+	}
+	r.mu.Lock()
 	delete(r.starting, id)
+	r.cancels[id]()
+	delete(r.cancels, id)
 	if err != nil {
 		set(&r.ended, id, manifest.GitHubRunner{ID: id, State: manifest.GitHubRunnerEnded, Why: "It could not start: " + err.Error()})
 		r.Log.Printf("GitHub runner %s did not start: %v", id, err)
@@ -178,9 +190,27 @@ func (r *Runners) startConfigured(ctx context.Context, start Start) error {
 	return nil
 }
 
+// removeStopped takes away a runner Symphony stopped while it started.
+func (r *Runners) removeStopped(ctx context.Context, id string) error {
+	if err := r.Machine.Remove(context.WithoutCancel(ctx), id); err != nil {
+		return fmt.Errorf("it was stopped as it started, and could not be removed: %w", err)
+	}
+	r.mu.Lock()
+	delete(r.stopped, id)
+	r.mu.Unlock()
+	return nil
+}
+
 func (r *Runners) stop(ctx context.Context, id string) error {
 	r.mu.Lock()
 	set(&r.stopped, id, true)
+	if r.starting[id] {
+		// The start ends it once its machine answered: a removal now could come before what the start makes.
+		r.cancels[id]()
+		r.mu.Unlock()
+		r.changed()
+		return nil
+	}
 	r.mu.Unlock()
 	err := r.Machine.Remove(ctx, id)
 	r.changed()
