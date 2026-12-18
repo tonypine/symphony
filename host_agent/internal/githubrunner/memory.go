@@ -20,13 +20,14 @@ const lowLooks = 3
 
 // WatchMemory ends, until ctx does, a job that uses more than a place while the VM runs out of memory: it would take the
 // memory of the tickets beside it, which the system then slows or ends. A job over its place in a VM with room goes on. free is
-// the VM's available memory and what has to stay free, both 0 while not known.
+// the VM's available memory and what has to stay free, both 0 while not known; a watch with no floor says once that it
+// ends no job.
 func (r *Runners) WatchMemory(ctx context.Context, free func() (availableMB, floorMB int)) {
 	machine, ok := r.Machine.(Metered)
 	if !ok {
 		return
 	}
-	low := 0
+	low, saidUnwatched := 0, false
 	for {
 		select {
 		case <-ctx.Done():
@@ -34,6 +35,10 @@ func (r *Runners) WatchMemory(ctx context.Context, free func() (availableMB, flo
 		case <-time.After(lookEvery):
 		}
 		available, floor := free()
+		if floor <= 0 && !saidUnwatched {
+			r.Log.Printf("no GitHub job is ended for memory: Symphony set no memory to keep free on the VM")
+		}
+		saidUnwatched = floor <= 0
 		if available <= 0 || available >= floor {
 			low = 0
 			continue

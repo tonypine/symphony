@@ -96,3 +96,46 @@ func TestNoJobIsEndedForMemoryThatIsNotItsToGive(t *testing.T) {
 		t.Fatalf("logs %s", logs.String())
 	}
 }
+
+// With no limits from Symphony there is no floor to watch the VM's memory by: the watch says so, once.
+func TestAWatchWithNoLimitsSaysItEndsNoJob(t *testing.T) {
+	before := lookEvery
+	lookEvery = time.Millisecond
+	defer func() { lookEvery = before }()
+	runners, machine := newRunners()
+	var logs strings.Builder
+	var logged sync.Mutex
+	runners.Log.SetOutput(writerFunc(func(text []byte) (int, error) {
+		logged.Lock()
+		defer logged.Unlock()
+		return logs.Write(text)
+	}))
+	runners.Machine = meteredMachine{fakeMachine: machine}
+	looks := make(chan struct{}, 100)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		runners.WatchMemory(ctx, func() (int, int) {
+			select {
+			case looks <- struct{}{}:
+			default:
+			}
+			return 500, 0
+		})
+		close(done)
+	}()
+	for range 5 {
+		<-looks
+	}
+	cancel()
+	<-done
+	logged.Lock()
+	defer logged.Unlock()
+	if strings.Count(logs.String(), "no GitHub job is ended for memory: Symphony set no memory to keep free on the VM") != 1 {
+		t.Fatalf("logs %q", logs.String())
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (w writerFunc) Write(text []byte) (int, error) { return w(text) }
