@@ -254,7 +254,8 @@ func (c *Containers) List(ctx context.Context) ([]Found, error) {
 		runner := Found{ID: inspected[0].Config.Labels[runnerLabel], Running: state.Status != "exited" && state.Status != "dead", Status: state.ExitCode}
 		if state.Status == "created" {
 			// Its start goes on, or the agent ended in the middle of it.
-			runner.Running, runner.Why = false, "It was made and never started."
+			// The status says it broke: a container that never started did not end by itself.
+			runner.Running, runner.Status, runner.Why = false, 1, "It was made and never started."
 		} else if !runner.Running {
 			runner.Output, _ = run(ctx, nil, "docker", "logs", "--tail", "60", container)
 			runner.Output = runner.Output[max(0, len(runner.Output)-OutputBytes):]

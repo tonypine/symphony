@@ -167,7 +167,8 @@ esac
 		{ID: "rnr_a", Running: true},
 		{ID: "rnr_b", Output: "out\nerr\n"},
 		{ID: "rnr_c", Status: 137, Why: "It used all the memory it may.", Output: "out\nerr\n"},
-		{ID: "rnr_d", Why: "It was made and never started."},
+		// Its start was cut short: it broke, it did not end by itself.
+		{ID: "rnr_d", Status: 1, Why: "It was made and never started."},
 	}
 	if fmt.Sprint(found) != fmt.Sprint(want) {
 		t.Fatalf("found %+v", found)
