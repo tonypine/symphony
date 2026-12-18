@@ -139,6 +139,50 @@ exit 4`)
 	}
 }
 
+func TestARunnerSaysWhetherItTookAJobAndItsEndIsWaitedFor(t *testing.T) {
+	jobs, f := newGitHubJobs(t, `echo "2026-12-18 20:37:50Z: Running job: build"
+while [ ! -f "$HOME/go" ]; do sleep 0.02; done`)
+	ctx, cancel := context.WithCancel(context.Background())
+	if err := jobs.Start(ctx, githubrunner.Start{ID: "rnr_1", Repository: "web", Configuration: "secret"}); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		found, err := jobs.List(ctx)
+		if err != nil || len(found) != 1 || !found[0].Running {
+			t.Fatalf("found %+v, err = %v", found, err)
+		}
+		if found[0].TookJob {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("it took a job, and that is not said")
+		}
+	}
+	cancel()
+	if err := jobs.AwaitEnd(ctx, "rnr_1"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v: its end is waited for after the agent's", err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- jobs.AwaitEnd(context.Background(), "rnr_1") }()
+	select {
+	case err := <-ended:
+		t.Fatalf("err = %v: it runs", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := os.WriteFile(filepath.Join(f.driver.HomeRoot, "symphony-gh-web-1", "go"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-ended; err != nil {
+		t.Fatal(err)
+	}
+	if found, _ := jobs.List(context.Background()); len(found) != 1 || found[0].Running || found[0].Status != 0 || !found[0].TookJob {
+		t.Fatalf("found %+v", found)
+	}
+	if jobs.AwaitEnd(context.Background(), "rnr_2") == nil {
+		t.Fatal("no such runner, and no error")
+	}
+}
+
 func TestAJobTheVMsRestartEndedBroke(t *testing.T) {
 	jobs, _ := newGitHubJobs(t, "exit 0")
 	if found, err := jobs.List(context.Background()); err != nil || len(found) != 0 {

@@ -58,6 +58,25 @@ func (m *fakeMachine) List(context.Context) ([]Found, error) {
 	return found, m.list
 }
 
+func (m *fakeMachine) AwaitEnd(ctx context.Context, id string) error {
+	for ctx.Err() == nil {
+		m.mu.Lock()
+		running := m.runners[id].Running
+		m.mu.Unlock()
+		if !running {
+			return nil
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return ctx.Err()
+}
+
+func (m *fakeMachine) put(runner Found) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runners[runner.ID] = runner
+}
+
 func (m *fakeMachine) Remove(_ context.Context, id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -128,7 +147,7 @@ func TestARunnerStartsOnceRunsAndIsRemovedOnceItsEndWasTaken(t *testing.T) {
 		t.Fatal("updated over a job")
 	}
 
-	machine.runners["rnr_1"] = Found{ID: "rnr_1", Status: 137, Why: "It was killed.", Output: "last"}
+	machine.put(Found{ID: "rnr_1", Status: 137, Why: "It was killed.", Output: "last"})
 	reported := runners.Reported(ctx)
 	if want := (manifest.GitHubRunner{ID: "rnr_1", State: manifest.GitHubRunnerEnded, Broke: true, Why: "It was killed.", Output: "last"}); len(reported) != 1 || reported[0] != want {
 		t.Fatalf("reported %+v", reported)
@@ -154,6 +173,71 @@ func TestARunnerStartsOnceRunsAndIsRemovedOnceItsEndWasTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaited(t, runners)
+}
+
+// A runner's end frees its place: Symphony is told at once, by an agent that started after the runner too, and whether it had a job.
+func TestTheEndOfARunnerIsReportedAtOnceWithWhetherItTookAJob(t *testing.T) {
+	runners, machine := newRunners()
+	changed := make(chan struct{}, 10)
+	runners.Changed = func() { changed <- struct{}{} }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	machine.put(Found{ID: "rnr_1", Running: true})
+	for range 2 {
+		if reported := runners.Reported(ctx); len(reported) != 1 || reported[0].TookJob {
+			t.Fatalf("reported %+v", reported)
+		}
+	}
+	machine.put(Found{ID: "rnr_1", Running: true, TookJob: true})
+	if reported := runners.Reported(ctx); !reported[0].TookJob || reported[0].State != manifest.GitHubRunnerRunning {
+		t.Fatalf("reported %+v", reported)
+	}
+	machine.put(Found{ID: "rnr_1", TookJob: true})
+	select {
+	case <-changed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("its end waits for the next report")
+	}
+	if want, reported := (manifest.GitHubRunner{ID: "rnr_1", State: manifest.GitHubRunnerEnded, TookJob: true}), runners.Reported(ctx); len(reported) != 1 || reported[0] != want {
+		t.Fatalf("reported %+v", reported)
+	}
+	if len(changed) != 0 {
+		t.Fatal("its end was reported more than once")
+	}
+}
+
+// unawaitedMachine can't wait for a runner's end.
+type unawaitedMachine struct{ *fakeMachine }
+
+func (unawaitedMachine) AwaitEnd(context.Context, string) error { return errors.New("no daemon") }
+
+func TestAnEndThatCantBeWaitedForIsSaidAndAsksForNoReport(t *testing.T) {
+	runners, machine := newRunners()
+	said := make(chan string, 1)
+	runners.Machine, runners.Log = unawaitedMachine{machine}, log.New(writerFunc(func(text []byte) (int, error) {
+		said <- string(text)
+		return len(text), nil
+	}), "", 0)
+	runners.Changed = func() { t.Error("a report was asked for: one that fails each time would be asked for without end") }
+	machine.put(Found{ID: "rnr_1", Running: true})
+	runners.Reported(context.Background())
+	if text := <-said; !strings.Contains(text, "the end of GitHub runner rnr_1 could not be waited for: no daemon") {
+		t.Fatal(text)
+	}
+}
+
+func TestARunnersOwnOutputSaysWhetherItTookAJob(t *testing.T) {
+	for output, want := range map[string]bool{
+		"\n√ Connected to GitHub\n\nCurrent runner version: '2.339.1'\n2026-12-18 20:37:45Z: Listening for Jobs\n":                                                                                       false,
+		"2026-12-18 20:37:45Z: Listening for Jobs\n2026-12-18 20:37:50Z: Running job: disk-cap\n":                                                                                                        true,
+		"2026-12-18 20:37:50Z: Running job: disk-cap\r\n2026-12-18 20:39:02Z: Job disk-cap completed with result: Failed\nRunner listener exit with 0 return code, stop the service, no retry needed.\n": true,
+		"An error occurred: Not configured. Not Running job: x\n":                                                                                                                                        false,
+		"": false,
+	} {
+		if SaysItTookAJob(output) != want {
+			t.Errorf("%q: not %t", output, want)
+		}
+	}
 }
 
 // removingMachine's removals take until release says so.

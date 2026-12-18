@@ -760,6 +760,9 @@ own runner program, registered for that one job (`SymphonyElixir.GitHubRunners` 
   order they asked. It runs as the desktop's user, with the variables the job names alone, while the job's folder is open to that user.
 - What the tools fetched stays for the repository's next job in the same place; the work folder and the processes do not.
 - A running job holds an update of the agent, a stop, a recreate and a change of size.
+- The agent says whether a runner took a job, from what GitHub's program prints (`Running job: `), and reports a runner's end at
+  once. Symphony then asks GitHub for the repository's jobs, unless a delivery said it already, and starts the next one's runner in the
+  same look. A runner that took a job is no failed start.
 - A job whose runner broke runs again once. A job of `release.yml` never does by itself: a question asks a person. A job whose
   workflow run GitHub answers 404 for, or could not be read three times (counted on the job), is not run again and no one is
   asked: `infrastructure.github_job_not_rerun` records it, with the cause.

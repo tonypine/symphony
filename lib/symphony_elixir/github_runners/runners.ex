@@ -10,6 +10,9 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   A waiting runner is stopped after ten minutes with no job, or at once when its repository and labels have more runners
   than jobs that wait for one.
 
+  Whether a runner got a job its agent says too, from what GitHub's own program prints (`took_job_at`): GitHub's word of which job may
+  come later, and then goes on the row, ended or not. A runner that had a job failed no start, whatever became of the job.
+
   A runner's registration is removed as it ends. One GitHub could not be asked about then is asked for again at each look, as its row
   keeps `github_runner_id` until it is gone.
 
@@ -22,6 +25,8 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   @longest_wait_seconds 600
   @failing_counts_seconds 3600
   @same_failures_told 3
+  # How long GitHub is asked which job a runner took, or whether its job is over, before only the usual reads are left.
+  @settling_seconds 300
 
   alias SymphonyElixir.GitHubRunners.{Jobs, Registration}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, GitHubJob, Host, Runner, Store}
@@ -33,10 +38,14 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   @kept_days 7
   @output_bytes 4_000
 
-  @typedoc "What an agent says of one runner: whether its program is being made ready, runs, or ended, whether it broke, why, and the last it printed."
+  @typedoc """
+  What an agent says of one runner: whether its program is being made ready, runs, or ended, whether it took a job, whether it
+  broke, why, and the last it printed.
+  """
   @type reported_runner :: %{
           id: String.t(),
           state: String.t(),
+          took_job: boolean(),
           broke: boolean(),
           why: String.t() | nil,
           output: String.t() | nil
@@ -60,7 +69,14 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   @spec read_report(term(), term()) :: [reported_runner()] | nil
   def read_report(listed, _readiness) when is_list(listed) do
     for %{"id" => id, "state" => state} = said <- listed, is_binary(id), state in ~w(starting running ended) do
-      %{id: id, state: state, broke: said["broke"] == true, why: text(said["why"]), output: text(said["output"])}
+      %{
+        id: id,
+        state: state,
+        took_job: said["took_job"] == true,
+        broke: said["broke"] == true,
+        why: text(said["why"]),
+        output: text(said["output"])
+      }
     end
   end
 
@@ -203,9 +219,18 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   defp take_report(host_id, said, held, now) do
     listed = Map.new(said, &{&1.id, &1})
-    Enum.each(held, &take(&1, listed[&1.id], now))
+    Enum.each(held, &(&1 |> note_job(listed[&1.id], now) |> take(listed[&1.id], now)))
     for {id, %{state: state}} when state != "ended" <- listed, id not in Enum.map(held, & &1.id), do: send_stop(host_id, id)
   end
+
+  # Its agent may say it before GitHub does.
+  defp note_job(runner, %{took_job: true}, now) when not is_map_key(runner, :took_job_at) or runner.took_job_at == nil do
+    took_job_at = DateTime.to_iso8601(now)
+    _written = write(runner.id, fn _runner -> %{took_job_at: took_job_at} end)
+    Map.put(runner, :took_job_at, took_job_at)
+  end
+
+  defp note_job(runner, _said, _now), do: runner
 
   defp take(%{state: "starting"}, nil, _now), do: :ok
   defp take(runner, nil, now), do: finish(runner, %{lost: true, ended_why: "Its VM no longer runs it."}, now)
@@ -235,37 +260,64 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   """
   @spec look(DateTime.t(), DateTime.t(), keyword()) :: :ok
   def look(now, listening_since, opts) do
-    jobs = for %{runner_name: name} = job when name != nil <- Jobs.list(), into: %{}, do: {name, job}
+    # Read once: a delivery between two reads would have a runner that just got its job look like one too many.
+    all_jobs = Jobs.list()
+    :ok = take_jobs(now, all_jobs)
+    jobs = by_runner(all_jobs)
     hosts = Map.new(Store.read(fn -> Store.all(Host) end), &{&1.id, &1})
 
     for runner <- list_unended() do
-      runner = take_job(runner, jobs[runner.id], now)
       check(runner, hosts[runner.host_id], jobs[runner.id], {now, listening_since}, opts)
     end
 
-    stop_extra(opts)
+    stop_extra(all_jobs, opts)
     for %{state: "ended", github_runner_id: id} = runner when id != nil <- list(), do: unregister(runner, opts)
     :ok
   end
 
+  defp by_runner(jobs), do: for(%{runner_name: name} = job when name != nil <- jobs, into: %{}, do: {name, job})
+
+  @doc "Puts on each runner the one of `jobs` (every job kept) that GitHub says it got: one that runs is busy with it, and one that ended already had it."
+  @spec take_jobs(DateTime.t(), [Entity.record()]) :: :ok
+  def take_jobs(now, jobs) do
+    jobs = by_runner(jobs)
+    for %{github_job_id: nil, id: id} = runner <- list(), job = jobs[id], do: take_job(runner, job, now)
+    :ok
+  end
+
+  @doc """
+  The runners that took a job, as their agent says, of which GitHub has yet to say something: which job it is, or, for one that ended,
+  that the job is over. Until then that job looks queued, and what comes after it is not known. None longer than
+  #{@settling_seconds} seconds after the agent said it.
+  """
+  @spec list_unsettled(DateTime.t()) :: [Entity.record()]
+  def list_unsettled(now) do
+    jobs = by_runner(Jobs.list())
+
+    for %{id: id} = runner <- list(),
+        took_job_at = runner[:took_job_at],
+        said_at = if(runner.state == "ended", do: runner.state_at, else: took_job_at),
+        since(said_at, now) < @settling_seconds,
+        unsettled?(runner, jobs[id]),
+        do: runner
+  end
+
+  defp unsettled?(_runner, nil), do: true
+  defp unsettled?(runner, job), do: runner.state == "ended" and job.state != "completed"
+
   # The waiting runners of a repository and labels that are more than the jobs that wait for one, as after a job was
   # cancelled before it got a runner, are stopped: the newest first.
-  defp stop_extra(opts) do
-    queued = Enum.frequencies_by(Jobs.list("queued"), &{&1.repository_id, &1.labels})
+  defp stop_extra(jobs, opts) do
+    queued = jobs |> Enum.filter(&(&1.state == "queued")) |> Enum.frequencies_by(&{&1.repository_id, &1.labels})
     free = list_unended() |> Enum.filter(&(&1.state in ["starting", "waiting"])) |> Enum.group_by(&{&1.repository_id, &1.labels})
 
     for {group, runners} <- free,
-        runner <- runners |> Enum.filter(&(&1.state == "waiting")) |> Enum.reverse() |> Enum.take(max(length(runners) - Map.get(queued, group, 0), 0)),
+        runner <- runners |> Enum.filter(&(&1.state == "waiting" and &1[:took_job_at] == nil)) |> Enum.reverse() |> Enum.take(max(length(runners) - Map.get(queued, group, 0), 0)),
         do: stop_idle(runner, opts)
   end
 
-  defp take_job(%{state: "busy"} = runner, _job, _now), do: runner
-  defp take_job(runner, nil, _now), do: runner
-
-  defp take_job(runner, job, now) do
-    :ok = move(runner, "busy", %{github_job_id: job.github_job_id}, now)
-    %{runner | state: "busy", github_job_id: job.github_job_id, state_at: DateTime.to_iso8601(now)}
-  end
+  defp take_job(%{state: "ended"} = runner, job, _now), do: write(runner.id, fn _runner -> %{github_job_id: job.github_job_id} end)
+  defp take_job(runner, job, now), do: move(runner, "busy", %{github_job_id: job.github_job_id}, now)
 
   defp check(runner, host, job, {now, listening_since}, opts) do
     case host_gone(host, listening_since, now) do
@@ -283,7 +335,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   defp check(runner, job, {now, listening_since}, opts) do
     cond do
       runner.state == "starting" -> check_start(runner, listening_since, now)
-      runner.state == "waiting" and since(runner.state_at, now) > @idle_seconds -> stop_idle(runner, opts)
+      runner.state == "waiting" and runner[:took_job_at] == nil and since(runner.state_at, now) > @idle_seconds -> stop_idle(runner, opts)
       job != nil and job.state == "completed" and since(job.updated_at, now) > @idle_seconds -> send_stop(runner.host_id, runner.id)
       true -> :ok
     end
@@ -426,15 +478,17 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   end
 
   # A runner ended because its start or its program failed: with no job yet, it counts among the VM's failures.
-  defp fail(%{github_job_id: nil} = runner, fields, now) do
+  defp fail(runner, fields, now), do: if(had_job?(runner), do: finish(runner, fields, now), else: fail_without_job(runner, fields, now))
+
+  defp had_job?(runner), do: runner.github_job_id != nil or runner[:took_job_at] != nil
+
+  defp fail_without_job(runner, fields, now) do
     # The host's report and a look may both end it: the one that did tells.
     with {:ok, _ended} <- write_end(runner, Map.put(fields, :failed_without_job, true), now),
          do: {:ok, _same, _events} = Store.write(fn -> tell_same_failures(runner.id, now) end)
 
     :ok
   end
-
-  defp fail(runner, fields, now), do: finish(runner, fields, now)
 
   # Told when the last ones reach the count, so once for as long as the VM's runners end that way.
   defp tell_same_failures(runner_id, now) do
@@ -474,7 +528,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
       list()
       |> Enum.filter(&(&1.repository_id == repository_id and &1.labels == labels and &1.state == "ended"))
       |> Enum.sort_by(& &1.state_at, :desc)
-      |> Enum.take_while(&(&1.github_job_id == nil and since(&1.state_at, now) < @failing_counts_seconds))
+      |> Enum.take_while(&(not had_job?(&1) and since(&1.state_at, now) < @failing_counts_seconds))
 
     case {failed, length(failed)} do
       {[last | _earlier], count} when count > 1 ->

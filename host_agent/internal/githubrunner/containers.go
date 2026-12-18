@@ -285,9 +285,16 @@ func (c *Containers) List(ctx context.Context) ([]Found, error) {
 			// Its start goes on, or the agent ended in the middle of it.
 			// The status says it broke: a container that never started did not end by itself.
 			runner.Running, runner.Status, runner.Why = false, 1, "It was made and never started."
-		} else if !runner.Running {
-			runner.Output, _ = run(ctx, nil, "docker", "logs", "--tail", "60", container)
-			runner.Output = runner.Output[max(0, len(runner.Output)-OutputBytes):]
+			found = append(found, runner)
+			continue
+		}
+		printed, err := run(ctx, nil, "docker", "logs", "--tail", "60", container)
+		if err != nil {
+			printed = "What it printed could not be read: " + err.Error()
+		}
+		runner.TookJob = SaysItTookAJob(printed)
+		if !runner.Running {
+			runner.Output = printed[max(0, len(printed)-OutputBytes):]
 			switch {
 			case state.ExitCode != 0 && state.OOMKilled:
 				runner.Why = "It used all the memory it may."
@@ -298,6 +305,12 @@ func (c *Containers) List(ctx context.Context) ([]Found, error) {
 		found = append(found, runner)
 	}
 	return found, nil
+}
+
+// AwaitEnd is Machine.
+func (c *Containers) AwaitEnd(ctx context.Context, id string) error {
+	_, err := run(ctx, nil, "docker", "wait", containerName(id))
+	return err
 }
 
 // WrittenBytes is DiskMetered: the size of each running container's own layer, all a job writes that is in neither of its

@@ -653,6 +653,82 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert Runners.failing("api", @linux, DateTime.utc_now()) == nil
     end
 
+    test "a runner that took and ended a job GitHub's deliveries said nothing of has it, and the next job's runner starts at once", %{github: github} = world do
+      host = host!("linux-1", %{"github_jobs" => 1})
+      github!(github, [job(1, "queued"), job(2, "queued")])
+      start!(world)
+      [runner] = Runners.list_unended()
+      report!(host, [%{"id" => runner.id, "state" => "running", "took_job" => false}])
+      assert [%{state: "waiting"}] = Runners.list_unended()
+
+      # It took the job and ended it before any delivery or the next read of GitHub's jobs.
+      github!(github, [job(1, "completed", %{"conclusion" => "success", "runner_name" => runner.id}), job(2, "queued"), job(3, "queued")])
+      report!(host, [%{"id" => runner.id, "state" => "ended", "took_job" => true, "broke" => false}])
+      _state = :sys.get_state(GitHubRunners)
+
+      assert %{state: "ended", lost: false, github_job_id: 1, took_job_at: at} = row(runner)
+      assert is_binary(at)
+      assert [%{state: "starting", id: next}] = Runners.list_unended()
+      assert next != runner.id
+      # The job queued behind it is known too.
+      assert waits_by_job() == %{3 => "Every VM is full."}
+      assert Runners.list_unsettled(DateTime.utc_now()) == []
+    end
+
+    test "a runner its agent says took a job is busy with it as soon as GitHub is asked, and is never stopped as idle", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      [runner] = Runners.list_unended()
+
+      # GitHub can't be asked yet: it is asked again, though not at each look, and the runner stays.
+      fail!(github, "actions/runs?status=queued&per_page=100", "gh: Server Error (HTTP 500)")
+      report!(host, [%{"id" => runner.id, "state" => "running", "took_job" => true}])
+      _state = :sys.get_state(GitHubRunners)
+      asked = length(calls(github))
+      ago!(Runner, runner.id, :state_at, 601)
+      look!()
+      assert length(calls(github)) == asked
+      assert [%{state: "waiting", github_job_id: nil}] = Runners.list_unended()
+      refute Enum.any?(commands(host), &(&1.type == "github_runner.stop"))
+
+      unfail!(github)
+      github!(github, [job(1, "in_progress", %{"runner_name" => runner.id})])
+      :sys.replace_state(GitHubRunners, &%{&1 | settle_asked: Map.new(&1.settle_asked, fn {key, at} -> {key, at - 10_000} end)})
+      look!()
+      assert [%{state: "busy", github_job_id: 1}] = Runners.list_unended()
+
+      # GitHub has said which, so it is asked no more until the runner ends.
+      asked = length(calls(github))
+      look!()
+      assert length(calls(github)) == asked
+    end
+
+    test "runners that took a job are no failed starts, whether they broke or GitHub never says which job" do
+      host = host!("linux-1")
+
+      end_one = fn said ->
+        :ok = Runners.start(host, @repository, @linux, DateTime.utc_now())
+        [runner] = Runners.list_unended()
+        report!(host, [Map.merge(%{"id" => runner.id, "state" => "ended"}, said)])
+        runner
+      end
+
+      for _again <- 1..3, do: end_one.(%{"took_job" => true, "broke" => true, "why" => "Its container ended with status 1."})
+      assert failing_events() == []
+      assert Runners.failing("web", @linux, DateTime.utc_now()) == nil
+      assert length(Runners.list_unsettled(DateTime.utc_now())) == 3
+      assert Runners.list_unsettled(DateTime.add(DateTime.utc_now(), 300)) == []
+
+      # One that had a job ends a row of failures.
+      for _again <- 1..2, do: end_one.(%{"broke" => false, "why" => "It could not start: no image."})
+      assert Runners.failing("web", @linux, DateTime.utc_now()) =~ "no image"
+      end_one.(%{"took_job" => true, "broke" => false})
+      assert Runners.failing("web", @linux, DateTime.utc_now()) == nil
+      end_one.(%{"broke" => false, "why" => "It could not start: no image."})
+      assert failing_events() == []
+    end
+
     test "the third runner in a row that fails for the same reason on a VM is an event, once, and no question" do
       host = host!("linux-1")
       # Each error names its own runner and container.
@@ -811,6 +887,8 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       [runner] = Runners.list_unended()
       configured!(world, host, runner)
       report!(host, [%{"id" => runner.id, "state" => "running"}])
+      # The look the report woke ends first: it would say the stop before the log is captured.
+      _state = :sys.get_state(GitHubRunners)
 
       # GitHub gave the runner a fork's job before Symphony heard of it.
       theirs = job(2, "in_progress", %{"run_id" => 66, "name" => "theirs", "runner_name" => runner.id})

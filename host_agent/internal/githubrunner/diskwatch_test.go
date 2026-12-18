@@ -60,7 +60,7 @@ func TestTheJobThatFillsTheVMsDiskIsEnded(t *testing.T) {
 	if _, left := machine.runners["rnr_2"]; left || len(machine.runners) != 2 {
 		t.Fatalf("runners %v", machine.runners)
 	}
-	want := manifest.GitHubRunner{ID: "rnr_2", State: manifest.GitHubRunnerEnded, Broke: true,
+	want := manifest.GitHubRunner{ID: "rnr_2", State: manifest.GitHubRunnerEnded, TookJob: true, Broke: true,
 		Why: "The VM was almost out of disk, with 6.4 GB free, and the job wrote 32.0 GB to its work folder, /tmp or its system."}
 	for _, runner := range watch.runners.Reported(ctx) {
 		if runner.ID == "rnr_2" && runner != want {

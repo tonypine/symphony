@@ -75,12 +75,12 @@ func (r *Runners) endLargest(ctx context.Context, machine Metered, available int
 	r.end(ctx, largest, why)
 }
 
-// end ends runner id, which took what the VM needs, for why.
+// end ends runner id, whose job took what the VM needs, for why.
 func (r *Runners) end(ctx context.Context, id, why string) {
 	r.Log.Printf("ending GitHub runner %s: %s", id, why)
 	// Kept before its processes end, so no report says first that it ended by itself.
 	r.mu.Lock()
-	set(&r.ended, id, manifest.GitHubRunner{ID: id, State: manifest.GitHubRunnerEnded, Broke: true, Why: why})
+	set(&r.ended, id, manifest.GitHubRunner{ID: id, State: manifest.GitHubRunnerEnded, TookJob: true, Broke: true, Why: why})
 	r.mu.Unlock()
 	if err := r.remove(ctx, id); err != nil {
 		r.Log.Printf("GitHub runner %s could not be ended: %v", id, err)

@@ -40,6 +40,19 @@ func (j *jobs) List(context.Context) ([]githubrunner.Found, error) {
 	return found, nil
 }
 
+func (j *jobs) AwaitEnd(ctx context.Context, id string) error {
+	for ctx.Err() == nil {
+		j.mu.Lock()
+		running := j.runners[id].Running
+		j.mu.Unlock()
+		if !running {
+			return nil
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return ctx.Err()
+}
+
 func (j *jobs) Remove(_ context.Context, id string) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()

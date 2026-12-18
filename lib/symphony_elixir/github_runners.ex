@@ -8,7 +8,9 @@ defmodule SymphonyElixir.GitHubRunners do
   host reports (`after_report/3`), and by a timer. Each look keeps the rows true
   (`SymphonyElixir.GitHubRunners.Runners.look/3`), reads whose code new jobs run, starts the runners that are missing
   (`SymphonyElixir.GitHubRunners.Demand`), the releases' first, and has the jobs of broken VMs run again
-  (`SymphonyElixir.GitHubRunners.Reruns`). GitHub itself is asked for its jobs at the first look and every five minutes, since a delivery may be lost.
+  (`SymphonyElixir.GitHubRunners.Reruns`). GitHub itself is asked for its jobs at the first look and every five minutes, since a delivery may be lost,
+  and at once for a repository whose runner took or ended a job that GitHub's deliveries say nothing of
+  (`SymphonyElixir.GitHubRunners.Runners.list_unsettled/1`): what waits next starts in the same look.
 
   Nothing of GitHub is asked while no VM takes GitHub jobs (`SymphonyElixir.Infrastructure.VmLimits`). Pauses of Symphony's queue
   hold tickets, not GitHub's jobs. No runner starts for a repository whose outside contributors' workflows run
@@ -29,6 +31,8 @@ defmodule SymphonyElixir.GitHubRunners do
   @busy_interval_ms 15_000
   @idle_interval_ms 60_000
   @refresh_interval_ms 300_000
+  # How long GitHub is not asked again about a runner whose job it said nothing new of.
+  @settle_interval_ms 10_000
   # Longer than this between two looks, Symphony was not listening: it was asleep.
   @away_seconds 180
 
@@ -107,6 +111,7 @@ defmodule SymphonyElixir.GitHubRunners do
       repositories: Keyword.get(opts, :repositories, &WebhookSetup.repositories/0),
       refresh_interval_ms: Keyword.get(opts, :refresh_interval_ms, @refresh_interval_ms),
       refreshed_at: nil,
+      settle_asked: %{},
       listening_since: Keyword.get_lazy(opts, :listening_since, &DateTime.utc_now/0),
       looked_at: nil,
       waits: %{},
@@ -131,7 +136,7 @@ defmodule SymphonyElixir.GitHubRunners do
   defp look(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
     state = looked(state)
-    busy? = Runners.list_unended() != [] or Jobs.list("queued") != []
+    busy? = Runners.list_unended() != [] or Jobs.list("queued") != [] or Runners.list_unsettled(DateTime.utc_now()) != []
     %{state | timer: Process.send_after(self(), :look, if(busy?, do: @busy_interval_ms, else: @idle_interval_ms))}
   end
 
@@ -142,7 +147,7 @@ defmodule SymphonyElixir.GitHubRunners do
 
     if Enum.any?(Infrastructure.list_hosts(), &Placement.takes_github_jobs?/1) do
       repositories = Enum.filter(state.repositories.(), & &1.github)
-      state = refresh(state, repositories, now)
+      state = state |> refresh(repositories, now) |> settle(repositories, now)
       :ok = Reruns.look(repositories, state.gh_opts)
       start_missing(state, repositories, now)
     else
@@ -176,6 +181,20 @@ defmodule SymphonyElixir.GitHubRunners do
     else
       state
     end
+  end
+
+  # Asks GitHub for the jobs of the repositories whose runners took or ended one it has not said: the next may start
+  # once a job is over, and one that looks queued would get another runner.
+  defp settle(state, repositories, now) do
+    monotonic = System.monotonic_time(:millisecond)
+    unsettled = Runners.list_unsettled(now)
+    asked_lately? = &(is_map_key(state.settle_asked, &1) and monotonic - state.settle_asked[&1] < @settle_interval_ms)
+    due = Enum.reject(unsettled, &asked_lately?.({&1.id, &1.state}))
+    keys = Enum.map(due, & &1.repository_id)
+    for repository <- repositories, repository.key in keys, do: repository |> Jobs.refresh(now, state.gh_opts) |> log_unread(repository, "jobs")
+    if due != [], do: :ok = Runners.take_jobs(now, Jobs.list())
+    asked = Map.merge(state.settle_asked, Map.new(due, &{{&1.id, &1.state}, monotonic}))
+    %{state | settle_asked: Map.take(asked, Enum.map(unsettled, &{&1.id, &1.state}))}
   end
 
   defp refusal(repository, state) do

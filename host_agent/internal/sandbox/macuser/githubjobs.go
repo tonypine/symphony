@@ -297,8 +297,9 @@ func (g *GitHubJobs) List(context.Context) ([]githubrunner.Found, error) {
 	found := []githubrunner.Found{}
 	for id := range records {
 		runner := githubrunner.Found{ID: id, Running: isLocked(filepath.Join(g.folder(id), githubLock))}
+		output := readFrom(filepath.Join(g.folder(id), githubLog), 0)
+		runner.TookJob = githubrunner.SaysItTookAJob(output)
 		if !runner.Running {
-			output := readFrom(filepath.Join(g.folder(id), githubLog), 0)
 			runner.Output = output[max(0, len(output)-githubrunner.OutputBytes):]
 			status, err := os.ReadFile(filepath.Join(g.folder(id), githubStatus))
 			if err == nil {
@@ -318,6 +319,31 @@ func (g *GitHubJobs) List(context.Context) ([]githubrunner.Found, error) {
 		found = append(found, runner)
 	}
 	return found, nil
+}
+
+// AwaitEnd is githubrunner.Machine: the end of the process keepScript runs in frees the runner's lock.
+func (g *GitHubJobs) AwaitEnd(ctx context.Context, id string) error {
+	file, err := os.Open(filepath.Join(g.folder(id), githubLock))
+	if err != nil {
+		return err
+	}
+	freed := make(chan error, 1)
+	go func() {
+		defer file.Close()
+		for {
+			err := syscall.Flock(int(file.Fd()), syscall.LOCK_SH)
+			if !errors.Is(err, syscall.EINTR) {
+				freed <- err
+				return
+			}
+		}
+	}()
+	select {
+	case err := <-freed:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // isLocked is whether the process keepScript runs in still holds the file's lock.

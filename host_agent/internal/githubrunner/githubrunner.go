@@ -46,10 +46,11 @@ type Start struct {
 }
 
 // Found is a runner on the host: Running, or ended with Status (0 for one that ended by itself, its job done) and the last it
-// printed.
+// printed. TookJob is whether GitHub gave it a job (SaysItTookAJob).
 type Found struct {
 	ID      string
 	Running bool
+	TookJob bool
 	Status  int
 	Why     string
 	Output  string
@@ -62,6 +63,8 @@ type Machine interface {
 	Start(ctx context.Context, start Start) error
 	// List is every runner the host holds, until it is removed.
 	List(ctx context.Context) ([]Found, error)
+	// AwaitEnd returns once runner id, which runs, has ended: nil then, else why that is not known.
+	AwaitEnd(ctx context.Context, id string) error
 	// Remove ends a runner's processes, if any are left, and takes away all that was its alone.
 	Remove(ctx context.Context, id string) error
 }
@@ -83,12 +86,13 @@ type Runners struct {
 	// starting are those whose start goes on, ended what a report has to say of those that could not start or were ended for
 	// memory, and stopped those
 	// Symphony stopped, whose end is no breakdown. cancels ends a start that goes on, when Symphony stops its runner. removals
-	// are those that go on.
+	// are those that go on, and awaited the running ones whose end is waited for.
 	starting map[string]bool
 	cancels  map[string]context.CancelFunc
 	ended    map[string]manifest.GitHubRunner
 	stopped  map[string]bool
 	removals map[string]*removal
+	awaited  map[string]bool
 	updating bool
 	ready    error
 	readyAt  time.Time
@@ -302,14 +306,42 @@ func (r *Runners) Reported(ctx context.Context) []manifest.GitHubRunner {
 		switch {
 		case r.starting[runner.ID] || said[runner.ID].ID != "":
 		case runner.Running:
-			reported = append(reported, manifest.GitHubRunner{ID: runner.ID, State: manifest.GitHubRunnerRunning})
+			r.awaitEnd(ctx, runner.ID)
+			reported = append(reported, manifest.GitHubRunner{ID: runner.ID, State: manifest.GitHubRunnerRunning, TookJob: runner.TookJob})
 		default:
 			runner = judge(runner)
-			reported = append(reported, manifest.GitHubRunner{ID: runner.ID, State: manifest.GitHubRunnerEnded, Broke: runner.Status != 0 && !r.stopped[runner.ID], Why: runner.Why, Output: runner.Output})
+			reported = append(reported, manifest.GitHubRunner{ID: runner.ID, State: manifest.GitHubRunnerEnded, TookJob: runner.TookJob, Broke: runner.Status != 0 && !r.stopped[runner.ID], Why: runner.Why, Output: runner.Output})
 		}
 	}
 	return reported
 }
+
+// awaitEnd has runner id's end reported at once, as its place is the next job's; r.mu is held. Every report asks, so one an
+// earlier agent started is waited for too, and so is one whose wait failed.
+func (r *Runners) awaitEnd(ctx context.Context, id string) {
+	if r.awaited[id] {
+		return
+	}
+	set(&r.awaited, id, true)
+	go func() {
+		err := r.Machine.AwaitEnd(ctx, id)
+		r.mu.Lock()
+		delete(r.awaited, id)
+		r.mu.Unlock()
+		if err == nil {
+			r.changed()
+		} else if ctx.Err() == nil {
+			r.Log.Printf("the end of GitHub runner %s could not be waited for: %v", id, err)
+		}
+	}()
+}
+
+// jobTaken is the line GitHub's runner program prints as it takes a job: "2026-12-18 20:37:50Z: Running job: build".
+var jobTaken = regexp.MustCompile(`(?m)^(\S+ \S+Z: )?Running job: `)
+
+// SaysItTookAJob is whether output, what a runner's program printed, says that GitHub gave it a job. What a job's steps print is
+// not in it.
+func SaysItTookAJob(output string) bool { return jobTaken.MatchString(output) }
 
 // broken are what GitHub's run.sh prints when its program died or could not go on. run.sh itself ends with status 0 then.
 var broken = []string{"exit with terminated error", "Exiting with unknown error code"}

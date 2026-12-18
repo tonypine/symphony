@@ -332,12 +332,14 @@ type GitHubRunnerReadiness struct {
 }
 
 // GitHubRunner is a runner on the host. One that ended says why when it did not end by itself (Broke), and the last it printed.
+// TookJob says that GitHub gave it a job, as its own program said, whether or not Symphony has heard of it from GitHub.
 type GitHubRunner struct {
-	ID     string `json:"id"`
-	State  string `json:"state"`
-	Broke  bool   `json:"broke,omitempty"`
-	Why    string `json:"why,omitempty"`
-	Output string `json:"output,omitempty"`
+	ID      string `json:"id"`
+	State   string `json:"state"`
+	TookJob bool   `json:"took_job,omitempty"`
+	Broke   bool   `json:"broke,omitempty"`
+	Why     string `json:"why,omitempty"`
+	Output  string `json:"output,omitempty"`
 }
 
 // Desktop is whose turn it is on a macOS host's one desktop, nil for no one's, and who waits for one, the next first.
