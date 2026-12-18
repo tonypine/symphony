@@ -12,7 +12,7 @@ defmodule SymphonyElixir.Runner.KnownFactsTest do
              """
              ## What Symphony already knows
              - Branch: `auto/SY-11`, from `main`.
-             - Pull request: none yet; Symphony opens it at the handoff.
+             - Pull request: none yet. Open it with `github_create_pull_request` at the `handoff` step; Symphony pushes the branch and does not open it.
              - Runtimes on every command's PATH: elixir 1.19.5, erlang 28.1. Add another with `runtime_add`.
              - Tests run through the `run_tests` tool and checks through `run_checks`; their results are recorded on the ticket.\
              """
@@ -25,7 +25,7 @@ defmodule SymphonyElixir.Runner.KnownFactsTest do
       owed = KnownFacts.section(spec, toolchain, pull_request, true)
       assert owed =~ "- Pull request: none open. An earlier run pushed the branch and ended without opening one"
       assert owed =~ "open it with `github_create_pull_request` at the `handoff` step"
-      refute owed =~ "Symphony opens it at the handoff"
+      refute owed =~ "none yet"
     end
 
     assert KnownFacts.section(spec, toolchain, %{url: "https://github.com/a/b/pull/1204", state: "open"}, true) == with_pr

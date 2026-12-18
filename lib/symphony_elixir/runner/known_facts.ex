@@ -39,7 +39,7 @@ defmodule SymphonyElixir.Runner.KnownFacts do
     "- Pull request: #{number || url}, #{Map.get(pull_request, :state) || "open"}."
   end
 
-  defp pull_request(_none), do: "- Pull request: none yet; Symphony opens it at the handoff."
+  defp pull_request(_none), do: "- Pull request: none yet. Open it with `github_create_pull_request` at the `handoff` step; Symphony pushes the branch and does not open it."
 
   defp runtimes(%Toolchain{runtimes: runtimes}) when map_size(runtimes) > 0 do
     listed = runtimes |> Enum.sort() |> Enum.map_join(", ", fn {name, version} -> "#{name} #{version}" end)
