@@ -227,14 +227,26 @@ func TestACopyWhoseVMNeverAnswersIsRemoved(t *testing.T) {
 	}
 }
 
-// A copy a VM made of it answered from is a good one: a later VM's silence is that VM's, or a Mac too busy, and the copy
-// stays for the next.
+// A copy a VM answered from, made of it or the VM whose set-up kept it, is a good one: a later VM's silence is that
+// VM's, or a Mac too busy, and the copy stays for the next.
 func TestACopyAVMAnsweredFromIsKeptWhenAnotherNeverAnswers(t *testing.T) {
+	for _, madeOfTheCopy := range []bool{true, false} {
+		answeredFromTheCopy(t, madeOfTheCopy)
+	}
+}
+
+func answeredFromTheCopy(t *testing.T, madeOfTheCopy bool) {
+	t.Helper()
 	answered := &fakeRunner{answers: map[string]string{get: imageDisk}}
 	first := testVM(t, answered)
-	answered.answers[listLocal] = copyOf(first)
+	if madeOfTheCopy {
+		answered.answers[listLocal] = copyOf(first)
+	}
 	if err := first.Create(context.Background(), hostvm.Provisioning{SetUp: "set up", Identity: "identity"}, settings, owner); err != nil {
 		t.Fatal(err)
+	}
+	if setUp := strings.Contains(answered.seen(), "tart clone symphony-host "+first.copyName()); setUp == madeOfTheCopy {
+		t.Fatalf("made of the copy %v, set up %v:\n%s", madeOfTheCopy, setUp, answered.seen())
 	}
 	opened, err := Fleet{First: first}.Open("other", "")
 	if err != nil {
@@ -247,7 +259,7 @@ func TestACopyAVMAnsweredFromIsKeptWhenAnotherNeverAnswers(t *testing.T) {
 	err = other.Create(context.Background(), hostvm.Provisioning{SetUp: "set up", Identity: "identity"}, settings, hostvm.Owner{MachineID: "hst_1", HostID: "hst_other"})
 	if err == nil || !strings.Contains(err.Error(), "never answered") || strings.Contains(silent.seen(), "tart delete "+first.copyName()) ||
 		!strings.Contains(err.Error(), "the set-up's copy "+first.copyName()+" it was made from is kept: a VM made of it answered") {
-		t.Fatalf("err = %v\n%s", err, silent.seen())
+		t.Fatalf("made of the copy %v: err = %v\n%s", madeOfTheCopy, err, silent.seen())
 	}
 }
 

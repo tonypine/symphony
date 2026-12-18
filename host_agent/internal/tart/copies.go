@@ -74,36 +74,37 @@ func (v *VM) xcodeFile() (string, error) {
 }
 
 // setUp runs script, Symphony's set-up, in the VM as it was cloned from the image, with the Mac's images folder
-// readable in it, shuts the VM down and keeps the copy. The disk stays the image's, so a VM of any size starts from
-// the copy. A copy that can't be kept costs the next VM its set-up, not this one.
-func (v *VM) setUp(ctx context.Context, script string, settings hostvm.Settings) error {
+// readable in it, shuts the VM down and keeps the copy (kept). The disk stays the image's, so a VM of any size starts
+// from the copy. A copy that can't be kept costs the next VM its set-up, not this one.
+func (v *VM) setUp(ctx context.Context, script string, settings hostvm.Settings) (kept bool, err error) {
 	v.stage(hostvm.StageSetUp, 0, 0)
 	settings.DiskGB = 0
 	if err := v.set(ctx, settings); err != nil {
-		return fmt.Errorf("setting up the host VM: %w", err)
+		return false, fmt.Errorf("setting up the host VM: %w", err)
 	}
 	// Not kept alive: the guest shuts itself down at the end, and is copied as it is then.
 	command := []string{v.Tart, "run", "--no-graphics", "--dir=" + imagesShare + ":" + v.ImagesDir + ":ro", v.Name}
 	if err := v.writeJobText(jobText(command, v.label(), v.runLog(), false)); err != nil {
-		return fmt.Errorf("setting up the host VM: %w", err)
+		return false, fmt.Errorf("setting up the host VM: %w", err)
 	}
 	if err := v.startJob(ctx); err != nil {
-		return fmt.Errorf("setting up the host VM: %w", err)
+		return false, fmt.Errorf("setting up the host VM: %w", err)
 	}
 	if err := v.awaitGuest(ctx); err != nil {
-		return err
+		return false, err
 	}
 	output, err := v.Run.Run(ctx, script, v.Tart, "exec", "-i", v.Name, "/usr/bin/sudo", "-n", "/bin/sh", "-s")
 	if err != nil {
-		return fmt.Errorf("setting up the host VM: %w", err)
+		return false, fmt.Errorf("setting up the host VM: %w", err)
 	}
 	v.logf("set up the host VM:\n%s", strings.TrimRight(output, "\n"))
 	v.shutDownGuest(ctx)
 	v.stopVM(ctx)
 	if err := v.keepCopy(ctx); err != nil {
 		v.logf("the host VM's set-up is not kept for the next one: %v", err)
+		return false, nil
 	}
-	return nil
+	return true, nil
 }
 
 // keepCopy clones the VM into the copy, and deletes the copies of other set-ups.

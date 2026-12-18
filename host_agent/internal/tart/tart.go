@@ -375,10 +375,14 @@ func (v *VM) Create(ctx context.Context, provisioning hostvm.Provisioning, setti
 			err = v.removeFailedVM(context.WithoutCancel(ctx), err)
 		}
 	}()
+	// madeCopy: the VM is made of the copy, or kept it from its set-up. Its guest answering proves the copy good.
+	madeCopy := source == v.copyName()
 	if setsUp {
-		if err := v.setUp(ctx, provisioning.SetUp, settings); err != nil {
+		kept, err := v.setUp(ctx, provisioning.SetUp, settings)
+		if err != nil {
 			return err
 		}
+		madeCopy = kept
 		v.stage(hostvm.StageCreate, 0, 0)
 	}
 	if err := v.set(ctx, settings); err != nil {
@@ -390,8 +394,8 @@ func (v *VM) Create(ctx context.Context, provisioning hostvm.Provisioning, setti
 	if err := v.awaitGuest(ctx); err != nil {
 		return v.copyAnswersNot(ctx, err, setsUp || source == v.copyName())
 	}
-	if source == v.copyName() {
-		v.answeredCopies.Store(source, true)
+	if madeCopy {
+		v.answeredCopies.Store(v.copyName(), true)
 	}
 	output, err := v.Run.Run(ctx, provisioning.Identity, v.Tart, "exec", "-i", v.Name, "/usr/bin/sudo", "-n", "/bin/sh", "-s")
 	if err != nil {
