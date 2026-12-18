@@ -13,15 +13,25 @@ import (
 // A sandbox's runner is started with `docker exec -d`, so nothing tells the agent it ended. A pass's runner
 // is watched from its first session on: once its process is gone, the host ends the passes it never asked about.
 
-// runnerAskedEvery is how often the process of a runner with UI sessions is looked for.
-var runnerAskedEvery = 5 * time.Second
+// runnerAskedEvery is how often the process of a runner with UI sessions is looked for, and
+// unclosedAgainEvery how often a pass the host ended is told again, unless the driver says otherwise.
+const (
+	runnerAskedEvery   = 5 * time.Second
+	unclosedAgainEvery = uisession.UntoldAgainEvery
+)
 
-var unclosedAgainEvery = uisession.UntoldAgainEvery
+// every is a driver's own interval when it has one, else fallback.
+func every(own, fallback time.Duration) time.Duration {
+	if own > 0 {
+		return own
+	}
+	return fallback
+}
 
 // unclosedPasses are the QA passes this host ended for a runner that is gone, for its reports.
 func (d *Driver) unclosedPasses() *uisession.Unclosed {
 	d.unclosedOnce.Do(func() {
-		d.unclosed = &uisession.Unclosed{File: filepath.Join(d.StateRoot, "unclosed-passes.json"), Changed: d.tellChanged, Every: unclosedAgainEvery, Log: d.Log}
+		d.unclosed = &uisession.Unclosed{File: filepath.Join(d.StateRoot, "unclosed-passes.json"), Changed: d.tellChanged, Every: every(d.againEvery, unclosedAgainEvery), Log: d.Log}
 		// The sessions an agent before this one served went with it.
 		d.unclosed.AgentStarted(false)
 	})
@@ -57,10 +67,11 @@ func (d *Driver) watchRunner(ticket string) {
 	}
 	d.watched[server] = true
 	d.agentMu.Unlock()
+	askedEvery := every(d.askedEvery, runnerAskedEvery)
 	go func() {
 		unasked := false
 		for {
-			time.Sleep(runnerAskedEvery)
+			time.Sleep(askedEvery)
 			d.agentMu.Lock()
 			served := d.agentServers[ticket] == server
 			d.agentMu.Unlock()

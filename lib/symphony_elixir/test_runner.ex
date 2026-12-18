@@ -776,7 +776,13 @@ defmodule SymphonyElixir.TestRunner do
   defp not_run(%{skipped: 0, excluded: 0}, _output, _adapter, _finished), do: []
 
   defp not_run(_counts, output, adapter, finished) do
-    tests = if exports?(adapter, :tests_not_run, 1), do: adapter.tests_not_run(output), else: []
+    tests =
+      cond do
+        exports?(adapter, :tests_not_run, 2) -> adapter.tests_not_run(output, finished.project_dir)
+        exports?(adapter, :tests_not_run, 1) -> adapter.tests_not_run(output)
+        true -> []
+      end
+
     if tests != [], do: Enum.map(tests, &%{&1 | file: finished.project_dir |> Path.join(&1.file) |> Path.relative_to(finished.workspace)})
   end
 
