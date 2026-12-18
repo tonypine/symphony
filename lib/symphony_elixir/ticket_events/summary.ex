@@ -486,6 +486,10 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.move_finished", %{state: "done"} = payload, _event), do: {"Moved to #{text(payload, :to)}", [site(payload)]}
   defp summary("infrastructure.move_finished", payload, _event), do: {"Move to #{text(payload, :to)} failed", [site(payload), text(payload, :cause)]}
   defp summary("infrastructure.move_step", %{not_back: not_back} = payload, _event) when is_binary(not_back), do: {"Site did not come back", [site(payload), not_back]}
+
+  defp summary("infrastructure.move_step", %{maintenance_restarted: said} = payload, _event) when is_binary(said),
+    do: {"Maintenance page started again", [site(payload), said]}
+
   defp summary("infrastructure.move_step", payload, _event), do: {move_title(payload), [site(payload)]}
   defp summary("infrastructure.environment_adopted", payload, _event), do: {"Site taken over", ["#{text(payload, :repository_id)} #{text(payload, :name)}", text(payload, :project)]}
   defp summary("infrastructure.host_manifest_rendered", payload, _event), do: {"Host manifest rendered", [plural(length(list(field(payload, :environment_revision_ids))), "environment")]}

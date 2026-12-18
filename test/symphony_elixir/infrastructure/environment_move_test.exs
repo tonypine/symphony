@@ -615,6 +615,33 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     assert Map.get(manifest(world.host), :pull_ahead) == nil
   end
 
+  test "the maintenance page is watched while it stands in for the site: one unhealthy or gone is started again, and that is said", world do
+    started = fn ->
+      %{"files" => %{"compose.yml" => compose}} = Enum.find(manifest(world.host).projects, &(&1["name"] == "shop-production-maintenance"))
+      Jason.decode!(compose)["services"]["maintenance"]["labels"]["symphony.started"]
+    end
+
+    said = fn -> for %{type: "infrastructure.move_step", payload: %{maintenance_restarted: sentence}} <- Infrastructure.events(), do: sentence end
+    move = start!(world)
+    until!(world, move.id, "copy")
+    assert started.() == nil
+
+    pass!(world, world.host, %{maintenance: "unhealthy"})
+    advance()
+    assert started.() == "1"
+    assert said.() == ["The maintenance page on pc was unhealthy: Symphony started it again."]
+
+    # One that is starting again is left to start; one still down is started again only a minute on.
+    pass!(world, world.host, %{maintenance: "starting"})
+    advance()
+    pass!(world, world.host, %{maintenance: :missing})
+    advance()
+    assert started.() == "1"
+    advance(later(61))
+    assert started.() == "2"
+    assert List.last(said.()) == "The maintenance page on pc was gone: Symphony started it again."
+  end
+
   test "a move stopped while the site is held brings it back as it was: its services first, then the page goes", world do
     move = start!(world)
     until!(world, move.id, "copy")

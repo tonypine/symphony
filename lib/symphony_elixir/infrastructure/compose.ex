@@ -198,9 +198,10 @@ defmodule SymphonyElixir.Infrastructure.Compose do
   app while a move holds it stopped. It joins the edge network under the name and port the connector reaches the public
   service by (`upstream`, `http://<service>:<port>`), so the address is not touched, and answers every request with
   503, a plain page and `Retry-After`. It joins no other network and reads no secret: it can't reach the site's data.
+  `started` is how many times Symphony started it again: each is a label of its own, so the host makes it anew.
   """
-  @spec maintenance(String.t(), String.t(), String.t()) :: project()
-  def maintenance(repository_id, name, upstream) when is_binary(upstream) do
+  @spec maintenance(String.t(), String.t(), String.t(), non_neg_integer()) :: project()
+  def maintenance(repository_id, name, upstream, started \\ 0) when is_binary(upstream) do
     %URI{host: service, port: port} = URI.parse(upstream)
 
     page =
@@ -213,6 +214,8 @@ defmodule SymphonyElixir.Infrastructure.Compose do
         # busybox's wget says the status it was refused with.
         "healthcheck" => healthcheck("wget -O /dev/null http://127.0.0.1:#{port}/ 2>&1 | grep -q 'HTTP/1.1 503'")
       })
+
+    page = if started > 0, do: Map.put(page, "labels", %{"symphony.started" => Integer.to_string(started)}), else: page
 
     project = maintenance_project_name(repository_id, name)
     compose = %{"name" => project, "services" => %{"maintenance" => page}, "networks" => %{"edge" => external(@edge)}}

@@ -57,6 +57,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   # How long the old host may take to show the maintenance page and stop the site, the new one to have its empty data
   # ready, and the old site, given back, to be healthy before the move says it did not come back.
   @writes_seconds 5 * 60
+  # How long a maintenance page started again is left to start before it may be started once more.
+  @page_restart_seconds 60
   # A copy that Symphony's restart ended is started again this many times.
   @most_copies 5
   # Saving is off for the passes of both agents, the version's start and the address's answers, and while the data goes.
@@ -408,7 +410,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   defp maintenance_page(move) do
     with %{plan: %{"public" => %{"upstream" => upstream}}} <- Store.get(Deploy, move.live_id),
          %{repository_id: repository_id, name: name} <- Store.get(Environment, move.environment_id),
-         do: Compose.maintenance(repository_id, name, upstream),
+         do: Compose.maintenance(repository_id, name, upstream, Map.get(move, :maintenance_restarts) || 0),
          else: (_none -> nil)
   end
 
@@ -455,6 +457,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
         {move, Store.get(Deploy, move.deploy_id)}
       end)
 
+    move = keep_page(move, now)
+
     cond do
       move.stage == "undo" -> undone(move, now)
       move.state != "running" -> :ended
@@ -463,6 +467,31 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
       deploy.state == "failed" -> failed(move, deploy.cause || "The version on the new host failed.", now)
       true -> stage(move.stage, move, deploy, now)
     end
+  end
+
+  # The page stands in for the site from the hold on: one its host reads unhealthy, stopped or gone is started again,
+  # at most once a minute, and that is said.
+  defp keep_page(%{saving_off_at: saving_off_at} = move, now) when is_binary(saving_off_at) do
+    {page, host} = Store.read(fn -> {if(shows_maintenance?(move), do: maintenance_page(move)), Store.get(Host, move.from_host_id)} end)
+    report = Map.get(host, :last_report) || %{}
+    restarted_at = Map.get(move, :maintenance_restarted_at)
+    state = page && report["services"]["#{page.name}/maintenance"]
+
+    down? = page != nil and state not in ["healthy", "starting"] and read_since?(report, restarted_at || saving_off_at)
+    if down? and rested?(restarted_at, now), do: restart_page(move, host, state, now), else: move
+  end
+
+  defp keep_page(move, _now), do: move
+
+  defp rested?(nil, _now), do: true
+  defp rested?(restarted_at, now), do: seconds_since(restarted_at, now) >= @page_restart_seconds
+
+  defp restart_page(move, host, state, now) do
+    sentence = "The maintenance page on #{host.name} was #{state || "gone"}: Symphony started it again."
+    changes = %{maintenance_restarts: (Map.get(move, :maintenance_restarts) || 0) + 1, maintenance_restarted_at: DateTime.to_iso8601(now)}
+    :ok = change(move, changes, now, "infrastructure.move_step", %{maintenance_restarted: sentence})
+    :ok = Deploys.tell(move.from_host_id)
+    Store.read(fn -> Store.get(Move, move.id) end)
   end
 
   defp stage("start_beside", move, deploy, now) do

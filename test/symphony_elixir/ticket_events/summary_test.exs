@@ -558,6 +558,11 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
       not_back = "The site did not come back on pc within 5 minutes: site-x is unhealthy."
       assert render("infrastructure.move_step", Map.merge(move, %{state: "failed", stage: "undo", not_back: not_back})) == %{title: "Site did not come back", detail: "shop production · " <> not_back}
+
+      restarted = "The maintenance page on pc was unhealthy: Symphony started it again."
+
+      assert render("infrastructure.move_step", Map.merge(move, %{state: "running", stage: "copy", maintenance_restarted: restarted})) ==
+               %{title: "Maintenance page started again", detail: "shop production · " <> restarted}
     end
 
     test "each step of a VM that failed names what was asked" do
