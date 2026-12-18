@@ -720,7 +720,8 @@ defmodule SymphonyElixir.Runner.WalkTest do
 
     script = fn
       "code", _prompt, session, _turn_options ->
-        File.write!(Path.join(session.workspace, "notes.txt"), "notes\n")
+        File.write!(Path.join(session.workspace, "notes.txt"), "notes #{System.unique_integer([:positive])}\n")
+        commit!(session.workspace, "notes")
         record_step(session, "code", %{outcome: "passed"})
 
       "handoff", _prompt, session, _turn_options ->
@@ -742,6 +743,10 @@ defmodule SymphonyElixir.Runner.WalkTest do
     send_answer(context, "q-3", %{text: "Go on", option: 1, label: PhaseSteps.go_on_past()})
 
     assert Task.await(task, 20_000) == {:done, :handed_off}
+    # The answer is the step's result at the head it was given for: the push gate counts it, and it is not asked again.
+    ends = for %{"type" => "step.completed", "payload" => %{"step_id" => "fast_checks"}} = ended <- ReportBuffer.journal(context.names.buffer), do: ended
+    assert %{"payload" => %{"outcome" => "skipped", "reason" => "a person's answer went on past it"}, "head_sha" => head} = List.last(ends)
+    assert head == context.workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
   end
 
   test "a desktop suite that fails sends the run back to the code with its failing test, the fix is checked with run_e2e_tests in the turn, and hands off; a check whose inputs the fix missed is not run again",
@@ -951,8 +956,18 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert {:failed, "handoff", "The branch could not be pushed: " <> _output} =
              run_walk(%{context | spec: %{context.spec | "steps" => steps}}, fn _step, _prompt, _session, _options -> {:ok, %{}} end)
 
+    # Symphony out of reach at the handoff: nothing is taken in, and the push says what is wrong.
+    File.rm!(hook)
+    unreachable = %{context | spec: %{context.spec | "steps" => Enum.reject(context.spec["steps"], &(&1["id"] == "plan_checks"))}}
+
+    gone = fn "code", _prompt, session, _turn_options ->
+      File.rm_rf!(context.origin)
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    assert {:failed, "handoff", "The branch could not be pushed: " <> _output} = run_walk(unreachable, gone)
+
     File.rm_rf!(context.workspace)
-    File.rm_rf!(context.origin)
     assert {:failed, "clone", _output} = run_walk(context, fn _step, _prompt, _session, _options -> {:ok, %{}} end)
   end
 

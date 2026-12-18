@@ -1372,7 +1372,8 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert {:turn, %Step{id: "handoff"}, nil} = walk_again(ctx, @clean)
       refute_received {:ran, _command, _env, _timeout}
 
-      assert [_build, _tests, %{payload: build}, %{payload: tests}] = events("step.completed")
+      # A skip records the clean head it was decided on, as a pass does: the push gate reads it.
+      assert [_build, _tests, %{payload: build, head_sha: "1111111122222222"}, %{payload: tests, head_sha: "1111111122222222"}] = events("step.completed")
       assert %{step_id: "build", outcome: "skipped", reason: "passed on 11111111 at " <> _} = build
       assert build.reason =~ "UTC, with nothing changed since"
       assert %{step_id: "tests", outcome: "skipped"} = tests

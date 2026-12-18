@@ -45,7 +45,8 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   deleted. The parts of a run that failed or ended before are deleted at its end and when the next
   run on the branch starts (`drop_parts/2`).
 
-  A run sees only its own branch and the base branch, in the clone and as `origin`'s
+  A runner's fetch first brings the clone's branch up to GitHub's (`RepoClone.catch_up_branch/2`), so a
+  branch that moved on GitHub while the run works reaches the run. A run sees only its own branch and the base branch, in the clone and as `origin`'s
   (`transfer.hideRefs`): never another ticket's branch. Fetches are served at protocol v0 or v1
   only, where a client may ask only for what was advertised.
 
@@ -79,6 +80,7 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   # An empty packet on side band 1: git's own keep-alive (`receive.keepAlive`).
   @keep_alive "0005\x01"
   @error_max 2_000
+  @github_words_max 400
   @backend_config [
     {"http.uploadpack", "true"},
     {"http.receivepack", "true"},
@@ -169,7 +171,10 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
 
   defp request(conn, _path), do: {:error, conn, 404, "Not found"}
 
+  # A runner that fetches is told the branch as GitHub holds it now: it takes the branch in before its
+  # push, which GitHub would refuse otherwise. A QA run's branch is Symphony's own, at the head it verifies.
   defp serve_request(conn, run, %{method: "GET"} = request) do
+    if request.service == "git-upload-pack" and to_string(Map.get(run.spec, :kind)) != "qa", do: RepoClone.catch_up_branch(run.clone, run.spec.repo.branch)
     run_backend(conn, run, Map.merge(request, %{stdin: "/dev/null", size: 0}), &stream_response/2)
   end
 
@@ -460,7 +465,16 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   defp describe_refusal({:push_check_required, _why, %{"head" => head}}),
     do: "the push check is not proved: the run's #{Enum.join(@check_steps, " and ")} steps have not passed at #{head}"
 
+  defp describe_refusal({:git_failed, _args, _status, output}), do: "Symphony could not push it to GitHub: #{github_words(output)}"
   defp describe_refusal(_reason), do: "Symphony could not push it to GitHub"
+
+  # What GitHub said of a push it refused (its `remote:` lines and the ref's rejection), else why git
+  # failed, on one line that fits a side band, with no credential of a URL.
+  defp github_words(output) do
+    said = for line <- String.split(output, "\n"), [_line, words] <- [Regex.run(~r/^(?:remote:| ! \[(?:remote )?rejected\])\s*(\S.*)$/, line)], do: String.trim(words)
+    words = if said == [], do: RepoClone.git_error(output), else: said |> Enum.join("; ") |> String.replace(~r{//[^/\s]+@}, "//")
+    String.slice(words, 0, @github_words_max)
+  end
 
   # The session `github_push_branch` would have: the run's ticket, Symphony's clone as the workspace,
   # and the clone's own `origin` as the only URL the push may go to.
@@ -489,6 +503,20 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
 
     events = with {:error, _reason} <- TicketEvents.query(ticket.issue_id, types: ["step.completed"], run_id: run_id, limit: :all), do: []
 
+    checked_heads(events, required)
+  end
+
+  @doc "The steps whose passes prove the repository's push check at a head (see the moduledoc)."
+  @spec check_steps() :: [String.t()]
+  def check_steps, do: @check_steps
+
+  @doc """
+  The heads at which every step of `required` passed or had nothing to run, from a run's
+  `step.completed` events: the push gate's rule, which the runner reads too before it pushes
+  (`SymphonyElixir.Runner.Walk`).
+  """
+  @spec checked_heads([map()], [String.t()]) :: [String.t()]
+  def checked_heads(events, required) do
     events
     |> Enum.filter(&(is_binary(&1.head_sha) and checked?(&1.payload) and &1.payload[:step_id] in required))
     |> Enum.group_by(& &1.head_sha, & &1.payload[:step_id])

@@ -5735,7 +5735,12 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   pushes the branch on to GitHub and opens the pull request. A push too large for one request goes in
   parts first, each to `refs/symphony/parts/<branch, hex>/<commit>` (made once, kept in Symphony's
   clone alone, deleted once the branch reaches GitHub, at the run's end and when the next run on the
-  branch starts).
+  branch starts). A fetch first brings the branch in Symphony's clone up to GitHub's. Before its push
+  the runner settles the branch: files left uncommitted, and a conflict with GitHub's side of the
+  branch, go back to the agent, named; GitHub's commits that merge cleanly are merged in; and a head
+  the run's own check steps did not pass at (or have nothing to run at) goes through them again. A
+  push GitHub refuses carries GitHub's reason, and the same refusal of the same head twice ends the
+  run failed.
 
 Every transfer between a host and Symphony stays under what Cloudflare passes, whatever the address:
 a request body under 100 MB (reports carry an artifact of at most about 69 MB; the ledger tool's

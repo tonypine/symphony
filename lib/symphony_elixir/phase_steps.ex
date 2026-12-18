@@ -38,7 +38,8 @@ defmodule SymphonyElixir.PhaseSteps do
   - a step whose last run of the same commands passed on the head the workspace holds now, with
     nothing uncommitted then and now (`changes/1`'s `head` and `clean`), is `skipped` naming that
     pass: a run restarted on the same head goes on past it. A pass records the head it ran on
-    (`head_sha`) only from a clean workspace; a failure or pause since (a person's "Run it again"
+    (`head_sha`) only from a clean workspace, and so does a step that had nothing to run there
+    (`skipped`, `empty`), which the push gate counts (`SymphonyElixir.RemoteRuns.GitEndpoint`); a failure or pause since (a person's "Run it again"
     answers a pause), another head or other commands run it again, and a step of Symphony's own
     commands below always runs;
   - a step of the central list whose last run in the same run, of the same commands, passed on an
@@ -473,11 +474,11 @@ defmodule SymphonyElixir.PhaseSteps do
   defp run_machine(%_{} = step, context, attempt) do
     cond do
       reason = empty_reason(step, context) ->
-        record(context, "step.completed", Map.merge(step_payload(step), %{outcome: "empty", reason: reason}), [])
+        record(context, "step.completed", Map.merge(step_payload(step), %{outcome: "empty", reason: reason}), [], head_sha: clean_head(context))
         :skipped
 
       reason = skip_reason(step, context) || builtin_skip_reason(step, context) || passed_reason(step, context) ->
-        record(context, "step.completed", Map.merge(step_payload(step), %{outcome: "skipped", reason: reason}), [])
+        record(context, "step.completed", Map.merge(step_payload(step), %{outcome: "skipped", reason: reason}), [], head_sha: clean_head(context))
         :skipped
 
       true ->
@@ -1579,6 +1580,18 @@ defmodule SymphonyElixir.PhaseSteps do
   @doc "The label of the option that goes on past a machine step's Question, counting the step done."
   @spec go_on_past() :: String.t()
   def go_on_past, do: @go_on
+
+  @doc """
+  Records that a person's answer took the run on past the machine step `step` (`go_on_past/0`): it
+  ends `skipped`, saying so, on the clean head it was decided on, so the push gate counts it as it
+  does any skip of Symphony's. `context` needs `changes` (`changes/1`).
+  """
+  @spec record_gone_past(step(), context()) :: :ok
+  def record_gone_past(step, context) do
+    reason = "a person's answer went on past it"
+    record(context, "step.completed", Map.merge(step_payload(step), %{outcome: "skipped", reason: reason}), [], head_sha: clean_head(context))
+    :ok
+  end
 
   @doc "The label of the option that runs a machine step again."
   @spec run_again() :: String.t()

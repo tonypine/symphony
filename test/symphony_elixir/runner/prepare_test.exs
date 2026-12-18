@@ -50,6 +50,14 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     git!(github, ["push", "-q", "origin", "tp-1-change"])
     moved = github |> git!(["rev-parse", "HEAD"]) |> String.trim()
 
+    # The repository's own hooks, which its last install put there, have no say in it.
+    for hook <- ["pre-merge-commit", "commit-msg"] do
+      path = Path.join(workspace, ".git/hooks/" <> hook)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, "#!/bin/sh\nexit 1\n")
+      File.chmod!(path, 0o755)
+    end
+
     assert Prepare.run(spec, options) == :ok
     assert File.read!(Path.join(workspace, "run.txt")) == "the run's\n"
     assert File.read!(Path.join(workspace, "main.txt")) == "main's\n"

@@ -103,8 +103,9 @@ defmodule SymphonyElixir.Runner.Prepare do
   # have moved on GitHub since (its Update branch merged the base in, a person pushed): Symphony's clone caught up
   # with it before the dispatch, so `origin/<branch>` holds it. The run takes it in, a fast-forward or a merge commit,
   # or its push is refused as not a fast-forward with no way past it from the sandbox. A merge that conflicts, or
-  # would overwrite a change, is aborted, the branch stays as it was and the ticket is told. A QA run checks out the
-  # head it verifies, and takes nothing.
+  # would overwrite a change, is aborted, the branch stays as it was and the ticket is told; the walk asks the agent
+  # to settle it before the push (`SymphonyElixir.Runner.Walk`). A QA run checks out the head it verifies, and takes
+  # nothing.
   defp take_origin_branch({git, merging}, %{"branch" => branch}, nil, workspace) do
     origin = "refs/remotes/origin/#{branch}"
 
@@ -119,11 +120,12 @@ defmodule SymphonyElixir.Runner.Prepare do
 
   defp take_origin_branch(_merger, _repo, _qa_head, _workspace), do: :ok
 
-  # A merge that fails leaves the branch as it was, and the ticket is told why: the files it conflicts in, else git's
-  # own words (a merge git refused to start, as one that would overwrite a saved change). A conflicting merge is
-  # aborted; an abort that fails leaves the clone half merged, so the clone step fails with git's output.
+  # No hook of the repository's runs. A merge that fails leaves the branch as it was, and the ticket is told why: the
+  # files it conflicts in, else git's own words (a merge git refused to start, as one that would overwrite a saved
+  # change). A conflicting merge is aborted; an abort that fails leaves the clone half merged, so the clone step fails
+  # with git's output.
   defp merge_or_leave({git, merging}, args, {merged, branch}, workspace) do
-    case git.(["merge" | args], workspace, "checkout") do
+    case git.(["merge", "--no-verify" | args], workspace, "checkout") do
       :ok ->
         :ok
 
