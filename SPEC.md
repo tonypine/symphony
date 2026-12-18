@@ -5528,7 +5528,9 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   branch's commits its remote lacks (a git bundle), its uncommitted changes (a binary diff), its untracked files, the
   agent's session file and the notes Claude Code keeps beside it, each sent with its SHA-256 to Symphony, which keeps
   them outside every clone, then `work.saved` (or `work.save_failed` with why). A run placed on a host of the same system
-  that does not hold the ticket's sandbox puts the last save back in a clone made new, and `work.restored` says whether
+  that does not hold the ticket's sandbox puts the last save back in a clone made new; one placed on a host whose sandbox
+  of the ticket is older than the last save (the save was made on another host) puts it back over that clone, whose own
+  work gives way. `work.restored` says whether
   its agent resumes the saved session or starts a new one from the saved work and the ticket's record. A ticket whose
   last host is low on memory goes to another host of its system when its work is saved, rather than wait.
 - A person MAY replace a host VM (Replace…), once they confirm what it does. Its stages, each kept before it acts so a

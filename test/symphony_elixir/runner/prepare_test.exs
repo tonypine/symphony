@@ -224,7 +224,7 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     refute error =~ @run_token
   end
 
-  test "a clone made new takes the saved work of the ticket's last VM; one that holds the clone already does not",
+  test "a clone made new takes the saved work of the ticket's last VM, and so does an older clone it went on from (A to B to A)",
        %{spec: spec, workspace: workspace, seed: seed, root: root, server: server} do
     # The ticket's work on its last VM: a commit origin never got, and a file not yet committed.
     git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
@@ -247,10 +247,24 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == saved["head"]
     assert File.read!(Path.join(workspace, "half.txt")) == "half\n"
 
-    # The sandbox holds the clone: its own work stands, nothing is put back over it.
+    # A spec with no saved work: the sandbox holds the ticket's clone, and its own work stands.
     File.write!(Path.join(workspace, "half.txt"), "further\n")
-    assert Prepare.run(spec, options) == :ok
+    assert Prepare.run(Map.delete(spec, "saved_work"), options) == :ok
     assert File.read!(Path.join(workspace, "half.txt")) == "further\n"
+
+    # A to B to A: the sandbox holds the ticket's clone as it was before the ticket went on elsewhere (a commit, a change
+    # and a file of its own), and Symphony sends the save made since: the save's work replaces the older clone's.
+    File.write!(Path.join(workspace, "older.txt"), "older\n")
+    commit!(workspace, "older")
+    File.write!(Path.join(workspace, "half.txt"), "older\n")
+    File.write!(Path.join(workspace, "stray.txt"), "older\n")
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == saved["head"]
+    assert workspace |> git!(["rev-parse", "--abbrev-ref", "HEAD"]) |> String.trim() == "tp-1-change"
+    assert File.read!(Path.join(workspace, "half.txt")) == "half\n"
+    refute File.exists?(Path.join(workspace, "older.txt"))
+    refute File.exists?(Path.join(workspace, "stray.txt"))
   end
 
   test "saved work that cannot be put back stops the clone step, saying why", %{spec: spec, root: root, server: server} do

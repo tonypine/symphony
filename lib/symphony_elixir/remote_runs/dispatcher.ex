@@ -241,11 +241,11 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
-  # A ticket's run on a VM that does not hold its sandbox puts back the work its last run saved, of the same
-  # system (`SavedWork.for_run/3`); its agent goes on in the saved session or starts a new one, as
-  # `SavedWork.continuation/1` says.
+  # A ticket's run on a VM that does not hold its sandbox, or holds one older than its last save, puts back the work its
+  # last run saved, of the same system (`SavedWork.for_run/4`); its agent goes on in the saved session or starts a new
+  # one, as `SavedWork.continuation/1` says.
   defp with_saved_work(%RunSpec{subject: {:ticket, _issue_id}} = spec, ticket, kind, place) when kind != :qa do
-    case SavedWork.for_run(ticket, Infrastructure.host_capacity(place.host_id), place.host_kind) do
+    case SavedWork.for_run(ticket, Infrastructure.host_capacity(place.host_id), place.host_kind, place.host_id) do
       nil ->
         spec
 

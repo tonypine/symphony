@@ -25,14 +25,14 @@ defmodule SymphonyElixir.RemoteRuns.SavedWorkTest do
     %{root: root, host: host}
   end
 
-  test "a piece is kept when its SHA-256 is the one sent, and a save once every piece it names is there", %{root: root} do
+  test "a piece is kept when its SHA-256 is the one sent, and a save once every piece it names is there", %{root: root, host: host} do
     assert :ok = put("run-1", "changes.patch", "diff\n")
     assert :ok = put("run-1", "session.jsonl", "{}\n")
 
     said = %{"branch" => "sy-1", "head" => "abc", "session_id" => "s-1", "pieces" => [piece("changes.patch", "diff\n"), piece("session.jsonl", "{}\n")]}
     assert :ok = SavedWork.keep("run-1", said)
 
-    assert %{"run_id" => "run-1", "host_kind" => "linux", "branch" => "sy-1", "head" => "abc", "session_id" => "s-1", "pieces" => pieces} = SavedWork.latest("web", "issue-1")
+    assert %{"run_id" => "run-1", "host_id" => ^host, "host_kind" => "linux", "branch" => "sy-1", "head" => "abc", "session_id" => "s-1", "pieces" => pieces} = SavedWork.latest("web", "issue-1")
     assert [%{"name" => "changes.patch", "bytes" => 5}, %{"name" => "session.jsonl", "bytes" => 3}] = pieces
     assert SavedWork.root() == root
 
@@ -63,15 +63,15 @@ defmodule SymphonyElixir.RemoteRuns.SavedWorkTest do
     :ok = put("run-1", "session.jsonl", "{}\n")
     :ok = SavedWork.keep("run-1", %{"head" => "abc", "session_id" => "s-1", "pieces" => [piece("session.jsonl", "{}\n")]})
 
-    assert %{"run_id" => "run-1"} = SavedWork.for_run(@ticket, %{"sandboxes" => ["web-issue-2"]}, :linux)
-    assert SavedWork.for_run(@ticket, %{"sandboxes" => ["web-issue-1"]}, :linux) == nil
-    assert SavedWork.for_run(@ticket, %{"sandboxes" => []}, :macos) == nil
+    assert %{"run_id" => "run-1"} = SavedWork.for_run(@ticket, %{"sandboxes" => ["web-issue-2"]}, :linux, host)
+    assert SavedWork.for_run(@ticket, %{"sandboxes" => ["web-issue-1"]}, :linux, host) == nil
+    assert SavedWork.for_run(@ticket, %{"sandboxes" => []}, :macos, host) == nil
     # An agent that does not list its sandboxes: whether it holds the ticket's is not known.
-    assert SavedWork.for_run(@ticket, %{}, :linux) == nil
-    assert SavedWork.for_run(%{@ticket | issue_id: "issue-9"}, %{"sandboxes" => []}, :linux) == nil
+    assert SavedWork.for_run(@ticket, %{}, :linux, host) == nil
+    assert SavedWork.for_run(%{@ticket | issue_id: "issue-9"}, %{"sandboxes" => []}, :linux, host) == nil
 
     # The run that puts it back reads its pieces, and no other.
-    saved = SavedWork.for_run(@ticket, Infrastructure.host_capacity(host), :linux)
+    saved = SavedWork.for_run(@ticket, Infrastructure.host_capacity(host), :linux, host)
     :ok = RunStore.put_run_spec("run-3", %{run_id: "run-3", ticket: @ticket, saved_work: saved})
     assert {:ok, path} = SavedWork.piece_path("run-3", "session.jsonl")
     assert File.read!(path) == "{}\n"
@@ -79,6 +79,18 @@ defmodule SymphonyElixir.RemoteRuns.SavedWorkTest do
     assert SavedWork.piece_path("run-3", "other") == {:error, :unknown_piece}
     assert SavedWork.piece_path("run-1", "session.jsonl") == {:error, :none}
     assert SavedWork.piece_path("run-none", "session.jsonl") == {:error, :unknown_run}
+  end
+
+  test "a ticket that went from A to B and back to A goes on from B's save, over A's older sandbox", %{host: host_a} do
+    host_b = host!("linux-2", "linux", ["web-issue-1"])
+    :ok = RunStore.put_run_spec("run-b", %{run_id: "run-b", host_id: host_b, ticket: @ticket})
+    :ok = put("run-b", "changes.patch", "diff\n")
+    :ok = SavedWork.keep("run-b", %{"head" => "b", "pieces" => [piece("changes.patch", "diff\n")]})
+
+    # A still lists the ticket's sandbox, from before the ticket went to B: B's save goes back over it.
+    assert %{"run_id" => "run-b", "host_id" => ^host_b} = SavedWork.for_run(@ticket, %{"sandboxes" => ["web-issue-1"]}, :linux, host_a)
+    # B's own sandbox holds that work already.
+    assert SavedWork.for_run(@ticket, %{"sandboxes" => ["web-issue-1"]}, :linux, host_b) == nil
   end
 
   test "the agent resumes its saved session, and starts a new one from the saved work and the record when there is none" do

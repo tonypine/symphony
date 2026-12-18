@@ -258,6 +258,26 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert %{payload: %{continuation: "new_session"}} = @issue_id |> TicketEvents.query(types: ["work.restored"]) |> List.last()
     end
 
+    test "a ticket that went from A to B and comes back to A continues from B's save, over A's older sandbox", %{root: root} do
+      Application.put_env(:symphony_elixir, :saved_work_root, Path.join(root, "saved-work"))
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_root) end)
+
+      # Both VMs hold a sandbox of the ticket: A's from before it went to B, B's with its last run's work. B is full now.
+      host_a = host!("linux", 2, 0, %{}, sandboxes: ["web-#{@issue_id}"])
+      host_b = host!("linux", 2, 2, %{}, sandboxes: ["web-#{@issue_id}"])
+      {:ok, _pending} = CommandStream.connect(host_a, nil)
+      :ok = RunStore.put_run_spec("run-b", %{run_id: "run-b", host_id: host_b, ticket: @ticket})
+      session = Path.join(root, "session.jsonl")
+      File.write!(session, "{}\n")
+      sha256 = :sha256 |> :crypto.hash("{}\n") |> Base.encode16(case: :lower)
+      :ok = SavedWork.put_piece("run-b", "session.jsonl", session, sha256)
+      :ok = SavedWork.keep("run-b", %{"head" => "b", "session_id" => "session-b", "pieces" => [%{"name" => "session.jsonl", "sha256" => sha256}]})
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-a") == {:ok, "run-a"}
+      assert %{host_id: ^host_a, saved_work: %{"run_id" => "run-b"}, session: %{resume_id: "session-b"}} = RunStore.get_run_spec("run-a")
+      assert [%{payload: %{saved_by: "run-b", continuation: "resume"}}] = TicketEvents.query(@issue_id, types: ["work.restored"])
+    end
+
     test "a save of a ticket that never ran names no session; one its host can't start is held, one it can't keep is taken back" do
       host_id = host!("linux", 2, 0)
       {:ok, _pending} = CommandStream.connect(host_id, nil)

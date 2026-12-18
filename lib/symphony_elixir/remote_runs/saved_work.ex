@@ -8,8 +8,9 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
   `work.saved` naming them. `keep/2` checks every piece it names is there with that SHA-256, writes `saved.json` and removes
   every older save of the ticket. A save that failed is the runner's `work.save_failed`, with why, on the ticket.
 
-  A run placed on a host whose last report does not list the ticket's sandbox, on the same system as the save, gets it
-  in its spec (`for_run/3`): its runner fetches the pieces (`piece_path/2`) and puts them back. Whether its agent goes on in
+  A run placed on a host of the same system as the save gets it in its spec (`for_run/4`) when the host's last report does
+  not list the ticket's sandbox, or when the save was made on another host: the sandbox the host holds is then older than
+  the save (the ticket went from A to B and back to A): its runner fetches the pieces (`piece_path/2`) and puts them back. Whether its agent goes on in
   the saved session or starts a new one from the saved work and the ticket's record is decided in one place,
   `continuation/1`.
   """
@@ -73,6 +74,7 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
          {:ok, pieces} <- pieces_there(folder, Map.get(said, "pieces") || Map.get(said, :pieces) || []) do
       saved = %{
         "run_id" => run_id,
+        "host_id" => Map.get(spec, :host_id),
         "host_kind" => host_kind(spec),
         "branch" => field(said, :branch),
         "head" => field(said, :head),
@@ -122,21 +124,27 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
   end
 
   @doc """
-  The save a run of `ticket` placed on a host of `host_kind` with `capacity` (its last report's) puts back: the ticket's last
-  one, when the host's sandboxes do not include the ticket's (a VM replaced, or another than the one that held it) and the
-  save is of the same system. Nil otherwise, and for a host whose agent does not list its sandboxes.
+  The save a run of `ticket` placed on host `host_id` of `host_kind` with `capacity` (its last report's) puts back: the
+  ticket's last one, of the same system, when the host's sandboxes do not include the ticket's (a VM replaced, or another
+  than the one that held it), or when the save was made on another host (the ticket's sandbox there is older than the
+  save: it went on elsewhere since). Nil otherwise, and for a host whose agent does not list its sandboxes.
   """
-  @spec for_run(%{repo_key: String.t(), issue_id: String.t()}, map() | nil, atom() | String.t()) :: saved() | nil
-  def for_run(%{repo_key: repo_key, issue_id: issue_id}, capacity, host_kind) do
+  @spec for_run(%{repo_key: String.t(), issue_id: String.t()}, map() | nil, atom() | String.t(), String.t() | nil) ::
+          saved() | nil
+  def for_run(%{repo_key: repo_key, issue_id: issue_id}, capacity, host_kind, host_id) do
     with %{"sandboxes" => sandboxes} when is_list(sandboxes) <- capacity,
-         false <- Places.ticket_sandbox(repo_key, issue_id) in sandboxes,
          %{"host_kind" => kind} = saved <- latest(repo_key, issue_id),
-         true <- kind == to_string(host_kind) do
+         true <- kind == to_string(host_kind),
+         true <- Places.ticket_sandbox(repo_key, issue_id) not in sandboxes or saved_elsewhere?(saved, host_id) do
       saved
     else
       _held_or_none -> nil
     end
   end
+
+  # A save from before saves named their host is taken as the host's own.
+  defp saved_elsewhere?(%{"host_id" => saved_on}, host_id) when is_binary(saved_on), do: saved_on != host_id
+  defp saved_elsewhere?(_saved, _host_id), do: false
 
   @doc """
   Whether a run that puts `saved` back goes on in its session (`:resume`) or starts a new one from the saved work and the

@@ -19,9 +19,10 @@ defmodule SymphonyElixir.Runner.Prepare do
        (`SymphonyElixir.Runner.Runtimes.activate/2`) so its shell has them, with the agent's
        environment (`SymphonyElixir.AgentEnv`): the clone's own mise config never sees the run's
        tokens;
-    When the spec carries `saved_work` (the ticket's work from a VM that no longer holds its sandbox) and the clone is
-     made new, its commits are taken in before the checkout and its changes, untracked files and session put back after it
-     (`SymphonyElixir.Runner.SavedWork`).
+    When the spec carries `saved_work` (the ticket's work from a VM that no longer holds its sandbox, or that its sandbox
+     here is older than), a clone the sandbox holds first drops its own work (`reset --hard`, `clean -d`, its branch
+     deleted), then the save's commits are taken in before the checkout and its changes, untracked files and session put
+     back after it (`SymphonyElixir.Runner.SavedWork`).
   4. `install` and `prepare`: the toolchain's commands, each in the workspace with those runtimes
        (`mise exec`), the way a machine step runs a command (`SymphonyElixir.Workspace.run_step_command/5`).
 
@@ -70,16 +71,30 @@ defmodule SymphonyElixir.Runner.Prepare do
 
   defp clone(git, spec, workspace, download) do
     repo = spec["repo"]
-    # Saved work goes into a clone made new only: a sandbox that holds the ticket's clone holds its work already.
-    saved = if File.dir?(Path.join(workspace, ".git")), do: nil, else: spec["saved_work"]
+    # Symphony sends saved work only when the sandbox holds no clone of the ticket's, or one older than the save (the
+    # ticket went on in another VM since): the older clone's work gives way to the save's.
+    saved = spec["saved_work"]
+    older_clone? = saved != nil and File.dir?(Path.join(workspace, ".git"))
 
     with :ok <- clone_or_fetch(git, repo, workspace),
+         :ok <- if(older_clone?, do: discard_older_work(git, repo, workspace), else: :ok),
          :ok <- restored(saved && SavedWork.restore_commits(saved, workspace, download)),
          :ok <- check_out(git, repo, get_in(spec, ["qa", "head"]), workspace),
          :ok <- clear_credential_helpers(git, workspace),
          :ok <- set_commit_identity(git, spec["commit_identity"], workspace),
          :ok <- merge_base(git, repo, workspace),
          do: restored(saved && SavedWork.restore_files(saved, workspace, download))
+  end
+
+  # The older clone back to its last commit with nothing of its own beside it (ignored files, such as dependencies,
+  # stay), and its branch gone, so the save's branch, or origin's, is the one checked out.
+  defp discard_older_work(git, %{"branch" => branch}, workspace) do
+    with :ok <- git.(["reset", "--quiet", "--hard"], workspace, "clone"),
+         :ok <- git.(["clean", "--quiet", "--force", "-d"], workspace, "clone"),
+         :ok <- git.(["checkout", "--quiet", "--detach"], workspace, "clone") do
+      _deleted_or_absent = git.(["branch", "--quiet", "-D", branch], workspace, "clone")
+      :ok
+    end
   end
 
   defp restored(nil), do: :ok
