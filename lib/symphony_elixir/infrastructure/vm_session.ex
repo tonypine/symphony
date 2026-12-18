@@ -16,7 +16,9 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
   "rows"}}`, `{"view": "desktop" | "app"}` (the whole desktop, or the front app's window), `{"control": "take" |
   "release"}`, `{"event": {...}}` (a pointer or key event while control is held) and `{"end": true}`. From the agent:
   `{"output": base64}`, `{"picture": base64}` (JPEG), `{"desktop": {"run_waiting": bool, "controlled": bool,
-  "refusal"?: why control was not given}}` and `{"exit": status, "cause"?}`. The person reads
+  "refusal"?: why the person does not hold control (it was not given, or it stopped: control is let go here), "notice"?:
+  a note for the window that changes nothing}}` and `{"exit": status, "cause"?}`. The desktop frames' shape is the
+  contract in `test/fixtures/vm_session/desktop_frames.json`, which the agent's tests read too. The person reads
   each numbered (`number`), and `{"ended": {exit_status, cause}}` last. Up to 1 MB of output waits here for
   a reader that comes back; of pictures, only the last.
 
@@ -364,13 +366,14 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
   defp output_frame?(_frame), do: false
 
   defp desktop_field?({key, value}) when key in ~w(run_waiting controlled), do: is_boolean(value)
-  defp desktop_field?({"refusal", value}), do: is_binary(value)
+  defp desktop_field?({key, value}) when key in ~w(refusal notice), do: is_binary(value)
   defp desktop_field?(_field), do: false
 
   defp take_output(%{"exit" => status} = frame, state), do: finish(state, %{exit_status: status, cause: cause(frame["cause"])})
   defp take_output(_frame, %{ending: %{}} = state), do: state
 
-  # The VM could not give the person control (its input helper is missing): they did not hold it.
+  # The VM could not give the person control (its input helper is missing), or it stopped taking their input: they no
+  # longer hold it. A notice is only a note for the window: control stays as it is.
   defp take_output(%{"desktop" => %{"refusal" => refusal}} = frame, %{controlled: true} = state) when refusal != "" do
     state = %{state | controlled: false} |> record_control("desktop.control_released", "refused")
     take_output(frame, state)

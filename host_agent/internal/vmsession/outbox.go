@@ -15,13 +15,14 @@ const maxSend = 256 << 10
 const maxKept = 1 << 20
 
 // outbox is what the session put out and Symphony has not taken yet: the shell's output in order, the
-// newest picture and desktop state only (an older one is of no use once a newer came), and the end.
+// newest picture only (an older one is of no use once a newer came), the desktop's states (the newest one, after
+// each that carries a refusal or a notice: those are never replaced unsent), and the end.
 type outbox struct {
 	mu      sync.Mutex
 	ready   chan struct{}
 	printed []byte
 	pic     []byte
-	state   *channel.SessionDesktop
+	states  []channel.SessionDesktop
 	end     *channel.SessionOutput
 	lost    string
 }
@@ -54,7 +55,11 @@ func (o *outbox) picture(data []byte) {
 
 func (o *outbox) desktop(state channel.SessionDesktop) {
 	o.mu.Lock()
-	o.state = &state
+	if last := len(o.states) - 1; last >= 0 && o.states[last].Refusal == "" && o.states[last].Notice == "" {
+		o.states[last] = state
+	} else {
+		o.states = append(o.states, state)
+	}
 	o.mu.Unlock()
 	o.wake()
 }
@@ -95,10 +100,10 @@ func (o *outbox) take(ctx context.Context) ([]channel.SessionOutput, bool) {
 			frames = append(frames, channel.SessionOutput{Output: append([]byte(nil), o.printed[:count]...)})
 			o.printed = o.printed[count:]
 		}
-		if o.state != nil {
-			frames = append(frames, channel.SessionOutput{Desktop: o.state})
-			o.state = nil
+		for _, state := range o.states {
+			frames = append(frames, channel.SessionOutput{Desktop: &state})
 		}
+		o.states = nil
 		if o.pic != nil {
 			frames = append(frames, channel.SessionOutput{Picture: o.pic})
 			o.pic = nil

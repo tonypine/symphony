@@ -341,8 +341,11 @@ type SessionInput struct {
 type SessionDesktop struct {
 	RunWaiting bool `json:"run_waiting"`
 	Controlled bool `json:"controlled"`
-	// Refusal is why the person's control was not taken, the once it was asked.
+	// Refusal is why the person does not hold control: it was not given when asked, or it stopped. Symphony takes
+	// it as control let go.
 	Refusal string `json:"refusal,omitempty"`
+	// Notice is a note for the person that changes nothing about who holds the desktop.
+	Notice string `json:"notice,omitempty"`
 }
 
 // SessionOutput is one frame a live session puts out: what the shell printed, a picture of the desktop (JPEG),

@@ -322,6 +322,41 @@ defmodule SymphonyElixirWeb.VmSessionTest do
     assert length(TicketEvents.query("issue-qa", types: ["desktop.control_released"])) == 1
   end
 
+  test "a note while the person holds the desktop leaves control theirs: the window shows it, their events still go, and they can give it back",
+       %{port: port, mac: mac} do
+    :ok = RunStore.put_run_spec("run-qa", %{run_id: "run-qa", host_id: mac.id, ticket: %{repo_key: "web", issue_id: "issue-qa"}})
+    {id, _sent} = open!(mac, "watch", %{run_id: "run-qa"})
+    reader = person_stream!(port, id)
+    assert person("/#{id}/input", %{control: "take", confirmed: true}) |> json_response(200)
+    {[_size, %{"control" => "take"}], agent} = mac |> then(&agent_stream!(port, &1, id)) |> frames_until!("take")
+
+    note = %{desktop: %{run_waiting: false, controlled: true, notice: "While you control the desktop, the window shows all of it."}}
+    assert %{"error" => %{"code" => "invalid"}} = agent_output(mac, id, [%{desktop: %{notice: 1}}]) |> json_response(422)
+    assert agent_output(mac, id, [note]) |> json_response(200)
+    {[%{"desktop" => %{"notice" => "While you control" <> _rest}}], _reader} = frames_until!(reader, "notice")
+    refute control_released?(id)
+    assert person("/#{id}/input", %{event: %{type: "down", x: 0.5, y: 0.5}}) |> json_response(200)
+    assert person("/#{id}/input", %{control: "release"}) |> json_response(200)
+    {[%{"event" => _event}, %{"control" => "release"}], _agent} = frames_until!(agent, "release")
+
+    events = TicketEvents.query("issue-qa", types: ["desktop.control_taken", "desktop.control_released"])
+    assert Enum.map(events, &{&1.type, &1.payload[:why]}) == [{"desktop.control_taken", nil}, {"desktop.control_released", "person"}]
+  end
+
+  # The desktop frames as the agent writes them (its own contract test reads the same file): what each does to control.
+  test "the agent's desktop frames are read as the agent means them", %{port: port, mac: mac} do
+    contract = "test/fixtures/vm_session/desktop_frames.json" |> File.read!() |> Jason.decode!()
+
+    for %{"what" => what, "desktop" => desktop, "controlled_after" => controlled_after} <- contract do
+      {id, _sent} = open!(mac, "watch")
+      assert person("/#{id}/input", %{control: "take", confirmed: true}) |> json_response(200)
+      {[_size, %{"control" => "take"}], _agent} = mac |> then(&agent_stream!(port, &1, id)) |> frames_until!("take")
+      assert agent_output(mac, id, [%{desktop: desktop}]) |> json_response(200), what
+      assert control_released?(id) == not controlled_after, what
+      assert person("/#{id}/end") |> json_response(200)
+    end
+  end
+
   test "an agent's stream that comes back is told who holds the desktop, as the one it replaces may have lost it",
        %{port: port, mac: mac} do
     {id, _sent} = open!(mac, "watch")

@@ -130,18 +130,23 @@ public enum VmSessionInput: Equatable {
     }
 }
 
-/// The desktop as the VM's agent tells it: whether the person holds it, whether a run waits for it meanwhile, and why
-/// control was not given when it was asked and refused.
+/// The desktop as the VM's agent tells it: whether the person holds it, whether a run waits for it meanwhile, why
+/// the person does not hold control (it was refused, or it stopped), and a notice that changes nothing about who holds it.
 public struct VmDesktopState: Equatable {
     public var runWaiting = false
     public var controlled = false
     public var refusal: String?
+    public var notice: String?
 
-    public init(runWaiting: Bool = false, controlled: Bool = false, refusal: String? = nil) {
+    public init(runWaiting: Bool = false, controlled: Bool = false, refusal: String? = nil, notice: String? = nil) {
         self.runWaiting = runWaiting
         self.controlled = controlled
         self.refusal = refusal
+        self.notice = notice
     }
+
+    /// What the window tells the person about the desktop: the refusal, else the notice.
+    public var note: String? { refusal ?? notice }
 }
 
 /// How a session ended: the shell's exit status, and why when it did not end by itself.
@@ -171,6 +176,7 @@ public enum VmSessionFrame: Equatable {
                 let runWaiting: Bool?
                 let controlled: Bool?
                 let refusal: String?
+                let notice: String?
             }
 
             struct Ended: Decodable {
@@ -190,7 +196,10 @@ public enum VmSessionFrame: Equatable {
         if let output = payload.output.flatMap({ Data(base64Encoded: $0) }) { return .output(number: number, output) }
         if let picture = payload.picture.flatMap({ Data(base64Encoded: $0) }) { return .picture(number: number, picture) }
         if let desktop = payload.desktop {
-            let state = VmDesktopState(runWaiting: desktop.runWaiting ?? false, controlled: desktop.controlled ?? false, refusal: desktop.refusal)
+            let state = VmDesktopState(
+                runWaiting: desktop.runWaiting ?? false, controlled: desktop.controlled ?? false, refusal: desktop.refusal,
+                notice: desktop.notice
+            )
             return .desktop(number: number, state)
         }
         return nil

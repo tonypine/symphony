@@ -341,12 +341,12 @@ public struct VmWatchWindowView: View {
         .inDarkAppearance()
     }
 
-    /// What floats over the picture: a run waiting for the desktop the person holds, why control was not given, or a
-    /// send the VM did not take.
+    /// What floats over the picture: a run waiting for the desktop the person holds, why control was not given, the
+    /// agent's notice, or a send the VM did not take.
     private var floatingNote: String? {
         guard open else { return nil }
         if model.desktop.controlled, model.desktop.runWaiting { return VmSessionModel.runWaitingText }
-        return model.desktop.refusal ?? model.failure
+        return model.desktop.note ?? model.failure
     }
 }
 

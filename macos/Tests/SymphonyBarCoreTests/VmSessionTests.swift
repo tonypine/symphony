@@ -208,6 +208,22 @@ final class VmSessionTests: XCTestCase {
         XCTAssertEqual(symphony.writes.last?.path, "/api/v1/control/infrastructure/sessions/vms_1/end")
     }
 
+    /// The desktop frames as the VM's agent writes them (`test/fixtures/vm_session/desktop_frames.json`, read by the
+    /// agent's and Symphony's tests too): a notice shows as a refusal does, without the control the frame says.
+    func testTheAgentsDesktopFramesShowTheirNoteAndWhoHoldsTheDesktop() throws {
+        let url = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("test/fixtures/vm_session/desktop_frames.json")
+        let contract = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [[String: Any]])
+        for each in contract {
+            let desktop = try XCTUnwrap(each["desktop"] as? [String: Any])
+            let line = try JSONSerialization.data(withJSONObject: ["number": 1, "desktop": desktop])
+            guard case let .desktop(_, state) = VmSessionFrame.decode(line) else { return XCTFail("\(each["what"] ?? "")") }
+            XCTAssertEqual(state.controlled, desktop["controlled"] as? Bool)
+            XCTAssertEqual(state.note, (desktop["refusal"] ?? desktop["notice"]) as? String, "\(each["what"] ?? "")")
+        }
+    }
+
     func testFramesAndEventsReadAndWriteAsTheSessionCarriesThem() {
         XCTAssertNil(VmSessionFrame.decode(Data("not json".utf8)))
         XCTAssertNil(VmSessionFrame.decode(Data(#"{"number":9}"#.utf8)), "a numbered frame of no kind it knows")

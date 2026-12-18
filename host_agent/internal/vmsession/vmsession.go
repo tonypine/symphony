@@ -345,15 +345,16 @@ func (c *session) watch(ctx context.Context) (int, string) {
 	changed, stopWatching := desktop.Watch()
 	defer stopWatching()
 	view := ViewDesktop
-	tell := func(refusal string) {
-		c.out.desktop(channel.SessionDesktop{RunWaiting: hands != nil && desktop.RunWaiting(), Controlled: hands != nil, Refusal: refusal})
+	// A refusal says the person does not hold control (Symphony lets it go); a notice changes nothing.
+	tell := func(refusal, notice string) {
+		c.out.desktop(channel.SessionDesktop{RunWaiting: hands != nil && desktop.RunWaiting(), Controlled: hands != nil, Refusal: refusal, Notice: notice})
 	}
 	// The hands stopped taking events: they are given back, and the person told why.
 	letGo := func(why error) {
 		c.logf("the person's input stopped: %v", why)
 		hands.Release()
 		hands, stopped = nil, nil
-		tell("The desktop stopped taking your input: " + why.Error())
+		tell("The desktop stopped taking your input: "+why.Error(), "")
 	}
 	ticker := time.NewTicker(c.owner.pictureEvery())
 	defer ticker.Stop()
@@ -363,7 +364,7 @@ func (c *session) watch(ctx context.Context) (int, string) {
 		case <-ticker.C:
 			c.picture(ctx, view)
 		case <-changed:
-			tell("")
+			tell("", "")
 		case why := <-stopped:
 			letGo(why)
 		case frame, open := <-c.input:
@@ -373,7 +374,7 @@ func (c *session) watch(ctx context.Context) (int, string) {
 			switch {
 			case frame.View == ViewApp && hands != nil:
 				// The person's pointer is placed on the whole desktop: it shows while they hold it.
-				tell("While you control the desktop, the window shows all of it.")
+				tell("", "While you control the desktop, the window shows all of it.")
 			case frame.View == ViewDesktop || frame.View == ViewApp:
 				view = frame.View
 				c.picture(ctx, view)
@@ -382,7 +383,7 @@ func (c *session) watch(ctx context.Context) (int, string) {
 				if err != nil {
 					// The person is told why, in the window they asked from.
 					c.logf("could not take control: %v", err)
-					tell(err.Error())
+					tell(err.Error(), "")
 					continue
 				}
 				hands, stopped = taken, taken.Stopped()
@@ -390,11 +391,11 @@ func (c *session) watch(ctx context.Context) (int, string) {
 					view = ViewDesktop
 					c.picture(ctx, view)
 				}
-				tell("")
+				tell("", "")
 			case frame.Control == "release" && hands != nil:
 				hands.Release()
 				hands, stopped = nil, nil
-				tell("")
+				tell("", "")
 			case len(frame.Event) > 0 && hands != nil:
 				if err := hands.Send(frame.Event); err != nil {
 					letGo(err)

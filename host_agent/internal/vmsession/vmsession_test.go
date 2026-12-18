@@ -338,17 +338,23 @@ func TestHandsThatStopOnTheirOwnAreGivenBackAndThePersonToldWhy(t *testing.T) {
 	screen.until(t, func(d *desktop) bool { return d.held })
 	// While held, the window keeps the whole desktop.
 	s.input <- map[string]any{"view": "app"}
-	told := func(refusal string) {
+	told := func(check func(channel.SessionDesktop) bool) {
 		t.Helper()
-		for deadline := time.Now().Add(5 * time.Second); !slices.ContainsFunc(s.desktopStates(), func(d channel.SessionDesktop) bool { return d.Refusal == refusal }); runtime.Gosched() {
+		for deadline := time.Now().Add(5 * time.Second); !slices.ContainsFunc(s.desktopStates(), check); runtime.Gosched() {
 			if time.Now().After(deadline) {
-				t.Fatalf("the window was not told %q: %+v", refusal, s.desktopStates())
+				t.Fatalf("the window was not told: %+v", s.desktopStates())
 			}
 		}
 	}
-	told("While you control the desktop, the window shows all of it.")
+	refused := func(refusal string) func(channel.SessionDesktop) bool {
+		return func(d channel.SessionDesktop) bool { return d.Refusal == refusal && !d.Controlled }
+	}
+	// A note while held is no refusal: the person still holds the desktop, so Symphony keeps their control.
+	told(func(d channel.SessionDesktop) bool {
+		return d.Notice == "While you control the desktop, the window shows all of it." && d.Refusal == "" && d.Controlled
+	})
 	screen.stopped <- errors.New("the input helper stopped: not trusted for Accessibility")
-	told("The desktop stopped taking your input: the input helper stopped: not trusted for Accessibility")
+	told(refused("The desktop stopped taking your input: the input helper stopped: not trusted for Accessibility"))
 	screen.until(t, func(d *desktop) bool { return !d.held })
 
 	// An event the hands can't take gives them back too.
@@ -358,7 +364,7 @@ func TestHandsThatStopOnTheirOwnAreGivenBackAndThePersonToldWhy(t *testing.T) {
 	screen.sendErr = errors.New("broken pipe")
 	screen.mu.Unlock()
 	s.input <- map[string]any{"event": map[string]any{"type": "down", "x": 1, "y": 1}}
-	told("The desktop stopped taking your input: broken pipe")
+	told(refused("The desktop stopped taking your input: broken pipe"))
 	screen.until(t, func(d *desktop) bool { return !d.held })
 	s.input <- map[string]any{"end": true}
 	waitEnd(t, s)
@@ -385,5 +391,24 @@ func TestOutputSymphonyHasNotTakenWaitsUpToAMegabyteTheOldestDroppedFirst(t *tes
 	}
 	if !bytes.HasSuffix(kept, []byte("newest")) {
 		t.Fatal("the newest output was not kept")
+	}
+}
+
+func TestADesktopStateWithARefusalOrANoticeIsSentEvenWhenANewerOneCameBeforeTheSend(t *testing.T) {
+	out := newOutbox()
+	out.desktop(channel.SessionDesktop{Controlled: false})
+	out.desktop(channel.SessionDesktop{Refusal: "this VM has no input helper"})
+	out.desktop(channel.SessionDesktop{Controlled: true})
+	out.desktop(channel.SessionDesktop{Controlled: true, Notice: "a note"})
+	out.desktop(channel.SessionDesktop{Controlled: true})
+	out.desktop(channel.SessionDesktop{Controlled: true, RunWaiting: true})
+	frames, _ := out.take(context.Background())
+	var told []channel.SessionDesktop
+	for _, frame := range frames {
+		told = append(told, *frame.Desktop)
+	}
+	want := []channel.SessionDesktop{{Refusal: "this VM has no input helper"}, {Controlled: true, Notice: "a note"}, {Controlled: true, RunWaiting: true}}
+	if !slices.Equal(told, want) {
+		t.Fatalf("told %+v, not %+v", told, want)
 	}
 }
