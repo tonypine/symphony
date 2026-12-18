@@ -197,6 +197,9 @@ type desktop struct {
 	waiting  bool
 	refuse   error
 	changed  chan struct{}
+	// stopped is told when the hands stop on their own; sendErr is what a Send answers.
+	stopped chan error
+	sendErr error
 }
 
 func (d *desktop) Picture(_ context.Context, view string) ([]byte, error) {
@@ -225,7 +228,7 @@ func (d *desktop) RunWaiting() bool {
 	return d.waiting
 }
 
-func (d *desktop) Changed() <-chan struct{} { return d.changed }
+func (d *desktop) Watch() (<-chan struct{}, func()) { return d.changed, func() {} }
 
 // until waits for check to hold, as the session's own goroutines get to it.
 func (d *desktop) until(t *testing.T, check func(d *desktop) bool) {
@@ -262,9 +265,14 @@ type hands struct{ d *desktop }
 func (h hands) Send(event json.RawMessage) error {
 	h.d.mu.Lock()
 	defer h.d.mu.Unlock()
+	if h.d.sendErr != nil {
+		return h.d.sendErr
+	}
 	h.d.events = append(h.d.events, string(event))
 	return nil
 }
+
+func (h hands) Stopped() <-chan error { return h.d.stopped }
 
 func (h hands) Release() {
 	h.d.mu.Lock()
@@ -308,7 +316,8 @@ func TestAWatchSendsPicturesOfTheViewAskedAndThePersonsHandsWhileTheyHoldControl
 	if screen.held {
 		t.Fatal("control was not given back at the end")
 	}
-	if screen.views[0] != ViewDesktop || screen.views[len(screen.views)-1] != ViewApp {
+	// Taken in the app's view, the whole desktop shows: the person's pointer is placed on it.
+	if screen.views[0] != ViewDesktop || !slices.Contains(screen.views, ViewApp) || screen.views[len(screen.views)-1] != ViewDesktop {
 		t.Fatalf("views %v", screen.views)
 	}
 	told := s.desktopStates()
@@ -317,5 +326,46 @@ func TestAWatchSendsPicturesOfTheViewAskedAndThePersonsHandsWhileTheyHoldControl
 	}
 	if last := told[len(told)-1]; !last.Controlled || !last.RunWaiting || last.Refusal != "" {
 		t.Fatalf("desktop states %+v", told)
+	}
+}
+
+func TestHandsThatStopOnTheirOwnAreGivenBackAndThePersonToldWhy(t *testing.T) {
+	s := newSymphony(t)
+	screen := &desktop{changed: make(chan struct{}, 1), stopped: make(chan error, 1)}
+	sessions := s.sessions(false, screen)
+	open(t, sessions, "watch")
+	s.input <- map[string]any{"control": "take"}
+	screen.until(t, func(d *desktop) bool { return d.held })
+	// While held, the window keeps the whole desktop.
+	s.input <- map[string]any{"view": "app"}
+	told := func(refusal string) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); !slices.ContainsFunc(s.desktopStates(), func(d channel.SessionDesktop) bool { return d.Refusal == refusal }); runtime.Gosched() {
+			if time.Now().After(deadline) {
+				t.Fatalf("the window was not told %q: %+v", refusal, s.desktopStates())
+			}
+		}
+	}
+	told("While you control the desktop, the window shows all of it.")
+	screen.stopped <- errors.New("the input helper stopped: not trusted for Accessibility")
+	told("The desktop stopped taking your input: the input helper stopped: not trusted for Accessibility")
+	screen.until(t, func(d *desktop) bool { return !d.held })
+
+	// An event the hands can't take gives them back too.
+	s.input <- map[string]any{"control": "take"}
+	screen.until(t, func(d *desktop) bool { return d.held })
+	screen.mu.Lock()
+	screen.sendErr = errors.New("broken pipe")
+	screen.mu.Unlock()
+	s.input <- map[string]any{"event": map[string]any{"type": "down", "x": 1, "y": 1}}
+	told("The desktop stopped taking your input: broken pipe")
+	screen.until(t, func(d *desktop) bool { return !d.held })
+	s.input <- map[string]any{"end": true}
+	waitEnd(t, s)
+	sessions.Wait()
+	screen.mu.Lock()
+	defer screen.mu.Unlock()
+	if slices.Contains(screen.views, ViewApp) {
+		t.Fatalf("the app's window showed while the person held the desktop: %v", screen.views)
 	}
 }

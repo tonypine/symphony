@@ -12,6 +12,7 @@ defmodule SymphonyElixirWeb.VmSessionTest do
   alias SymphonyElixir.Infrastructure.{CommandStream, VmSession}
   alias SymphonyElixir.Infrastructure.HostCommand.Carriers
   alias SymphonyElixir.RemoteRuns.Control
+  alias SymphonyElixirWeb.VmSessionStream
 
   @endpoint SymphonyElixirWeb.Endpoint
   @server [plug: @endpoint, scheme: :http, ip: :loopback, port: 0, thousand_island_options: [shutdown_timeout: 10]]
@@ -228,7 +229,8 @@ defmodule SymphonyElixirWeb.VmSessionTest do
     :ok = RunStore.put_run_spec("run-qa", %{run_id: "run-qa", host_id: mac.id, ticket: %{repo_key: "web", issue_id: "issue-qa"}})
     {id, _sent} = open!(mac, "watch", %{run_id: "run-qa"})
     reader = person_stream!(port, id)
-    {_size, agent} = mac |> then(&agent_stream!(port, &1, id)) |> frames_until!("size")
+    # A watch's stream is told who holds the desktop after its size: no one yet.
+    {[_size, %{"control" => "release"}], agent} = mac |> then(&agent_stream!(port, &1, id)) |> frames_until!("release")
 
     event = %{event: %{type: "down", x: 0.5, y: 0.5}}
     assert %{"error" => %{"code" => "invalid"}} = person("/#{id}/input", event) |> json_response(422)
@@ -238,7 +240,8 @@ defmodule SymphonyElixirWeb.VmSessionTest do
     assert person("/#{id}/input", %{control: "take", confirmed: true}) |> json_response(200)
     assert person("/#{id}/input", event) |> json_response(200)
     assert %{"error" => %{"code" => "invalid"}} = person("/#{id}/input", %{event: %{type: "teleport"}}) |> json_response(422)
-    {[%{"control" => "take"}, %{"event" => %{"type" => "down"}}], agent} = frames_until!(agent, "\"down\"")
+    # A take while held goes again (the window asks when it shows no control); the agent takes it once.
+    {[%{"control" => "take"}, %{"control" => "take"}, %{"event" => %{"type" => "down"}}], agent} = frames_until!(agent, "\"down\"")
 
     desktop = %{desktop: %{run_waiting: true, controlled: true}}
     frames = [%{picture: Base.encode64("jpeg-1")}, desktop, %{picture: Base.encode64("jpeg-2")}]
@@ -319,6 +322,27 @@ defmodule SymphonyElixirWeb.VmSessionTest do
     assert length(TicketEvents.query("issue-qa", types: ["desktop.control_released"])) == 1
   end
 
+  test "an agent's stream that comes back is told who holds the desktop, as the one it replaces may have lost it",
+       %{port: port, mac: mac} do
+    {id, _sent} = open!(mac, "watch")
+    {[_size, %{"control" => "release"}], first} = mac |> then(&agent_stream!(port, &1, id)) |> frames_until!("release")
+    assert person("/#{id}/input", %{control: "take", confirmed: true}) |> json_response(200)
+    {[%{"control" => "take"}], first} = frames_until!(first, "take")
+    {[_size, %{"control" => "take"}], _again} = mac |> then(&agent_stream!(port, &1, id)) |> frames_until!("take")
+    :gen_tcp.close(elem(first, 0))
+  end
+
+  test "both streams end with a session whose process went: the window is told it was lost, the agent to end it",
+       %{port: port, linux: linux} do
+    {id, _sent} = open!(linux, "shell")
+    reader = person_stream!(port, id)
+    {_size, agent} = linux |> then(&agent_stream!(port, &1, id)) |> frames_until!("size")
+    process = GenServer.whereis(Carriers.name(id))
+    Process.exit(process, :kill)
+    {[%{"end" => true}], _agent} = frames_until!(agent, "\"end\"")
+    {[%{"ended" => %{"exit_status" => 255, "cause" => "Symphony lost the session."}}], _reader} = frames_until!(reader, "ended")
+  end
+
   test "a control the ticket's record can't take is logged, and control still goes", %{mac: mac} do
     :ok = RunStore.put_run_spec("run-qa", %{run_id: "run-qa", host_id: mac.id, ticket: %{repo_key: " ", issue_id: "issue-qa"}})
     {id, _sent} = open!(mac, "watch", %{run_id: "run-qa"})
@@ -397,6 +421,18 @@ defmodule SymphonyElixirWeb.VmSessionTest do
     down!(CommandStream)
     state = %{session_id: "vms_no_stream", host_id: linux.id, kind: "shell", person: "tony", cols: 80, rows: 24, run: nil}
     assert {:error, _reason} = Carriers.start_child({VmSession, state})
+  end
+
+  test "a session ends all the same with its command stream gone; a stream of a session already gone says so at once",
+       %{linux: linux} do
+    {id, _sent} = open!(linux, "shell")
+    down!(CommandStream)
+    assert person("/#{id}/end") |> json_response(200)
+    until(fn -> session(id).end_recorded end)
+
+    gone = %{"ended" => %{"exit_status" => VmSession.lost_status(), "cause" => "Symphony lost the session."}}
+    conn = VmSessionStream.stream(build_conn(), [], :vm_session, &Map.has_key?(&1, "ended"), {VmSession.process("vms_gone"), gone})
+    assert Phoenix.ConnTest.response(conn, 200) == Jason.encode!(gone) <> "\n"
   end
 
   test "an end the ledger can't take is logged" do

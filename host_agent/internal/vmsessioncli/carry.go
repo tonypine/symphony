@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -56,12 +57,22 @@ type carrier struct {
 	http    *http.Client
 	stream  *http.Client
 	id      string
+	// inputLost is why what is typed could not reach Symphony, once it could not: the shell is then ended.
+	inputLost atomic.Value
+	// busyWait is how long a write Symphony was too busy for waits before it is sent again.
+	busyWait time.Duration
 }
+
+// busyTries is how many times a write Symphony was too busy for is sent.
+const busyTries = 5
 
 // Carry opens the shell and carries it until it ends: the exit status to end with, and what to tell the person
 // when it did not end by itself.
 func Carry(ctx context.Context, session Session, terminal Terminal, stdin io.Reader, stdout io.Writer) (int, string) {
-	c := &carrier{session: session, token: os.Getenv("SYMPHONY_CONTROL_TOKEN"), http: &http.Client{Timeout: 30 * time.Second}, stream: &http.Client{}}
+	c := &carrier{
+		session: session, token: os.Getenv("SYMPHONY_CONTROL_TOKEN"), http: &http.Client{Timeout: 30 * time.Second}, stream: &http.Client{},
+		busyWait: 200 * time.Millisecond,
+	}
 	if c.token == "" {
 		token, err := os.ReadFile(session.TokenFile)
 		if err != nil {
@@ -92,7 +103,11 @@ func Carry(ctx context.Context, session Session, terminal Terminal, stdin io.Rea
 	defer cancel()
 	go c.sendInput(ctx, stdin)
 	go c.sendSizes(ctx, terminal)
-	return c.print(output, stdout)
+	status, why := c.print(output, stdout)
+	if lost, _ := c.inputLost.Load().(string); lost != "" {
+		return StatusLost, "\r\nWhat you typed could not reach Symphony (" + lost + "): the shell is ended."
+	}
+	return status, why
 }
 
 func (c *carrier) address(part string) string {
@@ -126,16 +141,39 @@ func (c *carrier) post(ctx context.Context, part string, body, answer any) error
 	return json.Unmarshal(data, answer)
 }
 
+// busy is Symphony's answer that it was too busy for a write: it is sent again.
+type busy struct{ error }
+
+// postAgain posts as post does, sending it again while Symphony answers it is busy.
+func (c *carrier) postAgain(ctx context.Context, part string, body any) error {
+	var err error
+	for try := 1; try <= busyTries; try++ {
+		if err = c.post(ctx, part, body, nil); !errors.As(err, &busy{}) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Duration(try) * c.busyWait):
+		}
+	}
+	return err
+}
+
 func refusal(status int, data []byte) error {
 	var answer struct {
 		Error struct {
 			Message string `json:"message"`
 		} `json:"error"`
 	}
+	refused := fmt.Errorf("Symphony answered %d", status)
 	if json.Unmarshal(data, &answer) == nil && answer.Error.Message != "" {
-		return errors.New(answer.Error.Message)
+		refused = errors.New(answer.Error.Message)
 	}
-	return fmt.Errorf("Symphony answered %d", status)
+	if status == http.StatusServiceUnavailable {
+		return busy{refused}
+	}
+	return refused
 }
 
 func (c *carrier) follow(ctx context.Context) (io.ReadCloser, error) {
@@ -191,7 +229,13 @@ func (c *carrier) sendInput(ctx context.Context, stdin io.Reader) {
 	for {
 		count, err := stdin.Read(buffer)
 		if count > 0 {
-			if c.post(ctx, "input", map[string][]byte{"input": buffer[:count]}, nil) != nil {
+			if lost := c.postAgain(ctx, "input", map[string][]byte{"input": buffer[:count]}); lost != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				// Typing on that goes nowhere: the shell is ended, and the person told why.
+				c.inputLost.Store(lost.Error())
+				_ = c.post(context.WithoutCancel(ctx), "end", map[string]any{}, nil)
 				return
 			}
 		}
@@ -210,7 +254,7 @@ func (c *carrier) sendSizes(ctx context.Context, terminal Terminal) {
 			return
 		case <-terminal.Resized():
 			cols, rows := terminal.Size()
-			_ = c.post(ctx, "input", map[string]any{"size": map[string]int{"cols": cols, "rows": rows}}, nil)
+			_ = c.postAgain(ctx, "input", map[string]any{"size": map[string]int{"cols": cols, "rows": rows}})
 		}
 	}
 }

@@ -57,9 +57,9 @@ type Desktop interface {
 	Picture(ctx context.Context, view string) ([]byte, error)
 	// TakeControl gives the person the desktop: their events go to it until the hands are given back.
 	TakeControl(ctx context.Context) (Hands, error)
-	// RunWaiting is whether a run waits for the desktop; Changed is told when that may have changed.
+	// RunWaiting is whether a run waits for the desktop; each Watch is told when that may have changed, until stop.
 	RunWaiting() bool
-	Changed() <-chan struct{}
+	Watch() (changed <-chan struct{}, stop func())
 }
 
 // What a Watch window shows.
@@ -68,10 +68,12 @@ const (
 	ViewApp     = "app"
 )
 
-// Hands drive the desktop for the person who holds control.
+// Hands drive the desktop for the person who holds control. Stopped is told, with why, when they stop on their
+// own (the input helper ended).
 type Hands interface {
 	Send(event json.RawMessage) error
 	Release()
+	Stopped() <-chan error
 }
 
 // Sessions runs the VM's live sessions, any number at once.
@@ -334,14 +336,24 @@ func (c *session) shell(ctx context.Context, cols, rows int) (int, string) {
 func (c *session) watch(ctx context.Context) (int, string) {
 	desktop := c.owner.Desktop
 	var hands Hands
+	var stopped <-chan error
 	defer func() {
 		if hands != nil {
 			hands.Release()
 		}
 	}()
+	changed, stopWatching := desktop.Watch()
+	defer stopWatching()
 	view := ViewDesktop
 	tell := func(refusal string) {
 		c.out.desktop(channel.SessionDesktop{RunWaiting: hands != nil && desktop.RunWaiting(), Controlled: hands != nil, Refusal: refusal})
+	}
+	// The hands stopped taking events: they are given back, and the person told why.
+	letGo := func(why error) {
+		c.logf("the person's input stopped: %v", why)
+		hands.Release()
+		hands, stopped = nil, nil
+		tell("The desktop stopped taking your input: " + why.Error())
 	}
 	ticker := time.NewTicker(c.owner.pictureEvery())
 	defer ticker.Stop()
@@ -350,13 +362,18 @@ func (c *session) watch(ctx context.Context) (int, string) {
 		select {
 		case <-ticker.C:
 			c.picture(ctx, view)
-		case <-desktop.Changed():
+		case <-changed:
 			tell("")
+		case why := <-stopped:
+			letGo(why)
 		case frame, open := <-c.input:
 			if !open || frame.End {
 				return 0, ""
 			}
 			switch {
+			case frame.View == ViewApp && hands != nil:
+				// The person's pointer is placed on the whole desktop: it shows while they hold it.
+				tell("While you control the desktop, the window shows all of it.")
 			case frame.View == ViewDesktop || frame.View == ViewApp:
 				view = frame.View
 				c.picture(ctx, view)
@@ -368,15 +385,19 @@ func (c *session) watch(ctx context.Context) (int, string) {
 					tell(err.Error())
 					continue
 				}
-				hands = taken
+				hands, stopped = taken, taken.Stopped()
+				if view != ViewDesktop {
+					view = ViewDesktop
+					c.picture(ctx, view)
+				}
 				tell("")
 			case frame.Control == "release" && hands != nil:
 				hands.Release()
-				hands = nil
+				hands, stopped = nil, nil
 				tell("")
 			case len(frame.Event) > 0 && hands != nil:
 				if err := hands.Send(frame.Event); err != nil {
-					c.logf("an event did not reach the desktop: %v", err)
+					letGo(err)
 				}
 			}
 		case <-ctx.Done():

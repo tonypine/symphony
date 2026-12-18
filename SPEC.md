@@ -2555,7 +2555,7 @@ the moment it holds it, before the host knows whether the runner is gone: Sympho
 notes each on the ticket of the pass's run, says gone only when the host does, and the host's `status` reads `Desktop held: …`
 while something holds its desktop. A person MAY hold a macOS host's desktop from its Watch window (Control it yourself,
 confirmed); while they do, a pass or desktop job that asks for the desktop MUST wait, and the window MUST say a run is waiting.
-Control MUST end when the person gives it back, closes the window or loses its connection. Each take and release is noted on
+One person holds a desktop at a time. Control MUST end when the person gives it back, closes the window or loses its connection. Each take and release is noted on
 the ticket of the run the window was opened from. A pass's app step that ran while a person held the desktop MUST run once
 more on a fresh launch, and that run counts. The host MUST
 look for what is left when its agent starts and whenever a pass or a desktop job takes the desktop. The evidence is found by the path the tool answered and by its artifact id, never by

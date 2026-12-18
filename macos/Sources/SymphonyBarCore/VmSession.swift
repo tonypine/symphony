@@ -365,7 +365,13 @@ public final class VmSessionModel: ObservableObject {
     /// Opens the session sized `cols` x `rows` (a watch's are its own), and follows it.
     public func open(cols: Int, rows: Int) async {
         let control = InfrastructureControl.openSession(vm: hostID ?? vm, kind: kind, cols: cols, rows: rows, person: person, runID: runID)
-        switch await api.open(control) {
+        let answer = await api.open(control)
+        // The window closed while it opened: what opened ends at once, never left with no one to see it.
+        if case .ended = state {
+            if case let .success(id) = answer { await api.end(id) }
+            return
+        }
+        switch answer {
         case let .success(id):
             sessionID = id
             state = .open
@@ -423,13 +429,17 @@ public final class VmSessionModel: ObservableObject {
         send(.size(cols: cols, rows: rows))
     }
 
+    /// Shows the whole desktop or the front app's window; while the person holds the desktop, all of it shows, as
+    /// their pointer is placed on it.
     public func show(_ view: VmWatchView) {
+        guard !desktop.controlled || view == .desktop else { return }
         self.view = view
         send(.view(view))
     }
 
-    /// "Control it yourself", once the person confirmed it.
+    /// "Control it yourself", once the person confirmed it: the whole desktop shows, as their pointer is placed on it.
     public func takeControl() {
+        if view != .desktop { show(.desktop) }
         send(.takeControl)
     }
 
@@ -460,8 +470,10 @@ public final class VmSessionModel: ObservableObject {
     public func close() async {
         reading?.cancel()
         reading = nil
-        guard let sessionID, state == .open else { return }
+        let wasOpen = state == .open
+        if case .refused = state { return }
         state = .ended(Self.closedText)
+        guard wasOpen, let sessionID else { return }
         await api.end(sessionID)
     }
 
@@ -478,6 +490,8 @@ public final class VmSessionModel: ObservableObject {
     public static let confirmButton = "Control It"
     public static let screenshotTitle = "Take a screenshot"
     public static let viewTitle = "Show"
+    /// Why the window shows all of the desktop while the person holds it.
+    public static let wholeDesktopWhileControlled = "While you control the desktop, the window shows all of it"
     public static let fullScreenTitle = "Full screen"
     public static let shellWord = "Shell"
     public static let watchWord = "Watch"

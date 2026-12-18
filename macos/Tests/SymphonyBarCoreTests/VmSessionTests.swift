@@ -144,27 +144,50 @@ final class VmSessionTests: XCTestCase {
         XCTAssertTrue(model.desktop.runWaiting)
 
         model.send(.pointer(.down, x: 1.4, y: 0.5, rightButton: true, clicks: 2))
+        // Held, all of the desktop shows: the person's pointer is placed on it.
         model.show(.app)
         model.takeControl()
         model.releaseControl()
-        await until { symphony.writes.count == 5 }
+        await until { symphony.writes.count == 4 }
         let event = symphony.writes[1].body["event"] as? [String: Any]
         XCTAssertEqual(event?["type"] as? String, "down")
         XCTAssertEqual(event?["x"] as? Double, 1)
         XCTAssertEqual(event?["button"] as? String, "right")
         XCTAssertEqual(event?["clicks"] as? Int, 2)
-        XCTAssertEqual(symphony.writes[2].body["view"] as? String, "app")
-        XCTAssertEqual(model.view, .app)
-        XCTAssertEqual(symphony.writes[3].body["control"] as? String, "take")
-        XCTAssertEqual(symphony.writes[3].body["confirmed"] as? Bool, true)
-        XCTAssertEqual(symphony.writes[4].body["control"] as? String, "release")
+        XCTAssertEqual(model.view, .desktop)
+        XCTAssertEqual(symphony.writes[2].body["control"] as? String, "take")
+        XCTAssertEqual(symphony.writes[2].body["confirmed"] as? Bool, true)
+        XCTAssertEqual(symphony.writes[3].body["control"] as? String, "release")
 
         symphony.holding = false
         await until { model.desktop.refusal != nil }
         XCTAssertEqual(model.desktop, VmDesktopState(runWaiting: false, controlled: false, refusal: "this VM has no input helper"))
         model.send(.typed("after"))
         await until { model.state != .open }
-        XCTAssertEqual(symphony.writes.count, 5, "an event while the person does not hold the desktop goes nowhere")
+        XCTAssertEqual(symphony.writes.count, 4, "an event while the person does not hold the desktop goes nowhere")
+    }
+
+    func testControlTakenOnTheAppsWindowShowsTheWholeDesktopAndAWindowClosedWhileOpeningEndsWhatOpened() async {
+        let symphony = Symphony()
+        symphony.reads = [(200, ["{}"])]
+        symphony.holding = true
+        let model = VmSessionModel(api: symphony.api, vm: "mac-1", kind: .watch, person: "tony", retryDelay: .zero)
+        await model.open(cols: 1, rows: 1)
+        model.show(.app)
+        model.takeControl()
+        await until { symphony.writes.count == 4 }
+        XCTAssertEqual(symphony.writes.dropFirst().map { $0.body["view"] as? String ?? $0.body["control"] as? String }, ["app", "desktop", "take"])
+        XCTAssertEqual(model.view, .desktop)
+        symphony.holding = false
+        await model.close()
+
+        let closing = VmSessionModel(api: symphony.api, vm: "mac-1", kind: .watch, person: "tony", retryDelay: .zero)
+        let opening = Task { await closing.open(cols: 1, rows: 1) }
+        await closing.close()
+        await opening.value
+        XCTAssertEqual(closing.state, .ended(VmSessionModel.closedText))
+        XCTAssertEqual(symphony.writes.last?.path, "/api/v1/control/infrastructure/sessions/vms_1/end", "what opened after the window closed is ended")
+        XCTAssertEqual(symphony.readAfter.count, 1, "and never followed")
     }
 
     func testAWriteTheVMDoesNotTakeIsShownUntilTheNextGoesAndClosingEndsTheSession() async {

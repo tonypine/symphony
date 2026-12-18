@@ -393,10 +393,13 @@ defmodule SymphonyElixir.QaAgent.Steps do
       unplaced: [],
       # The start of the launch step's app until a session is given one, what of this step's answer
       # runs again on a fresh launch (`runs_again/3`), and why: the app had stayed open (`:stayed_open`), or a
-      # person held the desktop while the step ran (`:person_held`, `held_by_person/3`).
+      # person held the desktop while the step ran (`:person_held`, `person_hold/3`).
       undriven: nil,
       again: nil,
       again_why: nil,
+      # What the step's result says of a person's hold that changes nothing it runs: one during a second run, or
+      # a hold Symphony could not read (`desktop_note/3`).
+      desktop_note: nil,
       sessions: %{},
       offsets: %{},
       tokens: QaAgent.empty_tokens(),
@@ -1175,26 +1178,43 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp fresh_text(_state), do: :fresh_again
 
   # What of the step runs again on a fresh launch, and why: what did not pass on an app that stayed open
-  # (`runs_again/3`), else, all it walked when a person held the VM's desktop while it ran (`held_by_person/3`). A
-  # second run is never run again.
+  # (`runs_again/3`), else, all it walked when a person held the VM's desktop while it ran (`person_hold/3`). A
+  # second run is never run again: one a person held too says so (`desktop_note/3`).
   defp again_after(state, step, run, answer) do
-    case runs_again(state, step, answer) do
-      nil ->
-        if held_by_person?(state, step, run),
-          do: %{state | again: Map.get(state.checks, step.id, []), again_why: :person_held},
-          else: %{state | again: nil}
+    hold = person_hold(state, step, run)
+    second_run? = second_run?(step)
+    state = %{state | desktop_note: desktop_note(hold, step)}
 
-      again ->
-        %{state | again: again, again_why: :stayed_open}
+    case runs_again(state, step, answer) do
+      nil when hold == :held and not second_run? -> %{state | again: Map.get(state.checks, step.id, []), again_why: :person_held}
+      nil -> %{state | again: nil}
+      again -> %{state | again: again, again_why: :stayed_open}
     end
   end
 
   # Whether a person held the VM's desktop from a Watch window while the app step ran (`qa_desktop_controlled`):
-  # what the step saw may be the person's doing. A driver that can't tell, or a host with no desktop to hold, says no.
-  defp held_by_person?(state, step, run) do
-    MapSet.member?(state.app_steps, step.id) and not String.ends_with?(step.id, "_fresh") and
-      match?({:ok, %{"controlled" => true}}, tool(state, "qa_desktop_controlled", %{"since" => DateTime.to_iso8601(run.started.at)}))
+  # what the step saw may be the person's doing. A host with no desktop to hold says no; a driver that could not
+  # read it says why.
+  defp person_hold(state, step, run) do
+    if MapSet.member?(state.app_steps, step.id) do
+      case tool(state, "qa_desktop_controlled", %{"since" => DateTime.to_iso8601(run.started.at)}) do
+        {:ok, %{"controlled" => true}} -> :held
+        {:ok, _answer} -> :not_held
+        {:error, why} -> {:unreadable, String.trim(tool_error(why))}
+      end
+    else
+      :not_held
+    end
   end
+
+  defp second_run?(step), do: String.ends_with?(step.id, "_fresh")
+
+  defp desktop_note(:held, step) do
+    if second_run?(step), do: "A person held the VM's desktop during this run too: what it saw may be theirs"
+  end
+
+  defp desktop_note({:unreadable, why}, _step), do: "Symphony could not tell whether a person held the VM's desktop during this run (#{why})"
+  defp desktop_note(:not_held, _step), do: nil
 
   # What of `answer` (nil: the step gave none Symphony takes) did not pass on an app another session
   # drove before: its checks, `[]` for a step that walks none, nil when nothing runs again. A step
@@ -1238,7 +1258,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp failed?(answer), do: answer["status"] == "fail"
 
   defp with_app_reason(fields, state, answer) do
-    case Enum.reject([fields[:reason], app_reason(state, answer)], &is_nil/1) do
+    case Enum.reject([fields[:reason], app_reason(state, answer), state.desktop_note], &is_nil/1) do
       [] -> fields
       reasons -> Map.merge(fields, reasons |> Enum.join(". ") |> StepPayload.reason())
     end
@@ -1366,7 +1386,12 @@ defmodule SymphonyElixir.QaAgent.Steps do
   end
 
   defp answer_detail(state, step, answer) do
-    details = [if(group?(state, step), do: group_detail(answer)), if(state.again, do: not_passed_detail(state, step, answer)), app_reason(state, answer)]
+    details = [
+      if(group?(state, step), do: group_detail(answer)),
+      if(state.again, do: not_passed_detail(state, step, answer)),
+      app_reason(state, answer),
+      state.desktop_note
+    ]
 
     case Enum.reject(details, &is_nil/1) do
       [] -> nil
@@ -1417,7 +1442,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
     state = again_after(state, step, run, nil)
     fields = with_app_reason(%{outcome: "failed", returns_to: returns_to, reason: "gave no answer Symphony takes: #{why}"}, state, nil)
     PhaseSteps.record_turn_completed(step, step_context(state, run), fields, duration(run))
-    {add_result(state, step, "failed", Enum.join([why | List.wrap(app_reason(state, nil))], ". ")), if(step.on_fail, do: :failed, else: :passed)}
+    detail = Enum.join([why | Enum.reject([app_reason(state, nil), state.desktop_note], &is_nil/1)], ". ")
+    {add_result(state, step, "failed", detail), if(step.on_fail, do: :failed, else: :passed)}
   end
 
   # Where the pass goes after a step that failed and has nowhere of its own to go.

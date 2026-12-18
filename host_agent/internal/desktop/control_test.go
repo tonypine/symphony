@@ -4,6 +4,7 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -21,8 +22,14 @@ func TestARunWaitsWhileAPersonHoldsTheDesktopAndTakesItOnceTheyGiveItBack(t *tes
 	changed, stop := lock.Watch()
 	defer stop()
 	before := time.Now()
-	release := lock.HoldForPerson()
+	release, err := lock.HoldForPerson()
+	if err != nil {
+		t.Fatal(err)
+	}
 	<-changed
+	if _, err := lock.HoldForPerson(); !errors.Is(err, ErrPersonHolds) {
+		t.Fatalf("a second person took the desktop one holds: %v", err)
+	}
 	if lock.PersonWaitedFor() {
 		t.Fatal("a run waits with none asking")
 	}
@@ -64,7 +71,10 @@ func TestAPersonTakesADesktopAStepHoldsAndTheStepIsToldToRunAgain(t *testing.T) 
 		t.Fatal(err)
 	}
 	stepStarted := time.Now().Add(-time.Second)
-	release := lock.HoldForPerson()
+	release, err := lock.HoldForPerson()
+	if err != nil {
+		t.Fatal(err)
+	}
 	server := httptest.NewServer(ControlledHandler(lock))
 	defer server.Close()
 	ask := func(query string) (int, string) {
@@ -88,7 +98,11 @@ func TestAPersonTakesADesktopAStepHoldsAndTheStepIsToldToRunAgain(t *testing.T) 
 		t.Fatalf("a bad time answered %d", status)
 	}
 	for range maxHolds + 5 {
-		lock.HoldForPerson()()
+		release, err := lock.HoldForPerson()
+		if err != nil {
+			t.Fatal(err)
+		}
+		release()
 	}
 	if len(lock.held) != maxHolds {
 		t.Fatalf("%d holds kept", len(lock.held))

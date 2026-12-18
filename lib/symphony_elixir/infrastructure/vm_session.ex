@@ -157,6 +157,14 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
   @spec attach(String.t(), String.t()) :: {:ok, [map()]} | :busy | :not_found
   def attach(session_id, host_id), do: ask(session_id, {:agent, host_id, {:attach, self()}})
 
+  @doc "The exit status of a session Symphony lost: the VM's agent, or the session's own process, went."
+  @spec lost_status() :: 255
+  def lost_status, do: @lost_status
+
+  @doc "The session's process, nil once it is gone: a stream ends with it."
+  @spec process(String.t()) :: pid() | nil
+  def process(session_id), do: GenServer.whereis(Carriers.name(session_id))
+
   @doc "Takes the frames the agent's session put out."
   @spec put_output(String.t(), String.t(), [map()]) :: :ok | :invalid | :busy | :not_found
   def put_output(session_id, host_id, frames), do: ask(session_id, {:agent, host_id, {:put_output, frames}})
@@ -216,9 +224,10 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
 
   def handle_call({:agent, _host_id, {:attach, pid}}, _from, state) do
     if state.agent, do: Process.demonitor(elem(state.agent, 1), [:flush])
-    _acked = CommandStream.ack(state.host_id, state.command_id)
-    # The size first: a shell is sized before anything is typed into it.
-    given = [%{"size" => %{"cols" => state.cols, "rows" => state.rows}} | state.waiting]
+    ack(state)
+    # The size first: a shell is sized before anything is typed into it; then, of a watch, who holds the desktop, as a
+    # frame the stream it replaces may have lost.
+    given = [%{"size" => %{"cols" => state.cols, "rows" => state.rows}}] ++ control_wish(state) ++ state.waiting
     {:reply, {:ok, given}, heard_agent(%{state | agent: {pid, Process.monitor(pid)}, waiting: []})}
   end
 
@@ -299,13 +308,27 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
   defp input_frame(%{"event" => %{"type" => type} = event}, %{kind: "watch", controlled: true}) when type in ~w(move down up scroll key text), do: {:ok, %{"event" => event}}
   defp input_frame(_frame, _state), do: :invalid
 
+  # A take while Symphony holds the desktop for the person is sent again (the agent takes it once): the window asks
+  # when it shows no control, so the agent may never have had the first.
+  defp take_input(%{controlled: true} = state, %{"control" => "take"}), do: to_agent(state, %{"control" => "take"})
+
   defp take_input(state, %{"control" => "take"}) do
-    if state.controlled, do: state, else: state |> to_agent(%{"control" => "take"}) |> Map.put(:controlled, true) |> record_control("desktop.control_taken", nil)
+    state |> to_agent(%{"control" => "take"}) |> Map.put(:controlled, true) |> record_control("desktop.control_taken", nil)
   end
 
   defp take_input(state, %{"control" => "release"}), do: release(state, "person")
   defp take_input(state, %{"size" => size} = frame), do: state |> Map.merge(%{cols: size["cols"], rows: size["rows"]}) |> to_agent(frame)
   defp take_input(state, frame), do: to_agent(state, frame)
+
+  defp control_wish(%{kind: "watch"} = state) do
+    cond do
+      Enum.any?(state.waiting, &is_map_key(&1, "control")) -> []
+      state.controlled -> [%{"control" => "take"}]
+      true -> [%{"control" => "release"}]
+    end
+  end
+
+  defp control_wish(_shell), do: []
 
   defp release(%{controlled: false} = state, _why), do: state
   defp release(state, why), do: state |> to_agent(%{"control" => "release"}) |> Map.put(:controlled, false) |> record_control("desktop.control_released", why)
@@ -369,9 +392,9 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
   defp cause(text) when is_binary(text), do: String.slice(text, 0, 500)
   defp cause(_none), do: nil
 
-  # What the output's base64 holds.
+  # What the output's base64 holds; any other frame counts as a small one, so a long watch's are trimmed too.
   defp frame_bytes(%{"output" => data}), do: div(byte_size(data) * 3, 4)
-  defp frame_bytes(_frame), do: 0
+  defp frame_bytes(_frame), do: 64
 
   defp trim(%{bytes: bytes, frames: [first | rest]} = output) when bytes > @kept_output_bytes,
     do: trim(%{output | frames: rest, bytes: bytes - frame_bytes(first)})
@@ -425,13 +448,22 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
   defp finish(%{ending: %{}} = state, _ending), do: state
 
   defp finish(state, ending) do
-    _forgotten = CommandStream.ack(state.host_id, state.command_id)
+    ack(state)
     state = if state.controlled, do: %{state | controlled: false} |> record_control("desktop.control_released", "ended"), else: state
     if state.agent, do: send(elem(state.agent, 0), {:vm_session_input, %{"end" => true}})
     Enum.each(Map.keys(state.readers), &send(&1, {:vm_session, %{"ended" => ending}}))
     write = fn -> record(state, ending) end
     {:ok, _writing} = Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, write)
     %{state | ending: ending, ended_at: now(), waiting: []}
+  end
+
+  # The command is answered: the agent took the session, or it ended. A command stream that is slow or down
+  # forgets it with the agent's connection anyway.
+  defp ack(state) do
+    _acked = CommandStream.ack(state.host_id, state.command_id)
+    :ok
+  catch
+    :exit, _stream_slow_or_down -> :ok
   end
 
   defp record(state, ending) do

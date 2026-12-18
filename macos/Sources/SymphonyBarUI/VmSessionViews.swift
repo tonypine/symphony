@@ -285,7 +285,8 @@ public struct VmWatchWindowView: View {
         if open {
             SegmentedControl(
                 VmSessionModel.viewTitle, selection: Binding(get: { model.view }, set: model.show),
-                segments: VmWatchView.allCases.map { Segment($0, $0.title) }, size: .small
+                segments: VmWatchView.allCases.map { Segment($0, $0.title) }, size: .small,
+                disabledReason: model.desktop.controlled ? VmSessionModel.wholeDesktopWhileControlled : nil
             )
             .qaName("vm-watch-view")
             if let picture = model.picture {
@@ -411,6 +412,14 @@ struct DesktopHands: NSViewRepresentable {
 
         override func scrollWheel(with event: NSEvent) {
             send(.scroll(dx: Double(event.scrollingDeltaX), dy: Double(event.scrollingDeltaY)))
+        }
+
+        /// Command keys go to the VM too, never to this app's menu, while the person holds the desktop: Command-W
+        /// closes the VM's window. Closing this one takes its close button.
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            guard window?.firstResponder === self else { return false }
+            key(event, down: event.type == .keyDown)
+            return true
         }
 
         override func keyDown(with event: NSEvent) { key(event, down: true) }

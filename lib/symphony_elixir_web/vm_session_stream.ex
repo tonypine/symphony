@@ -29,33 +29,38 @@ defmodule SymphonyElixirWeb.VmSessionStream do
 
   @doc """
   Streams `first`, then each frame `message` (`{tag, frame}`) brings, until the side reading goes, or a frame
-  `last?` holds for was sent.
+  `last?` holds for was sent. `session` is the session's process and the last frame to send if it goes first
+  (nil: it is gone already), so a stream never outlives its session.
   """
-  @spec stream(Plug.Conn.t(), [map()], atom(), (map() -> boolean())) :: Plug.Conn.t()
-  def stream(conn, first, tag, last?) do
+  @spec stream(Plug.Conn.t(), [map()], atom(), (map() -> boolean()), {pid() | nil, map()}) :: Plug.Conn.t()
+  def stream(conn, first, tag, last?, {session, gone}) do
     conn =
       conn
       |> put_resp_content_type("application/x-ndjson", nil)
       |> put_resp_header("cache-control", "no-cache")
       |> send_chunked(200)
 
-    case send_frames(conn, first, last?) do
-      {:cont, conn} -> loop(conn, tag, last?)
-      {:halt, conn} -> conn
+    case {send_frames(conn, first, last?), session} do
+      {{:cont, conn}, nil} -> conn |> send_frames([gone], fn _frame -> true end) |> elem(1)
+      {{:cont, conn}, pid} -> loop(conn, tag, last?, {Process.monitor(pid), gone})
+      {{:halt, conn}, _session} -> conn
     end
   end
 
-  defp loop(conn, tag, last?) do
+  defp loop(conn, tag, last?, {ref, gone} = session) do
     receive do
       {^tag, frame} ->
         case send_frames(conn, [frame], last?) do
-          {:cont, conn} -> loop(conn, tag, last?)
+          {:cont, conn} -> loop(conn, tag, last?, session)
           {:halt, conn} -> conn
         end
+
+      {:DOWN, ^ref, :process, _pid, _reason} ->
+        conn |> send_frames([gone], fn _frame -> true end) |> elem(1)
     after
       keep_alive_ms() ->
         case chunk(conn, "{}\n") do
-          {:ok, conn} -> loop(conn, tag, last?)
+          {:ok, conn} -> loop(conn, tag, last?, session)
           {:error, _closed} -> conn
         end
     end

@@ -21,7 +21,7 @@ defmodule SymphonyElixirWeb.AgentVmSessionController do
   @spec input(Conn.t(), map()) :: Conn.t()
   def input(conn, %{"id" => id}) do
     case VmSession.attach(id, conn.assigns.host.id) do
-      {:ok, waiting} -> VmSessionStream.stream(conn, waiting, :vm_session_input, &Map.has_key?(&1, "end"))
+      {:ok, waiting} -> VmSessionStream.stream(conn, waiting, :vm_session_input, &Map.has_key?(&1, "end"), {VmSession.process(id), %{"end" => true}})
       code -> answer(conn, code)
     end
   end

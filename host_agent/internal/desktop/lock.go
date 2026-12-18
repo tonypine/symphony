@@ -55,7 +55,7 @@ type Lock struct {
 	// person is whether a person holds the desktop from a Watch window (HoldForPerson): no turn starts
 	// meanwhile. held is when each hold started and ended, the last ones (ControlledSince).
 	person  bool
-	held    []hold
+	held    []*hold
 	watches map[chan struct{}]struct{}
 }
 
@@ -156,13 +156,22 @@ func (l *Lock) Watch() (changed <-chan struct{}, stop func()) {
 	}
 }
 
+// ErrPersonHolds is a second person's hold refused: one person holds the desktop at a time.
+var ErrPersonHolds = errors.New("another person holds this VM's desktop from their Watch window: they give it back first")
+
 // HoldForPerson gives a person the desktop from a Watch window, at once: whatever holds it keeps it (a QA
 // step under way runs again, ControlledSince), and no other turn starts until the function it answers gives
-// it back. Free, the lock's file is taken for the person too, so another program waits as well.
-func (l *Lock) HoldForPerson() (release func()) {
+// it back. Free, the lock's file is taken for the person too, so another program waits as well. Another
+// person's hold is refused (ErrPersonHolds).
+func (l *Lock) HoldForPerson() (release func(), err error) {
 	l.mu.Lock()
+	if l.person {
+		l.mu.Unlock()
+		return nil, ErrPersonHolds
+	}
 	l.person = true
-	l.held = append(l.held, hold{from: time.Now()})
+	own := &hold{from: time.Now()}
+	l.held = append(l.held, own)
 	if len(l.held) > maxHolds {
 		l.held = l.held[len(l.held)-maxHolds:]
 	}
@@ -188,12 +197,12 @@ func (l *Lock) HoldForPerson() (release func()) {
 			}
 			l.mu.Lock()
 			l.person = false
-			l.held[len(l.held)-1].to = time.Now()
+			own.to = time.Now()
 			l.wakeNext()
 			l.mu.Unlock()
 			l.tellTurnsChanged()
 		})
-	}
+	}, nil
 }
 
 // PersonWaitedFor is whether a person holds the desktop while a turn waits for it: a run waits for the person.
@@ -211,7 +220,7 @@ func (l *Lock) PersonWaitedFor() bool {
 func (l *Lock) ControlledSince(since time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return slices.ContainsFunc(l.held, func(h hold) bool { return h.to.IsZero() || h.to.After(since) })
+	return slices.ContainsFunc(l.held, func(h *hold) bool { return h.to.IsZero() || h.to.After(since) })
 }
 
 // Block has every Take answer reason, those waiting included, until Unblock: what holds the desktop

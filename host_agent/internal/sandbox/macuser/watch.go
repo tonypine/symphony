@@ -24,13 +24,11 @@ import (
 // WatchedDesktop is the VM's desktop as a person's Watch window sees it (vmsession.Desktop): a JPEG of it each
 // time it is asked, and, while the person holds control, their events posted to it by the input helper.
 func (d *Driver) WatchedDesktop() vmsession.Desktop {
-	changed, _ := d.Desktop.Lock.Watch()
-	return &watchedDesktop{driver: d, changed: changed}
+	return &watchedDesktop{driver: d}
 }
 
 type watchedDesktop struct {
-	driver  *Driver
-	changed <-chan struct{}
+	driver *Driver
 }
 
 // Picture is the whole desktop, or the front app's window, which the input helper names (`--front-window`).
@@ -71,8 +69,10 @@ func (d *Driver) inputHelperProgram() string {
 	return filepath.Join(d.inputHelperApp(), "Contents", "MacOS", "SymphonyInput")
 }
 
-func (w *watchedDesktop) RunWaiting() bool         { return w.driver.Desktop.Lock.PersonWaitedFor() }
-func (w *watchedDesktop) Changed() <-chan struct{} { return w.changed }
+func (w *watchedDesktop) RunWaiting() bool { return w.driver.Desktop.Lock.PersonWaitedFor() }
+func (w *watchedDesktop) Watch() (<-chan struct{}, func()) {
+	return w.driver.Desktop.Lock.Watch()
+}
 
 // TakeControl holds the desktop for the person (desktop.Lock.HoldForPerson) and starts the input helper in the
 // desktop's session, as its user.
@@ -89,6 +89,10 @@ func (w *watchedDesktop) TakeControl(ctx context.Context) (vmsession.Hands, erro
 	if !found || console.name != d.desktopUserName() {
 		return nil, errors.New("the desktop user is not at the desktop")
 	}
+	release, err := d.Desktop.Lock.HoldForPerson()
+	if err != nil {
+		return nil, err
+	}
 	argv := append([]string{"asuser", console.uid}, d.AsUser...)
 	argv = append(argv, console.uid, console.gid, "--", helper)
 	// Not tied to ctx: the helper lives as long as the person holds control.
@@ -97,16 +101,33 @@ func (w *watchedDesktop) TakeControl(ctx context.Context) (vmsession.Hands, erro
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdin, err := command.StdinPipe()
 	if err != nil {
+		release()
 		return nil, err
 	}
 	var said bytes.Buffer
 	command.Stdout, command.Stderr = &said, &said
 	if err := command.Start(); err != nil {
+		release()
 		return nil, fmt.Errorf("starting the input helper: %w", err)
 	}
-	release := d.Desktop.Lock.HoldForPerson()
-	go func() { _ = command.Wait() }()
-	return &inputHands{stdin: stdin, command: command, release: release}, nil
+	hands := &inputHands{stdin: stdin, command: command, release: release, stopped: make(chan error, 1)}
+	go func() {
+		// Waited for, its output is all there: what it said is why it stopped.
+		waited := command.Wait()
+		hands.stopped <- helperStopped(waited, said.String())
+	}()
+	return hands, nil
+}
+
+// helperStopped is why the input helper ended, in its own words when it said any.
+func helperStopped(waited error, said string) error {
+	if said = strings.TrimSpace(said); said != "" {
+		return fmt.Errorf("the input helper stopped: %s", said)
+	}
+	if waited != nil {
+		return fmt.Errorf("the input helper stopped: %w", waited)
+	}
+	return errors.New("the input helper stopped")
 }
 
 // inputHands are the person's, through the input helper's standard input.
@@ -116,7 +137,10 @@ type inputHands struct {
 	command *exec.Cmd
 	release func()
 	once    sync.Once
+	stopped chan error
 }
+
+func (h *inputHands) Stopped() <-chan error { return h.stopped }
 
 func (h *inputHands) Send(event json.RawMessage) error {
 	h.mu.Lock()

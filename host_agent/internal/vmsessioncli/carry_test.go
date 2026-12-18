@@ -147,3 +147,70 @@ func TestTheEndOfWhatIsTypedEndsTheShell(t *testing.T) {
 		t.Fatal("the end was not sent")
 	}
 }
+
+func TestTypingSymphonyIsBusyForIsSentAgainAndTypingItRefusesEndsTheShellSayingWhy(t *testing.T) {
+	var mu sync.Mutex
+	answers := []int{503, 503, 200, 409}
+	var typed []string
+	ended := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/v1/control/infrastructure/sessions", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"session_id":"vms-1"}`))
+	})
+	mux.HandleFunc("GET /api/v1/control/infrastructure/sessions/vms-1/output", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		w.(http.Flusher).Flush()
+		<-ended
+		_, _ = w.Write([]byte(`{"ended":{"exit_status":0,"cause":"The person closed the session."}}` + "\n"))
+	})
+	mux.HandleFunc("POST /api/v1/control/infrastructure/sessions/vms-1/input", func(w http.ResponseWriter, r *http.Request) {
+		var frame map[string][]byte
+		_ = json.NewDecoder(r.Body).Decode(&frame)
+		mu.Lock()
+		defer mu.Unlock()
+		status := answers[0]
+		answers = answers[1:]
+		typed = append(typed, string(frame["input"]))
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{"error":{"code":"x","message":"The session has ended."}}`))
+	})
+	mux.HandleFunc("POST /api/v1/control/infrastructure/sessions/vms-1/end", func(w http.ResponseWriter, r *http.Request) {
+		close(ended)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	})
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	reader, writer := io.Pipe()
+	go func() {
+		_, _ = writer.Write([]byte("ls\r"))
+		_, _ = writer.Write([]byte("pwd\r"))
+	}()
+	status, why := Carry(context.Background(), session(t, server.URL, "linux-1"), &terminal{cols: 80, rows: 24, resized: make(chan struct{})}, reader, io.Discard)
+	if status != StatusLost || why != "\r\nWhat you typed could not reach Symphony (The session has ended.): the shell is ended." {
+		t.Fatalf("status %d, why %q", status, why)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if strings.Join(typed, "|") != "ls\r|ls\r|ls\r|pwd\r" {
+		t.Fatalf("typed %q", typed)
+	}
+}
+
+func TestAWriteSymphonyStaysBusyForIsGivenUpAfterItsTries(t *testing.T) {
+	tries := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tries++
+		w.WriteHeader(503)
+	}))
+	t.Cleanup(server.Close)
+	c := &carrier{session: session(t, server.URL, "linux-1"), token: "token", http: http.DefaultClient, id: "vms-1"}
+	if err := c.postAgain(context.Background(), "input", map[string]any{}); err == nil || err.Error() != "Symphony answered 503" || tries != busyTries {
+		t.Fatalf("err %v after %d tries", err, tries)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.busyWait = time.Hour
+	if err := c.postAgain(ctx, "input", map[string]any{}); err == nil {
+		t.Fatal("a cancelled write was sent on")
+	}
+}
