@@ -2,6 +2,7 @@ package channel
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -41,5 +42,32 @@ func TestASessionsInputThatGoesSilentEndsSayingWhy(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("a silent input was waited on")
+	}
+}
+
+// lateFrame is an input whose frame arrives just as its silence is called: once its body was closed.
+type lateFrame struct{ closed chan struct{} }
+
+func (l lateFrame) Read(into []byte) (int, error) {
+	<-l.closed
+	return copy(into, `{"end":true}`+"\n"), nil
+}
+
+func (l lateFrame) Close() error {
+	close(l.closed)
+	return nil
+}
+
+// A frame read whole as the silence is called is the person's: kept, not lost with the silence.
+func TestAFrameThatArrivesAsTheSilenceIsCalledIsKept(t *testing.T) {
+	body := lateFrame{closed: make(chan struct{})}
+	stream := &SessionInputStream{body: body, decoder: json.NewDecoder(body), silentAfter: time.Millisecond}
+	stream.silence = time.AfterFunc(stream.silentAfter, func() {
+		stream.silent.Store(true)
+		_ = body.Close()
+	})
+	frame, err := stream.Next()
+	if err != nil || !frame.End {
+		t.Fatalf("frame %+v, err %v", frame, err)
 	}
 }

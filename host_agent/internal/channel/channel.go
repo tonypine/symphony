@@ -376,11 +376,15 @@ type SessionInputStream struct {
 func (s *SessionInputStream) Next() (SessionInput, error) {
 	var frame SessionInput
 	err := s.decoder.Decode(&frame)
+	if err == nil {
+		// A frame read whole is the person's, even one read as the silence was called: the next read answers it.
+		if s.silence.Stop() {
+			s.silence.Reset(s.silentAfter)
+		}
+		return frame, nil
+	}
 	if s.silent.Load() {
 		return frame, fmt.Errorf("Symphony sent nothing on the session's input for %s: its connection is taken as lost", s.silentAfter)
-	}
-	if err == nil {
-		s.silence.Reset(s.silentAfter)
 	}
 	return frame, err
 }
