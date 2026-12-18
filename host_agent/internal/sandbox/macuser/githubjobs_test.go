@@ -151,11 +151,30 @@ func TestAJobTheVMsRestartEndedBroke(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(folder, githubRecord), []byte(`{"account":"symphony-gh-web-1","place":1}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Its lock was taken: its job ran, and nothing said how it ended.
+	if err := os.WriteFile(filepath.Join(folder, githubLock), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if runner := ended(t, jobs, "rnr_1"); runner.Status == 0 || runner.Why != "The VM started again in the middle of it." {
 		t.Fatalf("ended %+v", runner)
 	}
 	if err := jobs.Remove(context.Background(), "rnr_1"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAStartCutShortBeforeItsJobRanSaysSo(t *testing.T) {
+	jobs, _ := newGitHubJobs(t, "exit 0")
+	folder := jobs.folder("rnr_1")
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The record is written; the agent stopped before the job's lock was taken.
+	if err := os.WriteFile(filepath.Join(folder, githubRecord), []byte(`{"account":"symphony-gh-web-1","place":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if runner := ended(t, jobs, "rnr_1"); runner.Status == 0 || runner.Why != "Its start was cut short before its job ran." {
+		t.Fatalf("ended %+v", runner)
 	}
 }
 

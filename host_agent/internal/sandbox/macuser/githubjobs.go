@@ -307,7 +307,11 @@ func (g *GitHubJobs) List(context.Context) ([]githubrunner.Found, error) {
 			if err == nil {
 				runner.Status, err = strconv.Atoi(strings.TrimSpace(string(status)))
 			}
+			_, lockErr := os.Stat(filepath.Join(g.folder(id), githubLock))
 			switch {
+			// No lock was ever taken: the start stopped (the agent started again) before the job ran.
+			case err != nil && errors.Is(lockErr, os.ErrNotExist):
+				runner.Status, runner.Why = 137, "Its start was cut short before its job ran."
 			case err != nil:
 				runner.Status, runner.Why = 137, "The VM started again in the middle of it."
 			case runner.Status != 0:
