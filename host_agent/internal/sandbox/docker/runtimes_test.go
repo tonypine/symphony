@@ -300,16 +300,18 @@ func TestARegistryBackendWithToolOptionsIsRefused(t *testing.T) {
 	}
 }
 
-func TestCreateDeclinesASandboxMadeBeforeTheRuntimeCacheWasMounted(t *testing.T) {
+func TestCreateMakesAgainASandboxMadeBeforeTheRuntimeCacheWasMounted(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
 		t.Fatal(err)
 	}
 	_ = os.WriteFile(filepath.Join(f.state, "no-runtimes-mount-symphony-sbx-formbricks-SY-1"), nil, 0o644)
-	_, err := f.driver.Create(ctx, parsedSpec(t))
-	if err == nil || !strings.Contains(err.Error(), "made before the runtime cache was mounted") {
-		t.Fatalf("err %v", err)
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if creates := f.linesStarting(t, "create "); len(creates) != 2 {
+		t.Fatalf("creates %v", creates)
 	}
 }
 

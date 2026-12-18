@@ -11,7 +11,8 @@ defmodule SymphonyElixir.Conductor.Watch do
       (`step_failed_twice`);
     * a step of a stepped QA pass answered `plan_mismatch` or `blocked` (`qa_step_answer`), read from
       the `result` the pass puts on the step's own `step.completed` (`SymphonyElixir.QaAgent.StepPayload`);
-    * the run passed `watch.run_minutes` (`run_minutes`) or `watch.run_tokens` (`run_tokens`).
+    * the run passed `watch.run_minutes` (`run_minutes`) or `watch.run_tokens` (`run_tokens`),
+      unless it waits on a person's answer (its step's `waiting` is `answer`).
 
   Never more often than `watch.min_interval_minutes` per run, at most `watch.max_turns_per_run`
   turns per run, one at a time. It checks the running runs on a timer and, while it is on, as each
@@ -135,7 +136,7 @@ defmodule SymphonyElixir.Conductor.Watch do
   What makes the watch look at `run` now, from its `events` (oldest first) and its live state
   (`started_at`, `total_tokens`), with the event ids `seen` already: `{trigger, seen}` with the ids
   read now added, or nil. A failed step or a QA step's answer counts once; time and tokens count
-  while they stay over the limit.
+  while they stay over the limit and the run does not wait on a person's answer.
   """
   @spec trigger([Event.t()], map(), Config.Schema.Conductor.Watch.t(), MapSet.t(String.t())) ::
           {String.t(), MapSet.t(String.t())} | nil
@@ -158,6 +159,9 @@ defmodule SymphonyElixir.Conductor.Watch do
       true -> nil
     end
   end
+
+  # A run that waits on a person's answer does nothing until it comes: its time and tokens say nothing new.
+  defp limit_trigger(%{step: %{waiting: "answer"}}, _watch), do: nil
 
   defp limit_trigger(run, watch) do
     cond do

@@ -402,7 +402,8 @@ defmodule SymphonyElixir.Runner.McpTest do
       }
 
       spec = %{@spec_map | "manifest" => document} |> put_in(["ticket", "repo_key"], "symphony")
-      options = [report_buffer: context.buffer, workspace: context.workspace, run_command: run_command] ++ session_options
+      # No runtime added during a run: the machine's own record (a sandbox's home) is not this test's.
+      options = [report_buffer: context.buffer, workspace: context.workspace, run_command: run_command, added_runtimes: fn -> %{} end] ++ session_options
       options = Mcp.session_options(spec, "code", options) ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"]
       {:ok, session} = ToolSession.start(context.workspace, nil, options)
       socket = connect!(session)

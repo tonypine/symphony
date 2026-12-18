@@ -99,4 +99,36 @@ defmodule SymphonyElixir.TestRunner.GoTestTest do
     assert GoTest.parse(~s({"Action":"pass","Package":"p","Test":"TestA"})) == {%{passed: 1, failed: 0, skipped: 0, excluded: 0}, [], nil}
     assert GoTest.read_results(%{output: "# hub\n./x.go:1: syntax error\n", project_dir: "/none", files: []}) == :none
   end
+
+  @tag :tmp_dir
+  test "a skipped test is named with the file and line of its t.Skip, in its package's folder, when every skip is placed", %{tmp_dir: project_dir} do
+    File.write!(Path.join(project_dir, "go.mod"), "module example.com/agent\n\ngo 1.26\n")
+
+    output = """
+    {"Action":"run","Package":"example.com/agent/internal/docker","Test":"TestOrphan"}
+    {"Action":"output","Package":"example.com/agent/internal/docker","Test":"TestOrphan","Output":"=== RUN   TestOrphan\\n"}
+    {"Action":"output","Package":"example.com/agent/internal/docker","Test":"TestOrphan","Output":"    detached_test.go:83: needs macOS\\n"}
+    {"Action":"skip","Package":"example.com/agent/internal/docker","Test":"TestOrphan","Elapsed":0}
+    {"Action":"output","Package":"example.com/agent","Test":"TestRoot","Output":"    root_test.go:7: no network\\n"}
+    {"Action":"skip","Package":"example.com/agent","Test":"TestRoot","Elapsed":0}
+    {"Action":"skip","Package":"example.com/agent","Test":"TestRoot/case","Elapsed":0}
+    {"Action":"skip","Package":"example.com/agent","Test":"TestSilent","Elapsed":0}
+    {"Action":"output","Package":"other.org/lib","Test":"TestElsewhere","Output":"    lib_test.go:3: skip\\n"}
+    {"Action":"skip","Package":"other.org/lib","Test":"TestElsewhere","Elapsed":0}
+    {"Action":"pass","Package":"example.com/agent/internal/docker","Test":"TestCreate","Elapsed":0}
+    """
+
+    # A skip with no line of its own (t.SkipNow), or of a package outside the module, could be
+    # any file's: none is named.
+    assert GoTest.tests_not_run(output, project_dir) == []
+
+    placed = output |> String.split("\n") |> Enum.reject(&(&1 =~ "TestSilent" or &1 =~ "other.org")) |> Enum.join("\n")
+
+    assert GoTest.tests_not_run(placed, project_dir) == [
+             %{file: "internal/docker/detached_test.go", line: 83, name: "TestOrphan"},
+             %{file: "root_test.go", line: 7, name: "TestRoot"}
+           ]
+
+    assert GoTest.tests_not_run(output, Path.join(project_dir, "no-module")) == []
+  end
 end
