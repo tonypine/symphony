@@ -25,6 +25,9 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   VM is refused (`past_its_work?/1`).
   """
 
+  require Logger
+
+  alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.Infrastructure.{Entity, Host, HostVm, Move, Store}
   alias SymphonyElixir.RemoteRuns.{HostRun, Places, SavedWork}
   alias SymphonyElixir.{RunStore, TicketEvents}
@@ -299,7 +302,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
     case HostRun.dispatcher().save_work(ticket, host.id, run_id: run_id) do
       {:ok, ^run_id} -> nil
       {:held, _reason} -> nil
-      {:error, reason} -> "#{ticket.identifier}'s work could not be saved: #{inspect(reason)}"
+      {:error, reason} -> refused(host, "#{ticket.identifier}'s work could not be saved: ", reason)
     end
   end
 
@@ -325,8 +328,14 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   defp ask_recreate(host, replace, now) do
     case HostVm.recover(host.id, :recreate, "symphony", now, [], nil, replace_id: replace["id"]) do
       {:ok, %{recovery: %{"id" => step_id, "at" => at}}} -> {:next, %{"recreate_id" => step_id, "recreate_at" => at}}
-      {:error, reason} -> {:stop, "its recreate was refused: #{inspect(reason)}"}
+      {:error, reason} -> {:stop, refused(host, "its recreate was refused: ", reason)}
     end
+  end
+
+  # A person reads the refusal in words; the term behind it is logged, with the host.
+  defp refused(host, what, reason) do
+    Logger.warning("Host VM replace stopped host_id=#{host.id} outcome=failed reason=#{inspect(what <> inspect(reason))}")
+    what <> Infrastructure.refusal_message(reason)
   end
 
   # The replace's recreate is the VM's step still, or the machine makes the new VM for it.

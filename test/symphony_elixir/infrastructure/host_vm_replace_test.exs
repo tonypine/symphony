@@ -130,7 +130,9 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplaceTest do
     :ok = set_replace!(refused, %{"stage" => "delete", "by" => "Tony", "at" => now, "stage_at" => now})
     later = DateTime.to_iso8601(DateTime.utc_now())
     :ok = set_replace!(refused, %{"stage" => "delete", "by" => "Tony", "at" => later, "stage_at" => later})
-    assert {:ok, %{vm_replace: %{"stopped" => "its recreate was refused: " <> _why}}} = HostVmReplace.advance(refused.id, DateTime.utc_now())
+
+    assert {:ok, %{vm_replace: %{"stopped" => "its recreate was refused: symphony-host is stopped: start it first."}}} =
+             HostVmReplace.advance(refused.id, DateTime.utc_now())
   end
 
   test "a replace saves each ticket's work newer than its last run, and stops on a save that failed with the ticket and why", %{root: root} do
@@ -165,11 +167,13 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplaceTest do
     assert stopped.vm_replace["stopped"] == "issue-1's work could not be saved: commits.bundle: git bundle exited 128"
 
     # A save the host refuses stops it too.
-    HostDispatchDouble.answer({:error, :closed})
+    HostDispatchDouble.answer({:error, :no_agent_url})
     now = DateTime.to_iso8601(DateTime.utc_now())
     :ok = set_replace!(host, %{"stage" => "save", "by" => "Tony", "at" => now, "stage_at" => now})
     {:ok, refused} = HostVmReplace.advance(host.id, DateTime.utc_now())
-    assert refused.vm_replace["stopped"] =~ "work could not be saved: :closed"
+
+    assert refused.vm_replace["stopped"] ==
+             "issue-1's work could not be saved: Symphony has no address a machine can reach it at: start Tailscale on this Mac, or set SYMPHONY_AGENT_URL."
   end
 
   test "the old VM reporting between the recreate's ask and the new VM's enrolment ends nothing; a Stop is refused, a recreate gone stops the replace" do
