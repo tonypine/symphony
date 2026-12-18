@@ -14,13 +14,14 @@
   Cloudflare, and is counted (`dials`). cloudflared's tunnel protocol (its RPC over QUIC or HTTP/2, the edge
   certificate it pins) is not stood in: the edge below passes requests to the service itself, not through
   cloudflared, and the API's size and time limits are not enforced here (the driver's tests own those).
-- The edge (HTTPS on `--edge-port`, every address, under `--edge-cert`/`--edge-key`): a request whose Host is a
+- The edge (HTTPS on `--edge-port` at `--address` only, under `--edge-cert`/`--edge-key`): a request whose Host is a
   name with a CNAME to a live, dialled tunnel and whose path one of that tunnel's ingress rules takes is passed to
   the rule's service, one request per connection (an upgrade stays open); anything else is a 404, as Cloudflare's
   edge does with `http_status:404`. Each request passed on is logged as `{"edge": host, "path": path}`. A rule's
   `http_status` is answered here, and a service named as a container is (`http://site:3000`) is reached through
   the tunnel's connectors on this machine: containers of test/fixtures/deploy_e2e/connector, each taking the
-  requests sent with the token of its own tunnel, one after the other.
+  requests sent with the token of its own tunnel, one after the other. The edge listens before the API answers;
+  if it cannot, or if it stops later, the stand-in exits non-zero with the reason on stderr.
 
 `GET /_stub/state` answers the tunnels, records, whether a connector dialled and how many dials came since the
 last `POST /_stub/reset_dials`; `POST /_stub/hold?name=N` has DNS answer NXDOMAIN for N until
@@ -405,23 +406,44 @@ async def edge_connection(cloudflare, reader, writer):
         writer.close()
 
 
-def serve_edge(cloudflare, port, cert, key):
+def edge_ended(reason):
+    """The stand-in never serves its API without an edge: an edge that ends takes the whole process down."""
+    print(reason, file=sys.stderr, flush=True)
+    os._exit(1)
+
+
+def serve_edge(cloudflare, address, port, cert, key, on_end=edge_ended):
+    """Listens at `address`:`port` before it returns, so a port already taken raises OSError here, and serves the
+    edge in a thread. Answers the edge's server; if it ends, `on_end` is called with the reason."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
     context.set_alpn_protocols(["http/1.1"])
+    loop = asyncio.new_event_loop()
+    try:
+        server = loop.run_until_complete(
+            asyncio.start_server(lambda r, w: edge_connection(cloudflare, r, w), address, port, ssl=context))
+    except BaseException:
+        loop.close()
+        raise
 
-    async def main():
-        server = await asyncio.start_server(lambda r, w: edge_connection(cloudflare, r, w), "0.0.0.0", port, ssl=context)
-        async with server:
-            await server.serve_forever()
+    def run():
+        try:
+            loop.run_until_complete(server.serve_forever())
+            reason = "its server returned"
+        except asyncio.CancelledError:
+            reason = "its server was closed"
+        except BaseException as error:  # noqa: BLE001 - any end is reported, then the process exits
+            reason = f"{type(error).__name__}: {error}"
+        on_end(f"cloudflare stub: the edge on {address}:{port} stopped: {reason}")
 
-    threading.Thread(target=lambda: asyncio.run(main()), daemon=True).start()
+    threading.Thread(target=run, daemon=True).start()
+    return server
 
 
 class CloudflareStub(StandIn):
-    def __init__(self, zone, address, port=0, log=None):
+    def __init__(self, zone, address, port=0, log=None, cloudflare=None):
         super().__init__(Handler, port=port, log=log)
-        self.cloudflare = Cloudflare(zone, address)
+        self.cloudflare = cloudflare or Cloudflare(zone, address)
         self.cloudflare.log = self.server.request_log
         self.server.cloudflare = self.cloudflare
 
@@ -442,11 +464,17 @@ def parse_args(argv):
 
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
-    stub = CloudflareStub(args.zone, args.address, port=args.port, log=args.log)
-    threading.Thread(target=serve_dns, args=(stub.cloudflare, args.dns_port), daemon=True).start()
+    cloudflare = Cloudflare(args.zone, args.address)
+    # The edge listens first: the API (which the test polls) and the banner come only once it does.
+    try:
+        serve_edge(cloudflare, args.address, args.edge_port, args.edge_cert, args.edge_key)
+    except OSError as error:
+        print(f"cloudflare stub: the edge cannot listen on {args.address}:{args.edge_port}: {error}", file=sys.stderr, flush=True)
+        return 1
+    stub = CloudflareStub(args.zone, args.address, port=args.port, log=args.log, cloudflare=cloudflare)
+    threading.Thread(target=serve_dns, args=(cloudflare, args.dns_port), daemon=True).start()
     host, port = args.tunnel_edge.rsplit(":", 1)
-    serve_tunnel_edge(stub.cloudflare, host, int(port))
-    serve_edge(stub.cloudflare, args.edge_port, args.edge_cert, args.edge_key)
+    serve_tunnel_edge(cloudflare, host, int(port))
     serve_cli(stub.server, f"cloudflare stub on {stub.url}")
     return 0
 
