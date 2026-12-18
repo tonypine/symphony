@@ -6,6 +6,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
       GET  /api/v1/infrastructure/providers     -> {"providers": [provider + accounts], "domain_providers": [domain provider + accounts]}
       GET  /api/v1/infrastructure/hosts         -> {"hosts": [host + repositories + status]}
+      GET  /api/v1/infrastructure/runs          -> {"running": [record], "waiting": [waiting]}: what runs on the VMs and what waits for them (`SymphonyElixir.Infrastructure.RunRecords`)
       GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision + health + live + deploy + adoption]}: the version that is live, the last deploy and whether a site is being taken over, nil for none
       GET  /api/v1/infrastructure/image_pull_credential -> {"set": bool, "refused": bool}: never the credential; refused once ghcr refused it, until it is replaced
       GET  /api/v1/infrastructure/claude        -> {"connected": bool, "expired": bool, "set_at", "expires_at"}: never the token
@@ -81,6 +82,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     HostsListener,
     HostsTls,
     Payload,
+    RunRecords,
     VmLimits
   }
 
@@ -118,6 +120,9 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       )
     )
   end
+
+  @spec runs(Conn.t(), map()) :: Conn.t()
+  def runs(conn, _params), do: json(conn, RunRecords.read(DateTime.utc_now()))
 
   @spec hosts(Conn.t(), map()) :: Conn.t()
   def hosts(conn, _params) do

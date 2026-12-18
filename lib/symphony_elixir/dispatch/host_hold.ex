@@ -39,6 +39,15 @@ defmodule SymphonyElixir.Dispatch.HostHold do
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.RemoteRuns.{Dispatcher, HostRun, Placement}
 
+  @gates ~w(no_clone clone_missing no_manifest invalid_manifest no_linux_host no_macos_host no_capable_host no_free_slot place_kept_for_github
+             low_memory start_refused host_stopped no_platform runner_building runner_build_failed no_runner no_claude_code
+             claude_code_mismatch no_pull_credential pull_credential_refused pull_credential_unreadable symphony_not_https
+             claude_not_connected claude_connection_expired)a
+
+  @doc "Every gate of a run that goes to a host (`t:gate/0`)."
+  @spec gates() :: [gate()]
+  def gates, do: @gates
+
   @type gate ::
           :no_clone
           | :clone_missing

@@ -198,6 +198,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
     test "with nothing saved, the hosts and environments reads are empty" do
       assert %{"environments" => []} = read!("environments")
       assert %{"hosts" => []} = read!("hosts")
+      assert %{"running" => [], "waiting" => _held_by_the_orchestrator} = read!("runs")
     end
   end
 
