@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Runner.WalkTest do
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{AgentProcesses, McpServer, PhaseSteps, PromptBuilder, RepoManifest, StepList}
+  alias SymphonyElixir.{AgentProcesses, McpServer, PhaseSteps, PromptBuilder, RepoManifest, StepList, Workspace}
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config.Schema.Phases
   alias SymphonyElixir.Harnesses.ToolSession
@@ -768,6 +768,45 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_receive {:question, %{"step_id" => "fast_checks"}}, 10_000
     send_answer(context, "q-1", %{text: "Go on", option: 1, label: PhaseSteps.go_on_past()})
     assert Task.await(task, 10_000) == {:done, :handed_off}
+  end
+
+  test "a machine step's command whose allow-listed program the run lacks gets its runtime first, as run_tests does", context do
+    lint = %{"name" => "py", "check" => "python3 lint.py", "files" => ["**/*.txt"], "cost" => "fast", "tool" => "other", "source" => "test"}
+    manifest = put_in(context.spec["manifest"], ["toolchain", "lint"], [lint])
+    steps = manifest |> encoded_steps() |> Enum.filter(&(&1["id"] in ["prepare", "code", "fast_checks"]))
+    test = self()
+    {:ok, added} = Agent.start_link(fn -> %{} end)
+
+    # python3 is found only once python is among the command's runtimes.
+    run_command = fn command, directory, host, env, timeout_ms ->
+      cond do
+        command =~ "command -v python3" -> if command =~ "python@", do: {:ok, {"/x/python3", 0}}, else: {:ok, {"", 1}}
+        command =~ "python3 lint.py" -> if command =~ "python@", do: {:ok, {"", 0}}, else: {:ok, {"sh: 1: python3: not found\n", 127}}
+        true -> Workspace.run_step_command(command, directory, host, env, timeout_ms)
+      end
+    end
+
+    install = fn {tool, version}, _timeout_ms ->
+      send(test, {:installed, tool, version})
+      Agent.update(added, &Map.put(&1, tool, version))
+    end
+
+    script = fn "code", _prompt, session, _turn_options ->
+      File.write!(Path.join(session.workspace, "notes.txt"), "notes\n")
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    context = %{context | spec: %{context.spec | "manifest" => manifest, "steps" => steps}}
+    options = walk_options(context, script) ++ [run_command: run_command, install_runtime: install, added_runtimes: fn -> Agent.get(added, & &1) end]
+    task = Task.async(fn -> Walk.run(context.spec, options) end)
+    Agent.update(context.walker, fn _old -> task.pid end)
+
+    assert Task.await(task, 20_000) == {:done, :handed_off}
+    assert_received {:installed, "python", "latest"}
+
+    assert Enum.any?(ReportBuffer.journal(context.names.buffer), fn report ->
+             match?(%{"type" => "step.completed", "payload" => %{"step_id" => "fast_checks", "outcome" => "passed"}}, report)
+           end)
   end
 
   test "a machine step that fails with nowhere to go fails the walk, and run.finished says so", context do
