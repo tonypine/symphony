@@ -19,12 +19,65 @@ public struct InfrastructurePage: Equatable {
     public let providers: InfrastructureProviders
     public let hosts: InfrastructureHosts
     public let now: Date
+    /// What runs on the VMs and what waits for them; nil from a Symphony older than run records, which has no Runs tab.
+    public let runs: InfrastructureRuns?
 
-    public init(providers: InfrastructureProviders, hosts: InfrastructureHosts, now: Date) {
+    public init(providers: InfrastructureProviders, hosts: InfrastructureHosts, now: Date, runs: InfrastructureRuns? = nil) {
         self.providers = providers
         self.hosts = hosts
         self.now = now
+        self.runs = runs
     }
+
+    /// The page's two tabs: what runs, and the machines and accounts.
+    public enum Tab: String, CaseIterable {
+        case runs, machines
+
+        public var title: String { self == .runs ? InfrastructureRuns.tabTitle : InfrastructureRuns.machinesTabTitle }
+    }
+
+    /// A VM's line in the Runs tab: its name, its system, how many of Symphony's runs and GitHub's jobs it runs now of
+    /// what it takes, and its state.
+    public struct RunsVM: Equatable, Identifiable {
+        public let id: String
+        public let name: String
+        public let system: String
+        public let symphonyRuns: String
+        public let githubJobs: String
+        public let state: String
+        public let dot: DesignTokens.Status
+    }
+
+    /// Each VM that takes work, with what runs on it now.
+    public var runsVMs: [RunsVM] {
+        let running = runs?.running ?? []
+        return hosts.hosts.filter { !$0.isMachine && ($0.machineID != nil || $0.system != nil) }.map { host in
+            let symphony = running.filter { $0.hostId == host.id && !$0.isGitHub }.count
+            let github = running.filter { $0.hostId == host.id && $0.isGitHub }.count
+            let takes = host.workLimits
+            let githubJobs = takes.map { $0.githubJobs == 0 ? "Off" : "\(github) of \($0.githubJobs)" } ?? "\(github)"
+            return RunsVM(
+                id: host.id, name: host.name, system: host.system.map(Self.systemName) ?? "",
+                symphonyRuns: takes.map { "\(symphony) of \($0.tickets)" } ?? "\(symphony)", githubJobs: githubJobs,
+                state: host.status ?? (host.lastReportedAt != nil ? Self.readyWord : Self.noHeartbeat), dot: Self.runsDot(host)
+            )
+        }
+    }
+
+    public static let readyWord = "Ready"
+    public static let systemColumn = "System"
+
+    /// A VM's dot in the Runs tab: as its row's on the Machines tab.
+    static func runsDot(_ host: InfrastructureHost) -> DesignTokens.Status {
+        switch host.status {
+        case let status? where status.hasPrefix(stoppedByPrefix): .idle
+        case let status? where isProblem(status): .problem
+        case .some: .working
+        case nil: host.lastReportedAt != nil ? .done : .idle
+        }
+    }
+
+    static func systemName(_ kind: String) -> String { kind == "macos" ? "macOS" : kind == "linux" ? "Linux" : kind }
 
     public static let hostsTitle = "Hosts"
     public static let networksTitle = "Networks"
@@ -840,6 +893,14 @@ public final class InfrastructureSettings: ObservableObject {
     @Published public private(set) var readError: InfrastructureReadError?
     @Published public var selection: String?
     @Published public var sheet: InfrastructureSheet?
+    /// The tab shown: the machines and accounts, or what runs on the VMs.
+    @Published public var tab: InfrastructurePage.Tab = .machines
+    /// Which runs the Runs tab shows.
+    @Published public var runFilter: InfrastructureRuns.Filter = .all
+    /// The run whose page the Runs tab shows; nil shows every run.
+    @Published public var openRun: String?
+    /// Open Ticket on a run's page: the window shows the ticket's page.
+    public var openTicket: (String) -> Void = { _ in }
     /// The account a Check again or Remove is on its way for.
     @Published public private(set) var acting: String?
     /// The host VM a Restart or Recreate is on its way for, until the read after it shows the engine's status.
@@ -896,7 +957,8 @@ public final class InfrastructureSettings: ObservableObject {
         async let providers = api.read(InfrastructureProviders.path)
         async let hosts = api.read(InfrastructureHosts.path)
         async let pullCredential = api.read(Self.pullCredentialPath)
-        let (providersRead, hostsRead, pullCredentialRead) = await (providers, hosts, pullCredential)
+        async let runs = api.read(InfrastructureRuns.path)
+        let (providersRead, hostsRead, pullCredentialRead, runsRead) = await (providers, hosts, pullCredential, runs)
         guard generation == readGeneration else { return }
         self.pullCredential = (try? pullCredentialRead.get()).flatMap(Self.credentialState)
         switch (providersRead, hostsRead) {
@@ -905,7 +967,9 @@ public final class InfrastructureSettings: ObservableObject {
                 show(nil, error: .failed("Symphony's infrastructure couldn't be read"))
                 return
             }
-            show(InfrastructurePage(providers: providers, hosts: hosts, now: clock()), error: nil)
+            // A Symphony older than run records answers none: the page has no Runs tab.
+            let runs = (try? runsRead.get()).flatMap(InfrastructureRuns.decode)
+            show(InfrastructurePage(providers: providers, hosts: hosts, now: clock(), runs: runs), error: nil)
         case let (.failure(error), _), let (_, .failure(error)):
             show(nil, error: error)
         }
@@ -917,6 +981,12 @@ public final class InfrastructureSettings: ObservableObject {
     }
 
     // MARK: The live channel
+
+    /// Shows `tab`; the Runs tab opens on every run.
+    public func showTab(_ tab: InfrastructurePage.Tab) {
+        self.tab = tab
+        openRun = nil
+    }
 
     /// The page came on screen: it reads, and notices read it again until it leaves.
     public func appeared() async {
@@ -943,7 +1013,8 @@ public final class InfrastructureSettings: ObservableObject {
 
     /// Symphony wrote on the infrastructure stream: the page reads again, when it shows.
     public func noticed(_ notice: EventStreamNotice) {
-        guard notice.issueId == Self.streamIssueID else { return }
+        // What a run reports is on its ticket: while the Runs tab shows, any ticket's notice reads it again.
+        guard notice.issueId == Self.streamIssueID || tab == .runs else { return }
         refresh()
     }
 

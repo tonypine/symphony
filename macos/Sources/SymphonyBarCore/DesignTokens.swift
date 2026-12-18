@@ -1663,6 +1663,8 @@ public enum DesignTokens {
     /// 8 pt apart with 8 pt more under it; the meters 12 pt apart. The page sits 24 pt from the top, 32 pt from the
     /// sides and 40 pt from the bottom, as Runs.
     public enum ProvidersPage {
+        /// How far a host's line sits in under its account: one step, two for a VM under its machine.
+        public static func hostIndent(inVM: Bool) -> Double { Space.s6 * (inVM ? 2 : 1) }
         public static let listWidth: Double = 340
         public static let columnGap = Space.s8
         public static let mainMaxWidth: Double = 1040

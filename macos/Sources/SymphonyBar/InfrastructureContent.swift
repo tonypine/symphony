@@ -18,7 +18,8 @@ struct InfrastructureContent: View {
                 AddressReader(address: address) { url in
                     InfrastructurePageView(
                         page: page, selection: settings.selection, acting: settings.acting, actingHost: settings.actingHost, notice: settings.notice,
-                        actions: Self.actions(settings), pullCredential: settings.pullCredential, enrolAddress: url
+                        actions: Self.actions(settings), pullCredential: settings.pullCredential, enrolAddress: url,
+                        tab: settings.tab, runFilter: settings.runFilter, openRun: settings.openRun
                     )
                 }
             } else if let error = settings.readError {
@@ -73,7 +74,7 @@ struct InfrastructureContent: View {
 
     /// What the page's controls do.
     static func actions(_ settings: InfrastructureSettings) -> InfrastructurePageActions {
-        InfrastructurePageActions(
+        var actions = InfrastructurePageActions(
             select: { [weak settings] in settings?.selection = $0 },
             add: { [weak settings] in settings?.openAdd($0) },
             check: { [weak settings] id, kind in Task { await settings?.check(id, kind: kind) } },
@@ -89,6 +90,19 @@ struct InfrastructureContent: View {
             addVM: { [weak settings] id in settings?.openNewVM(id) },
             setPullCredential: { [weak settings] in settings?.openPullCredential() }
         )
+        actions.selectTab = { [weak settings] in settings?.showTab($0) }
+        actions.filterRuns = { [weak settings] in settings?.runFilter = $0 }
+        actions.runs = InfrastructureRunsActions(openRun: { [weak settings] in settings?.openRun = $0 }, openOwner: { [weak settings] run in openOwner(run, settings: settings) })
+        return actions
+    }
+
+    /// A ticket's run opens its ticket's page; a GitHub job its page on GitHub.
+    private static func openOwner(_ run: InfrastructureRuns.Run, settings: InfrastructureSettings?) {
+        if run.isGitHub {
+            if let link = run.url.flatMap(URL.init(string:)) { NSWorkspace.shared.open(link) }
+        } else {
+            settings?.openTicket(run.name)
+        }
     }
 
     /// Why the page can't be drawn.

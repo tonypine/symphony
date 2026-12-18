@@ -19,7 +19,9 @@ func galleryInfrastructurePage(_ name: String = "infrastructure") -> Infrastruct
     guard let providers = InfrastructureProviders.decode(read("providers")), let hosts = InfrastructureHosts.decode(read("hosts")) else {
         fatalError("the \(name) fixture doesn't read as the infrastructure reads")
     }
-    return InfrastructurePage(providers: providers, hosts: hosts, now: infrastructureNow)
+    // A fixture without runs is a Symphony older than run records: the page has no Runs tab.
+    let runs = (try? Data(contentsOf: api.appendingPathComponent("infrastructure/runs.json"))).flatMap(InfrastructureRuns.decode)
+    return InfrastructurePage(providers: providers, hosts: hosts, now: infrastructureNow, runs: name == "infrastructure-vms" ? runs : nil)
 }
 
 /// The fixture's minted enrolment token and pairing code, as Add a machine… shows them.
@@ -128,9 +130,12 @@ func infrastructureDesktopPage() -> InfrastructurePage {
 /// whole height.
 @MainActor
 func infrastructureScreen(
-    _ page: InfrastructurePage, selection: String? = nil, notice: InfrastructureNotice? = nil, window: CGFloat
+    _ page: InfrastructurePage, selection: String? = nil, notice: InfrastructureNotice? = nil, tab: InfrastructurePage.Tab = .machines,
+    runFilter: InfrastructureRuns.Filter = .all, openRun: String? = nil, window: CGFloat
 ) -> some View {
-    InfrastructurePageView(page: page, selection: selection, notice: notice, actions: .none, scrolls: false)
+    InfrastructurePageView(
+        page: page, selection: selection, notice: notice, actions: .none, scrolls: false, tab: tab, runFilter: runFilter, openRun: openRun
+    )
         .inPageContainer()
         .environment(\.offscreenSnapshot, true)
         .frame(width: window - DesignTokens.Layout.sidebarWidth, alignment: .top)
@@ -194,3 +199,23 @@ let infrastructureStates: [(name: String, page: InfrastructurePage, selection: S
     ),
     ("infrastructure-page-empty", galleryInfrastructurePage("infrastructure-empty"), nil, nil),
 ]
+
+/// The Runs tab (R8): every run, Symphony's only, GitHub's only, nothing running, and one run's page; and the
+/// Machines tab beside it.
+@MainActor
+let infrastructureRunsStates: [(name: String, page: InfrastructurePage, tab: InfrastructurePage.Tab, filter: InfrastructureRuns.Filter, run: String?)] = [
+    ("infrastructure-runs", galleryInfrastructurePage("infrastructure-vms"), .runs, .all, nil),
+    ("infrastructure-runs-symphony", galleryInfrastructurePage("infrastructure-vms"), .runs, .symphony, nil),
+    ("infrastructure-runs-github", galleryInfrastructurePage("infrastructure-vms"), .runs, .github, nil),
+    ("infrastructure-runs-none", infrastructureRunsNonePage(), .runs, .all, nil),
+    ("infrastructure-runs-page", galleryInfrastructurePage("infrastructure-vms"), .runs, .all, "SY-61-qa-1"),
+    ("infrastructure-runs-page-coding", galleryInfrastructurePage("infrastructure-vms"), .runs, .all, "SY-58-coding-2"),
+    ("infrastructure-runs-machines", galleryInfrastructurePage("infrastructure-vms"), .machines, .all, nil),
+]
+
+/// The VMs with nothing running and nothing waiting.
+@MainActor
+private func infrastructureRunsNonePage() -> InfrastructurePage {
+    let page = galleryInfrastructurePage("infrastructure-vms")
+    return InfrastructurePage(providers: page.providers, hosts: page.hosts, now: page.now, runs: InfrastructureRuns(running: [], waiting: []))
+}

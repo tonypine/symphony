@@ -32,12 +32,18 @@ public struct InfrastructureMoveSheetView: View {
                 .accessibilityAddTraits(.isHeader)
             SettingsGroup {
                 SettingsRow(InfrastructureMoveSheet.targetLabel) {
-                    PopUp(
-                        nil, selection: Binding(get: { sheet.targetID }, set: choose), choices: sheet.targets.map { PopUpChoice($0.id, $0.name) },
-                        size: .small, accessibilityLabel: InfrastructureMoveSheet.targetLabel
-                    )
-                    .fixedSize()
-                    .disabled(starting || unanswered)
+                    if starting || unanswered {
+                        // The move is asked: its target is said, no longer chosen.
+                        Text(sheet.targets.first { $0.id == sheet.targetID }?.name ?? "")
+                            .textStyle(.body)
+                            .foregroundStyle(DesignTokens.TextColor.primary.color)
+                    } else {
+                        PopUp(
+                            nil, selection: Binding(get: { sheet.targetID }, set: choose), choices: sheet.targets.map { PopUpChoice($0.id, $0.name) },
+                            size: .small, accessibilityLabel: InfrastructureMoveSheet.targetLabel
+                        )
+                        .fixedSize()
+                    }
                 }
                 ForEach(sheet.plan?.lines ?? []) { line in
                     SettingsRow(line.label, labelMinWidth: tokens.labelWidth) {
@@ -170,8 +176,7 @@ public struct InfrastructureOldCopySheetView: View {
                     .keyboardShortcut(.cancelAction)
                     .fixedSize()
                 Button(InfrastructureOldCopySheet.confirmTitle, action: confirm)
-                    .directorButton(.destructiveFilled)
-                    .disabled(sheet.phase == .sending)
+                    .directorButton(.destructiveFilled, disabledReason: sheet.phase == .sending ? InfrastructureOldCopySheet.removingReason : nil)
                     .fixedSize()
                     .qaPart("confirm-remove-old-copy")
             }

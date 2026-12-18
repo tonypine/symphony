@@ -301,7 +301,7 @@ final class InfrastructurePageTests: XCTestCase {
                 "POST /api/v1/control/infrastructure/hosts/hst_01M8X7C/recreate",
             ]
         )
-        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 3 * 3)
+        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 4 * 3)
         XCTAssertNil(settings.notice(for: "pac_owned"))
         XCTAssertEqual(InfrastructureControl.restartHost(hostID: "h").body.count, 0)
         XCTAssertEqual(InfrastructureControl.recreateHost(hostID: "h", confirmed: "5c1f").body["confirmed"] as? String, "5c1f")
@@ -961,9 +961,9 @@ final class InfrastructurePageTests: XCTestCase {
 
     private var reads: Int { requests.filter { $0.hasPrefix("GET ") }.count }
 
-    /// Waits until the page has made `count` reads (each of three requests), at most a second.
+    /// Waits until the page has made `count` reads (each of four requests), at most a second.
     private func waitForReads(_ count: Int) async throws {
-        for _ in 0..<200 where reads < count * 3 { try await Task.sleep(nanoseconds: 5_000_000) }
+        for _ in 0..<200 where reads < count * 4 { try await Task.sleep(nanoseconds: 5_000_000) }
     }
 
     func testANoticeOfAnInfrastructureWriteReadsThePageAgainOnlyWhileItShows() async throws {
@@ -974,13 +974,13 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(reads, 0)
 
         await settings.appeared()
-        XCTAssertEqual(reads, 3)
+        XCTAssertEqual(reads, 4)
         // A ticket's notice is not the page's.
         settings.noticed(infrastructureNotice("i-410"))
-        XCTAssertEqual(reads, 3)
+        XCTAssertEqual(reads, 4)
         settings.noticed(infrastructureNotice())
         try await waitForReads(2)
-        XCTAssertEqual(reads, 3 * 2)
+        XCTAssertEqual(reads, 4 * 2)
 
         // The channel connecting again reads what was written while it was down; staying connected reads nothing.
         settings.channelChanged(.connecting)
@@ -988,12 +988,12 @@ final class InfrastructurePageTests: XCTestCase {
         try await waitForReads(3)
         settings.channelChanged(.connected)
         try await waitForReads(4)
-        XCTAssertEqual(reads, 3 * 3)
+        XCTAssertEqual(reads, 4 * 3)
 
         settings.disappeared()
         settings.noticed(infrastructureNotice())
         XCTAssertNil(settings.refresh())
-        XCTAssertEqual(reads, 3 * 3)
+        XCTAssertEqual(reads, 4 * 3)
     }
 
     func testNoticesDuringARefreshReadOnceMoreAfterIt() async throws {
@@ -1028,7 +1028,7 @@ final class InfrastructurePageTests: XCTestCase {
         settings.noticed(infrastructureNotice())
         held?.resume()
         await first.value
-        XCTAssertEqual(count, 3 * 3, "the first read, the refresh, and once more for both notices that came during it")
+        XCTAssertEqual(count, 4 * 3, "the first read, the refresh, and once more for both notices that came during it")
     }
 
     func testThePageListensToTheLiveChannel() async throws {
@@ -1045,15 +1045,15 @@ final class InfrastructurePageTests: XCTestCase {
         )
         settings.listen(to: stream)
         stream.start()
-        for _ in 0..<200 where reads < 6 { try await Task.sleep(nanoseconds: 5_000_000) }
-        XCTAssertEqual(reads, 6, "connecting reads again")
+        for _ in 0..<200 where reads < 8 { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(reads, 8, "connecting reads again")
         body?.yield(Data(#"event: ticket\#ndata: {"issue_id":"infrastructure","event_id":"ev-2","type":"infrastructure.host_reported"}\#n\#n"#.utf8))
-        for _ in 0..<200 where reads < 9 { try await Task.sleep(nanoseconds: 5_000_000) }
-        XCTAssertEqual(reads, 9, "an infrastructure notice reads again")
+        for _ in 0..<200 where reads < 12 { try await Task.sleep(nanoseconds: 5_000_000) }
+        XCTAssertEqual(reads, 12, "an infrastructure notice reads again")
         stream.stop()
     }
 
-    func testThePageReadsOnlyItsThreeReadsActsOnlyThroughTheControlRoutesAndReadsAgainAfterEachAction() async throws {
+    func testThePageReadsOnlyItsFourReadsActsOnlyThroughTheControlRoutesAndReadsAgainAfterEachAction() async throws {
         let settings = settings()
         await settings.read()
         await settings.check("pac_01M8X6C", kind: .host)
@@ -1063,7 +1063,7 @@ final class InfrastructurePageTests: XCTestCase {
         await settings.submitAdd()
         await settings.closeSheet()
 
-        let reads = Set([InfrastructureProviders.path, InfrastructureHosts.path, InfrastructureSettings.pullCredentialPath].map { "GET /" + $0 })
+        let reads = Set([InfrastructureProviders.path, InfrastructureHosts.path, InfrastructureSettings.pullCredentialPath, InfrastructureRuns.path].map { "GET /" + $0 })
         for request in requests {
             if request.hasPrefix("GET ") {
                 XCTAssertTrue(reads.contains(request), request)
@@ -1071,8 +1071,8 @@ final class InfrastructurePageTests: XCTestCase {
                 XCTAssertTrue(request.hasPrefix("POST /" + InfrastructureControl.prefix) || request.hasPrefix("PUT /" + InfrastructureControl.prefix), request)
             }
         }
-        // Each action is followed by the three reads: the first read, then one per check, remove, add and closed sheet.
-        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 3 * 5)
+        // Each action is followed by the four reads: the first read, then one per check, remove, add and closed sheet.
+        XCTAssertEqual(requests.filter { $0.hasPrefix("GET ") }.count, 4 * 5)
         XCTAssertEqual(requests.filter { $0.hasPrefix("POST ") }.count, 3)
     }
 
@@ -1151,7 +1151,7 @@ final class InfrastructurePageTests: XCTestCase {
                 endpoint: { InfrastructureEndpoint(base: APIFixtures.baseURL, token: nil) },
                 transport: { request in
                     let path = request.url?.path ?? ""
-                    if path.hasSuffix("image_pull_credential") {
+                    if path.hasSuffix("image_pull_credential") || path.hasSuffix("runs") {
                         return (Data(), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
                     }
                     answers += 1

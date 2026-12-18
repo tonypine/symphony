@@ -2354,6 +2354,9 @@ MainActor.assumeIsolated {
         for (name, page, selection, notice) in infrastructureStates {
             renderScreen(scheme, to: name) { infrastructureScreen(page, selection: selection, notice: notice, window: $0) }
         }
+        for (name, page, tab, filter, run) in infrastructureRunsStates {
+            renderScreen(scheme, to: name) { infrastructureScreen(page, selection: "pac_owned", tab: tab, runFilter: filter, openRun: run, window: $0) }
+        }
         // The Repos page's Infrastructure section (SY-9): no environment, the three steps (with a new host), a deploy
         // under way, live, failed, the Save sheet of a revision that loses data, and the deploy's sheet.
         for (name, fixture, repo, flow) in repoInfrastructureStates {

@@ -32,6 +32,11 @@ public struct InfrastructurePageActions {
     public var addVM: (String) -> Void
     /// Set… or Replace… beside the run image's pull credential.
     public var setPullCredential: () -> Void
+    /// The tab picked, and the Runs tab's filter.
+    public var selectTab: (InfrastructurePage.Tab) -> Void = { _ in }
+    public var filterRuns: (InfrastructureRuns.Filter) -> Void = { _ in }
+    /// What the Runs tab's controls do.
+    public var runs = InfrastructureRunsActions()
 
     public init(
         select: @escaping (String) -> Void, add: @escaping (InfrastructureKind) -> Void,
@@ -83,11 +88,18 @@ public struct InfrastructurePageView: View {
     let enrolAddress: String?
     /// Snapshots draw both columns unscrolled, at their whole height: a picture renderer draws a scroll view empty.
     let scrolls: Bool
+    let tab: InfrastructurePage.Tab
+    let runFilter: InfrastructureRuns.Filter
+    let openRun: String?
 
     public init(
         page: InfrastructurePage, selection: String?, acting: String? = nil, actingHost: String? = nil, notice: InfrastructureNotice? = nil,
-        actions: InfrastructurePageActions, pullCredential: PullCredentialState? = nil, enrolAddress: String? = nil, scrolls: Bool = true
+        actions: InfrastructurePageActions, pullCredential: PullCredentialState? = nil, enrolAddress: String? = nil, scrolls: Bool = true,
+        tab: InfrastructurePage.Tab = .machines, runFilter: InfrastructureRuns.Filter = .all, openRun: String? = nil
     ) {
+        self.tab = tab
+        self.runFilter = runFilter
+        self.openRun = openRun
         self.page = page
         self.pullCredential = pullCredential
         self.enrolAddress = enrolAddress
@@ -100,8 +112,52 @@ public struct InfrastructurePageView: View {
     }
 
     public var body: some View {
+        if let runs = page.runs {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.s4) {
+                tabBar
+                if tab == .runs {
+                    column {
+                        InfrastructureRunsView(page: page, runs: runs.filtered(runFilter), openRun: openRun, actions: actions.runs, ticking: scrolls)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                } else {
+                    machines
+                }
+            }
+            .padding(.top, DesignTokens.ReposPage.top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else {
+            machines.padding(.top, DesignTokens.ReposPage.top)
+        }
+    }
+
+    /// Runs or Machines, and on the Runs tab which runs it shows.
+    private var tabBar: some View {
+        HStack(spacing: DesignTokens.Space.s3) {
+            SegmentedControl(
+                SettingsSection.infrastructure.title,
+                selection: Binding(get: { tab }, set: actions.selectTab),
+                segments: InfrastructurePage.Tab.allCases.map { Segment($0, $0.title) }
+            )
+            .fixedSize()
+            .qaName("infrastructure-tab")
+            Spacer(minLength: 0)
+            if tab == .runs, openRun == nil {
+                SegmentedControl(
+                    InfrastructureRuns.tabTitle,
+                    selection: Binding(get: { runFilter }, set: actions.filterRuns),
+                    segments: InfrastructureRuns.Filter.allCases.map { Segment($0, $0.title) }
+                )
+                .fixedSize()
+                .qaName("infrastructure-runs-filter")
+            }
+        }
+    }
+
+    private var machines: some View {
         let tokens = DesignTokens.ReposPage.self
-        HStack(alignment: .top, spacing: tokens.columnGap) {
+        return HStack(alignment: .top, spacing: tokens.columnGap) {
             column { lists }
                 .frame(width: tokens.listWidth)
             column {
@@ -116,7 +172,6 @@ public struct InfrastructurePageView: View {
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .padding(.top, tokens.top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
@@ -352,7 +407,7 @@ struct InfrastructureFailureLine: View {
             .lineLimit(3)
             .textSelection(.enabled)
             .help(why)
-            .padding(.leading, DesignTokens.SettingsRow.horizontalPadding + DesignTokens.Space.s6 * (inVM ? 2 : 1))
+            .padding(.leading, DesignTokens.SettingsRow.horizontalPadding + DesignTokens.ProvidersPage.hostIndent(inVM: inVM))
             .padding(.trailing, DesignTokens.SettingsRow.horizontalPadding)
             .padding(.bottom, DesignTokens.Space.s3)
             .qaName("infrastructure-failure-" + QAElementNames.slug(host))
@@ -373,7 +428,7 @@ struct InfrastructureHostDetailLine: View {
                 Image(systemName: glyph)
                     .foregroundStyle(DesignTokens.TextColor.secondary.color)
                     .accessibilityHidden(true)
-                    .padding(.leading, DesignTokens.Space.s6 * (inVM ? 2 : 1))
+                    .padding(.leading, DesignTokens.ProvidersPage.hostIndent(inVM: inVM))
                 Text(name)
                     .foregroundStyle(DesignTokens.TextColor.primary.color)
                     .layoutPriority(1)
@@ -450,15 +505,12 @@ struct InfrastructureHostLine: View {
                         .accessibilityLabel("VM settings of \(host.name)")
                         .qaPart("edit-vm-settings")
                 }
-                if let newVM = host.newVM {
+                // A machine with no room for another VM shows none: its trail says what its VMs take of it.
+                if let newVM = host.newVM, newVM.refusal == nil {
                     Button(InfrastructurePage.addVMTitle) { actions.addVM(host.id) }
                         .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
-                        .disabled(newVM.refusal != nil)
-                        .notAllowedPointer(newVM.refusal != nil)
-                        .help(newVM.refusal ?? "")
                         .fixedSize()
                         .accessibilityLabel("Add a VM to \(host.name)")
-                        .accessibilityHint(newVM.refusal ?? "")
                         .qaPart("add-vm")
                 }
                 if host.hostVM || host.recreate != nil, acting {
@@ -1030,42 +1082,6 @@ struct InfrastructureWorkLimitsGroups: View {
     }
 
     private func error(_ row: InfrastructureWorkLimits.Row) -> String? { row.id == refused?.id ? refusal : nil }
-}
-
-/// The end of a sheet that saves: why it can't yet at the leading edge, then Cancel and the button that saves, all on one
-/// line.
-struct SheetButtons: View {
-    let title: String
-    let waitReason: String?
-    let saveName: String
-    let save: () -> Void
-    let cancel: () -> Void
-
-    init(_ title: String, waitReason: String?, saveName: String, save: @escaping () -> Void, cancel: @escaping () -> Void) {
-        self.title = title
-        self.waitReason = waitReason
-        self.saveName = saveName
-        self.save = save
-        self.cancel = cancel
-    }
-
-    var body: some View {
-        HStack(spacing: DesignTokens.Space.s3) {
-            if let waitReason { Refusal(reason: waitReason) }
-            Spacer(minLength: 0)
-            Button("Cancel", action: cancel)
-                .keyboardShortcut(.cancelAction)
-                .directorButton(.quiet)
-            Button(title, action: save)
-                .keyboardShortcut(.defaultAction)
-                .directorButton(.primary)
-                .disabled(waitReason != nil)
-                .notAllowedPointer(waitReason != nil)
-                .help(waitReason ?? "")
-                .accessibilityHint(waitReason ?? "")
-                .qaName(saveName)
-        }
-    }
 }
 
 /// The run image's pull credential sheet: a username and a token, sent once to Symphony's store and never shown again.

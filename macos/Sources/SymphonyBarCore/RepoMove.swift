@@ -259,6 +259,8 @@ public struct InfrastructureOldCopySheet: Equatable, Identifiable {
     public var line: String { "The data of \(site) as it was before the move is deleted for good." }
     public static let openTitle = "Remove…"
     public static let confirmTitle = "Remove the Old Copy"
+    /// Why Remove the Old Copy is off while Symphony removes it.
+    public static let removingReason = "Removing the old copy"
 
     public var refusal: String? { if case let .refused(reason) = phase { reason } else { nil } }
 }

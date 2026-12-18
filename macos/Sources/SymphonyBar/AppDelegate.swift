@@ -273,6 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 NSPasteboard.general.setString(text, forType: .string)
             }
         )
+        settingsPage.infrastructure?.openTicket = { [weak self] identifier in self?.symphonyWindow.model?.openTicket(identifier) }
         settingsPage.address = SymphonyAddressModel(api: infrastructureAPI)
         // A change of this Mac's network brings Symphony's address back at once.
         networkChanges = NetworkChangeNotifier { Task { _ = await infrastructureAPI.send(.networkChanged) } }
