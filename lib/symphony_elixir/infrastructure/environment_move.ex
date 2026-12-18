@@ -418,8 +418,9 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     end
   end
 
+  # The copy's end is kept on the move (`copy_ended/4`), so it is read once the copy's process is gone too.
   defp stage("copy", %{copy: copy} = move, _deploy, now) do
-    case copy && DataCopy.standing(copy["id"]) do
+    case copy && (copy_end(copy) || DataCopy.standing(copy["id"])) do
       {:going, _bytes} -> :wait
       {:done, %{sent: sent, received: received}} -> compare(move, sent, received, now)
       {:failed, why} -> failed(move, "The data could not be copied: #{why}", now)
@@ -442,6 +443,32 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     if move.data["services"] == [] or said(move, move.to_host_id)["state"] == "writable", do: done(move, now), else: :wait
   end
 
+  defp copy_end(%{"failed" => why}), do: {:failed, why}
+  defp copy_end(%{"sent" => sent, "received" => received}), do: {:done, %{sent: sent, received: received}}
+  defp copy_end(_going), do: nil
+
+  @typedoc "How a copy ended: what each side read or wrote, or why it failed."
+  @type copy_end :: {:done, %{sent: map(), received: map()}} | {:failed, String.t()}
+
+  @doc """
+  Keeps on the move `move_id` how its copy `copy_id` ended, as `SymphonyElixir.Infrastructure.DataCopy` says: what each
+  side read or wrote, or why it failed. A copy the move no longer waits for changes nothing.
+  """
+  @spec copy_ended(String.t(), String.t(), copy_end(), DateTime.t()) :: :ok | {:error, term()}
+  def copy_ended(move_id, copy_id, standing, now \\ DateTime.utc_now()) do
+    with {:ok, _move, _events} <- Store.write(fn -> keep_copy_end(Store.get(Move, move_id), copy_id, copy_outcome(standing), now) end), do: :ok
+  end
+
+  defp copy_outcome({:done, %{sent: sent, received: received}}), do: %{"sent" => sent, "received" => received}
+  defp copy_outcome({:failed, why}), do: %{"failed" => why}
+
+  defp keep_copy_end(%{id: id, stage: "copy", copy: %{"id" => copy_id} = copy}, copy_id, outcome, now) do
+    {:ok, move} = Store.update(Move, id, %{copy: Map.merge(copy, outcome)}, now)
+    {:ok, move, []}
+  end
+
+  defp keep_copy_end(_gone_or_on, _copy_id, _outcome, _now), do: {:ok, nil, []}
+
   defp late(move, now, cause), do: if(seconds_since(move.stage_at, now) > @writes_seconds, do: failed(move, cause, now), else: :wait)
 
   # The copy is kept before it starts: a restart of Symphony ends it, and another takes its place.
@@ -454,7 +481,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
       id = Entity.new_id("cpy", now)
       :ok = change(move, %{copy: %{"id" => id, "tries" => tries}}, now)
       %{data: %{"from" => from, "to" => to, "services" => services}} = move
-      :ok = DataCopy.start(%{id: id, from: %{host_id: move.from_host_id, project: from}, to: %{host_id: move.to_host_id, project: to}, services: services})
+      :ok = DataCopy.start(%{id: id, move_id: move.id, from: %{host_id: move.from_host_id, project: from}, to: %{host_id: move.to_host_id, project: to}, services: services})
       :wait
     end
   end

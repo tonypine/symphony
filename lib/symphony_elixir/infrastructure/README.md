@@ -293,8 +293,8 @@ manifest) once its images and its data services are there. Then the old host sto
 role's setting and new connections, Redis by asking for more replicas than it can have); pages load, saving fails. The
 data goes through Symphony's memory (`data_copy.ex`, `data.copy`; in no file, log or record): a `pg_dump` restored into
 another database that takes the site's name only once all of it came, and Redis's own dump loaded with its container
-stopped. Both sides say the SHA-256 they read or wrote, the rows of each table and the keys that do not expire; any
-difference fails the move. Then the version starts, the address goes to it (as for any deploy) and, once it answers,
+stopped. Both sides say the SHA-256 they read or wrote, the rows of each table and the keys that do not expire, which
+is kept on the move as the copy ends; any difference fails the move. Then the version starts, the address goes to it (as for any deploy) and, once it answers,
 one write makes it the live version, the new data writable and the old data stopped.
 
 What each host's data may do is made from the move's row, so only one side ever takes writes, whenever Symphony or an

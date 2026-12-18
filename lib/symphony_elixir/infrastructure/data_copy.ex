@@ -8,14 +8,17 @@ defmodule SymphonyElixir.Infrastructure.DataCopy do
   The bytes are in memory only, 4 MB of them at most: past it a put is answered `:full` and sent again, so the side
   that writes slowly slows the other down. They are in no file, log, record or crash report of Symphony's.
 
-  It is over once both sides said how it went. The first failure is the copy's, and ends the other side: its next
+  It is over once both sides said how it went, which is kept on its move at once (`EnvironmentMove.copy_ended/4`): the
+  process stays ten minutes, and a move read after them goes on from what it kept. The first failure is the copy's, and ends the other side: its next
   request is answered with it. So does a side not heard for a minute, as each says every few seconds that it goes on.
   Symphony restarting ends the copy: both agents are answered that there is none, and the move starts another.
   """
 
   use GenServer, restart: :temporary
 
-  alias SymphonyElixir.Infrastructure.{CommandStream, DeployRunner}
+  require Logger
+
+  alias SymphonyElixir.Infrastructure.{CommandStream, DeployRunner, EnvironmentMove}
   alias SymphonyElixir.Infrastructure.HostCommand.Carriers
 
   @type_name "data.copy"
@@ -23,12 +26,16 @@ defmodule SymphonyElixir.Infrastructure.DataCopy do
   @answer_ms 5_000
   @timings %{check_ms: 1_000, silent_ms: 60_000, keep_ended_ms: 10 * 60_000}
 
-  @typedoc "A copy to start: its id, the two hosts with the Compose project the data is in on each, and the services to copy, in order."
+  @typedoc """
+  A copy to start: its id, the move it is for, the two hosts with the Compose project the data is in on each, and the
+  services to copy, in order.
+  """
   @type request :: %{
-          id: String.t(),
-          from: %{host_id: String.t(), project: String.t()},
-          to: %{host_id: String.t(), project: String.t()},
-          services: [String.t()]
+          required(:id) => String.t(),
+          optional(:move_id) => String.t(),
+          required(:from) => %{host_id: String.t(), project: String.t()},
+          required(:to) => %{host_id: String.t(), project: String.t()},
+          required(:services) => [String.t()]
         }
 
   @typedoc "A piece: its number from 1, its service, its bytes, and with `last?` the SHA-256 of all of the service's."
@@ -116,7 +123,7 @@ defmodule SymphonyElixir.Infrastructure.DataCopy do
     end
 
     state = %{
-      request: Map.take(request, [:id, :from, :to]),
+      request: Map.take(request, [:id, :move_id, :from, :to]),
       heard: %{from.host_id => now(), to.host_id => now()},
       pieces: [],
       waiting_bytes: 0,
@@ -219,9 +226,19 @@ defmodule SymphonyElixir.Infrastructure.DataCopy do
   # The move goes on by what came of it. A host that was away does not begin a copy that is over.
   defp ended(%{request: request} = state) do
     for %{host_id: host_id} <- [request.from, request.to], do: :ok = CommandStream.withdraw(host_id, @type_name)
+    state = %{state | ended_at: now()}
+    keep_end(state)
     :ok = DeployRunner.wake()
-    %{state | ended_at: now()}
+    state
   end
+
+  defp keep_end(%{request: %{move_id: move_id, id: id}} = state) do
+    with {:error, reason} <- EnvironmentMove.copy_ended(move_id, id, standing_of(state)) do
+      Logger.warning("The end of copy #{id} could not be kept on move #{move_id}, which reads it while the copy lasts: #{inspect(reason)}")
+    end
+  end
+
+  defp keep_end(_no_move), do: :ok
 
   defp schedule_check(state) do
     Process.send_after(self(), :check, timings().check_ms)

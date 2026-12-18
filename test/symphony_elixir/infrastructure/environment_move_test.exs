@@ -346,7 +346,12 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     %{copy: %{"id" => id}} = move(move.id)
     :ok = DataCopy.finish(id, world.host.id, {:ok, copied()})
     less = copied(%{@counts | "postgres" => %{"public.notes" => 2}}) |> put_in(["redis", "sha256"], "another")
-    :ok = DataCopy.finish(id, world.to.id, {:ok, less})
+    # An end the move's record can't take is read from the copy while it lasts, and the log says why it was not kept.
+    {:atomic, :ok} = :mnesia.change_table_access_mode(Move.table(), :read_only)
+    on_exit(fn -> :mnesia.change_table_access_mode(Move.table(), :read_write) end)
+    log = capture_log(fn -> :ok = DataCopy.finish(id, world.to.id, {:ok, less}) end)
+    {:atomic, :ok} = :mnesia.change_table_access_mode(Move.table(), :read_write)
+    assert log =~ "The end of copy #{id} could not be kept on move #{move.id}"
 
     assert %{state: "failed", cause: "The copy is not the same as the data: postgres public.notes has 2 of 3, redis came with another SHA-256."} =
              until!(world, move.id, nil)
@@ -410,6 +415,34 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     until!(world, move.id, nil)
     {:atomic, :ok} = :mnesia.transaction(fn -> :mnesia.delete({Host.table(), world.host.id}) end)
     assert view()["move"]["from"] == "a host that is gone"
+  end
+
+  test "a copy's end is kept on the move: one read after its process is gone is not copied again", world do
+    # The move is not moved on before the copy's process ends: it reads the copy's end all the same.
+    move = start!(world)
+    until!(world, move.id, "copy")
+    advance()
+    %{copy: %{"id" => id}} = move(move.id)
+    :ok = DataCopy.finish(id, world.to.id, {:error, "postgres: the disk is full"})
+    kill_copy(id)
+    advance()
+    assert %{state: "failed", cause: "The data could not be copied: postgres: the disk is full"} = move(move.id)
+    until!(world, move.id, nil)
+
+    move = start!(world)
+    until!(world, move.id, "copy")
+    advance()
+    %{copy: %{"id" => id}} = move(move.id)
+    :ok = DataCopy.finish(id, world.host.id, {:ok, copied()})
+    :ok = DataCopy.finish(id, world.to.id, {:ok, copied()})
+    kill_copy(id)
+    advance()
+    assert %{state: "running", copy: %{"id" => ^id, "tries" => 1, "sent" => %{"postgres" => _sent}}} = move = move(move.id)
+    refute move.stage == "copy"
+
+    # A copy the move no longer waits for changes nothing.
+    assert EnvironmentMove.copy_ended(move.id, id, {:failed, "late"}) == :ok
+    refute Map.has_key?(move(move.id).copy, "failed")
   end
 
   test "a copy that Symphony's restarts keep ending is given up", world do
