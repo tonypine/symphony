@@ -238,7 +238,7 @@ github:
   webhooks:
     enabled: true
     secret: $GITHUB_WEBHOOK_SECRET   # leave out to use <state-root>/github_webhook_secret
-    # events: [check_suite, check_run, workflow_run, pull_request, push, release]
+    # events: [check_suite, check_run, workflow_run, pull_request, push, release, workflow_job]
     # fallback_poll_interval_ms: 300000   # the safety-net poll while deliveries are healthy
     # silence_alert_minutes: 10           # warn after this long without a delivery
 ```

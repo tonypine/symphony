@@ -1783,7 +1783,7 @@ Fields:
   - `secret` (string, `$VAR` allowed): the hook's shared secret. When unset, Symphony reads
     `<state-root>/github_webhook_secret`. A delivery whose `X-Hub-Signature-256` does not verify
     gets `401` and is logged without its payload.
-  - `events` (list, default `[check_suite, check_run, workflow_run, pull_request, push, release]`):
+  - `events` (list, default `[check_suite, check_run, workflow_run, pull_request, push, release, workflow_job]`):
     the event types acted on. `workflow_job` is acted on whatever the list says: a queued job that asks for
     `symphony-linux` or `symphony-macos` gets a runner on a VM that takes GitHub jobs. A macOS VM
     takes GitHub jobs or tickets, never both (`SymphonyElixir.Infrastructure.VmLimits`): on its
