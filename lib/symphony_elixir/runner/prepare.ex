@@ -22,7 +22,8 @@ defmodule SymphonyElixir.Runner.Prepare do
     When the spec carries `saved_work` (the ticket's work from a VM that no longer holds its sandbox, or that its sandbox
      here is older than), a clone the sandbox holds first drops its own work (`reset --hard`, `clean -d`, its branch
      deleted), then the save's commits are taken in before the checkout and its changes, untracked files and session put
-     back after it (`SymphonyElixir.Runner.SavedWork`).
+     back after it (`SymphonyElixir.Runner.SavedWork`), before any merge; then origin's branch, when it moved on since
+     the save, and the base are merged in, each left out when it conflicts or would overwrite a saved change.
   4. `install` and `prepare`: the toolchain's commands, each in the workspace with those runtimes
        (`mise exec`), the way a machine step runs a command (`SymphonyElixir.Workspace.run_step_command/5`).
 
@@ -82,8 +83,37 @@ defmodule SymphonyElixir.Runner.Prepare do
          :ok <- check_out(git, repo, get_in(spec, ["qa", "head"]), workspace),
          :ok <- clear_credential_helpers(git, workspace),
          :ok <- set_commit_identity(git, spec["commit_identity"], workspace),
-         :ok <- merge_base(git, repo, workspace),
-         do: restored(saved && SavedWork.restore_files(saved, workspace, download))
+         # The saved changes go back on the commit they were made on, before any merge: a merge that would overwrite
+         # one of them is refused by git and left out, the change kept.
+         :ok <- restored(saved && SavedWork.restore_files(saved, workspace, download)),
+         :ok <- if(saved, do: merge_origin_branch(git, repo, workspace), else: :ok),
+         do: merge_base(git, repo, workspace)
+  end
+
+  # The save's branch is the branch as its run left it: origin's may have moved on since (GitHub merged the base into
+  # it), and a push from a branch that lacks those commits is refused. They are merged in, as the base is; a merge
+  # that conflicts, or would overwrite a saved change, is aborted and the branch stays as the save left it.
+  defp merge_origin_branch(git, %{"branch" => branch}, workspace) do
+    remote = "refs/remotes/origin/#{branch}"
+
+    with :ok <- git.(["rev-parse", "--verify", "--quiet", remote], workspace, "checkout"),
+         {:error, _step, _not_in_branch} <- git.(["merge-base", "--is-ancestor", remote, "HEAD"], workspace, "checkout") do
+      merge_or_leave(git, ["--no-edit", remote], workspace)
+    else
+      _none_or_held -> :ok
+    end
+  end
+
+  # A merge that fails is aborted: the branch stays as it was.
+  defp merge_or_leave(git, args, workspace) do
+    case git.(["merge" | args], workspace, "checkout") do
+      :ok ->
+        :ok
+
+      {:error, _step, _output} ->
+        _aborted = git.(["merge", "--abort"], workspace, "checkout")
+        :ok
+    end
   end
 
   # The older clone back to its last commit with nothing of its own beside it (ignored files, such as dependencies,
@@ -111,15 +141,7 @@ defmodule SymphonyElixir.Runner.Prepare do
       :ok
     else
       message = "Merge #{repo["base_branch"] || base_commit} into #{repo["branch"]}"
-
-      case git.(["merge", "--no-ff", "--no-edit", "-m", message, base_commit], workspace, "checkout") do
-        :ok ->
-          :ok
-
-        {:error, _step, _output} ->
-          _aborted = git.(["merge", "--abort"], workspace, "checkout")
-          :ok
-      end
+      merge_or_leave(git, ["--no-ff", "--no-edit", "-m", message, base_commit], workspace)
     end
   end
 

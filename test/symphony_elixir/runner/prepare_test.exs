@@ -267,6 +267,47 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     refute File.exists?(Path.join(workspace, "stray.txt"))
   end
 
+  test "saved changes go back before the base merge, and a branch origin moved on since the save takes origin's commits too",
+       %{spec: spec, workspace: workspace, seed: seed, origin: origin, root: root, server: server} do
+    # The ticket's work on its last VM: its branch on origin, one commit origin never got and a change to the README.
+    git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
+    git!(seed, ["push", "-q", origin, "tp-1-change"])
+    File.write!(Path.join(seed, "done.txt"), "done\n")
+    commit!(seed, "done")
+    File.write!(Path.join(seed, "README.md"), "base\nsaved change\n")
+    stored = Path.join(root, "stored")
+    File.mkdir_p!(stored)
+    upload = fn name, path, _sha256 -> File.cp(path, Path.join(stored, name)) end
+    {:ok, saved} = SavedWork.save(%{workspace: seed, branch: "tp-1-change", base: "main", session_id: nil}, upload)
+    saved = saved |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end) |> Map.put("run_id", "run-0")
+
+    # Since the save, the base changed the README, and GitHub moved the ticket's branch on origin.
+    other = Path.join(root, "other")
+    git!(root, ["clone", "-q", origin, other])
+    File.write!(Path.join(other, "README.md"), "newer base\n")
+    commit!(other, "newer base")
+    git!(other, ["push", "-q", "origin", "main"])
+    newer_base = other |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    git!(other, ["checkout", "-q", "tp-1-change"])
+    File.write!(Path.join(other, "github.txt"), "github\n")
+    commit!(other, "on origin")
+    git!(other, ["push", "-q", "origin", "tp-1-change"])
+    moved = other |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+    download = fn name, path -> File.cp(Path.join(stored, name), path) end
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, saved_work_download: download]
+    options = options ++ [command_runner: fn _command, _dir, _timeout -> {:ok, {"", 0}} end]
+    spec = spec |> Map.put("saved_work", saved) |> update_in(["repo"], &Map.merge(&1, %{"merge_base" => true, "base_commit" => newer_base}))
+
+    assert Prepare.run(spec, options) == :ok
+    # The saved change is there; the base merge, which would overwrite it, is left out, and the branch has both its
+    # saved commit and origin's.
+    assert File.read!(Path.join(workspace, "README.md")) == "base\nsaved change\n"
+    assert {_output, 0} = System.cmd("git", ["merge-base", "--is-ancestor", saved["head"], "HEAD"], cd: workspace)
+    assert {_output, 0} = System.cmd("git", ["merge-base", "--is-ancestor", moved, "HEAD"], cd: workspace)
+    assert {_output, 1} = System.cmd("git", ["merge-base", "--is-ancestor", newer_base, "HEAD"], cd: workspace)
+  end
+
   test "saved work that cannot be put back stops the clone step, saying why", %{spec: spec, root: root, server: server} do
     saved = %{"branch" => "tp-1-change", "pieces" => [%{"name" => "commits.bundle", "sha256" => String.duplicate("0", 64)}]}
     options = [workspace: Path.join(root, "workspace"), run_token: fn -> @run_token end, report_buffer: server, saved_work_download: fn _name, path -> File.write(path, "x") end]
