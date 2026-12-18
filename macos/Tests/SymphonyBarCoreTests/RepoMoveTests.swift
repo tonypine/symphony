@@ -143,21 +143,26 @@ final class RepoMoveTests: XCTestCase {
 
         symphony.move = running(#""can_stop":true,"saving":false"#)
         await model.read()
-        XCTAssertEqual(try row(model).state, "Read-only")
-        XCTAssertEqual(model.section?.situation("mayor-profile")?.word, "Read-only")
+        XCTAssertEqual(try row(model).state, "Down for maintenance")
+        XCTAssertEqual(try row(model).status, .working)
+        let situation = try XCTUnwrap(model.section?.situation("mayor-profile"))
+        XCTAssertEqual(situation.word, "Down for maintenance")
+        XCTAssertEqual(situation.status, .working, "a move under way asks nothing of a person")
         guard case let .moving(move)? = try row(model).notes.first else { return XCTFail("\(try row(model).notes)") }
         XCTAssertEqual(move.title, "Moving to br-se1-a")
         XCTAssertEqual(move.steps.map(\.state), [.current])
 
-        // The worker stops for as long as the site is down for maintenance, which is no trouble of its own.
+        // Every service of the site stops for as long as it is down for maintenance, which is no trouble of its own:
+        // its host says them paused.
         let production = try XCTUnwrap(model.section?.environments(of: "mayor-profile").first)
         var paused = production
-        paused.health = ["api": "healthy", "worker": "paused", "site": "healthy"]
+        paused.health = ["api": "paused", "worker": "paused", "site": "paused"]
         XCTAssertEqual(paused.unwell, [])
         let dots = try XCTUnwrap(model.section).health(paused)
-        XCTAssertEqual(dots.first { $0.service.rawValue == "worker" }?.status, .idle)
-        XCTAssertEqual(dots.first { $0.service.rawValue == "worker" }?.said, "paused on its host")
-        XCTAssertEqual(dots.first { $0.service.rawValue == "api" }?.status, .done)
+        for service in ["site", "api", "worker"] {
+            XCTAssertEqual(dots.first { $0.service.rawValue == service }?.status, .idle, service)
+            XCTAssertEqual(dots.first { $0.service.rawValue == service }?.said, "paused on its host", service)
+        }
 
         symphony.answers["POST stop"] = (422, #"{"error":{"code":"cannot_move","message":"The site is on its new host already."}}"#)
         await model.stopMove("mov_1")

@@ -145,8 +145,9 @@ func galleryRepoInfrastructure(_ name: String) -> RepoInfrastructure {
         switch name {
         case movingInfrastructureFixture:
             (move.steps, move.canStop, move.saving) = (moveSteps(current: 2), true, false)
-            // No visitor waits for the worker: it is stopped while the site is down for maintenance.
-            environments.environments[0].health["worker"] = "paused"
+            // While the site is down for maintenance its host keeps every service of it stopped and says them paused;
+            // only its data runs, for the copy.
+            for service in ["site", "api", "worker"] { environments.environments[0].health[service] = "paused" }
             environments.environments[0].status = "applying"
         case notMovedInfrastructureFixture:
             (move.state, move.steps, move.deployID) = (.failed, moveSteps(current: 2, failed: true), environments.environments[0].deploy?.id)

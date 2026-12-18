@@ -881,7 +881,8 @@ public struct RepoInfrastructure: Equatable {
     private func serving(_ environment: InfrastructureEnvironment) -> (status: DesignTokens.Status, word: String) {
         if environment.addressUnanswered { return (.problem, "Not answering") }
         if environment.hostSilent { return (.you, "Host silent") }
-        if let move = environment.runningMove { return move.saving ? (.done, "Live") : (.you, "Read-only") }
+        // A move under way that holds the site asks nothing of a person: it is down for maintenance until the switch.
+        if let move = environment.runningMove { return move.saving ? (.done, "Live") : (.working, "Down for maintenance") }
         let unwell = environment.unwell
         guard let first = unwell.first else { return (.done, "Live") }
         guard unwell.count == 1 else { return (.problem, "\(unwell.count) services not healthy") }
