@@ -161,14 +161,14 @@ defmodule SymphonyElixir.RepoManifest.RepoManifestsTest do
       assert AppServices.needed(manifest, ["cli"]) == []
 
       # The End-to-end tests step: the app's suite runs for the app and the library it uses, for its
-      # own files and for the manifest; never for the gallery alone, the server or the docs.
+      # own files; never for the manifest, the gallery alone, the server or the docs.
       assert [%Scenario{id: "mac-home", tool: "xcuitest", needs: [:desktop], dir: "macos"}] = StepList.e2e_scenarios(manifest)
 
-      for files <- [["macos/Sources/SymphonyBar/App.swift"], ["macos/Sources/SymphonyBarUI/Row.swift"], ["macos/UITests/SymphonyE2ETests/HomeTests.swift"], [".symphony/manifest.yml"]] do
+      for files <- [["macos/Sources/SymphonyBar/App.swift"], ["macos/Sources/SymphonyBarUI/Row.swift"], ["macos/UITests/SymphonyE2ETests/HomeTests.swift"]] do
         assert [%Scenario{id: "mac-home"}] = StepList.e2e_scenarios(manifest, files), inspect(files)
       end
 
-      for files <- [["macos/Gallery/RowStories.swift"], ["lib/symphony_elixir/runner/qa_steps.ex"], ["docs/configuration.md"], ["host_agent/main.go"]] do
+      for files <- [[".symphony/manifest.yml"], ["macos/Gallery/RowStories.swift"], ["lib/symphony_elixir/runner/qa_steps.ex"], ["docs/configuration.md"], ["host_agent/main.go"]] do
         assert StepList.e2e_scenarios(manifest, files) == [], inspect(files)
       end
 

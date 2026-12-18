@@ -7,17 +7,18 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   Which suites exist is declared in one place, the repository's manifest: each scenario with a `run`
   line (`scenarios[]`, `SymphonyElixir.RepoManifest.Scenario`), its tool, the line that runs it from
   its `dir`, what it needs (`needs`) and what it covers. The step runs (`selected/1`) the whole suite
-  of every scenario the change reaches, and of every one when the manifest itself changed
-  (`SymphonyElixir.StepList.e2e_scenarios/2`); which of a suite's tests run is the tool's own
-  business, never the step's. It is skipped with the reason when the change reaches no scenario
-  (`skip_reason/1`).
+  of every scenario the change reaches (`SymphonyElixir.StepList.e2e_scenarios/2`; a change to the
+  manifest reaches none); which of a suite's tests run is the tool's own business, never the
+  step's. It is skipped with the reason when the change reaches no scenario, or only suites this
+  run's host cannot run (`skip_reason/1`).
 
   A suite that needs the desktop (`needs: [desktop]`, an XCUITest suite) runs only through the macOS
   host's desktop jobs, as `symphony-desktop`, the desktop user: a remote run on a macOS host runs it
   as a desktop job of the host's agent (`SymphonyElixir.Runner.DesktopJobs`, which the walk hands
   the step as `:desktop_jobs` in `e2e_tests_opts`), from the scenario's `dir` in the workspace. A run
-  anywhere else has no desktop to run it on, so the step could not run there. Any other suite runs
-  in the workspace through the step's shell runner, from the scenario's `dir`.
+  anywhere else has no desktop to run it on, so it leaves that suite to CI, which runs the
+  scenarios a pull request reaches, and says so in its output. Any other suite runs in the
+  workspace through the step's shell runner, from the scenario's `dir`.
 
   The manifest's `prepare` commands run in the workspace before its desktop suites, so a test file
   the code step added is built; one that fails fails the step back to the code with its output.
@@ -34,8 +35,8 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   whose CI already ran these suites: a red base branch is Symphony's own watch
   (`SymphonyElixir.MainWorkflows` files its fix ticket at the top of the queue), not this step's.
 
-  The step never passes by default. When it could not run (no host desktop, or the host refused or
-  could not run a suite), it answers `{:ask, output, question}`: the step ends `paused` on a
+  The step never passes by default. When it could not run (the host refused or could not run a
+  suite, or one could not start), it answers `{:ask, output, question}`: the step ends `paused` on a
   Question the Director's Inbox shows, naming the cause (`question/2`), and the run stops before
   Hand off, so nothing is pushed. The answer runs it again, or sends the person's words back to the
   code step. The Question of a step that ran out of time (`timeout_question/3`) offers the same two.
@@ -106,10 +107,17 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   def selected(%{manifest: %RepoManifest{} = manifest, changes: %{changed: changed}}), do: StepList.e2e_scenarios(manifest, changed)
   def selected(_context), do: []
 
-  @doc "Why the step is skipped for `context`, else nil: the run has no manifest, or the change reaches no scenario with a suite."
+  @doc """
+  Why the step is skipped for `context`, else nil: the run has no manifest, the change reaches no
+  scenario with a suite, or every suite it reaches needs a desktop this run's host has not (CI runs
+  those).
+  """
   @spec skip_reason(map()) :: String.t() | nil
   def skip_reason(%{manifest: %RepoManifest{}} = context) do
-    if selected(context) == [], do: "the change reaches no end-to-end scenario with a run line"
+    case selected(context) do
+      [] -> "the change reaches no end-to-end scenario with a run line"
+      scenarios -> if runnable(context, scenarios) == [], do: left_to_ci(scenarios)
+    end
   end
 
   def skip_reason(_context), do: "the run has no repository manifest (.symphony/manifest.yml) to take the end-to-end suites from"
@@ -122,10 +130,12 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   @spec run(map(), pos_integer(), shell()) :: run_result()
   def run(context, timeout_ms, shell) do
     deadline = System.monotonic_time(:millisecond) + timeout_ms
-    {desktop, others} = Enum.split_with(selected(context), &(:desktop in &1.needs))
+    selected = selected(context)
+    runnable = runnable(context, selected)
+    {desktop, others} = Enum.split_with(runnable, &desktop?/1)
 
     ran =
-      with {:ok, results, output} <- run_shells(others, shell, deadline, ""),
+      with {:ok, results, output} <- run_shells(others, shell, deadline, left_out(selected -- runnable)),
            {:ok, output} <- prepare(context, desktop, shell, deadline, output),
            do: run_desktop(context, desktop, deadline, results, output)
 
@@ -136,6 +146,22 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
       {:could_not_run, why, output} -> {:ask, could_not_run_output(output, why), question(context, why)}
     end
   end
+
+  # The suites this run's host can run: one that needs the desktop only through its desktop jobs.
+  defp runnable(context, scenarios) do
+    if option(context, :desktop_jobs), do: scenarios, else: Enum.reject(scenarios, &desktop?/1)
+  end
+
+  defp desktop?(%Scenario{needs: needs}), do: :desktop in needs
+
+  defp left_to_ci(scenarios) do
+    ids = Enum.map_join(scenarios, ", ", & &1.id)
+
+    "the #{ids} end-to-end suite#{if length(scenarios) > 1, do: "s"} need#{if length(scenarios) == 1, do: "s"} a macOS desktop, which this run's host has not; CI runs #{if length(scenarios) > 1, do: "them", else: "it"} on the pull request"
+  end
+
+  defp left_out([]), do: ""
+  defp left_out(scenarios), do: "(not run here: #{left_to_ci(scenarios)})\n"
 
   # The suites that run in the workspace, one after the other from their scenario's dir.
   defp run_shells(scenarios, shell, deadline, output), do: run_shells(scenarios, shell, deadline, output, [])
@@ -206,16 +232,10 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTests do
   defp run_desktop(_context, [], _deadline, results, output), do: {:ok, results, output}
 
   defp run_desktop(context, scenarios, deadline, results, output) do
-    case option(context, :desktop_jobs) do
-      nil ->
-        {:could_not_run, "a suite that needs the desktop runs only as desktop jobs of a macOS host, as symphony-desktop, and this run is on none", output}
-
-      jobs ->
-        case jobs.(context, scenarios, deadline) do
-          {:ok, ran, printed} -> {:ok, results ++ ran, output <> printed}
-          {:timeout, printed} -> {:timeout, output <> printed}
-          {:could_not_run, why, printed} -> {:could_not_run, why, output <> printed}
-        end
+    case option(context, :desktop_jobs).(context, scenarios, deadline) do
+      {:ok, ran, printed} -> {:ok, results ++ ran, output <> printed}
+      {:timeout, printed} -> {:timeout, output <> printed}
+      {:could_not_run, why, printed} -> {:could_not_run, why, output <> printed}
     end
   end
 

@@ -127,13 +127,13 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
   defp ids(scenarios), do: Enum.map(scenarios, & &1.id)
 
   describe "which suites a change selects" do
-    test "a change under a product's path selects its suite; a change to the manifest selects every suite" do
+    test "a change under a product's path selects its suite; a change to the manifest selects none" do
       context = %{manifest: manifest(), changes: %{changed: []}}
       select = fn changed -> ids(EndToEndTests.selected(put_in(context.changes.changed, changed))) end
 
       assert select.(["web/app/page.tsx"]) == ["web-e2e"]
       assert select.(["macos/Sources/Home.swift", "web/e2e.sh"]) == ["web-e2e", "app-e2e"]
-      assert select.([".symphony/manifest.yml"]) == ["web-e2e", "app-e2e"]
+      assert select.([".symphony/manifest.yml"]) == []
       assert select.(["webby/x.ts", "macos"]) == ["app-e2e"]
       assert EndToEndTests.skip_reason(put_in(context.changes.changed, ["web/x.ts"])) == nil
     end
@@ -179,7 +179,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
     end
 
     test "runs a desktop suite as the host's desktop jobs from the workspace, after the shell suites", ctx do
-      assert {:turn, %{id: "handoff"}, nil} = walk(context(ctx, [".symphony/manifest.yml"], desktop_jobs: jobs()))
+      assert {:turn, %{id: "handoff"}, nil} = walk(context(ctx, ["web/e2e.sh", "macos/Sources/Home.swift"], desktop_jobs: jobs()))
 
       workspace = ctx.repo
       assert_received {:desktop_jobs, ^workspace, ["app-e2e"]}
@@ -189,7 +189,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
 
     test "a failing suite fails the step back to the code with what it printed, and nothing goes on to the hand off", ctx do
       web_suite!(ctx.repo, "echo built; echo it broke; exit 3\n")
-      context = context(ctx, [".symphony/manifest.yml"], desktop_jobs: jobs(%{"app-e2e" => {2, ""}}))
+      context = context(ctx, ["web/e2e.sh", "macos/Sources/Home.swift"], desktop_jobs: jobs(%{"app-e2e" => {2, ""}}))
 
       assert {:turn, %{id: "code"}, %{output: output}} = walk(context)
 
@@ -206,21 +206,23 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       refute Enum.any?(events("step.started"), &(&1.payload.step_id == "handoff"))
     end
 
-    test "a run on no macOS host's desktop could not run its desktop suite: it stops on a question, with nothing pushed", ctx do
-      assert {:paused, %{id: "e2e_tests"}, question_id} = walk(context(ctx, ["macos/Sources/Home.swift"], []))
-      assert [%{outcome: "paused", question_id: ^question_id} = paused] = completed()
+    test "a run on no macOS host's desktop leaves its desktop suite to CI: skipped alone, said in the output beside the others", ctx do
+      assert {:turn, %{id: "handoff"}, nil} = walk(context(ctx, ["macos/Sources/Home.swift"], []))
 
-      assert output(paused) =~
-               "(could not run: a suite that needs the desktop runs only as desktop jobs of a macOS host, as symphony-desktop, and this run is on none)"
+      assert [%{outcome: "skipped", reason: "the app-e2e end-to-end suite needs a macOS desktop, which this run's host has not; CI runs it on the pull request"}] =
+               completed()
 
-      question = Questions.find({:ticket, @repo_key, @issue_id}, question_id)
-      assert question.title == "TP-77: the end-to-end tests could not run"
-      assert question.why =~ "a suite that needs the desktop runs only as desktop jobs of a macOS host"
-      assert question.recommendation_reason =~ "Once what stopped it works again"
-      assert [%{label: "Run it again", recommended?: true}, %{label: "Send it back to the code", recommended?: false}] = question.options
-      assert PhaseSteps.machine_resume(%{question | answer: %{option: 1, text: "Run it again"}}) == :again
-      assert PhaseSteps.machine_resume(%{question | answer: %{option: 2, text: "Send it back to the code"}}) == :words
-      refute Enum.any?(events("step.started"), &(&1.payload.step_id == "handoff"))
+      :ok = RunStore.clear()
+      assert {:turn, %{id: "handoff"}, nil} = walk(context(ctx, ["macos/Sources/Home.swift", "web/e2e.sh"], []))
+      assert [%{outcome: "passed"} = passed] = completed()
+
+      assert output(passed) =~
+               "(not run here: the app-e2e end-to-end suite needs a macOS desktop, which this run's host has not; CI runs it on the pull request)\n" <>
+                 "\n== web-e2e (playwright)"
+
+      both = %{manifest: manifest(), changes: %{changed: ["macos/Sources/Home.swift", "macos/Sources/Other.swift"]}}
+      {:ok, twice} = RepoManifest.from_document(put_in(both.manifest.raw, ["scenarios"], both.manifest.raw["scenarios"] ++ [%{List.last(both.manifest.raw["scenarios"]) | "id" => "app-e2e-2"}]))
+      assert EndToEndTests.skip_reason(%{both | manifest: twice}) =~ "the app-e2e, app-e2e-2 end-to-end suites need a macOS desktop, which this run's host has not; CI runs them"
     end
 
     test "a failing suite that is not a desktop XCUITest one points at no tool to run its tests alone", ctx do

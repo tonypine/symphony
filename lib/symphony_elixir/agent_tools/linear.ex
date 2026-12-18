@@ -967,7 +967,11 @@ defmodule SymphonyElixir.AgentTools.Linear do
     |> put_option_unlocks(PathUnlock.protected(option["unlocks"]))
     |> put_option_waives(List.wrap(option["waives"]))
     |> put_back_to_review(option["back_to_review"])
+    |> put_pause(option["pause"])
   end
+
+  defp put_pause(option, true), do: Map.put(option, :pause, true)
+  defp put_pause(option, _none), do: option
 
   defp put_back_to_review(option, true), do: Map.put(option, :back_to_review, true)
   defp put_back_to_review(option, _none), do: option

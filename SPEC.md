@@ -3590,13 +3590,12 @@ question to the person (send it back, waive the checks and pass it on, cancel). 
 (End-to-end tests) runs the whole suite of every end-to-end scenario with a `run` line
 (`scenarios[]` in the repository's manifest) that the change reaches: one covering a part that owns
 a changed file or uses one that does, or a connection with such a part at an end, or whose own test
-files changed; every one when the manifest itself changed, and none otherwise; a suite that needs the desktop runs only as a desktop job of a
-macOS host, after the manifest's `prepare` commands ran in the workspace. A failing suite returns the
+files changed, and none otherwise (the manifest is Symphony's own file: a change to it reaches none); a suite that needs the desktop runs only as a desktop job of a
+macOS host, and a run on no such host leaves it to CI, saying so (skipped when it is the only one), after the manifest's `prepare` commands ran in the workspace. A failing suite returns the
 run to `code`, naming its failing tests; an `xcuitest` suite that says it ran no test fails. A failing
 suite is the ticket's: the step never runs it again on the commit the ticket branched from, whose
 CI already ran it (a red base branch is Symphony's own watch, which files its fix ticket); its failing output
-points the agent at `run_e2e_tests` to check its fix to an XCUITest test in the turn. A step out of time offers no way past it, and a step that could not run (no desktop to
-run a suite on, the host refused it, a suite that could not start) pauses on a Question, so it never
+points the agent at `run_e2e_tests` to check its fix to an XCUITest test in the turn. A step out of time offers no way past it, and a step that could not run (the host refused a suite, a suite that could not start) pauses on a Question, so it never
 passes by default and nothing is pushed. The rework default puts `findings` (machine) before them: it
 keeps the open findings by class as its output and, when the same class failed QA in two QA runs,
 ends `paused` on a Question listing both findings before any code is written. The `ci_fix` default
@@ -4324,6 +4323,11 @@ Rules:
   whichever way the question is answered. When the Conductor's answer waives an outcome, Symphony
   MUST record the waiver as the person's only when an answer the person gave on the ticket picked an
   option that waives that check; otherwise it MUST refuse it.
+- **Pausing the ticket by a pick.** An option of a question a run asks MAY carry `pause`. The
+  person's pick of it MUST stop the run that asked as the Director's Stop does (its workspace kept,
+  the ticket paused until their Unblock); the run MUST NOT be handed that answer, and the next run
+  of the ticket MUST NOT resume at the paused step with it. A run cannot close, cancel or end its
+  ticket or itself, so its question offers no such option.
 - **An answer Symphony refuses goes back to the Conductor.** When Symphony refuses a Conductor
   turn's answer (it cannot be read, its plan is refused, or it waives an outcome that is the
   person's to waive), it MUST ask the same turn again, with the reason, before anything of the
