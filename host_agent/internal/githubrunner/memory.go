@@ -47,15 +47,17 @@ func (r *Runners) WatchMemory(ctx context.Context, free func() (availableMB, flo
 }
 
 func (r *Runners) endLargest(ctx context.Context, machine Metered, available int) {
+	most := r.MemoryMB()
+	if most <= 0 {
+		r.Log.Printf("the VM is out of memory, with %d MB free, and no GitHub job is ended: Symphony set no memory for a place", available)
+		return
+	}
 	used, err := machine.UsedMB(ctx)
 	if err != nil {
 		r.Log.Printf("the memory of the GitHub jobs could not be read: %v", err)
 		return
 	}
-	largest, most := "", r.MemoryMB()
-	if most <= 0 {
-		return
-	}
+	largest := ""
 	for id, mb := range used {
 		if mb > max(most, used[largest]) {
 			largest = id

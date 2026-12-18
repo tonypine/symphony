@@ -83,7 +83,8 @@ func TestNoJobIsEndedForMemoryThatIsNotItsToGive(t *testing.T) {
 	runners.endLargest(ctx, meteredMachine{err: errors.New("top: no")}, 100)
 	runners.MemoryMB = func() int { return 0 }
 	runners.endLargest(ctx, meteredMachine{used: map[string]int{"rnr_1": 90000}}, 100)
-	if len(machine.runners) != 1 || !strings.Contains(logs.String(), "top: no") {
+	if len(machine.runners) != 1 || !strings.Contains(logs.String(), "top: no") ||
+		!strings.Contains(logs.String(), "the VM is out of memory, with 100 MB free, and no GitHub job is ended: Symphony set no memory for a place") {
 		t.Fatalf("runners %v, logs %s", machine.runners, logs.String())
 	}
 	// A machine whose containers have a limit of their own is not watched.
