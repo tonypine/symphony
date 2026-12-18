@@ -2357,6 +2357,10 @@ MainActor.assumeIsolated {
         for (name, page, tab, filter, run) in infrastructureRunsStates {
             renderScreen(scheme, to: name) { infrastructureScreen(page, selection: "pac_owned", tab: tab, runFilter: filter, openRun: run, window: $0) }
         }
+        // A VM's Shell and Watch windows (R8).
+        if scheme == .light {
+            for (name, view) in vmSessionStories() { render(view, scheme, to: "\(name)-\(suffix).png") }
+        }
         // The Repos page's Infrastructure section (SY-9): no environment, the three steps (with a new host), a deploy
         // under way, live, failed, the Save sheet of a revision that loses data, and the deploy's sheet.
         for (name, fixture, repo, flow) in repoInfrastructureStates {

@@ -180,6 +180,30 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertNil(InfrastructurePage.memoryLine([]))
     }
 
+    /// Watch and Shell open their windows on the run's VM by its name, a Mac's watched live.
+    func testWatchAndShellOpenTheirWindowsOnTheRunsVM() async throws {
+        let settings = settings("infrastructure-vms")
+        var watched: [(String, String, Bool, String?)] = []
+        var shells: [String] = []
+        settings.openWatchWindow = { watched.append(($0, $1, $2, $3?.id)) }
+        settings.openShellWindow = { shells.append("\($0) \($1)") }
+        let run = try XCTUnwrap(InfrastructureRuns.decode(Data(contentsOf: Self.fixtures.appendingPathComponent("infrastructure-vms/api/v1/infrastructure/runs.json")))).running[0]
+        settings.watch(run)
+        settings.shell(run.hostId)
+        XCTAssertTrue(watched.isEmpty && shells.isEmpty, "nothing opens before the page is read")
+
+        await settings.read()
+        settings.watch(run)
+        settings.shell(run.hostId)
+        settings.shell("hst_none")
+        let vm = try XCTUnwrap(settings.page?.runsVMs.first { $0.id == run.hostId })
+        XCTAssertEqual(watched.map(\.0), [run.hostId])
+        XCTAssertEqual(watched.map(\.1), [vm.name])
+        XCTAssertEqual(watched.map(\.2), [vm.system == "macOS"])
+        XCTAssertEqual(watched.map(\.3), [run.id])
+        XCTAssertEqual(shells, ["\(run.hostId) \(vm.name)"])
+    }
+
     /// Stop and Start of a VM go to that VM, with who asked, and VM settings… sends its id.
     func testStopStartAndVMSettingsNameTheVM() async throws {
         let settings = settings("infrastructure-vms")

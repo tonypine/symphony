@@ -2553,7 +2553,11 @@ still runs, was not checked or is gone since (`unclosed_passes`), by the pass's 
 a look that failed, and say what that one found. What holds the desktop MUST be reported with the pass that left it from
 the moment it holds it, before the host knows whether the runner is gone: Symphony
 notes each on the ticket of the pass's run, says gone only when the host does, and the host's `status` reads `Desktop held: …`
-while something holds its desktop. The host MUST
+while something holds its desktop. A person MAY hold a macOS host's desktop from its Watch window (Control it yourself,
+confirmed); while they do, a pass or desktop job that asks for the desktop MUST wait, and the window MUST say a run is waiting.
+Control MUST end when the person gives it back, closes the window or loses its connection. Each take and release is noted on
+the ticket of the run the window was opened from. A pass's app step that ran while a person held the desktop MUST run once
+more on a fresh launch, and that run counts. The host MUST
 look for what is left when its agent starts and whenever a pass or a desktop job takes the desktop. The evidence is found by the path the tool answered and by its artifact id, never by
 a file name alone. Symphony applies it: pass, fail, blocked and inconclusive move the ticket; a run that ended without a verdict is a block naming why. A
 `build` fault MUST fail the pass to `Rework` with the build's command, status and output, whatever verdict the agent recorded (a `fail` keeps its own

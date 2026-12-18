@@ -325,6 +325,9 @@ let galleryEntries: [GalleryEntry] = [
             "SymphonyBarUI/InfrastructurePageView.swift", "SymphonyBar/InfrastructureContent.swift", "SymphonyBarCore/InfrastructurePage.swift",
             "SymphonyBarCore/Infrastructure.swift", "SymphonyBarUI/InfrastructureRunsView.swift", "SymphonyBarCore/InfrastructureRuns.swift",
         ]),
+    GalleryEntry(
+        id: "vm-sessions", title: "Settings › Infrastructure › Shell and Watch", kind: .screen, prefixes: ["vm-shell", "vm-watch"],
+        files: ["SymphonyBarUI/VmSessionViews.swift", "SymphonyBarCore/VmSession.swift", "SymphonyBar/VmSessionWindows.swift"]),
 ]
 
 /// The files every entry is drawn with: a change to one is a reason to look at all of them.

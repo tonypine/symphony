@@ -769,6 +769,13 @@ public enum InfrastructureControl: Equatable {
     case switchAddress(via: String, accountID: String, zone: String?, subdomain: String?)
     /// Tells Symphony this Mac's network changed (`NetworkChangeNotifier`): it brings its address back at once.
     case networkChanged
+    /// Opens a person's live session on a VM (`VmSession`): its shell sized `cols` x `rows`, or its desktop to watch;
+    /// `runID` is the run the window was opened from, on whose ticket a taken control is recorded.
+    case openSession(vm: String, kind: VmSessionKind, cols: Int, rows: Int, person: String, runID: String?)
+    /// One thing the person typed or did in the session's window.
+    case sessionInput(sessionID: String, input: VmSessionInput)
+    /// Ends the session: its window closed.
+    case endSession(sessionID: String)
 
     public static let prefix = "api/v1/control/infrastructure/"
 
@@ -799,6 +806,9 @@ public enum InfrastructureControl: Equatable {
         case .disconnectClaude: Self.prefix + "claude/disconnect"
         case .switchAddress: Self.prefix + "address"
         case .networkChanged: Self.prefix + "network_changed"
+        case .openSession: Self.prefix + "sessions"
+        case let .sessionInput(id, _): Self.prefix + "sessions/\(id)/input"
+        case let .endSession(id): Self.prefix + "sessions/\(id)/end"
         }
     }
 
@@ -846,8 +856,14 @@ public enum InfrastructureControl: Equatable {
             var body: [String: Any] = ["commit": plan.commit, "by": by, "live_id": plan.live?.id ?? NSNull()]
             body["revision_id"] = plan.revisionID
             return body
-        case .restartHost, .planDeploy, .planMove, .startClaudeLogin, .disconnectClaude, .networkChanged:
+        case .restartHost, .planDeploy, .planMove, .startClaudeLogin, .disconnectClaude, .networkChanged, .endSession:
             return [:]
+        case let .openSession(vm, kind, cols, rows, person, runID):
+            var body: [String: Any] = ["vm": vm, "kind": kind.rawValue, "cols": cols, "rows": rows, "person": person]
+            if let runID { body["run_id"] = runID }
+            return body
+        case let .sessionInput(_, input):
+            return input.fields
         case let .setImagePullCredential(username, token):
             return ["username": username, "token": token]
         case let .submitClaudeLoginCode(_, code):
@@ -911,6 +927,10 @@ public enum InfrastructureControl: Equatable {
         case .disconnectClaude: "Couldn't disconnect Claude"
         case .switchAddress: "Couldn't switch Symphony's address"
         case .networkChanged: "Couldn't tell Symphony the network changed"
+        case .openSession(_, .shell, _, _, _, _): "Couldn't open the shell"
+        case .openSession(_, .watch, _, _, _, _): "Couldn't watch the VM"
+        case .sessionInput: "Couldn't send it to the VM"
+        case .endSession: "Couldn't close the session"
         }
     }
 }

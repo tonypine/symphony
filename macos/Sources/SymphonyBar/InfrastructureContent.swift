@@ -92,7 +92,10 @@ struct InfrastructureContent: View {
         )
         actions.selectTab = { [weak settings] in settings?.showTab($0) }
         actions.filterRuns = { [weak settings] in settings?.runFilter = $0 }
-        actions.runs = InfrastructureRunsActions(openRun: { [weak settings] in settings?.openRun = $0 }, openOwner: { [weak settings] run in openOwner(run, settings: settings) })
+        actions.runs = InfrastructureRunsActions(
+            openRun: { [weak settings] in settings?.openRun = $0 }, watch: { [weak settings] in settings?.watch($0) },
+            shell: { [weak settings] in settings?.shell($0) }, openOwner: { [weak settings] run in openOwner(run, settings: settings) }
+        )
         return actions
     }
 

@@ -901,6 +901,10 @@ public final class InfrastructureSettings: ObservableObject {
     @Published public var openRun: String?
     /// Open Ticket on a run's page: the window shows the ticket's page.
     public var openTicket: (String) -> Void = { _ in }
+    /// Opens a Watch window on a VM (its host id and name), a Mac's or not, from the run when one was watched.
+    public var openWatchWindow: (_ hostID: String, _ name: String, _ mac: Bool, _ run: InfrastructureRuns.Run?) -> Void = { _, _, _, _ in }
+    /// Opens a Shell window on a VM: its host id and name.
+    public var openShellWindow: (_ hostID: String, _ name: String) -> Void = { _, _ in }
     /// The account a Check again or Remove is on its way for.
     @Published public private(set) var acting: String?
     /// The host VM a Restart or Recreate is on its way for, until the read after it shows the engine's status.
@@ -981,6 +985,18 @@ public final class InfrastructureSettings: ObservableObject {
     }
 
     // MARK: The live channel
+
+    /// Watches the VM `run` runs on: a Mac's desktop live, a Linux VM's QA pictures.
+    public func watch(_ run: InfrastructureRuns.Run) {
+        guard let vm = page?.runsVMs.first(where: { $0.id == run.hostId }) else { return }
+        openWatchWindow(vm.id, vm.name, vm.system == InfrastructurePage.systemName("macos"), run)
+    }
+
+    /// Opens a shell on the VM `hostID`.
+    public func shell(_ hostID: String) {
+        guard let host = page?.hosts.hosts.first(where: { $0.id == hostID }) else { return }
+        openShellWindow(host.id, host.name)
+    }
 
     /// Shows `tab`; the Runs tab opens on every run.
     public func showTab(_ tab: InfrastructurePage.Tab) {
