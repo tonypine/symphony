@@ -19,6 +19,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
@@ -732,6 +733,14 @@ func (r *Runs) PlaceMaxMB() int {
 func (r *Runs) PlaceCPUs() float64 {
 	if limits := r.limits.Load(); limits != nil {
 		return limits.PlaceCPUs(runtime.NumCPU())
+	}
+	return 0
+}
+
+// PlaceDiskGB is the most disk a GitHub job may use, its place's share of the host's, 0 while Symphony set no limits.
+func (r *Runs) PlaceDiskGB() int {
+	if limits := r.limits.Load(); limits != nil {
+		return limits.PlaceDiskGB(machine.DiskGB())
 	}
 	return 0
 }

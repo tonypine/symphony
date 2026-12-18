@@ -111,10 +111,10 @@ func TestOnlyTheRunnersOwnRulesGoWithIt(t *testing.T) {
 	if err := containers.Remove(context.Background(), "rnr_1"); err != nil {
 		t.Fatal(err)
 	}
-	if seen := calls(); strings.Count(seen, "iptables -w -D") != 2 || strings.Contains(seen, "br-5e6f7a8b9c0d") || strings.Contains(seen, "volume") {
+	if seen := calls(); strings.Count(seen, "iptables -w -D") != 2 || strings.Contains(seen, "br-5e6f7a8b9c0d") || strings.Contains(seen, "volume rm") {
 		t.Fatalf("calls\n%s", seen)
 	}
-	missing, _ := fakeHost(t, `case "$1" in rm) echo "No such container" >&2 ;; *) echo "network not found" >&2 ;; esac
+	missing, _ := fakeHost(t, `case "$1" in rm) echo "No such container" >&2 ;; volume) exit 0 ;; *) echo "network not found" >&2 ;; esac
 exit 1
 `)
 	if err := missing.Remove(context.Background(), "rnr_1"); err != nil {
@@ -267,4 +267,153 @@ exit 3`}
 	}
 	t.Fatal("it did not end")
 	return ""
+}
+
+// withDisks gives containers a folder for its jobs' disks and stand-ins for mkfs.ext4 and losetup, losetup's as given.
+func withDisks(t *testing.T, containers *Containers, losetup string) string {
+	t.Helper()
+	bin := filepath.Dir(containers.Firewall)
+	for name, body := range map[string]string{"mkfs.ext4": "exit 0\n", "losetup": losetup} {
+		text := "#!/bin/sh\necho " + name + " \"$*\" >> " + bin + "/calls\n" + body
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	containers.Disks = t.TempDir()
+	return containers.Disks
+}
+
+func fileSize(t *testing.T, path string) int64 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Size()
+}
+
+// A job's Docker and caches are each a file of its own, a share of its place's disk: when it fills them, the VM's disk is
+// still there for the tickets beside it.
+func TestAJobsDisksAreFilesOfItsPlacesShare(t *testing.T) {
+	containers, calls := fakeHost(t, dockerOK)
+	disks := withDisks(t, containers, `[ "$1" = --find ] && echo /dev/loop7
+exit 0
+`)
+	if err := containers.Start(context.Background(), Start{ID: "rnr_1", Repository: "web", DiskGB: 8}); err != nil {
+		t.Fatal(err)
+	}
+	docker, cache := filepath.Join(disks, "symphony-github-web-2-docker.img"), filepath.Join(disks, "symphony-github-web-2-cache.img")
+	if fileSize(t, docker) != 6<<30 || fileSize(t, cache) != 2<<30 {
+		t.Fatalf("sizes %d %d", fileSize(t, docker), fileSize(t, cache))
+	}
+	seen := calls()
+	for _, want := range []string{
+		// The volumes with no cap that a job of the place had before are gone.
+		"docker volume rm symphony-github-web-2-docker symphony-github-web-2-cache",
+		"mkfs.ext4 -q -F " + docker + ".part",
+		"losetup --find --show " + docker,
+		"docker volume create --label symphony.github-runner=rnr_1 --label symphony.github-disk=" + docker +
+			" --driver local --opt type=ext4 --opt device=/dev/loop7 symphony-github-rnr_1-docker",
+		"type=volume,src=symphony-github-rnr_1-docker,dst=/var/lib/docker",
+		"type=volume,src=symphony-github-rnr_1-cache,dst=/opt/cache",
+	} {
+		if !strings.Contains(seen, want) {
+			t.Errorf("missing %q in\n%s", want, seen)
+		}
+	}
+	if strings.Index(seen, "volume create") > strings.Index(seen, "docker create") || strings.Contains(seen, "src=symphony-github-web-") {
+		t.Errorf("calls\n%s", seen)
+	}
+
+	// The next job of the repository in the place starts from what the last one left; another share is another disk.
+	again, calls := fakeHost(t, dockerOK)
+	withDisks(t, again, "echo /dev/loop8\n")
+	again.Disks = disks
+	if err := again.Start(context.Background(), Start{ID: "rnr_2", Repository: "web", DiskGB: 8}); err != nil || strings.Contains(calls(), "mkfs") {
+		t.Fatalf("err = %v, calls\n%s", err, calls())
+	}
+	if err := again.Start(context.Background(), Start{ID: "rnr_3", Repository: "web", DiskGB: 4}); err != nil || strings.Count(calls(), "mkfs.ext4") != 2 || fileSize(t, docker) != 3<<30 {
+		t.Fatalf("err = %v, calls\n%s", err, calls())
+	}
+	broken, _ := fakeHost(t, dockerOK)
+	withDisks(t, broken, "echo busy >&2; exit 1\n")
+	if err := broken.Start(context.Background(), Start{ID: "rnr_1", Repository: "web", DiskGB: 8}); err == nil || !strings.Contains(err.Error(), "busy") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A job's disks go with it: its volumes, and every loop device on their files.
+func TestAJobsDisksGoWithIt(t *testing.T) {
+	containers, calls := fakeHost(t, `case "$1 $2" in
+"volume ls") echo symphony-github-rnr_1-docker ;;
+"volume inspect") echo "rnr_1 /disks/symphony-github-web-2-docker.img" ;;
+esac
+exit 0
+`)
+	withDisks(t, containers, `[ "$1" = -j ] && echo "/dev/loop3: []: ($2)" && echo "/dev/loop9: []: ($2)"
+exit 0
+`)
+	if err := containers.Remove(context.Background(), "rnr_1"); err != nil {
+		t.Fatal(err)
+	}
+	seen := calls()
+	for _, want := range []string{
+		"docker volume ls --quiet --filter label=symphony.github-runner=rnr_1",
+		"docker volume rm symphony-github-rnr_1-docker",
+		"losetup -j /disks/symphony-github-web-2-docker.img",
+		"losetup -d /dev/loop3",
+		"losetup -d /dev/loop9",
+	} {
+		if !strings.Contains(seen, want) {
+			t.Errorf("missing %q in\n%s", want, seen)
+		}
+	}
+	if strings.Index(seen, "docker rm") > strings.Index(seen, "volume rm") || strings.Index(seen, "volume rm") > strings.Index(seen, "losetup -d") {
+		t.Errorf("out of order:\n%s", seen)
+	}
+}
+
+// What a crash left of the jobs' disks goes at the agent's start: the volumes of a runner whose container is gone, and a
+// loop device on a disk no volume holds. Those of a runner the VM still has stay, and loop devices of other files.
+func TestTheAgentsStartRemovesWhatACrashLeftOfTheDisks(t *testing.T) {
+	containers, calls := fakeHost(t, `case "$1 $2" in
+"ps --all") echo rnr_live ;;
+"volume ls") [ "$5" = label=symphony.github-runner ] && echo symphony-github-rnr_live-docker symphony-github-rnr_gone-docker
+  [ "$5" = label=symphony.github-runner=rnr_gone ] && echo symphony-github-rnr_gone-docker ;;
+"volume inspect") case "$5" in *live*) echo "rnr_live DISKS/live.img" ;; *) echo "rnr_gone DISKS/gone.img" ;; esac ;;
+esac
+exit 0
+`)
+	disks := withDisks(t, containers, `case "$1" in
+--list) echo "/dev/loop1 DISKS/live.img"; echo "/dev/loop2 DISKS/gone.img"; echo "/dev/loop4 DISKS/left.img (deleted)"; echo "/dev/loop5 /var/lib/snapd/snaps/core.snap" ;;
+-j) echo "/dev/loop2: []: ($2)" ;;
+esac
+exit 0
+`)
+	bin := filepath.Dir(containers.Firewall)
+	for _, name := range []string{"docker", "losetup"} {
+		text, _ := os.ReadFile(filepath.Join(bin, name))
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(strings.ReplaceAll(string(text), "DISKS", disks)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := containers.Clean(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	seen := calls()
+	for _, want := range []string{"docker volume rm symphony-github-rnr_gone-docker", "losetup -d /dev/loop2", "losetup -d /dev/loop4"} {
+		if !strings.Contains(seen, want) {
+			t.Errorf("missing %q in\n%s", want, seen)
+		}
+	}
+	for _, never := range []string{"volume rm symphony-github-rnr_live-docker", "losetup -d /dev/loop1\n", "losetup -d /dev/loop5", "docker rm --force symphony-github-rnr_live"} {
+		if strings.Contains(seen, never) {
+			t.Errorf("%q in\n%s", never, seen)
+		}
+	}
+	broken, _ := fakeHost(t, "echo no daemon >&2; exit 1\n")
+	withDisks(t, broken, "exit 0\n")
+	if err := broken.Clean(context.Background()); err == nil || !strings.Contains(err.Error(), "no daemon") {
+		t.Fatalf("err = %v", err)
+	}
 }

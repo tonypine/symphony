@@ -214,7 +214,11 @@ var macGitHubJobs = func(driver *macuser.Driver, logger *log.Logger) macGitHubJo
 func githubJobs(driver sandbox.Driver, logger *log.Logger) githubrunner.Machine {
 	switch driver := driver.(type) {
 	case *docker.Driver:
-		return &githubrunner.Containers{Firewall: driver.Firewall}
+		containers := &githubrunner.Containers{Firewall: driver.Firewall}
+		if err := containers.Clean(context.Background()); err != nil {
+			logger.Printf("what a crash left of the GitHub jobs' disks stays: %v", err)
+		}
+		return containers
 	case *macuser.Driver:
 		jobs := macGitHubJobs(driver, logger)
 		if err := jobs.FenceAtStart(context.Background()); err != nil {

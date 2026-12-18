@@ -53,6 +53,15 @@ type Figures struct {
 	VMPlatform string
 }
 
+// DiskGB is the size of the host's file system, 0 when it can't be read.
+func DiskGB() float64 {
+	total, _, ok := disk("/")
+	if !ok {
+		return 0
+	}
+	return float64(total) / (1 << 30)
+}
+
 // Read is the host's figures now.
 func (s *Sampler) Read() Figures {
 	figures := Figures{VCPU: runtime.NumCPU(), VMPlatform: readVMPlatform(s.Proc, s.Sys)}

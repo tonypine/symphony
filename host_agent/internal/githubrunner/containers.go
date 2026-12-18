@@ -52,6 +52,8 @@ type Containers struct {
 	Runtime string
 	Options []string
 	Program []string
+	// Disks is the folder of the jobs' disks (disks.go): /var/lib/symphony/github-disks, but in a test.
+	Disks string
 
 	// starting is one at a time: two would take the same place.
 	starting sync.Mutex
@@ -132,13 +134,18 @@ func (c *Containers) Start(ctx context.Context, start Start) error {
 		return fmt.Errorf("fencing it in: %w", err)
 	}
 	volumes := "symphony-github-" + start.Repository + "-" + strconv.Itoa(place)
-	args := []string{"create", "--name", name, "--label", runnerLabel + "=" + start.ID, "--label", placeLabel + "=" + strconv.Itoa(place),
+	mounts := []string{"--mount", "type=volume,src=" + volumes + "-docker,dst=/var/lib/docker",
+		"--mount", "type=volume,src=" + volumes + "-cache,dst=/opt/cache"}
+	if start.DiskGB > 0 {
+		if mounts, err = c.attachDisks(ctx, start.ID, volumes, start.DiskGB); err != nil {
+			return fmt.Errorf("its disks: %w", err)
+		}
+	}
+	args := append([]string{"create", "--name", name, "--label", runnerLabel + "=" + start.ID, "--label", placeLabel + "=" + strconv.Itoa(place),
 		"--runtime", c.runtime(), "--network", name, "--init", "--shm-size", "1g",
 		// The VM's own name servers are on the private network the fence closes.
 		"--dns", "1.1.1.1", "--dns", "8.8.8.8",
-		"--mount", "type=volume,src=" + volumes + "-docker,dst=/var/lib/docker",
-		"--mount", "type=volume,src=" + volumes + "-cache,dst=/opt/cache",
-		"--pids-limit", strconv.Itoa(jobPIDs)}
+		"--pids-limit", strconv.Itoa(jobPIDs)}, mounts...)
 	if start.MemoryMB > 0 {
 		limit := strconv.Itoa(start.MemoryMB) + "m"
 		args = append(args, "--memory", limit, "--memory-swap", limit)
@@ -287,10 +294,14 @@ func (c *Containers) List(ctx context.Context) ([]Found, error) {
 	return found, nil
 }
 
-// Remove is Machine. The volumes stay: the repository's next job starts from them.
+// Remove is Machine. The volumes of the repository and the place stay, as the files of its disks do: the repository's next job
+// starts from them. The runner's own volumes on those files, and their loop devices, go.
 func (c *Containers) Remove(ctx context.Context, id string) error {
 	name := containerName(id)
 	if _, err := run(ctx, nil, "docker", "rm", "--force", name); err != nil && !strings.Contains(err.Error(), "No such") {
+		return err
+	}
+	if err := c.removeDisks(ctx, id); err != nil {
 		return err
 	}
 	if err := c.unfence(ctx, name); err != nil {

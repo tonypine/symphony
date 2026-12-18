@@ -127,7 +127,7 @@ func TestAHostThatRunsNoGitHubJobsDeclinesOneAndReportsNone(t *testing.T) {
 func TestAGitHubJobHoldsTheUpdateAndAnUpdateThatFailsLetsRunnersStartAgain(t *testing.T) {
 	a, runs, driver, _, _ := updating(t)
 	machine := &jobs{}
-	a.githubRunners = &githubrunner.Runners{Machine: machine, Log: a.Log, MemoryMB: func() int { return 0 }, CPUs: func() float64 { return 0 },
+	a.githubRunners = &githubrunner.Runners{Machine: machine, Log: a.Log, MemoryMB: func() int { return 0 }, CPUs: func() float64 { return 0 }, DiskGB: func() int { return 0 },
 		Configure: func(context.Context, string) (string, error) { return "works-once", nil }}
 	machine.put(githubrunner.Found{ID: "rnr_1", Running: true})
 	err := a.handleHostCommand(context.Background(), update(t, selfupdate.Arch(), sha(newBuild)))

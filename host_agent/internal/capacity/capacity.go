@@ -34,6 +34,14 @@ func (l Limits) PlaceCPUs(cpus int) float64 {
 	return max(1, float64(cpus)/float64(l.Places))
 }
 
+// PlaceDiskGB is a place's share of a host's disk of diskGB, in whole GB, 0 while no places are set or the disk is not known.
+func (l Limits) PlaceDiskGB(diskGB float64) int {
+	if l.Places <= 0 {
+		return 0
+	}
+	return int(diskGB / float64(l.Places))
+}
+
 // HostKind is the kind of runs a host of operating system goos (runtime.GOOS) takes, as a
 // repository manifest names it: "macos" for darwin, else the system's own name ("linux").
 func HostKind(goos string) string {

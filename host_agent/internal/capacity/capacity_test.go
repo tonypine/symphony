@@ -64,3 +64,21 @@ func TestAPlaceTakesItsShareOfTheCPUs(t *testing.T) {
 		}
 	}
 }
+
+func TestAPlaceTakesItsShareOfTheDisk(t *testing.T) {
+	cases := []struct {
+		limits Limits
+		diskGB float64
+		want   int
+	}{
+		{Limits{Places: 4}, 120, 30},
+		{Limits{Places: 3}, 100, 33},
+		{Limits{Places: 2}, 0, 0},
+		{Limits{}, 120, 0},
+	}
+	for _, c := range cases {
+		if got := c.limits.PlaceDiskGB(c.diskGB); got != c.want {
+			t.Errorf("%+v of %v GB: %d, want %d", c.limits, c.diskGB, got, c.want)
+		}
+	}
+}

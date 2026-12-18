@@ -25,6 +25,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/heavy"
+	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
@@ -1356,5 +1357,16 @@ func TestAGitHubJobTakesItsPlacesShareOfTheCPUs(t *testing.T) {
 	runs.SetLimits(&capacity.Limits{Places: 1})
 	if cpus := runs.PlaceCPUs(); cpus != float64(runtime.NumCPU()) {
 		t.Fatalf("%v CPUs of %d", cpus, runtime.NumCPU())
+	}
+}
+
+func TestAGitHubJobTakesItsPlacesShareOfTheDisk(t *testing.T) {
+	runs, _, _, _ := newRuns(t, t.TempDir())
+	if gb := runs.PlaceDiskGB(); gb != 0 {
+		t.Fatalf("%d GB with no limits", gb)
+	}
+	runs.SetLimits(&capacity.Limits{Places: 1})
+	if gb, whole := runs.PlaceDiskGB(), int(machine.DiskGB()); gb != whole || gb <= 0 {
+		t.Fatalf("%d GB of %d", gb, whole)
 	}
 }

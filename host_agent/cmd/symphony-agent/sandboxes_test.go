@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
+	"github.com/tonypine/symphony/host_agent/internal/sandbox/docker"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/macuser"
 )
 
@@ -116,6 +117,18 @@ func TestTheAgentsStartFencesTheGitHubJobsAccountsAndServesTheirDesktops(t *test
 		t.Fatalf("jobs %v, fenced %t, served %t", got, jobs.fenced, jobs.served)
 	}
 	if !strings.Contains(logged.String(), "pfctl: no anchor: the next GitHub job loads it again") {
+		t.Fatalf("logged %q", logged.String())
+	}
+}
+
+// The agent's start on Linux removes what a crash left of the GitHub jobs' disks; one that fails is logged with its cause.
+func TestTheAgentsStartCleansTheGitHubJobsDisks(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	var logged bytes.Buffer
+	if _, ok := githubJobs(&docker.Driver{}, log.New(&logged, "", 0)).(*githubrunner.Containers); !ok {
+		t.Fatal("no containers")
+	}
+	if !strings.Contains(logged.String(), "what a crash left of the GitHub jobs' disks stays: ") || !strings.Contains(logged.String(), "docker") {
 		t.Fatalf("logged %q", logged.String())
 	}
 }
