@@ -313,7 +313,7 @@ exit 0
 	seen := calls()
 	for _, want := range []string{
 		// The volumes with no cap that a job of the place had before are gone.
-		"docker volume rm symphony-github-web-2-docker symphony-github-web-2-cache",
+		"docker volume rm --force symphony-github-web-2-docker symphony-github-web-2-cache",
 		"mkfs.ext4 -q -F " + docker + ".part",
 		"losetup --find --show " + docker,
 		"docker volume create --label symphony.github-runner=rnr_1 --label symphony.github-disk=" + docker +
@@ -363,7 +363,7 @@ exit 0
 	seen := calls()
 	for _, want := range []string{
 		"docker volume ls --quiet --filter label=symphony.github-runner=rnr_1",
-		"docker volume rm symphony-github-rnr_1-docker",
+		"docker volume rm --force symphony-github-rnr_1-docker",
 		"losetup -j /disks/symphony-github-web-2-docker.img",
 		"losetup -d /dev/loop3",
 		"losetup -d /dev/loop9",
@@ -405,12 +405,12 @@ exit 0
 		t.Fatal(err)
 	}
 	seen := calls()
-	for _, want := range []string{"docker volume rm symphony-github-rnr_gone-docker", "losetup -d /dev/loop2", "losetup -d /dev/loop4"} {
+	for _, want := range []string{"docker volume rm --force symphony-github-rnr_gone-docker", "losetup -d /dev/loop2", "losetup -d /dev/loop4"} {
 		if !strings.Contains(seen, want) {
 			t.Errorf("missing %q in\n%s", want, seen)
 		}
 	}
-	for _, never := range []string{"volume rm symphony-github-rnr_live-docker", "losetup -d /dev/loop1\n", "losetup -d /dev/loop5", "docker rm --force symphony-github-rnr_live"} {
+	for _, never := range []string{"volume rm --force symphony-github-rnr_live-docker", "losetup -d /dev/loop1\n", "losetup -d /dev/loop5", "docker rm --force symphony-github-rnr_live"} {
 		if strings.Contains(seen, never) {
 			t.Errorf("%q in\n%s", never, seen)
 		}

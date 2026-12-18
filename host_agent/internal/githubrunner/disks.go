@@ -184,8 +184,9 @@ func (c *Containers) attachDisks(ctx context.Context, id, volumes string, shareG
 	if err := os.MkdirAll(c.disks(), 0o700); err != nil {
 		return nil, fmt.Errorf("the GitHub jobs' disks: %w", err)
 	}
-	// The volumes of the repository and the place with no cap, which its jobs had before.
-	if _, err := run(ctx, nil, "docker", "volume", "rm", volumes+"-docker", volumes+"-cache"); err != nil && !strings.Contains(err.Error(), "No such") {
+	// The volumes of the repository and the place with no cap, which its jobs had before. Forced: one that is not there is
+	// no failure, however this Docker words it.
+	if _, err := run(ctx, nil, "docker", "volume", "rm", "--force", volumes+"-docker", volumes+"-cache"); err != nil {
 		return nil, err
 	}
 	sizeGB, err := c.sizeDisks(ctx, volumes, shareGB)
@@ -294,7 +295,7 @@ func (c *Containers) removeDisks(ctx context.Context, id string) error {
 		return err
 	}
 	for name, of := range volumes {
-		if _, err := run(ctx, nil, "docker", "volume", "rm", name); err != nil && !strings.Contains(err.Error(), "No such") {
+		if _, err := run(ctx, nil, "docker", "volume", "rm", "--force", name); err != nil {
 			return err
 		}
 		if of[1] != "" {
