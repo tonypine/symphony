@@ -110,10 +110,15 @@ func (w *watchedDesktop) TakeControl(ctx context.Context) (vmsession.Hands, erro
 		release()
 		return nil, fmt.Errorf("starting the input helper: %w", err)
 	}
-	hands := &inputHands{stdin: stdin, command: command, release: release, stopped: make(chan error, 1)}
+	group := command.Process.Pid
+	hands := &inputHands{
+		stdin: stdin, release: release, stopped: make(chan error, 1), exited: make(chan struct{}), grace: 2 * time.Second,
+		kill: func() { _ = syscall.Kill(-group, syscall.SIGKILL) },
+	}
 	go func() {
 		// Waited for, its output is all there: what it said is why it stopped.
 		waited := command.Wait()
+		close(hands.exited)
 		hands.stopped <- helperStopped(waited, said.String())
 	}()
 	return hands, nil
@@ -130,14 +135,17 @@ func helperStopped(waited error, said string) error {
 	return errors.New("the input helper stopped")
 }
 
-// inputHands are the person's, through the input helper's standard input.
+// inputHands are the person's, through the input helper's standard input. exited is closed once the helper was
+// waited for; kill ends its process group, grace after Release while it still runs.
 type inputHands struct {
 	mu      sync.Mutex
 	stdin   io.WriteCloser
-	command *exec.Cmd
 	release func()
 	once    sync.Once
 	stopped chan error
+	exited  chan struct{}
+	grace   time.Duration
+	kill    func()
 }
 
 func (h *inputHands) Stopped() <-chan error { return h.stopped }
@@ -155,8 +163,14 @@ func (h *inputHands) Release() {
 		h.mu.Lock()
 		h.stdin.Close()
 		h.mu.Unlock()
-		process := h.command.Process
-		time.AfterFunc(2*time.Second, func() { _ = syscall.Kill(-process.Pid, syscall.SIGKILL) })
+		time.AfterFunc(h.grace, func() {
+			select {
+			case <-h.exited:
+				// Ended: its group number may be another program's by now.
+			default:
+				h.kill()
+			}
+		})
 		h.release()
 	})
 }

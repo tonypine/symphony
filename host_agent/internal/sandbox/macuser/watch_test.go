@@ -79,3 +79,31 @@ func TestTheInputHelpersEndSaysWhatItSaid(t *testing.T) {
 		}
 	}
 }
+
+// The helper's process group is killed after the grace only while the helper still runs: once it was waited for,
+// its group number may be another program's.
+func TestReleaseKillsTheHelpersGroupOnlyWhileTheHelperRuns(t *testing.T) {
+	for _, exited := range []bool{true, false} {
+		killed := make(chan struct{}, 1)
+		hands := &inputHands{stdin: nopWriteCloser{}, release: func() {}, exited: make(chan struct{}), grace: time.Millisecond, kill: func() { killed <- struct{}{} }}
+		if exited {
+			close(hands.exited)
+		}
+		hands.Release()
+		select {
+		case <-killed:
+			if exited {
+				t.Fatal("the group of a helper that had ended was killed")
+			}
+		case <-time.After(200 * time.Millisecond):
+			if !exited {
+				t.Fatal("a helper still running was not killed")
+			}
+		}
+	}
+}
+
+type nopWriteCloser struct{}
+
+func (nopWriteCloser) Write(data []byte) (int, error) { return len(data), nil }
+func (nopWriteCloser) Close() error                   { return nil }
