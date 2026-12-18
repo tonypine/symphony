@@ -126,6 +126,19 @@ defmodule SymphonyElixir.RemoteRuns.SavedWorkTest do
     refute File.exists?(file)
   end
 
+  test "pieces of one run received at once are kept up to the most all the same" do
+    Application.put_env(:symphony_elixir, :saved_work_max_bytes, 1_000_000)
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_max_bytes) end)
+    body = String.duplicate("x", 600_000)
+    names = ~w(commits.bundle changes.patch untracked.tar session.jsonl memory.tar)
+    files = Map.new(names, &{&1, received(body)})
+
+    answers = names |> Task.async_stream(&SavedWork.put_piece("run-1", &1, files[&1], sha256(body)), max_concurrency: 5) |> Enum.map(fn {:ok, answer} -> answer end)
+
+    assert Enum.count(answers, &(&1 == :ok)) == 1
+    assert Enum.count(answers, &(&1 == {:error, :save_too_large})) == 4
+  end
+
   test "pieces whose upload never ended are swept; one still being received stays", %{root: root} do
     cut_off = received("half")
     File.touch!(cut_off, System.os_time(:second) - 7_200)

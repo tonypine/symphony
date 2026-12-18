@@ -43,9 +43,8 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
     with {:ok, folder} <- run_folder(run_id),
          :ok <- known(name),
          ^sha256 <- digest_file(received),
-         :ok <- within_max(folder, name, received) do
-      File.mkdir_p!(folder)
-      File.rename!(received, Path.join(folder, name))
+         :ok <- keep_within_max(run_id, folder, name, received) do
+      :ok
     else
       sha when is_binary(sha) ->
         File.rm(received)
@@ -60,6 +59,16 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
   @doc "The most a run's save may hold, its pieces together: 8 GB; a test sets less."
   @spec max_bytes() :: pos_integer()
   def max_bytes, do: Application.get_env(:symphony_elixir, :saved_work_max_bytes, 8 * 1_073_741_824)
+
+  # The check and the move are one step per run: pieces received at once never pass the most together.
+  defp keep_within_max(run_id, folder, name, received) do
+    :global.trans({{__MODULE__, run_id}, self()}, fn ->
+      with :ok <- within_max(folder, name, received) do
+        File.mkdir_p!(folder)
+        File.rename!(received, Path.join(folder, name))
+      end
+    end)
+  end
 
   # The run's other pieces, and this one in place of one of the same name sent before.
   defp within_max(folder, name, received) do
