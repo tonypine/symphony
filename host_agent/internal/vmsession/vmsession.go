@@ -251,6 +251,7 @@ func (c *session) read(ctx context.Context, cancel context.CancelFunc) {
 		for {
 			frame, err := stream.Next()
 			if err != nil {
+				c.logf("the input broke off, opened again: %v", err)
 				break
 			}
 			lostAt = time.Now().Add(c.owner.lostAfter())

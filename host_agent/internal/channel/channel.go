@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
@@ -70,6 +71,9 @@ type Client struct {
 	// (download.StallTimeout when zero): a stream that stalls is cancelled, so the run.start
 	// waiting on it is declined rather than hold the host's commands.
 	RunnerStall time.Duration
+	// SessionSilentAfter is how long a session's input may bring nothing before it is broken off (30 seconds when
+	// zero): Symphony writes to it every 10 seconds, so a silent one is a dead connection.
+	SessionSilentAfter time.Duration
 }
 
 // New is a client of the channel at baseURL, with a timeout on every request.
@@ -358,21 +362,34 @@ type SessionOutput struct {
 	Cause   string          `json:"cause,omitempty"`
 }
 
-// SessionInputStream reads a live session's frames from Symphony, one at a time, as they come.
+// SessionInputStream reads a live session's frames from Symphony, one at a time, as they come. One that brings
+// nothing for silentAfter is broken off: Next answers why.
 type SessionInputStream struct {
-	body    io.ReadCloser
-	decoder *json.Decoder
+	body        io.ReadCloser
+	decoder     *json.Decoder
+	silentAfter time.Duration
+	silence     *time.Timer
+	silent      atomic.Bool
 }
 
 // Next is the next frame; io.EOF once Symphony ended the stream. An empty frame is Symphony saying the stream lives.
 func (s *SessionInputStream) Next() (SessionInput, error) {
 	var frame SessionInput
 	err := s.decoder.Decode(&frame)
+	if s.silent.Load() {
+		return frame, fmt.Errorf("Symphony sent nothing on the session's input for %s: its connection is taken as lost", s.silentAfter)
+	}
+	if err == nil {
+		s.silence.Reset(s.silentAfter)
+	}
 	return frame, err
 }
 
 // Close ends the stream.
-func (s *SessionInputStream) Close() error { return s.body.Close() }
+func (s *SessionInputStream) Close() error {
+	s.silence.Stop()
+	return s.body.Close()
+}
 
 // SessionInput opens the session's input: one long request whose answer is the frames the person sends, the
 // window's size first, kept open for as long as the session is. It is the session's own connection, never the
@@ -394,7 +411,15 @@ func (c *Client) SessionInput(ctx context.Context, sessionID string) (*SessionIn
 		data, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
 		return nil, refusal(http.MethodGet, sessionPath(sessionID, "input"), response.StatusCode, data)
 	}
-	return &SessionInputStream{body: response.Body, decoder: json.NewDecoder(response.Body)}, nil
+	stream := &SessionInputStream{body: response.Body, decoder: json.NewDecoder(response.Body), silentAfter: c.SessionSilentAfter}
+	if stream.silentAfter <= 0 {
+		stream.silentAfter = 30 * time.Second
+	}
+	stream.silence = time.AfterFunc(stream.silentAfter, func() {
+		stream.silent.Store(true)
+		_ = response.Body.Close()
+	})
+	return stream, nil
 }
 
 // SendSessionOutput gives Symphony the frames the session put out since the last send.
