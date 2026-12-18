@@ -15,10 +15,8 @@ import (
 // the app through the adapter's bin/end-app and says what is so, until the app is gone. While the runner
 // answers, the pass is its own to end.
 func TestAPassWhoseRunnerCrashedIsEndedCheckedAndToldByALinuxHost(t *testing.T) {
-	asked, again := runnerAskedEvery, unclosedAgainEvery
-	runnerAskedEvery, unclosedAgainEvery = 20*time.Millisecond, 20*time.Millisecond
-	t.Cleanup(func() { runnerAskedEvery, unclosedAgainEvery = asked, again })
 	f := setup(t)
+	f.driver.askedEvery, f.driver.againEvery = 20*time.Millisecond, 20*time.Millisecond
 	folder := artifact(t, true)
 	if err := os.WriteFile(filepath.Join(folder, "bin", "end-app"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -50,7 +48,7 @@ func TestAPassWhoseRunnerCrashedIsEndedCheckedAndToldByALinuxHost(t *testing.T) 
 	}
 	connection, _ := openSession(t, filepath.Join(f.control, box.Key, "agent.sock"),
 		`{"adapter":"android-appium","tree":"`+adapterTree+`","target":{"app_package":"com.example"},"pass_id":"run-1"}`)
-	time.Sleep(10 * runnerAskedEvery)
+	time.Sleep(10 * f.driver.askedEvery)
 	if passes := f.driver.UnclosedPasses(); len(passes) != 0 || len(f.linesStarting(t, "exec -u runner symphony-sbx-formbricks-SY-1 sh -c ")) != 0 {
 		t.Fatalf("a live runner's pass was ended: %+v", passes)
 	}
@@ -64,7 +62,7 @@ func TestAPassWhoseRunnerCrashedIsEndedCheckedAndToldByALinuxHost(t *testing.T) 
 		t.Fatal(err)
 	}
 	connection.Close()
-	time.Sleep(10 * runnerAskedEvery)
+	time.Sleep(10 * f.driver.askedEvery)
 	if passes := f.driver.UnclosedPasses(); len(passes) != 0 {
 		t.Fatalf("told gone by a container that did not answer: %+v", passes)
 	}

@@ -33,7 +33,7 @@ import (
 // exists, and `update` is only recorded. An image is held once pulled (image-<name, / as _>); the
 // pull of $FAKE_REFUSED_IMAGE fails, and with $FAKE_PULL_SECONDS every pull takes that long.
 // `image ls` lists $FAKE_DOCKER_STATE/images, `ps -a` the images in used-images, and `image rm`
-// is only recorded.
+// is only recorded. As Docker, `start` refuses a container whose /run/symphony bind source is gone.
 const fakeDocker = `#!/bin/sh
 state="$FAKE_DOCKER_STATE"
 printf '%s\n' "$*" >> "$state/argv"
@@ -74,13 +74,19 @@ create)
   image=""; previous=""
   for argument; do [ "$previous" = "sleep" ] && image="$argument"; previous="$argument"; done
   echo "$image" > "$state/image-of-$name"
+  for argument; do case "$argument" in "type=bind,src="*",dst=/run/symphony") control="${argument#type=bind,src=}"; echo "${control%,dst=/run/symphony}" > "$state/control-src-$name" ;; esac; done
   echo created > "$state/container-$name"; exit 0 ;;
 cp) [ -n "$FAKE_ADAPTER" ] || { echo "Error: No such image" >&2; exit 1; }; cp -R "$FAKE_ADAPTER" "$last"; exit 0 ;;
-start) echo running > "$state/container-$last"; exit 0 ;;
+start)
+  # As Docker, it refuses a container whose control folder, a bind source, is gone.
+  if [ -f "$state/control-src-$last" ] && [ ! -d "$(cat "$state/control-src-$last")" ]; then
+    echo "Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: $(cat "$state/control-src-$last")" >&2; exit 1
+  fi
+  echo running > "$state/container-$last"; exit 0 ;;
 rm)
   case "$*" in *symphony-svc-*) [ -n "$FAKE_SERVICE_RM_FAILS" ] && { echo "Error response from daemon: $FAKE_SERVICE_RM_FAILS" >&2; exit 1; } ;; esac
   for argument; do
-    rm -f "$state/container-$argument" "$state/health-$argument" "$state/svc-$argument" "$state/image-of-$argument" "$state/no-runners-mount-$argument" "$state/no-runtimes-mount-$argument"
+    rm -f "$state/container-$argument" "$state/health-$argument" "$state/svc-$argument" "$state/image-of-$argument" "$state/no-runners-mount-$argument" "$state/no-runtimes-mount-$argument" "$state/control-src-$argument"
     [ -f "$state/services" ] && { grep -vxF -- "$argument" "$state/services" > "$state/services.new"; mv "$state/services.new" "$state/services"; }
   done
   exit 0 ;;
@@ -450,6 +456,43 @@ func TestCreateStartsAStoppedSandboxAgain(t *testing.T) {
 	}
 	if creates, starts := f.linesStarting(t, "create "), f.linesStarting(t, "start "); len(creates) != 1 || len(starts) != 2 {
 		t.Fatalf("creates %v starts %v", creates, starts)
+	}
+}
+
+// restarted is a driver as the agent has one once it started again: f.driver's roots, nothing else.
+func (f fixture) restarted() *Driver {
+	driver := New(f.proxy)
+	driver.ControlRoot, driver.CacheRoot, driver.AdapterRoot = f.driver.ControlRoot, f.driver.CacheRoot, f.driver.AdapterRoot
+	driver.RunnerRoot, driver.RuntimeRoot, driver.StateRoot = f.driver.RunnerRoot, f.driver.RuntimeRoot, f.driver.StateRoot
+	driver.ProxyPort, driver.Firewall = f.driver.ProxyPort, f.driver.Firewall
+	return driver
+}
+
+// The host restarted: /run, a tmpfs, lost the stopped sandbox's control folder, which Docker needs to
+// start it. The agent makes it again, as at creation, and serves the sandbox's agent socket in it.
+func TestCreateRemakesTheControlFolderOfAStoppedSandbox(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(f.state, "container-symphony-sbx-formbricks-SY-1"), []byte("exited"), 0o644)
+	folder := filepath.Join(f.control, "formbricks-SY-1")
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.restarted().Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if creates, starts := f.linesStarting(t, "create "), f.linesStarting(t, "start "); len(creates) != 1 || len(starts) != 2 {
+		t.Fatalf("creates %v starts %v", creates, starts)
+	}
+	info, err := os.Stat(folder)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o777 {
+		t.Fatalf("the control folder: %v, %v", info, err)
+	}
+	if socket, err := os.Stat(filepath.Join(folder, agentSocket)); err != nil || socket.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("the agent socket: %v, %v", socket, err)
 	}
 }
 
