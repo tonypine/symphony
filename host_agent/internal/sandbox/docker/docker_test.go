@@ -421,6 +421,10 @@ func TestCreateMakesAgainASandboxMadeFromAnotherImageAndKeepsItsWorkspace(t *tes
 	if len(creates) != 2 || !strings.Contains(creates[1], " ghcr.io/tonypine/symphony-run:abc infinity") {
 		t.Fatalf("creates %v", creates)
 	}
+	// The runner clones into the volume, so the new container finds the ticket's work there.
+	if !strings.Contains(creates[1], "--mount type=volume,src=symphony-sbx-formbricks-SY-1-work,dst=/work ") || !strings.Contains(creates[1], " -e SYMPHONY_WORKSPACE=/work ") {
+		t.Fatalf("creates %v", creates)
+	}
 }
 
 func TestCreateKeepsASandboxFromAnotherImageWhileItsRunnerStillAnswers(t *testing.T) {

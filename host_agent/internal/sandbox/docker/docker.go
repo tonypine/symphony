@@ -398,6 +398,9 @@ func (d *Driver) create(ctx context.Context, spec sandbox.Spec, proxyAddress str
 		// The sandbox's temp folder, named as the macOS sandbox names its own: a run reads
 		// $TMPDIR for where it may write the files it attaches to the ticket.
 		"-e", "TMPDIR="+tmpDir,
+		// The runner clones the ticket's repository into the volume, so a sandbox made again (a
+		// newer run image) keeps its work, commits not yet pushed included.
+		"-e", "SYMPHONY_WORKSPACE="+workDir,
 		"--pull", "never", "--workdir", workDir, "--entrypoint", "sleep", spec.Image, "infinity")
 	_, err := run(ctx, nil, nil, args...)
 	return err
