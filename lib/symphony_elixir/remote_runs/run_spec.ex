@@ -110,7 +110,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           ticket: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t()},
           repo: %{
             git_url: String.t(),
-            base_commit: String.t(),
+            base_commit: String.t() | nil,
             branch: String.t(),
             base_branch: String.t(),
             merge_base: boolean()
@@ -332,6 +332,10 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       email: git_config(directory, "user.email", env) || @default_commit_identity.email
     }
   end
+
+  @doc "The identity a run's commits are made with when Symphony's clone has none."
+  @spec default_commit_identity() :: commit_identity()
+  def default_commit_identity, do: @default_commit_identity
 
   defp git_config(directory, key, env) do
     options = [stderr_to_stdout: true, env: env]

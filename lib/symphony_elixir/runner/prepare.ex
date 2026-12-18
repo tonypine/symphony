@@ -24,8 +24,9 @@ defmodule SymphonyElixir.Runner.Prepare do
      deleted), then the save's commits are taken in before the checkout and its changes, untracked files and session put
      back after it (`SymphonyElixir.Runner.SavedWork`), before any merge; then origin's branch, when it moved on since
      the save, and the base are merged in, each left out when it conflicts or would overwrite a saved change.
-    A merge left out is told on the ticket as a `note` naming the files it conflicts in (else git's own words); one
-     whose abort fails fails the clone step with git's output.
+    A merge left out is told on the ticket as a `note` naming the files it conflicts in (else git's own words). One that
+     fails for any other reason, or whose abort fails, fails the clone step with git's output: a run that went on would
+     work without commits its branch has on GitHub.
   4. `install` and `prepare`: the toolchain's commands, each in the workspace with those runtimes
        (`mise exec`), the way a machine step runs a command (`SymphonyElixir.Workspace.run_step_command/5`).
 
@@ -36,6 +37,7 @@ defmodule SymphonyElixir.Runner.Prepare do
   and never in what a failure answers.
   """
 
+  alias SymphonyElixir.RemoteRuns.RunSpec
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Toolchain
   alias SymphonyElixir.Runner.{Git, MemoryKills, ReportBuffer, RunApiClient, Runtimes, SavedWork, SecretRedaction}
@@ -65,7 +67,7 @@ defmodule SymphonyElixir.Runner.Prepare do
     toolchain = toolchain(spec["manifest"])
 
     merging = %{
-      list_conflicts: &git_command.(["diff", "--name-only", "--diff-filter=U"], &1, run_token),
+      list_files: &list_files(git_command.(&1, &2, run_token)),
       note: &ReportBuffer.append("note", %{text: &1}, nil, server: buffer)
     }
 
@@ -120,31 +122,55 @@ defmodule SymphonyElixir.Runner.Prepare do
 
   defp take_origin_branch(_merger, _repo, _qa_head, _workspace), do: :ok
 
-  # No hook of the repository's runs. A merge that fails leaves the branch as it was, and the ticket is told why: the
-  # files it conflicts in, else git's own words (a merge git refused to start, as one that would overwrite a saved
-  # change). A conflicting merge is aborted; an abort that fails leaves the clone half merged, so the clone step fails
-  # with git's output.
+  # No hook of the repository's runs. A merge that conflicts, or that git refused to start as it would overwrite a
+  # change not committed, leaves the branch as it was, and the ticket is told why: the files it conflicts in, else
+  # git's own words. A conflicting merge is aborted; an abort that fails leaves the clone half merged. That, and a
+  # merge that failed for any other reason (a full disk, a broken clone), fails the clone step with git's output.
   defp merge_or_leave({git, merging}, args, {merged, branch}, workspace) do
     case git.(["merge", "--no-verify" | args], workspace, "checkout") do
       :ok ->
         :ok
 
       {:error, _step, output} ->
-        cause = merge_failure_cause(merging, output, workspace)
+        cause = merge_failure_cause(merging, List.last(args), output, workspace)
 
-        with :ok <- abort_merge(git, workspace) do
-          _seq = merging.note.("#{merged} was not merged into #{branch}: #{cause}")
+        with :ok <- abort_merge(git, workspace), {:left_out, why} <- cause do
+          _seq = merging.note.("#{merged} was not merged into #{branch}: #{why}")
           :ok
+        else
+          :failed -> {:error, "clone", "#{merged} could not be merged into #{branch}: #{output}"}
+          {:error, _step, _output} = abort_failed -> abort_failed
         end
     end
   end
 
-  defp merge_failure_cause(merging, output, workspace) do
-    case merging.list_conflicts.(workspace) do
-      {:ok, listed} when listed != "" -> "it conflicts in " <> (listed |> String.split("\n", trim: true) |> Enum.join(", "))
-      _none_or_unread -> output |> String.trim() |> SecretRedaction.last_characters(@error_max)
+  defp merge_failure_cause(merging, commit, output, workspace) do
+    case merging.list_files.(["diff", "--name-only", "-z", "--diff-filter=U"], workspace) do
+      [_ | _] = conflicting ->
+        {:left_out, "it conflicts in " <> Enum.join(conflicting, ", ")}
+
+      [] ->
+        git_words = output |> String.trim() |> SecretRedaction.last_characters(@error_max)
+        if overwrites_changes?(merging, commit, workspace), do: {:left_out, git_words}, else: :failed
     end
   end
+
+  # Whether the merge of `commit` would overwrite what is not committed: a file the commit's side changed is changed or
+  # not tracked here. With anything staged git starts no merge commit at all.
+  defp overwrites_changes?(merging, commit, workspace) do
+    list = &merging.list_files.(&1 ++ ["-z"], workspace)
+    merged = list.(["diff", "--name-only", "--no-renames", "HEAD...#{commit}"])
+    uncommitted = list.(["diff", "--name-only", "--no-renames", "HEAD"]) ++ list.(["ls-files", "--others", "--exclude-standard"])
+
+    list.(["diff", "--name-only", "--cached"]) != [] or
+      Enum.any?(uncommitted, fn file -> Enum.any?(merged, &same_place?(&1, file)) end)
+  end
+
+  # One file, or a file where the other side has a folder.
+  defp same_place?(one, other), do: one == other or String.starts_with?(one, other <> "/") or String.starts_with?(other, one <> "/")
+
+  defp list_files({:ok, listed}), do: String.split(listed, <<0>>, trim: true)
+  defp list_files({:error, _unread}), do: []
 
   # Only a merge that started is aborted: one git refused to start left nothing to undo.
   defp abort_merge(git, workspace) do
@@ -295,13 +321,22 @@ defmodule SymphonyElixir.Runner.Prepare do
     end
   end
 
-  # A spec from a Symphony that sends no identity leaves the clone's config as it is.
+  # With none in the spec, the clone keeps its own, else gets the default: no merge depends on the machine's.
   defp set_commit_identity(git, %{"name" => name, "email" => email}, workspace) do
     with :ok <- git.(["config", "user.name", name], workspace, "checkout"),
          do: git.(["config", "user.email", email], workspace, "checkout")
   end
 
-  defp set_commit_identity(_git, _none, _workspace), do: :ok
+  defp set_commit_identity(git, _none, workspace) do
+    case git.(["config", "--local", "user.email"], workspace, "checkout") do
+      :ok ->
+        :ok
+
+      {:error, _step, _none} ->
+        %{name: name, email: email} = RunSpec.default_commit_identity()
+        set_commit_identity(git, %{"name" => name, "email" => email}, workspace)
+    end
+  end
 
   # `mise install` runs in the clone, which holds the repository's own mise config: it runs as
   # every command of the run does, with the agent's environment (`SymphonyElixir.AgentEnv`), so

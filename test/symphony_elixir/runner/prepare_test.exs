@@ -9,6 +9,16 @@ defmodule SymphonyElixir.Runner.PrepareTest do
   setup do
     root = Path.join(System.tmp_dir!(), "runner-prepare-#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm_rf(root) end)
+    File.mkdir_p!(root)
+
+    # No git identity of this machine's, as on a run's sandbox, nor the one macOS makes git guess from the account: a
+    # merge has the run's own or fails.
+    global = Path.join(root, "gitconfig")
+    File.write!(global, "[user]\n\tuseConfigOnly = true\n")
+    no_identity = %{"GIT_CONFIG_GLOBAL" => global, "GIT_CONFIG_NOSYSTEM" => "1", "EMAIL" => nil}
+    machine = Map.new(no_identity, fn {name, _value} -> {name, System.get_env(name)} end)
+    System.put_env(no_identity)
+    on_exit(fn -> System.put_env(machine) end)
 
     origin = Path.join(root, "origin.git")
     seed = Path.join(root, "seed")
@@ -163,7 +173,7 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert workspace |> git!(["config", "--local", "--get-all", "credential.helper"]) == "\n"
   end
 
-  test "the clone commits with the spec's identity, a spec without one leaves the clone's config as it is",
+  test "the clone commits with the spec's identity, a spec without one leaves the clone's own as it is",
        %{spec: spec, workspace: workspace, server: server} do
     options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
     options = options ++ [command_runner: recording_runner(start_recording())]
@@ -395,6 +405,46 @@ defmodule SymphonyElixir.Runner.PrepareTest do
 
     assert {:error, "clone", "fatal: could not abort the merge"} =
              Prepare.run(spec, Keyword.merge(options, workspace: Path.join(root, "again"), git_command: failing_abort))
+  end
+
+  test "a merge that fails for another reason than a conflict or a change it would overwrite stops the clone step with git's words",
+       %{spec: spec, workspace: workspace, seed: seed, origin: origin, server: server} do
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
+    options = options ++ [command_runner: recording_runner(start_recording())]
+    assert Prepare.run(spec, options) == :ok
+    File.write!(Path.join(workspace, "run.txt"), "the run's\n")
+    commit!(workspace, "the run's work")
+    git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
+    File.write!(Path.join(seed, "github.txt"), "github\n")
+    commit!(seed, "on origin")
+    git!(seed, ["push", "-q", origin, "tp-1-change"])
+
+    failing_merge = fn
+      ["merge" | _args], _directory, _run_token -> {:error, "fatal: unable to write new index file"}
+      args, directory, run_token -> Git.run(args, directory, run_token)
+    end
+
+    assert Prepare.run(spec, Keyword.put(options, :git_command, failing_merge)) ==
+             {:error, "clone", "origin/tp-1-change could not be merged into tp-1-change: fatal: unable to write new index file"}
+
+    assert notes(server) == []
+
+    # A file not committed that the merge would overwrite leaves it out, as git says, and the file stays.
+    File.write!(Path.join(workspace, "github.txt"), "the run's own\n")
+    assert Prepare.run(spec, options) == :ok
+    assert File.read!(Path.join(workspace, "github.txt")) == "the run's own\n"
+    assert [note] = notes(server)
+    assert note =~ "origin/tp-1-change was not merged into tp-1-change"
+    assert note =~ "github.txt"
+
+    # GitHub's branch begun again with no commit in common: git merges no such branch.
+    File.rm!(Path.join(workspace, "github.txt"))
+    git!(seed, ["checkout", "-q", "--orphan", "again"])
+    commit!(seed, "begun again")
+    git!(seed, ["push", "-q", "--force", origin, "again:tp-1-change"])
+    assert {:error, "clone", unrelated} = Prepare.run(spec, options)
+    assert unrelated =~ "origin/tp-1-change could not be merged into tp-1-change"
+    assert unrelated =~ "unrelated histories"
   end
 
   test "saved work that cannot be put back stops the clone step, saying why", %{spec: spec, root: root, server: server} do
