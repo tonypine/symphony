@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -240,7 +241,7 @@ func TestTheFenceIsCheckedWithRealConnectionsBeforeAJob(t *testing.T) {
 	if output := readFrom(filepath.Join(jobs.folder("rnr_1"), githubLog), 0); output != "" {
 		t.Fatalf("the job ran: %s", output)
 	}
-	for status, want := range map[string]string{"0": "", "3": "does not reach a server of its own", "5": "reaches the VM's private network", "9": "could not be checked"} {
+	for status, want := range map[string]string{"0": "", "3": "does not reach a server of its own", "5": "reaches the VM's private network", "6": "a way into the VM", "9": "could not be checked"} {
 		if err := os.WriteFile(f.driver.Tools.Launchctl, []byte("#!/bin/sh\nexit "+status+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -312,7 +313,7 @@ func TestEveryTryOfTheFenceCheckHasAConnectTime(t *testing.T) {
 			}
 		}
 	}
-	if tries != 3 {
+	if tries != 5 {
 		t.Fatalf("%d tries", tries)
 	}
 }
@@ -335,4 +336,55 @@ func TestAFenceCheckThatHangsSaysWhereAndHowLong(t *testing.T) {
 	if err := checkFence(context.Background(), jobs, account{name: "symphony-gh-web-1", uid: "501", gid: "501"}); err == nil || !strings.Contains(err.Error(), "before it printed anything") {
 		t.Fatalf("err = %v", err)
 	}
+}
+
+// The check tries the agent's port on ::1 too, and the agent's status page and the VM's ways in on the loopback, together.
+func TestTheFenceCheckTriesIPv6AndTheVMsOwnPorts(t *testing.T) {
+	listen := func(network, address string) string {
+		listener, err := net.Listen(network, address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { listener.Close() })
+		return listeningPort(listener)
+	}
+	own, private := strconv.Itoa(freePortOrFail(t)), closedPort(t)
+	run := func(args ...string) int {
+		command := exec.Command("/bin/sh", append([]string{"-c", fenceScript, "job"}, args...)...)
+		said, err := command.CombinedOutput()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return exit.ExitCode()
+		}
+		if err != nil {
+			t.Fatalf("%v: %s", err, said)
+		}
+		return 0
+	}
+	onlyIPv6 := listen("tcp6", "[::1]:0")
+	if status := run(own, onlyIPv6, "127.0.0.1", private); status != 4 {
+		t.Fatalf("the agent's port on ::1: status %d", status)
+	}
+	wayIn := listen("tcp4", "127.0.0.1:0")
+	if status := run(own, closedPort(t), "127.0.0.1", private, closedPort(t), wayIn, closedPort(t)); status != 6 {
+		t.Fatalf("a way in: status %d", status)
+	}
+	if status := run(own, closedPort(t), "127.0.0.1", private, closedPort(t)); status != 0 {
+		t.Fatalf("nothing reached: status %d", status)
+	}
+}
+
+// closedPort is a loopback port nothing listens on.
+func closedPort(t *testing.T) string {
+	t.Helper()
+	return strconv.Itoa(freePortOrFail(t))
+}
+
+func freePortOrFail(t *testing.T) int {
+	t.Helper()
+	port, err := freePort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return port
 }

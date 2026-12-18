@@ -43,9 +43,12 @@ func (g *GitHubJobs) fenceStep(ctx context.Context, desktop account) (end func()
 }
 
 // fenceScript is run as a job's account: it has to reach a port of its own on the loopback, $1, and not the agent's, $2,
-// nor a server on the VM's private address $3, port $4. Its status says which was wrong, and it says each try before it
-// makes it. A port the fence closes drops the connection on macOS, so every try has a connect time of its own (-G: -w
-// does not bound a connect, which would wait TCP's 75 s).
+// on 127.0.0.1 or ::1, nor a server on the VM's private address $3, port $4, nor any of the VM's own ports on the loopback
+// that follow (the agent's status page, the ways in), tried together. Its status says which was wrong, and it says each
+// try before it makes it. A port the fence closes drops the connection on macOS, so every try has a connect time of its
+// own (-G: -w does not bound a connect, which would wait TCP's 75 s).
+//
+// UDP is not tried: nc has no way to tell a UDP port reached from one refused. The same rules close it (fenceRules).
 const fenceScript = `/usr/bin/nc -l 127.0.0.1 "$1" > /dev/null 2>&1 < /dev/null & own=$!
 trap 'kill $own 2> /dev/null' EXIT
 echo "its own server $1"
@@ -56,11 +59,17 @@ done
 [ -n "$reached" ] || exit 3
 echo "the agent's port $2"
 /usr/bin/nc -z -G 2 -w 2 127.0.0.1 "$2" > /dev/null 2>&1 && exit 4
+echo "the agent's port $2 on ::1"
+/usr/bin/nc -z -G 2 -w 2 ::1 "$2" > /dev/null 2>&1 && exit 4
 echo "the VM's private address $3 $4"
 /usr/bin/nc -z -G 2 -w 2 "$3" "$4" > /dev/null 2>&1 && exit 5
+shift 4
+[ $# -gt 0 ] || exit 0
+echo "the VM's own ports $*"
+for port; do /usr/bin/nc -z -G 2 -w 2 127.0.0.1 "$port" > /dev/null 2>&1 && echo "$port" & done | /usr/bin/grep -q . && exit 6
 exit 0`
 
-// fenceCheckWithin is how long the check may take: its tries take 2 s each at most.
+// fenceCheckWithin is how long the check may take: its tries take 2 s each at most, the VM's own ports 2 s together.
 var fenceCheckWithin = 30 * time.Second
 
 // checkFence shows with real connections that user reaches a server of its own on the loopback, and not one of the agent's
@@ -73,6 +82,11 @@ func checkFence(ctx context.Context, g *GitHubJobs, user account) error {
 		return err
 	}
 	defer agent.Close()
+	agentIPv6, err := net.Listen("tcp6", net.JoinHostPort("::1", listeningPort(agent)))
+	if err != nil {
+		return fmt.Errorf("the agent's port on ::1 to check the fence on: %w", err)
+	}
+	defer agentIPv6.Close()
 	address, err := privateAddress()
 	if err != nil {
 		return err
@@ -86,7 +100,11 @@ func checkFence(ctx context.Context, g *GitHubJobs, user account) error {
 	if err != nil {
 		return err
 	}
-	argv := g.asUser(user, fenceScript, strconv.Itoa(own), listeningPort(agent), address, listeningPort(private))
+	args := []string{strconv.Itoa(own), listeningPort(agent), address, listeningPort(private), strconv.Itoa(statusPort())}
+	for _, port := range macWaysIn {
+		args = append(args, strconv.Itoa(port))
+	}
+	argv := g.asUser(user, fenceScript, args...)
 	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	command.Dir, command.Env, command.WaitDelay = "/", []string{"PATH=/usr/bin:/bin"}, time.Second
 	started := time.Now()
@@ -101,6 +119,8 @@ func checkFence(ctx context.Context, g *GitHubJobs, user account) error {
 		return errors.New("a job reaches the agent's ports")
 	case errors.As(err, &exit) && exit.ExitCode() == 5:
 		return errors.New("a job reaches the VM's private network")
+	case errors.As(err, &exit) && exit.ExitCode() == 6:
+		return fmt.Errorf("a job reaches the agent's status page or a way into the VM on the loopback: %s", strings.TrimSpace(string(said)))
 	case ctx.Err() != nil:
 		return fmt.Errorf("it could not be checked: ended after %.1f s, %s (%w)", time.Since(started).Seconds(), lastTry(string(said)), err)
 	}
