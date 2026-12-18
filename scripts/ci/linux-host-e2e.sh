@@ -317,7 +317,8 @@ vm_shell() {
   printf 'stty size; id -u; exit 5\n' | SYMPHONY_CONTROL_URL="$engine" SYMPHONY_CONTROL_TOKEN="$(cat "$work/state/control_token")" \
     script -qec "stty cols 101 rows 33; '$release/bin/symphony-app' vm shell '$host'" /dev/null >"$work/logs/vm-shell.out" 2>&1 || status=$?
   [ "$status" = 5 ] || failed "the shell's exit status came back as $status"
-  tr -d '\r' <"$work/logs/vm-shell.out" | grep -qx '33 101' || failed "the shell's terminal is not sized as the person's"
+  # The shell's prompt may end its bracketed paste on the same line: the size ends it.
+  tr -d '\r' <"$work/logs/vm-shell.out" | grep -q '33 101$' || failed "the shell's terminal is not sized as the person's"
   tr -d '\r' <"$work/logs/vm-shell.out" | grep -qx '0' || failed "the shell is not root's"
   control GET infrastructure/hosts/ssh_sessions | jq -e '.sessions[0] | .command == "shell" and .exit_status == 5' >/dev/null || failed "the ledger"
   log "stage passed: a shell on the host"
