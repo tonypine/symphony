@@ -10,6 +10,8 @@ import SymphonyBarCore
 public enum MenuControlContent: Equatable {
     case menu(title: String, glyph: String?)
     case popUp(label: String?, value: String, marked: Bool = false)
+    /// A pop-up whose value has a code before it, in the mono face, and a quiet word at its end.
+    case codedPopUp(code: String, value: String, detail: String)
 }
 
 /// One state of a pop-up or a menu button: the secondary button's face with the label (and a pop-up's value in the
@@ -28,10 +30,15 @@ public struct MenuControlFace: View {
     var monoValue: Bool
     var inheritedValue: Bool
     let reduceMotion: Bool
+    /// Its width, when it is not its content's.
+    var width: Double?
+    /// It continues the field before it: its leading corners are square, and its label is against its value.
+    var joined: Bool
 
     public init(
         _ content: MenuControlContent, size: DesignTokens.Control = .medium, quiet: Bool = false, state: DesignTokens.Interaction = .rest,
-        open: Bool = false, monoValue: Bool = false, inheritedValue: Bool = false, reduceMotion: Bool
+        open: Bool = false, monoValue: Bool = false, inheritedValue: Bool = false, reduceMotion: Bool,
+        width: Double? = nil, joined: Bool = false
     ) {
         self.content = content
         self.size = size
@@ -41,13 +48,18 @@ public struct MenuControlFace: View {
         self.monoValue = monoValue
         self.inheritedValue = inheritedValue
         self.reduceMotion = reduceMotion
+        self.width = width
+        self.joined = joined
     }
 
     private var isOpen: Bool { open && !state.disabled }
-    private var isPopUp: Bool { if case .popUp = content { true } else { false } }
+    private var isPopUp: Bool { if case .menu = content { false } else { true } }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: size.radius, style: .continuous)
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: joined ? 0 : size.radius, bottomLeadingRadius: joined ? 0 : size.radius, bottomTrailingRadius: size.radius,
+            topTrailingRadius: size.radius, style: .continuous
+        )
         // The glyph, the dot and the chevron are centred on the label's capitals, and the capitals between the edges.
         HStack(alignment: .capCenter, spacing: DesignTokens.Space.s2) {
             switch content {
@@ -59,14 +71,21 @@ public struct MenuControlFace: View {
                         .accessibilityHidden(true)
                 }
                 Text(title).capCentered(size)
+            case .codedPopUp:
+                EmptyView()
             case let .popUp(label, value, marked):
-                if let label, !label.isEmpty {
+                if let label, !label.isEmpty, !joined {
                     Text(label)
                         .foregroundStyle(state.disabled ? DesignTokens.TextColor.tertiary.color : DesignTokens.TextColor.secondary.color)
                         .capCentered(size)
                 }
                 HStack(alignment: .capCenter, spacing: DesignTokens.MenuControl.markGap) {
-                    valueText(value).capCentered(size)
+                    if joined, let label {
+                        // The domain after a subdomain, its dot in the quiet colour: one text, as it is read.
+                        Text("\(Text(label).foregroundStyle(DesignTokens.TextColor.secondary.color))\(value)").capCentered(size)
+                    } else {
+                        valueText(value).capCentered(size)
+                    }
                     if marked {
                         Circle()
                             .fill(DesignTokens.ColorToken.accent.color)
@@ -74,6 +93,16 @@ public struct MenuControlFace: View {
                             .accessibilityHidden(true)
                     }
                 }
+            }
+            if case let .codedPopUp(code, value, detail) = content {
+                Text(code).font(DesignTokens.TypeStyle.mono.font).capCentered(size).fixedSize()
+                Text(value).capCentered(size).truncationMode(.tail)
+                Spacer(minLength: 0)
+                Text(detail)
+                    .foregroundStyle((state.disabled ? DesignTokens.TextColor.tertiary : DesignTokens.TextColor.secondary).color)
+                    .monospacedDigit()
+                    .capCentered(size)
+                    .fixedSize()
             }
             if !quiet || isPopUp {
                 Image(systemName: isPopUp ? DesignTokens.MenuControl.popUpSymbol : DesignTokens.MenuControl.menuSymbol)
@@ -89,7 +118,7 @@ public struct MenuControlFace: View {
         .foregroundStyle(foreground)
         .padding(.leading, size.padding)
         .padding(.trailing, quiet && !isPopUp ? size.padding : size.padding * DesignTokens.MenuControl.trailingScale)
-        .frame(height: size.height, alignment: .capCenter)
+        .frame(width: width.map { CGFloat($0) }, height: size.height, alignment: .capCenter)
         .background { background(shape) }
         .overlay {
             if let edge { shape.strokeBorder(edge, lineWidth: DesignTokens.Control.edgeWidth) }
@@ -100,7 +129,7 @@ public struct MenuControlFace: View {
                 shape.inset(by: -ring / 2).stroke(DesignTokens.ColorToken.accentTint.color, lineWidth: ring).allowsHitTesting(false)
             }
         }
-        .modifier(MenuControlDepth(raised: !quiet && !state.disabled && !isOpen, hovered: state.hovered && !state.pressed, shape: shape))
+        .modifier(MenuControlDepth(raised: !quiet && !joined && !state.disabled && !isOpen, hovered: state.hovered && !state.pressed, shape: shape))
         .focusRing(state.showsFocusRing, shape)
         .scaleEffect(DesignTokens.Motion.scale(DesignTokens.Motion.pressScale, pressed: state.pressed && !state.disabled, reduceMotion: reduceMotion))
         .animation(.motion(.instant, reduceMotion: reduceMotion), value: state)
@@ -136,7 +165,7 @@ public struct MenuControlFace: View {
         return isOpen ? DesignTokens.ColorToken.accent.color : DesignTokens.Surface.strong.color
     }
 
-    @ViewBuilder private func background(_ shape: RoundedRectangle) -> some View {
+    @ViewBuilder private func background(_ shape: UnevenRoundedRectangle) -> some View {
         if quiet {
             if !state.disabled, state.pressed || state.hovered || isOpen {
                 shape.fill((state.pressed || isOpen ? DesignTokens.ColorToken.accentTintStrong : .accentTint).color)
@@ -175,11 +204,13 @@ private struct MenuControlStyle: ButtonStyle {
     var inheritedValue = false
     /// A face of the control's own (a filter chip's words) in place of the pop-up's or the menu button's.
     var face: MenuTriggerFace?
+    var width: Double?
+    var joined = false
 
     func makeBody(configuration: Configuration) -> some View {
         Face(
             configuration: configuration, content: content, size: size, quiet: quiet, open: open, monoValue: monoValue,
-            inheritedValue: inheritedValue, face: face
+            inheritedValue: inheritedValue, face: face, width: width, joined: joined
         )
     }
 
@@ -192,6 +223,8 @@ private struct MenuControlStyle: ButtonStyle {
         let monoValue: Bool
         let inheritedValue: Bool
         let face: MenuTriggerFace?
+        let width: Double?
+        let joined: Bool
         @State private var hovered = false
         @Environment(\.isEnabled) private var isEnabled
         @Environment(\.buttonKeyboardFocus) private var keyboardFocus
@@ -205,7 +238,7 @@ private struct MenuControlStyle: ButtonStyle {
                 } else {
                     MenuControlFace(
                         content, size: size, quiet: quiet, state: state, open: open, monoValue: monoValue, inheritedValue: inheritedValue,
-                        reduceMotion: reduceMotion
+                        reduceMotion: reduceMotion, width: width, joined: joined
                     )
                 }
             }
@@ -239,6 +272,10 @@ struct MenuTrigger: View {
     let spokenValue: String?
     let reason: String?
     let face: MenuTriggerFace?
+    /// Its width and its menu's least one, when they are not those of every menu; a menu is never narrower than its control.
+    let width: Double?
+    let menuMinWidth: Double
+    let joined: Bool
     let items: () -> (items: [MenuItem], highlighted: Int?)
     @State private var open = false
     @State private var anchor = MenuAnchorBox()
@@ -248,6 +285,7 @@ struct MenuTrigger: View {
         content: MenuControlContent, size: DesignTokens.Control, quiet: Bool, monoValue: Bool = false, inheritedValue: Bool = false,
         search: MenuSearch? = nil, alignment: MenuNavigation.Alignment, label: String, drawnOpen: Bool, role: NSAccessibility.Role = .menuButton,
         spokenLabel: String? = nil, spokenValue: String? = nil, reason: String? = nil, face: MenuTriggerFace? = nil,
+        width: Double? = nil, menuMinWidth: Double = DesignTokens.Menu.minWidth, joined: Bool = false,
         items: @escaping () -> (items: [MenuItem], highlighted: Int?)
     ) {
         self.content = content
@@ -264,6 +302,9 @@ struct MenuTrigger: View {
         self.spokenValue = spokenValue
         self.reason = reason
         self.face = face
+        self.width = width
+        self.menuMinWidth = menuMinWidth
+        self.joined = joined
         self.items = items
     }
 
@@ -274,7 +315,7 @@ struct MenuTrigger: View {
         Button(action: toggle) { Text(label) }
             .buttonStyle(MenuControlStyle(
                 content: content, size: size, quiet: quiet, open: shown || drawnOpen, monoValue: monoValue, inheritedValue: inheritedValue,
-                face: face
+                face: face, width: width, joined: joined
             ))
             .focusEffectDisabled()
             .modifier(ReportsKeyboardFocus())
@@ -315,7 +356,7 @@ struct MenuTrigger: View {
         guard let view = anchor.view else { return }
         let menu = items()
         let opened = MenuPresenter.open(
-            menu.items, from: view, alignment: alignment, minWidth: max(DesignTokens.Menu.minWidth, view.bounds.width),
+            menu.items, from: view, alignment: alignment, minWidth: max(menuMinWidth, view.bounds.width),
             highlighted: menu.highlighted, search: search, label: label, owner: anchor
         ) { open = false }
         open = opened != nil

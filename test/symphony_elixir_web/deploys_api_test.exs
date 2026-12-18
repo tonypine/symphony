@@ -8,7 +8,7 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
   import Plug.Conn, only: [put_req_header: 3]
 
   alias SymphonyElixir.{ControlToken, DeployWorld, Infrastructure}
-  alias SymphonyElixir.Infrastructure.{CommandStream, Host, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Host, Store}
 
   @endpoint SymphonyElixirWeb.Endpoint
   @contract Path.expand("../support/fixtures/host_agent/deploy_manifest.json", __DIR__)
@@ -51,7 +51,7 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     assert %{"live" => nil, "deploy" => nil, "health" => %{}} = environment!()
 
     %{"plan" => plan} = asked(world.path <> "/plan") |> json_response(200)
-    assert %{"address" => "shop.tp.dev.br", "title" => "First version", "migration" => "bin/migrate up", "changes" => [_ | _]} = plan
+    assert %{"address" => "shop.example.com", "title" => "First version", "migration" => "bin/migrate up", "changes" => [_ | _]} = plan
     refute Map.has_key?(plan, "app")
 
     assert %{"error" => %{"message" => "There is no commit nope.", "problems" => [%{"message" => "There is no commit nope.", "fix" => nil}]}} =
@@ -60,7 +60,7 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     assert %{"error" => %{"code" => "invalid_field"}} = told(world.path <> "/deploy", %{commit: 7}) |> json_response(422)
 
     %{"deploy" => deploy} = told(world.path <> "/deploy", %{commit: plan["commit"], by: "tony"}) |> json_response(200)
-    assert %{"state" => "running", "started_by" => "tony", "address" => "shop.tp.dev.br", "steps" => [%{"title" => "Make the host reachable", "state" => "current"} | _rest]} = deploy
+    assert %{"state" => "running", "started_by" => "tony", "address" => "shop.example.com", "steps" => [%{"title" => "Make the host reachable", "state" => "current"} | _rest]} = deploy
     assert environment!()["deploy"]["id"] == deploy["id"]
 
     DeployWorld.commit!(world.upstream, "Other")
@@ -74,12 +74,12 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
   # `test/fixtures/api/infrastructure_deploy_plan.json` is what the Mac app's own tests decode.
   test "a plan is what the Mac app reads: the live version, the commits in between without the new one's, the new migrations", world do
     manifest = String.replace(DeployWorld.manifest(), "command: [bin/migrate, up]", ~s(command: [bin/migrate, up], files: "db/*.sql"))
-    first = DeployWorld.commit!(world.upstream, manifest, "Show the agenda by week")
+    first = DeployWorld.commit!(world.upstream, manifest, "Orders can be exported")
     DeployWorld.finish!(world, DeployWorld.start!(world))
-    for title <- ["Show a decree's number", "Sort decrees by date"], do: DeployWorld.commit!(world.upstream, manifest, title)
+    for title <- ["Show the number of an order", "Sort orders by date"], do: DeployWorld.commit!(world.upstream, manifest, title)
     File.mkdir_p!(Path.join(world.upstream, "db"))
-    File.write!(Path.join(world.upstream, "db/0002_decrees.sql"), "")
-    second = DeployWorld.commit!(world.upstream, manifest, "Publish decrees")
+    File.write!(Path.join(world.upstream, "db/0002_reviews.sql"), "")
+    second = DeployWorld.commit!(world.upstream, manifest, "Buyers can leave a review")
     %{"plan" => plan} = asked(world.path <> "/plan") |> json_response(200)
 
     named =
@@ -92,6 +92,10 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
 
     ids = [{plan["live"]["id"], "dep_live"}, {plan["revision_id"], "enr_plan"}, {plan["host_id"], "hst_pc"}]
     named = Enum.reduce(ids, named, fn {id, name}, json -> String.replace(json, id, name) end)
+    others = for %{"commit" => commit} <- plan["commits"], commit not in [first, second], do: commit
+    named = String.replace(named, others, String.duplicate("c", 40))
+    named = String.replace(named, ~r/"committed_at":"[^"]+"/, ~s("committed_at":"2026-12-16T10:00:00Z"))
+    if path = System.get_env("WRITE_PLAN"), do: File.write!(path, Jason.encode!(Jason.decode!(named), pretty: true) <> "\n")
     assert Jason.decode!(named) == "../fixtures/api/infrastructure_deploy_plan.json" |> Path.expand(__DIR__) |> File.read!() |> Jason.decode!()
   end
 
@@ -100,7 +104,7 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     %{"plan" => %{"commit" => commit, "revision_id" => revision_id, "live" => nil}} = asked(world.path <> "/plan") |> json_response(200)
     planned = %{commit: commit, revision_id: revision_id, live_id: nil}
     assert %{"error" => %{"code" => "invalid_field"}} = told(path, %{planned | revision_id: 7}) |> json_response(422)
-    DeployWorld.save!(world, %{rollout: %{"health_path" => "/ready"}})
+    DeployWorld.save!(world, %{services: %{"site" => %{"memory_mb" => 1024}}})
 
     assert %{"error" => %{"code" => "plan_outdated", "message" => "production's settings or its live version changed since this plan was read: read the plan again."}} =
              told(path, planned) |> json_response(409)
@@ -119,19 +123,36 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     assert %{"deploy" => %{"commit" => ^commit}} = told(path, %{commit: commit}) |> json_response(200)
   end
 
-  test "a live environment says when its host is silent, and one that is not live says nothing of it", world do
+  test "an undo its host is late with is said, and ended through the control token", world do
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    assert %{"undo_late" => false} = environment!()
+    assert %{"error" => %{"code" => "no_undo_to_end"}} = told(world.path <> "/undo/end", %{by: "tony"}) |> json_response(409)
+
+    live = DeployWorld.finish!(world, DeployWorld.start!(world))
+    late = %{stage: "undo_migrations", trouble: "pc has not undone the migrations.", plan: Map.put(live.plan, "undo", %{"files" => ["0001_a.sql"]})}
+    {:ok, _deploy, []} = Store.write(fn -> with {:ok, deploy} <- Store.update(Deploy, live.id, late, DateTime.utc_now()), do: {:ok, deploy, []} end)
+    assert %{"undo_late" => true} = environment!()
+    assert %{"environment" => %{"undo_late" => false}} = told(world.path <> "/undo/end", %{by: "tony"}) |> json_response(200)
+  end
+
+  test "a live environment says when its host is silent, one not deployed yet too", world do
     heard = fn at ->
       {:ok, _host, []} = Store.write(fn -> with {:ok, host} <- Store.update(Host, world.host.id, %{last_reported_at: at}, DateTime.utc_now()), do: {:ok, host, []} end)
     end
 
     long_ago = DateTime.utc_now() |> DateTime.add(-3600) |> DateTime.to_iso8601()
     heard.(long_ago)
-    assert %{"host_silent" => false} = environment!()
+    assert %{"host_silent" => true, "live" => nil} = environment!()
     heard.(DateTime.to_iso8601(DateTime.utc_now()))
     DeployWorld.finish!(world, DeployWorld.start!(world))
     assert %{"host_silent" => false} = environment!()
     heard.(long_ago)
-    assert %{"host_silent" => true, "live" => %{"state" => "live"}} = environment!()
+    assert %{"host_silent" => true, "host_silence" => silence, "live" => %{"state" => "live"}} = environment!()
+    # The page says it in the words a deploy there is refused with.
+    refused = Infrastructure.plan_deploy(world.environment_id, nil, false)
+    assert {:error, {:cannot_deploy, [%{message: ^silence}]}} = refused
+    heard.(DateTime.to_iso8601(DateTime.utc_now()))
+    assert %{"host_silence" => nil} = environment!()
   end
 
   test "the agent is given the deploy in the contract's shape, pulls with its credential and is refused another's", world do
@@ -202,7 +223,7 @@ defmodule SymphonyElixirWeb.DeploysApiTest do
     %{"plan" => plan} = asked(world.path <> "/plan") |> json_response(200)
     assert %{"from" => "site"} = Enum.find(plan["changes"], &(&1["what"] == "site"))
     # Nobody knows which commit it is of, so neither what is in between nor which migrations it ran.
-    assert %{"live" => %{"commit" => nil, "title" => nil, "memory_mb" => _was}, "commits" => nil, "migrations" => nil} = plan
+    assert %{"live" => %{"commit" => nil, "title" => nil, "memory_mb" => _was}, "commits" => [], "migrations" => nil} = plan
     assert %{"from" => nil, "to" => "bin/migrate up"} = Enum.find(plan["changes"], &(&1["what"] == "migration"))
     assert {:ok, "marker"} = Infrastructure.application_secret_value("shop/production/REDIS_PASSWORD")
     assert %{"error" => %{"code" => "not_found"}} = agent_post(world, "/agent/readings/hrd_none", %{projects: []}) |> json_response(404)

@@ -37,6 +37,17 @@ final class WindowBarTests: XCTestCase {
         XCTAssertEqual(fromHome.crumbs, [Crumb("Home", target: .view(.overview)), Crumb("TP-1382")])
     }
 
+    func testInARepositorysInfrastructureTheBreadcrumbLeadsBackToItsListAndItsEnvironments() {
+        let section = WindowBreadcrumb(place: .view(.repos), shownFrom: .repos, repoInfrastructure: RepoInfrastructurePlace(repository: "shop"))
+        XCTAssertEqual(section.crumbs.map(\.title), ["Factory", "Repos", "shop", "Infrastructure"])
+        XCTAssertEqual(section.crumbs.map(\.target), [.repos, .repos, .repos, nil])
+        let form = WindowBreadcrumb(
+            place: .view(.repos), shownFrom: .repos, repoInfrastructure: RepoInfrastructurePlace(repository: "shop", formTitle: "New environment")
+        )
+        XCTAssertEqual(form.here, "New environment")
+        XCTAssertEqual(form.crumbs[2].target, .repoInfrastructure)
+    }
+
     func testOnAPullRequestsPageItIsWhereItWasOpenedFromAndItsNumber() {
         let breadcrumb = WindowBreadcrumb(place: .pullRequest(PullRequestPlace(repoKey: "symphony", number: 448)), shownFrom: .initiatives)
         XCTAssertEqual(breadcrumb.crumbs.map(\.title), ["Work", "#448"])

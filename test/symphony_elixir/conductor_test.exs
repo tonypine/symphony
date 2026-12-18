@@ -298,6 +298,17 @@ defmodule SymphonyElixir.ConductorTest do
       assert ctx.issue_id
     end
 
+    test "the turn after a failed run answers over the record's own facts, with an update for the person", ctx do
+      ran!(ctx.issue_id, "implementation", exit: "failed (its host declined to start the run.)", failed: true)
+      plan = Conductor.plan(ctx.issue, :implementation, "default", settings: @on)
+      assert plan.junction == "after_run_failed"
+
+      assert Conductor.run(plan, ctx.issue, turn: turn({:ok, [answer(%{"update" => "The run ended on purpose; the next one starts."})], 10})) == :ok
+      assert [%{payload: %{text: "The run ended on purpose; the next one starts."}}] = events(ctx.issue_id, "conductor.update")
+      assert [%{ended_at: ended_at}] = Facts.failed_runs(Facts.events(ctx.issue_id))
+      assert {:ok, _at, 0} = DateTime.from_iso8601(ended_at)
+    end
+
     test "after five failed runs in a row a turn that would try again asks the person instead", ctx do
       again = turn({:ok, [answer()], 10})
       for _run <- 1..4, do: ran!(ctx.issue_id, "implementation", failed: true)

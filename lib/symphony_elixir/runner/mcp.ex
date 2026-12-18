@@ -45,7 +45,8 @@ defmodule SymphonyElixir.Runner.Mcp do
   alias SymphonyElixir.{PathSafety, PathUnlock, RepoManifest, Workspace}
   alias SymphonyElixir.QaAgent.Verdict, as: QaVerdict
   alias SymphonyElixir.RemoteRuns.TransferLimits
-  alias SymphonyElixir.Runner.{Prepare, ReportBuffer, RunApiClient, RunServices, Runtimes, SecretRedaction, UiSessions}
+  alias SymphonyElixir.Runner.{MissingRuntimes, Prepare, ReportBuffer, RunApiClient, RunServices, Runtimes}
+  alias SymphonyElixir.Runner.{SecretRedaction, UiSessions}
 
   @question_tool "linear_request_human_action"
   @run_token_variable "SYMPHONY_RUN_TOKEN"
@@ -136,7 +137,7 @@ defmodule SymphonyElixir.Runner.Mcp do
       # The protected paths a person's decision lets the ticket change: neither its settings nor its tools deny them.
       unlocked_paths: options |> Keyword.get(:path_unlocks, []) |> PathUnlock.paths(),
       extra_env: %{"CLAUDE_ENV_FILE" => Runtimes.env_file()}
-    ] ++ workspace_command_runners(spec, options) ++ runner_tools(options, spec, forwarding)
+    ] ++ workspace_command_runners(spec, options, forwarding) ++ runner_tools(options, spec, forwarding)
   end
 
   # A QA pass's agent has the QA tools it has on the Mac (`SymphonyElixir.Codex.DynamicTool.tool_specs/1`):
@@ -146,13 +147,32 @@ defmodule SymphonyElixir.Runner.Mcp do
   defp tool_scope(_kind), do: nil
 
   # `run_tests` and `run_checks` run their commands as the walk's machine steps do: with the
-  # manifest's runtimes and the agent's environment (`SymphonyElixir.Runner.Prepare.command_runner/2`).
-  # The runner's own PATH has no runtime: a command run without them finds no `mix`. `run_e2e_tests`
-  # runs its prepare commands so too, and its tests as the End-to-end tests step does, as the host's
-  # desktop jobs.
-  defp workspace_command_runners(spec, options) do
-    runner = Prepare.command_runner(Prepare.toolchain(spec["manifest"]), Keyword.get(options, :run_command, &Workspace.run_step_command/5))
-    [test_command_runner: runner, checks_command_runner: runner, desktop_jobs: Keyword.get(options, :desktop_jobs)]
+  # manifest's runtimes, the ones added during the run and the agent's environment
+  # (`SymphonyElixir.Runner.Prepare.command_runner/3`). The runner's own PATH has no runtime: a
+  # command run without them finds no `mix`. A program of the allow list the run lacks is installed
+  # before the command answers (`SymphonyElixir.Runner.MissingRuntimes`), and the answer names the
+  # runtimes the manifest does not declare and the ones not installed (`runtime_notes`).
+  # `run_e2e_tests` runs its prepare
+  # commands so too, and its tests as the End-to-end tests step does, as the host's desktop jobs.
+  defp workspace_command_runners(spec, options, forwarding) do
+    toolchain = Prepare.toolchain(spec["manifest"])
+    workspace = Keyword.get(options, :workspace)
+    added = Keyword.get(options, :added_runtimes, &Runtimes.added/0)
+    run = Prepare.command_runner(toolchain, Keyword.get(options, :run_command, &Workspace.run_step_command/5), added)
+    socket = Keyword.get(options, :agent_socket)
+    buffer = forwarding.report_buffer
+    install = Keyword.get(options, :install_runtime, &Runtimes.install(socket, workspace, &1, report_buffer: buffer, timeout_ms: &2))
+    runtimes = fn -> Map.merge(Prepare.runtimes_of(toolchain), added.()) end
+    attempts = MissingRuntimes.start_attempts()
+    missing = [runtimes: runtimes, install: install, attempts: attempts, workspace: workspace]
+    runner = MissingRuntimes.command_runner(run, missing)
+
+    [
+      test_command_runner: runner,
+      checks_command_runner: runner,
+      runtime_notes: fn -> MissingRuntimes.notes(attempts, added.(), workspace) end,
+      desktop_jobs: Keyword.get(options, :desktop_jobs)
+    ]
   end
 
   # Every run answers `runtime_add` (`SymphonyElixir.Runner.Runtimes`), `services` and

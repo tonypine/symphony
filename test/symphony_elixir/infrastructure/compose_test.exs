@@ -46,7 +46,7 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
     @web %RepoManifest.Deploy.Service{name: "site", image: "ghcr.io/acme/shop-site", port: 3000, env: %{"PRICE" => "$5"}, needs: ["api"]}
     @api %RepoManifest.Deploy.Service{name: "api", image: "ghcr.io/acme/shop-api", port: 3001, env: %{}, needs: ["postgres", "redis"]}
     @migrate %{service: "api", command: ["bin/migrate", "$UP"]}
-    @deploy %RepoManifest.Deploy{services: %{"site" => @web, "api" => @api}, public: "site", migrate: @migrate}
+    @deploy %RepoManifest.Deploy{services: %{"site" => @web, "api" => @api}, public: ["site"], migrate: @migrate}
     @id "dep_01HZZZZZZZABCDEFGHJK"
 
     defp app(attrs \\ %{}) do
@@ -89,7 +89,7 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
     end
 
     test "with no data, no public service and no migration it joins no other network" do
-      deploy = %{@deploy | public: nil, migrate: nil, services: %{"api" => %{@api | needs: []}}}
+      deploy = %{@deploy | public: [], migrate: nil, services: %{"api" => %{@api | needs: []}}}
       app = app(%{deploy: deploy, services: ["api"], data: []})
       assert app.migration == nil and app.data == nil and app.project.secrets == []
       assert compose(app)["networks"] == %{"default" => %{}}

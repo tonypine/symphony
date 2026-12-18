@@ -15,7 +15,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     ask.recorded plan.written plan.drafted plan.traced reach.traced qa_pass.judged plan.publish_refused check.proved check.waived check.reopened
     item.recorded item.answered
     design.stored
-    run.dispatched run.removed run.prepared run.setup_step runtime.added service.started agent.event run.finished run.awaiting run.decided git.pushed git.push_failed
+    run.dispatched run.removed run.prepared run.setup_step runtime.added runtime.not_added service.started agent.event run.finished run.awaiting run.decided git.pushed git.push_failed
     infrastructure.provider_account_added infrastructure.provider_account_removed
     infrastructure.domain_provider_account_added infrastructure.domain_provider_account_removed
     infrastructure.provider_account_checked infrastructure.domain_provider_account_checked
@@ -24,7 +24,7 @@ defmodule SymphonyElixir.TicketEvents.TypesTest do
     infrastructure.address_activated infrastructure.address_consumers_moved infrastructure.address_retired infrastructure.address_step
     infrastructure.host_manifest_rendered infrastructure.host_reported
     infrastructure.deploy_started infrastructure.deploy_step infrastructure.deploy_finished infrastructure.deploy_trouble infrastructure.deploy_trouble_over
-    infrastructure.environment_adopted
+    infrastructure.environment_adopted infrastructure.environment_removing infrastructure.environment_removed infrastructure.published_images_read
     infrastructure.host_vm_added infrastructure.host_vm_recovery infrastructure.host_vm_step_failed infrastructure.host_vm_kept infrastructure.host_vm_erase_allowed infrastructure.host_vm_attached infrastructure.host_recovered infrastructure.agent_update
     infrastructure.pairing_code_minted infrastructure.machine_paired infrastructure.machine_credential_reissued
     infrastructure.host_vm_settings_changed infrastructure.host_vm_settings_applied infrastructure.host_vm_settings_failed

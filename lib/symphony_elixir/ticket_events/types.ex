@@ -743,6 +743,15 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: :writer
     },
+    # A runtime the runner could not add for the run (`SymphonyElixir.Runner.Runtimes.install/4`), as
+    # `tool@version`, and why.
+    "runtime.not_added" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, runtime: {:string, 100}, error: {:string, 2_000}],
+      optional: @signal,
+      idempotency: :writer
+    },
     # A service started beside the run's sandbox (`SymphonyElixir.Runner.RunServices`): its name, its
     # image and who asked for it (`manifest`: the repository's manifest declares it; `agent`: the
     # run's agent, with `start_service`).
@@ -1452,6 +1461,29 @@ defmodule SymphonyElixir.TicketEvents.Types do
         host_id: :string
       ],
       optional: @signal,
+      idempotency: :writer
+    },
+    # An environment is going away, a step at a time; `failed` says why it stopped, with what is left still there.
+    "infrastructure.environment_removing" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [environment_id: :string, repository_id: :string, name: :string, state: {:enum, ~w(running failed)}],
+      optional: [cause: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.environment_removed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [environment_id: :string, repository_id: :string, name: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    # Which commits have their images in the registry changed, or whether it could be asked: versions are read again.
+    "infrastructure.published_images_read" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [registry: :string],
+      optional: [problem: :string] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.deploy_started" => %{

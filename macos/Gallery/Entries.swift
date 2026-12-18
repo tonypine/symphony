@@ -304,8 +304,10 @@ let galleryEntries: [GalleryEntry] = [
     GalleryEntry(
         id: "repos-infrastructure", title: "Factory › Repos › Infrastructure", kind: .screen, prefixes: ["repos-infrastructure-"],
         files: [
-            "SymphonyBarUI/RepoInfrastructureView.swift", "SymphonyBarCore/RepoInfrastructure.swift", "SymphonyBarCore/RepoDeploy.swift", "SymphonyBarCore/Infrastructure.swift",
-            "SymphonyBar/ReposContent.swift",
+            "SymphonyBarUI/RepoInfrastructureView.swift", "SymphonyBarUI/EnvironmentFormView.swift", "SymphonyBarUI/InfrastructureSheets.swift",
+            "SymphonyBarUI/DesignSystem/ColumnsTable.swift", "SymphonyBarUI/DesignSystem/CardGrid.swift", "SymphonyBarUI/DesignSystem/FloatingLayer.swift",
+            "SymphonyBarCore/RepoInfrastructure", "SymphonyBarCore/RepoDeploy.swift", "SymphonyBarCore/Environment",
+            "SymphonyBarCore/InfrastructureEnvironment.swift", "SymphonyBarCore/Infrastructure.swift", "SymphonyBar/ReposContent.swift",
         ]),
     GalleryEntry(
         id: "runs", title: "Factory › Runs", kind: .screen, prefixes: ["runs-page"],

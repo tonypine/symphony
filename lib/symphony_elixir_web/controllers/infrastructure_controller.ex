@@ -6,7 +6,8 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
       GET  /api/v1/infrastructure/providers     -> {"providers": [provider + accounts], "domain_providers": [domain provider + accounts]}
       GET  /api/v1/infrastructure/hosts         -> {"hosts": [host + repositories + status]}
-      GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision + health + live + deploy + adoption]}: the version that is live, the last deploy and whether a site is being taken over, nil for none
+      GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision + health + live + deploy + adoption + removal + behind ...]}: the version that is live, the last deploy and whether a site is being taken over, nil for none (`Payload.environment/1`)
+      GET  /api/v1/infrastructure/environments/:id -> {"environment", "versions": {problem, list}, "services"}: the versions it can be taken to, newest first, and what each service used in the last day
       GET  /api/v1/infrastructure/image_pull_credential -> {"set": bool, "refused": bool}: never the credential; refused once ghcr refused it, until it is replaced
       GET  /api/v1/infrastructure/claude        -> {"connected": bool, "expired": bool, "set_at", "expires_at"}: never the token
       GET  /api/v1/infrastructure/address       -> {"active", "pending", "retiring", "choices", "funnel_ports"}: Symphony's public address (`SymphonyElixir.Infrastructure.Address.view/1`)
@@ -24,9 +25,12 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       GET  /api/v1/control/infrastructure/hosts/ssh_sessions           -> {"sessions": [{session_id, host_id, person, command, started_at, end_recorded, ended_at, exit_status}]}, the latest first; end_recorded false is a session with no recorded end (open, or its launcher was killed); a command may say more than a read without a token should
       POST /api/v1/control/infrastructure/hosts/ssh_sessions           {host, command?, person, time_limit_seconds?} -> {"session_id", "host_id", "name", "address", "user", "host_key", "key_file"}: a person's SSH session on a Mac's host VM, recorded as started; key_file is the private key's path, never the key
       POST /api/v1/control/infrastructure/hosts/ssh_sessions/:id/end   {exit_status} -> {"ok"}: recorded as ended; a Linux host's command still going is stopped (its streams: HostCommandController)
-      POST /api/v1/control/infrastructure/environments                 {repository_id, name, host_id, services, domain?, rollout?, saved_by?, status?} -> {"revision": revision}
-      GET  /api/v1/control/infrastructure/environments/:id/plan        ?commit= (the newest when absent) -> {"plan"}: what a deploy would do; nothing changes
-      POST /api/v1/control/infrastructure/environments/:id/deploy      {commit?, by?, revision_id?, live_id?} -> {"deploy"}: a person deploys; 409 `deploy_running` while another one runs on the host, `plan_outdated` when the plan was read with another revision or live deploy
+      GET  /api/v1/control/infrastructure/environments/setup           ?repository_id=&environment_id= -> {"setup"}: what a new environment starts with, or an existing one as it is saved
+      POST /api/v1/control/infrastructure/environments/check           a draft -> {"check": {name, addresses, service_count, running, memory_mb, hosts, fits, can_save}}: why its name or an address can't be used and what it leaves on each host; nothing changes
+      POST /api/v1/control/infrastructure/environments                 a draft, {repository_id, environment_id?, name, host_id, services: {name: {memory_mb}}, addresses: {web app: {subdomain, domain, account_id}}, takes_over?, by?} -> {"environment", "revision"}: created, or saved again with its id; nothing is deployed
+      GET  /api/v1/control/infrastructure/environments/:id/plan        ?commit= (the newest when absent)&undo_migrations=true -> {"plan"}: what a deploy, or a rollback to a version that ran there, would do; nothing changes
+      POST /api/v1/control/infrastructure/environments/:id/deploy      {commit?, by?, revision_id?, live_id?, undo_migrations?} -> {"deploy"}: a person deploys or rolls back; 409 `deploy_running` while another one runs on the host, `plan_outdated` when the plan was read with another revision or live deploy
+      POST /api/v1/control/infrastructure/environments/:id/remove      {name, by?} -> {"environment"}: a person removes it, with its data, by typing its name; asked again it goes on from the step that failed
       GET  /api/v1/control/infrastructure/environments/:id/adoption    ?project= -> {"adoption": {adopts, changes, stays, blocked, digest}}: what taking a site started by hand over would do; nothing changes
       POST /api/v1/control/infrastructure/environments/:id/adoption    {project, confirmed: digest, by?} -> {"deploy"}: it is taken over as it was read
       POST /api/v1/control/infrastructure/image_pull_credential        {username, token} -> {"set": true}: the GitHub token (read:packages) hosts pull the private run image with; a dispatch cycle runs at once
@@ -56,7 +60,21 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   alias Plug.Conn
   alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
-  alias SymphonyElixir.Infrastructure.{Address, Adoption, AgentUrl, HostsListener, HostsTls, HostVmSettings, Payload}
+
+  alias SymphonyElixir.Infrastructure.{
+    Address,
+    Adoption,
+    AgentUrl,
+    EnvironmentDraft,
+    EnvironmentRemoval,
+    EnvironmentServices,
+    HostsListener,
+    HostsTls,
+    HostVmSettings,
+    Payload,
+    Versions
+  }
+
   alias SymphonyElixirWeb.AgentCommandStreamController
 
   @kinds %{
@@ -114,7 +132,17 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   defp vm_settings_limits(_host), do: nil
 
   @spec environments(Conn.t(), map()) :: Conn.t()
-  def environments(conn, _params), do: json(conn, %{environments: Enum.map(Infrastructure.environments(:all), &Payload.environment/1)})
+  def environments(conn, _params), do: json(conn, %{environments: for(view <- Infrastructure.environments(:all), do: view |> standing() |> Payload.environment())})
+
+  @spec environment(Conn.t(), map()) :: Conn.t()
+  def environment(conn, %{"id" => id}) do
+    with {:ok, %{environment: %{repository_id: repository_id}} = view} <- Infrastructure.environment(id) do
+      {:ok, view |> standing() |> Payload.environment_page(Versions.list(repository_id, view.deploys, view.revision), EnvironmentServices.manifest(repository_id))}
+    end
+    |> answer(conn)
+  end
+
+  defp standing(%{environment: environment, live: live} = view), do: Map.put(view, :standing, Versions.standing(environment.repository_id, live))
 
   @spec image_pull_credential(Conn.t(), map()) :: Conn.t()
   def image_pull_credential(conn, _params) do
@@ -266,13 +294,89 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   defp exit_status(%{"exit_status" => exit_status}) when is_integer(exit_status) and exit_status >= 0, do: {:ok, exit_status}
   defp exit_status(_params), do: {:error, {:invalid_field, "exit_status"}}
 
+  @spec environment_setup(Conn.t(), map()) :: Conn.t()
+  def environment_setup(conn, params) do
+    with {:ok, repository_id} <- field(params, "repository_id"),
+         {:ok, environment_id} <- optional(params, "environment_id"),
+         {:ok, setup} <- EnvironmentDraft.setup(repository_id, environment_id) do
+      {:ok, %{setup: setup}}
+    end
+    |> answer(conn)
+  end
+
+  @spec check_environment(Conn.t(), map()) :: Conn.t()
+  def check_environment(conn, params) do
+    with {:ok, draft} <- draft(params),
+         {:ok, check} <- EnvironmentDraft.check(draft) do
+      {:ok, %{check: check}}
+    end
+    |> answer(conn)
+  end
+
   @spec save_environment(Conn.t(), map()) :: Conn.t()
   def save_environment(conn, params) do
-    with {:ok, repository_id} <- field(params, "repository_id"),
-         {:ok, name} <- field(params, "name"),
-         attrs = Map.take(params, ~w(host_id services domain rollout saved_by status)),
-         {:ok, revision} <- Infrastructure.save_environment(repository_id, name, attrs) do
-      {:ok, %{revision: Payload.revision(revision)}}
+    with {:ok, by} <- optional(params, "by"),
+         {:ok, draft} <- draft(params),
+         {:ok, saved} <- EnvironmentDraft.save(draft, by || "person"),
+         {:ok, view} <- Infrastructure.environment(saved.environment.id) do
+      {:ok, %{environment: view |> standing() |> Payload.environment(), revision: Payload.revision(saved.revision)}}
+    end
+    |> answer(conn)
+  end
+
+  @draft_fields ~w(repository_id environment_id name host_id services addresses takes_over by)
+
+  # A field no draft has is refused, so that one from before (a size, a `domain`) is never taken for saved.
+  defp draft(params) do
+    case Enum.sort(Map.keys(params) -- @draft_fields) do
+      [] ->
+        with {:ok, repository_id} <- field(params, "repository_id"),
+             {:ok, environment_id} <- optional(params, "environment_id"),
+             {:ok, name} <- optional(params, "name"),
+             {:ok, host_id} <- optional(params, "host_id"),
+             {:ok, services} <- named(params, "services"),
+             {:ok, addresses} <- named(params, "addresses") do
+          {:ok,
+           %{
+             repository_id: repository_id,
+             environment_id: environment_id,
+             name: name || "",
+             host_id: host_id,
+             services: services,
+             addresses: addresses,
+             takes_over: params["takes_over"] == true
+           }}
+        end
+
+      [unknown | _more] ->
+        {:error, {:invalid_field, unknown}}
+    end
+  end
+
+  defp named(params, key) do
+    case Map.get(params, key) || %{} do
+      %{} = named -> {:ok, named}
+      _other -> {:error, {:invalid_field, key}}
+    end
+  end
+
+  @spec remove_environment(Conn.t(), map()) :: Conn.t()
+  def remove_environment(conn, %{"id" => id} = params) do
+    with {:ok, name} <- optional(params, "name"),
+         {:ok, by} <- optional(params, "by"),
+         {:ok, _removing} <- EnvironmentRemoval.start(id, %{name: name, by: by}),
+         {:ok, view} <- Infrastructure.environment(id) do
+      {:ok, %{environment: view |> standing() |> Payload.environment()}}
+    end
+    |> answer(conn)
+  end
+
+  @spec end_undo(Conn.t(), map()) :: Conn.t()
+  def end_undo(conn, %{"id" => id} = params) do
+    with {:ok, by} <- optional(params, "by"),
+         {:ok, _deploy} <- Infrastructure.end_undo(id, by),
+         {:ok, view} <- Infrastructure.environment(id) do
+      {:ok, %{environment: view |> standing() |> Payload.environment()}}
     end
     |> answer(conn)
   end
@@ -280,7 +384,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   @spec plan_deploy(Conn.t(), map()) :: Conn.t()
   def plan_deploy(conn, %{"id" => id} = params) do
     with {:ok, commit} <- optional(params, "commit"),
-         {:ok, plan} <- Infrastructure.plan_deploy(id, commit) do
+         {:ok, plan} <- Infrastructure.plan_deploy(id, commit, params["undo_migrations"] in [true, "true"]) do
       {:ok, %{plan: Payload.deploy_plan(plan)}}
     end
     |> answer(conn)
@@ -291,7 +395,8 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     with {:ok, commit} <- optional(params, "commit"),
          {:ok, by} <- optional(params, "by"),
          {:ok, planned} <- planned(params),
-         {:ok, deploy} <- Infrastructure.start_deploy(id, %{commit: commit, by: by, planned: planned}) do
+         asked = %{commit: commit, by: by, planned: planned, undo_migrations: params["undo_migrations"] == true},
+         {:ok, deploy} <- Infrastructure.start_deploy(id, asked) do
       {:ok, %{deploy: Payload.deploy(deploy)}}
     end
     |> answer(conn)
@@ -420,6 +525,6 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   defp status({:account_in_use, _users}), do: 409
   defp status({:recreate_erases, _erasure}), do: 409
   defp status(:switch_running), do: 409
-  defp status({tag, _sentence}) when tag in [:deploy_running, :plan_outdated], do: 409
+  defp status({tag, _sentence}) when tag in [:deploy_running, :plan_outdated, :environment_removing, :no_undo_to_end], do: 409
   defp status(_reason), do: 422
 end

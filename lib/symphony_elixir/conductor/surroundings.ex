@@ -80,7 +80,7 @@ defmodule SymphonyElixir.Conductor.Surroundings do
   defp host(host, now) do
     capacity = get_in(host, [:last_report, "capacity"]) || %{}
     name = Infrastructure.host_name(host.id) || host.name
-    %{name: name, kind: capacity["host_kind"], reporting: reporting?(host, now), free_slots: free_slots(capacity)}
+    %{name: name, kind: capacity["host_kind"], reporting: reporting?(host, now), free_slots: free_slots(host, capacity)}
   end
 
   defp reporting?(%{last_reported_at: reported_at}, now) when is_binary(reported_at) do
@@ -90,8 +90,8 @@ defmodule SymphonyElixir.Conductor.Surroundings do
 
   defp reporting?(_host, _now), do: false
 
-  defp free_slots(%{"slots_total" => total, "slots_used" => used}) when is_integer(total) and is_integer(used), do: max(total - used, 0)
-  defp free_slots(_capacity), do: nil
+  defp free_slots(host, %{"slots_total" => total, "slots_used" => used}) when is_integer(total) and is_integer(used), do: max(Placement.slots(host) - used, 0)
+  defp free_slots(_host, _capacity), do: nil
 
   defp environments do
     case Infrastructure.environments(:all) do
@@ -101,8 +101,8 @@ defmodule SymphonyElixir.Conductor.Surroundings do
   end
 
   defp environment(%{environment: environment, revision: revision, host: host}) do
-    domain = revision && Map.get(revision, :domain)
+    addresses = for {_web_app, %{"name" => name}} <- Enum.sort((revision && revision.addresses) || %{}), do: name
     running = %{repository: environment.repository_id, name: environment.name, status: environment.status}
-    Map.merge(running, %{domain: domain, host: host && host.name})
+    Map.merge(running, %{addresses: addresses, host: host && host.name})
   end
 end

@@ -247,6 +247,15 @@ func (d *Driver) dockerSocket() (string, error) {
 	if d.DockerSocket != "" {
 		return d.DockerSocket, nil
 	}
+	socket, err := DaemonSocket()
+	if err != nil {
+		return "", fmt.Errorf("%w: the run image is pulled from the local Docker daemon only", err)
+	}
+	return socket, nil
+}
+
+// DaemonSocket is the socket the local Docker daemon listens at: DOCKER_HOST's unix:// path, else DefaultDockerSocket.
+func DaemonSocket() (string, error) {
 	host := os.Getenv("DOCKER_HOST")
 	if host == "" {
 		return DefaultDockerSocket, nil
@@ -254,7 +263,7 @@ func (d *Driver) dockerSocket() (string, error) {
 	if path, ok := strings.CutPrefix(host, "unix://"); ok && path != "" {
 		return path, nil
 	}
-	return "", fmt.Errorf("DOCKER_HOST %q is not a Unix socket: the run image is pulled from the local Docker daemon only", host)
+	return "", fmt.Errorf("DOCKER_HOST %q is not a Unix socket", host)
 }
 
 // checkImage refuses an image that is not a run image: the credential is for that package alone.

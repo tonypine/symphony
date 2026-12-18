@@ -38,7 +38,7 @@ defmodule SymphonyElixir.Infrastructure.DeployRunnerTest do
         assert is_reference(timer)
       end)
 
-    assert log =~ "Deploy could not be moved on deploy_id=#{deploy.id} reason="
+    assert log =~ "Deploys could not be moved on id=#{deploy.id} reason="
     {:ok, _mended, []} = Store.write(fn -> with({:ok, mended} <- Store.update(Deploy, deploy.id, %{plan: deploy.plan}, DateTime.utc_now()), do: {:ok, mended, []}) end)
     send(runner, :run)
     _state = :sys.get_state(runner)

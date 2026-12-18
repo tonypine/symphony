@@ -1,14 +1,14 @@
-# Symphony.app's end-to-end suite (the manifest's `products[].e2e`, HomeTests) and the UI half
-# of the update test (UpdateRestartTests): run with `xcodebuild test` as a desktop job on the macOS host, as the
-# desktop user symphony-desktop. XcodeGen makes the project from this
+# Symphony.app's end-to-end suite (the manifest's `products[].e2e`: HomeTests and RepoInfrastructureTests)
+# and the UI half of the update test (UpdateRestartTests): run with `xcodebuild test` as a desktop job on the
+# macOS host, as the desktop user symphony-desktop. XcodeGen makes the project from this
 # file (`xcodegen generate --spec macos/UITests/project.yml`, the manifest's prepare step); the
 # .xcodeproj is generated, never committed.
 #
 # - QaFixture: the UI test host, an app whose launch argument picks a pad (scroll, key and click,
 #   drag, the appearance probe), and the UI adapters' conformance app (macos-appium, its window pads
 #   and qa-fixture:// views).
-# - SymphonyApp: Symphony.app, built with `make app` into macos/build, for HomeTests.
-# - SymphonyE2ETests: one UI testing bundle: HomeTests, the end-to-end suite;
+# - SymphonyApp: Symphony.app, built with `make app` into macos/build, for the end-to-end suite.
+# - SymphonyE2ETests: one UI testing bundle: HomeTests and RepoInfrastructureTests, the end-to-end suite;
 #   UpdateRestartTests, the UI half of the update, restart and rollback test, which only its harness
 #   runs (macos/Tests/e2e/README.md). The old QA driver's classes are retired: their checks run as
 #   Mac2 conformance cases in ui-adapters-ci (priv/ui_driver/xcuitest_mapping.json).

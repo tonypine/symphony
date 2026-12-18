@@ -9,7 +9,7 @@ import XCTest
 @MainActor
 final class SymphonyAddressBlockViewTests: XCTestCase {
     private let tailnet = SymphonyAddressChoice(via: "tailscale", accountID: "pac_t", label: "Tailscale · main", hostname: "mac.tail1234.ts.net")
-    private let cloudflare = SymphonyAddressChoice(via: "cloudflare", accountID: "dpa_c", label: "Cloudflare · main", zones: ["tp.dev.br"])
+    private let cloudflare = SymphonyAddressChoice(via: "cloudflare", accountID: "dpa_c", label: "Cloudflare · main", zones: ["example.net"])
 
     private func height(_ view: some View) -> Double {
         let host = NSHostingView(rootView: view.frame(width: 640))
@@ -24,7 +24,7 @@ final class SymphonyAddressBlockViewTests: XCTestCase {
     func testACloudflareChoiceAddsItsZoneAndSubdomainRowsAndAFailureOnlyItsSentence() {
         let tailscale = height(block(SymphonyAddressRead(choices: [tailnet, cloudflare]), SymphonyAddressDraft(choiceID: tailnet.id)))
         let domain = height(
-            block(SymphonyAddressRead(choices: [tailnet, cloudflare]), SymphonyAddressDraft(choiceID: cloudflare.id, zone: "tp.dev.br", subdomain: "symphony"))
+            block(SymphonyAddressRead(choices: [tailnet, cloudflare]), SymphonyAddressDraft(choiceID: cloudflare.id, zone: "example.net", subdomain: "symphony"))
         )
         XCTAssertGreaterThan(domain, tailscale, "Domain and Subdomain take the Limits row's place, and one more")
 
@@ -48,6 +48,6 @@ final class SymphonyAddressBlockViewTests: XCTestCase {
         XCTAssertEqual(opened, 1)
 
         XCTAssertEqual(height(SymphonyAddressConsumerRow(SymphonyAddressBlock.webhooksLabel, url: nil)), 0)
-        XCTAssertGreaterThan(height(SymphonyAddressConsumerRow(SymphonyAddressBlock.webhooksLabel, url: "https://symphony.tp.dev.br")), 0)
+        XCTAssertGreaterThan(height(SymphonyAddressConsumerRow(SymphonyAddressBlock.webhooksLabel, url: "https://symphony.example.net")), 0)
     }
 }

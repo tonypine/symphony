@@ -3,7 +3,8 @@
 Approved 2026-12-03 ("approve for now, this is the focus now"). This is the copy of the Notion design page
 that runs can read; the Notion page is the record of the discussion. Decisions marked **Decided** were taken
 in that conversation; **Open** items wait for a word. The prototype is at
-[`prototypes/repos-infrastructure/`](prototypes/repos-infrastructure/README.md).
+[`prototypes/repos-infrastructure/`](prototypes/repos-infrastructure/README.md). What an environment is, how it is set up, rolled back and removed has
+changed since (2026-12-17): the module's README (`lib/symphony_elixir/infrastructure/README.md`) says how it is now.
 
 ## 1. Intent
 
@@ -242,13 +243,13 @@ lib/symphony_elixir/infrastructure/
 | providers | `list_providers/0`, `list_domain_providers/0` |
 | accounts | `add_provider_account/2`, `check_provider_account/1`, `remove_provider_account/1`, the same for domain accounts |
 | hosts | `list_hosts/0`, `create_host/2`, `mint_enrolment_token/1`, `enrol_host/2`, `report_host/2` |
-| environments | `list_environments/1` (by repository), `save_environment/3` (returns the revision) |
-| deploy | `plan_deploy/2`, `start_deploy/2` (environment, commit); `Adoption.read/2`, `Adoption.adopt/3` |
+| environments | `list_environments/1` (by repository), `EnvironmentDraft.check/1`, `EnvironmentDraft.save/2`, `EnvironmentRemoval.start/2` |
+| deploy | `plan_deploy/3`, `start_deploy/2` (environment, commit); `Adoption.read/2`, `Adoption.adopt/3` |
 | manifests | `manifest_for_host/1` (what the agent fetches) |
 | secrets | `put_secret/3`, `secret_names_for_host/1`; values only over the agent channel |
 
 **Control API**: `GET /api/v1/infrastructure/{providers,hosts,environments}` and
-`POST /api/v1/control/infrastructure/{provider_accounts,hosts/enrol,environments,environments/:id/deploy,environments/:id/adoption}`,
+`POST /api/v1/control/infrastructure/{provider_accounts,hosts/enrol,environments,environments/:id/deploy,environments/:id/undo/end,environments/:id/remove,environments/:id/adoption}`,
 each one function above. The Mac pages read the first and act through the second.
 
 **Agent tools**, so a Conductor or any agent can do on its ticket what the person does in the UI:
