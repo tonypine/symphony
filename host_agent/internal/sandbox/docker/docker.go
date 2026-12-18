@@ -174,6 +174,21 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		return box, err
 	}
 	reused := container != nil
+	// A sandbox made from another image (an older run image), or before a cache was mounted in
+	// sandboxes, is made again: the ticket's workspace is in its volume, which stays. Not while its
+	// runner still answers (the agent restarted under a live run): that run keeps the sandbox.
+	if reused && container.outdated(spec.Image) {
+		state, err := d.Health(ctx, box)
+		if err != nil {
+			return box, err
+		}
+		if state != sandbox.StateRunning {
+			if _, err := run(ctx, nil, nil, "rm", "-f", containerName(ticket)); err != nil {
+				return box, err
+			}
+			container, reused = nil, false
+		}
+	}
 	if reused && !container.mounts(runnersDir) {
 		return box, fmt.Errorf("sandbox %s was made before the runner cache was mounted in sandboxes: remove it, and its next run makes it again", ticket)
 	}
@@ -624,6 +639,9 @@ func (d *Driver) Health(ctx context.Context, box sandbox.Sandbox) (sandbox.State
 }
 
 type containerState struct {
+	Config struct {
+		Image string `json:"Image"`
+	} `json:"Config"`
 	State struct {
 		Status string `json:"Status"`
 	} `json:"State"`
@@ -645,6 +663,12 @@ func (c containerState) mounts(destination string) bool {
 		}
 	}
 	return false
+}
+
+// outdated says whether the container was made from an image other than image, or lacks a mount
+// every sandbox now has.
+func (c containerState) outdated(image string) bool {
+	return c.Config.Image != image || !c.mounts(runnersDir) || !c.mounts(miseSharedDir)
 }
 
 func (c containerState) address(network string) string {
