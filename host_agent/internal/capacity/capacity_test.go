@@ -65,14 +65,18 @@ func TestAPlaceTakesItsShareOfTheCPUs(t *testing.T) {
 	}
 }
 
-func TestAPlaceTakesItsShareOfTheDisk(t *testing.T) {
+// The places share what is left of the disk once the rest of the VM has its reserve: 20 GB, or a quarter of a larger disk.
+func TestAPlaceTakesItsShareOfTheDiskLessTheReserve(t *testing.T) {
 	cases := []struct {
 		limits Limits
 		diskGB float64
 		want   int
 	}{
-		{Limits{Places: 4}, 120, 30},
-		{Limits{Places: 3}, 100, 33},
+		{Limits{Places: 1}, 80, 60},
+		{Limits{Places: 2}, 80, 30},
+		{Limits{Places: 4}, 120, 22},
+		{Limits{Places: 1}, 40, 20},
+		{Limits{Places: 2}, 15, 0},
 		{Limits{Places: 2}, 0, 0},
 		{Limits{}, 120, 0},
 	}

@@ -62,6 +62,12 @@ func DiskGB() float64 {
 	return float64(total) / (1 << 30)
 }
 
+// DiskFreeGB is what is free of the host's file system, 0 when it can't be read.
+func DiskFreeGB() float64 {
+	total, used, _ := disk("/")
+	return float64(total-used) / (1 << 30)
+}
+
 // Read is the host's figures now.
 func (s *Sampler) Read() Figures {
 	figures := Figures{VCPU: runtime.NumCPU(), VMPlatform: readVMPlatform(s.Proc, s.Sys)}

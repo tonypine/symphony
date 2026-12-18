@@ -54,6 +54,10 @@ type Containers struct {
 	Program []string
 	// Disks is the folder of the jobs' disks (disks.go): /var/lib/symphony/github-disks, but in a test.
 	Disks string
+	// FileSystem is the size of the VM's disk and what is free of it, in GB: package machine's, but in a test.
+	FileSystem func() (sizeGB, freeGB float64)
+	// WithoutDisks, a test's alone, has the volumes be plain ones, with no cap: it needs no loop device.
+	WithoutDisks bool
 
 	// starting is one at a time: two would take the same place.
 	starting sync.Mutex
@@ -136,7 +140,7 @@ func (c *Containers) Start(ctx context.Context, start Start) error {
 	volumes := "symphony-github-" + start.Repository + "-" + strconv.Itoa(place)
 	mounts := []string{"--mount", "type=volume,src=" + volumes + "-docker,dst=/var/lib/docker",
 		"--mount", "type=volume,src=" + volumes + "-cache,dst=/opt/cache"}
-	if start.DiskGB > 0 {
+	if !c.WithoutDisks {
 		if mounts, err = c.attachDisks(ctx, start.ID, volumes, start.DiskGB); err != nil {
 			return fmt.Errorf("its disks: %w", err)
 		}

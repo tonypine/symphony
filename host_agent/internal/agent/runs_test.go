@@ -1362,11 +1362,13 @@ func TestAGitHubJobTakesItsPlacesShareOfTheCPUs(t *testing.T) {
 
 func TestAGitHubJobTakesItsPlacesShareOfTheDisk(t *testing.T) {
 	runs, _, _, _ := newRuns(t, t.TempDir())
-	if gb := runs.PlaceDiskGB(); gb != 0 {
-		t.Fatalf("%d GB with no limits", gb)
+	whole := capacity.Limits{Places: 1}.PlaceDiskGB(machine.DiskGB())
+	// A start may come before Symphony's limits: the job is capped all the same.
+	if gb := runs.PlaceDiskGB(); gb != whole || float64(gb) >= machine.DiskGB() {
+		t.Fatalf("%d GB of %v with no limits", gb, machine.DiskGB())
 	}
-	runs.SetLimits(&capacity.Limits{Places: 1})
-	if gb, whole := runs.PlaceDiskGB(), int(machine.DiskGB()); gb != whole || gb <= 0 {
+	runs.SetLimits(&capacity.Limits{Places: 2})
+	if gb := runs.PlaceDiskGB(); gb > whole/2 {
 		t.Fatalf("%d GB of %d", gb, whole)
 	}
 }

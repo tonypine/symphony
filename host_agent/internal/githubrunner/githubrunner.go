@@ -38,8 +38,8 @@ const OutputBytes = 4000
 // line and in no log.
 type Start struct {
 	ID, Repository, Configuration string
-	// MemoryMB is the most it may use, 0 for no limit, CPUs the CPUs, 0 for no limit, and DiskGB its disks, 0 for no
-	// limit.
+	// MemoryMB is the most it may use, 0 for no limit, CPUs the CPUs, 0 for no limit, and DiskGB its disks
+	// (disks.go).
 	MemoryMB int
 	CPUs     float64
 	DiskGB   int

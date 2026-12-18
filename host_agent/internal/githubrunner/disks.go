@@ -7,6 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
+	"github.com/tonypine/symphony/host_agent/internal/machine"
 )
 
 // A job's Docker and caches are each an ext4 file system in a file of the VM's, its size a share of its place's disk, on a
@@ -14,9 +18,16 @@ import (
 // cloud image), and Docker caps a container's disk only on XFS with them: a file of a fixed size is the cap that needs
 // nothing of the VM's file system. It is sparse, so it takes only what the job wrote. The files stay for the repository's
 // next job in the place, as the volumes did; the loop devices and the volumes go with the runner.
+//
+// All the files together may never grow past the VM's disk less its reserve (capacity.DiskReserveGB), nor past what is
+// free less half the reserve, counted full whatever they hold now: sizeDisks removes the files unused longest for that,
+// gives a job less than its place's share, or refuses its start.
 
 // diskLabel holds the file a runner's volume is on.
 const diskLabel = "symphony.github-disk"
+
+// leastDiskGB is the least a job starts with: less holds no image of a job's Docker beside its caches.
+const leastDiskGB = 5
 
 // defaultDisks is the folder of the jobs' disks.
 const defaultDisks = "/var/lib/symphony/github-disks"
@@ -34,8 +45,142 @@ func (c *Containers) disks() string {
 	return defaultDisks
 }
 
-// attachDisks gives runner id the disks of volumes, its repository's and place's, sizeGB in all, and answers their mounts.
-func (c *Containers) attachDisks(ctx context.Context, id, volumes string, sizeGB int) ([]string, error) {
+func (c *Containers) fileSystem() (sizeGB, freeGB float64) {
+	if c.FileSystem != nil {
+		return c.FileSystem()
+	}
+	return machine.DiskGB(), machine.DiskFreeGB()
+}
+
+// keptDisks are the files of one repository's and place's disks, by their volumes' name.
+type keptDisks struct {
+	files []string
+	// size is what they may grow to, and allocated what they take now.
+	size, allocated int64
+	usedAt          time.Time
+	inUse           bool
+}
+
+// readDisks are the jobs' disks in the folder, by their volumes' name, inUse those a runner's volume is on. What a making
+// that was cut short left goes.
+func (c *Containers) readDisks(ctx context.Context) (map[string]*keptDisks, error) {
+	volumes, err := volumesOf(ctx, runnerLabel)
+	if err != nil {
+		return nil, err
+	}
+	inUse := map[string]bool{}
+	for _, of := range volumes {
+		inUse[of[1]] = true
+	}
+	entries, err := os.ReadDir(c.disks())
+	if err != nil {
+		return nil, err
+	}
+	kept := map[string]*keptDisks{}
+	for _, entry := range entries {
+		file := filepath.Join(c.disks(), entry.Name())
+		if strings.HasSuffix(file, ".part") {
+			if err := removeIfThere(file); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil, err
+		}
+		volumes := entry.Name()
+		for _, part := range diskParts {
+			volumes = strings.TrimSuffix(volumes, "-"+part.name+".img")
+		}
+		disks := kept[volumes]
+		if disks == nil {
+			disks = &keptDisks{}
+			kept[volumes] = disks
+		}
+		disks.files = append(disks.files, file)
+		disks.size += info.Size()
+		disks.allocated += machine.AllocatedBytes(info)
+		disks.inUse = disks.inUse || inUse[file]
+		if info.ModTime().After(disks.usedAt) {
+			disks.usedAt = info.ModTime()
+		}
+	}
+	return kept, nil
+}
+
+// sizeDisks is the size in GB of the disks a job of volumes gets: shareGB, its place's, or what the VM has room for when
+// that is less, or that of the ones kept for it when they fit and are no less than half of it. Other jobs' disks no runner
+// uses go, those unused longest first, until there is room for the share. An error says why there is not enough.
+func (c *Containers) sizeDisks(ctx context.Context, volumes string, shareGB int) (int, error) {
+	diskGB, _ := c.fileSystem()
+	if diskGB <= 0 {
+		return 0, errors.New("the size of the VM's disk could not be read")
+	}
+	if shareGB < leastDiskGB {
+		return 0, fmt.Errorf("a place of this VM has only %d GB of its %.0f GB disk, and a GitHub job needs %d GB: give the VM a larger disk or fewer places",
+			shareGB, diskGB, leastDiskGB)
+	}
+	reserveGB := capacity.DiskReserveGB(diskGB)
+	for {
+		kept, err := c.readDisks(ctx)
+		if err != nil {
+			return 0, err
+		}
+		_, freeGB := c.fileSystem()
+		own := kept[volumes]
+		if own == nil {
+			own = &keptDisks{}
+		}
+		delete(kept, volumes)
+		var othersSize, othersAllocated int64
+		oldest := ""
+		for name, disks := range kept {
+			othersSize += disks.size
+			othersAllocated += disks.allocated
+			if !disks.inUse && (oldest == "" || disks.usedAt.Before(kept[oldest].usedAt)) {
+				oldest = name
+			}
+		}
+		// What the others may still write is taken already, and what the job's own hold is the job's.
+		free := freeGB - reserveGB/2 - inGB(othersSize-othersAllocated) + inGB(own.allocated)
+		room := int(max(0, min(diskGB-reserveGB-inGB(othersSize), free)))
+		if room < shareGB && oldest != "" {
+			if err := removeFiles(ctx, kept[oldest].files); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		size := min(shareGB, room)
+		if size < leastDiskGB {
+			return 0, fmt.Errorf("only %d GB of the VM's %.0f GB disk can go to a GitHub job's disks, and one needs %d GB: %.0f GB are free, %.0f GB of them stay free for the rest of the VM, and the disks of the jobs there may take %.0f GB",
+				size, diskGB, leastDiskGB, freeGB, reserveGB/2, inGB(othersSize))
+		}
+		if ownGB := int(own.size >> 30); ownGB <= size && ownGB >= max(leastDiskGB, (size+1)/2) {
+			return ownGB, nil
+		}
+		return size, nil
+	}
+}
+
+func inGB(bytes int64) float64 { return float64(bytes) / (1 << 30) }
+
+// removeFiles removes disks no runner uses, and the loop devices a crash left on them, which would keep their space.
+func removeFiles(ctx context.Context, files []string) error {
+	for _, file := range files {
+		if err := detachLoops(ctx, file); err != nil {
+			return err
+		}
+		if err := removeIfThere(file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// attachDisks gives runner id the disks of volumes, its repository's and place's, at most shareGB in all (sizeDisks), and
+// answers their mounts.
+func (c *Containers) attachDisks(ctx context.Context, id, volumes string, shareGB int) ([]string, error) {
 	if err := os.MkdirAll(c.disks(), 0o700); err != nil {
 		return nil, fmt.Errorf("the GitHub jobs' disks: %w", err)
 	}
@@ -43,15 +188,24 @@ func (c *Containers) attachDisks(ctx context.Context, id, volumes string, sizeGB
 	if _, err := run(ctx, nil, "docker", "volume", "rm", volumes+"-docker", volumes+"-cache"); err != nil && !strings.Contains(err.Error(), "No such") {
 		return nil, err
 	}
+	sizeGB, err := c.sizeDisks(ctx, volumes, shareGB)
+	if err != nil {
+		return nil, err
+	}
 	var mounts []string
 	for _, part := range diskParts {
 		file := filepath.Join(c.disks(), volumes+"-"+part.name+".img")
-		size := max(1<<30, int64(sizeGB)<<30*part.quarters/4)
+		size := int64(sizeGB) << 30 * part.quarters / 4
+		// A loop device a crash left on the file would be a second way to the same file system, or keep the space of one
+		// that is made again.
+		if err := detachLoops(ctx, file); err != nil {
+			return nil, err
+		}
 		if err := makeDisk(ctx, file, size); err != nil {
 			return nil, err
 		}
-		// A loop device a crash left on the file would be a second way to the same file system.
-		if err := detachLoops(ctx, file); err != nil {
+		// Which are unused longest is told by it.
+		if err := os.Chtimes(file, time.Time{}, time.Now()); err != nil {
 			return nil, err
 		}
 		device, err := run(ctx, nil, "losetup", "--find", "--show", file)

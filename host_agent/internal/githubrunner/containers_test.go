@@ -4,6 +4,7 @@ package githubrunner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -38,7 +39,7 @@ exit 0
 	if err := os.Mkdir(filepath.Join(interfaces, "br-3f1c9a7be2d0"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return &Containers{Firewall: firewall, Interfaces: interfaces}, func() string {
+	return &Containers{Firewall: firewall, Interfaces: interfaces, WithoutDisks: true}, func() string {
 		text, _ := os.ReadFile(filepath.Join(bin, "calls"))
 		return string(text)
 	}
@@ -228,7 +229,7 @@ func TestAJobHasADockerOfItsOwnAndReachesTheInternetOnly(t *testing.T) {
 // jobOutput runs a job that tries, in place of GitHub's program, what its workflow could, and answers what it printed.
 func jobOutput(ctx context.Context, t *testing.T, firewall string, port int) string {
 	t.Helper()
-	containers := &Containers{Firewall: firewall}
+	containers := &Containers{Firewall: firewall, WithoutDisks: true}
 	if containers.Ready(ctx) != nil {
 		containers.Runtime, containers.Options = "runc", []string{"--privileged"}
 	}
@@ -279,7 +280,8 @@ func withDisks(t *testing.T, containers *Containers, losetup string) string {
 			t.Fatal(err)
 		}
 	}
-	containers.Disks = t.TempDir()
+	containers.Disks, containers.WithoutDisks = t.TempDir(), false
+	containers.FileSystem = func() (float64, float64) { return 80, 78 }
 	return containers.Disks
 }
 
@@ -299,11 +301,11 @@ func TestAJobsDisksAreFilesOfItsPlacesShare(t *testing.T) {
 	disks := withDisks(t, containers, `[ "$1" = --find ] && echo /dev/loop7
 exit 0
 `)
-	if err := containers.Start(context.Background(), Start{ID: "rnr_1", Repository: "web", DiskGB: 8}); err != nil {
+	if err := containers.Start(context.Background(), Start{ID: "rnr_1", Repository: "web", DiskGB: 16}); err != nil {
 		t.Fatal(err)
 	}
 	docker, cache := filepath.Join(disks, "symphony-github-web-2-docker.img"), filepath.Join(disks, "symphony-github-web-2-cache.img")
-	if fileSize(t, docker) != 6<<30 || fileSize(t, cache) != 2<<30 {
+	if fileSize(t, docker) != 12<<30 || fileSize(t, cache) != 4<<30 {
 		t.Fatalf("sizes %d %d", fileSize(t, docker), fileSize(t, cache))
 	}
 	seen := calls()
@@ -329,15 +331,15 @@ exit 0
 	again, calls := fakeHost(t, dockerOK)
 	withDisks(t, again, "echo /dev/loop8\n")
 	again.Disks = disks
-	if err := again.Start(context.Background(), Start{ID: "rnr_2", Repository: "web", DiskGB: 8}); err != nil || strings.Contains(calls(), "mkfs") {
+	if err := again.Start(context.Background(), Start{ID: "rnr_2", Repository: "web", DiskGB: 16}); err != nil || strings.Contains(calls(), "mkfs") {
 		t.Fatalf("err = %v, calls\n%s", err, calls())
 	}
-	if err := again.Start(context.Background(), Start{ID: "rnr_3", Repository: "web", DiskGB: 4}); err != nil || strings.Count(calls(), "mkfs.ext4") != 2 || fileSize(t, docker) != 3<<30 {
+	if err := again.Start(context.Background(), Start{ID: "rnr_3", Repository: "web", DiskGB: 8}); err != nil || strings.Count(calls(), "mkfs.ext4") != 2 || fileSize(t, docker) != 6<<30 {
 		t.Fatalf("err = %v, calls\n%s", err, calls())
 	}
 	broken, _ := fakeHost(t, dockerOK)
 	withDisks(t, broken, "echo busy >&2; exit 1\n")
-	if err := broken.Start(context.Background(), Start{ID: "rnr_1", Repository: "web", DiskGB: 8}); err == nil || !strings.Contains(err.Error(), "busy") {
+	if err := broken.Start(context.Background(), Start{ID: "rnr_1", Repository: "web", DiskGB: 16}); err == nil || !strings.Contains(err.Error(), "busy") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -415,5 +417,111 @@ exit 0
 	withDisks(t, broken, "exit 0\n")
 	if err := broken.Clean(context.Background()); err == nil || !strings.Contains(err.Error(), "no daemon") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// keepDisks leaves the two files of a job's disks, sizeGB in all, as one that ended hours ago did.
+func keepDisks(t *testing.T, disks, volumes string, sizeGB int64, hours time.Duration) {
+	t.Helper()
+	for part, quarters := range map[string]int64{"docker": 3, "cache": 1} {
+		file := filepath.Join(disks, volumes+"-"+part+".img")
+		used := time.Now().Add(-hours * time.Hour)
+		if err := errors.Join(os.WriteFile(file, nil, 0o600), os.Truncate(file, sizeGB<<30*quarters/4), os.Chtimes(file, used, used)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// keptGB is what the files of the jobs' disks may grow to together, and which jobs' they are.
+func keptGB(t *testing.T, disks string) (gb int64, names string) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(disks, "*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		gb += fileSize(t, file)
+		if name, found := strings.CutSuffix(filepath.Base(file), "-docker.img"); found {
+			names += strings.TrimPrefix(name, "symphony-github-") + " "
+		}
+	}
+	return gb >> 30, names
+}
+
+// What the jobs' disks may grow to together, the files kept from other repositories' jobs included, leaves the VM its
+// reserve: the files unused longest go first, and those of a runner the VM still has never.
+func TestTheJobsDisksTogetherLeaveTheVMItsReserve(t *testing.T) {
+	// The VM has two runners' containers: one in place 1, which holds api's disks, and the one to start.
+	const held = `case "$1 $2" in
+"network inspect") echo 3f1c9a7be2d04c5a8e6b1f2a3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d ;;
+"ps --all") echo 1 ;;
+"volume ls") [ "$5" = label=symphony.github-runner ] && echo one two ;;
+"volume inspect") case "$5" in one) echo "rnr_9 DISKS/symphony-github-api-1-docker.img" ;; two) echo "rnr_9 DISKS/symphony-github-api-1-cache.img" ;; esac ;;
+"cp -") cat > /dev/null ;;
+esac
+exit 0
+`
+	for name, c := range map[string]struct {
+		keep   func(disks string)
+		share  int
+		freeGB float64
+		total  int64
+		names  string
+		why    string
+	}{
+		"one place": {share: 60, freeGB: 75, total: 60, names: "web-2 "},
+		"kept files of other repositories": {share: 30, freeGB: 75, total: 60, names: "api-1 web-2 ", keep: func(disks string) {
+			keepDisks(t, disks, "symphony-github-api-1", 30, 90)
+			keepDisks(t, disks, "symphony-github-old-2", 30, 80)
+			keepDisks(t, disks, "symphony-github-new-2", 20, 2)
+		}},
+		"only as many as needed": {share: 20, freeGB: 75, total: 60, names: "api-1 new-2 web-2 ", keep: func(disks string) {
+			keepDisks(t, disks, "symphony-github-api-1", 20, 90)
+			keepDisks(t, disks, "symphony-github-old-2", 20, 80)
+			keepDisks(t, disks, "symphony-github-new-2", 20, 2)
+		}},
+		"its own, smaller than the share now is": {share: 30, freeGB: 75, total: 20, names: "web-2 ", keep: func(disks string) {
+			keepDisks(t, disks, "symphony-github-web-2", 20, 80)
+		}},
+		"the rest of the VM took more": {share: 60, freeGB: 40, total: 30, names: "web-2 "},
+		"a cut short making": {share: 60, freeGB: 75, total: 60, names: "web-2 ", keep: func(disks string) {
+			file := filepath.Join(disks, "symphony-github-old-2-docker.img.part")
+			if err := errors.Join(os.WriteFile(file, nil, 0o600), os.Truncate(file, 30<<30)); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		"too little free": {share: 60, freeGB: 14, total: 0, why: "only 4 GB of the VM's 80 GB disk can go to a GitHub job's disks, and one needs 5 GB: 14 GB are free, 10 GB of them stay free for the rest of the VM"},
+		"a running job's disks leave too little": {share: 30, freeGB: 75, total: 57, names: "api-1 ", why: "only 3 GB", keep: func(disks string) {
+			keepDisks(t, disks, "symphony-github-api-1", 57, 90)
+			keepDisks(t, disks, "symphony-github-old-2", 20, 80)
+		}},
+		"a disk with no room for a place": {share: 0, freeGB: 75, why: "a place of this VM has only 0 GB"},
+		"a disk that can't be read":       {share: 60, freeGB: 0, why: "could not be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			containers, calls := fakeHost(t, "")
+			disks := withDisks(t, containers, "[ \"$1\" = --find ] && echo /dev/loop7\nexit 0\n")
+			docker := filepath.Join(filepath.Dir(containers.Firewall), "docker")
+			if err := os.WriteFile(docker, []byte("#!/bin/sh\necho docker \"$*\" >> \"$(dirname \"$0\")/calls\"\n"+strings.ReplaceAll(held, "DISKS", disks)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			containers.FileSystem = func() (float64, float64) { return 80, c.freeGB }
+			if c.freeGB == 0 {
+				containers.FileSystem = func() (float64, float64) { return 0, 0 }
+			}
+			if c.keep != nil {
+				c.keep(disks)
+			}
+			err := containers.Start(context.Background(), Start{ID: "rnr_1", Repository: "web", DiskGB: c.share})
+			if c.why == "" && err != nil || c.why != "" && (err == nil || !strings.Contains(err.Error(), c.why)) {
+				t.Fatalf("err = %v, want %q\n%s", err, c.why, calls())
+			}
+			if strings.Contains(calls(), "docker start") != (c.why == "") {
+				t.Fatalf("calls\n%s", calls())
+			}
+			if total, names := keptGB(t, disks); total != c.total || names != c.names {
+				t.Fatalf("%d GB of %q, want %d GB of %q", total, names, c.total, c.names)
+			}
+		})
 	}
 }

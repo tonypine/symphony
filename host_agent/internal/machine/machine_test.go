@@ -1,6 +1,7 @@
 package machine
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -183,5 +184,33 @@ func TestMemoryInUseIsSetWhereThePlatformSaysWhatIsAvailable(t *testing.T) {
 	figures.setMemory(memoryReading{total: 1 << 30, available: 2 << 30, availableKnown: true})
 	if figures.RAMUsedMB != nil {
 		t.Fatalf("more available than there is: %+v", figures)
+	}
+}
+
+// A sparse file takes of the disk only what was written to it.
+func TestAllocatedBytesAreWhatASparseFileTakes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("counted whole there")
+	}
+	file, err := os.Create(filepath.Join(t.TempDir(), "sparse"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	if _, err := file.Write(make([]byte, 1<<20)); err != nil {
+		t.Fatal(err)
+	}
+	if err := errors.Join(file.Truncate(1<<30), file.Sync()); err != nil {
+		t.Fatal(err)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allocated := AllocatedBytes(info); allocated < 1<<20 || allocated > 1<<28 {
+		t.Fatalf("%d bytes", allocated)
+	}
+	if free := DiskFreeGB(); free <= 0 || free >= DiskGB() {
+		t.Fatalf("%v GB free of %v", free, DiskGB())
 	}
 }

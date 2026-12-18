@@ -737,12 +737,14 @@ func (r *Runs) PlaceCPUs() float64 {
 	return 0
 }
 
-// PlaceDiskGB is the most disk a GitHub job may use, its place's share of the host's, 0 while Symphony set no limits.
+// PlaceDiskGB is the most disk a GitHub job may use, its place's share of the host's less what the rest of the host needs;
+// that of a host of one place while Symphony set no limits, as a job may start before they came.
 func (r *Runs) PlaceDiskGB() int {
-	if limits := r.limits.Load(); limits != nil {
-		return limits.PlaceDiskGB(machine.DiskGB())
+	limits := r.limits.Load()
+	if limits == nil {
+		limits = &capacity.Limits{Places: 1}
 	}
-	return 0
+	return limits.PlaceDiskGB(machine.DiskGB())
 }
 
 // FreeMemoryFloorMB is the memory that stays free on the host, 0 while Symphony set no limits.

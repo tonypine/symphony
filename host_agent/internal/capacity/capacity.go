@@ -34,12 +34,18 @@ func (l Limits) PlaceCPUs(cpus int) float64 {
 	return max(1, float64(cpus)/float64(l.Places))
 }
 
-// PlaceDiskGB is a place's share of a host's disk of diskGB, in whole GB, 0 while no places are set or the disk is not known.
+// DiskReserveGB is what of a host's disk of diskGB GitHub jobs' disks never take: the system, the agent, the images of
+// Docker and the tickets' sandboxes are on it, and have no limit of their own. 20 GB is what Symphony leaves free of a
+// machine's disk too, and a quarter has it grow with the disk, as the tickets do with the VM.
+func DiskReserveGB(diskGB float64) float64 { return max(20, diskGB/4) }
+
+// PlaceDiskGB is a place's share of a host's disk of diskGB less its reserve, in whole GB, 0 while no places are set, the
+// disk is not known or the reserve is all of it.
 func (l Limits) PlaceDiskGB(diskGB float64) int {
 	if l.Places <= 0 {
 		return 0
 	}
-	return int(diskGB / float64(l.Places))
+	return int(max(0, diskGB-DiskReserveGB(diskGB)) / float64(l.Places))
 }
 
 // HostKind is the kind of runs a host of operating system goos (runtime.GOOS) takes, as a
