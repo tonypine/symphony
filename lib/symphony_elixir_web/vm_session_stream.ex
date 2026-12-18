@@ -34,11 +34,19 @@ defmodule SymphonyElixirWeb.VmSessionStream do
   (nil: it is gone already), so a stream never outlives its session.
 
   A side that is woken rather than sent each frame (`{tag, :more}`) gives `read_after`: it answers the frames kept
-  after a frame's number (`{:ok, frames}`), and is asked with the last number sent.
+  after a frame's number (`{:ok, frames}`), and is asked with the last number sent, or `after_number`, the last one
+  the reader already has, when nothing was sent yet: a reader that reconnects is never sent a frame twice.
   """
-  @spec stream(Plug.Conn.t(), [map()], atom(), (map() -> boolean()), {pid() | nil, map()}, read_after() | nil) ::
-          Plug.Conn.t()
-  def stream(conn, first, tag, last?, {session, gone}, read_after \\ nil) do
+  @spec stream(
+          Plug.Conn.t(),
+          [map()],
+          atom(),
+          (map() -> boolean()),
+          {pid() | nil, map()},
+          read_after() | nil,
+          non_neg_integer()
+        ) :: Plug.Conn.t()
+  def stream(conn, first, tag, last?, {session, gone}, read_after \\ nil, after_number \\ 0) do
     conn =
       conn
       |> put_resp_content_type("application/x-ndjson", nil)
@@ -50,7 +58,7 @@ defmodule SymphonyElixirWeb.VmSessionStream do
         conn |> send_frames([gone], fn _frame -> true end) |> elem(1)
 
       {{:cont, conn}, pid} ->
-        stream = %{tag: tag, last?: last?, gone: gone, read_after: read_after, sent: last_number(first, 0)}
+        stream = %{tag: tag, last?: last?, gone: gone, read_after: read_after, sent: last_number(first, after_number)}
         loop(conn, Map.put(stream, :ref, Process.monitor(pid)))
 
       {{:halt, conn}, _session} ->

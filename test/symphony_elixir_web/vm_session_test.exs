@@ -428,6 +428,16 @@ defmodule SymphonyElixirWeb.VmSessionTest do
     assert Enum.map(read, & &1["number"]) == Enum.to_list(1..100) ++ [nil]
   end
 
+  test "a window that reconnects after the last frame it read is sent only what came after it", %{port: port, linux: linux} do
+    {id, _sent} = open!(linux, "shell")
+    assert agent_output(linux, id, [%{output: Base.encode64("one")}, %{output: Base.encode64("two")}]) |> json_response(200)
+    # Nothing newer than frame 2 is kept, so the stream starts empty and is woken by the next frame.
+    reader = person_stream!(port, id, 2)
+    assert agent_output(linux, id, [%{output: Base.encode64("three")}]) |> json_response(200)
+    {read, _reader} = frames_until!(reader, "\"number\":3")
+    assert Enum.map(read, & &1["number"]) == [3]
+  end
+
   @tag timings: [check_ms: 10, attach_ms: 60, agent_silent_ms: 60, person_silent_ms: 60_000, keep_ended_ms: 100]
   @tag keep_alive_ms: 20
   test "an agent that never opened it, or went silent, ends it with what is known", %{port: port, linux: linux} do

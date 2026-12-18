@@ -111,6 +111,22 @@ final class VmSessionTests: XCTestCase {
         XCTAssertEqual(model.state, .ended("Symphony no longer has this session: it ended, or Symphony restarted."))
     }
 
+    func testAFrameReadAgainAfterAReconnectIsShownOnce() async {
+        let symphony = Symphony()
+        let output = { (number: Int, text: String) in self.line(["number": number, "output": Data(text.utf8).base64EncodedString()]) }
+        symphony.reads = [
+            (200, [output(1, "a"), output(2, "b")]),
+            (200, [output(2, "b"), output(3, "c"), line(["ended": ["exit_status": 0, "cause": NSNull()]])]),
+        ]
+        let model = VmSessionModel(api: symphony.api, vm: "linux-1", kind: .shell, person: "tony", retryDelay: .zero)
+        var printed = Data()
+        model.output = { printed.append($0) }
+        await model.open(cols: 80, rows: 24)
+        await until { model.state != .open }
+        XCTAssertEqual(symphony.readAfter, ["0", "2"])
+        XCTAssertEqual(String(decoding: printed, as: UTF8.self), "abc")
+    }
+
     func testAReadThatKeepsDroppingIsTheConnectionLost() async {
         let symphony = Symphony()
         symphony.reads = Array(repeating: (200, []), count: VmSessionModel.rereads + 1)

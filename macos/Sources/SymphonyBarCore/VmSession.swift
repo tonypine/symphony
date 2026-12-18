@@ -413,7 +413,11 @@ public final class VmSessionModel: ObservableObject {
     }
 
     func take(_ frame: VmSessionFrame) {
-        if let number = frame.number { lastNumber = max(lastNumber, number) }
+        // A frame already taken, read again after a reconnect, is not shown twice.
+        if let number = frame.number {
+            guard number > lastNumber else { return }
+            lastNumber = number
+        }
         switch frame {
         case let .output(_, data): output(data)
         case let .picture(_, data): picture = data
