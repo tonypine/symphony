@@ -7,6 +7,9 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   stand in for the agent: a start it said nothing of for two minutes, and a VM that has not reported for ten. Both count from when
   Symphony started listening at the latest: a VM could not report to a Symphony that was stopped or asleep.
 
+  A waiting runner is stopped after ten minutes with no job, or at once when its repository and labels have more runners
+  than jobs that wait for one.
+
   A runner's registration is removed as it ends. One GitHub could not be asked about then is asked for again at each look, as its row
   keeps `github_runner_id` until it is gone.
   """
@@ -208,8 +211,20 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
       check(runner, hosts[runner.host_id], jobs[runner.id], {now, listening_since}, opts)
     end
 
+    stop_extra(opts)
     for %{state: "ended", github_runner_id: id} = runner when id != nil <- list(), do: unregister(runner, opts)
     :ok
+  end
+
+  # The waiting runners of a repository and labels that are more than the jobs that wait for one, as after a job was
+  # cancelled before it got a runner, are stopped: the newest first.
+  defp stop_extra(opts) do
+    queued = Enum.frequencies_by(Jobs.list("queued"), &{&1.repository_id, &1.labels})
+    free = unended() |> Enum.filter(&(&1.state in ["starting", "waiting"])) |> Enum.group_by(&{&1.repository_id, &1.labels})
+
+    for {group, runners} <- free,
+        runner <- runners |> Enum.filter(&(&1.state == "waiting")) |> Enum.reverse() |> Enum.take(max(length(runners) - Map.get(queued, group, 0), 0)),
+        do: stop_idle(runner, opts)
   end
 
   defp take_job(%{state: "busy"} = runner, _job, _now), do: runner

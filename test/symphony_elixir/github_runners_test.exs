@@ -391,7 +391,6 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       [runner] = Runners.unended()
       configured!(world, host, runner)
       report!(host, [%{"id" => runner.id, "state" => "running"}])
-      record!(job(1, "completed", %{"conclusion" => "cancelled"}))
       look!()
       assert [%{state: "waiting"}] = Runners.unended()
 
@@ -410,6 +409,22 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert [%{state: "waiting"}] = Runners.unended()
       report!(host, [%{"id" => runner.id, "state" => "ended", "why" => "Stopped.", "output" => "bye"}])
       assert %{state: "ended", lost: false, ended_why: "Stopped.", output: "bye"} = row(runner)
+    end
+
+    test "a runner whose job was cancelled before it got it is stopped at once", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued"), job(2, "queued")])
+      start!(world)
+      [first, second] = Runners.unended()
+      for runner <- [first, second], do: configured!(world, host, runner)
+      report!(host, [%{"id" => first.id, "state" => "running"}, %{"id" => second.id, "state" => "running"}])
+
+      record!(job(2, "completed", %{"conclusion" => "cancelled"}))
+      look!()
+      # One of them is more than the jobs that wait: the newest goes.
+      assert registered(github) == [first.id]
+      assert [%{type: "github_runner.stop", runner_id: stopped}] = Enum.filter(commands(host), &(&1.type == "github_runner.stop"))
+      assert stopped == second.id
     end
 
     test "a runner whose job ended long ago is stopped, and one Symphony ended already too", %{github: github} = world do
