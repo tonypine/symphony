@@ -4,9 +4,10 @@ defmodule SymphonyElixir.TicketEvents.Journal do
   (`GET /api/v1/events`, `SymphonyElixirWeb.JournalController`).
 
   `read/1` reads every ticket's events and Symphony's own stream (`RunStore.list_all_ticket_events/1`),
-  keeps the ones its filters (`t:opt/0`) let through, and pages them newest first. Each entry is the
+  and of the infrastructure stream what went wrong with GitHub's jobs on a VM (`infrastructure.github_runners_failing`,
+  `infrastructure.github_job_not_rerun`), which no person is asked about; every other write of that stream stays out. It keeps the ones its filters (`t:opt/0`) let through, and pages them newest first. Each entry is the
   event with the ticket it is on (its repository, identifier and title, from the ticket's record;
-  none for Symphony's own stream), its class (`class/1`), whether it is notable
+  none for Symphony's own stream or a VM's runners; a GitHub job has its repository alone), its class (`class/1`), whether it is notable
   (`SymphonyElixir.TicketEvents.Notable`) and who did it (`by/1`).
 
   A page holds `limit` events, and more when its last event shares its `at` with the next ones, so a
@@ -19,6 +20,8 @@ defmodule SymphonyElixir.TicketEvents.Journal do
   @default_limit 50
   @max_limit 200
   @symphony_stream "symphony"
+  @infrastructure_stream "infrastructure"
+  @infrastructure_types ["infrastructure.github_runners_failing", "infrastructure.github_job_not_rerun"]
   @classes %{
     "verdict.recorded" => "verdict",
     "phase.entered" => "move",
@@ -74,6 +77,8 @@ defmodule SymphonyElixir.TicketEvents.Journal do
     "git.pushed" => "run",
     "git.push_failed" => "run",
     "run.changed" => "run",
+    "infrastructure.github_runners_failing" => "run",
+    "infrastructure.github_job_not_rerun" => "run",
     "attempt.pushed" => "run",
     "step.started" => "run",
     "step.completed" => "run",
@@ -110,7 +115,7 @@ defmodule SymphonyElixir.TicketEvents.Journal do
 
   @typedoc """
   `read/1`'s options: `since:` and `until:` (exclusive, on `at`), `repo:` (a repository's key:
-  its tickets' events, and Symphony's own), `epic:` (an epic's identifier: the epic's events and
+  its tickets' events, its GitHub jobs', and Symphony's own and the VMs'), `epic:` (an epic's identifier: the epic's events and
   its sub-tickets'), `classes:` (`class/1`'s names to keep), `notable:` (true keeps the notable
   events only; false, the default here, keeps every event), `limit:` (default #{@default_limit},
   at most #{@max_limit}) and `now:` (the time the rules read, default now).
@@ -158,8 +163,10 @@ defmodule SymphonyElixir.TicketEvents.Journal do
   """
   @spec read([opt()]) :: {:ok, %{entries: [entry()], next_until: DateTime.t() | nil}} | {:error, term()}
   def read(opts \\ []) do
-    with events when is_list(events) <- RunStore.list_all_ticket_events([]),
+    with ticket_events when is_list(ticket_events) <- RunStore.list_all_ticket_events([]),
+         infrastructure_events when is_list(infrastructure_events) <- list_infrastructure_events(),
          records when is_list(records) <- RunStore.list_all_ticket_states() do
+      events = infrastructure_events ++ ticket_events
       records = records |> Enum.map(&TicketState.normalize/1) |> Map.new(&{&1.issue_id, &1})
       now = Keyword.get(opts, :now) || DateTime.utc_now()
       streams = events |> Enum.sort_by(&{at_key(&1), &1.seq || 0}) |> Enum.group_by(& &1.issue_id)
@@ -174,6 +181,8 @@ defmodule SymphonyElixir.TicketEvents.Journal do
       {:ok, page(entries, limit(opts[:limit]))}
     end
   end
+
+  defp list_infrastructure_events, do: RunStore.list_infrastructure_events(types: @infrastructure_types)
 
   @doc """
   Who did `event`: the rule a `rule.action` names; the person or the run its actor is; the rule
@@ -214,6 +223,7 @@ defmodule SymphonyElixir.TicketEvents.Journal do
   end
 
   defp ticket(%Event{issue_id: @symphony_stream}, _record), do: %{repo_key: nil, identifier: nil, title: nil}
+  defp ticket(%Event{issue_id: @infrastructure_stream} = event, _record), do: %{repo_key: job_repository(event), identifier: nil, title: nil}
   defp ticket(event, nil), do: %{repo_key: event.repo_key, identifier: nil, title: nil}
   defp ticket(event, record), do: %{repo_key: event.repo_key || record.repo_key, identifier: record.issue_identifier, title: record.title}
 
@@ -227,10 +237,17 @@ defmodule SymphonyElixir.TicketEvents.Journal do
   # Symphony's own stream is every repository's, and no epic's.
   defp in_scope?(%Event{issue_id: @symphony_stream}, _records, opts), do: is_nil(opts[:epic])
 
+  # A VM serves every repository; a GitHub job is its own repository's.
+  defp in_scope?(%Event{issue_id: @infrastructure_stream} = event, _records, opts),
+    do: is_nil(opts[:epic]) and (is_nil(opts[:repo]) or job_repository(event) in [nil, opts[:repo]])
+
   defp in_scope?(event, records, opts) do
     record = Map.get(records, event.issue_id)
     (is_nil(opts[:repo]) or event.repo_key == opts[:repo]) and in_epic?(record, opts[:epic])
   end
+
+  defp job_repository(%Event{type: "infrastructure.github_job_not_rerun", payload: %{repository_id: repository_id}}), do: repository_id
+  defp job_repository(_vms_runners), do: nil
 
   defp in_epic?(_record, nil), do: true
   defp in_epic?(nil, _epic), do: false

@@ -246,7 +246,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"infrastructure.host_vm_kept", %{host_id: "hst_2", machine_id: "hst_1", reason: "symphony-host holds app (1 container)."}, [],
      %{title: "Host silent after its restart, and not recreated", detail: "symphony-host holds app (1 container)."}},
     {"infrastructure.github_job_not_rerun", %{github_job_id: 7, repository_id: "web", name: "build (macos)", cause: "gh: Not Found (HTTP 404)"}, [],
-     %{title: "build (macos) was not run again: GitHub could not show its workflow run (gh: Not Found (HTTP 404)).", detail: nil}},
+     %{title: "build (macos) was not run again", detail: "GitHub could not show its workflow run: gh: Not Found (HTTP 404)"}},
     {"infrastructure.github_runners_failing", %{host_id: "hst_2", name: "linux-2", repository_id: "web", failures: 3, cause: "It could not start: its disks: no such volume"}, [],
      %{title: "3 GitHub runners in a row failed on linux-2 for the same reason", detail: "It could not start: its disks: no such volume"}},
     {"infrastructure.host_vm_erase_allowed", %{host_id: "hst_2", machine_id: "hst_1", lost_run_ids: ["run-1", "run-2"]}, [],
@@ -1114,7 +1114,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("infrastructure.provider_account_checked", %{name: "Locaweb"}) == %{title: "Provider credential checked", detail: "Locaweb"}
 
       assert render("infrastructure.github_job_not_rerun", %{github_job_id: 7, repository_id: "web", cause: "GitHub's answer could not be read"}) ==
-               %{title: "GitHub job 7 was not run again: GitHub could not show its workflow run (GitHub's answer could not be read).", detail: nil}
+               %{title: "GitHub job 7 was not run again", detail: "GitHub could not show its workflow run: GitHub's answer could not be read"}
     end
 
     test "the design files kept at filing are counted and named" do

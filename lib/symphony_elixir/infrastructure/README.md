@@ -949,7 +949,8 @@ the Mac app reads the view again on each notice. Nothing polls.
 - **Every write is a ledger event.** Each write through the context records a typed `infrastructure.*`
   event (`SymphonyElixir.TicketEvents.Types`) in the same transaction, on the infrastructure stream: the
   ticket events table, under its own key (`{:subject, :infrastructure}`, events carrying `issue_id`
-  `infrastructure`), on no ticket and outside the Journal. `Infrastructure.events/0` reads it. Events
+  `infrastructure`), on no ticket. The Journal shows two of its types, `infrastructure.github_runners_failing`
+  and `infrastructure.github_job_not_rerun`, and no other. `Infrastructure.events/0` reads it. Events
   carry ids and names, never a value. Nothing is written to a log file in its place.
 
 ## Secrets

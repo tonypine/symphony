@@ -76,7 +76,8 @@ defmodule SymphonyElixir.QaSeed do
     them. A `newest` (a payload field to an event type) sets that field to the id of the ticket's newest
     event of the type, so a `plan.traced` names the draft it traced; a `minutes_ago_fields` (a payload
     field to minutes) sets that field to the time that long before the seed's now, as a
-    `plan.drafted`'s `began_at`.
+    `plan.drafted`'s `began_at`. One with `"stream": "infrastructure"` and no `issue` goes on the
+    infrastructure stream instead, with its `type`, `payload` and `minutes_ago`.
 
   It runs as a child of the application between the run store and the orchestrator, when the
   service was started with `--qa-seed <dir>`, so the orchestrator starts with the seeded runs and
@@ -398,6 +399,17 @@ defmodule SymphonyElixir.QaSeed do
         {:ok, _event} -> :ok
         {:error, reason} -> {:error, {{:event, identifier, type}, reason}}
       end
+    end
+  end
+
+  defp event(_dir, _repo_key, _tracker, now, %{"stream" => "infrastructure", "type" => type} = entry) do
+    at = DateTime.add(now, -Map.get(entry, "minutes_ago", 0) * 60, :second)
+
+    with {:ok, event} <- TicketEvents.build_subject(:infrastructure, type, Map.get(entry, "payload", %{}), at: at),
+         {:ok, _result, _events} <- Infrastructure.Store.write(fn -> {:ok, :seeded, [event]} end) do
+      :ok
+    else
+      {:error, reason} -> {:error, {{:event, "infrastructure", type}, reason}}
     end
   end
 

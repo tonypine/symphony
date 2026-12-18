@@ -1073,9 +1073,9 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert log =~ "A GitHub job whose runner broke is not run again: its workflow run could not be read github_job_id=1"
       assert [%{rerun: "unreadable", workflow_read_failures: 1}] = Jobs.list()
 
-      assert [%{payload: payload, summary: %{title: title}}] = not_run_again_events()
+      assert [%{payload: payload, summary: summary}] = not_run_again_events()
       assert payload == %{github_job_id: 1, repository_id: "web", name: "test 1", cause: "gh: Not Found (HTTP 404)"}
-      assert title == "test 1 was not run again: GitHub could not show its workflow run (gh: Not Found (HTTP 404))."
+      assert summary == %{title: "test 1 was not run again", detail: "GitHub could not show its workflow run: gh: Not Found (HTTP 404)"}
 
       # Nothing is read or run of it again, and no person is asked.
       unfail!(github)

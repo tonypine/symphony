@@ -966,7 +966,7 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert Infrastructure.events() |> Enum.map(& &1.issue_id) |> Enum.uniq() == ["infrastructure"]
     end
 
-    test "the infrastructure stream is in the ticket events table, on no ticket and out of the Journal" do
+    test "the infrastructure stream is in the ticket events table, on no ticket and out of the read across tickets" do
       _account = magalu_account!()
 
       assert [%{repo_key: nil, issue_id: "infrastructure"} | _] = Infrastructure.events()

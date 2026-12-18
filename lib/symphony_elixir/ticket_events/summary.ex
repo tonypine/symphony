@@ -509,7 +509,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp summary("infrastructure.github_job_not_rerun", payload, _event) do
     job = text(payload, :name) || "GitHub job #{field(payload, :github_job_id)}"
-    {"#{job} was not run again: GitHub could not show its workflow run (#{text(payload, :cause)}).", []}
+    {"#{job} was not run again", ["GitHub could not show its workflow run: #{text(payload, :cause)}"]}
   end
 
   defp summary("infrastructure.github_runners_failing", payload, _event) do

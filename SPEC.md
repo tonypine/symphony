@@ -785,7 +785,8 @@ The infrastructure module (`lib/symphony_elixir/infrastructure/README.md`) recor
 an `infrastructure.*` event (machine only: an account added or removed, an account's credential checked
 by its driver with the result and the reason of a refusal, an enrolment token minted, a host
 enrolled, an environment saved as a new revision, deployed, rolled back or removed, a secret put) on a stream of its own in the same store,
-which belongs to no ticket and which the Journal does not read. Their payloads carry ids and names, never
+which belongs to no ticket and of which the Journal reads two types alone: the GitHub runners that keep failing on a host and a
+GitHub job not run again. Their payloads carry ids and names, never
 a secret's value.
 
 Where a repository runs is an environment that module keeps: made from the `deploy` block of the repository's manifest,

@@ -106,7 +106,7 @@ final class JournalPageTests: XCTestCase {
     func testTheNightReadsNewestFirstUnderASeparatorForEachDay() throws {
         let model = try self.model()
         XCTAssertEqual(model.days.map(\.title), ["Today, Thu 12 Nov", "Yesterday, Wed 11 Nov"])
-        XCTAssertEqual(model.days.map(\.accessibilityLabel), ["Today, Thu 12 Nov, 12 events", "Yesterday, Wed 11 Nov, 4 events"])
+        XCTAssertEqual(model.days.map(\.accessibilityLabel), ["Today, Thu 12 Nov, 14 events", "Yesterday, Wed 11 Nov, 4 events"])
         let times = model.rows.map(\.entry.at)
         XCTAssertEqual(times, times.sorted(by: >))
         XCTAssertEqual(model.rows.first?.entry.title, "QA passed")
@@ -195,6 +195,27 @@ final class JournalPageTests: XCTestCase {
         XCTAssertNil(unknown.focus)
     }
 
+    func testGitHubRunnersThatKeepFailingAndAJobNotRunAgainAreRowsThatOpenNothing() throws {
+        for file in ["events", "events.limit=200&notable=false"] {
+            let rows = try model(file).rows
+            let failing = try XCTUnwrap(rows.first { $0.id == "i01" })
+            XCTAssertEqual(failing.entry.title, "3 GitHub runners in a row failed on linux-1 for the same reason")
+            XCTAssertEqual(failing.entry.detail, "It could not start: its disks: no such volume")
+            XCTAssertEqual(failing.chipIdentifier, "Symphony")
+            let notRunAgain = try XCTUnwrap(rows.first { $0.id == "i02" })
+            XCTAssertEqual(notRunAgain.entry.title, "build (macos) was not run again")
+            XCTAssertEqual(notRunAgain.entry.detail, "GitHub could not show its workflow run: gh: Not Found (HTTP 404)")
+            XCTAssertEqual(notRunAgain.chipIdentifier, "web-shop")
+            for row in [failing, notRunAgain] {
+                XCTAssertEqual(row.entry.kind, .runFailed)
+                XCTAssertEqual(row.entry.actor, "Symphony")
+                XCTAssertNil(row.focus)
+            }
+        }
+        // Nothing is drawn where there are none.
+        XCTAssertFalse(try model("events.epic=TP-1381&limit=200&notable=true").rows.contains { $0.id.hasPrefix("i") })
+    }
+
     func testFilteredToTheEpicOnlyItsTicketsRemain() throws {
         XCTAssertEqual(JournalQuery(epic: "TP-1381").path(), "api/v1/events?epic=TP-1381&limit=200&notable=true")
         let rows = try model("events.epic=TP-1381&limit=200&notable=true").rows
@@ -205,7 +226,7 @@ final class JournalPageTests: XCTestCase {
     func testEverythingAddsTheRunsFindingsAndNotes() throws {
         XCTAssertEqual(JournalQuery(everything: true).path(), "api/v1/events?limit=200&notable=false")
         let rows = try model("events.limit=200&notable=false").rows
-        XCTAssertEqual(rows.count, 21)
+        XCTAssertEqual(rows.count, 23)
         let kinds = Set(rows.map(\.entry.kind))
         XCTAssertTrue(kinds.isSuperset(of: [.runStarted, .finding, .note, .runPassed, .rule, .pause, .pauseCleared, .ticket, .situation, .person]))
     }
@@ -214,7 +235,7 @@ final class JournalPageTests: XCTestCase {
 
     func testAPageDecodesItsEventsTicketsClassesAndWhoDidThem() throws {
         let page = try payload()
-        XCTAssertEqual(page.events.count, 16)
+        XCTAssertEqual(page.events.count, 18)
         XCTAssertNil(page.nextUntil)
         let first = try XCTUnwrap(page.events.first)
         XCTAssertEqual(first.event.type, "verdict.recorded")

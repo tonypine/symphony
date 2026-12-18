@@ -1985,11 +1985,14 @@ defmodule SymphonyElixir.RunStore do
     with :ok <- ensure_started(), do: transaction(fun)
   end
 
-  @doc "The events of the infrastructure stream (`infrastructure_transaction/1`), oldest first by `at`, then `seq`."
-  @spec list_infrastructure_events() :: [Event.t()] | {:error, term()}
-  def list_infrastructure_events do
+  @doc """
+  The events of the infrastructure stream (`infrastructure_transaction/1`), oldest first by `at`, then `seq`. `opts`: `types:`,
+  as `list_ticket_events/2` takes them.
+  """
+  @spec list_infrastructure_events(keyword()) :: [Event.t()] | {:error, term()}
+  def list_infrastructure_events(opts \\ []) when is_list(opts) do
     with :ok <- ensure_started() do
-      transaction(fn -> read_subject_events(:infrastructure) end)
+      transaction(fn -> read_ticket_events({:subject, :infrastructure}, opts) end)
     end
   end
 
