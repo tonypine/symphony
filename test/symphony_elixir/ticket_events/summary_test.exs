@@ -113,6 +113,9 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"runtime.added", %{run_id: "run-4", runtime: "python@3.12"}, [], %{title: "Runtime added", detail: "python@3.12"}},
     {"service.started", %{run_id: "run-4", service: "redis", image: "redis:7-alpine", by: "agent"}, [], %{title: "Service started", detail: "redis:7-alpine · started by the agent"}},
     {"work.save_asked", %{run_id: "run-4", host_id: "hst-1"}, [], %{title: "Saving the work before its VM is replaced", detail: nil}},
+    {"desktop.control_taken", %{run_id: "run-4", host_id: "hst-1", session_id: "vms_1"}, [], %{title: "A person took control of the VM's desktop", detail: nil}},
+    {"desktop.control_released", %{run_id: "run-4", host_id: "hst-1", session_id: "vms_1", why: "connection"}, [],
+     %{title: "A person gave the VM's desktop back", detail: "The Watch window's connection was lost"}},
     {"work.saved", %{run_id: "run-4", head: "abc", pieces: []}, [], %{title: "Work saved", detail: nil}},
     {"work.save_failed", %{run_id: "run-4", error: "session.jsonl could not be sent"}, [], %{title: "Work not saved", detail: "session.jsonl could not be sent"}},
     {"work.restored", %{run_id: "run-5", saved_by: "run-4", continuation: "resume", why: "Its agent goes on in the session it had."}, [],
@@ -372,6 +375,22 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     assert render("ticket.filed", %{identifier: "TP-1502", kind: "follow_up"}) == %{title: "Follow-up TP-1502 filed", detail: nil}
     assert render("ticket.filed", %{}).title == "Split off a ticket"
     assert render("ticket.filed_from", %{}).title == "Filed by the Conductor from another ticket"
+  end
+
+  test "who held the VM's desktop is named, and why it was given back" do
+    taken = %Event{type: "desktop.control_taken", payload: %{run_id: "run-4"}, actor: %{kind: :person, name: "tony"}}
+    assert Summary.render(taken) == %{title: "tony took control of the VM's desktop", detail: nil}
+
+    for {why, detail} <- [
+          {"person", nil},
+          {"closed", "The Watch window closed"},
+          {"connection", "The Watch window's connection was lost"},
+          {"ended", "The session ended"},
+          {"refused", "The VM could not give it"}
+        ] do
+      released = %Event{type: "desktop.control_released", payload: %{run_id: "run-4", why: why}, actor: %{kind: :person, name: "tony"}}
+      assert Summary.render(released) == %{title: "tony gave the VM's desktop back", detail: detail}
+    end
   end
 
   test "a message is the person's own words, and another writer is named" do
@@ -1016,6 +1035,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"runtime.added", %{run_id: "run_4", runtime: "python@3.12"}},
       {"service.started", %{run_id: "run_4", service: "redis", image: "redis:7-alpine", by: "agent"}},
       {"work.save_asked", %{run_id: "run-4", host_id: "hst-1"}},
+      {"desktop.control_taken", %{run_id: "run-4", host_id: "hst-1", session_id: "vms_1"}},
+      {"desktop.control_released", %{run_id: "run-4", host_id: "hst-1", session_id: "vms_1", why: "ended"}},
       {"work.saved", %{run_id: "run-4", head: "abc", pieces: []}},
       {"work.save_failed", %{run_id: "run-4", error: "the upload failed"}},
       {"work.restored", %{run_id: "run-5", saved_by: "run-4", continuation: "new_session", why: "No session file was saved."}},

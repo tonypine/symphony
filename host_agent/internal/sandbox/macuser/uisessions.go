@@ -274,7 +274,8 @@ func (d *Driver) adapterFetcher() *registryFetcher {
 
 // desktopHandler is what the desktop socket answers: desktop jobs (/run/desktop), UI sessions
 // (uisession.Path, uisession.EvidencePath, uisession.EndPath), runtime fills (uisession.RuntimePath, runtimes.go),
-// the holder of a port (PortHolderPath, portholder.go) and the turns of heavy steps (heavy.Path).
+// the holder of a port (PortHolderPath, portholder.go), the turns of heavy steps (heavy.Path) and whether a person held
+// the desktop since a time (desktop.ControlledPath).
 // The caller holds mu.
 func (d *Driver) desktopHandler(ticket string) http.Handler {
 	sessions := &uisession.Server{
@@ -297,6 +298,7 @@ func (d *Driver) desktopHandler(ticket string) http.Handler {
 	mux.Handle(uisession.RuntimePath, sessions)
 	mux.HandleFunc(PortHolderPath, d.servePortHolder)
 	mux.Handle(heavy.Path, heavy.Handler(&d.heavySteps, ticket))
+	mux.Handle(desktop.ControlledPath, desktop.ControlledHandler(d.Desktop.Lock))
 	return mux
 }
 

@@ -1931,6 +1931,7 @@ defmodule SymphonyElixir.Infrastructure do
          operator_access: OperatorSession.read_report(attr(report, :operator_access)),
          contents: HostContents.read_report(attr(report, :contents), now),
          host_commands: true_or_nil(attr(report, :host_commands)),
+         vm_sessions: true_or_nil(attr(report, :vm_sessions)),
          host_vm_entries: host_vm_entries,
          runs: runs(attr(report, :runs)),
          github_runner: Runners.read_readiness(attr(report, :github_runner)),
@@ -1983,6 +1984,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_present("operator_access", OperatorSession.accept_report(host, report.operator_access, report.agent_started_at))
           |> put_present("contents", HostContents.keep((Map.get(host, :last_report) || %{})["contents"], report.contents))
           |> put_present("host_commands", report.host_commands)
+          |> put_present("vm_sessions", report.vm_sessions)
           |> put_present("runs", report.runs)
           |> put_present("github_runner", report.github_runner)
           |> put_present("unclosed_passes", report.unclosed_passes)

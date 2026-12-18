@@ -89,6 +89,35 @@ defmodule SymphonyElixir.Infrastructure.RunRecordsTest do
     assert %{running: [], waiting: []} = RunRecords.read(@now, job_waits: %{})
   end
 
+  test "a run with less to tell: no title, no usual time, a VM that never said its kind, a past with no dispatch" do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: %{id: host}}} = Infrastructure.enrol_host(token, %{name: "vm-quiet", agent_version: "0.3.0"})
+    :ok = RunStore.put_ticket_state(SymphonyElixir.TicketState.new("web", "issue-8"))
+    # A past run of the repository whose dispatch was never recorded.
+    record!("issue-8", "step.started", step("code"), "run-old", DateTime.add(@now, -9_000))
+    record!("issue-8", "step.completed", Map.put(step("code"), :outcome, "passed"), "run-old", DateTime.add(@now, -8_900))
+
+    ticket = %{repo_key: "web", issue_id: "issue-9", identifier: "SY-9"}
+    spec = %{run_id: "run-2", host_id: host, kind: "implementation", ticket: ticket, steps: [%{"id" => "look"}, %{"id" => "code"}]}
+    :ok = RunStore.put_run_spec("run-2", spec)
+    record!("issue-9", "step.started", step("look"), "run-2", DateTime.add(@now, -50))
+    # A run that has told nothing yet, of a ticket Symphony keeps no record of.
+    :ok = RunStore.put_run_spec("run-3", %{spec | run_id: "run-3", ticket: %{repo_key: "web", issue_id: "issue-7", identifier: "SY-7"}})
+
+    assert %{running: running} = RunRecords.read(@now, snapshot: :unavailable, job_waits: %{})
+    assert %{"run-2" => run, "run-3" => quiet} = Map.new(running, &{&1.id, &1})
+    assert %{title: nil, step: "look", step_seconds: 50, usual_seconds: nil, slow: false, total_seconds: 0} = run
+    assert [%{title: "Set up", seconds: nil}, %{title: "look", state: "now"}, %{title: "code", state: "next", usual_seconds: 100}] = run.steps
+    assert %{title: nil, total_seconds: 0} = quiet
+  end
+
+  test "a job GitHub has not said started yet has been on it no time" do
+    host = host!("linux")
+    job!("ghj-1", "in_progress", [])
+    runner!(host, 1)
+    assert %{running: [%{id: "ghj-1", step_seconds: 0, total_seconds: 0}]} = RunRecords.read(@now, snapshot: %{}, job_waits: %{})
+  end
+
   test "the median of an even count is between its two middles, and of none is nil" do
     assert RunRecords.median([]) == nil
     assert RunRecords.median([4, 1, 3]) == 3
@@ -138,5 +167,29 @@ defmodule SymphonyElixir.Infrastructure.RunRecordsTest do
     runner = %{id: "rnr-1", host_id: host_id, repository_id: "web", labels: [], state: "busy", github_job_id: github_job_id}
     runner = Map.merge(runner, %{created_at: stamp, updated_at: stamp})
     {:ok, _row, []} = Store.write(fn -> with :ok <- Store.insert(Runner, runner), do: {:ok, runner, []} end)
+  end
+
+  test "a run's latest picture is the newest screenshot its QA pass kept; another run's, another kind's or none is nil" do
+    folder = Path.join(System.tmp_dir!(), "run-pictures-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(folder)
+    on_exit(fn -> File.rm_rf(folder) end)
+    :ok = RunStore.put_run_spec("run-qa", %{run_id: "run-qa", host_id: "hst_1", ticket: %{repo_key: "web", issue_id: "issue-qa"}})
+    assert RunRecords.latest_picture("run-qa") == nil
+    assert RunRecords.latest_picture("run-none") == nil
+
+    ingest = fn name, bytes, meta ->
+      path = Path.join(folder, name)
+      File.write!(path, bytes)
+      {:ok, artifact} = SymphonyElixir.Artifacts.ingest(path, Map.merge(%{repo_key: "web", issue_id: "issue-qa"}, meta), roots: [folder])
+      artifact
+    end
+
+    jpeg = fn n -> <<0xFF, 0xD8, 0xFF, 0xE0, 0, 16, "JFIF", 0, n>> end
+    _first = ingest.("a.jpg", jpeg.(1), %{run_id: "run-qa", kind: "screenshot"})
+    newest = ingest.("b.jpg", jpeg.(2), %{run_id: "run-qa", kind: "screenshot"})
+    _other_run = ingest.("c.jpg", jpeg.(3), %{run_id: "run-other", kind: "screenshot"})
+
+    assert %{artifact_id: id, captured_at: %DateTime{}} = RunRecords.latest_picture("run-qa")
+    assert id == newest.id
   end
 end

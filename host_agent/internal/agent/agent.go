@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -33,6 +34,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/status"
 	"github.com/tonypine/symphony/host_agent/internal/trust"
 	"github.com/tonypine/symphony/host_agent/internal/vmcheck"
+	"github.com/tonypine/symphony/host_agent/internal/vmsession"
 )
 
 // Agent is one machine's agent.
@@ -112,6 +114,8 @@ type Agent struct {
 	githubRunners *githubrunner.Runners
 	// hostCommands runs the commands a person gives the host (symphony host ssh).
 	hostCommands hostcommand.Runner
+	// vmSessions runs a person's live sessions on the VM: its shell, and a Mac's desktop (session.open).
+	vmSessions vmsession.Sessions
 	// dataCopier carries a site's data to or from another host. converging is held by a pass that brings the host to its
 	// manifest and by the copy while a service of the data is stopped.
 	dataCopier   apply.DataCopier
@@ -179,6 +183,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}()
 	// Once the stream stopped, the commands a person gave the host are ended with the agent.
 	defer a.hostCommands.Wait()
+	defer a.vmSessions.Wait()
 	defer stream.Wait()
 	var beating sync.WaitGroup
 	beating.Add(1)
@@ -281,6 +286,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	a.hostCommands.Symphony, a.hostCommands.Log = a.client, a.Log
 	a.hostCommands.Scopes = hostcommand.SystemdScopes(filepath.Join(a.StateDir, "host-commands"))
 	a.hostCommands.Scopes.EndLeftovers(ctx, a.Log)
+	a.setUpVMSessions()
 	a.applier = apply.Applier{Root: filepath.Join(a.StateDir, "projects"), Run: a.Docker, Secret: a.client.Secret}
 	a.deployer = a.newDeployer()
 	a.dataCopier.Applier, a.dataCopier.Symphony, a.dataCopier.Stream, a.dataCopier.Log = a.applier, a.client, apply.DockerStream, a.Log
@@ -631,7 +637,37 @@ func (a *Agent) putBuild(report *manifest.Report) {
 		report.AgentDigest, report.AgentArch = a.Digest, selfupdate.Arch()
 	}
 	report.HostCommands = hostcommand.Supported
+	report.VMSessions = a.takesVMSessions()
 }
+
+// desktopWatching is a sandbox driver whose VM has a desktop a person watches and takes control of.
+type desktopWatching interface {
+	WatchedDesktop() vmsession.Desktop
+}
+
+// sessionAccount is whose login shell a session opens: root on a Linux VM, the operator's user on a Mac's, as
+// `symphony host ssh` is.
+func sessionAccount() string {
+	if runtime.GOOS == "darwin" {
+		return "symphony-operator"
+	}
+	return "root"
+}
+
+// setUpVMSessions readies the VM's live sessions: only a host that takes runs (a VM) opens one.
+func (a *Agent) setUpVMSessions() {
+	a.vmSessions.Symphony, a.vmSessions.Log = vmsession.Channel{Client: a.client}, a.Log
+	if !a.takesVMSessions() {
+		return
+	}
+	a.vmSessions.Shell = vmsession.LoginShell(sessionAccount())
+	if watching, ok := a.Sandboxes.(desktopWatching); ok {
+		a.vmSessions.Desktop = watching.WatchedDesktop()
+	}
+}
+
+// takesVMSessions is whether this agent opens a person's live sessions: a VM's that takes runs.
+func (a *Agent) takesVMSessions() bool { return vmsession.Supported && a.Sandboxes != nil }
 
 func readText(path string) (string, error) {
 	data, err := os.ReadFile(path)

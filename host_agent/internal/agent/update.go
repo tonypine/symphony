@@ -13,6 +13,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
 	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
+	"github.com/tonypine/symphony/host_agent/internal/vmsession"
 )
 
 // commandAgentUpdate is Symphony asking the agent to run another build: the one it serves for the
@@ -169,6 +170,8 @@ func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command)
 			return commands.Decline("this host runs no GitHub jobs")
 		}
 		return a.githubRunners.Handle(ctx, command)
+	case vmsession.Type:
+		return a.vmSessions.Start(ctx, command)
 	case hostcommand.Type:
 		if !hostcommand.Supported {
 			return commands.Decline("only a Linux host takes a person's commands from Symphony")
@@ -181,17 +184,23 @@ func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command)
 // holdForUpdate holds the host's work for the update: its runs, the commands a person gives it and the copies of sites'
 // data.
 func (a *Agent) holdForUpdate(ctx context.Context) error {
+	if err := a.vmSessions.HoldForUpdate(); err != nil {
+		return err
+	}
 	if err := a.hostCommands.HoldForUpdate(); err != nil {
+		a.vmSessions.ReleaseUpdateHold()
 		return err
 	}
 	if err := a.dataCopier.HoldForUpdate(); err != nil {
 		a.hostCommands.ReleaseUpdateHold()
+		a.vmSessions.ReleaseUpdateHold()
 		return err
 	}
 	if a.githubRunners != nil {
 		if err := a.githubRunners.HoldForUpdate(ctx); err != nil {
 			a.hostCommands.ReleaseUpdateHold()
 			a.dataCopier.ReleaseUpdateHold()
+			a.vmSessions.ReleaseUpdateHold()
 			return err
 		}
 	}
@@ -201,12 +210,14 @@ func (a *Agent) holdForUpdate(ctx context.Context) error {
 		}
 		a.hostCommands.ReleaseUpdateHold()
 		a.dataCopier.ReleaseUpdateHold()
+		a.vmSessions.ReleaseUpdateHold()
 		return err
 	}
 	return nil
 }
 
 func (a *Agent) releaseUpdateHold() {
+	a.vmSessions.ReleaseUpdateHold()
 	a.hostCommands.ReleaseUpdateHold()
 	a.dataCopier.ReleaseUpdateHold()
 	a.runs.ReleaseUpdateHold()

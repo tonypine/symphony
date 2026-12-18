@@ -43,7 +43,7 @@ var erasing = map[string]struct {
 	"internal/sandbox/macuser/runtimes.go":            {1, "a fetched runtime"},
 	"internal/sandbox/macuser/screen.go":              {1, "a picture's temporary folder"},
 	"internal/sandbox/macuser/operatoraccess.go":      {1, "a temporary folder"},
-	"internal/sandbox/macuser/desktopprovisioning.go": {3, "temporary folders"},
+	"internal/sandbox/macuser/desktopprovisioning.go": {5, "temporary folders, and the input helper's old build in the Symphony folder"},
 	"internal/linuxsetup/linuxsetup.go":               {1, "a temporary folder"},
 	"internal/sandbox/runtimecache/runtimecache.go":   {3, "fetched runtimes"},
 	"internal/runnerrelease/runnerrelease.go":         {6, "fetched runners"},

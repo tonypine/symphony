@@ -231,7 +231,7 @@ func TestTheSetUpLeavesNoSecretInTheCopy(t *testing.T) {
 		}
 		return false
 	})
-	if strings.Join(names, ", ") != "WebDriverAgentMac signature, TCC grants, grants file" {
+	if strings.Join(names, ", ") != "WebDriverAgentMac signature, input helper, TCC grants, grants file" {
 		t.Fatalf("a VM's own steps: %v", names)
 	}
 }

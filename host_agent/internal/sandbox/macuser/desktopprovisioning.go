@@ -6,6 +6,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	_ "embed"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -46,9 +48,11 @@ import (
 //   - the VM's own code-signing certificate (webDriverAgentCertificateName, self-signed, in the System
 //     keychain) and WebDriverAgentMac signed with it, so its designated requirement names the
 //     certificate, not one build;
+//   - the input helper of a Watch window's "Control it yourself" (input.swift, InputHelperApp), built
+//     and signed with that certificate;
 //   - the Accessibility and Screen Recording grants in the system TCC database (SIP is off on these
-//     VMs, so root writes it) for the runner and for Xcode Helper where Xcode has one, each pinned
-//     to the app's own designated requirement;
+//     VMs, so root writes it) for the runner, the input helper and Xcode Helper where Xcode has one,
+//     each pinned to the app's own designated requirement;
 //   - the desktop user's approval of screenshots over SSH (`symphony host screenshot`), so none raises a
 //     prompt over the desktop;
 //   - a plain dark grey wallpaper, so a picture of the screen holds the app and nothing else;
@@ -80,6 +84,8 @@ func (d *Driver) provisionDesktop(ctx context.Context, progress io.Writer, wante
 		{"Automation Mode", d.ensureAutomationMode, false},
 		{"WebDriverAgentMac " + appiumMac2DriverVersion, d.ensureWebDriverAgentBuilt, false},
 		{"WebDriverAgentMac signature", d.ensureWebDriverAgentSigned, true},
+		// Signed with the same certificate, so its Accessibility grant names it.
+		{"input helper", d.ensureInputHelper, true},
 		// They name the certificate that signed it.
 		{"TCC grants", d.ensureTCCGrants, true},
 		{"screenshots over SSH", d.ensureScreenshotsOverSSH, false},
@@ -487,6 +493,99 @@ func (d *Driver) ensureWebDriverAgentSigned(ctx context.Context, progress io.Wri
 	return nil
 }
 
+// inputScript is the input helper's source (input.swift), built once at the VM's setup (ensureInputHelper).
+//
+//go:embed input.swift
+var inputScript string
+
+// inputHelperName is the input helper's app in the Symphony folder, built at the VM's setup: an app, so the
+// Accessibility grant names it by its bundle and its signature (getTCCClientAndRequirement).
+const inputHelperName = "SymphonyInput.app"
+
+// inputHelperBundleID is the input helper's bundle identifier.
+const inputHelperBundleID = "dev.symphony.input"
+
+func (d *Driver) inputHelperApp() string {
+	return filepath.Join(d.ProvisioningPaths.SymphonyFolder, inputHelperName)
+}
+
+// ensureInputHelper builds the input helper (input.swift) into an app in the Symphony folder, root's and
+// readable by all, and signs it with the VM's own certificate; a helper built from this source and signed so is
+// kept. Its source's SHA-256 in the bundle says which source it was built from.
+func (d *Driver) ensureInputHelper(ctx context.Context, progress io.Writer) error {
+	app := d.inputHelperApp()
+	sum := sha256.Sum256([]byte(inputScript))
+	built := hex.EncodeToString(sum[:])
+	stamp := filepath.Join(app, "Contents", "Resources", "source-sha256")
+	if was, err := os.ReadFile(stamp); err == nil && strings.TrimSpace(string(was)) == built {
+		signature, err := runStepCommandForCombinedOutput(ctx, stepCommand{tool: d.Tools.Codesign, args: []string{"-dvv", app}})
+		if err == nil && strings.Contains(signature, "Authority="+webDriverAgentCertificateName) {
+			printSkipped(progress, "input helper", "built and signed")
+			return nil
+		}
+	}
+	identity, err := d.ensureSigningIdentity(ctx, progress)
+	if err != nil {
+		return err
+	}
+	// Built beside where it goes, so it moves there whole.
+	if err := os.MkdirAll(d.ProvisioningPaths.SymphonyFolder, 0o755); err != nil {
+		return err
+	}
+	work, err := os.MkdirTemp(d.ProvisioningPaths.SymphonyFolder, ".input-helper")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	source := filepath.Join(work, "input.swift")
+	if err := os.WriteFile(source, []byte(inputScript), 0o644); err != nil {
+		return err
+	}
+	building := filepath.Join(work, inputHelperName)
+	program := filepath.Join(building, "Contents", "MacOS", "SymphonyInput")
+	if err := os.MkdirAll(filepath.Dir(program), 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(building, "Contents", "Resources"), 0o755); err != nil {
+		return err
+	}
+	swiftc := filepath.Join(filepath.Dir(d.Tools.Swift), "swiftc")
+	if _, err := runStepCommand(ctx, stepCommand{tool: swiftc, args: []string{"-O", "-o", program, source}}); err != nil {
+		return err
+	}
+	info := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>` + inputHelperBundleID + `</string>
+<key>CFBundleName</key><string>SymphonyInput</string>
+<key>CFBundleExecutable</key><string>SymphonyInput</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+</dict></plist>
+`
+	if err := os.WriteFile(filepath.Join(building, "Contents", "Info.plist"), []byte(info), 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(building, "Contents", "Resources", "source-sha256"), []byte(built+"\n"), 0o644); err != nil {
+		return err
+	}
+	sign := stepCommand{tool: d.Tools.Codesign, args: []string{"--force", "--sign", identity, "--keychain", d.ProvisioningPaths.SystemKeychain, building}}
+	if _, err := runStepCommand(ctx, sign); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(app); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(app), 0o755); err != nil {
+		return err
+	}
+	if err := os.Rename(building, app); err != nil {
+		return err
+	}
+	printInstalled(progress, "input helper, signed with \""+webDriverAgentCertificateName+"\"")
+	return nil
+}
+
 // findSigningIdentity is the SHA-1 of the VM's own code-signing identity, "" when there is none.
 func (d *Driver) findSigningIdentity(ctx context.Context) (string, error) {
 	output, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Security, args: []string{"find-identity", "-p", "codesigning", d.ProvisioningPaths.SystemKeychain}})
@@ -578,6 +677,9 @@ var tccServices = []struct{ grant, service string }{
 // (Xcode 27 has none: the runner's own grant is the one that counts there).
 func (d *Driver) getGrantedApps(ctx context.Context) ([]string, error) {
 	apps := []string{d.getWebDriverAgentRunnerApp()}
+	if info, err := os.Stat(d.inputHelperApp()); err == nil && info.IsDir() {
+		apps = append(apps, d.inputHelperApp())
+	}
 	developerDir, err := runStepCommand(ctx, stepCommand{tool: d.Tools.XcodeSelect, args: []string{"-p"}})
 	if err != nil {
 		return nil, err

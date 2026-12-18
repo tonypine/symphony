@@ -2347,6 +2347,31 @@ defmodule SymphonyElixir.QaAgent.StepsTest do
       assert ended =~ "`walk_2_fresh`"
     end
 
+    test "a step that ran while a person held the VM's desktop runs once more on a fresh launch, and that run counts", ctx do
+      tools = Application.get_env(:symphony_elixir, @tools)
+      held = {:seq, [{:ok, %{"controlled" => false}}, {:ok, %{"controlled" => true}}, {:ok, %{"controlled" => false}}]}
+      Application.put_env(:symphony_elixir, @tools, Map.put(tools, "qa_desktop_controlled", held))
+      walks = %{"walk_1" => [{:write, FakeAgent.pass_answer()}], "walk_2" => [{:write, FakeAgent.pass_answer()}]}
+      answers(Map.merge(walks, %{"plan" => [{:write, plan([1, 2])}], "review" => [{:verdict, @pass}]}))
+
+      assert {:ok, %{result: %{verdict: :pass}}} = run(ctx)
+      turns = turns()
+      assert Enum.map(turns, & &1.id) == ["plan", "walk_1", "walk_2", "walk_2_fresh", "design_check", "review"]
+      prompts = Map.new(turns, &{&1.id, &1.prompt})
+      assert prompts["walk_2_fresh"] =~ "A person took control of the desktop while the first ran"
+      refute prompts["walk_2_fresh"] =~ "stayed open from the step before it and did not pass"
+
+      # Asked from each app step's start; never of the second run.
+      asked = for {"qa_desktop_controlled", args} <- tool_calls(), do: args["since"]
+      assert length(asked) == 3
+      assert Enum.all?(asked, &match?({:ok, _at, 0}, DateTime.from_iso8601(&1)))
+
+      completed = for %{payload: %{step_id: "walk_2" <> _} = payload} <- events("step.completed"), do: payload
+      assert [%{step_id: "walk_2", reason: reason}, %{step_id: "walk_2_fresh", result: %{status: "pass"}}] = completed
+      assert reason == "A person took control of the VM's desktop while it ran: it runs once more on a fresh launch, and that run counts"
+      assert prompts["review"] =~ "first run, while a person held the desktop"
+    end
+
     test "an app a session started itself, Symphony's launch having failed, stayed open for the next step", ctx do
       tools = Application.get_env(:symphony_elixir, @tools)
       launched = {:ok, %{"pid" => 4242, "root" => 1}}

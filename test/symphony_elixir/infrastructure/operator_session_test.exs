@@ -291,4 +291,15 @@ defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
     assert OperatorSession.read_report(%{"provisioned" => "yes", "host_key" => "", "error" => 3, "other" => "x"}) == %{"provisioned" => false}
     assert OperatorSession.forget_access(nil) == nil
   end
+
+  test "a live session opens on a VM only: a machine is refused, and the person is recorded", context do
+    now = DateTime.utc_now()
+
+    assert {:error, {:operator_session_refused, "tony-mac is a machine: a session opens on one of its VMs."}} =
+             OperatorSession.start_vm_session("tony-mac", "shell", "tony", now)
+
+    assert {:error, {:operator_session_refused, "The person is empty."}} = OperatorSession.start_vm_session("symphony-host", "shell", "", now)
+    assert {:error, {:operator_session_refused, _no_such}} = OperatorSession.start_vm_session("nowhere", "shell", "tony", now)
+    assert context.machine.kind == "machine"
+  end
 end

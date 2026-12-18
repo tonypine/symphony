@@ -780,6 +780,23 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: {:fields, [:run_id]}
     },
+    # A person took the desktop of the VM a run of the ticket uses, from its Watch window
+    # (`SymphonyElixir.Infrastructure.VmSession`), and gave it back: why (`person`, `closed`, `connection`, `ended`, or
+    # `refused`: the VM could not give it).
+    "desktop.control_taken" => %{
+      writers: [:person],
+      run_kinds: [],
+      required: [run_id: :string, host_id: :string, session_id: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "desktop.control_released" => %{
+      writers: [:person],
+      run_kinds: [],
+      required: [run_id: :string, host_id: :string, session_id: :string],
+      optional: [why: {:enum, ~w(person closed connection ended refused)}] ++ @signal,
+      idempotency: :writer
+    },
     # Symphony sent a run that only saves the work in the ticket's sandbox, on host `host_id`, whose VM is being
     # replaced (`SymphonyElixir.RemoteRuns.Dispatcher.save_work/3`).
     "work.save_asked" => %{
@@ -1767,7 +1784,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [host_id: :string, session_id: :string, person: {:string, 200}, command: {:string, 10_000}],
-      optional: @signal,
+      # A live session's (`SymphonyElixir.Infrastructure.VmSession`): its command is its kind.
+      optional: [kind: {:enum, ~w(shell watch)}] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.operator_session_ended" => %{

@@ -199,6 +199,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert %{"environments" => []} = read!("environments")
       assert %{"hosts" => []} = read!("hosts")
       assert %{"running" => [], "waiting" => _held_by_the_orchestrator} = read!("runs")
+      assert %{"picture" => nil} = read!("runs/run-none/picture")
     end
   end
 

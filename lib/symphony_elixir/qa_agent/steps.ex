@@ -244,6 +244,10 @@ defmodule SymphonyElixir.QaAgent.Steps do
                       "This is the step's second run. The first drove an app that stayed open from the step before it and did not pass, so Symphony " <>
                         "launched the app anew for this one. Judge it from the start, and end the name of " <>
                         "every file you write under `{{evidence_folder}}/` with `-fresh`, so the first run's files are kept.",
+                    fresh_after_person:
+                      "This is the step's second run. A person took control of the desktop while the first ran, so what it saw may be the " <>
+                        "person's doing: Symphony launched the app anew for this one. Judge it from the start, and end the name of " <>
+                        "every file you write under `{{evidence_folder}}/` with `-fresh`, so the first run's files are kept.",
                     launch_failed:
                       "The app: Symphony could not start it for this session ({{why}}), so no app is running for you. " <>
                         "Start it with `ui_start_app` at the step's window size (`window`) and in its launch settings (its page as `page`, its ticket as `ticket`) when the step needs it.",
@@ -387,10 +391,12 @@ defmodule SymphonyElixir.QaAgent.Steps do
       session: nil,
       # The walked steps whose place Symphony could not put the app on, each with why.
       unplaced: [],
-      # The start of the launch step's app until a session is given one, and what of this step's answer
-      # runs again on a fresh launch (`runs_again/3`).
+      # The start of the launch step's app until a session is given one, what of this step's answer
+      # runs again on a fresh launch (`runs_again/3`), and why: the app had stayed open (`:stayed_open`), or a
+      # person held the desktop while the step ran (`:person_held`, `held_by_person/3`).
       undriven: nil,
       again: nil,
+      again_why: nil,
       sessions: %{},
       offsets: %{},
       tokens: QaAgent.empty_tokens(),
@@ -1129,7 +1135,8 @@ defmodule SymphonyElixir.QaAgent.Steps do
         state -> start_agent_step(state, fresh)
       end
 
-    {%{state | answers: both_runs(first, state.answers, step, walked)}, if(step.on_fail, do: outcome, else: :passed)}
+    answers = both_runs(first, state.answers, step, walked, state.again_why)
+    {%{state | answers: answers, again_why: nil}, if(step.on_fail, do: outcome, else: :passed)}
   end
 
   # The second run of `step`, a conversation of its own. Of a walk, it walks the checks that did not pass.
@@ -1149,18 +1156,44 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # Both runs' answers, whole, for the review: the second's count for what it ran again, and the
   # first's of those say so in their title. A second run that gave none leaves the first's as they are,
   # and its step's result says that it gave none.
-  defp both_runs(first, [], _step, _walked), do: first
+  defp both_runs(first, [], _step, _walked, _why), do: first
 
-  defp both_runs(first, again, step, walked) do
+  defp both_runs(first, again, step, walked, why) do
     numbers = Enum.map(walked, & &1.number)
+    first_run = if why == :person_held, do: "first run, while a person held the desktop", else: "first run, on an app that stayed open"
 
     named =
       Enum.map(first, fn {answered, answer} ->
         ran_again? = answered.id == step.id and (walked == [] or not is_map_key(answer, "step") or answer["step"] in numbers)
-        if ran_again?, do: {%{answered | title: "#{answered.title}, first run, on an app that stayed open"}, answer}, else: {answered, answer}
+        if ran_again?, do: {%{answered | title: "#{answered.title}, #{first_run}"}, answer}, else: {answered, answer}
       end)
 
     named ++ again
+  end
+
+  defp fresh_text(%{again_why: :person_held}), do: :fresh_after_person
+  defp fresh_text(_state), do: :fresh_again
+
+  # What of the step runs again on a fresh launch, and why: what did not pass on an app that stayed open
+  # (`runs_again/3`), else, all it walked when a person held the VM's desktop while it ran (`held_by_person/3`). A
+  # second run is never run again.
+  defp again_after(state, step, run, answer) do
+    case runs_again(state, step, answer) do
+      nil ->
+        if held_by_person?(state, step, run),
+          do: %{state | again: Map.get(state.checks, step.id, []), again_why: :person_held},
+          else: %{state | again: nil}
+
+      again ->
+        %{state | again: again, again_why: :stayed_open}
+    end
+  end
+
+  # Whether a person held the VM's desktop from a Watch window while the app step ran (`qa_desktop_controlled`):
+  # what the step saw may be the person's doing. A driver that can't tell, or a host with no desktop to hold, says no.
+  defp held_by_person?(state, step, run) do
+    MapSet.member?(state.app_steps, step.id) and not String.ends_with?(step.id, "_fresh") and
+      match?({:ok, %{"controlled" => true}}, tool(state, "qa_desktop_controlled", %{"since" => DateTime.to_iso8601(run.started.at)}))
   end
 
   # What of `answer` (nil: the step gave none Symphony takes) did not pass on an app another session
@@ -1187,6 +1220,10 @@ defmodule SymphonyElixir.QaAgent.Steps do
 
   # What the ticket and the review are told of the app a step ran on, nil when there is nothing to tell.
   # A second run replaces a first that could not judge; one that failed is judged with it (`review.md`).
+  defp app_reason(%{again: again, again_why: :person_held}, _answer) when is_list(again) do
+    "A person took control of the VM's desktop while it ran: it runs once more on a fresh launch, and that run counts"
+  end
+
   defp app_reason(%{again: again}, answer) when is_list(again) do
     which = if again == [], do: "", else: " (walkthrough step #{Enum.map_join(again, ", ", & &1.number)})"
     counts = if failed?(answer), do: "the review judges both runs", else: "that run counts"
@@ -1313,7 +1350,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   defp passed(state, step, run, answer) do
     state = %{state | answers: state.answers ++ answer_entries(state, step, answer)}
     state = if step.id == @plan, do: state |> Map.put(:plan, answer) |> mark_briefs() |> regroup(), else: state
-    state = %{state | again: runs_again(state, step, answer), unplaced: Enum.reject(state.unplaced, &walks?(state, step, &1.target))}
+    state = state |> again_after(step, run, answer) |> Map.put(:unplaced, Enum.reject(state.unplaced, &walks?(state, step, &1.target)))
     fields = state |> answer_fields(step, answer) |> with_app_reason(state, answer)
     PhaseSteps.record_turn_completed(step, step_context(state, run), fields, duration(run))
     {add_result(state, step, "passed", answer_detail(state, step, answer)), :passed}
@@ -1377,7 +1414,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
   # `on_fail` step, else to the next one, so the review sees what is missing.
   defp failed(state, step, run, why) do
     returns_to = returns_to(state, step)
-    state = %{state | again: runs_again(state, step, nil)}
+    state = again_after(state, step, run, nil)
     fields = with_app_reason(%{outcome: "failed", returns_to: returns_to, reason: "gave no answer Symphony takes: #{why}"}, state, nil)
     PhaseSteps.record_turn_completed(step, step_context(state, run), fields, duration(run))
     {add_result(state, step, "failed", Enum.join([why | List.wrap(app_reason(state, nil))], ". ")), if(step.on_fail, do: :failed, else: :passed)}
@@ -1822,7 +1859,7 @@ defmodule SymphonyElixir.QaAgent.Steps do
     [
       state.services.prompt_parts(state.job, parent(state), [:intro]),
       general_rules(),
-      if(String.ends_with?(step.id, "_fresh"), do: around_text(state, :fresh_again, [])),
+      if(String.ends_with?(step.id, "_fresh"), do: around_text(state, fresh_text(state), [])),
       PhaseSteps.prompt_section(surface_step(state, step), nil, notes),
       context_for(state, step)
     ]

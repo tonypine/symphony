@@ -815,7 +815,9 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
                {"host_vm.ex", "{:ok, _id} = CommandStream.send(machine_id(host), command)"},
                {"runner_loss.ex", ~S|{:ok, _command_id} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id}, command_stream)|},
                # github_runner.start: a runner beside what the VM holds.
-               {"runners.ex", "{:ok, _id} = CommandStream.send(host_id, command)"}
+               {"runners.ex", "{:ok, _id} = CommandStream.send(host_id, command)"},
+               # session.open: a person's shell on the VM, or its desktop to watch; what they do in it is theirs.
+               {"vm_session.ex", "CommandStream.send(host_id, command)"}
              ]
     end
   end

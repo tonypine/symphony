@@ -14,6 +14,8 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   (`SymphonyElixir.Infrastructure.AgentUpdate`), or `agent.address` with its own `host_id` and the
   `url` of the agent channel at Symphony's new address (`SymphonyElixir.Infrastructure.Address`), or
   `host.command`, a person's command to run on the host (`SymphonyElixir.Infrastructure.HostCommand`), or
+  `session.open`, a person's live session on it, whose bytes go on connections of its own
+  (`SymphonyElixir.Infrastructure.VmSession`), or
   `environments.changed`, what its manifest holds changed, or `host.read_projects` and `host.read_passwords`,
   a reading of it (`SymphonyElixir.Infrastructure.HostReading`), or `data.copy`, its side of a copy of a site's data to
   another host (`SymphonyElixir.Infrastructure.DataCopy`). `send/3` gives it an id, keeps it, and hands it
@@ -36,7 +38,7 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
 
   @run_types ~w(run.start run.stop run.remove run.steer answer question.ended)
   @vm_types for prefix <- ~w(vm named_vm), step <- ~w(create restart recreate reconfigure stop start), do: "#{prefix}.#{step}"
-  @host_types @vm_types ++ ~w(agent.update agent.address host.command environments.changed host.read_projects host.read_passwords data.copy github_runner.start github_runner.stop)
+  @host_types @vm_types ++ ~w(agent.update agent.address host.command session.open environments.changed host.read_projects host.read_passwords data.copy github_runner.start github_runner.stop)
 
   @typedoc "A command as it is kept and sent: its id with the fields it was sent with."
   @type command :: %{

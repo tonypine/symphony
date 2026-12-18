@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -50,7 +51,19 @@ type Lock struct {
 	// holder is whose turn it is, nil for no one's of this process, and waiting who asked for one, the first one next.
 	holder  *manifest.DesktopTurn
 	waiting []*waiter
+
+	// person is whether a person holds the desktop from a Watch window (HoldForPerson): no turn starts
+	// meanwhile. held is when each hold started and ended, the last ones (ControlledSince).
+	person  bool
+	held    []hold
+	watches map[chan struct{}]struct{}
 }
+
+// hold is one time a person held the desktop: to is zero while they still do.
+type hold struct{ from, to time.Time }
+
+// maxHolds is how many of a person's holds the lock remembers.
+const maxHolds = 100
 
 // waiter is a Take that waits. woken is told, without waiting for it, when it may be its turn.
 type waiter struct {
@@ -110,13 +123,95 @@ func (l *Lock) wakeNext() {
 func (l *Lock) isNext(waits *waiter) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.holder == nil && l.waiting[0] == waits
+	return l.holder == nil && !l.person && l.waiting[0] == waits
 }
 
 func (l *Lock) tellTurnsChanged() {
 	if l.TurnsChanged != nil {
 		l.TurnsChanged()
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for watch := range l.watches {
+		select {
+		case watch <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// Watch is told each time whose turn it is, who waits or whether a person holds the desktop changes, until stop.
+func (l *Lock) Watch() (changed <-chan struct{}, stop func()) {
+	watch := make(chan struct{}, 1)
+	l.mu.Lock()
+	if l.watches == nil {
+		l.watches = map[chan struct{}]struct{}{}
+	}
+	l.watches[watch] = struct{}{}
+	l.mu.Unlock()
+	return watch, func() {
+		l.mu.Lock()
+		delete(l.watches, watch)
+		l.mu.Unlock()
+	}
+}
+
+// HoldForPerson gives a person the desktop from a Watch window, at once: whatever holds it keeps it (a QA
+// step under way runs again, ControlledSince), and no other turn starts until the function it answers gives
+// it back. Free, the lock's file is taken for the person too, so another program waits as well.
+func (l *Lock) HoldForPerson() (release func()) {
+	l.mu.Lock()
+	l.person = true
+	l.held = append(l.held, hold{from: time.Now()})
+	if len(l.held) > maxHolds {
+		l.held = l.held[len(l.held)-maxHolds:]
+	}
+	free := l.holder == nil
+	l.mu.Unlock()
+	var file *os.File
+	if free {
+		if opened, err := os.OpenFile(l.Path, os.O_RDWR|os.O_CREATE, 0o644); err == nil {
+			if syscall.Flock(int(opened.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+				file = opened
+			} else {
+				opened.Close()
+			}
+		}
+	}
+	l.tellTurnsChanged()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			if file != nil {
+				_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+				file.Close()
+			}
+			l.mu.Lock()
+			l.person = false
+			l.held[len(l.held)-1].to = time.Now()
+			l.wakeNext()
+			l.mu.Unlock()
+			l.tellTurnsChanged()
+		})
+	}
+}
+
+// PersonWaitedFor is whether a person holds the desktop while a turn waits for it: a run waits for the person.
+func (l *Lock) PersonWaitedFor() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.person {
+		return false
+	}
+	return slices.ContainsFunc(l.waiting, func(waits *waiter) bool { return waits.turn.Kind != "" })
+}
+
+// ControlledSince is whether a person held the desktop at any time since since: what a step did on it then
+// is not only the step's.
+func (l *Lock) ControlledSince(since time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.ContainsFunc(l.held, func(h hold) bool { return h.to.IsZero() || h.to.After(since) })
 }
 
 // Block has every Take answer reason, those waiting included, until Unblock: what holds the desktop
@@ -230,4 +325,20 @@ func (l *Lock) wait(ctx context.Context, file *os.File, turn manifest.DesktopTur
 		case <-time.After(lockPoll):
 		}
 	}
+}
+
+// ControlledPath is where a runner asks whether a person held the desktop since a time: GET
+// ?since=<RFC 3339> answers {"controlled": bool}. A QA step that walked while a person held it runs again.
+const ControlledPath = "/run/desktop/controlled"
+
+// ControlledHandler serves ControlledPath from lock.
+func ControlledHandler(lock *Lock) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		since, err := time.Parse(time.RFC3339Nano, r.URL.Query().Get("since"))
+		if r.Method != http.MethodGet || err != nil {
+			answer(w, http.StatusBadRequest, map[string]string{"error": "GET with since, an RFC 3339 time"})
+			return
+		}
+		answer(w, http.StatusOK, map[string]bool{"controlled": lock.ControlledSince(since)})
+	})
 }

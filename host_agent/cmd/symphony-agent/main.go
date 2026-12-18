@@ -104,6 +104,9 @@ func main() {
 	if len(os.Args) > 2 && os.Args[1] == "carry-host-command" {
 		os.Exit(carryHostCommand(os.Args[2]))
 	}
+	if len(os.Args) > 2 && os.Args[1] == "carry-vm-session" {
+		os.Exit(carryVMSession(os.Args[2]))
+	}
 	if len(os.Args) > 1 && os.Args[1] == hostcommand.BoundSubcommand {
 		os.Exit(hostcommand.Bound(os.Args[2:]))
 	}

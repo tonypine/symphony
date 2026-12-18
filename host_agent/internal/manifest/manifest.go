@@ -253,6 +253,9 @@ type Report struct {
 	// HostCommands says the agent runs a person's commands on the host (symphony host ssh); only a
 	// Linux host's sends it, and an agent from before it sends none.
 	HostCommands bool `json:"host_commands,omitempty"`
+	// VMSessions says the agent opens a person's live sessions on the VM (session.open): its shell, and a
+	// Mac's desktop to watch. An agent from before them sends none.
+	VMSessions bool `json:"vm_sessions,omitempty"`
 	// Contents is what lives on the host beside its runs, which a recreate of it would erase; nil while
 	// the agent has not looked yet, and from an agent before it.
 	Contents *HostContents `json:"contents,omitempty"`

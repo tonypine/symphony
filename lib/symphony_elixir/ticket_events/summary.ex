@@ -228,6 +228,8 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("runtime.added", payload, _event), do: {"Runtime added", [text(payload, :runtime)]}
   defp summary("service.started", payload, _event), do: {"Service started", [text(payload, :image), started_by(text(payload, :by))]}
   defp summary("work.save_asked", _payload, _event), do: {"Saving the work before its VM is replaced", []}
+  defp summary("desktop.control_taken", _payload, %Event{actor: actor}), do: {"#{person_name(actor)} took control of the VM's desktop", []}
+  defp summary("desktop.control_released", payload, %Event{actor: actor}), do: {"#{person_name(actor)} gave the VM's desktop back", [released_why(text(payload, :why))]}
   defp summary("work.saved", _payload, _event), do: {"Work saved", []}
   defp summary("work.save_failed", payload, _event), do: {"Work not saved", [text(payload, :error)]}
   defp summary("work.restored", %{continuation: "resume"} = payload, _event), do: {"Work put back, same session", [text(payload, :why)]}
@@ -585,6 +587,15 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp ask_title("message", _from), do: "Ask changed by a message"
   defp ask_title("parent", from), do: "Ask given by #{from || "the parent ticket"}"
   defp ask_title(_source, _from), do: "Ask recorded"
+
+  defp person_name(%{name: name}) when is_binary(name) and name != "", do: name
+  defp person_name(_actor), do: "A person"
+
+  defp released_why("closed"), do: "The Watch window closed"
+  defp released_why("connection"), do: "The Watch window's connection was lost"
+  defp released_why("ended"), do: "The session ended"
+  defp released_why("refused"), do: "The VM could not give it"
+  defp released_why(_person), do: nil
 
   defp message_writer(%{name: name}) when is_binary(name) and name not in ["", "the Director"], do: "#{name} wrote"
   defp message_writer(_actor), do: "You wrote"

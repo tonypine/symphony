@@ -1,0 +1,96 @@
+//go:build !windows
+
+package desktop
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
+)
+
+func TestARunWaitsWhileAPersonHoldsTheDesktopAndTakesItOnceTheyGiveItBack(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "desktop.lock")
+	lock, other := &Lock{Path: path}, &Lock{Path: path}
+	changed, stop := lock.Watch()
+	defer stop()
+	before := time.Now()
+	release := lock.HoldForPerson()
+	<-changed
+	if lock.PersonWaitedFor() {
+		t.Fatal("a run waits with none asking")
+	}
+	// The person's hold takes the file too: another program waits as well.
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	if _, err := other.Take(ctx, manifest.DesktopTurn{}); err == nil {
+		t.Fatal("another program took the desktop a person holds")
+	}
+	cancel()
+	took := make(chan func(), 1)
+	go func() {
+		give, err := lock.Take(context.Background(), manifest.DesktopTurn{Kind: "qa", Sandbox: "sy-1"})
+		if err != nil {
+			t.Error(err)
+		}
+		took <- give
+	}()
+	awaitWhose(t, lock, "no one | sy-1")
+	if !lock.PersonWaitedFor() {
+		t.Fatal("the run waiting for the person is not told")
+	}
+	select {
+	case <-took:
+		t.Fatal("the run took the desktop a person holds")
+	case <-time.After(300 * time.Millisecond):
+	}
+	release()
+	release()
+	(<-took)()
+	if !lock.ControlledSince(before) || lock.ControlledSince(time.Now()) {
+		t.Fatal("ControlledSince does not say when the person held it")
+	}
+}
+
+func TestAPersonTakesADesktopAStepHoldsAndTheStepIsToldToRunAgain(t *testing.T) {
+	lock := &Lock{Path: filepath.Join(t.TempDir(), "desktop.lock")}
+	give, err := lock.Take(context.Background(), manifest.DesktopTurn{Kind: "qa", Sandbox: "sy-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stepStarted := time.Now().Add(-time.Second)
+	release := lock.HoldForPerson()
+	server := httptest.NewServer(ControlledHandler(lock))
+	defer server.Close()
+	ask := func(query string) (int, string) {
+		response, err := http.Get(server.URL + ControlledPath + query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		body, _ := io.ReadAll(response.Body)
+		return response.StatusCode, string(body)
+	}
+	if status, body := ask("?since=" + stepStarted.Format(time.RFC3339Nano)); status != 200 || !strings.Contains(body, `"controlled":true`) {
+		t.Fatalf("%d %s", status, body)
+	}
+	release()
+	give()
+	if status, body := ask("?since=" + time.Now().Add(time.Second).Format(time.RFC3339Nano)); status != 200 || !strings.Contains(body, `"controlled":false`) {
+		t.Fatalf("%d %s", status, body)
+	}
+	if status, _ := ask("?since=yesterday"); status != 400 {
+		t.Fatalf("a bad time answered %d", status)
+	}
+	for range maxHolds + 5 {
+		lock.HoldForPerson()()
+	}
+	if len(lock.held) != maxHolds {
+		t.Fatalf("%d holds kept", len(lock.held))
+	}
+}

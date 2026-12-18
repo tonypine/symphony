@@ -189,7 +189,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
       workspace: context.workspace,
       base_branch: context.base_branch,
       open_base: &open_base(context, &1, &2),
-      close_base: &close_base(context, &1)
+      close_base: &close_base(context, &1),
+      agent_socket: context[:agent_socket]
     ]
   end
 

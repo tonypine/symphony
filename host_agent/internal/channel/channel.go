@@ -318,6 +318,94 @@ func hostCommandPath(sessionID, part string) string {
 	return "/host_commands/" + url.PathEscape(sessionID) + "/" + part
 }
 
+// SessionSize is a live session's window: its columns and rows.
+type SessionSize struct {
+	Cols int `json:"cols"`
+	Rows int `json:"rows"`
+}
+
+// SessionInput is one frame of what a person sends a live session (vmsession): what is typed, the window's size,
+// taking or giving back the desktop, a pointer or key event while it is held, or the session's end.
+type SessionInput struct {
+	Input   []byte       `json:"input,omitempty"`
+	Size    *SessionSize `json:"size,omitempty"`
+	Control string       `json:"control,omitempty"`
+	// View is what the window shows: the whole desktop ("desktop", the default) or the front app's window ("app").
+	View  string          `json:"view,omitempty"`
+	Event json.RawMessage `json:"event,omitempty"`
+	End   bool            `json:"end,omitempty"`
+}
+
+// SessionDesktop is the desktop's state a Watch window shows: whether a person holds it, and whether a run waits
+// for it meanwhile.
+type SessionDesktop struct {
+	RunWaiting bool `json:"run_waiting"`
+	Controlled bool `json:"controlled"`
+	// Refusal is why the person's control was not taken, the once it was asked.
+	Refusal string `json:"refusal,omitempty"`
+}
+
+// SessionOutput is one frame a live session puts out: what the shell printed, a picture of the desktop (JPEG),
+// the desktop's state, or the session's end with its exit status and why.
+type SessionOutput struct {
+	Output  []byte          `json:"output,omitempty"`
+	Picture []byte          `json:"picture,omitempty"`
+	Desktop *SessionDesktop `json:"desktop,omitempty"`
+	Exit    *int            `json:"exit,omitempty"`
+	Cause   string          `json:"cause,omitempty"`
+}
+
+// SessionInputStream reads a live session's frames from Symphony, one at a time, as they come.
+type SessionInputStream struct {
+	body    io.ReadCloser
+	decoder *json.Decoder
+}
+
+// Next is the next frame; io.EOF once Symphony ended the stream. An empty frame is Symphony saying the stream lives.
+func (s *SessionInputStream) Next() (SessionInput, error) {
+	var frame SessionInput
+	err := s.decoder.Decode(&frame)
+	return frame, err
+}
+
+// Close ends the stream.
+func (s *SessionInputStream) Close() error { return s.body.Close() }
+
+// SessionInput opens the session's input: one long request whose answer is the frames the person sends, the
+// window's size first, kept open for as long as the session is. It is the session's own connection, never the
+// command stream's.
+func (c *Client) SessionInput(ctx context.Context, sessionID string) (*SessionInputStream, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base()+sessionPath(sessionID, "input"), nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+c.Credential)
+	// No timeout on the whole answer: it lasts the session. Symphony writes to it every 10 seconds.
+	client := &http.Client{Transport: c.HTTP.Transport, CheckRedirect: c.HTTP.CheckRedirect, Jar: c.HTTP.Jar}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode/100 != 2 {
+		defer response.Body.Close()
+		data, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+		return nil, refusal(http.MethodGet, sessionPath(sessionID, "input"), response.StatusCode, data)
+	}
+	return &SessionInputStream{body: response.Body, decoder: json.NewDecoder(response.Body)}, nil
+}
+
+// SendSessionOutput gives Symphony the frames the session put out since the last send.
+func (c *Client) SendSessionOutput(ctx context.Context, sessionID string, frames []SessionOutput) error {
+	body := struct {
+		Frames []SessionOutput `json:"frames"`
+	}{frames}
+	return c.do(ctx, http.MethodPost, sessionPath(sessionID, "output"), body, true, nil)
+}
+
+func sessionPath(sessionID, part string) string {
+	return "/sessions/" + url.PathEscape(sessionID) + "/" + part
+}
+
 // CopyPiece is one piece of a site's data on its way to another host: its number in the copy, from 1, the service it is
 // of and, with End, the SHA-256 (lowercase hex) of all that service's bytes, after which the next service's come.
 type CopyPiece struct {

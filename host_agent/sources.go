@@ -9,6 +9,7 @@ import "embed"
 var (
 	//go:embed internal/sandbox/macuser/vmsetup.go internal/sandbox/macuser/desktopprovisioning.go internal/sandbox/macuser/desktopuser.go
 	//go:embed internal/sandbox/macuser/desktopready.go internal/sandbox/macuser/desktop-root.sh internal/sandbox/macuser/desktop-user.sh
+	//go:embed internal/sandbox/macuser/input.swift
 	MacSetUp embed.FS
 	//go:embed internal/linuxsetup/linuxsetup.go
 	LinuxSetUp embed.FS

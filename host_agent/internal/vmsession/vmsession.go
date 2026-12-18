@@ -1,0 +1,416 @@
+// Package vmsession runs a person's live sessions on the VM (Symphony's session.open): a login shell in a
+// terminal, or a Mac's desktop as its user sees it, with the person's hands on it while they hold control.
+//
+// The command stream carries only session.open. The session's bytes go on connections of its own: one long
+// request whose answer is what the person sends (channel.Client.SessionInput), and short requests, one after
+// the other, with what the session put out (channel.Client.SendSessionOutput). What came out while a send was
+// on its way goes in the next one, so a slow connection sends fewer, larger requests and never falls behind.
+//
+// Only the session id is logged: never what is typed, printed or pictured.
+package vmsession
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"sync"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/channel"
+	"github.com/tonypine/symphony/host_agent/internal/commands"
+)
+
+// Type is the command stream's type of a live session.
+const Type = "session.open"
+
+// StatusLost is the exit status of a session that ended without its shell's.
+const StatusLost = 255
+
+// Symphony is the agent channel's part a session needs (channel.Client).
+type Symphony interface {
+	SessionInput(ctx context.Context, sessionID string) (InputStream, error)
+	SendSessionOutput(ctx context.Context, sessionID string, frames []channel.SessionOutput) error
+}
+
+// InputStream is the person's frames, as they come (channel.SessionInputStream).
+type InputStream interface {
+	Next() (channel.SessionInput, error)
+	Close() error
+}
+
+// Terminal is a login shell in a pseudo-terminal: what it prints is read, what is typed written.
+type Terminal interface {
+	io.ReadWriter
+	Resize(cols, rows int) error
+	// Hangup ends the shell as a closed terminal does.
+	Hangup()
+	// Wait is the shell's exit status once it ended.
+	Wait() int
+}
+
+// Desktop is a Mac's desktop, as a Watch window sees it and a person's hands drive it.
+type Desktop interface {
+	// Picture is the desktop as its user sees it, JPEG: all of it (ViewDesktop), or the front app's window (ViewApp).
+	Picture(ctx context.Context, view string) ([]byte, error)
+	// TakeControl gives the person the desktop: their events go to it until the hands are given back.
+	TakeControl(ctx context.Context) (Hands, error)
+	// RunWaiting is whether a run waits for the desktop; Changed is told when that may have changed.
+	RunWaiting() bool
+	Changed() <-chan struct{}
+}
+
+// What a Watch window shows.
+const (
+	ViewDesktop = "desktop"
+	ViewApp     = "app"
+)
+
+// Hands drive the desktop for the person who holds control.
+type Hands interface {
+	Send(event json.RawMessage) error
+	Release()
+}
+
+// Sessions runs the VM's live sessions, any number at once.
+type Sessions struct {
+	Symphony Symphony
+	Log      *log.Logger
+	// Shell starts the login shell of a session sized cols x rows; nil on a VM that takes none.
+	Shell func(ctx context.Context, cols, rows int) (Terminal, error)
+	// Desktop is the VM's desktop; nil on a VM that has none to watch.
+	Desktop Desktop
+	// PictureEvery is the time between two pictures of the desktop (a second when zero).
+	PictureEvery time.Duration
+	// LostAfter is how long Symphony may not answer before the session is ended (a minute when zero).
+	LostAfter time.Duration
+	// RetryEvery is the wait between tries of a request Symphony did not answer (a second when zero).
+	RetryEvery time.Duration
+
+	mu      sync.Mutex
+	running int
+	held    bool
+	going   sync.WaitGroup
+}
+
+// request is what session.open carries beside its type.
+type request struct {
+	SessionID string `json:"session_id"`
+	Kind      string `json:"kind"`
+	Cols      int    `json:"cols"`
+	Rows      int    `json:"rows"`
+}
+
+// Start takes a session.open and answers at once: the session goes on beside the stream.
+func (s *Sessions) Start(ctx context.Context, command commands.Command) error {
+	var asked request
+	if err := json.Unmarshal(command.Data, &asked); err != nil || asked.SessionID == "" || asked.Cols <= 0 || asked.Rows <= 0 {
+		return commands.Decline("session.open carries no session or no window size")
+	}
+	switch {
+	case asked.Kind == "shell" && s.Shell == nil:
+		return commands.Decline("this VM opens no shell")
+	case asked.Kind == "watch" && s.Desktop == nil:
+		return commands.Decline("this VM has no desktop to watch")
+	case asked.Kind != "shell" && asked.Kind != "watch":
+		return commands.Decline("a session is a shell or a watch")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.held {
+		return errors.New("the agent is updating itself: the session opens on its new build")
+	}
+	s.running++
+	s.going.Add(1)
+	go func() {
+		defer s.going.Done()
+		defer func() {
+			s.mu.Lock()
+			s.running--
+			s.mu.Unlock()
+		}()
+		s.run(ctx, asked)
+	}()
+	return nil
+}
+
+// HoldForUpdate has no session open until ReleaseUpdateHold; declined while one is open, which the agent's
+// exit for its new build would end.
+func (s *Sessions) HoldForUpdate() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.running > 0 {
+		return commands.Decline("a person's session is open on the VM")
+	}
+	s.held = true
+	return nil
+}
+
+// ReleaseUpdateHold ends the hold of an update that failed.
+func (s *Sessions) ReleaseUpdateHold() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.held = false
+}
+
+// Wait returns once every session ended, after the context they were started with did.
+func (s *Sessions) Wait() { s.going.Wait() }
+
+func (s *Sessions) logf(format string, args ...any) {
+	if s.Log != nil {
+		s.Log.Printf(format, args...)
+	}
+}
+
+func (s *Sessions) lostAfter() time.Duration    { return orDefault(s.LostAfter, time.Minute) }
+func (s *Sessions) retryEvery() time.Duration   { return orDefault(s.RetryEvery, time.Second) }
+func (s *Sessions) pictureEvery() time.Duration { return orDefault(s.PictureEvery, time.Second) }
+
+func orDefault(value, otherwise time.Duration) time.Duration {
+	if value > 0 {
+		return value
+	}
+	return otherwise
+}
+
+// session is one session's state on this side.
+type session struct {
+	owner *Sessions
+	id    string
+	out   *outbox
+	input chan channel.SessionInput
+}
+
+func (s *Sessions) run(ctx context.Context, asked request) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	current := &session{owner: s, id: asked.SessionID, out: newOutbox(), input: make(chan channel.SessionInput, 64)}
+	s.logf("session %s: opened (%s)", asked.SessionID, asked.Kind)
+	sent := make(chan struct{})
+	go func() {
+		defer close(sent)
+		current.send(ctx, cancel)
+	}()
+	go current.read(ctx, cancel)
+	var exit int
+	var cause string
+	if asked.Kind == "shell" {
+		exit, cause = current.shell(ctx, asked.Cols, asked.Rows)
+	} else {
+		exit, cause = current.watch(ctx)
+	}
+	current.out.finish(exit, cause)
+	<-sent
+	s.logf("session %s: ended with %d", asked.SessionID, exit)
+}
+
+// read takes the person's frames from Symphony until the session ends: a broken stream is opened again, for
+// as long as Symphony answers within LostAfter.
+func (c *session) read(ctx context.Context, cancel context.CancelFunc) {
+	defer close(c.input)
+	lostAt := time.Now().Add(c.owner.lostAfter())
+	for ctx.Err() == nil {
+		stream, err := c.owner.Symphony.SessionInput(ctx, c.id)
+		if err != nil {
+			if gone(err) || time.Now().After(lostAt) {
+				c.out.lose(fmt.Sprintf("Symphony's connection for the session could not be opened: %v", err))
+				cancel()
+				return
+			}
+			sleep(ctx, c.owner.retryEvery())
+			continue
+		}
+		for {
+			frame, err := stream.Next()
+			if err != nil {
+				break
+			}
+			lostAt = time.Now().Add(c.owner.lostAfter())
+			if frame.End {
+				stream.Close()
+				c.input <- frame
+				return
+			}
+			select {
+			case c.input <- frame:
+			case <-ctx.Done():
+				stream.Close()
+				return
+			}
+		}
+		stream.Close()
+	}
+}
+
+// send gives Symphony what the session put out, in order, until its end is sent.
+func (c *session) send(ctx context.Context, cancel context.CancelFunc) {
+	for {
+		frames, last := c.out.take(ctx)
+		if len(frames) == 0 && !last {
+			return
+		}
+		lostAt := time.Now().Add(c.owner.lostAfter())
+		for {
+			err := c.owner.Symphony.SendSessionOutput(context.WithoutCancel(ctx), c.id, frames)
+			if err == nil {
+				break
+			}
+			if gone(err) || time.Now().After(lostAt) {
+				cancel()
+				return
+			}
+			sleep(context.Background(), c.owner.retryEvery())
+		}
+		if last {
+			return
+		}
+	}
+}
+
+// gone is whether Symphony no longer knows the session: it ended there, or Symphony restarted.
+func gone(err error) bool {
+	var refused *channel.RefusedError
+	return errors.As(err, &refused) && refused.Status == 404
+}
+
+func sleep(ctx context.Context, wait time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(wait):
+	}
+}
+
+// shell runs the login shell until it ends, or the person ends the session.
+func (c *session) shell(ctx context.Context, cols, rows int) (int, string) {
+	terminal, err := c.owner.Shell(ctx, cols, rows)
+	if err != nil {
+		return StatusLost, fmt.Sprintf("The shell could not start: %v", err)
+	}
+	printed := make(chan struct{})
+	go func() {
+		defer close(printed)
+		buffer := make([]byte, 32<<10)
+		for {
+			count, err := terminal.Read(buffer)
+			if count > 0 {
+				c.out.print(buffer[:count])
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	waited := make(chan int, 1)
+	go func() { waited <- terminal.Wait() }()
+	for {
+		select {
+		case status := <-waited:
+			<-printed
+			return status, ""
+		case frame, open := <-c.input:
+			if !open || frame.End {
+				terminal.Hangup()
+				status := <-waited
+				return status, ""
+			}
+			switch {
+			case frame.Size != nil:
+				_ = terminal.Resize(frame.Size.Cols, frame.Size.Rows)
+			case len(frame.Input) > 0:
+				_, _ = terminal.Write(frame.Input)
+			}
+		case <-ctx.Done():
+			terminal.Hangup()
+			status := <-waited
+			return status, c.out.lostCause()
+		}
+	}
+}
+
+// watch sends a picture of the desktop each PictureEvery while the session is open, and the person's events
+// while they hold control.
+func (c *session) watch(ctx context.Context) (int, string) {
+	desktop := c.owner.Desktop
+	var hands Hands
+	defer func() {
+		if hands != nil {
+			hands.Release()
+		}
+	}()
+	view := ViewDesktop
+	tell := func(refusal string) {
+		c.out.desktop(channel.SessionDesktop{RunWaiting: hands != nil && desktop.RunWaiting(), Controlled: hands != nil, Refusal: refusal})
+	}
+	ticker := time.NewTicker(c.owner.pictureEvery())
+	defer ticker.Stop()
+	c.picture(ctx, view)
+	for {
+		select {
+		case <-ticker.C:
+			c.picture(ctx, view)
+		case <-desktop.Changed():
+			tell("")
+		case frame, open := <-c.input:
+			if !open || frame.End {
+				return 0, ""
+			}
+			switch {
+			case frame.View == ViewDesktop || frame.View == ViewApp:
+				view = frame.View
+				c.picture(ctx, view)
+			case frame.Control == "take" && hands == nil:
+				taken, err := desktop.TakeControl(ctx)
+				if err != nil {
+					// The person is told why, in the window they asked from.
+					c.logf("could not take control: %v", err)
+					tell(err.Error())
+					continue
+				}
+				hands = taken
+				tell("")
+			case frame.Control == "release" && hands != nil:
+				hands.Release()
+				hands = nil
+				tell("")
+			case len(frame.Event) > 0 && hands != nil:
+				if err := hands.Send(frame.Event); err != nil {
+					c.logf("an event did not reach the desktop: %v", err)
+				}
+			}
+		case <-ctx.Done():
+			return StatusLost, c.out.lostCause()
+		}
+	}
+}
+
+func (c *session) picture(ctx context.Context, view string) {
+	picture, err := c.owner.Desktop.Picture(ctx, view)
+	if err != nil {
+		c.logf("no picture of the desktop: %v", err)
+		return
+	}
+	c.out.picture(picture)
+}
+
+func (c *session) logf(format string, args ...any) {
+	c.owner.logf("session %s: "+format, append([]any{c.id}, args...)...)
+}
+
+// Channel is the agent channel as a session's Symphony.
+type Channel struct{ Client *channel.Client }
+
+// SessionInput opens the session's input (channel.Client.SessionInput).
+func (c Channel) SessionInput(ctx context.Context, sessionID string) (InputStream, error) {
+	stream, err := c.Client.SessionInput(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	return stream, nil
+}
+
+// SendSessionOutput gives Symphony what the session put out (channel.Client.SendSessionOutput).
+func (c Channel) SendSessionOutput(ctx context.Context, sessionID string, frames []channel.SessionOutput) error {
+	return c.Client.SendSessionOutput(ctx, sessionID, frames)
+}

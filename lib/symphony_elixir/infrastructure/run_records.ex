@@ -14,8 +14,8 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
   ahead of each in the dispatch order, and the GitHub jobs queued for a runner, with why (`SymphonyElixir.GitHubRunners.waits/1`).
   """
 
+  alias SymphonyElixir.{Artifacts, GitHubRunners, Orchestrator, RunStore, TicketEvents}
   alias SymphonyElixir.Dispatch.HostHold
-  alias SymphonyElixir.{GitHubRunners, Orchestrator, RunStore, TicketEvents}
   alias SymphonyElixir.Infrastructure.{GitHubJob, Host, Runner, Store}
 
   @usual_of 20
@@ -72,7 +72,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
   @spec read(DateTime.t(), keyword()) :: %{running: [record()], waiting: [waiting()]}
   def read(%DateTime{} = now, opts \\ []) do
     hosts = Store.read(fn -> Map.new(Store.all(Host), &{&1.id, &1}) end)
-    snapshot = Keyword.get_lazy(opts, :snapshot, &orchestrator_snapshot/0)
+    snapshot = opts |> Keyword.get_lazy(:snapshot, &Orchestrator.snapshot/0) |> snapshot_or_none()
     job_waits = Keyword.get_lazy(opts, :job_waits, &GitHubRunners.waits/0)
 
     %{
@@ -81,13 +81,9 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
     }
   end
 
-  # One that does not answer (`:timeout`, `:unavailable`) says nothing waits.
-  defp orchestrator_snapshot do
-    case Orchestrator.snapshot() do
-      %{} = snapshot -> snapshot
-      _none -> %{}
-    end
-  end
+  # An orchestrator that does not answer (`:timeout`, `:unavailable`) says nothing waits.
+  defp snapshot_or_none(%{} = snapshot), do: snapshot
+  defp snapshot_or_none(_none), do: %{}
 
   # ---------- Runs of tickets and pull requests ----------
 
@@ -195,6 +191,27 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
       {%DateTime{} = dispatched, %DateTime{}} -> [{@setup, first, since(dispatched, first)} | steps]
       _not_both -> steps
     end
+  end
+
+  @doc """
+  The newest picture run `run_id`'s QA pass kept (a `screenshot` artifact of the run), nil when it kept none or
+  Symphony keeps no spec of the run: what a Linux VM's Watch window shows, the VM having no desktop to watch live.
+  """
+  @spec latest_picture(String.t()) :: %{artifact_id: String.t(), captured_at: DateTime.t()} | nil
+  def latest_picture(run_id) when is_binary(run_id) do
+    with %{ticket: %{repo_key: repo_key, issue_id: issue_id}} <- RunStore.get_run_spec(run_id),
+         [_one | _more] = pictures <- run_pictures(repo_key, issue_id, run_id) do
+      newest = Enum.max_by(pictures, & &1.captured_at, DateTime)
+      %{artifact_id: newest.id, captured_at: newest.captured_at}
+    else
+      _none -> nil
+    end
+  end
+
+  # A list that could not be read (an error, wrapped in a list) holds no picture.
+  defp run_pictures(repo_key, issue_id, run_id) do
+    artifacts = List.wrap(Artifacts.list(repo_key: repo_key, issue_id: issue_id, expired: false))
+    for %{kind: "screenshot", run_id: ^run_id} = picture <- artifacts, do: picture
   end
 
   @doc "The median of `seconds`, nil for none."

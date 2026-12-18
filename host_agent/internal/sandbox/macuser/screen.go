@@ -102,38 +102,49 @@ func (d *Driver) checkDesktop(ctx context.Context) error {
 // Screenshot writes a PNG of the whole desktop, as its user sees it, to out: the read a person makes
 // with `symphony host screenshot`. It changes nothing and waits for no desktop job.
 func (d *Driver) Screenshot(ctx context.Context, out io.Writer) error {
-	console, found, err := d.consoleUser(ctx)
+	contents, err := d.capture(ctx, "png")
 	if err != nil {
 		return err
 	}
+	_, err = out.Write(contents)
+	return err
+}
+
+// capture is a picture of the whole desktop, as its user sees it, in format (png or jpg); more are screencapture's
+// own options (a window's: -o -l <id>).
+func (d *Driver) capture(ctx context.Context, format string, more ...string) ([]byte, error) {
+	console, found, err := d.consoleUser(ctx)
+	if err != nil {
+		return nil, err
+	}
 	if !found {
-		return errors.New("nobody is at the desktop")
+		return nil, errors.New("nobody is at the desktop")
 	}
 	// Only the desktop user's session has the approval: a capture in another's raises macOS's prompt.
 	if console.name != d.desktopUserName() {
-		return fmt.Errorf("%s is at the desktop, not %s", console.name, d.desktopUserName())
+		return nil, fmt.Errorf("%s is at the desktop, not %s", console.name, d.desktopUserName())
 	}
 	// The user's own folder under /tmp: the capture writes the picture as that user.
 	folder, err := os.MkdirTemp("/tmp", "symphony-screenshot")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer os.RemoveAll(folder)
 	if _, err := d.run(ctx, d.Tools.Chown, console.owner(), folder); err != nil {
-		return err
+		return nil, err
 	}
-	picture := filepath.Join(folder, "desktop.png")
+	picture := filepath.Join(folder, "desktop."+format)
 	argv := append([]string{"asuser", console.uid}, d.AsUser...)
-	argv = append(argv, console.uid, console.gid, "--", screenCaptureTool, "-x", "-t", "png", picture)
+	argv = append(argv, console.uid, console.gid, "--", screenCaptureTool, "-x", "-t", format)
+	argv = append(append(argv, more...), picture)
 	if _, err := d.run(ctx, d.Tools.Launchctl, argv...); err != nil {
-		return fmt.Errorf("capturing the desktop of %s: %w", console.name, err)
+		return nil, fmt.Errorf("capturing the desktop of %s: %w", console.name, err)
 	}
 	contents, err := readOwn(folder, filepath.Base(picture))
 	if err != nil {
-		return fmt.Errorf("capturing the desktop of %s: %w", console.name, err)
+		return nil, fmt.Errorf("capturing the desktop of %s: %w", console.name, err)
 	}
-	_, err = out.Write(contents)
-	return err
+	return contents, nil
 }
 
 // maxPicture bounds the desktop's picture.

@@ -129,6 +129,51 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
     end
   end
 
+  @doc """
+  Records that `person` opens a live session of `kind` (`shell` or `watch`, `SymphonyElixir.Infrastructure.VmSession`)
+  on the VM named `wanted`, and answers its id, the VM's id and its name. Only a VM whose agent is connected and
+  carries live sessions takes one, and only a Mac's VM a watch: a Linux VM's QA pass shows its evidence pictures.
+  """
+  @spec start_vm_session(String.t(), String.t(), String.t(), DateTime.t()) ::
+          {:ok, %{session_id: String.t(), host_id: String.t(), name: String.t()}} | {:error, term()}
+  def start_vm_session(wanted, kind, person, %DateTime{} = now) when is_binary(wanted) do
+    with :ok <- recordable("person", person, @person_max),
+         {:ok, opened, _events} <- Store.write(fn -> record_vm_session(wanted, kind, person, now) end) do
+      {:ok, opened}
+    end
+  end
+
+  defp record_vm_session(wanted, kind, person, now) do
+    hosts = Store.all(Host)
+
+    with {:ok, host} <- find(hosts, wanted),
+         name = full_name(host, hosts),
+         :ok <- takes_vm_sessions(host, name, kind) do
+      session_id = Entity.new_id("vms", now)
+      payload = %{host_id: host.id, session_id: session_id, person: person, command: kind, kind: kind}
+      {:ok, %{session_id: session_id, host_id: host.id, name: name}, [event(@started, payload, now)]}
+    end
+  end
+
+  defp takes_vm_sessions(host, name, kind) do
+    cond do
+      Map.get(host, :kind) == "machine" ->
+        refuse("#{name} is a machine: a session opens on one of its VMs.")
+
+      kind == "watch" and Map.get(host, :agent_arch) != "darwin-arm64" ->
+        refuse("#{name} is not a Mac's VM: its desktop is not watched live. A Linux VM's QA pass shows its latest pictures.")
+
+      get_in(Map.get(host, :last_report) || %{}, ["vm_sessions"]) != true ->
+        refuse("#{name}'s agent is older than live sessions: update the agent. It updates itself once the VM has no run going.")
+
+      not CommandStream.connected?(host.id) ->
+        refuse("#{name}'s agent is not connected to Symphony (it last reported at #{host.last_reported_at}): try again once it is.")
+
+      true ->
+        :ok
+    end
+  end
+
   defp start_ssh(_wanted, _command, _person, _now, time_limit_seconds) when time_limit_seconds != nil,
     do: refuse("Only a command on a Linux host takes a time limit.")
 
