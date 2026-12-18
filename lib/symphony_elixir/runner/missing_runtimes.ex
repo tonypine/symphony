@@ -1,7 +1,8 @@
 defmodule SymphonyElixir.Runner.MissingRuntimes do
   @moduledoc """
-  Installs, for the rest of the run, the runtime a command of `run_tests` or `run_checks` needs and
-  the run does not have, before the command answers: the agent never sees the missing program.
+  Installs, for the rest of the run, the runtime a command of `run_tests`, `run_checks` or a machine
+  step of the step list needs and the run does not have, before the command answers: the agent
+  never sees the missing program.
 
   Only the programs of an allow list are handled (`runtime/1`): each comes from one of mise's core
   runtimes that a host fills its cache with by downloading a published build (python, node, go,
@@ -22,7 +23,9 @@ defmodule SymphonyElixir.Runner.MissingRuntimes do
   could not be installed, with why (`notes/3`).
   """
 
-  alias SymphonyElixir.TestRunner
+  alias SymphonyElixir.RepoManifest.Toolchain
+  alias SymphonyElixir.Runner.{Prepare, Runtimes}
+  alias SymphonyElixir.{TestRunner, Workspace}
 
   @runtimes %{
     "python" => "python",
@@ -93,6 +96,28 @@ defmodule SymphonyElixir.Runner.MissingRuntimes do
     else
       _no_rerun -> result
     end
+  end
+
+  @doc """
+  The command runner of a run's workspace, shared by the agent's tools and the step list's machine
+  steps: each command runs with the manifest's `toolchain` runtimes, the ones added during the run
+  and the agent's environment (`SymphonyElixir.Runner.Prepare.command_runner/3`), after a missing
+  runtime of the allow list is installed (`command_runner/2`). Returns it with its install
+  attempts (`notes/3`). Options: `workspace`, `run_command` (`Workspace.run_step_command/5` by
+  default), `added_runtimes` (`(-> map)`, `Runtimes.added/0` by default) and `install` (installs
+  through the host agent's socket, `agent_socket`, reporting to `report_buffer`, by default).
+  """
+  @spec workspace_runner(Toolchain.t() | nil, keyword()) :: {TestRunner.command_runner(), pid()}
+  def workspace_runner(toolchain, options) do
+    workspace = Keyword.get(options, :workspace)
+    added = Keyword.get(options, :added_runtimes, &Runtimes.added/0)
+    run = Prepare.command_runner(toolchain, Keyword.get(options, :run_command, &Workspace.run_step_command/5), added)
+    socket = Keyword.get(options, :agent_socket)
+    buffer = Keyword.get(options, :report_buffer)
+    install = Keyword.get(options, :install) || (&Runtimes.install(socket, workspace, &1, report_buffer: buffer, timeout_ms: &2))
+    runtimes = fn -> Map.merge(Prepare.runtimes_of(toolchain), added.()) end
+    attempts = start_attempts()
+    {command_runner(run, runtimes: runtimes, install: install, attempts: attempts, workspace: workspace), attempts}
   end
 
   @doc """

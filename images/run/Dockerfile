@@ -47,11 +47,12 @@ ENV LANG=C.UTF-8 \
 # ERTS's libraries (OpenSSL, ncurses, the C++ runtime), git and what mise unpacks runtimes with;
 # libatomic1 for runtimes from the host's runtime cache that link against it (aqua's pnpm); a C
 # compiler and the C library's headers for what builds C code: cgo (`go test -race`) and the native
-# parts of a package (an Elixir NIF, a Python extension).
+# parts of a package (an Elixir NIF, a Python extension); ssh and ssh-keygen, jq, and a python3 on
+# the system PATH, for what a repository's tests and scripts call outside a runtime mise gives.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git libssl3 libncurses6 libstdc++6 libatomic1 zlib1g xz-utils bzip2 unzip procps \
-      gcc libc6-dev \
+      gcc libc6-dev openssh-client jq python3 \
  && rm -rf /var/lib/apt/lists/*
 
 # The libraries headless Chromium links against, for QA's web UI adapter (adapters/web-playwright),

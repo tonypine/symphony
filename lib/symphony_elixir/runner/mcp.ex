@@ -155,17 +155,18 @@ defmodule SymphonyElixir.Runner.Mcp do
   # `run_e2e_tests` runs its prepare
   # commands so too, and its tests as the End-to-end tests step does, as the host's desktop jobs.
   defp workspace_command_runners(spec, options, forwarding) do
-    toolchain = Prepare.toolchain(spec["manifest"])
     workspace = Keyword.get(options, :workspace)
     added = Keyword.get(options, :added_runtimes, &Runtimes.added/0)
-    run = Prepare.command_runner(toolchain, Keyword.get(options, :run_command, &Workspace.run_step_command/5), added)
-    socket = Keyword.get(options, :agent_socket)
-    buffer = forwarding.report_buffer
-    install = Keyword.get(options, :install_runtime, &Runtimes.install(socket, workspace, &1, report_buffer: buffer, timeout_ms: &2))
-    runtimes = fn -> Map.merge(Prepare.runtimes_of(toolchain), added.()) end
-    attempts = MissingRuntimes.start_attempts()
-    missing = [runtimes: runtimes, install: install, attempts: attempts, workspace: workspace]
-    runner = MissingRuntimes.command_runner(run, missing)
+
+    {runner, attempts} =
+      MissingRuntimes.workspace_runner(Prepare.toolchain(spec["manifest"]),
+        workspace: workspace,
+        run_command: Keyword.get(options, :run_command, &Workspace.run_step_command/5),
+        added_runtimes: added,
+        install: Keyword.get(options, :install_runtime),
+        agent_socket: Keyword.get(options, :agent_socket),
+        report_buffer: forwarding.report_buffer
+      )
 
     [
       test_command_runner: runner,
