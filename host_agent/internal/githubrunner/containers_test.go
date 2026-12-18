@@ -72,6 +72,8 @@ func TestAJobsContainerIsFencedInBeforeItStartsAndHoldsNothingOfTheVMs(t *testin
 		// A fork bomb, or a build that takes every CPU, stays in its place: tickets run beside it.
 		"--cpus 2.5",
 		"--pids-limit 8192",
+		// What it prints is on the VM's disk too.
+		"--log-driver json-file --log-opt max-size=10m --log-opt max-file=2",
 		// Place 1 is another runner's.
 		"src=symphony-github-web-2-docker,dst=/var/lib/docker",
 		"/home/runner/run.sh",
@@ -523,5 +525,33 @@ exit 0
 				t.Fatalf("%d GB of %q, want %d GB of %q", total, names, c.total, c.names)
 			}
 		})
+	}
+}
+
+// What a job wrote outside its disks is its container's own layer, which Docker measures; one that ended meanwhile wrote
+// nothing more.
+func TestWhatEachRunningJobWroteOutsideItsDisks(t *testing.T) {
+	containers, calls := fakeHost(t, `case "$1 $2" in
+"ps --quiet") echo a b gone ;;
+"container inspect") for last; do :; done
+  case "$last" in a) echo "rnr_a 34359738368" ;; b) echo "rnr_b 0" ;; *) echo "No such container" >&2; exit 1 ;; esac ;;
+esac
+`)
+	written, err := containers.WrittenBytes(context.Background())
+	if err != nil || len(written) != 2 || written["rnr_a"] != 32<<30 || written["rnr_b"] != 0 {
+		t.Fatalf("written %v, err = %v", written, err)
+	}
+	if seen := calls(); !strings.Contains(seen, "docker ps --quiet --filter label=symphony.github-runner\n") || !strings.Contains(seen, "docker container inspect --size --format") {
+		t.Fatalf("calls\n%s", seen)
+	}
+	for said, docker := range map[string]string{
+		"no daemon":   "echo no daemon >&2; exit 1\n",
+		"broken":      `[ "$1" = ps ] && echo a || { echo broken >&2; exit 1; }`,
+		"rnr_a <nil>": `[ "$1" = ps ] && echo a || echo "rnr_a <nil>"`,
+	} {
+		failing, _ := fakeHost(t, docker)
+		if _, err := failing.WrittenBytes(context.Background()); err == nil || !strings.Contains(err.Error(), said) {
+			t.Fatalf("err = %v, want %q", err, said)
+		}
 	}
 }

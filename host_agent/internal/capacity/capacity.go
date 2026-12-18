@@ -39,6 +39,10 @@ func (l Limits) PlaceCPUs(cpus int) float64 {
 // machine's disk too, and a quarter has it grow with the disk, as the tickets do with the VM.
 func DiskReserveGB(diskGB float64) float64 { return max(20, diskGB/4) }
 
+// DiskFloorGB is what has to stay free of a host's disk of diskGB, half its reserve: no GitHub job's disks are sized into
+// it, and below it the job that fills the disk is ended.
+func DiskFloorGB(diskGB float64) float64 { return DiskReserveGB(diskGB) / 2 }
+
 // PlaceDiskGB is a place's share of a host's disk of diskGB less its reserve, in whole GB, 0 while no places are set, the
 // disk is not known or the reserve is all of it.
 func (l Limits) PlaceDiskGB(diskGB float64) int {

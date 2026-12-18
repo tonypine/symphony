@@ -20,7 +20,7 @@ import (
 // next job in the place, as the volumes did; the loop devices and the volumes go with the runner.
 //
 // All the files together may never grow past the VM's disk less its reserve (capacity.DiskReserveGB), nor past what is
-// free less half the reserve, counted full whatever they hold now: sizeDisks removes the files unused longest for that,
+// free less its floor (capacity.DiskFloorGB), counted full whatever they hold now: sizeDisks removes the files unused longest for that,
 // gives a job less than its place's share, or refuses its start.
 
 // diskLabel holds the file a runner's volume is on.
@@ -121,7 +121,7 @@ func (c *Containers) sizeDisks(ctx context.Context, volumes string, shareGB int)
 		return 0, fmt.Errorf("a place of this VM has only %d GB of its %.0f GB disk, and a GitHub job needs %d GB: give the VM a larger disk or fewer places",
 			shareGB, diskGB, leastDiskGB)
 	}
-	reserveGB := capacity.DiskReserveGB(diskGB)
+	reserveGB, floorGB := capacity.DiskReserveGB(diskGB), capacity.DiskFloorGB(diskGB)
 	for {
 		kept, err := c.readDisks(ctx)
 		if err != nil {
@@ -143,7 +143,7 @@ func (c *Containers) sizeDisks(ctx context.Context, volumes string, shareGB int)
 			}
 		}
 		// What the others may still write is taken already, and what the job's own hold is the job's.
-		free := freeGB - reserveGB/2 - inGB(othersSize-othersAllocated) + inGB(own.allocated)
+		free := freeGB - floorGB - inGB(othersSize-othersAllocated) + inGB(own.allocated)
 		room := int(max(0, min(diskGB-reserveGB-inGB(othersSize), free)))
 		if room < shareGB && oldest != "" {
 			if err := removeFiles(ctx, kept[oldest].files); err != nil {
@@ -154,7 +154,7 @@ func (c *Containers) sizeDisks(ctx context.Context, volumes string, shareGB int)
 		size := min(shareGB, room)
 		if size < leastDiskGB {
 			return 0, fmt.Errorf("only %d GB of the VM's %.0f GB disk can go to a GitHub job's disks, and one needs %d GB: %.0f GB are free, %.0f GB of them stay free for the rest of the VM, and the disks of the jobs there may take %.0f GB",
-				size, diskGB, leastDiskGB, freeGB, reserveGB/2, inGB(othersSize))
+				size, diskGB, leastDiskGB, freeGB, floorGB, inGB(othersSize))
 		}
 		if ownGB := int(own.size >> 30); ownGB <= size && ownGB >= max(leastDiskGB, (size+1)/2) {
 			return ownGB, nil

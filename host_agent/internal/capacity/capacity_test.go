@@ -86,3 +86,9 @@ func TestAPlaceTakesItsShareOfTheDiskLessTheReserve(t *testing.T) {
 		}
 	}
 }
+
+func TestHalfTheReserveStaysFree(t *testing.T) {
+	if small, large := DiskFloorGB(80), DiskFloorGB(200); small != 10 || large != 25 {
+		t.Fatalf("%v GB of 80, %v of 200", small, large)
+	}
+}

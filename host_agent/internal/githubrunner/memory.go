@@ -72,13 +72,18 @@ func (r *Runners) endLargest(ctx context.Context, machine Metered, available int
 		return
 	}
 	why := fmt.Sprintf("The VM was out of memory, with %d MB free, and the job used %d MB, above the %d MB of its place.", available, used[largest], most)
-	r.Log.Printf("ending GitHub runner %s: %s", largest, why)
+	r.end(ctx, largest, why)
+}
+
+// end ends runner id, which took what the VM needs, for why.
+func (r *Runners) end(ctx context.Context, id, why string) {
+	r.Log.Printf("ending GitHub runner %s: %s", id, why)
 	// Kept before its processes end, so no report says first that it ended by itself.
 	r.mu.Lock()
-	set(&r.ended, largest, manifest.GitHubRunner{ID: largest, State: manifest.GitHubRunnerEnded, Broke: true, Why: why})
+	set(&r.ended, id, manifest.GitHubRunner{ID: id, State: manifest.GitHubRunnerEnded, Broke: true, Why: why})
 	r.mu.Unlock()
-	if err := r.Machine.Remove(ctx, largest); err != nil {
-		r.Log.Printf("GitHub runner %s could not be ended: %v", largest, err)
+	if err := r.Machine.Remove(ctx, id); err != nil {
+		r.Log.Printf("GitHub runner %s could not be ended: %v", id, err)
 	}
 	r.changed()
 }

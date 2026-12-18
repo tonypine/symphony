@@ -193,6 +193,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	}()
 	defer beating.Wait()
 	if a.githubRunners != nil {
+		go a.githubRunners.WatchDisk(ctx, func() (float64, float64) { return machine.DiskGB(), machine.DiskFreeGB() })
 		go a.githubRunners.WatchMemory(ctx, func() (int, int) { return machine.AvailableMB(), a.runs.FreeMemoryFloorMB() })
 	}
 	// The heartbeat reports the host while its sandboxes are set up again, which may wait on a

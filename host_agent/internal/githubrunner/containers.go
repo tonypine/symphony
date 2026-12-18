@@ -149,7 +149,9 @@ func (c *Containers) Start(ctx context.Context, start Start) error {
 		"--runtime", c.runtime(), "--network", name, "--init", "--shm-size", "1g",
 		// The VM's own name servers are on the private network the fence closes.
 		"--dns", "1.1.1.1", "--dns", "8.8.8.8",
-		"--pids-limit", strconv.Itoa(jobPIDs)}, mounts...)
+		"--pids-limit", strconv.Itoa(jobPIDs),
+		// What it prints goes to the VM's disk, where the disk watch does not see it.
+		"--log-driver", "json-file", "--log-opt", "max-size=10m", "--log-opt", "max-file=2"}, mounts...)
 	if start.MemoryMB > 0 {
 		limit := strconv.Itoa(start.MemoryMB) + "m"
 		args = append(args, "--memory", limit, "--memory-swap", limit)
@@ -296,6 +298,31 @@ func (c *Containers) List(ctx context.Context) ([]Found, error) {
 		found = append(found, runner)
 	}
 	return found, nil
+}
+
+// WrittenBytes is DiskMetered: the size of each running container's own layer, all a job writes that is in neither of its
+// disks. Docker walks its files for it.
+func (c *Containers) WrittenBytes(ctx context.Context) (map[string]int64, error) {
+	containers, err := run(ctx, nil, "docker", "ps", "--quiet", "--filter", "label="+runnerLabel)
+	if err != nil {
+		return nil, err
+	}
+	written := map[string]int64{}
+	for _, container := range strings.Fields(containers) {
+		said, err := run(ctx, nil, "docker", "container", "inspect", "--size", "--format", `{{index .Config.Labels "`+runnerLabel+`"}} {{.SizeRw}}`, container)
+		if err != nil {
+			// Removed since it was listed.
+			if strings.Contains(err.Error(), "No such") {
+				continue
+			}
+			return nil, err
+		}
+		id, size, _ := strings.Cut(strings.TrimSpace(said), " ")
+		if written[id], err = strconv.ParseInt(size, 10, 64); err != nil {
+			return nil, fmt.Errorf("docker container inspect --size: %q: %w", strings.TrimSpace(said), err)
+		}
+	}
+	return written, nil
 }
 
 // Remove is Machine. The volumes of the repository and the place stay, as the files of its disks do: the repository's next job
