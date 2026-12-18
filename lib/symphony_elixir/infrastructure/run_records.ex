@@ -6,8 +6,9 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
   `SymphonyElixir.RunStore.list_run_specs/0`, and its steps on the ticket's ledger) and a GitHub job (its row and the
   runner that took it, `SymphonyElixir.Infrastructure.GitHubJob`, `SymphonyElixir.Infrastructure.Runner`). A record
   names its owner, its VM, the step it is on and how long it has been on it, its total, and each step with its time and
-  its usual time: the median of the last #{20} of the same step for the same repository and system (a GitHub job is one
-  step: its job). A step is slow at 1.5 times its usual time.
+  its usual time: the median of the last #{20} of the same step for the same repository and system, read from its
+  #{50} most recently updated tickets, so a page read costs the same however long the repository's past (a GitHub job is
+  one step: its job). A step is slow at 1.5 times its usual time.
 
   The waiting list (`t:waiting/0`) is the tickets the dispatch holds for a place on a VM, as the orchestrator published
   them (`slot_waiting`, and `dispatch_skipped` on a host's gate, `SymphonyElixir.Dispatch.HostHold`), with the ticket
@@ -19,6 +20,7 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
   alias SymphonyElixir.Infrastructure.{GitHubJob, Host, Runner, Store}
 
   @usual_of 20
+  @usual_from_tickets 50
   @slow_at 1.5
   @step_types ~w(run.dispatched step.started step.completed)
   @setup "Set up"
@@ -157,10 +159,10 @@ defmodule SymphonyElixir.Infrastructure.RunRecords do
   defp slow?(seconds, usual), do: seconds > usual * @slow_at
 
   # The usual seconds of each step of `repo_key`'s runs on a host of `kind`: the median of the last of each, by its id
-  # (the set-up by its title).
+  # (the set-up by its title), from the repository's most recently updated tickets (they come newest first).
   defp usual_steps({repo_key, kind}, hosts) do
     durations =
-      for %{issue_id: issue_id} <- List.wrap(RunStore.list_ticket_states(repo_key)),
+      for %{issue_id: issue_id} <- repo_key |> RunStore.list_ticket_states() |> List.wrap() |> Enum.take(@usual_from_tickets),
           {_run_id, events} <- issue_id |> TicketEvents.query(types: @step_types, limit: :all) |> List.wrap() |> Enum.group_by(& &1.run_id),
           run_kind(events, hosts) == kind,
           duration <- run_durations(events),

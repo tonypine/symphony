@@ -52,6 +52,26 @@ defmodule SymphonyElixir.Infrastructure.RunRecordsTest do
            ] = run.steps
   end
 
+  test "the usual time is read from the repository's most recently updated tickets only, never all of its past" do
+    host = host!("linux")
+    dispatched = DateTime.add(@now, -10_000)
+    record!("issue-old", "run.dispatched", %{run_id: "run-old", host_id: host, kind: "implementation"}, "run-old", dispatched)
+    record!("issue-old", "step.started", step("code"), "run-old", DateTime.add(dispatched, 30))
+    record!("issue-old", "step.completed", Map.put(step("code"), :outcome, "passed"), "run-old", DateTime.add(dispatched, 1030))
+    :ok = RunStore.put_ticket_state(%{SymphonyElixir.TicketState.new("web", "issue-old") | updated_at: DateTime.add(@now, -365, :day)})
+
+    for n <- 1..50 do
+      :ok = RunStore.put_ticket_state(%{SymphonyElixir.TicketState.new("web", "issue-#{n}") | updated_at: @now})
+    end
+
+    spec = %{run_id: "run-1", host_id: host, kind: "implementation", ticket: %{repo_key: "web", issue_id: "issue-1"}, steps: [%{id: "code"}]}
+    :ok = RunStore.put_run_spec("run-1", spec)
+    record!("issue-1", "run.dispatched", %{run_id: "run-1", host_id: host, kind: "implementation"}, "run-1", DateTime.add(@now, -60))
+    record!("issue-1", "step.started", step("code"), "run-1", DateTime.add(@now, -30))
+
+    assert %{running: [%{step: "code", usual_seconds: nil}]} = RunRecords.read(@now, snapshot: %{}, job_waits: %{})
+  end
+
   test "a GitHub job on a VM is one step, beside the median of the same job's last runs; a queued one waits with why" do
     host = host!("linux")
     job!("ghj-1", "in_progress", started: -120)
