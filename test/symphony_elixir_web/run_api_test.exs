@@ -1057,7 +1057,14 @@ defmodule SymphonyElixirWeb.RunApiTest do
         File.rm_rf(root)
       end)
 
-      spec = %{run_id: "run-1", ticket: %{repo_key: "symphony", issue_id: @issue_id, identifier: "SY-1"}, kind: "implementation", steps: []}
+      # The host the run is on, of a system its save goes back to.
+      {:ok, %{token: enrolment}} = SymphonyElixir.Infrastructure.mint_enrolment_token("pac_owned")
+      {:ok, %{host: host}} = SymphonyElixir.Infrastructure.enrol_host(enrolment, %{name: "linux-1", agent_version: "0.1.4"})
+      report = %{status: "live", services: %{}, machine: %{}, capacity: %{host_kind: "linux", slots_total: 2, slots_used: 0}}
+      {:ok, _host} = SymphonyElixir.Infrastructure.report_host(host.id, report)
+
+      ticket = %{repo_key: "symphony", issue_id: @issue_id, identifier: "SY-1"}
+      spec = %{run_id: "run-1", host_id: host.id, ticket: ticket, kind: "implementation", steps: []}
       :ok = RunStore.put_run_spec("run-1", spec)
       %{spec: spec}
     end

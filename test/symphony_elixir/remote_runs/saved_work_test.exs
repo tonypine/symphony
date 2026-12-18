@@ -37,10 +37,17 @@ defmodule SymphonyElixir.RemoteRuns.SavedWorkTest do
     assert SavedWork.root() == root
 
     # The next run's save replaces it.
-    :ok = RunStore.put_run_spec("run-2", %{run_id: "run-2", host_id: "gone", ticket: @ticket})
+    :ok = RunStore.put_run_spec("run-2", %{run_id: "run-2", host_id: host, ticket: @ticket})
     assert :ok = SavedWork.keep("run-2", %{head: "def", pieces: []})
-    assert %{"run_id" => "run-2", "host_kind" => nil, "pieces" => []} = SavedWork.latest("web", "issue-1")
+    assert %{"run_id" => "run-2", "host_kind" => "linux", "pieces" => []} = SavedWork.latest("web", "issue-1")
     refute File.exists?(Path.join([root, "web", "issue-1", "run-1"]))
+
+    # A save from a host that is gone, or never said its system, could go back to no VM: it is refused, with why.
+    :ok = RunStore.put_run_spec("run-3", %{run_id: "run-3", host_id: "gone", ticket: @ticket})
+    assert SavedWork.keep("run-3", %{head: "ghi", pieces: []}) == {:error, "The host run run-3 was on is gone, or never said its system: its save could go back to no VM."}
+    :ok = RunStore.put_run_spec("run-4", %{run_id: "run-4", ticket: @ticket})
+    assert {:error, "The host run run-4 was on is gone" <> _rest} = SavedWork.keep("run-4", %{head: "ghi", pieces: []})
+    assert %{"run_id" => "run-2"} = SavedWork.latest("web", "issue-1")
   end
 
   test "a piece or a save its pieces do not bear out is refused, with why" do

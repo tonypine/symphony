@@ -122,11 +122,12 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
   def keep(run_id, said) do
     with {:ok, folder} <- run_folder(run_id),
          {:ok, spec} <- RunSpec.stored(run_id),
+         {:ok, kind} <- host_kind(spec, run_id),
          {:ok, pieces} <- pieces_there(folder, Map.get(said, "pieces") || Map.get(said, :pieces) || []) do
       saved = %{
         "run_id" => run_id,
         "host_id" => Map.get(spec, :host_id),
-        "host_kind" => host_kind(spec),
+        "host_kind" => kind,
         "branch" => field(said, :branch),
         "head" => field(said, :head),
         "session_id" => field(said, :session_id),
@@ -234,15 +235,17 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
   defp known(name) when name in @pieces, do: :ok
   defp known(_name), do: {:error, :unknown_piece}
 
-  # The system of the host the run was on: its saved work goes back only to one of the same.
-  defp host_kind(%{host_id: host_id}) when is_binary(host_id) do
-    case Store.read(fn -> Store.get(Host, host_id) end) do
-      %{} = host -> get_in(host, [:last_report, "capacity", "host_kind"])
-      _gone_or_unread -> nil
+  # The system of the host the run was on: its saved work goes back only to one of the same, so a save with none would
+  # go back nowhere.
+  defp host_kind(spec, run_id) do
+    host_id = Map.get(spec, :host_id)
+    host = is_binary(host_id) && Store.read(fn -> Store.get(Host, host_id) end)
+
+    case host && get_in(host, [:last_report, "capacity", "host_kind"]) do
+      kind when is_binary(kind) -> {:ok, kind}
+      _gone_or_unsaid -> {:error, "The host run #{run_id} was on is gone, or never said its system: its save could go back to no VM."}
     end
   end
-
-  defp host_kind(_spec), do: nil
 
   defp field(map, key), do: Map.get(map, Atom.to_string(key), Map.get(map, key))
 
