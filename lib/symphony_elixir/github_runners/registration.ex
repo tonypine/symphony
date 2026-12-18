@@ -75,18 +75,22 @@ defmodule SymphonyElixir.GitHubRunners.Registration do
   """
   @spec delete_free(String.t(), [String.t()], keyword()) :: {:ok, [pos_integer()]} | {:error, term()}
   def delete_free(github, labels, opts) do
-    case Api.call(github, "actions/runners?per_page=100", [], opts) do
-      {:ok, %{"runners" => listed}} when is_list(listed) ->
-        free = for %{"id" => id, "name" => @runner_prefix <> _, "busy" => false, "labels" => said} <- listed, Jobs.fits?(labels, label_names(said)), do: id
-        deleted = Map.new(free, &{&1, delete(%{github: github, github_runner_id: &1}, opts)})
-        error = Enum.find_value(deleted, fn {_id, done} -> match?({:error, _reason}, done) && done end)
-        error || {:ok, for({id, :ok} <- deleted, do: id)}
+    with {:ok, listed} <- list_runners(github, opts) do
+      free = for %{"id" => id, "name" => @runner_prefix <> _, "busy" => false, "labels" => said} <- listed, Jobs.fits?(labels, label_names(said)), do: id
+      deleted = Map.new(free, &{&1, delete(%{github: github, github_runner_id: &1}, opts)})
+      error = Enum.find_value(deleted, fn {_id, done} -> match?({:error, _reason}, done) && done end)
+      error || {:ok, for({id, :ok} <- deleted, do: id)}
+    end
+  end
 
-      {:ok, _unread} ->
-        {:error, :unreadable_answer}
-
-      error ->
-        error
+  # Every page of GitHub's list, as `gh api --paginate --slurp` gives them: a list of pages.
+  defp list_runners(github, opts) do
+    with {:ok, pages} when is_list(pages) <- Api.call(github, "actions/runners?per_page=100", ["--paginate", "--slurp"], opts),
+         true <- Enum.all?(pages, &match?(%{"runners" => listed} when is_list(listed), &1)) do
+      {:ok, Enum.flat_map(pages, & &1["runners"])}
+    else
+      {:error, _reason} = error -> error
+      _unread -> {:error, :unreadable_answer}
     end
   end
 

@@ -799,8 +799,31 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert log =~ "The registrations GitHub lists as free could not be removed repository=acme/web reason=GitHub answered: gh: Server Error (HTTP 502)"
       assert log =~ "The registrations GitHub lists as free could not be removed repository=acme/web reason=GitHub refused it: gh: Forbidden (HTTP 403)"
       assert log =~ "The free runners of a repository Symphony no longer has could not be withdrawn repository_id=gone"
-      garbled = [gh_runner: fn _args, _opts -> {"[]", 0} end]
+      garbled = [gh_runner: fn _args, _opts -> {"{}", 0} end]
       assert Registration.delete_free("acme/web", ["self-hosted"], garbled) == {:error, :unreadable_answer}
+      not_runners = [gh_runner: fn _args, _opts -> {~s([{"runners": 1}]), 0} end]
+      assert Registration.delete_free("acme/web", ["self-hosted"], not_runners) == {:error, :unreadable_answer}
+    end
+
+    test "while the rows can't be read, the free runners on each page of GitHub's list are unregistered" do
+      test = self()
+      runner = fn id -> %{id: id, name: "rnr_#{id}", busy: false, labels: [%{name: "self-hosted"}, %{name: "symphony-linux"}]} end
+      first = %{total_count: 101, runners: [runner.(1)] ++ for(id <- 3..101, do: %{runner.(id) | busy: true})}
+      second = %{total_count: 101, runners: [runner.(2)]}
+
+      # GitHub answers one page at a time: the second only to `gh api --paginate`, which slurps them into a list.
+      pages = fn
+        ["api", "repos/acme/web/actions/runners?per_page=100" | args], _opts ->
+          if "--paginate" in args, do: {Jason.encode!([first, second]), 0}, else: {Jason.encode!(first), 0}
+
+        ["api", "repos/acme/web/actions/runners/" <> id, "--method", "DELETE"], _opts ->
+          send(test, {:deleted, id})
+          {"", 0}
+      end
+
+      assert {:ok, deleted} = Registration.delete_free("acme/web", ["self-hosted"], gh_runner: pages)
+      assert Enum.sort(deleted) == [1, 2]
+      assert_received {:deleted, "2"}
     end
 
     test "a job whose code could not be read, or is a deleted fork's, gets none", %{github: github} = world do
@@ -1211,13 +1234,15 @@ defmodule SymphonyElixir.GitHubRunnersTest do
   end
 
   # GitHub adds the labels of the runner's system to those it was registered with.
-  defp said(state, "actions/runners?per_page=100", _args) do
+  # Every page, as `gh api --paginate --slurp` gives them: one here.
+  defp said(state, "actions/runners?per_page=100", args) do
     runners =
       for {id, name} <- state.registered do
         %{id: id, name: name, busy: false, labels: Enum.map(Enum.uniq(state.registered_labels[id] ++ ["self-hosted", "Linux", "X64"]), &%{name: &1})}
       end
 
-    {json(%{total_count: length(runners), runners: runners}), state}
+    page = %{total_count: length(runners), runners: runners}
+    {json(if("--paginate" in args, do: [page], else: page)), state}
   end
 
   defp said(state, "actions/runners?name=" <> name, _args), do: {json(%{runners: for({id, ^name} <- state.registered, do: %{id: id, name: name})}), state}
