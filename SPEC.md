@@ -5526,7 +5526,8 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   run is on the VM.
 - A ticket's run on a host saves the ticket's work at its end, after its clone is left as its outcome asks: the branch's
   commits its remote lacks (a git bundle), its uncommitted changes (a binary diff), its untracked files, the agent's
-  session file and the notes Claude Code keeps beside it (both without the run's secrets), each sent with its SHA-256 to
+  session file and the notes Claude Code keeps beside it (none of them with the run's secrets: the session and notes redacted, a change or file that holds one
+  failing the save, named), each sent with its SHA-256 to
   Symphony, which keeps them outside every clone (a run's pieces together at most 8 GB; a piece whose upload was cut off
   is removed), then `work.saved` (or `work.save_failed` with why). Only the ticket's last save is kept, and the ticket's
   end or Start over removes it. A run placed on a host of the same system that does not hold the ticket's sandbox puts

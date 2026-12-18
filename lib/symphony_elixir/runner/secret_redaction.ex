@@ -33,6 +33,7 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
 
   @redacted "[redacted]"
   @shortest 6
+  @in_work "holds the value of one of the run's secrets, which saved work does not keep: taking it out would change the work"
   @not_text "it holds the value of one of the run's secrets, which cannot be taken out of a file that is not text"
 
   # Where a text was cut: at its ends, and beside these, whatever blanks or brackets stand between.
@@ -161,6 +162,13 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
       true -> {:ok, redact(bytes, values)}
     end
   end
+
+  @doc """
+  Why a piece of a ticket's work (`bytes`: a change, a file) cannot be kept by Symphony: it holds one of the run's
+  secrets, which taking out would change the work put back.
+  """
+  @spec check_work(binary()) :: :ok | {:error, String.t()}
+  def check_work(bytes), do: if(holds?(bytes, held()), do: {:error, @in_work}, else: :ok)
 
   @doc "Why a file's `bytes` cannot go to Symphony: they hold one of the run's secrets, and are not text."
   @spec check_file(binary()) :: :ok | {:error, String.t()}

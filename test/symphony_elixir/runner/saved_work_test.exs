@@ -110,6 +110,33 @@ defmodule SymphonyElixir.Runner.SavedWorkTest do
     assert {:error, "memory.tar: MEMORY.md: it could not be read: permission denied"} = SavedWork.save(clone, context.upload)
   end
 
+  test "a change or a new file that holds the run's secret fails the save, naming the file: taking it out would change the work",
+       context do
+    %{workspace: workspace} = context
+    secret = "secret-value-of-the-run"
+    SecretRedaction.hold([secret])
+    on_exit(fn -> SecretRedaction.hold([]) end)
+    clone = %{workspace: workspace, branch: "tp-1-change", base: "main", session_id: nil}
+
+    File.write!(Path.join(workspace, "README.md"), "base\ntoken: #{secret}\n")
+    assert {:error, "changes.patch: README.md holds the value of one of the run's secrets" <> _why} = SavedWork.save(clone, context.upload)
+
+    File.write!(Path.join(workspace, "README.md"), "base\nchanged\n")
+    File.mkdir_p!(Path.join(workspace, "config"))
+    File.write!(Path.join([workspace, "config", "plain.txt"]), "nothing secret\n")
+    File.write!(Path.join([workspace, "config", "local.bin"]), <<0, 1>> <> secret)
+    assert {:error, "untracked.tar: config/local.bin holds the value of one of the run's secrets" <> _why} = SavedWork.save(clone, context.upload)
+
+    File.rm!(Path.join([workspace, "config", "local.bin"]))
+    File.chmod!(Path.join([workspace, "config", "plain.txt"]), 0o000)
+    on_exit(fn -> File.chmod(Path.join([workspace, "config", "plain.txt"]), 0o644) end)
+    assert {:error, "untracked.tar: config/plain.txt could not be read: permission denied"} = SavedWork.save(clone, context.upload)
+
+    File.chmod!(Path.join([workspace, "config", "plain.txt"]), 0o644)
+    assert {:ok, %{pieces: pieces}} = SavedWork.save(clone, context.upload)
+    assert Enum.map(pieces, & &1["name"]) == ["changes.patch", "untracked.tar"]
+  end
+
   test "a clean clone whose branch its remote has saves nothing but its head", context do
     %{workspace: workspace} = context
     git!(workspace, ["push", "-q", "-u", "origin", "tp-1-change"])

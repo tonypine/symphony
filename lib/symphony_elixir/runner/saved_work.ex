@@ -12,8 +12,11 @@ defmodule SymphonyElixir.Runner.SavedWork do
     * `memory.tar`: the notes Claude Code keeps for the clone's folder (`memory/` beside the session files); none when
       it wrote none.
 
-  Neither holds the run's secrets: the session is redacted as a report's transcript is, each note as a text, and a note
-  that is not text and holds one fails the save, saying so (`SymphonyElixir.Runner.SecretRedaction.redact_file/2`).
+  The changes and untracked files are kept as they are: one that holds one of the run's secrets fails the save, naming
+  the file, since the secret taken out would change the work put back (and a patch might no longer apply). The session
+  and the notes do not hold the run's secrets either: the session is redacted as a report's transcript is, each note as
+  a text, and a note that is not text and holds one fails the save, saying so
+  (`SymphonyElixir.Runner.SecretRedaction.redact_file/2`).
   Both go back in the projects folder Claude Code names after the clone's path, so the agent resumes there (trial 4 of
   the VM plan: a session saved this way, finished or cut off in a tool call, resumes in another sandbox).
 
@@ -97,18 +100,46 @@ defmodule SymphonyElixir.Runner.SavedWork do
   defp remote(branch), do: "refs/remotes/origin/#{branch}"
 
   defp patch(%{workspace: workspace}, path) do
-    with {:ok, diff} <- git(workspace, ["diff", "--binary", "HEAD"]) do
+    with {:ok, diff} <- git(workspace, ["diff", "--binary", "HEAD"]),
+         :ok <- without_secrets(String.split(diff, ~r/^(?=diff --git )/m, trim: true), &changed_file/1) do
       if diff == "", do: :none, else: written(File.write(path, diff <> "\n"))
     end
   end
+
+  # A file's change, as `git diff` starts it: `diff --git a/<path> b/<path>`.
+  defp changed_file(change), do: change |> String.split("\n", parts: 2) |> hd() |> String.split(" b/", parts: 2) |> List.last()
 
   defp untracked(%{workspace: workspace}, path) do
     with {:ok, listed} <- git(workspace, ["ls-files", "--others", "--exclude-standard", "-z"]) do
       case String.split(listed, <<0>>, trim: true) do
         [] -> :none
-        files -> made(run("tar", ["-cf", path, "-C", workspace, "--" | files]))
+        files -> tar_untracked(workspace, files, path)
       end
     end
+  end
+
+  defp tar_untracked(workspace, files, path) do
+    with :ok <- untracked_without_secrets(workspace, files), do: made(run("tar", ["-cf", path, "-C", workspace, "--" | files]))
+  end
+
+  defp untracked_without_secrets(workspace, files) do
+    files
+    |> Enum.reject(&File.dir?(Path.join(workspace, &1)))
+    |> Enum.map(&{&1, File.read(Path.join(workspace, &1))})
+    |> without_secrets(fn {file, _read} -> file end, fn
+      {_file, {:ok, bytes}} -> SecretRedaction.check_work(bytes)
+      {_file, {:error, reason}} -> {:error, "could not be read: #{:file.format_error(reason)}"}
+    end)
+  end
+
+  # A change or a file that holds one of the run's secrets is not saved: taken out, the work put back would differ.
+  defp without_secrets(parts, name, check \\ &SecretRedaction.check_work/1) do
+    Enum.reduce_while(parts, :ok, fn part, :ok ->
+      case check.(part) do
+        :ok -> {:cont, :ok}
+        {:error, why} -> {:halt, {:error, "#{name.(part)} #{why}"}}
+      end
+    end)
   end
 
   defp session(%{workspace: workspace, session_id: session_id}, path) when is_binary(session_id) do
