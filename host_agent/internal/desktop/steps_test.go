@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -205,5 +206,86 @@ func TestWhatAStepLoadedThatCannotBeUndoneKeepsTheDesktop(t *testing.T) {
 	sessions.LaunchAgents = []string{root, "linked"}
 	if err := sessions.EndLeftovers(); err == nil || !strings.Contains(err.Error(), "the LaunchAgents of symphony-desktop") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// hopping is what a step left that forks a child and exits, over and over: each listing shows it under a new pid while it
+// runs. One that is stoppable stays under its pid once stopped; one that is not forks faster than each stop lands.
+type hopping struct {
+	mu                         sync.Mutex
+	pid                        int
+	stoppable, stopped, killed bool
+}
+
+func (h *hopping) list(context.Context) ([]Process, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	listed := []Process{{PID: 1, Path: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"}}
+	if h.killed {
+		return listed, nil
+	}
+	if !h.stopped {
+		h.pid++
+	}
+	return append(listed, Process{PID: h.pid, Path: "/bin/sh"}), nil
+}
+
+func (h *hopping) signal(pid int, signal syscall.Signal) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if pid != h.pid || h.killed {
+		return syscall.ESRCH
+	}
+	switch signal {
+	case syscall.SIGSTOP:
+		h.stopped = h.stoppable
+	case syscall.SIGKILL:
+		h.killed = h.stopped
+	}
+	return nil
+}
+
+// openStepBeforeHopping opens a step while the desktop user runs only the Dock, then has it leave a hopping shell.
+func openStepBeforeHopping(t *testing.T, leftover *hopping) *Sessions {
+	t.Helper()
+	sessions, _ := stepSessions(t, &desktopProcesses{running: map[int]string{1: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"}}, nil)
+	if err := sessions.OpenStep(); err != nil {
+		t.Fatal(err)
+	}
+	leftover.pid = 100
+	sessions.Processes, sessions.Signal = leftover.list, leftover.signal
+	return sessions
+}
+
+// What a step left that forks and exits faster than each signal lands is not taken for a program launchd keeps alive: it
+// keeps the desktop and the step's record, so every take after it is refused.
+func TestWhatAStepLeftThatChangesPidFasterThanItIsStoppedKeepsTheDesktop(t *testing.T) {
+	quickSweeps(t)
+	sessions := openStepBeforeHopping(t, &hopping{})
+	if err := sessions.EndLeftovers(); err == nil || !strings.Contains(err.Error(), "still running: started again under another pid each time it was ended") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Stat(sessions.stepFile()); err != nil {
+		t.Fatalf("the step's record: %v", err)
+	}
+	if _, err := sessions.SweepForJob(); err == nil || !strings.Contains(err.Error(), "the desktop is still held: sh (pid ") {
+		t.Fatalf("the next take: %v", err)
+	}
+}
+
+// What a step left that forks and exits is stopped under every pid it takes, then killed once it forks no more: it ends, and
+// the step's record goes.
+func TestWhatAStepLeftThatChangesPidIsStoppedThenEnded(t *testing.T) {
+	quickSweeps(t)
+	leftover := &hopping{stoppable: true}
+	sessions := openStepBeforeHopping(t, leftover)
+	if err := sessions.EndLeftovers(); err != nil {
+		t.Fatal(err)
+	}
+	if !leftover.killed {
+		t.Fatal("the shell the step left runs on")
+	}
+	if _, err := os.Stat(sessions.stepFile()); !os.IsNotExist(err) {
+		t.Fatal("the step's record is left")
 	}
 }
