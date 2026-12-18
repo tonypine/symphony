@@ -671,6 +671,23 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     assert DeployWorld.records(world) == %{@hostname => tunnel(world.host)}
   end
 
+  test "a site held by its move is not said to be down from outside: its maintenance page answers 503 on purpose", world do
+    unanswered = fn -> (Map.get(DeployWorld.deploy(world.live.id), :address_check) || %{})["unanswered"] end
+    # Without a move, a 503 for a minute is said.
+    DeployWorld.change(world, &%{&1 | health: 503})
+    for seconds <- [0, 61], do: :ok = AddressKeeper.keep(world.host.id, later(seconds))
+    assert %{"sentence" => "shop.tp.dev.br answers 503 from outside."} = unanswered.()
+    DeployWorld.change(world, &%{&1 | health: 200})
+    :ok = AddressKeeper.keep(world.host.id, later(62))
+    assert unanswered.() == nil
+
+    move = start!(world)
+    until!(world, move.id, "copy")
+    DeployWorld.change(world, &%{&1 | health: 503})
+    for seconds <- [0, 61, 121], do: :ok = AddressKeeper.keep(world.host.id, later(seconds))
+    assert unanswered.() == nil
+  end
+
   test "the old host's check of its addresses leaves the one that is moving alone", world do
     move = start!(world)
     until!(world, move.id, "check_public")

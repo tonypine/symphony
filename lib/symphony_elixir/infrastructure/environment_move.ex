@@ -387,6 +387,13 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
       else: []
   end
 
+  @doc """
+  Whether the address of the environment `environment_id` answers with its maintenance page on purpose: a move put the
+  page up on its old host, until the site is on the new host or runs again on the old one. Runs inside a transaction.
+  """
+  @spec showing_maintenance?(String.t()) :: boolean()
+  def showing_maintenance?(environment_id), do: Enum.any?(Store.where(Move, :environment_id, environment_id), &shows_maintenance?/1)
+
   defp shows_maintenance?(%{data: %{"services" => []}}), do: false
   defp shows_maintenance?(%{state: "running", stage: stage}), do: stage in @saving_off
   defp shows_maintenance?(move), do: move.stage == "undo"

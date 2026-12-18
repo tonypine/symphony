@@ -318,7 +318,8 @@ within five minutes ends the move with the site untouched. The page's image is p
 agent pulls it when absent, so the page starts with no pull when the site is to stop. A page that does not answer
 ends the move with the host's own words of its project (a pull refused, say), from its report's `error`, where each
 project the agent could not keep is a line: one project that fails keeps none of the others from being applied, and
-holds only the deploy whose data it is.
+holds only the deploy whose data it is. While the page is up, the check of the address from outside
+(`AddressKeeper`) leaves the site's 503 unsaid: the site is held on purpose.
 
 When a held move fails or is stopped, the old site comes back as it was: its data takes writes first, then the agent
 starts every service of the live version again, and the page goes only once the old host reads those services

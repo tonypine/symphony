@@ -31,6 +31,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
     Deploy,
     Deploys,
     Environment,
+    EnvironmentMove,
     Host,
     HostProjects,
     HostTunnel,
@@ -196,6 +197,13 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   # Outside
 
   defp unanswered(%{state: "live", address: %{"hostname" => hostname}} = deploy) do
+    # A site a move holds answers its maintenance page's 503 on purpose.
+    if Store.read(fn -> EnvironmentMove.showing_maintenance?(deploy.environment_id) end), do: nil, else: outside(deploy, hostname)
+  end
+
+  defp unanswered(_failed), do: nil
+
+  defp outside(deploy, hostname) do
     case {Reachability.status(hostname, deploy.plan["public"]["health_path"] || "/"), deploy.kind} do
       {{:ok, status}, "deploy"} when status in 200..299 -> nil
       # The page of a site put up by hand may redirect, or want a sign-in.
@@ -204,8 +212,6 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
       {{:error, cause}, _kind} -> "#{hostname} does not answer from outside: #{cause}."
     end
   end
-
-  defp unanswered(_failed), do: nil
 
   # What is kept of it
 
