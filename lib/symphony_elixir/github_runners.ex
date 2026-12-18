@@ -64,7 +64,7 @@ defmodule SymphonyElixir.GitHubRunners do
   def delivered(_other, _server, _repositories), do: :ignored
 
   @doc "Takes what `host_id`'s report said of its runners (`SymphonyElixir.GitHubRunners.Runners.after_report/3`)."
-  @spec after_report(String.t(), [Runners.said()] | nil, GenServer.server()) :: :ok
+  @spec after_report(String.t(), [Runners.reported_runner()] | nil, GenServer.server()) :: :ok
   def after_report(host_id, said, server \\ __MODULE__) do
     :ok = Runners.after_report(host_id, said, DateTime.utc_now())
     wake(server)
@@ -137,7 +137,7 @@ defmodule SymphonyElixir.GitHubRunners do
 
   defp looked(state) do
     now = DateTime.utc_now()
-    state = listened(state, now)
+    state = track_listening(state, now)
     :ok = Runners.look(now, state.listening_since, state.gh_opts)
 
     if Enum.any?(Infrastructure.list_hosts(), &Placement.takes_github_jobs?/1) do
@@ -156,19 +156,19 @@ defmodule SymphonyElixir.GitHubRunners do
   end
 
   # A Mac that slept heard no report meanwhile: it listens again from now.
-  defp listened(%{looked_at: %DateTime{} = looked_at} = state, now) do
+  defp track_listening(%{looked_at: %DateTime{} = looked_at} = state, now) do
     if DateTime.diff(now, looked_at) > @away_seconds,
       do: %{state | listening_since: now, looked_at: now},
       else: %{state | looked_at: now}
   end
 
-  defp listened(state, now), do: %{state | looked_at: now}
+  defp track_listening(state, now), do: %{state | looked_at: now}
 
   defp refresh(state, repositories, now) do
     monotonic = System.monotonic_time(:millisecond)
 
     if state.refreshed_at == nil or monotonic - state.refreshed_at >= state.refresh_interval_ms or Enum.any?(repositories, &(not :ets.member(state.refusals, &1.key))) do
-      for repository <- repositories, do: repository |> Jobs.refresh(now, state.gh_opts) |> said(repository, "jobs")
+      for repository <- repositories, do: repository |> Jobs.refresh(now, state.gh_opts) |> log_unread(repository, "jobs")
       :ok = Jobs.forget_old(now)
       :ok = Runners.forget_old(now)
       :ets.insert(state.refusals, Enum.map(repositories, &{&1.key, refusal(&1, state)}))
@@ -185,15 +185,15 @@ defmodule SymphonyElixir.GitHubRunners do
     end
   end
 
-  defp said(:ok, _repository, _what), do: :ok
-  defp said({:error, reason}, repository, what), do: Logger.warning("GitHub's #{what} could not be read repository=#{repository.github} reason=#{Api.sentence(reason)}")
+  defp log_unread(:ok, _repository, _what), do: :ok
+  defp log_unread({:error, reason}, repository, what), do: Logger.warning("GitHub's #{what} could not be read repository=#{repository.github} reason=#{Api.sentence(reason)}")
 
   defp start_missing(state, repositories, now) do
-    for repository <- repositories, do: repository |> Jobs.read_heads(state.gh_opts) |> said(repository, "workflow runs")
+    for repository <- repositories, do: repository |> Jobs.read_heads(state.gh_opts) |> log_unread(repository, "workflow runs")
     jobs = Jobs.list("queued")
     githubs = Map.new(repositories, &{&1.key, &1.github})
     by_key = Map.new(repositories, &{&1.key, &1})
-    held = for job <- jobs, why = Demand.hold(job, jobs, githubs), into: %{}, do: {job.id, why}
+    held = for job <- jobs, why = Demand.find_hold_reason(job, jobs, githubs), into: %{}, do: {job.id, why}
 
     for {repository_id, labels, why} <- Demand.find_outside_groups(jobs, githubs),
         do: Runners.withdraw_free_runners(repository_id, labels, why, now, state.gh_opts)

@@ -29,7 +29,13 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   @output_bytes 4_000
 
   @typedoc "What an agent says of one runner: whether its program is being made ready, runs, or ended, whether it broke, why, and the last it printed."
-  @type said :: %{id: String.t(), state: String.t(), broke: boolean(), why: String.t() | nil, output: String.t() | nil}
+  @type reported_runner :: %{
+          id: String.t(),
+          state: String.t(),
+          broke: boolean(),
+          why: String.t() | nil,
+          output: String.t() | nil
+        }
 
   ## What an agent reports
 
@@ -43,7 +49,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   The runners a report lists; nil from an agent that says whether its host runs GitHub jobs (`readiness`) and could not read its
   runners; none from one that says neither, which runs none.
   """
-  @spec read_report(term(), term()) :: [said()] | nil
+  @spec read_report(term(), term()) :: [reported_runner()] | nil
   def read_report(listed, _readiness) when is_list(listed) do
     for %{"id" => id, "state" => state} = said <- listed, is_binary(id), state in ~w(starting running ended) do
       %{id: id, state: state, broke: said["broke"] == true, why: text(said["why"]), output: text(said["output"])}
@@ -170,7 +176,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   After a report of `host_id` that listed `said`: a runner it says runs waits for its job, one it says ended or lists no more ended, and one
   that runs though Symphony ended it is stopped.
   """
-  @spec after_report(String.t(), [said()] | nil, DateTime.t()) :: :ok
+  @spec after_report(String.t(), [reported_runner()] | nil, DateTime.t()) :: :ok
   def after_report(_host_id, nil, _now), do: :ok
 
   def after_report(host_id, said, now) do

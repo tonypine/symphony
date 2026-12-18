@@ -92,7 +92,7 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   def low_memory(host, held \\ held()) do
     with %VmLimits{} = limits <- VmLimits.read(host),
          available when is_integer(available) <- capacity(host)["memory_available_mb"] do
-      reported = MapSet.union(sandboxes(host), running_runners(host))
+      reported = MapSet.union(sandboxes(host), list_running_runners(host))
       unreported = held |> Map.get(host.id, MapSet.new()) |> MapSet.difference(reported) |> MapSet.size()
       free = available - unreported * limits.place_reserve_mb
       needed = limits.place_reserve_mb + limits.free_memory_floor_mb
@@ -104,7 +104,7 @@ defmodule SymphonyElixir.RemoteRuns.Places do
 
   # The runners the host's agent said run: their memory is out of what it reports available. One that can't be read is
   # not known to run.
-  defp running_runners(host) do
+  defp list_running_runners(host) do
     for %{host_id: host_id, state: state, id: id} <- Runners.unended(), host_id == host.id, state in ["waiting", "busy"], into: MapSet.new(), do: {:github_job, id}
   end
 
@@ -113,15 +113,15 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   the GitHub runners. Runners that can't be read count none: placement asks `read_held/0`, which says so.
   """
   @spec held() :: held()
-  def held, do: held_with(Runners.unended())
+  def held, do: build_held(Runners.unended())
 
   @doc "`held/0`'s answer, or why the GitHub runners, which hold places, could not be read: then nothing is placed."
   @spec read_held() :: {:ok, held()} | {:error, term()}
   def read_held do
-    with {:ok, runners} <- Runners.read_unended(), do: {:ok, held_with(runners)}
+    with {:ok, runners} <- Runners.read_unended(), do: {:ok, build_held(runners)}
   end
 
-  defp held_with(runners) do
+  defp build_held(runners) do
     reserved = for {_id, {host_id, kind, key}} <- reservations(), do: {host_id, {kind, key}}
     runners = for %{id: id, host_id: host_id} <- runners, do: {host_id, {:github_job, id}}
 

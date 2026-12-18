@@ -23,15 +23,15 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
   def look(repositories, opts) do
     lost = for %{lost: true, id: name} <- Runners.list(), into: MapSet.new(), do: name
     githubs = Map.new(repositories, &{&1.key, &1.github})
-    for {job, github} <- broken_jobs(lost, githubs), job.workflow_path == nil, do: read_workflow(job, github, opts)
+    for {job, github} <- list_broken_jobs(lost, githubs), job.workflow_path == nil, do: read_workflow(job, github, opts)
 
     # A job whose workflow is not read yet may be a release's: it waits for the next look.
-    for {job, github} <- broken_jobs(lost, githubs), job.workflow_path != nil, do: rerun_or_ask(job, github, opts)
+    for {job, github} <- list_broken_jobs(lost, githubs), job.workflow_path != nil, do: rerun_or_ask(job, github, opts)
     :ok
   end
 
   # The failed jobs of the `lost` runners that were not rerun yet, each with its repository's GitHub name.
-  defp broken_jobs(lost, githubs) do
+  defp list_broken_jobs(lost, githubs) do
     for %{state: "completed", conclusion: "failure", runner_name: name, rerun: rerun} = job <- Jobs.list(),
         rerun != "asked",
         name in lost,
@@ -69,12 +69,12 @@ defmodule SymphonyElixir.GitHubRunners.Reruns do
         mark(job, "asked")
 
       {:error, reason} ->
-        said(reason, "github_job_id=#{job.github_job_id} repository=#{github} reason=#{Api.sentence(reason)}")
+        log_refusal(reason, "github_job_id=#{job.github_job_id} repository=#{github} reason=#{Api.sentence(reason)}")
     end
   end
 
   # GitHub refuses while the run goes on; any other refusal stays until a person changes something.
-  defp said(reason, fields) do
+  defp log_refusal(reason, fields) do
     if match?({:gh_failed, _args, _status, output} when is_binary(output), reason) and elem(reason, 3) =~ "already running",
       do: Logger.info("GitHub does not rerun the job yet #{fields}"),
       else: Logger.warning("GitHub refused to rerun the job #{fields}")

@@ -25,7 +25,7 @@ defmodule SymphonyElixir.GitHubRunners.Demand do
 
     queued(jobs)
     |> Enum.group_by(&group/1)
-    |> Enum.reject(fn {_group, jobs} -> Enum.any?(jobs, &(hold(&1, jobs, githubs) != nil)) end)
+    |> Enum.reject(fn {_group, jobs} -> Enum.any?(jobs, &(find_hold_reason(&1, jobs, githubs) != nil)) end)
     |> Enum.map(fn {{repository_id, labels} = group, jobs} ->
       %{
         repository_id: repository_id,
@@ -43,8 +43,8 @@ defmodule SymphonyElixir.GitHubRunners.Demand do
   Why the queued `job` gets no runner among `jobs`, in a sentence: its code is a fork's, or not known yet, or a job like that waits for the same
   runner; nil when nothing of it does.
   """
-  @spec hold(map(), [map()], %{String.t() => String.t()}) :: String.t() | nil
-  def hold(job, jobs, githubs) do
+  @spec find_hold_reason(map(), [map()], %{String.t() => String.t()}) :: String.t() | nil
+  def find_hold_reason(job, jobs, githubs) do
     case outside(job, githubs) do
       nil ->
         other = jobs |> queued() |> Enum.find(&(group(&1) == group(job) and outside(&1, githubs) != nil))
