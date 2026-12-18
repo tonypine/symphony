@@ -6,7 +6,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
   alias SymphonyElixir.{DirectorMoves, Infrastructure}
   alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.GitHubRunners.Runners
-  alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostVm}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostVm, Move}
   alias SymphonyElixir.Infrastructure.{HostVmReports, Store, VmLimits}
   alias SymphonyElixir.RemoteRuns.{Control, Placement, Places}
 
@@ -295,6 +295,16 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
       {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(Deploy, deploy), []} end)
       assert {:error, {:deploy_running, "A deploy is going on " <> _name}} = Infrastructure.stop_host_vm(free.id, "Tony", nil)
       {:ok, _, []} = Store.write(fn -> with {:ok, deploy} <- Store.update(Deploy, deploy.id, %{finished_at: before_now(0)}, DateTime.utc_now()), do: {:ok, deploy, []} end)
+
+      # A site's move to or from it, running or giving the old site its writes back, uses it too.
+      for {side, state, stage} <- [{:from_host_id, "running", "copy"}, {:to_host_id, "running", "switch"}, {:from_host_id, "failed", "undo"}] do
+        move = Entity.new(Move, %{side => free.id, :environment_id => "env_1", :state => state, :stage => stage}, DateTime.utc_now())
+        {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(Move, move), []} end)
+        assert {:error, {:move_running, sentence} = reason} = Infrastructure.stop_host_vm(free.id, "Tony", nil)
+        assert sentence == "A site is moving to or from #{free.name}: wait for its move to end."
+        assert Infrastructure.refusal_message(reason) == sentence
+        {:ok, _, []} = Store.write(fn -> with {:ok, move} <- Store.update(Move, move.id, %{state: "done", stage: "done"}, DateTime.utc_now()), do: {:ok, move, []} end)
+      end
 
       set!(free, %{vm_size_change: %{"wanted" => @size, "sent_at" => before_now(10)}})
       assert {:error, :settings_being_applied} = Infrastructure.stop_host_vm(free.id, "Tony", nil)

@@ -1062,7 +1062,7 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:unknown_credential_fields, [_ | _] = fields}), do: "This provider takes no #{listed(fields)}."
   def refusal_message({:cannot_deploy, problems}), do: Enum.map_join(problems, "\n", & &1.message)
   def refusal_message({tag, sentences}) when tag in [:cannot_adopt, :cannot_move], do: Enum.join(sentences, "\n")
-  def refusal_message({tag, sentence}) when tag in [:deploy_running, :plan_outdated], do: sentence
+  def refusal_message({tag, sentence}) when tag in [:deploy_running, :move_running, :plan_outdated], do: sentence
   def refusal_message({:environment_deployed, sentence}), do: sentence
   def refusal_message({:unknown_services, _names}), do: "An environment's services are #{Enum.join(@catalogue, ", ")}."
   def refusal_message({tag, _detail}) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)

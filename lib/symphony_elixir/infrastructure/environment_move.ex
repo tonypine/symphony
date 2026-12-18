@@ -300,7 +300,9 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   @spec unfinished() :: [move()]
   def unfinished, do: Store.read(fn -> Enum.filter(Store.all(Move), &unfinished?/1) end)
 
-  defp unfinished?(move), do: move.state == "running" or move.stage == "undo"
+  @doc "Whether `move` still uses its hosts: it runs, or it failed and gives the old site its writes back."
+  @spec unfinished?(move()) :: boolean()
+  def unfinished?(move), do: move.state == "running" or move.stage == "undo"
 
   @doc "The moves that say something of the host `host_id`. Runs inside a transaction."
   @spec on_host(String.t()) :: [move()]

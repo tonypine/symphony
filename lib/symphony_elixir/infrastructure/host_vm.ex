@@ -98,7 +98,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
 
   alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, Host, HostContents}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Deploy, Entity, Environment, EnvironmentMove, Host, HostContents}
   alias SymphonyElixir.Infrastructure.{HostVmReplace, HostVmReports, HostVmSettings, OperatorSession, Secret, Store}
   alias SymphonyElixir.Infrastructure.{VmCheck, VmLimits, VmSetUp}
   alias SymphonyElixir.RemoteRuns.{Placement, Places, Report, UnclosedPasses}
@@ -1227,7 +1227,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   until `start/4`. Refused: while a run is on it or is being placed on it (`{:runs_on_vm, sentence}`), while its size is
   applied (`:settings_being_applied`), while it is made again (`:vm_being_made`), while a replace of it saves its
   tickets' work or deletes it (`{:vm_being_replaced, name}`), while a deploy goes on there
-  (`{:deploy_running, sentence}`), when its machine's agent is from before stops (`{:agent_too_old, machine_name}`), and,
+  (`{:deploy_running, sentence}`), while a site moves to or from it (`{:move_running, sentence}`), when its machine's agent is from before stops (`{:agent_too_old, machine_name}`), and,
   for a VM that holds more than runs, or may, until `confirmed` is the digest of what the person was shown goes offline
   (`{:stop_takes_offline, outage}`).
   """
@@ -1247,6 +1247,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
          :ok <- no_runs(host),
          :ok <- no_github_jobs(host),
          :ok <- no_deploy(host),
+         :ok <- no_move(host),
          :ok <- confirmed_outage(outage_at(host, now), confirmed) do
       sentence = Enum.join(["Stopped by #{asked.by}." | List.wrap(asked.why)], " ")
       # `kept` too: the version before this one neither restarts nor recreates a VM that is.
@@ -1272,6 +1273,13 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp no_deploy(host) do
     if Enum.any?(Store.where(Deploy, :host_id, host.id), &(&1.finished_at == nil)),
       do: {:error, {:deploy_running, "A deploy is going on #{host.name}: wait for it to end."}},
+      else: :ok
+  end
+
+  # A move copies the site's data from one host to the other, and gives the old site its writes back when it fails.
+  defp no_move(host) do
+    if Enum.any?(EnvironmentMove.on_host(host.id), &EnvironmentMove.unfinished?/1),
+      do: {:error, {:move_running, "A site is moving to or from #{host.name}: wait for its move to end."}},
       else: :ok
   end
 
