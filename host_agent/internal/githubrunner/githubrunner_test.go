@@ -284,3 +284,33 @@ func TestAStopDuringAStartEndsTheRunnerOnceItStarted(t *testing.T) {
 		t.Fatalf("still on the machine: %+v", found)
 	}
 }
+
+// TestAStopAsAStartReturnsEndsTheRunner has the stop come between the start's look at whether it was stopped and its
+// end. It holds the runners' lock while the start, then the stop, wait for it, and takes it back once at once: the
+// start, woken late, puts the lock in Go's starvation mode, which hands it to each waiter in turn.
+func TestAStopAsAStartReturnsEndsTheRunner(t *testing.T) {
+	for attempt := range 5 {
+		runners, machine := newRunners()
+		machine.wait = make(chan struct{})
+		if err := runners.Handle(context.Background(), command(StartType, "rnr_1", "web")); err != nil {
+			t.Fatal(err)
+		}
+		runners.mu.Lock()
+		close(machine.wait)
+		time.Sleep(5 * time.Millisecond)
+		stopped := make(chan error, 1)
+		go func() { stopped <- runners.Handle(context.Background(), command(StopType, "rnr_1", "")) }()
+		time.Sleep(5 * time.Millisecond)
+		runners.mu.Unlock()
+		runners.mu.Lock()
+		time.Sleep(5 * time.Millisecond)
+		runners.mu.Unlock()
+		if err := <-stopped; err != nil {
+			t.Fatal(err)
+		}
+		awaited(t, runners)
+		if found, _ := machine.List(context.Background()); len(found) != 0 {
+			t.Fatalf("attempt %d: still on the machine after its stop: %+v", attempt, found)
+		}
+	}
+}

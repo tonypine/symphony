@@ -150,14 +150,15 @@ func (r *Runners) start(ctx context.Context, id, repository string) {
 		start := Start{ID: id, Repository: repository, MemoryMB: r.MemoryMB(), CPUs: r.CPUs()}
 		err = r.startConfigured(ctx, start)
 	}
+	// Whether it was stopped is read in the lock that ends the start: a stop after it finds no start and removes the runner
+	// itself, and one before it is left to the start, which stays starting until the removal ended.
 	r.mu.Lock()
-	stopped := r.stopped[id]
-	r.mu.Unlock()
-	if stopped {
+	if r.stopped[id] {
+		r.mu.Unlock()
 		// Symphony stopped it while it started: what the start made is taken away, and its end is no breakdown.
 		err = r.removeStopped(ctx, id)
+		r.mu.Lock()
 	}
-	r.mu.Lock()
 	delete(r.starting, id)
 	r.cancels[id]()
 	delete(r.cancels, id)
