@@ -2,8 +2,8 @@
   "status": "live",
   "host_manifest_id": "hmf_contract",
   "services": {
-    "mayor-profile-staging/postgres": "healthy",
-    "mayor-profile-staging/redis": "healthy"
+    "storefront-staging/postgres": "healthy",
+    "storefront-staging/redis": "healthy"
   },
   "services_age_ms": 2000,
   "machine": {
@@ -32,7 +32,7 @@
   "contents": {
     "projects": [
       {"name": "by-hand", "containers": 1},
-      {"name": "mayor-profile-staging", "containers": 2, "volumes": ["mayor-profile-staging_postgres_data", "mayor-profile-staging_redis_data"]}
+      {"name": "storefront-staging", "containers": 2, "volumes": ["storefront-staging_postgres_data", "storefront-staging_redis_data"]}
     ],
     "age_seconds": 0
   },
@@ -49,5 +49,41 @@
   "agent_version": "0.1.0",
   "agent_digest": "5f2b000000000000000000000000000000000000000000000000000000000000",
   "agent_arch": "amd64",
-  "host_commands": true
+  "host_commands": true,
+  "carries_deploys": true,
+  "carries_undo": true,
+  "carries_removals": true,
+  "deploys": [
+    {
+      "id": "dep_contract",
+      "project": "shop-production-abc",
+      "state": "started",
+      "steps": [{"name": "pull", "state": "done", "started_at": "2026-12-17T10:00:00Z", "seconds": 4}],
+      "undo": {"state": "failed", "started_at": "2026-12-17T10:00:00Z", "seconds": 3, "error": "The undo ended with status 1.", "output": "relation does not exist"}
+    }
+  ],
+  "removals": [
+    {"id": "env_contract", "state": "done"},
+    {"id": "env_stuck", "state": "failed", "error": "shop-old: volume is in use"}
+  ],
+  "stopping": ["shop-production-old"],
+  "usage": {
+    "now": {
+      "storefront-staging/postgres": {"cpu_percent": 1.2, "memory_mb": 53, "limit_mb": 1024},
+      "storefront-staging/redis": {"memory_mb": 9}
+    },
+    "storage_mb": {"storefront-staging/postgres": 48},
+    "buckets": [
+      {
+        "seconds_ago": 420,
+        "services": {
+          "storefront-staging/postgres": {
+            "cpu": {"last": 1.2, "highest": 14.0, "highest_seconds_ago": 300},
+            "memory_mb": {"last": 53, "highest": 88, "highest_seconds_ago": 310}
+          },
+          "storefront-staging/redis": {"memory_mb": {"last": 9, "highest": 9, "highest_seconds_ago": 415}}
+        }
+      }
+    ]
+  }
 }

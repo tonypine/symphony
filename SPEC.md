@@ -784,9 +784,14 @@ Symphony's own stream, newest first, with the notable rule set (`docs/control-ap
 The infrastructure module (`lib/symphony_elixir/infrastructure/README.md`) records each of its writes as
 an `infrastructure.*` event (machine only: an account added or removed, an account's credential checked
 by its driver with the result and the reason of a refusal, an enrolment token minted, a host
-enrolled, an environment saved as a new revision, a secret put) on a stream of its own in the same store,
+enrolled, an environment saved as a new revision, deployed, rolled back or removed, a secret put) on a stream of its own in the same store,
 which belongs to no ticket and which the Journal does not read. Their payloads carry ids and names, never
 a secret's value.
+
+Where a repository runs is an environment that module keeps: made from the `deploy` block of the repository's manifest,
+on a host a person picks, with a memory limit for each service and an address for each of its web apps. Symphony MUST NOT
+deploy, roll back or remove one by itself, and no agent has a tool for it. What an environment was promised of its host's
+memory is taken from the host's run slots from the moment the environment is saved.
 
 Symphony's public address (where GitHub's and Linear's webhooks arrive and hosts enrol) is state the
 infrastructure module keeps, never a `symphony.yml` key: Tailscale Funnel on the Mac, or a Cloudflare
@@ -5629,7 +5634,7 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
 - `POST reports` (`{protocol, reports: [{seq, type, payload, artifact?, artifact_meta?, head_sha?}]}`
   → `{applied_through}`): the run's events, numbered from 1 and resent from `applied_through` until
   acknowledged. A batch is checked whole before any of it is applied: each `type` MUST be one the
-  step walker records or one of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`, `service.started`,
+  step walker records or one of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`, `runtime.not_added`, `service.started`,
   `agent.event`, `agent.usage`, `agent.activity`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
   report refuses the batch (`422`). `agent.usage` (the agent's token counts) and `agent.activity`
   (what it said and did: a session started, a message, a tool's call or result, each with its time,
@@ -6276,6 +6281,16 @@ Scoped GitHub tool extension contract:
   MUST stop at the first repeat that fails and name it, or that passed nothing (every test skipped, no
   result), which MUST NOT count as passed, and MUST record `repeat`, `repeats_passed` and
   `failed_repeat`.
+- On a host, `run_tests` and `run_checks` MUST run each command with the manifest's runtimes and every
+  runtime added during the run (`runtime_add`'s included), read at each command. A command whose missing
+  program is on the service's allow list MUST get that runtime before it answers (at the version the
+  repository pins, else the latest), looked for before the command runs and, when its shell says a
+  program it called is not found, once after, with one rerun; a program off the list MUST fail as before.
+  An install MUST take the command's time, and a runtime MUST be tried once in the run; one not
+  installed MUST be recorded on the ticket (`runtime.not_added`) and named in the answers with why. A
+  runtime added during the run MUST be a runtime's name and version before it reaches a command line.
+  While the run has a runtime the change's manifest does not declare, both answers MUST name it and ask
+  that it be declared.
 - The shell of an agent that has `run_tests` on a host MUST refuse the repository's test commands: the
   `run` and `related` commands of its manifest's `toolchain.tests` and the own commands of the tools
   they name. A refusal MUST say why and name `run_tests`, and MUST be recorded on the ticket as an

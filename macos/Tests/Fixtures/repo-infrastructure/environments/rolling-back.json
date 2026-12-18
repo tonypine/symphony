@@ -1,0 +1,416 @@
+{
+  "environments": [
+    {
+      "id": "env_01M8X6R",
+      "repository_id": "shop",
+      "name": "production",
+      "host_id": "hst_01M8X6M",
+      "current_revision_id": "enr_01M8X6S",
+      "applied_revision_id": "enr_01M8X6S",
+      "status": "applying",
+      "steps": [
+        {
+          "title": "Download the version",
+          "state": "done",
+          "seconds": 12
+        },
+        {
+          "title": "Start it beside the live one",
+          "state": "current",
+          "seconds": null
+        },
+        {
+          "title": "Send visitors to it",
+          "state": "pending",
+          "seconds": null
+        },
+        {
+          "title": "Answers from outside",
+          "state": "pending",
+          "seconds": null
+        },
+        {
+          "title": "Stop the old version",
+          "state": "pending",
+          "seconds": null
+        }
+      ],
+      "cause": null,
+      "created_at": "2026-12-09T20:40:00Z",
+      "updated_at": "2026-12-17T22:51:00Z",
+      "current_revision": {
+        "id": "enr_01M8X6S",
+        "environment_id": "env_01M8X6R",
+        "number": 1,
+        "saved_by": "person",
+        "services": {
+          "site": {
+            "memory_mb": 512
+          },
+          "api": {
+            "memory_mb": 512
+          },
+          "worker": {
+            "memory_mb": 512
+          },
+          "postgres": {
+            "memory_mb": 1024
+          },
+          "redis": {
+            "memory_mb": 384
+          }
+        },
+        "addresses": {
+          "site": {
+            "name": "shop.example.com",
+            "domain_provider_account_id": "dpa_01M8X6E"
+          }
+        },
+        "rollout": {
+          "health_path": "/healthz"
+        },
+        "created_at": "2026-12-09T20:40:00Z"
+      },
+      "health": {
+        "site": "healthy",
+        "api": "healthy",
+        "worker": "running",
+        "postgres": "healthy",
+        "redis": "healthy"
+      },
+      "live": {
+        "id": "dep_01M8X7B",
+        "environment_id": "env_01M8X6R",
+        "revision_id": "enr_01M8X6S",
+        "host_id": "hst_01M8X6M",
+        "from_host_id": null,
+        "kind": "deploy",
+        "commit": "785e85d973956eb3f854283423c85c906db1b7e4",
+        "started_by": "person",
+        "state": "live",
+        "cause": null,
+        "output": null,
+        "migration_output": null,
+        "created_at": "2026-12-17T22:50:00Z",
+        "finished_at": "2026-12-17T22:51:00Z",
+        "steps": [
+          {
+            "title": "Make the host reachable",
+            "state": "done",
+            "seconds": 1
+          },
+          {
+            "title": "Download the version",
+            "state": "done",
+            "seconds": 12
+          },
+          {
+            "title": "Start postgres and redis",
+            "state": "done",
+            "seconds": 6
+          },
+          {
+            "title": "Update the database",
+            "state": "done",
+            "seconds": 1
+          },
+          {
+            "title": "Start site, api and worker",
+            "state": "done",
+            "seconds": 9
+          },
+          {
+            "title": "Connect the address",
+            "state": "done",
+            "seconds": 4
+          },
+          {
+            "title": "Answers from outside",
+            "state": "done",
+            "seconds": 1
+          }
+        ],
+        "title": "Buyers can leave a review of a product",
+        "address": "shop.example.com",
+        "images": [],
+        "migration": "node dist/migrate.js",
+        "changes": [],
+        "services": [
+          "api",
+          "site",
+          "worker",
+          "postgres",
+          "redis"
+        ],
+        "undo_migrations": false
+      },
+      "deploy": {
+        "id": "dep_01M8X7D",
+        "environment_id": "env_01M8X6R",
+        "revision_id": "enr_01M8X6S",
+        "host_id": "hst_01M8X6M",
+        "from_host_id": null,
+        "kind": "deploy",
+        "commit": "8cfc6662330f7556aa202fe875be6b5daeb108e0",
+        "started_by": "person",
+        "state": "running",
+        "cause": null,
+        "output": null,
+        "migration_output": null,
+        "created_at": "2026-12-17T22:50:00Z",
+        "finished_at": null,
+        "steps": [
+          {
+            "title": "Download the version",
+            "state": "done",
+            "seconds": 12
+          },
+          {
+            "title": "Start it beside the live one",
+            "state": "current",
+            "seconds": null
+          },
+          {
+            "title": "Send visitors to it",
+            "state": "pending",
+            "seconds": null
+          },
+          {
+            "title": "Answers from outside",
+            "state": "pending",
+            "seconds": null
+          },
+          {
+            "title": "Stop the old version",
+            "state": "pending",
+            "seconds": null
+          }
+        ],
+        "title": "Opening hours show the next day once the shop is closed",
+        "address": "shop.example.com",
+        "images": [],
+        "migration": "node dist/migrate.js",
+        "changes": [],
+        "services": [
+          "api",
+          "site",
+          "worker",
+          "postgres",
+          "redis"
+        ],
+        "undo_migrations": false
+      },
+      "adoption": null,
+      "host_silent": false,
+      "host_silence": null,
+      "address_unanswered": false,
+      "undo_late": false,
+      "behind": 1,
+      "latest_commit": "c749c2d8a602f8191763485b01dba998b3e818d6",
+      "changes_waiting": false,
+      "removal": null,
+      "addresses": [
+        "shop.example.com"
+      ],
+      "memory_mb": 3482
+    },
+    {
+      "id": "env_01M8X6T",
+      "repository_id": "shop",
+      "name": "preview",
+      "host_id": "hst_01M8X6G",
+      "current_revision_id": "enr_01M8X6U",
+      "applied_revision_id": "enr_01M8X6U",
+      "status": "live",
+      "steps": null,
+      "cause": null,
+      "created_at": "2026-12-09T20:40:00Z",
+      "updated_at": "2026-12-17T22:51:00Z",
+      "current_revision": {
+        "id": "enr_01M8X6U",
+        "environment_id": "env_01M8X6T",
+        "number": 1,
+        "saved_by": "person",
+        "services": {
+          "site": {
+            "memory_mb": 512
+          },
+          "api": {
+            "memory_mb": 512
+          },
+          "worker": {
+            "memory_mb": 512
+          },
+          "postgres": {
+            "memory_mb": 1024
+          },
+          "redis": {
+            "memory_mb": 384
+          }
+        },
+        "addresses": {
+          "site": {
+            "name": "preview.example.com",
+            "domain_provider_account_id": "dpa_01M8X6E"
+          }
+        },
+        "rollout": {
+          "health_path": "/healthz"
+        },
+        "created_at": "2026-12-09T20:40:00Z"
+      },
+      "health": {
+        "site": "healthy",
+        "api": "healthy",
+        "worker": "running",
+        "postgres": "healthy",
+        "redis": "healthy"
+      },
+      "live": {
+        "id": "dep_01M8X7C",
+        "environment_id": "env_01M8X6T",
+        "revision_id": "enr_01M8X6U",
+        "host_id": "hst_01M8X6G",
+        "from_host_id": null,
+        "kind": "deploy",
+        "commit": "c749c2d8a602f8191763485b01dba998b3e818d6",
+        "started_by": "person",
+        "state": "live",
+        "cause": null,
+        "output": null,
+        "migration_output": null,
+        "created_at": "2026-12-17T22:50:00Z",
+        "finished_at": "2026-12-17T22:51:00Z",
+        "steps": [
+          {
+            "title": "Make the host reachable",
+            "state": "done",
+            "seconds": 1
+          },
+          {
+            "title": "Download the version",
+            "state": "done",
+            "seconds": 12
+          },
+          {
+            "title": "Start postgres and redis",
+            "state": "done",
+            "seconds": 6
+          },
+          {
+            "title": "Update the database",
+            "state": "done",
+            "seconds": 1
+          },
+          {
+            "title": "Start site, api and worker",
+            "state": "done",
+            "seconds": 9
+          },
+          {
+            "title": "Connect the address",
+            "state": "done",
+            "seconds": 4
+          },
+          {
+            "title": "Answers from outside",
+            "state": "done",
+            "seconds": 1
+          }
+        ],
+        "title": "Search looks at the tags of a product too",
+        "address": "preview.example.com",
+        "images": [],
+        "migration": "node dist/migrate.js",
+        "changes": [],
+        "services": [
+          "api",
+          "site",
+          "worker",
+          "postgres",
+          "redis"
+        ],
+        "undo_migrations": false
+      },
+      "deploy": {
+        "id": "dep_01M8X7C",
+        "environment_id": "env_01M8X6T",
+        "revision_id": "enr_01M8X6U",
+        "host_id": "hst_01M8X6G",
+        "from_host_id": null,
+        "kind": "deploy",
+        "commit": "c749c2d8a602f8191763485b01dba998b3e818d6",
+        "started_by": "person",
+        "state": "live",
+        "cause": null,
+        "output": null,
+        "migration_output": null,
+        "created_at": "2026-12-17T22:50:00Z",
+        "finished_at": "2026-12-17T22:51:00Z",
+        "steps": [
+          {
+            "title": "Make the host reachable",
+            "state": "done",
+            "seconds": 1
+          },
+          {
+            "title": "Download the version",
+            "state": "done",
+            "seconds": 12
+          },
+          {
+            "title": "Start postgres and redis",
+            "state": "done",
+            "seconds": 6
+          },
+          {
+            "title": "Update the database",
+            "state": "done",
+            "seconds": 1
+          },
+          {
+            "title": "Start site, api and worker",
+            "state": "done",
+            "seconds": 9
+          },
+          {
+            "title": "Connect the address",
+            "state": "done",
+            "seconds": 4
+          },
+          {
+            "title": "Answers from outside",
+            "state": "done",
+            "seconds": 1
+          }
+        ],
+        "title": "Search looks at the tags of a product too",
+        "address": "preview.example.com",
+        "images": [],
+        "migration": "node dist/migrate.js",
+        "changes": [],
+        "services": [
+          "api",
+          "site",
+          "worker",
+          "postgres",
+          "redis"
+        ],
+        "undo_migrations": false
+      },
+      "adoption": null,
+      "host_silent": false,
+      "host_silence": null,
+      "address_unanswered": false,
+      "undo_late": false,
+      "behind": 0,
+      "latest_commit": "c749c2d8a602f8191763485b01dba998b3e818d6",
+      "changes_waiting": false,
+      "removal": null,
+      "addresses": [
+        "preview.example.com"
+      ],
+      "memory_mb": 2944
+    }
+  ]
+}

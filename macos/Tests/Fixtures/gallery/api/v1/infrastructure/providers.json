@@ -70,7 +70,7 @@
         {
           "id": "pac_01M8X6C",
           "provider_id": "prv_locaweb",
-          "name": "Locaweb · tonypine",
+          "name": "Locaweb · acme",
           "default_region": "sao-paulo",
           "credential_secret_id": "sec_01M8X6D",
           "credential_check": "refused",
@@ -106,7 +106,7 @@
         {
           "id": "pac_01M8X7T",
           "provider_id": "prv_tailscale",
-          "name": "Tailnet · tonypine",
+          "name": "Tailnet · acme",
           "default_region": null,
           "credential_secret_id": "sec_01M8X7U",
           "credential_check": "ok",
@@ -162,13 +162,13 @@
         {
           "id": "dpa_01M8X6E",
           "domain_provider_id": "dpv_cloudflare",
-          "name": "Cloudflare · tonypine",
+          "name": "Cloudflare · acme",
           "credential_secret_id": "sec_01M8X6F",
           "credential_check": "ok",
           "credential_check_reason": null,
           "credential_checked_at": "2026-12-03T06:09:41Z",
           "zones": [
-            "mayor.com.br",
+            "example.com",
             "cycle.app"
           ],
           "created_at": "2026-12-03T06:09:40Z",

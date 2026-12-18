@@ -6,7 +6,8 @@ defmodule SymphonyElixir.Infrastructure do
   Providers and domain providers are data (seeded, `SymphonyElixir.Infrastructure.Seed`). An account
   at one holds its credential in the secret store (`SymphonyElixir.Infrastructure.Secrets.Store`)
   and only the secret's id in its record. A host enrols with a one-hour, single-use token; an
-  environment is a repository's place on a host, saved as immutable revisions. A host knows no
+  environment is a repository's place on a host, saved as immutable revisions
+  (`SymphonyElixir.Infrastructure.EnvironmentDraft`). A host knows no
   repository: the repositories on it are a query over environments (`repositories_on_host/1`).
 
   Every write is one transaction that also records its event on the infrastructure stream
@@ -41,11 +42,13 @@ defmodule SymphonyElixir.Infrastructure do
     DomainProviderAccount,
     Entity,
     Environment,
+    EnvironmentRemoval,
     EnvironmentRevision,
     Host,
     HostCommand,
     HostContents,
     HostManifest,
+    HostMemory,
     HostProjects,
     HostReport,
     HostsListener,
@@ -58,6 +61,7 @@ defmodule SymphonyElixir.Infrastructure do
     RunnerTarball,
     Secret,
     Seed,
+    ServiceUsage,
     Store
   }
 
@@ -87,7 +91,6 @@ defmodule SymphonyElixir.Infrastructure do
     unknown_provider: "Symphony knows no such provider.",
     unknown_owner: "Symphony knows no such account or host.",
     unknown_host: "Symphony knows no such host.",
-    host_is_a_machine: "That host is a machine: put the environment on its host VM.",
     unknown_driver: "Symphony has no driver for that provider.",
     unknown_domain_provider_account: "Symphony knows no such domain account.",
     invalid_kind: "An account is a host account or a domain account.",
@@ -99,9 +102,7 @@ defmodule SymphonyElixir.Infrastructure do
     invalid_secret_name: "That secret name isn't valid.",
     unknown_secret_kind: "Symphony keeps no such kind of secret.",
     minted_only: "Only Symphony makes enrolment tokens.",
-    reserved_repository_id: "That repository name is reserved for Symphony.",
     invalid_services: "The services aren't valid.",
-    invalid_domain: "That domain isn't valid.",
     missing_owner: "Choose what it belongs to.",
     missing_name: "Enter a name.",
     exists: "That already exists.",
@@ -109,6 +110,7 @@ defmodule SymphonyElixir.Infrastructure do
     not_yet: "Symphony can't do that yet.",
     unreachable: "The provider could not be reached.",
     unauthorized: "That isn't allowed.",
+    no_domain_credential: "The domain's account has no credential.",
     no_pull_credential: "Symphony has no credential to pull the run image.",
     pull_credential_refused: "The registry refused Symphony's credential to pull the run image.",
     not_built: "That build isn't available.",
@@ -122,8 +124,6 @@ defmodule SymphonyElixir.Infrastructure do
     invalid_key: "Symphony's key for its saved secrets isn't valid.",
     key_source_crashed: "Symphony couldn't read the key its saved secrets are kept with."
   }
-  # The fixed service catalogue (section 3.3 of the design): an environment composes from these.
-  @catalogue ~w(site api worker postgres redis)
   @enrolment_token_seconds 3_600
   # The longest reason a refusal of a host's runs keeps.
   @start_refusal_max 1_000
@@ -241,7 +241,8 @@ defmodule SymphonyElixir.Infrastructure do
           host: record() | nil,
           live: record() | nil,
           deploy: record() | nil,
-          adoption: String.t() | nil
+          adoption: String.t() | nil,
+          memory_mb: non_neg_integer()
         }
 
   # Providers
@@ -307,13 +308,15 @@ defmodule SymphonyElixir.Infrastructure do
   @spec remove_domain_provider_account(String.t()) :: {:ok, record()} | error()
   def remove_domain_provider_account(account_id) when is_binary(account_id) do
     remove_account(DomainProviderAccount, :domain_provider_id, account_id, "infrastructure.domain_provider_account_removed", fn ->
-      Environment
-      |> Store.all()
-      |> Enum.filter(fn environment ->
-        revision = environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id)
-        get_in(revision || %{}, [:domain, "domain_provider_account_id"]) == account_id
-      end)
+      Environment |> Store.all() |> Enum.filter(&addressed_through?(&1, account_id))
     end)
+  end
+
+  # Whether the environment is saved with an address in a domain of the account.
+  defp addressed_through?(environment, account_id) do
+    revision = environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id)
+    addresses = (revision && revision.addresses) || %{}
+    Enum.any?(addresses, fn {_web_app, address} -> address["domain_provider_account_id"] == account_id end)
   end
 
   @doc """
@@ -932,9 +935,9 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:unknown_credential_fields, [_ | _] = fields}), do: "This provider takes no #{listed(fields)}."
   def refusal_message({:cannot_deploy, problems}), do: Enum.map_join(problems, "\n", & &1.message)
   def refusal_message({:cannot_adopt, sentences}), do: Enum.join(sentences, "\n")
-  def refusal_message({tag, sentence}) when tag in [:deploy_running, :plan_outdated], do: sentence
-  def refusal_message({:environment_deployed, sentence}), do: sentence
-  def refusal_message({:unknown_services, _names}), do: "An environment's services are #{Enum.join(@catalogue, ", ")}."
+  def refusal_message({tag, sentence}) when tag in [:deploy_running, :plan_outdated, :no_undo_to_end], do: sentence
+  def refusal_message({tag, sentence}) when tag in [:environment_deployed, :environment_removing, :cannot_remove], do: sentence
+  def refusal_message({:cannot_save, sentences}), do: Enum.join(sentences, "\n")
   def refusal_message({tag, _detail}) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)
   def refusal_message(tag) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)
   def refusal_message(_reason), do: "Symphony couldn't do that."
@@ -976,13 +979,24 @@ defmodule SymphonyElixir.Infrastructure do
 
   @doc """
   Every environment (`:all`) or those of the repository `repository_id`, oldest first, each with its
-  current revision and its host.
+  current revision, its host and its deploys.
   """
   @spec environments(:all | String.t()) :: [environment_view()] | error()
   def environments(:all), do: Store.read(fn -> Environment |> Store.all() |> Enum.map(&environment_view/1) end)
 
   def environments(repository_id) when is_binary(repository_id),
     do: Store.read(fn -> Environment |> Store.where(:repository_id, repository_id) |> Enum.map(&environment_view/1) end)
+
+  @doc "The environment `environment_id`, with its current revision, its host, its deploys (`deploys`, oldest first) and what it used in the last day (`usage`)."
+  @spec environment(String.t()) :: {:ok, map()} | error()
+  def environment(environment_id) when is_binary(environment_id) do
+    Store.read(fn ->
+      case Store.get(Environment, environment_id) do
+        nil -> {:error, {:not_found, environment_id}}
+        environment -> {:ok, Map.merge(environment_view(environment), %{deploys: Deploys.of_environment(environment_id), usage: Store.where(ServiceUsage, :environment_id, environment_id)})}
+      end
+    end)
+  end
 
   @doc "The environment `name` of the repository `repository_id`, with its current revision and its host."
   @spec get_environment(String.t(), String.t()) :: {:ok, environment_view()} | error()
@@ -996,38 +1010,19 @@ defmodule SymphonyElixir.Infrastructure do
   end
 
   @doc """
-  Saves the environment `name` of the repository `repository_id` as a new revision, creating the
-  environment the first time, and answers the revision. `attrs` holds its `host_id`, its `services`
-  (from the catalogue: #{Enum.join(@catalogue, ", ")}; a service that is absent is off), its
-  `domain` (with its `domain_provider_account_id`), its `rollout`, who saved it (`saved_by`) and,
-  optionally, the environment's `status`. Its host is a host, not a machine (`kind: "machine"`, whose
-  agent runs its host VM and fetches no manifest). The revision is the environment's current one; nothing is
-  applied.
+  What deploying `commit` (nil: the newest) to an environment would do, or rolling it back:
+  `SymphonyElixir.Infrastructure.Deploys.plan/3`.
   """
-  @spec save_environment(String.t(), String.t(), map()) :: {:ok, record()} | error()
-  def save_environment(repository_id, name, attrs) when is_binary(repository_id) and is_binary(name) and is_map(attrs) do
-    now = now()
-
-    fn ->
-      with :ok <- repository_key(repository_id),
-           :ok <- environment_host(attr(attrs, :host_id)),
-           :ok <- stays_on_its_host(repository_id, name, attr(attrs, :host_id)),
-           :ok <- catalogue(attr(attrs, :services) || %{}),
-           :ok <- domain_account(attr(attrs, :domain)) do
-        save_revision(repository_id, name, attrs, now)
-      end
-    end
-    |> Store.write()
-    |> drop_events()
-  end
-
-  @doc "What deploying `commit` (nil: the newest) to an environment would do: `SymphonyElixir.Infrastructure.Deploys.plan/2`."
-  @spec plan_deploy(String.t(), String.t() | nil) :: {:ok, map()} | error()
-  defdelegate plan_deploy(environment_id, commit \\ nil), to: Deploys, as: :plan
+  @spec plan_deploy(String.t(), String.t() | nil, boolean()) :: {:ok, map()} | error()
+  defdelegate plan_deploy(environment_id, commit \\ nil, undo_migrations \\ false), to: Deploys, as: :plan
 
   @doc "Deploys to an environment, which only a person asks for: `SymphonyElixir.Infrastructure.Deploys.start/2`."
   @spec start_deploy(String.t(), map()) :: {:ok, record()} | error()
   defdelegate start_deploy(environment_id, asked), to: Deploys, as: :start
+
+  @doc "Ends as not undone the undo of migrations the environment's host is late with (`SymphonyElixir.Infrastructure.Deploys.end_undo/2`)."
+  @spec end_undo(String.t(), String.t() | nil) :: {:ok, record()} | error()
+  defdelegate end_undo(environment_id, by), to: Deploys
 
   @doc """
   What the host `host_id` must run, as its agent fetches it: what the deploys placed on it need
@@ -1102,6 +1097,7 @@ defmodule SymphonyElixir.Infrastructure do
          {:ok, credentials} <- stored_credentials(account.credential_secret_id) do
       {:ok, %{credentials: credentials, provider: provider}}
     else
+      {:error, :not_found} -> {:error, :no_domain_credential}
       {:error, reason} -> {:error, reason}
       _none -> {:error, {:unknown_domain_provider_account, account_id}}
     end
@@ -1504,7 +1500,7 @@ defmodule SymphonyElixir.Infrastructure do
   def events, do: RunStore.list_infrastructure_events()
 
   @doc """
-  Writes the rows a QA server starts with (`SymphonyElixir.QaSeed`): accounts and hosts by table, as
+  Writes the rows a QA server starts with (`SymphonyElixir.QaSeed`): accounts, hosts and environments by table, as
   `Seed.write/2` takes them, each only when its id is absent. No provider is called, no secret is
   stored and no event is recorded: they are a seed, as the providers are.
   """
@@ -1829,7 +1825,12 @@ defmodule SymphonyElixir.Infrastructure do
          runs: runs(attr(report, :runs)),
          unclosed_passes: UnclosedPasses.read(attr(report, :unclosed_passes)),
          carries_deploys: true_or_nil(attr(report, :carries_deploys)),
-         deploys: Deploys.read_report(attr(report, :deploys), attr(report, :adopted))
+         deploys: Deploys.read_report(attr(report, :deploys), attr(report, :adopted)),
+         carries_undo: true_or_nil(attr(report, :carries_undo)),
+         carries_removals: true_or_nil(attr(report, :carries_removals)),
+         removals: EnvironmentRemoval.read_report(attr(report, :removals)),
+         stopping: texts_or_nil(attr(report, :stopping)),
+         usage: ServiceUsage.read_report(attr(report, :usage))
        }}
     else
       {:error, :invalid_report}
@@ -1839,6 +1840,10 @@ defmodule SymphonyElixir.Infrastructure do
   # By Symphony's clock: a report says how long before it they were read.
   defp services_read_at(age, now) when is_integer(age) and age >= 0, do: now |> DateTime.add(-age, :millisecond) |> DateTime.to_iso8601()
   defp services_read_at(_not_read, _now), do: nil
+
+  # None is an answer; a report without the list, from an agent before it, says nothing.
+  defp texts_or_nil(texts) when is_list(texts), do: Enum.filter(texts, &is_binary/1)
+  defp texts_or_nil(_none), do: nil
 
   defp true_or_nil(true), do: true
   defp true_or_nil(_other), do: nil
@@ -1866,7 +1871,12 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_present("unclosed_passes", report.unclosed_passes)
           |> put_present("agent_started_at", report.agent_started_at)
           |> put_present("carries_deploys", report.carries_deploys)
-          |> Map.merge(%{"deploys" => report.deploys.deploys, "adopted" => report.deploys.adopted})
+          |> put_present("carries_undo", report.carries_undo)
+          |> put_present("carries_removals", report.carries_removals)
+          |> put_present("host_manifest_id", report.host_manifest_id)
+          |> put_present("stopping", report.stopping)
+          |> put_present("usage", report.usage && Map.take(report.usage, ["now", "storage_mb"]))
+          |> Map.merge(%{"deploys" => report.deploys.deploys, "adopted" => report.deploys.adopted, "removals" => report.removals})
 
         agent_version = report.agent_version || host.agent_version
         reported_at = DateTime.to_iso8601(now)
@@ -1877,6 +1887,7 @@ defmodule SymphonyElixir.Infrastructure do
         vm_events = host_vm_state_events(host, report.host_vm, now) ++ desktop_events(host, last_report, now)
         host_silent_at = Map.get(host, :silent_at)
         {:ok, host} = Store.update(Host, host_id, heartbeat, now)
+        :ok = ServiceUsage.record(host_id, report.usage, now)
         heard_again = heard_again_events(host_id, host_silent_at, now)
         {:ok, host, report_events(host_id, report, now) ++ vm_events ++ recovery_events ++ heard_again}
     end
@@ -2074,8 +2085,10 @@ defmodule SymphonyElixir.Infrastructure do
 
   defp put_manifest(host_id, rendered, now) do
     projects = Enum.map(rendered.projects, &HostProjects.manifest_project/1)
-    content = rendered |> Map.take([:deploys, :adopted, :networks, :reserved_memory_mb]) |> Map.put(:projects, projects)
-    digest = hash(:erlang.term_to_binary({content, rendered.revision_ids}, [:deterministic]))
+    content = rendered |> Map.take([:deploys, :adopted, :networks, :removals, :reserved_memory_mb]) |> Map.put(:projects, projects)
+    # With nothing to remove it is what it was before a manifest could say so: an update of Symphony changes no host.
+    digested = if content.removals == [], do: Map.delete(content, :removals), else: content
+    digest = hash(:erlang.term_to_binary({digested, rendered.revision_ids}, [:deterministic]))
 
     case HostManifest |> Store.where(:host_id, host_id) |> List.last() do
       %{digest: ^digest} = manifest ->
@@ -2110,7 +2123,8 @@ defmodule SymphonyElixir.Infrastructure do
       host: environment.host_id && Store.get(Host, environment.host_id),
       live: Enum.find(deploys, &(&1.state == "live")),
       deploy: deploys |> Enum.filter(&(&1.kind == "deploy")) |> List.last(),
-      adoption: deploys |> List.last() |> adoption()
+      adoption: deploys |> List.last() |> adoption(),
+      memory_mb: HostMemory.promised_to(environment)
     }
   end
 
@@ -2118,83 +2132,7 @@ defmodule SymphonyElixir.Infrastructure do
   defp adoption(%{kind: "adopted", state: state}) when state in ["running", "failed"], do: state
   defp adoption(_last), do: nil
 
-  defp save_revision(repository_id, name, attrs, now) do
-    environment = Environment |> Store.where(:repository_id, repository_id) |> Enum.find(&(&1.name == name))
-    environment_id = (environment && environment.id) || Entity.new_id(Environment.prefix(), now)
-    number = EnvironmentRevision |> Store.where(:environment_id, environment_id) |> Enum.map(& &1.number) |> Enum.max(fn -> 0 end)
-
-    revision =
-      Entity.new(
-        EnvironmentRevision,
-        %{
-          environment_id: environment_id,
-          number: number + 1,
-          saved_by: attr(attrs, :saved_by),
-          services: attr(attrs, :services) || %{},
-          domain: attr(attrs, :domain),
-          rollout: attr(attrs, :rollout)
-        },
-        now
-      )
-
-    :ok = Store.insert(EnvironmentRevision, revision)
-    changes = %{host_id: attr(attrs, :host_id), current_revision_id: revision.id, status: attr(attrs, :status) || (environment && environment.status) || "draft"}
-    {:ok, _environment} = put_environment(environment, environment_id, repository_id, name, changes, now)
-
-    payload = %{environment_id: environment_id, repository_id: repository_id, name: name, revision_id: revision.id, number: revision.number, host_id: changes.host_id}
-    {:ok, revision, [event("infrastructure.environment_saved", payload, now)]}
-  end
-
-  defp put_environment(nil, id, repository_id, name, changes, now) do
-    environment = Entity.new(Environment, Map.merge(changes, %{id: id, repository_id: repository_id, name: name}), now)
-    with :ok <- Store.insert(Environment, environment), do: {:ok, environment}
-  end
-
-  defp put_environment(_environment, id, _repository_id, _name, changes, now), do: Store.update(Environment, id, changes, now)
-
-  defp catalogue(services) when is_map(services) do
-    case services |> Map.keys() |> Enum.map(&to_string/1) |> Enum.reject(&(&1 in @catalogue)) do
-      [] -> :ok
-      unknown -> {:error, {:unknown_services, Enum.sort(unknown)}}
-    end
-  end
-
-  defp catalogue(_services), do: {:error, :invalid_services}
-
-  defp domain_account(nil), do: :ok
-
-  defp domain_account(domain) when is_map(domain) do
-    domain |> Entity.data() |> Map.get("domain_provider_account_id") |> then(&known(DomainProviderAccount, &1, :unknown_domain_provider_account))
-  end
-
-  defp domain_account(_domain), do: {:error, :invalid_domain}
-
-  # A machine (an owned Windows PC, this Mac) runs its host VMs, not environments: its agent fetches no manifest.
-  defp environment_host(host_id) do
-    with :ok <- known(Host, host_id, :unknown_host) do
-      if Store.get(Host, host_id).kind == "machine", do: {:error, {:host_is_a_machine, host_id}}, else: :ok
-    end
-  end
-
-  # Its data is on that host.
-  defp stays_on_its_host(repository_id, name, host_id) do
-    environment = Environment |> Store.where(:repository_id, repository_id) |> Enum.find(&(&1.name == name))
-    deployed = if environment, do: Enum.find(Deploys.of_environment(environment.id), &(&1.state in ["running", "live"] and &1.host_id != host_id))
-
-    if deployed,
-      do: {:error, {:environment_deployed, "#{repository_id} #{name} runs on #{Store.get(Host, deployed.host_id).name}: Symphony can't move it to another host yet."}},
-      else: :ok
-  end
-
-  defp known(entity, id, reason) do
-    if is_binary(id) and Store.get(entity, id), do: :ok, else: {:error, {reason, id}}
-  end
-
   # Secrets
-
-  # No repository key starts with "@": that scope is Symphony's own secrets' (`@symphony/<NAME>`).
-  defp repository_key("@" <> _scope = repository_id), do: {:error, {:reserved_repository_id, repository_id}}
-  defp repository_key(_repository_id), do: :ok
 
   defp putable(kind, _owner_or_name) when kind not in @kinds, do: {:error, {:unknown_secret_kind, kind}}
   defp putable("enrolment_token", _owner_or_name), do: {:error, {:minted_only, "enrolment_token"}}

@@ -325,6 +325,30 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert_received {:ran, "make", "/workspace", nil, %{}, 10}
   end
 
+  test "the run's command runner reads the runtimes added during the run at each command, an added version winning" do
+    test = self()
+    {:ok, added} = Agent.start_link(fn -> %{} end)
+
+    run = fn command, _directory, _host, _env, _timeout_ms ->
+      send(test, {:ran, command})
+      {:ok, {"", 0}}
+    end
+
+    toolchain = Prepare.toolchain(manifest(install: [], prepare: [], runtimes: %{"erlang" => "28", "node" => "22"}))
+    runner = Prepare.command_runner(toolchain, run, fn -> Agent.get(added, & &1) end)
+
+    runner.("make", "/w", %{}, 10)
+    assert_received {:ran, "mise exec erlang@28 node@22 -- sh -c 'make'"}
+
+    Agent.update(added, fn _none -> %{"python" => "3.12", "node" => "24"} end)
+    runner.("make", "/w", %{}, 10)
+    assert_received {:ran, "mise exec erlang@28 node@24 python@3.12 -- sh -c 'make'"}
+
+    assert Prepare.in_runtimes("make", nil, %{"go" => "1.26"}) == "mise exec go@1.26 -- sh -c 'make'"
+    assert Prepare.runtimes_of(toolchain) == %{"erlang" => "28", "node" => "22"}
+    assert Prepare.runtimes_of(nil) == %{}
+  end
+
   test "with no runner given, the run's command runner runs the command with the agent's environment and its own env", %{root: root} do
     assert {:ok, {"value", 0}} = Prepare.command_runner(nil).(~s(printf %s "$PREPARE_TEST_VARIABLE"), root, %{"PREPARE_TEST_VARIABLE" => "value"}, 10_000)
   end

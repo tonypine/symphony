@@ -4560,6 +4560,22 @@ call that ran something records a `checks.ran` on the ticket, with its `findings
 counts, and the fourth call of a round is refused: the step list checks again after the step ends,
 with the `checks` step (`symphony:static_checks`), which runs the same checks and changes no file.
 
+On a host, `run_tests` and `run_checks` run each command with the manifest's runtimes and the ones
+added during the run (`runtime_add`'s, and the ones below), read at each command. A command whose
+program is missing gets its runtime before it answers, when the program is on Symphony's allow
+list: `python`, `python3`, `pip`, `pip3` (python), `node`, `npm`, `npx` (node), `go`, `deno` and
+`bun`, runtimes a host fills its cache with by downloading a published build. The program the
+command starts is looked for before it runs; one a script calls is found by the shell's "not found"
+after it ran, and the command runs once more. The version is the one the repository pins (its
+`mise.toml` `[tools]`, `.tool-versions`, `.python-version`, `.nvmrc` or `.node-version`; a version
+number, never an alias), else the latest, recorded as the version installed. The install takes the
+command's time: what is left runs it, and an install that used it all leaves the command unrun, to
+be tried at the next call. Each runtime is tried once in the run: one the host cannot install is
+reported on the ticket (`runtime.not_added`, with why) and named in the answers
+(`runtimes_not_installed`), and the command fails as before, as does a program off the list. While
+the run has a runtime the change's `.symphony/manifest.yml` does not declare, both tools' answers say
+so (`undeclared_runtimes` and its message), so the agent declares it.
+
 ### Push check
 
 `github_push_branch` pushes through Symphony, outside the agent sandbox, with repo git hooks turned

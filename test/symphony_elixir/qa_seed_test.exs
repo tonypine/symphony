@@ -6,6 +6,7 @@ defmodule SymphonyElixir.QaSeedTest do
 
   alias SymphonyElixir.{Artifacts, Config, DirectorMoves, Inbox, Infrastructure, Orchestrator, Paths, Pauses}
   alias SymphonyElixir.Conductor.PlanTrace
+  alias SymphonyElixir.Infrastructure.{AddressKeeper, DeployRunner, Payload}
   alias SymphonyElixir.QaSeed
   alias SymphonyElixir.{Questions, RunStore, Situation, SubIssueWait, TicketEvents, Tracker, UsageLimit}
   alias SymphonyElixir.Workflow
@@ -376,7 +377,7 @@ defmodule SymphonyElixir.QaSeedTest do
              RunStore.list_runs(repo_key, :all)
   end
 
-  test "SY-9: the infrastructure rows give the Repos page a usable account with a host and a domain account with a zone", %{repo_key: repo_key, dir: dir} do
+  test "SY-9: the infrastructure rows give the Repos page a host, a domain account with a zone, and an environment in each state a server without a provider can hold", %{repo_key: repo_key, dir: dir} do
     assert QaSeed.load(dir, now: @now) == :ok
 
     assert %{name: "Magalu · qa", credential_check: "ok", credential_secret_id: nil} =
@@ -384,10 +385,19 @@ defmodule SymphonyElixir.QaSeedTest do
 
     assert [%{name: "Cloudflare · qa", zones: ["symphony-qa.dev"]}] = Infrastructure.list_domain_provider_accounts()
     assert [%{id: "hst_qa_br_se1", provider_account_id: "pac_qa_magalu"}] = Infrastructure.list_hosts()
-    # The seed's repository has no environment, and a second load changes nothing.
-    assert Infrastructure.environments(repo_key) == []
+    # A second load changes nothing.
     assert QaSeed.load(dir, now: @now) == :ok
     assert [_host] = Infrastructure.list_hosts()
+
+    assert [preview, production] = "symphony" |> Infrastructure.environments() |> Enum.sort_by(& &1.environment.name)
+    assert %{"status" => "draft", "live" => nil, "current_revision" => %{"addresses" => %{"site" => %{"name" => "preview.symphony-qa.dev"}}}, "memory_mb" => 2048} = Payload.environment(preview)
+    assert %{"live" => %{"title" => "Search looks at" <> _}, "deploy" => %{"state" => "failed", "output" => "Error: " <> _}} = Payload.environment(production)
+    assert {:ok, page} = Infrastructure.environment("env_qa_production")
+    assert %{"services" => [_api, _postgres, _site]} = Payload.environment_page(page, %{problem: nil, list: []}, nil)
+    # What keeps addresses on a server with no credential asks nobody and leaves the live version.
+    AddressKeeper.keep("hst_qa_br_se1", @now)
+    DeployRunner.handle_info(:run, :sys.get_state(DeployRunner))
+    assert {:ok, %{live: %{id: "dep_qa_1_live"}}} = Infrastructure.environment("env_qa_production")
 
     # A row the tables can't take stops the load with the reason.
     bad_rows = &Map.put(&1, "infrastructure", %{"hosts" => ["not a row"]})

@@ -22,7 +22,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   | `workflow_run` completed on a watched commit, or a `release` run on `main` of Symphony's own repository | none | its release build is checked at once, held ticket or not (`SymphonyElixir.ReleaseBuild.delivered/2`) |
   | `workflow_run` completed on `main` of a configured repo, any other workflow, not a pull request's | none | a failed run files its workflow's fix ticket, or adds to the open one; a passed run turns its workflow green (`SymphonyElixir.MainWorkflows.delivered/2`) |
   | `push` to a configured repository's base branch, or a PR merged into it | none | Symphony's clone of the repository fetches the base, its `WORKFLOW.md` is read from it, and the repository gets a dispatch cycle at once, so a ticket held for its manifest or a workflow that did not render moves (`SymphonyElixir.RemoteRuns.BasePush`), whether or not a watcher runs |
-  | `workflow_run`, `check_suite` completed | none | a ticket paused waiting for CI on that commit is lifted at once and dispatched (`SymphonyElixir.CiWait.finished/2`) |
+  | `workflow_run`, `check_suite` completed | none | a ticket paused waiting for CI on that commit is lifted at once and dispatched (`SymphonyElixir.CiWait.finished/2`), and whether its images are published is asked again (`SymphonyElixir.Infrastructure.PublishedImages`) |
   | `ping` | none | none: every watched PR is read now, catching up on what the relay missed |
 
   Each delivery also counts for its repository's health (`SymphonyElixir.PrWatch.Health`), and a
@@ -35,6 +35,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   alias SymphonyElixir.CiWait
   alias SymphonyElixir.GitHub.Repo, as: GitHubRepo
   alias SymphonyElixir.GitHub.Webhook
+  alias SymphonyElixir.Infrastructure.PublishedImages
   alias SymphonyElixir.{MainWorkflows, ReleaseBuild, RunStore, TicketPullRequest}
   alias SymphonyElixir.PrWatch.{Health, Release, Repo}
   alias SymphonyElixir.RemoteRuns.{BasePush, FinishedRun}
@@ -136,8 +137,11 @@ defmodule SymphonyElixir.PrWatch.Ingest do
 
   # A finished workflow run or check suite on a commit lifts the CI wait of every ticket paused on
   # that commit (`SymphonyElixir.CiWait`): the completion is the trigger, whether or not a watcher runs.
-  defp ci_finished({:ci, %{event: event, action: "completed", head_sha: sha}}) when event in ["workflow_run", "check_suite"] and is_binary(sha),
-    do: CiWait.finished(sha)
+  # It may also have published that commit's images, which a page of versions waits for.
+  defp ci_finished({:ci, %{event: event, action: "completed", head_sha: sha}}) when event in ["workflow_run", "check_suite"] and is_binary(sha) do
+    :ok = PublishedImages.ci_finished(sha)
+    CiWait.finished(sha)
+  end
 
   defp ci_finished(_delivery), do: []
 

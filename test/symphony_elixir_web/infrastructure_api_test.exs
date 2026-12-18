@@ -7,7 +7,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, put: 3, json_response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.{ControlToken, Infrastructure}
+  alias SymphonyElixir.{ControlToken, Infrastructure, SavedEnvironments}
   alias SymphonyElixir.Infrastructure.{Address, Entity, Host, HostsListener, HostsTls, PublicAddress, Secret, Store}
   alias SymphonyElixir.Infrastructure.Drivers.Driver
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
@@ -91,7 +91,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
   # The scenario of section 3.2, through the control API: a Magalu account (its check passes), a
   # Locaweb account (refused: its provider row has no address yet), a Cloudflare account, a host under
-  # Magalu and the Windows VM under Owned, and mayor-profile's production and staging.
+  # Magalu and the Windows VM under Owned, and storefront's production and staging.
   defp scenario! do
     magalu = magalu!()
 
@@ -108,31 +108,14 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
     %{"host" => magalu_host, "agent_credential" => magalu_agent} = enrolled!(magalu["id"], "br-se1-a")
     %{"host" => vm, "agent_credential" => vm_agent} = enrolled!("pac_owned", "windows-vm")
 
-    domain = %{name: "mayor.com.br", domain_provider_account_id: cloudflare["id"], proxied: true}
-
-    services = %{
-      site: %{size: "s"},
-      api: %{size: "s", public_cache: true},
-      worker: %{size: "s"},
-      postgres: %{disk_gb: 20},
-      redis: %{}
-    }
-
-    rollout = %{health_path: "/healthz", drain_seconds: 15}
-
     production =
-      ok!("/environments", %{
-        repository_id: "mayor-profile",
-        name: "production",
+      SavedEnvironments.save!("storefront", "production", %{
         host_id: magalu_host["id"],
-        services: services,
-        domain: domain,
-        rollout: rollout,
-        saved_by: "tony"
+        services: ~w(site api worker postgres redis),
+        addresses: %{"site" => %{"name" => "mayor.com.br", "domain_provider_account_id" => cloudflare["id"]}}
       })
 
-    staging =
-      ok!("/environments", %{repository_id: "mayor-profile", name: "staging", host_id: vm["id"], services: %{site: %{size: "s"}}, saved_by: "tony"})
+    staging = SavedEnvironments.save!("storefront", "staging", %{host_id: vm["id"], services: ["site"]})
 
     %{
       magalu: magalu,
@@ -141,8 +124,8 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       magalu_host: magalu_host,
       vm: vm,
       agent_credentials: [magalu_agent, vm_agent],
-      production: production["revision"],
-      staging: staging["revision"]
+      production: production,
+      staging: staging
     }
   end
 
@@ -165,7 +148,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert is_binary(reason)
 
       %{"hosts" => hosts} = read!("hosts")
-      assert hosts |> Enum.map(&{&1["name"], &1["repositories"]}) |> Enum.sort() == [{"br-se1-a", ["mayor-profile"]}, {"windows-vm", ["mayor-profile"]}]
+      assert hosts |> Enum.map(&{&1["name"], &1["repositories"]}) |> Enum.sort() == [{"br-se1-a", ["storefront"]}, {"windows-vm", ["storefront"]}]
 
       for host <- hosts do
         refute Map.has_key?(host, "agent_credential_hash")
@@ -175,12 +158,12 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       %{"environments" => environments} = read!("environments")
 
       assert environments |> Enum.map(&{&1["repository_id"], &1["name"], &1["current_revision"]["id"]}) |> Enum.sort() ==
-               [{"mayor-profile", "production", s.production["id"]}, {"mayor-profile", "staging", s.staging["id"]}]
+               [{"storefront", "production", s.production.id}, {"storefront", "staging", s.staging.id}]
 
       production = Enum.find(environments, &(&1["name"] == "production"))
       assert production["host_id"] == s.magalu_host["id"]
-      assert production["current_revision"]["services"]["api"] == %{"public_cache" => true, "size" => "s"}
-      assert production["current_revision"]["domain"]["domain_provider_account_id"] == s.cloudflare["id"]
+      assert production["current_revision"]["services"]["api"] == %{"memory_mb" => 512}
+      assert production["current_revision"]["addresses"]["site"]["domain_provider_account_id"] == s.cloudflare["id"]
     end
 
     test "no answer holds a secret: only the ids of the secrets the store keeps" do
@@ -346,8 +329,10 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
         {"/hosts/enrolment_tokens", %{owner_id: "pac_nothing"}, 404, "unknown_owner"},
         {"/hosts/enrolment_tokens", %{}, 422, "missing_field"},
         {"/hosts/enrol", %{token: "sec_nothing.value"}, 422, "invalid_enrolment_token"},
-        {"/environments", %{repository_id: "mayor-profile", name: "preview", host_id: "hst_nothing", services: %{}}, 422, "unknown_host"},
-        {"/environments", %{repository_id: "mayor-profile", host_id: s.vm["id"]}, 422, "missing_field"}
+        {"/environments", %{repository_id: "storefront", name: "preview", host_id: "hst_nothing", services: %{}, addresses: %{}}, 422, "cannot_save"},
+        {"/environments", %{repository_id: "storefront", host_id: s.vm["id"], domain: %{}}, 422, "invalid_field"},
+        {"/environments", %{repository_id: "storefront", host_id: s.vm["id"], services: ["site"]}, 422, "invalid_field"},
+        {"/environments/check", %{name: "preview"}, 422, "missing_field"}
       ]
 
       for {route, body, status, code} <- refusals do
@@ -355,6 +340,9 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
         refute message =~ code
         refute message =~ "_"
       end
+
+      setup = build_conn() |> put_req_header("authorization", "Bearer " <> control_token()) |> get("/api/v1/control/infrastructure/environments/setup")
+      assert %{"error" => %{"code" => "missing_field"}} = json_response(setup, 422)
     end
 
     test "a Remove refused while the account is used says what uses it, and an add that requires an accepted check keeps nothing when it is refused" do
@@ -363,7 +351,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert %{"error" => %{"code" => "account_in_use", "message" => "br-se1-a still uses this account."}} =
                "/provider_accounts/#{s.magalu["id"]}/remove" |> control(%{kind: "host"}) |> json_response(409)
 
-      assert %{"error" => %{"code" => "account_in_use", "message" => "mayor-profile production still uses this account."}} =
+      assert %{"error" => %{"code" => "account_in_use", "message" => "storefront production still uses this account."}} =
                "/provider_accounts/#{s.cloudflare["id"]}/remove" |> control(%{kind: "domain"}) |> json_response(409)
 
       before = Infrastructure.list_provider_accounts()
@@ -539,19 +527,19 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
       assert accounts == %{
                "Magalu · main" => {"Magalu Cloud", "ok"},
-               "Locaweb · tonypine" => {"Locaweb Cloud", "refused"},
-               "Tailnet · tonypine" => {"Tailscale", "ok"},
+               "Locaweb · acme" => {"Locaweb Cloud", "refused"},
+               "Tailnet · acme" => {"Tailscale", "ok"},
                "Owned" => {"Owned", nil}
              }
 
-      assert [%{"name" => "Cloudflare", "accounts" => [%{"name" => "Cloudflare · tonypine", "credential_check" => "ok"}]}] = domain_providers
+      assert [%{"name" => "Cloudflare", "accounts" => [%{"name" => "Cloudflare · acme", "credential_check" => "ok"}]}] = domain_providers
 
       %{"hosts" => hosts} = fixture("hosts")
       vm = Enum.find(hosts, &(&1["provider_account_id"] == "pac_owned"))
       assert %{"name" => "windows-vm", "created_by" => "person", "enrolled_at" => "2026-" <> _rest} = vm
 
       %{"environments" => environments} = fixture("environments")
-      assert environments |> Enum.map(&{&1["repository_id"], &1["name"]}) |> Enum.sort() == [{"mayor-profile", "production"}, {"mayor-profile", "staging"}]
+      assert environments |> Enum.map(&{&1["repository_id"], &1["name"]}) |> Enum.sort() == [{"shop", "preview"}, {"shop", "production"}]
     end
 
     test "have the read API's shape: the same fields, of the same types" do

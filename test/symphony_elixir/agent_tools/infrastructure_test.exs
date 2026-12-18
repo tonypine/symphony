@@ -3,7 +3,7 @@ defmodule SymphonyElixir.AgentTools.InfrastructureTest do
 
   alias SymphonyElixir.AgentTools.Infrastructure, as: InfrastructureTools
   alias SymphonyElixir.Codex.DynamicTool
-  alias SymphonyElixir.Infrastructure
+  alias SymphonyElixir.{Infrastructure, SavedEnvironments}
 
   @tools ~w(infrastructure_list_hosts infrastructure_get_environment infrastructure_save_environment infrastructure_status)
 
@@ -29,8 +29,8 @@ defmodule SymphonyElixir.AgentTools.InfrastructureTest do
 
     ours = host!("ours-vm")
     theirs = host!("theirs-vm")
-    {:ok, _revision} = Infrastructure.save_environment("default", "production", %{host_id: ours.id, services: %{site: %{size: "s"}}, status: "live"})
-    {:ok, _revision} = Infrastructure.save_environment("other", "production", %{host_id: theirs.id, services: %{api: %{size: "m"}}})
+    SavedEnvironments.save!("default", "production", %{host_id: ours.id, services: ["site"], status: "live"})
+    SavedEnvironments.save!("other", "production", %{host_id: theirs.id, services: ["api"]})
 
     issue_id = "issue-infrastructure-#{System.unique_integer([:positive])}"
     :ok = put_ticket_record(issue_id, "default")
@@ -69,7 +69,7 @@ defmodule SymphonyElixir.AgentTools.InfrastructureTest do
     assert {true, %{"repository" => "default", "environment" => environment, "host" => %{"name" => "ours-vm"}}} =
              call("infrastructure_get_environment", %{"name" => "production"}, issue: ctx.issue)
 
-    assert %{"repository_id" => "default", "current_revision" => %{"number" => 1, "services" => %{"site" => %{"size" => "s"}}}} = environment
+    assert %{"repository_id" => "default", "current_revision" => %{"number" => 1, "services" => %{"site" => %{"memory_mb" => 512}}}} = environment
 
     assert {false, %{"error" => %{"code" => "unexpected_arguments"}}} =
              call("infrastructure_get_environment", %{"name" => "production", "repository_id" => "other"}, issue: ctx.issue)
@@ -78,23 +78,14 @@ defmodule SymphonyElixir.AgentTools.InfrastructureTest do
     assert {false, %{"error" => %{"reason" => "invalid_argument"}}} = call("infrastructure_get_environment", %{}, issue: ctx.issue)
   end
 
-  test "infrastructure_save_environment saves a revision of the ticket's repository's environment only, as the control API does", ctx do
-    args = %{"name" => "production", "host_id" => ctx.ours.id, "services" => %{"site" => %{"size" => "m"}, "redis" => %{}}, "rollout" => %{"drain_seconds" => 5}}
-
-    assert {true, %{"repository" => "default", "environment" => "production", "revision" => revision}} = call("infrastructure_save_environment", args, issue: ctx.issue)
-    assert %{"number" => 2, "saved_by" => "agent:DE-7", "services" => %{"redis" => %{}, "site" => %{"size" => "m"}}} = revision
-
-    [other] = Infrastructure.environments("other")
-    assert other.revision.number == 1 and other.revision.services == %{"api" => %{"size" => "m"}}
-
-    assert [%{type: "infrastructure.environment_saved", payload: payload} | _earlier] = Enum.reverse(Infrastructure.events())
-    assert Jason.encode!(payload) =~ ~s("repository_id":"default")
+  test "infrastructure_save_environment takes no repository, and refuses one that has no deploy block to set up from", ctx do
+    args = %{"name" => "production", "host_id" => ctx.ours.id, "services" => %{"site" => %{"memory_mb" => 1024}}}
 
     assert {false, %{"error" => %{"code" => "unexpected_arguments"}}} =
              call("infrastructure_save_environment", Map.put(args, "repository_id", "other"), issue: ctx.issue)
 
-    assert {false, %{"error" => %{"reason" => "unknown_host"}}} = call("infrastructure_save_environment", %{args | "host_id" => "hst_nothing"}, issue: ctx.issue)
-    assert {false, %{"error" => %{"reason" => "invalid_services"}}} = call("infrastructure_save_environment", %{args | "services" => ["site"]}, issue: ctx.issue)
+    assert {false, %{"error" => %{"reason" => "cannot_save", "message" => message}}} = call("infrastructure_save_environment", args, issue: ctx.issue)
+    assert message == "The infrastructure module refused the call: Symphony has no clone of default."
     assert [%{revision: %{number: 1}}] = Infrastructure.environments("other")
   end
 
@@ -110,16 +101,52 @@ defmodule SymphonyElixir.AgentTools.InfrastructureTest do
            }
   end
 
-  test "a session whose ticket has no repository is refused, and one with only an issue id saves as that id", ctx do
+  test "a session whose ticket has no repository is refused" do
     log =
       capture_log(fn ->
         assert {false, %{"error" => %{"reason" => "no_repo"}}} = call("infrastructure_status", %{}, issue: %Issue{id: "issue-infrastructure-unrecorded"})
       end)
 
     assert log =~ "ticket_has_no_repo"
+  end
+end
 
-    args = %{"name" => "preview", "host_id" => ctx.ours.id, "services" => %{}}
-    assert {true, %{"revision" => %{"saved_by" => saved_by}}} = call("infrastructure_save_environment", args, issue_id: ctx.issue.id)
-    assert saved_by == "agent:" <> ctx.issue.id
+defmodule SymphonyElixir.AgentTools.InfrastructureSaveTest do
+  # The save a run makes, on a repository that can be deployed (`SymphonyElixir.DeployWorld`).
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.Codex.DynamicTool
+  alias SymphonyElixir.{DeployWorld, Infrastructure, SavedEnvironments}
+
+  setup {Req.Test, :set_req_test_to_shared}
+  setup {DeployWorld, :start}
+
+  test "a run creates and edits its repository's environments by name, with the checks a person's draft goes through", world do
+    issue_id = "issue-save-#{System.unique_integer([:positive])}"
+    :ok = put_ticket_record(issue_id, "shop")
+
+    save = fn args ->
+      %{"success" => success, "output" => output} = DynamicTool.execute("infrastructure_save_environment", args, issue_id: issue_id)
+      {success, Jason.decode!(output)}
+    end
+
+    args = %{
+      "name" => "preview",
+      "host_id" => world.host.id,
+      "services" => %{"site" => %{"memory_mb" => 1024}},
+      "addresses" => %{"site" => DeployWorld.address(world, "shop")}
+    }
+
+    assert {false, %{"error" => %{"reason" => "cannot_save", "message" => message}}} = save.(args)
+    assert message =~ "shop.example.com: Used by production."
+
+    args = %{args | "addresses" => %{"site" => DeployWorld.address(world, "preview")}}
+    assert {true, %{"environment" => "preview", "revision" => %{"number" => 1, "saved_by" => by, "services" => services}}} = save.(args)
+    assert by == "agent:" <> issue_id
+    assert %{"site" => %{"memory_mb" => 1024}, "api" => %{"memory_mb" => 512}, "postgres" => %{"memory_mb" => 1024}, "redis" => %{"memory_mb" => 384}} = services
+    assert {true, %{"revision" => %{"number" => 2}}} = save.(%{args | "services" => %{"site" => %{}}})
+    assert {false, %{"error" => %{"reason" => "cannot_save"}}} = save.(%{args | "host_id" => "hst_nothing"})
+    assert {false, %{"error" => %{"reason" => "invalid_services"}}} = save.(%{args | "services" => ["site"]})
+    assert [%{revision: %{number: 1}}, %{revision: %{number: 2}}] = Infrastructure.environments("shop")
   end
 end

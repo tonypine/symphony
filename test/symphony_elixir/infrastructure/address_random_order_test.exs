@@ -72,7 +72,7 @@ defmodule SymphonyElixir.Infrastructure.AddressRandomOrderTest do
 
   defp happen(:deploy, %{world: world}) do
     name = Enum.random(~w(shop new))
-    DeployWorld.save!(world, %{domain: %{"name" => name <> ".tp.dev.br", "domain_provider_account_id" => world.account.id}})
+    DeployWorld.save!(world, %{domain: %{"name" => name <> ".example.com", "domain_provider_account_id" => world.account.id}})
     DeployWorld.commit!(world.upstream, "Another version")
     _started_or_refused = Deploys.start(world.environment_id, %{commit: nil, by: nil})
   end

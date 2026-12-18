@@ -302,7 +302,7 @@ jobs:
         run: |
           cd macos
           rm -rf "$RUNNER_TEMP/e2e-tests.xcresult"
-          time xcodebuild test-without-building -project UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests -only-testing:SymphonyE2ETests/HomeTests -derivedDataPath "$RUNNER_TEMP/update-ui-tests" -resultBundlePath "$RUNNER_TEMP/e2e-tests.xcresult"
+          time xcodebuild test-without-building -project UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests -only-testing:SymphonyE2ETests/HomeTests -only-testing:SymphonyE2ETests/RepoInfrastructureTests -derivedDataPath "$RUNNER_TEMP/update-ui-tests" -resultBundlePath "$RUNNER_TEMP/e2e-tests.xcresult"
 
       - name: Upload the end-to-end tests' results
         if: ${{ failure() && inputs.e2e }}

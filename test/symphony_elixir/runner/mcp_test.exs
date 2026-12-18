@@ -299,6 +299,72 @@ defmodule SymphonyElixir.Runner.McpTest do
     end
   end
 
+  test "a test command whose program the run lacks gets its runtime first, and the answer asks to declare it in the manifest", context do
+    start_supervised!({McpServer, name: context.server})
+    test = self()
+    File.mkdir_p!(Path.join(context.workspace, "test/support/tests"))
+    File.write!(Path.join(context.workspace, "test/support/tests/test_stub.py"), "")
+    {:ok, added} = Agent.start_link(fn -> %{} end)
+
+    # python3 is found only once python is among the command's runtimes.
+    run_command = fn command, _directory, _host, _env, _timeout_ms ->
+      send(test, {:ran, command})
+
+      cond do
+        command =~ "command -v python3" -> if command =~ "python@3.12", do: {:ok, {"/x/python3", 0}}, else: {:ok, {"", 1}}
+        command =~ "python@3.12" -> {:ok, {"Ran 1 test in 0.001s\n\nOK\n", 0}}
+        true -> {:ok, {"sh: 1: python3: not found\n", 127}}
+      end
+    end
+
+    install = fn {tool, version}, _timeout_ms ->
+      send(test, {:installed, tool, version})
+      Agent.update(added, &Map.put(&1, tool, version))
+    end
+
+    tests = [
+      %{"name" => "shared test helpers", "tool" => "unittest", "test_files" => ["test/support/tests/test*.py"], "run" => "python3 -m unittest discover -s test/support/tests", "source" => "test"}
+    ]
+
+    document = %{
+      "version" => 6,
+      "status" => "mapped",
+      "facts_hash" => "0000000000000000",
+      "products" => [],
+      "toolchain" => %{"host" => "linux", "runtimes" => %{"erlang" => "28"}, "tests" => tests}
+    }
+
+    File.write!(Path.join(context.workspace, ".python-version"), "3.12\n")
+
+    spec = %{@spec_map | "manifest" => document} |> put_in(["ticket", "repo_key"], "symphony")
+
+    options =
+      Mcp.session_options(spec, "code",
+        report_buffer: context.buffer,
+        workspace: context.workspace,
+        run_command: run_command,
+        added_runtimes: fn -> Agent.get(added, & &1) end,
+        install_runtime: install
+      )
+
+    {:ok, session} = ToolSession.start(context.workspace, nil, options ++ [mcp_server: context.server, mcp_shim_path: "/tmp/shim"])
+    socket = connect!(session)
+
+    try do
+      response = request!(socket, 1, "tools/call", %{"name" => "run_tests", "arguments" => %{"files" => ["test/support/tests/test_stub.py"]}})
+      assert response["result"]["isError"] == false, inspect(response)
+      answer = response["result"]["content"] |> hd() |> Map.fetch!("text") |> Jason.decode!()
+
+      assert_received {:installed, "python", "3.12"}
+      assert_received {:ran, "mise exec erlang@28 python@3.12 -- sh -c 'python3 -m unittest discover -s test/support/tests" <> _rest}
+      assert %{"ran" => ["test/support/tests/test_stub.py"], "passed" => 1, "undeclared_runtimes" => ["python 3.12"], "undeclared_runtimes_message" => message} = answer
+      assert message =~ "Declare it under toolchain.runtimes in .symphony/manifest.yml in this change"
+    after
+      :socket.close(socket)
+      McpServer.stop_session(session, server: context.server)
+    end
+  end
+
   # The manifest's `toolchain.host` says where its runs go when nothing else does; a run is where it is.
   describe "run_tests and run_checks in a host run's session take the entries of the host the run is on" do
     @swift_file "macos/Tests/AppTests.swift"
@@ -377,13 +443,14 @@ defmodule SymphonyElixir.Runner.McpTest do
     end
   end
 
-  test "the runner answers runtime_add itself, asking the host agent its sandbox has" do
-    %{call: call} = Mcp.session_options(@spec_map, "code")[:runner_tools]
+  test "the runner answers runtime_add itself, asking the host agent its sandbox has, and reports a runtime it could not add", context do
+    %{call: call} = Mcp.session_options(@spec_map, "code", report_buffer: context.buffer)[:runner_tools]
 
     answer = call.("runtime_add", %{"tool" => "node", "version" => "24"})
 
     assert answer["success"] == false
     assert answer["output"] =~ "runtime_not_installed"
+    assert [%{"type" => "runtime.not_added", "payload" => %{"runtime" => "node@24"}}] = ReportBuffer.journal(context.buffer)
   end
 
   test "session options name the manifest the workspace tools read, the host's sandbox and the run" do

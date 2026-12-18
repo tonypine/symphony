@@ -489,15 +489,16 @@ public struct DirectorButtonStyle: ButtonStyle {
 extension View {
     /// The catalog's button of `kind` at `size`, with `glyph` (an SF Symbol) before its label; `selected` keeps it
     /// pressed while its menu or sheet is open. While `disabledReason` is set the button is off, and the reason shows
-    /// under it and is its help: there is no way to turn the button off without saying why.
+    /// under it and is its help: there is no way to turn the button off without saying why. `drawsReason` is false where
+    /// the page says it beside the button already.
     public func directorButton(
         _ kind: ButtonKind = .secondary, size: DesignTokens.Control = .medium, glyph: String? = nil, selected: Bool = false,
-        disabledReason: String? = nil
+        disabledReason: String? = nil, drawsReason: Bool = true
     ) -> some View {
         buttonStyle(DirectorButtonStyle(kind: kind, size: size, glyph: glyph, selected: selected))
             .focusEffectDisabled()
             .modifier(ReportsKeyboardFocus())
-            .disabledReason(disabledReason)
+            .disabledReason(disabledReason, drawn: drawsReason)
     }
 }
 
@@ -784,13 +785,21 @@ private struct CappedWidthLayout: Layout {
 }
 
 /// A control that is off for `reason`: it draws disabled with the not-allowed pointer, its help and VoiceOver hint
-/// say why, and the reason shows under it at once. No reason: the control as it is.
+/// say why, and the reason shows under it at once, unless the page says it beside the control. No reason: the control
+/// as it is.
 private struct DisabledReason: ViewModifier {
     let reason: String?
     let alignment: HorizontalAlignment
+    let drawn: Bool
 
     func body(content: Content) -> some View {
-        if let reason {
+        if let reason, !drawn {
+            content
+                .disabled(true)
+                .notAllowedPointer(true)
+                .help(reason)
+                .accessibilityHint(reason)
+        } else if let reason {
             VStack(alignment: alignment, spacing: DesignTokens.Control.glyphGap) {
                 content
                     .disabled(true)
@@ -806,9 +815,10 @@ private struct DisabledReason: ViewModifier {
 }
 
 extension View {
-    /// Turns the control off while `reason` is set: the reason shows under it, at `alignment`, and is its help.
-    public func disabledReason(_ reason: String?, alignment: HorizontalAlignment = .leading) -> some View {
-        modifier(DisabledReason(reason: reason, alignment: alignment))
+    /// Turns the control off while `reason` is set: the reason shows under it, at `alignment`, and is its help. With
+    /// `drawn` false it is its help only, for a control whose page already says why beside it.
+    public func disabledReason(_ reason: String?, alignment: HorizontalAlignment = .leading, drawn: Bool = true) -> some View {
+        modifier(DisabledReason(reason: reason, alignment: alignment, drawn: drawn))
     }
 
     /// The pointer says not allowed over a control that can't act.

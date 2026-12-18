@@ -57,10 +57,10 @@ func applier(t *testing.T) (Applier, *fake) {
 }
 
 var staging = manifest.Project{
-	Name:     "mayor-profile-staging",
+	Name:     "storefront-staging",
 	Services: []string{"postgres", "redis"},
-	Files:    map[string]string{"compose.yml": `{"name":"mayor-profile-staging"}`},
-	Secrets:  []manifest.Secret{{Name: "mayor-profile/staging/POSTGRES_PASSWORD", File: "secrets/postgres_password"}},
+	Files:    map[string]string{"compose.yml": `{"name":"storefront-staging"}`},
+	Secrets:  []manifest.Secret{{Name: "storefront/staging/POSTGRES_PASSWORD", File: "secrets/postgres_password"}},
 }
 
 func TestAProjectIsWrittenWithItsSecretsAndBroughtUp(t *testing.T) {
@@ -68,14 +68,14 @@ func TestAProjectIsWrittenWithItsSecretsAndBroughtUp(t *testing.T) {
 	if err := a.Apply(context.Background(), manifest.Manifest{ID: "hmf_1", Projects: []manifest.Project{staging}}, true); err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(a.Root, "mayor-profile-staging")
+	dir := filepath.Join(a.Root, "storefront-staging")
 	compose, _ := os.ReadFile(filepath.Join(dir, "compose.yml"))
-	if string(compose) != `{"name":"mayor-profile-staging"}` {
+	if string(compose) != `{"name":"storefront-staging"}` {
 		t.Fatalf("compose.yml = %q", compose)
 	}
 	secret := filepath.Join(dir, "secrets", "postgres_password")
 	value, _ := os.ReadFile(secret)
-	if string(value) != "value-of-mayor-profile/staging/POSTGRES_PASSWORD" {
+	if string(value) != "value-of-storefront/staging/POSTGRES_PASSWORD" {
 		t.Fatalf("secret = %q", value)
 	}
 	for path, mode := range map[string]os.FileMode{a.Root: 0o700, dir: 0o700, filepath.Dir(secret): 0o700, secret: 0o644} {
@@ -84,7 +84,13 @@ func TestAProjectIsWrittenWithItsSecretsAndBroughtUp(t *testing.T) {
 			t.Errorf("%s mode = %o, want %o", path, info.Mode().Perm(), mode)
 		}
 	}
-	if want := []string{"mayor-profile-staging: compose -p mayor-profile-staging up -d --remove-orphans"}; !reflect.DeepEqual(f.calls, want) {
+	// The first time it reads whether a person has things of that name: none here.
+	want := []string{
+		`.: network ls --no-trunc --format {{.ID}}|{{.Label "com.docker.compose.project"}} --filter label=com.docker.compose.project=storefront-staging`,
+		`.: volume ls --format {{.Name}}|{{.Label "com.docker.compose.project"}} --filter label=com.docker.compose.project=storefront-staging`,
+		"storefront-staging: compose -p storefront-staging up -d --remove-orphans",
+	}
+	if !reflect.DeepEqual(f.calls, want) {
 		t.Fatalf("calls = %v", f.calls)
 	}
 
@@ -108,7 +114,7 @@ func TestADroppedProjectIsTakenDownKeepingItsVolumes(t *testing.T) {
 	if err := a.Apply(context.Background(), manifest.Manifest{}, false); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"mayor-profile-staging: compose -p mayor-profile-staging --profile * down --remove-orphans"}; !reflect.DeepEqual(f.calls, want) {
+	if want := []string{"storefront-staging: compose -p storefront-staging --profile * down --remove-orphans"}; !reflect.DeepEqual(f.calls, want) {
 		t.Fatalf("calls = %v", f.calls)
 	}
 	if projects, _ := a.Projects(); len(projects) != 0 {
@@ -119,11 +125,11 @@ func TestADroppedProjectIsTakenDownKeepingItsVolumes(t *testing.T) {
 func TestADroppedServiceLeavesNoSecretBehind(t *testing.T) {
 	a, _ := applier(t)
 	both := staging
-	both.Secrets = append([]manifest.Secret{{Name: "mayor-profile/staging/REDIS_PASSWORD", File: "secrets/redis_password"}}, staging.Secrets...)
+	both.Secrets = append([]manifest.Secret{{Name: "storefront/staging/REDIS_PASSWORD", File: "secrets/redis_password"}}, staging.Secrets...)
 	if err := a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{both}}, true); err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(a.Root, "mayor-profile-staging")
+	dir := filepath.Join(a.Root, "storefront-staging")
 	if _, err := os.Stat(filepath.Join(dir, "secrets", "redis_password")); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +151,7 @@ func TestAFailureNamesItsProject(t *testing.T) {
 	a, f := applier(t)
 	f.fail = "up -d"
 	err := a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{staging}}, true)
-	if err == nil || !strings.Contains(err.Error(), "mayor-profile-staging: docker compose up: exit status 1: no such image") {
+	if err == nil || !strings.Contains(err.Error(), "storefront-staging: docker compose up: exit status 1: no such image") {
 		t.Fatalf("err = %v", err)
 	}
 
@@ -235,7 +241,7 @@ func TestContainersTheAgentDidNotStartStay(t *testing.T) {
 	if err := a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{staging}}, true); err != nil {
 		t.Fatal(err)
 	}
-	own := "own-redis-1|" + filepath.Join(a.Root, "mayor-profile-staging") + "\n"
+	own := "own-redis-1|" + filepath.Join(a.Root, "storefront-staging") + "\n"
 	f.calls, f.containers = nil, own+"by-hand-site-1|/opt/site\nplain|\n"
 	err := a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{staging}}, false)
 	if err == nil || !strings.Contains(err.Error(), "are kept: by-hand-site-1, plain") || len(f.calls) != 0 {
@@ -244,7 +250,7 @@ func TestContainersTheAgentDidNotStartStay(t *testing.T) {
 	if err := a.Apply(context.Background(), manifest.Manifest{}, false); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"mayor-profile-staging: rm -f own-redis-1"}; !reflect.DeepEqual(f.calls, want) {
+	if want := []string{"storefront-staging: rm -f own-redis-1"}; !reflect.DeepEqual(f.calls, want) {
 		t.Fatalf("calls = %v", f.calls)
 	}
 
@@ -269,7 +275,7 @@ func TestContainersThatCantBeListedStay(t *testing.T) {
 			t.Fatalf("%s: err = %v", name, err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(a.Root, "mayor-profile-staging")); len(f.calls) != 0 || err != nil {
+	if _, err := os.Stat(filepath.Join(a.Root, "storefront-staging")); len(f.calls) != 0 || err != nil {
 		t.Fatalf("calls = %v, folder %v", f.calls, err)
 	}
 }

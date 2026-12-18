@@ -22,8 +22,8 @@ defmodule SymphonyElixir.RepoManifest.DeployTest do
   test "a v7 manifest and a v6 one as it stands both say what runs on a host" do
     for version <- [7, 6] do
       assert {:ok, %RepoManifest{deploy: %Deploy{} = deploy}} = RepoManifest.from_document(document(@deploy, version))
-      assert deploy.public == "site"
-      assert deploy.migrate == %{service: "api", command: ["bin/migrate", "up"], files: nil}
+      assert deploy.public == ["site"]
+      assert deploy.migrate == %{service: "api", command: ["bin/migrate", "up"], files: nil, undo: nil}
       assert %Deploy.Service{image: "ghcr.io/acme/shop-site", port: 3000, env: %{"API_URL" => "http://api:3001"}, needs: ["api"]} = deploy.services["site"]
       assert %Deploy.Service{env: %{}, needs: ["postgres"]} = deploy.services["api"]
     end
@@ -32,7 +32,7 @@ defmodule SymphonyElixir.RepoManifest.DeployTest do
   test "a manifest with no deploy block deploys nothing; public and migrate may be left out" do
     assert {:ok, %RepoManifest{deploy: nil}} = RepoManifest.from_document(Map.delete(document(@deploy), "deploy"))
     only_api = document(%{"services" => %{"api" => @api}})
-    assert {:ok, %RepoManifest{deploy: %Deploy{public: nil, migrate: nil}}} = RepoManifest.from_document(only_api)
+    assert {:ok, %RepoManifest{deploy: %Deploy{public: [], migrate: nil}}} = RepoManifest.from_document(only_api)
   end
 
   test "a service named and not declared is refused, at its place" do
@@ -54,8 +54,32 @@ defmodule SymphonyElixir.RepoManifest.DeployTest do
     assert ["#/deploy/services/api/env/DATABASE_URL: Symphony gives it, as a file" <> _] = problems(secret)
   end
 
-  test "the schema refuses a tagged image and a service outside the catalogue" do
+  test "several web apps, names of its own, a stack and undo scripts are read" do
+    admin = %{@web | "image" => "ghcr.io/acme/shop-admin"} |> Map.put("stack", ["Next.js", "React"])
+    migrate = Map.merge(@deploy["migrate"], %{"files" => "db/*.sql", "undo" => %{"command" => ["bin/undo"], "files" => "db/undo/*.sql"}})
+    deploy = %{"services" => %{"site" => @web, "back-office" => admin, "api" => @api}, "public" => ["site", "back-office"], "migrate" => migrate}
+
+    assert {:ok, %RepoManifest{deploy: read}} = RepoManifest.from_document(document(deploy))
+    assert read.public == ["site", "back-office"]
+    assert read.services["back-office"].stack == ["Next.js", "React"]
+    assert read.services["api"].stack == []
+    assert read.migrate.undo == %{command: ["bin/undo"], files: "db/undo/*.sql"}
+
+    assert problems(%{deploy | "public" => ["site", "shop"]}) == ["#/deploy/public: shop is no service of this deploy"]
+    assert problems(%{deploy | "public" => []}) != []
+  end
+
+  test "a service has neither a name Symphony gives its own nor one that is no host name" do
+    for name <- ~w(postgres redis migrate undo) do
+      assert ["#/deploy/services/#{name}: Symphony runs its own #{name}; name the service something else"] == problems(%{"services" => %{name => %{@api | "needs" => []}}})
+    end
+
+    for name <- ["Back", "back_office", "-back", "back-", String.duplicate("a", 41)], do: assert(problems(%{"services" => %{name => @api}}) != [])
+    assert Deploy.data_services() == ~w(postgres redis)
+  end
+
+  test "the schema refuses a tagged image and a service with no image" do
     assert Enum.any?(problems(%{"services" => %{"api" => %{@api | "image" => "ghcr.io/acme/shop-api:latest"}}}), &(&1 =~ "#/deploy/services/api/image"))
-    assert problems(%{"services" => %{"queue" => @api}}) != []
+    assert problems(%{"services" => %{"queue" => Map.delete(@api, "image")}}) != []
   end
 end

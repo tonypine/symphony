@@ -1,0 +1,316 @@
+{
+  "environment": {
+    "id": "env_01M8X6T",
+    "repository_id": "shop",
+    "name": "preview",
+    "host_id": "hst_01M8X6G",
+    "current_revision_id": "enr_01M8X6U",
+    "applied_revision_id": null,
+    "status": "applying",
+    "steps": [
+      {
+        "title": "Make the host reachable",
+        "state": "done",
+        "seconds": 1
+      },
+      {
+        "title": "Download the version",
+        "state": "done",
+        "seconds": 12
+      },
+      {
+        "title": "Start postgres and redis",
+        "state": "current",
+        "seconds": null
+      },
+      {
+        "title": "Update the database",
+        "state": "pending",
+        "seconds": null
+      },
+      {
+        "title": "Start site, api and worker",
+        "state": "pending",
+        "seconds": null
+      },
+      {
+        "title": "Connect the address",
+        "state": "pending",
+        "seconds": null
+      },
+      {
+        "title": "Answers from outside",
+        "state": "pending",
+        "seconds": null
+      }
+    ],
+    "cause": null,
+    "created_at": "2026-12-09T20:40:00Z",
+    "updated_at": "2026-12-17T22:51:00Z",
+    "current_revision": {
+      "id": "enr_01M8X6U",
+      "environment_id": "env_01M8X6T",
+      "number": 1,
+      "saved_by": "person",
+      "services": {
+        "site": {
+          "memory_mb": 512
+        },
+        "api": {
+          "memory_mb": 512
+        },
+        "worker": {
+          "memory_mb": 512
+        },
+        "postgres": {
+          "memory_mb": 1024
+        },
+        "redis": {
+          "memory_mb": 384
+        }
+      },
+      "addresses": {
+        "site": {
+          "name": "preview.example.com",
+          "domain_provider_account_id": "dpa_01M8X6E"
+        }
+      },
+      "rollout": {
+        "health_path": "/healthz"
+      },
+      "created_at": "2026-12-09T20:40:00Z"
+    },
+    "health": {},
+    "live": null,
+    "deploy": {
+      "id": "dep_01M8X7D",
+      "environment_id": "env_01M8X6T",
+      "revision_id": "enr_01M8X6U",
+      "host_id": "hst_01M8X6G",
+      "from_host_id": null,
+      "kind": "deploy",
+      "commit": "c749c2d8a602f8191763485b01dba998b3e818d6",
+      "started_by": "person",
+      "state": "running",
+      "cause": null,
+      "output": null,
+      "migration_output": null,
+      "created_at": "2026-12-17T22:50:00Z",
+      "finished_at": null,
+      "steps": [
+        {
+          "title": "Make the host reachable",
+          "state": "done",
+          "seconds": 1
+        },
+        {
+          "title": "Download the version",
+          "state": "done",
+          "seconds": 12
+        },
+        {
+          "title": "Start postgres and redis",
+          "state": "current",
+          "seconds": null
+        },
+        {
+          "title": "Update the database",
+          "state": "pending",
+          "seconds": null
+        },
+        {
+          "title": "Start site, api and worker",
+          "state": "pending",
+          "seconds": null
+        },
+        {
+          "title": "Connect the address",
+          "state": "pending",
+          "seconds": null
+        },
+        {
+          "title": "Answers from outside",
+          "state": "pending",
+          "seconds": null
+        }
+      ],
+      "title": "Search looks at the tags of a product too",
+      "address": "preview.example.com",
+      "images": [],
+      "migration": "node dist/migrate.js",
+      "changes": [],
+      "services": [
+        "api",
+        "site",
+        "worker",
+        "postgres",
+        "redis"
+      ],
+      "undo_migrations": false
+    },
+    "adoption": null,
+    "host_silent": false,
+    "host_silence": null,
+    "address_unanswered": false,
+    "undo_late": false,
+    "behind": null,
+    "latest_commit": "c749c2d8a602f8191763485b01dba998b3e818d6",
+    "changes_waiting": false,
+    "removal": null,
+    "addresses": [],
+    "memory_mb": 2944
+  },
+  "versions": {
+    "problem": null,
+    "list": [
+      {
+        "commit": "c749c2d8a602f8191763485b01dba998b3e818d6",
+        "title": "Search looks at the tags of a product too",
+        "committed_at": "2026-12-17T13:20:00Z",
+        "migrations": [],
+        "images": "published",
+        "unpublished": [],
+        "ran": false,
+        "latest": true,
+        "state": "deploying",
+        "action": null
+      },
+      {
+        "commit": "785e85d973956eb3f854283423c85c906db1b7e4",
+        "title": "Buyers can leave a review of a product",
+        "committed_at": "2026-12-16T21:04:00Z",
+        "migrations": [
+          "0004_reviews.sql"
+        ],
+        "images": "published",
+        "unpublished": [],
+        "ran": false,
+        "latest": false,
+        "state": null,
+        "action": null
+      },
+      {
+        "commit": "8d7e96c505a7d9a2be14916935e172dc9355419b",
+        "title": "The cart button stays in view on phones",
+        "committed_at": "2026-12-16T18:30:00Z",
+        "migrations": [],
+        "images": "none",
+        "unpublished": [],
+        "ran": false,
+        "latest": false,
+        "state": null,
+        "action": null
+      },
+      {
+        "commit": "8cfc6662330f7556aa202fe875be6b5daeb108e0",
+        "title": "Opening hours show the next day once the shop is closed",
+        "committed_at": "2026-12-16T09:02:00Z",
+        "migrations": [],
+        "images": "published",
+        "unpublished": [],
+        "ran": false,
+        "latest": false,
+        "state": null,
+        "action": null
+      },
+      {
+        "commit": "f5dd43ffddf7ee3ea61fdf0f5c09097b9b3d4428",
+        "title": "Discounts are data, so an order can hold more than one",
+        "committed_at": "2026-12-10T18:31:00Z",
+        "migrations": [
+          "0003_discounts.sql"
+        ],
+        "images": "published",
+        "unpublished": [],
+        "ran": false,
+        "latest": false,
+        "state": null,
+        "action": null
+      },
+      {
+        "commit": "708e03cd0dc5869d16c69901e1c8693b01231245",
+        "title": "Orders can be exported as a spreadsheet",
+        "committed_at": "2026-12-09T20:55:00Z",
+        "migrations": [],
+        "images": "published",
+        "unpublished": [],
+        "ran": false,
+        "latest": false,
+        "state": null,
+        "action": null
+      }
+    ]
+  },
+  "services": [
+    {
+      "name": "site",
+      "kind": "web",
+      "health": null,
+      "cpu": null,
+      "memory": {
+        "now_mb": null,
+        "highest_mb": null,
+        "highest_at": null,
+        "limit_mb": 512,
+        "points": []
+      },
+      "storage_mb": null
+    },
+    {
+      "name": "api",
+      "kind": "service",
+      "health": null,
+      "cpu": null,
+      "memory": {
+        "now_mb": null,
+        "highest_mb": null,
+        "highest_at": null,
+        "limit_mb": 512,
+        "points": []
+      },
+      "storage_mb": null
+    },
+    {
+      "name": "worker",
+      "kind": "worker",
+      "health": null,
+      "cpu": null,
+      "memory": {
+        "now_mb": null,
+        "highest_mb": null,
+        "highest_at": null,
+        "limit_mb": 512,
+        "points": []
+      },
+      "storage_mb": null
+    },
+    {
+      "name": "postgres",
+      "kind": "database",
+      "health": null,
+      "cpu": null,
+      "memory": {
+        "now_mb": null,
+        "highest_mb": null,
+        "highest_at": null,
+        "limit_mb": 1024,
+        "points": []
+      },
+      "storage_mb": null
+    },
+    {
+      "name": "redis",
+      "kind": "cache",
+      "health": null,
+      "cpu": null,
+      "memory": {
+        "now_mb": null,
+        "highest_mb": null,
+        "highest_at": null,
+        "limit_mb": 384,
+        "points": []
+      },
+      "storage_mb": null
+    }
+  ]
+}

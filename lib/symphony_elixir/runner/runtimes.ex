@@ -29,6 +29,8 @@ defmodule SymphonyElixir.Runner.Runtimes do
   # A fill downloads and unpacks a runtime: as long as prepare's own install may take.
   @fill_timeout_ms 15 * 60_000
   @shared_versions "/usr/local/share/mise/versions"
+  @tool_pattern ~r/\A[a-z0-9][a-z0-9-]*\z/
+  @version_pattern ~r/\A[A-Za-z0-9][A-Za-z0-9._+-]*\z/
   @tool_spec %{
     "name" => @tool_name,
     "description" =>
@@ -68,6 +70,24 @@ defmodule SymphonyElixir.Runner.Runtimes do
       {:error, reason} -> {:error, "the agent's runtimes could not be written: #{:file.format_error(reason)}"}
     end
   end
+
+  @doc """
+  The runtimes added during the run (name -> version, `activate/2`): `runtime_add`'s and the ones a
+  command's missing program brought (`SymphonyElixir.Runner.MissingRuntimes`). Every command the
+  runner runs has them on its PATH beside the manifest's (`SymphonyElixir.Runner.Prepare.in_runtimes/3`).
+  The file is the sandbox user's, which the agent can write too: an entry whose name or version is
+  not one a runtime has (`runtime?/2`) is left out, so none reaches a command line.
+  """
+  @spec added(Path.t()) :: %{optional(String.t()) => String.t()}
+  def added(home \\ System.user_home!()) do
+    recorded = home |> env_file() |> Path.rootname() |> Kernel.<>(".json") |> read_runtimes()
+    for {tool, version} <- recorded, runtime?(tool, version), into: %{}, do: {tool, version}
+  end
+
+  @doc "Whether `tool` and `version` are a runtime's name (`python`) and version (`3.12`, `latest`): nothing a shell reads otherwise."
+  @spec runtime?(term(), term()) :: boolean()
+  def runtime?(tool, version) when is_binary(tool) and is_binary(version), do: tool =~ @tool_pattern and version =~ @version_pattern
+  def runtime?(_tool, _version), do: false
 
   @doc """
   Sets the variables the agent's env file exports to each of its commands to `variables`, in place
@@ -136,24 +156,64 @@ defmodule SymphonyElixir.Runner.Runtimes do
     tool = to_string((arguments || %{})["tool"] || "")
     version = to_string((arguments || %{})["version"] || "")
 
-    with :ok <- fill(socket, tool, version),
-         :ok <- activate(runner, workspace, "#{tool}@#{version}", home) do
-      report_added("#{tool}@#{version}", Keyword.get(options, :report_buffer))
+    case install(socket, workspace, {tool, version}, Keyword.merge(options, command_runner: runner, home: home)) do
+      :ok ->
+        answer(true, %{
+          "installed" => "#{tool}@#{version}",
+          "next" => ~s(Declare it in .symphony/manifest.yml under the toolchain's runtimes \(#{tool}: "#{version}"\) in your change, so the next run has it from its start.)
+        })
 
-      answer(true, %{
-        "installed" => "#{tool}@#{version}",
-        "next" => ~s(Declare it in .symphony/manifest.yml under the toolchain's runtimes \(#{tool}: "#{version}"\) in your change, so the next run has it from its start.)
-      })
-    else
-      {:error, detail} -> answer(false, %{"error" => %{"code" => "runtime_not_installed", "detail" => detail}})
+      {:error, detail} ->
+        answer(false, %{"error" => %{"code" => "runtime_not_installed", "detail" => detail}})
     end
   end
 
-  defp report_added(_runtime, nil), do: :ok
-  defp report_added(runtime, buffer), do: _seq = ReportBuffer.append("runtime.added", %{runtime: runtime}, nil, server: buffer)
+  @doc """
+  Installs the runtime `{tool, version}` for the rest of the run, as `runtime_add` does: the host
+  agent behind `socket` fills its cache with it, mise installs it from there, and it is added to the
+  run's runtimes (`added/1`), `latest` as the version it installed, and reported as `runtime.added`;
+  one it could not add is reported as `runtime.not_added`, with why. Options as `call/4`'s, and
+  `timeout_ms`, the most the fill and the install take together (15 minutes each by default).
+  """
+  @spec install(Path.t() | nil, Path.t(), {String.t(), String.t()}, keyword()) :: :ok | {:error, String.t()}
+  def install(socket, workspace, {tool, version}, options) do
+    home = Keyword.get_lazy(options, :home, &System.user_home!/0)
+    runner = Keyword.get(options, :command_runner, &run_command(&1, &2, &3, home))
+    deadline = deadline(Keyword.get(options, :timeout_ms))
 
-  defp fill(socket, tool, version) do
-    case AgentSocket.request(socket, "POST", @path, %{"tool" => tool, "version" => version}, timeout_ms: @fill_timeout_ms) do
+    result =
+      with :ok <- known_runtime(tool, version),
+           :ok <- fill(socket, tool, version, left(deadline)) do
+        activate(runner, workspace, "#{tool}@#{version}", {home, left(deadline)})
+      end
+
+    report(result, "#{tool}@#{version}", Keyword.get(options, :report_buffer))
+  end
+
+  defp known_runtime(tool, version) do
+    if runtime?(tool, version), do: :ok, else: {:error, "#{inspect(tool)} #{inspect(version)} is not a runtime's name and version (python 3.12, node latest)."}
+  end
+
+  defp deadline(nil), do: nil
+  defp deadline(timeout_ms), do: System.monotonic_time(:millisecond) + timeout_ms
+
+  defp left(nil), do: @fill_timeout_ms
+  defp left(deadline), do: min(@fill_timeout_ms, max(deadline - System.monotonic_time(:millisecond), 1))
+
+  defp report(result, _runtime, nil), do: result
+
+  defp report(:ok, runtime, buffer) do
+    _seq = ReportBuffer.append("runtime.added", %{runtime: runtime}, nil, server: buffer)
+    :ok
+  end
+
+  defp report({:error, detail} = failed, runtime, buffer) do
+    _seq = ReportBuffer.append("runtime.not_added", %{runtime: String.slice(runtime, 0, 100), error: String.slice(detail, 0, 2_000)}, nil, server: buffer)
+    failed
+  end
+
+  defp fill(socket, tool, version, timeout_ms) do
+    case AgentSocket.request(socket, "POST", @path, %{"tool" => tool, "version" => version}, timeout_ms: timeout_ms) do
       {:ok, 200, _body} -> :ok
       {:ok, status, body} -> {:error, "The host did not install #{tool}@#{version} (#{status}): #{String.trim(body)}"}
       {:error, reason} -> {:error, "The host agent could not be asked: #{inspect(reason)}"}
@@ -173,16 +233,18 @@ defmodule SymphonyElixir.Runner.Runtimes do
     end
   end
 
-  defp activate(runner, workspace, tool, home) do
+  # Installs `tool` and adds it to the agent's runtimes; `latest` is recorded as the version mise
+  # installed (the last line `mise where` prints), so a later command never asks the network for it.
+  defp activate(runner, workspace, tool, {home, timeout_ms}) do
     cache = mise_cache("$HOME")
 
     command =
-      ~s(mkdir -p "#{cache}" && cp -R #{@shared_versions}/. "#{cache}/" 2>/dev/null; ) <> Prepare.install_command([tool])
+      ~s(mkdir -p "#{cache}" && cp -R #{@shared_versions}/. "#{cache}/" 2>/dev/null; ) <> Prepare.install_command([tool]) <> " && mise where #{tool}"
 
-    case runner.(command, workspace, @fill_timeout_ms) do
-      {:ok, {_output, 0}} ->
+    case runner.(command, workspace, timeout_ms) do
+      {:ok, {output, 0}} ->
         [name, version] = String.split(tool, "@", parts: 2)
-        activate(%{name => version}, home)
+        activate(%{name => installed_version(version, output)}, home)
 
       {:ok, {output, status}} ->
         {:error, "mise could not install #{tool} from the host's cache (exit #{status}): #{String.trim(output)}"}
@@ -194,6 +256,13 @@ defmodule SymphonyElixir.Runner.Runtimes do
         {:error, "mise could not run: #{inspect(reason)}"}
     end
   end
+
+  defp installed_version("latest", output) do
+    installed = output |> String.split("\n", trim: true) |> List.last("") |> String.trim() |> Path.basename()
+    if installed =~ @version_pattern and installed != "latest", do: installed, else: "latest"
+  end
+
+  defp installed_version(version, _output), do: version
 
   defp answer(success, body), do: %{"output" => Jason.encode!(body), "success" => success}
 

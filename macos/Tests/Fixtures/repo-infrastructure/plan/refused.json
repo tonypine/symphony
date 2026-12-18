@@ -1,0 +1,16 @@
+{
+  "error": {
+    "code": "infrastructure_refused",
+    "message": "site needs 384 MB more than sites has. ghcr.io refused the pull credential (401).",
+    "problems": [
+      {
+        "message": "The environment needs 0.4 GB more than sites has.",
+        "fix": "environment"
+      },
+      {
+        "message": "ghcr.io refused the pull credential (401).",
+        "fix": "settings"
+      }
+    ]
+  }
+}

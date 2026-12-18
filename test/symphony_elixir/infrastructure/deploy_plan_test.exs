@@ -3,7 +3,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{DeployWorld, Infrastructure}
-  alias SymphonyElixir.Infrastructure.{Deploy, DeployPlan, Environment, Host, Secret, Store}
+  alias SymphonyElixir.Infrastructure.{Deploy, DeployPlan, Environment, EnvironmentRevision, Host, Secret, Store}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
 
   setup {Req.Test, :set_req_test_to_shared}
@@ -44,7 +44,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     assert plan["title"] == "First version"
     assert plan["images"] == [%{"service" => "api", "digest" => DeployWorld.digest("shop-api", commit)}, %{"service" => "site", "digest" => DeployWorld.digest("shop-site", commit)}]
     assert plan["public"]["health_path"] == DeployPlan.health_path()
-    assert plan["address"]["hostname"] == "shop.tp.dev.br"
+    assert plan["address"]["hostname"] == "shop.example.com"
 
     assert for(change <- plan["changes"], do: {change["what"], change["from"]}) ==
              [{"api", nil}, {"site", nil}, {"postgres", nil}, {"redis", nil}, {"migration", nil}, {"address", nil}]
@@ -64,19 +64,22 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     add.("journal.json")
     first = DeployWorld.commit!(world.upstream, manifest, "With migrations")
     # Before anything is live every migration is new, and no version is there to compare with.
-    assert {:ok, %{"live" => nil, "commits" => nil, "migrations" => ["0001_first.sql"], "memory_mb" => 2432}} = plan(world)
+    assert {:ok, %{"live" => nil, "commits" => [], "migrations" => ["0001_first.sql"], "memory_mb" => 2432}} = plan(world)
     DeployWorld.finish!(world, DeployWorld.start!(world))
 
-    assert {:ok, %{"commit" => ^first, "commits" => %{"titles" => [], "count" => 0}, "migrations" => [], "changes" => [%{"what" => "migration"}]}} = plan(world)
+    assert {:ok, %{"commit" => ^first, "commits" => [], "migrations" => [], "changes" => [%{"what" => "migration"}]}} = plan(world)
 
     for number <- 1..7, do: DeployWorld.commit!(world.upstream, manifest, "Change #{number}")
-    add.("0002_decrees.sql")
-    DeployWorld.commit!(world.upstream, manifest, "Publish decrees")
+    add.("0002_reviews.sql")
+    DeployWorld.commit!(world.upstream, manifest, "Reviews")
     assert {:ok, plan} = plan(world)
-    assert plan["title"] == "Publish decrees"
-    assert plan["live"] == %{"id" => Store.read(fn -> live_id(world.environment_id) end), "commit" => first, "title" => "With migrations", "memory_mb" => 2432}
-    assert plan["commits"] == %{"titles" => for(number <- 7..3//-1, do: "Change #{number}"), "count" => 7}
-    assert plan["migrations"] == ["0002_decrees.sql"]
+    assert plan["title"] == "Reviews"
+    assert %{"commit" => ^first, "title" => "With migrations", "memory_mb" => 2432, "committed_at" => committed_at, "id" => id} = plan["live"]
+    assert {:ok, _at, 0} = DateTime.from_iso8601(committed_at)
+    assert String.ends_with?(committed_at, "Z")
+    assert id == Store.read(fn -> live_id(world.environment_id) end)
+    assert for(commit <- plan["commits"], do: commit["title"]) == ["Reviews" | for(number <- 7..1//-1, do: "Change #{number}")]
+    assert plan["migrations"] == ["0002_reviews.sql"]
 
     # What a live version that is gone from the clone has in between, and which migrations it ran, is not known.
     {:ok, _live, []} =
@@ -100,7 +103,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
         end)
 
       [view] = Infrastructure.environments("shop")
-      assert %{"live" => %{"services" => ["api", "site", "postgres", "redis"], "address" => "shop.tp.dev.br"}, "host_silent" => false} = Infrastructure.Payload.environment(view)
+      assert %{"live" => %{"services" => ["api", "site", "postgres", "redis"], "address" => "shop.example.com"}, "host_silent" => false} = Infrastructure.Payload.environment(view)
       assert {:ok, plan} = plan(world)
       assert Infrastructure.Payload.deploy_plan(plan)["live"] == plan["live"]
       plan["live"]["memory_mb"]
@@ -131,13 +134,18 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
 
   defp live_id(environment_id), do: Deploy |> Store.all() |> Enum.find(&(&1.environment_id == environment_id and &1.state == "live")) |> Map.fetch!(:id)
 
+  # What no page can set is in the row.
+  defp set_revision!(world, changes) do
+    {:atomic, :ok} = :mnesia.transaction(fn -> :mnesia.write({EnvironmentRevision.table(), world.revision.id, Map.merge(world.revision, changes)}) end)
+  end
+
   test "the health path is the environment's when it has one", world do
-    DeployWorld.save!(world, %{rollout: %{"health_path" => "/ready"}})
+    set_revision!(world, %{rollout: %{"health_path" => "/ready"}})
     assert {:ok, %{"public" => %{"health_path" => "/ready"}}} = plan(world)
   end
 
   test "an environment never saved, and one whose host is gone", world do
-    none = %{environment: %{}, revision: nil, host: nil, live: nil}
+    none = %{environment: %{}, revision: nil, host: nil, live: nil, deploys: []}
     assert DeployPlan.build(none, %{id: "dep_1", commit: nil}) == {:error, {:cannot_deploy, [%{message: "Save the environment first.", fix: "environment"}]}}
     assert DeployPlan.build(%{none | revision: %{}}, %{id: "dep_1", commit: nil}) == {:error, {:cannot_deploy, [%{message: "The environment's host is gone: choose another.", fix: "environment"}]}}
     assert world.environment_id
@@ -146,9 +154,9 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
   test "a host that is silent, whose agent is too old or that named no platform", world do
     report = DeployWorld.host(world).last_report
     set_host!(world, %{last_reported_at: "2026-01-01T00:00:00Z"})
-    assert refused(world) == ["pc is offline: turn it on, or check its connection."]
+    assert refused(world) == ["pc has not answered since 00:00 UTC on Jan 1"]
     set_host!(world, %{last_reported_at: nil})
-    assert refused(world) == ["pc is offline: turn it on, or check its connection."]
+    assert refused(world) == ["pc has not answered"]
     set_host!(world, %{last_reported_at: DateTime.to_iso8601(DateTime.utc_now()), last_report: Map.delete(report, "carries_deploys")})
     assert refused(world) == ["The agent on pc is too old to deploy: it updates itself within minutes, so check again then."]
     set_host!(world, %{last_report: report, agent_arch: nil})
@@ -175,22 +183,20 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     assert refused(world) == ["Symphony has no clone of shop: check its Source."]
   end
 
-  test "services that are on and not declared, needed and off, or none", world do
-    DeployWorld.save!(world, %{services: %{"site" => %{}, "worker" => %{}, "postgres" => %{}}})
+  test "every service of the manifest runs but a web app that is off, which nothing that runs may need", world do
+    two = deploy_block([{"public: site", "public: [site, admin]"}, {~r/^    api: \{/m, "    admin: {image: ghcr.io/acme/shop-admin, port: 3002}\n    api: {"}])
+    DeployWorld.commit!(world.upstream, two, "A second web app")
+    assert {:ok, %{"services" => ["api", "site"], "data_services" => ["postgres", "redis"], "more_addresses" => []}} = plan(world)
 
-    assert refused(world) == [
-             "worker is on, and the manifest's deploy block has no such service: turn it off.",
-             "site needs api, which is off: turn it on.",
-             "The migration needs redis, which is off: turn it on."
-           ]
-
-    DeployWorld.save!(world, %{services: %{"postgres" => %{}}})
-    assert refused(world) == ["No app service is on: turn one on."]
+    DeployWorld.commit!(world.upstream, String.replace(two, "needs: [postgres, redis]}", "needs: [postgres, admin]}"), "The api needs the admin")
+    assert refused(world) == ["api needs admin, which is off: turn it on."]
+    DeployWorld.save_unchecked!(world, %{services: ["api"]})
+    assert refused(world) == ["No web app is on: turn one on."]
   end
 
   test "an app with no migration, address or data is planned without them", world do
     DeployWorld.commit!(world.upstream, deploy_block([{"  public: site\n", ""}, {~r/  migrate: .*\n/, ""}, {"needs: [postgres, redis]", "needs: []"}]), "Bare")
-    DeployWorld.save!(world, %{services: %{"site" => %{}, "api" => %{}}, domain: nil})
+    DeployWorld.save_unchecked!(world, %{services: ["site", "api"], addresses: %{}})
     assert {:ok, plan} = plan(world)
     assert %{"migration" => nil, "address" => nil, "public" => nil, "data_project" => nil} = plan
     assert plan["app"].migration == nil and plan["app"].data == nil
@@ -202,13 +208,13 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(deploy, "failed", %{"steps" => [], "error" => "no"})]})
     assert DeployWorld.advance(deploy) == :ended
 
-    DeployWorld.save!(world, %{services: %{"site" => %{}, "api" => %{}}})
+    DeployWorld.save_unchecked!(world, %{services: ["site", "api"]})
     assert refused(world) == ["The manifest's deploy block names no public service for the address to reach: add it and merge it."]
   end
 
-  test "an address whose service is off", world do
-    DeployWorld.save!(world, %{services: %{"api" => %{}, "postgres" => %{}, "redis" => %{}}})
-    assert refused(world) == ["site, which the address reaches, is off: turn it on."]
+  test "a web app that runs with no address is refused: the live one's would be taken away", world do
+    DeployWorld.save_unchecked!(world, %{services: ["site"], addresses: %{}})
+    assert refused(world) == ["site has no address: set one."]
   end
 
   test "every image the registry does not give is named at once", world do
@@ -244,15 +250,15 @@ defmodule SymphonyElixir.Infrastructure.DeployPlanTest do
     DeployWorld.change(world, &put_in(&1, [:records, "rec9"], %{"name" => DeployWorld.hostname(), "type" => "A", "content" => "192.0.2.1"}))
     assert [sentence] = refused(world)
     assert sentence =~ "already has an A record Symphony didn't make"
-    DeployWorld.save!(world, %{domain: %{"name" => "shop.example.com", "domain_provider_account_id" => world.account.id}})
-    assert refused(world) == ["The API token sees no zone shop.example.com is in."]
-    DeployWorld.save!(world)
+    DeployWorld.save_unchecked!(world, %{services: ["site"], addresses: %{"site" => %{"name" => "shop.example.net", "domain_provider_account_id" => world.account.id}}})
+    assert refused(world) == ["The API token sees no zone shop.example.net is in."]
     DeployWorld.change(world, &%{&1 | records: %{}})
+    DeployWorld.save!(world)
     # One Symphony was only about to make holds the host to no account.
     set_host!(world, %{tunnel: %{"making" => "symphony-host-x", "account_id" => "a2"}})
     assert {:ok, _plan} = Infrastructure.plan_deploy(world.environment_id)
     set_host!(world, %{tunnel: %{"id" => "tun1", "account_id" => "a2"}})
-    assert refused(world) == ["tp.dev.br is in another Cloudflare account than the tunnel of pc: choose another domain or host."]
+    assert refused(world) == ["example.com is in another Cloudflare account than the tunnel of pc: choose another domain or host."]
     Vault.delete(world.account.credential_secret_id)
     assert refused(world) == ["The environment's domain account has no credential: add it again in Settings."]
     assert Infrastructure.domain_account_access(nil) == {:error, {:unknown_domain_provider_account, nil}}
