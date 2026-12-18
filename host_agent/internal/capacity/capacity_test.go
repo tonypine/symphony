@@ -46,3 +46,21 @@ func TestTicketPlacesLeaveTheOnesKeptForGitHub(t *testing.T) {
 		}
 	}
 }
+
+func TestAPlaceTakesItsShareOfTheCPUs(t *testing.T) {
+	cases := []struct {
+		limits Limits
+		cpus   int
+		want   float64
+	}{
+		{Limits{Places: 4}, 8, 2},
+		{Limits{Places: 3}, 8, 8.0 / 3},
+		{Limits{Places: 8}, 4, 1},
+		{Limits{}, 8, 0},
+	}
+	for _, c := range cases {
+		if got := c.limits.PlaceCPUs(c.cpus); got != c.want {
+			t.Errorf("%+v of %d CPUs: %v, want %v", c.limits, c.cpus, got, c.want)
+		}
+	}
+}

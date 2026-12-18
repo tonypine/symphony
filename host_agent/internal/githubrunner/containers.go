@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -27,6 +28,8 @@ const (
 	// runnerLabel holds a container's and a network's runner, and placeLabel a container's place (Containers).
 	runnerLabel = "symphony.github-runner"
 	placeLabel  = "symphony.github-place"
+	// jobPIDs bounds the processes and threads of a job's container, its own Docker's included: a fork bomb stays in it.
+	jobPIDs = 8192
 	// sysbox is the runtime a job's container has a Docker under with no privilege on the VM (package linuxsetup).
 	sysbox = "sysbox-runc"
 )
@@ -123,10 +126,15 @@ func (c *Containers) Start(ctx context.Context, start Start) error {
 		// The VM's own name servers are on the private network the fence closes.
 		"--dns", "1.1.1.1", "--dns", "8.8.8.8",
 		"--mount", "type=volume,src=" + volumes + "-docker,dst=/var/lib/docker",
-		"--mount", "type=volume,src=" + volumes + "-cache,dst=/opt/cache"}
+		"--mount", "type=volume,src=" + volumes + "-cache,dst=/opt/cache",
+		"--pids-limit", strconv.Itoa(jobPIDs)}
 	if start.MemoryMB > 0 {
 		limit := strconv.Itoa(start.MemoryMB) + "m"
 		args = append(args, "--memory", limit, "--memory-swap", limit)
+	}
+	if start.CPUs > 0 {
+		// Docker refuses more than nine decimals: a hundredth is plenty.
+		args = append(args, "--cpus", strconv.FormatFloat(math.Floor(start.CPUs*100)/100, 'f', -1, 64))
 	}
 	args = append(append(args, c.Options...), image())
 	program := c.Program

@@ -608,7 +608,8 @@ own runner program, registered for that one job (`SymphonyElixir.GitHubRunners` 
   that moment, and lists its runners in every report. One it no longer lists is gone. The configuration works once, and is
   never stored, logged or on a command line.
 - On Linux (`host_agent/internal/githubrunner/`) a job is a container under Sysbox with a Docker of its own, on a network that
-  reaches the internet and neither the VM nor any private network. A VM without Sysbox, made before this, says so and takes none.
+  reaches the internet and neither the VM nor any private network. It is held to its place's memory, its place's share of the
+  VM's CPUs and 8192 processes, as tickets run beside it; its disk is not limited yet. A VM without Sysbox, made before this, says so and takes none.
 - On macOS (`host_agent/internal/sandbox/macuser/githubjobs.go`) a job is an account, without administrator rights, of its repository
   and place, on a VM that takes no ticket. `pf` keeps it off the private networks and, on the loopback, off the agent's ports and
   the VM's own ways in, SSH and screen sharing (`githubfence.go`); during its step at the desktop the desktop user is fenced the

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -1344,5 +1345,16 @@ func TestTheHostsLimitsHoldItsHeavySteps(t *testing.T) {
 	}()
 	if err := <-waited; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAGitHubJobTakesItsPlacesShareOfTheCPUs(t *testing.T) {
+	runs, _, _, _ := newRuns(t, t.TempDir())
+	if cpus := runs.PlaceCPUs(); cpus != 0 {
+		t.Fatalf("%v CPUs with no limits", cpus)
+	}
+	runs.SetLimits(&capacity.Limits{Places: 1})
+	if cpus := runs.PlaceCPUs(); cpus != float64(runtime.NumCPU()) {
+		t.Fatalf("%v CPUs of %d", cpus, runtime.NumCPU())
 	}
 }

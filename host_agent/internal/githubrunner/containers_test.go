@@ -50,7 +50,7 @@ exit 0
 
 func TestAJobsContainerIsFencedInBeforeItStartsAndHoldsNothingOfTheVMs(t *testing.T) {
 	containers, calls := fakeHost(t, dockerOK)
-	if err := containers.Start(context.Background(), Start{ID: "rnr_1", Repository: "web", Configuration: "top secret", MemoryMB: 4096}); err != nil {
+	if err := containers.Start(context.Background(), Start{ID: "rnr_1", Repository: "web", Configuration: "top secret", MemoryMB: 4096, CPUs: 2.5}); err != nil {
 		t.Fatal(err)
 	}
 	seen := calls()
@@ -64,6 +64,9 @@ func TestAJobsContainerIsFencedInBeforeItStartsAndHoldsNothingOfTheVMs(t *testin
 		"--runtime sysbox-runc",
 		"--dns 1.1.1.1",
 		"--memory 4096m --memory-swap 4096m",
+		// A fork bomb, or a build that takes every CPU, stays in its place: tickets run beside it.
+		"--cpus 2.5",
+		"--pids-limit 8192",
 		// Place 1 is another runner's.
 		"src=symphony-github-web-2-docker,dst=/var/lib/docker",
 		"/home/runner/run.sh",
@@ -71,6 +74,10 @@ func TestAJobsContainerIsFencedInBeforeItStartsAndHoldsNothingOfTheVMs(t *testin
 		if !strings.Contains(seen, want) {
 			t.Errorf("missing %q in\n%s", want, seen)
 		}
+	}
+	unlimited, calls := fakeHost(t, dockerOK)
+	if err := unlimited.Start(context.Background(), Start{ID: "rnr_1", Repository: "web"}); err != nil || strings.Contains(calls(), "--cpus") || !strings.Contains(calls(), "--pids-limit") {
+		t.Fatalf("err = %v, calls\n%s", err, calls())
 	}
 	for _, never := range []string{"--privileged", "docker.sock", "type=bind", "--publish"} {
 		if strings.Contains(seen, never) {
