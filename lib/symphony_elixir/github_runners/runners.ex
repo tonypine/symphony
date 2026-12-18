@@ -174,18 +174,28 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   @doc """
   After a report of `host_id` that listed `said`: a runner it says runs waits for its job, one it says ended or lists no more ended, and one
-  that runs though Symphony ended it is stopped.
+  that runs though Symphony ended it is stopped. While the rows can't be read nothing is moved or stopped: each runner listed would
+  look like one Symphony ended, busy ones too.
   """
   @spec after_report(String.t(), [reported_runner()] | nil, DateTime.t()) :: :ok
   def after_report(_host_id, nil, _now), do: :ok
 
   def after_report(host_id, said, now) do
-    listed = Map.new(said, &{&1.id, &1})
-    held = Enum.filter(unended(), &(&1.host_id == host_id))
-    Enum.each(held, &take(&1, listed[&1.id], now))
+    case read_unended() do
+      {:ok, unended} ->
+        take_report(host_id, said, Enum.filter(unended, &(&1.host_id == host_id)), now)
 
-    for {id, %{state: state}} when state != "ended" <- listed, id not in Enum.map(held, & &1.id), do: send_stop(host_id, id)
+      {:error, reason} ->
+        Logger.warning("The runners a report listed were left as they are host_id=#{host_id} reason=#{inspect(reason)}")
+    end
+
     :ok
+  end
+
+  defp take_report(host_id, said, held, now) do
+    listed = Map.new(said, &{&1.id, &1})
+    Enum.each(held, &take(&1, listed[&1.id], now))
+    for {id, %{state: state}} when state != "ended" <- listed, id not in Enum.map(held, & &1.id), do: send_stop(host_id, id)
   end
 
   defp take(%{state: "starting"}, nil, _now), do: :ok

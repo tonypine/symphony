@@ -639,6 +639,24 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert Places.low_memory(host_row.()) == nil
     end
 
+    test "a report while the rows can't be read stops no runner, and says why", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued"), job(2, "queued")])
+      start!(world)
+      [waiting, busy] = Runners.unended()
+      report!(host, [%{"id" => waiting.id, "state" => "running"}, %{"id" => busy.id, "state" => "running"}])
+      record!(job(2, "in_progress", %{"runner_name" => busy.id}))
+      look!()
+      assert [%{state: "waiting"}, %{state: "busy"}] = Runners.unended()
+
+      said = [%{"id" => waiting.id, "state" => "running"}, %{"id" => busy.id, "state" => "running"}]
+      report = fn -> report!(host, said) end
+      log = capture_log(fn -> run_store_table_unreadable(:symphony_infrastructure_runners, report) end)
+      refute Enum.any?(commands(host), &(&1.type == "github_runner.stop"))
+      assert log =~ "The runners a report listed were left as they are host_id=#{host} reason="
+      assert [%{state: "waiting"}, %{state: "busy"}] = Runners.unended()
+    end
+
     test "a VM with too little memory says how much" do
       host = host!("linux-1")
       report!(host, [], %{memory_available_mb: 1024})
