@@ -101,12 +101,22 @@ defmodule SymphonyElixir.RemoteRuns.Places do
     end
   end
 
-  @doc "What holds the places of each host, as Symphony knows it: the runs it keeps a spec for and the dispatches on their way."
+  @doc """
+  What holds the places of each host, as Symphony knows it: the runs it keeps a spec for, the dispatches on their way and
+  the GitHub runners. Runners that can't be read count none: placement asks `read_held/0`, which says so.
+  """
   @spec held() :: held()
-  def held do
-    reserved = for {_id, {host_id, kind, key}} <- reservations(), do: {host_id, {kind, key}}
+  def held, do: held_with(Runners.unended())
 
-    runners = for %{id: id, host_id: host_id} <- Runners.unended(), do: {host_id, {:github_job, id}}
+  @doc "`held/0`'s answer, or why the GitHub runners, which hold places, could not be read: then nothing is placed."
+  @spec read_held() :: {:ok, held()} | {:error, term()}
+  def read_held do
+    with {:ok, runners} <- Runners.read_unended(), do: {:ok, held_with(runners)}
+  end
+
+  defp held_with(runners) do
+    reserved = for {_id, {host_id, kind, key}} <- reservations(), do: {host_id, {kind, key}}
+    runners = for %{id: id, host_id: host_id} <- runners, do: {host_id, {:github_job, id}}
 
     for {host_id, holder} <- reserved ++ held_by_specs() ++ runners, reduce: %{} do
       held -> Map.update(held, host_id, MapSet.new([holder]), &MapSet.put(&1, holder))

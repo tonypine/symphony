@@ -59,6 +59,19 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   @spec unended() :: [Entity.record()]
   def unended, do: Enum.reject(list(), &(&1.state == "ended"))
 
+  @doc "The runners that have not ended, oldest first, or why they could not be read: what places them holds while it can't."
+  @spec read_unended() :: {:ok, [Entity.record()]} | {:error, term()}
+  def read_unended do
+    case Store.read(fn -> Store.all(Runner) end) do
+      {:error, reason} ->
+        Logger.warning("The GitHub runners could not be read reason=#{inspect(reason)}")
+        {:error, reason}
+
+      runners ->
+        {:ok, Enum.reject(runners, &(&1.state == "ended"))}
+    end
+  end
+
   @doc "Every runner kept, oldest first."
   @spec list() :: [Entity.record()]
   def list do

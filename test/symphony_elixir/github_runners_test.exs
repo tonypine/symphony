@@ -492,10 +492,20 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert Runners.look(DateTime.utc_now(), DateTime.utc_now(), gh) == :ok
     end
 
-    test "rows that can't be read count none, and say so" do
-      count = fn -> assert Runners.unended() == [] end
-      log = capture_log(fn -> table_unreadable(:symphony_infrastructure_runners, count) end)
-      assert log =~ "The GitHub runners could not be read"
+    test "while the rows can't be read no job and no ticket is placed, and it says why" do
+      _host = host!("linux-1")
+
+      place = fn ->
+        assert Placement.place_github_job(:linux) == {:error, "Symphony could not read its GitHub runners."}
+        assert Placement.pick(%{issue_id: "iss_1"}, :linux) == {:error, :no_free_slot}
+        # Elsewhere they count none.
+        assert Runners.unended() == []
+      end
+
+      log = capture_log(fn -> table_unreadable(:symphony_infrastructure_runners, place) end)
+      assert log =~ "The GitHub runners could not be read reason="
+      assert log =~ "The GitHub runners could not be read; counting none"
+      assert {:ok, _host} = Placement.place_github_job(:linux)
     end
   end
 

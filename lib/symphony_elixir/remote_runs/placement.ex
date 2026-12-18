@@ -186,7 +186,14 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   """
   @spec place_github_job(atom(), keyword()) :: {:ok, String.t()} | {:error, String.t()}
   def place_github_job(host_kind, opts \\ []) do
-    held = Places.held()
+    case Places.read_held() do
+      {:ok, held} -> place_github_job(host_kind, held, opts)
+      # The log has why (`Runners.read_unended/0`).
+      {:error, _reason} -> {:error, "Symphony could not read its GitHub runners."}
+    end
+  end
+
+  defp place_github_job(host_kind, held, opts) do
     architecture = Keyword.get(opts, :architecture)
 
     hosts =
@@ -379,8 +386,15 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     end
   end
 
+  # The GitHub runners hold places too: while they can't be read, no host has room.
   defp roomiest(hosts) do
-    held = Places.held()
+    case Places.read_held() do
+      {:ok, held} -> roomiest(hosts, held)
+      {:error, _reason} -> {:error, :no_free_slot}
+    end
+  end
+
+  defp roomiest(hosts, held) do
     {host, {free, reason}} = hosts |> Enum.map(&{&1, Places.free(&1, :ticket, held)}) |> Enum.max_by(fn {_host, {free, reason}} -> {free, nearness(reason)} end)
 
     if free > 0, do: {:ok, host.id}, else: {:error, named(reason, host)}
