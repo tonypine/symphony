@@ -2,17 +2,15 @@
 
 package desktop
 
-import (
-	"fmt"
-	"os"
-	"strings"
-)
+import "os"
 
-// bootID names this boot: the kernel's own name for it.
-func bootID() (string, error) {
-	id, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	if err != nil {
-		return "", fmt.Errorf("this boot's id: %w", err)
-	}
-	return strings.TrimSpace(string(id)), nil
+// bootIDSource names where this boot's id is read: the kernel's UUID for it.
+const bootIDSource = "/proc/sys/kernel/random/boot_id"
+
+var readBootID = func() (string, error) {
+	id, err := os.ReadFile(bootIDSource)
+	return string(id), err
 }
+
+// bootStarted is when this boot started, for a log line only.
+func bootStarted() string { return "at a time not read here" }

@@ -101,6 +101,7 @@ func (s *Sessions) readStep() (*stepRecord, error) {
 		return nil, err
 	}
 	if record.Boot != boot {
+		s.logf("desktop: the record of the last step at the desktop is from an earlier boot, %s; this one is %s, started %s", record.Boot, boot, bootStarted())
 		record.Processes, record.earlierBoot = nil, true
 	}
 	return &record, nil
