@@ -59,11 +59,72 @@ func TestMain(m *testing.M) {
 	if len(os.Args) > 1 && os.Args[1] == BoundSubcommand {
 		os.Exit(Bound(os.Args[2:]))
 	}
+	if len(os.Args) > 2 && os.Args[1] == "a-filler" {
+		os.Exit(aFiller(os.Args[2]))
+	}
+	if len(os.Args) > 2 && os.Args[1] == "a-detacher" {
+		os.Exit(aDetacher(os.Args[2]))
+	}
+	if len(os.Args) > 2 && os.Args[1] == "a-writer" {
+		aWriter(os.Args[2])
+	}
 	if len(os.Args) > 5 && os.Args[1] == "an-agent" {
 		anAgent(os.Args[2], os.Args[3], os.Args[4], os.Args[5])
 		os.Exit(0)
 	}
 	os.Exit(m.Run())
+}
+
+// helper is the shell text that runs this test program as one of its helpers (TestMain), so a test's
+// command needs no interpreter the machine may lack. A race-detector build sleeps a second as it
+// exits unless told not to, which would keep the helper past a command's limit.
+func helper(name, file string) string {
+	quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+	return "GORACE=atexit_sleep_ms=0 " + quote(os.Args[0]) + " " + name + " " + quote(file)
+}
+
+// aFiller writes to its stdout without blocking until 0.3 s pass with nothing more fitting, writes
+// how many bytes it wrote to file, and ends with status 4.
+func aFiller(file string) int {
+	if err := syscall.SetNonblock(1, true); err != nil {
+		return 1
+	}
+	chunk := bytes.Repeat([]byte("x"), 4096)
+	wrote, since := 0, time.Now()
+	for time.Since(since) < 300*time.Millisecond {
+		n, err := syscall.Write(1, chunk)
+		if n > 0 {
+			wrote += n
+			since = time.Now()
+		}
+		if err != nil {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if os.WriteFile(file, []byte(strconv.Itoa(wrote)), 0o600) != nil {
+		return 1
+	}
+	return 4
+}
+
+// aDetacher starts aWriter in a session of its own, sharing its stdout, and ends without waiting.
+func aDetacher(file string) int {
+	writer := exec.Command(os.Args[0], "a-writer", file)
+	writer.Stdout = os.Stdout
+	writer.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if writer.Start() != nil {
+		return 1
+	}
+	return 0
+}
+
+// aWriter writes its pid to file, then an x to its stdout every 20 ms until it is killed.
+func aWriter(file string) {
+	_ = os.WriteFile(file, []byte(strconv.Itoa(os.Getpid())), 0o600)
+	for {
+		_, _ = os.Stdout.Write([]byte("x"))
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 func newSymphony(t *testing.T) *symphony {
@@ -399,8 +460,7 @@ func TestADetachedWriterDoesNotOutliveTheLimit(t *testing.T) {
 	s := newSymphony(t)
 	held := s.open("ssh_1", nil)
 	file := filepath.Join(t.TempDir(), "pid")
-	detach := "import os,time\nif os.fork()==0:\n os.setsid()\n open(%q,'w').write(str(os.getpid()))\n while True:\n  os.write(1,b'x'); time.sleep(0.02)\n"
-	start(t, newRunner(s), "ssh_1", "python3 -c \""+strings.ReplaceAll(fmt.Sprintf(detach, file), "\"", "'")+"\"; echo first; exit 3", 1)
+	start(t, newRunner(s), "ssh_1", helper("a-detacher", file)+"; echo first; exit 3", 1)
 	select {
 	case <-held.ended:
 	case <-time.After(6 * time.Second):
@@ -423,19 +483,7 @@ func TestACommandThatEndedBeforeItsLimitIsNotCutByASlowReader(t *testing.T) {
 	held.full = true
 	file := filepath.Join(t.TempDir(), "wrote")
 	// It fills the agent and the pipe, and ends once no more fits: the last of it is still in the pipe.
-	fill := `python3 -c '
-import os, sys, time
-os.set_blocking(1, False)
-wrote, since = 0, time.time()
-while time.time() - since < 0.3:
-    try:
-        wrote += os.write(1, b"x" * 4096)
-        since = time.time()
-    except BlockingIOError:
-        time.sleep(0.01)
-open(sys.argv[1], "w").write(str(wrote))
-sys.exit(4)' `
-	start(t, newRunner(s), "ssh_1", fill+file, 2)
+	start(t, newRunner(s), "ssh_1", helper("a-filler", file), 2)
 	time.Sleep(3 * time.Second)
 	data, err := os.ReadFile(file)
 	if err != nil {
