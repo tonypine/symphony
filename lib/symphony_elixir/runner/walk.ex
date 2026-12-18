@@ -1075,7 +1075,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # What Symphony already knows of the workspace, so the agent never probes for it.
   defp known_facts(context),
-    do: KnownFacts.section(context.spec, Prepare.toolchain(context.spec["manifest"]), context.ticket_context[:pull_request])
+    do: KnownFacts.section(context.spec, Prepare.toolchain(context.spec["manifest"]), context.ticket_context[:pull_request], context.ticket_context[:pull_request_owed] == true)
 
   # The steers that came since the last agent turn open this one's prompt.
   defp steered(context) do

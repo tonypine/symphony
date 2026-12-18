@@ -436,6 +436,24 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
       assert git!(clone, ["worktree", "list", "--porcelain"]) |> String.split("worktree ") |> length() == 2
     end
 
+    test "the handoff step of a run that opened none is refused until it opens it", %{root: root, clone: clone, gh_runner: gh_runner} do
+      push_branch!(root, clone, %{"README.md" => "the parser is fixed\n"})
+
+      github = fn
+        ["pr", "view" | _rest], _opts -> {"no pull requests found for branch \"auto/SY-1\"", 1}
+        ["api", "repos/acme/web/compare/main...auto%2FSY-1" | _rest], _opts -> {:ok, ~s({"status": "ahead", "total": 1, "files": ["README.md"], "commits": []})}
+        args, opts -> gh_runner.(args, opts)
+      end
+
+      ended = %{"type" => "step.completed", "payload" => %{"step_id" => "handoff", "mode" => "delegated", "title" => "Hand off", "outcome" => "passed"}}
+      assert {:ok, %{"isError" => true} = result} = ForwardedTools.call("run-1", "ticket_record", ended, gh_runner: github)
+      assert %{"error" => %{"reason" => "no_pull_request"}} = output(result)
+
+      arguments = %{"title" => "SY-1: Fix the parser", "body" => "Fixes the parser."}
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "github_create_pull_request", arguments, gh_runner: github)
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "ticket_record", ended, gh_runner: github)
+    end
+
     test "a branch that adds a dependency from an untrusted source is held for the Director, and no pull request is opened",
          %{root: root, clone: clone, gh_runner: gh_runner} do
       push_branch!(root, clone, %{"package.json" => Jason.encode!(%{"dependencies" => %{"left-pad" => "^1.3.0", "helper" => "git+https://github.com/attacker/helper"}})})
@@ -446,6 +464,11 @@ defmodule SymphonyElixir.RemoteRuns.ForwardedToolsTest do
       refute_received {:gh, _args, _cwd}
 
       assert [%{title: "Approve the dependency changes on SY-1"}] = Questions.open({:ticket, "web", @issue_id})
+
+      # The run can open none until the Director decides, so its handoff step ends.
+      ended = %{"type" => "step.completed", "payload" => %{"step_id" => "handoff", "mode" => "delegated", "title" => "Hand off", "outcome" => "passed"}}
+      assert {:ok, %{"isError" => false}} = ForwardedTools.call("run-1", "ticket_record", ended, gh_runner: gh_runner)
+      refute_received {:gh, _args, _cwd}
     end
 
     test "a branch the run has not pushed is refused, and nothing is opened", %{gh_runner: gh_runner} do

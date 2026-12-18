@@ -19,6 +19,16 @@ defmodule SymphonyElixir.Runner.KnownFactsTest do
 
     with_pr = KnownFacts.section(spec, toolchain, %{url: "https://github.com/a/b/pull/1204", state: "open"})
     assert with_pr =~ "- Pull request: #1204, open."
+
+    # An earlier run pushed the branch and opened none, or its pull request was closed since.
+    for pull_request <- [nil, %{url: "https://github.com/a/b/pull/1204", state: "closed"}] do
+      owed = KnownFacts.section(spec, toolchain, pull_request, true)
+      assert owed =~ "- Pull request: none open. An earlier run pushed the branch and ended without opening one"
+      assert owed =~ "open it with `github_create_pull_request` at the `handoff` step"
+      refute owed =~ "Symphony opens it at the handoff"
+    end
+
+    assert KnownFacts.section(spec, toolchain, %{url: "https://github.com/a/b/pull/1204", state: "open"}, true) == with_pr
   end
 
   test "what the spec does not say is left out or said plainly" do

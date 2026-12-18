@@ -26,6 +26,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   @merging_state "Merging"
   @manifest_path ".symphony/manifest.yml"
   @pr_view_fields "number,state,title,body,url,headRefName,baseRefName"
+  @pr_head_fields "state,url,headRefOid"
   @failed_conclusions MapSet.new(["ACTION_REQUIRED", "CANCELLED", "FAILURE", "STARTUP_FAILURE", "TIMED_OUT"])
   @max_git_output_bytes 4_096
   @merge_config ["-c", "rerere.enabled=true", "-c", "rerere.autoupdate=true", "-c", "merge.conflictstyle=zdiff3"]
@@ -55,6 +56,34 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   @spec get_pull_request(context(), keyword()) :: {:ok, map()} | {:error, term()}
   def get_pull_request(context, opts \\ []) do
     context |> view_current_pull_request(opts) |> or_no_pull_request(%{})
+  end
+
+  @doc """
+  Whether the session's branch has commits on GitHub that no pull request carries, so one is still to
+  be opened: none is open for it, and it is ahead of its base branch, or of the head its closed or
+  merged pull request had (that one was ended on purpose with what it held). `:none_owed` with
+  nothing to open one for, `{:open, url, branch}` for an open one, an error when GitHub cannot be read.
+  """
+  @spec owed_pull_request(context(), keyword()) ::
+          {:ok, :owed | :none_owed | {:open, String.t(), String.t()}} | {:error, term()}
+  def owed_pull_request(context, opts \\ []) do
+    with {:ok, repo} <- origin_repo(context),
+         {:ok, branch} <- current_branch(context, opts),
+         {:ok, newest} <- context |> view_current_pull_request(opts, @pr_head_fields) |> or_no_pull_request(%{}) do
+      case newest do
+        %{"state" => "OPEN", "url" => url} -> {:ok, {:open, url, branch}}
+        %{"headRefOid" => ended_head} when is_binary(ended_head) -> owed_since(ended_head, repo, branch, context, opts)
+        %{"pull_request" => nil} -> owed_since(Map.get(command_security(context), :base_branch), repo, branch, context, opts)
+        _unreadable -> {:error, :invalid_pull_request_payload}
+      end
+    end
+  end
+
+  defp owed_since(nil, _repo, _branch, _context, _opts), do: {:error, :missing_base_branch}
+
+  defp owed_since(ref, repo, branch, context, opts) do
+    with {:ok, compare} <- PullRequest.compare_to_branch(repo, URI.encode(ref, &URI.char_unreserved?/1), branch, github_opts(context, opts)),
+         do: {:ok, if(compare.total_commits > 0, do: :owed, else: :none_owed)}
   end
 
   # A branch with no pull request yet answers `none`, with `"pull_request" => nil`, instead of failing.
@@ -433,12 +462,12 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   defp head_commit_sha(%{commit_sha: head_sha}) when is_binary(head_sha) and head_sha != "", do: {:ok, head_sha}
   defp head_commit_sha(_ci_status), do: {:error, :missing_head_commit_sha}
 
-  defp view_current_pull_request(context, opts) do
+  defp view_current_pull_request(context, opts, fields \\ @pr_view_fields) do
     with {:ok, origin_repo} <- origin_repo(context),
          {:ok, branch} <- pull_request_branch(context, opts),
          {:ok, output} <-
            PullRequest.run_gh(
-             ["pr", "view", branch, "--repo", origin_repo, "--json", @pr_view_fields],
+             ["pr", "view", branch, "--repo", origin_repo, "--json", fields],
              github_opts(context, opts)
            ),
          {:ok, pr} when is_map(pr) <- Jason.decode(output) do

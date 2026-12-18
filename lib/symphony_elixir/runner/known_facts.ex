@@ -5,18 +5,24 @@ defmodule SymphonyElixir.Runner.KnownFacts do
   and state), the runtimes on its commands' PATH and the one way to run the tests and checks.
 
   Read from the run spec alone (`repo`, `manifest`) and its ticket context
-  (`SymphonyElixir.RemoteRuns.TicketContext`, `pull_request`). A few lines of facts, no advice.
+  (`SymphonyElixir.RemoteRuns.TicketContext`, `pull_request`, `pull_request_owed`). A few lines of facts, no advice.
   """
 
   alias SymphonyElixir.RepoManifest.Toolchain
 
-  @doc "The prompt section: facts only, one line each."
-  @spec section(map(), Toolchain.t() | nil, map() | nil) :: String.t()
-  def section(spec, toolchain, pull_request) do
+  @owed_pull_request "- Pull request: none open. An earlier run pushed the branch and ended without opening one, and Symphony does not open it: " <>
+                       "open it with `github_create_pull_request` at the `handoff` step, before you end that step."
+
+  @doc """
+  The prompt section: facts only, one line each. `pull_request_owed?` says an earlier run pushed the
+  ticket's work and opened no pull request, so this one opens it.
+  """
+  @spec section(map(), Toolchain.t() | nil, map() | nil, boolean()) :: String.t()
+  def section(spec, toolchain, pull_request, pull_request_owed? \\ false) do
     lines =
       [
         branch(get_in(spec, ["repo", "branch"]), get_in(spec, ["repo", "base_branch"]) || "main"),
-        pull_request(pull_request),
+        if(pull_request_owed? and Map.get(pull_request || %{}, :state) != "open", do: @owed_pull_request, else: pull_request(pull_request)),
         runtimes(toolchain),
         "- Tests run through the `run_tests` tool and checks through `run_checks`; their results are recorded on the ticket."
       ]

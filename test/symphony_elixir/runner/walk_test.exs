@@ -1977,6 +1977,18 @@ defmodule SymphonyElixir.Runner.WalkTest do
     assert_received {:turn, "code", "session-0", _prompt}
   end
 
+  test "a run whose ticket still owes its pull request is told to open it", context do
+    ticket_context = TicketContext.encode(%{TicketContext.empty() | pull_request_owed: true})
+    spec = %{context.spec | "context" => ticket_context, "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))}
+
+    script = fn "code", prompt, session, _turn_options ->
+      assert prompt =~ "ended without opening one, and Symphony does not open it: open it with `github_create_pull_request`"
+      record_step(session, "code", %{outcome: "passed"})
+    end
+
+    assert run_walk(%{context | spec: spec}, script) == {:done, :handed_off}
+  end
+
   test "a spec that resumes a question a lost run asked enters at its step with the answer, in that run's session, and asks nothing", context do
     resume = %{"entry_step" => "code", "answer" => %{"text" => "Use A", "option" => 1, "label" => "A"}, "session_id" => "session-0"}
     spec = %{context.spec | "steps" => Enum.filter(context.spec["steps"], &(&1["id"] in ["prepare", "code"]))} |> Map.put("resume", resume)

@@ -5522,7 +5522,8 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   (`run.awaiting` whose `ends_on` is `github` or `linear`), the ticket is never dispatched again.
   The status reads "Working on a host" or "Waiting on GitHub". A wait only the ticket's next run
   ends (`ends_on` `next_run`: CI passed or failed on the head, the pull request closed, review
-  comments to answer) holds nothing: the ticket's phase dispatches that run. A move, restart or
+  comments to answer, no pull request opened) holds nothing: the ticket's phase dispatches that run
+  at once. A move, restart or
   cancel of the ticket by a person or the Conductor, out of the run's phase while it works or any since, and any phase the
   ticket enters or run a person starts while the run's end waits, MUST end that wait: it neither holds
   the ticket nor parks it in the phase it moved to.
@@ -5613,8 +5614,8 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `repository_id`, `failures`, `cause`), once until another end comes between, and no person is asked. Starts go on being tried,
   each after a longer wait, and the queued job says the last reason meanwhile. Of several jobs queued with the same labels, the
   ones queued last say why they wait, as many as have no runner on its way.
-- A host's report says of each GitHub runner whether it took a job (`took_job`), as GitHub's own runner program printed it (looked for in its whole log, however much follows the line), and
-  comes at once when one ends. A runner that took a job counts as no failed start. A report that a runner took a job, or ended
+- A host's report says of each GitHub runner whether it took a job (`took_job`), as GitHub's own runner program printed it
+  (looked for in its whole log, however much follows the line), and comes at once when one ends. A runner that took a job counts as no failed start. A report that a runner took a job, or ended
   after one, has GitHub asked for the repository's jobs in the same look when GitHub has not said so itself, again each 10 seconds
   at most and for five minutes at most, so a lost webhook delays no next job.
 - A person's SSH session on a macOS host VM (`symphony host ssh`) is recorded on the infrastructure
@@ -5666,6 +5667,13 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   issue tracker refuses for its rate limit is recorded as a wait and made again when the limit
   resets (a minute later when the tracker does not answer). A park whose note the tracker refused
   stands, and its deferred decision posts the note.
+- A passed run that pushed its head and opened no pull request does not wait on GitHub: its
+  `run.awaiting` says what it `owes` (`pull_request`), and the ticket's next run goes at once and is
+  told to open it. When that run opens none either, the ticket is held in its phase with a question.
+  One closed or merged with the run's head in it was ended on purpose, and nothing is owed. The run
+  itself is refused `step.completed` of `handoff` with `passed` or `skipped` (`no_pull_request`) while
+  its branch has commits no pull request carries, unless the ticket waits on a person or GitHub cannot
+  be read.
 - A passed run's pending review comments are completed as its `run.finished` arrives, before its
   end is decided: a comment the run answered holds no wait.
 - A passed run's uncommitted work is committed and pushed by the runner; a stopped run's is
