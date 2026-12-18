@@ -597,6 +597,8 @@ switch_address() {
     -days 2 -extfile "$work/edge.ext" -out "$work/edge.pem" 2>/dev/null
   # The stand-in binds its edge, DNS and tunnel edge before its API answers, waits up to 30s for a port
   # something else holds, and otherwise exits naming the port: its API answering means every listener is up.
+  # Its edge binds this machine's address alone: GitHub's runner image keeps an outbound proxy on
+  # 127.0.0.2:443 for the whole job, so an edge on every address could never bind.
   stand_in_ports >&2
   sudo sh -c "python3 -B '$repo/test/support/stubs/cloudflare.py' --zone e2e.test --address '$address' \
     --port '${E2E_CLOUDFLARE_PORT:-4780}' --dns-port 15353 --edge-port 443 --edge-cert '$work/edge.pem' \

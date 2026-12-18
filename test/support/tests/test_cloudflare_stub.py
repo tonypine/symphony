@@ -286,7 +286,7 @@ class BindTest(unittest.TestCase):
         self.assertNotIn("cloudflare stub on", stdout)
 
     def test_a_held_edge_port_ends_it_with_an_error_naming_the_port(self):
-        self.assert_ends_naming(socket.SOCK_STREAM, "0.0.0.0", self.ports["edge"])
+        self.assert_ends_naming(socket.SOCK_STREAM, "127.0.0.1", self.ports["edge"])
 
     def test_a_held_dns_port_ends_it_with_an_error_naming_the_port(self):
         self.assert_ends_naming(socket.SOCK_DGRAM, "127.0.0.1", self.ports["dns"])
@@ -296,7 +296,7 @@ class BindTest(unittest.TestCase):
         self.assert_ends_naming(socket.SOCK_STREAM, "127.0.0.1", self.ports["tunnel"])
 
     def test_its_api_never_answers_while_a_port_is_held(self):
-        with hold(socket.SOCK_STREAM, "0.0.0.0", self.ports["edge"]):
+        with hold(socket.SOCK_STREAM, "127.0.0.1", self.ports["edge"]):
             process = self.start(bind_wait=5)
             threading.Event().wait(1)
             with self.assertRaises(OSError):
@@ -304,7 +304,7 @@ class BindTest(unittest.TestCase):
         self.assertIsNone(process.poll())
 
     def test_an_edge_port_freed_within_the_wait_is_taken_and_serves_tls(self):
-        holder = hold(socket.SOCK_STREAM, "0.0.0.0", self.ports["edge"])
+        holder = hold(socket.SOCK_STREAM, "127.0.0.1", self.ports["edge"])
         process = self.start(bind_wait=20)
         threading.Event().wait(1)
         self.assertIsNone(process.poll())
@@ -318,6 +318,42 @@ class BindTest(unittest.TestCase):
                 self.assertIn(b" 404 ", tls.recv(4096))
         with urllib.request.urlopen(f"http://127.0.0.1:{self.ports['api']}/_stub/state", timeout=5) as answer:
             self.assertEqual(answer.status, 200)
+
+    def test_its_edge_port_held_on_another_address_leaves_its_edge_up_serving_tls(self):
+        # As on GitHub's runners, whose outbound proxy holds 127.0.0.2:443 for the whole job: the edge binds
+        # its own address, so the port held elsewhere never stops it.
+        other = another_address()
+        if other is None:
+            self.skipTest("this machine has no IPv4 address but 127.0.0.1 a test may bind")
+        with hold(socket.SOCK_STREAM, other, self.ports["edge"]):
+            process = self.start(bind_wait=0.5)
+            self.assertIn("cloudflare stub on", process.stdout.readline())
+            context = ssl.create_default_context(cafile=str(self.cert))
+            with socket.create_connection(("127.0.0.1", self.ports["edge"]), timeout=5) as connection:
+                with context.wrap_socket(connection, server_hostname="one.e2e.test") as tls:
+                    tls.sendall(b"GET / HTTP/1.1\r\nHost: one.e2e.test\r\n\r\n")
+                    self.assertIn(b" 404 ", tls.recv(4096))
+            self.assertIsNone(process.poll())
+
+
+def another_address():
+    """An IPv4 address of this machine other than 127.0.0.1 a socket may bind (127.0.0.2 on Linux, the
+    machine's own address elsewhere), or None."""
+    candidates = ["127.0.0.2"]
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
+        try:
+            route.connect(("192.0.2.1", 9))
+            candidates.append(route.getsockname()[0])
+        except OSError:
+            pass
+    for candidate in (c for c in candidates if c != "0.0.0.0"):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            try:
+                probe.bind((candidate, 0))
+                return candidate
+            except OSError:
+                continue
+    return None
 
 
 if __name__ == "__main__":

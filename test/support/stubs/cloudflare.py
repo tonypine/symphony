@@ -14,7 +14,7 @@
   Cloudflare, and is counted (`dials`). cloudflared's tunnel protocol (its RPC over QUIC or HTTP/2, the edge
   certificate it pins) is not stood in: the edge below passes requests to the service itself, not through
   cloudflared, and the API's size and time limits are not enforced here (the driver's tests own those).
-- The edge (HTTPS on `--edge-port`, every address, under `--edge-cert`/`--edge-key`): a request whose Host is a
+- The edge (HTTPS on `--address`:`--edge-port`, under `--edge-cert`/`--edge-key`): a request whose Host is a
   name with a CNAME to a live, dialled tunnel and whose path one of that tunnel's ingress rules takes is passed to
   the rule's service, one request per connection (an upgrade stays open); anything else is a 404, as Cloudflare's
   edge does with `http_status:404`. Each request passed on is logged as `{"edge": host, "path": path}`. A rule's
@@ -25,7 +25,9 @@
 Every listener (the edge, DNS and the tunnel edge) is bound before the API answers and before the ready line
 (`cloudflare stub on ...`) is printed. A port in use is tried again for `--bind-wait` seconds (30 by default); a port
 still in use then, or any other bind error, ends the stand-in with one line on stderr naming the listener, its
-address and the error, and a nonzero status. It never serves its API with a listener down.
+address and the error, and a nonzero status. It never serves its API with a listener down. The edge binds
+`--address` alone, the address DNS answers, never every address: a program holding the same port on another
+address (the GitHub runner's outbound proxy keeps 127.0.0.2:443) leaves it free.
 
 `GET /_stub/state` answers the tunnels, records, whether a connector dialled and how many dials came since the
 last `POST /_stub/reset_dials`; `POST /_stub/hold?name=N` has DNS answer NXDOMAIN for N until
@@ -490,7 +492,7 @@ def main(argv=None):
     # Every listener is bound here, before the API answers: one that cannot be ends the stand-in, never a thread
     # alone, so the API is never served with a listener down.
     try:
-        edge = bind("edge", socket.SOCK_STREAM, "0.0.0.0", args.edge_port, args.bind_wait, reuse=True)
+        edge = bind("edge", socket.SOCK_STREAM, args.address, args.edge_port, args.bind_wait, reuse=True)
         dns = bind("DNS", socket.SOCK_DGRAM, "127.0.0.1", args.dns_port, args.bind_wait)
         tunnel_edge = bind_tunnel_edge(host, int(port), args.bind_wait)
     except BindFailed as failed:
