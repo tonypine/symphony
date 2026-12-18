@@ -24,6 +24,8 @@ defmodule SymphonyElixir.RemoteRuns.RepoClone do
   (`SymphonyElixir.RemoteRuns.CloneFailures`). A person's checkout is theirs to make.
   """
 
+  require Logger
+
   alias SymphonyElixir.{Config, ManagedClone, PathSafety, Workspace}
   alias SymphonyElixir.Config.SystemSchema
   alias SymphonyElixir.RemoteRuns.CloneFailures
@@ -171,6 +173,43 @@ defmodule SymphonyElixir.RemoteRuns.RepoClone do
 
     Enum.each(symphony, &Workspace.safe_git(["switch", "--detach", "--quiet"], cd: &1, stderr_to_stdout: true))
     if persons == [], do: :ok, else: {:checked_out, persons}
+  end
+
+  @doc """
+  Moves `clone`'s `branch` to GitHub's when GitHub's is ahead of it, or the clone has none: origin's
+  branch is fetched first. A branch the clone holds ahead of or apart from GitHub's stays, as does one
+  a person's own worktree has checked out (`detach_workspaces/2`) or one GitHub does not hold. Before a
+  ticket's run starts, and at each fetch of its runner (`SymphonyElixir.RemoteRuns.GitEndpoint`), since
+  GitHub's Update branch or a person may move the branch while the run works.
+  """
+  @spec catch_up_branch(Path.t(), String.t()) :: :ok
+  def catch_up_branch(clone, branch) when is_binary(clone) and is_binary(branch) do
+    tracking = "refs/remotes/origin/#{branch}"
+    fetch = fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", "+refs/heads/#{branch}:#{tracking}"]) end
+
+    with {_fetched, 0} <- Fetcher.fetch(clone, fetch),
+         github_head when is_binary(github_head) <- commit_of(clone, tracking),
+         local_head = commit_of(clone, "refs/heads/#{branch}"),
+         true <- behind?(clone, local_head, github_head),
+         :ok <- detach_workspaces(clone, "refs/heads/#{branch}") do
+      {_output, 0} = Workspace.safe_git(["-C", clone, "update-ref", "refs/heads/#{branch}", github_head])
+      Logger.info("remote_runs.ticket_branch_caught_up branch=#{branch} from=#{local_head || "none"} to=#{github_head}")
+    end
+
+    :ok
+  end
+
+  defp behind?(_clone, head, head), do: false
+  defp behind?(_clone, nil, _github_head), do: true
+
+  defp behind?(clone, local_head, github_head),
+    do: match?({_output, 0}, Workspace.safe_git(["-C", clone, "merge-base", "--is-ancestor", local_head, github_head]))
+
+  defp commit_of(clone, ref) do
+    case Workspace.safe_git(["-C", clone, "rev-parse", "--verify", "--quiet", "#{ref}^{commit}"]) do
+      {sha, 0} -> String.trim(sha)
+      _none -> nil
+    end
   end
 
   # The workspace root as written and with its links resolved: git names worktrees by their real path.
