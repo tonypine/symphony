@@ -82,7 +82,7 @@ func (r *Runners) end(ctx context.Context, id, why string) {
 	r.mu.Lock()
 	set(&r.ended, id, manifest.GitHubRunner{ID: id, State: manifest.GitHubRunnerEnded, Broke: true, Why: why})
 	r.mu.Unlock()
-	if err := r.Machine.Remove(ctx, id); err != nil {
+	if err := r.remove(ctx, id); err != nil {
 		r.Log.Printf("GitHub runner %s could not be ended: %v", id, err)
 	}
 	r.changed()

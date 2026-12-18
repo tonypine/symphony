@@ -259,29 +259,28 @@ func launchdDomain(t *testing.T, f *fixture, jobs map[string]string) (calls stri
 }
 
 // A job is told by what `launchctl print <domain>/<label>` says it is: its plist, program, arguments and own environment, and
-// the pid it runs, not the environment it inherits from the session, which a login changes. (The shape is macOS 15's.)
+// the pid it runs, not the environment it inherits from the session, which a login changes, nor launchd's defaults. The first is
+// what a macOS VM of Symphony's image printed, whole (its inherited SSH_AUTH_SOCK taken out); the second has the lines of a
+// job submitted there.
 func TestALaunchdJobIsReadAsLaunchctlPrintsIt(t *testing.T) {
-	printed := "gui/502/org.cirruslabs.tart-guest-agent = {\n" +
-		"\tactive count = 1\n" +
-		"\tpath = /Library/LaunchAgents/org.cirruslabs.tart-guest-agent.plist\n" +
-		"\ttype = LaunchAgent\n" +
-		"\tstate = running\n\n" +
-		"\tprogram = /opt/homebrew/bin/tart-guest-agent\n" +
-		"\targuments = {\n\t\t/opt/homebrew/bin/tart-guest-agent\n\t\t--run-vdagent\n\t}\n\n" +
-		"\tinherited environment = {\n\t\tSSH_AUTH_SOCK => /private/tmp/com.apple.launchd.x/Listeners\n\t}\n\n" +
-		"\tdefault environment = {\n\t\tPATH => /usr/bin:/bin:/usr/sbin:/sbin\n\t}\n\n" +
-		"\tenvironment = {\n\t\tPATH => /bin:/usr/bin\n\t\tXPC_SERVICE_NAME => org.cirruslabs.tart-guest-agent\n\t}\n\n" +
-		"\tdomain = gui/502 [100005]\n" +
-		"\tpid = 812\n" +
-		"\tendpoints = {\n\t\t\"com.example.x\" = {\n\t\t\tport = 0x1\n\t\t}\n\t}\n" +
-		"}\n"
-	want := desktop.LaunchdJob{
-		Label: "org.cirruslabs.tart-guest-agent", Path: "/Library/LaunchAgents/org.cirruslabs.tart-guest-agent.plist",
-		Program: "/opt/homebrew/bin/tart-guest-agent", Arguments: []string{"/opt/homebrew/bin/tart-guest-agent", "--run-vdagent"},
-		Environment: []string{"PATH => /bin:/usr/bin", "XPC_SERVICE_NAME => org.cirruslabs.tart-guest-agent"}, PID: 812,
-	}
-	if job := describedJob("org.cirruslabs.tart-guest-agent", printed); !reflect.DeepEqual(job, want) {
-		t.Fatalf("%+v", job)
+	for file, want := range map[string]desktop.LaunchdJob{
+		"launchctl-print-agent.txt": {
+			Label: "org.cirruslabs.tart-guest-agent", Path: "/Library/LaunchAgents/org.cirruslabs.tart-guest-agent.plist",
+			Program: "/opt/homebrew/bin/tart-guest-agent", Arguments: []string{"/opt/homebrew/bin/tart-guest-agent", "--run-vdagent"},
+			Environment: []string{"OSLogRateLimit => 64", "PATH => /bin:/usr/bin:/usr/sbin:/usr/local/bin:/opt/homebrew/bin", "XPC_SERVICE_NAME => org.cirruslabs.tart-guest-agent"}, PID: 1093,
+		},
+		"launchctl-print-submitted.txt": {
+			Label: "sy.trial", Path: "(submitted by launchctl[1277])", Program: "/bin/sh", Arguments: []string{"/bin/sh", "-c", "sleep 600"},
+			Environment: []string{"OSLogRateLimit => 64", "XPC_SERVICE_NAME => sy.trial"}, PID: 1278,
+		},
+	} {
+		printed, err := os.ReadFile(filepath.Join("testdata", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if job := describedJob(want.Label, string(printed)); !reflect.DeepEqual(job, want) {
+			t.Errorf("%s: %+v", file, job)
+		}
 	}
 }
 

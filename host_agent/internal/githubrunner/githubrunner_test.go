@@ -156,6 +156,46 @@ func TestARunnerStartsOnceRunsAndIsRemovedOnceItsEndWasTaken(t *testing.T) {
 	awaited(t, runners)
 }
 
+// removingMachine's removals take until release says so.
+type removingMachine struct {
+	*fakeMachine
+	begun   chan string
+	release chan error
+}
+
+func (m *removingMachine) Remove(_ context.Context, id string) error {
+	m.begun <- id
+	return <-m.release
+}
+
+// The heartbeat and a pass report at once as the agent starts, and Symphony may stop the runner meanwhile: one removal goes on
+// for all of them, as a second would kill what the first runs as the account. One that failed is done again by the next report.
+func TestARunnerIsRemovedByOneAtATime(t *testing.T) {
+	runners, fake := newRunners()
+	machine := &removingMachine{fakeMachine: fake, begun: make(chan string, 9), release: make(chan error)}
+	runners.Machine = machine
+	ctx := context.Background()
+	said := []manifest.GitHubRunner{{ID: "rnr_1", State: manifest.GitHubRunnerEnded}}
+	for _, failure := range []error{errors.New("busy"), nil} {
+		stopped, done := make(chan error, 1), make(chan struct{}, 2)
+		go func() { runners.Taken(ctx, said); done <- struct{}{} }()
+		<-machine.begun
+		go func() { runners.Taken(ctx, said); done <- struct{}{} }()
+		go func() { stopped <- runners.Handle(ctx, command(StopType, "rnr_1", "web")) }()
+		select {
+		case <-machine.begun:
+			t.Fatal("a second removal began beside the first")
+		case <-time.After(100 * time.Millisecond):
+		}
+		machine.release <- failure
+		if err := <-stopped; !errors.Is(err, failure) {
+			t.Fatalf("stop: %v", err)
+		}
+		<-done
+		<-done
+	}
+}
+
 func TestAStartThatFailsSaysWhyUntilItWasTaken(t *testing.T) {
 	for name, breaks := range map[string]func(*Runners, *fakeMachine){
 		"not ready": func(_ *Runners, m *fakeMachine) { m.ready = errors.New("broken") },

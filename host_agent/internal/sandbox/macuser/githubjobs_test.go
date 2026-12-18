@@ -163,6 +163,33 @@ func TestAJobTheVMsRestartEndedBroke(t *testing.T) {
 	}
 }
 
+// A cleaner that a signal ended says who did: the agent that stops, or something else.
+func TestAWorkFolderThatCouldNotBeEmptiedSaysWhy(t *testing.T) {
+	for script, want := range map[string]string{
+		"kill -KILL $$":   "emptying the work folder of symphony-gh-web-1: something other than this removal ended it: signal: killed",
+		"echo no; exit 3": "emptying the work folder of symphony-gh-web-1: exit status 3: no",
+		"exec sleep 30":   "emptying the work folder of symphony-gh-web-1: cut short, as the agent stops: signal: killed",
+	} {
+		jobs, f := newGitHubJobs(t, "exit 0")
+		if err := jobs.Start(context.Background(), githubrunner.Start{ID: "rnr_1", Repository: "web", Configuration: "secret"}); err != nil {
+			t.Fatal(err)
+		}
+		ended(t, jobs, "rnr_1")
+		if err := os.WriteFile(f.driver.Tools.Launchctl, []byte("#!/bin/sh\ncase \"$1\" in asuser) "+script+" ;; esac\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		err := jobs.Remove(ctx, "rnr_1")
+		cancel()
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("%s: %v", script, err)
+		}
+		if _, err := os.Stat(jobs.folder("rnr_1")); err != nil {
+			t.Errorf("%s: the runner is forgotten, so nothing removes it again: %v", script, err)
+		}
+	}
+}
+
 func TestAStartCutShortBeforeItsJobRanSaysSo(t *testing.T) {
 	jobs, _ := newGitHubJobs(t, "exit 0")
 	folder := jobs.folder("rnr_1")

@@ -1,0 +1,29 @@
+gui/502/sy.trial = {
+	active count = 1
+	path = (submitted by launchctl[1277])
+	type = Submitted
+	state = running
+
+	program = /bin/sh
+	arguments = {
+		/bin/sh
+		-c
+		sleep 600
+	}
+
+	inherited environment = {
+		SSH_AUTH_SOCK => /private/tmp/com.apple.launchd.x/Listeners
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		XPC_SERVICE_NAME => sy.trial
+	}
+
+	domain = gui/502 [100003]
+	pid = 1278
+}

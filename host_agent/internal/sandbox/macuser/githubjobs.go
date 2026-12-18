@@ -365,10 +365,21 @@ func (g *GitHubJobs) Remove(ctx context.Context, id string) error {
 		clear := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		clear.Dir, clear.Env = "/", []string{"HOME=" + g.home(record.Account), "PATH=/usr/bin:/bin"}
 		if said, err := clear.CombinedOutput(); err != nil {
-			return fmt.Errorf("emptying the work folder of %s: %w: %s", record.Account, err, strings.TrimSpace(string(said)))
+			return fmt.Errorf("emptying the work folder of %s: %w", record.Account, emptyingFailure(ctx, err, string(said)))
 		}
 	}
 	return os.RemoveAll(g.folder(id))
+}
+
+// emptyingFailure is why clearScript failed: what it said, or, when a signal ended it, whose that was. It has no time limit.
+func emptyingFailure(ctx context.Context, err error, said string) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("cut short, as the agent stops: %w", err)
+	}
+	if exit := (*exec.ExitError)(nil); errors.As(err, &exit) && !exit.Exited() {
+		return fmt.Errorf("something other than this removal ended it: %w: %s", err, strings.TrimSpace(said))
+	}
+	return fmt.Errorf("%w: %s", err, strings.TrimSpace(said))
 }
 
 func (g *GitHubJobs) killProcesses(ctx context.Context, user account) error {

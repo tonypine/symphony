@@ -82,11 +82,13 @@ type Runners struct {
 	mu sync.Mutex
 	// starting are those whose start goes on, ended what a report has to say of those that could not start or were ended for
 	// memory, and stopped those
-	// Symphony stopped, whose end is no breakdown. cancels ends a start that goes on, when Symphony stops its runner.
+	// Symphony stopped, whose end is no breakdown. cancels ends a start that goes on, when Symphony stops its runner. removals
+	// are those that go on.
 	starting map[string]bool
 	cancels  map[string]context.CancelFunc
 	ended    map[string]manifest.GitHubRunner
 	stopped  map[string]bool
+	removals map[string]*removal
 	updating bool
 	ready    error
 	readyAt  time.Time
@@ -190,15 +192,48 @@ func (r *Runners) startConfigured(ctx context.Context, start Start) error {
 	}
 	start.Configuration = configuration
 	if err := r.Machine.Start(ctx, start); err != nil {
-		_ = r.Machine.Remove(context.WithoutCancel(ctx), start.ID)
+		if failure := r.remove(context.WithoutCancel(ctx), start.ID); failure != nil {
+			r.Log.Printf("GitHub runner %s did not start, and what its start made could not be removed: %v", start.ID, failure)
+		}
 		return err
 	}
 	return nil
 }
 
+// removal is one that goes on: err is how it came out, once done is closed.
+type removal struct {
+	done chan struct{}
+	err  error
+}
+
+// remove takes runner id away, once for all who ask meanwhile: the heartbeat's report and a pass's are taken side by side, and
+// Symphony's stop or the memory watch may come then too. A second removal beside the first would end, as a process of the
+// runner's account, what the first runs there to empty its work folder.
+func (r *Runners) remove(ctx context.Context, id string) error {
+	r.mu.Lock()
+	if going := r.removals[id]; going != nil {
+		r.mu.Unlock()
+		select {
+		case <-going.done:
+			return going.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	going := &removal{done: make(chan struct{})}
+	set(&r.removals, id, going)
+	r.mu.Unlock()
+	going.err = r.Machine.Remove(ctx, id)
+	r.mu.Lock()
+	delete(r.removals, id)
+	r.mu.Unlock()
+	close(going.done)
+	return going.err
+}
+
 // removeStopped takes away a runner Symphony stopped while it started.
 func (r *Runners) removeStopped(ctx context.Context, id string) error {
-	if err := r.Machine.Remove(context.WithoutCancel(ctx), id); err != nil {
+	if err := r.remove(context.WithoutCancel(ctx), id); err != nil {
 		return fmt.Errorf("it was stopped as it started, and could not be removed: %w", err)
 	}
 	r.mu.Lock()
@@ -218,7 +253,7 @@ func (r *Runners) stop(ctx context.Context, id string) error {
 		return nil
 	}
 	r.mu.Unlock()
-	err := r.Machine.Remove(ctx, id)
+	err := r.remove(ctx, id)
 	r.changed()
 	return err
 }
@@ -294,7 +329,7 @@ func (r *Runners) Taken(ctx context.Context, said []manifest.GitHubRunner) {
 		if runner.State != manifest.GitHubRunnerEnded {
 			continue
 		}
-		if err := r.Machine.Remove(ctx, runner.ID); err != nil {
+		if err := r.remove(ctx, runner.ID); err != nil {
 			r.Log.Printf("GitHub runner %s could not be removed: %v", runner.ID, err)
 			continue
 		}
