@@ -107,7 +107,7 @@ public struct InfrastructureMoveSheetView: View {
                         .fixedSize()
                         .qaPart("check-again")
                 } else if sheet.plan != nil {
-                    // Return never presses it: it makes the site read-only.
+                    // Return never presses it: it stops the site behind a maintenance page.
                     Button(sheet.confirmTitle, action: confirm)
                         .directorButton(.primary, disabledReason: starting ? InfrastructureMoveSheet.startingReason : nil)
                         .fixedSize()

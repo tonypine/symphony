@@ -55,7 +55,7 @@ let lateInfrastructureFixture = "repos-infrastructure late"
 let takingOverInfrastructureFixture = "repos-infrastructure taking over"
 let notTakenOverInfrastructureFixture = "repos-infrastructure not taken over"
 
-/// `repos-infrastructure` while production moves to another host, read-only, when the move failed, and when it left
+/// `repos-infrastructure` while production moves to another host, down for maintenance, when the move failed, and when it left
 /// the old copy of the data.
 let movingInfrastructureFixture = "repos-infrastructure moving"
 let notMovedInfrastructureFixture = "repos-infrastructure not moved"
@@ -64,7 +64,7 @@ let movedInfrastructureFixture = "repos-infrastructure moved"
 /// The steps of the move to sites-1 with `current` under way: those before it done.
 private func moveSteps(current: Int, failed: Bool = false) -> [InfrastructureEnvironment.Step] {
     let titles = [
-        "Get sites-1 ready", "Make the site read-only", "Copy the data from linux-vm", "Check the copy and start the site on sites-1", "Send visitors to sites-1",
+        "Get sites-1 ready", "Stop the site and show a maintenance page", "Copy the data from linux-vm", "Check the copy and start the site on sites-1", "Send visitors to sites-1",
         "Check that the site answers", "Allow changes again",
     ]
     return titles.enumerated().map { position, title in
@@ -145,7 +145,7 @@ func galleryRepoInfrastructure(_ name: String) -> RepoInfrastructure {
         switch name {
         case movingInfrastructureFixture:
             (move.steps, move.canStop, move.saving) = (moveSteps(current: 2), true, false)
-            // No visitor waits for the worker: it is stopped while the site is read-only.
+            // No visitor waits for the worker: it is stopped while the site is down for maintenance.
             environments.environments[0].health["worker"] = "paused"
             environments.environments[0].status = "applying"
         case notMovedInfrastructureFixture:
@@ -245,7 +245,7 @@ func repoInfrastructureMoveSheets() -> [(name: String, view: AnyView)] {
     let plan = InfrastructureMovePlan(
         from: "linux-1", to: "sites-1",
         steps: [
-            "Get sites-1 ready", "Make the site read-only", "Copy the data from linux-1", "Check the copy and start the site on sites-1", "Send visitors to sites-1",
+            "Get sites-1 ready", "Stop the site and show a maintenance page", "Copy the data from linux-1", "Check the copy and start the site on sites-1", "Send visitors to sites-1",
             "Check that the site answers", "Allow changes again",
         ],
         savingOffSeconds: 96, data: [.init(service: "postgres", bytes: 50_331_648), .init(service: "redis", bytes: 1_200_000)], digest: "d"

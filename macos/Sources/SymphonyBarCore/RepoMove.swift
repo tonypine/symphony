@@ -98,7 +98,7 @@ public struct InfrastructureMovePlan: Equatable {
     public var from: String
     public var to: String
     public var steps: [String]
-    /// About how long the site is read-only.
+    /// About how long the site is down for maintenance.
     public var savingOffSeconds: Int
     public var data: [DataService]
     /// What is in the way; empty when it can be moved.
@@ -149,7 +149,7 @@ public struct InfrastructureMovePlan: Equatable {
         public let value: String
     }
 
-    /// The data that goes with the site, for how long the site is read-only meanwhile, and what stays behind.
+    /// The data that goes with the site, for how long the site is down for maintenance meanwhile, and what stays behind.
     public var lines: [Line] {
         guard !data.isEmpty else { return [] }
         let services = data.map { service in
@@ -157,7 +157,7 @@ public struct InfrastructureMovePlan: Equatable {
         }
         return [
             .init(label: "Data copied", value: services.joined(separator: ", ")),
-            .init(label: "Read-only", value: "about \(Self.duration(savingOffSeconds))"),
+            .init(label: "Down for maintenance", value: "about \(Self.duration(savingOffSeconds))"),
             .init(label: "Old copy", value: "kept on \(from) until you remove it"),
         ]
     }
