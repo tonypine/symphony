@@ -219,6 +219,10 @@ the host's agent takes nothing down for it and refuses the older agent it serves
 Go back to a release from before sites moved between hosts only with no move running: it would leave the old site
 without its writes.
 
+Going back to a release from before several VMs per machine ends a person's Stop of a host VM at the VM's next
+report: that release knows no `stopped_by`. Going forward again keeps it ended
+(`SymphonyElixir.Infrastructure.VmRecordsMigration`), so the VM can be restarted. Stop the VM again after going forward.
+
 ## When a workflow fails on main
 
 Symphony reads every workflow's runs on `main` from GitHub's `workflow_run` delivery
