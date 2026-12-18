@@ -1104,7 +1104,14 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       refute_receive {CommandStream, :command, %{type: "run.stop"}}
     end
 
-    test "removing a ticket's sandbox stops and removes its last run on its host, records it and frees the slot", %{host_id: host_id} do
+    test "removing a ticket's sandbox stops and removes its last run on its host, records it, frees the slot and forgets its saved work",
+         %{host_id: host_id, root: root} do
+      Application.put_env(:symphony_elixir, :saved_work_root, Path.join(root, "saved-work"))
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_root) end)
+      saved = Path.join([root, "saved-work", "web", @issue_id, "run-1"])
+      File.mkdir_p!(saved)
+      File.write!(Path.join(saved, "saved.json"), Jason.encode!(%{run_id: "run-1", host_kind: "linux", pieces: []}))
+
       other = %{@ticket | issue_id: "issue-2", identifier: "SY-2"}
       assert Placement.pick(other, :linux) == {:error, :no_free_slot}
 
@@ -1116,6 +1123,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert RunStore.get_run_spec("run-1") == nil
       assert RunStore.get_run_token_digest("run-1") == nil
       assert Placement.pick(other, :linux) == {:ok, host_id}
+      assert SavedWork.latest("web", @issue_id) == nil
 
       assert Dispatcher.remove_sandbox(@ticket) == :ok
       refute_receive {CommandStream, :command, _command}

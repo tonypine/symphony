@@ -155,6 +155,17 @@ defmodule SymphonyElixirWeb.RunApiController do
         File.rm(received)
         refuse(conn, 413, "too_large", "A piece of saved work is at most #{saved_piece_max_bytes()} bytes")
 
+      {:unread, reason, conn} ->
+        File.rm(received)
+        refuse(conn, 400, "body_unread", "The piece could not be read whole: #{inspect(reason)}")
+
+      {:unwritten, reason, conn} ->
+        File.rm(received)
+        refuse(conn, 500, "unwritten", "The piece could not be written: #{:file.format_error(reason)}")
+
+      {:error, :save_too_large} ->
+        refuse(conn, 413, "too_large", "A run's saved work is at most #{SavedWork.max_bytes()} bytes")
+
       {:error, :unknown_run} ->
         refuse(conn, 404, "not_found", "No such run")
 
@@ -167,18 +178,25 @@ defmodule SymphonyElixirWeb.RunApiController do
   end
 
   defp receive_body(conn, file, size) do
-    {status, data, conn} = Conn.read_body(conn, length: 8_388_608)
-    size = size + byte_size(data)
+    case Conn.read_body(conn, length: 8_388_608) do
+      {:error, reason} ->
+        {:unread, reason, conn}
 
-    if size > saved_piece_max_bytes(), do: {:too_large, conn}, else: receive_more(status, conn, file, data, size)
+      {status, data, conn} ->
+        size = size + byte_size(data)
+        if size > saved_piece_max_bytes(), do: {:too_large, conn}, else: receive_more(status, conn, file, data, size)
+    end
   end
 
   # 4 GB; a test sets less.
   defp saved_piece_max_bytes, do: Application.get_env(:symphony_elixir, :saved_piece_max_bytes, 4 * 1_073_741_824)
 
   defp receive_more(status, conn, file, data, size) do
-    File.write!(file, data, [:append])
-    if status == :more, do: receive_body(conn, file, size), else: {:ok, conn}
+    case File.write(file, data, [:append]) do
+      :ok when status == :more -> receive_body(conn, file, size)
+      :ok -> {:ok, conn}
+      {:error, reason} -> {:unwritten, reason, conn}
+    end
   end
 
   @doc "Sends a piece of the saved work the run's spec puts back."

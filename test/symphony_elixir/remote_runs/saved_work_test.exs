@@ -93,6 +93,54 @@ defmodule SymphonyElixir.RemoteRuns.SavedWorkTest do
     assert SavedWork.for_run(@ticket, %{"sandboxes" => ["web-issue-1"]}, :linux, host_b) == nil
   end
 
+  test "a run's pieces together are kept up to the most, a piece sent again counting once" do
+    Application.put_env(:symphony_elixir, :saved_work_max_bytes, 6)
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_max_bytes) end)
+
+    assert :ok = put("run-1", "changes.patch", "12345")
+    assert :ok = put("run-1", "changes.patch", "123")
+    file = received("1234")
+    assert SavedWork.put_piece("run-1", "session.jsonl", file, sha256("1234")) == {:error, :save_too_large}
+    refute File.exists?(file)
+  end
+
+  test "pieces whose upload never ended are swept; one still being received stays", %{root: root} do
+    cut_off = received("half")
+    File.touch!(cut_off, System.os_time(:second) - 7_200)
+    receiving = received("still coming")
+
+    assert SavedWork.sweep_receiving() == :ok
+    refute File.exists?(cut_off)
+    assert File.exists?(receiving)
+
+    # One that cannot be removed is logged, with why.
+    File.touch!(receiving, System.os_time(:second) - 7_200)
+    folder = Path.join(root, ".receiving")
+    File.chmod!(folder, 0o500)
+    on_exit(fn -> File.chmod(folder, 0o700) end)
+    assert capture_log(fn -> assert SavedWork.sweep_receiving() == :ok end) =~ "Couldn't remove a piece of saved work never received whole at #{receiving}: permission denied"
+    File.chmod!(folder, 0o700)
+
+    # No folder: nothing to sweep.
+    File.rm_rf!(root)
+    assert SavedWork.sweep_receiving() == :ok
+  end
+
+  test "a ticket's saved work is forgotten, saying why when it cannot be", %{root: root} do
+    :ok = put("run-1", "changes.patch", "diff\n")
+    :ok = SavedWork.keep("run-1", %{"pieces" => [piece("changes.patch", "diff\n")]})
+
+    File.chmod!(Path.join(root, "web"), 0o500)
+    on_exit(fn -> File.chmod(Path.join(root, "web"), 0o700) end)
+    assert {:error, message} = SavedWork.forget("web", "issue-1")
+    assert message =~ "could not be removed: permission denied"
+    File.chmod!(Path.join(root, "web"), 0o700)
+
+    assert SavedWork.forget("web", "issue-1") == :ok
+    assert SavedWork.latest("web", "issue-1") == nil
+    assert SavedWork.forget("web", "issue-none") == :ok
+  end
+
   test "the agent resumes its saved session, and starts a new one from the saved work and the record when there is none" do
     assert {:resume, "Its agent goes on in the session it had, from the saved session file."} =
              SavedWork.continuation(%{"session_id" => "s-1", "pieces" => [%{"name" => "session.jsonl"}]})

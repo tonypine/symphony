@@ -461,14 +461,19 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   Removes the sandbox of `ticket` from the host of its last placement
   (`SymphonyElixir.RemoteRuns.Placement.sandbox/1`): the ticket ended or starts over. Sends
   `run.stop` then `run.remove` for the ticket's last run, records `run.removed` and cleans up after
-  that run as `finish/1` does. A ticket with no sandbox on a host is `:ok`.
+  that run as `finish/1` does. A ticket with no sandbox on a host is `:ok`. The ticket's saved work
+  (`SymphonyElixir.RemoteRuns.SavedWork`) is removed as well: nothing goes on from it.
   """
   @spec remove_sandbox(%{repo_key: String.t(), issue_id: String.t()}) :: :ok | {:error, term()}
   def remove_sandbox(%{repo_key: repo_key, issue_id: issue_id} = ticket) when is_binary(repo_key) and is_binary(issue_id) do
-    case Placement.sandbox(issue_id) do
-      nil -> :ok
-      sandbox -> remove(ticket, sandbox)
-    end
+    removed =
+      case Placement.sandbox(issue_id) do
+        nil -> :ok
+        sandbox -> remove(ticket, sandbox)
+      end
+
+    forgotten = SavedWork.forget(repo_key, issue_id)
+    if removed == :ok, do: forgotten, else: removed
   end
 
   # Once `run.remove` went out the run is over on its host, so the cleanup runs whether or not the

@@ -22,6 +22,7 @@ defmodule SymphonyElixir.Application do
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.SystemSchema
   alias SymphonyElixir.Infrastructure.{Address, Tunnels}
+  alias SymphonyElixir.RemoteRuns.SavedWork
 
   @required_runtime_functions [
     {SymphonyElixir.ProjectGuidePrompt, :append_to_prompt, 4},
@@ -33,6 +34,8 @@ defmodule SymphonyElixir.Application do
     :ok = SymphonyElixir.CLI.maybe_configure_packaged_runtime()
     :ok = SymphonyElixir.LauncherEnv.clear()
     :ok = SymphonyElixir.LogFile.configure()
+    # A piece of saved work whose upload was cut off by Symphony's stop.
+    :ok = SavedWork.sweep_receiving()
 
     children = child_specs_for_runtime()
 

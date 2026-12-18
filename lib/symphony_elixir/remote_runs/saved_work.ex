@@ -34,14 +34,16 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
   @doc """
   Keeps the file `received` as piece `name` of the work of run `run_id`, when its SHA-256 is `sha256`; the file is moved, or
   removed when it is refused. `:unknown_run` for a run with no ticket, `:unknown_piece` for a name that is no piece,
-  `:sha256_differs` for a file that is not the one sent.
+  `:sha256_differs` for a file that is not the one sent, `:save_too_large` when the run's pieces with it would pass
+  `max_bytes/0`.
   """
   @spec put_piece(String.t(), String.t(), Path.t(), String.t()) ::
-          :ok | {:error, :unknown_run | :unknown_piece | :sha256_differs}
+          :ok | {:error, :unknown_run | :unknown_piece | :sha256_differs | :save_too_large}
   def put_piece(run_id, name, received, sha256) do
     with {:ok, folder} <- run_folder(run_id),
          :ok <- known(name),
-         ^sha256 <- digest_file(received) do
+         ^sha256 <- digest_file(received),
+         :ok <- within_max(folder, name, received) do
       File.mkdir_p!(folder)
       File.rename!(received, Path.join(folder, name))
     else
@@ -55,12 +57,61 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
     end
   end
 
+  @doc "The most a run's save may hold, its pieces together: 8 GB; a test sets less."
+  @spec max_bytes() :: pos_integer()
+  def max_bytes, do: Application.get_env(:symphony_elixir, :saved_work_max_bytes, 8 * 1_073_741_824)
+
+  # The run's other pieces, and this one in place of one of the same name sent before.
+  defp within_max(folder, name, received) do
+    others = folder |> listed() |> Enum.reject(&(&1 == name)) |> Enum.map(&File.stat!(Path.join(folder, &1)).size) |> Enum.sum()
+
+    if others + File.stat!(received).size > max_bytes(), do: {:error, :save_too_large}, else: :ok
+  end
+
   @doc "A new file to receive a piece into, beside where the pieces are kept."
   @spec receiving_file() :: Path.t()
   def receiving_file do
-    folder = Path.join(root(), ".receiving")
+    folder = receiving_folder()
     File.mkdir_p!(folder)
     Path.join(folder, "#{System.unique_integer([:positive])}")
+  end
+
+  @doc """
+  Removes the pieces whose upload never ended (Symphony stopped while it was received): each file being received not
+  written to for an hour. One still being received is written to with each part of its body, so it stays.
+  """
+  @spec sweep_receiving() :: :ok
+  def sweep_receiving do
+    folder = receiving_folder()
+    cutoff = System.os_time(:second) - 3_600
+
+    for name <- listed(folder),
+        path = Path.join(folder, name),
+        match?({:ok, %File.Stat{mtime: mtime}} when mtime < cutoff, File.stat(path, time: :posix)) do
+      with {:error, reason} <- File.rm(path) do
+        Logger.warning("Couldn't remove a piece of saved work never received whole at #{path}: #{:file.format_error(reason)}")
+      end
+    end
+
+    :ok
+  end
+
+  defp receiving_folder, do: Path.join(root(), ".receiving")
+
+  defp listed(folder) do
+    case File.ls(folder) do
+      {:ok, names} -> names
+      {:error, _none} -> []
+    end
+  end
+
+  @doc "Removes the ticket's saved work: its end, or Start over, leaves nothing to go on from."
+  @spec forget(String.t(), String.t()) :: :ok | {:error, String.t()}
+  def forget(repo_key, issue_id) do
+    case File.rm_rf(Path.join([root(), repo_key, issue_id])) do
+      {:ok, _removed} -> :ok
+      {:error, reason, path} -> {:error, "#{path} could not be removed: #{:file.format_error(reason)}"}
+    end
   end
 
   @doc """

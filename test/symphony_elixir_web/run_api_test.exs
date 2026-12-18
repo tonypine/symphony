@@ -1092,6 +1092,27 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert %{"error" => %{"code" => "unknown_piece"}} = get_piece(token_2, "run-2", "other") |> json_response(422)
     end
 
+    test "a body cut off, or one that cannot be written, is answered with why and leaves no file behind", %{token: token} do
+      receiving = Path.join(SavedWork.root(), ".receiving")
+
+      cut_off =
+        :put
+        |> Phoenix.ConnTest.build_conn("/run-api/run-1/saved_work/changes.patch", "")
+        |> then(fn %{adapter: {_test_adapter, state}} = conn -> %{conn | adapter: {__MODULE__.CutOffBody, state}} end)
+        |> Plug.Conn.assign(:run_id, "run-1")
+        |> SymphonyElixirWeb.RunApiController.put_saved_work(%{"piece" => "changes.patch"})
+
+      assert %{"error" => %{"code" => "body_unread", "message" => "The piece could not be read whole: :timeout"}} = json_response(cut_off, 400)
+      assert File.ls!(receiving) == []
+
+      File.chmod!(receiving, 0o500)
+      on_exit(fn -> File.chmod(receiving, 0o700) end)
+      unwritten = put_piece(token, "run-1", "changes.patch", "x", digest("x"))
+      assert %{"error" => %{"code" => "unwritten", "message" => "The piece could not be written: permission denied"}} = json_response(unwritten, 500)
+      File.chmod!(receiving, 0o700)
+      assert File.ls!(receiving) == []
+    end
+
     test "a piece that is not the one sent, no piece, of no run or too large is refused; a save not borne out is on the ticket", %{token: token} do
       assert %{"error" => %{"code" => "sha256_differs"}} = put_piece(token, "run-1", "changes.patch", "x", digest("y")) |> json_response(422)
       assert %{"error" => %{"code" => "unknown_piece"}} = put_piece(token, "run-1", "other", "x", digest("x")) |> json_response(422)
@@ -1109,6 +1130,21 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert post_reports(batch, token) |> json_response(200) == %{"applied_through" => 1}
       assert [%{payload: %{error: "changes.patch was never received."}}] = TicketEvents.query(@issue_id, types: ["work.save_failed"])
       assert SavedWork.latest("symphony", @issue_id) == nil
+
+      # A run's pieces together have a most too.
+      Application.put_env(:symphony_elixir, :saved_work_max_bytes, 5)
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_max_bytes) end)
+      assert put_piece(token, "run-1", "changes.patch", "123", digest("123")) |> json_response(200) == %{"kept" => true}
+
+      assert %{"error" => %{"code" => "too_large", "message" => "A run's saved work is at most 5 bytes"}} =
+               put_piece(token, "run-1", "session.jsonl", "123", digest("123")) |> json_response(413)
     end
+  end
+
+  defmodule CutOffBody do
+    @moduledoc false
+    # The test adapter, but its body is cut off: Bandit answers a read that timed out or a closed connection so.
+    def read_req_body(_state, _opts), do: {:error, :timeout}
+    defdelegate send_resp(state, status, headers, body), to: Plug.Adapters.Test.Conn
   end
 end
