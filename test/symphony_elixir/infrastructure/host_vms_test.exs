@@ -405,6 +405,23 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
       assert Infrastructure.host_status(get(first)) == "Start failed"
     end
 
+    test "stopped right after a start, is asked again when the machine says the start ran last and the VM runs", %{machine: machine, first: first, second: second} do
+      stopped!(first, machine, [{second, %{}}])
+      {:ok, %{recovery: %{"id" => start_id}}} = Infrastructure.start_host_vm(first.id, "Tony")
+      {:ok, %{recovery: %{"id" => stop_id}}} = Infrastructure.stop_host_vm(first.id, "Tony", nil)
+      _sent = commands()
+
+      # The machine ran the stop, then the start: its one last command is the start's, and the VM runs.
+      report!(machine, [{first, %{"state" => "Running", "last_command" => %{"type" => "vm.start", "ok" => true, "step_id" => start_id}}}, {second, %{}}])
+      assert [%{type: "vm.stop", step_id: ^stop_id}] = Enum.filter(commands(), &(&1.type == "vm.stop"))
+      assert Infrastructure.host_status(get(first)) == "Stopping host"
+
+      report!(machine, [{first, %{"state" => "Off", "last_command" => %{"type" => "vm.stop", "ok" => true, "step_id" => stop_id}}}, {second, %{}}])
+      assert Infrastructure.host_status(get(first)) == "Stopped by Tony"
+      report!(machine, [{first, %{"state" => "Off", "stopped" => true}}, {second, %{}}])
+      assert commands() == []
+    end
+
     test "is asked again when the machine's stream connects before it said so", %{machine: machine, first: first, second: second} do
       {:ok, _} = Infrastructure.stop_host_vm(first.id, "Tony", nil)
       assert [%{type: "vm.stop", id: id, step_id: step_id}] = commands()

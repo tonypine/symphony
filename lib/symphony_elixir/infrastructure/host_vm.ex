@@ -85,7 +85,8 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   confirmed what goes offline (`{:stop_takes_offline, outage}`). It stays stopped (`stopped_by`: who, why and when):
   placement puts no run on it, Symphony neither restarts nor recreates it, however long it is silent, and its machine's
   agent does not start it again, when the machine or the agent restarts either. `start/4` ends that. A stop is kept in
-  `recovery` as a VM that is `kept` too, which the version before this one leaves alone.
+  `recovery` as a VM that is `kept` too, which the version before this one leaves alone. A stop the machine reports
+  overtaken by an earlier start, the VM running, is sent again.
 
   A person adds a VM to a machine with `create/4`: a row with its name, size, address and how much work it takes, whose
   `recovery` is the step `create` until its agent first reports. `named_vm.create` tells the machine at once, and the
@@ -886,8 +887,17 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     host = host |> record_being_made(machine, now) |> record_made(command, now) |> record_stopped(machine, command, now)
     {host, failed} = record_failure(host, command, now)
     {:ok, decided, events} = record_decision(host, decide(machine, host, now), now)
-    {decided, settled ++ failed ++ events}
+    {decided || stop_overtaken(host, machine, command), settled ++ failed ++ events}
   end
+
+  # A start the machine ran after the stop that took its place left the VM running: the machine's agent says how its
+  # last command ended only, so the stop's own outcome is lost. The stop is sent again; a VM stopped already ignores it.
+  defp stop_overtaken(%{recovery: %{"step" => "stop", "id" => id} = recovery} = host, machine, %{type: "vm.start", step_id: step_id})
+       when step_id != id and not is_map_key(recovery, "done") and not is_map_key(recovery, "failed") do
+    if match?(%{"state" => "Running"}, HostVmReports.of_host(machine, host)), do: host
+  end
+
+  defp stop_overtaken(_host, _machine, _command), do: nil
 
   # How a vm.reconfigure that was sent ended: its size is the VM's, or it failed and the old
   # one stays, with the reason. Said by the command's outcome; else by the VM's cores, memory and disk
