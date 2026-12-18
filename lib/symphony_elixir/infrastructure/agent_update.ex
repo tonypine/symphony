@@ -18,7 +18,10 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
   its agent is not kept running by a supervisor Symphony installs.
 
   "No run going": no run spec Symphony keeps is placed on the host (a machine: on its host VM
-  either), and its last report lists no run whose runner is alive or starting. The check runs in
+  either), and its last report lists no run whose runner is alive or starting. A run whose runner
+  waits on a person's answer (an open question it asked, `SymphonyElixir.RemoteRuns.HostRun.waiting_step/3`)
+  is paused, not going: it keeps its slot, holds no update, and the command names it
+  (`waiting_runs`), so the agent lets its sandbox be too. The check runs in
   the same transaction that records the send, after every report and at the end of each run
   (`after_report/2`); the agent checks again and declines the update while it has a runner
   running or a run starting. While an update is in flight placement puts no new run on the host
@@ -43,6 +46,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
   require Logger
 
   alias SymphonyElixir.Infrastructure.{AgentBinary, CommandStream, Host, Store}
+  alias SymphonyElixir.RemoteRuns.HostRun
   alias SymphonyElixir.{RunStore, TicketEvents}
 
   # The architectures whose agents a supervisor restarts once they exit: systemd's Linux host
@@ -157,7 +161,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
       is_nil(served) or Map.get(host, :agent_digest) in [nil, served] -> {:ok, nil, []}
       backing_off?(update, served, now) -> {:ok, nil, []}
       busy?(host) -> {:ok, nil, []}
-      true -> send_update(host, update, served, now)
+      true -> send_update(host, update, served, now, waiting_runs())
     end
   end
 
@@ -171,12 +175,12 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
     end
   end
 
-  defp send_update(host, update, served, now) do
+  defp send_update(host, update, served, now, waiting_runs) do
     attempts = if(match?(%{"to" => ^served}, update), do: Map.get(update, "attempts", 0), else: 0) + 1
     from = host.agent_digest
     record = %{"to" => served, "from" => from, "sent_at" => DateTime.to_iso8601(now), "attempts" => attempts}
     {:ok, _host} = Store.update(Host, host.id, %{agent_update: record}, now)
-    command = %{type: "agent.update", host_id: host.id, arch: host.agent_arch, sha256: served}
+    command = %{type: "agent.update", host_id: host.id, arch: host.agent_arch, sha256: served, waiting_runs: waiting_runs}
     decided = %{outcome: :sent, from: from, to: served, error: nil, command: command}
     {:ok, decided, [event(host.id, decided, now)]}
   end
@@ -212,20 +216,29 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
   end
 
   # A run going on the host: a run spec placed on it (a machine: on its host VM), or a run its last
-  # report lists whose runner is alive or starting.
+  # report lists whose runner is alive or starting; never one that waits on a person's answer.
   defp busy?(host) do
     hosts = [host | host_vms(host)]
     host_ids = MapSet.new(hosts, & &1.id)
-    placed = Enum.any?(List.wrap(RunStore.list_run_specs()), &(is_map(&1) and MapSet.member?(host_ids, Map.get(&1, :host_id))))
-    placed or Enum.any?(hosts, &running_reported?/1)
+    waiting = MapSet.new(waiting_runs())
+    specs = for spec <- List.wrap(RunStore.list_run_specs()), is_map(spec), not MapSet.member?(waiting, Map.get(spec, :run_id)), do: spec
+    placed = Enum.any?(specs, &MapSet.member?(host_ids, Map.get(&1, :host_id)))
+    placed or Enum.any?(hosts, &running_reported?(&1, waiting))
+  end
+
+  # The runs whose runner waits on a person's answer to a question it asked on its ticket.
+  defp waiting_runs do
+    for %{run_id: run_id, ticket: %{repo_key: repo_key, issue_id: issue_id}} <- List.wrap(RunStore.list_run_specs()),
+        HostRun.waiting_step(repo_key, issue_id, run_id) != nil,
+        do: run_id
   end
 
   defp host_vms(%{kind: "machine", id: machine_id}), do: Enum.filter(Store.all(Host), &(Map.get(&1, :machine_id) == machine_id))
   defp host_vms(_host), do: []
 
-  defp running_reported?(host) do
+  defp running_reported?(host, waiting) do
     case get_in(host, [:last_report, "runs"]) do
-      runs when is_list(runs) -> Enum.any?(runs, &(&1["starting"] == true or &1["runner_gone"] != true))
+      runs when is_list(runs) -> Enum.any?(runs, &(not MapSet.member?(waiting, &1["run_id"]) and (&1["starting"] == true or &1["runner_gone"] != true)))
       _none -> false
     end
   end

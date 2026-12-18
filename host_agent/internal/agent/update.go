@@ -21,6 +21,10 @@ const commandAgentUpdate = "agent.update"
 type updateCommand struct {
 	Arch   string `json:"arch"`
 	SHA256 string `json:"sha256"`
+	// WaitingRuns are the runs whose runner waits on a person's answer: paused, not running, so
+	// their sandboxes do not hold the update. The new agent sets them up again (Restore), and the
+	// answer reaches the runner after it.
+	WaitingRuns []string `json:"waiting_runs"`
 }
 
 // Update carries out agent.update: it holds the agent's work (hold: no run going, none started
@@ -29,7 +33,7 @@ type updateCommand struct {
 // agent exits for its supervisor to start the new build (restartAfterUpdate). A command for another
 // architecture, a download that fails or does not match, is declined, and the hold released; one
 // for the build the agent runs is accepted and changes nothing.
-func (a *Agent) Update(ctx context.Context, command commands.Command, hold func(context.Context) error, release func()) error {
+func (a *Agent) Update(ctx context.Context, command commands.Command, hold func(context.Context, []string) error, release func()) error {
 	var fields updateCommand
 	if err := json.Unmarshal(command.Data, &fields); err != nil || fields.Arch == "" || fields.SHA256 == "" {
 		return commands.Decline("agent.update carries no architecture or no SHA-256")
@@ -47,7 +51,7 @@ func (a *Agent) Update(ctx context.Context, command commands.Command, hold func(
 		a.Log.Printf("agent.update from=%s to=%s outcome=declined reason=%q", a.Digest, fields.SHA256, err.Error())
 		return commands.Decline(err.Error())
 	}
-	if err := hold(ctx); err != nil {
+	if err := hold(ctx, fields.WaitingRuns); err != nil {
 		a.Log.Printf("agent.update from=%s to=%s outcome=declined reason=%q", a.Digest, fields.SHA256, err.Error())
 		return err
 	}
@@ -167,11 +171,12 @@ func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command)
 }
 
 // holdForUpdate holds the host's work for the update: its runs and the commands a person gives it.
-func (a *Agent) holdForUpdate(ctx context.Context) error {
+// The runs in waiting wait on a person's answer and do not hold it.
+func (a *Agent) holdForUpdate(ctx context.Context, waiting []string) error {
 	if err := a.hostCommands.HoldForUpdate(); err != nil {
 		return err
 	}
-	if err := a.runs.HoldForUpdate(ctx); err != nil {
+	if err := a.runs.HoldForUpdate(ctx, waiting); err != nil {
 		a.hostCommands.ReleaseUpdateHold()
 		return err
 	}
@@ -185,7 +190,7 @@ func (a *Agent) releaseUpdateHold() {
 
 // holdMachineForUpdate takes the host VM's change lock for the update, declined while a change of
 // the VM (a restart, a recreate, its settings) is going; it stays held until the agent exits.
-func (a *Agent) holdMachineForUpdate(context.Context) error {
+func (a *Agent) holdMachineForUpdate(context.Context, []string) error {
 	if !a.machine.changing.TryLock() {
 		return commands.Decline("a change of the host VM is going")
 	}

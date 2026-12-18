@@ -80,11 +80,11 @@ listed in the map or kept. `mix manifest.reached_scenarios` reads it in CI's che
 the graph cannot be read, so a scenario covering the part is never skipped on a guess; a file the
 part reaches only through another file does not count. The End-to-end tests step runs each scenario with a `run` line that
 covers a part of `code_parts` or a connection with one at an end, or whose `test_files` changed
-(every one when the manifest changed). A run is placed by its change (`RepoManifest.placement/3`):
+(a change to the manifest, Symphony's own file, reaches none). A run is placed by its change (`RepoManifest.placement/3`):
 a coding run on the host its reached scenarios need (the emulator, a Mac's desktop), else a Mac
 when a macOS-only check takes a changed file or a reached part runs on macOS and not Linux, else
-Linux; a QA run by its passes' platforms. A branch with no change yet, or a change to the manifest,
-takes the repository's placement (`placement/2`).
+Linux; a QA run by its passes' platforms. A branch with no change yet takes the repository's placement
+(`placement/2`); a change to the manifest alone needs nothing beyond Linux.
 
 **Rules.** Besides the schema, Symphony refuses a map, naming the place and the part, when: an id
 repeats; a reference (`uses`, `runs_in`, `ships_with`, `stand_in`, `catalogs`, `covers`,

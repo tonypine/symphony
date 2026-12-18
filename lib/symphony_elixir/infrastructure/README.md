@@ -544,13 +544,14 @@ Symphony keeps every agent on the build it serves (`agent_update.ex`). Each repo
 one `AgentBinary.sha256/1` gives for that architecture (`amd64`, `arm64`, `windows-amd64`; `darwin-arm64` only
 for the Mac's own machine and a machine's host VM, whose agents launchd keeps alive under Symphony's job: any
 other macOS host has no supervisor in this repository to start it again, and is left alone) and the host holds no run (no run spec
-placed on it, or on a machine's host VM, and no reported run starting or with its runner alive), Symphony
-sends `agent.update` on the host's command stream, deciding and recording it in one transaction, so a host
+placed on it, or on a machine's host VM, and no reported run starting or with its runner alive; a run whose
+runner waits on a person's answer is paused, not going, and holds none), Symphony
+sends `agent.update` on the host's command stream, naming those waiting runs (`waiting_runs`), deciding and recording it in one transaction, so a host
 has one update in flight (`agent_update` on the host: `to`, `from`, `sent_at`, `attempts`). It decides after
 each report and after each run's end on the host. While it is in flight placement drains the host.
 
-The agent declines it while a run is starting or a sandbox's runner is running (Symphony tries again at the
-next report), else holds its runs, downloads `GET /agent/binary/:arch`, checks it against the command's
+The agent declines it while a run is starting or a sandbox's runner is running, one of `waiting_runs`
+aside (Symphony tries again at the next report), else holds its runs, downloads `GET /agent/binary/:arch`, checks it against the command's
 `sha256`, puts it in place of its program keeping the old one aside (`host_agent/internal/selfupdate`), acks,
 and exits with code 75: systemd (`Restart=always`) or the Windows service manager (its recovery actions, for a
 service process that ends without stopping) starts the new build. The new build is on trial until Symphony
