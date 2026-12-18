@@ -1723,7 +1723,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
         place_max_mb: :non_neg_integer,
         free_memory_floor_mb: :non_neg_integer
       ],
-      optional: @signal,
+      optional: [reason: :string] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.host_vm_settings_applied" => %{

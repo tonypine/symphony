@@ -674,6 +674,15 @@ public struct InfrastructureWorkLimits: Equatable, Decodable, Sendable {
         return "\(places) × \(Self.spoken(placeReserveMb)) GB + \(Self.spoken(freeMemoryFloorMb)) GB free = \(have)"
     }
 
+    /// Why a Mac VM takes tickets or GitHub jobs, not both: the engine's own sentence.
+    public static let ticketsOrGitHubJobsOnMac = "A Mac VM takes tickets or GitHub jobs, not both: a job could reach a ticket's app on it."
+
+    /// The sentence for a Mac VM (`onMac`) asked for tickets and GitHub jobs together; nil while it takes one or the other,
+    /// and on a Linux VM, which takes both.
+    public func ticketsBesideGitHubJobs(onMac: Bool) -> String? {
+        onMac && tickets > 0 && githubJobs > 0 ? Self.ticketsOrGitHubJobsOnMac : nil
+    }
+
     /// "2 GB more than the VM has."; nil while it fits, or what the VM has is not known.
     public func missingMemory(ofVM memoryGB: Int?) -> String? {
         guard let memoryGB else { return nil }

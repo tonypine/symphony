@@ -9,18 +9,20 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsTest do
 
   describe "the limits of a new VM" do
     test "are its system's" do
+      # A Mac's first VM takes tickets (what its agent reports); one added beside it takes GitHub jobs.
       macos = VmLimits.default(:macos, %{"memory_gb" => 12})
-      assert %VmLimits{places: 3, tickets: 2, github_jobs: 2, kept_for_github: 1} = macos
+      assert %VmLimits{places: 2, tickets: 0, github_jobs: 2, kept_for_github: 0, heavy_steps: 2} = macos
+      assert VmLimits.check(macos, %{"memory_gb" => 12}, :macos) == :ok
 
       linux = VmLimits.default(:linux, @eleven)
       assert %VmLimits{places: 5, tickets: 4, github_jobs: 2, kept_for_github: 1} = linux
       assert %VmLimits{heavy_steps: 2, place_reserve_mb: 2048, place_max_mb: 4096} = linux
-      assert VmLimits.check(linux, @eleven) == :ok
+      assert VmLimits.check(linux, @eleven, :linux) == :ok
     end
 
     test "are fewer on a smaller VM, and fit it" do
       for memory_gb <- 1..12, host_kind <- [:linux, :macos], size = %{"memory_gb" => memory_gb} do
-        assert VmLimits.check(VmLimits.default(host_kind, size), size) == :ok
+        assert VmLimits.check(VmLimits.default(host_kind, size), size, host_kind) == :ok
       end
 
       small = VmLimits.default(:linux, %{"memory_gb" => 4})
@@ -41,11 +43,11 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsTest do
           {%{place_reserve_mb: 0}, "Each ticket or job needs memory."},
           {%{place_max_mb: 1024}, "The most each may use can't be less than what is reserved for it."}
         ] do
-      assert VmLimits.check(struct!(limits, changes), @eleven) == {:error, [sentence]}
+      assert VmLimits.check(struct!(limits, changes), @eleven, :linux) == {:error, [sentence]}
     end
 
-    assert VmLimits.check(%{limits | places: 6}, nil) == :ok
-    assert VmLimits.check(%{limits | places: 0, tickets: 0, github_jobs: 0, kept_for_github: 0, heavy_steps: 0}, %{"memory_gb" => 4}) == :ok
+    assert VmLimits.check(%{limits | places: 6}, nil, :linux) == :ok
+    assert VmLimits.check(%{limits | places: 0, tickets: 0, github_jobs: 0, kept_for_github: 0, heavy_steps: 0}, %{"memory_gb" => 4}, :linux) == :ok
 
     assert VmLimits.change(limits, %{"tickets" => 2}) == {:ok, %{limits | tickets: 2}}
 
@@ -53,6 +55,18 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsTest do
       assert {:error, [sentence]} = VmLimits.change(limits, %{Atom.to_string(field) => -1})
       assert sentence =~ "must be a whole number."
     end
+  end
+
+  test "a Mac VM takes tickets or GitHub jobs, not both; a Linux VM takes both" do
+    both = VmLimits.default(:linux, @eleven)
+    assert %VmLimits{tickets: 4, github_jobs: 2} = both
+    assert VmLimits.check(both, @eleven, :linux) == :ok
+
+    sentence = "A Mac VM takes tickets or GitHub jobs, not both: a job could reach a ticket's app on it."
+    assert VmLimits.tickets_or_github_jobs_on_mac() == sentence
+    assert VmLimits.check(both, @eleven, :macos) == {:error, [sentence]}
+    assert VmLimits.check(%{both | github_jobs: 0, kept_for_github: 0}, @eleven, :macos) == :ok
+    assert VmLimits.check(%{both | tickets: 0}, @eleven, :macos) == :ok
   end
 
   test "megabytes read as gigabytes" do

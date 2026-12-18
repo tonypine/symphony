@@ -2401,6 +2401,10 @@ MainActor.assumeIsolated {
         render(infrastructureWorkLimitsSheet(atOnce: 6), scheme, to: "infrastructure-work-limits-memory-\(suffix).png")
         render(infrastructureWorkLimitsSheet(macOS: true), scheme, to: "infrastructure-work-limits-macos-\(suffix).png")
         render(
+            infrastructureWorkLimitsSheet(macOS: true, macOSJobsBesideTickets: true), scheme,
+            to: "infrastructure-work-limits-macos-tickets-and-jobs-\(suffix).png"
+        )
+        render(
             infrastructureWorkLimitsSheet(refused: "Can't keep more for GitHub jobs than it takes."), scheme,
             to: "infrastructure-work-limits-refused-\(suffix).png"
         )

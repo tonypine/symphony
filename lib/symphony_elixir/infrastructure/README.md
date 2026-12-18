@@ -71,7 +71,7 @@ still uses an account) is the message.
 | `POST …/hosts/:id/restart` | none | `recover_host_vm/3` (`:restart`, by `director`): a machine's host VM restarted, the step on the host's ledger; `422` `unknown_host` or `no_machine` for a host that is not a host VM |
 | `POST …/hosts/:id/replace` | `confirmed` (the `digest` of the hosts read's `replace`), `by` | `replace_host_vm/4` (`HostVmReplace`): the VM drained, its tickets' work saved, then recreated from the saved copy, enrolled and checked, each stage on the host's `vm_replace`; `409` `replace_changed` when what it does changed, `422` `replace_refused` while a site or its data is on it |
 | `POST …/hosts/:id/recreate` | `confirmed` (the `digest` of what the person was shown it erases) | `recover_host_vm/5` (`:recreate`, by `director`): the host VM recreated from its image; `409` `recreate_erases`, saying what it erases, when the VM holds something, or may, and `confirmed` is not that digest. A machine's id recreates the VM it holds that another pairing made |
-| `PUT …/hosts/:id/limits` | any of `places`, `tickets`, `github_jobs`, `kept_for_github`, `heavy_steps`, `place_reserve_mb`, `place_max_mb`, `free_memory_floor_mb` | `change_host_limits/2` (`VmLimits`): how much work the host takes at once, from now on; `422` `takes_no_runs` for a host that takes none, `invalid_settings` for limits that contradict each other or its memory |
+| `PUT …/hosts/:id/limits` | any of `places`, `tickets`, `github_jobs`, `kept_for_github`, `heavy_steps`, `place_reserve_mb`, `place_max_mb`, `free_memory_floor_mb` | `change_host_limits/2` (`VmLimits`): how much work the host takes at once, from now on; `422` `takes_no_runs` for a host that takes none, `invalid_settings` for limits that contradict each other or its memory, or a Mac VM asked for tickets and GitHub jobs together |
 | `POST …/hosts/:id/stop` | `by`, `why` (optional), `confirmed` (the `digest` of what the person was shown goes offline) | `stop_host_vm/5`: the host VM shut down, to stay so; `422` `runs_on_vm` while a run is on it, `409` `stop_takes_offline`, saying what, unless `confirmed` is that digest |
 | `POST …/hosts/:id/start` | `by` (optional) | `start_host_vm/3`: a host VM a person stopped runs again; `422` `vm_not_stopped` for any other |
 | `POST …/hosts/:id/vms` | `name`, `size` (`cpu_cores`, `memory_gb`, `disk_gb`), `limits` (optional, as `…/limits`) | `create_vm/3` (`HostVm.create/4`): one more VM on machine `:id`, which makes it (`named_vm.create`, and every answer to its reports names it); the VM reads "Making VM" until its agent reports, "Making failed" with the reason when it could not be made; `422` for a name in use, a size that does not fit beside the other VMs, a third macOS VM |
@@ -578,6 +578,12 @@ the one count of a host's places), and the agent hears them in the answer to its
 A host nobody set them on works as it did before there were any: its agent's `slots_total` places, all of them for tickets, no
 check of free memory, no reservation. The first change of any number stores them all.
 
+A macOS VM takes tickets or GitHub jobs, never both: macOS can't keep a job's network apart from a ticket's app under test on
+the VM's loopback (see GitHub jobs below). `VmLimits.check/3` refuses both in one sentence, the app's Limits… says the same
+before Save, and a Mac's first VM takes tickets while a VM added beside it starts with GitHub jobs only (`VmLimits.default/2`).
+`VmLimitsMigration` runs at every start: a Mac VM whose saved limits take both keeps its tickets, and its `github_jobs` and
+`kept_for_github` go to 0, with the reason on `infrastructure.host_limits_changed`. A Linux VM takes both.
+
 On a Linux VM with limits a run's container reserves `place_reserve_mb` and may use `place_max_mb`, with no swap. A process
 killed for memory is told on the ticket (`out_of_memory`).
 
@@ -601,9 +607,11 @@ own runner program, registered for that one job (`SymphonyElixir.GitHubRunners` 
 - On Linux (`host_agent/internal/githubrunner/`) a job is a container under Sysbox with a Docker of its own, on a network that
   reaches the internet and neither the VM nor any private network. A VM without Sysbox, made before this, says so and takes none.
 - On macOS (`host_agent/internal/sandbox/macuser/githubjobs.go`) a job is an account, without administrator rights, of its repository
-  and place, off the private networks by `pf`. On the loopback it reaches its own ports alone (`githubfence.go`): each
-  packet is tagged with the account that sent it and let into a socket of that account only. The agent shows this with real connections
-  before every job, and the job does not start when it fails. macOS gives an account no memory limit, so the agent
+  and place, on a VM that takes no ticket. `pf` keeps it off the private networks and, on the loopback, off the agent's ports and
+  the VM's own ways in, SSH and screen sharing (`githubfence.go`); during its step at the desktop the desktop user is fenced the
+  same. What another account serves on the loopback it can reach: macOS `pf` loses its tag between a packet's way out and in, so
+  no rule knows both ends. The agent shows the fence with real connections before every job (its own server reached, a port of
+  the agent's and the VM's private address refused), and the job does not start when it fails. macOS gives an account no memory limit, so the agent
   watches: while the VM has less memory free than has to stay free, the job that uses most beyond its place is ended, and its runner says why.
 - A step that needs the screen asks for it with `symphony-desktop-step` and waits its turn with the QA passes and the end-to-end tests, in the
   order they asked. It runs as the desktop's user, with the variables the job names alone, while the job's folder is open to that user.

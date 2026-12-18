@@ -736,10 +736,15 @@ public struct InfrastructureWorkLimitsDraft: Equatable {
     /// "android · tony-pc".
     public var title: String { "\(vmName) · \(machineName)" }
 
-    /// Why Save is off: nothing changed, more memory than the VM has, or the change on its way.
+    /// Why the Mac VM can't take what is chosen: tickets beside GitHub jobs. Nil on a Linux VM.
+    public var ticketsBesideGitHubJobs: String? { chosen.ticketsBesideGitHubJobs(onMac: !holdsMemoryPerPlace) }
+
+    /// Why Save is off: nothing changed, more memory than the VM has, tickets beside GitHub jobs on a Mac, or the change on
+    /// its way.
     public var waitReason: String? {
         if phase == .saving { return "Saving" }
         if holdsMemoryPerPlace, chosen.missingMemory(ofVM: vmMemoryGB) != nil { return "Too much memory" }
+        if ticketsBesideGitHubJobs != nil { return "Tickets or GitHub jobs" }
         return chosen == current ? "Nothing changed" : nil
     }
 
@@ -805,6 +810,9 @@ public struct InfrastructureNewVMDraft: Equatable {
         return nil
     }
 
+    /// Why the Mac VM can't take what is chosen: tickets beside GitHub jobs. Nil on a Linux VM.
+    public var ticketsBesideGitHubJobs: String? { work.ticketsBesideGitHubJobs(onMac: !holdsMemoryPerPlace) }
+
     /// Why Add is off.
     public var waitReason: String? {
         if phase == .saving { return "Adding" }
@@ -812,6 +820,7 @@ public struct InfrastructureNewVMDraft: Equatable {
         if nameError != nil { return "Choose another name" }
         if !limits.allows(size) { return "Outside what this machine allows" }
         if holdsMemoryPerPlace, work.missingMemory(ofVM: size.memoryGB) != nil { return "Too much memory" }
+        if ticketsBesideGitHubJobs != nil { return "Tickets or GitHub jobs" }
         return nil
     }
 

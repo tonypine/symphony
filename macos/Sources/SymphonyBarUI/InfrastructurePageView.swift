@@ -979,7 +979,8 @@ public struct InfrastructureNewVMSheet: View {
                 VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
                     InfrastructureWorkLimitsGroups(
                         limits: Binding(get: { draft.work }, set: { work in edit { $0.work = work } }), showsMemory: draft.holdsMemoryPerPlace,
-                        vmMemoryGB: draft.size.memoryGB, refusal: draft.refusal, refused: draft.refused
+                        vmMemoryGB: draft.size.memoryGB, ticketsBesideGitHubJobs: draft.ticketsBesideGitHubJobs, refusal: draft.refusal,
+                        refused: draft.refused
                     )
                 }
                 .frame(width: Self.columnWidth)
@@ -1022,7 +1023,7 @@ public struct InfrastructureWorkLimitsSheet: View {
                 .accessibilityAddTraits(.isHeader)
             InfrastructureWorkLimitsGroups(
                 limits: Binding(get: { draft.chosen }, set: { limits in edit { $0.chosen = limits } }), showsMemory: draft.holdsMemoryPerPlace,
-                vmMemoryGB: draft.vmMemoryGB, refusal: draft.refusal,
+                vmMemoryGB: draft.vmMemoryGB, ticketsBesideGitHubJobs: draft.ticketsBesideGitHubJobs, refusal: draft.refusal,
                 refused: InfrastructureWorkLimits.changedRow(draft.chosen, from: draft.current, memory: draft.holdsMemoryPerPlace)
             )
             SheetButtons(
@@ -1037,12 +1038,13 @@ public struct InfrastructureWorkLimitsSheet: View {
 }
 
 /// The limits of a host VM's work, a row each: what it takes at once and, on a VM that holds its runs to a memory of their
-/// own, the memory of each with what they need together of what the VM has. `refusal`, the engine's, goes under the row
-/// `refused`.
+/// own, the memory of each with what they need together of what the VM has. `ticketsBesideGitHubJobs`, on a Mac VM asked
+/// for both, goes under GitHub jobs; `refusal`, the engine's, goes under the row `refused`.
 struct InfrastructureWorkLimitsGroups: View {
     @Binding var limits: InfrastructureWorkLimits
     let showsMemory: Bool
     let vmMemoryGB: Int?
+    var ticketsBesideGitHubJobs: String?
     var refusal: String?
     var refused: InfrastructureWorkLimits.Row?
 
@@ -1081,7 +1083,10 @@ struct InfrastructureWorkLimitsGroups: View {
         }
     }
 
-    private func error(_ row: InfrastructureWorkLimits.Row) -> String? { row.id == refused?.id ? refusal : nil }
+    private func error(_ row: InfrastructureWorkLimits.Row) -> String? {
+        if row.value == \.githubJobs, let ticketsBesideGitHubJobs { return ticketsBesideGitHubJobs }
+        return row.id == refused?.id ? refusal : nil
+    }
 }
 
 /// The run image's pull credential sheet: a username and a token, sent once to Symphony's store and never shown again.

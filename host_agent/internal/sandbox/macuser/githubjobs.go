@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +29,7 @@ import (
 const githubPrefix = "symphony-gh-"
 
 // githubPfAnchor is those accounts' pf anchor. It goes by its name before the desktop user's, whose first rule passes the
-// whole loopback.
+// whole loopback, so its blocks hold for the desktop user during a job's step too.
 const githubPfAnchor = "com.apple/symphony.accounts"
 
 // The files of a runner, in a folder of root's under GitHubJobs.Root.
@@ -62,9 +63,10 @@ type GitHubJobs struct {
 	// desktops are the runners' desktop sockets (serveDesktop).
 	desktops map[string]*http.Server
 
-	// fencing is held while the rules change: stepping is the account whose step has the desktop, "" for none.
-	fencing           sync.Mutex
-	stepping, desktop string
+	// fencing is held while the rules change: desktop is the desktop user's uid while a job's step has the desktop, ""
+	// for none.
+	fencing sync.Mutex
+	desktop string
 }
 
 // NewGitHubJobs is driver's host's GitHub jobs, with the host's folders.
@@ -371,34 +373,33 @@ func (g *GitHubJobs) killProcesses(ctx context.Context, user account) error {
 	return g.Driver.killUserProcesses(ctx, user, "")
 }
 
-// fenceRules keep the accounts uids off the private networks, off what Symphony serves on the loopback (the ports first to
-// last) and off what every other account serves there; the internet they reach. Of the loopback an account reaches its own
-// alone: what it sends there is tagged, and passes only into a socket of its own. desktop, when not "", is the desktop user,
-// which is as the account stepping while a step of that one's runs.
+// fenceRules keep the accounts uids off the private networks and off the loopback's ports first to last: what the agent
+// serves there and the VM's own ways in. The internet they reach, and a server of their own on the loopback. desktop, when
+// not "", is the desktop user, fenced as they are while a job's step has the desktop: what runs there is the job's code.
 //
-// No state is kept on the loopback: each packet passes it twice, out and in, and the second is judged by whose socket it is for.
-func fenceRules(uids []string, stepping, desktop string, ports ...PortRange) string {
+// What another account serves on the loopback is not kept from them: macOS pf can't tell on the loopback both who sends
+// and who receives (its tag does not survive the way out and in). So a VM that takes GitHub jobs takes no ticket, whose
+// apps under test serve there: Symphony refuses both on one Mac VM (VmLimits).
+func fenceRules(uids []string, desktop string, ports ...PortRange) string {
+	if desktop != "" {
+		uids = append(slices.Clone(uids), desktop)
+	}
 	users := "user { " + strings.Join(uids, " ") + " }\n"
 	rules := "block return out quick inet proto { tcp udp } from any to { 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 } " + users +
 		"block return out quick inet6 proto { tcp udp } from any to { fc00::/7 fe80::/10 } " + users
 	for _, port := range ports {
-		rules += fmt.Sprintf("block return out quick inet proto tcp from any to 127.0.0.1 port %d:%d ", port.First, port.Last) + users
-	}
-	for _, uid := range uids {
-		own, tag := "user "+uid, "symphony_gh_"+uid
-		if uid == stepping && desktop != "" {
-			own = "user { " + uid + " " + desktop + " }"
-		}
-		rules += "pass out quick on lo0 proto { tcp udp } from any to any " + own + " no state tag " + tag + "\n" +
-			"pass in quick on lo0 proto { tcp udp } from any to any " + own + " no state tagged " + tag + "\n" +
-			"block return in quick on lo0 proto { tcp udp } from any to any tagged " + tag + "\n"
+		rules += fmt.Sprintf("block return out quick proto { tcp udp } from any to { 127.0.0.0/8 ::1 } port %d:%d ", port.First, port.Last) + users
 	}
 	return rules
 }
 
+// vmWaysIn are the VM's own servers a person comes in by, SSH and screen sharing, which take the desktop user's password:
+// a job that reached them on the loopback could try it.
+var vmWaysIn = []PortRange{{First: 22, Last: 22}, {First: 5900, Last: 5900}}
+
 // fence loads the rules of every account of GitHub jobs the host has, at each start: pf forgets them when the VM starts. desktop
-// is the desktop user's while a step of the account stepping has the desktop; both are "" for none.
-func (g *GitHubJobs) fence(ctx context.Context, stepping, desktop string) error {
+// is the desktop user's while a job's step has the desktop, "" for none.
+func (g *GitHubJobs) fence(ctx context.Context, desktop string) error {
 	d := g.Driver
 	homes, err := os.ReadDir(d.HomeRoot)
 	if err != nil {
@@ -417,7 +418,7 @@ func (g *GitHubJobs) fence(ctx context.Context, stepping, desktop string) error 
 			uids = append(uids, user.uid)
 		}
 	}
-	rules := fenceRules(uids, stepping, desktop, d.ProxyPorts, PortRange{First: statusPort(), Last: statusPort()})
+	rules := fenceRules(uids, desktop, append([]PortRange{d.ProxyPorts, {First: statusPort(), Last: statusPort()}}, vmWaysIn...)...)
 	if _, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Pfctl, args: []string{"-a", githubPfAnchor, "-f", "-"}, stdin: rules}); err != nil {
 		return err
 	}

@@ -516,7 +516,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.host_vm_settings_changed", payload, _event), do: {"Host VM settings changed", [vm_settings_line(payload)]}
 
   defp summary("infrastructure.host_limits_changed", payload, _event),
-    do: {"Host limits changed", ["#{count(payload, :places)} places · #{count(payload, :tickets)} tickets · #{count(payload, :github_jobs)} GitHub jobs"]}
+    do: {"Host limits changed", ["#{count(payload, :places)} places · #{count(payload, :tickets)} tickets · #{count(payload, :github_jobs)} GitHub jobs", text(payload, :reason)]}
 
   defp summary("infrastructure.host_vm_settings_applied", payload, _event), do: {"Host VM settings applied", [vm_settings_line(payload)]}
   defp summary("infrastructure.host_vm_settings_failed", payload, _event), do: {"Host VM settings failed", [text(payload, :error)]}

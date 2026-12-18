@@ -14,6 +14,11 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
   They hold from the moment they are set: Symphony places by them (`SymphonyElixir.RemoteRuns.Places`), and the VM's
   agent hears them with its next report and with each run it starts. Nothing restarts. A VM nobody set them on takes what
   its agent says it takes (`of/1`).
+
+  A macOS VM takes tickets or GitHub jobs, never both (`check/3`). macOS can't keep a job's network apart from what else
+  runs on the VM: on its loopback no firewall rule knows both the sender and the receiver of a packet. So a job could
+  reach a ticket's app under test. A Linux VM runs each job in a container of its own, with its own network, and takes
+  both. A Mac's first VM takes tickets (what its agent reports), and a VM added beside it takes GitHub jobs (`default/2`).
   """
 
   @fields ~w(places tickets github_jobs kept_for_github heavy_steps place_reserve_mb place_max_mb free_memory_floor_mb)a
@@ -37,7 +42,7 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
   # What a place uses of a VM nobody set limits on: the agent counts one for each 4 GB.
   @unset_place_mb 4096
   @most %{
-    macos: %{places: 3, tickets: 2, github_jobs: 2, heavy_steps: 2},
+    macos: %{github_jobs: 2, heavy_steps: 2},
     linux: %{places: 5, tickets: 4, github_jobs: 2, heavy_steps: 2}
   }
   @place_reserve_mb 2048
@@ -48,11 +53,30 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
   @spec fields() :: [atom()]
   def fields, do: @fields
 
-  @doc "What a new VM of `size` starts with: the most its system's VMs take, or as much of it as its memory holds."
+  @doc """
+  What a new VM of `size` starts with: the most its system's VMs take, or as much of it as its memory holds. A macOS VM
+  added beside a Mac's first takes GitHub jobs only, since the first takes the tickets.
+  """
   @spec default(:macos | :linux, size()) :: t()
-  def default(host_kind, size) when host_kind in [:macos, :linux] do
-    most = Map.fetch!(@most, host_kind)
-    places = min(most.places, max(div(memory_mb(size) - @free_memory_floor_mb, @place_reserve_mb), 0))
+  def default(:macos, size) do
+    most = @most.macos
+    jobs = min(most.github_jobs, places_in(size))
+
+    %__MODULE__{
+      places: jobs,
+      tickets: 0,
+      github_jobs: jobs,
+      kept_for_github: 0,
+      heavy_steps: min(most.heavy_steps, jobs),
+      place_reserve_mb: @place_reserve_mb,
+      place_max_mb: @place_max_mb,
+      free_memory_floor_mb: @free_memory_floor_mb
+    }
+  end
+
+  def default(:linux, size) do
+    most = @most.linux
+    places = min(most.places, places_in(size))
     kept = if places > 1, do: 1, else: 0
 
     %__MODULE__{
@@ -66,6 +90,9 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
       free_memory_floor_mb: @free_memory_floor_mb
     }
   end
+
+  # How many places the memory of a VM of `size` holds.
+  defp places_in(size), do: max(div(memory_mb(size) - @free_memory_floor_mb, @place_reserve_mb), 0)
 
   @doc "The limits set on `host`; nil for none."
   @spec read(map()) :: t() | nil
@@ -113,11 +140,15 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
     end
   end
 
-  @doc "`:ok` when `limits` agree with each other and fit a VM of `size`, else each thing wrong, in words a person reads."
-  @spec check(t(), size()) :: :ok | {:error, [String.t()]}
-  def check(%__MODULE__{} = limits, size) do
+  @doc """
+  `:ok` when `limits` agree with each other and fit a VM of `size` that runs `host_kind`, else each thing wrong, in words
+  a person reads.
+  """
+  @spec check(t(), size(), :macos | :linux) :: :ok | {:error, [String.t()]}
+  def check(%__MODULE__{} = limits, size, host_kind) when host_kind in [:macos, :linux] do
     errors =
       for {true, error} <- [
+            {host_kind == :macos and limits.tickets > 0 and limits.github_jobs > 0, tickets_or_github_jobs_on_mac()},
             {limits.tickets > limits.places, "Tickets can't be more than what runs at once."},
             {limits.github_jobs > limits.places, "GitHub jobs can't be more than what runs at once."},
             {limits.kept_for_github > limits.github_jobs, "Can't keep more for GitHub jobs than it takes."},
@@ -130,6 +161,10 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
 
     if errors == [], do: :ok, else: {:error, errors}
   end
+
+  @doc "Why a macOS VM takes tickets or GitHub jobs, not both: what a person who asks for both reads."
+  @spec tickets_or_github_jobs_on_mac() :: String.t()
+  def tickets_or_github_jobs_on_mac, do: "A Mac VM takes tickets or GitHub jobs, not both: a job could reach a ticket's app on it."
 
   defp needed_mb(%{places: 0}), do: 0
   defp needed_mb(limits), do: limits.places * limits.place_reserve_mb + limits.free_memory_floor_mb

@@ -389,6 +389,25 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
                %{tickets: 5} |> limits.(control_token()) |> json_response(422)
     end
 
+    test "a Mac VM is refused tickets beside GitHub jobs, in one sentence; it takes either" do
+      %{"host" => %{"id" => host_id}} = enrolled!("pac_owned", "mac-1")
+      capacity = %{host_kind: "macos", slots_total: 2, slots_used: 0}
+      report = %{status: "live", services: %{}, machine: %{vcpu: 6, ram_gb: 12}, capacity: capacity}
+      {:ok, _} = Infrastructure.report_host(host_id, report)
+
+      limits = fn body ->
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> control_token())
+        |> put_req_header("content-type", "application/json")
+        |> put("/api/v1/control/infrastructure/hosts/#{host_id}/limits", Jason.encode!(body))
+      end
+
+      sentence = "A Mac VM takes tickets or GitHub jobs, not both: a job could reach a ticket's app on it."
+      assert %{"error" => %{"code" => "invalid_settings", "message" => ^sentence}} = %{github_jobs: 1} |> limits.() |> json_response(422)
+
+      assert %{"host" => %{"vm_limits" => %{"tickets" => 0, "github_jobs" => 2}}} = %{tickets: 0, github_jobs: 2} |> limits.() |> json_response(200)
+    end
+
     test "adds a VM to a machine, as the hosts read offers it" do
       facts = %{"vcpu" => 12, "ram_gb" => 31.7, "disk_free_gb" => 400, "host_vms" => []}
       now = DateTime.utc_now()

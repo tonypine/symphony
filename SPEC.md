@@ -1785,7 +1785,9 @@ Fields:
     gets `401` and is logged without its payload.
   - `events` (list, default `[check_suite, check_run, workflow_run, pull_request, push, release]`):
     the event types acted on. `workflow_job` is acted on whatever the list says: a queued job that asks for
-    `symphony-linux` or `symphony-macos` gets a runner on a VM that takes GitHub jobs.
+    `symphony-linux` or `symphony-macos` gets a runner on a VM that takes GitHub jobs. A macOS VM
+    takes GitHub jobs or tickets, never both (`SymphonyElixir.Infrastructure.VmLimits`): on its
+    loopback no firewall rule can keep a job from a ticket's app under test. A Linux VM takes both.
   - `fallback_poll_interval_ms` (integer, default `300000`): the PR and CI watcher's timed poll
     while deliveries are healthy.
   - `silence_alert_minutes` (integer, default `10`): a repository with no delivery for this long is

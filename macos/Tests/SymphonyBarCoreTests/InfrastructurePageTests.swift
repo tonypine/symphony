@@ -756,6 +756,7 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertTrue(opened.holdsMemoryPerPlace)
         XCTAssertEqual(opened.waitReason, "Enter a name")
         XCTAssertNil(opened.nameError)
+        XCTAssertNil(opened.ticketsBesideGitHubJobs, "a Linux VM takes tickets and GitHub jobs")
 
         var draft = opened
         for name in ["Web", "-web", "web-", "web 1", "wéb", String(repeating: "a", count: 41)] {
@@ -864,6 +865,30 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(try line(#"{"holder": {"name": "SY-61 QA"}, "waiting": \#(waiting)}"#), "SY-61 QA, then SY-62 end-to-end test, macos checks (app)")
         XCTAssertEqual(try line(#"{"holder": null, "waiting": \#(waiting)}"#), "Next SY-62 end-to-end test, macos checks (app)")
         XCTAssertNil(InfrastructurePage.desktopLine(InfrastructureDesktop(holder: nil)))
+    }
+
+    func testAMacVMTakesTicketsOrGitHubJobsNotBothALinuxVMTakesBoth() {
+        let both = InfrastructureWorkLimits(
+            places: 3, tickets: 2, githubJobs: 1, keptForGithub: 0, heavySteps: 2, placeReserveMb: 2_048, placeMaxMb: 4_096, freeMemoryFloorMb: 1_024
+        )
+        let sentence = "A Mac VM takes tickets or GitHub jobs, not both: a job could reach a ticket's app on it."
+        XCTAssertEqual(both.ticketsBesideGitHubJobs(onMac: true), sentence)
+        XCTAssertNil(both.ticketsBesideGitHubJobs(onMac: false))
+        XCTAssertNil(both.setting(\.githubJobs, to: 0).ticketsBesideGitHubJobs(onMac: true))
+        XCTAssertNil(both.setting(\.tickets, to: 0).ticketsBesideGitHubJobs(onMac: true))
+
+        let ticketsOnly = both.setting(\.githubJobs, to: 0)
+        var mac = InfrastructureWorkLimitsDraft(hostID: "hst_1", machineName: "tony-mac", vmName: "mac-1", holdsMemoryPerPlace: false, current: ticketsOnly)
+        XCTAssertNil(mac.ticketsBesideGitHubJobs)
+        mac.chosen = both
+        XCTAssertEqual(mac.ticketsBesideGitHubJobs, sentence)
+        XCTAssertEqual(mac.waitReason, "Tickets or GitHub jobs")
+        XCTAssertFalse(mac.canSubmit)
+
+        var linux = InfrastructureWorkLimitsDraft(hostID: "hst_2", machineName: "tony-pc", vmName: "linux-1", holdsMemoryPerPlace: true, current: ticketsOnly)
+        linux.chosen = both
+        XCTAssertNil(linux.ticketsBesideGitHubJobs)
+        XCTAssertNil(linux.waitReason)
     }
 
     func testLimitsChangesOnlyTheOnesChosen() async throws {

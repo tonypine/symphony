@@ -664,7 +664,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp record_limits(host, _host_id, params, now, events) do
     with %VmLimits{} = limits <- VmLimits.of(host) || {:error, :takes_no_runs},
          {:ok, wanted} <- valid(VmLimits.change(limits, params)),
-         :ok <- valid(VmLimits.check(wanted, memory_of(host))) do
+         :ok <- valid(VmLimits.check(wanted, memory_of(host), system_of(host))) do
       fields = VmLimits.to_map(wanted)
       {:ok, host} = Store.update(Host, host.id, %{vm_limits: fields}, now)
       {:ok, host, [event("infrastructure.host_limits_changed", Map.put(atom_keys(fields), :host_id, host.id), now) | events]}
@@ -730,7 +730,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp keeps_limits(sized, wanted) do
     case VmLimits.read(sized) do
       nil -> :ok
-      limits -> limits |> VmLimits.check(HostVmSettings.to_map(wanted)) |> valid()
+      limits -> limits |> VmLimits.check(HostVmSettings.to_map(wanted), system_of(sized)) |> valid()
     end
   end
 
@@ -1124,7 +1124,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
          %{} = facts <- size_facts(added) || {:error, :no_machine_facts},
          :ok <- validate(size, nil, facts),
          {:ok, limits} <- valid(VmLimits.change(VmLimits.default(system_of(machine), fields), wanted.limits)),
-         :ok <- valid(VmLimits.check(limits, fields)),
+         :ok <- valid(VmLimits.check(limits, fields, system_of(machine))),
          {:ok, address} <- free_address(machine) do
       row = %{name: name, kind: "host", machine_id: machine.id, provider_account_id: machine.provider_account_id, created_by: "person", ingress_mode: "tunnel"}
       given = %{vm_name: name, vm_address: address, vm_size: fields, vm_limits: VmLimits.to_map(limits)}
@@ -1150,7 +1150,15 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     end
   end
 
-  defp system_of(machine), do: if(Map.get(machine, :agent_arch) == @mac_arch, do: :macos, else: :linux)
+  @doc """
+  The system `host` runs, a machine or one of its VMs: macOS when its machine's agent runs on a Mac, or when its own agent
+  says it is macOS (a host of no machine). Runs inside a transaction.
+  """
+  @spec system_of(map()) :: :macos | :linux
+  def system_of(host) do
+    mac? = Map.get(machine_of(host) || host, :agent_arch) == @mac_arch or get_in(host, [:last_report, "capacity", "host_kind"]) == "macos"
+    if mac?, do: :macos, else: :linux
+  end
 
   # A VM the machine holds that Symphony has no record of, as another pairing's, has its name too.
   defp free_name(machine, name) do

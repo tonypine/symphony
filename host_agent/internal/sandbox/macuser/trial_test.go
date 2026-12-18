@@ -18,12 +18,12 @@ func TestTrialWritesTheFence(t *testing.T) {
 	if dir == "" || uids == "" {
 		t.Skip("a trial's helper: set SYMPHONY_TRIAL_FENCE_DIR and SYMPHONY_TRIAL_FENCE_UIDS")
 	}
-	rules := fenceRules(strings.Split(uids, ","), "", "", DefaultProxyPorts, PortRange{First: statusPort(), Last: statusPort()})
+	rules := fenceRules(strings.Split(uids, ","), "", append([]PortRange{DefaultProxyPorts, {First: statusPort(), Last: statusPort()}}, vmWaysIn...)...)
 	if err := os.WriteFile(filepath.Join(dir, "fence.pf"), []byte(rules), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "check.sh"), []byte(fenceScript+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("wrote fence.pf (agent ports %d-%d and %d closed) and check.sh in %s", DefaultProxyPorts.First, DefaultProxyPorts.Last, statusPort(), dir)
+	t.Logf("wrote fence.pf (private ranges, loopback ports %d-%d, %d, 22 and 5900 closed) and check.sh in %s", DefaultProxyPorts.First, DefaultProxyPorts.Last, statusPort(), dir)
 }

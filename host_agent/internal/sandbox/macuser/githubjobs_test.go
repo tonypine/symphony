@@ -7,8 +7,10 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,7 +109,7 @@ exit 4`)
 		t.Fatalf("argv\n%s", argv)
 	}
 	if rules, _ := os.ReadFile(filepath.Join(f.state, "rules")); !strings.Contains(string(rules), "192.168.0.0/16") || !strings.Contains(string(rules), "user { 501 501 }") ||
-		!strings.Contains(string(rules), "block return in quick on lo0 proto { tcp udp } from any to any tagged symphony_gh_501") {
+		!strings.Contains(string(rules), "to { 127.0.0.0/8 ::1 } port 5900:5900 user { 501 501 }") || strings.Contains(string(rules), "tag") {
 		t.Fatalf("rules\n%s", rules)
 	}
 	for range 2 {
@@ -225,13 +227,13 @@ func TestTheFenceIsCheckedWithRealConnectionsBeforeAJob(t *testing.T) {
 	jobs, f := newGitHubJobs(t, "echo ran")
 	jobs.CheckFence = checkFence
 	err := jobs.Start(context.Background(), githubrunner.Start{ID: "rnr_1", Repository: "web", Configuration: "x"})
-	if err == nil || !strings.Contains(err.Error(), "a job reaches what other accounts serve on the VM") {
+	if err == nil || !strings.Contains(err.Error(), "a job reaches the agent's ports") {
 		t.Fatalf("err = %v", err)
 	}
 	if output := readFrom(filepath.Join(jobs.folder("rnr_1"), githubLog), 0); output != "" {
 		t.Fatalf("the job ran: %s", output)
 	}
-	for status, want := range map[string]string{"0": "", "3": "does not reach a server of its own", "9": "could not be checked"} {
+	for status, want := range map[string]string{"0": "", "3": "does not reach a server of its own", "5": "reaches the VM's private network", "9": "could not be checked"} {
 		if err := os.WriteFile(f.driver.Tools.Launchctl, []byte("#!/bin/sh\nexit "+status+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -241,11 +243,48 @@ func TestTheFenceIsCheckedWithRealConnectionsBeforeAJob(t *testing.T) {
 	}
 }
 
-// pf reads the rules as they are written; -n loads nothing and needs no root.
+// The check has a port of the agent's to try and a private address of the VM's, or says why not.
+func TestTheFenceCheckNeedsAPortOfTheAgentsAndAPrivateAddress(t *testing.T) {
+	taken, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	port := taken.Addr().(*net.TCPAddr).Port
+	jobs, _ := newGitHubJobs(t, "echo ran")
+	jobs.Driver.ProxyPorts = PortRange{First: port, Last: port}
+	if err := checkFence(context.Background(), jobs, account{name: "symphony-gh-web-1", uid: "501", gid: "501"}); err == nil || !strings.Contains(err.Error(), "no free port of the agent's") {
+		t.Fatalf("err = %v", err)
+	}
+
+	defer func(addresses func() ([]net.Addr, error)) { interfaceAddresses = addresses }(interfaceAddresses)
+	loopbackOnly := []net.Addr{&net.IPNet{IP: net.IPv4(127, 0, 0, 1), Mask: net.CIDRMask(8, 32)}, &net.IPNet{IP: net.ParseIP("fd00::1"), Mask: net.CIDRMask(64, 128)}}
+	interfaceAddresses = func() ([]net.Addr, error) { return loopbackOnly, nil }
+	if _, err := privateAddress(); err == nil || !strings.Contains(err.Error(), "no private address") {
+		t.Fatalf("err = %v", err)
+	}
+	interfaceAddresses = func() ([]net.Addr, error) { return nil, errors.New("no interfaces") }
+	if _, err := privateAddress(); err == nil {
+		t.Fatal("no error")
+	}
+	interfaceAddresses = func() ([]net.Addr, error) {
+		return append(loopbackOnly, &net.IPNet{IP: net.IPv4(192, 168, 64, 3), Mask: net.CIDRMask(24, 32)}), nil
+	}
+	if address, err := privateAddress(); address != "192.168.64.3" || err != nil {
+		t.Fatalf("address %q, err = %v", address, err)
+	}
+}
+
+// pf reads the rules as they are written; -n loads nothing and needs no root. The desktop user is fenced in with the jobs
+// during a step.
 func TestPfReadsTheFence(t *testing.T) {
-	rules := fenceRules([]string{"501", "502"}, "502", "503", DefaultProxyPorts, PortRange{First: 80, Last: 80})
-	if !strings.Contains(rules, "user 501 no state tag symphony_gh_501") || !strings.Contains(rules, "user { 502 503 } no state tagged symphony_gh_502") {
+	rules := fenceRules([]string{"501", "502"}, "503", DefaultProxyPorts, PortRange{First: 22, Last: 22})
+	want := "block return out quick proto { tcp udp } from any to { 127.0.0.0/8 ::1 } port 22:22 user { 501 502 503 }\n"
+	if !strings.Contains(rules, want) || strings.Contains(rules, "tag") || strings.Count(rules, "user { 501 502 503 }") != 4 {
 		t.Fatalf("rules\n%s", rules)
+	}
+	if outside := fenceRules([]string{"501"}, "", DefaultProxyPorts); !strings.Contains(outside, "port 47200:47455 user { 501 }") {
+		t.Fatalf("rules\n%s", outside)
 	}
 	command := exec.Command("/sbin/pfctl", "-n", "-f", "-")
 	command.Stdin = strings.NewReader(rules)

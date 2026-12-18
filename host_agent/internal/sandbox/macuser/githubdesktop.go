@@ -152,7 +152,7 @@ func (g *GitHubJobs) openStep(user, desktopUser account, home string) func() (fu
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 		defer cancel()
-		endFence, err := g.fenceStep(ctx, user, desktopUser)
+		endFence, err := g.fenceStep(ctx, desktopUser)
 		if err != nil {
 			closeHome()
 			return nil, err
