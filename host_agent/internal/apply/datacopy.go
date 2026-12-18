@@ -58,13 +58,43 @@ func DockerStream(ctx context.Context, stdin io.Reader, stdout io.Writer, args .
 	// A program that left its pipes open does not hold the copy.
 	command.WaitDelay = 5 * time.Second
 	if err := command.Run(); err != nil {
-		text := strings.TrimSpace(said.String())
-		if len(text) > maxSaid {
-			text = strings.ToValidUTF8(text[len(text)-maxSaid:], "")
-		}
-		return fmt.Errorf("%w: %s", err, text)
+		return fmt.Errorf("%w: %s", err, toldOf(said.String()))
 	}
 	return nil
+}
+
+// toldOf is what of a failed program's output goes to Symphony, which keeps it and shows it: its end, without the
+// lines Postgres puts a row's values in (a key's, a COPY line's, a statement's).
+func toldOf(said string) string {
+	kept := []string{}
+	for _, line := range strings.Split(strings.TrimSpace(said), "\n") {
+		if !holdsValues(line) {
+			kept = append(kept, line)
+		}
+	}
+	text := strings.Join(kept, "\n")
+	if len(text) > maxSaid {
+		text = strings.ToValidUTF8(text[len(text)-maxSaid:], "")
+	}
+	return text
+}
+
+// valueLines begin the lines of a Postgres message that quote data: its detail, its context, its hint, the statement
+// and the place in it.
+var valueLines = []string{"DETAIL:", "CONTEXT:", "HINT:", "QUERY:", "LINE ", "COMMAND WAS:", "^"}
+
+func holdsValues(line string) bool {
+	line = strings.TrimSpace(line)
+	for _, program := range []string{"pg_restore:", "pg_dump:", "psql:"} {
+		line = strings.TrimSpace(strings.TrimPrefix(line, program))
+	}
+	line = strings.ToUpper(line)
+	for _, begins := range valueLines {
+		if strings.HasPrefix(line, begins) {
+			return true
+		}
+	}
+	return false
 }
 
 // DataCopier carries a site's data from one host to another through Symphony, which keeps none of it: the host the site

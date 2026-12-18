@@ -273,3 +273,29 @@ func TestContainersThatCantBeListedStay(t *testing.T) {
 		t.Fatalf("calls = %v, folder %v", f.calls, err)
 	}
 }
+
+// What a failed restore printed reaches Symphony's state and the app: the lines Postgres puts a row's values in stay
+// on the host, and the error itself is told.
+func TestAFailedProgramTellsNoRowValues(t *testing.T) {
+	said := `pg_restore: error: could not execute query: ERROR:  duplicate key value violates unique constraint "users_email_key"
+DETAIL:  Key (email)=(someone@example.com) already exists.
+CONTEXT:  COPY users, line 3: "3	someone@example.com	Someone"
+Command was: COPY public.users (id, email, name) FROM stdin;
+pg_restore: detail: Key (id)=(3) already exists.
+pg_restore: hint: the row 3 someone@example.com
+LINE 1: SELECT 'someone@example.com'
+               ^
+pg_restore: warning: errors ignored on restore: 1`
+	told := toldOf(said)
+	if strings.Contains(told, "someone@example.com") || strings.Contains(told, "Key (id)") {
+		t.Fatalf("a row's values are told: %q", told)
+	}
+	for _, kept := range []string{`duplicate key value violates unique constraint "users_email_key"`, "errors ignored on restore: 1"} {
+		if !strings.Contains(told, kept) {
+			t.Fatalf("%q is not told: %q", kept, told)
+		}
+	}
+	if long := toldOf(strings.Repeat("x", 3*maxSaid)); len(long) != maxSaid {
+		t.Fatalf("%d bytes told, not the last %d", len(long), maxSaid)
+	}
+}
