@@ -66,8 +66,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   alias SymphonyElixir.Png
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Product.Catalog
-  alias SymphonyElixir.Runner.AgentSocket
-  alias SymphonyElixir.Runner.SecretRedaction
+  alias SymphonyElixir.Runner.{AgentSocket, Prepare, SecretRedaction}
   alias SymphonyElixir.Runner.UiSessions
   alias SymphonyElixir.Runner.UiTools
 
@@ -578,11 +577,11 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp base_pictures(_state, _base, {:no_list, _why}, _width), do: {:ok, %{}}
 
   defp base_pictures(state, base, {:ok, manifest}, width) do
-    checkout = state.workspace <> ".qa-base"
+    checkout = Prepare.beside_workspace(state.workspace, Path.basename(state.workspace) <> ".qa-base")
     _removed = git(state, ["worktree", "remove", "--force", checkout])
     File.rm_rf(checkout)
 
-    case git(state, ["worktree", "add", "--detach", checkout, base]) do
+    case git(state, ["worktree", "add", "--force", "--detach", checkout, base]) do
       {_output, 0} ->
         try do
           draw_base(state, {checkout, manifest}, width)

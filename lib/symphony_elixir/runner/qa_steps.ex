@@ -276,7 +276,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       qa_step_context:
         context
         |> Map.take([:ticket_context, :report_buffer, :run_api, :answers])
-        |> Map.put(:pass_file, Path.join(Path.dirname(context.workspace), "qa-pass-#{context.issue_id}.term")),
+        |> Map.put(:pass_file, Prepare.beside_workspace(context.workspace, "qa-pass-#{context.issue_id}.term")),
       qa_session_options: [host_walk: context]
     ]
   end

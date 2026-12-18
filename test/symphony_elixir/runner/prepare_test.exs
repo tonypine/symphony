@@ -549,6 +549,20 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert Prepare.default_workspace() == Path.join(System.user_home!(), "workspace")
   end
 
+  test "a pass's files go beside the clone, or in the home folder where the user may not write there" do
+    root = Path.join(System.tmp_dir!(), "beside-workspace-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(root, "work"))
+
+    on_exit(fn ->
+      File.chmod!(root, 0o755)
+      File.rm_rf!(root)
+    end)
+
+    assert Prepare.beside_workspace(Path.join(root, "work"), "qa") == Path.join(root, "qa")
+    File.chmod!(root, 0o555)
+    assert Prepare.beside_workspace(Path.join(root, "work"), "qa") == Path.join(System.get_env("HOME"), "qa")
+  end
+
   defp manifest(options) do
     toolchain =
       %{"host" => "linux", "install" => Enum.map(options[:install], &%{"run" => &1, "source" => "test"}), "prepare" => Enum.map(options[:prepare], &%{"run" => &1, "source" => "test"})}

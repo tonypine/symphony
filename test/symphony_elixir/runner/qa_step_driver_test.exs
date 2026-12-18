@@ -487,7 +487,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       command = fn
         "git", ["merge-base", "origin/dev", "HEAD"], _dir -> {"base1234567890abc\n", 0}
-        "git", ["worktree", "add", "--detach", checkout, "base1234567890abc"], _dir -> send(test, {:checkout, checkout}) && {"", 0}
+        "git", ["worktree", "add", "--force", "--detach", checkout, "base1234567890abc"], _dir -> send(test, {:checkout, checkout}) && {"", 0}
         "git", ["worktree", "remove", "--force", _checkout], _dir -> {"", 0}
       end
 

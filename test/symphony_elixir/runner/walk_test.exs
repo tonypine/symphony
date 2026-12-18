@@ -1271,6 +1271,52 @@ defmodule SymphonyElixir.Runner.WalkTest do
       assert_pass_left_the_clone(context, spec, turn)
     end
 
+    # A Linux host's sandbox: the clone is the root of its volume, beside which the user may not write.
+    defp linux_sandbox(context) do
+      previous = System.get_env("HOME")
+      container = Path.join(context.root, "container")
+      workspace = Path.join(container, "work")
+      home = Path.join(context.root, "home")
+      File.mkdir_p!(workspace)
+      File.mkdir_p!(home)
+      File.chmod!(container, 0o555)
+      System.put_env("HOME", home)
+
+      on_exit(fn ->
+        System.put_env("HOME", previous)
+        File.chmod!(container, 0o755)
+        File.rm_rf!(context.root)
+      end)
+
+      %{context | workspace: workspace}
+    end
+
+    test "a stepped pass in a Linux host's sandbox keeps them in the user's home, with the file it resumes from", context do
+      context = linux_sandbox(context)
+      home = Path.join(context.root, "home")
+      folder = Path.join(home, "qa-evidence-issue-1")
+      test = self()
+
+      turn = fn prompt, session, turn_options ->
+        turn_options[:on_message].(%{event: :session_started, session_id: "session-1"})
+
+        if prompt =~ "This turn is the `plan` step" do
+          answer = %{needs_app: false, walk: [], screens: []}
+          File.write!(Path.join(session.options[:agent_tmp_dir], "symphony-step-answer-plan.json"), Jason.encode!(answer))
+        else
+          assert prompt =~ "Write every file under `#{folder}/` or under `$TMPDIR`."
+          send(test, {:resumed_from, File.exists?(Path.join(home, "qa-pass-issue-1.term"))})
+          send(test, {:picture, walk_as_an_agent(session, folder)})
+        end
+
+        {:ok, %{session_id: "session-1"}}
+      end
+
+      plan = Enum.find(Phases.app_qa_steps("web"), &(&1.id == "plan"))
+      assert_pass_left_the_clone(context, stepped_spec(context, [plan, review_step()]), turn)
+      assert_received {:resumed_from, true}
+    end
+
     test "are on the ticket and never in the clone after a stepped pass", context do
       test = self()
       folder = QaEvidence.folder(context.workspace, context.spec["ticket"]["issue_id"])
