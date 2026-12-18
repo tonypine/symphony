@@ -490,8 +490,6 @@ public final class VmSessionModel: ObservableObject {
     public static let confirmButton = "Control It"
     public static let screenshotTitle = "Take a screenshot"
     public static let viewTitle = "Show"
-    /// Why the window shows all of the desktop while the person holds it.
-    public static let wholeDesktopWhileControlled = "While you control the desktop, the window shows all of it"
     public static let fullScreenTitle = "Full screen"
     public static let shellWord = "Shell"
     public static let watchWord = "Watch"

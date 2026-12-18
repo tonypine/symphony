@@ -283,12 +283,14 @@ public struct VmWatchWindowView: View {
 
     @ViewBuilder private var controls: some View {
         if open {
-            SegmentedControl(
-                VmSessionModel.viewTitle, selection: Binding(get: { model.view }, set: model.show),
-                segments: VmWatchView.allCases.map { Segment($0, $0.title) }, size: .small,
-                disabledReason: model.desktop.controlled ? VmSessionModel.wholeDesktopWhileControlled : nil
-            )
-            .qaName("vm-watch-view")
+            // While the person holds the desktop all of it shows: their pointer is placed on it.
+            if !model.desktop.controlled {
+                SegmentedControl(
+                    VmSessionModel.viewTitle, selection: Binding(get: { model.view }, set: model.show),
+                    segments: VmWatchView.allCases.map { Segment($0, $0.title) }, size: .small
+                )
+                .qaName("vm-watch-view")
+            }
             if let picture = model.picture {
                 IconButton("camera", help: VmSessionModel.screenshotTitle, size: .small) { actions.keepScreenshot(picture) }
                     .qaName("vm-watch-screenshot")
