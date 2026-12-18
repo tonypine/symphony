@@ -105,11 +105,16 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   @doc """
   The configuration the program of `runner_id` starts with, for the agent of `host_id` alone, while the runner is starting. A second
-  fetch removes the first registration and makes another: what the first answered may have been lost, and works once.
+  fetch removes the first registration and makes another: what the first answered may have been lost, and works once. Fetches of
+  one runner go one at a time, so its row always names the registration GitHub keeps.
   """
   @spec configuration(String.t(), String.t(), keyword()) ::
           {:ok, String.t()} | {:error, :not_found | {:registration, String.t()}}
   def configuration(host_id, runner_id, opts \\ []) do
+    :global.trans({{__MODULE__, runner_id}, self()}, fn -> configure(host_id, runner_id, opts) end, [node()], :infinity)
+  end
+
+  defp configure(host_id, runner_id, opts) do
     with %{host_id: ^host_id, state: "starting"} = runner <- Store.read(fn -> Store.get(Runner, runner_id) end),
          :ok <- Registration.delete(runner, opts),
          {:ok, %{github_runner_id: id, config: config}} <- Registration.create(%{runner | github_runner_id: nil}, opts) do
@@ -122,7 +127,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   # The runner may have ended while GitHub was asked: then nothing is to start with its configuration.
   defp registered(runner, id, config, opts) do
-    case write(runner.id, &if(&1.state == "starting", do: %{github_runner_id: id})) do
+    case write(runner.id, &if(&1.state == "starting" and &1.github_runner_id == runner.github_runner_id, do: %{github_runner_id: id})) do
       {:ok, _runner} ->
         {:ok, config}
 

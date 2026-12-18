@@ -287,6 +287,42 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert Runners.configuration(host, "rnr_none", world.gh) == {:error, :not_found}
     end
 
+    test "two fetches of the configuration at once leave the row with the registration GitHub keeps", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      [runner] = Runners.unended()
+      test = self()
+
+      # The first fetch is slow to hear back from GitHub, as an agent's retry after a timeout races it.
+      slow = fn args, opts ->
+        answered = answer(github, args, opts)
+
+        if Enum.any?(args, &String.ends_with?(&1, "generate-jitconfig")) and Process.get(:slow) do
+          send(test, :registered)
+          receive do: (:go -> :ok)
+        end
+
+        answered
+      end
+
+      first =
+        Task.async(fn ->
+          Process.put(:slow, true)
+          Runners.configuration(host, runner.id, gh_runner: slow)
+        end)
+
+      assert_receive :registered
+      second = Task.async(fn -> Runners.configuration(host, runner.id, world.gh) end)
+      refute_receive :never, 100
+      send(first.pid, :go)
+      assert {:ok, _config} = Task.await(first)
+      assert {:ok, _config} = Task.await(second)
+
+      assert [kept] = github |> Agent.get(& &1.registered) |> Map.keys()
+      assert %{github_runner_id: ^kept} = row(runner)
+    end
+
     test "a runner that ended while GitHub was asked for its configuration keeps no registration", %{github: github} = world do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
