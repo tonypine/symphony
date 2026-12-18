@@ -11,7 +11,9 @@ defmodule SymphonyElixir.Infrastructure.Move do
   the app's services that no visitor waits for. `copy` is the copy that runs or ran (`id`, `sent`, `received`) and
   `released` whether the version on the new host may start. `saving_off_at` and `saving_on_at` are when the site stopped
   saving and saved again. `old_copy` is what the old host still holds of the data: `kept`, `removing` or `removed`.
-  `stopped_by` is who asked for it to end before the site was on the new host.
+  `stopped_by` is who asked for it to end before the site was on the new host. `maintenance_page` is the page its hold
+  shows, read as it started (`SymphonyElixir.Infrastructure.MaintenancePage`); a move kept before it has none, and
+  shows the generic one.
   """
 
   @behaviour SymphonyElixir.Infrastructure.Entity
@@ -25,7 +27,7 @@ defmodule SymphonyElixir.Infrastructure.Move do
   @impl true
   def fields do
     ~w(environment_id from_host_id to_host_id live_id deploy_id started_by state stage stage_at steps cause data background copy
-       released saving_off_at saving_on_at finished_at old_copy stopped_by)a
+       released saving_off_at saving_on_at finished_at old_copy stopped_by maintenance_page)a
   end
 
   @impl true

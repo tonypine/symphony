@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.DeployWorld do
   @moduledoc """
   Everything a deploy reaches, as stand-ins a test can break: a repository with a `.symphony/manifest.yml`
-  (`shop`: a site, an api that migrates, postgres and redis), Cloudflare's API and ghcr behind the drivers'
+  (`shop`: a site, an api that migrates, postgres and redis, and its own maintenance page), Cloudflare's API and ghcr behind the drivers'
   `Req.Test` stub, the public address as someone outside gets it, and a host whose agent the test speaks for.
   Nothing real is reached and no credential is real.
 
@@ -32,7 +32,12 @@ defmodule SymphonyElixir.DeployWorld do
       api: {image: ghcr.io/acme/shop-api, port: 3001, needs: [postgres, redis]}
     public: site
     migrate: {service: api, command: [bin/migrate, up]}
+    maintenance: {page: public/maintenance.html, assets: public/maintenance}
   """
+
+  # The site's own maintenance page, and the folder of what it shows.
+  @maintenance_page "<!DOCTYPE html><title>Shop is moving</title><link rel=stylesheet href=/style.css><h1>Shop is moving</h1>"
+  @maintenance_assets %{"style.css" => "h1 { color: teal; }"}
 
   def repository, do: @repository
   def hostname, do: @hostname
@@ -77,6 +82,12 @@ defmodule SymphonyElixir.DeployWorld do
     upstream = Path.join(root, "upstream")
     clone = Path.join(root, "clone")
     git!(root, ["init", "-q", "-b", "main", upstream])
+
+    for {path, content} <- [{"public/maintenance.html", @maintenance_page} | for({name, content} <- @maintenance_assets, do: {"public/maintenance/" <> name, content})] do
+      File.mkdir_p!(Path.dirname(Path.join(upstream, path)))
+      File.write!(Path.join(upstream, path), content)
+    end
+
     commit!(upstream, @manifest, "First version")
     git!(root, ["clone", "-q", upstream, clone])
 
@@ -114,6 +125,8 @@ defmodule SymphonyElixir.DeployWorld do
   end
 
   def manifest, do: @manifest
+  def maintenance_page, do: @maintenance_page
+  def maintenance_assets, do: @maintenance_assets
 
   defp git!(dir, args) do
     {output, 0} = System.cmd("git", ["-C", dir | args], stderr_to_stdout: true)

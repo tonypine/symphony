@@ -1965,6 +1965,26 @@
               "description": "The migrations' files, as a glob from the repository's root (db/migrations/*.sql): a plan then names the new ones."
             }
           }
+        },
+        "maintenance": {
+          "type": "object",
+          "required": [
+            "page"
+          ],
+          "additionalProperties": false,
+          "description": "The site's own maintenance page, which its old host shows with a 503 while a move holds the site. Read from the live version's commit as the move starts; without it, or when it can't be read, Symphony's own page is shown.",
+          "properties": {
+            "page": {
+              "type": "string",
+              "pattern": "\\.html?$",
+              "description": "The page, an HTML file from the repository's root (public/maintenance.html), at most 64 KiB. It is the answer to every address but its assets'."
+            },
+            "assets": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The folder of what the page shows (its styles, images, fonts), from the repository's root: each file is served with a 200 at its path inside the folder (public/maintenance/logo.png at /logo.png). At most 100 files and 1 MiB in all."
+            }
+          }
         }
       }
     },

@@ -44,10 +44,12 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     EnvironmentRevision,
     Host,
     HostReading,
+    MaintenancePage,
     Move,
     Store
   }
 
+  alias SymphonyElixir.RemoteRuns.RepoClone
   alias SymphonyElixir.TicketEvents
 
   # From here on the site is on the new host.
@@ -109,7 +111,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
          {:ok, plan} <- deploy_plan(subject, id),
          {:digest, ^confirmed} <- {:digest, digest(subject, plan)},
          :ok <- Deploys.passwords(subject.environment, plan),
-         {:ok, move, _events} <- Store.write(fn -> insert(subject, plan, %{deploy_id: id, by: by}, now()) end) do
+         page = read_maintenance_page(subject, plan),
+         {:ok, move, _events} <- Store.write(fn -> insert(subject, plan, %{deploy_id: id, by: by, page: page}, now()) end) do
       :ok = DeployRunner.wake()
       {:ok, move}
     else
@@ -250,7 +253,18 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     :sha256 |> :crypto.hash(:erlang.term_to_binary(confirmed, [:deterministic])) |> Base.encode16(case: :lower)
   end
 
-  defp insert(%{environment: environment, live: live, from: from, to: to}, plan, %{deploy_id: deploy_id, by: by}, now) do
+  # The page the hold will show, read once, before the move is kept: the site's own from the live version's commit, or
+  # the generic one with why. A move with no data holds nothing, and reads none.
+  defp read_maintenance_page(_subject, %{"data_services" => []}), do: nil
+
+  defp read_maintenance_page(%{environment: %{repository_id: repository_id}, live: live}, _plan) do
+    case RepoClone.path(repository_id) do
+      {:ok, clone} -> MaintenancePage.read(clone, live.commit)
+      {:error, _no_clone} -> MaintenancePage.generic("Symphony has no clone of #{repository_id}")
+    end
+  end
+
+  defp insert(%{environment: environment, live: live, from: from, to: to}, plan, %{deploy_id: deploy_id, by: by, page: page}, now) do
     live_id = live.id
 
     case stored_subject(environment.id, to.id) do
@@ -271,6 +285,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
               steps: [begun("start_beside", now)],
               data: %{"from" => data_project(environment), "to" => Compose.project_name(environment.repository_id, environment.name), "services" => plan["data_services"]},
               background: plan["background"],
+              maintenance_page: page,
               released: false
             },
             now
@@ -383,7 +398,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   defp maintenance_page(move) do
     with %{plan: %{"public" => %{"upstream" => upstream}}} <- Store.get(Deploy, move.live_id),
          %{repository_id: repository_id, name: name} <- Store.get(Environment, move.environment_id),
-         do: Compose.maintenance(repository_id, name, upstream),
+         do: Compose.maintenance(repository_id, name, upstream, Map.get(move, :maintenance_page)),
          else: (_none -> nil)
   end
 
@@ -763,7 +778,9 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
           state: move.state,
           stage: move.stage,
           cause: move.cause,
-          old_copy: move.old_copy
+          old_copy: move.old_copy,
+          maintenance_page: shown_page(Map.get(move, :maintenance_page)),
+          maintenance_page_why: (Map.get(move, :maintenance_page) || %{})["why"]
         },
         fn {_key, value} -> value == nil end
       )
@@ -771,6 +788,10 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     {:ok, event} = TicketEvents.build(repo_key, issue_id, type, payload, at: now)
     event
   end
+
+  defp shown_page(%{"source" => "repository"}), do: "own"
+  defp shown_page(%{"source" => "generic"}), do: "generic"
+  defp shown_page(nil), do: nil
 
   defp site_name(move), do: Environment |> Store.get(move.environment_id) |> name()
   defp name(environment), do: "#{environment.repository_id} #{environment.name}"

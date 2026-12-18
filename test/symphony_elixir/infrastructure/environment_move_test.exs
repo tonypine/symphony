@@ -297,7 +297,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     worker = Compose.app_service("worker", live.id)
     assert idle.(world.host) == [[worker]]
     # The maintenance page, as the agent's own tests decode it.
-    [page] = for %{"name" => "shop-production-maintenance"} = page <- manifest(world.host).projects, do: Map.take(page, ~w(name services files secrets))
+    [page] = for %{"name" => "shop-production-maintenance"} = page <- manifest(world.host).projects, do: Map.take(page, ~w(name services files base64_files secrets))
     assert page |> Jason.encode!() |> String.replace(Compose.app_service("site", live.id), "site-contract00") |> Jason.decode!() == contract["maintenance"]
     # Once the maintenance page answers, every one is.
     round!(world, move.id, "stop_writes")
@@ -628,6 +628,60 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     assert [%{"idle" => [_one | _more]}] = manifest(world.host).deploys
     assert [%{"state" => "read_only"}] = manifest(world.host).site_data
     assert %{state: "done"} = until!(world, move.id, nil)
+  end
+
+  # The site's own maintenance page
+
+  defp page_files(host) do
+    [page] = for %{"name" => "shop-production-maintenance"} = page <- manifest(host).projects, do: page
+    {page["files"]["page.html"], page["base64_files"]}
+  end
+
+  defp started_event(move_id), do: Enum.find(Infrastructure.events(), &(&1.type == "infrastructure.move_started" and &1.payload[:move_id] == move_id))
+
+  test "the site's own maintenance page is shown as the live version's commit holds it, through a push and a restart", world do
+    move = start!(world)
+    assert %{maintenance_page: %{"source" => "repository", "page" => "public/maintenance.html"}} = move(move.id)
+    assert started_event(move.id).payload[:maintenance_page] == "own"
+    refute Map.has_key?(started_event(move.id).payload, :maintenance_page_why)
+
+    until!(world, move.id, "copy")
+    assets = for {name, content} <- DeployWorld.maintenance_assets(), into: %{}, do: {"assets/" <> name, Base.encode64(content)}
+    assert page_files(world.host) == {DeployWorld.maintenance_page(), assets}
+
+    # What is pushed after the move started, and what a restart reads again, change nothing of the page.
+    File.write!(Path.join(world.upstream, "public/maintenance.html"), "<h1>Another page</h1>")
+    DeployWorld.commit!(world.upstream, "Another page")
+    held = manifest(world.host)
+    kill_copy(move(move.id).copy["id"])
+    assert manifest(world.host).id == held.id
+    assert page_files(world.host) == {DeployWorld.maintenance_page(), assets}
+    assert %{state: "done"} = until!(world, move.id, nil)
+  end
+
+  test "a maintenance page that can't be read gives Symphony's own, and the move's event says why", world do
+    manifest = String.replace(DeployWorld.manifest(), "page: public/maintenance.html", "page: public/gone.html")
+    commit = DeployWorld.commit!(world.upstream, manifest, "A page that is not there")
+    DeployWorld.finish!(world, DeployWorld.start!(world))
+    pass!(world, world.host)
+
+    move = start!(world)
+    why = "public/gone.html is not in #{String.slice(commit, 0, 7)}"
+    assert %{maintenance_page: %{"source" => "generic", "why" => ^why}} = move(move.id)
+    assert %{maintenance_page: "generic", maintenance_page_why: ^why} = started_event(move.id).payload
+    until!(world, move.id, "copy")
+    assert {html, assets} = page_files(world.host)
+    assert html =~ "Down for maintenance"
+    assert assets == %{}
+    assert %{state: "done"} = until!(world, move.id, nil)
+  end
+
+  test "a move kept before sites had their own pages shows the generic one", world do
+    move = start!(world)
+    {:ok, _move, []} = Store.write(fn -> with({:ok, move} <- Store.update(Move, move.id, %{maintenance_page: nil}, DateTime.utc_now()), do: {:ok, move, []}) end)
+    until!(world, move.id, "copy")
+    assert {html, %{}} = page_files(world.host)
+    assert html =~ "Down for maintenance"
   end
 
   test "a version that does not start on the new host ends the move with its words", world do

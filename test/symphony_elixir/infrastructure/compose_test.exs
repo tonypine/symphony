@@ -129,17 +129,38 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
     # Only the edge network, under the name the connector reaches the site by: no data network, no secret, no port.
     assert page["networks"] == %{"edge" => %{"aliases" => ["site-abcdefghjk"]}}
     refute Map.has_key?(page, "secrets") or Map.has_key?(page, "ports") or Map.has_key?(page, "environment")
-    assert page["volumes"] == ["./maintenance.conf:/etc/nginx/conf.d/default.conf:ro"]
+    assert page["volumes"] == [
+             "./nginx.conf:/etc/nginx/nginx.conf:ro",
+             "./page.html:/srv/maintenance/page/symphony-maintenance-page.html:ro"
+           ]
+
     assert ["CMD-SHELL", check] = page["healthcheck"]["test"]
     assert check =~ "http://127.0.0.1:3000/" and check =~ "503"
 
-    config = project.files["maintenance.conf"]
+    config = project.files["nginx.conf"]
     assert config =~ "listen 3000 default_server;"
     assert config =~ "add_header Retry-After 120 always;"
-    assert config =~ "return 503 '<!DOCTYPE html>"
-    # Whatever is asked, the page is the answer.
-    assert config =~ "types { }"
+    # Whatever else is asked, the page is the answer, with its 503.
+    assert config =~ "try_files $uri @maintenance;"
+    assert config =~ "location @maintenance {\n            return 503;"
+    assert config =~ "error_page 503 /symphony-maintenance-page.html;"
     refute config =~ "proxy_pass"
+    assert project.files["page.html"] =~ "<h1>Down for maintenance</h1><p>This site will be back in a few minutes.</p>"
+    assert project.base64_files == %{}
+  end
+
+  test "the site's own maintenance page is served in place of Symphony's, its folder's files beside it" do
+    own = %{"source" => "repository", "page" => "public/maintenance.html", "html" => "<h1>Shop is moving</h1>", "assets" => %{"style.css" => "cD1y", "img/logo.png" => "iVBO"}}
+    project = Compose.maintenance("shop", "production", "http://site-abcdefghjk:3000", own)
+
+    assert project.files["page.html"] == "<h1>Shop is moving</h1>"
+    assert project.base64_files == %{"assets/style.css" => "cD1y", "assets/img/logo.png" => "iVBO"}
+    page = Jason.decode!(project.files["compose.yml"])["services"]["maintenance"]
+    assert "./assets:/srv/maintenance/assets:ro" in page["volumes"]
+
+    # A generic page read for a reason shows Symphony's own.
+    generic = Compose.maintenance("shop", "production", "http://site-abcdefghjk:3000", %{"source" => "generic", "why" => "none declared"})
+    assert generic.files["page.html"] =~ "Down for maintenance"
   end
 
   test "the connection addresses are made from the passwords, escaped" do

@@ -112,7 +112,7 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
 
   @doc "The part of a project its host's agent is given."
   @spec manifest_project(map()) :: map()
-  def manifest_project(project), do: Map.take(project, ["name", "files", "secrets", "services", "keep_until_healthy"])
+  def manifest_project(project), do: Map.take(project, ["name", "files", "base64_files", "secrets", "services", "keep_until_healthy"])
 
   # The environments on the host that were applied before deploys existed, which no deploy has been of.
   defp legacy(host, deployed) do

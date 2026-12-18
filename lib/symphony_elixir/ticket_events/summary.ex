@@ -482,7 +482,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.deploy_finished", payload, _event), do: {"Deploy failed", [environment_at_commit(payload), text(payload, :cause)]}
   defp summary("infrastructure.deploy_trouble", payload, _event), do: {"Deploy needs a look", ["#{text(payload, :repository_id)} #{text(payload, :name)}", text(payload, :cause)]}
   defp summary("infrastructure.deploy_trouble_over", payload, _event), do: {trouble_over_title(text(payload, :outcome)), ["#{text(payload, :repository_id)} #{text(payload, :name)}"]}
-  defp summary("infrastructure.move_started", payload, _event), do: {"Moving to #{text(payload, :to)}", [site(payload)]}
+  defp summary("infrastructure.move_started", payload, _event), do: {"Moving to #{text(payload, :to)}", [site(payload), maintenance_page(payload)]}
   defp summary("infrastructure.move_finished", %{state: "done"} = payload, _event), do: {"Moved to #{text(payload, :to)}", [site(payload)]}
   defp summary("infrastructure.move_finished", payload, _event), do: {"Move to #{text(payload, :to)} failed", [site(payload), text(payload, :cause)]}
   defp summary("infrastructure.move_step", payload, _event), do: {move_title(payload), [site(payload)]}
@@ -1047,6 +1047,11 @@ defmodule SymphonyElixir.TicketEvents.Summary do
 
   defp map_or_empty(map) when is_map(map), do: map
   defp map_or_empty(_value), do: %{}
+
+  # Which page the hold shows, and why it is Symphony's own when it is.
+  defp maintenance_page(%{maintenance_page: "own"}), do: "Its own maintenance page"
+  defp maintenance_page(%{maintenance_page: "generic"} = payload), do: "Symphony's maintenance page: #{text(payload, :maintenance_page_why)}"
+  defp maintenance_page(_none), do: nil
 
   defp site(payload), do: "#{text(payload, :repository_id)} #{text(payload, :name)}"
 
