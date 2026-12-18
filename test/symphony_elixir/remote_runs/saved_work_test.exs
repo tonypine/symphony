@@ -47,6 +47,11 @@ defmodule SymphonyElixir.RemoteRuns.SavedWorkTest do
     assert SavedWork.keep("run-3", %{head: "ghi", pieces: []}) == {:error, "The host run run-3 was on is gone, or never said its system: its save could go back to no VM."}
     :ok = RunStore.put_run_spec("run-4", %{run_id: "run-4", ticket: @ticket})
     assert {:error, "The host run run-4 was on is gone" <> _rest} = SavedWork.keep("run-4", %{head: "ghi", pieces: []})
+
+    # A host Symphony can't read is refused with the store's cause, never a crash.
+    assert {:error, "Symphony could not read the host run run-2 was on: " <> _cause} =
+             run_store_table_unreadable(Infrastructure.Host.table(), fn -> SavedWork.keep("run-2", %{head: "def", pieces: []}) end)
+
     assert %{"run_id" => "run-2"} = SavedWork.latest("web", "issue-1")
   end
 

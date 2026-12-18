@@ -239,13 +239,16 @@ defmodule SymphonyElixir.RemoteRuns.SavedWork do
   # go back nowhere.
   defp host_kind(spec, run_id) do
     host_id = Map.get(spec, :host_id)
-    host = is_binary(host_id) && Store.read(fn -> Store.get(Host, host_id) end)
 
-    case host && get_in(host, [:last_report, "capacity", "host_kind"]) do
-      kind when is_binary(kind) -> {:ok, kind}
-      _gone_or_unsaid -> {:error, "The host run #{run_id} was on is gone, or never said its system: its save could go back to no VM."}
+    case is_binary(host_id) && Store.read(fn -> Store.get(Host, host_id) end) do
+      {:error, reason} -> {:error, "Symphony could not read the host run #{run_id} was on: #{inspect(reason)}"}
+      %{} = host -> said_host_kind(get_in(host, [:last_report, "capacity", "host_kind"]), run_id)
+      _gone -> said_host_kind(nil, run_id)
     end
   end
+
+  defp said_host_kind(kind, _run_id) when is_binary(kind), do: {:ok, kind}
+  defp said_host_kind(_unsaid, run_id), do: {:error, "The host run #{run_id} was on is gone, or never said its system: its save could go back to no VM."}
 
   defp field(map, key), do: Map.get(map, Atom.to_string(key), Map.get(map, key))
 
