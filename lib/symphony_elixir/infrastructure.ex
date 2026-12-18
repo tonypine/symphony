@@ -111,6 +111,7 @@ defmodule SymphonyElixir.Infrastructure do
     unknown_secret_kind: "Symphony keeps no such kind of secret.",
     minted_only: "Only Symphony makes enrolment tokens.",
     reserved_repository_id: "That repository name is reserved for Symphony.",
+    reserved_environment_name: "An environment's name can't be maintenance or end in -maintenance: Symphony names a moving site's maintenance page so.",
     invalid_services: "The services aren't valid.",
     invalid_domain: "That domain isn't valid.",
     missing_owner: "Choose what it belongs to.",
@@ -1144,6 +1145,7 @@ defmodule SymphonyElixir.Infrastructure do
 
     fn ->
       with :ok <- repository_key(repository_id),
+           :ok <- environment_name(repository_id, name),
            :ok <- environment_host(attr(attrs, :host_id)),
            :ok <- stays_on_its_host(repository_id, name, attr(attrs, :host_id)),
            :ok <- catalogue(attr(attrs, :services) || %{}),
@@ -2388,6 +2390,14 @@ defmodule SymphonyElixir.Infrastructure do
   # No repository key starts with "@": that scope is Symphony's own secrets' (`@symphony/<NAME>`).
   defp repository_key("@" <> _scope = repository_id), do: {:error, {:reserved_repository_id, repository_id}}
   defp repository_key(_repository_id), do: :ok
+
+  # The project of a moving site's maintenance page is its own project's name and `-maintenance`
+  # (`Compose.maintenance_project_name/2`): an environment whose project would be named so is refused, of any
+  # repository.
+  defp environment_name(repository_id, name) do
+    reserved? = Compose.maintenance_project_name?(Compose.project_name(repository_id, name))
+    if reserved?, do: {:error, {:reserved_environment_name, name}}, else: :ok
+  end
 
   defp putable(kind, _owner_or_name) when kind not in @kinds, do: {:error, {:unknown_secret_kind, kind}}
   defp putable("enrolment_token", _owner_or_name), do: {:error, {:minted_only, "enrolment_token"}}

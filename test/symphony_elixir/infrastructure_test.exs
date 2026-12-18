@@ -708,6 +708,17 @@ defmodule SymphonyElixir.InfrastructureTest do
       # "@" is Symphony's own secrets' scope: no environment's repository is named in it.
       assert {:error, {:reserved_repository_id, "@symphony"}} = Infrastructure.save_environment("@symphony", "staging", %{host_id: host.id})
       assert Infrastructure.list_environments("@symphony") == []
+
+      # A moving site's maintenance page is the project `<repository>-<environment>-maintenance`: no environment's own
+      # project may be named so, whichever repository it is of.
+      for name <- ["maintenance", "production-maintenance", "Production Maintenance"] do
+        assert {:error, {:reserved_environment_name, ^name}} = Infrastructure.save_environment("shop-production", name, %{host_id: host.id})
+      end
+
+      assert Infrastructure.refusal_message({:reserved_environment_name, "maintenance"}) ==
+               "An environment's name can't be maintenance or end in -maintenance: Symphony names a moving site's maintenance page so."
+
+      assert {:ok, _revision} = Infrastructure.save_environment("shop", "premaintenance", %{host_id: host.id})
     end
   end
 

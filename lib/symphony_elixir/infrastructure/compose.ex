@@ -214,7 +214,8 @@ defmodule SymphonyElixir.Infrastructure.Compose do
         "healthcheck" => healthcheck("wget -O /dev/null http://127.0.0.1:#{port}/ 2>&1 | grep -q 'HTTP/1.1 503'")
       })
 
-    compose = %{"name" => project_name(repository_id, name) <> "-maintenance", "services" => %{"maintenance" => page}, "networks" => %{"edge" => external(@edge)}}
+    project = maintenance_project_name(repository_id, name)
+    compose = %{"name" => project, "services" => %{"maintenance" => page}, "networks" => %{"edge" => external(@edge)}}
 
     %{
       name: compose["name"],
@@ -350,6 +351,14 @@ defmodule SymphonyElixir.Infrastructure.Compose do
       "logging" => %{"driver" => "json-file", "options" => %{"max-size" => "10m", "max-file" => "5"}}
     }
   end
+
+  @doc "The project of the maintenance page of the environment `name` of `repository_id`: its own project's and `-maintenance`."
+  @spec maintenance_project_name(String.t(), String.t()) :: String.t()
+  def maintenance_project_name(repository_id, name), do: project_name(repository_id, name) <> "-maintenance"
+
+  @doc "Whether `project` is named as a maintenance page's: no environment's own project may be (`maintenance_project_name/2`)."
+  @spec maintenance_project_name?(String.t()) :: boolean()
+  def maintenance_project_name?(project), do: String.ends_with?(project, "-maintenance")
 
   @doc "The project name of an environment: `<repository>-<environment>`, lowercase, safe for Compose."
   @spec project_name(String.t(), String.t()) :: String.t()
