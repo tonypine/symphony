@@ -650,7 +650,7 @@ defmodule SymphonyElixir.Infrastructure do
       token = secret_id <> "." <> value
       ca_pem = HostsListener.ca_pem_for(agent_url)
       enrolment = %{agent_url: agent_url, tailnet_auth_key: tailnet_auth_key, ca_pem: ca_pem}
-      enrolment = Map.put(enrolment, :operator_public_key, operator_public_key)
+      enrolment = Map.merge(enrolment, %{operator_public_key: operator_public_key, computer_name: Store.read(fn -> computer_name(owner_id) end)})
 
       user_data =
         if Keyword.get(opts, :platform) == "macos",
@@ -659,6 +659,15 @@ defmodule SymphonyElixir.Infrastructure do
 
       minted = %{token: token, secret_id: secret_id, expires_at: expires_at, user_data: user_data}
       {:ok, Map.merge(minted, %{agent_url: agent_url, ca_pem: ca_pem})}
+    end
+  end
+
+  # The name the guest takes: the host's that enrols, its VM's name on the machine first; nil for a new host under an
+  # account.
+  defp computer_name(owner_id) do
+    case Store.get(Host, owner_id) do
+      %{} = host -> Map.get(host, :vm_name) || host.name
+      nil -> nil
     end
   end
 
@@ -887,7 +896,9 @@ defmodule SymphonyElixir.Infrastructure do
   token is on no command line). It writes the token (root only), the agent channel's address and
   Symphony's own authority when the enrolment carries one (`ca.pem`) where the host agent reads them, gives the guest's file system a disk the machine grew, installs mise
   at `/opt/homebrew/bin/mise` when the guest has none (the runners and the runtime cache run it),
-  joins the tailnet when it carries a key (the key file is removed once used), downloads the agent
+  joins the tailnet when it carries a key (the key file is removed once used), gives the guest the host's name when the
+  enrolment carries one (`computer_name`, as macOS takes it: lowercase letters, digits and hyphens), in place of the
+  name of the image every VM of one copy has, downloads the agent
   from the channel (`<agent_url>/binary/darwin-arm64`) to `/opt/symphony/symphony-agent`, has it
   give a person's SSH sessions their way in (`symphony-agent provision-operator`, with the public half of
   `SymphonyElixir.Infrastructure.OperatorKey`'s key, never the private one), has it
@@ -908,6 +919,16 @@ defmodule SymphonyElixir.Infrastructure do
       when is_binary(token) and is_binary(agent_url) and is_binary(operator_public_key) do
     tailnet_auth_key = Map.get(enrolment, :tailnet_auth_key)
     ca_pem = Map.get(enrolment, :ca_pem)
+
+    named =
+      case Map.get(enrolment, :computer_name) do
+        nil ->
+          []
+
+        name ->
+          quoted = VmSetUp.shell_quote(macos_host_name(name))
+          ["# The host's name, not the image's: in the VM's prompt, its logs and on the local network."] ++ for key <- ~w(ComputerName LocalHostName HostName), do: "scutil --set #{key} #{quoted}"
+      end
 
     authority =
       if ca_pem,
@@ -939,6 +960,7 @@ defmodule SymphonyElixir.Infrastructure do
         "(umask 077 && printf '%s' #{VmSetUp.shell_quote(token)} > /etc/symphony-agent/enrolment-token)"
       ] ++
         authority ++
+        named ++
         [
           "# The disk the machine grew, given to the guest's file system.",
           "diskutil apfs resizeContainer disk0s2 0 >/dev/null 2>&1 || true",
@@ -965,6 +987,11 @@ defmodule SymphonyElixir.Infrastructure do
         ],
       "\n"
     ) <> "\n"
+  end
+
+  # A name as macOS's local host name takes it: lowercase letters, digits and hyphens, at most 63.
+  defp macos_host_name(name) do
+    name |> String.downcase() |> String.replace(~r/[^a-z0-9-]+/, "-") |> String.trim("-") |> String.slice(0, 63)
   end
 
   @doc """

@@ -118,8 +118,10 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert {:ok, %{host: host, user_data: script}} = Infrastructure.enrol_host_vm(machine.id, platform: "macos")
       assert %{name: "symphony-host", kind: "host", created_by: "symphony"} = host
       {:ok, public_key} = OperatorKey.public_key()
-      enrolment = %{agent_url: "https://symphony.test/agent", tailnet_auth_key: nil, operator_public_key: public_key}
+      enrolment = %{agent_url: "https://symphony.test/agent", tailnet_auth_key: nil, operator_public_key: public_key, computer_name: "symphony-host"}
       assert script == Infrastructure.macos_enrolment_script(token_in(script), enrolment)
+      # The VM's own name, not the image's: every VM of one copy would otherwise have the same one.
+      assert script =~ "\nscutil --set ComputerName 'symphony-host'\nscutil --set LocalHostName 'symphony-host'\nscutil --set HostName 'symphony-host'\n"
       assert String.starts_with?(script, "#!/bin/sh\n")
       assert script =~ "printf '%s' 'https://symphony.test/agent' > /etc/symphony-agent/url\n"
       assert script =~ "[ -x /opt/homebrew/bin/mise ] || brew install --quiet mise\n"
@@ -162,6 +164,15 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
 
       assert script =~ "cat > /etc/symphony-agent/ca.pem <<'PEM'\n-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\nPEM\n"
       assert script =~ "--retry-delay 5 --cacert /etc/symphony-agent/ca.pem -o /opt/symphony/symphony-agent.new"
+    end
+
+    test "a host's name is the macOS guest's, written as macOS takes it; a host enrolled under an account keeps the image's" do
+      script = Infrastructure.macos_enrolment_script("sec_1.x", %{agent_url: "https://a/agent", operator_public_key: "k", computer_name: "Mac Lab_1."})
+      assert script =~ "scutil --set ComputerName 'mac-lab-1'\n"
+      assert script =~ "scutil --set LocalHostName 'mac-lab-1'\n"
+
+      {:ok, %{user_data: unnamed}} = Infrastructure.mint_enrolment_token("pac_owned", platform: "macos")
+      refute unnamed =~ "scutil"
     end
 
     test "only a machine has a host VM" do
