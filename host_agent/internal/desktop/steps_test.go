@@ -1,0 +1,209 @@
+//go:build !windows
+
+package desktop
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// stepSessions are the desktop's with a step's LaunchAgents folder, under a root no user swaps.
+func stepSessions(t *testing.T, processes *desktopProcesses, launchd *fakeLaunchd) (sessions *Sessions, agents string) {
+	t.Helper()
+	sessions = newSessions(t, "symphony-desktop")
+	sessions.LeftoverGrace = 10 * time.Millisecond
+	sessions.Processes, sessions.Signal = processes.list, processes.signal
+	if launchd != nil {
+		sessions.Launchd = launchd
+	}
+	root := t.TempDir()
+	agents = filepath.Join(root, "symphony-desktop", "Library", "LaunchAgents")
+	if err := os.MkdirAll(agents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessions.LaunchAgents = []string{root, "symphony-desktop", "Library", "LaunchAgents"}
+	return sessions, agents
+}
+
+// What a step started is ended at its end wherever its program is, /bin/sh too, and the launchd jobs and LaunchAgents it
+// added go; what the desktop user ran before it, the system's login session and a person's agents, is left.
+func TestAStepsEndEndsEverythingItStartedWhateverItsProgram(t *testing.T) {
+	quickSweeps(t)
+	processes := &desktopProcesses{running: map[int]string{1: "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder", 2: "/bin/sh"}}
+	launchd := &fakeLaunchd{jobs: []LaunchdJob{provisioned}}
+	sessions, agents := stepSessions(t, processes, launchd)
+	if err := os.WriteFile(filepath.Join(agents, "kept.plist"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.OpenStep(); err != nil {
+		t.Fatal(err)
+	}
+	// The step leaves a shell running, a python, a job submitted with a system program, and a plist for the next login.
+	processes.mu.Lock()
+	processes.running[3], processes.running[4], processes.running[5] = "/bin/sh", "/usr/bin/python3", "/System/Library/CoreServices/Late"
+	processes.mu.Unlock()
+	launchd.load(LaunchdJob{Label: "x", Path: "(submitted by python3.4)", Program: "/bin/sh"},
+		LaunchdJob{Label: "com.apple.late", Path: "/System/Library/LaunchAgents/late.plist"})
+	for _, name := range []string{"later.plist", "linked.plist"} {
+		if err := os.WriteFile(filepath.Join(agents, name), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(agents, "folder"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.EndLeftovers(); err != nil {
+		t.Fatal(err)
+	}
+	processes.mu.Lock()
+	running := processes.running
+	processes.mu.Unlock()
+	if len(running) != 2 || running[1] == "" || running[2] != "/bin/sh" {
+		t.Fatalf("running %v", running)
+	}
+	if !slices.Equal(launchd.unloaded, []string{"x"}) {
+		t.Fatalf("unloaded %v", launchd.unloaded)
+	}
+	names, _ := os.ReadDir(agents)
+	if len(names) != 2 || names[0].Name() != "folder" || names[1].Name() != "kept.plist" {
+		t.Fatalf("LaunchAgents %v", names)
+	}
+	if _, err := os.Stat(sessions.stepFile()); !os.IsNotExist(err) {
+		t.Fatal("the step's record is left")
+	}
+	// Without a step, a system program is a sweep's to leave, as before.
+	processes.mu.Lock()
+	processes.running[6] = "/bin/sh"
+	processes.mu.Unlock()
+	if err := sessions.EndLeftovers(); err != nil || processes.running[6] == "" {
+		t.Fatalf("%v %v", processes.running, err)
+	}
+}
+
+// What a step left that will not end keeps the desktop: every take after it is refused, by an agent started again too,
+// until it is gone.
+func TestWhatAStepLeftThatWillNotEndRefusesEveryTakeUntilItIsGone(t *testing.T) {
+	quickSweeps(t)
+	processes := &desktopProcesses{running: map[int]string{1: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"}}
+	sessions, _ := stepSessions(t, processes, nil)
+	if err := sessions.OpenStep(); err != nil {
+		t.Fatal(err)
+	}
+	// The shell it left outlives its KILL.
+	gone := false
+	sessions.Processes = func(context.Context) ([]Process, error) {
+		listed := []Process{{PID: 1, Path: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"}}
+		if !gone {
+			listed = append(listed, Process{PID: 7, Path: "/bin/sh"})
+		}
+		return listed, nil
+	}
+	sessions.Signal = func(int, syscall.Signal) error { return nil }
+	if err := sessions.EndLeftovers(); err == nil || !strings.Contains(err.Error(), "sh (pid 7, /bin/sh) still running") {
+		t.Fatalf("err = %v", err)
+	}
+	again := newSessions(t, "symphony-desktop")
+	again.Lock, again.Processes, again.Signal = sessions.Lock, sessions.Processes, sessions.Signal
+	again.LeftoverGrace = 10 * time.Millisecond
+	if _, err := again.SweepForJob(); err == nil || !strings.Contains(err.Error(), "the desktop is still held: sh (pid 7") {
+		t.Fatalf("err = %v", err)
+	}
+	gone = true
+	if _, err := again.SweepForJob(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(sessions.stepFile()); !os.IsNotExist(err) {
+		t.Fatal("the step's record is left")
+	}
+}
+
+// A step is refused when what it leaves could not be told: the desktop user's processes, launchd jobs or LaunchAgents not
+// read. A record that cannot be read refuses every take.
+func TestAStepIsRefusedWhenWhatItLeavesCouldNotBeTold(t *testing.T) {
+	sessions := newSessions(t, "symphony-desktop")
+	if err := sessions.OpenStep(); err == nil || !strings.Contains(err.Error(), notListed) {
+		t.Fatalf("err = %v", err)
+	}
+	processes := &desktopProcesses{running: map[int]string{}}
+	sessions.Processes = func(context.Context) ([]Process, error) { return nil, NotSwept{Why: "a person's"} }
+	if err := sessions.OpenStep(); err == nil || !strings.Contains(err.Error(), "a person's") {
+		t.Fatalf("err = %v", err)
+	}
+	sessions.Processes = processes.list
+	sessions.Launchd = &fakeLaunchd{fails: os.ErrPermission}
+	if err := sessions.OpenStep(); err == nil || !strings.Contains(err.Error(), "the launchd jobs of symphony-desktop") {
+		t.Fatalf("err = %v", err)
+	}
+	sessions.Launchd = nil
+	root := t.TempDir()
+	if err := os.Symlink(t.TempDir(), filepath.Join(root, "LaunchAgents")); err != nil {
+		t.Fatal(err)
+	}
+	sessions.LaunchAgents = []string{root, "LaunchAgents"}
+	if err := sessions.OpenStep(); err == nil || !strings.Contains(err.Error(), "the LaunchAgents of symphony-desktop") {
+		t.Fatalf("err = %v", err)
+	}
+	sessions.LaunchAgents = nil
+	if err := os.WriteFile(sessions.stepFile(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.EndLeftovers(); err == nil || !strings.Contains(err.Error(), "the record of the last step") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A launchd job a step loaded that will not unload, or a plist it put that will not go, keeps the desktop.
+func TestWhatAStepLoadedThatCannotBeUndoneKeepsTheDesktop(t *testing.T) {
+	quickSweeps(t)
+	processes := &desktopProcesses{running: map[int]string{}}
+	launchd := &fakeLaunchd{}
+	sessions, agents := stepSessions(t, processes, launchd)
+	if err := sessions.OpenStep(); err != nil {
+		t.Fatal(err)
+	}
+	launchd.load(LaunchdJob{Label: "stuck", Path: "(submitted by launchctl.3)", Program: "/bin/sh"})
+	if err := sessions.EndLeftovers(); err == nil || !strings.Contains(err.Error(), "launchd job stuck of symphony-desktop, loaded by a step, could not be unloaded") {
+		t.Fatalf("err = %v", err)
+	}
+	launchd.jobs = nil
+	launchd.fails = os.ErrPermission
+	if err := sessions.EndLeftovers(); err == nil || !strings.Contains(err.Error(), "could not be listed") {
+		t.Fatalf("err = %v", err)
+	}
+	launchd.fails = nil
+	t.Cleanup(func() { _ = os.Chmod(agents, 0o755) })
+	if err := os.WriteFile(filepath.Join(agents, "a.plist"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(agents, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.EndLeftovers(); err == nil || !strings.Contains(err.Error(), "a.plist, put in the LaunchAgents of symphony-desktop by a step") {
+		t.Fatalf("err = %v", err)
+	}
+	if err := os.Chmod(agents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sessions.LaunchAgents = []string{filepath.Join(agents, "nothing-here")}
+	if err := sessions.EndLeftovers(); err != nil {
+		t.Fatal(err)
+	}
+	// The LaunchAgents read at the end through a link.
+	if err := sessions.OpenStep(); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := os.Symlink(agents, filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	sessions.LaunchAgents = []string{root, "linked"}
+	if err := sessions.EndLeftovers(); err == nil || !strings.Contains(err.Error(), "the LaunchAgents of symphony-desktop") {
+		t.Fatalf("err = %v", err)
+	}
+}

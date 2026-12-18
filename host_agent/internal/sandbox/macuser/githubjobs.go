@@ -66,10 +66,8 @@ type GitHubJobs struct {
 	// desktops are the runners' desktop sockets (serveDesktop).
 	desktops map[string]*http.Server
 
-	// fencing is held while the rules change: desktop is the desktop user's uid while a job's step has the desktop, ""
-	// for none.
+	// fencing is held while the rules change.
 	fencing sync.Mutex
-	desktop string
 }
 
 // NewGitHubJobs is driver's host's GitHub jobs, with the host's folders.
@@ -423,7 +421,7 @@ func (d *Driver) endAccountProcesses(ctx context.Context, user account) error {
 
 // fenceRules keep the accounts uids off the private networks and off the loopback's ports first to last: what the agent
 // serves there and the VM's own ways in. The internet they reach, and a server of their own on the loopback. desktop, when
-// not "", is the desktop user, fenced as they are while a job's step has the desktop: what runs there is the job's code.
+// not "", is the desktop user, fenced as they are: a job's step runs the job's code as that user.
 //
 // What another account serves on the loopback is not kept from them: macOS pf can't tell on the loopback both who sends
 // and who receives (its tag does not survive the way out and in). So a VM that takes GitHub jobs takes no ticket, whose
@@ -451,9 +449,13 @@ func vmWaysIn() []PortRange {
 	return ranges
 }
 
-// fence loads the rules of every account of GitHub jobs the host has, at each start: pf forgets them when the VM starts. desktop
-// is the desktop user's while a job's step has the desktop, "" for none.
-func (g *GitHubJobs) fence(ctx context.Context, desktop string) error {
+// fence loads the rules of every account of GitHub jobs the host has, at each start: pf forgets them when the VM starts.
+//
+// Once the VM has one, the desktop user is fenced with them for good, not only while a step has the desktop: what a step
+// left that a sweep could not end (steps.go in package desktop) stays fenced too. A Mac VM that takes GitHub jobs takes no
+// ticket (VmLimits), so nothing of a ticket's runs as that user there; what it loses is the agent's status page, which
+// the tray reads, and the agent's proxy.
+func (g *GitHubJobs) fence(ctx context.Context) error {
 	d := g.Driver
 	homes, err := os.ReadDir(d.HomeRoot)
 	if err != nil {
@@ -470,6 +472,16 @@ func (g *GitHubJobs) fence(ctx context.Context, desktop string) error {
 		}
 		if found {
 			uids = append(uids, user.uid)
+		}
+	}
+	var desktop string
+	if len(uids) > 0 {
+		user, found, err := d.lookup(ctx, d.desktopUserName())
+		if err != nil {
+			return err
+		}
+		if found {
+			desktop = user.uid
 		}
 	}
 	rules := fenceRules(uids, desktop, append([]PortRange{d.ProxyPorts, {First: statusPort(), Last: statusPort()}}, vmWaysIn()...)...)

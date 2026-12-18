@@ -70,6 +70,9 @@ type Sessions struct {
 	// Launchd, when set, is User's launchd, whose jobs a sweep unloads when what held the desktop loaded
 	// them (launchdjobs.go).
 	Launchd Launchd
+	// LaunchAgents, when set, is User's LaunchAgents folder: a folder no user can swap, then the steps to it (beneath.Open).
+	// What a GitHub job's step put there goes at its end (steps.go).
+	LaunchAgents []string
 	// PutBack, when set, puts back what a pass's adapters changed of the desktop itself (its appearance)
 	// and left, no adapter running any more, and checks it: it answers why that is not known ("" when it
 	// looked), and what is still changed (uisession.StillRunning). It runs at the end of every sweep.

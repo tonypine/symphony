@@ -17,29 +17,7 @@ import (
 func (g *GitHubJobs) fenceIn(ctx context.Context) error {
 	g.fencing.Lock()
 	defer g.fencing.Unlock()
-	return g.fence(ctx, g.desktop)
-}
-
-// fenceStep fences the desktop user in as the job's accounts are, while a step of a job has the desktop, until the
-// function it answers is called: what runs there is the job's code. The agent's tray, if the desktop user runs it, does
-// not reach the agent's status page meanwhile.
-func (g *GitHubJobs) fenceStep(ctx context.Context, desktop account) (end func(), err error) {
-	g.fencing.Lock()
-	defer g.fencing.Unlock()
-	if err := g.fence(ctx, desktop.uid); err != nil {
-		return nil, fmt.Errorf("fencing the step in: %w", err)
-	}
-	g.desktop = desktop.uid
-	return func() {
-		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
-		defer cancel()
-		g.fencing.Lock()
-		defer g.fencing.Unlock()
-		g.desktop = ""
-		if err := g.fence(ctx, ""); err != nil {
-			g.Log.Printf("the fence of the GitHub jobs after a step at the desktop: %v", err)
-		}
-	}, nil
+	return g.fence(ctx)
 }
 
 // fenceScript is run as a job's account: it has to reach a port of its own on the loopback, $1, and not the agent's, $2,

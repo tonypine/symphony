@@ -101,10 +101,13 @@ func resolvedExecPath(path string, resolve func(string) (string, error)) (string
 // leftovers are the processes outside the login session: every one whose executable is not the
 // system's. An app the adapter started through Launch Services is not in the adapter's process
 // group, so the group's kill misses it; it is one of these.
-func leftovers(processes []Process) []Process {
+func leftovers(processes []Process) []Process { return leftoversSince(processes, nil) }
+
+// leftoversSince are the leftovers, and every process that is new since step opened, its program the system's or not.
+func leftoversSince(processes []Process, step *stepRecord) []Process {
 	var found []Process
 	for _, process := range processes {
-		if !systemExecutable(process.Path) {
+		if !systemExecutable(process.Path) || step.newSince(process) {
 			found = append(found, process)
 		}
 	}
@@ -180,14 +183,23 @@ func (s *Sessions) endLeftovers(keptAlive map[string]bool) (comeBack []Process, 
 	if grace == 0 {
 		grace = leftoverStopGrace
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), launchdWithin+grace+2*killedWithin+5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*launchdWithin+grace+2*killedWithin+5*time.Second)
 	defer cancel()
+	step, err := s.readStep()
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() {
+		if step != nil && err == nil && unswept == "" {
+			err = s.forgetStep()
+		}
+	}()
 	list := func() ([]Process, error) {
 		processes, err := s.Processes(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return leftovers(processes), nil
+		return leftoversSince(processes, step), nil
 	}
 	left, err := list()
 	var notSwept NotSwept
@@ -199,6 +211,11 @@ func (s *Sessions) endLeftovers(keptAlive map[string]bool) (comeBack []Process, 
 	}
 	// First what would start them again.
 	s.unloadJobs()
+	if step != nil {
+		if err := s.undoStep(step); err != nil {
+			return nil, "", fmt.Errorf("what a step at the desktop left: %w", err)
+		}
+	}
 	for _, process := range left {
 		// A refused TERM is the KILL's to repeat, and its error is then said.
 		_ = signal(process.PID, syscall.SIGTERM)

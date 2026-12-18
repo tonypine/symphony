@@ -243,6 +243,9 @@ func launchdDomain(t *testing.T, f *fixture, jobs map[string]string) (calls stri
 		script += "\\t\\t 12 - \\t" + label + "\\n"
 	}
 	script += "\\t}\\n\\tdisabled services = {\\n\\t\\tx => y z\\n\\t}\\n}\\n' ;;\n"
+	// The user domain holds one job of its own.
+	script += "\"print user/502\") printf 'user/502 = {\\n\\tservices = {\\n\\t\\t 0 - \\tcom.example.u\\n\\t}\\n}\\n' ;;\n"
+	script += "\"print user/502/com.example.u\") printf '{\\n\\tpath = (submitted by launchctl.3)\\n}\\n' ;;\n"
 	for label, says := range jobs {
 		script += fmt.Sprintf("\"print gui/502/%s\") printf '%s' ;;\n", label, says)
 	}
@@ -267,7 +270,7 @@ func TestTheDesktopUsersLaunchdIsAskedWithLaunchctl(t *testing.T) {
 	}
 	calls := launchdDomain(t, f, map[string]string{"com.example.a": "{\\n\\tpath = " + plist + "\\n\\tprogram = /opt/a b\\n\\tpid = 3\\n}\\n"})
 	launchd := desktopLaunchd{driver: f.driver}
-	if labels, err := launchd.Labels(context.Background()); err != nil || !slices.Equal(labels, []string{"com.example.a"}) {
+	if labels, err := launchd.Labels(context.Background()); err != nil || !slices.Equal(labels, []string{"com.example.a", "user/502/com.example.u"}) {
 		t.Fatalf("%v %v", labels, err)
 	}
 	job, loaded, err := launchd.Describe(context.Background(), "com.example.a")
@@ -285,6 +288,17 @@ func TestTheDesktopUsersLaunchdIsAskedWithLaunchctl(t *testing.T) {
 	}
 	if _, err := os.Stat(plist); !os.IsNotExist(err) {
 		t.Fatal("the plist is still there")
+	}
+	// One of the user domain is asked for there.
+	user, loaded, err := launchd.Describe(context.Background(), "user/502/com.example.u")
+	if err != nil || !loaded || user.Path != "(submitted by launchctl.3)" {
+		t.Fatalf("%+v %v %v", user, loaded, err)
+	}
+	if err := launchd.Unload(context.Background(), user); err != nil {
+		t.Fatal(err)
+	}
+	if said, _ := os.ReadFile(calls); !strings.Contains(string(said), "bootout user/502/com.example.u\n") {
+		t.Fatalf("%s", said)
 	}
 	// A job from elsewhere keeps its plist: only the domain forgets it.
 	if err := launchd.Unload(context.Background(), desktop.LaunchdJob{Label: "b", Path: filepath.Join(f.state, "ps")}); err != nil {

@@ -141,27 +141,29 @@ func (g *GitHubJobs) stepJob(ctx context.Context, user account, request desktops
 	}, nil
 }
 
-// openStep opens the desktop to a step of user's. Its close ends what the step left running first, so nothing of the job's
-// code outlives the step with the desktop user's reach.
+// openStep opens the desktop to a step of user's. The desktop user is in the jobs' fence (fence), loaded again here as it
+// has to be now, and what it runs is recorded (desktop.Sessions.OpenStep). Its close ends whatever the step left, wherever
+// its program is, before the job's home is closed: nothing of the job's code outlives the step with the desktop user's reach,
+// into another repository's step. What will not end keeps the desktop, named, until it is gone.
 func (g *GitHubJobs) openStep(user, desktopUser account, home string) func() (func(), error) {
 	open := g.Driver.openDesktop(user.name, home)
 	return func() (func(), error) {
+		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+		defer cancel()
+		if err := g.fenceIn(ctx); err != nil {
+			return nil, fmt.Errorf("fencing the step in: %w", err)
+		}
+		if err := g.Driver.sessions().OpenStep(); err != nil {
+			return nil, fmt.Errorf("what the step leaves could not be ended: %w", err)
+		}
 		closeHome, err := open()
 		if err != nil {
 			return nil, err
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
-		defer cancel()
-		endFence, err := g.fenceStep(ctx, desktopUser)
-		if err != nil {
-			closeHome()
-			return nil, err
-		}
 		return func() {
 			if err := g.Driver.sessions().EndLeftovers(); err != nil {
-				g.Log.Printf("what a step of %s left at the desktop: %v", user.name, err)
+				g.Log.Printf("what a step of %s left at the desktop, as %s: %v", user.name, desktopUser.name, err)
 			}
-			endFence()
 			closeHome()
 		}, nil
 	}

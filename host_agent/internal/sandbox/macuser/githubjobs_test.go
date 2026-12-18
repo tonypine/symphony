@@ -30,7 +30,9 @@ func newGitHubJobs(t *testing.T, program string) (*GitHubJobs, *fixture) {
 	f := newFixture(t)
 	bin := filepath.Dir(f.driver.Tools.ID)
 	for name, body := range map[string]string{
-		"launchctl":  `while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done; [ $# -gt 0 ] || exit 0; shift; exec "$@"`,
+		// The desktop user's launchd domains hold no job; <root>/s/launchd-jobs, when there, holds the lines of one more.
+		"launchctl": `case "$1" in print) printf '%s = {\n\tservices = {\n' "$2"; cat ` + f.state + `/launchd-jobs 2> /dev/null; printf '\t}\n}\n'; exit 0 ;; esac
+while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done; [ $# -gt 0 ] || exit 0; shift; exec "$@"`,
 		"taskpolicy": `shift 2; exec "$@"`,
 		"pfctl":      `echo "pfctl $*" >> ` + f.state + `/argv; [ "$3" = -f ] && cat > ` + f.state + `/rules; exit 0`,
 	} {
@@ -110,13 +112,13 @@ exit 4`)
 		t.Fatalf("argv\n%s", argv)
 	}
 	rules, _ := os.ReadFile(filepath.Join(f.state, "rules"))
-	if !strings.Contains(string(rules), "192.168.0.0/16") || !strings.Contains(string(rules), "user { 501 501 }") || strings.Contains(string(rules), "tag") {
+	if !strings.Contains(string(rules), "192.168.0.0/16") || !strings.Contains(string(rules), "user { 501 501 502 }") || strings.Contains(string(rules), "tag") {
 		t.Fatalf("rules\n%s", rules)
 	}
 	// The Mac's own ways in on the loopback, as a ticket's sandbox is kept from them: SSH, Kerberos, Remote Management and screen
 	// sharing.
 	for _, port := range []string{"22:22", "88:88", "3283:3283", "5900:5900"} {
-		if !strings.Contains(string(rules), "to { 127.0.0.0/8 ::1 } port "+port+" user { 501 501 }") {
+		if !strings.Contains(string(rules), "to { 127.0.0.0/8 ::1 } port "+port+" user { 501 501 502 }") {
 			t.Fatalf("no port %s in the rules\n%s", port, rules)
 		}
 	}

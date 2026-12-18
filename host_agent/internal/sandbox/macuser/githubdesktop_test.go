@@ -4,13 +4,18 @@ package macuser
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 
+	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/desktopstep"
 	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
@@ -24,11 +29,15 @@ func init() {
 }
 
 // A job's step at the desktop: in the job's turn, as the desktop's user, with the variables it named and the job's home open only
-// while it runs.
+// while it runs. A shell it leaves running, a system program, is ended at its end, and the desktop user stays fenced in with
+// the jobs.
 func TestAJobsDesktopStepRunsInItsTurnWithOnlyWhatItNamed(t *testing.T) {
+	// Spelt by the step's shell alone: the commands that start it carry no mark.
+	mark := "left-by-" + strconv.Itoa(os.Getpid())
 	jobs, f := newGitHubJobs(t, `export SIGNING_PASSWORD=secret NAMED=shown
 cd "$HOME/runner"
-symphony-desktop-step --env NAMED --limit 1 -- sh -c 'env | sort; cat > made < /dev/null; touch "`+"$0"+`"; exit 7' "$HOME/ran"
+symphony-desktop-step --env NAMED --limit 1 -- sh -c 'env | sort; cat > made < /dev/null; touch "`+"$0"+`"
+nohup /bin/sh -c "while :; do sleep 0.2; done" "left-by-$(echo `+strconv.Itoa(os.Getpid())+`)" > /dev/null 2>&1 < /dev/null & echo $! > "`+"$0"+`.leftover"; exit 7' "$HOME/ran"
 echo "the step ended with $?"
 cd / && symphony-desktop-step -- true
 echo "outside its home it ended with $?"`)
@@ -38,6 +47,25 @@ echo "outside its home it ended with $?"`)
 	}
 	f.driver.AsUser = []string{self, "as-user"}
 	ctx := context.Background()
+	// The desktop user's processes are this test's that carry its mark, the shell the step leaves.
+	f.driver.DesktopProcesses = func(ctx context.Context) ([]desktop.Process, error) {
+		out, err := exec.CommandContext(ctx, "/bin/ps", "-U", strconv.Itoa(os.Getuid()), "-ww", "-o", "pid=,command=").Output()
+		if err != nil {
+			return nil, err
+		}
+		var marked []desktop.Process
+		for _, line := range strings.Split(string(out), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) < 2 || !strings.Contains(line, mark) {
+				continue
+			}
+			pid, _ := strconv.Atoi(fields[0])
+			if path, err := desktop.ExecutablePath(pid); err == nil {
+				marked = append(marked, desktop.Process{PID: pid, Path: path})
+			}
+		}
+		return marked, nil
+	}
 
 	// A QA pass has the desktop: the job waits behind it.
 	lock := f.driver.Desktop.Lock
@@ -72,12 +100,22 @@ echo "outside its home it ended with $?"`)
 	if count(argv, "chmod +a "+f.driver.desktopOpen()+" "+home) != 1 || count(argv, "chmod -a "+f.driver.desktopOpen()+" "+home) != 1 {
 		t.Fatalf("the home was not opened and closed once\n%s", strings.Join(argv, "\n"))
 	}
-	// The last rules loaded are those without a step; the step's had the desktop user with the job.
-	if loads := count(argv, "pfctl -a "+githubPfAnchor+" -f -"); loads != 3 {
+	// The shell the step left, /bin/sh, is gone.
+	text, err := os.ReadFile(filepath.Join(home, "ran.leftover"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	leftover, _ := strconv.Atoi(strings.TrimSpace(string(text)))
+	t.Cleanup(func() { _ = syscall.Kill(leftover, syscall.SIGKILL) })
+	if leftover == 0 || !errors.Is(syscall.Kill(leftover, 0), syscall.ESRCH) {
+		t.Fatalf("the shell the step left, pid %d, still runs", leftover)
+	}
+	// Loaded at the job's start and again at the step's; the desktop user is in it for good, with the job.
+	if loads := count(argv, "pfctl -a "+githubPfAnchor+" -f -"); loads != 2 {
 		t.Fatalf("the fence was loaded %d times", loads)
 	}
-	if rules, _ := os.ReadFile(filepath.Join(f.state, "rules")); strings.Contains(string(rules), "501 502") {
-		t.Fatalf("the desktop user is still in the job's fence\n%s", rules)
+	if rules, _ := os.ReadFile(filepath.Join(f.state, "rules")); !strings.Contains(string(rules), "user { 501 502 }") {
+		t.Fatalf("the desktop user is not in the job's fence\n%s", rules)
 	}
 	if f.driver.DesktopTurns().Holder != nil {
 		t.Fatal("the desktop is still held")

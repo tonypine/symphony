@@ -14,11 +14,12 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 )
 
-// desktopLaunchd is the desktop user's launchd, its gui domain, asked with launchctl.
+// desktopLaunchd is the desktop user's launchd, asked with launchctl: its gui domain, whose jobs go by their labels, and its
+// user domain, whose go by "user/<uid>/<label>" (a step may load a job there too).
 type desktopLaunchd struct{ driver *Driver }
 
-// domain is the desktop user's, "" when the user is not there.
-func (l desktopLaunchd) domain(ctx context.Context) (string, error) {
+// uid is the desktop user's.
+func (l desktopLaunchd) uid(ctx context.Context) (string, error) {
 	user, found, err := l.driver.lookup(ctx, l.driver.desktopUserName())
 	if err != nil {
 		return "", err
@@ -26,26 +27,44 @@ func (l desktopLaunchd) domain(ctx context.Context) (string, error) {
 	if !found {
 		return "", errors.New("this host has no " + l.driver.desktopUserName() + " user")
 	}
-	return "gui/" + user.uid, nil
+	return user.uid, nil
 }
 
-// Labels reads the domain's services.
+// target is the service label names, in its domain.
+func (l desktopLaunchd) target(ctx context.Context, label string) (string, error) {
+	if strings.HasPrefix(label, "user/") {
+		return label, nil
+	}
+	uid, err := l.uid(ctx)
+	if err != nil {
+		return "", err
+	}
+	return "gui/" + uid + "/" + label, nil
+}
+
+// Labels reads both domains' services.
 func (l desktopLaunchd) Labels(ctx context.Context) ([]string, error) {
-	domain, err := l.domain(ctx)
+	uid, err := l.uid(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out, err := l.driver.run(ctx, l.driver.Tools.Launchctl, "print", domain)
-	if err != nil {
-		return nil, err
-	}
-	services := servicesOf(string(out))
-	if services == nil {
-		return nil, errors.New("launchctl print " + domain + " lists no services")
-	}
-	labels := make([]string, len(services))
-	for at, service := range services {
-		labels[at] = service.label
+	var labels []string
+	for _, domain := range []string{"gui/" + uid, "user/" + uid} {
+		out, err := l.driver.run(ctx, l.driver.Tools.Launchctl, "print", domain)
+		if err != nil {
+			return nil, err
+		}
+		services := servicesOf(string(out))
+		if services == nil {
+			return nil, errors.New("launchctl print " + domain + " lists no services")
+		}
+		for _, service := range services {
+			if strings.HasPrefix(domain, "user/") {
+				labels = append(labels, domain+"/"+service.label)
+			} else {
+				labels = append(labels, service.label)
+			}
+		}
 	}
 	return labels, nil
 }
@@ -75,11 +94,11 @@ func servicesOf(domain string) []launchdService {
 }
 
 func (l desktopLaunchd) Describe(ctx context.Context, label string) (desktop.LaunchdJob, bool, error) {
-	domain, err := l.domain(ctx)
+	target, err := l.target(ctx, label)
 	if err != nil {
 		return desktop.LaunchdJob{}, false, err
 	}
-	out, err := l.driver.run(ctx, l.driver.Tools.Launchctl, "print", domain+"/"+label)
+	out, err := l.driver.run(ctx, l.driver.Tools.Launchctl, "print", target)
 	if exitCode(err) == launchdNoSuchJob {
 		return desktop.LaunchdJob{}, false, nil
 	}
@@ -128,11 +147,11 @@ func removeBeneath(root string, steps []string, names ...string) error {
 // Unload stops the job, and removes the plist an app put into the desktop user's LaunchAgents, which would
 // load it again at the next login.
 func (l desktopLaunchd) Unload(ctx context.Context, job desktop.LaunchdJob) error {
-	domain, err := l.domain(ctx)
+	target, err := l.target(ctx, job.Label)
 	if err != nil {
 		return err
 	}
-	if _, err := l.driver.run(ctx, l.driver.Tools.Launchctl, "bootout", domain+"/"+job.Label); err != nil && exitCode(err) != launchdNoSuchJob {
+	if _, err := l.driver.run(ctx, l.driver.Tools.Launchctl, "bootout", target); err != nil && exitCode(err) != launchdNoSuchJob {
 		return err
 	}
 	steps := []string{l.driver.desktopUserName(), "Library", "LaunchAgents"}
