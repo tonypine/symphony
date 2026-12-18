@@ -149,6 +149,29 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert length(commands(host)) == 3
     end
 
+    test "a runner is placed while no ticket is placed and no VM stopped: it waits for one under way", %{github: github} = world do
+      _host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      test = self()
+
+      holder =
+        spawn(fn ->
+          Placement.exclusively(fn ->
+            send(test, :held)
+            receive do: (:go -> :ok)
+          end)
+        end)
+
+      assert_receive :held
+      start_supervised!({GitHubRunners, [repositories: fn -> [@repository] end] ++ world.gh})
+      :ok = GitHubRunners.wake()
+      refute_receive :never, 200
+      assert Runners.unended() == []
+      send(holder, :go)
+      _state = :sys.get_state(GitHubRunners, 5_000)
+      assert [%{state: "starting"}] = Runners.unended()
+    end
+
     test "a runner that got the other job leaves the first job a runner of its own", %{github: github} = world do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])

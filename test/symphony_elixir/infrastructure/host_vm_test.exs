@@ -793,32 +793,53 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
     # Symphony has a VM erased by a command to its machine or by answering an enrolment, nowhere else. Each
     # place is here with what stands before it: a new one is added once the question above covers it.
     test "the places that can have a VM erased" do
+      # Every command any VM is sent, and the yes to erase one: each listed with what it may erase.
       places =
         for file <- Path.wildcard("lib/**/*.ex"),
             line <- file |> File.read!() |> String.split("\n"),
             not String.starts_with?(String.trim(line), "#"),
-            line =~ ~r/CommandStream\.send\(.*(vm\.|command)|mint_enrolment_token\(host\.id|\.enrol_host_vm\(/,
+            line =~ ~r/CommandStream\.send\(|mint_enrolment_token\(host\.id|\.enrol_host_vm\(/,
             do: {Path.basename(file), String.trim(line)}
 
-      assert Enum.sort(places) == [
-               # The question itself, asked by the machine's agent.
-               {"agent_channel_controller.ex", "case Infrastructure.enrol_host_vm(conn.assigns.host.id, opts) do"},
-               # agent.update, host.command (a person's command, as root: theirs to answer for) and run.stop.
-               {"agent_update.ex", "{:ok, _id} = CommandStream.send(host_id, command)"},
-               {"host_command.ex", "CommandStream.send(host_id, command)"},
-               # host.read_projects and host.read_passwords, which change nothing.
-               {"host_reading.ex", "{:ok, _command_id} = CommandStream.send(host_id, Map.merge(command, %{host_id: host_id, request_id: id}))"},
-               # The yes, behind `allow_making`.
-               {"host_vm.ex", "{:ok, %{user_data: user_data, secret_id: token_id} = minted} <- Infrastructure.mint_enrolment_token(host.id, [{:valid_seconds, @token_seconds} | opts]),"},
-               # Every command for a VM, which it names: restart, stop and start keep the disk,
-               # reconfigure only grows it; recreate erases nothing before the yes to its step_id.
-               {"host_vm.ex", "{:ok, _id} = CommandStream.send(machine_id(host), command)"},
-               {"runner_loss.ex", ~S|{:ok, _command_id} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id}, command_stream)|},
-               # github_runner.start: a runner beside what the VM holds.
-               {"runners.ex", "{:ok, _id} = CommandStream.send(host_id, command)"},
-               # session.open: a person's shell on the VM, or its desktop to watch; what they do in it is theirs.
-               {"vm_session.ex", "CommandStream.send(host_id, command)"}
-             ]
+      assert Enum.sort(places) ==
+               Enum.sort([
+                 # data.copy: a site's data written into the receiving VM's database, the one a move put there.
+                 {"data_copy.ex", "{:ok, _command_id} = CommandStream.send(host_id, %{type: @type_name, host_id: host_id, copy_id: id, side: side, project: project, services: services})"},
+                 # environments.changed: the agent applies its manifest; what it removes (a deploy's old containers, a
+                 # moved site's old volumes) is what a person's deploy, adoption or confirmed removal asked.
+                 {"adoption.ex", "{:ok, _id} = CommandStream.send(host.id, %{type: \"environments.changed\", host_id: host.id})"},
+                 # The question itself, asked by the machine's agent.
+                 {"agent_channel_controller.ex", "case Infrastructure.enrol_host_vm(conn.assigns.host.id, opts) do"},
+                 # agent.update, host.command (a person's command, as root: theirs to answer for) and run.stop.
+                 {"agent_update.ex", "{:ok, _id} = CommandStream.send(host_id, command)"},
+                 # answer, question.ended and run.steer: words for a run, which erase nothing.
+                 {"control.ex", "CommandStream.send(host_id, %{type: \"answer\", run_id: run_id, question_id: question_id, delivery_id: back_delivery_id(question), answer: notice})"},
+                 {"control.ex", "CommandStream.send(host_id, %{type: \"answer\", run_id: run_id, question_id: question_id, delivery_id: delivery_id(question), answer: answer})"},
+                 {"control.ex", "CommandStream.send(host_id, %{type: \"question.ended\", run_id: run_id, question_id: question_id, reason: reason})"},
+                 {"control.ex", "{:ok, _id} = CommandStream.send(host_id, %{type: \"run.steer\", run_id: run_id, steer_id: steer_id, text: steer.text})"},
+                 {"deploys.ex", "{:ok, _id} = CommandStream.send(host_id, %{type: \"environments.changed\", host_id: host_id})"},
+                 # run.start, run.stop and run.remove: a ticket's or pull request's sandbox, removed once its ticket is done
+                 # or its work saved, never the VM or a site.
+                 {"dispatcher.ex", "with {:ok, _stop} <- CommandStream.send(host_id, %{type: \"run.stop\", run_id: run_id}),"},
+                 {"dispatcher.ex", "{:ok, _command_id} <- CommandStream.send(host_id, Map.put(start, :run_token, token)) do"},
+                 {"dispatcher.ex", "{:ok, _command_id} <- CommandStream.send(place.host_id, start) do"},
+                 {"dispatcher.ex", "{:ok, _command_id} = CommandStream.send(host_id, %{type: \"run.stop\", run_id: run_id})"},
+                 {"dispatcher.ex", "{:ok, _remove} <- CommandStream.send(host_id, %{type: \"run.remove\", run_id: run_id}) do"},
+                 {"host_command.ex", "CommandStream.send(host_id, command)"},
+                 # host.read_projects and host.read_passwords, which change nothing.
+                 {"host_reading.ex", "{:ok, _command_id} = CommandStream.send(host_id, Map.merge(command, %{host_id: host_id, request_id: id}))"},
+                 # The yes, behind `allow_making`.
+                 {"host_vm.ex", "{:ok, %{user_data: user_data, secret_id: token_id} = minted} <- Infrastructure.mint_enrolment_token(host.id, [{:valid_seconds, @token_seconds} | opts]),"},
+                 # Every command for a VM, which it names: restart, stop and start keep the disk,
+                 # reconfigure only grows it; recreate erases nothing before the yes to its step_id.
+                 {"host_vm.ex", "{:ok, _id} = CommandStream.send(machine_id(host), command)"},
+                 {"runner_loss.ex", ~S|{:ok, _command_id} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id}, command_stream)|},
+                 # github_runner.start and github_runner.stop: a runner beside what the VM holds.
+                 {"runners.ex", "{:ok, _id} = CommandStream.send(host_id, %{type: \"github_runner.stop\", host_id: host_id, runner_id: runner_id})"},
+                 {"runners.ex", "{:ok, _id} = CommandStream.send(host_id, command)"},
+                 # session.open: a person's shell on the VM, or its desktop to watch; what they do in it is theirs.
+                 {"vm_session.ex", "CommandStream.send(host_id, command)"}
+               ])
     end
   end
 

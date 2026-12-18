@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
@@ -254,6 +255,20 @@ func TestAStoppedVMStaysStopped(t *testing.T) {
 	android.state, android.stopped = "Off", true
 	if err := send(t, a, "named_vm.restart", named); err != nil || changes(android) != "stop start start" {
 		t.Fatalf("%v, android %q", err, changes(android))
+	}
+	// A restart asked before a person's stop that was carried out first leaves it stopped.
+	vm := a.knownVM("android")
+	vm.changing.Lock()
+	if err := a.HandleVM(context.Background(), commands.Command{Type: "named_vm.restart", Data: []byte(named)}); err != nil {
+		t.Fatal(err)
+	}
+	a.machine.mu.Lock()
+	vm.stoppedAt = time.Now().Add(time.Second)
+	a.machine.mu.Unlock()
+	vm.changing.Unlock()
+	a.machine.work.Wait()
+	if outcome := vm.lastCommand; outcome.OK || outcome.Error != errStopped.Error() || changes(android) != "stop start start" {
+		t.Fatalf("%+v, android %q", outcome, changes(android))
 	}
 	// Someone started it on the machine itself: it is not stopped any more.
 	android.stopped = true

@@ -203,7 +203,11 @@ defmodule SymphonyElixir.GitHubRunners do
     end
   end
 
-  defp place_one(missing, repository, now) do
+  # Picked and written down while no ticket is placed and no VM stopped (`Placement.exclusively/1`): a stop sees the
+  # runner, and a ticket and a job never take one VM's last place both.
+  defp place_one(missing, repository, now), do: Placement.exclusively(fn -> place_and_start(missing, repository, now) end)
+
+  defp place_and_start(missing, repository, now) do
     case missing.labels |> Jobs.host_kind() |> Placement.place_github_job(now: now) do
       {:ok, host_id} -> with :ok <- Runners.start(host_id, repository, missing.labels, now), do: nil
       {:error, why} -> why

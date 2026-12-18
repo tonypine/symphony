@@ -43,6 +43,8 @@ type machineVM struct {
 	hostReported   bool
 	// madeAt is when this agent last made the VM (created or replaced it); zero before it did.
 	madeAt time.Time
+	// stoppedAt is when this agent last stopped the VM for a person; zero before it did.
+	stoppedAt time.Time
 	// creating is set while this agent creates (or recreates) the VM: until the creation ends, a
 	// Mac's VM has no owner file yet and is this machine's all the same.
 	creating bool
@@ -402,6 +404,13 @@ func (v *machineVM) madeVM(hostID string) {
 	v.hostID, v.owned = hostID, true
 }
 
+// stoppedVMSince is whether a person's stop of the VM was carried out after since.
+func (v *machineVM) stoppedVMSince(since time.Time) bool {
+	v.agent.machine.mu.Lock()
+	defer v.agent.machine.mu.Unlock()
+	return v.stoppedAt.After(since)
+}
+
 // madeVMSince is whether the VM was made after since.
 func (v *machineVM) madeVMSince(since time.Time) bool {
 	v.agent.machine.mu.Lock()
@@ -565,6 +574,11 @@ func (v *machineVM) change(ctx context.Context, step, stepID, reason string, set
 	case step == "vm.stop":
 		v.doing("Stopping VM")
 		err, done = v.stop(ctx), "Stopped the host VM"
+		if err == nil {
+			v.agent.machine.mu.Lock()
+			v.stoppedAt = time.Now()
+			v.agent.machine.mu.Unlock()
+		}
 	case step == "vm.start":
 		v.doing("Starting VM")
 		err, done = v.start(ctx), "Started the host VM"
@@ -617,7 +631,7 @@ func (v *machineVM) recordOutcome(step, stepID string, err error) {
 }
 
 // restart shuts the VM down and starts it. One a person stopped is started: Symphony asks a restart of none it holds
-// stopped.
+// stopped (a restart taken before a stop it carried out after is refused before it gets here).
 func (v *machineVM) restart(ctx context.Context) error {
 	if state, err := v.driver.Inspect(ctx); err == nil && state.Stopped {
 		return v.driver.Start(ctx)

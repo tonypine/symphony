@@ -380,6 +380,12 @@ func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 			vm.record("Left the host VM as it is: it was made after Symphony asked", body.Reason)
 			return
 		}
+		// A person stopped the VM after the restart was asked: it stays stopped.
+		if step == "vm.restart" && vm.stoppedVMSince(received) {
+			vm.recordOutcome(step, body.StepID, errStopped)
+			vm.record("Left the host VM stopped: a person stopped it after Symphony asked for the restart", body.Reason)
+			return
+		}
 		vm.change(ctx, step, body.StepID, body.Reason, body.Settings)
 	}()
 	return nil
