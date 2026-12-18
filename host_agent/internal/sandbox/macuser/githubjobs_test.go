@@ -315,6 +315,34 @@ func TestTheMemoryOfAJobIsWhatItsAccountsProcessesUse(t *testing.T) {
 	ended(t, jobs, "rnr_1")
 }
 
+// pf forgets its rules when the VM starts. The agent's start loads the fence again once the VM has an account of GitHub jobs,
+// so what a step left for the desktop user's next login is fenced before any job starts; a VM with none loads nothing.
+func TestTheAgentsStartLoadsTheFenceWhenTheVMHasAnAccountOfGitHubJobs(t *testing.T) {
+	jobs, f := newGitHubJobs(t, "echo ran")
+	ctx := context.Background()
+	if err := jobs.FenceAtStart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if argv := strings.Join(f.argv(t), "\n"); strings.Contains(argv, "pfctl") {
+		t.Fatalf("a fence loaded with no account\n%s", argv)
+	}
+	if err := jobs.Start(ctx, githubrunner.Start{ID: "rnr_1", Repository: "web", Configuration: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	ended(t, jobs, "rnr_1")
+	if err := os.Remove(filepath.Join(f.state, "rules")); err != nil {
+		t.Fatal(err)
+	}
+	f.resetArgv()
+	restarted := &GitHubJobs{Driver: f.driver, Root: jobs.Root, Programs: jobs.Programs, Log: jobs.Log}
+	if err := restarted.FenceAtStart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rules, _ := os.ReadFile(filepath.Join(f.state, "rules")); !strings.Contains(string(rules), "user { 501") {
+		t.Fatalf("rules\n%s", rules)
+	}
+}
+
 // Nothing fences this test's own user, so the check, which makes real connections, has to say so.
 func TestTheFenceIsCheckedWithRealConnectionsBeforeAJob(t *testing.T) {
 	waysInNothingServes(t)

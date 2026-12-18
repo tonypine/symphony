@@ -205,6 +205,9 @@ func githubJobs(driver sandbox.Driver, logger *log.Logger) githubrunner.Machine 
 		return &githubrunner.Containers{Firewall: driver.Firewall}
 	case *macuser.Driver:
 		jobs := macuser.NewGitHubJobs(driver, logger)
+		if err := jobs.FenceAtStart(context.Background()); err != nil {
+			logger.Printf("%v: the next GitHub job loads it again, and does not start without it", err)
+		}
 		jobs.ServeDesktops(context.Background())
 		return jobs
 	}

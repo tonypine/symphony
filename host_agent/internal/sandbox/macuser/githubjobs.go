@@ -453,7 +453,8 @@ func vmWaysIn() []PortRange {
 	return ranges
 }
 
-// fence loads the rules of every account of GitHub jobs the host has, at each start: pf forgets them when the VM starts.
+// fence loads the rules of every account of GitHub jobs the host has, at each start and at the agent's (FenceAtStart): pf
+// forgets them when the VM starts. A host with none loads nothing.
 //
 // Once the VM has one, the desktop user is fenced with them for good, not only while a step has the desktop: what a step
 // left that a sweep could not end (steps.go in package desktop) stays fenced too. A Mac VM that takes GitHub jobs takes no
@@ -478,15 +479,17 @@ func (g *GitHubJobs) fence(ctx context.Context) error {
 			uids = append(uids, user.uid)
 		}
 	}
+	if len(uids) == 0 {
+		// No account to fence: a VM that never took a GitHub job.
+		return nil
+	}
 	var desktop string
-	if len(uids) > 0 {
-		user, found, err := d.lookup(ctx, d.desktopUserName())
-		if err != nil {
-			return err
-		}
-		if found {
-			desktop = user.uid
-		}
+	user, found, err := d.lookup(ctx, d.desktopUserName())
+	if err != nil {
+		return err
+	}
+	if found {
+		desktop = user.uid
 	}
 	rules := fenceRules(uids, desktop, append([]PortRange{d.ProxyPorts, {First: statusPort(), Last: statusPort()}}, vmWaysIn()...)...)
 	if _, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Pfctl, args: []string{"-a", githubPfAnchor, "-f", "-"}, stdin: rules}); err != nil {

@@ -20,6 +20,15 @@ func (g *GitHubJobs) fenceIn(ctx context.Context) error {
 	return g.fence(ctx)
 }
 
+// FenceAtStart loads the fence at the agent's start, once the VM has an account of GitHub jobs: pf forgot it when the VM
+// started, and a LaunchAgent a step left that could not be removed starts at the desktop user's login, before any job loads it.
+func (g *GitHubJobs) FenceAtStart(ctx context.Context) error {
+	if err := g.fenceIn(ctx); err != nil {
+		return fmt.Errorf("the fence of the accounts of GitHub jobs: %w", err)
+	}
+	return nil
+}
+
 // fenceScript is run as a job's account: it has to reach a port of its own on the loopback, $1, and not the agent's, $2,
 // on 127.0.0.1 or ::1, nor a server on the VM's private address $3, port $4, nor any of the VM's own ports on the loopback
 // that follow (the agent's status page, the ways in), tried together; the agent listens on those nothing serves
