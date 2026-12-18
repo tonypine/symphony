@@ -104,6 +104,9 @@ type Driver struct {
 
 	unclosedOnce sync.Once
 	unclosed     *uisession.Unclosed
+	// askedEvery and againEvery stand in for runnerAskedEvery and unclosedAgainEvery when set (unclosed.go):
+	// a test's own, so no driver of another test reads them as they change.
+	askedEvery, againEvery time.Duration
 }
 
 // The sandbox's side of its mounts.
@@ -205,6 +208,13 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		}
 	}
 	if container == nil || container.State.Status != "running" {
+		// The control folder is on /run, a tmpfs a reboot clears: a stopped container's bind source
+		// may be gone, and Docker refuses to start it without one.
+		if container != nil {
+			if err := sharedDir(d.ControlRoot, filepath.Join(d.ControlRoot, ticket)); err != nil {
+				return box, err
+			}
+		}
 		if _, err := run(ctx, nil, nil, "start", containerName(ticket)); err != nil {
 			return box, err
 		}
