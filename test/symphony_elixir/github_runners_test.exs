@@ -592,6 +592,20 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert [%{host_id: ^host}, %{labels: ["arm64", "symphony-linux"], host_id: ^arm}] = Runners.unended()
     end
 
+    test "a runner its VM reported running is in the memory the VM reports, and counts once", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued"), job(2, "queued")])
+      start!(world)
+      [first, second] = Runners.unended()
+      host_row = fn -> Store.read(fn -> Store.get(Host, host) end) end
+      # Two starting runners the report does not know yet need a reserve each beside the one more place.
+      report!(host, [%{"id" => first.id, "state" => "starting"}, %{"id" => second.id, "state" => "starting"}], %{memory_available_mb: 4096})
+      assert Places.low_memory(host_row.()) == {:low_memory, 0, 2048}
+
+      report!(host, [%{"id" => first.id, "state" => "running"}, %{"id" => second.id, "state" => "running"}], %{memory_available_mb: 4096})
+      assert Places.low_memory(host_row.()) == nil
+    end
+
     test "a VM with too little memory says how much" do
       host = host!("linux-1")
       report!(host, [], %{memory_available_mb: 1024})

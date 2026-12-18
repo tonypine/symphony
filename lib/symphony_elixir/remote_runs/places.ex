@@ -18,8 +18,8 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   of is taken then, which counts too few when they are not the same tickets.
 
   A host whose limits a person set also takes nothing while its memory is low: the memory its agent reports available,
-  less a place's reserve for each place held that the report did not know yet, has to hold one more reserve and the
-  memory to be kept free.
+  less a place's reserve for each place held that the report did not know yet (a sandbox it did not list, a runner it
+  did not say runs), has to hold one more reserve and the memory to be kept free.
   """
 
   require Logger
@@ -92,13 +92,20 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   def low_memory(host, held \\ held()) do
     with %VmLimits{} = limits <- VmLimits.read(host),
          available when is_integer(available) <- capacity(host)["memory_available_mb"] do
-      unreported = held |> Map.get(host.id, MapSet.new()) |> MapSet.difference(sandboxes(host)) |> MapSet.size()
+      reported = MapSet.union(sandboxes(host), running_runners(host))
+      unreported = held |> Map.get(host.id, MapSet.new()) |> MapSet.difference(reported) |> MapSet.size()
       free = available - unreported * limits.place_reserve_mb
       needed = limits.place_reserve_mb + limits.free_memory_floor_mb
       if free < needed, do: {:low_memory, free, needed}
     else
       _not_set_or_known -> nil
     end
+  end
+
+  # The runners the host's agent said run: their memory is out of what it reports available. One that can't be read is
+  # not known to run.
+  defp running_runners(host) do
+    for %{host_id: host_id, state: state, id: id} <- Runners.unended(), host_id == host.id, state in ["waiting", "busy"], into: MapSet.new(), do: {:github_job, id}
   end
 
   @doc """
