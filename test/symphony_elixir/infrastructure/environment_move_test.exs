@@ -75,7 +75,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
 
     apps =
       for %{"project" => %{"name" => project, "services" => services}} = deploy <- manifest.deploys, service <- services, into: %{} do
-        {"#{project}/#{service}", if(service in (deploy["idle"] || []), do: "paused", else: Map.get(broken, :app, "healthy"))}
+        {"#{project}/#{service}", if(service in (deploy["idle"] || []) and !broken[:runs_idle], do: "paused", else: Map.get(broken, :app, "healthy"))}
       end
 
     %{Compose.connector() => "healthy"} |> Map.merge(pages) |> Map.merge(apps)
@@ -698,6 +698,18 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     assert pages(world.host) == ["shop-production-maintenance"]
     assert [%{"idle" => [_one | _more]}] = manifest(world.host).deploys
     assert [%{"state" => "read_only"}] = manifest(world.host).site_data
+
+    # Its old agent says the data is read-only, as the release before asked from the start: the site moves on only once
+    # the host has read its services stopped since saving went off.
+    pass!(world, world.host, %{report: %{"services_age_ms" => 600_000}})
+    advance()
+    assert %{stage: "stop_writes"} = move(move.id)
+    pass!(world, world.host, %{runs_idle: true})
+    advance()
+    assert %{stage: "stop_writes"} = move(move.id)
+    pass!(world, world.host)
+    advance()
+    assert %{stage: "copy"} = move(move.id)
     assert %{state: "done"} = until!(world, move.id, nil)
   end
 

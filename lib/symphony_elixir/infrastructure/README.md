@@ -315,7 +315,8 @@ is written to; it joins no data network and reads no secret. Docker answers that
 site's while both run: cloudflared dials each address in turn, so one that does not listen yet (the page as it starts,
 the site as it comes back) is passed over. The site stops only once the page answers, and a page that does not answer
 within five minutes ends the move with the site untouched. A host fails a stage for lateness only on what it said since Symphony started, so a
-downtime of Symphony's longer than those five minutes fails nothing on a report from before it. The page's image is pulled ahead: the old host's manifest names it (`pull_ahead`) from `start_beside` on, and its
+downtime of Symphony's longer than those five minutes fails nothing on a report from before it. The data is copied only once the old
+host says it takes no write and has read every service of the site stopped since saving went off. The page's image is pulled ahead: the old host's manifest names it (`pull_ahead`) from `start_beside` on, and its
 agent pulls it when absent, so the page starts with no pull when the site is to stop. A page that does not answer
 ends the move with the host's own words of its project (a pull refused, say), from its report's `error`, where each
 project the agent could not keep is a line: one project that fails keeps none of the others from being applied, and

@@ -484,10 +484,13 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     end
   end
 
+  # The data is copied once the old host says it takes no write and has read every service of the site stopped since
+  # saving went off: a read-only data said on a manifest of before (a move of the release before the hold) is not
+  # enough.
   defp stage("stop_writes", move, _deploy, now) do
-    case said(move, move.from_host_id) do
-      %{"state" => "read_only"} -> next(move, "copy", %{}, now)
-      said -> late(move, move.from_host_id, now, "#{host_name(move.from_host_id)} could not stop the site: #{said["error"] || "it did not answer"}")
+    case {said(move, move.from_host_id), site_stopped?(move)} do
+      {%{"state" => "read_only"}, true} -> next(move, "copy", %{}, now)
+      {said, _stopped?} -> late(move, move.from_host_id, now, "#{host_name(move.from_host_id)} could not stop the site: #{said["error"] || "it did not answer"}")
     end
   end
 
@@ -514,6 +517,13 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
   defp stage("allow_writes", move, _deploy, now) do
     if move.data["services"] == [] or said(move, move.to_host_id)["state"] == "writable", do: done(move, now), else: :wait
+  end
+
+  defp site_stopped?(move) do
+    {live, host} = Store.read(fn -> {Store.get(Deploy, move.live_id), Store.get(Host, move.from_host_id)} end)
+    report = Map.get(host, :last_report) || %{}
+    %{"name" => project, "services" => names} = live.plan["app"]["project"]
+    read_since?(report, move.saving_off_at) and Enum.all?(names, &(report["services"]["#{project}/#{&1}"] not in ["healthy", "running"]))
   end
 
   # Whether the old host's maintenance page answers, by what the host read of its services since the stage began; when
