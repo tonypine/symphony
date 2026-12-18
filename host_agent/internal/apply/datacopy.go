@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -74,7 +75,7 @@ func toldOf(said string) string {
 			quoting = holdsValues(line)
 		}
 		if !quoting {
-			kept = append(kept, line)
+			kept = append(kept, withoutQuotedValues(line))
 		}
 	}
 	text := strings.Join(kept, "\n")
@@ -82,6 +83,27 @@ func toldOf(said string) string {
 		text = strings.ToValidUTF8(text[len(text)-maxSaid:], "")
 	}
 	return text
+}
+
+// quoted is a text Postgres quotes in a message, with the word before it.
+var quoted = regexp.MustCompile(`(\w+)?(\s*)("[^"]*"|'[^']*')`)
+
+// namedBy are the words after which Postgres quotes a name, not a value: those names are told.
+var namedBy = map[string]bool{
+	"table": true, "relation": true, "column": true, "constraint": true, "index": true, "schema": true, "database": true,
+	"role": true, "type": true, "sequence": true, "view": true, "function": true, "extension": true, "trigger": true,
+}
+
+// withoutQuotedValues is line with each value it quotes left out ("…"), the names it quotes kept.
+func withoutQuotedValues(line string) string {
+	return quoted.ReplaceAllStringFunc(line, func(found string) string {
+		parts := quoted.FindStringSubmatch(found)
+		if namedBy[strings.ToLower(parts[1])] {
+			return found
+		}
+		mark := parts[3][:1]
+		return parts[1] + parts[2] + mark + "…" + mark
+	})
 }
 
 // valueLines begin the lines of a Postgres message that quote data: its detail, its context, its hint, the statement

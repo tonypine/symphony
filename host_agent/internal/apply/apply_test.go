@@ -329,3 +329,19 @@ func TestADeployHeldWholeStopsEveryServiceAndStartsNone(t *testing.T) {
 		t.Fatalf("awake = %v", Awake(deploy))
 	}
 }
+
+// An error line itself can quote a value it refused: the value is left out, the error's shape and the names it
+// quotes (a table, a constraint) told.
+func TestAFailedProgramsErrorLeavesOutTheValuesItQuotes(t *testing.T) {
+	for said, told := range map[string]string{
+		`pg_restore: error: COPY failed for table "users": ERROR:  invalid input syntax for type integer: "someone@example.com"`: `pg_restore: error: COPY failed for table "users": ERROR:  invalid input syntax for type integer: "…"`,
+		`ERROR:  value "99999999999" is out of range for type integer`:                                                           `ERROR:  value "…" is out of range for type integer`,
+		`ERROR:  invalid input value for enum mood: 'very happy'`:                                                                `ERROR:  invalid input value for enum mood: '…'`,
+		`ERROR:  duplicate key value violates unique constraint "users_email_key"`:                                               `ERROR:  duplicate key value violates unique constraint "users_email_key"`,
+		`ERROR:  null value in column "email" of relation "users" violates not-null constraint`:                                  `ERROR:  null value in column "email" of relation "users" violates not-null constraint`,
+	} {
+		if got := toldOf(said); got != told {
+			t.Errorf("toldOf(%q) = %q, not %q", said, got, told)
+		}
+	}
+}
