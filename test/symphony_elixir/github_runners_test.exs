@@ -239,6 +239,36 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert [%{type: "github_runner.start", runner_id: ^kept}] = commands(host)
     end
 
+    test "a restart after 15 minutes away ends no runner before its VM could report", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued"), job(2, "queued")])
+      start!(world)
+      [waiting, starting] = Runners.unended()
+      report!(host, [%{"id" => waiting.id, "state" => "running"}, %{"id" => starting.id, "state" => "starting"}])
+      stop_supervised!(GitHubRunners)
+
+      # Symphony comes back 15 minutes later: nothing could report to it meanwhile.
+      ago!(Host, host, :last_reported_at, 900)
+      ago!(Runner, starting.id, :state_at, 900)
+      start_supervised!({GitHubRunners, [repositories: fn -> [@repository] end] ++ world.gh})
+      look!()
+      assert [%{state: "waiting"}, %{state: "starting"}] = Runners.unended()
+      refute Enum.any?(commands(host), &(&1.type == "github_runner.stop"))
+
+      # The same after a sleep of the Mac: the look after it is the first in 15 minutes.
+      ago = &DateTime.add(DateTime.utc_now(), -&1)
+      :sys.replace_state(GitHubRunners, &%{&1 | listening_since: ago.(3600), looked_at: ago.(900)})
+      ago!(Host, host, :last_reported_at, 900)
+      look!()
+      assert [%{state: "waiting"}, %{state: "starting"}] = Runners.unended()
+
+      # Ten minutes of listening with no word from the VM end them all the same.
+      :sys.replace_state(GitHubRunners, &%{&1 | listening_since: ago.(601)})
+      look!()
+      assert Runners.unended() == []
+      assert %{state: "ended", lost: true, ended_why: "linux-1 stopped answering."} = row(waiting)
+    end
+
     test "a second fetch of the configuration deletes the first registration and makes another", %{github: github} = world do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
@@ -359,14 +389,20 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       report!(host, [%{"id" => second.id, "state" => "running"}])
       assert %{state: "ended", lost: true, ended_why: "Its VM no longer runs it."} = row(first)
 
-      # A VM made again has not reported yet.
-      {:ok, _host, []} = Store.write(fn -> with({:ok, row} <- Store.update(Host, host, %{last_reported_at: nil}, DateTime.utc_now()), do: {:ok, row, []}) end)
+      ago!(Host, host, :last_reported_at, 599)
       look!()
       assert %{state: "waiting"} = row(second)
-
       ago!(Host, host, :last_reported_at, 601)
       look!()
       assert %{state: "ended", lost: true, ended_why: "linux-1 stopped answering."} = row(second)
+
+      # A VM made again that never reported in the ten minutes Symphony listened holds no place.
+      :ok = Runners.start(host, @repository, @linux, DateTime.utc_now())
+      [fourth] = Runners.unended()
+      report!(host, [%{"id" => fourth.id, "state" => "running"}])
+      {:ok, _host, []} = Store.write(fn -> with({:ok, row} <- Store.update(Host, host, %{last_reported_at: nil}, DateTime.utc_now()), do: {:ok, row, []}) end)
+      look!()
+      assert %{state: "ended", lost: true, ended_why: "linux-1 stopped answering."} = row(fourth)
 
       :ok = Runners.start(host, @repository, @linux, DateTime.utc_now())
       [third] = Runners.unended()
@@ -417,7 +453,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       ago!(Runner, runner.id, :state_at, 8 * 86_400)
       :ok = Runners.forget_old(DateTime.utc_now())
       assert Runners.list() == []
-      assert Runners.look(DateTime.utc_now(), gh) == :ok
+      assert Runners.look(DateTime.utc_now(), DateTime.utc_now(), gh) == :ok
     end
 
     test "rows that can't be read count none, and say so" do
@@ -674,8 +710,9 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
   defp record!(said), do: :ok = said |> Jobs.read() |> Jobs.record("web")
 
+  # A Symphony that has listened for an hour: a VM silent for ten minutes is silent.
   defp start!(world, repositories \\ fn -> [@repository, %{key: "local", github: nil}] end) do
-    start_supervised!({GitHubRunners, [repositories: repositories] ++ world.gh})
+    start_supervised!({GitHubRunners, [repositories: repositories, listening_since: DateTime.add(DateTime.utc_now(), -3600)] ++ world.gh})
     look!()
   end
 

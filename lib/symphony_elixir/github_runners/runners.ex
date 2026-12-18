@@ -4,7 +4,8 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   A runner's row is written before its VM hears of it, and holds a place of the VM from then until it `ended`. Only the VM's agent ends
   it, by saying that it is gone, or by not listing one that it had: a runner whose job GitHub says is over may still be there. Two things
-  stand in for the agent: a start it said nothing of for two minutes, and a VM that has not reported for ten.
+  stand in for the agent: a start it said nothing of for two minutes, and a VM that has not reported for ten. Both count from when
+  Symphony started listening at the latest: a VM could not report to a Symphony that was stopped or asleep.
 
   A runner's registration is removed as it ends. One GitHub could not be asked about then is asked for again at each look, as its row
   keeps `github_runner_id` until it is gone.
@@ -164,15 +165,18 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
     :ok
   end
 
-  @doc "Looks at each runner that has not ended: which job it got, and whether it waited, or said nothing, for too long."
-  @spec look(DateTime.t(), keyword()) :: :ok
-  def look(now, opts) do
+  @doc """
+  Looks at each runner that has not ended: which job it got, and whether it waited, or said nothing, for too long. Silence counts
+  from `listening_since` at the earliest, when Symphony started listening to the hosts.
+  """
+  @spec look(DateTime.t(), DateTime.t(), keyword()) :: :ok
+  def look(now, listening_since, opts) do
     jobs = for %{runner_name: name} = job when name != nil <- Jobs.list(), into: %{}, do: {name, job}
     hosts = Map.new(Store.read(fn -> Store.all(Host) end), &{&1.id, &1})
 
     for runner <- unended() do
       runner = take_job(runner, jobs[runner.id], now)
-      check(runner, hosts[runner.host_id], jobs[runner.id], now, opts)
+      check(runner, hosts[runner.host_id], jobs[runner.id], {now, listening_since}, opts)
     end
 
     for %{state: "ended", github_runner_id: id} = runner when id != nil <- list(), do: unregister(runner, opts)
@@ -187,19 +191,22 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
     %{runner | state: "busy", github_job_id: job.github_job_id, state_at: DateTime.to_iso8601(now)}
   end
 
-  defp check(runner, host, job, now, opts) do
-    case host_gone(host, now) do
-      nil -> check(runner, job, now, opts)
+  defp check(runner, host, job, {now, listening_since}, opts) do
+    case host_gone(host, listening_since, now) do
+      nil -> check(runner, job, {now, listening_since}, opts)
       why -> finish(runner, %{lost: true, ended_why: why}, now)
     end
   end
 
-  defp host_gone(nil, _now), do: "Its VM was removed."
-  defp host_gone(host, now), do: if(since(host.last_reported_at, now) > @silent_seconds, do: "#{host.name} stopped answering.")
+  # A VM that never reported, as one made again, is silent since Symphony listens.
+  defp host_gone(nil, _listening_since, _now), do: "Its VM was removed."
 
-  defp check(runner, job, now, opts) do
+  defp host_gone(host, listening_since, now),
+    do: if(since(latest(host.last_reported_at, listening_since), now) > @silent_seconds, do: "#{host.name} stopped answering.")
+
+  defp check(runner, job, {now, listening_since}, opts) do
     cond do
-      runner.state == "starting" -> check_start(runner, now)
+      runner.state == "starting" -> check_start(runner, listening_since, now)
       runner.state == "waiting" and since(runner.state_at, now) > @idle_seconds -> stop_idle(runner, opts)
       job != nil and job.state == "completed" and since(job.updated_at, now) > @idle_seconds -> send_stop(runner.host_id, runner.id)
       true -> :ok
@@ -208,8 +215,8 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   # The command is sent again until the grace is over: a restart of Symphony loses the ones not taken, and an agent that
   # knows the runner already does nothing.
-  defp check_start(runner, now) do
-    if since(runner.state_at, now) > @start_grace_seconds,
+  defp check_start(runner, listening_since, now) do
+    if since(latest(runner.state_at, listening_since), now) > @start_grace_seconds,
       do: finish(runner, %{lost: false, ended_why: "Its VM did not start it."}, now),
       else: send_start(runner)
   end
@@ -282,7 +289,13 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
     with {:ok, written, []} <- result, do: written
   end
 
-  defp since(nil, _now), do: 0
+  # The later of an ISO 8601 time (or none) and `listening_since`.
+  defp latest(nil, listening_since), do: DateTime.to_iso8601(listening_since)
+
+  defp latest(at, listening_since) do
+    {:ok, at_time, _offset} = DateTime.from_iso8601(at)
+    if DateTime.after?(at_time, listening_since), do: at, else: DateTime.to_iso8601(listening_since)
+  end
 
   defp since(at, now) do
     {:ok, at, _offset} = DateTime.from_iso8601(at)

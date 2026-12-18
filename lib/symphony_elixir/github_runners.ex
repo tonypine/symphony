@@ -6,7 +6,7 @@ defmodule SymphonyElixir.GitHubRunners do
 
   This process looks at the jobs and the runners when Symphony starts, when GitHub says something of a job (`delivered/2`), when a
   host reports (`after_report/3`), and by a timer. Each look keeps the rows true
-  (`SymphonyElixir.GitHubRunners.Runners.look/2`), reads whose code new jobs run, starts the runners that are missing
+  (`SymphonyElixir.GitHubRunners.Runners.look/3`), reads whose code new jobs run, starts the runners that are missing
   (`SymphonyElixir.GitHubRunners.Demand`), the releases' first, and has the jobs of broken VMs run again
   (`SymphonyElixir.GitHubRunners.Reruns`). GitHub itself is asked for its jobs at the first look and every five minutes, since a delivery may be lost.
 
@@ -28,8 +28,13 @@ defmodule SymphonyElixir.GitHubRunners do
   @busy_interval_ms 15_000
   @idle_interval_ms 60_000
   @refresh_interval_ms 300_000
+  # Longer than this between two looks, Symphony was not listening: it was asleep.
+  @away_seconds 180
 
-  @doc "Starts the process; `opts` takes its `:name`, `:gh_runner`, `:repositories` (a function) and `:refresh_interval_ms`."
+  @doc """
+  Starts the process; `opts` takes its `:name`, `:gh_runner`, `:repositories` (a function), `:refresh_interval_ms` and
+  `:listening_since`, when Symphony started listening to the hosts (now).
+  """
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts \\ []), do: GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
 
@@ -101,6 +106,8 @@ defmodule SymphonyElixir.GitHubRunners do
       repositories: Keyword.get(opts, :repositories, &WebhookSetup.repositories/0),
       refresh_interval_ms: Keyword.get(opts, :refresh_interval_ms, @refresh_interval_ms),
       refreshed_at: nil,
+      listening_since: Keyword.get_lazy(opts, :listening_since, &DateTime.utc_now/0),
+      looked_at: nil,
       waits: %{},
       timer: nil
     }
@@ -129,7 +136,8 @@ defmodule SymphonyElixir.GitHubRunners do
 
   defp looked(state) do
     now = DateTime.utc_now()
-    :ok = Runners.look(now, state.gh_opts)
+    state = listened(state, now)
+    :ok = Runners.look(now, state.listening_since, state.gh_opts)
 
     if Enum.any?(Infrastructure.list_hosts(), &Placement.takes_github_jobs?/1) do
       repositories = Enum.filter(state.repositories.(), & &1.github)
@@ -145,6 +153,15 @@ defmodule SymphonyElixir.GitHubRunners do
       Logger.error("GitHub's runners could not be looked at reason=#{Exception.format(:error, exception, __STACKTRACE__)}")
       state
   end
+
+  # A Mac that slept heard no report meanwhile: it listens again from now.
+  defp listened(%{looked_at: %DateTime{} = looked_at} = state, now) do
+    if DateTime.diff(now, looked_at) > @away_seconds,
+      do: %{state | listening_since: now, looked_at: now},
+      else: %{state | looked_at: now}
+  end
+
+  defp listened(state, now), do: %{state | looked_at: now}
 
   defp refresh(state, repositories, now) do
     monotonic = System.monotonic_time(:millisecond)
