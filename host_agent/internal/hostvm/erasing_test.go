@@ -19,8 +19,8 @@ var erasing = map[string]struct {
 	why    string
 }{
 	"internal/hyperv/hyperv.go":                       {8, "Create goes over a VM or a disk only with the making's note; Recreate runs only from machineVM.recreate and machineVM.make, on Symphony's yes for the VM they name; each VM's disk and seed are in its own folder; the rest is the seed"},
-	"internal/tart/tart.go":                           {4, "as hyperv.go; a failed provisioning deletes the VM it was making; and the set-up's copy, when no VM made from it answers"},
-	"internal/tart/copies.go":                         {2, "the copy of a set-up VM, which holds nothing of a host, and those of older set-ups, by the prefix no host VM's name can have"},
+	"internal/tart/tart.go":                           {3, "a failed provisioning deletes the VM it was making; and the set-up's copy, when no VM made from it answers"},
+	"internal/tart/copies.go":                         {3, "the copy of a set-up VM, which holds nothing of a host, and those of older set-ups, by the prefix no host VM's name can have; and Create's clone, which goes over a VM only with the making's note (as hyperv.go)"},
 	"internal/hyperv/copies.go":                       {2, "as tart/copies.go: files of the images folder with the copies' prefix"},
 	"internal/installui/removevm.go":                  {1, "the uninstaller's: the person was shown what it deletes of each VM, or that there is none, and the elevated step stops at one they were not shown"},
 	"internal/installui/worker_windows.go":            {2, "the uninstall's folders, after the VM's removal was agreed"},

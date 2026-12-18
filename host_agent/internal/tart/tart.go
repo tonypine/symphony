@@ -131,6 +131,11 @@ type VM struct {
 	Log *log.Logger
 	// pulling is held by one of the Mac's VMs at a time, while it has tart pull the image they share.
 	pulling *sync.Mutex
+	// copying is held by one of the Mac's VMs at a time, while it clones the set-up's copy, keeps it or deletes it: a
+	// copy is never deleted in the middle of a sibling's clone. answeredCopies are the copies a VM made of them answered
+	// from, since the agent started: a good copy, which a later VM's silence does not remove.
+	copying        *sync.Mutex
+	answeredCopies *sync.Map
 }
 
 // New is the host VM `symphony-host`, cloned from Image, run by tart at tartPath, its owner kept
@@ -153,6 +158,9 @@ func New(dir, tartPath string) *VM {
 		FreeDiskGB:   func() float64 { return machine.New().Read().DiskFreeGB },
 		Sleep:        time.Sleep,
 		pulling:      &sync.Mutex{},
+
+		copying:        &sync.Mutex{},
+		answeredCopies: &sync.Map{},
 	}
 }
 
@@ -357,12 +365,9 @@ func (v *VM) Create(ctx context.Context, provisioning hostvm.Provisioning, setti
 	v.stage(hostvm.StageCreate, 0, 0)
 	// A job left loaded would start the VM before it has its settings.
 	v.stopVM(ctx)
-	source, setsUp, err := v.source(ctx, provisioning)
+	source, setsUp, err := v.cloneSource(ctx, provisioning)
 	if err != nil {
 		return err
-	}
-	if _, err := v.Run.Run(ctx, "", v.Tart, "clone", source, v.Name); err != nil {
-		return fmt.Errorf("creating the host VM: %w", err)
 	}
 	provisioned := false
 	defer func() {
@@ -384,6 +389,9 @@ func (v *VM) Create(ctx context.Context, provisioning hostvm.Provisioning, setti
 	}
 	if err := v.awaitGuest(ctx); err != nil {
 		return v.copyAnswersNot(ctx, err, setsUp || source == v.copyName())
+	}
+	if source == v.copyName() {
+		v.answeredCopies.Store(source, true)
 	}
 	output, err := v.Run.Run(ctx, provisioning.Identity, v.Tart, "exec", "-i", v.Name, "/usr/bin/sudo", "-n", "/bin/sh", "-s")
 	if err != nil {
@@ -410,7 +418,8 @@ func (v *VM) Create(ctx context.Context, provisioning hostvm.Provisioning, setti
 
 // copyAnswersNot is failure, the guest of a VM made from a set-up's copy that never answered at its first boot, with what
 // tart said of the VM, and with the copy removed: every VM made of it would start the same, and the next VM is set up
-// again. made says the VM was made of the copy, or of the set-up that kept it.
+// again. A copy a VM made of it answered from stays: the silence is this VM's, or a Mac too busy. made says the VM was
+// made of the copy, or of the set-up that kept it.
 func (v *VM) copyAnswersNot(ctx context.Context, failure error, made bool) error {
 	if said := strings.TrimSpace(readTail(v.runLog(), 1500)); said != "" {
 		failure = fmt.Errorf("%w; tart run said: %s", failure, said)
@@ -418,6 +427,11 @@ func (v *VM) copyAnswersNot(ctx context.Context, failure error, made bool) error
 	if !made {
 		return failure
 	}
+	if _, answered := v.answeredCopies.Load(v.copyName()); answered {
+		return fmt.Errorf("%w (the set-up's copy %s it was made from is kept: a VM made of it answered)", failure, v.copyName())
+	}
+	v.copying.Lock()
+	defer v.copying.Unlock()
 	if copied, err := v.holdsCopy(ctx); err != nil || !copied {
 		return failure
 	}

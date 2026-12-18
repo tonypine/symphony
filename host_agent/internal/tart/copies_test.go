@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 )
@@ -224,4 +225,84 @@ func TestACopyWhoseVMNeverAnswersIsRemoved(t *testing.T) {
 	if err := fourth.Create(context.Background(), hostvm.Provisioning{Identity: "identity"}, settings, owner); err == nil || strings.Contains(err.Error(), "copy") {
 		t.Fatalf("err = %v\n%s", err, plain.seen())
 	}
+}
+
+// A copy a VM made of it answered from is a good one: a later VM's silence is that VM's, or a Mac too busy, and the copy
+// stays for the next.
+func TestACopyAVMAnsweredFromIsKeptWhenAnotherNeverAnswers(t *testing.T) {
+	answered := &fakeRunner{answers: map[string]string{get: imageDisk}}
+	first := testVM(t, answered)
+	answered.answers[listLocal] = copyOf(first)
+	if err := first.Create(context.Background(), hostvm.Provisioning{SetUp: "set up", Identity: "identity"}, settings, owner); err != nil {
+		t.Fatal(err)
+	}
+	opened, err := Fleet{First: first}.Open("other", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	silent := &fakeRunner{answers: map[string]string{"tart get other": imageDisk}, fail: map[string]int{"tart exec other /usr/bin/true": -1}}
+	silent.answers[listLocal] = copyOf(first)
+	other := opened.(*VM)
+	other.Run, other.GuestWait = silent, 0
+	err = other.Create(context.Background(), hostvm.Provisioning{SetUp: "set up", Identity: "identity"}, settings, hostvm.Owner{MachineID: "hst_1", HostID: "hst_other"})
+	if err == nil || !strings.Contains(err.Error(), "never answered") || strings.Contains(silent.seen(), "tart delete "+first.copyName()) ||
+		!strings.Contains(err.Error(), "the set-up's copy "+first.copyName()+" it was made from is kept: a VM made of it answered") {
+		t.Fatalf("err = %v\n%s", err, silent.seen())
+	}
+}
+
+// The copy is cloned, kept and deleted by one of the Mac's VMs at a time: one VM's removal of it never comes in the middle
+// of another's clone.
+func TestTheCopyIsClonedAndDeletedByOneVMAtATime(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{get: imageDisk}, fail: map[string]int{"tart exec symphony-host /usr/bin/true": -1}}
+	vm := testVM(t, run)
+	vm.GuestWait = 0
+	run.answers[listLocal] = copyOf(vm)
+	opened, err := Fleet{First: vm}.Open("other", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sibling := opened.(*VM)
+	// The sibling clones while this VM is made: before this VM's clone, and again while its guest is awaited.
+	vm.Run = siblingCloning{run, sibling}
+	sibling.copying.Lock()
+	failed := make(chan error)
+	go func() {
+		failed <- vm.Create(context.Background(), hostvm.Provisioning{Identity: "identity"}, settings, owner)
+	}()
+	time.Sleep(20 * time.Millisecond)
+	if strings.Contains(run.seen(), "tart clone") {
+		t.Fatalf("cloned while a sibling held the copy:\n%s", run.seen())
+	}
+	_, _ = run.Run(context.Background(), "", "sibling's clone ended")
+	sibling.copying.Unlock()
+	if err := <-failed; err == nil || !strings.Contains(run.seen(), "tart delete "+vm.copyName()) {
+		t.Fatalf("err = %v\n%s", err, run.seen())
+	}
+	// The sibling's second clone has ended.
+	sibling.copying.Lock()
+	defer sibling.copying.Unlock()
+	seen := run.seen()
+	if strings.LastIndex(seen, "sibling's clone ended") > strings.Index(seen, "tart delete "+vm.copyName()) {
+		t.Fatalf("the copy was deleted during a sibling's clone:\n%s", seen)
+	}
+}
+
+// siblingCloning is a runner during whose first wait for the guest a sibling clones the copy for a while.
+type siblingCloning struct {
+	*fakeRunner
+	sibling *VM
+}
+
+func (s siblingCloning) Run(ctx context.Context, stdin, program string, args ...string) (string, error) {
+	if strings.Join(args, " ") == "exec symphony-host /usr/bin/true" && !strings.Contains(s.seen(), "sibling clones") {
+		s.sibling.copying.Lock()
+		_, _ = s.fakeRunner.Run(ctx, "", "sibling clones")
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			_, _ = s.fakeRunner.Run(ctx, "", "sibling's clone ended")
+			s.sibling.copying.Unlock()
+		}()
+	}
+	return s.fakeRunner.Run(ctx, stdin, program, args...)
 }

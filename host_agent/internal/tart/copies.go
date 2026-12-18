@@ -49,6 +49,20 @@ func (v *VM) source(ctx context.Context, provisioning hostvm.Provisioning) (sour
 	return v.Image, provisioning.SetUp != "", nil
 }
 
+// cloneSource clones the VM from its source (source), under the copy's lock: the copy is not deleted meanwhile.
+func (v *VM) cloneSource(ctx context.Context, provisioning hostvm.Provisioning) (source string, setsUp bool, err error) {
+	v.copying.Lock()
+	defer v.copying.Unlock()
+	source, setsUp, err = v.source(ctx, provisioning)
+	if err != nil {
+		return "", false, err
+	}
+	if _, err := v.Run.Run(ctx, "", v.Tart, "clone", source, v.Name); err != nil {
+		return "", false, fmt.Errorf("creating the host VM: %w", err)
+	}
+	return source, setsUp, nil
+}
+
 // xcodeFile is the archive of the Xcode a VM gets, in ImagesDir.
 func (v *VM) xcodeFile() (string, error) {
 	found, _ := filepath.Glob(filepath.Join(v.ImagesDir, "Xcode_"+hostvm.XcodeVersion+"*.xip"))
@@ -94,6 +108,8 @@ func (v *VM) setUp(ctx context.Context, script string, settings hostvm.Settings)
 
 // keepCopy clones the VM into the copy, and deletes the copies of other set-ups.
 func (v *VM) keepCopy(ctx context.Context) error {
+	v.copying.Lock()
+	defer v.copying.Unlock()
 	if _, err := v.Run.Run(ctx, "", v.Tart, "clone", v.Name, v.copyName()); err != nil {
 		return err
 	}
