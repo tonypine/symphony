@@ -149,3 +149,32 @@ func TestAStepThatCannotAskSaysWhatItNeeds(t *testing.T) {
 		}
 	}
 }
+
+// A job that talks to its socket itself, not through the program, is held to the program's 60 minutes too: the agent says
+// why, and runs nothing.
+func TestTheAgentRefusesAStepThatAsksForMoreThanAnHour(t *testing.T) {
+	ran := false
+	serve(t, func(context.Context, Request, func(), io.Writer) (int, error) {
+		ran = true
+		return 0, nil
+	})
+	for _, body := range []string{
+		`{"argv":["true"],"wait_seconds":60,"limit_seconds":3601}`,
+		`{"argv":["true"],"wait_seconds":3601,"limit_seconds":60}`,
+		`{"argv":["true"],"wait_seconds":60,"limit_seconds":1e300}`,
+	} {
+		connection, err := net.Dial("unix", os.Getenv(SocketVariable))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(connection, "POST %s HTTP/1.0\r\nContent-Length: %d\r\n\r\n%s", Path, len(body), body)
+		said, _ := io.ReadAll(connection)
+		connection.Close()
+		if !strings.Contains(string(said), "400 Bad Request") || !strings.Contains(string(said), "60 minutes at most") {
+			t.Fatalf("%s: %s", body, said)
+		}
+	}
+	if ran {
+		t.Fatal("a step past the hour ran")
+	}
+}

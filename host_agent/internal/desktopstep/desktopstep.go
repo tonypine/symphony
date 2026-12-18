@@ -54,6 +54,9 @@ type Request struct {
 func (r Request) Wait() time.Duration  { return time.Duration(r.WaitSeconds * float64(time.Second)) }
 func (r Request) Limit() time.Duration { return time.Duration(r.LimitSeconds * float64(time.Second)) }
 
+// mostSeconds is the longest a step may wait for its turn, and the longest it may run then.
+const mostSeconds = 60 * 60
+
 // event is one of: its turn came, what the command printed, how it ended, why it did not run.
 type event struct {
 	Turn    bool   `json:"turn,omitempty"`
@@ -84,6 +87,12 @@ func Handler(run Runner) http.Handler {
 		}
 		if len(request.Argv) == 0 || request.WaitSeconds <= 0 || request.LimitSeconds <= 0 {
 			http.Error(writer, "a desktop step needs a command and its times", http.StatusBadRequest)
+			return
+		}
+		// As the program's own options: a job may talk to the socket itself, and a step past them would hold the desktop
+		// against every other job.
+		if request.WaitSeconds > mostSeconds || request.LimitSeconds > mostSeconds {
+			http.Error(writer, "a desktop step waits and runs 60 minutes at most", http.StatusBadRequest)
 			return
 		}
 		hijacker, ok := writer.(http.Hijacker)
@@ -177,7 +186,7 @@ func read(args []string, variable func(string) string) (Request, error) {
 			names = append(names[:len(names):len(names)], value)
 		case "--wait", "--limit":
 			minutes, err := strconv.ParseFloat(value, 64)
-			if err != nil || !(minutes > 0 && minutes <= 60) {
+			if err != nil || !(minutes > 0 && minutes*60 <= mostSeconds) {
 				return request, fmt.Errorf("%s needs a number of minutes, 60 at most", option)
 			}
 			if option == "--wait" {
