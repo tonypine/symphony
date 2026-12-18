@@ -1,0 +1,8 @@
+#!/bin/sh
+# Undoes the migrations named, newest first, and notes it.
+set -eu
+for file in "$@"; do
+  psql "$(cat "$DATABASE_URL_FILE")" -v ON_ERROR_STOP=1 --single-transaction \
+    -c "alter table notes drop column stars" \
+    -c "insert into notes (note) values ('$file undone by $VERSION')"
+done

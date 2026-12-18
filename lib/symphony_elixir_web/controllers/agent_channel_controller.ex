@@ -8,10 +8,11 @@ defmodule SymphonyElixirWeb.AgentChannelController do
                                                                  -> {"host_id", "agent_credential", "vm_settings"}
       PUT  /agent/vm_settings    {cpu_cores, memory_gb, disk_gb} (a machine) -> {"vm_settings"}
       GET  /agent/manifest                                       -> {"id", "projects": [{name, files, secrets, services}], "deploys", "adopted",
-                                                                     "networks", "reserved_memory_mb"} (`SymphonyElixir.Infrastructure.HostProjects`)
+                                                                     "networks", "removals", "reserved_memory_mb"} (`SymphonyElixir.Infrastructure.HostProjects`)
       GET  /agent/secrets?name=  (a secret a project names)      -> {"name", "value"}
       POST /agent/report         {status, host_manifest_id, services, machine, error?, agent_version?, agent_digest?, agent_arch?,
-                                  agent_started_at?, host_vm?, carries_deploys?, deploys?, adopted?}
+                                  agent_started_at?, host_vm?, carries_deploys?, deploys?, adopted?,
+                                  carries_undo?, carries_removals?, removals?, stopping?, usage?}
                                                                  -> {"host_id", "reported_at", "host_vm"?, "vm_settings"?, "claude_code"?}
       POST /agent/host_vm/enrolment {agent_url?, platform?, making?, step_id?} (a machine) -> {"host_id", "user_data"}, its yes to make the VM; 409 `keep_host_vm`
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary
@@ -124,7 +125,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   @spec manifest(Conn.t(), map()) :: Conn.t()
   def manifest(conn, _params) do
     case Infrastructure.manifest_for_host(conn.assigns.host.id) do
-      {:ok, manifest} -> json(conn, Map.take(manifest, [:id, :projects, :deploys, :adopted, :networks, :reserved_memory_mb]))
+      {:ok, manifest} -> json(conn, Map.take(manifest, [:id, :projects, :deploys, :adopted, :networks, :removals, :reserved_memory_mb]))
       {:error, reason} -> refuse(conn, 422, reason)
     end
   end

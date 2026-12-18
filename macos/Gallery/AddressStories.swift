@@ -12,16 +12,16 @@ import SymphonyBarUI
 // Infrastructure page draw from it.
 
 private let addressTailnet = SymphonyAddressChoice(
-    via: "tailscale", accountID: "pac_01M8X7T", label: "Tailscale · tonypine", hostname: "tonys-mac.tail1234.ts.net"
+    via: "tailscale", accountID: "pac_01M8X7T", label: "Tailscale · acme", hostname: "studio-mac.tail1234.ts.net"
 )
 private let addressCloudflare = SymphonyAddressChoice(
-    via: "cloudflare", accountID: "dpa_01M8X6E", label: "Cloudflare · tonypine", zones: ["tp.dev.br", "mayor.com.br"]
+    via: "cloudflare", accountID: "dpa_01M8X6E", label: "Cloudflare · acme", zones: ["example.net", "example.com"]
 )
 private let addressChoices = [addressTailnet, addressCloudflare]
 
 private func funnelAddress(state: SymphonyAddress.State = .active, reason: String? = nil) -> SymphonyAddress {
     SymphonyAddress(
-        id: "pad_1", via: "tailscale", accountID: addressTailnet.accountID, hostname: "tonys-mac.tail1234.ts.net", state: state, reason: reason,
+        id: "pad_1", via: "tailscale", accountID: addressTailnet.accountID, hostname: "studio-mac.tail1234.ts.net", state: state, reason: reason,
         checks: ["funnel": true, "reachable": reason == nil]
     )
 }
@@ -31,13 +31,13 @@ private func tunnelAddress(
     cleanupError: String? = nil, cleanupStopped: Bool = false
 ) -> SymphonyAddress {
     SymphonyAddress(
-        id: "pad_2", via: "cloudflare", accountID: addressCloudflare.accountID, hostname: "symphony.tp.dev.br", zone: "tp.dev.br",
+        id: "pad_2", via: "cloudflare", accountID: addressCloudflare.accountID, hostname: "symphony.example.net", zone: "example.net",
         subdomain: "symphony", state: state, reason: reason, step: step, leftBehind: leftBehind, cleanupError: cleanupError,
         cleanupStopped: cleanupStopped, checks: checks
     )
 }
 
-private let cloudflareDraft = SymphonyAddressDraft(choiceID: addressCloudflare.id, zone: "tp.dev.br", subdomain: "symphony")
+private let cloudflareDraft = SymphonyAddressDraft(choiceID: addressCloudflare.id, zone: "example.net", subdomain: "symphony")
 private let tailnetDraft = SymphonyAddressDraft(choiceID: addressTailnet.id)
 
 /// The block's states, by name.
@@ -189,9 +189,9 @@ func addressConsumers() -> some View {
     VStack(alignment: .leading, spacing: CGFloat(DesignTokens.SettingsRow.groupsGap)) {
         SettingsGroup("GitHub updates") {
             SettingsRow("Safety-net check every") { Text("5 min").textStyle(.body) }
-            SymphonyAddressConsumerRow(SymphonyAddressBlock.webhooksLabel, url: "https://symphony.tp.dev.br")
+            SymphonyAddressConsumerRow(SymphonyAddressBlock.webhooksLabel, url: "https://symphony.example.net")
         }
-        SettingsGroup { SymphonyAddressConsumerRow(SymphonyAddressBlock.hostsLabel, url: "https://symphony.tp.dev.br") }
+        SettingsGroup { SymphonyAddressConsumerRow(SymphonyAddressBlock.hostsLabel, url: "https://symphony.example.net") }
     }
     .padding(DesignTokens.Page.inset)
     .frame(width: CGFloat(DesignTokens.SettingsRow.pageMaxWidth + 2 * DesignTokens.Page.inset), alignment: .leading)

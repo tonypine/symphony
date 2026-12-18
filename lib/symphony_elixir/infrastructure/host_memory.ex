@@ -1,0 +1,111 @@
+defmodule SymphonyElixir.Infrastructure.HostMemory do
+  @moduledoc """
+  What a host's memory is promised to: the one calculation behind what a host's card says when a person sets an
+  environment up, whether a create, an edit or a deploy is let through, how many tickets run there
+  (`SymphonyElixir.RemoteRuns.Placement`) and what the host's agent is told to keep free.
+
+  An environment is promised what its containers may use at most, from the moment it is saved, deployed or not: the larger
+  of what it was saved with, what its live version runs with and what a deploy that runs starts, since the saved one
+  comes into force with the next deploy and a deploy runs with what it planned.
+  A host with an environment also runs the connector to Cloudflare. Tickets get what is left, whole tickets only.
+  """
+
+  alias SymphonyElixir.Infrastructure.{Compose, Deploy, Environment, EnvironmentRevision, Store}
+
+  # What a ticket's sandbox is counted with: the agent counts one for each 4 GB.
+  @ticket_memory_mb 4096
+
+  @typedoc "An environment and the most memory it may use, in MB."
+  @type promise :: %{environment_id: String.t(), label: String.t(), memory_mb: non_neg_integer()}
+
+  @typedoc "How a host stands once `adds_mb` more is promised: what is left to spare, or what is missing, and the tickets at once before and after."
+  @type fit :: %{
+          total_mb: non_neg_integer(),
+          tickets: non_neg_integer(),
+          tickets_now: non_neg_integer(),
+          left_mb: non_neg_integer(),
+          missing_mb: non_neg_integer()
+        }
+
+  @doc "The environments saved on the host `host_id`, oldest first, each with what it is promised. Runs inside a transaction."
+  @spec promises(String.t()) :: [promise()]
+  def promises(host_id) do
+    for environment <- Store.where(Environment, :host_id, host_id) do
+      %{environment_id: environment.id, label: "#{environment.repository_id}, #{environment.name}", memory_mb: promised_to(environment)}
+    end
+  end
+
+  @doc "What `environment` is promised, in MB. Runs inside a transaction."
+  @spec promised_to(map()) :: non_neg_integer()
+  def promised_to(environment) do
+    revision = environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id)
+    deploys = Deploy |> Store.where(:environment_id, environment.id) |> Enum.filter(&(&1.state in ["live", "running"]))
+    Enum.max([if(revision, do: saved_mb(environment, revision.services), else: 0) | Enum.map(deploys, &deployed_mb(&1.plan, environment))])
+  end
+
+  @doc "What an environment saved with `services` may use at most, in MB. The data a person put up by hand keeps the limits it has."
+  @spec saved_mb(map(), map()) :: non_neg_integer()
+  def saved_mb(environment, services) do
+    case Map.get(environment, :adopted_data) do
+      %{"services" => by_hand, "memory_mb" => memory_mb} -> memory_mb + sum(Map.drop(services, by_hand))
+      _own -> sum(services)
+    end
+  end
+
+  defp sum(services), do: services |> Map.keys() |> Enum.map(&Compose.memory_mb(&1, services)) |> Enum.sum()
+
+  @doc "What a deploy's `plan` runs with, in MB. One saved before plans said it says each project's."
+  @spec deployed_mb(map(), map()) :: non_neg_integer()
+  def deployed_mb(%{"memory_mb" => memory_mb}, _environment), do: memory_mb
+
+  def deployed_mb(plan, environment) do
+    app = plan["adopted"] || plan["app"]["project"]
+    data = get_in(plan, ["adopts", "data"]) || plan["data_project"] || Map.get(environment, :adopted_data) || %{}
+    (app["memory_mb"] || 0) + (data["memory_mb"] || 0)
+  end
+
+  @doc "What the host of `promises` keeps for them, the connector's share included, in MB."
+  @spec reserved_mb([promise()]) :: non_neg_integer()
+  def reserved_mb([]), do: 0
+  def reserved_mb(promises), do: Compose.connector_memory_mb() + (promises |> Enum.map(& &1.memory_mb) |> Enum.sum())
+
+  @doc "What a ticket on `host` is counted with, in MB."
+  @spec ticket_memory_mb(map()) :: pos_integer()
+  def ticket_memory_mb(_host), do: @ticket_memory_mb
+
+  @doc "The most tickets `host` takes at once, whatever its memory is promised to: what its agent says."
+  @spec most_tickets(map()) :: non_neg_integer()
+  def most_tickets(host), do: get_in(host, [:last_report, "capacity", "slots_total"]) || 0
+
+  @doc "The host's memory as its agent reports it, in MB; nil before it has."
+  @spec reported_mb(map()) :: pos_integer() | nil
+  def reported_mb(%{last_report: %{"ram_gb" => ram_gb}}) when is_number(ram_gb) and ram_gb > 0, do: trunc(ram_gb * 1024)
+  def reported_mb(_host), do: nil
+
+  @doc "The tickets `host` runs at once beside `promises`. One whose memory is not known takes what its agent says."
+  @spec tickets_at_once(map(), [promise()]) :: non_neg_integer()
+  def tickets_at_once(host, promises) do
+    case reported_mb(host) do
+      nil -> most_tickets(host)
+      reported_mb -> tickets_in(host, reported_mb - reserved_mb(promises))
+    end
+  end
+
+  defp tickets_in(host, room_mb), do: min(most_tickets(host), div(max(room_mb, 0), ticket_memory_mb(host)))
+
+  @doc "How `host`, whose memory is known, stands with `promises` and an environment of `adds_mb` more."
+  @spec fit(map(), [promise()], non_neg_integer()) :: fit()
+  def fit(host, promises, adds_mb) do
+    total_mb = reported_mb(host) - Compose.connector_memory_mb()
+    room_mb = total_mb - (promises |> Enum.map(& &1.memory_mb) |> Enum.sum()) - adds_mb
+    tickets = tickets_in(host, room_mb)
+
+    %{
+      total_mb: total_mb,
+      tickets: tickets,
+      tickets_now: tickets_at_once(host, promises),
+      left_mb: max(room_mb - tickets * ticket_memory_mb(host), 0),
+      missing_mb: max(-room_mb, 0)
+    }
+  end
+end

@@ -42,10 +42,12 @@ defmodule SymphonyElixir.QaSeed do
     move that action makes once picked, as the Conductor builds it
     (`SymphonyElixir.Conductor.actioned_options/5`), so Decide acts on it;
   - `infrastructure`: rows of the infrastructure tables by table (`provider_accounts`,
-    `domain_provider_accounts`, `hosts`), written as the providers are seeded
-    (`SymphonyElixir.Infrastructure.seed/1`): a usable host provider account with a host and a
-    domain provider account with a zone, so the Repos page's Infrastructure section can save an
-    environment on the QA server. No provider is called and no secret is stored;
+    `domain_provider_accounts`, `hosts`, `environments`, `environment_revisions`, `deploys`,
+    `service_usage`), written as the providers are seeded (`SymphonyElixir.Infrastructure.seed/1`): a
+    host, a domain account with a zone, and the repository's environments, one live with a newer
+    deploy that failed and one never deployed. No provider is called and no secret is stored, so
+    nothing can be deployed or given an address on the QA server: the Mac app's API fixtures hold
+    those states;
   - `runs`: finished runs (`issue`, `status`, `minutes_ago`, `runtime_seconds`, `total_tokens`), each
     with its transcript, a JSONL file of agent events (`transcript`, relative to the seed);
   - `merged_waits`: the tickets whose PR's merge put them in `Waiting on sub-tickets`

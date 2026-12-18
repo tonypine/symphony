@@ -3,17 +3,17 @@
   "projects": [
     {
       "files": {
-        "compose.yml": "{\n  \"name\": \"mayor-profile-staging\",\n  \"secrets\": {\n    \"postgres_password\": {\n      \"file\": \"./secrets/postgres_password\"\n    },\n    \"redis_password\": {\n      \"file\": \"./secrets/redis_password\"\n    }\n  },\n  \"services\": {\n    \"postgres\": {\n      \"entrypoint\": [\n        \"sh\",\n        \"-c\",\n        \"docker-ensure-initdb.sh postgres && exec env -u POSTGRES_PASSWORD_FILE docker-entrypoint.sh postgres\"\n      ],\n      \"environment\": {\n        \"POSTGRES_DB\": \"app\",\n        \"POSTGRES_PASSWORD_FILE\": \"/run/secrets/postgres_password\",\n        \"POSTGRES_USER\": \"app\"\n      },\n      \"healthcheck\": {\n        \"interval\": \"10s\",\n        \"retries\": 5,\n        \"test\": [\n          \"CMD-SHELL\",\n          \"pg_isready -h 127.0.0.1 -U app -d app\"\n        ],\n        \"timeout\": \"5s\"\n      },\n      \"image\": \"postgres:17-alpine\",\n      \"logging\": {\n        \"driver\": \"json-file\",\n        \"options\": {\n          \"max-file\": \"5\",\n          \"max-size\": \"10m\"\n        }\n      },\n      \"mem_limit\": \"1024m\",\n      \"restart\": \"unless-stopped\",\n      \"secrets\": [\n        \"postgres_password\"\n      ],\n      \"shm_size\": \"128m\",\n      \"volumes\": [\n        \"postgres_data:/var/lib/postgresql/data\"\n      ]\n    },\n    \"redis\": {\n      \"entrypoint\": [\n        \"sh\",\n        \"-c\",\n        \"exec docker-entrypoint.sh redis-server - <<CONFIG\\nappendonly yes\\nrequirepass \\\"$$(cat /run/secrets/redis_password)\\\"\\nCONFIG\\n\"\n      ],\n      \"healthcheck\": {\n        \"interval\": \"10s\",\n        \"retries\": 5,\n        \"test\": [\n          \"CMD-SHELL\",\n          \"printf 'AUTH %s\\\\nPING\\\\n' \\\"$$(cat /run/secrets/redis_password)\\\" | redis-cli | grep -q PONG\"\n        ],\n        \"timeout\": \"5s\"\n      },\n      \"image\": \"redis:7-alpine\",\n      \"logging\": {\n        \"driver\": \"json-file\",\n        \"options\": {\n          \"max-file\": \"5\",\n          \"max-size\": \"10m\"\n        }\n      },\n      \"mem_limit\": \"384m\",\n      \"restart\": \"unless-stopped\",\n      \"secrets\": [\n        \"redis_password\"\n      ],\n      \"volumes\": [\n        \"redis_data:/data\"\n      ]\n    }\n  },\n  \"volumes\": {\n    \"postgres_data\": {},\n    \"redis_data\": {}\n  }\n}\n"
+        "compose.yml": "{\n  \"name\": \"storefront-staging\",\n  \"secrets\": {\n    \"postgres_password\": {\n      \"file\": \"./secrets/postgres_password\"\n    },\n    \"redis_password\": {\n      \"file\": \"./secrets/redis_password\"\n    }\n  },\n  \"services\": {\n    \"postgres\": {\n      \"entrypoint\": [\n        \"sh\",\n        \"-c\",\n        \"docker-ensure-initdb.sh postgres && exec env -u POSTGRES_PASSWORD_FILE docker-entrypoint.sh postgres\"\n      ],\n      \"environment\": {\n        \"POSTGRES_DB\": \"app\",\n        \"POSTGRES_PASSWORD_FILE\": \"/run/secrets/postgres_password\",\n        \"POSTGRES_USER\": \"app\"\n      },\n      \"healthcheck\": {\n        \"interval\": \"10s\",\n        \"retries\": 5,\n        \"test\": [\n          \"CMD-SHELL\",\n          \"pg_isready -h 127.0.0.1 -U app -d app\"\n        ],\n        \"timeout\": \"5s\"\n      },\n      \"image\": \"postgres:17-alpine\",\n      \"logging\": {\n        \"driver\": \"json-file\",\n        \"options\": {\n          \"max-file\": \"5\",\n          \"max-size\": \"10m\"\n        }\n      },\n      \"mem_limit\": \"1024m\",\n      \"restart\": \"unless-stopped\",\n      \"secrets\": [\n        \"postgres_password\"\n      ],\n      \"shm_size\": \"128m\",\n      \"volumes\": [\n        \"postgres_data:/var/lib/postgresql/data\"\n      ]\n    },\n    \"redis\": {\n      \"entrypoint\": [\n        \"sh\",\n        \"-c\",\n        \"exec docker-entrypoint.sh redis-server - <<CONFIG\\nappendonly yes\\nrequirepass \\\"$$(cat /run/secrets/redis_password)\\\"\\nCONFIG\\n\"\n      ],\n      \"healthcheck\": {\n        \"interval\": \"10s\",\n        \"retries\": 5,\n        \"test\": [\n          \"CMD-SHELL\",\n          \"printf 'AUTH %s\\\\nPING\\\\n' \\\"$$(cat /run/secrets/redis_password)\\\" | redis-cli | grep -q PONG\"\n        ],\n        \"timeout\": \"5s\"\n      },\n      \"image\": \"redis:7-alpine\",\n      \"logging\": {\n        \"driver\": \"json-file\",\n        \"options\": {\n          \"max-file\": \"5\",\n          \"max-size\": \"10m\"\n        }\n      },\n      \"mem_limit\": \"384m\",\n      \"restart\": \"unless-stopped\",\n      \"secrets\": [\n        \"redis_password\"\n      ],\n      \"volumes\": [\n        \"redis_data:/data\"\n      ]\n    }\n  },\n  \"volumes\": {\n    \"postgres_data\": {},\n    \"redis_data\": {}\n  }\n}\n"
       },
-      "name": "mayor-profile-staging",
+      "name": "storefront-staging",
       "secrets": [
         {
           "file": "secrets/postgres_password",
-          "name": "mayor-profile/staging/POSTGRES_PASSWORD"
+          "name": "storefront/staging/POSTGRES_PASSWORD"
         },
         {
           "file": "secrets/redis_password",
-          "name": "mayor-profile/staging/REDIS_PASSWORD"
+          "name": "storefront/staging/REDIS_PASSWORD"
         }
       ],
       "services": [
@@ -21,5 +21,8 @@
         "redis"
       ]
     }
+  ],
+  "removals": [
+    {"id": "env_contract", "projects": ["shop-preview", "shop-preview-abc"]}
   ]
 }

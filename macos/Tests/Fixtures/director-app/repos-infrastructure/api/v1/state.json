@@ -112,7 +112,7 @@
   },
   "rate_limits": null,
   "repos": [
-    "mayor-profile",
+    "shop",
     "docs-site",
     "billing-api"
   ],
@@ -126,7 +126,7 @@
       "last_event_at": "2026-12-03T06:13:00Z",
       "last_message": "token_count",
       "pull_request_url": null,
-      "repo_key": "mayor-profile",
+      "repo_key": "shop",
       "run_kind": null,
       "session_id": "s-shop-410",
       "started_at": "2026-12-03T06:01:00Z",
@@ -144,7 +144,7 @@
       "turn_count": 1,
       "url": "https://linear.app/acme/issue/SHOP-410",
       "worker_host": null,
-      "workspace_path": "/Projects/symphony-workspaces/mayor-profile/SHOP-410"
+      "workspace_path": "/Projects/symphony-workspaces/shop/SHOP-410"
     },
     {
       "issue_id": "i-shop-412",
@@ -153,7 +153,7 @@
       "last_event_at": "2026-12-03T06:14:30Z",
       "last_message": "token_count",
       "pull_request_url": null,
-      "repo_key": "mayor-profile",
+      "repo_key": "shop",
       "run_kind": null,
       "session_id": "s-shop-412",
       "started_at": "2026-12-03T06:12:00Z",
@@ -171,7 +171,7 @@
       "turn_count": 1,
       "url": "https://linear.app/acme/issue/SHOP-412",
       "worker_host": null,
-      "workspace_path": "/Projects/symphony-workspaces/mayor-profile/SHOP-412"
+      "workspace_path": "/Projects/symphony-workspaces/shop/SHOP-412"
     }
   ],
   "skipped": [],
@@ -180,7 +180,7 @@
       "command": "node /usr/local/bin/vite --port 5173",
       "cpu_seconds": 2467,
       "cpu_time": "00:41:07",
-      "cwd": "/Users/director/symphony-workspaces/mayor-profile/SHOP-288",
+      "cwd": "/Users/director/symphony-workspaces/shop/SHOP-288",
       "pid": 48213
     }
   ],
@@ -188,7 +188,7 @@
   "watching": [],
   "repositories": [
     {
-      "repo_key": "mayor-profile",
+      "repo_key": "shop",
       "paused": false,
       "pause": null
     },
@@ -338,7 +338,7 @@
       "issue_id": "i-shop-415",
       "issue_identifier": "SHOP-415",
       "title": "Wishlist sharing",
-      "repo_key": "mayor-profile",
+      "repo_key": "shop",
       "state": "Todo",
       "reason": "no free slot",
       "since": "2026-12-03T04:15:00Z"
@@ -347,7 +347,7 @@
       "issue_id": "i-shop-418",
       "issue_identifier": "SHOP-418",
       "title": "Order history filters",
-      "repo_key": "mayor-profile",
+      "repo_key": "shop",
       "state": "Todo",
       "reason": "no free slot",
       "since": "2026-12-03T04:15:00Z"
@@ -356,7 +356,7 @@
       "issue_id": "i-shop-420",
       "issue_identifier": "SHOP-420",
       "title": "Coupon stacking rules",
-      "repo_key": "mayor-profile",
+      "repo_key": "shop",
       "state": "Todo",
       "reason": "no free slot",
       "since": "2026-12-03T04:15:00Z"
@@ -365,7 +365,7 @@
       "issue_id": "i-shop-421",
       "issue_identifier": "SHOP-421",
       "title": "Faster product search",
-      "repo_key": "mayor-profile",
+      "repo_key": "shop",
       "state": "Todo",
       "reason": "no free slot",
       "since": "2026-12-03T04:15:00Z"

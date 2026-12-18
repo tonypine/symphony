@@ -29,19 +29,19 @@ final class InfrastructurePageTests: XCTestCase {
 
     func testHostsListsEveryHostAccountWithItsCheckAndDomainsEveryDomainAccountWithItsZones() throws {
         let page = try page()
-        XCTAssertEqual(page.hostCards.map(\.title), ["Magalu · main", "Locaweb · tonypine", "Owned"])
+        XCTAssertEqual(page.hostCards.map(\.title), ["Magalu · main", "Locaweb · acme", "Owned"])
         XCTAssertEqual(page.hostCards.map(\.fact), ["2 hosts", nil, "2 machines"])
         XCTAssertEqual(page.hostCards.map(\.statusLine), ["Checked 4 min ago", "Refused · 3 min ago", "Enrolled"])
         XCTAssertEqual(page.hostCards.map(\.status), [.done, .problem, .done])
         XCTAssertEqual(page.hostCards.map(\.kind), [.host, .host, .host])
 
-        XCTAssertEqual(page.domainCards.map(\.title), ["Cloudflare · tonypine"])
+        XCTAssertEqual(page.domainCards.map(\.title), ["Cloudflare · acme"])
         XCTAssertEqual(page.domainCards.map(\.fact), ["2 zones"])
         XCTAssertEqual(page.domainCards.map(\.statusLine), ["Checked 5 min ago"])
         XCTAssertEqual(page.domainCards.map(\.kind), [.domain])
 
         // A tailnet is a network, not a host: it has its own list, with its check and no fact.
-        XCTAssertEqual(page.networkCards.map(\.title), ["Tailnet · tonypine"])
+        XCTAssertEqual(page.networkCards.map(\.title), ["Tailnet · acme"])
         XCTAssertEqual(page.networkCards.map(\.fact), [nil])
         XCTAssertEqual(page.networkCards.map(\.statusLine), ["Checked 4 min ago"])
         XCTAssertEqual(page.networkCards.map(\.kind), [.network])
@@ -66,7 +66,7 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(magalu.lastCheck, "Checked 4 min ago")
         XCTAssertEqual(magalu.hosts.map(\.name), ["br-se1-a", "br-se1-b"])
         XCTAssertEqual(magalu.hosts.map(\.spec), ["2 vCPU · 4 GB · 50 GB", nil])
-        XCTAssertEqual(magalu.hosts.map(\.repositories), ["mayor-profile", nil])
+        XCTAssertEqual(magalu.hosts.map(\.repositories), ["shop", nil])
         // A host with a heartbeat and a host without one read differently.
         XCTAssertEqual(magalu.hosts.map(\.trail), ["R$ 103/mo · 30 s ago", "R$ 103/mo · No heartbeat"])
         XCTAssertEqual(magalu.hosts.map(\.reporting), [true, false])
@@ -202,7 +202,7 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(cloudflare.provider, "Cloudflare")
         XCTAssertEqual(cloudflare.access.map(\.label), ["API token"])
         XCTAssertEqual(cloudflare.lastCheck, "Checked 5 min ago")
-        XCTAssertEqual(cloudflare.zones, ["mayor.com.br", "cycle.app"])
+        XCTAssertEqual(cloudflare.zones, ["example.com", "cycle.app"])
         XCTAssertEqual(cloudflare.hosts, [])
     }
 
@@ -255,11 +255,11 @@ final class InfrastructurePageTests: XCTestCase {
         XCTAssertEqual(host.regions, ["sao-paulo"])
         XCTAssertFalse(host.canSubmit)
         host.values = ["api_key": "lw-key", "secret_key": " lw-secret "]
-        host.name = "Locaweb · tonypine"
+        host.name = "Locaweb · acme"
         XCTAssertTrue(host.canSubmit)
         XCTAssertEqual(
             host.control,
-            .addAccount(kind: .host, providerID: "prv_locaweb", name: "Locaweb · tonypine", region: "sao-paulo", credentials: ["api_key": "lw-key", "secret_key": "lw-secret"])
+            .addAccount(kind: .host, providerID: "prv_locaweb", name: "Locaweb · acme", region: "sao-paulo", credentials: ["api_key": "lw-key", "secret_key": "lw-secret"])
         )
         let body = host.control.body
         XCTAssertEqual(body["require_accepted_check"] as? Bool, true)

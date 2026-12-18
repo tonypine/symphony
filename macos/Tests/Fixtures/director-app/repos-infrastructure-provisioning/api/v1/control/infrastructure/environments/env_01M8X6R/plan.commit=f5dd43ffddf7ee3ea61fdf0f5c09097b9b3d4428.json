@@ -1,0 +1,40 @@
+{
+  "plan": {
+    "kind": "rollback",
+    "commit": "f5dd43ffddf7ee3ea61fdf0f5c09097b9b3d4428",
+    "title": "Discounts are data, so an order can hold more than one",
+    "committed_at": "2026-12-10T18:31:00Z",
+    "host_id": "hst_01M8X6M",
+    "services": [
+      "api",
+      "site",
+      "worker"
+    ],
+    "data_services": [
+      "postgres",
+      "redis"
+    ],
+    "images": [],
+    "migration": "node dist/migrate.js",
+    "changes": [],
+    "address": "shop.example.com",
+    "live": {
+      "id": "dep_01M8X7B",
+      "commit": "8cfc6662330f7556aa202fe875be6b5daeb108e0",
+      "title": "Opening hours show the next day once the shop is closed",
+      "committed_at": "2026-12-16T09:02:00Z"
+    },
+    "commits": [
+      {
+        "commit": "8cfc6662330f7556aa202fe875be6b5daeb108e0",
+        "title": "Opening hours show the next day once the shop is closed",
+        "committed_at": "2026-12-16T09:02:00Z"
+      }
+    ],
+    "migrations": [],
+    "undo": null,
+    "memory_mb": 2944,
+    "revision_id": "enr_01M8X6S",
+    "unread": null
+  }
+}

@@ -1,22 +1,9 @@
 import Combine
 import Foundation
 
-// Deploying an environment from the Repos page's Infrastructure section: what a deploy would change, read before
-// anything does (`GET …/environments/:id/plan`), the deploy itself (`POST …/environments/:id/deploy`), and the record
-// each environment carries of its last one and of the version that is live.
-
-/// What a deploy changes: `what` is a service, `migration` or `address`; `from` is nil for what was not there.
-public struct InfrastructureChange: Equatable {
-    public var what: String
-    public var from: String?
-    public var to: String?
-
-    public init(what: String, from: String?, to: String?) {
-        self.what = what
-        self.from = from
-        self.to = to
-    }
-}
+// Deploying a version to an environment, rolling back to one and taking an environment away, from the Repos page's
+// Infrastructure section: what a deploy would do, read before anything does it (`GET …/environments/:id/plan`), the
+// deploy itself (`POST …/environments/:id/deploy`), and the record each environment carries of its last one.
 
 /// What stands in the way of a deploy: the sentence that says what to do, and where in Symphony it is done.
 public struct InfrastructureProblem: Equatable {
@@ -72,13 +59,14 @@ public struct InfrastructureDeploy: Equatable {
     /// What the step that failed printed.
     public var output: String?
     public var finishedAt: Date?
-    /// The address it is reached at, and the services it runs with its data's: its own, whatever was saved since.
-    public var address: String?
+    /// The services it runs with its data's: its own, whatever was saved since.
     public var services: [String]
+    /// It was asked to undo the migrations of the versions it takes off.
+    public var undoMigrations: Bool
 
     public init(
         id: String, commit: String, title: String? = nil, state: String, output: String? = nil, finishedAt: Date? = nil,
-        address: String? = nil, services: [String] = []
+        services: [String] = [], undoMigrations: Bool = false
     ) {
         self.id = id
         self.commit = commit
@@ -86,12 +74,12 @@ public struct InfrastructureDeploy: Equatable {
         self.state = state
         self.output = output
         self.finishedAt = finishedAt
-        self.address = address
         self.services = services
+        self.undoMigrations = undoMigrations
     }
 
-    /// "Show the mayor's agenda · f39d56d"; nil for what a person put up by hand.
-    public var version: String? { commit.isEmpty ? nil : InfrastructureDeployPlan.version(commit, title) }
+    /// "f39d56d"; nil for what a person put up by hand.
+    public var hash: String? { commit.isEmpty ? nil : EnvironmentVersion.shortHash(commit) }
 
     struct Payload: Decodable {
         let id: String
@@ -100,60 +88,83 @@ public struct InfrastructureDeploy: Equatable {
         let state: String?
         let output: String?
         let finishedAt: String?
-        let address: String?
         let services: [String]?
+        let undoMigrations: Bool?
 
         var deploy: InfrastructureDeploy {
             let printed = output?.trimmingWhitespace()
             return InfrastructureDeploy(
                 id: id, commit: commit ?? "", title: title, state: state ?? "", output: printed.flatMap { $0.isEmpty ? nil : $0 },
-                finishedAt: finishedAt.flatMap(SymphonyState.parseDate), address: address, services: services ?? []
+                finishedAt: finishedAt.flatMap(SymphonyState.parseDate), services: services ?? [],
+                undoMigrations: undoMigrations ?? false
             )
         }
     }
 }
 
-/// What a deploy would do, read from the repository and the registry; nothing changed yet.
+/// A version in a line: its hash, its title and its day.
+public struct VersionSummary: Equatable, Identifiable {
+    public var id: String { commit }
+    public var commit: String
+    public var title: String?
+    public var committedAt: Date?
+
+    public init(commit: String, title: String? = nil, committedAt: Date? = nil) {
+        self.commit = commit
+        self.title = title
+        self.committedAt = committedAt
+    }
+
+    public init(_ version: EnvironmentVersion) {
+        self.init(commit: version.commit, title: version.title, committedAt: version.committedAt)
+    }
+
+    public var hash: String { EnvironmentVersion.shortHash(commit) }
+}
+
+/// What is sent to start a deploy: the version, and what it was read against.
+public struct DeployOrder: Equatable {
+    public var commit: String
+    public var revisionID: String?
+    /// The deploy that was live; nil before the first.
+    public var liveID: String?
+    public var undoMigrations: Bool
+
+    public init(commit: String, revisionID: String?, liveID: String?, undoMigrations: Bool = false) {
+        self.commit = commit
+        self.revisionID = revisionID
+        self.liveID = liveID
+        self.undoMigrations = undoMigrations
+    }
+}
+
+/// What a deploy or a rollback would do, read from the repository and the registry; nothing changed yet.
 public struct InfrastructureDeployPlan: Equatable {
-    /// A line of the plan: what changes, and how.
-    public struct Line: Equatable, Identifiable {
-        public var id: String { label }
-        public let label: String
-        public let value: String
+    public enum Kind: String, Equatable {
+        case deploy, rollback
     }
 
     /// The version that is live: no commit for one a person put up by hand.
     public struct Live: Equatable {
         public var id: String
-        public var commit: String?
-        public var title: String?
-        public var memoryMB: Int?
+        public var version: VersionSummary?
 
-        public init(id: String = "", commit: String?, title: String?, memoryMB: Int?) {
+        public init(id: String, version: VersionSummary?) {
             self.id = id
-            self.commit = commit
-            self.title = title
-            self.memoryMB = memoryMB
+            self.version = version
         }
     }
 
-    public var commit: String
-    public var title: String?
-    public var changes: [InfrastructureChange]
-    /// Nil before the first deploy.
-    public var live: Live?
-    /// The revision of the environment it was read with.
-    public var revisionID: String?
-    /// Why it is not of the repository's newest commit, and when Symphony last had one; nil when it is.
-    public var unread: Unread?
-    /// The titles of the newest commits between the two versions, neither one's own, and how many there are; nil
-    /// when they are not known, as for what was put up by hand.
-    public var commits: [String]?
-    public var commitCount: Int
-    /// The new migrations' files; nil where they can't be known: the repository does not say where they are, or what
-    /// is live was put up by hand.
-    public var migrations: [String]?
-    public var memoryMB: Int?
+    /// Whether the migrations of the versions taken off can be undone, and why not.
+    public struct Undo: Equatable {
+        public var available: Bool
+        public var reason: String?
+
+        public init(available: Bool, reason: String? = nil) {
+            self.available = available
+            self.reason = reason
+        }
+    }
 
     public struct Unread: Equatable {
         public var error: String
@@ -163,43 +174,51 @@ public struct InfrastructureDeployPlan: Equatable {
             self.error = error
             self.fetchedAt = fetchedAt
         }
-
-        /// "The newest commit could not be read (…): this is the newest Symphony has, from 3 h ago."
-        public func sentence(now: Date) -> String {
-            let age = fetchedAt.map { ", from \(InfrastructurePage.ago($0, now: now))" } ?? ""
-            return "The newest commit could not be read (\(error)): this is the newest Symphony has\(age)."
-        }
     }
 
+    public var kind: Kind
+    public var version: VersionSummary
+    /// Nil before the first deploy.
+    public var live: Live?
+    /// The revision of the environment it was read with.
+    public var revisionID: String?
+    /// Why it is not of the repository's newest commit, and when Symphony last had one; nil when it is.
+    public var unread: Unread?
+    /// The versions a deploy adds to the site, or a rollback takes off it.
+    public var commits: [VersionSummary]
+    /// The files of the migrations a deploy runs, or a rollback leaves in the database; nil where they can't be known.
+    public var migrations: [String]?
+    public var undo: Undo?
+
     public init(
-        commit: String, title: String?, changes: [InfrastructureChange], live: Live? = nil, commits: [String]? = [], commitCount: Int? = nil,
-        migrations: [String]? = nil, memoryMB: Int? = nil, revisionID: String? = nil, unread: Unread? = nil
+        kind: Kind = .deploy, version: VersionSummary, live: Live? = nil, revisionID: String? = nil, unread: Unread? = nil,
+        commits: [VersionSummary] = [], migrations: [String]? = nil, undo: Undo? = nil
     ) {
-        self.commit = commit
-        self.title = title
-        self.changes = changes
+        self.kind = kind
+        self.version = version
         self.live = live
         self.revisionID = revisionID
         self.unread = unread
         self.commits = commits
-        self.commitCount = commitCount ?? commits?.count ?? 0
         self.migrations = migrations
-        self.memoryMB = memoryMB
+        self.undo = undo
     }
 
-    static func decode(_ data: Data) -> InfrastructureDeployPlan? {
+    public static func decode(_ data: Data) -> InfrastructureDeployPlan? {
         struct Payload: Decodable {
-            struct Change: Decodable {
-                let what: String
-                let from: String?
-                let to: String?
+            struct Version: Decodable {
+                let commit: String
+                let title: String?
+                let committedAt: String?
+
+                var summary: VersionSummary { VersionSummary(commit: commit, title: title, committedAt: committedAt.flatMap(SymphonyState.parseDate)) }
             }
 
             struct Live: Decodable {
                 let id: String
                 let commit: String?
                 let title: String?
-                let memoryMb: Int?
+                let committedAt: String?
             }
 
             struct Unread: Decodable {
@@ -207,96 +226,43 @@ public struct InfrastructureDeployPlan: Equatable {
                 let fetchedAt: String?
             }
 
-            struct Commits: Decodable {
-                let titles: [String]
-                let count: Int
+            struct Undo: Decodable {
+                let available: Bool
+                let reason: String?
             }
 
             struct Plan: Decodable {
+                let kind: String?
                 let commit: String
                 let title: String?
-                let changes: [Change]?
+                let committedAt: String?
                 let live: Live?
                 let revisionId: String?
                 let unread: Unread?
-                let commits: Commits?
+                let commits: [Version]?
                 let migrations: [String]?
-                let memoryMb: Int?
+                let undo: Undo?
             }
 
             let plan: Plan
         }
         guard let plan = try? InboxPayload.decoder.decode(Payload.self, from: data).plan else { return nil }
         return InfrastructureDeployPlan(
-            commit: plan.commit, title: plan.title,
-            changes: (plan.changes ?? []).map { InfrastructureChange(what: $0.what, from: $0.from, to: $0.to) },
-            live: plan.live.map { Live(id: $0.id, commit: $0.commit, title: $0.title, memoryMB: $0.memoryMb) },
-            commits: plan.commits?.titles, commitCount: plan.commits?.count, migrations: plan.migrations, memoryMB: plan.memoryMb,
-            revisionID: plan.revisionId, unread: plan.unread.map { Unread(error: $0.error, fetchedAt: $0.fetchedAt.flatMap(SymphonyState.parseDate)) }
+            kind: plan.kind.flatMap(Kind.init) ?? .deploy,
+            version: VersionSummary(commit: plan.commit, title: plan.title, committedAt: plan.committedAt.flatMap(SymphonyState.parseDate)),
+            live: plan.live.map { live in
+                Live(id: live.id, version: live.commit.flatMap { $0.isEmpty ? nil : $0 }.map {
+                    VersionSummary(commit: $0, title: live.title, committedAt: live.committedAt.flatMap(SymphonyState.parseDate))
+                })
+            },
+            revisionID: plan.revisionId, unread: plan.unread.map { Unread(error: $0.error, fetchedAt: $0.fetchedAt.flatMap(SymphonyState.parseDate)) },
+            commits: (plan.commits ?? []).map(\.summary), migrations: plan.migrations,
+            undo: plan.undo.map { Undo(available: $0.available, reason: $0.reason) }
         )
-    }
-
-    /// The version that is live and the new one, then what changes with it.
-    public var lines: [Line] {
-        let new = Self.version(commit, title)
-        var lines: [Line] = []
-        if let live, live.commit != commit {
-            lines.append(Line(label: "Live now", value: live.commit.map { Self.version($0, live.title) } ?? "put up by hand"))
-            lines.append(Line(label: "New version", value: new))
-            if commits == nil { lines.append(Line(label: Self.commitsTitle, value: "not known")) }
-        } else {
-            lines.append(Line(label: "Version", value: new))
-        }
-        let services = changes.filter { !["migration", "address"].contains($0.what) }
-        let changed = services.filter { $0.to != nil }.map { Self.name($0.what) }
-        if !changed.isEmpty { lines.append(Line(label: "Services", value: RepoInfrastructure.and(changed))) }
-        let removed = services.filter { $0.to == nil }.map { Self.name($0.what) }
-        if !removed.isEmpty { lines.append(Line(label: "Removed", value: RepoInfrastructure.and(removed))) }
-        if let migrations {
-            lines.append(Line(label: "Migrations", value: Self.migrations(migrations)))
-        } else if changes.contains(where: { $0.what == "migration" }) {
-            lines.append(Line(label: "Migrations", value: "those not run yet"))
-        }
-        if let memoryMB, memoryMB != live?.memoryMB {
-            lines.append(Line(label: "Memory", value: [live?.memoryMB, memoryMB].compactMap { $0.map(Self.memory) }.joined(separator: " → ")))
-        }
-        if let address = changes.first(where: { $0.what == "address" }) {
-            lines.append(Line(label: "Address", value: [address.from, address.to ?? "none"].compactMap { $0 }.joined(separator: " → ")))
-        }
-        return lines
-    }
-
-    /// The commits between the two versions, a line each, then how many more there are.
-    public var commitLines: [String] {
-        guard let commits else { return [] }
-        return commitCount > commits.count ? commits + ["and \(commitCount - commits.count) more"] : commits
-    }
-
-    public static let commitsTitle = "Commits in between"
-
-    /// "Show the mayor's agenda · f39d56d".
-    static func version(_ commit: String, _ title: String?) -> String {
-        [title, String(commit.prefix(7))].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-
-    private static func migrations(_ names: [String]) -> String {
-        switch names.count {
-        case 0: "none new"
-        case 1, 2: RepoInfrastructure.and(names)
-        default: "\(names[0]) and \(names.count - 1) more"
-        }
-    }
-
-    private static func memory(_ megabytes: Int) -> String {
-        megabytes < 1024 ? "\(megabytes) MB" : "\((Double(megabytes) / 1024).formatted(.number.precision(.fractionLength(0 ... 1)).locale(Locale(identifier: "en_US")))) GB"
-    }
-
-    private static func name(_ what: String) -> String {
-        InfrastructureCatalogue(rawValue: what)?.title ?? what.prefix(1).uppercased() + what.dropFirst()
     }
 }
 
-/// The plan's sheet over the section: the environment it is of, and how far it is.
+/// The sheet that deploys a version or rolls back to one: the environment, the version picked, and how far it is.
 public struct InfrastructureDeploySheet: Equatable, Identifiable {
     public enum Phase: Equatable {
         /// Symphony reads the repository and the registry.
@@ -313,24 +279,58 @@ public struct InfrastructureDeploySheet: Equatable, Identifiable {
     public var id: String { environmentID }
     public let environmentID: String
     public let name: String
+    /// What serves; nil before the first deploy, its version nil for a site put up by hand.
+    public var live: InfrastructureDeployPlan.Live?
+    /// The versions it can be given, newest first.
+    public var choices: [EnvironmentVersion]
+    public var version: VersionSummary
+    public var undoMigrations: Bool
     public var phase: Phase
-    /// When its plan was asked for.
-    public let readAt: Date
+    /// When Symphony was last asked, for its plan or for the deploy.
+    public var askedAt: Date
 
-    public init(environmentID: String, name: String, phase: Phase = .reading, readAt: Date = Date()) {
-        self.readAt = readAt
+    public init(
+        environmentID: String, name: String, live: InfrastructureDeployPlan.Live? = nil, choices: [EnvironmentVersion] = [], version: VersionSummary,
+        undoMigrations: Bool = false, phase: Phase = .reading, askedAt: Date = Date()
+    ) {
         self.environmentID = environmentID
         self.name = name
+        self.live = live
+        self.choices = choices
+        self.version = version
+        self.undoMigrations = undoMigrations
         self.phase = phase
+        self.askedAt = askedAt
     }
 
-    public var title: String { "Deploy \(name)" }
-    public static let confirmTitle = "Deploy"
+    /// The plan says which it is; before it, what can be done with the version.
+    public var isRollback: Bool {
+        plan.map { $0.kind == .rollback } ?? (choices.first { $0.commit == version.commit }?.action == .rollBack)
+    }
+
+    public var title: String { isRollback ? "Roll back \(name)" : "Deploy to \(name)" }
+    public var confirmTitle: String { isRollback ? "Roll Back" : "Deploy" }
+    public var versionLabel: String { isRollback ? "Back to" : "Version" }
+    public var commitsTitle: String { isRollback ? "Taken off the site" : "Added to the site" }
+
+    /// What happens to the database: its label, what is done, and to which files. Nil until it is read.
+    public var database: (label: String, verb: String, files: [String])? {
+        guard let plan else { return nil }
+        guard plan.kind == .rollback else {
+            guard let files = plan.migrations else { return ("Migrations", "Those not run yet", []) }
+            return ("Migrations", files.isEmpty ? "None" : "Runs", files)
+        }
+        guard let files = plan.migrations else { return ("Database", "Keeps its migrations", []) }
+        return ("Database", files.isEmpty ? "Unchanged" : undoMigrations ? "Undoes" : "Keeps", files)
+    }
+
+    /// Whether the sheet asks about undoing migrations: a rollback that has some to undo.
+    public var asksUndo: Bool { plan.map { $0.kind == .rollback && $0.undo != nil && $0.migrations?.isEmpty != true } ?? false }
+
+    public static let undoTitle = "Also undo migrations"
     public static let cancelTitle = "Cancel"
     public static let closeTitle = "Close"
     public static let checkAgainTitle = "Check Again"
-    public static let startingReason = "Starting…"
-    public static let unansweredSentence = "Symphony gave no answer, so whether the deploy started is not known yet. This closes by itself if it did."
 
     public var plan: InfrastructureDeployPlan? {
         switch phase {
@@ -338,6 +338,45 @@ public struct InfrastructureDeploySheet: Equatable, Identifiable {
         case .reading, .refused: nil
         }
     }
+}
+
+/// The sheet that takes an environment away: what goes with it, and its name to type.
+public struct EnvironmentRemovalSheet: Equatable, Identifiable {
+    public var id: String { environmentID }
+    public let environmentID: String
+    public let name: String
+    /// The services whose data goes with it, and the hostnames that stop answering.
+    public var dataServices: [String]
+    public var hostnames: [String]
+    public var hostName: String?
+    public var freedMB: Int?
+    public var typedName: String
+    public var removing: Bool
+    /// Why the last press removed nothing.
+    public var problem: String?
+
+    public init(
+        environmentID: String, name: String, dataServices: [String] = [], hostnames: [String] = [], hostName: String? = nil, freedMB: Int? = nil,
+        typedName: String = "", removing: Bool = false, problem: String? = nil
+    ) {
+        self.environmentID = environmentID
+        self.name = name
+        self.dataServices = dataServices
+        self.hostnames = hostnames
+        self.hostName = hostName
+        self.freedMB = freedMB
+        self.typedName = typedName
+        self.removing = removing
+        self.problem = problem
+    }
+
+    public var title: String { "Remove \(name)?" }
+    public var fieldLabel: String { "Type \(name) to confirm" }
+    public static let confirmTitle = "Remove"
+    public var canRemove: Bool { typedName == name && !removing }
+
+    /// "The data of postgres and redis".
+    public var dataLine: String? { dataServices.isEmpty ? nil : "The data of \(RepoInfrastructure.and(dataServices))" }
 }
 
 /// Reads again, while its page shows, on each of Symphony's notices of an infrastructure write and when the live

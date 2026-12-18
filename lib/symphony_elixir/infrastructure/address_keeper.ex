@@ -29,8 +29,10 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
 
   alias SymphonyElixir.Infrastructure.{
     Deploy,
+    DeployAddresses,
     Deploys,
     Environment,
+    EnvironmentRemoval,
     Host,
     HostProjects,
     HostTunnel,
@@ -58,7 +60,8 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   def keep(host_id, %DateTime{} = now) when is_binary(host_id) do
     {host, deploys, standing} =
       Store.read(fn ->
-        deploys = Store.where(Deploy, :host_id, host_id)
+        removing = EnvironmentRemoval.environment_ids()
+        deploys = for deploy <- Store.where(Deploy, :host_id, host_id), deploy.environment_id not in removing, seen <- DeployAddresses.each(deploy), do: seen
         {Store.get(Host, host_id), deploys, for(deploy <- standing(deploys), do: {deploy, Store.get(Environment, deploy.environment_id)})}
       end)
 
@@ -269,7 +272,8 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
 
     {:ok, _noted, _events} =
       Store.write(fn ->
-        {:ok, noted} = Store.update(Deploy, deploy.id, %{address_check: check}, now)
+        changes = DeployAddresses.changes(Store.get(Deploy, deploy.id), deploy, %{address_check: check})
+        {:ok, noted} = Store.update(Deploy, deploy.id, changes, now)
         :ok = Deploys.show(environment.id, now)
         wrong = for sentence <- new, do: Deploys.trouble_event(noted, environment, sentence, now)
         {:ok, noted, if(new == [], do: gone(before -- after_it, deploy, noted, now), else: wrong)}
@@ -289,25 +293,29 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   # What an event says: that something keeps changing the address once, not each time with its count.
   defp said_first(deploy) do
     kept_changing = kept_changing(deploy, checked(deploy)["kept_changing"])
-    (sentences(deploy) -- kept_changing) ++ Enum.map(kept_changing, &hd(String.split(&1, ": ")))
+    (address_sentences(deploy) -- kept_changing) ++ Enum.map(kept_changing, &hd(String.split(&1, ": ")))
   end
 
-  @doc "Whether the address of `deploy` has not answered from outside as it should for long enough to be said."
+  @doc "Whether an address of `deploy` has not answered from outside as it should for long enough to be said."
   @spec unanswered?(map()) :: boolean()
-  def unanswered?(deploy), do: match?(%{"unanswered" => %{"said" => true}}, checked(deploy))
+  def unanswered?(deploy), do: deploy |> DeployAddresses.each() |> Enum.any?(&match?(%{"unanswered" => %{"said" => true}}, checked(&1)))
 
-  @doc "What its page says is wrong with the address `deploy` stands for, or was and was put back."
+  @doc "What its page says is wrong with the addresses `deploy` stands for, or was and was put back."
   @spec sentences(map()) :: [String.t()]
-  def sentences(deploy) do
+  def sentences(deploy), do: deploy |> DeployAddresses.each() |> Enum.flat_map(&address_sentences/1)
+
+  defp address_sentences(deploy) do
     check = checked(deploy)
     wrong(check) ++ List.wrap(check["corrected"]) ++ kept_changing(deploy, check["kept_changing"])
   end
 
-  @doc "Whether something is wrong now with the address `deploy` stands for: not what was, and was put back."
+  @doc "Whether something is wrong now with an address `deploy` stands for: not what was, and was put back."
   @spec wrong?(map()) :: boolean()
   def wrong?(deploy) do
-    check = checked(deploy)
-    wrong(check) != [] or kept_changing(deploy, check["kept_changing"]) != []
+    Enum.any?(DeployAddresses.each(deploy), fn seen ->
+      check = checked(seen)
+      wrong(check) != [] or kept_changing(seen, check["kept_changing"]) != []
+    end)
   end
 
   defp wrong(check), do: for(name <- ["unanswered", "unkept"], %{"said" => true, "sentence" => sentence} <- [check[name]], do: sentence)

@@ -2,14 +2,14 @@
   "generated_at": "2026-12-03T06:15:00Z",
   "repos": [
     {
-      "key": "mayor-profile",
+      "key": "shop",
       "default": true,
       "base_branch": "main",
       "source": {
         "kind": "local",
-        "path": "/Projects/mayor-profile"
+        "path": "/Projects/shop"
       },
-      "github": "tonypine/mayor-profile",
+      "github": "acme/shop",
       "routing": {
         "team": "SHOP",
         "projects": [
@@ -21,7 +21,7 @@
         "assignee": null
       },
       "workflow": {
-        "path": "/Projects/mayor-profile/WORKFLOW.md",
+        "path": "/Projects/shop/WORKFLOW.md",
         "found": true,
         "status": "valid",
         "error": null
@@ -35,13 +35,13 @@
         {
           "issue_id": "i-shop-410",
           "issue_identifier": "SHOP-410",
-          "path": "/Projects/symphony-workspaces/mayor-profile/SHOP-410",
+          "path": "/Projects/symphony-workspaces/shop/SHOP-410",
           "worker_host": null
         },
         {
           "issue_id": "i-shop-412",
           "issue_identifier": "SHOP-412",
-          "path": "/Projects/symphony-workspaces/mayor-profile/SHOP-412",
+          "path": "/Projects/symphony-workspaces/shop/SHOP-412",
           "worker_host": null
         }
       ]

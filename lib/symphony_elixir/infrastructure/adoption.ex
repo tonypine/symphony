@@ -35,6 +35,7 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
     Environment,
     EnvironmentRevision,
     Host,
+    HostMemory,
     HostProjects,
     HostReading,
     HostTunnel,
@@ -101,6 +102,8 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
 
   defp stored_subject(environment_id) do
     with %{} = environment <- Store.get(Environment, environment_id) || {:error, {:not_found, environment_id}},
+         # Read again inside the claim's transaction: a removal that started meanwhile is not taken over.
+         nil <- Map.get(environment, :removal) && {:error, {:environment_removing, "#{environment.name} is being removed."}},
          %{} = revision <- (environment.current_revision_id && Store.get(EnvironmentRevision, environment.current_revision_id)) || refuse("Save the environment first."),
          %{} = host <- Store.get(Host, environment.host_id) || refuse("The environment's host is gone: choose another."),
          [] <- Enum.reject(Deploys.of_environment(environment_id), &(&1.state == "failed")),
@@ -154,10 +157,10 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
     Map.merge(project, %{"containers" => containers, "volumes" => project["volumes"] || []})
   end
 
-  defp address(%{revision: revision}) when revision.domain in [nil, %{}], do: refuse("The environment has no address.")
+  defp address(%{revision: %{addresses: addresses}}) when map_size(addresses) != 1, do: refuse("The environment must have one address, the site's.")
 
-  defp address(%{revision: %{domain: domain}}) do
-    hostname = domain["name"] |> to_string() |> String.trim() |> String.downcase()
+  defp address(%{revision: %{addresses: addresses}}) do
+    [%{"name" => hostname} = domain] = Map.values(addresses)
 
     with {:ok, input} <- Infrastructure.domain_account_access(domain["domain_provider_account_id"]),
          {:ok, zone} <- Cloudflare.zone_of(input, hostname),
@@ -222,7 +225,7 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
       if(moved, do: [], else: "The token of the tunnel #{address.tunnel_id} is copied from Cloudflare to Symphony's secrets."),
       "#{Enum.join(joining(facts.app, upstream(address)), " and ")} of #{app_project} join the network #{edge}, and Symphony's own connector starts beside them.",
       "The comment of the DNS record #{address.hostname} becomes \"#{DeployPlan.record_comment(environment)}\". It points where it did.",
-      "#{memory_mb(subject, facts.data) + memory_mb(subject, facts.app)} MB of #{host.name}'s memory are kept for it, so fewer tickets run there at once.",
+      "#{promised_mb(subject, facts)} MB of #{host.name}'s memory are kept for it, so fewer tickets run there at once.",
       if(moved, do: "At the first deploy, #{address.hostname} moves to #{moved}, the tunnel #{host.name} has. #{address.tunnel_id} stays at Cloudflare with nothing connected to it.", else: []),
       "At the first deploy, the tunnel #{moved || address.tunnel_id} sends #{address.hostname} to the new version. " <>
         "Its rules for other names, and its last one for every name without a rule, stay as they are then.",
@@ -237,6 +240,13 @@ defmodule SymphonyElixir.Infrastructure.Adoption do
       %{"id" => id} when id != tunnel_id -> id
       _none_or_this -> nil
     end
+  end
+
+  # As `HostMemory` promises it once it is taken over.
+  defp promised_mb(subject, facts) do
+    data_mb = memory_mb(subject, facts.data)
+    taken_over = %{adopted_data: %{"services" => data_services(subject), "memory_mb" => data_mb}}
+    max(data_mb + memory_mb(subject, facts.app), HostMemory.saved_mb(taken_over, subject.revision.services))
   end
 
   # What the project's containers may use: their limits, and for a data service without one what Symphony gives it.
