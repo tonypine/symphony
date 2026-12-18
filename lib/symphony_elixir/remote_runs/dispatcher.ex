@@ -777,28 +777,11 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
 
   defp catch_up_ticket_branch(clone, ticket, _kind, opts) do
     case Keyword.get(opts, :subject, {:ticket, ticket.issue_id}) do
-      {:ticket, _issue_id} -> catch_up_branch(clone, branch(ticket, opts))
+      {:ticket, _issue_id} -> RepoClone.catch_up_branch(clone, branch(ticket, opts))
       _pull_request -> :ok
     end
   end
 
-  defp catch_up_branch(clone, branch) do
-    tracking = "refs/remotes/origin/#{branch}"
-    fetch = fn -> Workspace.safe_git(["-C", clone, "fetch", "--quiet", "origin", "+refs/heads/#{branch}:#{tracking}"]) end
-
-    with {_fetched, 0} <- Fetcher.fetch(clone, fetch),
-         origin_head when is_binary(origin_head) <- commit_of(clone, tracking),
-         local_head = branch_head(clone, branch),
-         true <- behind?(clone, local_head, origin_head),
-         :ok <- RepoClone.detach_workspaces(clone, "refs/heads/#{branch}") do
-      {_output, 0} = Workspace.safe_git(["-C", clone, "update-ref", "refs/heads/#{branch}", origin_head])
-      Logger.info("remote_runs.ticket_branch_caught_up branch=#{branch} from=#{local_head || "none"} to=#{origin_head}")
-    end
-
-    :ok
-  end
-
-  defp behind?(_clone, head, head), do: false
   defp behind?(_clone, nil, _origin_head), do: true
   defp behind?(clone, local_head, origin_head), do: git_ok?(clone, ["merge-base", "--is-ancestor", local_head, origin_head])
 

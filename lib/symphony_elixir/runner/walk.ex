@@ -25,9 +25,11 @@ defmodule SymphonyElixir.Runner.Walk do
     * The Conductor's guidance comes down the control socket too (`SymphonyElixir.Runner.Steers`):
       each agent turn's prompt opens with the steers that came since the last one, as a turn on the
       Mac does (`SymphonyElixir.Conductor.Steer.guidance/1`).
-    * Before the `handoff` step the walk waits until Symphony applied every report, the check steps'
-      passes at the head among them, then pushes the branch through Symphony's git endpoint: the push
-      is proved from those passes (`SymphonyElixir.RemoteRuns.GitEndpoint`). The agent's handoff turn
+    * Before the `handoff` step the walk settles the branch: files left uncommitted, or a conflict with
+      GitHub's side of the branch, go back to the agent; GitHub's commits that merge cleanly are taken
+      in; and a head this run's check steps did not pass at goes through them again. It then waits until
+      Symphony applied every report, the check steps' passes at the head among them, and pushes the
+      branch through Symphony's git endpoint: the push is proved from those passes (`SymphonyElixir.RemoteRuns.GitEndpoint`). The agent's handoff turn
       then opens the pull request.
 
   A QA run's agent drives the products through the runner's `ui_*` tools and ends the pass with
@@ -64,7 +66,7 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.PhaseSteps
   alias SymphonyElixir.PhaseSteps.{FailedCheck, RemoteSink, Transcript}
   alias SymphonyElixir.PromptBuilder
-  alias SymphonyElixir.RemoteRuns.TicketContext
+  alias SymphonyElixir.RemoteRuns.{GitEndpoint, TicketContext}
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, MissingRuntimes, Prepare, Runtimes}
   alias SymphonyElixir.Runner.{KnownFacts, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices, Steers}
@@ -81,6 +83,8 @@ defmodule SymphonyElixir.Runner.Walk do
   @prepare_step "prepare"
   @handoff_step "handoff"
   @push_refusals_max 2
+  # The most uncommitted files a refusal names.
+  @files_named_max 10
   # Every turn: the agent's shell has no way to push, and a turn that tries spends itself on it.
   @push_words "\n\nCommit your work; never run git push. This run's shell cannot push: Symphony pushes the branch itself at the handoff step."
   @error_max 2_000
@@ -138,7 +142,7 @@ defmodule SymphonyElixir.Runner.Walk do
              :ok <- clear_evidence(context) do
           send(walker, {__MODULE__, :start_head, head(context)})
           manifest = driven_manifest(manifest, context.kind, spec)
-          context = context |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)}) |> start_services() |> start_ui_sessions()
+          context = context |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)}) |> start_services() |> start_ui_sessions() |> tell_conflict()
           walk_run(context, steps)
         end
       end)
@@ -602,6 +606,8 @@ defmodule SymphonyElixir.Runner.Walk do
   defp resume_machine(steps, step, answer, context) do
     case {PhaseSteps.machine_resume(answered_question(answer)), PhaseSteps.next(steps, step, :failed)} do
       {:go_on, _on_fail} ->
+        :ok = PhaseSteps.record_gone_past(step, Map.put(context, :changes, PhaseSteps.changes(context)))
+
         case PhaseSteps.next(steps, step, :passed) do
           {:ok, next_step} -> walk(steps, next_step, nil, %{}, context)
           :end -> {:done, :handed_off}
@@ -621,8 +627,9 @@ defmodule SymphonyElixir.Runner.Walk do
   defp answered_question(_words), do: %{}
 
   defp walk_agent(steps, %{id: @handoff_step} = step, carry, notes, context) do
-    case push_branch(context) do
+    case hand_over_branch(steps, context) do
       :ok -> agent_turn(steps, step, carry, notes, %{context | prompt: context.prompt <> pushed_words(context)})
+      {:check_again, check_step} -> walk(steps, check_step, nil, %{}, Map.put(context, :checked_again_at, head(context)))
       {:refused, output} -> push_refused(steps, step, output, context)
       {:error, output} -> {:failed, step.id, "The branch could not be pushed: #{output}"}
     end
@@ -630,15 +637,105 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp walk_agent(steps, step, carry, notes, context), do: agent_turn(steps, step, carry, notes, context)
 
+  # Settles the branch, then pushes it, so the push gate has nothing left to refuse that the run could
+  # have settled itself: everything is committed, GitHub's side of the branch is in it, and this run's
+  # check steps passed at its head. A head they did not (GitHub's commits were just taken in, or the
+  # run resumed past the checks of the run before it) goes through them again, once; a check whose
+  # inputs did not change is skipped there. A push refused because the branch moved on GitHub just
+  # then is settled the same way.
+  defp hand_over_branch(steps, context) do
+    with :ok <- committed(context),
+         :ok <- take_github_branch(context),
+         :ok <- checked(steps, context),
+         {:refused, output} <- push_branch(context) do
+      taken = fetch_and_take(context)
+      check_step = if taken == :taken, do: first_check_step(steps)
+      if check_step, do: {:check_again, check_step}, else: {:refused, output}
+    end
+  end
+
+  # The agent is told of files it left uncommitted as often as of any refusal; after that the push
+  # goes as it is, and the push gate judges the head.
+  defp committed(context) do
+    with true <- Map.get(context, :push_refusals, 0) < @push_refusals_max,
+         {:ok, status} <- Git.run(["status", "--porcelain=v1", "--untracked-files=all"], context.workspace, nil),
+         [_ | _] = lines <- String.split(status, "\n", trim: true) do
+      files = Enum.map_join(Enum.take(lines, @files_named_max), ", ", &String.slice(&1, 3..-1//1))
+      more = if length(lines) > @files_named_max, do: " and #{length(lines) - @files_named_max} more", else: ""
+      {:refused, "These files are not committed, so the checks did not run on what would be pushed: #{files}#{more}. Commit the ones that are part of the change, and delete or ignore the rest."}
+    else
+      _clean_or_told -> :ok
+    end
+  end
+
+  defp take_github_branch(context) do
+    case fetch_and_take(context) do
+      {:conflict, files} -> {:refused, conflict_words(context.branch, files)}
+      _current_or_taken -> :ok
+    end
+  end
+
+  # A fetch that fails takes nothing: the push then says what is wrong.
+  defp fetch_and_take(context) do
+    case Git.run(["fetch", "--quiet", "origin"], context.workspace, context.run_token) do
+      {:ok, _output} -> Git.take_origin_branch(context.workspace, context.branch)
+      {:error, _output} -> :current
+    end
+  end
+
+  defp checked(steps, context) do
+    head = head(context)
+
+    with false <- head == Map.get(context, :checked_again_at),
+         false <- head == origin_head(context),
+         %{} = check_step <- first_check_step(steps),
+         required = for(%{id: id} <- steps, id in GitEndpoint.check_steps(), do: id),
+         own = Enum.filter(RemoteSink.step_events(context), &(&1.type == "step.completed" and &1.run_id == context.run_id)),
+         false <- head in GitEndpoint.checked_heads(own, required) do
+      {:check_again, check_step}
+    else
+      _checked_or_nothing_to_check -> :ok
+    end
+  end
+
+  defp first_check_step(steps), do: Enum.find(steps, &(&1.id in GitEndpoint.check_steps()))
+
+  defp origin_head(context) do
+    case Git.run(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/#{context.branch}"], context.workspace, nil) do
+      {:ok, sha} -> String.trim(sha)
+      {:error, _none} -> nil
+    end
+  end
+
+  defp conflict_words(branch, files) do
+    named = if files == [], do: "", else: " in #{Enum.join(files, ", ")}"
+
+    "GitHub's #{branch} has commits this branch does not, and they conflict with it#{named}. Run `git merge origin/#{branch}`, " <>
+      "resolve the conflict keeping both sides' work, and commit the merge."
+  end
+
+  # Told before its first turn too, when GitHub's branch could not be taken in as the run started.
+  defp tell_conflict(%{kind: "qa"} = context), do: context
+
+  defp tell_conflict(context) do
+    case Git.take_origin_branch(context.workspace, context.branch) do
+      {:conflict, files} -> %{context | prompt: context.prompt <> "\n\n" <> conflict_words(context.branch, files)}
+      _current_or_taken -> context
+    end
+  end
+
   # A push GitHub or Symphony's guards refused (a protected file, a line that looks like a secret)
   # is the agent's to fix: the walk goes back to the step the handoff fails to, with the refusal as
-  # the handoff's output, up to twice; the next refusal fails the run.
+  # the handoff's output, up to twice; the next refusal fails the run. So does the same refusal of the
+  # same head: the agent had nothing to change, and nothing would be different a third time.
   defp push_refused(steps, step, output, context) do
     refusals = Map.get(context, :push_refusals, 0)
+    last_refused = Map.get(context, :push_refused)
+    refused = {head(context), output}
 
     case PhaseSteps.next(steps, step, :failed) do
-      {:ok, back} when refusals < @push_refusals_max ->
-        walk(steps, back, %{step: step, output: refused_words(output)}, %{}, Map.put(context, :push_refusals, refusals + 1))
+      {:ok, back} when refusals < @push_refusals_max and last_refused != refused ->
+        walk(steps, back, %{step: step, output: refused_words(output)}, %{}, Map.merge(context, %{push_refusals: refusals + 1, push_refused: refused}))
 
       _end ->
         {:failed, step.id, "The branch could not be pushed: #{output}"}
