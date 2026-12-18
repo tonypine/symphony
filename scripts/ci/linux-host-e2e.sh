@@ -31,6 +31,8 @@
 #      20 MB back byte for byte, both outputs, the exit status, root, a time limit that ends the
 #      process group, Ctrl-C, the same limit with the agent killed, a process left running that
 #      outlives that, no command without the control token and no command's text in the journal;
+#      and open a shell there (bin/symphony-app vm shell <host>) in a terminal of their own size,
+#      type in it and get its exit status back;
 #   5. file a ticket and follow it from the control API through each stage: dispatched to the host,
 #      setup steps; the agent's edit of a protected path (.github/workflows/greet.yml) refused, its
 #      question to the Director (whose option unlocks that path) and the step paused on it; the
@@ -301,6 +303,26 @@ os.execv(sys.argv[2], sys.argv[2:])' "$work/host-command.pid" "$release/bin/symp
   log "stage passed: commands on the host"
 }
 
+# A person's shell on the host through the real CLI, Symphony and agent (`vm shell`): a login shell as
+# root in a terminal sized as the person's, on a connection of its own, never the command channel; what
+# is typed goes in, what it prints comes back, its exit status is the CLI's and the session's on the
+# ledger.
+vm_shell() {
+  log "stage: a shell on the host"
+  failed() { log "STAGE FAILED: a shell on the host: $1"; cat "$work/logs/vm-shell.out" >&2 || true; sudo tail -20 /var/log/symphony-agent.log >&2; exit 1; }
+  host="$(curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -r '[.hosts[] | select(.last_report.vm_sessions? == true) | .id] | first')"
+  [ -n "$host" ] && [ "$host" != null ] || failed "no host's agent takes live sessions"
+  status=0
+  # script gives the CLI the terminal a person has, 101 columns by 33 rows.
+  printf 'stty size; id -u; exit 5\n' | SYMPHONY_CONTROL_URL="$engine" SYMPHONY_CONTROL_TOKEN="$(cat "$work/state/control_token")" \
+    script -qec "stty cols 101 rows 33; '$release/bin/symphony-app' vm shell '$host'" /dev/null >"$work/logs/vm-shell.out" 2>&1 || status=$?
+  [ "$status" = 5 ] || failed "the shell's exit status came back as $status"
+  tr -d '\r' <"$work/logs/vm-shell.out" | grep -qx '33 101' || failed "the shell's terminal is not sized as the person's"
+  tr -d '\r' <"$work/logs/vm-shell.out" | grep -qx '0' || failed "the shell is not root's"
+  control GET infrastructure/hosts/ssh_sessions | jq -e '.sessions[0] | .command == "shell" and .exit_status == 5' >/dev/null || failed "the ledger"
+  log "stage passed: a shell on the host"
+}
+
 # What lives on the host beside its runs: a volume made by hand is in the agent's report, as what a
 # recreate would erase, and a ticket's sandbox never is (checked again with one running).
 host_contents() {
@@ -517,6 +539,7 @@ YAML
     || { log "STAGE FAILED: the new VM's checks"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
   log "stage passed: the new VM's checks"
   host_commands
+  vm_shell
   host_contents
 
   # 5. The ticket, stage by stage.
