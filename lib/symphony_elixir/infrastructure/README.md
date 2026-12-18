@@ -304,6 +304,16 @@ volumes (`old_copy: kept`) until a person has them removed (`remove_old_copy/2`,
 site can't move back there before. A copy is never put over data that is not a copy's own. A Symphony from before moves
 says nothing of `site_data`: go back to one only with no move running, as the old site would stay without its writes.
 
+Read-only is a default the site's own connections keep, not a lock. The site's `app` role is the Postgres image's
+superuser (`compose.ex`), so no grant holds it back: a connection that asks for writes (`SET
+default_transaction_read_only = off`, `BEGIN READ WRITE`) still gets them, on the old side, and they are lost with it.
+Only a site that does not ask is held, which is every app that uses its database plainly. A Redis that restarts during
+a move takes writes until the agent's next pass refuses them again. And a version that writes to its database as it
+starts (migrations its own process runs, rather than its `migration` service, which finds none to run) fails on the new
+host while the data is read-only, and so fails every move: the old site keeps its writes. Holding the writes for good
+would take the site connecting as a role of its own that is no superuser, its write grants taken away for the move, or
+Postgres put in standby for it (a restart each way), and Redis started with the refusal in its configuration.
+
 **Taking over a site put up by hand** (`adoption.ex`). `Adoption.read/2` is the dry run: it reads the host (its
 agent answers `host.read_projects` with facts, never a file's content) and Cloudflare, and says what it would adopt,
 what it would change and what is in the way: an app whose project holds data, data a deploy could not connect to
