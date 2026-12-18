@@ -45,10 +45,13 @@ ENV LANG=C.UTF-8 \
     PATH=/opt/mise/shims:/opt/android-sdk/platform-tools:/opt/android-sdk/emulator:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # ERTS's libraries (OpenSSL, ncurses, the C++ runtime), git and what mise unpacks runtimes with;
-# libatomic1 for runtimes from the host's runtime cache that link against it (aqua's pnpm).
+# libatomic1 for runtimes from the host's runtime cache that link against it (aqua's pnpm); a C
+# compiler and the C library's headers for what builds C code: cgo (`go test -race`) and the native
+# parts of a package (an Elixir NIF, a Python extension).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git libssl3 libncurses6 libstdc++6 libatomic1 zlib1g xz-utils bzip2 unzip procps \
+      gcc libc6-dev \
  && rm -rf /var/lib/apt/lists/*
 
 # The libraries headless Chromium links against, for QA's web UI adapter (adapters/web-playwright),
