@@ -1827,6 +1827,20 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert PhaseSteps.resume_point(steps, context) == nil
     end
 
+    test "a step whose question was answered with the option that pauses the ticket resumes nowhere: the next run walks from the start", ctx do
+      steps = steps()
+      context = context(ctx, %{})
+      ticket = {:ticket, @repo_key, @issue_id}
+      paused = update_in(request("Pick a layout").options, fn [first, second] -> [first, Map.put(second, :pause, true)] end)
+
+      {:ok, question} = Questions.ask(ticket, paused, asked_by: %{kind: :run, name: "The run"})
+      :ok = PhaseSteps.record_turn_started(step(steps, "code"), context)
+      :ok = PhaseSteps.record_turn_completed(step(steps, "code"), context, %{outcome: "paused", question_id: question.id}, 5)
+
+      {:ok, _answered} = Questions.answer(ticket, question.id, "2")
+      assert PhaseSteps.resume_point(steps, context) == nil
+    end
+
     test "a step paused twice resumes on its last pause's questions only", ctx do
       steps = steps()
       context = context(ctx, %{})

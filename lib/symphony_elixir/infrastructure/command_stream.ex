@@ -10,7 +10,7 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   with the `host_id` of its host VM and the `reason`, or `vm.reconfigure` with the VM's new
   `cpu_cores`, `memory_gb` and `disk_gb` (`SymphonyElixir.Infrastructure.HostVm`); or, to any host's
   agent, `agent.update` with its own `host_id`, the `arch` and the `sha256` of the build to run
-  (`SymphonyElixir.Infrastructure.AgentUpdate`), or `agent.address` with its own `host_id` and the
+  and the `waiting_runs` that wait on a person's answer (`SymphonyElixir.Infrastructure.AgentUpdate`), or `agent.address` with its own `host_id` and the
   `url` of the agent channel at Symphony's new address (`SymphonyElixir.Infrastructure.Address`), or
   `host.command`, a person's command to run on the host (`SymphonyElixir.Infrastructure.HostCommand`), or
   `environments.changed`, what its manifest holds changed, or `host.read_projects` and `host.read_passwords`,

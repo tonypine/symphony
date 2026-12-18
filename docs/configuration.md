@@ -3805,15 +3805,15 @@ manifest (`.symphony/manifest.yml`): each scenario with a `run` line, `scenarios
 from, and what it `needs` (`desktop`, `emulator`). A changed file reaches the part that owns it
 (the longest matching path of the map) and every part that uses that one; the step runs every
 scenario that covers a reached part or a connection with a reached end, or whose `test_files`
-changed (every one when the manifest itself changed); which of the suite's tests run is the
+changed (a change to the manifest, Symphony's own file, reaches none); which of the suite's tests run is the
 tool's business, never the step's. It is skipped, saying why, when the change reaches no scenario
-with a run line. A
+with a run line, or only suites the run's host cannot run. A
 suite that needs the desktop (Symphony.app's, XCUITest, `xcodebuild test -project
 UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests` from `macos/`)
 runs only as a desktop job on a macOS host: the host agent runs its `xcodebuild test` as the desktop user
 `symphony-desktop`, one at a time under the host's desktop lock
-([infrastructure](design/infrastructure.md)); a run on no such host cannot run it, and the step says
-so. Any other suite runs in the run's workspace. Every suite's output is the step's output. A
+([infrastructure](design/infrastructure.md)); a run on no such host leaves it to CI, which runs the scenarios a pull request
+reaches, and the step says so. Any other suite runs in the run's workspace. Every suite's output is the step's output. A
 failing suite sends the run back to `code` with its failing tests and their messages (the last lines
 it printed when it names none), and the step's
 result on the ticket names each failed suite in its reason and keeps that list. The manifest's
@@ -3824,8 +3824,7 @@ it (a red base branch is Symphony's own watch, which files its fix ticket at the
 naming the failed tests; one that a rerun of the same commit passes is retitled as flaky and moves
 to the queue's end).
 The step never
-passes by default: when it could not run (no macOS host's desktop, the host refused the job, a suite
-that could not start), it pauses on a Question in the Inbox naming its cause, so the run stops
+passes by default: when it could not run (the host refused the job, a suite that could not start), it pauses on a Question in the Inbox naming its cause, so the run stops
 before Hand off and nothing is pushed; the answer runs it again, or sends the person's words to
 `code`, and starts the run by itself (a step that ran out of time asks the same, with no way past
 it): no separate Unblock is needed, whatever option the person
