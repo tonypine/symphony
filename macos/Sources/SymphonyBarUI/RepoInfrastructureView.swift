@@ -1095,6 +1095,7 @@ struct InfrastructureEnvironmentLine: View {
             ViewThatFits(in: .horizontal) {
                 cells(\.versionedState)
                 cells(\.state)
+                cells(\.state, gap: DesignTokens.Space.s2)
             }
         }
         .accessibilityElement(children: .contain)
@@ -1116,8 +1117,9 @@ struct InfrastructureEnvironmentLine: View {
             .fixedSize()
     }
 
-    private func cells(_ state: KeyPath<RepoInfrastructure.EnvironmentRow, String>) -> some View {
-        HStack(spacing: DesignTokens.Space.s3) {
+    /// The cells `gap` apart, and the state at least `gap` from the host.
+    func cells(_ state: KeyPath<RepoInfrastructure.EnvironmentRow, String>, gap: Double = DesignTokens.Space.s3) -> some View {
+        HStack(spacing: gap) {
             HStack(spacing: DesignTokens.Space.s2) {
                 StatusDot(row.status, live: row.live)
                 column(rows.map(\.name), .rowTitle) {
@@ -1136,7 +1138,7 @@ struct InfrastructureEnvironmentLine: View {
             }
             .fixedSize()
             .layoutPriority(1)
-            Spacer(minLength: DesignTokens.Space.s2)
+            Spacer(minLength: gap == DesignTokens.Space.s3 ? DesignTokens.Space.s2 : 0)
             ZStack(alignment: .trailing) {
                 ForEach(Array(Set(rows.map { $0[keyPath: state] })).sorted(), id: \.self) { Text($0).hidden().accessibilityHidden(true) }
                 Text(row[keyPath: state])

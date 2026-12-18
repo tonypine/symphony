@@ -122,6 +122,29 @@ final class RepoInfrastructureViewTests: XCTestCase {
         }
     }
 
+    /// At the smallest window a line keeps every domain whole, with the longest state a row reads: a site held by its
+    /// move. Its line is as wide as the section's group: the window less the sidebar, the page's sides, the repos'
+    /// list and the section menu.
+    func testAnEnvironmentLineKeepsEveryDomainWholeAtTheSmallestWindow() {
+        let page = DesignTokens.ReposPage.self
+        let menu = fittingSize(SectionList(ReposPageView.sectionEntries, current: RepoSection.infrastructure, select: { _ in }).fixedSize())
+        let width = DesignTokens.Layout.minWindowWidth - DesignTokens.Layout.sidebarWidth - 2 * DesignTokens.Page.inset - page.listWidth
+            - page.columnGap - Double(menu.width) - page.sectionGap
+        let held = RepoInfrastructure.EnvironmentRow(
+            id: "env_production", name: "production", status: .working, live: true, domain: "mayor.com.br", host: "linux-vm",
+            state: "Down for maintenance", versionedState: "Down for maintenance · 3f9c1d7", deployTitle: nil, deployFirst: false
+        )
+        let staging = RepoInfrastructure.EnvironmentRow(
+            id: "env_staging", name: "staging", status: .done, live: true, domain: "staging.mayor.com.br", host: "br-se1-a",
+            state: "Live · 4 h ago", versionedState: "Live · 3f9c1d7 · 4 h ago", deployTitle: "Deploy…", deployFirst: false
+        )
+        for row in [held, staging] {
+            let line = InfrastructureEnvironmentLine(row: row, rows: [held, staging])
+            let tightest = fittingSize(SettingsLine { line.cells(\.state, gap: DesignTokens.Space.s2) }.fixedSize())
+            XCTAssertLessThanOrEqual(Double(tightest.width), width, "\(row.name)'s line whole in \(width) pt")
+        }
+    }
+
     /// Return pressed twice on Check Again must not deploy the plan that came in between.
     func testReturnChecksAgainAndNeverDeploys() throws {
         let plan = InfrastructureDeployPlan(commit: "b81e6f2", title: nil, changes: [])
