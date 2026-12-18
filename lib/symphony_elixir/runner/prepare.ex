@@ -24,6 +24,8 @@ defmodule SymphonyElixir.Runner.Prepare do
      deleted), then the save's commits are taken in before the checkout and its changes, untracked files and session put
      back after it (`SymphonyElixir.Runner.SavedWork`), before any merge; then origin's branch, when it moved on since
      the save, and the base are merged in, each left out when it conflicts or would overwrite a saved change.
+    A merge left out is told on the ticket as a `note` naming the files it conflicts in (else git's own words); one
+     whose abort fails fails the clone step with git's output.
   4. `install` and `prepare`: the toolchain's commands, each in the workspace with those runtimes
        (`mise exec`), the way a machine step runs a command (`SymphonyElixir.Workspace.run_step_command/5`).
 
@@ -49,20 +51,27 @@ defmodule SymphonyElixir.Runner.Prepare do
   @doc """
   Prepares the workspace for `spec` (the run spec as the runner reads it, string keys). Options:
   `workspace` (the clone's path, `default_workspace/0` by default), `run_token` (reads the token,
-  `SymphonyElixir.Runner.Git.run_token_from_environment/0` by default), `report_buffer` and
-  `command_runner` (runs a command of the run: command, workspace, timeout; for tests).
+  `SymphonyElixir.Runner.Git.run_token_from_environment/0` by default), `report_buffer`,
+  `command_runner` (runs a command of the run: command, workspace, timeout; for tests) and `git_command`
+  (runs a git command as `SymphonyElixir.Runner.Git.run/3` does; for tests).
   """
   @spec run(map(), keyword()) :: :ok | failure()
   def run(spec, options) do
     workspace = Keyword.get(options, :workspace) || default_workspace()
-    git = git_runner(Keyword.get(options, :run_token, &Git.run_token_from_environment/0))
+    buffer = Keyword.get(options, :report_buffer, ReportBuffer)
+    run_token = Keyword.get(options, :run_token, &Git.run_token_from_environment/0)
+    git_command = Keyword.get(options, :git_command, &Git.run/3)
+    git = git_runner(git_command, run_token)
     toolchain = toolchain(spec["manifest"])
 
-    buffer = Keyword.get(options, :report_buffer, ReportBuffer)
+    merging = %{
+      list_conflicts: &git_command.(["diff", "--name-only", "--diff-filter=U"], &1, run_token),
+      note: &ReportBuffer.append("note", %{text: &1}, nil, server: buffer)
+    }
 
     download = Keyword.get(options, :saved_work_download, &RunApiClient.get_saved_work(&1, &2, RunApiClient))
 
-    with :ok <- setup_step(buffer, "Clone the repository", true, fn -> clone(git, spec, workspace, download) end),
+    with :ok <- setup_step(buffer, "Clone the repository", true, fn -> clone({git, merging}, spec, workspace, download) end),
          :ok <- setup_step(buffer, "Install the runtimes", runtimes?(toolchain), fn -> install_runtimes(toolchain, workspace, options) end),
          :ok <- setup_step(buffer, "Install dependencies", commands?(toolchain), fn -> install(toolchain, workspace, options) end) do
       _seq = ReportBuffer.append("run.prepared", %{run_id: spec["run_id"]}, nil, server: buffer)
@@ -70,7 +79,7 @@ defmodule SymphonyElixir.Runner.Prepare do
     end
   end
 
-  defp clone(git, spec, workspace, download) do
+  defp clone({git, merging}, spec, workspace, download) do
     repo = spec["repo"]
     # Symphony sends saved work only when the sandbox holds no clone of the ticket's, or one older than the save (the
     # ticket went on in another VM since): the older clone's work gives way to the save's.
@@ -86,33 +95,54 @@ defmodule SymphonyElixir.Runner.Prepare do
          # The saved changes go back on the commit they were made on, before any merge: a merge that would overwrite
          # one of them is refused by git and left out, the change kept.
          :ok <- restored(saved && SavedWork.restore_files(saved, workspace, download)),
-         :ok <- if(saved, do: merge_origin_branch(git, repo, workspace), else: :ok),
-         do: merge_base(git, repo, workspace)
+         :ok <- if(saved, do: merge_origin_branch({git, merging}, repo, workspace), else: :ok),
+         do: merge_base({git, merging}, repo, workspace)
   end
 
   # The save's branch is the branch as its run left it: origin's may have moved on since (GitHub merged the base into
   # it), and a push from a branch that lacks those commits is refused. They are merged in, as the base is; a merge
   # that conflicts, or would overwrite a saved change, is aborted and the branch stays as the save left it.
-  defp merge_origin_branch(git, %{"branch" => branch}, workspace) do
+  defp merge_origin_branch({git, merging}, %{"branch" => branch}, workspace) do
     remote = "refs/remotes/origin/#{branch}"
 
     with :ok <- git.(["rev-parse", "--verify", "--quiet", remote], workspace, "checkout"),
          {:error, _step, _not_in_branch} <- git.(["merge-base", "--is-ancestor", remote, "HEAD"], workspace, "checkout") do
-      merge_or_leave(git, ["--no-edit", remote], workspace)
+      merge_or_leave({git, merging}, ["--no-edit", remote], {"origin/#{branch}", branch}, workspace)
     else
       _none_or_held -> :ok
     end
   end
 
-  # A merge that fails is aborted: the branch stays as it was.
-  defp merge_or_leave(git, args, workspace) do
+  # A merge that fails leaves the branch as it was, and the ticket is told why: the files it conflicts in, else git's
+  # own words (a merge git refused to start, as one that would overwrite a saved change). A conflicting merge is
+  # aborted; an abort that fails leaves the clone half merged, so the clone step fails with git's output.
+  defp merge_or_leave({git, merging}, args, {merged, branch}, workspace) do
     case git.(["merge" | args], workspace, "checkout") do
       :ok ->
         :ok
 
-      {:error, _step, _output} ->
-        _aborted = git.(["merge", "--abort"], workspace, "checkout")
-        :ok
+      {:error, _step, output} ->
+        cause = merge_failure_cause(merging, output, workspace)
+
+        with :ok <- abort_merge(git, workspace) do
+          _seq = merging.note.("#{merged} was not merged into #{branch}: #{cause}")
+          :ok
+        end
+    end
+  end
+
+  defp merge_failure_cause(merging, output, workspace) do
+    case merging.list_conflicts.(workspace) do
+      {:ok, listed} when listed != "" -> "it conflicts in " <> (listed |> String.split("\n", trim: true) |> Enum.join(", "))
+      _none_or_unread -> output |> String.trim() |> SecretRedaction.last_characters(@error_max)
+    end
+  end
+
+  # Only a merge that started is aborted: one git refused to start left nothing to undo.
+  defp abort_merge(git, workspace) do
+    case git.(["rev-parse", "--verify", "--quiet", "MERGE_HEAD"], workspace, "clone") do
+      :ok -> git.(["merge", "--abort"], workspace, "clone")
+      {:error, _step, _no_merge} -> :ok
     end
   end
 
@@ -135,17 +165,19 @@ defmodule SymphonyElixir.Runner.Prepare do
   # found at dispatch that git merges the base commit into it cleanly (`git merge-tree`) and sent
   # the base's manifest, so the runner makes that merge commit here. The run's pushes carry it. A merge that
   # conflicts all the same (the sandbox's own branch held work Symphony's clone did not) is aborted:
-  # the branch stays as it was.
-  defp merge_base(git, %{"merge_base" => true, "base_commit" => base_commit} = repo, workspace) when is_binary(base_commit) do
+  # the branch stays as it was, and the ticket is told.
+  defp merge_base({git, _merging} = merger, %{"merge_base" => true, "base_commit" => base_commit} = repo, workspace)
+       when is_binary(base_commit) do
     if git.(["merge-base", "--is-ancestor", base_commit, "HEAD"], workspace, "checkout") == :ok do
       :ok
     else
-      message = "Merge #{repo["base_branch"] || base_commit} into #{repo["branch"]}"
-      merge_or_leave(git, ["--no-ff", "--no-edit", "-m", message, base_commit], workspace)
+      base = repo["base_branch"] || base_commit
+      message = "Merge #{base} into #{repo["branch"]}"
+      merge_or_leave(merger, ["--no-ff", "--no-edit", "-m", message, base_commit], {base, repo["branch"]}, workspace)
     end
   end
 
-  defp merge_base(_git, _repo, _workspace), do: :ok
+  defp merge_base(_merger, _repo, _workspace), do: :ok
 
   # Git authenticates with the run token's header alone. A helper the machine's git config names
   # (macOS's osxkeychain) can't reach the keychain from the sandbox and only adds an error and a
@@ -339,9 +371,9 @@ defmodule SymphonyElixir.Runner.Prepare do
   defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
 
   # Git with the run token (`SymphonyElixir.Runner.Git`); a failure names the step it failed in.
-  defp git_runner(run_token) do
+  defp git_runner(git_command, run_token) do
     fn args, directory, step ->
-      case Git.run(args, directory, run_token) do
+      case git_command.(args, directory, run_token) do
         {:ok, _output} -> :ok
         {:error, output} -> {:error, step, output}
       end

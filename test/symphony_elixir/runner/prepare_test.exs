@@ -2,7 +2,7 @@ defmodule SymphonyElixir.Runner.PrepareTest do
   # One test puts the run's tokens in this process's environment, which every test shares.
   use ExUnit.Case, async: false
 
-  alias SymphonyElixir.Runner.{Prepare, ReportBuffer, SavedWork}
+  alias SymphonyElixir.Runner.{Git, Prepare, ReportBuffer, SavedWork}
 
   @run_token "run-token-for-tests"
 
@@ -187,6 +187,8 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert Prepare.run(spec, Keyword.put(options, :workspace, conflicting)) == :ok
     assert conflicting |> git!(["rev-parse", "HEAD"]) |> String.trim() == branch_head
     assert conflicting |> git!(["status", "--porcelain"]) == ""
+    # The ticket is told the merge was left out, and where it conflicted.
+    assert notes(server) == ["main was not merged into tp-1-change: it conflicts in change.txt"]
   end
 
   test "a QA run's branch is set to the head its pass verifies, whatever the sandbox held", %{spec: spec, workspace: workspace, seed: seed, origin: origin, server: server} do
@@ -307,6 +309,46 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert {_output, 0} = System.cmd("git", ["merge-base", "--is-ancestor", saved["head"], "HEAD"], cd: workspace)
     assert {_output, 0} = System.cmd("git", ["merge-base", "--is-ancestor", moved, "HEAD"], cd: workspace)
     assert {_output, 1} = System.cmd("git", ["merge-base", "--is-ancestor", newer_base, "HEAD"], cd: workspace)
+  end
+
+  test "after a restore, origin's branch that conflicts with the save is left out and the ticket told where; an abort that fails stops the clone step",
+       %{spec: spec, workspace: workspace, seed: seed, origin: origin, root: root, server: server} do
+    git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
+    git!(seed, ["push", "-q", origin, "tp-1-change"])
+    File.write!(Path.join(seed, "README.md"), "saved\n")
+    commit!(seed, "saved")
+    stored = Path.join(root, "stored")
+    File.mkdir_p!(stored)
+    upload = fn name, path, _sha256 -> File.cp(path, Path.join(stored, name)) end
+    {:ok, saved} = SavedWork.save(%{workspace: seed, branch: "tp-1-change", base: "main", session_id: nil}, upload)
+    saved = saved |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end) |> Map.put("run_id", "run-0")
+
+    # Since the save, origin's branch changed the same line.
+    other = Path.join(root, "other")
+    git!(root, ["clone", "-q", "-b", "tp-1-change", origin, other])
+    File.write!(Path.join(other, "README.md"), "on origin\n")
+    commit!(other, "on origin")
+    git!(other, ["push", "-q", "origin", "tp-1-change"])
+
+    download = fn name, path -> File.cp(Path.join(stored, name), path) end
+    runner = fn _command, _dir, _timeout -> {:ok, {"", 0}} end
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
+    options = options ++ [saved_work_download: download, command_runner: runner]
+    spec = Map.put(spec, "saved_work", saved)
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == saved["head"]
+    assert workspace |> git!(["status", "--porcelain"]) == ""
+    assert notes(server) == ["origin/tp-1-change was not merged into tp-1-change: it conflicts in README.md"]
+
+    # A merge that can't be aborted leaves the clone half merged: the clone step fails with git's own words.
+    failing_abort = fn
+      ["merge", "--abort"], _directory, _run_token -> {:error, "fatal: could not abort the merge"}
+      args, directory, run_token -> Git.run(args, directory, run_token)
+    end
+
+    assert {:error, "clone", "fatal: could not abort the merge"} =
+             Prepare.run(spec, Keyword.merge(options, workspace: Path.join(root, "again"), git_command: failing_abort))
   end
 
   test "saved work that cannot be put back stops the clone step, saying why", %{spec: spec, root: root, server: server} do
@@ -455,4 +497,6 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     {output, 0} = System.cmd("git", args, cd: directory, stderr_to_stdout: true)
     output
   end
+
+  defp notes(server), do: for(%{"type" => "note", "payload" => %{"text" => text}} <- ReportBuffer.journal(server), do: text)
 end
