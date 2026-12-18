@@ -480,19 +480,25 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   end
 
   # The heads at which the run's check steps all passed, from the steps the run reported
-  # (`step.completed`): `fast_checks`, and `types` when the run's spec has it. Nothing the
-  # sandbox writes into the clone counts.
+  # (`step.completed`): `fast_checks`, and `types` when the run's spec has it. A machine step that
+  # had nothing to run there (no check of the manifest applies to the change, or it passed on the
+  # same inputs before) counts as passed. Nothing the sandbox writes into the clone counts, nor an
+  # agent's own word for a step.
   defp proved_heads(%{run_id: run_id, spec: %{ticket: ticket} = spec}) do
     required = Enum.filter(@check_steps, &(&1 == "fast_checks" or &1 in spec_step_ids(spec)))
 
     events = with {:error, _reason} <- TicketEvents.query(ticket.issue_id, types: ["step.completed"], run_id: run_id, limit: :all), do: []
 
     events
-    |> Enum.filter(&(is_binary(&1.head_sha) and &1.payload[:outcome] == "passed" and &1.payload[:step_id] in required))
+    |> Enum.filter(&(is_binary(&1.head_sha) and checked?(&1.payload) and &1.payload[:step_id] in required))
     |> Enum.group_by(& &1.head_sha, & &1.payload[:step_id])
     |> Enum.filter(fn {_head, passed} -> Enum.all?(required, &(&1 in passed)) end)
     |> Enum.map(&elem(&1, 0))
   end
+
+  defp checked?(%{outcome: "passed"}), do: true
+  defp checked?(%{mode: "machine", outcome: outcome}), do: outcome in ["skipped", "empty"]
+  defp checked?(_payload), do: false
 
   defp spec_step_ids(spec), do: spec |> Map.get(:steps, []) |> Enum.map(&Map.get(&1, :id))
 
