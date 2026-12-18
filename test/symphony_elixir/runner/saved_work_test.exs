@@ -170,6 +170,30 @@ defmodule SymphonyElixir.Runner.SavedWorkTest do
     assert {:error, "git rev-parse exited " <> _rest} = SavedWork.save(%{workspace: Path.join(context.root, "empty"), branch: nil, base: "main", session_id: nil}, refusing)
   end
 
+  test "a piece is fetched where the sandbox's user may write: a Linux sandbox's clone has the container's root beside it" do
+    root = Path.join(System.tmp_dir!(), "saved-work-root-#{System.unique_integer([:positive])}")
+    workspace = Path.join(root, "work")
+    File.mkdir_p!(workspace)
+    File.chmod!(root, 0o555)
+
+    on_exit(fn ->
+      File.chmod!(root, 0o755)
+      File.rm_rf!(root)
+    end)
+
+    saved = %{"pieces" => [%{"name" => "changes.patch", "sha256" => "unused"}]}
+    test = self()
+
+    fetch = fn _name, path ->
+      send(test, {:fetched_to, Path.dirname(path)})
+      {:error, :enoent}
+    end
+
+    assert {:error, "changes.patch could not be fetched: :enoent"} = SavedWork.restore_files(saved, workspace, fetch)
+    assert_received {:fetched_to, folder}
+    assert %File.Stat{access: :read_write} = File.stat!(folder)
+  end
+
   test "a piece whose SHA-256 differs, or that cannot be fetched or applied, stops the restore", context do
     %{workspace: workspace} = context
     File.write!(Path.join(workspace, "README.md"), "changed\n")

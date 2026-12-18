@@ -29,7 +29,7 @@ defmodule SymphonyElixir.Runner.SavedWork do
 
   alias SymphonyElixir.Artifacts.Transcript
   alias SymphonyElixir.GitConfigCommands
-  alias SymphonyElixir.Runner.SecretRedaction
+  alias SymphonyElixir.Runner.{Prepare, SecretRedaction}
 
   @pieces ~w(commits.bundle changes.patch untracked.tar session.jsonl memory.tar)
 
@@ -271,9 +271,9 @@ defmodule SymphonyElixir.Runner.SavedWork do
 
   defp piece(saved, name), do: Enum.find(saved["pieces"] || [], &(&1["name"] == name))
 
-  # The piece in a file beside the clone, once its SHA-256 is the one saved.
+  # The piece in a file beside the clone (`Prepare.beside_workspace/2`), once its SHA-256 is the one saved.
   defp fetched(%{"name" => name, "sha256" => sha256}, workspace, download) do
-    path = Path.join(Path.dirname(workspace), ".saved-work-" <> name)
+    path = Prepare.beside_workspace(workspace, ".saved-work-" <> name)
 
     with {:download, :ok} <- {:download, download.(name, path)},
          {:sha256, ^sha256} <- {:sha256, sha256(path)} do
