@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
   # Changes the app's `:host_agent` environment: not async.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.Infrastructure
+  alias SymphonyElixir.{Infrastructure, Questions}
   alias SymphonyElixir.Infrastructure.{AgentUpdate, CommandStream, Host, Store}
   alias SymphonyElixir.RemoteRuns.Control
 
@@ -133,6 +133,30 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
 
     report!(host, %{"runs" => [%{"run_id" => "run-busy", "runner_gone" => true}]})
     assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^host_id, sha256: ^served}}
+  end
+
+  test "a run that waits on a person's answer is paused, not going: the update goes, naming it", %{served: served} do
+    host = host!()
+    host_id = host.id
+    ticket = %{repo_key: "symphony", issue_id: "issue-waiting"}
+    :ok = RunStore.put_run_spec("run-waiting", %{run_id: "run-waiting", host_id: host.id, ticket: ticket})
+
+    report!(host, %{"runs" => [%{"run_id" => "run-waiting", "starting" => false, "runner_gone" => false}]})
+    refute_receive {CommandStream, :command, %{type: "agent.update"}}, 50
+
+    request = %{
+      title: "Pick one",
+      question: "Which?",
+      why: "It asked.",
+      if_unanswered: "It waits.",
+      recommendation_reason: "A is fine.",
+      options: [%{label: "A", effect: "A.", recommended: true}, %{label: "B", effect: "B."}]
+    }
+
+    {:ok, _question} = Questions.ask({:ticket, "symphony", "issue-waiting"}, request, request: true, asked_by: %{kind: :run, name: "Run", run_id: "run-waiting"})
+
+    report!(host, %{"runs" => [%{"run_id" => "run-waiting", "starting" => false, "runner_gone" => false}]})
+    assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^host_id, sha256: ^served, waiting_runs: ["run-waiting"]}}
   end
 
   test "the end of a host's last run sends the update at once" do

@@ -153,7 +153,8 @@ defmodule SymphonyElixir.Questions do
           required(:recommended?) => boolean(),
           required(:unlocks) => [String.t()],
           optional(:move) => SymphonyElixir.DecisionMove.t(),
-          optional(:waive) => [SymphonyElixir.DecisionMove.waiver()]
+          optional(:waive) => [SymphonyElixir.DecisionMove.waiver()],
+          optional(:pause) => true
         }
 
   @typedoc "An answer: the text as given, the option it picked (by number, nil for free text), who, when and for how long."
@@ -311,12 +312,15 @@ defmodule SymphonyElixir.Questions do
       with {:ok, question} <- update(subject, at, &answered(subject, &1, &2, id, given, picking)) do
         waive_picked(subject, question)
         supersede_stage_questions(subject, question)
-        RunQuestions.send_answer(question)
+        send_answer(question)
         go_on_with_plan(subject, question)
         {:ok, question}
       end
     end
   end
+
+  # The run that asked takes the answer, unless the pick paused the ticket: Symphony stops that run.
+  defp send_answer(question), do: if(not paused_by_pick?(question), do: RunQuestions.send_answer(question))
 
   # The loop of a ticket's plan goes on with its answer at once, also on a ticket that is not
   # dispatched yet (`SymphonyElixir.Conductor.Message.tend/2`): the answer to the loop's own question,
@@ -974,7 +978,19 @@ defmodule SymphonyElixir.Questions do
     }
     |> put_present(:move, Map.get(option, :move))
     |> put_present(:waive, Map.get(option, :waive))
+    |> put_present(:pause, if(Map.get(option, :pause) == true, do: true))
   end
+
+  @doc """
+  Whether `question`'s answer picked an option that pauses the ticket (`pause`): Symphony stops the
+  run that asked, as the Director's Stop does, and the run is not handed the answer, nor a later
+  run of the ticket resumed with it.
+  """
+  @spec paused_by_pick?(question()) :: boolean()
+  def paused_by_pick?(%{state: :answered, answer: %{option: number}, options: options}) when is_integer(number) and is_list(options),
+    do: match?(%{pause: true}, Enum.at(options, number - 1))
+
+  def paused_by_pick?(_question), do: false
 
   defp tradeoffs(tradeoffs, kind), do: for(%{kind: ^kind, text: text} <- tradeoffs, do: String.trim(text))
 

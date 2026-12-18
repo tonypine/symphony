@@ -515,7 +515,11 @@ defmodule SymphonyElixir.DirectorMoves do
   # ticket waits on that turn (`ConductorMessage.reading_reason/1`, written with the answer), so
   # what the answer promises (a waiver, the plan written again) is carried out before the run goes
   # on, and the same question is never asked twice.
-  defp read_by_conductor(question, conductor?), do: if(conductor? and ConductorMessage.run_question?(question), do: ConductorMessage.reading_reason(question))
+  # A pick that pauses the ticket is Symphony's to carry out (`stop_paused_run/3`), not the Conductor's.
+  defp read_by_conductor(question, conductor?) do
+    if conductor? and ConductorMessage.run_question?(question) and not Questions.paused_by_pick?(question),
+      do: ConductorMessage.reading_reason(question)
+  end
 
   # The pause an answer that keeps the ticket held leaves, written with the answer itself
   # (`SymphonyElixir.Questions.answer/4`'s `then_pause`): nil for one that runs it or restarts it,
@@ -1221,9 +1225,18 @@ defmodule SymphonyElixir.DirectorMoves do
       picks = Enum.map(input.picks, &%{question: String.trim(&1.question), answer: String.trim(&1.answer), option: blank_to_nil(Map.get(&1, :option))})
 
       with {:ok, question} <- answer_deciding(issue, input, deciding, picks, directed, opts) do
+        stop_paused_run(issue, question, opts)
         project_decision(issue, input, question, recorded_option(picks, question), directed, opts)
       end
     end
+  end
+
+  # A pick of an option that pauses the ticket (`pause`, a run's question) stops the run as the
+  # Director's Stop does: the ticket waits on their Unblock, its workspace kept, and the run that
+  # asked is handed no answer (`SymphonyElixir.Questions.answer/4`).
+  defp stop_paused_run(issue, question, opts) do
+    if Questions.paused_by_pick?(question),
+      do: Orchestrator.stop_running(Keyword.get(opts, :orchestrator, Orchestrator), issue.id, free_slot: true)
   end
 
   # While the pause projector owns the replies, the answered Question's reply is its projection,
