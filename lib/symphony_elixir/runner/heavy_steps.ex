@@ -7,9 +7,9 @@ defmodule SymphonyElixir.Runner.HeavySteps do
   agent answers when it comes, saying meanwhile what it waits for, and it is given back when the connection closes, so a
   run that is stopped or dies gives its turn back with it. The run's own steps at the same time share one turn.
 
-  A host that has no such turns (an agent from before them, or none) runs the step at once. An agent that goes while the
-  run waits (its update restarts it) is asked again for a minute, then the step runs: what keeps steps apart must not
-  keep a run from going on.
+  A host that has no such turns (an agent from before them, or none) runs the step at once, and `heavy_step.started` says
+  so, with why (`without_turn`). An agent that goes while the run waits (its update restarts it) is asked again for a
+  minute, then the step runs, saying so too: what keeps steps apart must not keep a run from going on.
   """
 
   require Logger
@@ -21,10 +21,14 @@ defmodule SymphonyElixir.Runner.HeavySteps do
   @ask_again_for_ms 60_000
   @ticket_max 60
 
-  @typedoc "A step's wait: what it waits for (the steps that run, as `SY-12's build`), then that it started, after how long."
+  @typedoc """
+  A step's wait: what it waits for (the steps that run, as `SY-12's build`), then that it started, after how long; and,
+  when it started with no turn given, why.
+  """
   @type notice ::
           {:waiting, name :: String.t(), waiting_for :: String.t()}
           | {:started, name :: String.t(), waited_ms :: non_neg_integer()}
+          | {:started, name :: String.t(), waited_ms :: non_neg_integer(), without_turn :: String.t()}
 
   @typedoc """
   Who asks: the host agent's socket, the ticket as the others read it, and who is told of a wait (`on_wait`), in the
@@ -148,8 +152,9 @@ defmodule SymphonyElixir.Runner.HeavySteps do
   end
 
   defp none(request, asker, wait, reason) do
-    Logger.info("The host gives no turn for the heavy step #{request.name}, so it runs now: #{inspect(reason)}")
-    tell_started(request, asker, wait)
+    Logger.warning("The host gives no turn for the heavy step #{request.name}, so it runs now: #{inspect(reason)}")
+    waited_ms = if wait.waited?, do: now() - wait.started, else: 0
+    asker.on_wait.({:started, request.name, waited_ms, "The host gives no turn for heavy steps: #{String.slice(inspect(reason), 0, 400)}"})
     nil
   end
 

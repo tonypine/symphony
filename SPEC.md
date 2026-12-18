@@ -5676,7 +5676,7 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   `run_e2e_tests`, an Android session) MUST wait for its turn when its host already runs as many as its limits
   allow. The wait is recorded on the ticket (`heavy_step.waiting` with what it waits for, such as "SY-12's build", then
   `heavy_step.started`) and MUST NOT count against the step's, the tool's or the turn's time limit. A host whose agent
-  gives no turns runs the step at once.
+  gives no turns runs the step at once, and its `heavy_step.started` says why (`without_turn`).
 - `POST questions`: a question at the step the run is on, through the one decision path; the answer
   comes down the host's command stream (`answer`) to the runner, which resumes the step. An answer
   the question already has comes back with it, and the step resumes on it at once; a machine

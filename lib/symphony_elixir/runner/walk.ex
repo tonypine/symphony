@@ -475,11 +475,15 @@ defmodule SymphonyElixir.Runner.Walk do
   defp tell_heavy_step({:started, name, waited_ms}, context),
     do: ReportBuffer.append("heavy_step.started", %{name: name, waited_ms: waited_ms}, nil, server: context.report_buffer)
 
+  defp tell_heavy_step({:started, name, waited_ms, without_turn}, context),
+    do: ReportBuffer.append("heavy_step.started", %{name: name, waited_ms: waited_ms, without_turn: without_turn}, nil, server: context.report_buffer)
+
   # A wait inside an agent's turn is not the turn's time: `reader` reads the turn.
   defp hold_turn_clock(reader, run_id) do
     fn
       {:waiting, _name, _waiting_for} -> EventStream.hold_clock(reader, run_id)
       {:started, _name, _waited_ms} -> EventStream.release_clock(reader, run_id)
+      {:started, _name, _waited_ms, _without_turn} -> EventStream.release_clock(reader, run_id)
     end
   end
 

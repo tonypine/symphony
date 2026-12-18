@@ -352,6 +352,11 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     end
   end
 
+  test "a heavy step that started with no turn given says so, and why" do
+    assert render("heavy_step.started", %{name: "tests", waited_ms: 0, without_turn: "The host gives no turn for heavy steps: :enoent"}) ==
+             %{title: "Started without its turn", detail: "tests · The host gives no turn for heavy steps: :enoent"}
+  end
+
   test "a rule's action says what it did, and the ticket it filed; the rule is who did it" do
     assert render("rule.action", %{rule: "CI wait", action: "paused", text: "Waiting for CI on abc1234 to finish"}) ==
              %{title: "Paused the ticket", detail: "Waiting for CI on abc1234 to finish"}

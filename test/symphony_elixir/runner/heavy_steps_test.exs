@@ -61,7 +61,9 @@ defmodule SymphonyElixir.Runner.HeavyStepsTest do
 
     assert log =~ "gives no turn for the heavy step build"
     assert_receive {:heavy_step, %{"ticket" => "another-run"}}
-    refute_received {:wait, _notice}
+    # It started without a turn, and says why.
+    assert_received {:wait, {:started, "build", 0, "The host gives no turn for heavy steps: " <> _no_socket}}
+    assert_received {:wait, {:started, "build", _waited_ms, "The host gives no turn for heavy steps: " <> _not_found}}
   end
 
   test "an agent that goes while a step waits is asked again, and the step runs once it stays away", %{socket: socket} do
@@ -88,7 +90,7 @@ defmodule SymphonyElixir.Runner.HeavyStepsTest do
       end)
 
     assert log =~ "so it runs now"
-    assert_received {:wait, {:started, "build", _waited_ms}}
+    assert_received {:wait, {:started, "build", _waited_ms, "The host gives no turn for heavy steps: " <> _gone}}
   end
 
   test "a turn kept for another process is given back when that one ends", %{socket: socket} do

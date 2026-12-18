@@ -235,6 +235,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("work.restored", %{continuation: "resume"} = payload, _event), do: {"Work put back, same session", [text(payload, :why)]}
   defp summary("work.restored", payload, _event), do: {"Work put back, new session", [text(payload, :why)]}
   defp summary("heavy_step.waiting", payload, _event), do: {"Waiting for #{text(payload, :waiting_for)}", [text(payload, :name)]}
+  defp summary("heavy_step.started", %{without_turn: why} = payload, _event) when is_binary(why), do: {"Started without its turn", [text(payload, :name), why]}
   defp summary("heavy_step.started", payload, _event), do: {"Started after waiting", [text(payload, :name)]}
   defp summary("agent.event", %{kind: "test_command_refused"} = payload, _event), do: {"Test command refused in the agent's shell", [text(payload, :text)]}
   defp summary("agent.event", %{kind: "test_commands_not_wrapped"} = payload, _event), do: {"The agent's shell refuses no test command", [text(payload, :text)]}

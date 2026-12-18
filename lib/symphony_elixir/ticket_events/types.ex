@@ -839,7 +839,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [run_id: :string, name: {:string, 60}, waited_ms: :non_neg_integer],
-      optional: @signal,
+      # Why it started with no turn given, when it did (the host's agent has none, or went away).
+      optional: [without_turn: {:string, 500}] ++ @signal,
       idempotency: :writer
     },
     "agent.event" => %{
