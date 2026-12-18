@@ -194,12 +194,13 @@ defmodule SymphonyElixir.GitHubRunners.Jobs do
   defp gone(kept), do: %{github_job_id: kept.github_job_id, labels: kept.labels, state: "completed", conclusion: "gone"}
 
   @doc """
-  Reads whose code the queued jobs of `repository` run, for those it is not known of yet: the head repository of each one's
-  workflow run. A job it could not be read of stays without, and so without a runner.
+  Reads whose code the queued and running jobs of `repository` run, for those it is not known of yet: the head repository of
+  each one's workflow run. A queued job it could not be read of stays without, and so without a runner; a running one is read
+  again at the next look.
   """
   @spec read_heads(%{key: String.t(), github: String.t()}, keyword()) :: :ok | {:error, term()}
   def read_heads(%{key: key, github: github}, opts) do
-    unread = for %{repository_id: ^key, head_repository: nil} = job <- list("queued"), do: job
+    unread = for %{repository_id: ^key, head_repository: nil} = job <- list("queued") ++ list("in_progress"), do: job
     read_runs(github, unread, opts)
   end
 

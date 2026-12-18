@@ -68,6 +68,13 @@ defmodule SymphonyElixir.GitHubRunners.Demand do
     for job <- queued(jobs), why = outside(job, githubs), uniq: true, do: {job.repository_id, job.labels, why}
   end
 
+  @doc "Whether `job`'s code is known to be another repository's than its own, of the repositories `githubs` (key to name)."
+  @spec runs_outside_code?(map(), %{String.t() => String.t()}) :: boolean()
+  def runs_outside_code?(%{head_repository: head, repository_id: repository_id}, githubs) when is_binary(head) and is_map_key(githubs, repository_id),
+    do: not same?(head, githubs[repository_id])
+
+  def runs_outside_code?(_unread_or_unknown, _githubs), do: false
+
   defp outside(%{head_repository: nil}, _githubs), do: "Symphony has not read whose code it runs yet."
 
   defp outside(%{repository_id: repository_id}, githubs) when not is_map_key(githubs, repository_id), do: "Symphony no longer has its repository."

@@ -736,6 +736,43 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert id == waiting.id
     end
 
+    test "a runner GitHub gave a fork's job is stopped, and the job is not run again", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued")])
+      start!(world)
+      [runner] = Runners.unended()
+      configured!(world, host, runner)
+      report!(host, [%{"id" => runner.id, "state" => "running"}])
+
+      # GitHub gave the runner a fork's job before Symphony heard of it.
+      theirs = job(2, "in_progress", %{"run_id" => 66, "name" => "theirs", "runner_name" => runner.id})
+      github!(github, [job(1, "queued"), theirs])
+      Agent.update(github, &put_in(&1, [:heads, 66], {"stranger/web", ".github/workflows/ci.yml"}))
+      record!(theirs)
+      log = capture_log(fn -> look!() end)
+
+      assert log =~ "Stopped a GitHub runner that runs another repository's code runner_id=#{runner.id} github_job_id=2 head=stranger/web"
+      assert %{state: "busy", github_job_id: 2} = row(runner)
+      assert Enum.any?(commands(host), &match?(%{type: "github_runner.stop", runner_id: id} when id == runner.id, &1))
+      assert %{head_repository: "stranger/web", rerun: "outside_code"} = Enum.find(Jobs.list(), &(&1.github_job_id == 2))
+      # Said once; the stop goes again at the next look, as one taken may have been lost.
+      for %{id: id} <- commands(host), do: {:ok, _taken} = CommandStream.ack(host, id)
+      assert capture_log(fn -> look!() end) == ""
+      assert [%{type: "github_runner.stop", runner_id: id}] = Enum.filter(commands(host), &(&1.type == "github_runner.stop"))
+      assert id == runner.id
+
+      # Its VM ends it as broken, and GitHub calls the job failed: it is not run again, and its registration goes.
+      report!(host, [%{"id" => runner.id, "state" => "ended", "broke" => true, "why" => "Stopped."}])
+      record!(Map.merge(theirs, %{"status" => "completed", "conclusion" => "failure"}))
+      look!()
+      refute Enum.any?(calls(github), &("repos/acme/web/actions/jobs/2/rerun" in &1))
+      assert registered(github) == []
+
+      # One whose code is not read yet, or of a repository Symphony no longer has, is left running.
+      refute Demand.runs_outside_code?(%{head_repository: nil, repository_id: "web"}, %{"web" => "acme/web"})
+      refute Demand.runs_outside_code?(%{head_repository: "stranger/web", repository_id: "web"}, %{})
+    end
+
     test "a fork's job that asks for fewer labels, or only self-hosted, unregisters a runner that has them all", %{github: github} = world do
       host = host!("linux-1")
       labels = ["self-hosted", "symphony-linux", "x64"]

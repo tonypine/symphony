@@ -8,7 +8,8 @@ defmodule SymphonyElixir.Infrastructure.GitHubJob do
   goes forward; `conclusion` is how it ended. `runner_name` is the runner GitHub gave it, which need not be the one
   Symphony made for it. `head_repository` is the repository its code comes from (`owner/name`), read from its workflow run with the workflow's file (`workflow_path`), nil until then: a job whose
   code is another repository's, a fork's, gets no runner. `rerun` is `asked` for one whose runner broke and that Symphony had
-  GitHub run again, `question` for one a person decides on, and `unreadable` for one that is not run again because its
+  GitHub run again, `question` for one a person decides on, `outside_code` for one
+  GitHub gave a runner of Symphony's though its code is a fork's, whose runner Symphony stopped, and `unreadable` for one that is not run again because its
   workflow run could not be read: GitHub answered 404, or failed `workflow_read_failures` (counted here, so a restart goes on
   from them) three times. `rerun_refusal` is GitHub's answer when it refused to run it again for a reason other than its run
   going on, nil once it did. `queued_at`, `started_at` and `completed_at` are GitHub's times.

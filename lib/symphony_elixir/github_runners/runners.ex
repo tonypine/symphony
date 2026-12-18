@@ -20,7 +20,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   @failing_counts_seconds 3600
 
   alias SymphonyElixir.GitHubRunners.{Jobs, Registration}
-  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, Runner, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, GitHubJob, Host, Runner, Store}
 
   @start_grace_seconds 120
   @silent_seconds 600
@@ -314,6 +314,28 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
     end
 
     :ok
+  end
+
+  @doc """
+  Stops the runner GitHub gave `job`, whose code is another repository's (`head_repository`), a fork's: its registration goes once
+  GitHub lets it, and the job is marked so that it is not run again (`rerun` `outside_code`). The stop is sent at each look
+  until the runner ended. Nothing for a job no runner of Symphony's has.
+  """
+  @spec stop_outside_job(map(), keyword()) :: :ok
+  def stop_outside_job(%{runner_name: name} = job, opts) do
+    for %{id: ^name} = runner <- unended() do
+      if job.rerun != "outside_code", do: mark_outside(job, runner)
+      # Sent at each look until its VM says it ended: a restart of Symphony loses a command not taken.
+      _deleted_or_busy = delete_registration(runner, opts)
+      send_stop(runner.host_id, runner.id)
+    end
+
+    :ok
+  end
+
+  defp mark_outside(job, runner) do
+    Logger.warning("Stopped a GitHub runner that runs another repository's code runner_id=#{runner.id} github_job_id=#{job.github_job_id} head=#{job.head_repository}")
+    {:ok, _job, []} = Store.write(fn -> with({:ok, job} <- Store.update(GitHubJob, job.id, %{rerun: "outside_code"}, DateTime.utc_now()), do: {:ok, job, []}) end)
   end
 
   defp withdraw_registered(runner, why, now, opts) do
