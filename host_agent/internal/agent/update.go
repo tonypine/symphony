@@ -182,25 +182,19 @@ func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command)
 }
 
 // holdForUpdate holds the host's work for the update: its runs, the commands a person gives it and the copies of sites'
-// data.
+// data. The sessions a person has open are held last, once nothing else held the update off: holding them ends them.
 func (a *Agent) holdForUpdate(ctx context.Context) error {
-	if err := a.vmSessions.HoldForUpdate(); err != nil {
-		return err
-	}
 	if err := a.hostCommands.HoldForUpdate(); err != nil {
-		a.vmSessions.ReleaseUpdateHold()
 		return err
 	}
 	if err := a.dataCopier.HoldForUpdate(); err != nil {
 		a.hostCommands.ReleaseUpdateHold()
-		a.vmSessions.ReleaseUpdateHold()
 		return err
 	}
 	if a.githubRunners != nil {
 		if err := a.githubRunners.HoldForUpdate(ctx); err != nil {
 			a.hostCommands.ReleaseUpdateHold()
 			a.dataCopier.ReleaseUpdateHold()
-			a.vmSessions.ReleaseUpdateHold()
 			return err
 		}
 	}
@@ -210,10 +204,9 @@ func (a *Agent) holdForUpdate(ctx context.Context) error {
 		}
 		a.hostCommands.ReleaseUpdateHold()
 		a.dataCopier.ReleaseUpdateHold()
-		a.vmSessions.ReleaseUpdateHold()
 		return err
 	}
-	return nil
+	return a.vmSessions.HoldForUpdate()
 }
 
 func (a *Agent) releaseUpdateHold() {

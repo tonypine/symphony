@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"sync"
 	"time"
 
@@ -28,6 +29,9 @@ const Type = "session.open"
 
 // StatusLost is the exit status of a session that ended without its shell's.
 const StatusLost = 255
+
+// UpdateCause is why the sessions open when the agent updates itself end: the person reads it in their window.
+const UpdateCause = "The VM's agent is updating itself: open the session again in a minute."
 
 // Symphony is the agent channel's part a session needs (channel.Client).
 type Symphony interface {
@@ -90,11 +94,13 @@ type Sessions struct {
 	LostAfter time.Duration
 	// RetryEvery is the wait between tries of a request Symphony did not answer (a second when zero).
 	RetryEvery time.Duration
+	// EndWithin is how long an update waits for the sessions it ends to send their end (ten seconds when zero).
+	EndWithin time.Duration
 
-	mu      sync.Mutex
-	running int
-	held    bool
-	going   sync.WaitGroup
+	mu    sync.Mutex
+	open  map[*session]context.CancelFunc
+	held  bool
+	going sync.WaitGroup
 }
 
 // request is what session.open carries beside its type.
@@ -124,29 +130,49 @@ func (s *Sessions) Start(ctx context.Context, command commands.Command) error {
 	if s.held {
 		return errors.New("the agent is updating itself: the session opens on its new build")
 	}
-	s.running++
+	ctx, cancel := context.WithCancel(ctx)
+	current := &session{owner: s, id: asked.SessionID, out: newOutbox(), input: make(chan channel.SessionInput, 64)}
+	if s.open == nil {
+		s.open = map[*session]context.CancelFunc{}
+	}
+	s.open[current] = cancel
 	s.going.Add(1)
 	go func() {
 		defer s.going.Done()
 		defer func() {
 			s.mu.Lock()
-			s.running--
+			delete(s.open, current)
 			s.mu.Unlock()
 		}()
-		s.run(ctx, asked)
+		defer cancel()
+		s.run(ctx, cancel, current, asked)
 	}()
 	return nil
 }
 
-// HoldForUpdate has no session open until ReleaseUpdateHold; declined while one is open, which the agent's
-// exit for its new build would end.
+// HoldForUpdate has no session open until ReleaseUpdateHold, and ends those open, each told why (UpdateCause):
+// the agent's exit for its new build would end them anyway, and a person's session never holds an update off. It
+// waits up to EndWithin for their ends to be sent.
 func (s *Sessions) HoldForUpdate() error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.running > 0 {
-		return commands.Decline("a person's session is open on the VM")
-	}
 	s.held = true
+	ending := make(map[*session]context.CancelFunc, len(s.open))
+	maps.Copy(ending, s.open)
+	s.mu.Unlock()
+	for current, cancel := range ending {
+		current.out.lose(UpdateCause)
+		cancel()
+	}
+	ended := make(chan struct{})
+	go func() {
+		s.going.Wait()
+		close(ended)
+	}()
+	select {
+	case <-ended:
+	case <-time.After(s.endWithin()):
+		s.logf("update: the sessions ended for it did not send their end within %s", s.endWithin())
+	}
 	return nil
 }
 
@@ -169,6 +195,7 @@ func (s *Sessions) logf(format string, args ...any) {
 func (s *Sessions) lostAfter() time.Duration    { return orDefault(s.LostAfter, time.Minute) }
 func (s *Sessions) retryEvery() time.Duration   { return orDefault(s.RetryEvery, time.Second) }
 func (s *Sessions) pictureEvery() time.Duration { return orDefault(s.PictureEvery, time.Second) }
+func (s *Sessions) endWithin() time.Duration    { return orDefault(s.EndWithin, 10*time.Second) }
 
 func orDefault(value, otherwise time.Duration) time.Duration {
 	if value > 0 {
@@ -185,10 +212,7 @@ type session struct {
 	input chan channel.SessionInput
 }
 
-func (s *Sessions) run(ctx context.Context, asked request) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	current := &session{owner: s, id: asked.SessionID, out: newOutbox(), input: make(chan channel.SessionInput, 64)}
+func (s *Sessions) run(ctx context.Context, cancel context.CancelFunc, current *session, asked request) {
 	s.logf("session %s: opened (%s)", asked.SessionID, asked.Kind)
 	sent := make(chan struct{})
 	go func() {
@@ -249,10 +273,8 @@ func (c *session) read(ctx context.Context, cancel context.CancelFunc) {
 // send gives Symphony what the session put out, in order, until its end is sent.
 func (c *session) send(ctx context.Context, cancel context.CancelFunc) {
 	for {
-		frames, last := c.out.take(ctx)
-		if len(frames) == 0 && !last {
-			return
-		}
+		// Until the end is sent, even once the session was ended here (an update): run always gives one.
+		frames, last := c.out.take()
 		lostAt := time.Now().Add(c.owner.lostAfter())
 		for {
 			err := c.owner.Symphony.SendSessionOutput(context.WithoutCancel(ctx), c.id, frames)
@@ -324,9 +346,10 @@ func (c *session) shell(ctx context.Context, cols, rows int) (int, string) {
 				_, _ = terminal.Write(frame.Input)
 			}
 		case <-ctx.Done():
+			// Ended here, not by the shell: its status says it was lost, so the window shows why.
 			terminal.Hangup()
-			status := <-waited
-			return status, c.out.lostCause()
+			<-waited
+			return StatusLost, c.out.lostCause()
 		}
 	}
 }

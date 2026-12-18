@@ -147,9 +147,6 @@ func TestThePersonEndingTheSessionHangsTheShellUp(t *testing.T) {
 	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(s.printed(), "ready") && time.Now().Before(deadline); {
 		runtime.Gosched()
 	}
-	if err := sessions.HoldForUpdate(); err == nil {
-		t.Fatal("an update was not held off while a session is open")
-	}
 	s.input <- map[string]any{"end": true}
 	end := waitEnd(t, s)
 	sessions.Wait()
@@ -163,6 +160,28 @@ func TestThePersonEndingTheSessionHangsTheShellUp(t *testing.T) {
 		t.Fatal("a session opened while the agent updates")
 	}
 	sessions.ReleaseUpdateHold()
+}
+
+func TestAnUpdateThatWaitsEndsTheOpenSessionsSayingWhyAndOpensNoNewOne(t *testing.T) {
+	s := newSymphony(t)
+	sessions := s.sessions(true, nil)
+	open(t, sessions, "shell")
+	s.input <- map[string]any{"input": []byte("echo ready\n")}
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(s.printed(), "ready") && time.Now().Before(deadline); {
+		runtime.Gosched()
+	}
+	if err := sessions.HoldForUpdate(); err != nil {
+		t.Fatalf("an open session held the update off: %v", err)
+	}
+	end := waitEnd(t, s)
+	if *end.Exit != StatusLost || end.Cause != UpdateCause {
+		t.Fatalf("ended with %d, %q", *end.Exit, end.Cause)
+	}
+	if err := sessions.Start(context.Background(), commands.Command{Type: Type, Data: []byte(`{"session_id":"s2","kind":"shell","cols":80,"rows":24}`)}); err == nil {
+		t.Fatal("a session opened while the agent updates")
+	}
+	sessions.ReleaseUpdateHold()
+	sessions.Wait()
 }
 
 func TestASessionSymphonyNoLongerKnowsEndsLost(t *testing.T) {
@@ -402,7 +421,7 @@ func TestADesktopStateWithARefusalOrANoticeIsSentEvenWhenANewerOneCameBeforeTheS
 	out.desktop(channel.SessionDesktop{Controlled: true, Notice: "a note"})
 	out.desktop(channel.SessionDesktop{Controlled: true})
 	out.desktop(channel.SessionDesktop{Controlled: true, RunWaiting: true})
-	frames, _ := out.take(context.Background())
+	frames, _ := out.take()
 	var told []channel.SessionDesktop
 	for _, frame := range frames {
 		told = append(told, *frame.Desktop)

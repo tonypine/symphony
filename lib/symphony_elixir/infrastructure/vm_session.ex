@@ -29,8 +29,9 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
   when the window closes, when its connection is lost, or when the person gives it back.
 
   **Ends.** When the person ends it (closing the window), when nobody has read its output for 15 seconds (the
-  connection to the person was lost), with the shell, or when the agent has not opened it within a minute or
-  has not been heard for a minute since. The end is recorded once, with the start, on the infrastructure
+  connection to the person was lost), with the shell, when the VM's agent updates itself (it ends its open sessions,
+  saying so, rather than hold the update off), or when the agent has not opened it within a minute or has not been
+  heard for a minute since. The end is recorded once, with the start, on the infrastructure
   ledger (`SymphonyElixir.Infrastructure.OperatorSession`). The process is in memory only: a restart of
   Symphony ends the session, and its agent is answered that Symphony knows none.
 

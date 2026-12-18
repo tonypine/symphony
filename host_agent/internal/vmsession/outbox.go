@@ -1,7 +1,6 @@
 package vmsession
 
 import (
-	"context"
 	"sync"
 
 	"github.com/tonypine/symphony/host_agent/internal/channel"
@@ -89,9 +88,9 @@ func (o *outbox) finish(status int, cause string) {
 	o.wake()
 }
 
-// take waits for something to send and answers it, with last once the end is in it; nothing, not last, when
-// ctx ended first.
-func (o *outbox) take(ctx context.Context) ([]channel.SessionOutput, bool) {
+// take waits for something to send and answers it, with last once the end is in it. The session always finishes,
+// so it always comes.
+func (o *outbox) take() ([]channel.SessionOutput, bool) {
 	for {
 		o.mu.Lock()
 		var frames []channel.SessionOutput
@@ -117,16 +116,6 @@ func (o *outbox) take(ctx context.Context) ([]channel.SessionOutput, bool) {
 		if len(frames) > 0 {
 			return frames, last
 		}
-		select {
-		case <-o.ready:
-		case <-ctx.Done():
-			o.mu.Lock()
-			end := o.end
-			o.mu.Unlock()
-			if end != nil {
-				continue
-			}
-			return nil, false
-		}
+		<-o.ready
 	}
 }
