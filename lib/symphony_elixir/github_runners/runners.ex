@@ -12,15 +12,20 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   A runner's registration is removed as it ends. One GitHub could not be asked about then is asked for again at each look, as its row
   keeps `github_runner_id` until it is gone.
+
+  The third runner in a row that fails on a VM for the same reason before it got a job records
+  `infrastructure.github_runners_failing` on the infrastructure stream, once until something else happens there: no person is asked.
   """
 
   require Logger
 
   @longest_wait_seconds 600
   @failing_counts_seconds 3600
+  @same_failures_told 3
 
   alias SymphonyElixir.GitHubRunners.{Jobs, Registration}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, GitHubJob, Host, Runner, Store}
+  alias SymphonyElixir.TicketEvents
 
   @start_grace_seconds 120
   @silent_seconds 600
@@ -204,7 +209,14 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   defp take(%{state: "starting"}, nil, _now), do: :ok
   defp take(runner, nil, now), do: finish(runner, %{lost: true, ended_why: "Its VM no longer runs it."}, now)
-  defp take(runner, %{state: "ended"} = said, now), do: finish(runner, %{lost: said.broke, ended_why: said.why, output: said.output}, now)
+
+  # One that ended by itself says no why, and one Symphony stopped as it waited did not break.
+  defp take(runner, %{state: "ended"} = said, now) do
+    failed? = said.why != nil and (said.broke or runner.state == "starting")
+    fields = %{lost: said.broke, ended_why: said.why, output: said.output}
+    if failed?, do: fail(runner, fields, now), else: finish(runner, fields, now)
+  end
+
   defp take(%{state: "starting"} = runner, %{state: "running"}, now), do: move(runner, "waiting", %{}, now)
   # What it needs may take minutes to fetch: the grace counts from when the agent last said that it is at it.
   defp take(%{state: "starting"} = runner, %{state: "starting"}, now), do: move(runner, "starting", %{}, now)
@@ -213,7 +225,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   @doc "The host's agent could not carry `runner_id`'s start out, and said why."
   @spec declined(String.t(), String.t(), DateTime.t()) :: :ok
   def declined(runner_id, why, now) do
-    for runner <- list_unended(), runner.id == runner_id, do: finish(runner, %{lost: false, ended_why: why}, now)
+    for runner <- list_unended(), runner.id == runner_id, do: fail(runner, %{lost: false, ended_why: why}, now)
     :ok
   end
 
@@ -281,7 +293,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   # knows the runner already does nothing.
   defp check_start(runner, listening_since, now) do
     if since(latest(runner.state_at, listening_since), now) > @start_grace_seconds,
-      do: finish(runner, %{lost: false, ended_why: "Its VM did not start it."}, now),
+      do: fail(runner, %{lost: false, ended_why: "Its VM did not start it."}, now),
       else: send_start(runner)
   end
 
@@ -396,13 +408,60 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   end
 
   defp move(runner, state, fields, now) do
-    _written = write(runner.id, &if(&1.state != "ended", do: Map.merge(fields, %{state: state, state_at: DateTime.to_iso8601(now)})))
+    _written = write_state(runner, state, fields, now)
     :ok
   end
 
+  defp write_state(runner, state, fields, now),
+    do: write(runner.id, &if(&1.state != "ended", do: Map.merge(fields, %{state: state, state_at: DateTime.to_iso8601(now)})))
+
   defp finish(runner, fields, now) do
+    _written = write_end(runner, fields, now)
+    :ok
+  end
+
+  defp write_end(runner, fields, now) do
     Logger.info("A GitHub runner ended runner_id=#{runner.id} host_id=#{runner.host_id} repository=#{runner.github} lost=#{fields.lost} reason=#{fields.ended_why || "its job ended"}")
-    move(runner, "ended", fields, now)
+    write_state(runner, "ended", fields, now)
+  end
+
+  # A runner ended because its start or its program failed: with no job yet, it counts among the VM's failures.
+  defp fail(%{github_job_id: nil} = runner, fields, now) do
+    # The host's report and a look may both end it: the one that did tells.
+    with {:ok, _ended} <- write_end(runner, Map.put(fields, :failed_without_job, true), now),
+         do: {:ok, _same, _events} = Store.write(fn -> tell_same_failures(runner.id, now) end)
+
+    :ok
+  end
+
+  defp fail(runner, fields, now), do: finish(runner, fields, now)
+
+  # Told when the last ones reach the count, so once for as long as the VM's runners end that way.
+  defp tell_same_failures(runner_id, now) do
+    failed = Store.get(Runner, runner_id)
+    same = count_same_failures(failed)
+    events = if same == @same_failures_told, do: [build_failing_event(failed, same, now)], else: []
+    {:ok, same, events}
+  end
+
+  defp count_same_failures(%{host_id: host_id} = failed) do
+    Runner
+    |> Store.where(:host_id, host_id)
+    |> Enum.filter(&(&1.state == "ended"))
+    |> Enum.sort_by(& &1.state_at, :desc)
+    |> Enum.take_while(&(&1[:failed_without_job] == true and comparable_cause(&1) == comparable_cause(failed)))
+    |> length()
+  end
+
+  # An error may name the runner or a container of it, which are others each time.
+  defp comparable_cause(%{id: id, ended_why: why}), do: why |> String.replace(id, "") |> String.replace(~r/\b[0-9a-f]{12,}\b/, "")
+
+  defp build_failing_event(runner, failures, now) do
+    %{name: host_name} = Store.get(Host, runner.host_id) || %{name: runner.host_id}
+    Logger.warning("GitHub runners keep failing on a VM for the same reason host_id=#{runner.host_id} failures=#{failures} reason=#{runner.ended_why}")
+    payload = %{host_id: runner.host_id, name: host_name, repository_id: runner.repository_id, failures: failures, cause: String.slice(runner.ended_why, 0, 500)}
+    {:ok, event} = TicketEvents.build_subject(:infrastructure, "infrastructure.github_runners_failing", payload, at: now)
+    event
   end
 
   @doc """

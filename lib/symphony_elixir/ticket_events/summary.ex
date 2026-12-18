@@ -512,6 +512,10 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     {"#{job} was not run again: GitHub could not show its workflow run (#{text(payload, :cause)}).", []}
   end
 
+  defp summary("infrastructure.github_runners_failing", payload, _event) do
+    {"#{field(payload, :failures)} GitHub runners in a row failed on #{text(payload, :name)} for the same reason", [text(payload, :cause)]}
+  end
+
   defp summary("infrastructure.host_vm_erase_allowed", payload, _event),
     do: {"Host VM erased to be made again", [suffix("Ended as lost: ", plural(length(list(field(payload, :lost_run_ids))), "run"))]}
 

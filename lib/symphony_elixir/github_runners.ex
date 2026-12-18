@@ -205,21 +205,33 @@ defmodule SymphonyElixir.GitHubRunners do
 
     waits =
       for missing <- Demand.missing(jobs, Runners.list_unended(), githubs),
-          why = start(missing, by_key[missing.repository_id], state, now),
-          %{repository_id: repository_id, labels: labels, id: id} <- jobs,
-          repository_id == missing.repository_id and labels == missing.labels,
+          {unstarted, why} = start(missing, by_key[missing.repository_id], state, now),
+          job <- last_queued(jobs, missing, unstarted),
           into: %{},
-          do: {id, why}
+          do: {job.id, why}
 
     %{state | waits: Map.merge(waits, held)}
   end
 
-  # Why one of `missing` could not start, when one could not.
+  # The jobs of the group `missing` that the runners on their way are too few for: the `count` queued last, as
+  # GitHub gives a runner to the one that has waited longest.
+  defp last_queued(jobs, missing, count) do
+    jobs
+    |> Enum.filter(&(&1.repository_id == missing.repository_id and &1.labels == missing.labels))
+    |> Enum.sort_by(&{&1.queued_at, &1.github_job_id})
+    |> Enum.take(-count)
+  end
+
+  # Starts the runners of `missing` until one can't: how many did not start, and why (nil when all did).
   defp start(missing, repository, state, now) do
     case :ets.lookup(state.refusals, missing.repository_id) do
-      [{_key, nil}] -> Enum.find_value(1..missing.count, fn _one -> start_one(missing, repository, now) end)
-      [{_key, refusal}] -> refusal
+      [{_key, nil}] -> Enum.find_value(missing.count..1//-1, {0, nil}, &start_or_count(&1, missing, repository, now))
+      [{_key, refusal}] -> {missing.count, refusal}
     end
+  end
+
+  defp start_or_count(left, missing, repository, now) do
+    if why = start_one(missing, repository, now), do: {left, why}
   end
 
   defp start_one(missing, repository, now) do
@@ -235,8 +247,19 @@ defmodule SymphonyElixir.GitHubRunners do
 
   defp place_and_start(missing, repository, now) do
     case missing.labels |> Jobs.host_kind() |> Placement.place_github_job(now: now, architecture: Jobs.find_architecture(missing.labels)) do
-      {:ok, host_id} -> with :ok <- Runners.start(host_id, repository, missing.labels, now), do: nil
+      {:ok, host_id} -> start_on(host_id, missing, repository, now)
       {:error, why} -> why
+    end
+  end
+
+  defp start_on(host_id, missing, repository, now) do
+    case Runners.start(host_id, repository, missing.labels, now) do
+      :ok ->
+        nil
+
+      {:error, reason} ->
+        Logger.error("A GitHub runner could not be written down host_id=#{host_id} repository=#{repository.github} reason=#{inspect(reason)}")
+        "Symphony could not write its runner down."
     end
   end
 end

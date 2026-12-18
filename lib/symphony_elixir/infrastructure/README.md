@@ -763,6 +763,8 @@ own runner program, registered for that one job (`SymphonyElixir.GitHubRunners` 
 - A job whose runner broke runs again once. A job of `release.yml` never does by itself: a question asks a person. A job whose
   workflow run GitHub answers 404 for, or could not be read three times (counted on the job), is not run again and no one is
   asked: `infrastructure.github_job_not_rerun` records it, with the cause.
+- The third runner in a row that fails on a VM for the same reason with no job yet is recorded, once, as
+  `infrastructure.github_runners_failing`, with the cause; no one is asked, and starts go on being tried.
 - An outside contributor's code never runs: a repository whose settings let it run without an approval gets no runner, and a job
   of a fork gets none, nor do the jobs beside it whose runner would have all its labels. GitHub gives a job to any runner that has
   each of its labels, so a fork's job that asks for fewer, `self-hosted` alone, is kept too, and the free runners it fits are

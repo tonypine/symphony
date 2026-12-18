@@ -6,7 +6,7 @@ defmodule SymphonyElixir.Infrastructure.Runner do
   `host_id` is the VM, `repository_id` the repository's key, `github` its name on GitHub and `labels` what it offers. Its id is its name on GitHub. `state` is
   `starting`, `waiting` (GitHub has it and gave it no job yet), `busy` or `ended`, since `state_at`. `github_runner_id` is
   GitHub's id of its registration, and `github_job_id` the job it really got, which GitHub chooses. `ended_why` is why it ended and
-  `output` the last lines it printed. `lost` says that it broke, or its VM did, whatever became of its job. `last_error` is what
+  `output` the last lines it printed. `failed_without_job` is true for one whose start or program failed before it got a job. `lost` says that it broke, or its VM did, whatever became of its job. `last_error` is what
   Symphony last failed to do of it with GitHub, in words (its registration not made or not removed), nil once that went through.
   """
 
@@ -19,7 +19,7 @@ defmodule SymphonyElixir.Infrastructure.Runner do
   def prefix, do: "rnr"
 
   @impl true
-  def fields, do: ~w(host_id repository_id github labels state state_at github_runner_id github_job_id lost ended_why output last_error)a
+  def fields, do: ~w(host_id repository_id github labels state state_at github_runner_id github_job_id lost ended_why failed_without_job output last_error)a
 
   @impl true
   def append_only?, do: false

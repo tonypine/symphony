@@ -5607,6 +5607,11 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   workflow run GitHub answers 404 for, or that could not be read three times (counted on the job's row, so a restart goes on
   from them), is not run again and no person is asked: `infrastructure.github_job_not_rerun` (`github_job_id`,
   `repository_id`, `name`, `cause`, the 404 or the last read's error) is recorded on the infrastructure stream.
+- The third GitHub runner in a row that fails on a host VM for the same reason before it got a job (its start failed or was
+  declined, its VM never started it, or its program broke) records `infrastructure.github_runners_failing` (`host_id`, `name`,
+  `repository_id`, `failures`, `cause`), once until another end comes between, and no person is asked. Starts go on being tried,
+  each after a longer wait, and the queued job says the last reason meanwhile. Of several jobs queued with the same labels, the
+  ones queued last say why they wait, as many as have no runner on its way.
 - A person's SSH session on a macOS host VM (`symphony host ssh`) is recorded on the infrastructure
   stream before it opens, `infrastructure.operator_session_started` (`host_id`, `session_id`,
   `person`, `command`, which is `interactive` for a shell), and once it ends,

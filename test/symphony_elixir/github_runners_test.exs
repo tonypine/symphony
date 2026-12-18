@@ -151,7 +151,8 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       record!(job(3, "queued"))
       look!()
       assert length(Runners.list_unended()) == 2
-      assert Map.values(GitHubRunners.waits()) |> Enum.uniq() == ["Every VM is full."]
+      # GitHub gives a runner to the job that waited longest: only the last one waits for a place.
+      assert waits_by_job() == %{3 => "Every VM is full."}
 
       # The look its own timer brings sees a place freed meanwhile.
       [first | _second] = Runners.list_unended()
@@ -160,6 +161,30 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       _state = :sys.get_state(GitHubRunners)
       assert length(Runners.list_unended()) == 2
       assert length(commands(host)) == 3
+    end
+
+    test "of three jobs of two workflows and one place, one has a runner on its way and two wait for a place", %{github: github} = world do
+      host = host!("linux-1", %{"github_jobs" => 1})
+      github!(github, [job(3, "queued"), job(1, "queued"), job(2, "queued", %{"run_id" => 11, "workflow_name" => "deploy"})])
+      start!(world)
+      assert [%{state: "starting"} = runner] = Runners.list_unended()
+      assert waits_by_job() == %{2 => "Every VM is full.", 3 => "Every VM is full."}
+      look!()
+      assert waits_by_job() == %{2 => "Every VM is full.", 3 => "Every VM is full."}
+      report!(host, [%{"id" => runner.id, "state" => "starting"}])
+      look!()
+      assert waits_by_job() == %{2 => "Every VM is full.", 3 => "Every VM is full."}
+    end
+
+    test "a runner whose row can't be kept is said on its job", %{github: github} = world do
+      host!("linux-1")
+      github!(github, [job(1, "queued")])
+      {:atomic, :ok} = :mnesia.change_table_access_mode(:symphony_infrastructure_runners, :read_only)
+      on_exit(fn -> :mnesia.change_table_access_mode(:symphony_infrastructure_runners, :read_write) end)
+      log = capture_log(fn -> start!(world) end)
+      {:atomic, :ok} = :mnesia.change_table_access_mode(:symphony_infrastructure_runners, :read_write)
+      assert log =~ "A GitHub runner could not be written down"
+      assert waits_by_job() == %{1 => "Symphony could not write its runner down."}
     end
 
     test "a runner is placed while no ticket is placed and no VM stopped: it waits for one under way", %{github: github} = world do
@@ -626,6 +651,49 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert [_fourth] = Runners.list_unended()
       # Another repository's are not held by them.
       assert Runners.failing("api", @linux, DateTime.utc_now()) == nil
+    end
+
+    test "the third runner in a row that fails for the same reason on a VM is an event, once, and no question" do
+      host = host!("linux-1")
+      # Each error names its own runner and container.
+      why = &"It could not start: no such volume #{&1} of #{String.duplicate("0a", 32)}"
+
+      fail_one = fn repository, why ->
+        :ok = Runners.start(host, repository, @linux, DateTime.utc_now())
+        [runner] = Runners.list_unended()
+        report!(host, [%{"id" => runner.id, "state" => "ended", "broke" => false, "why" => why.(runner.id)}])
+        runner
+      end
+
+      fail_one.(@repository, why)
+      fail_one.(@repository, why)
+      assert failing_events() == []
+      log = capture_log(fn -> send(self(), {:third, fail_one.(%{key: "api", github: "acme/api"}, why)}) end)
+      assert log =~ "GitHub runners keep failing on a VM for the same reason host_id=#{host} failures=3"
+      assert_received {:third, third}
+      assert [%{payload: payload, summary: %{title: title}}] = failing_events()
+      assert payload == %{host_id: host, name: "linux-1", repository_id: "api", failures: 3, cause: why.(third.id)}
+      assert title == "3 GitHub runners in a row failed on linux-1 for the same reason"
+      # The next ones say nothing more, until something else happened between.
+      fail_one.(@repository, why)
+      assert [_once] = failing_events()
+      fail_one.(@repository, fn _id -> "It could not start: the disk is full." end)
+      for _again <- 1..3, do: fail_one.(@repository, why)
+      assert [_first, _second] = failing_events()
+      assert Questions.open(:symphony) == []
+    end
+
+    test "runners that ended by themselves, or were stopped as they waited, are no failures of their VM" do
+      host = host!("linux-1")
+
+      for {state, end_said} <- [{"waiting", %{"why" => "Its container ended with status 143."}}, {"starting", %{}}], _again <- 1..3 do
+        :ok = Runners.start(host, @repository, @linux, DateTime.utc_now())
+        [runner] = Runners.list_unended()
+        if state == "waiting", do: report!(host, [%{"id" => runner.id, "state" => "running"}])
+        report!(host, [Map.merge(%{"id" => runner.id, "state" => "ended", "broke" => false}, end_said)])
+      end
+
+      assert failing_events() == []
     end
 
     test "a job that asks for a processor goes to a VM of that processor only", %{github: github} = world do
@@ -1189,6 +1257,8 @@ defmodule SymphonyElixir.GitHubRunnersTest do
   end
 
   defp not_run_again_events, do: Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.github_job_not_rerun"))
+
+  defp failing_events, do: Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.github_runners_failing"))
 
   defp commands(host_id) do
     test = self()
