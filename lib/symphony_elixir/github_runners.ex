@@ -12,7 +12,8 @@ defmodule SymphonyElixir.GitHubRunners do
 
   Nothing of GitHub is asked while no VM takes GitHub jobs (`SymphonyElixir.Infrastructure.VmLimits`). Pauses of Symphony's queue
   hold tickets, not GitHub's jobs. No runner starts for a repository whose outside contributors' workflows run
-  without an approval (`SymphonyElixir.GitHubRunners.OutsideCode`).
+  without an approval (`SymphonyElixir.GitHubRunners.OutsideCode`), and while a job whose code is not known to be the
+  repository's own is queued, the runners with its labels that have no job yet are taken away from GitHub.
   """
 
   use GenServer
@@ -193,6 +194,9 @@ defmodule SymphonyElixir.GitHubRunners do
     githubs = Map.new(repositories, &{&1.key, &1.github})
     by_key = Map.new(repositories, &{&1.key, &1})
     held = for job <- jobs, why = Demand.hold(job, jobs, githubs), into: %{}, do: {job.id, why}
+
+    for {repository_id, labels, why} <- Demand.find_outside_groups(jobs, githubs),
+        do: Runners.withdraw_free_runners(repository_id, labels, why, now, state.gh_opts)
 
     waits =
       for missing <- Demand.missing(jobs, Runners.unended(), githubs),

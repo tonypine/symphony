@@ -7,6 +7,9 @@ defmodule SymphonyElixir.GitHubRunners.OutsideCode do
   (`approval/2`), so that none of their jobs is ever queued by itself; a repository where it does not gets no runner. And a
   job whose code is another repository's gets none either, with every other job that asks for the same runner while it waits
   (`SymphonyElixir.GitHubRunners.Demand`): GitHub gives a runner any job its labels fit, so one started for another could get it.
+  The runners with its labels that wait already are taken away from GitHub at the same look
+  (`SymphonyElixir.GitHubRunners.Runners.withdraw_free_runners/5`), as are those of a job whose code is not read yet. GitHub may
+  give the job to one in the moment before Symphony hears of it: the approval is what keeps that from happening.
   """
 
   alias SymphonyElixir.GitHubRunners.Api

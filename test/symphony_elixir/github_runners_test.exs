@@ -559,6 +559,43 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert length(Runners.unended()) == 2
     end
 
+    test "a fork job queued while a runner waits unregisters that runner", %{github: github} = world do
+      host = host!("linux-1")
+      github!(github, [job(1, "queued"), job(3, "queued")])
+      start!(world)
+      [waiting, starting] = Runners.unended()
+      configured!(world, host, waiting)
+      configured!(world, host, starting)
+      report!(host, [%{"id" => waiting.id, "state" => "running"}])
+      assert [%{state: "waiting"}, %{state: "starting"}] = Runners.unended()
+
+      # A fork's job asks for the same runner. Until its code is read it may be anyone's: no runner waits for it either.
+      github!(github, [job(1, "queued"), job(3, "queued"), job(2, "queued", %{"run_id" => 66, "name" => "theirs"})])
+      Agent.update(github, &put_in(&1, [:heads, 66], {"stranger/web", ".github/workflows/ci.yml"}))
+      record!(job(2, "queued", %{"run_id" => 66, "name" => "theirs"}))
+      fail!(github, "actions/runs/66", "gh: Server Error (HTTP 500)")
+      %{github_runner_id: registration} = row(waiting)
+      fail!(github, "actions/runners/#{registration}", "gh: Server Error (HTTP 502)")
+      log = capture_log(fn -> look!() end)
+      assert log =~ "A GitHub runner's registration could not be removed runner_id=#{waiting.id}"
+      assert registered(github) == [waiting.id]
+      assert %{state: "ended", lost: false, ended_why: "Symphony has not read whose code it runs yet."} = row(starting)
+
+      # One GitHub has just given a job keeps it.
+      fail!(github, "actions/runners/#{registration}", "gh: is currently running a job (HTTP 422)")
+      look!()
+      refute Enum.any?(commands(host), &match?(%{type: "github_runner.stop", runner_id: id} when id == waiting.id, &1))
+
+      unfail!(github)
+      look!()
+      assert registered(github) == []
+      assert %{state: "waiting", github_runner_id: nil} = row(waiting)
+      assert Enum.any?(commands(host), &match?(%{type: "github_runner.stop", runner_id: id} when id == waiting.id, &1))
+      assert waits_by_job()[2] == "It runs the code of stranger/web, not of this repository: cancel it on GitHub."
+      assert [%{id: id}] = Runners.unended()
+      assert id == waiting.id
+    end
+
     test "a job whose code could not be read, or is a deleted fork's, gets none", %{github: github} = world do
       host!("linux-1")
       github!(github, [job(1, "queued"), job(2, "queued", %{"run_id" => 66, "labels" => ["symphony-linux"]})])

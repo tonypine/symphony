@@ -55,6 +55,15 @@ defmodule SymphonyElixir.GitHubRunners.Demand do
     end
   end
 
+  @doc """
+  The repositories and labels of the queued `jobs` whose code is not known to be the repository's own, each with why: the runners
+  of each that have no job yet must not wait for one, as GitHub would give it to any of them.
+  """
+  @spec find_outside_groups([map()], %{String.t() => String.t()}) :: [{String.t(), [String.t()], String.t()}]
+  def find_outside_groups(jobs, githubs) do
+    for job <- queued(jobs), why = outside(job, githubs), uniq: true, do: {job.repository_id, job.labels, why}
+  end
+
   defp outside(%{head_repository: nil}, _githubs), do: "Symphony has not read whose code it runs yet."
 
   defp outside(%{repository_id: repository_id}, githubs) when not is_map_key(githubs, repository_id), do: "Symphony no longer has its repository."

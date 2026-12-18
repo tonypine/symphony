@@ -223,9 +223,44 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   # Its registration goes first: GitHub keeps one that just got a job, and then it stays.
   defp stop_idle(runner, opts) do
-    case Registration.delete(runner, opts) do
+    case delete_registration(runner, opts) do
       :ok -> send_stop(runner.host_id, runner.id)
       _busy_or_unanswered -> :ok
+    end
+  end
+
+  @doc """
+  Takes every runner of `repository_id` with `labels` that has no job yet away from GitHub, as a job whose code is not the
+  repository's own (`why`) waits for one: GitHub would give it to any of them. Its registration goes, then a waiting one is stopped
+  and a starting one ends. One GitHub has just given a job keeps it; one GitHub could not be asked about is asked again at the next look.
+  """
+  @spec withdraw_free_runners(String.t(), [String.t()], String.t(), DateTime.t(), keyword()) :: :ok
+  def withdraw_free_runners(repository_id, labels, why, now, opts) do
+    for %{repository_id: ^repository_id, labels: ^labels, state: state} = runner <- unended(), state in ["starting", "waiting"] do
+      if delete_registration(runner, opts) == :ok, do: withdraw(runner, why, now)
+    end
+
+    :ok
+  end
+
+  defp withdraw(%{state: "starting"} = runner, why, now) do
+    :ok = finish(runner, %{lost: false, ended_why: why}, now)
+    send_stop(runner.host_id, runner.id)
+  end
+
+  defp withdraw(runner, _why, _now) do
+    _written = write(runner.id, fn _runner -> %{github_runner_id: nil} end)
+    send_stop(runner.host_id, runner.id)
+  end
+
+  defp delete_registration(runner, opts) do
+    case Registration.delete(runner, opts) do
+      {:error, reason} = error ->
+        Logger.warning("A GitHub runner's registration could not be removed runner_id=#{runner.id} repository=#{runner.github} reason=#{Registration.sentence(reason)}")
+        error
+
+      deleted_or_busy ->
+        deleted_or_busy
     end
   end
 
