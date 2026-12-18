@@ -8,8 +8,10 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
 
     1. `stop_new_work`: the VM takes no new run or GitHub job (`draining?/1`);
     2. `wait_for_jobs`: until no run or GitHub job holds a place on it (`SymphonyElixir.RemoteRuns.Places.held/0`);
-    3. `save`: until the work of every ticket whose sandbox is on it is saved by the ticket's last run
-       (`SymphonyElixir.RemoteRuns.SavedWork`): its next run goes on in another VM of the same system, or in the new one;
+    3. `save`: until the work of every ticket whose sandbox is on it has a save newer than its last change
+       (`SymphonyElixir.RemoteRuns.SavedWork`), which a run sent for it makes, whatever its last run was
+       (`SymphonyElixir.RemoteRuns.Dispatcher.save_work/3`); a save that fails stops the replace with the ticket and
+       why. The ticket's next run goes on in another VM of the same system, or in the new one;
     4. `delete`: the VM's recreate (`SymphonyElixir.Infrastructure.HostVm.recover/6`), which deletes it;
     5. `copy`: until the machine made the new VM from its saved copy;
     6. `identity`: until the new VM's agent enrolled and reported;
@@ -21,8 +23,8 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   """
 
   alias SymphonyElixir.Infrastructure.{Entity, Host, HostVm, Move, Store}
-  alias SymphonyElixir.RemoteRuns.{Places, SavedWork}
-  alias SymphonyElixir.TicketEvents
+  alias SymphonyElixir.RemoteRuns.{HostRun, Places, SavedWork}
+  alias SymphonyElixir.{RunStore, TicketEvents}
 
   @stages ~w(stop_new_work wait_for_jobs save delete copy identity proof)
   @words %{
@@ -158,6 +160,11 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   """
   @spec advance(String.t(), DateTime.t()) :: {:ok, Entity.record()} | {:error, term()}
   def advance(host_id, %DateTime{} = now) do
+    # One at a time per host: two advances at once would send a sandbox two saves.
+    :global.trans({{__MODULE__, host_id}, self()}, fn -> advance_now(host_id, now) end)
+  end
+
+  defp advance_now(host_id, now) do
     case Store.read(fn -> Store.get(Host, host_id) end) do
       %{vm_replace: %{"stage" => stage} = replace} = host when not is_map_key(replace, "stopped") ->
         stage |> step(host, replace, now) |> carry_out(host, replace, now)
@@ -171,7 +178,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   end
 
   defp carry_out({:next, changes}, host, replace, now) do
-    with {:ok, host} <- move_to(host, next(replace, changes, now), now, :moved), do: advance(host.id, now)
+    with {:ok, host} <- move_to(host, next(replace, changes, now), now, :moved), do: advance_now(host.id, now)
   end
 
   defp carry_out({:wait, waiting}, host, replace, now), do: wait(host, replace, waiting, now)
@@ -193,11 +200,10 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
     end
   end
 
-  defp step("save", host, _replace, _now) do
+  defp step("save", host, replace, _now) do
     case unsaved(host) do
       [] -> {:next, %{}}
-      [_one] -> {:wait, "1 ticket's work unsaved"}
-      sandboxes -> {:wait, "#{length(sandboxes)} tickets' work unsaved"}
+      tickets -> save_each(tickets, host, replace)
     end
   end
 
@@ -224,35 +230,67 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
 
   defp held(host_id), do: Map.get(Places.held(), host_id, MapSet.new())
 
-  # The ticket sandboxes on the VM whose ticket's last run did not save its work.
+  # The tickets whose sandbox is on the VM and has no save newer than its last change: its last run, or the last
+  # run sent to save it.
   defp unsaved(host) do
-    sandboxes = get_in(host, [:last_report, "capacity", "sandboxes"]) || []
+    sandboxes = MapSet.new(get_in(host, [:last_report, "capacity", "sandboxes"]) || [])
 
-    saved =
-      for {repo, issue} <- saved_tickets(), saved_by_last_run?(repo, issue), do: Places.ticket_sandbox(repo, issue)
-
-    Enum.reject(sandboxes, &(&1 in saved or String.starts_with?(&1, "run-")))
+    for %{repo_key: repo_key, issue_id: issue_id} = record <- List.wrap(RunStore.list_all_ticket_states()),
+        Places.ticket_sandbox(repo_key, issue_id) in sandboxes,
+        not saved_since_last_change?(repo_key, issue_id),
+        do: %{repo_key: repo_key, issue_id: issue_id, identifier: Map.get(record, :issue_identifier) || issue_id}
   end
 
-  defp saved_tickets do
-    root = SavedWork.root()
-
-    for repo_key <- ls(root), not String.starts_with?(repo_key, "."), issue_id <- ls(Path.join(root, repo_key)), do: {repo_key, issue_id}
-  end
-
-  defp ls(folder) do
-    case File.ls(folder) do
-      {:ok, names} -> names
-      {:error, _none} -> []
-    end
-  end
-
-  defp saved_by_last_run?(repo_key, issue_id) do
-    last_run = issue_id |> TicketEvents.query(types: ["run.dispatched"], limit: :all) |> List.wrap() |> List.last()
+  defp saved_since_last_change?(repo_key, issue_id) do
+    last_run = issue_id |> TicketEvents.query(types: ["run.dispatched", "work.save_asked"], limit: :all) |> List.wrap() |> List.last()
 
     case {SavedWork.latest(repo_key, issue_id), last_run} do
       {%{"run_id" => run_id}, %{payload: %{run_id: run_id}}} -> true
       _older_or_none -> false
+    end
+  end
+
+  # Each ticket's work is saved by a run sent for it since the stage began (`Dispatcher.save_work/3`), whatever its
+  # last run was; a save that failed stops the replace with the ticket and why.
+  defp save_each(tickets, host, %{"stage_at" => since}) do
+    case Enum.find_value(tickets, &failed_save(&1, host, since)) do
+      nil -> {:wait, saving(length(tickets))}
+      why -> {:stop, why}
+    end
+  end
+
+  defp saving(1), do: "saving 1 ticket's work"
+  defp saving(count), do: "saving #{count} tickets' work"
+
+  defp failed_save(ticket, host, since) do
+    case save_asked_since(ticket.issue_id, host.id, since) do
+      nil -> ask_save(ticket, host)
+      run_id -> save_failure(ticket, run_id)
+    end
+  end
+
+  defp save_asked_since(issue_id, host_id, since) do
+    asked = issue_id |> TicketEvents.query(types: ["work.save_asked"], limit: :all) |> List.wrap()
+    on_host = for %{payload: %{host_id: ^host_id}} = event <- asked, do: event
+    since_stage = for %{payload: payload, at: at} <- on_host, later?(DateTime.to_iso8601(at), since), do: payload.run_id
+    List.last(since_stage)
+  end
+
+  # Held (the host can't start it yet) waits for the next advance; refused stops the replace.
+  defp ask_save(ticket, host) do
+    run_id = "#{ticket.issue_id}-save-#{System.system_time(:microsecond)}"
+
+    case HostRun.dispatcher().save_work(ticket, host.id, run_id: run_id) do
+      {:ok, ^run_id} -> nil
+      {:held, _reason} -> nil
+      {:error, reason} -> "#{ticket.identifier}'s work could not be saved: #{inspect(reason)}"
+    end
+  end
+
+  defp save_failure(ticket, run_id) do
+    case TicketEvents.query(ticket.issue_id, types: ["work.save_failed"], run_id: run_id, limit: :all) do
+      [%{payload: %{error: error}} | _] -> "#{ticket.identifier}'s work could not be saved: #{error}"
+      _none -> nil
     end
   end
 

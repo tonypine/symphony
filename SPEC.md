@@ -5527,9 +5527,11 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   last host is low on memory goes to another host of its system when its work is saved, rather than wait.
 - A person MAY replace a host VM (Replace…), once they confirm what it does. Its stages, each kept before it acts so a
   restart of Symphony goes on from it: no new work; the runs and GitHub jobs on it end; the work of each ticket whose
-  sandbox is on it is saved by its last run; its recreate; the new VM made from its machine's saved copy; its agent
-  enrolled; its checks passed. Replace is refused while a site or its data is on the VM, and stops, with why, when one
-  is found there before its recreate.
+  sandbox is on it and has no save newer than its last run is saved by a run sent for that alone (kind `save_work`:
+  no agent, the same pieces and reports, `work.save_asked` on the ticket, and an end that is no end of the ticket's
+  runs); its recreate; the new VM made from its machine's saved copy; its agent enrolled; its checks passed. Replace
+  never waits on a ticket's next run. It is refused while a site or its data is on the VM, and stops, with why, when
+  one is found there before its recreate, or when a ticket's save fails (with the ticket).
 - A host VM that is recreated ends every run whose spec named it with a `run.finished` of outcome
   `lost`, applied as a runner's own report is: the spec is forgotten, the gate lifts and the run
   fails as any failed run does.

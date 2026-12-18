@@ -780,6 +780,15 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: {:fields, [:run_id]}
     },
+    # Symphony sent a run that only saves the work in the ticket's sandbox, on host `host_id`, whose VM is being
+    # replaced (`SymphonyElixir.RemoteRuns.Dispatcher.save_work/3`).
+    "work.save_asked" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, host_id: :string],
+      optional: @signal,
+      idempotency: {:fields, [:run_id]}
+    },
     # A run put back the ticket's work saved on another VM (`SymphonyElixir.RemoteRuns.SavedWork`): the run
     # that saved it, and whether its agent goes on in the saved session (`resume`) or starts a new one
     # (`new_session`), and why.

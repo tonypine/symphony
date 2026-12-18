@@ -3,13 +3,15 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplaceTest do
   # Symphony's restart goes on from it; refused while a site or its data is on the VM.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.{DirectorMoves, Infrastructure, TicketEvents}
+  alias SymphonyElixir.{DirectorMoves, HostDispatchDouble, Infrastructure, TicketEvents}
   alias SymphonyElixir.Infrastructure.{CommandStream, Host, HostVmReplace, Move, Secret, Store}
 
   @ticket %{repo_key: "web", issue_id: "issue-1", identifier: "SY-1"}
 
   setup do
     :ok = RunStore.clear()
+    # The runs that save a ticket's work come to the test (`Dispatcher.save_work/3`).
+    HostDispatchDouble.install()
     root = Path.join(System.tmp_dir!(), "replace-saved-#{System.unique_integer([:positive])}")
     Application.put_env(:symphony_elixir, :saved_work_root, root)
 
@@ -46,15 +48,19 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplaceTest do
     :ok = HostVmReplace.advance_all(DateTime.utc_now())
     assert get(host).vm_replace["stage"] == "wait_for_jobs"
 
-    # The run ends without saving (an older runner): the replace waits for its ticket's work.
+    # The run ends without saving (an older runner): the replace sends a run that saves its ticket's work, once.
     :ok = RunStore.delete_run_spec("run-1")
     :ok = Infrastructure.after_run_finished(host.id)
-    assert %{"stage" => "save", "waiting" => "1 ticket's work unsaved"} = get(host).vm_replace
+    assert %{"stage" => "save", "waiting" => "saving 1 ticket's work"} = get(host).vm_replace
+    assert_received {:save_asked, save_run, %{repo_key: "web", issue_id: "issue-1"}, host_id} when host_id == host.id
+    :ok = HostVmReplace.advance_all(DateTime.utc_now())
+    refute_received {:save_asked, _run, _ticket, _host_id}
 
-    # Its next run saved it: the VM is deleted, its recreate asked once.
-    saved = Path.join([root, "web", "issue-1", "run-1"])
+    # It saved it: the VM is deleted, its recreate asked once.
+    :ok = RunStore.delete_run_spec(save_run)
+    saved = Path.join([root, "web", "issue-1", save_run])
     File.mkdir_p!(saved)
-    File.write!(Path.join(saved, "saved.json"), Jason.encode!(%{run_id: "run-1", host_kind: "linux", pieces: []}))
+    File.write!(Path.join(saved, "saved.json"), Jason.encode!(%{run_id: save_run, host_kind: "linux", pieces: []}))
     {:ok, _host} = report!(host)
     assert %{"stage" => "copy", "recreate_id" => step_id} = get(host).vm_replace
     assert_receive {CommandStream, :command, %{type: "vm.recreate", step_id: ^step_id}}
@@ -127,19 +133,47 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplaceTest do
     assert {:ok, %{vm_replace: %{"stopped" => "its recreate was refused: " <> _why}}} = HostVmReplace.advance(refused.id, DateTime.utc_now())
   end
 
-  test "a replace waits for each ticket's work saved by its last run, and asks for a recreate that came before it again", %{root: root} do
-    host = host_vm!(machine!(), ["web-issue-1", "web-issue-2"])
-    assert Infrastructure.replace_offer(get(host)).message =~ "The work of its 2 tickets is saved first."
-    # A save of an older run of the ticket: its last run's work is not in it.
-    saved = Path.join([root, "web", "issue-1", "run-0"])
-    File.mkdir_p!(saved)
-    File.write!(Path.join(saved, "saved.json"), Jason.encode!(%{run_id: "run-0", host_kind: "linux", pieces: []}))
-    {:ok, _event} = TicketEvents.record("web", "issue-1", "run.dispatched", %{run_id: "run-1", host_id: host.id, kind: "implementation"}, run_id: "run-1")
+  test "a replace saves each ticket's work newer than its last run, and stops on a save that failed with the ticket and why", %{root: root} do
+    host = host_vm!(machine!(), ["web-issue-1", "web-issue-2", "web-issue-3", "run-pr-1"])
+    assert Infrastructure.replace_offer(get(host)).message =~ "The work of its 4 tickets is saved first."
+    # A save of an older run of the ticket: its last run's work is not in it. The third ticket's last run saved it.
+    for {issue_id, run_id} <- [{"issue-1", "run-0"}, {"issue-3", "run-3"}] do
+      saved = Path.join([root, "web", issue_id, run_id])
+      File.mkdir_p!(saved)
+      File.write!(Path.join(saved, "saved.json"), Jason.encode!(%{run_id: run_id, host_kind: "linux", pieces: []}))
+    end
 
+    for {issue_id, run_id} <- [{"issue-1", "run-1"}, {"issue-2", "run-2"}, {"issue-3", "run-3"}] do
+      {:ok, _event} = TicketEvents.record("web", issue_id, "run.dispatched", %{run_id: run_id, host_id: host.id, kind: "implementation"}, run_id: run_id)
+    end
+
+    # The host can't start them yet: the replace waits, and asks again at its next turn.
+    HostDispatchDouble.answer({:held, :no_platform})
     {:ok, replacing} = HostVmReplace.start(host.id, "Tony", Infrastructure.replace_offer(get(host)).digest, DateTime.utc_now())
-    assert %{"stage" => "save", "waiting" => "2 tickets' work unsaved"} = replacing.vm_replace
+    assert %{"stage" => "save", "waiting" => "saving 2 tickets' work"} = replacing.vm_replace
+    assert_received {:save_asked, _held, %{issue_id: "issue-1"}, _host_id}
+    assert_received {:save_asked, _held, %{issue_id: "issue-2"}, _host_id}
 
-    # A recreate asked before the stage began is not this replace's: it asks its own.
+    HostDispatchDouble.answer(:placed)
+    {:ok, _host} = HostVmReplace.advance(host.id, DateTime.utc_now())
+    assert_received {:save_asked, first, %{issue_id: "issue-1"}, _host_id}
+    assert_received {:save_asked, _second, %{issue_id: "issue-2"}, _host_id}
+
+    # The first one's save failed: the replace stops there, with the ticket and why.
+    {:ok, _event} = TicketEvents.record("web", "issue-1", "work.save_failed", %{run_id: first, error: "commits.bundle: git bundle exited 128"}, run_id: first)
+    {:ok, stopped} = HostVmReplace.advance(host.id, DateTime.utc_now())
+    assert stopped.vm_replace["stopped"] == "issue-1's work could not be saved: commits.bundle: git bundle exited 128"
+
+    # A save the host refuses stops it too.
+    HostDispatchDouble.answer({:error, :closed})
+    now = DateTime.to_iso8601(DateTime.utc_now())
+    :ok = set_replace!(host, %{"stage" => "save", "by" => "Tony", "at" => now, "stage_at" => now})
+    {:ok, refused} = HostVmReplace.advance(host.id, DateTime.utc_now())
+    assert refused.vm_replace["stopped"] =~ "work could not be saved: :closed"
+  end
+
+  test "a recreate asked before the replace's delete began is not its own: it asks its own" do
+    host = host_vm!(machine!(), [])
     {:ok, []} = CommandStream.connect(host.machine_id, nil)
     before = DateTime.utc_now() |> DateTime.add(-60) |> DateTime.to_iso8601()
     set!(host, %{recovery: %{"step" => "recreate", "id" => "vms_old", "at" => before, "by" => "symphony"}})

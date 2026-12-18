@@ -364,7 +364,22 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     end
   end
 
-  defp keep(run_id, %{applied_through: applied} = progress, %{seq: seq, type: type} = report) do
+  # A run that only saved its ticket's work (`Dispatcher.save_work/3`) ends no run of the ticket: its end is recorded
+  # only when it could not report its save (lost, stopped), as the save that failed.
+  defp keep(run_id, progress, %{type: "run.finished"} = report) do
+    if run_kind(run_id) == "save_work", do: keep_save_end(run_id, progress, report), else: keep_event(run_id, progress, report)
+  end
+
+  defp keep(run_id, progress, report), do: keep_event(run_id, progress, report)
+
+  defp keep_save_end(_run_id, _progress, %{payload: %{outcome: "passed"}}), do: :ok
+
+  defp keep_save_end(run_id, progress, %{payload: payload} = report) do
+    error = Map.get(payload, :error) || "Its run ended (#{payload[:outcome]}) before it saved the work."
+    keep_event(run_id, progress, %{report | type: "work.save_failed", payload: %{run_id: run_id, error: String.slice(error, 0, 2_000)}})
+  end
+
+  defp keep_event(run_id, %{applied_through: applied} = progress, %{seq: seq, type: type} = report) do
     context = %{repo_key: progress.repo_key, issue_id: progress.issue_id, run_id: run_id, identifier: Map.get(progress, :identifier)}
 
     with {:ok, artifacts} <- keep_artifact(context, report),

@@ -58,6 +58,7 @@ defmodule SymphonyElixir.TicketEvents.Journal do
     "run.setup_step" => "run",
     "runtime.added" => "run",
     "service.started" => "run",
+    "work.save_asked" => "run",
     "work.saved" => "run",
     "work.save_failed" => "run",
     "work.restored" => "run",

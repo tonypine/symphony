@@ -194,6 +194,53 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     end
   end
 
+  @doc """
+  Sends a run that only saves the work in `ticket`'s sandbox on host `host_id` and ends, for the VM's replace
+  (`SymphonyElixir.Infrastructure.HostVmReplace`): no placement, since the sandbox is where it is, and no agent. Its
+  runner saves the work as a ticket's run does at its end and reports `work.saved` or `work.save_failed`
+  (`SymphonyElixir.Runner.SavedWork`); its end is no end of the ticket's runs (`SymphonyElixir.RemoteRuns.Report`).
+  `work.save_asked` on the ticket says it was sent. Options: `run_id` (required) and `symphony_url`, as `dispatch/3`'s.
+  `{:held, reason}` while the host can't start it, as a run is held.
+  """
+  @spec save_work(ticket(), String.t(), keyword()) :: {:ok, String.t()} | {:held, held()} | {:error, term()}
+  def save_work(%{repo_key: repo_key, issue_id: issue_id} = ticket, host_id, opts) when is_binary(host_id) do
+    run_id = Keyword.fetch!(opts, :run_id)
+    capacity = Infrastructure.host_capacity(host_id) || %{}
+    image = if capacity["host_kind"] == "linux", do: image(:linux), else: image(:macos)
+
+    with {:ok, symphony_url} <- symphony_url(opts),
+         {:ok, runner} <- runner(BuildInfo.runner_tree(), capacity, ticket),
+         {:ok, claude_code} <- claude_code(runner.platform, capacity),
+         :ok <- image_pull(image) do
+      vm_limits = Infrastructure.host_vm_limits(host_id)
+      api_url = "#{Address.run_api_base(host_id, symphony_url)}/run-api/#{run_id}"
+
+      spec_opts = [
+        run_id: run_id,
+        api_url: api_url,
+        base_branch: Config.base_branch(repo_key),
+        limits: sandbox_limits(vm_limits),
+        image: image,
+        runner_tree: runner.tree,
+        claude_code_version: claude_code.version
+      ]
+
+      encoded = ticket |> RunSpec.build_save_work(host_id, spec_opts) |> RunSpec.encode()
+      start = Map.merge(%{type: "run.start", run_id: run_id, spec: encoded, caches: [], runner: runner, claude_code: claude_code}, limits_field(vm_limits))
+
+      with :ok <- RunStore.put_run_spec(run_id, encoded),
+           {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "work.save_asked", %{run_id: run_id, host_id: host_id}, run_id: run_id),
+           {token, _digest} = RunToken.mint(run_id),
+           {:ok, _command_id} <- CommandStream.send(host_id, Map.put(start, :run_token, token)) do
+        {:ok, run_id}
+      else
+        error ->
+          :ok = finish(run_id)
+          error
+      end
+    end
+  end
+
   # A ticket's run on a VM that does not hold its sandbox puts back the work its last run saved, of the same
   # system (`SavedWork.for_run/3`); its agent goes on in the saved session or starts a new one, as
   # `SavedWork.continuation/1` says.

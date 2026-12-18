@@ -227,6 +227,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("run.setup_step", payload, _event), do: {text(payload, :step) || "Setup step", [text(payload, :state), text(payload, :error)]}
   defp summary("runtime.added", payload, _event), do: {"Runtime added", [text(payload, :runtime)]}
   defp summary("service.started", payload, _event), do: {"Service started", [text(payload, :image), started_by(text(payload, :by))]}
+  defp summary("work.save_asked", _payload, _event), do: {"Saving the work before its VM is replaced", []}
   defp summary("work.saved", _payload, _event), do: {"Work saved", []}
   defp summary("work.save_failed", payload, _event), do: {"Work not saved", [text(payload, :error)]}
   defp summary("work.restored", %{continuation: "resume"} = payload, _event), do: {"Work put back, same session", [text(payload, :why)]}

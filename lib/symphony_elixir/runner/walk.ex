@@ -124,6 +124,15 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
+  # A run that only saves its ticket's work, for its VM's replace (`SymphonyElixir.RemoteRuns.Dispatcher.save_work/3`):
+  # the clone is as the ticket's last run left it, and the save's own report says how it went.
+  defp walk(%{"kind" => "save_work"} = spec, options) do
+    context = context(spec, options)
+    :ok = save_work(context)
+    _seq = ReportBuffer.append("run.finished", %{run_id: context.run_id, outcome: "passed"}, nil, server: context.report_buffer)
+    {:done, :handed_off}
+  end
+
   defp walk(spec, options) do
     context = context(spec, options)
     walker = self()

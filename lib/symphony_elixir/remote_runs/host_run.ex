@@ -162,7 +162,7 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
   @doc """
   The tickets' runs on hosts whose specs Symphony keeps (`SymphonyElixir.RunStore.list_run_specs/0`):
   the runs that have not finished, which a Symphony that starts takes back (`resume/3`). A pull
-  request's run and an epic review's pass are not among them (see the moduledoc). Specs that cannot
+  request's run, an epic review's pass and a run that only saves a ticket's work are not among them (see the moduledoc). Specs that cannot
   be read give none.
   """
   @spec kept() :: [kept()]
@@ -170,7 +170,8 @@ defmodule SymphonyElixir.RemoteRuns.HostRun do
     for %{run_id: run_id, ticket: %{repo_key: repo_key, issue_id: issue_id} = ticket} = spec <- List.wrap(RunStore.list_run_specs()),
         is_binary(run_id) and is_binary(repo_key) and is_binary(issue_id),
         not match?(%{subject: %{type: "pull_request"}}, spec),
-        not match?(%{qa: %{epic_review: true}}, spec) do
+        not match?(%{qa: %{epic_review: true}}, spec),
+        not match?(%{kind: "save_work"}, spec) do
       host_id = Map.get(spec, :host_id)
       ticket = %{repo_key: repo_key, issue_id: issue_id, identifier: Map.get(ticket, :identifier)}
 

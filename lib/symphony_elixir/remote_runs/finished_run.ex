@@ -80,7 +80,8 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
 
   @doc """
   The run `run_id` of `spec` (as kept, `SymphonyElixir.RemoteRuns.RunSpec.encode/1`) ended with the
-  `run.finished` `payload`: its end is decided in a task of `SymphonyElixir.TaskSupervisor`. A pull
+  `run.finished` `payload`: its end is decided in a task of `SymphonyElixir.TaskSupervisor`. A run that only saved its
+  ticket's work (`save_work`) decides nothing. A pull
   request's run (its `subject`) has its end applied to the pull request, with no ticket move
   (`SymphonyElixir.RemoteRuns.FinishedPullRequestRun`), and a QA run its verdict to its ticket
   (`SymphonyElixir.RemoteRuns.QaPass.apply_end/4`). A spec that names no ticket decides nothing.
@@ -88,6 +89,10 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRun do
   @spec start(String.t(), map() | nil, map(), keyword()) :: :ok
   def start(run_id, spec, payload, opts \\ []) do
     case spec do
+      # A run that only saved its ticket's work (`Dispatcher.save_work/3`) decides nothing of the ticket.
+      %{kind: "save_work"} ->
+        :ok
+
       %{subject: %{type: "pull_request"}} ->
         :ok = CommentRegistry.forget_run(run_id)
         decide_in_task(run_id, fn -> FinishedPullRequestRun.apply_end(spec, payload) end, opts)

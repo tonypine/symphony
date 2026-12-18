@@ -14,7 +14,7 @@ defmodule SymphonyElixir.HostDispatchDouble do
 
   import ExUnit.Callbacks, only: [on_exit: 1]
 
-  alias SymphonyElixir.RunStore
+  alias SymphonyElixir.{RunStore, TicketEvents}
 
   @key :host_dispatch_double
 
@@ -71,6 +71,26 @@ defmodule SymphonyElixir.HostDispatchDouble do
     case answer do
       :placed ->
         if host_id, do: :ok = RunStore.put_run_spec(run_id, %{host_id: host_id, ticket: ticket})
+        {:ok, run_id}
+
+      answer ->
+        answer
+    end
+  end
+
+  @doc """
+  As `SymphonyElixir.RemoteRuns.Dispatcher.save_work/3`: sent to the test as `{:save_asked, run_id, ticket, host_id}`,
+  recorded on the ticket as `work.save_asked` with its spec kept, or answered as `answer/1` said.
+  """
+  def save_work(ticket, host_id, opts) do
+    %{recipient: recipient, answer: answer} = Application.fetch_env!(:symphony_elixir, @key)
+    run_id = Keyword.fetch!(opts, :run_id)
+    send(recipient, {:save_asked, run_id, ticket, host_id})
+
+    case answer do
+      :placed ->
+        :ok = RunStore.put_run_spec(run_id, %{run_id: run_id, host_id: host_id, kind: "save_work", ticket: ticket})
+        {:ok, _event} = TicketEvents.record(ticket.repo_key, ticket.issue_id, "work.save_asked", %{run_id: run_id, host_id: host_id}, run_id: run_id)
         {:ok, run_id}
 
       answer ->

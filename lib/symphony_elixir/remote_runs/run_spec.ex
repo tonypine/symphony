@@ -115,7 +115,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             base_branch: String.t(),
             merge_base: boolean()
           },
-          kind: RunKind.t(),
+          kind: RunKind.t() | :save_work,
           prompt: String.t() | nil,
           plan: map() | nil,
           agent: %{
@@ -280,6 +280,43 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       commit_identity: Keyword.get(opts, :commit_identity, @default_commit_identity),
       context: context(subject, %{repo_key: repo_key, issue_id: issue_id}, kind, opts)
     }
+  end
+
+  @doc """
+  The spec of a run that only saves the work of `ticket`'s sandbox on host `host_id` and ends
+  (`SymphonyElixir.RemoteRuns.Dispatcher.save_work/3`): kind `save_work`, no steps, no agent. Its
+  session is the one the ticket's last run reported, whose file the save carries. Options `run_id`,
+  `api_url`, `base_branch`, `limits`, `image`, `runner_tree` and `claude_code_version` are required.
+  """
+  @spec build_save_work(%{repo_key: String.t(), issue_id: String.t(), identifier: String.t()}, String.t(), keyword()) ::
+          t()
+  def build_save_work(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, host_id, opts) do
+    api_url = Keyword.fetch!(opts, :api_url)
+
+    %__MODULE__{
+      run_id: Keyword.fetch!(opts, :run_id),
+      subject: {:ticket, issue_id},
+      ticket: %{repo_key: repo_key, issue_id: issue_id, identifier: identifier},
+      repo: %{git_url: api_url <> "/git", base_commit: nil, branch: "auto/#{identifier}", base_branch: Keyword.fetch!(opts, :base_branch), merge_base: false},
+      kind: :save_work,
+      manifest: %{},
+      steps: [],
+      limits: Keyword.fetch!(opts, :limits),
+      image: Keyword.fetch!(opts, :image),
+      runner_tree: Keyword.fetch!(opts, :runner_tree),
+      claude_code_version: Keyword.fetch!(opts, :claude_code_version),
+      session: %{resume_id: last_session(issue_id)},
+      host_id: host_id,
+      api_url: api_url
+    }
+  end
+
+  # The session of the ticket's last run: its last `run.dispatched`.
+  defp last_session(issue_id) do
+    case TicketEvents.query(issue_id, types: ["run.dispatched"], limit: :all) do
+      [_ | _] = dispatched -> session_of(issue_id, List.last(dispatched).payload)
+      _none -> nil
+    end
   end
 
   @doc """
