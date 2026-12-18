@@ -34,7 +34,11 @@ func fakeHost(t *testing.T, docker string) (*Containers, func() string) {
 exit 0
 `)
 	t.Setenv("PATH", bin+":/usr/bin:/bin")
-	return &Containers{Firewall: firewall}, func() string {
+	interfaces := t.TempDir()
+	if err := os.Mkdir(filepath.Join(interfaces, "br-3f1c9a7be2d0"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return &Containers{Firewall: firewall, Interfaces: interfaces}, func() string {
 		text, _ := os.ReadFile(filepath.Join(bin, "calls"))
 		return string(text)
 	}
@@ -92,6 +96,13 @@ exit 0
 `)
 	if err := unnamed.Start(context.Background(), Start{ID: "rnr_1", Repository: "web"}); err == nil || !strings.Contains(err.Error(), "short") {
 		t.Fatalf("err = %v: a network with no bridge to fence is started", err)
+	}
+	// iptables takes a bridge that is not there: a Docker that names its bridges otherwise would leave the job unfenced.
+	otherwise, calls := fakeHost(t, dockerOK)
+	otherwise.Interfaces = t.TempDir()
+	if err := otherwise.Start(context.Background(), Start{ID: "rnr_1", Repository: "web"}); err == nil ||
+		!strings.Contains(err.Error(), "br-3f1c9a7be2d0") || strings.Contains(calls(), "docker start") {
+		t.Fatalf("err = %v: a job started with its fence on a bridge the VM does not have\n%s", err, calls())
 	}
 }
 

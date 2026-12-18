@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -42,8 +44,10 @@ var privateNetworks = []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", 
 // of the VM. What its Docker and its tools fetched stays in two volumes of the repository and the place, the lowest number
 // no other runner of the host has: two jobs at once never share them.
 type Containers struct {
-	// Firewall is the host's iptables.
-	Firewall string
+	// Firewall is the host's iptables, and Interfaces the folder of the VM's network interfaces: /sys/class/net, but in
+	// a test.
+	Firewall   string
+	Interfaces string
 	// Runtime, Options and Program are sysbox's, none and GitHub's runner's, but in a test.
 	Runtime string
 	Options []string
@@ -51,6 +55,13 @@ type Containers struct {
 
 	// starting is one at a time: two would take the same place.
 	starting sync.Mutex
+}
+
+func (c *Containers) interfaces() string {
+	if c.Interfaces != "" {
+		return c.Interfaces
+	}
+	return "/sys/class/net"
 }
 
 func (c *Containers) runtime() string {
@@ -196,7 +207,12 @@ func (c *Containers) fence(ctx context.Context, name string) error {
 	if !networkIDForm.MatchString(strings.TrimSpace(id)) {
 		return fmt.Errorf("its network's id names no bridge: %q", strings.TrimSpace(id))
 	}
-	for _, rule := range fenceRules(name, "br-"+strings.TrimSpace(id)[:12]) {
+	bridge := "br-" + strings.TrimSpace(id)[:12]
+	// iptables takes a name no interface has: a fence on it would keep nothing out.
+	if _, err := os.Stat(filepath.Join(c.interfaces(), bridge)); err != nil {
+		return fmt.Errorf("its network's bridge %s is not on the VM, so its fence would keep nothing out: %w", bridge, err)
+	}
+	for _, rule := range fenceRules(name, bridge) {
 		if _, err := run(ctx, nil, c.Firewall, append([]string{"-w", "-I"}, rule...)...); err != nil {
 			return err
 		}
