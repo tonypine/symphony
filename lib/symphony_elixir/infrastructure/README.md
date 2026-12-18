@@ -612,7 +612,7 @@ own runner program, registered for that one job (`SymphonyElixir.GitHubRunners` 
   VM's CPUs and 8192 processes, as tickets run beside it; its disk is not limited yet. A VM without Sysbox, made before this, says so and takes none.
 - On macOS (`host_agent/internal/sandbox/macuser/githubjobs.go`) a job is an account, without administrator rights, of its repository
   and place, on a VM that takes no ticket. `pf` keeps it off the private networks and, on the loopback, off the agent's ports and
-  the VM's own ways in, SSH and screen sharing (`githubfence.go`); during its step at the desktop the desktop user is fenced the
+  the VM's own ways in, SSH, Kerberos, Remote Management and screen sharing (`githubfence.go`); during its step at the desktop the desktop user is fenced the
   same. What another account serves on the loopback it can reach: macOS `pf` loses its tag between a packet's way out and in, so
   no rule knows both ends. The agent shows the fence with real connections before every job (its own server reached, a port of
   the agent's and the VM's private address refused), and the job does not start when it fails. macOS gives an account no memory limit, so the agent

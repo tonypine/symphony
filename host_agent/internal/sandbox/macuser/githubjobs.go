@@ -394,9 +394,15 @@ func fenceRules(uids []string, desktop string, ports ...PortRange) string {
 	return rules
 }
 
-// vmWaysIn are the VM's own servers a person comes in by, SSH and screen sharing, which take the desktop user's password:
-// a job that reached them on the loopback could try it.
-var vmWaysIn = []PortRange{{First: 22, Last: 22}, {First: 5900, Last: 5900}}
+// vmWaysIn are the VM's own servers a person comes in by (macWaysIn), which take the desktop user's password: a job that
+// reached them on the loopback could try it. A job's own adb server (5037) is its own: a Mac VM runs no emulator.
+func vmWaysIn() []PortRange {
+	ranges := make([]PortRange, len(macWaysIn))
+	for at, port := range macWaysIn {
+		ranges[at] = PortRange{First: port, Last: port}
+	}
+	return ranges
+}
 
 // fence loads the rules of every account of GitHub jobs the host has, at each start: pf forgets them when the VM starts. desktop
 // is the desktop user's while a job's step has the desktop, "" for none.
@@ -419,7 +425,7 @@ func (g *GitHubJobs) fence(ctx context.Context, desktop string) error {
 			uids = append(uids, user.uid)
 		}
 	}
-	rules := fenceRules(uids, desktop, append([]PortRange{d.ProxyPorts, {First: statusPort(), Last: statusPort()}}, vmWaysIn...)...)
+	rules := fenceRules(uids, desktop, append([]PortRange{d.ProxyPorts, {First: statusPort(), Last: statusPort()}}, vmWaysIn()...)...)
 	if _, err := runStepCommand(ctx, stepCommand{tool: d.Tools.Pfctl, args: []string{"-a", githubPfAnchor, "-f", "-"}, stdin: rules}); err != nil {
 		return err
 	}
