@@ -106,6 +106,7 @@ defmodule SymphonyElixir.Infrastructure.HostMemoryTest do
     assert HostMemory.reported_mb(silent) == nil
     SavedEnvironments.save!("shop", "production", %{host_id: host.id, services: ["site"]})
     assert slots(silent) == 3
+    assert HostMemory.tickets_at_once(silent, promises(silent)) == 3
     assert HostMemory.most_tickets(%{last_report: nil}) == 0
     assert HostMemory.reported_mb(%{last_report: nil}) == nil
   end

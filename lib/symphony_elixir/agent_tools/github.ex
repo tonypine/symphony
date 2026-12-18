@@ -66,7 +66,7 @@ defmodule SymphonyElixir.AgentTools.GitHub do
   """
   @spec owed_pull_request(context(), keyword()) ::
           {:ok, :owed | :none_owed | {:open, String.t(), String.t()}} | {:error, term()}
-  def owed_pull_request(context, opts \\ []) do
+  def owed_pull_request(context, opts) do
     with {:ok, repo} <- origin_repo(context),
          {:ok, branch} <- current_branch(context, opts),
          {:ok, newest} <- context |> view_current_pull_request(opts, @pr_head_fields) |> or_no_pull_request(%{}) do

@@ -347,6 +347,11 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
 
       next_run()
       assert FinishedRun.pull_request_owed?("issue-progress")
+
+      # With the ticket's events out of reach nothing says one is owed, and that is said.
+      unread = fn -> FinishedRun.pull_request_owed?("issue-progress") end
+      log = capture_log(fn -> refute run_store_table_unreadable(:symphony_run_store_ticket_events, unread) end)
+      assert log =~ "Whether ticket issue-progress owes a pull request could not be read"
       assert finish_remote_run!("In Progress", Keyword.merge(@no_pr, start_head: "sha-third", head: "sha-fourth")) == :awaiting
     end
 

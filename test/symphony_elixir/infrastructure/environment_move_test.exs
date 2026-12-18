@@ -331,6 +331,30 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     assert DeployWorld.environment(world).host_id == world.to.id
   end
 
+  test "an app with data and no address moves with no maintenance page and nothing to switch", world do
+    merge!(world, String.replace(DeployWorld.manifest(), ~r/^ *public: site\n/m, ""), "No web app")
+    DeployWorld.save_unchecked!(world, %{services: ["site"], addresses: %{}})
+    live = DeployWorld.start!(world)
+    assert DeployWorld.advance(live) == :wait
+    DeployWorld.report!(world.host, %{"deploys" => [DeployWorld.said(live, "started")]})
+    DeployWorld.advance(live)
+    assert %{state: "live", address: nil} = DeployWorld.deploy(live.id)
+    pass!(world, world.host)
+
+    move = start!(world)
+    until!(world, move.id, "copy")
+    # It is stopped while its data is copied, as any other.
+    assert pages(world.host) == []
+    assert [%{"idle" => [_one | _more]}] = manifest(world.host).deploys
+    assert [%{"state" => "read_only"}] = manifest(world.host).site_data
+    until!(world, move.id, "switch")
+    assert %{stage: "ready", address: nil} = DeployWorld.deploy(move.deploy_id)
+
+    assert %{state: "done", old_copy: "kept"} = until!(world, move.id, nil)
+    assert DeployWorld.environment(world).host_id == world.to.id
+    assert [%{"state" => "stopped"}] = manifest(world.host).site_data
+  end
+
   test "data a person started by hand is left on its host, stopped, and the new host has Symphony's own", world do
     by_hand = %{"project" => "shop-by-hand", "folder" => "/opt/shop/data", "services" => ["postgres", "redis"], "memory_mb" => 100}
 
