@@ -32,6 +32,44 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     %{root: root, origin: origin, seed: seed, spec: spec, base_commit: base_commit, server: server, workspace: Path.join(root, "workspace")}
   end
 
+  test "a kept clone takes in the branch as it moved on its origin: a merge when apart, nothing on a conflict",
+       %{root: root, spec: spec, workspace: workspace, origin: origin, server: server} do
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
+    options = options ++ [command_runner: recording_runner(start_recording())]
+    spec = Map.put(spec, "commit_identity", %{"name" => "Symphony run", "email" => "run@symphony.test"})
+    assert Prepare.run(spec, options) == :ok
+
+    # The run commits on its branch and its push is not taken; GitHub's copy moves on apart from it.
+    File.write!(Path.join(workspace, "run.txt"), "the run's\n")
+    commit!(workspace, "the run's work")
+    github = Path.join(root, "github")
+    git!(root, ["clone", "-q", "-b", "main", origin, github])
+    git!(github, ["checkout", "-q", "-b", "tp-1-change"])
+    File.write!(Path.join(github, "main.txt"), "main's\n")
+    commit!(github, "Merge main into tp-1-change")
+    git!(github, ["push", "-q", "origin", "tp-1-change"])
+    moved = github |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+    assert Prepare.run(spec, options) == :ok
+    assert File.read!(Path.join(workspace, "run.txt")) == "the run's\n"
+    assert File.read!(Path.join(workspace, "main.txt")) == "main's\n"
+    assert {_output, 0} = System.cmd("git", ["-C", workspace, "merge-base", "--is-ancestor", moved, "HEAD"])
+    assert workspace |> git!(["log", "-1", "--format=%s"]) |> String.trim() == "Merge GitHub's tp-1-change into the run's branch"
+
+    # Taken in, a later call has nothing to take.
+    head = workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == head
+
+    # A change on origin that conflicts with the run's leaves the run's branch as it was, with no merge going.
+    File.write!(Path.join(github, "run.txt"), "someone else's\n")
+    commit!(github, "Change the same file")
+    git!(github, ["push", "-q", "origin", "tp-1-change"])
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == head
+    refute File.exists?(Path.join(workspace, ".git/MERGE_HEAD"))
+  end
+
   test "the first call clones and checks out a new branch at the base commit; the second fetches into the same clone",
        %{spec: spec, workspace: workspace, seed: seed, origin: origin, base_commit: base_commit, server: server} do
     ran = start_recording()
