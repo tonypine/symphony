@@ -774,7 +774,9 @@ func isMissing(err error) bool {
 	if !errors.As(err, &failed) {
 		return false
 	}
-	return strings.Contains(failed.stderr, "No such") || strings.Contains(failed.stderr, "not found")
+	// Docker words it "No such container" but "no such volume".
+	said := strings.ToLower(failed.stderr)
+	return strings.Contains(said, "no such") || strings.Contains(said, "not found")
 }
 
 // run runs docker with args, env (nil: the agent's) and stdin, and answers its standard output.

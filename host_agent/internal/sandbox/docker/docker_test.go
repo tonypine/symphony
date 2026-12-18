@@ -1003,3 +1003,16 @@ func TestTheAgentSocketAnswersHeavySteps(t *testing.T) {
 		t.Fatalf("answer %d %s", recorder.Code, recorder.Body)
 	}
 }
+
+func TestIsMissingReadsEveryWordingOfDocker(t *testing.T) {
+	for stderr, missing := range map[string]bool{
+		"Error response from daemon: No such container: web":       true,
+		"Error response from daemon: get web-data: no such volume": true,
+		"Error response from daemon: network web not found":        true,
+		"Error response from daemon: volume is in use":             false,
+	} {
+		if err := (&commandError{program: "docker", command: "volume", err: os.ErrInvalid, stderr: stderr}); isMissing(err) != missing {
+			t.Errorf("isMissing(%q) is not %v", stderr, missing)
+		}
+	}
+}
