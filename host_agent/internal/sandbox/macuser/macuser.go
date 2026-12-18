@@ -1385,14 +1385,14 @@ func (d *Driver) clearLeftovers(ctx context.Context, ticket string, user account
 	return d.stopUserProcesses(ctx, ticket, user)
 }
 
-// stopUserProcesses kills every process of the ticket's sandbox user, and only that user's: what
+// stopUserProcesses ends every process of the ticket's sandbox user, and only that user's: what
 // its runner left, such as a QA pass's app server. It fails while one still runs. An
 // Android mark no live session holds goes with them, as the emulator it marked does.
 func (d *Driver) stopUserProcesses(ctx context.Context, ticket string, user account) error {
 	if user.name != userName(ticket) || user.uid == "" || user.uid == "0" {
 		return fmt.Errorf("%q is not sandbox %s's user: its processes are never stopped", user.name, ticket)
 	}
-	if err := d.killUserProcesses(ctx, user, ""); err != nil {
+	if err := d.endAccountProcesses(ctx, user); err != nil {
 		return err
 	}
 	d.androidMu.Lock()
@@ -1406,20 +1406,57 @@ func (d *Driver) stopUserProcesses(ctx context.Context, ticket string, user acco
 // killedWithin is how long a process has to be gone once it was sent KILL.
 var killedWithin = 5 * time.Second
 
-// killUserProcesses kills user's processes, those whose command starts with prefix alone when it is
-// not "", and checks they are gone: its error names each that still runs. One that started since is
-// another process (launchd starts a user's agents again) and is not waited for.
+// endAccountProcesses ends every process of user, and what would start them again. Its launchd domains go first: a job of
+// its own there (launchctl submit, KeepAlive) would start its program again under another pid. Then its processes are stopped,
+// so none forks, and killed, by uid, again until ps lists none: a child forked meanwhile is the next round's. Its error names
+// each process still running past killedWithin, with why a domain could not be booted out (one the user has not is none).
+func (d *Driver) endAccountProcesses(ctx context.Context, user account) error {
+	var bootouts []error
+	for _, domain := range []string{"gui/" + user.uid, "user/" + user.uid} {
+		if said, err := d.run(ctx, d.Tools.Launchctl, "bootout", domain); err != nil {
+			bootouts = append(bootouts, fmt.Errorf("launchctl bootout %s: %w: %s", domain, err, strings.TrimSpace(string(said))))
+		}
+	}
+	deadline := time.Now().Add(killedWithin)
+	for {
+		for _, signal := range []string{"-STOP", "-KILL"} {
+			// pkill answers 1 when nothing matched.
+			if _, err := d.run(ctx, d.Tools.Pkill, signal, "-U", user.uid); err != nil && exitCode(err) != 1 {
+				return err
+			}
+		}
+		running, err := d.userProcesses(ctx, user, "")
+		if err != nil {
+			return err
+		}
+		if len(running) == 0 {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			still := make([]string, 0, len(running))
+			for pid, command := range running {
+				still = append(still, "pid "+pid+" ("+command+")")
+			}
+			sort.Strings(still)
+			detail := fmt.Sprintf("%s of %s still running %s after SIGKILL", strings.Join(still, ", "), user.name, killedWithin)
+			if len(bootouts) > 0 {
+				detail += "; " + errors.Join(bootouts...).Error()
+			}
+			return uisession.StillRunning{Programs: slices.Collect(maps.Values(running)), Detail: detail}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// killUserProcesses kills those of user's processes whose command starts with prefix, and checks they are
+// gone: its error names each that still runs. One that started since is another process and is not waited for.
 func (d *Driver) killUserProcesses(ctx context.Context, user account, prefix string) error {
 	before, err := d.userProcesses(ctx, user, prefix)
 	if err != nil {
 		return err
 	}
-	argv := []string{"-KILL", "-U", user.uid}
-	if prefix != "" {
-		argv = append(argv, "-f", prefix)
-	}
 	// pkill answers 1 when nothing matched.
-	if _, err := d.run(ctx, d.Tools.Pkill, argv...); err != nil && exitCode(err) != 1 {
+	if _, err := d.run(ctx, d.Tools.Pkill, "-KILL", "-U", user.uid, "-f", prefix); err != nil && exitCode(err) != 1 {
 		return err
 	}
 	deadline := time.Now().Add(killedWithin)
@@ -1610,8 +1647,7 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 		return err
 	}
 	if found {
-		// pkill answers 1 when the user runs nothing.
-		if _, err := d.run(ctx, d.Tools.Pkill, "-KILL", "-U", user.uid); err != nil && exitCode(err) != 1 {
+		if err := d.stopUserProcesses(ctx, ticket, user); err != nil {
 			return err
 		}
 		// Its sessions' connections went with it. The runner's own end does the same, for one this agent

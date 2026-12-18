@@ -153,7 +153,7 @@ func TestADeletedUserRunsNothing(t *testing.T) {
 	if err := f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine", nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.driver.killUserProcesses(context.Background(), user, ""); err != nil {
+	if err := f.driver.endAccountProcesses(context.Background(), user); err != nil {
 		t.Fatal(err)
 	}
 
@@ -162,7 +162,7 @@ func TestADeletedUserRunsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.driver.Tools.ID = id
-	for _, err := range []error{f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine", nil), f.driver.killUserProcesses(context.Background(), user, "")} {
+	for _, err := range []error{f.driver.endMarkedProcesses(user, "SYMPHONY_UI_SESSION=mine", nil), f.driver.endAccountProcesses(context.Background(), user)} {
 		if !errors.As(err, new(uisession.NotChecked)) || !strings.Contains(err.Error(), "id: signal: killed") {
 			t.Fatalf("%v", err)
 		}
