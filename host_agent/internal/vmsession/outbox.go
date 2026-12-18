@@ -10,6 +10,10 @@ import (
 // maxSend is the most of the shell's output one send carries.
 const maxSend = 256 << 10
 
+// maxKept is the most of the shell's output that waits for Symphony, as much as Symphony keeps for the person: a
+// shell that prints faster than it is sent drops its oldest output, never grows the agent without limit.
+const maxKept = 1 << 20
+
 // outbox is what the session put out and Symphony has not taken yet: the shell's output in order, the
 // newest picture and desktop state only (an older one is of no use once a newer came), and the end.
 type outbox struct {
@@ -34,6 +38,9 @@ func (o *outbox) wake() {
 func (o *outbox) print(data []byte) {
 	o.mu.Lock()
 	o.printed = append(o.printed, data...)
+	if over := len(o.printed) - maxKept; over > 0 {
+		o.printed = o.printed[over:]
+	}
 	o.mu.Unlock()
 	o.wake()
 }

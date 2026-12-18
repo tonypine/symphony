@@ -369,3 +369,21 @@ func TestHandsThatStopOnTheirOwnAreGivenBackAndThePersonToldWhy(t *testing.T) {
 		t.Fatalf("the app's window showed while the person held the desktop: %v", screen.views)
 	}
 }
+
+func TestOutputSymphonyHasNotTakenWaitsUpToAMegabyteTheOldestDroppedFirst(t *testing.T) {
+	out := newOutbox()
+	piece := bytes.Repeat([]byte("x"), 400<<10)
+	for range 4 {
+		out.print(piece)
+	}
+	out.print([]byte("newest"))
+	out.mu.Lock()
+	kept := out.printed
+	out.mu.Unlock()
+	if len(kept) != maxKept {
+		t.Fatalf("%d bytes kept, not %d", len(kept), maxKept)
+	}
+	if !bytes.HasSuffix(kept, []byte("newest")) {
+		t.Fatal("the newest output was not kept")
+	}
+}
