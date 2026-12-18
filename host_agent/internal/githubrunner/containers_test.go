@@ -601,7 +601,7 @@ func TestWhatEachRunningJobWroteOutsideItsDisks(t *testing.T) {
 	containers, calls := fakeHost(t, `case "$1 $2" in
 "ps --quiet") echo a b gone ;;
 "container inspect") for last; do :; done
-  case "$last" in a) echo "rnr_a 34359738368" ;; b) echo "rnr_b 0" ;; *) echo "No such container" >&2; exit 1 ;; esac ;;
+  case "$last" in a) echo "rnr_a 34359738368 a1" ;; b) echo "rnr_b 0 b1" ;; *) echo "No such container" >&2; exit 1 ;; esac ;;
 esac
 `)
 	written, err := containers.WrittenBytes(context.Background())
@@ -614,11 +614,81 @@ esac
 	for said, docker := range map[string]string{
 		"no daemon":   "echo no daemon >&2; exit 1\n",
 		"broken":      `[ "$1" = ps ] && echo a || { echo broken >&2; exit 1; }`,
-		"rnr_a <nil>": `[ "$1" = ps ] && echo a || echo "rnr_a <nil>"`,
+		"rnr_a <nil>": `[ "$1" = ps ] && echo a || echo "rnr_a <nil> a1"`,
+		"rnr_a 0":     `[ "$1" = ps ] && echo a || echo "rnr_a 0"`,
 	} {
 		failing, _ := fakeHost(t, docker)
 		if _, err := failing.WrittenBytes(context.Background()); err == nil || !strings.Contains(err.Error(), said) {
 			t.Fatalf("err = %v, want %q", err, said)
 		}
+	}
+}
+
+// What a job writes to /var/lib/kubelet and its like is in folders of Sysbox's on the VM's disk, which Docker does not count.
+func TestWhatAJobWritesToSysboxsFoldersIsCounted(t *testing.T) {
+	const id = "3f1c9a7be2d04c5a8e6b1f2a3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d"
+	containers, _ := fakeHost(t, `[ "$1" = ps ] && echo a || echo "rnr_a 4096 `+id+`"
+`)
+	containers.SysboxFolders = t.TempDir()
+	write := func(megabytes int, path ...string) string {
+		t.Helper()
+		file := filepath.Join(append([]string{containers.SysboxFolders}, path...)...)
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, make([]byte, megabytes<<20), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	writtenMB := func() int64 {
+		t.Helper()
+		written, err := containers.WrittenBytes(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return written["rnr_a"] >> 20
+	}
+	if written := writtenMB(); written != 0 {
+		t.Fatalf("%d MB, and Sysbox mounts nothing in it", written)
+	}
+	write(3, "kubelet", id, "fill")
+	write(2, "containerd", id, "io.containerd", "layer")
+	// Sysbox's own, and another container's.
+	image := write(8, "ro-anchors", id, "image")
+	write(8, "devices", id, "device")
+	write(8, "kubelet", "another", "fill")
+	// Links a job planted are counted as links.
+	for name, target := range map[string]string{"file": image, "folder": filepath.Dir(image)} {
+		if err := os.Symlink(target, filepath.Join(containers.SysboxFolders, "kubelet", id, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if written := writtenMB(); written != 5 {
+		t.Fatalf("%d MB, want 5", written)
+	}
+
+	bin := filepath.Dir(containers.Firewall)
+	du := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(bin, "du"), []byte("#!/bin/sh\n"+body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kubelet, containerd := filepath.Join(containers.SysboxFolders, "kubelet", id), filepath.Join(containers.SysboxFolders, "containerd", id)
+	// A file the job removed as it was read.
+	du("echo gone >&2; printf '3072\\t" + kubelet + "\\n2048\\t" + containerd + "\\n'; exit 1\n")
+	if written := writtenMB(); written != 5 {
+		t.Fatalf("%d MB, want 5", written)
+	}
+	// A folder that was not read.
+	du("echo no permission >&2; printf '2048\\t" + containerd + "\\n'; exit 1\n")
+	if _, err := containers.WrittenBytes(context.Background()); err == nil || !strings.Contains(err.Error(), "no permission") || !strings.Contains(err.Error(), kubelet) {
+		t.Fatalf("err = %v", err)
+	}
+	// A container that ended as it was read took its folders with it.
+	du("rm -r " + kubelet + " " + containerd + "; exit 1\n")
+	if written := writtenMB(); written != 0 {
+		t.Fatalf("%d MB", written)
 	}
 }

@@ -744,7 +744,8 @@ own runner program, registered for that one job (`SymphonyElixir.GitHubRunners` 
   free than half of it. A start first removes the files of jobs that ended, those unused longest first, then gives the job
   less, and under 5 GB it is refused and the runner says why. The volumes and loop devices go with the runner, and the
   agent's start removes those a crash left. What a job writes elsewhere in its container, its work folder and `/tmp` among
-  it, is on the VM's own disk, and watched (`diskwatch.go`): once less than that half is free, the job that wrote most there
+  it, is on the VM's own disk, as is what it writes to the folders Sysbox mounts in it (`/var/lib/kubelet`,
+  `/var/lib/containerd` and the like, kept under `/var/lib/sysbox`), and watched (`diskwatch.go`): once less than that half is free, the job that wrote most there
   since the VM last had room, and at least 1 GB, is ended, and its runner says why; when none did, the agent's log says so.
   Known limit: the tickets' sandboxes and their images have no disk limit, and neither the caps nor the watch holds them. A VM without Sysbox, made before this, says so and takes none.
 - On macOS (`host_agent/internal/sandbox/macuser/githubjobs.go`) a job is an account, without administrator rights, of its repository

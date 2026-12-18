@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,6 +53,8 @@ type Containers struct {
 	Runtime string
 	Options []string
 	Program []string
+	// SysboxFolders is where Sysbox keeps the folders it mounts in a container: /var/lib/sysbox, but in a test.
+	SysboxFolders string
 	// Disks is the folder of the jobs' disks (disks.go): /var/lib/symphony/github-disks, but in a test.
 	Disks string
 	// FileSystem is the size of the VM's disk and what is free of it, in GB: package machine's, but in a test.
@@ -68,6 +71,13 @@ func (c *Containers) interfaces() string {
 		return c.Interfaces
 	}
 	return "/sys/class/net"
+}
+
+func (c *Containers) sysboxFolders() string {
+	if c.SysboxFolders != "" {
+		return c.SysboxFolders
+	}
+	return "/var/lib/sysbox"
 }
 
 func (c *Containers) runtime() string {
@@ -327,8 +337,8 @@ func (c *Containers) AwaitEnd(ctx context.Context, id string) error {
 	return err
 }
 
-// WrittenBytes is DiskMetered: the size of each running container's own layer, all a job writes that is in neither of its
-// disks. Docker walks its files for it.
+// WrittenBytes is DiskMetered: all a job writes that is in neither of its disks, the size of each running container's own layer
+// and of the folders Sysbox mounts in it. Docker and du walk their files for it.
 func (c *Containers) WrittenBytes(ctx context.Context) (map[string]int64, error) {
 	containers, err := run(ctx, nil, "docker", "ps", "--quiet", "--filter", "label="+runnerLabel)
 	if err != nil {
@@ -336,7 +346,7 @@ func (c *Containers) WrittenBytes(ctx context.Context) (map[string]int64, error)
 	}
 	written := map[string]int64{}
 	for _, container := range strings.Fields(containers) {
-		said, err := run(ctx, nil, "docker", "container", "inspect", "--size", "--format", `{{index .Config.Labels "`+runnerLabel+`"}} {{.SizeRw}}`, container)
+		said, err := run(ctx, nil, "docker", "container", "inspect", "--size", "--format", `{{index .Config.Labels "`+runnerLabel+`"}} {{.SizeRw}} {{.Id}}`, container)
 		if err != nil {
 			// Removed since it was listed.
 			if strings.Contains(err.Error(), "No such") {
@@ -344,12 +354,60 @@ func (c *Containers) WrittenBytes(ctx context.Context) (map[string]int64, error)
 			}
 			return nil, err
 		}
-		id, size, _ := strings.Cut(strings.TrimSpace(said), " ")
-		if written[id], err = strconv.ParseInt(size, 10, 64); err != nil {
+		fields := strings.Fields(said)
+		if len(fields) != 3 {
+			return nil, fmt.Errorf("docker container inspect --size: %q", strings.TrimSpace(said))
+		}
+		layer, err := strconv.ParseInt(fields[1], 10, 64)
+		if err != nil {
 			return nil, fmt.Errorf("docker container inspect --size: %q: %w", strings.TrimSpace(said), err)
 		}
+		mounted, err := c.mountedBytes(ctx, fields[2])
+		if err != nil {
+			return nil, err
+		}
+		written[fields[0]] = layer + mounted
 	}
 	return written, nil
+}
+
+// sysboxsOwn are the kinds of folders Sysbox keeps for a container that hold nothing its job wrote: what it keeps of the
+// image, and the devices it makes.
+var sysboxsOwn = []string{"ro-anchors", "devices"}
+
+// mountedFolders are the folders on the VM's disk that Sysbox mounts in the container of id, where a Docker, a containerd, a
+// kubelet or a buildkit of the job's keeps its files: /var/lib/sysbox/kubelet/<id>. Docker counts none of them.
+func (c *Containers) mountedFolders(id string) []string {
+	found, _ := filepath.Glob(filepath.Join(c.sysboxFolders(), "*", id))
+	return slices.DeleteFunc(found, func(folder string) bool {
+		return slices.Contains(sysboxsOwn, filepath.Base(filepath.Dir(folder)))
+	})
+}
+
+// mountedBytes is what the container of id holds in its mountedFolders. du follows no link a job made, and stays on the VM's
+// own disk.
+func (c *Containers) mountedBytes(ctx context.Context, id string) (int64, error) {
+	folders := c.mountedFolders(id)
+	if len(folders) == 0 {
+		return 0, nil
+	}
+	said, err := run(ctx, nil, "du", append([]string{"-P", "-x", "-s", "-k"}, folders...)...)
+	bytes, measured := int64(0), map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(said), "\n") {
+		size, folder, _ := strings.Cut(line, "\t")
+		if kilobytes, err := strconv.ParseInt(strings.TrimSpace(size), 10, 64); err == nil {
+			bytes += kilobytes << 10
+			measured[folder] = true
+		}
+	}
+	// du fails on a file the job removed as it was read, and has measured the rest. A folder it says nothing of is gone with
+	// its container, or was not read.
+	for _, folder := range c.mountedFolders(id) {
+		if slices.Contains(folders, folder) && !measured[folder] {
+			return 0, fmt.Errorf("%s could not be measured: %w", folder, errors.Join(err, ctx.Err()))
+		}
+	}
+	return bytes, nil
 }
 
 // Remove is Machine. The volumes of the repository and the place stay, as the files of its disks do: the repository's next job
