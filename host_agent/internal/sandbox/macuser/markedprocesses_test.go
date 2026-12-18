@@ -250,7 +250,8 @@ func launchdDomain(t *testing.T, f *fixture, jobs map[string]string) (calls stri
 	for label, says := range jobs {
 		script += fmt.Sprintf("\"print gui/502/%s\") printf '%s' ;;\n", label, says)
 	}
-	script += "bootout*) ;;\n*) echo 'Could not find service' >&2; exit 113 ;;\nesac\n"
+	script += "bootout*) ;;\n\"bootstrap gui/502 /Library/LaunchAgents/broken.plist\") echo 'Bootstrap failed: 5: Input/output error' >&2; exit 5 ;;\n" +
+		"bootstrap*) ;;\n*) echo 'Could not find service' >&2; exit 113 ;;\nesac\n"
 	if err := os.WriteFile(f.driver.Tools.Launchctl, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -327,6 +328,21 @@ func TestTheDesktopUsersLaunchdIsAskedWithLaunchctl(t *testing.T) {
 	}
 	if said, _ := os.ReadFile(calls); !strings.Contains(string(said), "bootout user/502/com.example.u\n") {
 		t.Fatalf("%s", said)
+	}
+	// A job unloaded by a step is loaded again from its plist into its domain, or says why not.
+	if err := launchd.Load(context.Background(), desktop.LaunchdJob{Label: "com.example.h", Path: "/Library/LaunchAgents/h.plist"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := launchd.Load(context.Background(), desktop.LaunchdJob{Label: "user/502/com.example.u", Path: "/Library/LaunchAgents/u.plist"}); err != nil {
+		t.Fatal(err)
+	}
+	if said, _ := os.ReadFile(calls); !strings.Contains(string(said), "bootstrap gui/502 /Library/LaunchAgents/h.plist\n") ||
+		!strings.Contains(string(said), "bootstrap user/502 /Library/LaunchAgents/u.plist\n") {
+		t.Fatalf("%s", said)
+	}
+	if err := launchd.Load(context.Background(), desktop.LaunchdJob{Label: "b", Path: "/Library/LaunchAgents/broken.plist"}); err == nil ||
+		!strings.Contains(err.Error(), "launchctl bootstrap gui/502 /Library/LaunchAgents/broken.plist") || !strings.Contains(err.Error(), "Input/output error") {
+		t.Fatalf("err = %v", err)
 	}
 	// A job from elsewhere keeps its plist: only the domain forgets it.
 	if err := launchd.Unload(context.Background(), desktop.LaunchdJob{Label: "b", Path: filepath.Join(f.state, "ps")}); err != nil {

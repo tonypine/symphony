@@ -34,6 +34,8 @@ type Launchd interface {
 	Describe(ctx context.Context, label string) (LaunchdJob, bool, error)
 	// Unload stops job and has launchd forget it, at the user's next login too.
 	Unload(ctx context.Context, job LaunchdJob) error
+	// Load loads job again from its plist, in its domain.
+	Load(ctx context.Context, job LaunchdJob) error
 }
 
 // sameAs is whether j is the job other is: the same plist, program, arguments and environment.

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -245,7 +246,41 @@ func (s *Sessions) undoStep(record *stepRecord) error {
 			s.logf("desktop: put back %s, changed in the LaunchAgents of %s by a step", name, s.User)
 		}
 	}
+	s.loadAgain(record, changed)
 	return errors.Join(errs...)
+}
+
+// loadAgain loads again, as it was at the step's open, each job that is not loaded now and whose plist is as it was then: one
+// of the host's the step booted out (in the step's boot: a login loads those), and one from a LaunchAgents file put back
+// (putBack), at once rather than at the next login. One that cannot be loaded again is logged: it is not what the step left
+// running, so it does not keep the desktop.
+func (s *Sessions) loadAgain(record *stepRecord, putBack []string) {
+	if s.Launchd == nil || len(record.LaunchdJobs) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), stepLookWithin)
+	defer cancel()
+	folder := filepath.Join(s.LaunchAgents...)
+	labels := slices.Sorted(maps.Keys(record.LaunchdJobs))
+	for _, label := range labels {
+		job := record.LaunchdJobs[label]
+		fromPutBack := slices.ContainsFunc(putBack, func(name string) bool { return job.Path == filepath.Join(folder, name) })
+		if !fromPutBack && (record.earlierBoot || !job.fromHostPlist()) {
+			continue
+		}
+		_, loaded, err := s.Launchd.Describe(ctx, label)
+		if err == nil && loaded {
+			continue
+		}
+		if err == nil {
+			err = s.Launchd.Load(ctx, job)
+		}
+		if err != nil {
+			s.logf("desktop: launchd job %s of %s, unloaded by a step, could not be loaded again: %v", label, s.User, err)
+		} else {
+			s.logf("desktop: loaded launchd job %s of %s again, unloaded by a step (%s)", label, s.User, job.Path)
+		}
+	}
 }
 
 // changedLaunchAgents are the files of the LaunchAgents at the open that are no longer as they were: rewritten, removed, or

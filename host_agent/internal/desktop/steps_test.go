@@ -413,15 +413,15 @@ func TestAProgramLaunchdKeepsAliveIsLeftOnlyWhileItsJobIsAsAtTheStepsOpen(t *tes
 	if err := sessions.EndLeftovers(); err != nil {
 		t.Fatal(err)
 	}
-	// The step submits the label again with the same program and a library of its own: the job is unloaded, and the program
-	// that still comes back under no job keeps the desktop.
+	// The step submits the label again with the same program and a library of its own: the job is unloaded, and, the host's
+	// job not loaded again, the program that still comes back under no job keeps the desktop.
 	if err := sessions.OpenStep(); err != nil {
 		t.Fatal(err)
 	}
 	injected := guestAgentJob
 	injected.Path = "(submitted by launchctl.7)"
 	injected.Environment = []string{"DYLD_INSERT_LIBRARIES => /Users/symphony-gh-web-1/x.dylib"}
-	launchd.jobs = []LaunchdJob{injected}
+	launchd.jobs, launchd.loadFails = []LaunchdJob{injected}, errors.New("Bootstrap failed: 5: Input/output error")
 	if err := sessions.EndLeftovers(); err == nil || !strings.Contains(err.Error(), "tart-guest-agent (pid ") {
 		t.Fatalf("err = %v", err)
 	}
@@ -550,13 +550,81 @@ func TestAPlistAStepRewroteIsUndoneAfterARestart(t *testing.T) {
 	if err := sessions.EndLeftovers(); err != nil {
 		t.Fatal(err)
 	}
-	if len(processes.signals) != 0 || !slices.Equal(launchd.unloaded, []string{"kept"}) {
-		t.Fatalf("signals %v, unloaded %v", processes.signals, launchd.unloaded)
+	if len(processes.signals) != 0 || !slices.Equal(launchd.unloaded, []string{"kept"}) || !slices.Equal(launchd.loaded, []string{"kept"}) {
+		t.Fatalf("signals %v, unloaded %v, loaded %v", processes.signals, launchd.unloaded, launchd.loaded)
 	}
 	if text, err := os.ReadFile(plist); err != nil || string(text) != "kept" {
 		t.Fatalf("the plist %q, err = %v", text, err)
 	}
 	if _, err := os.Stat(sessions.stepFile()); !os.IsNotExist(err) {
 		t.Fatal("the step's record is left")
+	}
+}
+
+// A job of the host's the step booted out is loaded again at its end, as it was: the tart guest agent's session job, which
+// the step may also have replaced with its own under the same label. One that cannot be loaded again is logged: it is not
+// what the step left running, and the desktop is given back.
+func TestAHostJobAStepBootedOutIsLoadedAgainAtItsEnd(t *testing.T) {
+	quickSweeps(t)
+	launchd := &fakeLaunchd{jobs: []LaunchdJob{guestAgentJob}}
+	sessions, _ := stepSessions(t, &desktopProcesses{running: map[int]string{}}, launchd)
+	var logged lockedBuffer
+	sessions.Log = logTo(&logged)
+	for _, replaced := range []bool{false, true} {
+		if err := sessions.OpenStep(); err != nil {
+			t.Fatal(err)
+		}
+		launchd.jobs = nil
+		if replaced {
+			launchd.jobs = []LaunchdJob{{Label: guestAgentJob.Label, Path: "(submitted by launchctl.9)", Program: "/bin/sh"}}
+		}
+		launchd.loaded, launchd.unloaded = nil, nil
+		if err := sessions.EndLeftovers(); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(launchd.loaded, []string{guestAgentJob.Label}) || len(launchd.jobs) != 1 || !launchd.jobs[0].sameAs(guestAgentJob) ||
+			replaced != slices.Equal(launchd.unloaded, []string{guestAgentJob.Label}) {
+			t.Fatalf("replaced %t: loaded %v, unloaded %v, jobs %+v", replaced, launchd.loaded, launchd.unloaded, launchd.jobs)
+		}
+	}
+	if err := sessions.OpenStep(); err != nil {
+		t.Fatal(err)
+	}
+	launchd.jobs, launchd.loadFails = nil, errors.New("Bootstrap failed: 5: Input/output error")
+	if err := sessions.EndLeftovers(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logged.String(), "launchd job org.cirruslabs.tart-guest-agent of symphony-desktop, unloaded by a step, could not be loaded again: Bootstrap failed") {
+		t.Fatalf("logged %q", logged.String())
+	}
+}
+
+// A LaunchAgents file the step rewrote and loaded under its label is put back and its job loaded again at once, not at the
+// next login.
+func TestAPutBackLaunchAgentIsLoadedAtOnce(t *testing.T) {
+	quickSweeps(t)
+	launchd := &fakeLaunchd{}
+	sessions, agents := stepSessions(t, &desktopProcesses{running: map[int]string{}}, launchd)
+	plist := filepath.Join(agents, "kept.plist")
+	if err := os.WriteFile(plist, []byte("kept"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	kept := LaunchdJob{Label: "kept", Path: plist, Program: "/opt/kept"}
+	launchd.load(kept)
+	if err := sessions.OpenStep(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(plist, []byte("the step's"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	launchd.jobs = []LaunchdJob{{Label: "kept", Path: plist, Program: "/bin/sh"}}
+	if err := sessions.EndLeftovers(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(launchd.unloaded, []string{"kept"}) || !slices.Equal(launchd.loaded, []string{"kept"}) || len(launchd.jobs) != 1 || !launchd.jobs[0].sameAs(kept) {
+		t.Fatalf("unloaded %v, loaded %v, jobs %+v", launchd.unloaded, launchd.loaded, launchd.jobs)
+	}
+	if text, err := os.ReadFile(plist); err != nil || string(text) != "kept" {
+		t.Fatalf("the plist %q, err = %v", text, err)
 	}
 }
