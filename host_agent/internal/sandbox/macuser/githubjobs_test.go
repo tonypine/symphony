@@ -509,6 +509,21 @@ func TestTheFenceCheckListensOnTheVMsPortsNothingServes(t *testing.T) {
 	}
 }
 
+// The check itself listens on the VM's ports nothing serves while the job's account tries them: each one is reached, by a
+// stand-in for the account that tries every port the check names after the private address's.
+func TestTheFenceCheckHasTheVMsUnservedPortsListenedOnWhileItRuns(t *testing.T) {
+	waysInNothingServes(t)
+	jobs, f := newGitHubJobs(t, "echo ran")
+	tryEach := `while [ "$1" != job ]; do shift; done; shift 5
+for port; do /usr/bin/nc -z -G 1 -w 1 127.0.0.1 "$port" > /dev/null 2>&1 || { echo "nothing listens on $port"; exit 9; }; done`
+	if err := os.WriteFile(f.driver.Tools.Launchctl, []byte("#!/bin/sh\n"+tryEach+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkFence(context.Background(), jobs, account{name: "symphony-gh-web-1", uid: "501", gid: "501"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // waysInNothingServes has the check try the VM's ways in on ports of the test's own, which nothing serves.
 func waysInNothingServes(t *testing.T) {
 	t.Helper()

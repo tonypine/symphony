@@ -198,13 +198,25 @@ func setUpPlatform(ctx context.Context, images string, withoutSysbox bool, progr
 	return driver.SetUpVM(ctx, hostvm.XcodeVersion, images, progress)
 }
 
+// macGitHubJobsAtStart are a Mac's GitHub jobs as the agent's start finds them (macuser.GitHubJobs).
+type macGitHubJobsAtStart interface {
+	githubrunner.Machine
+	FenceAtStart(ctx context.Context) error
+	ServeDesktops(ctx context.Context)
+}
+
+// macGitHubJobs are a Mac's GitHub jobs; a test puts others.
+var macGitHubJobs = func(driver *macuser.Driver, logger *log.Logger) macGitHubJobsAtStart {
+	return macuser.NewGitHubJobs(driver, logger)
+}
+
 // githubJobs is where the host's GitHub jobs run; nil where there are no sandboxes either.
 func githubJobs(driver sandbox.Driver, logger *log.Logger) githubrunner.Machine {
 	switch driver := driver.(type) {
 	case *docker.Driver:
 		return &githubrunner.Containers{Firewall: driver.Firewall}
 	case *macuser.Driver:
-		jobs := macuser.NewGitHubJobs(driver, logger)
+		jobs := macGitHubJobs(driver, logger)
 		if err := jobs.FenceAtStart(context.Background()); err != nil {
 			logger.Printf("%v: the next GitHub job loads it again, and does not start without it", err)
 		}

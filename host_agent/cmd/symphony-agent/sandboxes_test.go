@@ -10,9 +10,11 @@ import (
 	"log"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/macuser"
 )
 
@@ -89,5 +91,31 @@ func TestTheAgentsStartClearsWhatTheAgentBeforeLeft(t *testing.T) {
 	clearWhatAgentsLeft(context.Background(), start, log.New(io.Discard, "", 0))
 	if !slices.Equal(start.asked, []string{"homes", "android", "desktop user", "desktop"}) || !start.deadline {
 		t.Fatalf("%+v", start)
+	}
+}
+
+// startingJobs stands for a Mac's GitHub jobs at the agent's start.
+type startingJobs struct {
+	githubrunner.Machine
+	fenced, served bool
+	fails          error
+}
+
+func (j *startingJobs) FenceAtStart(context.Context) error { j.fenced = true; return j.fails }
+func (j *startingJobs) ServeDesktops(context.Context)      { j.served = true }
+
+// The agent's start loads the fence of the GitHub jobs' accounts, which pf forgot at the VM's start, and serves the desktops of
+// the jobs that run; a fence that fails to load is logged with its cause, and the next job loads it again.
+func TestTheAgentsStartFencesTheGitHubJobsAccountsAndServesTheirDesktops(t *testing.T) {
+	jobs := &startingJobs{fails: errors.New("pfctl: no anchor")}
+	before := macGitHubJobs
+	t.Cleanup(func() { macGitHubJobs = before })
+	macGitHubJobs = func(*macuser.Driver, *log.Logger) macGitHubJobsAtStart { return jobs }
+	var logged bytes.Buffer
+	if got := githubJobs(&macuser.Driver{}, log.New(&logged, "", 0)); got != githubrunner.Machine(jobs) || !jobs.fenced || !jobs.served {
+		t.Fatalf("jobs %v, fenced %t, served %t", got, jobs.fenced, jobs.served)
+	}
+	if !strings.Contains(logged.String(), "pfctl: no anchor: the next GitHub job loads it again") {
+		t.Fatalf("logged %q", logged.String())
 	}
 }
