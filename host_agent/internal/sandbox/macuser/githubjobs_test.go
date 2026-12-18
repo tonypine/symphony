@@ -476,17 +476,46 @@ func TestTheFenceCheckTriesIPv6AndTheVMsOwnPorts(t *testing.T) {
 		}
 		return 0, string(said)
 	}
+	// What answers each datagram on UDP, as the agent's own servers do for the check.
+	echo := func(network, address string) string {
+		conn, err := echoUDP(network, address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		_, port, _ := net.SplitHostPort(conn.LocalAddr().String())
+		return port
+	}
+	udpOwn, udpClosed := echo("udp4", "127.0.0.1:0"), closedPort(t)
 	onlyIPv6 := listen("tcp6", "[::1]:0")
-	if status, _ := run(own, onlyIPv6, "127.0.0.1", private); status != 4 {
+	if status, _ := run(own, onlyIPv6, "127.0.0.1", private, udpOwn, udpClosed); status != 4 {
 		t.Fatalf("the agent's port on ::1: status %d", status)
 	}
 	wayIn := listen("tcp4", "127.0.0.1:0")
 	// The port reached is named.
-	if status, said := run(own, closedPort(t), "127.0.0.1", private, closedPort(t), wayIn, closedPort(t)); status != 6 || !strings.Contains(said, "reached "+wayIn) {
+	if status, said := run(own, closedPort(t), "127.0.0.1", private, udpOwn, udpClosed, closedPort(t), wayIn, closedPort(t)); status != 6 || !strings.Contains(said, "reached "+wayIn) {
 		t.Fatalf("a way in: status %d, said %q", status, said)
 	}
-	if status, _ := run(own, closedPort(t), "127.0.0.1", private, closedPort(t)); status != 0 {
-		t.Fatalf("nothing reached: status %d", status)
+	if status, said := run(own, closedPort(t), "127.0.0.1", private, udpOwn, udpClosed, closedPort(t)); status != 0 {
+		t.Fatalf("nothing reached: status %d, said %q", status, said)
+	}
+	// Over UDP: an answer is reached, none is refused; with no answer from its own server, nothing would be told.
+	if status, said := run(own, closedPort(t), "127.0.0.1", private, udpClosed, udpClosed); status != 3 || !strings.Contains(said, "its own UDP server "+udpClosed) {
+		t.Fatalf("its own UDP server unanswered: status %d, said %q", status, said)
+	}
+	agentPort := closedPort(t)
+	echo("udp4", "127.0.0.1:"+agentPort)
+	if status, said := run(own, agentPort, "127.0.0.1", private, udpOwn, udpClosed); status != 4 || !strings.Contains(said, "the agent's UDP port "+agentPort) {
+		t.Fatalf("the agent's UDP port: status %d, said %q", status, said)
+	}
+	agentIPv6Port := closedPort(t)
+	echo("udp6", "[::1]:"+agentIPv6Port)
+	if status, said := run(own, agentIPv6Port, "127.0.0.1", private, udpOwn, udpClosed); status != 4 || !strings.Contains(said, "the agent's UDP port "+agentIPv6Port+" on ::1") {
+		t.Fatalf("the agent's UDP port on ::1: status %d, said %q", status, said)
+	}
+	privateUDP := echo("udp4", "127.0.0.1:0")
+	if status, said := run(own, closedPort(t), "127.0.0.1", private, udpOwn, privateUDP); status != 5 || !strings.Contains(said, "over UDP "+privateUDP) {
+		t.Fatalf("the private address over UDP: status %d, said %q", status, said)
 	}
 }
 
@@ -514,7 +543,7 @@ func TestTheFenceCheckListensOnTheVMsPortsNothingServes(t *testing.T) {
 func TestTheFenceCheckHasTheVMsUnservedPortsListenedOnWhileItRuns(t *testing.T) {
 	waysInNothingServes(t)
 	jobs, f := newGitHubJobs(t, "echo ran")
-	tryEach := `while [ "$1" != job ]; do shift; done; shift 5
+	tryEach := `while [ "$1" != job ]; do shift; done; shift 7
 for port; do /usr/bin/nc -z -G 1 -w 1 127.0.0.1 "$port" > /dev/null 2>&1 || { echo "nothing listens on $port"; exit 9; }; done`
 	if err := os.WriteFile(f.driver.Tools.Launchctl, []byte("#!/bin/sh\n"+tryEach+"\n"), 0o755); err != nil {
 		t.Fatal(err)

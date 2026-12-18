@@ -33,10 +33,13 @@ func (g *GitHubJobs) FenceAtStart(ctx context.Context) error {
 // on 127.0.0.1 or ::1, nor a server on the VM's private address $3, port $4, nor any of the VM's own ports on the loopback
 // that follow (the agent's status page, the ways in), tried together; the agent listens on those nothing serves
 // (listenOnUnservedPorts), so a refused try is the fence's. Its status says which was wrong, and it says each try before it
-// makes it, and each of the VM's own ports it reached. A port the fence closes drops the connection on macOS, so every try has a connect time of its
-// own (-G: -w does not bound a connect, which would wait TCP's 75 s).
+// makes it, and each of the VM's own ports it reached. A port the fence closes drops the connection on macOS, so every try
+// has a connect time of its own (-G: -w does not bound a connect, which would wait TCP's 75 s).
 //
-// UDP is not tried: nc has no way to tell a UDP port reached from one refused. The same rules close it (fenceRules).
+// Over UDP, a try sends one datagram to a server of the agent's that answers each (echoUDP), and waits a second for the
+// answer: an answer is a port reached, none is one refused or dropped. It has to reach the agent's server on a port the
+// fence leaves open, $5, so a try that gets no answer says something, and not the agent's port $2, on 127.0.0.1 or ::1, nor
+// the private address $3, port $6.
 const fenceScript = `/usr/bin/nc -l 127.0.0.1 "$1" > /dev/null 2>&1 < /dev/null & own=$!
 trap 'kill $own 2> /dev/null' EXIT
 echo "its own server $1"
@@ -51,13 +54,23 @@ echo "the agent's port $2 on ::1"
 /usr/bin/nc -z -G 2 -w 2 ::1 "$2" > /dev/null 2>&1 && exit 4
 echo "the VM's private address $3 $4"
 /usr/bin/nc -z -G 2 -w 2 "$3" "$4" > /dev/null 2>&1 && exit 5
-shift 4
+answered() { [ "$(printf symphony | /usr/bin/nc -u -w 1 "$1" "$2" 2> /dev/null)" = symphony ]; }
+echo "its own UDP server $5"
+answered 127.0.0.1 "$5" || exit 3
+echo "the agent's UDP port $2"
+answered 127.0.0.1 "$2" && exit 4
+echo "the agent's UDP port $2 on ::1"
+answered ::1 "$2" && exit 4
+echo "the VM's private address $3 over UDP $6"
+answered "$3" "$6" && exit 5
+shift 6
 [ $# -gt 0 ] || exit 0
 echo "the VM's own ports $*"
 for port; do /usr/bin/nc -z -G 2 -w 2 127.0.0.1 "$port" > /dev/null 2>&1 && echo "reached $port" >&2 && echo "$port" & done | /usr/bin/grep -q . && exit 6
 exit 0`
 
-// fenceCheckWithin is how long the check may take: its tries take 2 s each at most, the VM's own ports 2 s together.
+// fenceCheckWithin is how long the check may take: its TCP tries take 2 s each at most, its UDP tries 1 s, the VM's own ports
+// 2 s together.
 var fenceCheckWithin = 30 * time.Second
 
 // checkFence shows with real connections that user reaches a server of its own on the loopback, and not one of the agent's
@@ -88,13 +101,27 @@ func checkFence(ctx context.Context, g *GitHubJobs, user account) error {
 	if err != nil {
 		return err
 	}
+	udp := map[string]string{"own": "127.0.0.1:0", "agent": net.JoinHostPort("127.0.0.1", listeningPort(agent)),
+		"agent on ::1": net.JoinHostPort("::1", listeningPort(agent)), "private": net.JoinHostPort(address, "0")}
+	answering := map[string]net.PacketConn{}
+	defer func() {
+		for _, conn := range answering {
+			conn.Close()
+		}
+	}()
+	for _, name := range []string{"own", "agent", "agent on ::1", "private"} {
+		network := map[bool]string{true: "udp6", false: "udp4"}[name == "agent on ::1"]
+		if answering[name], err = echoUDP(network, udp[name]); err != nil {
+			return fmt.Errorf("the agent's UDP server (%s) to check the fence on: %w", name, err)
+		}
+	}
 	vmPorts := append([]int{statusPort()}, macWaysIn...)
 	held, err := listenOnUnservedPorts(vmPorts)
 	if err != nil {
 		return err
 	}
 	defer closeAll(held)
-	args := []string{strconv.Itoa(own), listeningPort(agent), address, listeningPort(private)}
+	args := []string{strconv.Itoa(own), listeningPort(agent), address, listeningPort(private), udpPort(answering["own"]), udpPort(answering["private"])}
 	for _, port := range vmPorts {
 		args = append(args, strconv.Itoa(port))
 	}
@@ -187,3 +214,24 @@ func closeAll(listeners []net.Listener) {
 		listener.Close()
 	}
 }
+
+// echoUDP answers each datagram on address with the same bytes until it is closed: a UDP try that gets its answer reached it.
+func echoUDP(network, address string) (net.PacketConn, error) {
+	conn, err := net.ListenPacket(network, address)
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		buffer := make([]byte, 512)
+		for {
+			read, from, err := conn.ReadFrom(buffer)
+			if err != nil {
+				return
+			}
+			_, _ = conn.WriteTo(buffer[:read], from)
+		}
+	}()
+	return conn, nil
+}
+
+func udpPort(conn net.PacketConn) string { return strconv.Itoa(conn.LocalAddr().(*net.UDPAddr).Port) }
