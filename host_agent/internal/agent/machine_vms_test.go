@@ -190,6 +190,51 @@ func TestAVMOfSymphonysAnswerIsOpenedAndMade(t *testing.T) {
 	if changes(first) != "" || fmt.Sprint(fake.enrolledVMs) != "[android hst_android]" || fleet.opened[0] != "android 192.168.231.11" {
 		t.Fatalf("first %q, enrolled %v, opened %v", first.seen(), fake.enrolledVMs, fleet.opened)
 	}
+
+	// One that can't be opened is reported as a making that failed, with why, so Symphony's row does not read "Making VM"
+	// for ever.
+	odd := reportedVM(fake, "odd")
+	if odd == nil || odd.HostID != "hst_odd" || odd.State != "Missing" || odd.LastCommand == nil ||
+		*odd.LastCommand != (manifest.HostVMCommand{Type: "vm.create", Error: "odd can't be opened"}) {
+		t.Fatalf("odd = %+v", odd)
+	}
+	if said := fake.reports[len(fake.reports)-1].Error; !strings.Contains(said, "odd can't be opened") {
+		t.Fatalf("error = %q", said)
+	}
+	fake.mu.Lock()
+	fake.hostVMs = strings.Replace(fake.hostVMs, `"odd"`, `"gone"`, 1)
+	fake.mu.Unlock()
+	for range 2 {
+		a.MachinePass(context.Background())
+	}
+	if gone := reportedVM(fake, "odd"); gone != nil {
+		t.Fatalf("one Symphony no longer asks for is reported: %+v", gone)
+	}
+	fake.mu.Lock()
+	fake.hostVMs = strings.Replace(fake.hostVMs, `"gone"`, `"odd"`, 1)
+	fake.mu.Unlock()
+	a.MachinePass(context.Background())
+	fleet.vms["odd"] = &fakeVM{}
+	for range 2 {
+		a.MachinePass(context.Background())
+		a.machine.work.Wait()
+	}
+	if odd := reportedVM(fake, "odd"); odd == nil || odd.LastCommand != nil && !odd.LastCommand.OK {
+		t.Fatalf("odd = %+v", odd)
+	}
+}
+
+// reportedVM is what the last report said of the VM called name; nil when it named none.
+func reportedVM(fake *symphony, name string) *manifest.HostVM {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	last := fake.reports[len(fake.reports)-1]
+	for i := range last.HostVMs {
+		if last.HostVMs[i].Name == name {
+			return &last.HostVMs[i]
+		}
+	}
+	return nil
 }
 
 func TestVMCreateMakesTheVMItNames(t *testing.T) {

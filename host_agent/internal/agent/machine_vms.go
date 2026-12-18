@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
 	"github.com/tonypine/symphony/host_agent/internal/hostvm"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 )
 
 // vmCommand is what a command for a VM carries: the VM's host and its name on the machine, the step it is, Symphony's
@@ -67,17 +70,47 @@ func (a *Agent) openKnownVMs() {
 // openAnsweredVMs opens the VMs Symphony says the machine has and this agent does not know yet. Each is prepared at the
 // next pass.
 func (a *Agent) openAnsweredVMs(answer channel.ReportAnswer) {
+	a.machine.mu.Lock()
+	// One Symphony no longer asks for is no making that failed.
+	maps.DeleteFunc(a.machine.unopened, func(name string, _ unopenedVM) bool { return answeredVM(answer, name) == nil })
+	a.machine.mu.Unlock()
 	for _, vm := range answer.HostVMs {
 		if vm.Name == hostvm.FirstName || a.knownVM(vm.Name) != nil {
 			continue
 		}
 		opened, err := a.openVM(vm.Name, vm.Address, vm.HostID)
+		a.machine.mu.Lock()
+		if err != nil && !errors.Is(err, errUpdating) {
+			if a.machine.unopened == nil {
+				a.machine.unopened = map[string]unopenedVM{}
+			}
+			a.machine.unopened[vm.Name] = unopenedVM{hostID: vm.HostID, why: err.Error()}
+		} else {
+			delete(a.machine.unopened, vm.Name)
+		}
+		a.machine.mu.Unlock()
 		if err != nil {
 			a.Log.Print(err)
 			continue
 		}
 		opened.keepSettings(vm.VMSettings)
 	}
+}
+
+// unopenedVM is a VM Symphony asked for that could not be opened: its host, and why.
+type unopenedVM struct{ hostID, why string }
+
+// unopenedVMs are what a report says of the VMs that could not be opened: missing, their making failed with why.
+func (a *Agent) unopenedVMs() []manifest.HostVM {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	reported := []manifest.HostVM{}
+	for _, name := range slices.Sorted(maps.Keys(a.machine.unopened)) {
+		unopened := a.machine.unopened[name]
+		failed := &manifest.HostVMCommand{Type: "vm.create", Error: unopened.why}
+		reported = append(reported, manifest.HostVM{HostID: unopened.hostID, Name: name, State: "Missing", LastCommand: failed})
+	}
+	return reported
 }
 
 func (a *Agent) knownVM(name string) *machineVM {

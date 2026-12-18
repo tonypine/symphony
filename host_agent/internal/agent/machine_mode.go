@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +58,9 @@ type machineState struct {
 	// the order they were opened.
 	first  machineVM
 	others []*machineVM
+	// unopened are the VMs Symphony's answer named that could not be opened, by name: each report says their making
+	// failed, and why, until one opens.
+	unopened map[string]unopenedVM
 	// updating is set while an agent.update holds the machine: no VM is opened meanwhile.
 	updating bool
 	// paired is closed once a pairing code was traded (Pair); pairing is held while one is.
@@ -262,6 +267,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	for i, vm := range vms {
 		seen[i], foreign[i] = vm.look(ctx)
 	}
+	seen = append(seen, a.unopenedVMs()...)
 	report := manifest.Report{
 		Status:         manifest.StatusLive,
 		Services:       map[string]string{},
@@ -297,7 +303,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	a.keepSetupProgram(ctx, answer.InstallerSHA256)
 }
 
-// vmErrors is why VMs could not be prepared, each other than the first by its name.
+// vmErrors is why VMs could not be prepared, or opened, each other than the first by its name.
 func (a *Agent) vmErrors(vms []*machineVM) string {
 	a.machine.mu.Lock()
 	defer a.machine.mu.Unlock()
@@ -306,6 +312,9 @@ func (a *Agent) vmErrors(vms []*machineVM) string {
 		if vm.lastError != "" {
 			found = append(found, vm.label(vm.lastError))
 		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(a.machine.unopened)) {
+		found = append(found, name+": "+a.machine.unopened[name].why)
 	}
 	return strings.Join(found, "; ")
 }
