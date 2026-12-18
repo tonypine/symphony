@@ -75,8 +75,8 @@ defmodule SymphonyElixir.StepList do
 
   @doc """
   The scenarios whose whole suite a change to `files` (relative to the workspace) runs: those with
-  a `run` line the change reaches (`SymphonyElixir.RepoManifest.reached_scenarios/2`), every one
-  when the manifest itself changed. One with only a `workflow` runs in CI alone.
+  a `run` line the change reaches (`SymphonyElixir.RepoManifest.reached_scenarios/2`); a change to
+  the manifest reaches none. One with only a `workflow` runs in CI alone.
   """
   @spec e2e_scenarios(RepoManifest.t(), [String.t()]) :: [Scenario.t()]
   def e2e_scenarios(%RepoManifest{} = manifest, files), do: manifest |> RepoManifest.reached_scenarios(files) |> Enum.filter(& &1.run)

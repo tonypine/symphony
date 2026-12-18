@@ -108,8 +108,8 @@ defmodule SymphonyElixir.Conductor.Surroundings do
   end
 
   defp environment(%{environment: environment, revision: revision, host: host}) do
-    domain = revision && Map.get(revision, :domain)
+    addresses = for {_web_app, %{"name" => name}} <- Enum.sort((revision && revision.addresses) || %{}), do: name
     running = %{repository: environment.repository_id, name: environment.name, status: environment.status}
-    Map.merge(running, %{domain: domain, host: host && host.name})
+    Map.merge(running, %{addresses: addresses, host: host && host.name})
   end
 end

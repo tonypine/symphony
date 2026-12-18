@@ -356,7 +356,7 @@ func TestAnUpdateHoldsEveryVM(t *testing.T) {
 	android := a.knownVM("android")
 	android.changing.Lock()
 	var declined *commands.Declined
-	if err := a.holdMachineForUpdate(context.Background()); !errors.As(err, &declined) || !strings.Contains(err.Error(), "android") {
+	if err := a.holdMachineForUpdate(context.Background(), nil); !errors.As(err, &declined) || !strings.Contains(err.Error(), "android") {
 		t.Fatalf("err = %v", err)
 	}
 	if !a.firstVM().changing.TryLock() {
@@ -364,7 +364,7 @@ func TestAnUpdateHoldsEveryVM(t *testing.T) {
 	}
 	a.firstVM().changing.Unlock()
 	android.changing.Unlock()
-	if err := a.holdMachineForUpdate(context.Background()); err != nil {
+	if err := a.holdMachineForUpdate(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
 	a.Fleet.(*fakeFleet).vms["ios"] = &fakeVM{}

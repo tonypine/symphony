@@ -9,17 +9,20 @@ defmodule SymphonyElixir.Infrastructure.Compose do
   writes from the agent channel under the project's `secrets/` folder; the compose file names the
   file, never the value.
 
-  `project/3` is the environment's data: the catalogue's `postgres` and `redis`, which outlive every
+  `project/3` is the environment's data: `postgres` and `redis`, which outlive every
   version of the app. `app/1` is one deploy of the app's own services (`SymphonyElixir.RepoManifest.Deploy`),
   a project of its own beside the data's and beside the version it replaces. Its containers' service
   names end with the deploy, so two versions on one network never answer for each other, and each has
   its plain name (`api`) on the project's own network. A service joins the data's network only when it
-  needs it; the one the address reaches joins `edge_network/0`, where the host's connector to
+  needs it; the web apps, which the addresses reach, join `edge_network/0`, where the host's connector to
   Cloudflare is (`edge/1`). No port is published on the host.
 
   No password is in a command line, an environment variable or the compose file: postgres makes its
   database from the file and starts without it, redis reads its configuration from its standard input,
   and the app reads each connection address from a file (`DATABASE_URL_FILE`, `REDIS_URL_FILE`).
+
+  Each container has the memory limit the environment was saved with (`memory_mb/2`), and may use no more. A rollback
+  that also undoes migrations has their command as one more service, `undo`, from the image that ran them.
 
   The compose file is JSON, which Compose reads as YAML, so the rendering is a plain, ordered encode.
   """
@@ -33,12 +36,13 @@ defmodule SymphonyElixir.Infrastructure.Compose do
   @cloudflared "cloudflare/cloudflared:2026.12.1"
   # Where the connector says whether it is connected, inside its own container only.
   @connector_metrics "127.0.0.1:2000"
-  # What answers a site's visitors while it is stopped for a move (`maintenance/3`); images/base/images.txt has it too,
+  # What answers a site's visitors while it is stopped for a move (`maintenance/4`); images/base/images.txt has it too,
   # for the host end-to-end test.
   @maintenance_image "nginx:1.30.9-alpine"
   # How many seconds the maintenance page asks a visitor to wait before asking again.
   @retry_after_seconds 120
-  # A container's memory limit, in MB: far above what it uses, so one gone wrong takes no more.
+  # A container's memory limit unless the environment says another, in MB: far above what it uses, so one gone wrong
+  # takes no more.
   @memory_mb %{"postgres" => 1024, "redis" => 384, "app" => 512, "cloudflared" => 256, "maintenance" => 32}
 
   @typedoc "A rendered project: its name, its files by path, the secrets it reads, its services and images."
@@ -55,22 +59,39 @@ defmodule SymphonyElixir.Infrastructure.Compose do
   @typedoc """
   What `app/1` renders: the deploy `id` of the environment `name` of `repository_id`, its manifest's `deploy`
   block, the app services that run (`services`), each one's `images` by digest, the `data` services that are
-  on and the project they run in (`data_project`).
+  on and the project they run in (`data_project`). `limits` are the services as the environment was saved with them
+  (`memory_mb/2`), and `undo` the command that undoes migrations: the `service` as the version that ran them has it, its
+  `image` by digest and the `command`.
   """
   @type app :: %{
-          id: String.t(),
-          repository_id: String.t(),
-          name: String.t(),
-          deploy: RepoManifest.Deploy.t(),
-          services: [String.t()],
-          images: %{String.t() => String.t()},
-          data: [String.t()],
-          data_project: String.t()
+          :id => String.t(),
+          :repository_id => String.t(),
+          :name => String.t(),
+          :deploy => RepoManifest.Deploy.t(),
+          :services => [String.t()],
+          :images => %{String.t() => String.t()},
+          :data => [String.t()],
+          :data_project => String.t(),
+          optional(:limits) => map(),
+          optional(:undo) => %{service: RepoManifest.Deploy.Service.t(), image: String.t(), command: [String.t()]} | nil
         }
 
-  @doc "The catalogue's services this renderer turns into containers."
+  @doc "The services that hold an environment's data, which this renderer turns into containers."
   @spec rendered_services() :: [String.t()]
   def rendered_services, do: @rendered
+
+  @doc "The most memory `service` may use, in MB: what `services`, an environment's revision's, says, else the usual for it."
+  @spec memory_mb(String.t(), map()) :: pos_integer()
+  def memory_mb(service, services \\ %{}) do
+    case services[service] do
+      %{"memory_mb" => memory_mb} when is_integer(memory_mb) -> memory_mb
+      _not_said -> @memory_mb[service] || @memory_mb["app"]
+    end
+  end
+
+  @doc "The most memory the connector of a host may use, in MB."
+  @spec connector_memory_mb() :: pos_integer()
+  def connector_memory_mb, do: @memory_mb["cloudflared"]
 
   @doc """
   The project of the environment `name` of `repository_id` running `services` (a revision's
@@ -85,7 +106,7 @@ defmodule SymphonyElixir.Infrastructure.Compose do
 
       compose = %{
         "name" => project_name(repository_id, name),
-        "services" => Map.new(on, &{&1, service(&1)}),
+        "services" => Map.new(on, &{&1, service(&1, memory_mb(&1, services))}),
         "volumes" => Map.new(on, &{volume(&1), %{}}),
         "secrets" => Map.new(secrets, &{Path.basename(&1.file), %{"file" => "./" <> &1.file}})
       }
@@ -96,7 +117,7 @@ defmodule SymphonyElixir.Infrastructure.Compose do
         secrets: secrets,
         services: on,
         images: Enum.map(on, &@images[&1]),
-        memory_mb: on |> Enum.map(&@memory_mb[&1]) |> Enum.sum()
+        memory_mb: on |> Enum.map(&memory_mb(&1, services)) |> Enum.sum()
       }
     end
   end
@@ -118,7 +139,7 @@ defmodule SymphonyElixir.Infrastructure.Compose do
   defp connector_image, do: Application.get_env(:symphony_elixir, :connector_image, @cloudflared)
 
   defp connector_container do
-    Map.merge(common("cloudflared"), %{
+    Map.merge(common(@memory_mb["cloudflared"]), %{
       "image" => connector_image(),
       "command" => ["tunnel", "--no-autoupdate", "--metrics", @connector_metrics, "run"],
       "healthcheck" => %{
@@ -161,58 +182,67 @@ defmodule SymphonyElixir.Infrastructure.Compose do
     }
   end
 
-  @doc "The project of one deploy of the app (see the moduledoc). Its `migration`, when it has one, is the service that migrates."
-  @spec app(app()) :: %{project: project(), migration: String.t() | nil, data: String.t() | nil}
+  @doc "The project of one deploy of the app (see the moduledoc). Its `migration`, when it has one, is the service that migrates, and its `undo` the one that undoes migrations."
+  @spec app(app()) :: %{
+          required(:project) => project(),
+          required(:migration) => String.t() | nil,
+          required(:data) => String.t() | nil,
+          optional(:undo) => String.t()
+        }
   def app(%{deploy: deploy} = app) do
     running = Map.new(app.services, &{app_service(&1, app.id), app_container(deploy.services[&1], app)})
     migration = migration(app)
+    undo = undo(app)
     urls = for data <- Enum.sort(app.data), do: url(app, data)
 
     compose = %{
       "name" => app_project_name(app),
-      "services" => Map.merge(running, migration || %{}),
+      "services" => running |> Map.merge(migration || %{}) |> Map.merge(undo || %{}),
       "networks" => networks(app),
       "secrets" => Map.new(urls, &{Path.basename(&1.file), %{"file" => "./" <> &1.file}})
     }
 
-    %{
+    rendered = %{
       project: %{
         name: compose["name"],
         files: %{"compose.yml" => Jason.encode!(compose, pretty: true) <> "\n"},
         secrets: urls,
         services: running |> Map.keys() |> Enum.sort(),
-        images: app.images |> Map.values() |> Enum.uniq() |> Enum.sort(),
-        memory_mb: max(length(app.services), 1) * @memory_mb["app"]
+        images: (Map.values(app.images) ++ List.wrap(app[:undo] && app.undo.image)) |> Enum.uniq() |> Enum.sort(),
+        memory_mb: app.services |> Enum.map(&memory_mb(&1, limits(app))) |> Enum.sum()
       },
       migration: migration && migration |> Map.keys() |> hd(),
       data: if(app.data != [], do: app.data_project)
     }
+
+    if undo, do: Map.put(rendered, :undo, undo |> Map.keys() |> hd()), else: rendered
   end
 
-  @doc "The image of the maintenance page (`maintenance/3`), which a host pulls ahead of the moment it shows it."
+  @doc "The image of the maintenance page (`maintenance/4`), which a host pulls ahead of the moment it shows it."
   @spec maintenance_image() :: String.t()
   def maintenance_image, do: @maintenance_image
 
   @doc """
   The maintenance page of the environment `name` of `repository_id` (`<project>-maintenance`), which stands in for its
-  app while a move holds it stopped. It joins the edge network under the name and port the connector reaches the public
-  service by (`upstream`, `http://<service>:<port>`), so the address is not touched, and answers every request with
+  app while a move holds it stopped. It joins the edge network under the name and port the connector reaches each web app
+  by (`upstreams`, each `http://<service>:<port>`), so no address is touched, and answers every request with
   503, a plain page and `Retry-After`. It joins no other network and reads no secret: it can't reach the site's data.
   `started` is how many times Symphony started it again: each is a label of its own, so the host makes it anew.
   """
-  @spec maintenance(String.t(), String.t(), String.t(), non_neg_integer()) :: project()
-  def maintenance(repository_id, name, upstream, started \\ 0) when is_binary(upstream) do
-    %URI{host: service, port: port} = URI.parse(upstream)
+  @spec maintenance(String.t(), String.t(), [String.t(), ...], non_neg_integer()) :: project()
+  def maintenance(repository_id, name, [_one | _more] = upstreams, started \\ 0) do
+    reached = Enum.map(upstreams, &URI.parse/1)
+    ports = reached |> Enum.map(& &1.port) |> Enum.uniq()
 
     page =
-      Map.merge(common("maintenance"), %{
+      Map.merge(common(@memory_mb["maintenance"]), %{
         "image" => @maintenance_image,
         # nginx itself, without the image's start scripts: it listens as soon as its name is on the network.
         "entrypoint" => ["nginx", "-g", "daemon off;"],
         "volumes" => ["./maintenance.conf:/etc/nginx/conf.d/default.conf:ro"],
-        "networks" => %{"edge" => %{"aliases" => [service]}},
+        "networks" => %{"edge" => %{"aliases" => Enum.map(reached, & &1.host)}},
         # busybox's wget says the status it was refused with.
-        "healthcheck" => healthcheck("wget -O /dev/null http://127.0.0.1:#{port}/ 2>&1 | grep -q 'HTTP/1.1 503'")
+        "healthcheck" => healthcheck("wget -O /dev/null http://127.0.0.1:#{hd(ports)}/ 2>&1 | grep -q 'HTTP/1.1 503'")
       })
 
     page = if started > 0, do: Map.put(page, "labels", %{"symphony.started" => Integer.to_string(started)}), else: page
@@ -222,7 +252,7 @@ defmodule SymphonyElixir.Infrastructure.Compose do
 
     %{
       name: compose["name"],
-      files: %{"compose.yml" => Jason.encode!(compose, pretty: true) <> "\n", "maintenance.conf" => maintenance_config(port)},
+      files: %{"compose.yml" => Jason.encode!(compose, pretty: true) <> "\n", "maintenance.conf" => maintenance_config(ports)},
       secrets: [],
       services: ["maintenance"],
       images: [@maintenance_image],
@@ -231,10 +261,10 @@ defmodule SymphonyElixir.Infrastructure.Compose do
   end
 
   # Every path and method gets the page: no file is served, so no extension picks another type.
-  defp maintenance_config(port) do
+  defp maintenance_config(ports) do
     """
     server {
-        listen #{port} default_server;
+        #{Enum.map_join(ports, "\n    ", &"listen #{&1} default_server;")}
         server_tokens off;
         location / {
             types { }
@@ -279,41 +309,48 @@ defmodule SymphonyElixir.Infrastructure.Compose do
     data = Enum.sort(for need <- service.needs, need in app.data, do: need)
     files = for need <- data, into: %{}, do: {"#{url_variable(need)}_FILE", "/run/secrets/#{url_file(need)}"}
 
-    Map.merge(common("app"), %{
+    Map.merge(common(memory_mb(service.name, limits(app))), %{
       "image" => app.images[service.name],
       "environment" => service.env |> Map.new(fn {name, value} -> {name, literal(value)} end) |> Map.merge(files),
       "secrets" => Enum.map(data, &url_file/1)
     })
   end
 
+  defp limits(app), do: app[:limits] || %{}
+
   defp service_networks(service, app) do
     data = if Enum.any?(service.needs, &(&1 in app.data)), do: %{"data" => %{}}, else: %{}
-    if service.name == app.deploy.public, do: Map.put(data, "edge", %{}), else: data
+    if service.name in app.deploy.public, do: Map.put(data, "edge", %{}), else: data
   end
 
-  # In a profile of its own, so that no `up` runs it again: the agent starts it by its name, once.
   defp migration(%{deploy: %{migrate: nil}}), do: nil
+  defp migration(%{deploy: %{migrate: %{service: name, command: command}, services: services}} = app), do: run_once("migrate", services[name], command, app)
 
-  defp migration(%{deploy: %{migrate: %{service: name, command: command}, services: services}} = app) do
-    service = services[name]
+  # The version that runs has no word for what a newer one did: the service, its image and the command are that one's.
+  defp undo(%{undo: %{service: service, image: image, command: command}} = app),
+    do: run_once("undo", service, command, %{app | images: %{service.name => image}})
 
+  defp undo(_nothing), do: nil
+
+  # In a profile of its own, so that no `up` runs it again: the agent starts it by its name, once.
+  defp run_once(profile, service, command, app) do
     container =
       service
       |> service_container(app)
       |> Map.merge(%{
         "command" => Enum.map(command, &literal/1),
         "restart" => "no",
-        "profiles" => ["migrate"],
+        "profiles" => [profile],
         "healthcheck" => %{"disable" => true},
         "networks" => service |> service_networks(app) |> Map.delete("edge") |> Map.put("default", %{})
       })
 
-    %{app_service("migrate", app.id) => container}
+    %{app_service(profile, app.id) => container}
   end
 
   defp networks(app) do
     data = if app.data == [], do: %{}, else: %{"data" => external(app.data_project <> "_default")}
-    edge = if app.deploy.public, do: %{"edge" => external(@edge)}, else: %{}
+    edge = if app.deploy.public != [], do: %{"edge" => external(@edge)}, else: %{}
     %{"default" => %{}} |> Map.merge(data) |> Map.merge(edge)
   end
 
@@ -347,10 +384,10 @@ defmodule SymphonyElixir.Infrastructure.Compose do
   # Compose reads `$` as a variable of its own unless it is doubled.
   defp literal(text), do: String.replace(text, "$", "$$")
 
-  defp common(service) do
+  defp common(memory_mb) do
     %{
       "restart" => "unless-stopped",
-      "mem_limit" => "#{@memory_mb[service]}m",
+      "mem_limit" => "#{memory_mb}m",
       "logging" => %{"driver" => "json-file", "options" => %{"max-size" => "10m", "max-file" => "5"}}
     }
   end
@@ -378,10 +415,10 @@ defmodule SymphonyElixir.Infrastructure.Compose do
 
   # The image's own start exports the password to the server for as long as it runs. So the database is
   # made first, when there is none, and the server started without the password's file.
-  defp service("postgres") do
+  defp service("postgres", memory_mb) do
     start = "docker-ensure-initdb.sh postgres && exec env -u POSTGRES_PASSWORD_FILE docker-entrypoint.sh postgres"
 
-    Map.merge(common("postgres"), %{
+    Map.merge(common(memory_mb), %{
       "image" => @images["postgres"],
       "environment" => %{"POSTGRES_USER" => "app", "POSTGRES_DB" => "app", "POSTGRES_PASSWORD_FILE" => "/run/secrets/postgres_password"},
       "entrypoint" => ["sh", "-c", start],
@@ -394,7 +431,7 @@ defmodule SymphonyElixir.Infrastructure.Compose do
 
   # Redis takes no password file: it reads its configuration, the password in it, from its standard
   # input, and the health check's password goes to redis-cli the same way. `$$` keeps Compose from interpolating.
-  defp service("redis") do
+  defp service("redis", memory_mb) do
     start = """
     exec docker-entrypoint.sh redis-server - <<CONFIG
     appendonly yes
@@ -402,7 +439,7 @@ defmodule SymphonyElixir.Infrastructure.Compose do
     CONFIG
     """
 
-    Map.merge(common("redis"), %{
+    Map.merge(common(memory_mb), %{
       "image" => @images["redis"],
       "entrypoint" => ["sh", "-c", start],
       "secrets" => ["redis_password"],

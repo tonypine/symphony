@@ -7,12 +7,23 @@ defmodule SymphonyElixir.Infrastructure.Seed do
 
   `write/1` runs inside a transaction (`SymphonyElixir.RunStore` calls it at start and after a
   clear) and writes each row only when its id is absent, so a repeat changes nothing. `write/2` does
-  the same with other rows of the same shape: the QA seed's accounts and hosts
+  the same with other rows of the same shape: the QA seed's accounts, hosts and environments
   (`SymphonyElixir.QaSeed`, through `SymphonyElixir.Infrastructure.seed/1`), rows a QA server starts
   with and that no provider is called for.
   """
 
-  alias SymphonyElixir.Infrastructure.{DomainProvider, DomainProviderAccount, Entity, Host, Provider, ProviderAccount}
+  alias SymphonyElixir.Infrastructure.{
+    Deploy,
+    DomainProvider,
+    DomainProviderAccount,
+    Entity,
+    Environment,
+    EnvironmentRevision,
+    Host,
+    Provider,
+    ProviderAccount,
+    ServiceUsage
+  }
 
   @seed_path Path.join([__DIR__, "..", "..", "..", "priv", "infrastructure", "seed.json"])
   @external_resource @seed_path
@@ -22,7 +33,11 @@ defmodule SymphonyElixir.Infrastructure.Seed do
     {"domain_providers", DomainProvider},
     {"provider_accounts", ProviderAccount},
     {"domain_provider_accounts", DomainProviderAccount},
-    {"hosts", Host}
+    {"hosts", Host},
+    {"environments", Environment},
+    {"environment_revisions", EnvironmentRevision},
+    {"deploys", Deploy},
+    {"service_usage", ServiceUsage}
   ]
 
   @doc "The seed's rows, by the table they go to, as `seed.json` holds them."
@@ -35,7 +50,8 @@ defmodule SymphonyElixir.Infrastructure.Seed do
 
   @doc """
   Writes each row of `rows` (by table, as `seed.json` holds them: `providers`, `domain_providers`,
-  `provider_accounts`, `domain_provider_accounts`, `hosts`) whose id its table does not hold, stamped
+  `provider_accounts`, `domain_provider_accounts`, `hosts`, `environments`, `environment_revisions`, `deploys`,
+  `service_usage`) whose id its table does not hold, stamped
   `at`. A table `rows` lacks is skipped. Runs inside a transaction.
   """
   @spec write(%{String.t() => [map()]}, DateTime.t()) :: :ok

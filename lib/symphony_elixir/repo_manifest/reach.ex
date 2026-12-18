@@ -28,15 +28,12 @@ defmodule SymphonyElixir.RepoManifest.Reach do
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{Ownership, Part}
 
-  @manifest_path ".symphony/manifest.yml"
-
   defstruct code_parts: [],
             parts: [],
             catalogs: [],
             qa_passes: [],
             scenarios: [],
-            unowned_files: [],
-            manifest_changed?: false
+            unowned_files: []
 
   @typedoc "A QA pass a change reaches: the client, the platform it is driven on, and the catalogs that are its instrument."
   @type qa_pass :: %{part: String.t(), platform: Part.platform() | nil, catalogs: [String.t()]}
@@ -47,8 +44,7 @@ defmodule SymphonyElixir.RepoManifest.Reach do
           catalogs: [String.t()],
           qa_passes: [qa_pass()],
           scenarios: [String.t()],
-          unowned_files: [String.t()],
-          manifest_changed?: boolean()
+          unowned_files: [String.t()]
         }
 
   @doc """
@@ -77,8 +73,7 @@ defmodule SymphonyElixir.RepoManifest.Reach do
     %__MODULE__{
       trace_parts(manifest, Enum.uniq(owning_parts ++ calling_parts))
       | scenarios: for({_file, owners} <- owned, {:scenario, id} <- owners, uniq: true, do: id),
-        unowned_files: for({file, []} <- owned, not test_file?(file, test_globs), do: file),
-        manifest_changed?: @manifest_path in files
+        unowned_files: for({file, []} <- owned, not test_file?(file, test_globs), do: file)
     }
   end
 

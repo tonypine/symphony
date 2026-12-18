@@ -8,7 +8,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, get: 3, post: 3, put: 3, json_response: 2, response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.{BuildInfo, ControlToken, DeployWorld, Infrastructure}
+  alias SymphonyElixir.{BuildInfo, ControlToken, DeployWorld, Infrastructure, SavedEnvironments}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure.{Entity, Environment, Host, HostManifest, Store}
@@ -114,7 +114,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
     end
 
     test "fetches the manifest of the contract, reads its secrets and reports in the contract's shape", %{host_id: host_id, credential: credential} do
-      {:ok, revision} = Infrastructure.save_environment("mayor-profile", "staging", %{host_id: host_id, services: %{"postgres" => %{}, "redis" => %{}}})
+      revision = SavedEnvironments.save!("storefront", "staging", %{host_id: host_id, services: ["postgres", "redis"]})
       DeployWorld.applied_before_deploys!(revision)
 
       manifest = agent_get("/agent/manifest", credential) |> json_response(200)
@@ -144,7 +144,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{agent_digest: "5f2b" <> _rest, agent_arch: "amd64"} = Store.read(fn -> Store.get(Host, host_id) end)
 
       hosts = build_conn() |> get("/api/v1/infrastructure/hosts") |> json_response(200)
-      assert [%{"last_report" => %{"services" => %{"mayor-profile-staging/postgres" => "healthy"}, "vcpu" => 4}}] = hosts["hosts"]
+      assert [%{"last_report" => %{"services" => %{"storefront-staging/postgres" => "healthy"}, "vcpu" => 4}}] = hosts["hosts"]
       assert [%{"last_report" => %{"capacity" => %{"host_kind" => "linux", "slots_total" => _total, "slots_used" => _used, "capabilities" => %{"node" => "24"}}}}] = hosts["hosts"]
       assert [%{"last_report" => %{"capacity" => %{"platform" => "linux-amd64", "run_images" => ["ghcr.io/tonypine/symphony-run:" <> _tree]}}}] = hosts["hosts"]
       assert [%{"last_report" => %{"vm_platform" => "hyperv", "capacity" => %{"capabilities" => %{"android-emulator" => "kvm"}}}}] = hosts["hosts"]
@@ -356,7 +356,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
     end
 
     test "a manifest the store cannot keep is a refusal", %{host_id: host_id, credential: credential} do
-      {:ok, _revision} = Infrastructure.save_environment("cycle", "dev", %{host_id: host_id, services: %{"redis" => %{}}})
+      SavedEnvironments.save!("cycle", "dev", %{host_id: host_id, services: ["redis"]})
       table = HostManifest.table()
       on_exit(fn -> :mnesia.change_table_access_mode(table, :read_write) end)
       {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_only)

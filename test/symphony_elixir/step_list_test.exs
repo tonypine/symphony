@@ -93,12 +93,12 @@ defmodule SymphonyElixir.StepListTest do
     end
   end
 
-  test "a change runs the scenarios it reaches, and every one when the manifest changed" do
+  test "a change runs the scenarios it reaches, and none when only the manifest changed" do
     ids = fn manifest, files -> manifest |> StepList.e2e_scenarios(files) |> Enum.map(& &1.id) end
 
     assert ids.(symphony(), ["macos/Sources/SymphonyBar/AppDelegate.swift"]) == ["mac-home"]
     assert ids.(symphony(), ["lib/symphony_elixir/orchestrator.ex", "README.md"]) == []
-    assert ids.(symphony(), [".symphony/manifest.yml"]) == ["mac-home"]
+    assert ids.(symphony(), [".symphony/manifest.yml"]) == []
     assert ids.(formbricks(), ["apps/web/app/page.tsx"]) == ["formbricks-web-e2e"]
   end
 

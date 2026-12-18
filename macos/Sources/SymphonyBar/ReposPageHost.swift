@@ -94,7 +94,7 @@ final class ReposPageHost {
     var afterControl: () -> Void = {}
     /// Hands Setup's GitHub updates card the section Add Repo's Instant updates step left, so it lists the repo at once.
     var showGitHubUpdates: (GitHubUpdatesSection) -> Void = { _ in }
-    /// The Infrastructure section's reads and its Save (SY-9), through Symphony's local API or the QA fixtures; the app
+    /// The Infrastructure section's reads and writes, through Symphony's local API or the QA fixtures; the app
     /// sets it before the window first shows.
     var infrastructure = RepoInfrastructureModel(api: InfrastructureAPI(endpoint: { nil }, transport: { _ in throw URLError(.cannotConnectToHost) }))
     /// Opens Settings › Infrastructure, where accounts and machines are added.
@@ -155,7 +155,7 @@ final class ReposPageHost {
         model.section = .first
         model.banner = nil
         model.stopFailures = [:]
-        infrastructure.cancel()
+        infrastructure.closeForm()
     }
 
     func closeSheets() {

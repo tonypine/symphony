@@ -160,6 +160,8 @@ defmodule SymphonyElixir.Application do
              # then the address, which brings its addresses up again at start.
              {Tunnels, on_stop: &Address.tunnel_stopped/2},
              Address,
+             # After the run store: it keeps which versions have their images published.
+             SymphonyElixir.Infrastructure.PublishedImages,
              # After the run store and the command stream: the deploys a restart came in the middle of.
              SymphonyElixir.Infrastructure.DeployRunner,
              # After the command stream and the run store: the GitHub jobs queued while Symphony was away.

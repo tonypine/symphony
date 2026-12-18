@@ -11,7 +11,8 @@ defmodule SymphonyElixir.Infrastructure.Store do
   client showing infrastructure reads it again.
 
   An append-only entity's record (an environment revision, a host report) is written once: `insert/2`
-  refuses an id the table holds, and `update/4` and `delete/2` refuse it.
+  refuses an id the table holds, and `update/4` and `delete/2` refuse it; only `erase/2` takes one away, with the
+  environment it was of.
   """
 
   alias SymphonyElixir.Infrastructure.Entity
@@ -77,6 +78,13 @@ defmodule SymphonyElixir.Infrastructure.Store do
       :ok = :mnesia.write({entity.table(), id, updated})
       {:ok, updated}
     end
+  end
+
+  @doc "Deletes every record of `entity` that `gone?` holds for, an append-only entity's too: what is left of an environment a person removed."
+  @spec erase(module(), (Entity.record() -> boolean())) :: :ok
+  def erase(entity, gone?) when is_function(gone?, 1) do
+    for record <- all(entity), gone?.(record), do: :ok = :mnesia.delete({entity.table(), record.id})
+    :ok
   end
 
   @doc "Deletes the record of `entity` with `id`. Refused for an append-only entity."

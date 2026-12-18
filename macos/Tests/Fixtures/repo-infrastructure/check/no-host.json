@@ -1,0 +1,20 @@
+{
+  "check": {
+    "name": null,
+    "addresses": {
+      "site": null
+    },
+    "service_count": 5,
+    "running": [
+      "api",
+      "postgres",
+      "redis",
+      "site",
+      "worker"
+    ],
+    "memory_mb": 2944,
+    "hosts": [],
+    "fits": false,
+    "can_save": false
+  }
+}

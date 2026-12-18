@@ -19,13 +19,16 @@ type Manifest struct {
 	Adopted []Adopted `json:"adopted"`
 	// Networks are the Docker networks made before any project: the projects name them, none owns them.
 	Networks []string `json:"networks"`
-	// ReservedMemoryMB is what the projects may use at most, kept from the host's slots for runs.
+	// ReservedMemoryMB is what the host's environments may use at most, those not deployed yet included, kept from the
+	// host's slots for runs.
 	ReservedMemoryMB int `json:"reserved_memory_mb"`
 	// SiteData is how the data of the sites that are being moved to another host, or were, is to be here.
 	SiteData []SiteData `json:"site_data"`
 	// PullAhead are images a project will need soon (a moving site's maintenance page): pulled now when absent, so
 	// that the project starts without a pull at the moment it is wanted.
 	PullAhead []string `json:"pull_ahead,omitempty"`
+	// Removals are the environments to take off the host for good.
+	Removals []Removal `json:"removals"`
 }
 
 // The states of a SiteData. SiteDataFailed is a report's only.
@@ -80,6 +83,11 @@ type Deploy struct {
 	// Idle are the services that do not run while the site can't save: no visitor waits for them, and they could not
 	// keep what they do.
 	Idle []string `json:"idle,omitempty"`
+	// Undo is the service, in the Compose profile undo, whose container undoes migrations once, when the deploy serves
+	// and nothing of the version it replaced is left; empty for none.
+	Undo string `json:"undo"`
+	// UndoService is the undo's service whether it is to run or not: its container is never one of the site's.
+	UndoService string `json:"undo_service,omitempty"`
 }
 
 // Adopted is a Compose project started by hand from Folder. With Remove its containers and networks go,
@@ -129,6 +137,7 @@ type DeployReport struct {
 	Error           string       `json:"error,omitempty"`
 	Output          string       `json:"output,omitempty"`
 	MigrationOutput string       `json:"migration_output,omitempty"`
+	Undo            *UndoReport  `json:"undo,omitempty"`
 }
 
 // DeployStep is a step reached: running, done or failed, and how long it took once it ended.
@@ -297,7 +306,16 @@ type Report struct {
 	// move is.
 	MovesSites bool             `json:"moves_sites,omitempty"`
 	SiteData   []SiteDataReport `json:"site_data,omitempty"`
-	Error      string           `json:"error,omitempty"`
+	// CarriesUndo and CarriesRemovals say the host runs a deploy's undo and takes environments away.
+	CarriesUndo     bool            `json:"carries_undo,omitempty"`
+	CarriesRemovals bool            `json:"carries_removals,omitempty"`
+	Removals        []RemovalReport `json:"removals,omitempty"`
+	// Stopping are the projects under the agent's root that the manifest HostManifestID does not name and that are still
+	// there: empty for none, nil when that is not known.
+	Stopping *[]string `json:"stopping,omitempty"`
+	// Usage is nil when it could not be read, and on a host that runs no environments.
+	Usage *Usage `json:"usage,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
 // The states of a GitHubRunner.

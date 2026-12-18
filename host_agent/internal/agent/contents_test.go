@@ -14,7 +14,7 @@ import (
 )
 
 func TestTheHostSaysWhatLivesOnItBesideItsRuns(t *testing.T) {
-	containers := "quatro-anos-app-site-1|quatro-anos-app||\nquatro-anos-app-api-1|quatro-anos-app||0eeefb,/opt/x\nby-hand|||\nsymphony-sbx-sy-1||SY-1|symphony-sbx-sy-1-work,bbbbbb\n"
+	containers := "other-app-site-1|other-app||\nother-app-api-1|other-app||0eeefb,/opt/x\nby-hand|||\nsymphony-sbx-sy-1||SY-1|symphony-sbx-sy-1-work,bbbbbb\n"
 	volumes := "data_postgres_data|data||\ndata_redis_data|data||\nalone|||\n0eeefb|||unnamed\nbbbbbb|||unnamed\ncccccc|||unnamed\nsymphony-sbx-sy-1-work||SY-1|\n"
 	docker := func(answers map[string]string, fail string) func(context.Context, string, ...string) ([]byte, error) {
 		return func(_ context.Context, _ string, args ...string) ([]byte, error) {
@@ -25,7 +25,7 @@ func TestTheHostSaysWhatLivesOnItBesideItsRuns(t *testing.T) {
 		}
 	}
 	for _, c := range []struct{ containers, volumes, fail, want string }{
-		{containers, volumes, "", `{"projects":[{"name":"alone","containers":0,"volumes":["alone"]},{"name":"by-hand","containers":1},{"name":"data","containers":0,"volumes":["data_postgres_data","data_redis_data"]},{"name":"quatro-anos-app","containers":2,"volumes":["0eeefb"]},{"name":"unnamed volumes","containers":0,"volumes":["cccccc"]}],`},
+		{containers, volumes, "", `{"projects":[{"name":"alone","containers":0,"volumes":["alone"]},{"name":"by-hand","containers":1},{"name":"data","containers":0,"volumes":["data_postgres_data","data_redis_data"]},{"name":"other-app","containers":2,"volumes":["0eeefb"]},{"name":"unnamed volumes","containers":0,"volumes":["cccccc"]}],`},
 		{"", "\n", "", `{"projects":[],`},
 		{containers, volumes, "ps", `"error":"docker ps: exit status 1: Cannot connect to the Docker daemon"`},
 		{containers, volumes, "volume", `"error":"docker volume: exit status 1`},
@@ -43,14 +43,14 @@ func TestTheHostSaysWhatLivesOnItBesideItsRuns(t *testing.T) {
 // with no docker does not know what it holds.
 func TestEveryReportSaysWhatTheHostHolds(t *testing.T) {
 	fake := &symphony{manifest: oneProject}
-	d := &docker{ps: "", containers: "site|quatro-anos-app||\n"}
+	d := &docker{ps: "", containers: "site|other-app||\n"}
 	a, _ := setup(t, fake, d)
 	if err := a.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	a.Pass(context.Background())
 	for i, report := range fake.reports {
-		if report.Contents == nil || len(report.Contents.Projects) != 1 || report.Contents.Projects[0].Name != "quatro-anos-app" {
+		if report.Contents == nil || len(report.Contents.Projects) != 1 || report.Contents.Projects[0].Name != "other-app" {
 			t.Fatalf("report %d: %+v", i, report.Contents)
 		}
 	}

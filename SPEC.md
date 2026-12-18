@@ -784,9 +784,14 @@ Symphony's own stream, newest first, with the notable rule set (`docs/control-ap
 The infrastructure module (`lib/symphony_elixir/infrastructure/README.md`) records each of its writes as
 an `infrastructure.*` event (machine only: an account added or removed, an account's credential checked
 by its driver with the result and the reason of a refusal, an enrolment token minted, a host
-enrolled, an environment saved as a new revision, a secret put) on a stream of its own in the same store,
+enrolled, an environment saved as a new revision, deployed, rolled back or removed, a secret put) on a stream of its own in the same store,
 which belongs to no ticket and which the Journal does not read. Their payloads carry ids and names, never
 a secret's value.
+
+Where a repository runs is an environment that module keeps: made from the `deploy` block of the repository's manifest,
+on a host a person picks, with a memory limit for each service and an address for each of its web apps. Symphony MUST NOT
+deploy, roll back or remove one by itself, and no agent has a tool for it. What an environment was promised of its host's
+memory is taken from the host's run slots from the moment the environment is saved.
 
 Symphony's public address (where GitHub's and Linear's webhooks arrive and hosts enrol) is state the
 infrastructure module keeps, never a `symphony.yml` key: Tailscale Funnel on the Mac, or a Cloudflare
@@ -3594,13 +3599,12 @@ question to the person (send it back, waive the checks and pass it on, cancel). 
 (End-to-end tests) runs the whole suite of every end-to-end scenario with a `run` line
 (`scenarios[]` in the repository's manifest) that the change reaches: one covering a part that owns
 a changed file or uses one that does, or a connection with such a part at an end, or whose own test
-files changed; every one when the manifest itself changed, and none otherwise; a suite that needs the desktop runs only as a desktop job of a
-macOS host, after the manifest's `prepare` commands ran in the workspace. A failing suite returns the
+files changed, and none otherwise (the manifest is Symphony's own file: a change to it reaches none); a suite that needs the desktop runs only as a desktop job of a
+macOS host, and a run on no such host leaves it to CI, saying so (skipped when it is the only one), after the manifest's `prepare` commands ran in the workspace. A failing suite returns the
 run to `code`, naming its failing tests; an `xcuitest` suite that says it ran no test fails. A failing
 suite is the ticket's: the step never runs it again on the commit the ticket branched from, whose
 CI already ran it (a red base branch is Symphony's own watch, which files its fix ticket); its failing output
-points the agent at `run_e2e_tests` to check its fix to an XCUITest test in the turn. A step out of time offers no way past it, and a step that could not run (no desktop to
-run a suite on, the host refused it, a suite that could not start) pauses on a Question, so it never
+points the agent at `run_e2e_tests` to check its fix to an XCUITest test in the turn. A step out of time offers no way past it, and a step that could not run (the host refused a suite, a suite that could not start) pauses on a Question, so it never
 passes by default and nothing is pushed. The rework default puts `findings` (machine) before them: it
 keeps the open findings by class as its output and, when the same class failed QA in two QA runs,
 ends `paused` on a Question listing both findings before any code is written. The `ci_fix` default
@@ -4328,6 +4332,11 @@ Rules:
   whichever way the question is answered. When the Conductor's answer waives an outcome, Symphony
   MUST record the waiver as the person's only when an answer the person gave on the ticket picked an
   option that waives that check; otherwise it MUST refuse it.
+- **Pausing the ticket by a pick.** An option of a question a run asks MAY carry `pause`. The
+  person's pick of it MUST stop the run that asked as the Director's Stop does (its workspace kept,
+  the ticket paused until their Unblock); the run MUST NOT be handed that answer, and the next run
+  of the ticket MUST NOT resume at the paused step with it. A run cannot close, cancel or end its
+  ticket or itself, so its question offers no such option.
 - **An answer Symphony refuses goes back to the Conductor.** When Symphony refuses a Conductor
   turn's answer (it cannot be read, its plan is refused, or it waives an outcome that is the
   person's to waive), it MUST ask the same turn again, with the reason, before anything of the
@@ -5680,7 +5689,7 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
 - `POST reports` (`{protocol, reports: [{seq, type, payload, artifact?, artifact_meta?, head_sha?}]}`
   → `{applied_through}`): the run's events, numbered from 1 and resent from `applied_through` until
   acknowledged. A batch is checked whole before any of it is applied: each `type` MUST be one the
-  step walker records or one of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`, `service.started`,
+  step walker records or one of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`, `runtime.not_added`, `service.started`,
   `heavy_step.waiting`, `heavy_step.started`, `agent.event`, `agent.usage`, `agent.activity`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
   report refuses the batch (`422`). `agent.usage` (the agent's token counts) and `agent.activity`
   (what it said and did: a session started, a message, a tool's call or result, each with its time,
@@ -6332,6 +6341,16 @@ Scoped GitHub tool extension contract:
   MUST stop at the first repeat that fails and name it, or that passed nothing (every test skipped, no
   result), which MUST NOT count as passed, and MUST record `repeat`, `repeats_passed` and
   `failed_repeat`.
+- On a host, `run_tests` and `run_checks` MUST run each command with the manifest's runtimes and every
+  runtime added during the run (`runtime_add`'s included), read at each command. A command whose missing
+  program is on the service's allow list MUST get that runtime before it answers (at the version the
+  repository pins, else the latest), looked for before the command runs and, when its shell says a
+  program it called is not found, once after, with one rerun; a program off the list MUST fail as before.
+  An install MUST take the command's time, and a runtime MUST be tried once in the run; one not
+  installed MUST be recorded on the ticket (`runtime.not_added`) and named in the answers with why. A
+  runtime added during the run MUST be a runtime's name and version before it reaches a command line.
+  While the run has a runtime the change's manifest does not declare, both answers MUST name it and ask
+  that it be declared.
 - The shell of an agent that has `run_tests` on a host MUST refuse the repository's test commands: the
   `run` and `related` commands of its manifest's `toolchain.tests` and the own commands of the tools
   they name. A refusal MUST say why and name `run_tests`, and MUST be recorded on the ticket as an

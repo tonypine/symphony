@@ -227,7 +227,7 @@ func (a *Agent) learnHosts(ctx context.Context, vms []*machineVM) {
 
 // holdMachineForUpdate takes every VM's change lock for the update, declined while a change of one (a restart, a
 // recreate, its settings) is going; they stay held until the agent exits, and no VM is opened meanwhile.
-func (a *Agent) holdMachineForUpdate(context.Context) error {
+func (a *Agent) holdMachineForUpdate(context.Context, []string) error {
 	a.machine.mu.Lock()
 	a.machine.updating = true
 	a.machine.mu.Unlock()

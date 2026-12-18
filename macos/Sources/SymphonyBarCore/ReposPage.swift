@@ -51,7 +51,7 @@ public enum RepoSection: String, CaseIterable, Identifiable, Hashable {
     }
 
     /// The Edit… sheet of its editable group, nil for Workflow, which `symphony.yml` doesn't hold, and Infrastructure,
-    /// edited in place on the page (`RepoInfrastructure`).
+    /// whose environments have a page of their own (`EnvironmentForm`).
     public var edit: EditRepo.Section? {
         switch self {
         case .source: .source

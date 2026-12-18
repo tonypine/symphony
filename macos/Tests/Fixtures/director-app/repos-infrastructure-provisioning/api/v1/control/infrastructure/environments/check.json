@@ -1,0 +1,51 @@
+{
+  "check": {
+    "name": null,
+    "addresses": {
+      "site": null
+    },
+    "service_count": 5,
+    "memory_mb": 2944,
+    "hosts": [
+      {
+        "id": "hst_01M8X6G",
+        "name": "sites",
+        "machine": "studio-pc",
+        "system": "windows",
+        "spec": "Linux VM, 4 cores",
+        "total_mb": 4096,
+        "environments": [],
+        "adds_mb": 2944,
+        "tickets": 0,
+        "tickets_now": 0,
+        "ticket_memory_mb": 4096,
+        "left_mb": 1152,
+        "missing_mb": 0,
+        "selectable": true
+      },
+      {
+        "id": "hst_01M8X6M",
+        "name": "apps",
+        "machine": "studio-pc",
+        "system": "windows",
+        "spec": "Linux VM, 10 cores",
+        "total_mb": 19968,
+        "environments": [
+          {
+            "label": "shop, production",
+            "memory_mb": 3482
+          }
+        ],
+        "adds_mb": 2944,
+        "tickets": 3,
+        "tickets_now": 4,
+        "ticket_memory_mb": 4096,
+        "left_mb": 1254,
+        "missing_mb": 0,
+        "selectable": true
+      }
+    ],
+    "fits": true,
+    "can_save": true
+  }
+}

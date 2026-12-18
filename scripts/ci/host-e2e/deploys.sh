@@ -8,9 +8,14 @@
 # kept up for it and once more when it is gone; a live version that broke, and the deploy that fixes it; a restart of
 # Docker. The address is asked several times a second from before the adoption to the late switch, and must answer
 # every time. The database is the one made by hand, to its container.
+#
+# Then a second environment of the repository, from nothing to nothing beside the first: created from the manifest,
+# deployed, deployed again with a migration, rolled back with that migration undone, a deploy that fails, removed.
+# The first one's containers, volumes and address are the same before and after.
 
 shop_registry=127.0.0.1:5001
 shop_host=shop.e2e.test
+shop_name=production
 
 # The repository `shop`, with nothing but its manifest, and Symphony's clone of it. Before Symphony starts.
 shop_repository() {
@@ -63,7 +68,7 @@ shop_failed() {
   exit 1
 }
 
-shop_environment() { curl -fsS "$engine/api/v1/infrastructure/environments" | jq '.environments[] | select(.repository_id == "shop")'; }
+shop_environment() { curl -fsS "$engine/api/v1/infrastructure/environments" | jq '.environments[] | select(.repository_id == "shop")' | jq --arg name "$shop_name" 'select(.name == $name)'; }
 
 # Waits until `jq_test` holds for the environment; a deploy that ended otherwise fails the stage at once.
 shop_stage() {
@@ -174,7 +179,7 @@ deploys() {
 
   control POST infrastructure/image_pull_credential -d '{"username":"e2e-puller","token":"e2e-registry-stand-in"}' >/dev/null
   environment="$(control POST infrastructure/environments -d "{\"repository_id\":\"shop\",\"name\":\"production\",\"host_id\":\"$host\",
-    \"services\":{\"site\":{},\"api\":{},\"postgres\":{},\"redis\":{}},\"domain\":{\"name\":\"$shop_host\",\"domain_provider_account_id\":\"$account\"}}" | jq -r .revision.environment_id)"
+    \"services\":{\"site\":{}},\"addresses\":{\"site\":{\"subdomain\":\"shop\",\"domain\":\"e2e.test\",\"account_id\":\"$account\"}},\"takes_over\":true}" | jq -r .revision.environment_id)"
 
   log "stage: the dry run of the adoption changes nothing"
   shop_state >"$work/shop-before"
@@ -306,6 +311,8 @@ deploys() {
   shop_stage "the site is healthy after Docker's restart" ".live.id == \"$fourth\" and ([.health[]] | length) == 4 and all(.health[]; . == \"healthy\")"
   shop_says "site four, api four: $notes"
 
+  second_environment
+
   # What held through all of it.
   [ "$(shop_container shop-production postgres)" = "$database" ] || shop_failed "the database's container was made again"
   for volume in $volumes; do sudo docker volume inspect "$volume" >/dev/null || shop_failed "the volume $volume is gone"; done
@@ -323,6 +330,82 @@ deploys() {
   done
   rm -f "$work/shop-inspected" "$work/shop-before" "$work/shop-after"
   log "a site put up by hand was taken over and deployed twice, with its data and no moment down"
+}
+
+# What the host and Cloudflare hold of the environment $1: containers with when they started, volumes, networks, files, records.
+shop_holds() {
+  sudo docker ps -aq --no-trunc --filter label=com.docker.compose.project | xargs -r sudo docker inspect \
+    | jq -S --arg project "shop-$1" '[.[] | select(.Config.Labels["com.docker.compose.project"] | . == $project or startswith($project + "-")) | {Id, Started: .State.StartedAt}] | sort_by(.Id) | .[]'
+  sudo docker volume ls -q | grep -E "^shop-$1(-|_)" | sort || true
+  sudo docker network ls --format '{{.Name}}' | grep -E "^shop-$1(-|_)" | sort || true
+  sudo find /var/lib/symphony-agent/projects -maxdepth 1 -name "shop-$1*" | sort
+  curl -fsS "$cloudflare/_stub/state" | jq -S --arg name "$2" '.records[] | select(.name == $name)'
+}
+
+second_environment() {
+  log "stage: a second environment, from nothing to nothing"
+  shop_holds production "$shop_host" >"$work/shop-first"
+  [ -s "$work/shop-first" ] || shop_failed "the first environment holds nothing to compare"
+  first_environment="$environment" first_host="$shop_host"
+
+  # From here on the manifest says where the migrations and their undo scripts are.
+  mkdir -p "$work/shop/db/undo"
+  sed -i 's|command: \[/app/migrate\]|command: [/app/migrate], files: "db/*.sql", undo: { command: [/app/undo], files: "db/undo/*.sql" }|' "$work/shop/.symphony/manifest.yml"
+  grep -q '/app/undo' "$work/shop/.symphony/manifest.yml" || shop_failed "the manifest was not changed"
+  echo "the notes" >"$work/shop/db/0001_notes.sql"
+  shop_publish five "select 1"
+  five="$sha"
+
+  shop_name=preview shop_host=preview.e2e.test
+  created="$(control POST infrastructure/environments -d "{\"repository_id\":\"shop\",\"name\":\"preview\",\"host_id\":\"$host\",
+    \"services\":{\"site\":{\"memory_mb\":256},\"api\":{\"memory_mb\":256},\"postgres\":{\"memory_mb\":512},\"redis\":{\"memory_mb\":256}},
+    \"addresses\":{\"site\":{\"subdomain\":\"preview\",\"domain\":\"e2e.test\",\"account_id\":\"$account\"}}}")"
+  environment="$(printf '%s' "$created" | jq -r .revision.environment_id)"
+  [ "$environment" != null ] && [ "$environment" != "$first_environment" ] || shop_failed "the second environment: $created"
+  shop_stage "created, and nothing of it runs" '.status == "draft" and .live == null'
+  [ -z "$(shop_holds preview "$shop_host")" ] || shop_failed "creating it started something: $(shop_holds preview "$shop_host")"
+
+  shop_call POST deploy -d "{\"commit\":\"$five\",\"by\":\"e2e\"}" >/dev/null
+  shop_stage "its first deploy is live" ".live.commit == \"$five\" and .status == \"live\"" '.status == "failed"'
+  shop_says "site five, api five: migrated by five"
+  limit="$(sudo docker inspect "$(shop_container shop-preview postgres)" | jq '.[0].HostConfig.Memory')"
+  [ "$limit" = $((512 * 1024 * 1024)) ] || shop_failed "postgres may use $limit bytes"
+
+  echo "stars" >"$work/shop/db/0002_stars.sql"
+  echo "no stars" >"$work/shop/db/undo/0002_stars.sql"
+  shop_publish six "alter table notes add column stars int"
+  shop_call POST deploy -d "{\"commit\":\"$sha\",\"by\":\"e2e\"}" >/dev/null
+  shop_stage "its second deploy is live" ".live.commit == \"$sha\" and .status == \"live\"" '.status == "failed"'
+  shop_says "site six, api six: migrated by five, migrated by six"
+
+  plan="$(shop_call GET "plan?commit=$five")"
+  printf '%s' "$plan" | jq -e '.plan | .kind == "rollback" and .migrations == ["0002_stars.sql"] and .undo.available' >/dev/null || shop_failed "the plan of the rollback: $plan"
+  shop_call POST deploy -d "{\"commit\":\"$five\",\"by\":\"e2e\",\"undo_migrations\":true}" >/dev/null
+  shop_stage "rolled back, its migration undone" ".live.commit == \"$five\" and .status == \"live\" and .cause == null" '.status == "failed" or (.live != null and .cause != null)'
+  shop_says "site five, api five: migrated by five, migrated by six, 0002_stars.sql undone by six"
+  columns="$(sudo docker exec "$(shop_container shop-preview postgres)" psql -U app -d app -Atc "select count(*) from information_schema.columns where table_name = 'notes' and column_name = 'stars'")"
+  [ "$columns" = 0 ] || shop_failed "the column of the migration is still there"
+
+  shop_publish seven "select broken from notes"
+  shop_call POST deploy -d "{\"commit\":\"$sha\",\"by\":\"e2e\"}" >/dev/null
+  shop_stage "a deploy of it that fails leaves the live version" \
+    ".deploy.commit == \"$sha\" and .deploy.state == \"failed\" and .live.commit == \"$five\"" ".live.commit == \"$sha\""
+  shop_says "site five, api five: migrated by five, migrated by six, 0002_stars.sql undone by six"
+
+  refused="$(shop_call POST remove -d '{"name":"production","by":"e2e"}')"
+  printf '%s' "$refused" | jq -e '.error.code == "cannot_remove"' >/dev/null || shop_failed "removed by another's name: $refused"
+  shop_call POST remove -d '{"name":"preview","by":"e2e"}' >/dev/null
+  for _ in $(seq "$stage_timeout"); do [ -z "$(shop_environment)" ] && break; sleep 1; done
+  [ -z "$(shop_environment)" ] || shop_failed "the second environment was not removed"
+  left="$(shop_holds preview "$shop_host")"
+  [ -z "$left" ] || shop_failed "removing it left: $left"
+
+  environment="$first_environment" shop_host="$first_host" shop_name=production
+  shop_holds production "$shop_host" >"$work/shop-first-after"
+  diff "$work/shop-first" "$work/shop-first-after" >&2 || shop_failed "the first environment is not as it was"
+  rm -f "$work/shop-first" "$work/shop-first-after"
+  shop_says "site four, api four: $notes"
+  log "stage passed: a second environment, from nothing to nothing"
 }
 
 # What the stages above left on the host, whatever stopped them.

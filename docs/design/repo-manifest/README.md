@@ -48,11 +48,14 @@ v6 listed `products`. v7 lists what the software is made of, whether it ships or
 
 **Deploy.** An optional top-level `deploy` block (v7, and v6 as it stands, so a repository can deploy
 before its map is rewritten) is all Symphony needs to run the repository on a host
-(`RepoManifest.Deploy`): `services` (`site`, `api`, `worker`: the environment's catalogue), each with
-its `image` without a tag, its `port`, its plain `env` and what it `needs` (other services by name;
+(`RepoManifest.Deploy`): `services`, by name (the part's `id`, so that it has that part's kind), each with
+its `stack` (what a person reads it is made of; without it the part's framework or language), its `image` without a tag, its `port`, its plain `env` and what it `needs` (other services by name;
 `postgres` and `redis` come as the files `DATABASE_URL_FILE` and `REDIS_URL_FILE` name); `public`, the
-service the environment's address reaches; and `migrate`, the `service` whose image holds the
-migration and its `command`, run once per deploy before any new container starts. The images are tagged
+web app people reach, or a list of them, each with an address of its own in an environment, where all but one may be off; and `migrate`, the `service` whose image holds the
+migration and its `command`, run once per deploy before any new container starts, with `files`, the glob of the
+migrations (so that a person reads which ones a deploy runs), and `undo`, the `command` in the same image that undoes the
+migrations it is given the file names of, newest first, with the glob of its `files`: a migration `0002_x.sql` has an undo script when a file of the same
+name, or `0002_x.down.sql` or `0002_x.undo.sql`, is there. The images are tagged
 with the full commit they were built for and carry their own `HEALTHCHECK`. Symphony refuses a
 service named and not declared, needs that loop, and an `env` that sets a variable it gives itself.
 
@@ -77,11 +80,11 @@ listed in the map or kept. `mix manifest.reached_scenarios` reads it in CI's che
 the graph cannot be read, so a scenario covering the part is never skipped on a guess; a file the
 part reaches only through another file does not count. The End-to-end tests step runs each scenario with a `run` line that
 covers a part of `code_parts` or a connection with one at an end, or whose `test_files` changed
-(every one when the manifest changed). A run is placed by its change (`RepoManifest.placement/3`):
+(a change to the manifest, Symphony's own file, reaches none). A run is placed by its change (`RepoManifest.placement/3`):
 a coding run on the host its reached scenarios need (the emulator, a Mac's desktop), else a Mac
 when a macOS-only check takes a changed file or a reached part runs on macOS and not Linux, else
-Linux; a QA run by its passes' platforms. A branch with no change yet, or a change to the manifest,
-takes the repository's placement (`placement/2`).
+Linux; a QA run by its passes' platforms. A branch with no change yet takes the repository's placement
+(`placement/2`); a change to the manifest alone needs nothing beyond Linux.
 
 **Rules.** Besides the schema, Symphony refuses a map, naming the place and the part, when: an id
 repeats; a reference (`uses`, `runs_in`, `ships_with`, `stand_in`, `catalogs`, `covers`,

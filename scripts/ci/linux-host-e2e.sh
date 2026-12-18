@@ -40,7 +40,7 @@
 #      and the step resumed on it; while that turn runs, the answer taken back (Undo) and given
 #      again in other words, which the host agent delivers to the runner; the edit allowed, the
 #      manifest's test command refused in each of the agent's shells and told on the ticket while run_tests
-#      runs it, the code step recorded, machine checks, pushed to the origin with the protected file (the push gate
+#      runs it (its test's python3, which nothing declares, installed by run_tests through the host), the code step recorded, machine checks, pushed to the origin with the protected file (the push gate
 #      accepts the granted path), PR opened, the next turn opened with the changed answer
 #      (question.answer_corrected) and the handoff step passed. A stage that does not come in time
 #      fails with its name and the ticket's events. Code Review and the merge run on Symphony itself, not on a host: their
@@ -590,6 +590,9 @@ YAML
     || { log "STAGE FAILED: the host agent delivered the changed answer to the runner"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
   touch "$work/signals/answer-changed"
   stage "agent turn" '[.. | objects | select(.type? == "step.completed" and .payload.step_id? == "code" and .payload.outcome? == "passed")] | length > 0'
+  # The fixture's test calls python3, which neither its manifest nor the run image has: run_tests
+  # installed it through the host (the version .python-version pins) and ran the test again.
+  stage "python installed for run_tests" '[.. | objects | select(.type? == "runtime.added" and .payload.runtime? == "python@3.12")] | length > 0'
   # The resumed Write, with the grant the answer gave, landed (no tool error); and the happy path has
   # no tool error: run_tests (reply 5) answered without one.
   $requests landed "$work/logs/model-requests.jsonl" 4 \

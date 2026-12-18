@@ -137,6 +137,38 @@ defmodule SymphonyElixir.TestRunner.GoTest do
     with {:ok, text} <- File.read(go_mod), [module] <- Regex.run(~r/^module\s+"?([^\s"]+)/m, text, capture: :all_but_first), do: module, else: (_none -> nil)
   end
 
+  # A skipped test is named with the file its `t.Skip` line is in, in its package's folder under
+  # `project_dir`, which holds the module's go.mod. When the output does not place every skip (a
+  # `t.SkipNow`, a package outside the module), it names none: one left out could be any file's.
+  @impl true
+  def tests_not_run(output, project_dir) do
+    events = events(output)
+    module = module_name(Path.join(project_dir, "go.mod"))
+    skips = for %{"Action" => "skip", "Package" => package, "Test" => test} <- events, top_level_test?(test), do: {package, test}
+    named = for {package, test} <- skips, skipped = skipped_test(events, module, package, test), do: skipped
+    if length(named) == length(skips), do: named, else: []
+  end
+
+  defp skipped_test(events, module, package, test) do
+    with folder when is_binary(folder) <- package_folder(module, package),
+         [file, line] <- skip_location(events, package, test),
+         do: %{file: if(folder == ".", do: file, else: Path.join(folder, file)), line: String.to_integer(line), name: test},
+         else: (_unplaced -> nil)
+  end
+
+  defp package_folder(module, module), do: "."
+  defp package_folder(nil, _package), do: nil
+
+  defp package_folder(module, package) do
+    if String.starts_with?(package, module <> "/"), do: String.replace_prefix(package, module <> "/", "")
+  end
+
+  defp skip_location(events, package, test) do
+    events
+    |> output_lines(&(&1["Package"] == package and &1["Test"] == test))
+    |> Enum.find_value(&Regex.run(~r/^(\w+_test\.go):(\d+):/, &1, capture: :all_but_first))
+  end
+
   @doc "What `go test -json`'s `output` says, or nil when it holds no test or package result (a build error printed as text)."
   @spec parse(String.t()) :: SymphonyElixir.TestRunner.Adapter.results() | nil
   def parse(output) when is_binary(output) do

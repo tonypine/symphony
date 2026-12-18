@@ -8,7 +8,7 @@ defmodule SymphonyElixir.RunStore do
 
   alias SymphonyElixir.{Config, Paths, Pauses, TicketMerge, TicketState}
   alias SymphonyElixir.Dispatch.{Queue, SortKey}
-  alias SymphonyElixir.Infrastructure.{Seed, VmLimitsMigration, VmRecordsMigration}
+  alias SymphonyElixir.Infrastructure.{EnvironmentRecordsMigration, Seed, VmLimitsMigration, VmRecordsMigration}
   alias SymphonyElixir.RunStore.RunIndex
   alias SymphonyElixir.TicketEvents.Event
 
@@ -59,6 +59,8 @@ defmodule SymphonyElixir.RunStore do
     :symphony_infrastructure_moves,
     :symphony_infrastructure_github_jobs,
     :symphony_infrastructure_runners,
+    :symphony_infrastructure_published_images,
+    :symphony_infrastructure_service_usage,
     :symphony_infrastructure_host_manifests,
     :symphony_infrastructure_host_reports,
     :symphony_infrastructure_secrets,
@@ -3841,7 +3843,8 @@ defmodule SymphonyElixir.RunStore do
   # The providers and domain providers are data (`SymphonyElixir.Infrastructure.Seed`): written at
   # start and after a clear, each row only when its id is absent, so a repeat changes nothing.
   defp seed_infrastructure do
-    durable_transaction(fn -> Seed.write(DateTime.utc_now()) end)
+    with :ok <- durable_transaction(fn -> Seed.write(DateTime.utc_now()) end),
+         do: durable_transaction(&EnvironmentRecordsMigration.run/0)
   end
 
   defp read_codex_totals do

@@ -15,7 +15,9 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     Deploys,
     Entity,
     Environment,
+    EnvironmentDraft,
     EnvironmentMove,
+    EnvironmentRemoval,
     Host,
     HostReading,
     Move,
@@ -24,6 +26,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
   }
 
   alias SymphonyElixir.Infrastructure.HostCommand.Carriers
+  alias SymphonyElixir.RemoteRuns.RepoClone
 
   @hostname DeployWorld.hostname()
   @stages ~w(start_beside stop_writes copy check switch check_public)
@@ -162,6 +165,11 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     move
   end
 
+  defp merge!(world, manifest, title) do
+    DeployWorld.commit!(world.upstream, manifest, title)
+    :ok = RepoClone.fetch_newest(Path.join(world.root, "clone"), "main")
+  end
+
   defp view do
     [view] = Infrastructure.environments(:all)
     Payload.environment(view)
@@ -278,7 +286,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
 
   test "the services no visitor waits for are idle on both hosts while the site can't save", world do
     manifest = DeployWorld.manifest() |> String.replace("    api: {", "    worker: {image: ghcr.io/acme/shop-worker, port: 3002, needs: [postgres, redis]}\n    api: {")
-    DeployWorld.commit!(world.upstream, manifest, "A worker")
+    merge!(world, manifest, "A worker")
     DeployWorld.save!(world, %{services: %{"site" => %{}, "api" => %{}, "worker" => %{}, "postgres" => %{}, "redis" => %{}}})
     live = DeployWorld.finish!(world, DeployWorld.start!(world))
     pass!(world, world.host)
@@ -311,15 +319,16 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
   end
 
   test "a site with no data moves without a moment its saving is off", world do
-    DeployWorld.commit!(world.upstream, String.replace(DeployWorld.manifest(), "needs: [postgres, redis]", "needs: []"), "No data")
-    DeployWorld.save!(world, %{services: %{"site" => %{}, "api" => %{}}})
+    # The data of a version that is live stays on, so the site is one that never had any.
+    merge!(world, String.replace(DeployWorld.manifest(), "needs: [postgres, redis]", "needs: []"), "No data")
+    world = DeployWorld.another_site!(world, "other")
     DeployWorld.finish!(world, DeployWorld.start!(world))
     pass!(world, world.host)
 
     assert {:ok, %{saving_off_seconds: 0, data: [], steps: [_ready, "Start the site on sites-1", _send, _answers, "Stop the old version"]}} = EnvironmentMove.plan(world.environment_id, world.to.id)
     move = start!(world)
     assert %{state: "done", saving_off_at: nil, old_copy: nil, copy: nil} = until!(world, move.id, nil)
-    assert view()["host_id"] == world.to.id
+    assert DeployWorld.environment(world).host_id == world.to.id
   end
 
   test "data a person started by hand is left on its host, stopped, and the new host has Symphony's own", world do
@@ -452,16 +461,10 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     until!(world, move.id, nil)
   end
 
-  test "a site with no address moves all the same", world do
-    DeployWorld.save!(world, %{domain: nil})
-    deploy = DeployWorld.start!(world)
-    :wait = DeployWorld.advance(deploy)
-    pass!(world, world.host)
-    :ended = DeployWorld.advance(deploy)
-    pass!(world, world.host)
-    move = start!(world)
-    assert %{state: "done"} = until!(world, move.id, nil)
-    assert view()["host_id"] == world.to.id
+  test "a site the release before deployed with no address is given one before it moves", world do
+    revision = DeployWorld.save_unchecked!(world, %{services: ["site", "api", "postgres", "redis"], addresses: %{}})
+    {:ok, _deploy, []} = Store.write(fn -> with({:ok, deploy} <- Store.update(Deploy, world.live.id, %{revision_id: revision.id, address: nil}, DateTime.utc_now()), do: {:ok, deploy, []}) end)
+    assert {:ok, %{blocked: ["site has no address: set one."]}} = EnvironmentMove.plan(world.environment_id, world.to.id)
   end
 
   test "what changed while the move was being read refuses it", world do
@@ -879,7 +882,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     # Without a move, a 503 for a minute is said.
     DeployWorld.change(world, &%{&1 | health: 503})
     for seconds <- [0, 61], do: :ok = AddressKeeper.keep(world.host.id, later(seconds))
-    assert %{"sentence" => "shop.tp.dev.br answers 503 from outside."} = unanswered.()
+    assert %{"sentence" => "shop.example.com answers 503 from outside."} = unanswered.()
     DeployWorld.change(world, &%{&1 | health: 200})
     :ok = AddressKeeper.keep(world.host.id, later(62))
     assert unanswered.() == nil
@@ -927,7 +930,46 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
 
     _move = start!(world)
     assert {:error, {:deploy_running, "shop production is moving to sites-1: wait for it to end."}} = Deploys.plan(world.environment_id)
-    assert {:error, {:environment_deployed, "shop production is moving to sites-1: wait for it to end."}} = Infrastructure.save_environment("shop", "production", DeployWorld.settings(world))
+    assert {:error, {:environment_deployed, "shop production is moving to sites-1: wait for it to end."}} = world |> DeployWorld.draft("production") |> EnvironmentDraft.save("tony")
+    assert {:error, {:deploy_running, "shop production is moving to sites-1: wait for it to end."}} = EnvironmentRemoval.start(world.environment_id, %{name: "production", by: "tony"})
+    assert DeployWorld.environment(world)[:removal] == nil
+  end
+
+  test "a site being removed, or whose migrations are being undone, is not moved", world do
+    change = fn entity, id, changes -> {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(entity, id, changes, DateTime.utc_now()), do: {:ok, row, []}) end) end
+    change.(Deploy, world.live.id, %{stage: "undo_migrations", plan: Map.put(world.live.plan, "undo", %{"command" => ["down"]})})
+    assert refused(EnvironmentMove.plan(world.environment_id, world.to.id)) == "The migrations of production are being undone."
+    change.(Deploy, world.live.id, %{stage: world.live.stage, plan: world.live.plan})
+
+    {:ok, _environment} = EnvironmentRemoval.start(world.environment_id, %{name: "production", by: "tony"})
+    assert refused(EnvironmentMove.plan(world.environment_id, world.to.id)) == "production is being removed."
+  end
+
+  test "a site that moved is removed with the old copy of its data, and its moves go with it", world do
+    move = start!(world)
+    until!(world, move.id, nil)
+    for host <- [world.host, world.to], do: pass!(world, host)
+    {:ok, _environment} = EnvironmentRemoval.start(world.environment_id, %{name: "production", by: "tony"})
+    remove!(world)
+    assert DeployWorld.environment(world) == nil
+    assert move(move.id) == nil
+    for host <- [world.host, world.to], do: assert(%{deploys: [], removals: []} = manifest(host))
+  end
+
+  # A removal goes as far as it can; then each host says what its manifest has it remove is gone.
+  defp remove!(world) do
+    if EnvironmentRemoval.advance(world.environment_id, DateTime.utc_now()) != :ended do
+      hosts_remove!(world)
+      remove!(world)
+    end
+  end
+
+  defp hosts_remove!(world) do
+    for host <- [world.host, world.to] do
+      assert manifest(host).removals == [] or Map.get(manifest(host), :site_data) in [nil, []], "what is removed is not also kept stopped"
+      done = for %{"id" => id, "attempt" => attempt} <- manifest(host).removals, do: %{"id" => id, "attempt" => attempt, "state" => "done"}
+      DeployWorld.report!(host, %{"removals" => done})
+    end
   end
 
   test "a deploy asked for while a move starts is refused: the move was first", world do
@@ -945,8 +987,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
 
     other = DeployWorld.host!("other")
 
-    assert {:error, {:environment_deployed, "shop production runs on pc: move it to change its host."}} =
-             Infrastructure.save_environment("shop", "production", %{DeployWorld.settings(world) | host_id: other.id})
+    assert {:error, {:environment_deployed, "production runs on pc."}} = world |> DeployWorld.draft("production") |> Map.put(:host_id, other.id) |> EnvironmentDraft.save("tony")
 
     {:ok, _deploy, []} =
       Store.write(fn -> with({:ok, deploy} <- Store.update(Deploy, world.live.id, %{commit: nil}, DateTime.utc_now()), do: {:ok, deploy, []}) end)

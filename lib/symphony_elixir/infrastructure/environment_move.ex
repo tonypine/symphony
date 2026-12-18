@@ -36,6 +36,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     Compose,
     DataCopy,
     Deploy,
+    DeployAddresses,
     DeployPlan,
     DeployRunner,
     Deploys,
@@ -181,17 +182,20 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
   defp stored_subject(environment_id, host_id) do
     with %{} = environment <- Store.get(Environment, environment_id) || {:error, {:not_found, environment_id}},
+         nil <- Map.get(environment, :removal) && refuse("#{environment.name} is being removed."),
          nil <- find_unfinished(environment_id),
          %{} = live <- Deploys.live(environment_id) || refuse("#{name(environment)} is not live: deploy it first."),
          %{commit: commit} when is_binary(commit) <- live,
          %{kind: kind} = to <- Store.get(Host, host_id) || refuse("The host to move to is gone: choose another."),
          true <- kind != "machine" || refuse("#{to.name} is a machine: choose a VM on it."),
          false <- live.host_id == host_id,
+         nil <- if(Deploys.undoing_migrations?(live), do: refuse("The migrations of #{environment.name} are being undone.")),
          from = Store.get(Host, live.host_id),
          nil <- Enum.find(Store.where(Deploy, :host_id, from.id) ++ Store.where(Deploy, :host_id, to.id), &(&1.state == "running")),
          nil <- Enum.find(Store.where(Move, :environment_id, environment_id), &(&1.from_host_id == host_id and &1.old_copy in ["kept", "removing"])) do
       revision = Store.get(EnvironmentRevision, live.revision_id)
-      {:ok, %{environment: environment, revision: revision, live: live, from: from, to: to}}
+      deploys = Deploys.of_environment(environment_id)
+      {:ok, %{environment: environment, revision: revision, live: live, deploys: deploys, from: from, to: to}}
     else
       {:error, reason} -> {:error, reason}
       true -> refuse("The site is on that host already.")
@@ -203,10 +207,10 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   end
 
   # The version that is live, as it was set when it was deployed, on the other host and beside data of Symphony's own.
-  defp deploy_plan(%{environment: environment, revision: revision, to: to, from: from, live: live}, id) do
+  defp deploy_plan(%{environment: environment, revision: revision, to: to, from: from, live: live, deploys: deploys}, id) do
     with :ok <- carries(from),
          :ok <- carries(to) do
-      DeployPlan.build(%{environment: Map.put(environment, :adopted_data, nil), revision: revision, host: to, live: live}, %{id: id, commit: live.commit, moving?: true})
+      DeployPlan.build(%{environment: Map.put(environment, :adopted_data, nil), revision: revision, host: to, live: live, deploys: deploys}, %{id: id, commit: live.commit, moving?: true})
     end
   end
 
@@ -250,7 +254,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
   # What a person confirms: anything else there by then is another move.
   defp digest(%{environment: environment, live: live, from: from, to: to}, plan) do
-    confirmed = {environment.id, live.id, from.id, to.id, plan["images"], plan["services"], plan["data_services"], plan["address"]}
+    confirmed = {environment.id, live.id, from.id, to.id, plan["images"], plan["services"], plan["data_services"], plan["address"], plan["more_addresses"]}
     :sha256 |> :crypto.hash(:erlang.term_to_binary(confirmed, [:deterministic])) |> Base.encode16(case: :lower)
   end
 
@@ -433,9 +437,10 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   defp shows_maintenance?(move), do: move.stage == "undo"
 
   defp maintenance_page(move) do
-    with %{plan: %{"public" => %{"upstream" => upstream}}} <- Store.get(Deploy, move.live_id),
+    with %{} = live <- Store.get(Deploy, move.live_id),
+         [_one | _more] = upstreams <- for(%{plan: %{"public" => %{"upstream" => upstream}}} <- DeployAddresses.each(live), do: upstream),
          %{repository_id: repository_id, name: name} <- Store.get(Environment, move.environment_id),
-         do: Compose.maintenance(repository_id, name, upstream, Map.get(move, :maintenance_restarts) || 0),
+         do: Compose.maintenance(repository_id, name, upstreams, Map.get(move, :maintenance_restarts) || 0),
          else: (_none -> nil)
   end
 

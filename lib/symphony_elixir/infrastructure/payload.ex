@@ -9,7 +9,16 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   (`macos/Tests/Fixtures/director-app/_base/api/v1/infrastructure/`) have this shape, kept true by a test.
   """
 
-  alias SymphonyElixir.Infrastructure.{AddressKeeper, DeployPlan, Deploys}
+  alias SymphonyElixir.Infrastructure.{
+    AddressKeeper,
+    Compose,
+    DeployAddresses,
+    DeployPlan,
+    Deploys,
+    EnvironmentRemoval,
+    EnvironmentServices,
+    ServiceUsage
+  }
 
   @provider ~w(id name driver role api_url credential_fields regions sizes prices_as_of created_at updated_at)a
   @provider_account ~w(id provider_id name default_region credential_secret_id credential_check credential_check_reason credential_checked_at created_at updated_at)a
@@ -21,7 +30,7 @@ defmodule SymphonyElixir.Infrastructure.Payload do
            created_at updated_at)a
   @environment ~w(id repository_id name host_id current_revision_id applied_revision_id status steps cause created_at updated_at)a
   @deploy ~w(id environment_id revision_id host_id from_host_id kind commit started_by state cause output migration_output trouble created_at finished_at)a
-  @revision ~w(id environment_id number saved_by services domain rollout created_at)a
+  @revision ~w(id environment_id number saved_by services addresses rollout created_at)a
 
   @typedoc "A record's JSON: string keys."
   @type json :: %{String.t() => term()}
@@ -59,7 +68,10 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   @doc """
   An environment with its current revision (`SymphonyElixir.Infrastructure.environments/1`), the `health` of its
   services as its host last said it, the version that is `live`, the last `deploy` a person started, and the
-  `adoption` its status is about: `running` or `failed`, else nil.
+  `adoption` its status is about: `running` or `failed`, else nil. `addresses` are those it is served at, `memory_mb` what
+  it is promised of its host, `changes_waiting` whether it was saved since its live version, and `removal` how far its
+  removal is. `host_silence` is the sentence a deploy on its silent host is refused with. `undo_late` says its host is late with an undo of migrations, which a person may end. With its `standing` (`SymphonyElixir.Infrastructure.Versions.standing/2`) it has the newest version
+  (`latest_commit`) and how many the live one is `behind`.
   """
   @spec environment(%{
           required(:environment) => map(),
@@ -78,9 +90,45 @@ defmodule SymphonyElixir.Infrastructure.Payload do
       "deploy" => view[:deploy] && deploy(view[:deploy]),
       "adoption" => view[:adoption],
       "move" => view[:move],
-      "host_silent" => live != nil and DeployPlan.silent?(view[:host] || %{}),
-      "address_unanswered" => live != nil and AddressKeeper.unanswered?(live)
+      "host_silent" => if(view[:host], do: DeployPlan.silent?(view[:host]), else: live != nil),
+      "host_silence" => silence(view[:host]),
+      "address_unanswered" => live != nil and AddressKeeper.unanswered?(live),
+      "undo_late" => live != nil and Deploys.undo_late?(live),
+      "addresses" => if(live, do: DeployAddresses.hostnames(live), else: []),
+      "memory_mb" => view[:memory_mb],
+      "changes_waiting" => live != nil and environment.current_revision_id != live.revision_id,
+      "removal" => EnvironmentRemoval.view(environment),
+      "latest_commit" => view[:standing][:latest_commit],
+      "behind" => view[:standing][:behind]
     })
+  end
+
+  # What a deploy is refused with on a silent host, which the page says in the same words.
+  defp silence(host), do: if(host && DeployPlan.silent?(host), do: DeployPlan.silence(host))
+
+  @doc """
+  An environment's page: the environment, the `versions` it can be taken to (`SymphonyElixir.Infrastructure.Versions`) and its
+  services, each with its kind, its health and what it used in the last day. `manifest` is the repository's, or nil.
+  """
+  @spec environment_page(map(), %{problem: String.t() | nil, list: [map()]}, SymphonyElixir.RepoManifest.t() | nil) ::
+          json()
+  def environment_page(%{environment: environment, revision: revision, live: live, host: host} = view, versions, manifest) do
+    shown = environment(view)
+    used = ServiceUsage.of_services(view.usage, environment, live, host)
+    limits = (revision && revision.services) || %{}
+    names = if live, do: live.plan["services"] ++ live.plan["data_services"], else: Map.keys(limits)
+    # In the order of the page that sets it up.
+    order = if manifest, do: Enum.map(EnvironmentServices.list(manifest), & &1.name), else: []
+
+    services =
+      for name <- Enum.sort_by(names, &{Enum.find_index(order, fn known -> known == &1 end), &1}) do
+        used = used[name] || ServiceUsage.none()
+        limit_mb = used.memory.limit_mb || Compose.memory_mb(name, limits)
+        health = if shown["host_silent"], do: nil, else: shown["health"][name]
+        %{name: name, kind: EnvironmentServices.kind(name, manifest), health: health, cpu: used.cpu, memory: %{used.memory | limit_mb: limit_mb}, storage_mb: used.storage_mb}
+      end
+
+    %{"environment" => shown, "versions" => versions, "services" => services}
   end
 
   @doc "A deploy: its record, its steps as a page shows them, its address and its images. Its projects and what Cloudflare calls things are not shown."
@@ -92,9 +140,10 @@ defmodule SymphonyElixir.Infrastructure.Payload do
       "steps" => if(deploy.kind == "deploy", do: Deploys.steps(deploy), else: []),
       "title" => plan["title"],
       "services" => plan["services"] ++ plan["data_services"],
-      "address" => get_in(plan, ["address", "hostname"]),
+      "address" => DeployPlan.hostnames(plan),
       "images" => plan["images"],
       "migration" => plan["migration"],
+      "undo_migrations" => plan["undo"] != nil,
       "changes" => plan["changes"] || []
     })
   end
@@ -103,8 +152,8 @@ defmodule SymphonyElixir.Infrastructure.Payload do
   @spec deploy_plan(map()) :: json()
   def deploy_plan(plan) do
     plan
-    |> Map.take(~w(commit title live commits migrations memory_mb unread revision_id host_id services data_services images migration changes))
-    |> Map.put("address", get_in(plan, ["address", "hostname"]))
+    |> Map.take(~w(kind commit title committed_at live commits migrations memory_mb unread revision_id host_id services data_services images migration changes))
+    |> Map.merge(%{"address" => DeployPlan.hostnames(plan), "undo" => plan["undo_choice"]})
   end
 
   @doc "An environment revision."

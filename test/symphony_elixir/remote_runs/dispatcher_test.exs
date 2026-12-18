@@ -1444,8 +1444,15 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     test "the host is picked among the places the base's manifest gives as of the commit the run's tree holds",
          %{root: root, clone: clone} do
       host_id = host!("linux", 2, 0)
-      # The base moves to Linux; a branch cut before it, which conflicts with it, still runs on the macOS places.
-      _branch_head = ticket_branch!(root, clone, "auto/SY-1", fn seed -> File.write!(Path.join(seed, ".symphony/manifest.yml"), "# mine\n", [:append]) end)
+      # The base moves to Linux; a branch cut before it, which conflicts with it and changes the Mac
+      # app, still runs on the macOS places its tree's manifest gives.
+      _branch_head =
+        ticket_branch!(root, clone, "auto/SY-1", fn seed ->
+          File.write!(Path.join(seed, ".symphony/manifest.yml"), "# mine\n", [:append])
+          File.mkdir_p!(Path.join(seed, "macos/Sources/SymphonyBar"))
+          File.write!(Path.join(seed, "macos/Sources/SymphonyBar/App.swift"), "// mine\n")
+        end)
+
       _base_commit = push_cal_com_manifest!(root)
 
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, :no_host}

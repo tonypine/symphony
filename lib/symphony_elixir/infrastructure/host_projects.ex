@@ -13,6 +13,10 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
   state its move wants (`site_data`), the version on the new one is held until that data is there, and the services no
   visitor waits for are idle on both for as long as the site can't save. The old host runs the site's maintenance page
   (`EnvironmentMove.maintenance_pages/2`) while the site is stopped there, every service of it idle.
+
+  Nothing runs of an environment that is being removed from the host: `removals` names its projects, which the agent takes
+  away with their data (`SymphonyElixir.Infrastructure.EnvironmentRemoval`). `reserved_memory_mb` is what every environment saved
+  on the host may use, deployed or not (`SymphonyElixir.Infrastructure.HostMemory`).
   """
 
   alias SymphonyElixir.Infrastructure.{
@@ -21,8 +25,10 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
     Entity,
     Environment,
     EnvironmentMove,
+    EnvironmentRemoval,
     EnvironmentRevision,
     Host,
+    HostMemory,
     Store
   }
 
@@ -35,6 +41,7 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
           networks: [String.t()],
           site_data: [map()],
           pull_ahead: [String.t()],
+          removals: [map()],
           reserved_memory_mb: non_neg_integer()
         }
 
@@ -48,27 +55,29 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
   end
 
   defp render_host(host) do
-    deploys = Store.where(Deploy, :host_id, host.id)
+    removals = EnvironmentRemoval.on_host(host.id)
+    removing = Enum.map(removals, & &1["id"])
+    deploys = Deploy |> Store.where(:host_id, host.id) |> Enum.reject(&(&1.environment_id in removing))
     addressed = addressed(deploys)
     up = Enum.filter(deploys, &(&1.kind == "deploy" and (up?(&1) or &1.id in addressed)))
-    legacy = legacy(host, Enum.map(deploys, & &1.environment_id))
+    legacy = legacy(host, removing ++ Enum.map(deploys, & &1.environment_id))
     data = for deploy <- newest(up), project = deploy.plan["data_project"], do: project
     edge = if tunnel(host), do: [Entity.data(Compose.edge(tunnel_secret(host.id)))], else: []
-    moves = EnvironmentMove.on_host(host.id)
+    moves = Enum.reject(EnvironmentMove.on_host(host.id), &(&1.environment_id in removing))
     pages = for page <- EnvironmentMove.maintenance_pages(moves, host.id), do: Entity.data(page)
     projects = Enum.sort_by(data ++ edge ++ pages ++ Enum.map(legacy, &elem(&1, 0)), & &1["name"])
     adopted = adopted(deploys, addressed, edge != [])
-    apps = for deploy <- up, do: deploy.plan["app"]["project"]
 
     %{
       projects: projects,
       revision_ids: legacy |> Enum.sort_by(fn {project, _id} -> project["name"] end) |> Enum.map(&elem(&1, 1)),
-      deploys: Enum.map(up, &(&1 |> deploy() |> Map.merge(EnvironmentMove.deploy_limits(moves, &1)))),
+      deploys: Enum.map(up, &(&1 |> deploy(up) |> Map.merge(EnvironmentMove.deploy_limits(moves, &1)))),
       adopted: adopted,
       networks: networks(up ++ adopted ++ edge),
       site_data: EnvironmentMove.site_data(moves, host.id),
       pull_ahead: EnvironmentMove.pull_ahead(moves, host.id),
-      reserved_memory_mb: (projects ++ apps ++ adopted) |> Enum.map(&(&1["memory_mb"] || 0)) |> Enum.sum()
+      removals: removals,
+      reserved_memory_mb: HostMemory.reserved_mb(Enum.reject(HostMemory.promises(host.id), &(&1.environment_id in removing)))
     }
   end
 
@@ -102,15 +111,24 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
   defp newest(deploys), do: deploys |> Enum.group_by(& &1.environment_id) |> Enum.map(fn {_id, own} -> List.last(own) end)
 
   # Only one its host is still to start is `running` there: the address may reach any other.
-  defp deploy(%{id: id, state: state, stage: stage, plan: %{"app" => app, "images" => images}}) do
+  defp deploy(%{id: id, state: state, stage: stage, plan: %{"app" => app, "images" => images}} = deploy, up) do
     %{
       "id" => id,
       "state" => if(state == "running" and stage == "host", do: "running", else: "started"),
       "project" => manifest_project(app["project"]),
-      "images" => images |> Enum.map(& &1["digest"]) |> Enum.uniq()
+      "images" => images |> Enum.map(& &1["digest"]) |> Enum.uniq(),
+      # Its undo's container, which is no service of the site whether it runs or not: apart from `undo`, which runs it.
+      "undo_service" => app["undo"]
     }
-    |> Map.merge(Map.take(app, ["data", "migration"]) |> Map.reject(fn {_key, value} -> value == nil end))
+    |> Map.merge(Map.take(app, ["data", "migration" | if(undoes?(deploy, up), do: ["undo"], else: [])]) |> Map.reject(fn {_key, value} -> value == nil end))
+    |> Map.reject(fn {key, value} -> key == "undo_service" and value == nil end)
   end
+
+  # The undo goes to the host only once Symphony found the version before stopped, and no other deploy of the
+  # environment is up there: one whose old address is still taken down, or a failed one putting its address back, may
+  # be the newer version.
+  defp undoes?(%{state: "live", stage: "undo_migrations"} = deploy, up), do: not Enum.any?(up, &(&1.environment_id == deploy.environment_id and &1.id != deploy.id))
+  defp undoes?(_deploy, _up), do: false
 
   @doc "The part of a project its host's agent is given."
   @spec manifest_project(map()) :: map()

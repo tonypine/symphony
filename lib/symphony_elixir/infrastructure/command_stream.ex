@@ -11,7 +11,7 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   new `cpu_cores`, `memory_gb` and `disk_gb`, each as `named_vm.*` for any VM but the machine's first
   (`SymphonyElixir.Infrastructure.HostVm`); or, to any host's
   agent, `agent.update` with its own `host_id`, the `arch` and the `sha256` of the build to run
-  (`SymphonyElixir.Infrastructure.AgentUpdate`), or `agent.address` with its own `host_id` and the
+  and the `waiting_runs` that wait on a person's answer (`SymphonyElixir.Infrastructure.AgentUpdate`), or `agent.address` with its own `host_id` and the
   `url` of the agent channel at Symphony's new address (`SymphonyElixir.Infrastructure.Address`), or
   `host.command`, a person's command to run on the host (`SymphonyElixir.Infrastructure.HostCommand`), or
   `session.open`, a person's live session on it, whose bytes go on connections of its own

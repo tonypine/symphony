@@ -46,7 +46,7 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
     @web %RepoManifest.Deploy.Service{name: "site", image: "ghcr.io/acme/shop-site", port: 3000, env: %{"PRICE" => "$5"}, needs: ["api"]}
     @api %RepoManifest.Deploy.Service{name: "api", image: "ghcr.io/acme/shop-api", port: 3001, env: %{}, needs: ["postgres", "redis"]}
     @migrate %{service: "api", command: ["bin/migrate", "$UP"]}
-    @deploy %RepoManifest.Deploy{services: %{"site" => @web, "api" => @api}, public: "site", migrate: @migrate}
+    @deploy %RepoManifest.Deploy{services: %{"site" => @web, "api" => @api}, public: ["site"], migrate: @migrate}
     @id "dep_01HZZZZZZZABCDEFGHJK"
 
     defp app(attrs \\ %{}) do
@@ -89,7 +89,7 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
     end
 
     test "with no data, no public service and no migration it joins no other network" do
-      deploy = %{@deploy | public: nil, migrate: nil, services: %{"api" => %{@api | needs: []}}}
+      deploy = %{@deploy | public: [], migrate: nil, services: %{"api" => %{@api | needs: []}}}
       app = app(%{deploy: deploy, services: ["api"], data: []})
       assert app.migration == nil and app.data == nil and app.project.secrets == []
       assert compose(app)["networks"] == %{"default" => %{}}
@@ -119,7 +119,7 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
   end
 
   test "the maintenance page answers by the public service's name and port with a 503, and reaches nothing of the site's" do
-    project = Compose.maintenance("Shop", "Production", "http://site-abcdefghjk:3000")
+    project = Compose.maintenance("Shop", "Production", ["http://site-abcdefghjk:3000"])
 
     assert %{name: "shop-production-maintenance", services: ["maintenance"], secrets: [], images: [image], memory_mb: 32} = project
     assert image =~ ~r/^nginx:\d+\.\d+\.\d+-alpine$/
@@ -140,6 +140,13 @@ defmodule SymphonyElixir.Infrastructure.ComposeTest do
     # Whatever is asked, the page is the answer.
     assert config =~ "types { }"
     refute config =~ "proxy_pass"
+  end
+
+  test "the maintenance page answers for every web app, on each one's port" do
+    project = Compose.maintenance("shop", "production", ["http://web-a:3000", "http://admin-a:8080", "http://docs-a:3000"])
+    page = Jason.decode!(project.files["compose.yml"])["services"]["maintenance"]
+    assert page["networks"] == %{"edge" => %{"aliases" => ["web-a", "admin-a", "docs-a"]}}
+    assert Regex.scan(~r/listen (\d+) default_server;/, project.files["maintenance.conf"], capture: :all_but_first) == [["3000"], ["8080"]]
   end
 
   test "the connection addresses are made from the passwords, escaped" do

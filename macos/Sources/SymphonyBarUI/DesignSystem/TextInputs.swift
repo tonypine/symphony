@@ -302,6 +302,11 @@ public struct DirectorTextField: View {
     var onSubmit: (() -> Void)?
     var mono: Bool
     var secure: Bool
+    /// A pop-up continues it: its trailing corners are square, and its text is against them.
+    var joined: Bool
+    /// Whether the line under it is drawn; false where the page says beside it what is wrong, and gives `invalid`.
+    var drawsFootnote: Bool
+    var drawnInvalid: Bool
 
     @FocusState private var ownFocus: Bool
     @State private var hovering = false
@@ -313,7 +318,8 @@ public struct DirectorTextField: View {
     public init(
         _ label: String?, text: Binding<String>, placeholder: String = "", help: String? = nil, error: String? = nil,
         size: DesignTokens.Control = .medium, disabledReason: String? = nil, focused: FocusState<Bool>.Binding? = nil,
-        drawnAs: DesignTokens.Field.State? = nil, mono: Bool = false, secure: Bool = false, onSubmit: (() -> Void)? = nil
+        drawnAs: DesignTokens.Field.State? = nil, mono: Bool = false, secure: Bool = false, joined: Bool = false,
+        drawsFootnote: Bool = true, invalid: Bool = false, onSubmit: (() -> Void)? = nil
     ) {
         self.label = label
         _text = text
@@ -326,6 +332,9 @@ public struct DirectorTextField: View {
         self.drawnAs = drawnAs
         self.mono = mono
         self.secure = secure
+        self.joined = joined
+        self.drawsFootnote = drawsFootnote
+        drawnInvalid = invalid
         self.onSubmit = onSubmit
     }
 
@@ -345,7 +354,7 @@ public struct DirectorTextField: View {
     private var footnote: DesignTokens.Field.Footnote? {
         DesignTokens.Field.footnote(help: help, error: error, disabledReason: disabledReason)
     }
-    private var invalid: Bool { if case .error? = footnote { true } else { false } }
+    private var invalid: Bool { if case .error? = footnote { true } else { drawnInvalid } }
     private var state: DesignTokens.Field.State {
         if let drawnAs { return drawnAs }
         if disabled { return .rest }
@@ -364,7 +373,7 @@ public struct DirectorTextField: View {
                     .accessibilityHidden(true)
             }
             input
-            if let footnote { FieldFootnote(footnote: footnote) }
+            if drawsFootnote, let footnote { FieldFootnote(footnote: footnote) }
         }
         .animation(.motion(.standard, reduceMotion: reduceMotion), value: footnote)
         .onChange(of: error) { old, new in
@@ -373,16 +382,20 @@ public struct DirectorTextField: View {
     }
 
     private var input: some View {
-        let shape = RoundedRectangle(cornerRadius: size.radius, style: .continuous)
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: size.radius, bottomLeadingRadius: size.radius, bottomTrailingRadius: joined ? 0 : size.radius,
+            topTrailingRadius: joined ? 0 : size.radius, style: .continuous
+        )
         return Group {
             if still {
                 Text(Self.stillText(text, placeholder: placeholder, secure: secure))
                     .foregroundStyle((text.isEmpty || disabled ? DesignTokens.TextColor.tertiary : DesignTokens.TextColor.primary).color)
                     .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: joined ? .trailing : .leading)
             } else {
                 entry
                     .textFieldStyle(.plain)
+                    .multilineTextAlignment(joined ? .trailing : .leading)
                     .labelsHidden()
                     .foregroundStyle((disabled ? DesignTokens.TextColor.tertiary : DesignTokens.TextColor.primary).color)
                     .focused(focusBinding)

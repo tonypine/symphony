@@ -87,7 +87,7 @@ public struct ReposPageView: View {
     let actions: ReposPageActions
     /// Snapshots draw both columns unscrolled, at their whole height: a picture renderer draws a scroll view empty.
     let scrolls: Bool
-    /// The Infrastructure section's read and walk (SY-9), drawn for the repo shown; nil draws nothing there.
+    /// What the Infrastructure section draws, for the repo shown; nil draws nothing there.
     let infrastructure: RepoInfrastructureContent?
     let infrastructureActions: RepoInfrastructureActions
 
@@ -107,8 +107,22 @@ public struct ReposPageView: View {
     }
 
     public var body: some View {
+        // Infrastructure takes the page's whole width: its tables and its page for an environment need it.
+        if section == .infrastructure, page.empty == nil, let repo = page.selected(selection), let infrastructure {
+            VStack(alignment: .leading, spacing: DesignTokens.ReposPage.headGap) {
+                if let banner = state.banner { ReposBannerView(banner: banner, dismiss: actions.dismissBanner) }
+                RepoInfrastructureView(content: infrastructure.on(repo.key), actions: infrastructureActions, scrolls: scrolls)
+            }
+            .padding(.top, DesignTokens.ReposPage.top)
+            .frame(maxWidth: .infinity, maxHeight: scrolls ? .infinity : nil, alignment: .top)
+        } else {
+            listAndRepo
+        }
+    }
+
+    private var listAndRepo: some View {
         let tokens = DesignTokens.ReposPage.self
-        HStack(alignment: .top, spacing: tokens.columnGap) {
+        return HStack(alignment: .top, spacing: tokens.columnGap) {
             column { list }
                 .frame(width: tokens.listWidth)
             VStack(alignment: .leading, spacing: 0) {
@@ -124,15 +138,8 @@ public struct ReposPageView: View {
                     HStack(alignment: .top, spacing: tokens.sectionGap) {
                         SectionList(Self.sectionEntries, current: section, select: actions.selectSection)
                         column {
-                            if section == .infrastructure {
-                                if let infrastructure {
-                                    RepoInfrastructureView(content: infrastructure.on(repo.key), actions: infrastructureActions)
-                                        .frame(maxWidth: tokens.contentMaxWidth, alignment: .leading)
-                                }
-                            } else {
-                                RepoSectionView(repo: repo, groups: page.groups(repo, section: section), state: state, actions: actions)
-                                    .frame(maxWidth: tokens.contentMaxWidth, alignment: .leading)
-                            }
+                            RepoSectionView(repo: repo, groups: page.groups(repo, section: section), state: state, actions: actions)
+                                .frame(maxWidth: tokens.contentMaxWidth, alignment: .leading)
                         }
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                     }

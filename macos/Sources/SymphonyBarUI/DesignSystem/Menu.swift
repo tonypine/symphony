@@ -21,6 +21,9 @@ public struct MenuItem {
     public var disabledReason: String?
     /// The items of the submenu it opens.
     public var submenu: [MenuItem]?
+    /// A code before the title in the mono face (a version's hash), and a quiet word at the item's end (its day).
+    public var code: String?
+    public var detail: String?
     public private(set) var isSeparator = false
     let action: () -> Void
 
@@ -58,7 +61,7 @@ public struct MenuItem {
 
     /// What VoiceOver reads: the title, ticked or not, and why it is off.
     var accessibilityText: String {
-        [title, checked == true ? "checked" : nil, disabledReason].compactMap { $0 }.joined(separator: ", ")
+        [code, title, detail, checked == true ? "checked" : nil, disabledReason].compactMap { $0 }.joined(separator: ", ")
     }
 }
 
@@ -288,6 +291,7 @@ public struct MenuList: View {
     }
 
     private var showsChecks: Bool { items.contains { $0.checked != nil } }
+    private var showsCodes: Bool { items.contains { $0.code != nil } }
 
     public var body: some View { componentBody.componentGroup(named: componentName) }
 
@@ -300,7 +304,7 @@ public struct MenuList: View {
             } else if let scrollHeight {
                 scrolling(height: scrollHeight)
             } else {
-                stack.fixedSize()
+                stack.fixedSize(horizontal: !showsCodes, vertical: true)
             }
         }
         .background {
@@ -313,10 +317,11 @@ public struct MenuList: View {
         .elevation(menu.elevation, in: shape)
     }
 
+    /// A list of coded items is as wide as its control, and their titles are cut to it.
     private var stack: some View {
         rows
             .padding(DesignTokens.Menu.padding)
-            .frame(minWidth: minWidth, alignment: .leading)
+            .frame(minWidth: minWidth, maxWidth: showsCodes ? minWidth : nil, alignment: .leading)
     }
 
     private var rows: some View {
@@ -397,8 +402,18 @@ public struct MenuList: View {
             if let glyph = item.glyph {
                 Image(systemName: glyph).font(DesignTokens.Control.small.glyphFont()).accessibilityHidden(true)
             }
+            if let code = item.code {
+                Text(code).textStyle(.mono).fixedSize()
+            }
             title(item)
             Spacer(minLength: menu.hintGap)
+            if let detail = item.detail {
+                Text(detail)
+                    .textStyle(.body)
+                    .foregroundStyle(lit ? DesignTokens.TextColor.onAccent.color : DesignTokens.TextColor.secondary.color)
+                    .monospacedDigit()
+                    .fixedSize()
+            }
             if let shortcut = item.shortcut {
                 KeyboardHint(shortcut, plain: true, highlighted: lit)
             }
@@ -437,7 +452,7 @@ public struct MenuList: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
         } else {
-            Text(item.title).textStyle(.body).lineLimit(1).fixedSize()
+            Text(item.title).textStyle(.body).lineLimit(1).fixedSize(horizontal: item.code == nil, vertical: true)
         }
     }
 

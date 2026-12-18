@@ -2,69 +2,103 @@ import SwiftUI
 import SymphonyBarCore
 import SymphonyBarUI
 
-// The Repos page's Infrastructure section (SY-9), from the fixtures QA walks and the app draws: `repos-infrastructure`
-// (mayor-profile with production on a PC's own VM, linux-vm, and staging on br-se1-a, both live; docs-site and
-// billing-api with no environment), `repos-infrastructure-provisioning` (production mid-deploy) and
-// `repos-infrastructure-failed` (production's deploy failed); the live version serves through both. Each story is one state of the prototype's section
-// (`docs/design/prototypes/repos-infrastructure`, Page = Repos, Section = Infrastructure): none, provider, host,
-// environment, provisioning, live, failed, and the Save sheet of a revision that loses data.
+// The Repos page's Infrastructure section, in the app's window: the repository's environments, the page that makes or
+// edits one, and the sheets that deploy, roll back and remove one, each state from the JSON Symphony answers
+// (`Tests/Fixtures/repo-infrastructure`, one folder for each of its reads). A picture draws the pointer, an open menu
+// and a bubble where `RepoInfrastructureStill` puts them.
 
-/// The fixtures' clock: Thursday 3 December 2026, 06:15 UTC.
-private let repoInfrastructureNow = ISO8601DateFormatter().date(from: "2026-12-03T06:15:00Z")!
+/// The fixtures' clock, and the calendar their days are said in.
+private let infrastructureNow = ISO8601DateFormatter().date(from: "2026-12-17T23:24:00Z")!
+private let infrastructureCalendar: Calendar = {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: "UTC")!
+    return calendar
+}()
 
-/// The fixture `name`'s Repos page: its state and repos as Symphony serves them, its `symphony.yml` as the app reads it.
+/// What Symphony answers to one of the section's reads.
+private func infrastructureAnswer<Answer>(_ path: String, _ decode: (Data) -> Answer?) -> Answer {
+    let file = here.appendingPathComponent("../Tests/Fixtures/repo-infrastructure/\(path).json").standardizedFileURL
+    guard let data = try? Data(contentsOf: file), let answer = decode(data) else { fatalError("the repo-infrastructure fixture \(path) doesn't read") }
+    return answer
+}
+
+/// The Repos page of the shop, as the app reads it.
 @MainActor
-func galleryRepoInfrastructurePage(_ name: String) -> ReposPage {
-    let fixture = here.appendingPathComponent("../Tests/Fixtures/director-app/\(name)").standardizedFileURL
+func galleryRepoInfrastructurePage() -> ReposPage {
+    let fixture = here.appendingPathComponent("../Tests/Fixtures/director-app/repos-infrastructure").standardizedFileURL
     let api = fixture.appendingPathComponent("api/v1")
     let stateData = try! Data(contentsOf: api.appendingPathComponent("state.json"))
     guard case let .state(snapshot) = SymphonyState.poll(data: stateData, statusCode: 200) else {
-        fatalError("the \(name) fixture doesn't read as a state")
+        fatalError("the repos-infrastructure fixture doesn't read as a state")
     }
     let window = ReposList.window(
         status: .running(snapshot, external: false),
         poll: ReposAPI.poll(data: try! Data(contentsOf: api.appendingPathComponent("repos.json")), statusCode: 200),
-        config: ReposConfig.read(path: fixture.appendingPathComponent("config/symphony.yml").path), now: repoInfrastructureNow,
+        config: ReposConfig.read(path: fixture.appendingPathComponent("config/symphony.yml").path), now: infrastructureNow,
         isDirectory: { _ in true }, cloneRemoval: { _ in .blocked("") }
     )
     return ReposPage(window: window, queued: ReposPage.queuedCounts(OverviewState.decode(stateData)?.slotWaiting ?? []))
 }
 
-/// `repos-infrastructure` before its first deploy: production alone, saved.
-let savedInfrastructureFixture = "repos-infrastructure saved"
+/// The section with the environments of `environments`, on the one whose page is `detail`.
+private func infrastructureContent(_ environments: String, detail: String? = nil, hosts: String = "hosts") -> RepoInfrastructureContent {
+    let read = infrastructureAnswer("environments/\(environments)", InfrastructureEnvironments.decode)
+    let page = infrastructureAnswer("environment/\(detail ?? environments)", EnvironmentDetail.decode)
+    let section = RepoInfrastructure(
+        environments: read, hosts: infrastructureAnswer(hosts, InfrastructureHosts.decode), now: infrastructureNow, calendar: infrastructureCalendar
+    )
+    return RepoInfrastructureContent(repository: "shop", section: section, pickedID: page.environmentID, detail: page)
+}
 
-/// `repos-infrastructure` live, with the app put up by hand that its host can't remove.
-let refusedInfrastructureFixture = "repos-infrastructure refused"
+/// The page that makes an environment, or edits production, as Symphony answers `check` about what `write` writes.
+private func infrastructureForm(
+    _ setup: String, check: String, edits: Bool = false, _ write: (inout EnvironmentForm) -> Void = { _ in }
+) -> RepoInfrastructureContent {
+    var form = EnvironmentForm(
+        repositoryID: "shop", environmentID: edits ? "env_01M8X6R" : nil, environmentName: edits ? "production" : nil,
+        setup: infrastructureAnswer("setup/\(setup)", EnvironmentSetup.decode)
+    )
+    write(&form)
+    if let draft = form.draft { form.answered(infrastructureAnswer("check/\(check)", EnvironmentCheck.decode), about: draft) }
+    var content = infrastructureContent("one")
+    content.form = form
+    return content
+}
 
-/// `repos-infrastructure` live with the site a person put up by hand, as Symphony took it over: no commit is known.
-let byHandInfrastructureFixture = "repos-infrastructure by hand"
+/// The sheet with the plan of `plan`, over the section it was opened from.
+private func infrastructureDeploy(
+    _ environments: String, plan: String, undo: Bool = false, _ change: (inout InfrastructureDeploySheet) -> Void = { _ in }
+) -> RepoInfrastructureContent {
+    var content = infrastructureContent(environments)
+    let read = infrastructureAnswer("plan/\(plan)", InfrastructureDeployPlan.decode)
+    guard let detail = content.detail, let environment = content.section?.environments(of: "shop").first(where: { $0.id == detail.environmentID }) else { return content }
+    var sheet = InfrastructureDeploySheet(
+        environmentID: environment.id, name: environment.name, live: read.live,
+        choices: detail.versions.filter { $0.action != nil || $0.commit == read.version.commit },
+        version: read.version, undoMigrations: undo, phase: .ready(read), askedAt: infrastructureNow
+    )
+    change(&sheet)
+    content.deploySheet = sheet
+    return content
+}
 
-/// `repos-infrastructure` with production's API unhealthy, and with a domain saved that is not deployed.
-let unhealthyInfrastructureFixture = "repos-infrastructure unhealthy"
+private func infrastructureRemoval(_ change: (inout EnvironmentRemovalSheet) -> Void = { _ in }) -> RepoInfrastructureContent {
+    var content = infrastructureContent("behind", detail: "behind-preview")
+    if let section = content.section, let preview = section.environments(of: "shop").last {
+        var sheet = EnvironmentRemovalSheet(
+            environmentID: preview.id, name: preview.name, dataServices: ["postgres", "redis"], hostnames: preview.hostnames, hostName: "sites",
+            freedMB: preview.memoryMB
+        )
+        change(&sheet)
+        content.removalSheet = sheet
+    }
+    return content
+}
 
-/// `repos-infrastructure` with production's host not heard.
-let silentInfrastructureFixture = "repos-infrastructure silent"
-
-/// `repos-infrastructure` with production's address answering an error, put back on its version a while ago, and with a
-/// switch that waits for what Cloudflare may still do.
-let unansweredInfrastructureFixture = "repos-infrastructure unanswered"
-let correctedInfrastructureFixture = "repos-infrastructure corrected"
-let lateInfrastructureFixture = "repos-infrastructure late"
-
-/// `repos-infrastructure` while a site put up by hand is taken over, and when it was not.
-let takingOverInfrastructureFixture = "repos-infrastructure taking over"
-let notTakenOverInfrastructureFixture = "repos-infrastructure not taken over"
-
-/// `repos-infrastructure` while production moves to another host, down for maintenance, when the move failed, and when it left
-/// the old copy of the data.
-let movingInfrastructureFixture = "repos-infrastructure moving"
-let notMovedInfrastructureFixture = "repos-infrastructure not moved"
-let movedInfrastructureFixture = "repos-infrastructure moved"
-
-/// The steps of the move to sites-1 with `current` under way: those before it done.
+/// The steps of production's move to sites-2 with `current` under way: those before it done.
 private func moveSteps(current: Int, failed: Bool = false) -> [InfrastructureEnvironment.Step] {
     let titles = [
-        "Get sites-1 ready", "Stop the site and show a maintenance page", "Copy the data from linux-vm", "Check the copy and start the site on sites-1", "Send visitors to sites-1",
+        "Get sites-2 ready", "Stop the site and show a maintenance page", "Copy the data from apps", "Check the copy and start the site on sites-2", "Send visitors to sites-2",
         "Check that the site answers", "Allow changes again",
     ]
     return titles.enumerated().map { position, title in
@@ -73,233 +107,233 @@ private func moveSteps(current: Int, failed: Bool = false) -> [InfrastructureEnv
     }
 }
 
-private let infrastructureVariants = [
-    movingInfrastructureFixture, notMovedInfrastructureFixture, movedInfrastructureFixture,
-    savedInfrastructureFixture, refusedInfrastructureFixture, byHandInfrastructureFixture, unhealthyInfrastructureFixture,
-    silentInfrastructureFixture, takingOverInfrastructureFixture, notTakenOverInfrastructureFixture,
-    unansweredInfrastructureFixture, correctedInfrastructureFixture, lateInfrastructureFixture,
-]
-
-/// The fixture `name`'s three infrastructure reads, at the fixtures' clock.
-@MainActor
-func galleryRepoInfrastructure(_ name: String) -> RepoInfrastructure {
-    guard name != savedInfrastructureFixture else {
-        let live = galleryRepoInfrastructure("repos-infrastructure")
-        var production = live.environments.environments[0]
-        (production.status, production.appliedRevisionID, production.live, production.deploy) = ("draft", nil, nil, nil)
-        production.revision?.number = 1
-        production.health = [:]
-        return RepoInfrastructure(providers: live.providers, hosts: live.hosts, environments: InfrastructureEnvironments(environments: [production]), now: repoInfrastructureNow)
+/// Production beside another host it can move to, with `move` of it made by `change`.
+private func infrastructureMove(_ change: (inout InfrastructureEnvironment, inout InfrastructureMove) -> Void = { _, _ in }, moves: Bool = true) -> RepoInfrastructureContent {
+    var content = infrastructureContent("behind")
+    guard let read = content.section, var environment = read.environments(of: "shop").first, var other = read.hosts.hosts.first(where: { $0.id == environment.hostID }) else { return content }
+    var (environments, hosts) = (read.environments, read.hosts)
+    (other.id, other.name) = ("hst_sites_2", "sites-2")
+    hosts.hosts.append(other)
+    if moves {
+        var move = InfrastructureMove(id: "mov_1", state: .running, from: "apps", to: "sites-2")
+        change(&environment, &move)
+        environment.move = move
+        if let place = environments.environments.firstIndex(where: { $0.id == environment.id }) { environments.environments[place] = environment }
     }
-    if name == refusedInfrastructureFixture {
-        let live = galleryRepoInfrastructure("repos-infrastructure")
-        var environments = live.environments
-        environments.environments[0].cause = "The old copy of the site could not be removed: Docker could not stop it: tried to kill container, but did not receive an exit event. Symphony tries again by itself."
-        return RepoInfrastructure(providers: live.providers, hosts: live.hosts, environments: environments, now: repoInfrastructureNow)
-    }
-    if name == lateInfrastructureFixture {
-        let deploying = galleryRepoInfrastructure("repos-infrastructure-provisioning")
-        var environments = deploying.environments
-        var steps = environments.environments[0].steps.map { InfrastructureEnvironment.Step(title: $0.title, state: .done, seconds: $0.seconds ?? 6) }
-        let last = steps.removeLast()
-        steps.append(.init(title: "\(last.title). Cloudflare gave no answer to a change of the address, and may still make it: the version before stays up until 14:50 UTC", state: .current))
-        environments.environments[0].steps = steps
-        return RepoInfrastructure(providers: deploying.providers, hosts: deploying.hosts, environments: environments, now: repoInfrastructureNow)
-    }
-    if [unansweredInfrastructureFixture, correctedInfrastructureFixture].contains(name) {
-        let live = galleryRepoInfrastructure("repos-infrastructure")
-        var environments = live.environments
-        let putBack = "At 14:32 UTC the tunnel sent mayor.com.br to http://site-old:3000, which is not what Symphony set: Symphony put it back."
-        environments.environments[0].addressUnanswered = name == unansweredInfrastructureFixture
-        environments.environments[0].cause = name == unansweredInfrastructureFixture ? "mayor.com.br answers 502 from outside." : putBack
-        return RepoInfrastructure(providers: live.providers, hosts: live.hosts, environments: environments, now: repoInfrastructureNow)
-    }
-    if [unhealthyInfrastructureFixture, silentInfrastructureFixture, takingOverInfrastructureFixture, notTakenOverInfrastructureFixture].contains(name) {
-        let live = galleryRepoInfrastructure("repos-infrastructure")
-        var production = live.environments.environments[0]
-        var hosts = live.hosts
-        switch name {
-        case unhealthyInfrastructureFixture:
-            production.health["api"] = "unhealthy"
-            production.revision?.domain?.name = "new.mayor.com.br"
-            production.appliedRevisionID = "enr_01M8X6Q"
-        case silentInfrastructureFixture:
-            production.hostSilent = true
-            if let host = hosts.hosts.firstIndex(where: { $0.id == production.hostID }) {
-                hosts.hosts[host].lastReportedAt = repoInfrastructureNow.addingTimeInterval(-40 * 60)
-            }
-        default:
-            (production.live, production.deploy, production.appliedRevisionID, production.health) = (nil, nil, nil, [:])
-            (production.status, production.adoption) = name == takingOverInfrastructureFixture ? ("applying", .running) : ("failed", .failed)
-            if production.adoption == .failed { production.cause = "The host is not connected." }
-        }
-        return RepoInfrastructure(providers: live.providers, hosts: hosts, environments: InfrastructureEnvironments(environments: [production]), now: repoInfrastructureNow)
-    }
-    if [movingInfrastructureFixture, notMovedInfrastructureFixture, movedInfrastructureFixture].contains(name) {
-        let live = galleryRepoInfrastructure("repos-infrastructure")
-        var (environments, hosts) = (live.environments, live.hosts)
-        var sites = hosts.hosts.first { $0.id == environments.environments[0].hostID }!
-        (sites.id, sites.name) = ("hst_sites", "sites-1")
-        hosts.hosts.append(sites)
-        var move = InfrastructureMove(id: "mov_1", state: .running, from: "linux-vm", to: "sites-1")
-        switch name {
-        case movingInfrastructureFixture:
-            (move.steps, move.canStop, move.saving) = (moveSteps(current: 2), true, false)
-            // While the site is down for maintenance its host keeps every service of it stopped and says them paused;
-            // only its data runs, for the copy.
-            for service in ["site", "api", "worker"] { environments.environments[0].health[service] = "paused" }
-            environments.environments[0].status = "applying"
-        case notMovedInfrastructureFixture:
-            (move.state, move.steps, move.deployID) = (.failed, moveSteps(current: 2, failed: true), environments.environments[0].deploy?.id)
-            move.finishedAt = repoInfrastructureNow.addingTimeInterval(-120)
-            environments.environments[0].status = "failed"
-            environments.environments[0].cause = "The data could not be copied: postgres: no space left on device."
-        default:
-            (move.state, move.oldCopy) = (.done, .kept)
-            environments.environments[0].hostID = "hst_sites"
-        }
-        environments.environments[0].steps = move.steps
-        environments.environments[0].move = move
-        return RepoInfrastructure(providers: live.providers, hosts: hosts, environments: environments, now: repoInfrastructureNow)
-    }
-    if name == byHandInfrastructureFixture {
-        let live = galleryRepoInfrastructure("repos-infrastructure")
-        var production = live.environments.environments[0]
-        (production.live, production.deploy) = (InfrastructureDeploy(id: "dep_01M8X7A", commit: "", state: "live", address: "mayor.com.br", services: ["api", "site", "worker", "postgres", "redis"]), nil)
-        return RepoInfrastructure(providers: live.providers, hosts: live.hosts, environments: InfrastructureEnvironments(environments: [production]), now: repoInfrastructureNow)
-    }
-    let api = here.appendingPathComponent("../Tests/Fixtures/director-app/\(name)/api/v1/infrastructure").standardizedFileURL
-    let read = { (file: String) in try! Data(contentsOf: api.appendingPathComponent("\(file).json")) }
-    guard let providers = InfrastructureProviders.decode(read("providers")), let hosts = InfrastructureHosts.decode(read("hosts")),
-        let environments = InfrastructureEnvironments.decode(read("environments"))
-    else { fatalError("the \(name) fixture doesn't read as the infrastructure reads") }
-    return RepoInfrastructure(providers: providers, hosts: hosts, environments: environments, now: repoInfrastructureNow)
+    content.section = RepoInfrastructure(environments: environments, hosts: hosts, now: infrastructureNow, calendar: infrastructureCalendar)
+    return content
 }
 
-/// The walk on docs-site at `step`, on Magalu's br-se1-a, or a new host there.
-@MainActor
-func galleryInfrastructureFlow(_ step: InfrastructureStep, newHost: Bool = false) -> InfrastructureFlow {
-    var draft = InfrastructureDraft(repositoryID: "docs-site", name: "production", accountID: "pac_01M8X6A", domainAccountID: "dpa_01M8X6E")
-    draft.host = newHost ? .new(region: "br-se1", sizeID: "cloud-bs1.small") : .existing("hst_01M8X6G")
-    if step == .environment { draft.domainName = "docs.tp.dev.br" }
-    return InfrastructureFlow(repository: "docs-site", step: step, draft: draft)
-}
-
-/// The page on `repo`'s Infrastructure section in a window `window` pt wide, beside the sidebar, drawn unscrolled.
-@MainActor
-func repoInfrastructureScreen(
-    _ fixture: String, repo: String, flow: InfrastructureFlow? = nil, window: CGFloat
-) -> some View {
-    ReposPageView(
-        page: galleryRepoInfrastructurePage(infrastructureVariants.contains(fixture) ? "repos-infrastructure" : fixture), selection: repo, section: .infrastructure, actions: .none, scrolls: false,
-        infrastructure: RepoInfrastructureContent(repository: repo, section: galleryRepoInfrastructure(fixture), flow: flow)
-    )
-        .inPageContainer()
-    .environment(\.offscreenSnapshot, true)
-    .frame(width: window - DesignTokens.Layout.sidebarWidth, alignment: .top)
-    .fixedSize(horizontal: false, vertical: true)
-    .background(DesignTokens.Surface.window.color)
-}
-
-/// The section's states, by name: none, provider, host (an existing one, and a new one), environment, provisioning,
-/// live and failed.
-@MainActor
-let repoInfrastructureStates: [(name: String, fixture: String, repo: String, flow: InfrastructureFlow?)] = [
-    ("repos-infrastructure-none", "repos-infrastructure", "docs-site", nil),
-    ("repos-infrastructure-provider", "repos-infrastructure", "docs-site", galleryInfrastructureFlow(.provider)),
-    ("repos-infrastructure-host", "repos-infrastructure", "docs-site", galleryInfrastructureFlow(.host)),
-    ("repos-infrastructure-host-new", "repos-infrastructure", "docs-site", galleryInfrastructureFlow(.host, newHost: true)),
-    ("repos-infrastructure-environment", "repos-infrastructure", "docs-site", galleryInfrastructureFlow(.environment)),
-    ("repos-infrastructure-saved", savedInfrastructureFixture, "mayor-profile", nil),
-    ("repos-infrastructure-refused", refusedInfrastructureFixture, "mayor-profile", nil),
-    ("repos-infrastructure-by-hand", byHandInfrastructureFixture, "mayor-profile", nil),
-    ("repos-infrastructure-unhealthy", unhealthyInfrastructureFixture, "mayor-profile", nil),
-    ("repos-infrastructure-silent", silentInfrastructureFixture, "mayor-profile", nil),
-    ("repos-infrastructure-unanswered", unansweredInfrastructureFixture, "mayor-profile", nil),
-    ("repos-infrastructure-corrected", correctedInfrastructureFixture, "mayor-profile", nil),
-    ("repos-infrastructure-late", lateInfrastructureFixture, "mayor-profile", nil),
-    ("repos-infrastructure-taking-over", takingOverInfrastructureFixture, "mayor-profile", nil),
-    ("repos-infrastructure-not-taken-over", notTakenOverInfrastructureFixture, "mayor-profile", nil),
-    ("repos-infrastructure-moving", movingInfrastructureFixture, "mayor-profile", nil),
-    ("repos-infrastructure-not-moved", notMovedInfrastructureFixture, "mayor-profile", nil),
-    ("repos-infrastructure-moved", movedInfrastructureFixture, "mayor-profile", nil),
-    ("repos-infrastructure-provisioning", "repos-infrastructure-provisioning", "mayor-profile", nil),
-    ("repos-infrastructure-live", "repos-infrastructure", "mayor-profile", nil),
-    ("repos-infrastructure-failed", "repos-infrastructure-failed", "mayor-profile", nil),
-]
-
-/// The Save sheet of production losing Redis and half of Postgres's disk.
-@MainActor
-func repoInfrastructureDataLossSheet() -> some View {
-    InfrastructureDataLossSheet(
-        loss: InfrastructureDataLoss(
-            environment: "production", lines: ["Postgres's disk shrinks from 20 GB to 10 GB.", "Redis and its data are removed."]
-        ),
-        confirm: {}, cancel: {}
-    )
-    .background(DesignTokens.Surface.window.color)
-}
-
-/// The move's sheet of production, in each of its states, and the sheet that removes the old copy.
-@MainActor
-func repoInfrastructureMoveSheets() -> [(name: String, view: AnyView)] {
+/// The move's sheet in `phase`, over the section it was opened from.
+private func infrastructureMoveSheet(_ phase: (InfrastructureMovePlan) -> InfrastructureMoveSheet.Phase) -> RepoInfrastructureContent {
     let plan = InfrastructureMovePlan(
-        from: "linux-1", to: "sites-1",
-        steps: [
-            "Get sites-1 ready", "Stop the site and show a maintenance page", "Copy the data from linux-1", "Check the copy and start the site on sites-1", "Send visitors to sites-1",
-            "Check that the site answers", "Allow changes again",
-        ],
-        savingOffSeconds: 96, data: [.init(service: "postgres", bytes: 50_331_648), .init(service: "redis", bytes: 1_200_000)], digest: "d"
+        from: "apps", to: "sites-2", steps: moveSteps(current: 0).map(\.title), savingOffSeconds: 96,
+        data: [.init(service: "postgres", bytes: 50_331_648), .init(service: "redis", bytes: 1_200_000)], digest: "d"
     )
-    let phases: [(String, InfrastructureMoveSheet.Phase)] = [
-        ("reading", .reading), ("ready", .ready(plan)), ("starting", .starting(plan)), ("unanswered", .unanswered),
-        ("refused", .refused(["sites-1 is offline: turn it on, or check its connection."])),
-    ]
-    let targets = [InfrastructureMoveSheet.Target(id: "hst_sites", name: "sites-1"), .init(id: "hst_2", name: "linux-2")]
-    return phases.map { name, phase in
-        ("repos-infrastructure-move-\(name)", AnyView(InfrastructureMoveSheetView(
-            sheet: InfrastructureMoveSheet(environmentID: "env_01M8X6R", name: "production", targets: targets, targetID: "hst_sites", phase: phase), confirm: {}, cancel: {}
-        )))
-    } + [("repos-infrastructure-old-copy", AnyView(InfrastructureOldCopySheetView(
-        sheet: InfrastructureOldCopySheet(moveID: "mov_1", site: "mayor-profile production", host: "linux-1"), confirm: {}, cancel: {}
-    )))]
+    let targets = [InfrastructureMoveSheet.Target(id: "hst_sites_2", name: "sites-2")]
+    return infrastructureMove(moves: false)
+        .moving(InfrastructureMoveSheet(environmentID: "env_01M8X6R", name: "production", targets: targets, targetID: "hst_sites_2", phase: phase(plan)))
 }
 
-/// The deploy's sheet of production, in each of its states, with the plan the fixture QA walks answers.
+struct RepoInfrastructureStory {
+    let name: String
+    let content: RepoInfrastructureContent
+    var still = RepoInfrastructureStill()
+
+    init(_ name: String, _ content: RepoInfrastructureContent, still: RepoInfrastructureStill = RepoInfrastructureStill()) {
+        self.name = "repos-infrastructure-\(name)"
+        self.content = content
+        self.still = still
+    }
+}
+
 @MainActor
-func repoInfrastructureDeploySheets() -> [(name: String, sheet: InfrastructureDeploySheet)] {
-    let change = InfrastructureChange.init(what:from:to:)
-    let commit = "b81e6f24c09d7a3355e6f7a8b9c0d1e2f3a4b5c6"
-    let update = InfrastructureDeployPlan(
-        commit: commit, title: "Publish decrees from the API", changes: ["api", "site", "worker"].map { change($0, "51c8e07d93ab", "d4a96f1370be") },
-        live: .init(commit: "3f9c1d7ab2e84560c1d2e3f4a5b6c7d8e9f0a1b2", title: "Show the mayor's agenda by week", memoryMB: 1024),
-        commits: [
-            "Sort decrees by their date of publication", "Keep the agenda's week when a filter changes",
-            "Show a decree's number in the search", "Say when a decree was last changed",
-        ], commitCount: 11, migrations: ["0007_decrees.sql"], memoryMB: 1024
+let repoInfrastructureStories: [RepoInfrastructureStory] = {
+    let notEnoughRoom = { (form: inout EnvironmentForm) in
+        form.choose(memoryMB: 2048, of: "postgres")
+        form.choose(memoryMB: 1024, of: "api")
+    }
+    let newForm = infrastructureForm("new", check: "new")
+    var unread = infrastructureContent("behind", detail: "behind")
+    (unread.detail, unread.detailError) = (nil, .failed("The versions could not be read: the repository's clone is missing."))
+    var unreachable = infrastructureContent("behind")
+    (unreachable.section, unreachable.readError) = (nil, .unreachable)
+    var retryRefused = infrastructureContent("step-fails")
+    retryRefused.retryProblems = ["env_01M8X6T": [InfrastructureProblem("ghcr.io refused the pull credential (401).", fix: .settings)]]
+    var setupFailed = newForm
+    setupFailed.form = EnvironmentForm(repositoryID: "shop")
+    setupFailed.form?.setupFailed("The repository does not say what its services are.")
+    var checkFailed = newForm
+    checkFailed.form?.choose(memoryMB: 1024, of: "api")
+    checkFailed.form?.unanswered("Symphony isn't answering.")
+    var saveRefused = newForm
+    saveRefused.form?.saveRefused("An environment named preview was made meanwhile.")
+    var none = infrastructureContent("one")
+    none.section = RepoInfrastructure(
+        environments: infrastructureAnswer("environments/none", InfrastructureEnvironments.decode), hosts: infrastructureAnswer("hosts", InfrastructureHosts.decode),
+        now: infrastructureNow, calendar: infrastructureCalendar
     )
-    let first = InfrastructureDeployPlan(
-        commit: commit, title: update.title,
-        changes: ["api", "site", "worker", "postgres", "redis", "address"].map { change($0, nil, $0 == "address" ? "mayor.com.br" : "new") },
-        migrations: ["0001_init.sql", "0002_news.sql", "0003_agenda.sql", "0007_decrees.sql"], memoryMB: 1024
-    )
-    let adopted = InfrastructureDeployPlan(
-        commit: commit, title: update.title, changes: update.changes + [change("migration", nil, "node dist/migrate.js")],
-        live: .init(commit: nil, title: nil, memoryMB: 768), commits: nil, memoryMB: 1024
-    )
-    var unread = update
-    unread.unread = .init(error: "Could not read from remote repository", fetchedAt: repoInfrastructureNow.addingTimeInterval(-3 * 3600))
-    var unknown = update
-    (unknown.commits, unknown.commitCount, unknown.migrations) = (nil, 0, nil)
-    unknown.changes.append(change("migration", nil, "node dist/migrate.js"))
-    let phases: [(String, InfrastructureDeploySheet.Phase)] = [
-        ("reading", .reading), ("first", .ready(first)), ("by-hand", .ready(adopted)), ("update", .ready(update)), ("starting", .starting(update)),
-        ("unanswered", .unanswered(update)), ("unread", .ready(unread)), ("unknown", .ready(unknown)),
-        ("refused", .refused([
-            InfrastructureProblem("The API's image is not published for b81e6f2 yet: wait for the repository's build."),
-            InfrastructureProblem("Symphony has no image pull credential: add one in Settings.", fix: .settings),
-            InfrastructureProblem("The API needs Redis, which is off: turn it on.", fix: .environment),
-        ])),
+    // While the site is down for maintenance its host keeps every service of it stopped and says them paused; only its
+    // data runs, for the copy.
+    var moving = infrastructureMove { environment, move in
+        (move.steps, move.canStop, move.saving) = (moveSteps(current: 2), true, false)
+        for service in environment.live?.services ?? [] where !["postgres", "redis"].contains(service) { environment.health[service] = "paused" }
+        environment.status = "applying"
+    }
+    if var detail = moving.detail {
+        for place in detail.services.indices where !["postgres", "redis"].contains(detail.services[place].name) { detail.services[place].health = "paused" }
+        moving.detail = detail
+    }
+    let moved = infrastructureMove { environment, move in
+        (move.state, move.oldCopy) = (.done, .kept)
+        environment.hostID = "hst_sites_2"
+    }
+    return [
+        // The walk, in its order.
+        .init("new-environment", newForm),
+        .init("two-web-apps", infrastructureForm("two-web-apps", check: "two-web-apps")),
+        .init("not-enough-room", infrastructureForm("new", check: "not-enough-room", notEnoughRoom)),
+        .init("created", infrastructureContent("created")),
+        .init("first-deploy", infrastructureDeploy("created", plan: "first-deploy")),
+        .init("deploying", infrastructureContent("deploying")),
+        .init("step-fails", infrastructureContent("step-fails")),
+        .init("behind", infrastructureContent("behind")),
+        .init("deploy-version", infrastructureDeploy("behind", plan: "deploy")),
+        .init("roll-back", infrastructureDeploy("rolled-forward", plan: "roll-back")),
+        .init("remove", infrastructureRemoval()),
+        // What the pointer shows.
+        .init("environment-menu", infrastructureContent("behind"), still: .init(openMenu: .environment("production"))),
+        .init("memory-menu", newForm, still: .init(openMenu: .memoryLimit("api"))),
+        .init("domain-menu", newForm, still: .init(openMenu: .domain("site"))),
+        .init("version-menu", infrastructureDeploy("behind", plan: "deploy"), still: .init(openMenu: .version)),
+        .init("switch-tooltip", newForm, still: .init(reasonTip: "api")),
+        .init("undo-tooltip", infrastructureDeploy("rolled-forward", plan: "roll-back"), still: .init(reasonTip: "")),
+        .init("kin-hover", newForm, still: .init(hoveredService: "api")),
+        .init("host-hover", newForm, still: .init(hoveredHost: "apps")),
+        .init("button-hover", newForm, still: .init(hoveredButton: "Create Environment")),
+        // The page that makes or edits one.
+        .init("name-taken", infrastructureForm("new", check: "name-taken") { $0.write(name: "production") }),
+        .init("address-taken", infrastructureForm("new", check: "address-taken") { $0.write(subdomain: "shop", of: "site") }),
+        .init("one-web-app-off", infrastructureForm("two-web-apps", check: "one-web-app-off") { $0.toggle(webApp: "admin") }),
+        .init("data-of-one-web-app-off", infrastructureForm("data-of-one-web-app", check: "data-of-one-web-app") { $0.toggle(webApp: "admin") }),
+        .init("edit", infrastructureForm("edit", check: "edit", edits: true)),
+        .init("no-host", infrastructureForm("new", check: "no-host")),
+        .init("setup-failed", setupFailed),
+        .init("check-unanswered", checkFailed),
+        .init("save-refused", saveRefused),
+        // The sheets.
+        .init("roll-back-undo", infrastructureDeploy("rolled-forward", plan: "roll-back-undo", undo: true)),
+        .init("deploy-reading", infrastructureDeploy("behind", plan: "deploy-latest") { $0.phase = .reading }),
+        .init("deploy-starting", infrastructureDeploy("behind", plan: "deploy-latest") { if let plan = $0.plan { $0.phase = .starting(plan) } }),
+        .init("deploy-unanswered", infrastructureDeploy("behind", plan: "deploy-latest") { if let plan = $0.plan { $0.phase = .unanswered(plan) } }),
+        .init("deploy-unread", infrastructureDeploy("behind", plan: "unread")),
+        .init("deploy-refused", infrastructureDeploy("behind", plan: "deploy-latest") {
+            $0.phase = .refused([
+                InfrastructureProblem("The environment needs 0.4 GB more than sites has.", fix: .environment),
+                InfrastructureProblem("ghcr.io refused the pull credential (401).", fix: .settings),
+            ])
+        }),
+        .init("remove-ready", infrastructureRemoval { $0.typedName = "preview" }),
+        .init("remove-refused", infrastructureRemoval { ($0.typedName, $0.problem) = ("preview", "preview is being deployed.") }),
+        // The section in its other states.
+        .init("none", none),
+        .init("rolling-back", infrastructureContent("rolling-back")),
+        .init("removing", infrastructureContent("removing")),
+        .init("remove-failed", infrastructureContent("remove-failed")),
+        .init("try-again-refused", retryRefused),
+        .init("changes-waiting", infrastructureContent("changes-waiting")),
+        .init("host-silent", infrastructureContent("host-silent", hosts: "hosts-silent")),
+        .init("unanswered", infrastructureContent("unanswered")),
+        .init("unhealthy", infrastructureContent("unhealthy")),
+        .init("undo-failed", infrastructureContent("undo-failed")),
+        .init("undo-late", infrastructureContent("undo-late")),
+        .init("taking-over", infrastructureContent("taking-over")),
+        .init("not-taken-over", infrastructureContent("not-taken-over")),
+        .init("by-hand", infrastructureContent("by-hand")),
+        .init("two-addresses", infrastructureContent("two-addresses")),
+        // A move to another host, and what it leaves.
+        .init("move-menu", infrastructureMove(moves: false), still: .init(openMenu: .environment("production"))),
+        .init("move-reading", infrastructureMoveSheet { _ in .reading }),
+        .init("move-ready", infrastructureMoveSheet { .ready($0) }),
+        .init("move-starting", infrastructureMoveSheet { .starting($0) }),
+        .init("move-unanswered", infrastructureMoveSheet { _ in .unanswered }),
+        .init("move-refused", infrastructureMoveSheet { _ in .refused(["sites-2 is offline: turn it on, or check its connection."]) }),
+        .init("moving", moving),
+        .init("move-not-stopped", moving.moving(nil, stopRefusal: "The site is on its new host already, and may have saved there. Move it back instead.")),
+        .init("not-moved", infrastructureMove { environment, move in
+            (move.state, move.steps, move.deployID) = (.failed, moveSteps(current: 2, failed: true), environment.deploy?.id)
+            (environment.status, environment.cause) = ("failed", "The data could not be copied: postgres: no space left on device.")
+        }),
+        .init("moved", moved),
+        .init("old-copy", moved.moving(nil, oldCopy: InfrastructureOldCopySheet(moveID: "mov_1", site: "shop production", host: "apps"))),
+        .init("images-unread", infrastructureContent("behind", detail: "images-unread")),
+        .init("no-usage", infrastructureContent("behind", detail: "no-usage")),
+        .init("versions-unread", unread),
+        .init("unreachable", unreachable),
     ]
-    return phases.map { ("repos-infrastructure-deploy-\($0.0)", InfrastructureDeploySheet(environmentID: "env_01M8X6R", name: "production", phase: $0.1, readAt: repoInfrastructureNow)) }
+}()
+
+/// The height the window is drawn at: what the longest of its pages takes.
+let infrastructureWindowHeight: CGFloat = 1500
+
+/// `story` in the app's window, `window` pt wide, its sheet over it.
+@MainActor
+func repoInfrastructureWindow(_ story: RepoInfrastructureStory, window: CGFloat) -> some View {
+    let content = story.content
+    let place = RepoInfrastructurePlace(repository: content.repository, formTitle: content.form?.title)
+    let dispatch = DispatchControl(window: .connected, paused: false, state: nil, now: infrastructureNow)
+    let line = HealthLine(
+        window: .connected, dispatch: dispatch, build: DiagnosticsPayload.Build(version: "0.0.1.1308", sha: "2905ee5b0d1e2f34"), appVersion: "0.0.1.1308",
+        lastUpdate: infrastructureNow, counts: HealthLine.Counts(inProgress: 3, queued: 12, needYou: 0), timeZone: infrastructureCalendar.timeZone
+    )
+    return HStack(spacing: 0) {
+        Sidebar(sidebarStoryEntries(waiting: 0, problems: 0), current: .page(.repos)) { _ in }
+        VStack(spacing: 0) {
+            WindowBarPage {
+                WindowBar(
+                    WindowBarControls(canGoBack: true, breadcrumb: WindowBreadcrumb(place: .view(.repos), shownFrom: .repos, repoInfrastructure: place)),
+                    actions: WindowBarActions(), findText: .constant("")
+                ) { EmptyView() }
+            } page: {
+                PageContainer {
+                    ReposPageView(
+                        page: galleryRepoInfrastructurePage(), selection: content.repository, section: .infrastructure, actions: .none, scrolls: false,
+                        infrastructure: content
+                    )
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
+            }
+            StatusLine(line) { DispatchStatusControl(dispatch) {} }
+        }
+    }
+    .frame(width: window, height: infrastructureWindowHeight)
+    .windowBackdrop()
+    .overlay { repoInfrastructureSheet(content) }
+    .environment(\.offscreenSnapshot, true)
+    .environment(\.repoInfrastructureStill, story.still)
+}
+
+/// The section's sheet, in the middle of the window it dims.
+@MainActor @ViewBuilder
+private func repoInfrastructureSheet(_ content: RepoInfrastructureContent) -> some View {
+    let shape = RoundedRectangle(cornerRadius: DesignTokens.RepoInfrastructure.sheetRadius, style: .continuous)
+    if content.deploySheet != nil || content.removalSheet != nil || content.moveSheet != nil || content.oldCopySheet != nil {
+        ZStack {
+            DesignTokens.ColorToken.surfaceOverlay.color
+            Group {
+                if let sheet = content.deploySheet {
+                    InfrastructureDeploySheetView(sheet: sheet, section: content.section, actions: .none)
+                } else if let sheet = content.removalSheet {
+                    EnvironmentRemovalSheetView(sheet: sheet, actions: .none)
+                } else if let sheet = content.moveSheet {
+                    InfrastructureMoveSheetView(sheet: sheet, confirm: {}, cancel: {}).background(DesignTokens.Surface.window.color)
+                } else if let sheet = content.oldCopySheet {
+                    InfrastructureOldCopySheetView(sheet: sheet, confirm: {}, cancel: {}).background(DesignTokens.Surface.window.color)
+                }
+            }
+            .clipShape(shape)
+            .elevation(.level4, in: shape)
+            .floatingLayer()
+        }
+    }
 }

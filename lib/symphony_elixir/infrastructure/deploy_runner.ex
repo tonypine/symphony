@@ -1,7 +1,8 @@
 defmodule SymphonyElixir.Infrastructure.DeployRunner do
   @moduledoc """
-  Moves the running deploys on (`SymphonyElixir.Infrastructure.Deploys.advance/2`), and the sites that go to another
-  host (`SymphonyElixir.Infrastructure.EnvironmentMove.advance/2`): at start, since a restart
+  Moves the running deploys on (`SymphonyElixir.Infrastructure.Deploys.advance/2`), the sites that go to another
+  host (`SymphonyElixir.Infrastructure.EnvironmentMove.advance/2`), and the removals of environments
+  (`SymphonyElixir.Infrastructure.EnvironmentRemoval.advance/2`): at start, since a restart
   may have come in the middle of one, when one starts or its host said something new (`wake/1`), and every few
   seconds while one is not done. It also looks at the addresses of a host
   (`SymphonyElixir.Infrastructure.AddressKeeper`) at start, as the host reports (`keep_addresses/2`) and, by the same
@@ -13,7 +14,7 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
 
   require Logger
 
-  alias SymphonyElixir.Infrastructure.{AddressKeeper, Deploys, EnvironmentMove}
+  alias SymphonyElixir.Infrastructure.{AddressKeeper, Deploys, EnvironmentMove, EnvironmentRemoval}
 
   @interval_ms 5_000
   # A host reports every 30 seconds: what came while the runner was busy is one check.
@@ -63,9 +64,8 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
 
   defp run(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
-    deploys = Enum.map(Deploys.unfinished(), &advance(Deploys, &1.id))
-    moves = Enum.map(EnvironmentMove.unfinished(), &advance(EnvironmentMove, &1.id))
-    waiting? = :wait in (deploys ++ moves)
+    unfinished = for module <- [Deploys, EnvironmentMove, EnvironmentRemoval], do: Enum.map(module.unfinished(), &advance(module, &1.id))
+    waiting? = :wait in List.flatten(unfinished)
     host_ids = AddressKeeper.host_ids()
     state = host_ids |> Enum.reject(&checked_within?(state, &1, state.silent_interval_ms)) |> Enum.reduce(state, &check(&2, &1))
 
@@ -103,7 +103,7 @@ defmodule SymphonyElixir.Infrastructure.DeployRunner do
   rescue
     # One's defect stops neither the others nor its own next try.
     exception ->
-      Logger.error("Deploy could not be moved on deploy_id=#{id} reason=#{Exception.format(:error, exception, __STACKTRACE__)}")
+      Logger.error("#{inspect(module)} could not be moved on id=#{id} reason=#{Exception.format(:error, exception, __STACKTRACE__)}")
       :wait
   end
 end

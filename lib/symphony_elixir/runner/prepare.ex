@@ -95,23 +95,29 @@ defmodule SymphonyElixir.Runner.Prepare do
          # The saved changes go back on the commit they were made on, before any merge: a merge that would overwrite
          # one of them is refused by git and left out, the change kept.
          :ok <- restored(saved && SavedWork.restore_files(saved, workspace, download)),
-         :ok <- if(saved, do: merge_origin_branch({git, merging}, repo, workspace), else: :ok),
+         :ok <- take_origin_branch({git, merging}, repo, get_in(spec, ["qa", "head"]), workspace),
          do: merge_base({git, merging}, repo, workspace)
   end
 
-  # The save's branch is the branch as its run left it: origin's may have moved on since (GitHub merged the base into
-  # it), and a push from a branch that lacks those commits is refused. They are merged in, as the base is; a merge
-  # that conflicts, or would overwrite a saved change, is aborted and the branch stays as the save left it.
-  defp merge_origin_branch({git, merging}, %{"branch" => branch}, workspace) do
-    remote = "refs/remotes/origin/#{branch}"
+  # A sandbox kept from an earlier run, and a save put back, hold the branch as that run left it, while the branch may
+  # have moved on GitHub since (its Update branch merged the base in, a person pushed): Symphony's clone caught up
+  # with it before the dispatch, so `origin/<branch>` holds it. The run takes it in, a fast-forward or a merge commit,
+  # or its push is refused as not a fast-forward with no way past it from the sandbox. A merge that conflicts, or
+  # would overwrite a change, is aborted, the branch stays as it was and the ticket is told. A QA run checks out the
+  # head it verifies, and takes nothing.
+  defp take_origin_branch({git, merging}, %{"branch" => branch}, nil, workspace) do
+    origin = "refs/remotes/origin/#{branch}"
 
-    with :ok <- git.(["rev-parse", "--verify", "--quiet", remote], workspace, "checkout"),
-         {:error, _step, _not_in_branch} <- git.(["merge-base", "--is-ancestor", remote, "HEAD"], workspace, "checkout") do
-      merge_or_leave({git, merging}, ["--no-edit", remote], {"origin/#{branch}", branch}, workspace)
+    with :ok <- git.(["rev-parse", "--verify", "--quiet", origin], workspace, "checkout"),
+         {:error, _step, _not_in_branch} <- git.(["merge-base", "--is-ancestor", origin, "HEAD"], workspace, "checkout") do
+      message = "Merge GitHub's #{branch} into the run's branch"
+      merge_or_leave({git, merging}, ["--no-edit", "-m", message, origin], {"origin/#{branch}", branch}, workspace)
     else
       _none_or_held -> :ok
     end
   end
+
+  defp take_origin_branch(_merger, _repo, _qa_head, _workspace), do: :ok
 
   # A merge that fails leaves the branch as it was, and the ticket is told why: the files it conflicts in, else git's
   # own words (a merge git refused to start, as one that would overwrite a saved change). A conflicting merge is
@@ -218,9 +224,18 @@ defmodule SymphonyElixir.Runner.Prepare do
 
   defp commands?(toolchain), do: commands(toolchain, "install") != [] or commands(toolchain, "prepare") != []
 
-  @doc "Where the clone goes when the caller names no workspace: `workspace` in the sandbox user's home folder."
+  @doc """
+  Where the clone goes when the caller names no workspace: the folder the sandbox names in
+  `SYMPHONY_WORKSPACE` (a Linux sandbox's volume, which outlives its container), else `workspace`
+  in the sandbox user's home folder.
+  """
   @spec default_workspace() :: Path.t()
-  def default_workspace, do: Path.join(System.user_home!(), "workspace")
+  def default_workspace do
+    case System.get_env("SYMPHONY_WORKSPACE") do
+      folder when folder in [nil, ""] -> Path.join(System.user_home!(), "workspace")
+      folder -> folder
+    end
+  end
 
   defp clone_or_fetch(git, repo, workspace) do
     if File.dir?(Path.join(workspace, ".git")) do
@@ -328,14 +343,22 @@ defmodule SymphonyElixir.Runner.Prepare do
   defp commands(%Toolchain{prepare: prepare}, "prepare"), do: Enum.map(prepare, & &1["run"])
 
   @doc """
-  `command` run with the runtimes of the manifest `toolchain` (`mise exec <tool>@<version> … -- sh -c
-  <command>`), as every command of the run runs; `command` itself when it names none.
+  `command` run with the runtimes of the manifest `toolchain` and the ones `added` during the run
+  (`SymphonyElixir.Runner.Runtimes.added/1`; an added version wins) (`mise exec <tool>@<version> … --
+  sh -c <command>`), as every command of the run runs; `command` itself when there are none.
   """
-  @spec in_runtimes(String.t(), Toolchain.t() | nil) :: String.t()
-  def in_runtimes(command, %Toolchain{runtimes: runtimes}) when map_size(runtimes) > 0,
-    do: Enum.join(["mise", "exec" | tools(runtimes)] ++ ["--", "sh", "-c", shell_quote(command)], " ")
+  @spec in_runtimes(String.t(), Toolchain.t() | nil, %{optional(String.t()) => String.t()}) :: String.t()
+  def in_runtimes(command, toolchain, added \\ %{}) do
+    case Map.merge(runtimes_of(toolchain), added) do
+      runtimes when map_size(runtimes) > 0 -> Enum.join(["mise", "exec" | tools(runtimes)] ++ ["--", "sh", "-c", shell_quote(command)], " ")
+      _none -> command
+    end
+  end
 
-  def in_runtimes(command, _toolchain), do: command
+  @doc "The runtimes the manifest `toolchain` declares (name -> version); none without one."
+  @spec runtimes_of(Toolchain.t() | nil) :: %{optional(String.t()) => String.t()}
+  def runtimes_of(%Toolchain{runtimes: runtimes}), do: runtimes
+  def runtimes_of(_toolchain), do: %{}
 
   @typedoc "Runs a shell command as `SymphonyElixir.Workspace.run_step_command/5` does: command, directory, worker host, env, timeout."
   @type step_command :: (String.t(), Path.t(), nil, map(), pos_integer() -> Runtimes.command_result())
@@ -343,15 +366,18 @@ defmodule SymphonyElixir.Runner.Prepare do
   @doc """
   How every command the runner runs for the run runs, whoever asks for it (a machine step of the
   walk, the agent's `run_tests` and `run_checks`): in its directory with the runtimes of the
-  manifest `toolchain` (`in_runtimes/2`), as the setup steps run theirs, and with the agent's
+  manifest `toolchain` and the ones added during the run (`in_runtimes/3`, read at each command, so a
+  runtime added a moment ago is there), as the setup steps run theirs, and with the agent's
   environment plus the command's own `env` (`run`, `SymphonyElixir.Workspace.run_step_command/5`
   by default), so the tool homes (`SymphonyElixir.Runner.ToolHomes`) and the run's services'
   addresses reach it; one that failed for the sandbox's memory says so (`SymphonyElixir.Runner.MemoryKills`). Answers a runner of the shape `t:SymphonyElixir.TestRunner.command_runner/0`.
+  `added` reads the runtimes added so far (default `SymphonyElixir.Runner.Runtimes.added/1`).
   """
-  @spec command_runner(Toolchain.t() | nil, step_command()) :: SymphonyElixir.TestRunner.command_runner()
-  def command_runner(toolchain, run \\ &Workspace.run_step_command/5) do
+  @spec command_runner(Toolchain.t() | nil, step_command(), (-> %{optional(String.t()) => String.t()})) ::
+          SymphonyElixir.TestRunner.command_runner()
+  def command_runner(toolchain, run \\ &Workspace.run_step_command/5, added \\ &Runtimes.added/0) do
     fn command, directory, env, timeout_ms ->
-      MemoryKills.run(fn -> run.(in_runtimes(command, toolchain), directory, nil, env, timeout_ms) end)
+      MemoryKills.run(fn -> run.(in_runtimes(command, toolchain, added.()), directory, nil, env, timeout_ms) end)
     end
   end
 

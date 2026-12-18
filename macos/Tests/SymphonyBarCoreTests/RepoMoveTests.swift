@@ -27,7 +27,7 @@ final class RepoMoveTests: XCTestCase {
 
     private let production = "env_01M8X6R"
     private static let plan = #"""
-    {"move":{"from":"linux-vm","to":"br-se1-a","steps":["Get br-se1-a ready","Stop the site and show a maintenance page"],"saving_off_seconds":96,
+    {"move":{"from":"apps","to":"sites","steps":["Get sites ready","Stop the site and show a maintenance page"],"saving_off_seconds":96,
      "data":[{"service":"postgres","bytes":50331648},{"service":"redis","bytes":null}],"blocked":[],"digest":"d1"}}
     """#
 
@@ -56,28 +56,34 @@ final class RepoMoveTests: XCTestCase {
                     return answer(200, try JSONSerialization.data(withJSONObject: list))
                 }
             ),
-            now: { ISO8601DateFormatter().date(from: "2026-12-03T06:15:00Z")! }, person: { "someone" }
+            now: { ISO8601DateFormatter().date(from: "2026-12-17T23:24:00Z")! }, person: { "someone" }
         )
     }
 
+    private func environment(_ model: RepoInfrastructureModel) throws -> InfrastructureEnvironment { try XCTUnwrap(model.section?.environment(production)) }
+
+    private func progress(_ model: RepoInfrastructureModel) throws -> RepoInfrastructure.Progress? { try XCTUnwrap(model.section).progress(environment(model), detail: nil) }
+
+    private func attention(_ model: RepoInfrastructureModel) throws -> [RepoInfrastructure.Attention] { try XCTUnwrap(model.section).attention(environment(model)) }
+
     private func row(_ model: RepoInfrastructureModel) throws -> RepoInfrastructure.EnvironmentRow {
-        try XCTUnwrap(model.section?.rows("mayor-profile").first)
+        try XCTUnwrap(model.section?.rows("shop").first)
     }
 
     func testTheMoveIsReadThenConfirmedAsItWasRead() async throws {
         let symphony = Symphony()
         let model = model(symphony)
         await model.read()
-        let environment = try XCTUnwrap(model.section?.environments(of: "mayor-profile").first)
-        XCTAssertEqual(model.section?.moveTargets(environment).map(\.name), ["br-se1-a"], "every host but its own")
-        XCTAssertEqual(model.section?.whereRows(environment).filter(\.movable).map(\.label), ["Host"])
+        let environment = try XCTUnwrap(model.section?.environments(of: "shop").first)
+        XCTAssertEqual(model.section?.moveTargets(environment).map(\.name), ["sites"], "every host but its own")
+        XCTAssertTrue(try row(model).movable)
 
         await model.openMove(production)
         XCTAssertEqual(model.moveSheet?.title, "Move production")
-        XCTAssertEqual(model.moveSheet?.confirmTitle, "Move to br-se1-a")
+        XCTAssertEqual(model.moveSheet?.confirmTitle, "Move to sites")
         let plan = try XCTUnwrap(model.moveSheet?.plan)
         XCTAssertEqual(plan.lines.map(\.label), ["Data copied", "Down for maintenance", "Old copy"])
-        XCTAssertEqual(plan.lines.map(\.value), ["Postgres 48 MB, Redis", "about 2 min", "kept on linux-vm until you remove it"])
+        XCTAssertEqual(plan.lines.map(\.value), ["Postgres 48 MB, Redis", "about 2 min", "kept on apps until you remove it"])
         let read = try XCTUnwrap(symphony.requests.last?.url)
         XCTAssertEqual(read.path, "/api/v1/control/infrastructure/environments/env_01M8X6R/move")
         XCTAssertEqual(read.query, "host_id=hst_01M8X6G")
@@ -89,11 +95,11 @@ final class RepoMoveTests: XCTestCase {
 
     func testWhatIsInTheWayIsSaidAndAnotherHostIsReadAgain() async throws {
         let symphony = Symphony()
-        symphony.answers["GET move"] = (200, Self.plan.replacingOccurrences(of: #""blocked":[]"#, with: #""blocked":["br-se1-a is silent."]"#))
+        symphony.answers["GET move"] = (200, Self.plan.replacingOccurrences(of: #""blocked":[]"#, with: #""blocked":["sites is silent."]"#))
         let model = model(symphony)
         await model.read()
         await model.openMove(production)
-        XCTAssertEqual(model.moveSheet?.phase, .refused(["br-se1-a is silent."]))
+        XCTAssertEqual(model.moveSheet?.phase, .refused(["sites is silent."]))
         await model.confirmMove()
         XCTAssertNil(symphony.sent("POST move"), "nothing read, nothing moved")
 
@@ -122,7 +128,7 @@ final class RepoMoveTests: XCTestCase {
         symphony.fails = ["POST move"]
         await model.confirmMove()
         XCTAssertEqual(model.moveSheet?.phase, .unanswered)
-        symphony.move = #"{"id":"mov_1","state":"running","from":"linux-vm","to":"br-se1-a","can_stop":true,"saving":true}"#
+        symphony.move = #"{"id":"mov_1","state":"running","from":"apps","to":"sites","can_stop":true,"saving":true}"#
         symphony.status = "applying"
         await model.read()
         XCTAssertNil(model.moveSheet)
@@ -133,36 +139,33 @@ final class RepoMoveTests: XCTestCase {
         let model = model(symphony)
         symphony.status = "applying"
         let running = { (more: String) in
-            #"{"id":"mov_1","state":"running","from":"linux-vm","to":"br-se1-a","steps":[{"title":"Stop the site and show a maintenance page","state":"current","seconds":null}],\#(more)}"#
+            #"{"id":"mov_1","state":"running","from":"apps","to":"sites","steps":[{"title":"Stop the site and show a maintenance page","state":"current","seconds":null}],\#(more)}"#
         }
         symphony.move = running(#""can_stop":true,"saving":true"#)
         await model.read()
-        XCTAssertEqual(try row(model).state, "Live · 2 min ago")
-        XCTAssertNil(try row(model).deployTitle)
-        XCTAssertEqual(try XCTUnwrap(model.section?.moveTargets(XCTUnwrap(model.section?.environments(of: "mayor-profile").first))), [])
+        XCTAssertEqual(try row(model).serving, .version(hash: "8cfc666", behind: 3), "it serves until it is stopped")
+        XCTAssertFalse(try row(model).movable)
+        XCTAssertEqual(try row(model).editReason, "It is moving")
+        XCTAssertEqual(try row(model).removeReason, "It is moving")
+        XCTAssertNil(try XCTUnwrap(model.section).latestOffer(environment(model)))
 
         symphony.move = running(#""can_stop":true,"saving":false"#)
         await model.read()
-        XCTAssertEqual(try row(model).state, "Down for maintenance")
-        XCTAssertEqual(try row(model).status, .working)
-        let situation = try XCTUnwrap(model.section?.situation("mayor-profile"))
-        XCTAssertEqual(situation.word, "Down for maintenance")
-        XCTAssertEqual(situation.status, .working, "a move under way asks nothing of a person")
-        guard case let .moving(move)? = try row(model).notes.first else { return XCTFail("\(try row(model).notes)") }
-        XCTAssertEqual(move.title, "Moving to br-se1-a")
-        XCTAssertEqual(move.steps.map(\.state), [.current])
+        XCTAssertEqual(try row(model).serving, .word("Down for maintenance"))
+        XCTAssertEqual(try row(model).status, .working, "a move under way asks nothing of a person")
+        XCTAssertEqual(try attention(model), [])
+        XCTAssertEqual(try progress(model)?.title, "Moving to sites")
+        XCTAssertEqual(try progress(model)?.steps.map(\.state), [.current])
+        XCTAssertEqual(try progress(model)?.retry, .stopMove)
 
         // Every service of the site stops for as long as it is down for maintenance, which is no trouble of its own:
         // its host says them paused.
-        let production = try XCTUnwrap(model.section?.environments(of: "mayor-profile").first)
-        var paused = production
+        var paused = try environment(model)
         paused.health = ["api": "paused", "worker": "paused", "site": "paused"]
         XCTAssertEqual(paused.unwell, [])
-        let dots = try XCTUnwrap(model.section).health(paused)
-        for service in ["site", "api", "worker"] {
-            XCTAssertEqual(dots.first { $0.service.rawValue == service }?.status, .idle, service)
-            XCTAssertEqual(dots.first { $0.service.rawValue == service }?.said, "paused on its host", service)
-        }
+        var detail = try XCTUnwrap(EnvironmentDetail.decode(RepoInfrastructureTests.data("environment/one")))
+        for place in detail.services.indices { detail.services[place].health = "paused" }
+        XCTAssertEqual(Set(try XCTUnwrap(model.section).serviceRows(detail, of: paused).map(\.status)), [.idle])
 
         symphony.answers["POST stop"] = (422, #"{"error":{"code":"cannot_move","message":"The site is on its new host already."}}"#)
         await model.stopMove("mov_1")
@@ -172,39 +175,42 @@ final class RepoMoveTests: XCTestCase {
         await model.stopMove("mov_1")
         XCTAssertNil(model.stopRefusal)
         XCTAssertEqual(symphony.sent("POST stop"), ["by": "someone"])
-        guard case let .moving(stopping)? = try row(model).notes.first else { return XCTFail("\(try row(model).notes)") }
-        XCTAssertEqual(stopping.title, "Stopping the move to br-se1-a")
+        XCTAssertEqual(try progress(model)?.title, "Stopping the move to sites")
+        XCTAssertNil(try progress(model)?.retry, "it is stopped once")
     }
 
     func testAFailedMoveLeavesTheSiteLiveAndDeployable() async throws {
         let symphony = Symphony()
         let model = model(symphony)
         await model.read()
-        let last = try XCTUnwrap(model.section?.environments(of: "mayor-profile").first?.deploy?.id)
+        let last = try XCTUnwrap(model.section?.environments(of: "shop").first?.deploy?.id)
         symphony.status = "failed"
-        symphony.move = #"{"id":"mov_1","state":"failed","from":"linux-vm","to":"br-se1-a","deploy_id":"\#(last)","saving":true}"#
+        symphony.move = #"{"id":"mov_1","state":"failed","from":"apps","to":"sites","deploy_id":"\#(last)","saving":true}"#
         await model.read()
-        XCTAssertEqual(try row(model).deployTitle, "Deploy…")
-        XCTAssertFalse(try row(model).deployFirst)
-        guard case let .failed(title, _, _, _, _)? = try row(model).notes.first else { return XCTFail("\(try row(model).notes)") }
-        XCTAssertEqual(title, "Not moved to br-se1-a")
+        XCTAssertEqual(try progress(model)?.title, "Not moved to sites")
+        XCTAssertNil(try progress(model)?.retry, "the version that serves is not deployed again for it")
+        XCTAssertTrue(try row(model).movable)
+        var changed = try environment(model)
+        changed.changesWaiting = true
+        changed.latestCommit = changed.deploy?.commit
+        XCTAssertEqual(try XCTUnwrap(model.section).latestOffer(changed)?.primary, true, "what was saved can still be deployed")
 
         // A deploy that failed after it is what is told.
         symphony.move = symphony.move.replacingOccurrences(of: last, with: "dep_before")
         await model.read()
-        XCTAssertEqual(try row(model).deployTitle, "Try Again…")
+        XCTAssertEqual(try progress(model)?.title.hasPrefix("Could not deploy"), true)
     }
 
     func testTheOldCopyIsRemovedOnlyOnceConfirmed() async throws {
         let symphony = Symphony()
         let model = model(symphony)
-        let moved = { (copy: String) in #"{"id":"mov_1","state":"done","from":"linux-vm","to":"br-se1-a","saving":true,"old_copy":"\#(copy)"}"# }
+        let moved = { (copy: String) in #"{"id":"mov_1","state":"done","from":"apps","to":"sites","saving":true,"old_copy":"\#(copy)"}"# }
         symphony.move = moved("kept")
         await model.read()
-        XCTAssertEqual(try row(model).notes, [.oldCopy(sentence: "The old copy of the data is still on linux-vm.", removable: true)])
+        XCTAssertEqual(try attention(model).map(\.sentence), ["The old copy of the data is still on apps"])
 
         model.askRemoveOldCopy(production)
-        XCTAssertEqual(model.oldCopySheet?.title, "Remove the old copy on linux-vm?")
+        XCTAssertEqual(model.oldCopySheet?.title, "Remove the old copy on apps?")
         model.dismissRemoveOldCopy()
         XCTAssertNil(model.oldCopySheet)
         XCTAssertNil(symphony.sent("POST remove_old_copy"))
@@ -217,14 +223,14 @@ final class RepoMoveTests: XCTestCase {
         symphony.move = moved("removing")
         await model.confirmRemoveOldCopy()
         XCTAssertNil(model.oldCopySheet)
-        XCTAssertEqual(symphony.sent("POST remove_old_copy"), ["confirmed": "mayor-profile production", "by": "someone"])
-        XCTAssertEqual(try row(model).notes, [.oldCopy(sentence: "Removing the old copy of the data from linux-vm.", removable: false)])
+        XCTAssertEqual(symphony.sent("POST remove_old_copy"), ["confirmed": "shop production", "by": "someone"])
+        XCTAssertEqual(try attention(model), [.init(status: .working, sentence: "Removing the old copy of the data from apps")])
         model.askRemoveOldCopy(production)
         XCTAssertNil(model.oldCopySheet, "it goes already")
 
         symphony.move = moved("removed")
         await model.read()
-        XCTAssertEqual(try row(model).notes, [])
+        XCTAssertEqual(try attention(model), [])
     }
 
     func testSizesAndTimesAreRoundedForAPerson() {

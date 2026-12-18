@@ -22,7 +22,8 @@ import (
 // Deployer carries the host's deploys out: each is a Compose project of its own, started beside the one
 // it replaces, so a failure takes away only what it started. Its steps (pull, data, migrate, start) are
 // each safe to do again, and where a deploy stands is kept on disk: an agent that restarts goes on from
-// there. Whether one serves is Symphony's to say, in the manifest, so that a file lost here takes no site down. The migration is a container of the project, found again by its labels, so it is never run twice.
+// there. Whether one serves is Symphony's to say, in the manifest, so that a file lost here takes no site down. The migration
+// and the undo are containers of the project, found again by their labels, so neither is ever run twice.
 type Deployer struct {
 	Applier Applier
 	// Dir keeps a file for each deploy.
@@ -195,15 +196,7 @@ func (d *Deployer) unanswered(ctx context.Context, err error) bool {
 func (d *Deployer) start(ctx context.Context, deploy manifest.Deploy, projects error) error {
 	name := deploy.Project.Name
 	if err := d.step(deploy.ID, manifest.DeployStepPull, func() error {
-		for _, image := range deploy.Images {
-			if _, err := d.Applier.Run(ctx, "", "image", "inspect", "--format", "{{.Id}}", image); err == nil {
-				continue
-			}
-			if err := d.Pull(ctx, deploy.ID, image); err != nil {
-				return err
-			}
-		}
-		return nil
+		return d.pullMissing(ctx, deploy)
 	}); err != nil {
 		return err
 	}
@@ -247,6 +240,19 @@ func (d *Deployer) start(ctx context.Context, deploy manifest.Deploy, projects e
 		project.Services = Awake(deploy)
 		return d.started(ctx, project, up)
 	})
+}
+
+// pullMissing pulls the images of deploy the host does not have.
+func (d *Deployer) pullMissing(ctx context.Context, deploy manifest.Deploy) error {
+	for _, image := range deploy.Images {
+		if _, err := d.Applier.Run(ctx, "", "image", "inspect", "--format", "{{.Id}}", image); err == nil {
+			continue
+		}
+		if err := d.Pull(ctx, deploy.ID, image); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // started fails unless every service of project is healthy, naming each that is not and what it printed.
@@ -332,20 +338,34 @@ func (d *Deployer) healthy(ctx context.Context, name string, within time.Duratio
 	}
 }
 
-// migrate runs the deploy's migration once: its container is made and started when the project has none,
-// and waited for when it has one, whatever made the agent lose sight of it.
+// migrate runs the deploy's migration once.
 func (d *Deployer) migrate(ctx context.Context, deploy manifest.Deploy) error {
-	name := deploy.Project.Name
-	found, err := d.Applier.containerOf(ctx, name, deploy.Migration)
+	printed, err := d.runOnce(ctx, deploy, deploy.Migration, "migration")
 	if err != nil {
 		return err
 	}
+	redact := d.redactor(deploy.Project)
+	return d.change(deploy.ID, func(report *manifest.DeployReport) { report.MigrationOutput = redact(printed) })
+}
+
+// errOutOfSight is a container that was started and whose end could not be read.
+var errOutOfSight = errors.New("docker wait")
+
+// runOnce runs the one-shot service of the deploy once, and answers the end of what it printed: its container is made and
+// started when the project has none, and waited for when it has one, whatever made the agent lose sight of it. what is
+// its name in a person's words.
+func (d *Deployer) runOnce(ctx context.Context, deploy manifest.Deploy, service, what string) (string, error) {
+	name := deploy.Project.Name
+	found, err := d.Applier.containerOf(ctx, name, service)
+	if err != nil {
+		return "", err
+	}
 	if found.id == "" || found.state == "created" {
-		if err := d.Applier.compose(ctx, name, "up", "-d", "--no-deps", "--no-recreate", "--pull", "never", deploy.Migration); err != nil {
-			return err
+		if err := d.Applier.compose(ctx, name, "up", "-d", "--no-deps", "--no-recreate", "--pull", "never", service); err != nil {
+			return "", err
 		}
-		if found, err = d.Applier.containerOf(ctx, name, deploy.Migration); err != nil {
-			return err
+		if found, err = d.Applier.containerOf(ctx, name, service); err != nil {
+			return "", err
 		}
 	}
 	within := orDefault(d.MigrateWithin, 30*time.Minute)
@@ -353,21 +373,23 @@ func (d *Deployer) migrate(ctx context.Context, deploy manifest.Deploy) error {
 	defer cancel()
 	output, err := d.Applier.Run(waiting, "", "wait", found.id)
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return "", ctx.Err()
 	}
 	logs, _ := d.Applier.Run(ctx, "", "logs", "--tail", "40", found.id)
 	printed := strings.TrimSpace(string(logs))
 	if waiting.Err() != nil {
-		return failed(printed, "The migration did not end within %s, and was stopped.", within)
+		if output, err := d.Applier.Run(ctx, "", "stop", "-t", "10", found.id); err != nil {
+			return "", failed(printed, "The %s did not end within %s, and could not be stopped: %s", what, within, strings.TrimSpace(string(output)))
+		}
+		return "", failed(printed, "The %s did not end within %s, and was stopped.", what, within)
 	}
 	if err != nil {
-		return fmt.Errorf("docker wait: %w: %s", err, strings.TrimSpace(string(output)))
+		return "", fmt.Errorf("%w: %w: %s", errOutOfSight, err, strings.TrimSpace(string(output)))
 	}
 	if status := strings.TrimSpace(string(output)); status != "0" {
-		return failed(printed, "The migration ended with status %s.", status)
+		return "", failed(printed, "The %s ended with status %s.", what, status)
 	}
-	redact := d.redactor(deploy.Project)
-	return d.change(deploy.ID, func(report *manifest.DeployReport) { report.MigrationOutput = redact(printed) })
+	return printed, nil
 }
 
 // step runs do as the deploy's step name, unless it is done already. One whose state can't be kept fails.

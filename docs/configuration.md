@@ -3805,15 +3805,15 @@ manifest (`.symphony/manifest.yml`): each scenario with a `run` line, `scenarios
 from, and what it `needs` (`desktop`, `emulator`). A changed file reaches the part that owns it
 (the longest matching path of the map) and every part that uses that one; the step runs every
 scenario that covers a reached part or a connection with a reached end, or whose `test_files`
-changed (every one when the manifest itself changed); which of the suite's tests run is the
+changed (a change to the manifest, Symphony's own file, reaches none); which of the suite's tests run is the
 tool's business, never the step's. It is skipped, saying why, when the change reaches no scenario
-with a run line. A
+with a run line, or only suites the run's host cannot run. A
 suite that needs the desktop (Symphony.app's, XCUITest, `xcodebuild test -project
 UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests` from `macos/`)
 runs only as a desktop job on a macOS host: the host agent runs its `xcodebuild test` as the desktop user
 `symphony-desktop`, one at a time under the host's desktop lock
-([infrastructure](design/infrastructure.md)); a run on no such host cannot run it, and the step says
-so. Any other suite runs in the run's workspace. Every suite's output is the step's output. A
+([infrastructure](design/infrastructure.md)); a run on no such host leaves it to CI, which runs the scenarios a pull request
+reaches, and the step says so. Any other suite runs in the run's workspace. Every suite's output is the step's output. A
 failing suite sends the run back to `code` with its failing tests and their messages (the last lines
 it printed when it names none), and the step's
 result on the ticket names each failed suite in its reason and keeps that list. The manifest's
@@ -3824,8 +3824,7 @@ it (a red base branch is Symphony's own watch, which files its fix ticket at the
 naming the failed tests; one that a rerun of the same commit passes is retitled as flaky and moves
 to the queue's end).
 The step never
-passes by default: when it could not run (no macOS host's desktop, the host refused the job, a suite
-that could not start), it pauses on a Question in the Inbox naming its cause, so the run stops
+passes by default: when it could not run (the host refused the job, a suite that could not start), it pauses on a Question in the Inbox naming its cause, so the run stops
 before Hand off and nothing is pushed; the answer runs it again, or sends the person's words to
 `code`, and starts the run by itself (a step that ran out of time asks the same, with no way past
 it): no separate Unblock is needed, whatever option the person
@@ -4559,6 +4558,22 @@ It runs at most 3 times per round of the run's `code` step (a round as `run_test
 call that ran something records a `checks.ran` on the ticket, with its `findings` and `formatted`
 counts, and the fourth call of a round is refused: the step list checks again after the step ends,
 with the `checks` step (`symphony:static_checks`), which runs the same checks and changes no file.
+
+On a host, `run_tests` and `run_checks` run each command with the manifest's runtimes and the ones
+added during the run (`runtime_add`'s, and the ones below), read at each command. A command whose
+program is missing gets its runtime before it answers, when the program is on Symphony's allow
+list: `python`, `python3`, `pip`, `pip3` (python), `node`, `npm`, `npx` (node), `go`, `deno` and
+`bun`, runtimes a host fills its cache with by downloading a published build. The program the
+command starts is looked for before it runs; one a script calls is found by the shell's "not found"
+after it ran, and the command runs once more. The version is the one the repository pins (its
+`mise.toml` `[tools]`, `.tool-versions`, `.python-version`, `.nvmrc` or `.node-version`; a version
+number, never an alias), else the latest, recorded as the version installed. The install takes the
+command's time: what is left runs it, and an install that used it all leaves the command unrun, to
+be tried at the next call. Each runtime is tried once in the run: one the host cannot install is
+reported on the ticket (`runtime.not_added`, with why) and named in the answers
+(`runtimes_not_installed`), and the command fails as before, as does a program off the list. While
+the run has a runtime the change's `.symphony/manifest.yml` does not declare, both tools' answers say
+so (`undeclared_runtimes` and its message), so the agent declares it.
 
 ### Push check
 

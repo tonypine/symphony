@@ -152,6 +152,13 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   """
   @callback tests_not_run(output :: String.t()) :: [test_not_run()]
 
+  @doc """
+  As `c:tests_not_run/1`, for a framework whose output names a test's package or module and not
+  its file's path: `project_dir` (absolute) is where the manifest runs it, which says how a package
+  maps to a folder.
+  """
+  @callback tests_not_run(output :: String.t(), project_dir :: String.t()) :: [test_not_run()]
+
   @doc "The results the finished command left, or `:none` when it reached none (a build error, a crash)."
   @callback read_results(finished_command()) :: {:ok, results()} | :none
 
@@ -183,7 +190,12 @@ defmodule SymphonyElixir.TestRunner.Adapter do
   @callback reached(finished_command(), file :: String.t()) :: reached()
 
   @optional_callbacks test_commands: 0, pick: 3, failed_test: 3, test_of?: 3, tests_run: 1, reached: 2
-  @optional_callbacks report_arguments: 1, tests_in: 2, built_source: 3, tests_not_run: 1, failures_in_output: 1
+  @optional_callbacks report_arguments: 1,
+                      tests_in: 2,
+                      built_source: 3,
+                      tests_not_run: 1,
+                      tests_not_run: 2,
+                      failures_in_output: 1
 
   @doc "`failure` with the test file its results say it is of; as it is when they say none (nil)."
   @spec in_file(failure(), String.t() | nil) :: failure()

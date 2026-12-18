@@ -19,7 +19,7 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
 
   require Logger
 
-  alias SymphonyElixir.Infrastructure.{Deploy, DeployPlan, Deploys, Host, Store}
+  alias SymphonyElixir.Infrastructure.{Deploy, DeployAddresses, DeployPlan, Deploys, EnvironmentRemoval, Host, Store}
   alias SymphonyElixir.Infrastructure.Drivers.Cloudflare
 
   # How long after it was last waited for a write without an answer may still be done.
@@ -184,13 +184,19 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   # `switching` or another deploy that did already, in the place of the one it replaces. A site taken over is
   # among them though its address may be on a tunnel of its own: it answers through this one too when a switch fails.
   defp served(host, switching) do
-    own = on_host(host)
+    own = Enum.reject(on_host(host), & &1.removing?)
     live = Enum.filter(own, &(&1.state == "live"))
     switched = Enum.filter(own, &(&1.state == "running" and &1.address["switched"] == true))
     for %{address: %{"hostname" => hostname}} = deploy <- live ++ switched ++ List.wrap(switching), into: %{}, do: {hostname, deploy}
   end
 
-  defp on_host(host), do: Store.read(fn -> Store.where(Deploy, :host_id, host.id) end)
+  # Each deploy on the host once for each of its addresses. None is sent to one of an environment being removed.
+  defp on_host(host) do
+    Store.read(fn ->
+      removing = EnvironmentRemoval.environment_ids()
+      for deploy <- Store.where(Deploy, :host_id, host.id), seen <- DeployAddresses.each(deploy), do: Map.put(seen, :removing?, deploy.environment_id in removing)
+    end)
+  end
 
   # The whole list the tunnel is to have: Symphony's rules first, so that none for `*` takes an address before them,
   # then every other rule as it was found and in its order, the last one for what has none.
@@ -209,7 +215,11 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   # The hostnames whose rules are Symphony's to take away when no deploy serves them: those with the path only its
   # deploys answer, and the one of a site taken over that was removed since, as its person had set it.
   defp gone(host, found) do
-    removed = for %{kind: "adopted", state: state} = deploy when state in ["replaced", "removed"] <- on_host(host), do: deploy
+    removed =
+      for %{kind: "adopted", state: state, address: %{}} = deploy <- on_host(host),
+          state in ["replaced", "removed"] or deploy.removing?,
+          do: deploy
+
     reached = fn %{address: address, plan: plan} -> service(found, address["hostname"]) == plan["public"]["upstream"] end
     by_hand = for deploy <- removed, reached.(deploy), do: deploy.address["hostname"]
     marked = for %{"path" => "^" <> _ = path} = rule <- found, String.starts_with?(path, marker_rule("")), do: rule["hostname"]
@@ -353,6 +363,11 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
   defp restore(input, %{"zone_id" => zone_id}, %{"id" => id} = record, before, at),
     do: write_marking_unanswered(at, fn -> Cloudflare.restore_cname(input, zone_id, id, record["name"], before) end)
 
+  @doc "Removes the record Symphony made for an address of an environment being removed, wherever it points by now."
+  @spec forget_record(Cloudflare.input(), map(), map(), at()) :: kept()
+  def forget_record(input, address, environment, at),
+    do: change_record(input, address, environment, &(&1 && restore(input, address, &1, nil, at)))
+
   @doc "Removes the record of an address no version serves any more, while it still points where it was left."
   @spec remove_record(Cloudflare.input(), map(), map(), at()) :: kept()
   def remove_record(input, %{"target" => target} = address, environment, at) do
@@ -410,6 +425,8 @@ defmodule SymphonyElixir.Infrastructure.HostTunnel do
     Enum.find(same_address(deploy), &(&1.state == "failed" and &1.stage == "undo" and not taken?(&1) and later?(deploy, &1) and is_map_key(&1.address, "before")))
   end
 
-  defp same_address(%{address: %{"hostname" => hostname}}), do: Store.read(fn -> Enum.filter(Store.all(Deploy), &(&1.address["hostname"] == hostname)) end)
+  defp same_address(%{address: %{"hostname" => hostname}}),
+    do: Store.read(fn -> Deploy |> Store.all() |> Enum.flat_map(&DeployAddresses.each/1) |> Enum.filter(&(&1.address["hostname"] == hostname)) end)
+
   defp later?(one, other), do: {one.created_at, one.id} > {other.created_at, other.id}
 end

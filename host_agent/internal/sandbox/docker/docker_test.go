@@ -36,7 +36,7 @@ import (
 // exists, and `update` is only recorded. An image is held once pulled (image-<name, / as _>); the
 // pull of $FAKE_REFUSED_IMAGE fails, and with $FAKE_PULL_SECONDS every pull takes that long.
 // `image ls` lists $FAKE_DOCKER_STATE/images, `ps -a` the images in used-images, and `image rm`
-// is only recorded.
+// is only recorded. As Docker, `start` refuses a container whose /run/symphony bind source is gone.
 const fakeDocker = `#!/bin/sh
 state="$FAKE_DOCKER_STATE"
 printf '%s\n' "$*" >> "$state/argv"
@@ -50,7 +50,9 @@ case "$1 $2" in
   mounts='{"Destination":"/opt/symphony/runners"},{"Destination":"/usr/local/share/mise"}'
   [ -f "$state/no-runners-mount-$last" ] && mounts='{"Destination":"/usr/local/share/mise"}'
   [ -f "$state/no-runtimes-mount-$last" ] && mounts='{"Destination":"/opt/symphony/runners"}'
-  printf '[{"State":{"Status":"%s"%s},"Mounts":[%s],"NetworkSettings":{"Networks":{"%s-net":{"IPAddress":"172.30.0.2"}}}}]\n' "$status" "$health" "$mounts" "$last"
+  image="ghcr.io/tonypine/symphony-run:abc"
+  [ -f "$state/image-of-$last" ] && image=$(cat "$state/image-of-$last")
+  printf '[{"Config":{"Image":"%s"},"State":{"Status":"%s"%s},"Mounts":[%s],"NetworkSettings":{"Networks":{"%s-net":{"IPAddress":"172.30.0.2"}}}}]\n' "$image" "$status" "$health" "$mounts" "$last"
   exit 0 ;;
 "image inspect")
   [ -f "$state/image-$(echo "$last" | tr / _)" ] || { echo "Error: No such image: $last" >&2; exit 1; }
@@ -72,13 +74,22 @@ create)
   name=""; previous=""
   for argument; do [ "$previous" = "--name" ] && name="$argument"; previous="$argument"; done
   [ -n "$name" ] || { echo adapter-box; exit 0; }
+  image=""; previous=""
+  for argument; do [ "$previous" = "sleep" ] && image="$argument"; previous="$argument"; done
+  echo "$image" > "$state/image-of-$name"
+  for argument; do case "$argument" in "type=bind,src="*",dst=/run/symphony") control="${argument#type=bind,src=}"; echo "${control%,dst=/run/symphony}" > "$state/control-src-$name" ;; esac; done
   echo created > "$state/container-$name"; exit 0 ;;
 cp) [ -n "$FAKE_ADAPTER" ] || { echo "Error: No such image" >&2; exit 1; }; cp -R "$FAKE_ADAPTER" "$last"; exit 0 ;;
-start) echo running > "$state/container-$last"; exit 0 ;;
+start)
+  # As Docker, it refuses a container whose control folder, a bind source, is gone.
+  if [ -f "$state/control-src-$last" ] && [ ! -d "$(cat "$state/control-src-$last")" ]; then
+    echo "Error response from daemon: invalid mount config for type \"bind\": bind source path does not exist: $(cat "$state/control-src-$last")" >&2; exit 1
+  fi
+  echo running > "$state/container-$last"; exit 0 ;;
 rm)
   case "$*" in *symphony-svc-*) [ -n "$FAKE_SERVICE_RM_FAILS" ] && { echo "Error response from daemon: $FAKE_SERVICE_RM_FAILS" >&2; exit 1; } ;; esac
   for argument; do
-    rm -f "$state/container-$argument" "$state/health-$argument" "$state/svc-$argument"
+    rm -f "$state/container-$argument" "$state/health-$argument" "$state/svc-$argument" "$state/image-of-$argument" "$state/no-runners-mount-$argument" "$state/no-runtimes-mount-$argument" "$state/control-src-$argument"
     [ -f "$state/services" ] && { grep -vxF -- "$argument" "$state/services" > "$state/services.new"; mv "$state/services.new" "$state/services"; }
   done
   exit 0 ;;
@@ -441,16 +452,62 @@ func TestCreateMountsSymphonysCABundleOnlyWhenThereIsOne(t *testing.T) {
 	}
 }
 
-func TestCreateDeclinesASandboxMadeBeforeTheRunnerCacheWasMounted(t *testing.T) {
+func TestCreateMakesAgainASandboxMadeBeforeTheRunnerCacheWasMounted(t *testing.T) {
 	f := setup(t)
 	ctx := context.Background()
 	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
 		t.Fatal(err)
 	}
 	_ = os.WriteFile(filepath.Join(f.state, "no-runners-mount-symphony-sbx-formbricks-SY-1"), nil, 0o644)
-	_, err := f.driver.Create(ctx, parsedSpec(t))
-	if err == nil || !strings.Contains(err.Error(), "made before the runner cache was mounted") {
-		t.Fatalf("err %v", err)
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if creates := f.linesStarting(t, "create "); len(creates) != 2 {
+		t.Fatalf("creates %v", creates)
+	}
+}
+
+func TestCreateMakesAgainASandboxMadeFromAnotherImageAndKeepsItsWorkspace(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	// The sandbox was made from an older run image, and a newer one is the run's.
+	_ = os.WriteFile(filepath.Join(f.state, "image-of-symphony-sbx-formbricks-SY-1"), []byte("ghcr.io/tonypine/symphony-run:old\n"), 0o644)
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if removed := f.linesStarting(t, "rm -f symphony-sbx-"); len(removed) != 1 || removed[0] != "rm -f symphony-sbx-formbricks-SY-1" {
+		t.Fatalf("removed %q", removed)
+	}
+	if volumesRemoved := f.linesStarting(t, "volume rm "); len(volumesRemoved) != 0 {
+		t.Fatalf("the workspace volume went: %q", volumesRemoved)
+	}
+	creates := f.linesStarting(t, "create ")
+	if len(creates) != 2 || !strings.Contains(creates[1], " ghcr.io/tonypine/symphony-run:abc infinity") {
+		t.Fatalf("creates %v", creates)
+	}
+	// The runner clones into the volume, so the new container finds the ticket's work there.
+	if !strings.Contains(creates[1], "--mount type=volume,src=symphony-sbx-formbricks-SY-1-work,dst=/work ") || !strings.Contains(creates[1], " -e SYMPHONY_WORKSPACE=/work ") {
+		t.Fatalf("creates %v", creates)
+	}
+}
+
+func TestCreateKeepsASandboxFromAnotherImageWhileItsRunnerStillAnswers(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(f.state, "image-of-symphony-sbx-formbricks-SY-1"), []byte("ghcr.io/tonypine/symphony-run:old\n"), 0o644)
+	// The agent restarted under a live run: its runner still answers on the control socket.
+	listen(t, f, "formbricks-SY-1")
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if creates := f.linesStarting(t, "create "); len(creates) != 1 {
+		t.Fatalf("creates %v", creates)
 	}
 }
 
@@ -466,6 +523,43 @@ func TestCreateStartsAStoppedSandboxAgain(t *testing.T) {
 	}
 	if creates, starts := f.linesStarting(t, "create "), f.linesStarting(t, "start "); len(creates) != 1 || len(starts) != 2 {
 		t.Fatalf("creates %v starts %v", creates, starts)
+	}
+}
+
+// restarted is a driver as the agent has one once it started again: f.driver's roots, nothing else.
+func (f fixture) restarted() *Driver {
+	driver := New(f.proxy)
+	driver.ControlRoot, driver.CacheRoot, driver.AdapterRoot = f.driver.ControlRoot, f.driver.CacheRoot, f.driver.AdapterRoot
+	driver.RunnerRoot, driver.RuntimeRoot, driver.StateRoot = f.driver.RunnerRoot, f.driver.RuntimeRoot, f.driver.StateRoot
+	driver.ProxyPort, driver.Firewall = f.driver.ProxyPort, f.driver.Firewall
+	return driver
+}
+
+// The host restarted: /run, a tmpfs, lost the stopped sandbox's control folder, which Docker needs to
+// start it. The agent makes it again, as at creation, and serves the sandbox's agent socket in it.
+func TestCreateRemakesTheControlFolderOfAStoppedSandbox(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	if _, err := f.driver.Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(f.state, "container-symphony-sbx-formbricks-SY-1"), []byte("exited"), 0o644)
+	folder := filepath.Join(f.control, "formbricks-SY-1")
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.restarted().Create(ctx, parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	if creates, starts := f.linesStarting(t, "create "), f.linesStarting(t, "start "); len(creates) != 1 || len(starts) != 2 {
+		t.Fatalf("creates %v starts %v", creates, starts)
+	}
+	info, err := os.Stat(folder)
+	if err != nil || !info.IsDir() || info.Mode().Perm() != 0o777 {
+		t.Fatalf("the control folder: %v, %v", info, err)
+	}
+	if socket, err := os.Stat(filepath.Join(folder, agentSocket)); err != nil || socket.Mode()&os.ModeSocket == 0 {
+		t.Fatalf("the agent socket: %v, %v", socket, err)
 	}
 }
 

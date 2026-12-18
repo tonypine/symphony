@@ -2361,22 +2361,9 @@ MainActor.assumeIsolated {
         if scheme == .light {
             for (name, view) in vmSessionStories() { render(view, scheme, to: "\(name)-\(suffix).png") }
         }
-        // The Repos page's Infrastructure section (SY-9): no environment, the three steps (with a new host), a deploy
-        // under way, live, failed, the Save sheet of a revision that loses data, and the deploy's sheet.
-        for (name, fixture, repo, flow) in repoInfrastructureStates {
-            renderScreen(scheme, to: name) { repoInfrastructureScreen(fixture, repo: repo, flow: flow, window: $0) }
-        }
-        render(repoInfrastructureDataLossSheet(), scheme, to: "repos-infrastructure-data-loss-\(suffix).png")
-        for (name, view) in repoInfrastructureMoveSheets() {
-            render(view.environment(\.offscreenSnapshot, true).background(DesignTokens.Surface.window.color), scheme, to: "\(name)-\(suffix).png")
-        }
-        for (name, sheet) in repoInfrastructureDeploySheets() {
-            render(
-                InfrastructureDeploySheetView(sheet: sheet, confirm: {}, cancel: {})
-                    .environment(\.offscreenSnapshot, true)
-                    .background(DesignTokens.Surface.window.color),
-                scheme, to: "\(name)-\(suffix).png"
-            )
+        // The Repos page's Infrastructure section, in the app's window.
+        for story in repoInfrastructureStories {
+            renderScreen(scheme, to: story.name, height: infrastructureWindowHeight) { repoInfrastructureWindow(story, window: $0) }
         }
         render(infrastructureAddSheet(.host, provider: "prv_locaweb"), scheme, to: "infrastructure-add-host-\(suffix).png")
         render(infrastructureAddSheet(.host, provider: "prv_locaweb", phase: .checking), scheme, to: "infrastructure-add-checking-\(suffix).png")

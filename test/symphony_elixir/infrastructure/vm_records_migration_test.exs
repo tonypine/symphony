@@ -4,7 +4,7 @@ defmodule SymphonyElixir.Infrastructure.VmRecordsMigrationTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Environment, Host, HostVm, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Environment, EnvironmentRevision, Host, HostVm, Store}
 
   @fixtures Path.expand("../../support/fixtures/released_vm_records", __DIR__)
   @new_fields [:vm_name, :vm_size, :vm_size_change]
@@ -63,6 +63,36 @@ defmodule SymphonyElixir.Infrastructure.VmRecordsMigrationTest do
     restart_symphony_store()
     assert hosts() == moved
     assert Infrastructure.events() == []
+  end
+
+  test "a site's saved environment and its VM are both brought to this version at one start, and the next start changes nothing" do
+    released!("pair")
+    [environment] = Store.read(fn -> Store.all(Environment) end)
+    before = Path.expand("../../fixtures/previous_release/environments.json", __DIR__) |> File.read!() |> Jason.decode!() |> Map.fetch!("live")
+
+    revision = %{
+      id: environment.current_revision_id,
+      environment_id: environment.id,
+      number: 1,
+      saved_by: "person",
+      services: before["services"],
+      domain: before["domain"],
+      rollout: before["rollout"],
+      created_at: environment.created_at,
+      updated_at: environment.updated_at
+    }
+
+    {:atomic, :ok} = :mnesia.transaction(fn -> :mnesia.write({EnvironmentRevision.table(), revision.id, revision}) end)
+    stored = fn -> Store.read(fn -> {Store.all(EnvironmentRevision), Store.all(Environment)} end) end
+    restart_symphony_store()
+
+    assert {[revision], [^environment]} = migrated = stored.()
+    assert %{addresses: %{"site" => %{"name" => "shop.example.com"}}, services: %{"site" => %{"memory_mb" => 512}}} = revision
+    assert %{vm_name: "symphony-host", vm_size: %{"cpu_cores" => _cores}} = vm_of(named("example-pc"))
+
+    hosts = hosts()
+    restart_symphony_store()
+    assert {stored.(), hosts()} == {migrated, hosts}
   end
 
   test "a machine whose VM is being made is moved when the making ends" do

@@ -407,8 +407,7 @@ The state root is found as Symphony finds it:
 
 Repos is a page of the Symphony window, under Factory (SY-4; it was its own window). The sidebar's **Repos**, the
 menu bar's **Repos…**, Setup's links and a ticket's **Change Review…** all open it, the last on the repo's Review
-sheet; the window reopens on the repo selected last. The page follows the prototype in
-`docs/design/prototypes/repos-infrastructure`.
+sheet; the window reopens on the repo selected last.
 
 On the left, one List card per entry of `repositories:`, in config order, with **Add Repo…** (⌘N) under them: the
 key, one fact on the right (how many agents work on it, else how many tickets wait for a slot), and a status line
@@ -419,9 +418,17 @@ the first problem when it needs attention, or **Not checked** while Symphony isn
 
 On the right, the selected repo's name (with **Default** on the repo that takes the issues no other repo's route
 matches), **Pause** with its reason field or **Resume**, and its Situation line; then a section menu, **Source**,
-**Linear**, **Workflow** and **Review**, and the chosen section as settings groups and rows. Each section's
+**Linear**, **Workflow**, **Review** and **Infrastructure**, and the chosen section as settings groups and rows. Each section's
 editable group has an **Edit…** in its title, which opens that section's sheet over the window (see [Edit,
 disconnect or remove a clone](#edit-disconnect-or-remove-a-clone)). The banner of the last change sits over the name.
+
+**Infrastructure** takes the page's whole width, without the list, **Pause** and the Situation line. It shows the repo's
+environments (address, host, live version), the picked one's deploy or removal step by step, its versions with
+**Deploy…** and **Roll Back…**, and its services with a day of CPU and memory. **Add an Environment…** and an
+environment's **Edit…** open a page of their own over it, a place in the breadcrumb, which **Cancel** and Back close.
+That page works out no name, address or memory rule itself: it sends each draft to Symphony's `check` and shows the
+answer, and its button is on only while the last answer is for what the page now holds. **Remove…** asks for the
+environment's name. The Gallery draws every state from `Tests/Fixtures/repo-infrastructure`.
 
 While Symphony answers, the page shows each repo as Symphony's `GET /api/v1/repos` reports it:
 
@@ -1299,6 +1306,7 @@ reached with Tab.
   build/SymphonyGallery --shot button --width 1440 --appearance light --out /tmp/shots # a component's board
   build/SymphonyGallery --shot ticket-page --variation ticket-page-waiting --width 2460 --appearance dark --out /tmp/shots
   build/SymphonyGallery --shot-list list.json          # every picture a list names, in one run (Gallery/DrawingList.swift)
+  build/SymphonyGallery --shot home --variation home-queue --width 2460 --scale 2 --appearance dark --out /tmp/shots # two pixels a point
   build/SymphonyGallery --open home --variation home-queue --width 1440 --height 900 --appearance dark
   ```
 

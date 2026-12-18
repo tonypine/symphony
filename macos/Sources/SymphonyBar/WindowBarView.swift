@@ -11,7 +11,7 @@ extension SymphonyWindowModel {
     /// Where the window is: the destination, or on a page the destination it was opened from, the ticket's epic and
     /// its identifier.
     var breadcrumb: WindowBreadcrumb {
-        WindowBreadcrumb(place: history.current, shownFrom: selection, epic: shownTicket == nil ? nil : ticketEpic)
+        WindowBreadcrumb(place: history.current, shownFrom: selection, epic: shownTicket == nil ? nil : ticketEpic, repoInfrastructure: repoInfrastructurePlace)
     }
 
     /// What the bar shows, with the sidebar `sidebarShown`; the Inbox's count marked not current while Symphony is
@@ -39,6 +39,11 @@ extension SymphonyWindowModel {
             } else {
                 show(.initiatives)
             }
+        case .repos:
+            reposPage?.infrastructure.closeForm()
+            reposPage?.model.section = .first
+        case .repoInfrastructure:
+            reposPage?.infrastructure.closeForm()
         case nil:
             break
         }

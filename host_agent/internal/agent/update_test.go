@@ -89,7 +89,7 @@ func sandboxOf(t *testing.T, runs *Runs, key string) {
 func TestAPersonsCommandHoldsTheUpdate(t *testing.T) {
 	a := &Agent{Log: log.New(io.Discard, "", 0)}
 	a.runs = &Runs{Dir: t.TempDir(), Log: a.Log}
-	if err := a.holdForUpdate(context.Background()); err != nil {
+	if err := a.holdForUpdate(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if command := (commands.Command{Type: "host.command", Data: []byte(`{"session_id":"ssh_1","command":"true","time_limit_seconds":1}`)}); a.hostCommands.Start(context.Background(), command) == nil {
@@ -102,14 +102,14 @@ func TestAPersonsCommandHoldsTheUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	var declined *commands.Declined
-	if err := a.holdForUpdate(context.Background()); !errors.As(err, &declined) || a.runs.updating {
+	if err := a.holdForUpdate(context.Background(), nil); !errors.As(err, &declined) || a.runs.updating {
 		t.Fatalf("hold = %v, runs held %v", err, a.runs.updating)
 	}
 	close(blocked)
 	a.hostCommands.Wait()
 	// A run that holds the update gives the commands back.
 	a.runs.mu.Lock()
-	err := a.holdForUpdate(context.Background())
+	err := a.holdForUpdate(context.Background(), nil)
 	a.runs.mu.Unlock()
 	if !errors.As(err, &declined) {
 		t.Fatalf("hold = %v", err)
@@ -202,6 +202,32 @@ func TestAnAgentWithARunnerRunningRefusesTheUpdate(t *testing.T) {
 	}
 	if program(t, a) != "the old build" || runs.updating {
 		t.Fatal("a busy agent changed")
+	}
+}
+
+// A runner that waits on a person's answer is paused, not running: Symphony names its run, and its
+// sandbox does not hold the update. Another sandbox's running runner still does.
+func TestARunnerWaitingOnAnAnswerDoesNotHoldTheUpdate(t *testing.T) {
+	a, runs, driver, _, _ := updating(t)
+	if err := runs.record("run-waiting", "formbricks-SY-1", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	driver.state = sandbox.StateRunning
+	waiting := command(t, map[string]any{"id": 7, "type": "agent.update", "arch": selfupdate.Arch(), "sha256": sha(newBuild), "waiting_runs": []string{"run-waiting"}})
+	if err := runs.record("run-busy", "formbricks-SY-2", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.handleHostCommand(context.Background(), waiting); !declined(err) || !strings.Contains(err.Error(), "a runner is running in sandbox formbricks-SY-2") {
+		t.Fatalf("err = %v", err)
+	}
+	if err := runs.forget("formbricks-SY-2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.handleHostCommand(context.Background(), waiting); err != nil {
+		t.Fatal(err)
+	}
+	if program(t, a) != newBuild || !runs.updating {
+		t.Fatal("the update was not installed past a waiting runner")
 	}
 }
 

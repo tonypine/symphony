@@ -46,7 +46,7 @@
       "created_at": "2026-12-03T06:12:10Z",
       "updated_at": "2026-12-03T06:14:30Z",
       "repositories": [
-        "mayor-profile"
+        "shop"
       ],
       "status": null,
       "recreate": null,
@@ -100,7 +100,7 @@
       "created_at": "2026-12-03T01:40:11Z",
       "updated_at": "2026-12-03T06:14:12Z",
       "repositories": [
-        "mayor-profile"
+        "shop"
       ],
       "status": null,
       "recreate": null,

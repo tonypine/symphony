@@ -2,7 +2,7 @@
   "hosts": [
     {
       "id": "hst_01M8X6G",
-      "name": "br-se1-a",
+      "name": "sites",
       "provider_account_id": "pac_01M8X6A",
       "created_by": "symphony",
       "region": "br-se1",
@@ -17,7 +17,7 @@
       "enrolled_at": "2026-12-03T06:13:02Z",
       "agent_credential_id": "agc_01M8X6I",
       "agent_version": "0.1.4",
-      "last_reported_at": "2026-12-03T06:14:30Z",
+      "last_reported_at": "2026-12-17T23:23:48Z",
       "last_report": {
         "vcpu": 2,
         "ram_gb": 4,
@@ -39,7 +39,7 @@
       "created_at": "2026-12-03T06:12:10Z",
       "updated_at": "2026-12-03T06:14:30Z",
       "repositories": [
-        "mayor-profile"
+        "shop"
       ],
       "status": null,
       "recreate": null,
@@ -52,7 +52,7 @@
     },
     {
       "id": "hst_01M8X6M",
-      "name": "linux-vm",
+      "name": "apps",
       "provider_account_id": "pac_owned",
       "created_by": "person",
       "region": null,
@@ -64,7 +64,7 @@
       "enrolled_at": "2026-12-03T01:40:11Z",
       "agent_credential_id": "agc_01M8X6O",
       "agent_version": "0.1.4",
-      "last_reported_at": "2026-12-03T06:14:12Z",
+      "last_reported_at": "2026-12-17T23:23:48Z",
       "last_report": {
         "vcpu": 4,
         "ram_gb": 8,
@@ -88,7 +88,7 @@
       "created_at": "2026-12-03T01:40:11Z",
       "updated_at": "2026-12-03T06:14:12Z",
       "repositories": [
-        "mayor-profile"
+        "shop"
       ],
       "status": null,
       "recreate": null,

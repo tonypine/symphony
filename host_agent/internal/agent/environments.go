@@ -48,15 +48,20 @@ func (a *Agent) newDeployer() *apply.Deployer {
 	}
 }
 
-// converge brings the host to m: the images it asks for ahead, its networks, the projects Symphony took over, its own
-// projects, then its deploys. A project taken over that could not be kept stops what comes after it but the deploys
-// already started: the connector must not take traffic for a site it can't reach. One of its own that could not be
-// kept stops only the deploy whose data it is (apply.BlockingDeploy).
+// converge brings the host to m: what it removes goes, then come the images it asks for ahead, its networks, the
+// projects Symphony took over, its own projects, its deploys and their undos. A removal that fails stops nothing. A
+// project taken over that could not be kept stops what comes after it but the deploys already started: the connector
+// must not take traffic for a site it can't reach. One of its own that could not be kept stops only the deploy whose
+// data it is (apply.BlockingDeploy).
 func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool) error {
 	a.converging.Lock()
 	defer a.converging.Unlock()
-	a.reservedMemoryMB.Store(int64(m.ReservedMemoryMB))
+	a.remove(ctx, m)
 	applier := a.applier
+	for _, removal := range m.Removals {
+		// What is left of one that failed is its own to take away.
+		applier.Keep = append(applier.Keep, removal.Projects...)
+	}
 	if m.Deploys == nil {
 		// A Symphony from before deploys: it has no word for what serves a site, so nothing is taken away.
 		present, err := applier.Projects()
@@ -70,9 +75,10 @@ func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool)
 	again, rest := splitWritable(m.SiteData)
 	siteData := applier.SiteData(ctx, again, nil)
 	defer func() { a.keepSiteData(append(siteData, applier.SiteData(ctx, rest, m.Deploys)...)) }()
+	var reports []manifest.AdoptedReport
 	err := applier.EnsureNetworks(ctx, m.Networks)
 	if err == nil {
-		reports := applier.Adopt(ctx, m.Adopted)
+		reports = applier.Adopt(ctx, m.Adopted)
 		a.adopted.mu.Lock()
 		a.adopted.reports = reports
 		a.adopted.mu.Unlock()
@@ -90,7 +96,9 @@ func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool)
 	if err == nil {
 		err = applier.Apply(ctx, m, changed)
 	}
-	return errors.Join(err, a.deployer.Converge(ctx, m.Deploys, changed, err), ahead)
+	err = errors.Join(err, a.deployer.Converge(ctx, m.Deploys, changed, err), ahead)
+	a.undo(ctx, m, reports)
+	return err
 }
 
 func splitWritable(all []manifest.SiteData) (writable, others []manifest.SiteData) {
@@ -205,19 +213,19 @@ func (a *Agent) putDeploys(report *manifest.Report) {
 	report.Adopted = a.adopted.reports
 	report.MovesSites, report.SiteData = true, a.adopted.siteData
 	a.adopted.mu.Unlock()
+	a.putLeaving(report)
 }
 
-// slots are the host's for runs: what its projects may use is taken off its memory first, but never the
-// last slot, since their limits are far above what they use. The limits a person set on the host say it outright.
+// slots are the host's for runs: the limits a person set on the host say them outright; else what its environments may
+// use is taken off its memory first, and none is left on a host whose memory is promised to them, as Symphony computes
+// it too.
 func (a *Agent) slots(figures machine.Figures) int {
 	if a.runs != nil {
 		if limits := a.runs.limits.Load(); limits != nil {
 			return limits.TicketPlaces()
 		}
 	}
-	without := capacity.Slots(a.MaxSlots, figures.VCPU, figures.RAMGB)
-	with := capacity.Slots(a.MaxSlots, figures.VCPU, figures.RAMGB-float64(a.reservedMemoryMB.Load())/1024)
-	return max(with, min(without, 1))
+	return capacity.Slots(a.MaxSlots, figures.VCPU, figures.RAMGB-float64(a.reservedMemoryMB.Load())/1024)
 }
 
 // pullForDeploy pulls image with the credential Symphony hands over for the deploy deployID.

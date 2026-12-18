@@ -95,6 +95,10 @@ defmodule SymphonyElixir.CheckProofTest do
 
     failed_other = tests_ran(["test/a_test.exs", "test/b_test.exs"], %{failed: 1, skipped: 1, failed_files: ["test/b_test.exs"]})
     assert faults(claims, [failed_other]) == %{"c1" => "skipped"}
+    # A step that skipped tests and names every one it skipped, none in this file (a Go package's
+    # skips are in other files), skipped none of this file's.
+    other_files = test_step("tests_changed", %{test_files: ["test/a_test.exs"], tests_skipped: 23, tests_not_run: []})
+    assert faults(claims, [other_files]) == %{}
   end
 
   test "a test no run of Symphony was given never ran, and an empty manifest is named as why" do

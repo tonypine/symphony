@@ -226,6 +226,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("run.prepared", payload, _event), do: {"Run prepared", [text(payload, :image)]}
   defp summary("run.setup_step", payload, _event), do: {text(payload, :step) || "Setup step", [text(payload, :state), text(payload, :error)]}
   defp summary("runtime.added", payload, _event), do: {"Runtime added", [text(payload, :runtime)]}
+  defp summary("runtime.not_added", payload, _event), do: {"Runtime not added", [text(payload, :runtime), text(payload, :error)]}
   defp summary("service.started", payload, _event), do: {"Service started", [text(payload, :image), started_by(text(payload, :by))]}
   defp summary("work.save_asked", _payload, _event), do: {"Saving the work before its VM is replaced", []}
   defp summary("desktop.control_taken", _payload, %Event{actor: actor}), do: {"#{person_name(actor)} took control of the VM's desktop", []}
@@ -491,6 +492,13 @@ defmodule SymphonyElixir.TicketEvents.Summary do
     do: {"Maintenance page started again", [site(payload), said]}
 
   defp summary("infrastructure.move_step", payload, _event), do: {move_title(payload), [site(payload)]}
+
+  defp summary("infrastructure.environment_removing", %{state: "failed"} = payload, _event),
+    do: {"Environment not removed", ["#{text(payload, :repository_id)} #{text(payload, :name)}", text(payload, :cause)]}
+
+  defp summary("infrastructure.environment_removing", payload, _event), do: {"Environment being removed", ["#{text(payload, :repository_id)} #{text(payload, :name)}"]}
+  defp summary("infrastructure.environment_removed", payload, _event), do: {"Environment removed", ["#{text(payload, :repository_id)} #{text(payload, :name)}"]}
+  defp summary("infrastructure.published_images_read", payload, _event), do: {"Published images read", [text(payload, :problem) || text(payload, :registry)]}
   defp summary("infrastructure.environment_adopted", payload, _event), do: {"Site taken over", ["#{text(payload, :repository_id)} #{text(payload, :name)}", text(payload, :project)]}
   defp summary("infrastructure.host_manifest_rendered", payload, _event), do: {"Host manifest rendered", [plural(length(list(field(payload, :environment_revision_ids))), "environment")]}
   defp summary("infrastructure.host_reported", payload, _event), do: {"Host reported", [text(payload, :status)]}

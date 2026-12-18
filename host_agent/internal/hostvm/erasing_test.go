@@ -10,7 +10,7 @@ import (
 )
 
 // erases finds what can remove a VM, a disk, a container, a volume or a folder, or write over one.
-var erases = regexp.MustCompile(`Remove-VM -|Remove-Item|Format-Volume|\.Tart, "(?:delete|clone)"|"(?:rm|down)", |New-VHD|os\.RemoveAll\(|Optimize-VHD|"prune"`)
+var erases = regexp.MustCompile(`Remove-VM -|Remove-Item|Format-Volume|\.Tart, "(?:delete|clone)"|"(?:rm|down)", |"volume", "rm"|New-VHD|os\.RemoveAll\(|Optimize-VHD|"prune"`)
 
 // erasing is every place of the agent that can erase, by file, how many there are and why none of them
 // can take an environment's data unasked. A new one fails the test below until it is placed here.
@@ -29,7 +29,8 @@ var erasing = map[string]struct {
 	"internal/apply/adopted.go":                       {1, "the containers and networks of an app a person put up, once Symphony says a deploy replaced it; never its data's project, a volume or a file"},
 	"internal/apply/datacopy.go":                      {1, "the file a copy was brought in, inside the new database's container"},
 	"internal/apply/sitedata.go":                      {3, "the mark of a finished copy; and an old copy's containers and volumes, once a person asked for it by name and the move has ended"},
-	"internal/sandbox/docker/docker.go":               {5, "a ticket's sandbox, by its name; an image no container uses"},
+	"internal/apply/removal.go":                       {3, "an environment's containers, volumes and folders, data too: only the projects a removal of Symphony's manifest names, which a person asked for by the environment's name, each thing's own label compared, and none the manifest also keeps"},
+	"internal/sandbox/docker/docker.go":               {6, "a ticket's sandbox, by its name, and its container alone when made from an older image (its workspace volume stays); an image no container uses"},
 	"internal/sandbox/docker/services.go":             {1, "a ticket's services, by their label"},
 	"internal/sandbox/docker/vmchecks.go":             {1, "the image of a new VM's check, by its name"},
 	"internal/sandbox/docker/adapters.go":             {3, "the container an adapter's image was copied from, and the copy"},

@@ -1,7 +1,8 @@
 defmodule SymphonyElixir.RemoteRuns.Places do
   @moduledoc """
   How many of a host's places are free: the one count of what it holds, for tickets and GitHub jobs alike, against the
-  limits it works by (`SymphonyElixir.Infrastructure.VmLimits`).
+  limits it works by (`SymphonyElixir.Infrastructure.VmLimits`), and no more than the memory promised to the sites on it
+  leaves (`SymphonyElixir.Infrastructure.HostMemory`).
 
   It stores nothing. A place is held by anything in the union, by what holds it (a ticket's sandbox, a GitHub job), of:
 
@@ -25,7 +26,7 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   require Logger
 
   alias SymphonyElixir.GitHubRunners.Runners
-  alias SymphonyElixir.Infrastructure.VmLimits
+  alias SymphonyElixir.Infrastructure.{HostMemory, Store, VmLimits}
   alias SymphonyElixir.RunStore
 
   # The registry the remote runs' tasks register in, whose entries go with the process that made them.
@@ -43,13 +44,23 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   """
   @spec free(map(), kind(), holders()) :: {non_neg_integer(), reason() | nil}
   def free(host, kind, held \\ list_holders()) when kind in [:ticket, :github_job] do
-    with %VmLimits{} = limits <- VmLimits.of(host),
+    with %VmLimits{} = limits <- limits(host),
          {:room, places} <- room(limits, kind, taken(host, held)),
          nil <- low_memory(host, held) do
       {places, nil}
     else
       nil -> {0, :no_free_slot}
       reason -> {0, reason}
+    end
+  end
+
+  # The host's limits, its places no more than the memory promised to the sites on it leaves.
+  defp limits(host) do
+    with %VmLimits{} = limits <- VmLimits.of(host) do
+      case Store.read(fn -> HostMemory.promises(host.id) end) do
+        promises when is_list(promises) -> %{limits | places: HostMemory.places_at_once(host, limits, promises)}
+        {:error, _unread} -> limits
+      end
     end
   end
 

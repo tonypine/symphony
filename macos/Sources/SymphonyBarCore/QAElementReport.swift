@@ -229,18 +229,18 @@ public enum QAElementNames {
     public static let infrastructureHead = "infrastructure-head"
     /// The Repos page's Infrastructure section (SY-9) and its parts.
     public static let repoInfrastructure = "repo-infrastructure"
-    public static let infrastructureStepper = "infrastructure-stepper"
-    public static let infrastructureCost = "infrastructure-cost"
-    public static let infrastructureFailure = "infrastructure-failure"
+    /// The bubble that says why a control is off.
+    public static let reasonTip = "reason-tip"
     public static let infrastructureSteps = "infrastructure-steps"
-    public static let infrastructureWhere = "infrastructure-where"
+    public static let infrastructureAttention = "infrastructure-attention"
     public static let infrastructureDeploy = "infrastructure-deploy"
     public static let infrastructureMove = "infrastructure-move"
     public static let infrastructureOldCopy = "infrastructure-old-copy"
-    public static let infrastructureDataLoss = "infrastructure-data-loss"
-    public static func infrastructureAccount(_ id: String) -> String { "infrastructure-account-" + slug(id) }
+    public static let infrastructureRemoval = "infrastructure-removal"
+    public static let environmentForm = "environment-form"
+    public static let environmentSummary = "environment-summary"
     public static func infrastructureHost(_ id: String) -> String { "infrastructure-host-card-" + slug(id) }
-    public static func infrastructureTile(_ service: String) -> String { "infrastructure-tile-" + slug(service) }
+    public static func infrastructureVersion(_ hash: String) -> String { "infrastructure-version-" + slug(hash) }
     public static func infrastructureService(_ service: String) -> String { "infrastructure-service-" + slug(service) }
     public static func infrastructureEnvironment(_ name: String) -> String { "infrastructure-environment-" + slug(name) }
     public static func settingsGroup(_ title: String) -> String { "settings-group-" + slug(title) }

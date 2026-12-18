@@ -1709,49 +1709,164 @@ public enum DesignTokens {
         public static let rowControl = Control.small
     }
 
-    /// The Repos page's Infrastructure section (SY-9, `docs/design/prototypes/repos-infrastructure`): the cards of a
-    /// step in a grid, the service tiles, the stepper's bars and the empty block's dashed edge.
+    /// The Repos page's Infrastructure section: the environments with their versions and services, the page that makes
+    /// or edits one, and their sheets.
     public enum RepoInfrastructure {
-        /// An account's or a host's card is at least this wide (`.pgrid`, `.hgrid`: `minmax(290px, 1fr)`), a service's
-        /// tile this wide (`.tiles`: `minmax(230px, 1fr)`); the grid fits as many as the content's width holds.
-        public static let cardMinWidth: Double = 290
-        public static let tileMinWidth: Double = 230
-        public static let tileMinHeight: Double = 120
-        public static let tilePadding = Space.s4
-        public static let tileRadius = Radius.card
-        public static let tileGlyph: Double = 24
-        /// A tile's edge while its service is off, and on (the List card's selection edge).
-        public static let edge: Double = 0.5
-        public static let onEdge = ListCard.ringWidth
-        public static let stepBar: Double = 3
-        public static let emptyPadding = Space.s8
-        public static let dash: [CGFloat] = [4, 4]
-        public static let fieldWidth: Double = 160
-        public static let shortFieldWidth: Double = 80
-        public static let domainWidth: Double = 280
-        public static let sheetWidth: Double = 460
-        public static let sheetPadding = Space.s6
-        /// The situation beside the head's buttons has at least this much room.
-        public static let situationWidth: Double = 260
-        /// What is said under an environment starts under its name, past its dot.
-        public static let noteInset: Double = 16
-        /// The plan's sheet, wide enough for a version's title; its labels.
-        public static let planWidth: Double = 520
-        public static let planLabelWidth: Double = 80
-        /// A step's mark, so that the titles of done and failed ones start at one edge.
-        public static let stepMark: Double = 14
-        /// What a failed step said: as tall as ten lines, then it scrolls.
-        public static let outputMaxHeight: Double = 160
+        /// The whole page, in the middle of a wider window.
+        public static let pageMaxWidth: Double = 1240
+        /// Between the page's head and what is under it, and between two blocks of the environments.
+        public static let pageGap = Space.s6
+        public static let headHeight = Control.large.height
+        /// The section menu, and between it and the blocks.
+        public static let menuWidth: Double = 190
+        public static let columnGap = Space.s8
+
+        /// A block: its title in a row as tall as this, over its card.
+        public static let titleHeight: Double = 32
+        public static let titleInset = Space.s2
+        /// Over the title's line.
+        public static let titleTop: Double = 1
+        public static let titleGap = Space.s2
+        public static let radius = Radius.card
+
+        /// A table on a card: its header, its rows, the room in its cells and at the card's two edges.
+        public static let headerHeight: Double = 32
+        public static let rowHeight: Double = 44
+        public static let cellPadding = Space.s3
+        public static let leadingPadding = Space.s5
+        public static let trailingPadding = Space.s4
+        public static let nameWeight = 700
+        public static let dotGap: Double = 9
+        /// An icon button inside a cell.
+        public static let cellGlyph: Double = 14
+        public static let stateGlyph: Double = 13
+        public static let stateGap: Double = 7
+        public static let stateWeight = 600
+        public static let environmentColumns: [Column] = [.share(0.18), .rest, .share(0.16), .share(0.28), .fixed(56)]
+        public static let versionColumns: [Column] = [.rest, .fixed(86), .fixed(196), .fixed(124), .fixed(116)]
+        public static let serviceColumns: [Column] = [.share(0.15), .share(0.17), .share(0.11), .rest, .share(0.14), .share(0.11)]
+        public static let environmentMenuWidth: Double = 150
+
+        /// A column's width: fixed, a share of the table, or what the others leave.
+        public enum Column: Equatable {
+            case fixed(Double)
+            case share(Double)
+            case rest
+
+            /// The widths of `columns` in a table `width` wide.
+            public static func widths(_ columns: [Column], in width: Double) -> [Double] {
+                let taken = columns.map { column -> Double in
+                    switch column {
+                    case let .fixed(points): points
+                    case let .share(share): width * share
+                    case .rest: 0
+                    }
+                }
+                let rest = max(0, width - taken.reduce(0, +)) / Double(max(1, columns.count { $0 == .rest }))
+                return zip(columns, taken).map { $0 == .rest ? rest : $1 }
+            }
+        }
+
+        /// A service's day in a line.
+        public static let lineWidth: Double = 72
+        public static let lineHeight: Double = 20
+        public static let lineTop: Double = 2
+        public static let lineBottom: Double = 1
+        public static let lineStroke: Double = 1.5
+
+        /// A step, or a question with whether it is settled: its mark's column, the mark, the dot of one to come.
+        public static let stepHeight: Double = 30
+        public static let stepsPadding = Space.s2
+        public static let stepMarkWidth: Double = 14
+        public static let stepGlyph: Double = 13
+        public static let stepGap: Double = 10
+        public static let stepDot: Double = 6
+        public static let spinner: Double = 12
+        public static let spinnerStroke: Double = 2
+        public static let spinnerSeconds: Double = 0.9
+        /// What a command printed: past this many lines it scrolls.
+        public static let outputSize: Double = 11.5
+        public static let outputLineHeight: Double = 17
         public static let outputLines = 10
-        /// A service of the live state (`.svc`): a capsule as tall as a small control, its glyph, name and dot 6 pt
-        /// apart, 8 pt of room before the glyph and 10 pt after the dot, the chips 8 pt apart (`.svcs`).
-        public static let serviceHeight = Control.small.height
-        public static let serviceGap: Double = 6
-        public static let serviceLeading: Double = 8
-        public static let serviceTrailing: Double = 10
-        public static let servicesGap = Space.s2
-        /// The Services row's label keeps this width; the chips take the rest of the line first.
-        public static let servicesLabelWidth: Double = 80
+
+        /// The page that makes or edits one: its form beside the summary.
+        public static let formGap = Space.s8
+        public static let summaryWidth: Double = 316
+        public static let sectionGap = Space.s3
+        public static let sectionInset = Space.s1
+        public static let fieldRowHeight: Double = 52
+        public static let fieldRowGap = Space.s4
+        public static let labelWeight = 500
+        public static let nameWidth: Double = 240
+        public static let subdomainWidth: Double = 140
+        /// A subdomain's field and its domain share one edge.
+        public static let addressGap: Double = -1
+        public static let cardMinWidth: Double = 310
+        public static let cardGap = Space.s3
+        public static let cardPadding = Space.s4
+        public static let cardGlyph: Double = 18
+        public static let cardGlyphDrawn: Double = 16
+        public static let kinRing: Double = 1.5
+        public static let factHeight: Double = 36
+        public static let factLabelWidth: Double = 100
+        public static let tagHeight: Double = 22
+        public static let tagRadius: Double = 6
+        public static let tagPadding = Space.s2
+        public static let tagGap: Double = 5
+        public static let tagGlyph: Double = 12
+        public static let tagWeight = 500
+        public static let limitMenuWidth: Double = 140
+
+        /// A host's card.
+        public static let selectionRing: Double = 2
+        public static let selectionHalo: Double = 3
+        public static let hostLineGap: Double = 2
+        public static let systemGlyph: Double = 12
+        public static let systemGap: Double = 6
+        public static let specLeading = Space.s2
+        public static let barHeight: Double = 10
+        public static let barRadius: Double = 5
+        public static let barGap: Double = 2
+        public static let ticketsFill = ColorPair(RGBA(169, 169, 184), RGBA(98, 98, 111))
+        public static let partHeight: Double = 26
+        public static let partSwatch: Double = 8
+        public static let partSwatchRadius: Double = 3
+        public static let partWeight = 500
+        public static let totalWeight = 600
+        public static let totalGap = Space.s1
+
+        /// The summary: its rows, and the checks' fill over the card.
+        public static let summaryRowHeight: Double = 38
+        public static let summaryPadding = Space.s4
+        public static let checksFill: Double = 0.7
+
+        /// The sheets: deploying, and removing.
+        public static let deployWidth: Double = 620
+        public static let removalWidth: Double = 480
+        public static let sheetRadius = Radius.sheet
+        public static let sheetPadding = Space.s6
+        public static let sheetHeadBottom = Space.s3
+        public static let sheetGap = Space.s4
+        public static let sheetBottom = Space.s5
+        public static let sheetRowPadding = Space.s4
+        public static let sheetLabelWidth: Double = 150
+        public static let sheetSectionGap = Space.s2
+        public static let footPadding = Space.s4
+        public static let footGap = Space.s2
+        public static let footFill: Double = 0.6
+        /// The versions listed on the sheet: past this many they scroll.
+        public static let sheetVersions = 6
+        public static let dayLeading = Space.s4
+    }
+
+    /// Why a control is off, in a bubble over it while the pointer or the keyboard is on it (`.tip > .why`).
+    public enum ReasonTip {
+        public static let radius: Double = 8
+        public static let vertical: Double = 6
+        public static let horizontal: Double = 10
+        public static let gap = Space.s2
+        public static let glass = Glass.thick
+        public static let elevation = Elevation.level3
     }
 
     /// The sheet of a site's move to another host, wide enough for its steps, and the one that removes the old copy.

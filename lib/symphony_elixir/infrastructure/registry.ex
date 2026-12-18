@@ -41,7 +41,7 @@ defmodule SymphonyElixir.Infrastructure.Registry do
   def host, do: config()[:host] || @host
 
   @doc """
-  The digest (`sha256:…`) of `image` (a name without a tag) at `tag`, when it was built for
+  The digest (`sha256:…`) of `image` (a name without a tag) at `tag`, a tag or a digest, when it was built for
   `platform` (`linux-amd64`), asked with `credential`.
   """
   @spec digest(String.t(), String.t(), String.t(), credential()) :: {:ok, String.t()} | {:error, reason()}
@@ -59,8 +59,16 @@ defmodule SymphonyElixir.Infrastructure.Registry do
   end
 
   @doc "The sentence of a `reason` for `image` at `commit` on a host that runs `platform`."
-  @spec reason_message(reason(), %{services: [String.t()], commit: String.t(), platform: String.t()}) :: String.t()
+  @spec reason_message(reason(), %{
+          required(:services) => [String.t()],
+          required(:commit) => String.t(),
+          required(:platform) => String.t(),
+          optional(:ran?) => boolean()
+        }) :: String.t()
   def reason_message(:other_registry, asked), do: "The image of #{names(asked)} is not on #{host()}, the registry Symphony pulls from: change it in the manifest."
+
+  def reason_message(:not_published, %{commit: commit, ran?: true} = asked),
+    do: "The image of #{names(asked)} that #{String.slice(commit, 0, 7)} ran with is no longer on #{host()}."
 
   def reason_message(:not_published, %{commit: commit} = asked),
     do: "The image of #{names(asked)} for #{String.slice(commit, 0, 7)} is not published: wait for the repository's CI, or run it again."
