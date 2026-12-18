@@ -5599,6 +5599,17 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `infrastructure.operator_session_ended` (`host_id`, `session_id`, `exit_status`). A session whose
   start can't be recorded does not open; one whose launcher was killed has no recorded end, which is
   read as that (`end_recorded` false), not as a session still open. SSH is for diagnosis: Symphony deploys nothing through it.
+- A host VM's Replace is recorded on the infrastructure stream: asked, `infrastructure.host_vm_replace`
+  (`host_id`, `machine_id`, `by`); stopped, `infrastructure.host_vm_replace_stopped` (the same and `why`);
+  and done, `infrastructure.host_vm_replaced`. A site's move to another host is too:
+  `infrastructure.move_started`, `infrastructure.move_step` at each stage and `infrastructure.move_finished`
+  (`move_id`, `environment_id`, `repository_id`, `name`, `from_host_id`, `to_host_id`, `to`, `state` `running`,
+  `done` or `failed`; `stage`, `cause` and `old_copy` when known).
+- A person who takes the desktop of the VM a ticket's run uses, from a Watch window opened from that run, is
+  recorded on the ticket: `desktop.control_taken` (`run_id`, `host_id`, `session_id`), and
+  `desktop.control_released` with `why`: `person` (given back), `closed` (the window closed), `connection` (its
+  connection was lost), `ended` (the session ended) or `refused` (the VM could not give it, or stopped taking the
+  person's input).
 - A ticket's run whose last step paused on a question that is answered now, asked by a run that is
   gone, enters at that step with the answer and the asking run's agent session (the spec's
   `resume`: `entry_step`, `answer`, `session_id`), and asks nothing again.
