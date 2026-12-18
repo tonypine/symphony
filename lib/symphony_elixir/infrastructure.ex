@@ -2371,7 +2371,7 @@ defmodule SymphonyElixir.Infrastructure do
   # Its data is on that host.
   defp stays_on_its_host(repository_id, name, host_id) do
     environment = Environment |> Store.where(:repository_id, repository_id) |> Enum.find(&(&1.name == name))
-    move = environment && EnvironmentMove.going(environment.id)
+    move = environment && EnvironmentMove.find_unfinished(environment.id)
     deployed = if environment, do: Enum.find(Deploys.of_environment(environment.id), &(&1.state in ["running", "live"] and &1.host_id != host_id))
 
     cond do

@@ -106,7 +106,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   def start(environment_id, host_id, %{confirmed: confirmed, by: by}) when is_binary(environment_id) and is_binary(host_id) do
     id = Entity.new_id(Deploy.prefix(), now())
 
-    with nil <- same_going(environment_id, host_id),
+    with nil <- find_running_to(environment_id, host_id),
          {:ok, subject} <- subject(environment_id, host_id),
          {:ok, plan} <- deploy_plan(subject, id),
          {:digest, ^confirmed} <- {:digest, digest(subject, plan)},
@@ -115,7 +115,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
       :ok = DeployRunner.wake()
       {:ok, move}
     else
-      %{id: _move_id} = going -> {:ok, going}
+      %{id: _move_id} = running -> {:ok, running}
       {:digest, _another} -> refuse("What is there changed since it was read: read it again.")
       {:error, {:cannot_deploy, problems}} -> refuse(Enum.map(problems, & &1.message))
       refused -> refused
@@ -171,7 +171,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     with {:ok, move, _events} <- result, do: Deploys.tell(move.from_host_id)
   end
 
-  defp same_going(environment_id, host_id) do
+  defp find_running_to(environment_id, host_id) do
     Store.read(fn -> Enum.find(Store.where(Move, :environment_id, environment_id), &(&1.state == "running" and &1.to_host_id == host_id)) end)
   end
 
@@ -179,7 +179,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
   defp stored_subject(environment_id, host_id) do
     with %{} = environment <- Store.get(Environment, environment_id) || {:error, {:not_found, environment_id}},
-         nil <- going(environment_id),
+         nil <- find_unfinished(environment_id),
          %{} = live <- Deploys.live(environment_id) || refuse("#{name(environment)} is not live: deploy it first."),
          %{commit: commit} when is_binary(commit) <- live,
          %{kind: kind} = to <- Store.get(Host, host_id) || refuse("The host to move to is gone: choose another."),
@@ -194,7 +194,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
       {:error, reason} -> {:error, reason}
       true -> refuse("The site is on that host already.")
       %{state: "done", to_host_id: _host_id} = earlier -> refuse("#{host_name(host_id)} still holds the site's data from before it moved on #{date(earlier.finished_at)}: remove that copy first.")
-      %{to_host_id: _host_id} = going -> refuse(busy_message(going))
+      %{to_host_id: _host_id} = unfinished -> refuse(busy_message(unfinished))
       %{commit: nil} -> refuse("The site was started by hand: deploy it once, then move it.")
       %{state: "running"} = deploy -> refuse(Deploys.busy_message(deploy))
     end
@@ -309,8 +309,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
   # Reading
 
   @doc "The move of the environment that runs, or that failed and whose site does not save yet; nil for none. Runs inside a transaction."
-  @spec going(String.t()) :: move() | nil
-  def going(environment_id), do: Enum.find(Store.where(Move, :environment_id, environment_id), &unfinished?/1)
+  @spec find_unfinished(String.t()) :: move() | nil
+  def find_unfinished(environment_id), do: Enum.find(Store.where(Move, :environment_id, environment_id), &unfinished?/1)
 
   @doc """
   The move of the environment a deploy waits for, nil for none: one whose old site did not come back leaves the
