@@ -22,8 +22,9 @@ func (g *GitHubJobs) fenceIn(ctx context.Context) error {
 
 // fenceScript is run as a job's account: it has to reach a port of its own on the loopback, $1, and not the agent's, $2,
 // on 127.0.0.1 or ::1, nor a server on the VM's private address $3, port $4, nor any of the VM's own ports on the loopback
-// that follow (the agent's status page, the ways in), tried together. Its status says which was wrong, and it says each
-// try before it makes it. A port the fence closes drops the connection on macOS, so every try has a connect time of its
+// that follow (the agent's status page, the ways in), tried together; the agent listens on those nothing serves
+// (listenOnUnservedPorts), so a refused try is the fence's. Its status says which was wrong, and it says each try before it
+// makes it, and each of the VM's own ports it reached. A port the fence closes drops the connection on macOS, so every try has a connect time of its
 // own (-G: -w does not bound a connect, which would wait TCP's 75 s).
 //
 // UDP is not tried: nc has no way to tell a UDP port reached from one refused. The same rules close it (fenceRules).
@@ -44,7 +45,7 @@ echo "the VM's private address $3 $4"
 shift 4
 [ $# -gt 0 ] || exit 0
 echo "the VM's own ports $*"
-for port; do /usr/bin/nc -z -G 2 -w 2 127.0.0.1 "$port" > /dev/null 2>&1 && echo "$port" & done | /usr/bin/grep -q . && exit 6
+for port; do /usr/bin/nc -z -G 2 -w 2 127.0.0.1 "$port" > /dev/null 2>&1 && echo "reached $port" >&2 && echo "$port" & done | /usr/bin/grep -q . && exit 6
 exit 0`
 
 // fenceCheckWithin is how long the check may take: its tries take 2 s each at most, the VM's own ports 2 s together.
@@ -78,8 +79,14 @@ func checkFence(ctx context.Context, g *GitHubJobs, user account) error {
 	if err != nil {
 		return err
 	}
-	args := []string{strconv.Itoa(own), listeningPort(agent), address, listeningPort(private), strconv.Itoa(statusPort())}
-	for _, port := range macWaysIn {
+	vmPorts := append([]int{statusPort()}, macWaysIn...)
+	held, err := listenOnUnservedPorts(vmPorts)
+	if err != nil {
+		return err
+	}
+	defer closeAll(held)
+	args := []string{strconv.Itoa(own), listeningPort(agent), address, listeningPort(private)}
+	for _, port := range vmPorts {
 		args = append(args, strconv.Itoa(port))
 	}
 	argv := g.asUser(user, fenceScript, args...)
@@ -143,4 +150,31 @@ func privateAddress() (string, error) {
 
 func listeningPort(listener net.Listener) string {
 	return strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)
+}
+
+// listenOnUnservedPorts listens on the loopback on each of ports nothing serves there yet, so a job's try of it proves the
+// fence and not only that nothing listens. A port served already is its server's: a try reaches it unless the fence holds.
+// The listeners are the caller's to close.
+func listenOnUnservedPorts(ports []int) ([]net.Listener, error) {
+	var held []net.Listener
+	for _, port := range ports {
+		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		if served, err := net.DialTimeout("tcp4", address, time.Second); err == nil {
+			served.Close()
+			continue
+		}
+		listener, err := net.Listen("tcp4", address)
+		if err != nil {
+			closeAll(held)
+			return nil, fmt.Errorf("port %d of the VM's, which nothing serves, to check the fence on: %w", port, err)
+		}
+		held = append(held, listener)
+	}
+	return held, nil
+}
+
+func closeAll(listeners []net.Listener) {
+	for _, listener := range listeners {
+		listener.Close()
+	}
 }

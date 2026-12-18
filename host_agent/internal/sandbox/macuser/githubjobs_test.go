@@ -317,6 +317,7 @@ func TestTheMemoryOfAJobIsWhatItsAccountsProcessesUse(t *testing.T) {
 
 // Nothing fences this test's own user, so the check, which makes real connections, has to say so.
 func TestTheFenceIsCheckedWithRealConnectionsBeforeAJob(t *testing.T) {
+	waysInNothingServes(t)
 	jobs, f := newGitHubJobs(t, "echo ran")
 	jobs.CheckFence = checkFence
 	err := jobs.Start(context.Background(), githubrunner.Start{ID: "rnr_1", Repository: "web", Configuration: "x"})
@@ -405,6 +406,7 @@ func TestEveryTryOfTheFenceCheckHasAConnectTime(t *testing.T) {
 
 // A check ended by its limit says how long it ran and where it was, from what it printed last.
 func TestAFenceCheckThatHangsSaysWhereAndHowLong(t *testing.T) {
+	waysInNothingServes(t)
 	jobs, f := newGitHubJobs(t, "echo ran")
 	defer func(within time.Duration) { fenceCheckWithin = within }(fenceCheckWithin)
 	fenceCheckWithin = 300 * time.Millisecond
@@ -434,29 +436,57 @@ func TestTheFenceCheckTriesIPv6AndTheVMsOwnPorts(t *testing.T) {
 		return listeningPort(listener)
 	}
 	own, private := strconv.Itoa(freePortOrFail(t)), closedPort(t)
-	run := func(args ...string) int {
+	run := func(args ...string) (int, string) {
 		command := exec.Command("/bin/sh", append([]string{"-c", fenceScript, "job"}, args...)...)
 		said, err := command.CombinedOutput()
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {
-			return exit.ExitCode()
+			return exit.ExitCode(), string(said)
 		}
 		if err != nil {
 			t.Fatalf("%v: %s", err, said)
 		}
-		return 0
+		return 0, string(said)
 	}
 	onlyIPv6 := listen("tcp6", "[::1]:0")
-	if status := run(own, onlyIPv6, "127.0.0.1", private); status != 4 {
+	if status, _ := run(own, onlyIPv6, "127.0.0.1", private); status != 4 {
 		t.Fatalf("the agent's port on ::1: status %d", status)
 	}
 	wayIn := listen("tcp4", "127.0.0.1:0")
-	if status := run(own, closedPort(t), "127.0.0.1", private, closedPort(t), wayIn, closedPort(t)); status != 6 {
-		t.Fatalf("a way in: status %d", status)
+	// The port reached is named.
+	if status, said := run(own, closedPort(t), "127.0.0.1", private, closedPort(t), wayIn, closedPort(t)); status != 6 || !strings.Contains(said, "reached "+wayIn) {
+		t.Fatalf("a way in: status %d, said %q", status, said)
 	}
-	if status := run(own, closedPort(t), "127.0.0.1", private, closedPort(t)); status != 0 {
+	if status, _ := run(own, closedPort(t), "127.0.0.1", private, closedPort(t)); status != 0 {
 		t.Fatalf("nothing reached: status %d", status)
 	}
+}
+
+// A port of the VM's that nothing serves would refuse a job's try whether the fence holds or not: the agent listens on it
+// for the check, so the check proves the fence there too. One served already is left to its server.
+func TestTheFenceCheckListensOnTheVMsPortsNothingServes(t *testing.T) {
+	served, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer served.Close()
+	unserved := freePortOrFail(t)
+	held, err := listenOnUnservedPorts([]int{unserved, served.Addr().(*net.TCPAddr).Port})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeAll(held)
+	if len(held) != 1 || held[0].Addr().(*net.TCPAddr).Port != unserved {
+		t.Fatalf("held %v", held)
+	}
+}
+
+// waysInNothingServes has the check try the VM's ways in on ports of the test's own, which nothing serves.
+func waysInNothingServes(t *testing.T) {
+	t.Helper()
+	before := macWaysIn
+	macWaysIn = []int{freePortOrFail(t), freePortOrFail(t)}
+	t.Cleanup(func() { macWaysIn = before })
 }
 
 // closedPort is a loopback port nothing listens on.
