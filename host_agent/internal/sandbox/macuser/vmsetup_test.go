@@ -9,6 +9,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -199,6 +200,56 @@ func TestTheImagesPasswordIsReplacedByOneNobodyKnows(t *testing.T) {
 	stuck.set("stuck", "")
 	if err := stuck.driver.ensureAdministratorPassword(context.Background(), &progress); err == nil || !strings.Contains(err.Error(), "still opens") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// The copy is made by a set-up the image's administrator was logged in for, and has nobody log in at its next boot: tart exec
+// answers it all the same, from a job of root's, or the machine never reaches a VM made of it (trial 3, 2026-12-18).
+func TestTartExecIsAnsweredFromBootWithNoOneLoggedIn(t *testing.T) {
+	f, _ := newSetUpFixture(t)
+	paths := f.driver.ProvisioningPaths
+	if err := f.driver.ensureGuestAgentAtBoot(context.Background(), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "no tart guest agent at "+paths.GuestAgentProgram) {
+		t.Fatalf("err = %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(paths.GuestAgentProgram), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.GuestAgentProgram, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(paths.GuestAgentSessionJob), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The image's own job runs the whole agent, its RPC service among it.
+	if err := os.WriteFile(paths.GuestAgentSessionJob, []byte("<string>--run-agent</string>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var progress bytes.Buffer
+	for range 2 {
+		if err := f.driver.ensureGuestAgentAtBoot(context.Background(), &progress); err != nil {
+			t.Fatal(err)
+		}
+	}
+	daemon, _ := os.ReadFile(paths.GuestAgentDaemon)
+	session, _ := os.ReadFile(paths.GuestAgentSessionJob)
+	if !strings.Contains(string(daemon), "<string>"+paths.GuestAgentProgram+"</string><string>--run-rpc</string>") ||
+		!strings.Contains(string(daemon), "<key>RunAtLoad</key><true/>") || strings.Contains(string(daemon), "UserName") {
+		t.Fatalf("daemon\n%s", daemon)
+	}
+	// One RPC service only: two would take the same port, and the session's would fail.
+	if !strings.Contains(string(session), "<string>--run-vdagent</string>") || strings.Contains(string(session), "--run-rpc") || strings.Contains(string(session), "--run-agent") {
+		t.Fatalf("session job\n%s", session)
+	}
+	if info, _ := os.Stat(paths.GuestAgentDaemon); info.Mode().Perm() != 0o644 {
+		t.Fatalf("mode %v", info.Mode())
+	}
+	for _, plist := range []string{paths.GuestAgentDaemon, paths.GuestAgentSessionJob} {
+		if said, err := exec.Command("/usr/bin/plutil", "-lint", plist).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %s", plist, said)
+		}
+	}
+	if !strings.Contains(progress.String(), "tart exec answered from boot") {
+		t.Fatalf("progress %q", progress.String())
 	}
 }
 

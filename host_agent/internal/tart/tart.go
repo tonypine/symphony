@@ -383,7 +383,7 @@ func (v *VM) Create(ctx context.Context, provisioning hostvm.Provisioning, setti
 		return err
 	}
 	if err := v.awaitGuest(ctx); err != nil {
-		return err
+		return v.copyAnswersNot(ctx, err, setsUp || source == v.copyName())
 	}
 	output, err := v.Run.Run(ctx, provisioning.Identity, v.Tart, "exec", "-i", v.Name, "/usr/bin/sudo", "-n", "/bin/sh", "-s")
 	if err != nil {
@@ -406,6 +406,34 @@ func (v *VM) Create(ctx context.Context, provisioning hostvm.Provisioning, setti
 		return err
 	}
 	return v.awaitGuest(ctx)
+}
+
+// copyAnswersNot is failure, the guest of a VM made from a set-up's copy that never answered at its first boot, with what
+// tart said of the VM, and with the copy removed: every VM made of it would start the same, and the next VM is set up
+// again. made says the VM was made of the copy, or of the set-up that kept it.
+func (v *VM) copyAnswersNot(ctx context.Context, failure error, made bool) error {
+	if said := strings.TrimSpace(readTail(v.runLog(), 1500)); said != "" {
+		failure = fmt.Errorf("%w; tart run said: %s", failure, said)
+	}
+	if !made {
+		return failure
+	}
+	if copied, err := v.holdsCopy(ctx); err != nil || !copied {
+		return failure
+	}
+	if _, err := v.Run.Run(context.WithoutCancel(ctx), "", v.Tart, "delete", v.copyName()); err != nil {
+		return fmt.Errorf("%w (and the set-up's copy %s it was made from could not be removed: %w)", failure, v.copyName(), err)
+	}
+	return fmt.Errorf("%w (the set-up's copy %s it was made from is removed: the next VM is set up again)", failure, v.copyName())
+}
+
+// readTail is the last size bytes of the file at path; "" when there is none.
+func readTail(path string, size int) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return tail(string(data), size)
 }
 
 // removeFailedVM removes the VM a creation that failed with failure left, its launchd job (which

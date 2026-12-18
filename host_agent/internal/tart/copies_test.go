@@ -154,3 +154,74 @@ func TestACopysNameIsNoHostVMs(t *testing.T) {
 		t.Fatalf("name %q", name)
 	}
 }
+
+// silentAfterCopy is a guest that answers until the set-up's copy is kept, and never after: what nobody logged in at
+// the copy's first boot did to tart exec (trial 3, 2026-12-18).
+type silentAfterCopy struct {
+	*fakeRunner
+	vm *VM
+}
+
+func (s silentAfterCopy) Run(ctx context.Context, stdin, program string, args ...string) (string, error) {
+	copied := strings.Contains(s.seen(), "tart clone symphony-host symphony.set-up.")
+	answer, err := s.fakeRunner.Run(ctx, stdin, program, args...)
+	line := strings.Join(args, " ")
+	switch {
+	case copied && strings.HasPrefix(line, "exec symphony-host /usr/bin/true"):
+		return "", errors.New("signal: killed")
+	case copied && "tart "+line == listLocal:
+		return copyOf(s.vm), nil
+	}
+	return answer, err
+}
+
+// A copy whose VMs never answer at their first boot is no copy: it goes with the VM, with what tart said, and the next VM
+// is set up again, whether this VM was set up itself or made of the copy.
+func TestACopyWhoseVMNeverAnswersIsRemoved(t *testing.T) {
+	run := &fakeRunner{answers: map[string]string{get: imageDisk}}
+	vm := testVM(t, run)
+	vm.Run, vm.GuestWait = silentAfterCopy{run, vm}, 0
+	if err := os.MkdirAll(vm.Dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(vm.runLog(), []byte("guest has stopped the virtual machine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := vm.Create(context.Background(), hostvm.Provisioning{SetUp: "set up", Identity: "identity"}, settings, owner)
+	want := "the set-up's copy " + vm.copyName() + " it was made from is removed: the next VM is set up again"
+	if err == nil || !strings.Contains(err.Error(), "never answered") || !strings.Contains(err.Error(), "tart run said: guest has stopped the virtual machine") ||
+		!strings.Contains(err.Error(), want) || !strings.Contains(run.seen(), "tart delete "+vm.copyName()) {
+		t.Fatalf("err = %v\n%s", err, run.seen())
+	}
+	if strings.Count(run.seen(), guestScript) != 1 {
+		t.Fatalf("the identity ran:\n%s", run.seen())
+	}
+
+	// Made of the copy: the copy goes too.
+	fromCopy := &fakeRunner{answers: map[string]string{get: imageDisk}, fail: map[string]int{"tart exec symphony-host /usr/bin/true": -1}}
+	second := testVM(t, fromCopy)
+	second.GuestWait = 0
+	fromCopy.answers[listLocal] = copyOf(second)
+	err = second.Create(context.Background(), hostvm.Provisioning{SetUp: "set up", Identity: "identity"}, settings, owner)
+	if err == nil || !strings.Contains(err.Error(), "is removed") || !strings.Contains(fromCopy.seen(), "tart delete "+second.copyName()) {
+		t.Fatalf("err = %v\n%s", err, fromCopy.seen())
+	}
+	if strings.Contains(err.Error(), "tart run said") {
+		t.Fatalf("no run log, nothing said: %v", err)
+	}
+
+	// One whose copy can't be removed says so; one made of the image with no set-up keeps what it has.
+	stuck := &fakeRunner{answers: map[string]string{get: imageDisk}, fail: map[string]int{"tart exec symphony-host /usr/bin/true": -1, "tart delete " + second.copyName(): -1}}
+	third := testVM(t, stuck)
+	third.GuestWait = 0
+	stuck.answers[listLocal] = copyOf(third)
+	if err := third.Create(context.Background(), hostvm.Provisioning{Identity: "identity"}, settings, owner); err == nil || !strings.Contains(err.Error(), "could not be removed") {
+		t.Fatalf("err = %v", err)
+	}
+	plain := &fakeRunner{answers: map[string]string{get: imageDisk}, fail: map[string]int{"tart exec symphony-host /usr/bin/true": -1}}
+	fourth := testVM(t, plain)
+	fourth.GuestWait = 0
+	if err := fourth.Create(context.Background(), hostvm.Provisioning{Identity: "identity"}, settings, owner); err == nil || strings.Contains(err.Error(), "copy") {
+		t.Fatalf("err = %v\n%s", err, plain.seen())
+	}
+}

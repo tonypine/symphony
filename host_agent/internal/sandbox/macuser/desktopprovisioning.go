@@ -148,20 +148,29 @@ type DesktopProvisioningPaths struct {
 	// ApplicationsFolder holds the Xcodes, TestSigningFolder the VM's test certificate (vmsetup.go).
 	ApplicationsFolder string
 	TestSigningFolder  string
+	// GuestAgentProgram is the image's tart guest agent, which answers `tart exec`. GuestAgentDaemon is the job that
+	// runs its RPC service as root from boot, and GuestAgentSessionJob the image's job that runs it in a user's session
+	// (vmsetup.go, ensureGuestAgentAtBoot).
+	GuestAgentProgram    string
+	GuestAgentDaemon     string
+	GuestAgentSessionJob string
 }
 
 // DefaultDesktopProvisioningPaths are macOS's places, the ones adapters/macos-appium reads.
 func DefaultDesktopProvisioningPaths() DesktopProvisioningPaths {
 	return DesktopProvisioningPaths{
-		WebDriverAgentRoot:  "/opt/symphony/wda-mac",
-		SystemKeychain:      "/Library/Keychains/System.keychain",
-		TCCDatabase:         "/Library/Application Support/com.apple.TCC/TCC.db",
-		SymphonyFolder:      "/opt/symphony",
-		PfRulesFile:         "/etc/pf.anchors/symphony.desktop",
-		PfLaunchDaemon:      "/Library/LaunchDaemons/com.symphony.desktop-pf.plist",
-		DisplaySettingsFile: "/Library/Preferences/com.apple.windowserver.displays.plist",
-		ApplicationsFolder:  "/Applications",
-		TestSigningFolder:   "/opt/symphony/test-signing",
+		WebDriverAgentRoot:   "/opt/symphony/wda-mac",
+		SystemKeychain:       "/Library/Keychains/System.keychain",
+		TCCDatabase:          "/Library/Application Support/com.apple.TCC/TCC.db",
+		SymphonyFolder:       "/opt/symphony",
+		PfRulesFile:          "/etc/pf.anchors/symphony.desktop",
+		PfLaunchDaemon:       "/Library/LaunchDaemons/com.symphony.desktop-pf.plist",
+		DisplaySettingsFile:  "/Library/Preferences/com.apple.windowserver.displays.plist",
+		ApplicationsFolder:   "/Applications",
+		TestSigningFolder:    "/opt/symphony/test-signing",
+		GuestAgentProgram:    "/opt/homebrew/bin/tart-guest-agent",
+		GuestAgentDaemon:     "/Library/LaunchDaemons/com.symphony.tart-guest-rpc.plist",
+		GuestAgentSessionJob: "/Library/LaunchAgents/org.cirruslabs.tart-guest-agent.plist",
 	}
 }
 

@@ -143,13 +143,16 @@ func newProvisioningFixture(t *testing.T) *provisioningFixture {
 		HomeRoot:   filepath.Join(root, "Users"),
 		GrantsFile: filepath.Join(root, "db", "grants.json"),
 		ProvisioningPaths: DesktopProvisioningPaths{
-			WebDriverAgentRoot:  filepath.Join(root, "wda-mac"),
-			SystemKeychain:      filepath.Join(root, "System.keychain"),
-			TCCDatabase:         filepath.Join(root, "TCC.db"),
-			SymphonyFolder:      filepath.Join(root, "symphony"),
-			PfRulesFile:         filepath.Join(root, "pf.anchors", "symphony.desktop"),
-			PfLaunchDaemon:      filepath.Join(root, "LaunchDaemons", "com.symphony.desktop-pf.plist"),
-			DisplaySettingsFile: filepath.Join(root, "displays.plist"),
+			WebDriverAgentRoot:   filepath.Join(root, "wda-mac"),
+			SystemKeychain:       filepath.Join(root, "System.keychain"),
+			TCCDatabase:          filepath.Join(root, "TCC.db"),
+			SymphonyFolder:       filepath.Join(root, "symphony"),
+			PfRulesFile:          filepath.Join(root, "pf.anchors", "symphony.desktop"),
+			PfLaunchDaemon:       filepath.Join(root, "LaunchDaemons", "com.symphony.desktop-pf.plist"),
+			DisplaySettingsFile:  filepath.Join(root, "displays.plist"),
+			GuestAgentProgram:    filepath.Join(root, "homebrew", "bin", "tart-guest-agent"),
+			GuestAgentDaemon:     filepath.Join(root, "LaunchDaemons", "com.symphony.tart-guest-rpc.plist"),
+			GuestAgentSessionJob: filepath.Join(root, "LaunchAgents", "org.cirruslabs.tart-guest-agent.plist"),
 		},
 	}
 	return &provisioningFixture{driver: driver, root: root, state: state}

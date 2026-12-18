@@ -414,8 +414,11 @@ answers (`GetSystemTimes`, `GlobalMemoryStatusEx`); the machine takes no run (no
 what every one of its platform has. On a Mac (`macuser.Driver.SetUpVM`): the Xcode `.xcode-version` names, at
 `/Applications/Xcode_<version>.app`, from the `.xip` a person put in `~/Library/Application Support/Symphony/images`
 (Apple gives it only to who signs in), which the guest reads while it is set up and not after; mise, shellcheck, minisign, socat, jq and
-xcodegen; the desktop user and what its sessions need; screen sharing off; and the image's
-administrator with a random password kept nowhere. On Linux (`linuxsetup`): Docker, Sysbox (a GitHub job's Docker runs under it), and no
+xcodegen; the desktop user and what its sessions need; screen sharing off; the image's
+administrator with a random password kept nowhere; and the tart guest agent's RPC service, which answers `tart exec`, run
+as root from boot (`com.symphony.tart-guest-rpc`), with the image's job in a user's session left only the clipboard. The
+image runs it in the session of its administrator, who logs in by itself; at a copy's first boot nobody does, and the
+machine reaches the VM through `tart exec` to make it its host's. On Linux (`linuxsetup`): Docker, Sysbox (a GitHub job's Docker runs under it), and no
 machine id. No secret is left that two VMs made of the copy would share: the desktop user's password is removed, and the
 certificates are not made. Each VM makes its own as it becomes a host's, with `desktop-user` and `provision-desktop`: the password, the
 certificate WebDriverAgentMac is signed with and the grants that name it, and the one tests sign with, trusted for code signing in that VM
@@ -425,7 +428,7 @@ itself off, and the machine reads it there. The 90 and 30 minutes are only for o
 machine keeps a **copy** of it: the tart VM `symphony.set-up.<image>.<version>`, or
 `set-up-<image>-<version>.vhdx` beside the cloud image. `user_data` then makes the VM its host's, with the token. The next VM,
 and a recreate, start from the copy and need `user_data` only. The version is a digest of the set-up's own source and the Xcode's version
-(`hostvm.SetUpVersion`, `host_agent/sources.go`), so any change of what it installs or how is another one: a copy of another one is not used, and is deleted when a new one is kept. Before anything is
+(`hostvm.SetUpVersion`, `host_agent/sources.go`), so any change of what it installs or how is another one: a copy of another one is not used, and is deleted when a new one is kept. A Mac VM made of a copy, or of the set-up that kept it, whose guest never answers at its first boot takes the copy with it: the error says so, with what `tart run` said, and the next VM is set up again. Before anything is
 asked or erased the machine checks for the Xcode's file and for free disk (45 GB on a Mac and 30 GB on a PC without a copy, 20 GB
 with one), and says the file's name and folder, or the GB needed. While the machine makes a VM its report says so (`host_vms`' `making`):
 Symphony does not count it as silent, and the VM's first boot is counted from the last such report (`vm_making_at`). The

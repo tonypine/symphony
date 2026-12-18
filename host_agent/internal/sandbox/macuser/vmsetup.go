@@ -21,7 +21,9 @@ import (
 //   - the tools CI and the agent run (setUpTools), from Homebrew;
 //   - the desktop user and what its sessions need (EnsureDesktopUser, ProvisionDesktop), less what a VM has of its own;
 //   - no way in over the network that is not Symphony's: screen sharing off, and the image's administrator, whose
-//     password everyone knows, with a random one that is kept nowhere.
+//     password everyone knows, with a random one that is kept nowhere;
+//   - `tart exec` answered from boot, with no one logged in (ensureGuestAgentAtBoot): the machine provisions each VM
+//     made of the copy through it, before anyone can log in.
 //
 // The machine keeps a copy of the VM as it is then, so it leaves no secret in it that another VM made of the copy would
 // share: the desktop user's password goes, and its certificates are not made yet. Each VM makes its own when it becomes a
@@ -40,6 +42,7 @@ func (d *Driver) SetUpVM(ctx context.Context, xcodeVersion, images string, progr
 			return d.provisionDesktop(ctx, progress, func(step provisioningStep) bool { return !step.own })
 		}},
 		{name: "screen sharing", run: d.ensureScreenSharingOff},
+		{name: "tart exec at boot", run: d.ensureGuestAgentAtBoot},
 		{name: "administrator's password", run: d.ensureAdministratorPassword},
 		{name: "desktop user's password", run: d.forgetDesktopPassword},
 	}, progress)
@@ -181,6 +184,53 @@ func (d *Driver) forgetDesktopPassword(_ context.Context, progress io.Writer) er
 	}
 	printInstalled(progress, "no password of the desktop user")
 	return nil
+}
+
+// ensureGuestAgentAtBoot has the tart guest agent's RPC service, which answers `tart exec`, run as root from boot, and the
+// image's job in a user's session run only the rest (the clipboard), which would otherwise take the same port. The image
+// runs both in the session of the user logged in, the image's administrator, logged in by itself. Once the set-up
+// has given the administrator a password nobody knows and forgotten the desktop user's, nobody logs in at the copy's
+// next boot until the VM's own provisioning sets the desktop user's (`desktop-user`), and that provisioning reaches the
+// VM through `tart exec`.
+func (d *Driver) ensureGuestAgentAtBoot(_ context.Context, progress io.Writer) error {
+	paths := d.ProvisioningPaths
+	if info, err := os.Stat(paths.GuestAgentProgram); err != nil || info.IsDir() {
+		return fmt.Errorf("no tart guest agent at %s: the machine could not reach a VM made of this one", paths.GuestAgentProgram)
+	}
+	for path, job := range map[string]string{
+		paths.GuestAgentDaemon:     guestAgentJob("com.symphony.tart-guest-rpc", paths.GuestAgentProgram, "--run-rpc", "/var/empty"),
+		paths.GuestAgentSessionJob: guestAgentJob("org.cirruslabs.tart-guest-agent", paths.GuestAgentProgram, "--run-vdagent", ""),
+	} {
+		if err := replaceFile(path, []byte(job), 0o644); err != nil {
+			return err
+		}
+	}
+	printInstalled(progress, "tart exec answered from boot, as root")
+	return nil
+}
+
+// guestAgentJob is a launchd job that runs the tart guest agent's part named by part, kept alive, in folder when given.
+func guestAgentJob(label, program, part, folder string) string {
+	workingDirectory := ""
+	if folder != "" {
+		workingDirectory = "  <key>WorkingDirectory</key><string>" + folder + "</string>\n"
+	}
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>` + label + `</string>
+  <key>ProgramArguments</key>
+  <array><string>` + program + `</string><string>` + part + `</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/bin:/usr/bin:/usr/sbin:/usr/local/bin:/opt/homebrew/bin</string></dict>
+` + workingDirectory + `  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>/tmp/` + label + `.log</string>
+  <key>StandardErrorPath</key><string>/tmp/` + label + `.log</string>
+</dict>
+</plist>
+`
 }
 
 // The administrator the cirruslabs images come with, and its password, which they publish.
