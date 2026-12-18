@@ -4,6 +4,7 @@ package desktop
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -248,7 +249,8 @@ func (h *hopping) signal(pid int, signal syscall.Signal) error {
 // openStepBeforeHopping opens a step while the desktop user runs only the Dock, then has it leave a hopping shell.
 func openStepBeforeHopping(t *testing.T, leftover *hopping) *Sessions {
 	t.Helper()
-	sessions, _ := stepSessions(t, &desktopProcesses{running: map[int]string{1: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"}}, nil)
+	// A shell ran at the step's open too: one of the system's programs is never taken for a launchd job's that came back.
+	sessions, _ := stepSessions(t, &desktopProcesses{running: map[int]string{1: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock", 2: "/bin/sh"}}, nil)
 	if err := sessions.OpenStep(); err != nil {
 		t.Fatal(err)
 	}
@@ -287,5 +289,108 @@ func TestWhatAStepLeftThatChangesPidIsStoppedThenEnded(t *testing.T) {
 	}
 	if _, err := os.Stat(sessions.stepFile()); !os.IsNotExist(err) {
 		t.Fatal("the step's record is left")
+	}
+}
+
+// onBoot has sessions say they run in boot.
+func onBoot(sessions *Sessions, boot string) {
+	sessions.Boot = func() (string, error) { return boot, nil }
+}
+
+// A restart ends every process the step left, and the pids its record holds then name others. A record from an earlier boot
+// ends no process, the Dock and Finder of the new login included; what the step left that came back at the login goes: the
+// plist it put in the LaunchAgents and the job launchd loaded from it. Then the record is forgotten.
+func TestAStepRecordFromAnEarlierBootUndoesWhatCameBackAtLoginAndEndsNoProcess(t *testing.T) {
+	quickSweeps(t)
+	processes := &desktopProcesses{running: map[int]string{1: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"}}
+	launchd := &fakeLaunchd{jobs: []LaunchdJob{provisioned}}
+	sessions, agents := stepSessions(t, processes, launchd)
+	sessions.StepRecordPath = filepath.Join(t.TempDir(), "state", "desktop-step.json")
+	onBoot(sessions, "boot-1")
+	if err := sessions.OpenStep(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agents, "left.plist"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// The VM restarts: the login starts the Dock and Finder again under other pids, an app it reopens has a job of its own,
+	// and the plist the step left runs a shell.
+	onBoot(sessions, "boot-2")
+	processes.running = map[int]string{3: "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder", 4: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock", 5: "/bin/sh"}
+	launchd.jobs = []LaunchdJob{provisioned, {Label: "application.com.apple.Terminal.4.5", Program: "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"},
+		{Label: "left", Path: filepath.Join(agents, "left.plist"), Program: "/bin/sh"}}
+	if err := sessions.EndLeftovers(); err != nil {
+		t.Fatal(err)
+	}
+	if len(processes.signals) != 0 {
+		t.Fatalf("signals %v", processes.signals)
+	}
+	if !slices.Equal(launchd.unloaded, []string{"left"}) {
+		t.Fatalf("unloaded %v", launchd.unloaded)
+	}
+	if _, err := os.Stat(filepath.Join(agents, "left.plist")); !os.IsNotExist(err) {
+		t.Fatal("the plist the step left is still in the LaunchAgents")
+	}
+	if _, err := os.Stat(sessions.stepFile()); !os.IsNotExist(err) {
+		t.Fatal("the step's record is left")
+	}
+}
+
+// A record from this boot ends what is new since the step, whatever its program, as it does without a boot to tell.
+func TestAStepRecordFromThisBootEndsWhatIsNewSinceTheStep(t *testing.T) {
+	quickSweeps(t)
+	processes := &desktopProcesses{running: map[int]string{1: "/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"}}
+	sessions, _ := stepSessions(t, processes, nil)
+	onBoot(sessions, "boot-1")
+	if err := sessions.OpenStep(); err != nil {
+		t.Fatal(err)
+	}
+	processes.mu.Lock()
+	processes.running[2] = "/bin/sh"
+	processes.mu.Unlock()
+	if err := sessions.EndLeftovers(); err != nil {
+		t.Fatal(err)
+	}
+	if _, running := processes.running[2]; running {
+		t.Fatal("the shell the step left runs on")
+	}
+	if _, err := os.Stat(sessions.stepFile()); !os.IsNotExist(err) {
+		t.Fatal("the step's record is left")
+	}
+	// Without its boot told, the step is refused: what it leaves could not be told from what a restart starts.
+	sessions.Boot = func() (string, error) { return "", errors.New("no kern.boottime") }
+	if err := sessions.OpenStep(); err == nil || !strings.Contains(err.Error(), "no kern.boottime") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A program launchd keeps alive in the desktop user's session (the tart guest agent's LaunchAgent), running when the step
+// opened and outside the run folders, comes back under another pid each time it is ended: it is left, as without a step.
+func TestAProgramLaunchdKeepsAliveSinceBeforeTheStepIsLeft(t *testing.T) {
+	quickSweeps(t)
+	const guestAgent = "/opt/homebrew/bin/tart-guest-agent"
+	processes := &startingAgain{pids: map[string]int{guestAgent: 2}}
+	sessions, _ := stepSessions(t, &desktopProcesses{}, nil)
+	sessions.RunFolders = []string{"/Users/symphony-gh-"}
+	sessions.Processes, sessions.Signal = processes.list, processes.signal
+	if err := sessions.OpenStep(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.EndLeftovers(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(sessions.stepFile()); !os.IsNotExist(err) {
+		t.Fatal("the step's record is left")
+	}
+	// One the step started that comes back the same way keeps the desktop.
+	if err := sessions.OpenStep(); err != nil {
+		t.Fatal(err)
+	}
+	processes.mu.Lock()
+	processes.pids["/Users/symphony-gh-web-1/tool"], processes.pids["/opt/other"] = 3, 4
+	processes.mu.Unlock()
+	err := sessions.EndLeftovers()
+	if err == nil || !strings.Contains(err.Error(), "/Users/symphony-gh-web-1/tool)") || !strings.Contains(err.Error(), "/opt/other)") || strings.Contains(err.Error(), guestAgent) {
+		t.Fatalf("err = %v", err)
 	}
 }

@@ -238,9 +238,10 @@ func (d *Driver) sessions() *desktop.Sessions {
 				filepath.Join(d.HomeRoot, userPrefix), filepath.Join(d.HomeRoot, githubPrefix), filepath.Join(d.HomeRoot, d.desktopUserName()) + "/",
 				d.TempRoot + "/", "/private/tmp/", "/private/var/folders/",
 			},
-			Launchd:      desktopLaunchd{driver: d},
-			LaunchAgents: []string{d.HomeRoot, d.desktopUserName(), "Library", "LaunchAgents"},
-			PutBack:      d.putDesktopBack,
+			Launchd:        desktopLaunchd{driver: d},
+			LaunchAgents:   []string{d.HomeRoot, d.desktopUserName(), "Library", "LaunchAgents"},
+			StepRecordPath: d.DesktopStepRecord,
+			PutBack:        d.putDesktopBack,
 		}
 		// What holds the desktop is in the host's report (UnclosedPasses), which goes at once.
 		d.Desktop.Lock.TurnsChanged = d.tellChanged

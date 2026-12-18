@@ -304,8 +304,9 @@ func TestTheDesktopUsersLaunchdIsAskedWithLaunchctl(t *testing.T) {
 	if err := launchd.Unload(context.Background(), desktop.LaunchdJob{Label: "b", Path: filepath.Join(f.state, "ps")}); err != nil {
 		t.Fatal(err)
 	}
-	if f.driver.sessions().Launchd == nil {
-		t.Fatal("the desktop's sessions do not know launchd")
+	f.driver.DesktopStepRecord = filepath.Join(f.state, "desktop-step.json")
+	if sessions := f.driver.sessions(); sessions.Launchd == nil || sessions.StepRecordPath != f.driver.DesktopStepRecord {
+		t.Fatal("the desktop's sessions do not know launchd, or where a step's record is kept")
 	}
 }
 

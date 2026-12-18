@@ -247,10 +247,17 @@ func (s *Sessions) endLeftovers(keptAlive map[string]bool) (comeBack []Process, 
 			others = append(others, process)
 		}
 	}
-	if step != nil {
-		// What a step left is no program launchd keeps alive for the machine: while its record is kept, nothing is left.
-		passes = append(passes, others...)
-		others = nil
+	if step.tracksProcesses() {
+		// While a step's record is kept, only a program launchd kept alive since before the step opened is left.
+		var kept []Process
+		for _, process := range others {
+			if step.keptAliveSinceBefore(process, s.inRunFolder) {
+				kept = append(kept, process)
+			} else {
+				passes = append(passes, process)
+			}
+		}
+		others = kept
 	}
 	if len(passes) > 0 {
 		return nil, "", startedAgain(passes)

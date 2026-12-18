@@ -209,6 +209,9 @@ type Driver struct {
 	EvidenceRoot string
 	// GrantsFile is the OS grants the host's provisioning gave the desktop sessions (Capabilities).
 	GrantsFile string
+	// DesktopStepRecord is where the record of a GitHub job's step at the desktop is kept (desktop.Sessions.StepRecordPath):
+	// root's alone, and kept through a restart, which a LaunchAgent the step left outlives.
+	DesktopStepRecord string
 	// ProvisioningPaths are the places the host's provisioning of the desktop writes (ProvisionDesktop).
 	ProvisioningPaths DesktopProvisioningPaths
 	// OperatorPaths are the places the host's provisioning of the operator writes (ProvisionOperator).
@@ -319,6 +322,7 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		AdapterRegistry:        adapterRegistry,
 		EvidenceRoot:           "/var/db/symphony-ui-evidence",
 		GrantsFile:             "/var/db/symphony-desktop-grants.json",
+		DesktopStepRecord:      "/var/db/symphony-agent/desktop-step.json",
 		ProvisioningPaths:      DefaultDesktopProvisioningPaths(),
 		OperatorPaths:          DefaultOperatorPaths(),
 		AndroidSDK:             DefaultAndroidSDK,
