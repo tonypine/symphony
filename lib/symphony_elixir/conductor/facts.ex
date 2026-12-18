@@ -1202,7 +1202,7 @@ defmodule SymphonyElixir.Conductor.Facts do
       event_id: ended.id,
       run_id: run_id,
       kind: payload(ended, :run_kind),
-      ended_at: ended.at,
+      ended_at: iso8601(ended.at),
       exit: payload(ended, :exit),
       duration_ms: payload(ended, :duration_ms),
       error: events |> newest_of_run("run.finished", run_id, fn _finished -> true end) |> error_text(),
