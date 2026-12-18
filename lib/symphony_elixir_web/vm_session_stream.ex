@@ -10,6 +10,7 @@ defmodule SymphonyElixirWeb.VmSessionStream do
   import Plug.Conn
 
   @keep_alive_ms 10_000
+  @busy_retry_ms 100
 
   @refusals %{
     not_found: {404, "Symphony has no such session: it ended, or Symphony restarted since."},
@@ -31,9 +32,13 @@ defmodule SymphonyElixirWeb.VmSessionStream do
   Streams `first`, then each frame `message` (`{tag, frame}`) brings, until the side reading goes, or a frame
   `last?` holds for was sent. `session` is the session's process and the last frame to send if it goes first
   (nil: it is gone already), so a stream never outlives its session.
+
+  A side that is woken rather than sent each frame (`{tag, :more}`) gives `read_after`: it answers the frames kept
+  after a frame's number (`{:ok, frames}`), and is asked with the last number sent.
   """
-  @spec stream(Plug.Conn.t(), [map()], atom(), (map() -> boolean()), {pid() | nil, map()}) :: Plug.Conn.t()
-  def stream(conn, first, tag, last?, {session, gone}) do
+  @spec stream(Plug.Conn.t(), [map()], atom(), (map() -> boolean()), {pid() | nil, map()}, read_after() | nil) ::
+          Plug.Conn.t()
+  def stream(conn, first, tag, last?, {session, gone}, read_after \\ nil) do
     conn =
       conn
       |> put_resp_content_type("application/x-ndjson", nil)
@@ -41,31 +46,60 @@ defmodule SymphonyElixirWeb.VmSessionStream do
       |> send_chunked(200)
 
     case {send_frames(conn, first, last?), session} do
-      {{:cont, conn}, nil} -> conn |> send_frames([gone], fn _frame -> true end) |> elem(1)
-      {{:cont, conn}, pid} -> loop(conn, tag, last?, {Process.monitor(pid), gone})
-      {{:halt, conn}, _session} -> conn
+      {{:cont, conn}, nil} ->
+        conn |> send_frames([gone], fn _frame -> true end) |> elem(1)
+
+      {{:cont, conn}, pid} ->
+        stream = %{tag: tag, last?: last?, gone: gone, read_after: read_after, sent: last_number(first, 0)}
+        loop(conn, Map.put(stream, :ref, Process.monitor(pid)))
+
+      {{:halt, conn}, _session} ->
+        conn
     end
   end
 
-  defp loop(conn, tag, last?, {ref, gone} = session) do
+  @typedoc "Reads the frames kept after a frame's number: `:busy` is asked again, any other answer ends the stream."
+  @type read_after :: (non_neg_integer() -> {:ok, [map()]} | :busy | :not_found)
+
+  defp loop(conn, %{tag: tag, ref: ref} = stream) do
     receive do
+      {^tag, :more} ->
+        read_more(conn, stream)
+
       {^tag, frame} ->
-        case send_frames(conn, [frame], last?) do
-          {:cont, conn} -> loop(conn, tag, last?, session)
-          {:halt, conn} -> conn
-        end
+        continue(send_frames(conn, [frame], stream.last?), stream)
 
       {:DOWN, ^ref, :process, _pid, _reason} ->
-        conn |> send_frames([gone], fn _frame -> true end) |> elem(1)
+        say_gone(conn, stream)
     after
       keep_alive_ms() ->
         case chunk(conn, "{}\n") do
-          {:ok, conn} -> loop(conn, tag, last?, session)
+          {:ok, conn} -> loop(conn, stream)
           {:error, _closed} -> conn
         end
     end
   end
 
+  defp read_more(conn, stream) do
+    case stream.read_after.(stream.sent) do
+      {:ok, frames} ->
+        continue(send_frames(conn, frames, stream.last?), %{stream | sent: last_number(frames, stream.sent)})
+
+      :busy ->
+        Process.send_after(self(), {stream.tag, :more}, @busy_retry_ms)
+        loop(conn, stream)
+
+      :not_found ->
+        say_gone(conn, stream)
+    end
+  end
+
+  defp continue({:cont, conn}, stream), do: loop(conn, stream)
+  defp continue({:halt, conn}, _stream), do: conn
+
+  defp say_gone(conn, stream), do: conn |> send_frames([stream.gone], fn _frame -> true end) |> elem(1)
+
+  defp last_number(frames, sent), do: Enum.reduce(frames, sent, fn frame, last -> max(last, Map.get(frame, "number", 0)) end)
   defp send_frames(conn, [], _last?), do: {:cont, conn}
 
   defp send_frames(conn, [frame | rest], last?) do

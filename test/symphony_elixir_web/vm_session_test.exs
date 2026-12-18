@@ -246,7 +246,8 @@ defmodule SymphonyElixirWeb.VmSessionTest do
     desktop = %{desktop: %{run_waiting: true, controlled: true}}
     frames = [%{picture: Base.encode64("jpeg-1")}, desktop, %{picture: Base.encode64("jpeg-2")}]
     assert agent_output(mac, id, frames) |> json_response(200)
-    {[%{"number" => 1}, %{"number" => 2, "desktop" => %{"run_waiting" => true}}, %{"number" => 3}], reader} = frames_until!(reader, "\"number\":3")
+    # Woken by the first, the window reads what is kept: of pictures, only the newest.
+    {[%{"number" => 2, "desktop" => %{"run_waiting" => true}}, %{"number" => 3}], reader} = frames_until!(reader, "\"number\":3")
     # Of pictures only the last is kept for a window that comes back.
     {kept, late} = id |> then(&person_stream!(port, &1)) |> frames_until!("\"number\":3")
     assert [%{"number" => 2}, %{"number" => 3, "picture" => _jpeg}] = kept
@@ -405,6 +406,28 @@ defmodule SymphonyElixirWeb.VmSessionTest do
     assert Enum.map(frames, & &1["number"]) == [3, 4]
   end
 
+  test "a reader that is slow is woken once, not sent every frame: its mailbox stays one message however much comes",
+       %{port: port, linux: linux} do
+    {id, _sent} = open!(linux, "shell")
+    assert {:ok, []} = VmSession.follow(id, 0)
+    frames = for n <- 1..50, do: %{output: Base.encode64("line #{n}")}
+    assert agent_output(linux, id, frames) |> json_response(200)
+    assert agent_output(linux, id, frames) |> json_response(200)
+    {:messages, messages} = Process.info(self(), :messages)
+    assert Enum.filter(messages, &match?({:vm_session, _frame}, &1)) == [{:vm_session, :more}]
+    # Woken, it reads what is kept after its last frame, and is woken again by the next.
+    assert {:ok, kept} = VmSession.follow(id, 99)
+    assert [%{"number" => 100}] = kept
+    assert_received {:vm_session, :more}
+    assert agent_output(linux, id, [%{exit: 0}]) |> json_response(200)
+    assert_receive {:vm_session, :more}
+    assert {:ok, [%{"ended" => %{exit_status: 0}}]} = VmSession.follow(id, 100)
+
+    # Through the real stream, a reader reads them all, in order.
+    {read, _reader} = id |> then(&person_stream!(port, &1)) |> frames_until!("ended")
+    assert Enum.map(read, & &1["number"]) == Enum.to_list(1..100) ++ [nil]
+  end
+
   @tag timings: [check_ms: 10, attach_ms: 60, agent_silent_ms: 60, person_silent_ms: 60_000, keep_ended_ms: 100]
   @tag keep_alive_ms: 20
   test "an agent that never opened it, or went silent, ends it with what is known", %{port: port, linux: linux} do
@@ -468,6 +491,18 @@ defmodule SymphonyElixirWeb.VmSessionTest do
     gone = %{"ended" => %{"exit_status" => VmSession.lost_status(), "cause" => "Symphony lost the session."}}
     conn = VmSessionStream.stream(build_conn(), [], :vm_session, &Map.has_key?(&1, "ended"), {VmSession.process("vms_gone"), gone})
     assert Phoenix.ConnTest.response(conn, 200) == Jason.encode!(gone) <> "\n"
+  end
+
+  test "a woken stream asks again while its session is busy, and says it was lost once the session is gone" do
+    session = spawn(fn -> Process.sleep(:infinity) end)
+    gone = %{"ended" => %{"exit_status" => 255, "cause" => "Symphony lost the session."}}
+    {:ok, answers} = Agent.start_link(fn -> [:busy, {:ok, [%{"number" => 4, "output" => "eA=="}]}, :not_found] end)
+    read_after = fn _sent -> Agent.get_and_update(answers, fn [answer | rest] -> {answer, rest} end) end
+    send(self(), {:more_test, :more})
+    send(self(), {:more_test, :more})
+    conn = VmSessionStream.stream(build_conn(), [], :more_test, &Map.has_key?(&1, "ended"), {session, gone}, read_after)
+    assert Phoenix.ConnTest.response(conn, 200) == ~s({"number":4,"output":"eA=="}\n) <> Jason.encode!(gone) <> "\n"
+    Process.exit(session, :kill)
   end
 
   test "an end the ledger can't take is logged" do

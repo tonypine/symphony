@@ -20,7 +20,8 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
   a note for the window that changes nothing}}` and `{"exit": status, "cause"?}`. The desktop frames' shape is the
   contract in `test/fixtures/vm_session/desktop_frames.json`, which the agent's tests read too. The person reads
   each numbered (`number`), and `{"ended": {exit_status, cause}}` last. Up to 1 MB of output waits here for
-  a reader that comes back; of pictures, only the last.
+  a reader that is slow or comes back; of pictures, only the last. A reader is woken when more comes, never sent each
+  frame, so one that is slow costs no more memory than that.
 
   **Control.** Take control is asked with the person's confirmation (`confirmed: true`); it is recorded on the
   run's ticket when the window was opened from a run (`desktop.control_taken`), and so is its release. While
@@ -133,8 +134,9 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
   # The person's side.
 
   @doc """
-  Has the caller follow the session's output after frame `number`: it is answered what is kept after it, and is
-  then sent `{:vm_session, frame}` for each new one, `%{"ended" => ending}` last.
+  Has the caller follow the session's output after frame `number`: it is answered what is kept after it,
+  `%{"ended" => ending}` last once the session ended. When more comes it is sent `{:vm_session, :more}`, once until it
+  follows again: a reader that is slow is never sent more than one message, and reads what is still kept.
   """
   @spec follow(String.t(), non_neg_integer()) :: {:ok, [map()]} | :busy | :not_found
   def follow(session_id, number), do: ask(session_id, {:follow, self(), number})
@@ -239,12 +241,14 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
       else: {:reply, :invalid, heard_agent(state)}
   end
 
-  def handle_call({:follow, _pid, number}, _from, %{ending: %{}} = state) do
+  def handle_call({:follow, pid, number}, _from, %{ending: %{}} = state) do
+    state = %{state | readers: Map.replace_lazy(state.readers, pid, fn {ref, _woken} -> {ref, false} end)}
     {:reply, {:ok, kept(state, number) ++ [%{"ended" => state.ending}]}, heard_person(state)}
   end
 
   def handle_call({:follow, pid, number}, _from, state) do
-    readers = Map.put_new_lazy(state.readers, pid, fn -> Process.monitor(pid) end)
+    {ref, _woken} = Map.get_lazy(state.readers, pid, fn -> {Process.monitor(pid), false} end)
+    readers = Map.put(state.readers, pid, {ref, false})
     {:reply, {:ok, kept(state, number)}, heard_person(%{state | readers: readers})}
   end
 
@@ -381,7 +385,6 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
 
   defp take_output(frame, %{output: output} = state) do
     numbered = Map.put(frame, "number", output.next)
-    Enum.each(Map.keys(state.readers), &send(&1, {:vm_session, numbered}))
 
     output =
       case frame do
@@ -389,7 +392,22 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
         _other -> trim(%{output | frames: output.frames ++ [numbered], bytes: output.bytes + frame_bytes(frame), next: output.next + 1})
       end
 
-    %{state | output: output}
+    wake_readers(%{state | output: output})
+  end
+
+  # Each reader not woken since it last followed is told more came; it reads it with `follow/2`.
+  defp wake_readers(state) do
+    readers =
+      Map.new(state.readers, fn
+        {pid, {ref, false}} ->
+          send(pid, {:vm_session, :more})
+          {pid, {ref, true}}
+
+        woken ->
+          woken
+      end)
+
+    %{state | readers: readers}
   end
 
   defp cause(text) when is_binary(text), do: String.slice(text, 0, 500)
@@ -454,10 +472,9 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
     ack(state)
     state = if state.controlled, do: %{state | controlled: false} |> record_control("desktop.control_released", "ended"), else: state
     if state.agent, do: send(elem(state.agent, 0), {:vm_session_input, %{"end" => true}})
-    Enum.each(Map.keys(state.readers), &send(&1, {:vm_session, %{"ended" => ending}}))
     write = fn -> record(state, ending) end
     {:ok, _writing} = Task.Supervisor.start_child(SymphonyElixir.TaskSupervisor, write)
-    %{state | ending: ending, ended_at: now(), waiting: []}
+    wake_readers(%{state | ending: ending, ended_at: now(), waiting: []})
   end
 
   # The command is answered: the agent took the session, or it ended. A command stream that is slow or down

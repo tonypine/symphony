@@ -42,7 +42,8 @@ defmodule SymphonyElixirWeb.VmSessionController do
     with {:ok, number} <- after_number(params["after"]),
          {:ok, kept} <- VmSession.follow(id, number) do
       gone = %{"ended" => %{"exit_status" => VmSession.lost_status(), "cause" => "Symphony lost the session."}}
-      VmSessionStream.stream(conn, kept, :vm_session, &Map.has_key?(&1, "ended"), {VmSession.process(id), gone})
+      read_after = &VmSession.follow(id, &1)
+      VmSessionStream.stream(conn, kept, :vm_session, &Map.has_key?(&1, "ended"), {VmSession.process(id), gone}, read_after)
     else
       code -> answer(conn, code)
     end
