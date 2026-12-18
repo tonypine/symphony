@@ -998,8 +998,8 @@ defmodule SymphonyElixir.Infrastructure do
   The sentence a person reads for a refusal: the driver's reason for a credential refused on an add
   that required an accepted check, what still uses an account a Remove refuses, a mint with no
   address for the agent channel, the secret store's state, a Claude login's end
-  (`ClaudeLogin.reason_message/1`). Any other refusal gets one plain sentence: no reason term ever
-  reaches a person.
+  (`ClaudeLogin.reason_message/1`). Any other refusal gets one plain sentence followed by its cause,
+  the reason term cut to 300 characters: no failure reaches a person without why.
   """
   @spec refusal_message(term()) :: String.t()
   def refusal_message({:credential_refused, reason}) when is_binary(reason), do: reason
@@ -1067,7 +1067,11 @@ defmodule SymphonyElixir.Infrastructure do
   def refusal_message({:unknown_services, _names}), do: "An environment's services are #{Enum.join(@catalogue, ", ")}."
   def refusal_message({tag, _detail}) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)
   def refusal_message(tag) when is_map_key(@refusal_sentences, tag), do: Map.fetch!(@refusal_sentences, tag)
-  def refusal_message(_reason), do: "Symphony couldn't do that."
+  def refusal_message(reason), do: "Symphony couldn't do that: " <> cause(reason)
+
+  # A refusal Symphony has no sentence for still says its cause: the term, cut short.
+  @cause_max 300
+  defp cause(reason), do: reason |> inspect(limit: 20, printable_limit: @cause_max) |> String.slice(0, @cause_max)
 
   defp listed(fields), do: Enum.map_join(fields, ", ", &words(to_string(&1)))
 

@@ -174,6 +174,13 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplaceTest do
 
     assert refused.vm_replace["stopped"] ==
              "issue-1's work could not be saved: Symphony has no address a machine can reach it at: start Tailscale on this Mac, or set SYMPHONY_AGENT_URL."
+
+    # A refusal Symphony has no sentence for still says its cause.
+    HostDispatchDouble.answer({:error, :closed})
+    now = DateTime.to_iso8601(DateTime.utc_now())
+    :ok = set_replace!(host, %{"stage" => "save", "by" => "Tony", "at" => now, "stage_at" => now})
+    {:ok, closed} = HostVmReplace.advance(host.id, DateTime.utc_now())
+    assert closed.vm_replace["stopped"] == "issue-1's work could not be saved: Symphony couldn't do that: :closed"
   end
 
   test "the old VM reporting between the recreate's ask and the new VM's enrolment ends nothing; a Stop is refused, a recreate gone stops the replace" do
