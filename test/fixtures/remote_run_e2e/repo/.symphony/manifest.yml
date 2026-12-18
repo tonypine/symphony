@@ -1,6 +1,6 @@
 # The fixture repository's manifest (schema v6): a shell project with one test file and no runtime.
-# Its test also calls python3, which it does not declare: the run gets it from Symphony's install of
-# a missing runtime (SymphonyElixir.Runner.MissingRuntimes), at the version .python-version pins.
+# Its test also calls deno, which it does not declare and the run image lacks: the run gets it from
+# Symphony's install of a missing runtime (SymphonyElixir.Runner.MissingRuntimes), at its latest version.
 version: 6
 status: mapped
 facts_hash: 0123456789abcdef
