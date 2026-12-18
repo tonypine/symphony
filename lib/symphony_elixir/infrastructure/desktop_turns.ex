@@ -45,12 +45,12 @@ defmodule SymphonyElixir.Infrastructure.DesktopTurns do
   defp field(said, name), do: Map.get(said, name, Map.get(said, Atom.to_string(name)))
 
   @doc ~S|The turns of a host's last report, each by its `kind`, its `name` ("SY-61 QA", "macos checks (app)") and `since`; nil when there are none.|
-  @spec named(map() | nil) :: turns() | nil
-  def named(%{"desktop" => %{"holder" => holder, "waiting" => waiting}}) do
+  @spec get_named_turns(map() | nil) :: turns() | nil
+  def get_named_turns(%{"desktop" => %{"holder" => holder, "waiting" => waiting}}) do
     %{"holder" => holder && with_name(holder), "waiting" => Enum.map(waiting, &with_name/1)}
   end
 
-  def named(_last_report), do: nil
+  def get_named_turns(_last_report), do: nil
 
   defp with_name(turn), do: %{"kind" => turn["kind"], "name" => String.slice(name(turn), 0, @name_max), "since" => turn["since"]}
 

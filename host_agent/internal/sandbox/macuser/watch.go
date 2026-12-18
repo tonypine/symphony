@@ -69,7 +69,7 @@ func (d *Driver) inputHelperProgram() string {
 	return filepath.Join(d.inputHelperApp(), "Contents", "MacOS", "SymphonyInput")
 }
 
-func (w *watchedDesktop) RunWaiting() bool { return w.driver.Desktop.Lock.PersonWaitedFor() }
+func (w *watchedDesktop) RunWaiting() bool { return w.driver.Desktop.Lock.IsRunWaitingForPerson() }
 func (w *watchedDesktop) Watch() (<-chan struct{}, func()) {
 	return w.driver.Desktop.Lock.Watch()
 }

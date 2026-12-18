@@ -205,8 +205,8 @@ func (l *Lock) HoldForPerson() (release func(), err error) {
 	}, nil
 }
 
-// PersonWaitedFor is whether a person holds the desktop while a turn waits for it: a run waits for the person.
-func (l *Lock) PersonWaitedFor() bool {
+// IsRunWaitingForPerson is whether a person holds the desktop while a turn waits for it: a run waits for the person.
+func (l *Lock) IsRunWaitingForPerson() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if !l.person {

@@ -457,7 +457,7 @@ defmodule SymphonyElixirWeb.VmSessionTest do
     assert {:ok, _command} = Control.decline(linux.id, sent.id, "unknown command type")
     until(fn -> session(id).end_recorded end)
     assert %{exit_status: 255, cause: "The VM's agent declined the session: unknown command type"} = session(id)
-    assert VmSession.declined("vms_none", linux.id, "x") == :ok
+    assert VmSession.end_with_decline("vms_none", linux.id, "x") == :ok
   end
 
   @tag timings: [answer_ms: 50]
@@ -496,7 +496,7 @@ defmodule SymphonyElixirWeb.VmSessionTest do
     until(fn -> session(id).end_recorded end)
 
     gone = %{"ended" => %{"exit_status" => VmSession.lost_status(), "cause" => "Symphony lost the session."}}
-    conn = VmSessionStream.stream(build_conn(), [], :vm_session, &Map.has_key?(&1, "ended"), {VmSession.process("vms_gone"), gone})
+    conn = VmSessionStream.stream(build_conn(), [], :vm_session, &Map.has_key?(&1, "ended"), {VmSession.find_process("vms_gone"), gone})
     assert Phoenix.ConnTest.response(conn, 200) == Jason.encode!(gone) <> "\n"
   end
 

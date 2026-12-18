@@ -15,7 +15,7 @@ defmodule SymphonyElixir.Infrastructure.DesktopTurnsTest do
     :ok
   end
 
-  defp named(holder, waiting \\ []), do: DesktopTurns.named(%{"desktop" => %{"holder" => holder, "waiting" => waiting}})
+  defp named(holder, waiting \\ []), do: DesktopTurns.get_named_turns(%{"desktop" => %{"holder" => holder, "waiting" => waiting}})
 
   test "a report's turns are read as they are, and what is no turn is dropped" do
     said = %{"holder" => @qa, "waiting" => [Map.put(@job, "more", 1), %{"kind" => "dance"}, "x"]}
@@ -44,8 +44,8 @@ defmodule SymphonyElixir.Infrastructure.DesktopTurnsTest do
   test "one Symphony does not know goes by its kind, also while the run store can't be read" do
     assert %{"holder" => nil, "waiting" => [%{"name" => "QA"}, %{"name" => "End-to-end test"}, %{"name" => "GitHub job"}]} = named(nil, [@qa, @test_run, @job])
     run_specs_unreadable(fn -> assert %{"holder" => %{"name" => "QA"}} = named(@qa) end)
-    assert DesktopTurns.named(nil) == nil
-    assert DesktopTurns.named(%{"status" => "live"}) == nil
+    assert DesktopTurns.get_named_turns(nil) == nil
+    assert DesktopTurns.get_named_turns(%{"status" => "live"}) == nil
   end
 
   test "a report whose turns changed is an event, and the same turns again are none" do

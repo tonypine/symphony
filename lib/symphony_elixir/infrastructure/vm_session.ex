@@ -168,16 +168,16 @@ defmodule SymphonyElixir.Infrastructure.VmSession do
   def lost_status, do: @lost_status
 
   @doc "The session's process, nil once it is gone: a stream ends with it."
-  @spec process(String.t()) :: pid() | nil
-  def process(session_id), do: GenServer.whereis(Carriers.name(session_id))
+  @spec find_process(String.t()) :: pid() | nil
+  def find_process(session_id), do: GenServer.whereis(Carriers.name(session_id))
 
   @doc "Takes the frames the agent's session put out."
   @spec put_output(String.t(), String.t(), [map()]) :: :ok | :invalid | :busy | :not_found
   def put_output(session_id, host_id, frames), do: ask(session_id, {:agent, host_id, {:put_output, frames}})
 
   @doc "The VM's agent declined the session, saying `why`."
-  @spec declined(String.t(), String.t(), String.t()) :: :ok
-  def declined(session_id, host_id, why) do
+  @spec end_with_decline(String.t(), String.t(), String.t()) :: :ok
+  def end_with_decline(session_id, host_id, why) do
     _ended = put_output(session_id, host_id, [%{"exit" => @lost_status, "cause" => "The VM's agent declined the session: #{why}"}])
     :ok
   end

@@ -2066,7 +2066,7 @@ defmodule SymphonyElixir.Infrastructure do
     if same_holders and previous["desktop"] == last_report["desktop"] do
       []
     else
-      turn = get_in(DesktopTurns.named(last_report), ["holder", "name"])
+      turn = get_in(DesktopTurns.get_named_turns(last_report), ["holder", "name"])
       held_by = UnclosedPasses.held_by(last_report)
       payload = %{host_id: host.id} |> put_present(:held_by, held_by) |> put_present(:turn, turn)
       [event("infrastructure.host_desktop_changed", payload, now)]

@@ -367,7 +367,7 @@ defmodule SymphonyElixir.RemoteRuns.Control do
   defp record_declined(host_id, %{type: "agent.address"}, why, _permanence), do: Address.host_declined(host_id, why)
 
   defp record_declined(host_id, %{type: "host.command", session_id: session_id}, why, _permanence), do: HostCommand.declined(session_id, host_id, why)
-  defp record_declined(host_id, %{type: "session.open", session_id: session_id}, why, _permanence), do: VmSession.declined(session_id, host_id, why)
+  defp record_declined(host_id, %{type: "session.open", session_id: session_id}, why, _permanence), do: VmSession.end_with_decline(session_id, host_id, why)
 
   defp record_declined(host_id, %{type: "data.copy", copy_id: copy_id}, why, _permanence), do: DataCopy.declined(copy_id, host_id, why)
 

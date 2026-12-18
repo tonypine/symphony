@@ -30,7 +30,7 @@ func TestARunWaitsWhileAPersonHoldsTheDesktopAndTakesItOnceTheyGiveItBack(t *tes
 	if _, err := lock.HoldForPerson(); !errors.Is(err, ErrPersonHolds) {
 		t.Fatalf("a second person took the desktop one holds: %v", err)
 	}
-	if lock.PersonWaitedFor() {
+	if lock.IsRunWaitingForPerson() {
 		t.Fatal("a run waits with none asking")
 	}
 	// The person's hold takes the file too: another program waits as well.
@@ -48,7 +48,7 @@ func TestARunWaitsWhileAPersonHoldsTheDesktopAndTakesItOnceTheyGiveItBack(t *tes
 		took <- give
 	}()
 	awaitWhose(t, lock, "no one | sy-1")
-	if !lock.PersonWaitedFor() {
+	if !lock.IsRunWaitingForPerson() {
 		t.Fatal("the run waiting for the person is not told")
 	}
 	select {
