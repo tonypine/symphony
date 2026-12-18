@@ -1154,7 +1154,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
     test "with a GitHub job on it it waits for the job's runner to be gone" do
       {machine, host} = sized_machine!()
       :ok = Runners.start(host.id, %{key: "web", github: "acme/web"}, ["symphony-linux"], DateTime.utc_now())
-      [runner] = Runners.unended()
+      [runner] = Runners.list_unended()
 
       {:ok, _} = Infrastructure.change_host_vm_settings(machine.id, @bigger, "mac_app")
       assert Infrastructure.host_status(get(host)) == "Applying settings · waiting for 1 run"

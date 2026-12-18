@@ -7,7 +7,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
   each report of the host or its machine, and at Symphony's start):
 
     1. `stop_new_work`: the VM takes no new run or GitHub job (`draining?/1`);
-    2. `wait_for_jobs`: until no run or GitHub job holds a place on it (`SymphonyElixir.RemoteRuns.Places.read_held/0`);
+    2. `wait_for_jobs`: until no run or GitHub job holds a place on it (`SymphonyElixir.RemoteRuns.Places.fetch_holders/0`);
     3. `save`: until the work of every ticket whose sandbox is on it has a save newer than its last change
        (`SymphonyElixir.RemoteRuns.SavedWork`), which a run sent for it makes, whatever its last run was
        (`SymphonyElixir.RemoteRuns.Dispatcher.save_work/3`); a save that fails stops the replace with the ticket and
@@ -208,7 +208,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmReplace do
 
   # Runners that can't be read may be on it: it waits for them (the log has why).
   defp step("wait_for_jobs", host, _replace, _now) do
-    case Places.read_held() do
+    case Places.fetch_holders() do
       {:ok, held} -> wait_for_jobs(held |> Map.get(host.id, MapSet.new()) |> MapSet.size())
       {:error, _reason} -> {:wait, "Symphony could not read its GitHub runners"}
     end

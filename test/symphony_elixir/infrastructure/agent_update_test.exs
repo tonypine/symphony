@@ -32,7 +32,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
   test "a host with a GitHub job on it is updated once the job's runner is gone", %{served: served} do
     host = host!()
     :ok = Runners.start(host.id, %{key: "web", github: "acme/web"}, ["symphony-linux"], DateTime.utc_now())
-    [%{id: runner}] = Runners.unended()
+    [%{id: runner}] = Runners.list_unended()
     assert_receive {CommandStream, :command, %{type: "github_runner.start"}}
     report!(host, %{"github_runners" => [%{"id" => runner, "state" => "running"}]})
     refute_received {CommandStream, :command, %{type: "agent.update"}}

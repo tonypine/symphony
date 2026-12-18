@@ -6,7 +6,7 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   It stores nothing. A place is held by anything in the union, by what holds it (a ticket's sandbox, a GitHub job), of:
 
   - the run specs Symphony keeps (`SymphonyElixir.RunStore.list_run_specs/0`): a spec lives until its run finished;
-  - the GitHub runners Symphony started that have not ended (`SymphonyElixir.GitHubRunners.Runners.unended/0`), whatever
+  - the GitHub runners Symphony started that have not ended (`SymphonyElixir.GitHubRunners.Runners.list_unended/0`), whatever
     GitHub says of their jobs: a place is free once the host's agent said that its runner is gone;
   - the dispatches on their way, which reserve their place until the spec is kept (`reserve/4`). A reservation goes
     with the process that made it;
@@ -33,16 +33,16 @@ defmodule SymphonyElixir.RemoteRuns.Places do
 
   @type kind :: :ticket | :github_job
   @typedoc "What holds the places of each host, by host id: the kind of work, and which."
-  @type held :: %{String.t() => MapSet.t({kind(), term()})}
+  @type holders :: %{String.t() => MapSet.t({kind(), term()})}
   @typedoc "Why a host has no free place: every one is held, the free ones are kept for GitHub, or too little memory is free (in MB: what is, and what is needed)."
   @type reason :: :no_free_slot | :kept_for_github | {:low_memory, integer(), pos_integer()}
 
   @doc """
-  How many more of `kind` `host` takes now, and why none when it is none. `held` is `held/0`'s answer, read once for
+  How many more of `kind` `host` takes now, and why none when it is none. `held` is `list_holders/0`'s answer, read once for
   several hosts. A host whose agent reported no capacity takes none.
   """
-  @spec free(map(), kind(), held()) :: {non_neg_integer(), reason() | nil}
-  def free(host, kind, held \\ held()) when kind in [:ticket, :github_job] do
+  @spec free(map(), kind(), holders()) :: {non_neg_integer(), reason() | nil}
+  def free(host, kind, held \\ list_holders()) when kind in [:ticket, :github_job] do
     with %VmLimits{} = limits <- VmLimits.of(host),
          {:room, places} <- room(limits, kind, taken(host, held)),
          nil <- low_memory(host, held) do
@@ -88,8 +88,8 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   defp capacity(host), do: get_in(host, [:last_report, "capacity"]) || %{}
 
   @doc "The memory `host` has for one more place and the memory that needs, in MB, when it is too little; nil when it is enough, or is not known, or nobody set the host's limits."
-  @spec low_memory(map(), held()) :: {:low_memory, integer(), pos_integer()} | nil
-  def low_memory(host, held \\ held()) do
+  @spec low_memory(map(), holders()) :: {:low_memory, integer(), pos_integer()} | nil
+  def low_memory(host, held \\ list_holders()) do
     with %VmLimits{} = limits <- VmLimits.read(host),
          available when is_integer(available) <- capacity(host)["memory_available_mb"] do
       reported = MapSet.union(sandboxes(host), list_running_runners(host))
@@ -105,23 +105,23 @@ defmodule SymphonyElixir.RemoteRuns.Places do
   # The runners the host's agent said run: their memory is out of what it reports available. One that can't be read is
   # not known to run.
   defp list_running_runners(host) do
-    for %{host_id: host_id, state: state, id: id} <- Runners.unended(), host_id == host.id, state in ["waiting", "busy"], into: MapSet.new(), do: {:github_job, id}
+    for %{host_id: host_id, state: state, id: id} <- Runners.list_unended(), host_id == host.id, state in ["waiting", "busy"], into: MapSet.new(), do: {:github_job, id}
   end
 
   @doc """
   What holds the places of each host, as Symphony knows it: the runs it keeps a spec for, the dispatches on their way and
-  the GitHub runners. Runners that can't be read count none: placement asks `read_held/0`, which says so.
+  the GitHub runners. Runners that can't be read count none: placement asks `fetch_holders/0`, which says so.
   """
-  @spec held() :: held()
-  def held, do: build_held(Runners.unended())
+  @spec list_holders() :: holders()
+  def list_holders, do: build_holders(Runners.list_unended())
 
-  @doc "`held/0`'s answer, or why the GitHub runners, which hold places, could not be read: then nothing is placed."
-  @spec read_held() :: {:ok, held()} | {:error, term()}
-  def read_held do
-    with {:ok, runners} <- Runners.read_unended(), do: {:ok, build_held(runners)}
+  @doc "`list_holders/0`'s answer, or why the GitHub runners, which hold places, could not be read: then nothing is placed."
+  @spec fetch_holders() :: {:ok, holders()} | {:error, term()}
+  def fetch_holders do
+    with {:ok, runners} <- Runners.fetch_unended(), do: {:ok, build_holders(runners)}
   end
 
-  defp build_held(runners) do
+  defp build_holders(runners) do
     reserved = for {_id, {host_id, kind, key}} <- reservations(), do: {host_id, {kind, key}}
     runners = for %{id: id, host_id: host_id} <- runners, do: {host_id, {:github_job, id}}
 

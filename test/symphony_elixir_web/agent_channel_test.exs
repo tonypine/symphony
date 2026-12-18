@@ -345,7 +345,7 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       end
 
       :ok = Runners.start(host_id, %{key: "web", github: "acme/web"}, ["symphony-linux"], DateTime.utc_now())
-      [%{id: id}] = Runners.unended()
+      [%{id: id}] = Runners.list_unended()
 
       answer.("echo 'gh: Forbidden (HTTP 403)'; exit 1\n")
       assert %{"error" => %{"code" => "registration", "message" => "GitHub refused it" <> _rest}} = agent_get("/agent/github_runners/#{id}/configuration", credential) |> json_response(502)

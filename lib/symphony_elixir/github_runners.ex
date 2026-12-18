@@ -131,7 +131,7 @@ defmodule SymphonyElixir.GitHubRunners do
   defp look(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
     state = looked(state)
-    busy? = Runners.unended() != [] or Jobs.list("queued") != []
+    busy? = Runners.list_unended() != [] or Jobs.list("queued") != []
     %{state | timer: Process.send_after(self(), :look, if(busy?, do: @busy_interval_ms, else: @idle_interval_ms))}
   end
 
@@ -204,7 +204,7 @@ defmodule SymphonyElixir.GitHubRunners do
     end
 
     waits =
-      for missing <- Demand.missing(jobs, Runners.unended(), githubs),
+      for missing <- Demand.missing(jobs, Runners.list_unended(), githubs),
           why = start(missing, by_key[missing.repository_id], state, now),
           %{repository_id: repository_id, labels: labels, id: id} <- jobs,
           repository_id == missing.repository_id and labels == missing.labels,

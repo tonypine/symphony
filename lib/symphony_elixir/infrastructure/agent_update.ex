@@ -223,7 +223,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdate do
   end
 
   defp runner_on?(host_ids) do
-    case Runners.read_unended() do
+    case Runners.fetch_unended() do
       {:ok, runners} -> Enum.any?(runners, &MapSet.member?(host_ids, &1.host_id))
       {:error, _reason} -> true
     end

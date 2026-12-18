@@ -186,9 +186,9 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   """
   @spec place_github_job(atom(), keyword()) :: {:ok, String.t()} | {:error, String.t()}
   def place_github_job(host_kind, opts \\ []) do
-    case Places.read_held() do
+    case Places.fetch_holders() do
       {:ok, held} -> place_github_job(host_kind, held, opts)
-      # The log has why (`Runners.read_unended/0`).
+      # The log has why (`Runners.fetch_unended/0`).
       {:error, _reason} -> {:error, "Symphony could not read its GitHub runners."}
     end
   end
@@ -388,7 +388,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
 
   # The GitHub runners hold places too: while they can't be read, no host has room.
   defp roomiest(hosts) do
-    case Places.read_held() do
+    case Places.fetch_holders() do
       {:ok, held} -> roomiest(hosts, held)
       {:error, _reason} -> {:error, :no_free_slot}
     end

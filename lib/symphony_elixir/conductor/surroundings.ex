@@ -92,7 +92,7 @@ defmodule SymphonyElixir.Conductor.Surroundings do
 
   # The GitHub runners hold places too: while they can't be read, no host's free places are known.
   defp free_slots(host, %{"slots_total" => _total}) do
-    case Places.read_held() do
+    case Places.fetch_holders() do
       {:ok, held} -> host |> Places.free(:ticket, held) |> elem(0)
       {:error, _reason} -> "Symphony could not read its GitHub runners"
     end

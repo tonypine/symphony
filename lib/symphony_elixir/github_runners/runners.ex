@@ -68,12 +68,12 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   ## Rows
 
   @doc "The runners that have not ended, oldest first: each holds a place of its host."
-  @spec unended() :: [Entity.record()]
-  def unended, do: Enum.reject(list(), &(&1.state == "ended"))
+  @spec list_unended() :: [Entity.record()]
+  def list_unended, do: Enum.reject(list(), &(&1.state == "ended"))
 
   @doc "The runners that have not ended, oldest first, or why they could not be read: what places them holds while it can't."
-  @spec read_unended() :: {:ok, [Entity.record()]} | {:error, term()}
-  def read_unended do
+  @spec fetch_unended() :: {:ok, [Entity.record()]} | {:error, term()}
+  def fetch_unended do
     case Store.read(fn -> Store.all(Runner) end) do
       {:error, reason} ->
         Logger.warning("The GitHub runners could not be read reason=#{inspect(reason)}")
@@ -185,7 +185,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   def after_report(_host_id, nil, _now), do: :ok
 
   def after_report(host_id, said, now) do
-    case read_unended() do
+    case fetch_unended() do
       {:ok, unended} ->
         take_report(host_id, said, Enum.filter(unended, &(&1.host_id == host_id)), now)
 
@@ -213,7 +213,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   @doc "The host's agent could not carry `runner_id`'s start out, and said why."
   @spec declined(String.t(), String.t(), DateTime.t()) :: :ok
   def declined(runner_id, why, now) do
-    for runner <- unended(), runner.id == runner_id, do: finish(runner, %{lost: false, ended_why: why}, now)
+    for runner <- list_unended(), runner.id == runner_id, do: finish(runner, %{lost: false, ended_why: why}, now)
     :ok
   end
 
@@ -226,7 +226,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
     jobs = for %{runner_name: name} = job when name != nil <- Jobs.list(), into: %{}, do: {name, job}
     hosts = Map.new(Store.read(fn -> Store.all(Host) end), &{&1.id, &1})
 
-    for runner <- unended() do
+    for runner <- list_unended() do
       runner = take_job(runner, jobs[runner.id], now)
       check(runner, hosts[runner.host_id], jobs[runner.id], {now, listening_since}, opts)
     end
@@ -240,7 +240,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   # cancelled before it got a runner, are stopped: the newest first.
   defp stop_extra(opts) do
     queued = Enum.frequencies_by(Jobs.list("queued"), &{&1.repository_id, &1.labels})
-    free = unended() |> Enum.filter(&(&1.state in ["starting", "waiting"])) |> Enum.group_by(&{&1.repository_id, &1.labels})
+    free = list_unended() |> Enum.filter(&(&1.state in ["starting", "waiting"])) |> Enum.group_by(&{&1.repository_id, &1.labels})
 
     for {group, runners} <- free,
         runner <- runners |> Enum.filter(&(&1.state == "waiting")) |> Enum.reverse() |> Enum.take(max(length(runners) - Map.get(queued, group, 0), 0)),
@@ -302,7 +302,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   """
   @spec withdraw_free_runners(repository(), [String.t()], String.t(), DateTime.t(), keyword()) :: :ok
   def withdraw_free_runners(%{key: repository_id} = repository, labels, why, now, opts) do
-    case read_unended() do
+    case fetch_unended() do
       {:ok, unended} ->
         for %{repository_id: ^repository_id, state: state} = runner <- unended,
             state in ["starting", "waiting"],
@@ -323,7 +323,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   """
   @spec stop_outside_job(map(), keyword()) :: :ok
   def stop_outside_job(%{runner_name: name} = job, opts) do
-    for %{id: ^name} = runner <- unended() do
+    for %{id: ^name} = runner <- list_unended() do
       if job.rerun != "outside_code", do: mark_outside(job, runner)
       # Sent at each look until its VM says it ended: a restart of Symphony loses a command not taken.
       _deleted_or_busy = delete_registration(runner, opts)

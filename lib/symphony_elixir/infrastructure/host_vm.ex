@@ -1348,7 +1348,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   # The runs whose sandboxes the host held: a recreate loses them.
   # Or why the GitHub runners could not be read (the log has it): one may be on it.
   defp runs_and_jobs_on(host_id) do
-    with {:ok, runners} <- Runners.read_unended(), do: {:ok, length(run_ids_on(host_id)) + Enum.count(runners, &(&1.host_id == host_id))}
+    with {:ok, runners} <- Runners.fetch_unended(), do: {:ok, length(run_ids_on(host_id)) + Enum.count(runners, &(&1.host_id == host_id))}
   end
 
   defp run_ids_on(host_id) do

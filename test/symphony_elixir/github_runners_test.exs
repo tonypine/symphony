@@ -145,20 +145,20 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       github!(github, [job(1, "queued"), job(2, "queued")])
       start!(world)
 
-      assert [%{state: "starting", host_id: ^host, repository_id: "web", labels: @linux}, %{state: "starting"}] = Runners.unended()
+      assert [%{state: "starting", host_id: ^host, repository_id: "web", labels: @linux}, %{state: "starting"}] = Runners.list_unended()
       assert [%{type: "github_runner.start", repository: "web"}, %{type: "github_runner.start"}] = commands(host)
       # The two places are held, and a third job waits.
       record!(job(3, "queued"))
       look!()
-      assert length(Runners.unended()) == 2
+      assert length(Runners.list_unended()) == 2
       assert Map.values(GitHubRunners.waits()) |> Enum.uniq() == ["Every VM is full."]
 
       # The look its own timer brings sees a place freed meanwhile.
-      [first | _second] = Runners.unended()
+      [first | _second] = Runners.list_unended()
       {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(Runner, first.id, %{state: "ended"}, DateTime.utc_now()), do: {:ok, row, []}) end)
       send(GitHubRunners, :look)
       _state = :sys.get_state(GitHubRunners)
-      assert length(Runners.unended()) == 2
+      assert length(Runners.list_unended()) == 2
       assert length(commands(host)) == 3
     end
 
@@ -179,17 +179,17 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       start_supervised!({GitHubRunners, [repositories: fn -> [@repository] end] ++ world.gh})
       :ok = GitHubRunners.wake()
       refute_receive :never, 200
-      assert Runners.unended() == []
+      assert Runners.list_unended() == []
       send(holder, :go)
       _state = :sys.get_state(GitHubRunners, 5_000)
-      assert [%{state: "starting"}] = Runners.unended()
+      assert [%{state: "starting"}] = Runners.list_unended()
     end
 
     test "a runner that got the other job leaves the first job a runner of its own", %{github: github} = world do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
       start!(world)
-      [runner] = Runners.unended()
+      [runner] = Runners.list_unended()
       configured!(world, host, runner)
 
       # A second job is queued, and GitHub gives it the runner that was made for the first.
@@ -198,24 +198,24 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       report!(host, [%{"id" => runner.id, "state" => "running"}])
       look!()
 
-      assert [%{state: "busy", github_job_id: 2}, %{state: "starting", github_job_id: nil}] = Runners.unended()
+      assert [%{state: "busy", github_job_id: 2}, %{state: "starting", github_job_id: nil}] = Runners.list_unended()
       assert %{github_job: 2} = held(host)
       look!()
-      assert length(Runners.unended()) == 2
+      assert length(Runners.list_unended()) == 2
     end
 
     test "a lost start: the place is freed, the registration deleted, another runner made", %{github: github} = world do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
       start!(world)
-      [runner] = Runners.unended()
+      [runner] = Runners.list_unended()
       configured!(world, host, runner)
       assert registered(github) == [runner.id]
 
       ago!(Runner, runner.id, :state_at, 121)
       look!()
 
-      assert [%{id: other, state: "starting"}] = Runners.unended()
+      assert [%{id: other, state: "starting"}] = Runners.list_unended()
       assert other != runner.id
       assert %{state: "ended", lost: false, ended_why: "Its VM did not start it.", github_runner_id: nil} = row(runner)
       assert registered(github) == []
@@ -225,28 +225,28 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
       start!(world)
-      [runner] = Runners.unended()
+      [runner] = Runners.list_unended()
       # A report from before the command reached the VM does not know it.
       report!(host, [])
-      assert [%{state: "starting"}] = Runners.unended()
+      assert [%{state: "starting"}] = Runners.list_unended()
       ago!(Runner, runner.id, :state_at, 300)
       report!(host, [%{"id" => runner.id, "state" => "starting"}])
       look!()
-      assert [%{state: "starting"}] = Runners.unended()
+      assert [%{state: "starting"}] = Runners.list_unended()
     end
 
     test "a restart between registration and start makes no second place", %{github: github} = world do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
       start!(world)
-      [runner] = Runners.unended()
+      [runner] = Runners.list_unended()
       configured!(world, host, runner)
       stop_supervised!(GitHubRunners)
       [%{id: id}] = commands(host)
       {:ok, _taken} = CommandStream.ack(host, id)
 
       start!(world)
-      assert [%{id: kept}] = Runners.unended()
+      assert [%{id: kept}] = Runners.list_unended()
       assert kept == runner.id
       # The command went with the old Symphony: it is sent again.
       assert [%{type: "github_runner.start", runner_id: ^kept}] = commands(host)
@@ -256,7 +256,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       host = host!("linux-1")
       github!(github, [job(1, "queued"), job(2, "queued")])
       start!(world)
-      [waiting, starting] = Runners.unended()
+      [waiting, starting] = Runners.list_unended()
       report!(host, [%{"id" => waiting.id, "state" => "running"}, %{"id" => starting.id, "state" => "starting"}])
       stop_supervised!(GitHubRunners)
 
@@ -265,7 +265,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       ago!(Runner, starting.id, :state_at, 900)
       start_supervised!({GitHubRunners, [repositories: fn -> [@repository] end] ++ world.gh})
       look!()
-      assert [%{state: "waiting"}, %{state: "starting"}] = Runners.unended()
+      assert [%{state: "waiting"}, %{state: "starting"}] = Runners.list_unended()
       refute Enum.any?(commands(host), &(&1.type == "github_runner.stop"))
 
       # The same after a sleep of the Mac: the look after it is the first in 15 minutes.
@@ -273,12 +273,12 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       :sys.replace_state(GitHubRunners, &%{&1 | listening_since: ago.(3600), looked_at: ago.(900)})
       ago!(Host, host, :last_reported_at, 900)
       look!()
-      assert [%{state: "waiting"}, %{state: "starting"}] = Runners.unended()
+      assert [%{state: "waiting"}, %{state: "starting"}] = Runners.list_unended()
 
       # Ten minutes of listening with no word from the VM end them all the same.
       :sys.replace_state(GitHubRunners, &%{&1 | listening_since: ago.(601)})
       look!()
-      assert Runners.unended() == []
+      assert Runners.list_unended() == []
       assert %{state: "ended", lost: true, ended_why: "linux-1 stopped answering."} = row(waiting)
     end
 
@@ -286,7 +286,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
       start!(world)
-      [runner] = Runners.unended()
+      [runner] = Runners.list_unended()
       first = configured!(world, host, runner)
       second = configured!(world, host, runner)
       assert first != second
@@ -304,7 +304,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
       start!(world)
-      [runner] = Runners.unended()
+      [runner] = Runners.list_unended()
       fail!(github, "actions/runners/generate-jitconfig", "gh: Server Error (HTTP 500)")
       log = capture_log(fn -> assert {:error, {:registration, _sentence}} = Runners.configuration(host, runner.id, world.gh) end)
       assert log =~ "A GitHub runner could not be registered runner_id=#{runner.id} repository=acme/web reason=GitHub answered: gh: Server Error (HTTP 500)"
@@ -323,7 +323,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
       start!(world)
-      [runner] = Runners.unended()
+      [runner] = Runners.list_unended()
       test = self()
 
       # The first fetch is slow to hear back from GitHub, as an agent's retry after a timeout races it.
@@ -359,7 +359,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
       start!(world)
-      [runner] = Runners.unended()
+      [runner] = Runners.list_unended()
 
       ends_meanwhile = fn args, opts ->
         if "actions/runners/generate-jitconfig" in (args |> Enum.map(&String.replace(&1, "repos/acme/web/", ""))), do: Runners.declined(runner.id, "No room.", DateTime.utc_now())
@@ -396,18 +396,18 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       Agent.update(github, &put_in(&1, [:heads, 20], {"acme/web", ".github/workflows/release.yml"}))
       start!(world)
 
-      assert [%{labels: ["symphony-linux"], host_id: ^host}] = Runners.unended()
+      assert [%{labels: ["symphony-linux"], host_id: ^host}] = Runners.list_unended()
     end
 
     test "a runner with no job after 10 minutes ends", %{github: github} = world do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
       start!(world)
-      [runner] = Runners.unended()
+      [runner] = Runners.list_unended()
       configured!(world, host, runner)
       report!(host, [%{"id" => runner.id, "state" => "running"}])
       look!()
-      assert [%{state: "waiting"}] = Runners.unended()
+      assert [%{state: "waiting"}] = Runners.list_unended()
 
       ago!(Runner, runner.id, :state_at, 601)
       # GitHub has just given it a job: it stays.
@@ -421,7 +421,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert registered(github) == []
       assert Enum.any?(commands(host), &match?(%{type: "github_runner.stop"}, &1))
       # The place is the agent's to free.
-      assert [%{state: "waiting"}] = Runners.unended()
+      assert [%{state: "waiting"}] = Runners.list_unended()
       report!(host, [%{"id" => runner.id, "state" => "ended", "why" => "Stopped.", "output" => "bye"}])
       assert %{state: "ended", lost: false, ended_why: "Stopped.", output: "bye"} = row(runner)
     end
@@ -430,7 +430,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       host = host!("linux-1")
       github!(github, [job(1, "queued"), job(2, "queued")])
       start!(world)
-      [first, second] = Runners.unended()
+      [first, second] = Runners.list_unended()
       for runner <- [first, second], do: configured!(world, host, runner)
       report!(host, [%{"id" => first.id, "state" => "running"}, %{"id" => second.id, "state" => "running"}])
 
@@ -446,13 +446,13 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
       start!(world)
-      [runner] = Runners.unended()
+      [runner] = Runners.list_unended()
       report!(host, [%{"id" => runner.id, "state" => "running"}])
       record!(job(1, "completed", %{"conclusion" => "success", "runner_name" => runner.id}))
       [job] = Jobs.list()
       ago!(GitHubJob, job.id, :updated_at, 601)
       look!()
-      assert [%{state: "busy"}] = Runners.unended()
+      assert [%{state: "busy"}] = Runners.list_unended()
       assert Enum.any?(commands(host), &match?(%{type: "github_runner.stop"}, &1))
 
       report!(host, [%{"id" => "rnr_unknown", "state" => "running"}, %{"id" => runner.id, "state" => "running"}])
@@ -463,11 +463,11 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       host = host!("linux-1")
       github!(github, [job(1, "queued"), job(2, "queued")])
       start!(world)
-      [first, second] = Runners.unended()
+      [first, second] = Runners.list_unended()
       report!(host, [%{"id" => first.id, "state" => "running"}, %{"id" => second.id, "state" => "running"}])
       # An agent that could not read its runners says nothing of them.
       report!(host, nil)
-      assert [%{state: "waiting"}, %{state: "waiting"}] = Runners.unended()
+      assert [%{state: "waiting"}, %{state: "waiting"}] = Runners.list_unended()
       # One the agent no longer lists went with its container.
       report!(host, [%{"id" => second.id, "state" => "running"}])
       assert %{state: "ended", lost: true, ended_why: "Its VM no longer runs it."} = row(first)
@@ -481,14 +481,14 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
       # A VM made again that never reported in the ten minutes Symphony listened holds no place.
       :ok = Runners.start(host, @repository, @linux, DateTime.utc_now())
-      [fourth] = Runners.unended()
+      [fourth] = Runners.list_unended()
       report!(host, [%{"id" => fourth.id, "state" => "running"}])
       {:ok, _host, []} = Store.write(fn -> with({:ok, row} <- Store.update(Host, host, %{last_reported_at: nil}, DateTime.utc_now()), do: {:ok, row, []}) end)
       look!()
       assert %{state: "ended", lost: true, ended_why: "linux-1 stopped answering."} = row(fourth)
 
       :ok = Runners.start(host, @repository, @linux, DateTime.utc_now())
-      [third] = Runners.unended()
+      [third] = Runners.list_unended()
       {:ok, :ok, []} = Store.write(fn -> with(:ok <- Store.delete(Host, host), do: {:ok, :ok, []}) end)
       look!()
       assert %{state: "ended", lost: true, ended_why: "Its VM was removed."} = row(third)
@@ -498,7 +498,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
       start!(world)
-      [runner] = Runners.unended()
+      [runner] = Runners.list_unended()
       [%{id: command}] = commands(host)
       assert {:ok, _command} = Control.decline(host, command, "No image.")
       assert %{state: "ended", ended_why: "No image."} = row(runner)
@@ -508,7 +508,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
       start!(world)
-      [runner] = Runners.unended()
+      [runner] = Runners.list_unended()
       configured!(world, host, runner)
       %{github_runner_id: registration} = row(runner)
       record!(job(1, "completed", %{"conclusion" => "cancelled"}))
@@ -547,7 +547,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
         assert Placement.place_github_job(:linux) == {:error, "Symphony could not read its GitHub runners."}
         assert Placement.pick(%{issue_id: "iss_1"}, :linux) == {:error, :no_free_slot}
         # Elsewhere they count none.
-        assert Runners.unended() == []
+        assert Runners.list_unended() == []
       end
 
       log = capture_log(fn -> table_unreadable(:symphony_infrastructure_runners, place) end)
@@ -564,7 +564,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       start!(world)
       assert calls(github) == []
       assert GitHubRunners.waits() == %{}
-      assert Runners.unended() == []
+      assert Runners.list_unended() == []
     end
 
     test "a repository added later has its runners at the next look, and the jobs of one that is gone wait for none", %{github: github} = world do
@@ -574,11 +574,11 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       github!(github, [job(1, "queued")])
       Agent.update(repositories, fn [] -> [@repository] end)
       look!()
-      assert [%{repository_id: "web"}] = Runners.unended()
+      assert [%{repository_id: "web"}] = Runners.list_unended()
 
       record!(job(2, "queued"))
       look!()
-      assert length(Runners.unended()) == 2
+      assert length(Runners.list_unended()) == 2
       Agent.update(repositories, fn _web -> [] end)
       look!()
       assert GitHubRunners.waits() |> Map.values() |> Enum.uniq() == ["Symphony no longer has its repository."]
@@ -602,7 +602,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       start!(world)
 
       fail_one = fn ->
-        [runner] = Runners.unended()
+        [runner] = Runners.list_unended()
         report!(host, [%{"id" => runner.id, "state" => "ended", "broke" => false, "why" => "It could not start: no image."}])
         look!()
         runner.id
@@ -612,7 +612,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       # The first is tried again at once.
       fail_one.()
       fail_one.()
-      assert Runners.unended() == []
+      assert Runners.list_unended() == []
       assert Map.values(GitHubRunners.waits()) == ["The last runner got no job: It could not start: no image."]
 
       all_ended.(61)
@@ -620,10 +620,10 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       fail_one.()
       all_ended.(61)
       look!()
-      assert Runners.unended() == []
+      assert Runners.list_unended() == []
       all_ended.(121)
       look!()
-      assert [_fourth] = Runners.unended()
+      assert [_fourth] = Runners.list_unended()
       # Another repository's are not held by them.
       assert Runners.failing("api", @linux, DateTime.utc_now()) == nil
     end
@@ -632,19 +632,19 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       host = host!("linux-1")
       github!(github, [job(1, "queued", %{"labels" => ["symphony-linux", "arm64"]}), job(2, "queued", %{"labels" => ["symphony-linux", "X64"]})])
       start!(world)
-      assert [%{labels: ["X64", "symphony-linux"], host_id: ^host}] = Runners.unended()
+      assert [%{labels: ["X64", "symphony-linux"], host_id: ^host}] = Runners.list_unended()
       assert waits_by_job()[1] == "No Linux VM on arm64 takes GitHub jobs."
 
       arm = host!("linux-arm", %{}, %{agent_arch: "arm64"})
       look!()
-      assert [%{host_id: ^host}, %{labels: ["arm64", "symphony-linux"], host_id: ^arm}] = Runners.unended()
+      assert [%{host_id: ^host}, %{labels: ["arm64", "symphony-linux"], host_id: ^arm}] = Runners.list_unended()
     end
 
     test "a runner its VM reported running is in the memory the VM reports, and counts once", %{github: github} = world do
       host = host!("linux-1")
       github!(github, [job(1, "queued"), job(2, "queued")])
       start!(world)
-      [first, second] = Runners.unended()
+      [first, second] = Runners.list_unended()
       host_row = fn -> Store.read(fn -> Store.get(Host, host) end) end
       # Two starting runners the report does not know yet need a reserve each beside the one more place.
       report!(host, [%{"id" => first.id, "state" => "starting"}, %{"id" => second.id, "state" => "starting"}], %{memory_available_mb: 4096})
@@ -658,18 +658,18 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       host = host!("linux-1")
       github!(github, [job(1, "queued"), job(2, "queued")])
       start!(world)
-      [waiting, busy] = Runners.unended()
+      [waiting, busy] = Runners.list_unended()
       report!(host, [%{"id" => waiting.id, "state" => "running"}, %{"id" => busy.id, "state" => "running"}])
       record!(job(2, "in_progress", %{"runner_name" => busy.id}))
       look!()
-      assert [%{state: "waiting"}, %{state: "busy"}] = Runners.unended()
+      assert [%{state: "waiting"}, %{state: "busy"}] = Runners.list_unended()
 
       said = [%{"id" => waiting.id, "state" => "running"}, %{"id" => busy.id, "state" => "running"}]
       report = fn -> report!(host, said) end
       log = capture_log(fn -> run_store_table_unreadable(:symphony_infrastructure_runners, report) end)
       refute Enum.any?(commands(host), &(&1.type == "github_runner.stop"))
       assert log =~ "The runners a report listed were left as they are host_id=#{host} reason="
-      assert [%{state: "waiting"}, %{state: "busy"}] = Runners.unended()
+      assert [%{state: "waiting"}, %{state: "busy"}] = Runners.list_unended()
     end
 
     test "a VM with too little memory says how much" do
@@ -688,25 +688,25 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       start!(world)
 
       # Only the job whose runner would not have each of the fork's job's labels: one on x64. Job 1's could be on arm64.
-      assert [%{labels: ["symphony-linux", "x64"]}] = Runners.unended()
+      assert [%{labels: ["symphony-linux", "x64"]}] = Runners.list_unended()
       waits = waits_by_job()
       assert waits[2] == "It runs the code of stranger/web, not of this repository: cancel it on GitHub."
       assert waits[1] == "Waits for theirs, which asks for the same runner: It runs the code of stranger/web, not of this repository: cancel it on GitHub."
 
       record!(job(2, "completed", %{"conclusion" => "cancelled"}))
       look!()
-      assert length(Runners.unended()) == 2
+      assert length(Runners.list_unended()) == 2
     end
 
     test "a fork job queued while a runner waits unregisters that runner", %{github: github} = world do
       host = host!("linux-1")
       github!(github, [job(1, "queued"), job(3, "queued")])
       start!(world)
-      [waiting, starting] = Runners.unended()
+      [waiting, starting] = Runners.list_unended()
       configured!(world, host, waiting)
       configured!(world, host, starting)
       report!(host, [%{"id" => waiting.id, "state" => "running"}])
-      assert [%{state: "waiting"}, %{state: "starting"}] = Runners.unended()
+      assert [%{state: "waiting"}, %{state: "starting"}] = Runners.list_unended()
 
       # A fork's job asks for the same runner. Until its code is read it may be anyone's: no runner waits for it either.
       github!(github, [job(1, "queued"), job(3, "queued"), job(2, "queued", %{"run_id" => 66, "name" => "theirs"})])
@@ -732,7 +732,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert %{state: "waiting", github_runner_id: nil} = row(waiting)
       assert Enum.any?(commands(host), &match?(%{type: "github_runner.stop", runner_id: id} when id == waiting.id, &1))
       assert waits_by_job()[2] == "It runs the code of stranger/web, not of this repository: cancel it on GitHub."
-      assert [%{id: id}] = Runners.unended()
+      assert [%{id: id}] = Runners.list_unended()
       assert id == waiting.id
     end
 
@@ -740,7 +740,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
       start!(world)
-      [runner] = Runners.unended()
+      [runner] = Runners.list_unended()
       configured!(world, host, runner)
       report!(host, [%{"id" => runner.id, "state" => "running"}])
 
@@ -778,7 +778,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       labels = ["self-hosted", "symphony-linux", "x64"]
       github!(github, [job(1, "queued", %{"labels" => labels})])
       start!(world)
-      [waiting] = Runners.unended()
+      [waiting] = Runners.list_unended()
       configured!(world, host, waiting)
       report!(host, [%{"id" => waiting.id, "state" => "running"}])
 
@@ -792,7 +792,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert Enum.any?(commands(host), &match?(%{type: "github_runner.stop", runner_id: id} when id == waiting.id, &1))
       # No runner starts for the repository's own job while the fork's waits, and the fork's asks for none of
       # Symphony's.
-      assert [%{id: id}] = Runners.unended()
+      assert [%{id: id}] = Runners.list_unended()
       assert id == waiting.id
       waits = waits_by_job()
       assert waits[1] == "Waits for theirs, which asks for the same runner: It runs the code of stranger/web, not of this repository: cancel it on GitHub."
@@ -804,7 +804,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
       start!(world)
-      [waiting] = Runners.unended()
+      [waiting] = Runners.list_unended()
       configured!(world, host, waiting)
       report!(host, [%{"id" => waiting.id, "state" => "running"}])
       # A registration that is not Symphony's stays.
@@ -874,12 +874,12 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       fail!(github, "actions/runs/10", "gh: Server Error (HTTP 500)")
       log = capture_log(fn -> start!(world) end)
       assert log =~ "GitHub's workflow runs could not be read repository=acme/web"
-      assert Runners.unended() == []
+      assert Runners.list_unended() == []
       assert waits_by_job()[1] == "Symphony has not read whose code it runs yet."
       unfail!(github)
       look!()
       assert waits_by_job()[2] == "It runs the code of deleted, not of this repository: cancel it on GitHub."
-      assert [%{labels: ^own}] = Runners.unended()
+      assert [%{labels: ^own}] = Runners.list_unended()
     end
 
     test "a job whose head could not be kept is said with why", %{github: github} do
@@ -900,7 +900,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       github!(github, [job(1, "queued")])
       Agent.update(github, &%{&1 | approval: "first_time_contributors"})
       start!(world)
-      assert Runners.unended() == []
+      assert Runners.list_unended() == []
       why = ~s(Set "Require approval for all external contributors" in the repository's Actions settings on GitHub.)
       assert GitHubRunners.offer("web", "acme/web") == %{labels: ["symphony-linux"], refused: why}
       assert Map.values(GitHubRunners.waits()) == [why]
@@ -962,7 +962,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       host = host!("linux-1")
       github!(github, [job(1, "queued")])
       start!(world)
-      [runner] = Runners.unended()
+      [runner] = Runners.list_unended()
       report!(host, [%{"id" => runner.id, "state" => "running"}])
       report!(host, [%{"id" => runner.id, "state" => "ended", "broke" => false}])
       record!(job(1, "completed", %{"conclusion" => "failure", "runner_name" => runner.id}))
@@ -1169,7 +1169,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
     host = host!("linux-1")
     github!(world.github, [said])
     start!(world)
-    [runner] = Runners.unended()
+    [runner] = Runners.list_unended()
     report!(host, [%{"id" => runner.id, "state" => "running"}])
     report!(host, [%{"id" => runner.id, "state" => "ended", "broke" => true, "why" => "It was killed."}])
     record!(Map.merge(said, %{"status" => "completed", "conclusion" => "failure", "runner_name" => runner.id}))
@@ -1181,7 +1181,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
   defp broken_unread!(world) do
     host = host!("linux-1")
     :ok = Runners.start(host, @repository, @linux, DateTime.utc_now())
-    [runner] = Runners.unended()
+    [runner] = Runners.list_unended()
     report!(host, [%{"id" => runner.id, "state" => "running"}])
     report!(host, [%{"id" => runner.id, "state" => "ended", "broke" => true, "why" => "It was killed."}])
     record!(job(1, "completed", %{"conclusion" => "failure", "runner_name" => runner.id}))
@@ -1202,7 +1202,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
     commands
   end
 
-  defp held(host_id), do: Places.held() |> Map.get(host_id, MapSet.new()) |> Enum.frequencies_by(&elem(&1, 0))
+  defp held(host_id), do: Places.list_holders() |> Map.get(host_id, MapSet.new()) |> Enum.frequencies_by(&elem(&1, 0))
 
   defp row(%{id: id}), do: row(id)
   defp row(id), do: Store.read(fn -> Store.get(Runner, id) end)
