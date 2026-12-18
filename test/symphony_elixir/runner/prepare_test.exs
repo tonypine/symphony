@@ -357,6 +357,17 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert Prepare.default_workspace() == Path.join(System.user_home!(), "workspace")
   end
 
+  test "the default workspace is the folder the sandbox names, its volume on a Linux host" do
+    previous = System.get_env("SYMPHONY_WORKSPACE")
+    on_exit(fn -> if previous, do: System.put_env("SYMPHONY_WORKSPACE", previous), else: System.delete_env("SYMPHONY_WORKSPACE") end)
+
+    System.put_env("SYMPHONY_WORKSPACE", "/work")
+    assert Prepare.default_workspace() == "/work"
+
+    System.put_env("SYMPHONY_WORKSPACE", "")
+    assert Prepare.default_workspace() == Path.join(System.user_home!(), "workspace")
+  end
+
   defp manifest(options) do
     toolchain =
       %{"host" => "linux", "install" => Enum.map(options[:install], &%{"run" => &1, "source" => "test"}), "prepare" => Enum.map(options[:prepare], &%{"run" => &1, "source" => "test"})}
