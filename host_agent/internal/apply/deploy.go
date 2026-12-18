@@ -208,8 +208,8 @@ func (d *Deployer) start(ctx context.Context, deploy manifest.Deploy, projects e
 		return err
 	}
 	if err := d.step(deploy.ID, manifest.DeployStepData, func() error {
-		if projects != nil {
-			return projects
+		if err := BlockingDeploy(projects, deploy.Data); err != nil {
+			return err
 		}
 		if err := d.Applier.write(ctx, deploy.Project, true); err != nil {
 			return err

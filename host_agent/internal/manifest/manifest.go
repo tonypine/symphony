@@ -23,6 +23,9 @@ type Manifest struct {
 	ReservedMemoryMB int `json:"reserved_memory_mb"`
 	// SiteData is how the data of the sites that are being moved to another host, or were, is to be here.
 	SiteData []SiteData `json:"site_data"`
+	// PullAhead are images a project will need soon (a moving site's maintenance page): pulled now when absent, so
+	// that the project starts without a pull at the moment it is wanted.
+	PullAhead []string `json:"pull_ahead,omitempty"`
 }
 
 // The states of a SiteData. SiteDataFailed is a report's only.

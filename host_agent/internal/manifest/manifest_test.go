@@ -80,6 +80,11 @@ func TestTheContractOfAMoveIsDecodedAndReported(t *testing.T) {
 	if !fixture.Deploy.Hold || !reflect.DeepEqual(fixture.Deploy.Idle, []string{"worker-contract00"}) {
 		t.Fatalf("deploy = %+v", fixture.Deploy)
 	}
+	// The manifest of the old host names the page's image to pull ahead.
+	var old Manifest
+	if err := json.Unmarshal(contract(t, "move.json"), &old); err != nil || !reflect.DeepEqual(old.PullAhead, []string{"nginx:1.30.9-alpine"}) {
+		t.Fatalf("pull ahead = %v, %v", old.PullAhead, err)
+	}
 	want := []SiteData{{ID: "mov_contract", Project: "shop-production", Services: []string{"postgres", "redis"}, State: SiteDataReadOnly}}
 	if !reflect.DeepEqual(fixture.SiteData, want) {
 		t.Fatalf("site data = %+v", fixture.SiteData)

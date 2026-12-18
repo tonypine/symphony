@@ -19,7 +19,7 @@ defmodule SymphonyElixir.Infrastructure.HostManifest do
   def prefix, do: "hmf"
 
   @impl true
-  def fields, do: ~w(host_id environment_revision_ids deploy_tree_id projects files images secret_names health_urls digest deploys adopted networks reserved_memory_mb site_data)a
+  def fields, do: ~w(host_id environment_revision_ids deploy_tree_id projects files images secret_names health_urls digest deploys adopted networks reserved_memory_mb site_data pull_ahead)a
 
   @impl true
   def append_only?, do: false

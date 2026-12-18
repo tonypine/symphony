@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,6 +26,8 @@ type fake struct {
 	restart map[string]string
 	// psErr is docker ps's failure.
 	psErr error
+	// missing are the images docker image inspect does not find.
+	missing []string
 }
 
 func (f *fake) run(_ context.Context, dir string, args ...string) ([]byte, error) {
@@ -35,6 +38,9 @@ func (f *fake) run(_ context.Context, dir string, args ...string) ([]byte, error
 	f.calls = append(f.calls, call)
 	if f.fail != "" && strings.Contains(call, f.fail) {
 		return []byte("no such image"), errors.New("exit status 1")
+	}
+	if len(args) > 2 && args[0] == "image" && args[1] == "inspect" && slices.Contains(f.missing, args[len(args)-1]) {
+		return []byte("No such image"), errors.New("exit status 1")
 	}
 	if args[0] == "inspect" {
 		return []byte(f.restart[args[len(args)-1]] + "\n"), nil
@@ -156,6 +162,53 @@ func TestAFailureNamesItsProject(t *testing.T) {
 	err = a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{missing}}, true)
 	if err == nil || !strings.Contains(err.Error(), "secret missing: not_found") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// A project that fails is named, and the others are brought up and the dropped ones taken down all the same; a deploy
+// waits only on the failure of its own data.
+func TestAProjectThatFailsKeepsNoOtherFromComingUp(t *testing.T) {
+	a, f := applier(t)
+	f.fail = "shop-production-maintenance: compose -p shop-production-maintenance up"
+	page := manifest.Project{Name: "shop-production-maintenance", Services: []string{"maintenance"}, Files: map[string]string{"compose.yml": "{}"}}
+	if err := os.MkdirAll(filepath.Join(a.Root, "dropped"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := a.Apply(context.Background(), manifest.Manifest{Projects: []manifest.Project{page, staging}}, true)
+	var failed *ProjectsError
+	if !errors.As(err, &failed) || len(failed.Failed) != 1 || !strings.Contains(err.Error(), "shop-production-maintenance: docker compose up: exit status 1: no such image") {
+		t.Fatalf("err = %v", err)
+	}
+	for _, call := range []string{"mayor-profile-staging: compose -p mayor-profile-staging up -d --remove-orphans", "dropped: compose -p dropped --profile * down --remove-orphans"} {
+		if !slices.Contains(f.calls, call) {
+			t.Errorf("%q was not run: %v", call, f.calls)
+		}
+	}
+	if blocking := BlockingDeploy(err, "mayor-profile-staging"); blocking != nil {
+		t.Errorf("the staging data's deploy waits on %v", blocking)
+	}
+	if blocking := BlockingDeploy(err, "shop-production-maintenance"); blocking == nil {
+		t.Error("a deploy whose data failed does not wait")
+	}
+	if blocking := BlockingDeploy(errors.New("no networks"), "mayor-profile-staging"); blocking == nil {
+		t.Error("a failure of the whole host does not hold deploys")
+	}
+	if BlockingDeploy(nil, "x") != nil {
+		t.Error("nothing failed")
+	}
+}
+
+// The images a manifest asks for ahead are pulled when absent, each failure named.
+func TestImagesAheadArePulledWhenAbsent(t *testing.T) {
+	a, f := applier(t)
+	f.fail = "pull nginx:refused"
+	f.missing = []string{"nginx:absent", "nginx:refused"}
+	err := a.PullAhead(context.Background(), []string{"nginx:present", "nginx:absent", "nginx:refused"})
+	if err == nil || err.Error() != "nginx:refused could not be pulled: exit status 1: no such image" {
+		t.Fatalf("err = %v", err)
+	}
+	if !slices.Contains(f.calls, ".: pull nginx:absent") || slices.Contains(f.calls, ".: pull nginx:present") {
+		t.Fatalf("calls = %v", f.calls)
 	}
 }
 

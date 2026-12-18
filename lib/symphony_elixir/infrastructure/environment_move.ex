@@ -376,6 +376,17 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     moves |> Enum.filter(&(&1.from_host_id == host_id and shows_maintenance?(&1))) |> Enum.map(&maintenance_page/1) |> Enum.reject(&is_nil/1)
   end
 
+  @doc """
+  The images the host `host_id` pulls ahead: the maintenance page's, from the moment a site with data starts to move
+  away from it until it is on the new host, so that the page starts with no pull at the moment the site is to stop.
+  """
+  @spec pull_ahead([move()], String.t()) :: [String.t()]
+  def pull_ahead(moves, host_id) do
+    if Enum.any?(moves, &(&1.from_host_id == host_id and &1.state == "running" and &1.stage not in @moved and &1.data["services"] != [])),
+      do: [Compose.maintenance_image()],
+      else: []
+  end
+
   defp shows_maintenance?(%{data: %{"services" => []}}), do: false
   defp shows_maintenance?(%{state: "running", stage: stage}), do: stage in @saving_off
   defp shows_maintenance?(move), do: move.stage == "undo"
@@ -491,7 +502,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     if move.data["services"] == [] or said(move, move.to_host_id)["state"] == "writable", do: done(move, now), else: :wait
   end
 
-  # Whether the old host's maintenance page answers, by what the host read of its services since the stage began.
+  # Whether the old host's maintenance page answers, by what the host read of its services since the stage began; when
+  # it does not, the host's own words of the page's project, as its report says them.
   defp maintenance_answers(move) do
     {page, host} = Store.read(fn -> {maintenance_page(move), Store.get(Host, move.from_host_id)} end)
     report = Map.get(host, :last_report) || %{}
@@ -499,13 +511,20 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     cond do
       page == nil -> :ok
       not read_since?(report, move.stage_at) -> {:error, "it did not answer"}
-      true -> answers(report["services"]["#{page.name}/maintenance"])
+      true -> answers(report["services"]["#{page.name}/maintenance"], project_error(report, page.name))
     end
   end
 
-  defp answers("healthy"), do: :ok
-  defp answers(nil), do: {:error, "it did not start"}
-  defp answers(state), do: {:error, "it is #{state}"}
+  defp answers("healthy", _error), do: :ok
+  defp answers(_state, error) when is_binary(error), do: {:error, error}
+  defp answers(nil, nil), do: {:error, "it did not start"}
+  defp answers(state, nil), do: {:error, "it is #{state}"}
+
+  # What the host's report says of the project `name`: each project the agent could not keep is a line of its error.
+  defp project_error(report, name) do
+    prefix = name <> ": "
+    Enum.find_value(String.split(report["error"] || "", "\n"), &(String.starts_with?(&1, prefix) && String.replace_prefix(&1, prefix, "")))
+  end
 
   defp read_since?(report, at), do: is_binary(report["services_read_at"]) and not DateTime.before?(time(report["services_read_at"]), time(at))
 

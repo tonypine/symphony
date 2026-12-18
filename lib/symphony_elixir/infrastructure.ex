@@ -2009,6 +2009,7 @@ defmodule SymphonyElixir.Infrastructure do
           report.machine
           |> Map.put("services", report.services)
           |> Map.put("status", report.status)
+          |> put_present("error", report.error)
           |> put_present("services_read_at", report.services_read_at)
           |> put_capacity(report.capacity)
           |> put_present("host_vm", report.host_vm)
@@ -2262,6 +2263,7 @@ defmodule SymphonyElixir.Infrastructure do
     content = rendered |> Map.take([:deploys, :adopted, :networks, :reserved_memory_mb]) |> Map.put(:projects, projects)
     # Only with a move: the manifest of a host without one stays the one it has.
     content = if rendered.site_data == [], do: content, else: Map.put(content, :site_data, rendered.site_data)
+    content = if rendered.pull_ahead == [], do: content, else: Map.put(content, :pull_ahead, rendered.pull_ahead)
     digest = hash(:erlang.term_to_binary({content, rendered.revision_ids}, [:deterministic]))
 
     case HostManifest |> Store.where(:host_id, host_id) |> List.last() do

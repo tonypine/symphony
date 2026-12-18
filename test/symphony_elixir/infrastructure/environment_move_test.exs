@@ -60,7 +60,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
       for %{"id" => id} = deploy <- manifest.deploys, do: DeployWorld.said(%{id: id}, Map.get(broken, :deploy, if(deploy["hold"], do: "running", else: "started")), held(deploy))
 
     said = for %{"id" => id, "state" => state} <- site_data, do: Map.merge(%{"id" => id, "state" => state}, Map.get(broken, :site_data, %{}))
-    DeployWorld.report!(host, %{"moves_sites" => true, "deploys" => deploys, "site_data" => said, "services" => services, "services_age_ms" => 0})
+    DeployWorld.report!(host, %{"moves_sites" => true, "deploys" => deploys, "site_data" => said, "services" => services, "services_age_ms" => 0} |> Map.merge(Map.get(broken, :report, %{})))
     manifest
   end
 
@@ -292,6 +292,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     assert %{Map.take(held, ["hold", "idle"]) | "idle" => [String.replace(idle_there, ~r/[^-]+$/, "contract00")]} == contract["deploy"]
     assert Enum.map(manifest(world.to).site_data, &%{&1 | "id" => "mov_contract"}) == contract["site_data"]
     assert %{"moves_sites" => true, "site_data" => [%{"id" => "mov_contract", "state" => "read_only"}]} = DeployWorld.report!(world.to, contract["report"]).last_report
+    assert manifest(world.host).pull_ahead == contract["pull_ahead"]
 
     until!(world, move.id, "stop_writes")
     worker = Compose.app_service("worker", live.id)
@@ -576,6 +577,23 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     pass!(world, world.host, %{maintenance: :missing})
     advance(later(301))
     assert %{state: "failed", cause: "pc could not start the maintenance page: it did not start"} = move(move.id)
+  end
+
+  test "the page's image is pulled ahead on the old host, and a page that can't start says the host's own words", world do
+    move = start!(world)
+    advance()
+    assert %{stage: "start_beside"} = move(move.id)
+    assert manifest(world.host).pull_ahead == [Compose.maintenance_image()]
+    assert Map.get(manifest(world.to), :pull_ahead) == nil
+
+    until!(world, move.id, "stop_writes")
+    refused = "docker compose up: exit status 1: toomanyrequests: You have reached your pull rate limit"
+    report = %{"status" => "failed", "error" => "symphony_edge: docker compose up: exit status 1\nshop-production-maintenance: " <> refused}
+    pass!(world, world.host, %{maintenance: :missing, report: report})
+    advance(later(301))
+    assert %{state: "failed", cause: "pc could not start the maintenance page: " <> ^refused} = move(move.id)
+    assert %{stage: nil} = until!(world, move.id, nil)
+    assert Map.get(manifest(world.host), :pull_ahead) == nil
   end
 
   test "a move stopped while the site is held brings it back as it was: its services first, then the page goes", world do

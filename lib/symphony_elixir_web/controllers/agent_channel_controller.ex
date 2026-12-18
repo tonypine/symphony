@@ -134,8 +134,17 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   @spec manifest(Conn.t(), map()) :: Conn.t()
   def manifest(conn, _params) do
     case Infrastructure.manifest_for_host(conn.assigns.host.id) do
-      {:ok, manifest} -> json(conn, manifest |> Map.take([:id, :projects, :deploys, :adopted, :networks, :reserved_memory_mb]) |> Map.put(:site_data, Map.get(manifest, :site_data) || []))
-      {:error, reason} -> refuse(conn, 422, reason)
+      {:ok, manifest} ->
+        json(
+          conn,
+          manifest
+          |> Map.take([:id, :projects, :deploys, :adopted, :networks, :reserved_memory_mb])
+          |> Map.put(:site_data, Map.get(manifest, :site_data) || [])
+          |> Map.put(:pull_ahead, Map.get(manifest, :pull_ahead) || [])
+        )
+
+      {:error, reason} ->
+        refuse(conn, 422, reason)
     end
   end
 

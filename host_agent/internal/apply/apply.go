@@ -7,6 +7,7 @@ package apply
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -57,7 +58,8 @@ type Applier struct {
 // manifest dropped; a deploy's project is the Deployer's to bring up, and stays while the manifest has it, as does
 // the data of a site that moved away.
 // fetchSecrets says to read every secret again; otherwise only a secret whose file is missing is
-// read. It stops at the first project that fails, naming it.
+// read. A project that fails is named in a ProjectsError and the others are applied all the same, so that one
+// project (a moving site's maintenance page whose image can't be pulled) keeps no other from running.
 func (a Applier) Apply(ctx context.Context, m manifest.Manifest, fetchSecrets bool) error {
 	if err := privateDir(a.Root); err != nil {
 		return err
@@ -80,21 +82,11 @@ func (a Applier) Apply(ctx context.Context, m manifest.Manifest, fetchSecrets bo
 			return err
 		}
 		wanted[project.Name] = true
-		if err := a.write(ctx, project, fetchSecrets); err != nil {
-			return fmt.Errorf("%s: %w", project.Name, err)
-		}
-		_, others, err := a.containers(ctx, project.Name)
-		if err != nil {
-			return fmt.Errorf("%s: %w", project.Name, err)
-		}
-		if len(others) > 0 {
-			return fmt.Errorf("%s: containers the agent did not start have this project's name, and are kept: %s", project.Name, strings.Join(others, ", "))
-		}
-		if err := a.up(ctx, project); err != nil {
-			return fmt.Errorf("%s: %w", project.Name, err)
-		}
-		if err := removeDroppedFiles(filepath.Join(a.Root, project.Name), project); err != nil {
-			return fmt.Errorf("%s: %w", project.Name, err)
+	}
+	failed := map[string]error{}
+	for _, project := range m.Projects {
+		if err := a.applyProject(ctx, project, fetchSecrets); err != nil {
+			failed[project.Name] = err
 		}
 	}
 	present, err := a.Projects()
@@ -112,7 +104,74 @@ func (a Applier) Apply(ctx context.Context, m manifest.Manifest, fetchSecrets bo
 			return err
 		}
 	}
+	if len(failed) > 0 {
+		return &ProjectsError{Failed: failed}
+	}
 	return nil
+}
+
+func (a Applier) applyProject(ctx context.Context, project manifest.Project, fetchSecrets bool) error {
+	if err := a.write(ctx, project, fetchSecrets); err != nil {
+		return err
+	}
+	_, others, err := a.containers(ctx, project.Name)
+	if err != nil {
+		return err
+	}
+	if len(others) > 0 {
+		return fmt.Errorf("containers the agent did not start have this project's name, and are kept: %s", strings.Join(others, ", "))
+	}
+	if err := a.up(ctx, project); err != nil {
+		return err
+	}
+	return removeDroppedFiles(filepath.Join(a.Root, project.Name), project)
+}
+
+// ProjectsError is why some projects of a manifest could not be kept, by project; the others were.
+type ProjectsError struct {
+	Failed map[string]error
+}
+
+// Error names each project that failed and why, a line each, in the order of their names.
+func (e *ProjectsError) Error() string {
+	names := make([]string, 0, len(e.Failed))
+	for name := range e.Failed {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	lines := make([]string, 0, len(names))
+	for _, name := range names {
+		lines = append(lines, name+": "+e.Failed[name].Error())
+	}
+	return strings.Join(lines, "\n")
+}
+
+// BlockingDeploy is what of applying the projects (err, as Apply answered it) keeps a deploy whose data is the
+// project data from starting: the failure of that project, or of the host's projects as a whole; nil for nothing.
+func BlockingDeploy(err error, data string) error {
+	var failed *ProjectsError
+	if errors.As(err, &failed) {
+		if cause, ok := failed.Failed[data]; ok {
+			return fmt.Errorf("%s: %w", data, cause)
+		}
+		return nil
+	}
+	return err
+}
+
+// PullAhead pulls each of images the machine does not have yet, so that a project that will need one has it by
+// then. Each failure is named; one does not keep the others from being pulled.
+func (a Applier) PullAhead(ctx context.Context, images []string) error {
+	var failures []error
+	for _, image := range images {
+		if _, err := a.Run(ctx, "", "image", "inspect", "--format", "{{.Id}}", image); err == nil {
+			continue
+		}
+		if output, err := a.Run(ctx, "", "pull", image); err != nil {
+			failures = append(failures, fmt.Errorf("%s could not be pulled: %w: %s", image, err, strings.TrimSpace(string(output))))
+		}
+	}
+	return errors.Join(failures...)
 }
 
 // up starts the project's services and removes the containers it no longer names: at once, or, for a project

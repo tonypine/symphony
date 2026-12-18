@@ -22,5 +22,6 @@
       "maintenance.conf": "server {\n    listen 3000 default_server;\n    server_tokens off;\n    location / {\n        types { }\n        default_type \"text/html; charset=utf-8\";\n        add_header Retry-After 120 always;\n        add_header Cache-Control \"no-store\" always;\n        return 503 '<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Down for maintenance</title></head><body><h1>Down for maintenance</h1><p>This site will be back in a few minutes.</p></body></html>';\n    }\n}\n"
     },
     "secrets": []
-  }
+  },
+  "pull_ahead": ["nginx:1.30.9-alpine"]
 }

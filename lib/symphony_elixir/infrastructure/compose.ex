@@ -189,6 +189,10 @@ defmodule SymphonyElixir.Infrastructure.Compose do
     }
   end
 
+  @doc "The image of the maintenance page (`maintenance/3`), which a host pulls ahead of the moment it shows it."
+  @spec maintenance_image() :: String.t()
+  def maintenance_image, do: @maintenance_image
+
   @doc """
   The maintenance page of the environment `name` of `repository_id` (`<project>-maintenance`), which stands in for its
   app while a move holds it stopped. It joins the edge network under the name and port the connector reaches the public

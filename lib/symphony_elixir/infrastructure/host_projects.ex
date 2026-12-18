@@ -34,6 +34,7 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
           adopted: [map()],
           networks: [String.t()],
           site_data: [map()],
+          pull_ahead: [String.t()],
           reserved_memory_mb: non_neg_integer()
         }
 
@@ -66,6 +67,7 @@ defmodule SymphonyElixir.Infrastructure.HostProjects do
       adopted: adopted,
       networks: networks(up ++ adopted ++ edge),
       site_data: EnvironmentMove.site_data(moves, host.id),
+      pull_ahead: EnvironmentMove.pull_ahead(moves, host.id),
       reserved_memory_mb: (projects ++ apps ++ adopted) |> Enum.map(&(&1["memory_mb"] || 0)) |> Enum.sum()
     }
   end

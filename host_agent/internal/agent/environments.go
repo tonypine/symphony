@@ -48,9 +48,10 @@ func (a *Agent) newDeployer() *apply.Deployer {
 	}
 }
 
-// converge brings the host to m: its networks, the projects Symphony took over, its own projects, then its
-// deploys. A project that could not be kept stops what comes after it but the deploys already started: the
-// connector must not take traffic for a site it can't reach.
+// converge brings the host to m: the images it asks for ahead, its networks, the projects Symphony took over, its own
+// projects, then its deploys. A project taken over that could not be kept stops what comes after it but the deploys
+// already started: the connector must not take traffic for a site it can't reach. One of its own that could not be
+// kept stops only the deploy whose data it is (apply.BlockingDeploy).
 func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool) error {
 	a.converging.Lock()
 	defer a.converging.Unlock()
@@ -84,10 +85,12 @@ func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool)
 			}
 		}
 	}
+	// An image pulled ahead that is refused is said, and keeps nothing else from being done.
+	ahead := applier.PullAhead(ctx, m.PullAhead)
 	if err == nil {
 		err = applier.Apply(ctx, m, changed)
 	}
-	return errors.Join(err, a.deployer.Converge(ctx, m.Deploys, changed, err))
+	return errors.Join(err, a.deployer.Converge(ctx, m.Deploys, changed, err), ahead)
 }
 
 func splitWritable(all []manifest.SiteData) (writable, others []manifest.SiteData) {
