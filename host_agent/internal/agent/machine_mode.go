@@ -289,7 +289,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 		return
 	}
 	a.reportTaken()
-	vms[0].heard(ctx, seen[0].LastCommand, foreign[0], answer.HostVM, answer.VMSettings)
+	vms[0].heard(ctx, seen[0], foreign[0], answer.HostVM, answer.VMSettings)
 	for i, vm := range vms[1:] {
 		var summary *channel.HostVMSummary
 		var settings *channel.VMSettings
@@ -297,7 +297,7 @@ func (a *Agent) MachinePass(ctx context.Context) {
 			summary, settings = &found.HostVMSummary, found.VMSettings
 		}
 		a.Board.HeardOfOtherVM(vm.name, (*status.HostVM)(summary))
-		vm.heard(ctx, seen[i+1].LastCommand, foreign[i+1], summary, settings)
+		vm.heard(ctx, seen[i+1], foreign[i+1], summary, settings)
 	}
 	a.openAnsweredVMs(answer)
 	a.keepSetupProgram(ctx, answer.InstallerSHA256)

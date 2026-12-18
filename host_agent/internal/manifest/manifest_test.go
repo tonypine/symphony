@@ -205,6 +205,7 @@ func TestAMachineReportEncodesAsTheContractMachineReport(t *testing.T) {
 		HostVMs: []HostVM{first, {
 			HostID: "hst_second", Name: "android", Stopped: true, State: "Off", Heartbeat: "NoContact", Address: "192.168.231.11",
 			CPUCores: 4, MemoryGB: 4, DiskGB: 100,
+			EarlierFailures: []*HostVMCommand{{Type: "vm.reconfigure", Error: "Resize-VHD: the disk is in use."}},
 		}},
 	}
 	encoded, err := json.Marshal(report)

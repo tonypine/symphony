@@ -531,7 +531,9 @@ the step's event), never the agent:
 
 Each step is an `infrastructure.host_vm_recovery` event on the host's ledger (`by` `symphony` or `director`,
 with the reason). The machine's agent acks a command when it takes it and reports how it ended with its next
-report (`host_vm.last_command`: `type`, `ok`, `error`); a step it could not carry out is recorded on the host
+report (`host_vm.last_command`: `type`, `ok`, `error`). A failure that another command came after before a report
+carried it goes beside it (`earlier_failures`, oldest first), and is recorded for its own step or settings change; only
+`last_command` says whether a stop was taken or overtaken. A step it could not carry out is recorded on the host
 (`recovery.failed`) and its ledger (`infrastructure.host_vm_step_failed`). A failed restart is still followed by
 the recreate; after a failed recreate Symphony waits, and the machine prepares the VM again by itself. A failed
 start is followed by nothing (`Start failed`) until a person acts or the VM's agent reports. The
@@ -576,7 +578,8 @@ does or has done to it never touches another:
   before several VMs does any `vm.*` to the one it has, and refuses the rest as unknown. Symphony also sends such an
   agent (its report has no `host_vms`) nothing for another VM. The agent declines a command for a VM it does not have,
   or that is another host's; one that names none is for a machine's only VM.
-- **The report** lists every VM (`host_vms`: `host_id`, `name`, `state`, `stopped`, its size, its `last_command`) and
+- **The report** lists every VM (`host_vms`: `host_id`, `name`, `state`, `stopped`, its size, its `last_command` and
+  `earlier_failures`) and
   repeats the first as `host_vm`; the answer does the same with each VM's host, address and settings.
 - **On the machine** the first VM keeps its files, its launchd label and its address; another's are in
   `vms/<name>` beside them (its disk, seed, owner and address), under the label `com.tonypine.symphony.host-vm.<name>`

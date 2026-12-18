@@ -49,7 +49,14 @@
       "stopped": true,
       "cpu_cores": 4,
       "memory_gb": 4,
-      "disk_gb": 100
+      "disk_gb": 100,
+      "earlier_failures": [
+        {
+          "type": "vm.reconfigure",
+          "ok": false,
+          "error": "Resize-VHD: the disk is in use."
+        }
+      ]
     }
   ],
   "github_runners": null

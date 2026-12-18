@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -153,7 +154,7 @@ func TestAMachineReportsAndPreparesEachOfItsVMs(t *testing.T) {
 	a.machine.work.Wait()
 	a.MachinePass(context.Background())
 	report := fake.reports[len(fake.reports)-1]
-	if len(report.HostVMs) != 2 || *report.HostVM != report.HostVMs[0] || report.HostVMs[0].HostID != "hst_vm" || report.HostVMs[0].Name != "symphony-host" {
+	if len(report.HostVMs) != 2 || !reflect.DeepEqual(*report.HostVM, report.HostVMs[0]) || report.HostVMs[0].HostID != "hst_vm" || report.HostVMs[0].Name != "symphony-host" {
 		t.Fatalf("report = %+v, host VM %+v", report, report.HostVM)
 	}
 	if got := report.HostVMs[1]; got.HostID != "hst_android" || got.Name != "android" || got.State != "Off" || got.Address != "192.168.231.11" {

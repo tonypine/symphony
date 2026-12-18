@@ -693,6 +693,26 @@ func TestACommandsOutcomeGoesWithTheNextReportAndAFailedRecreateIsPreparedAgain(
 	if command := fake.reports[len(fake.reports)-1].HostVM.LastCommand; command == nil || command.Type != "vm.restart" || !command.OK || command.Error != "" {
 		t.Fatalf("command = %+v", command)
 	}
+
+	// A failure another command came after before a report carried it goes with the next report beside it, once.
+	vm.mu.Lock()
+	vm.fail = map[string]error{"reconfigure": errors.New("Resize-VHD failed")}
+	vm.mu.Unlock()
+	_ = a.HandleVM(ctx, commands.Command{Type: "vm.reconfigure", Data: []byte(`{"cpu_cores":2,"memory_gb":4,"disk_gb":120}`)})
+	_ = a.HandleVM(ctx, commands.Command{Type: "vm.start", Data: []byte(`{"step_id":"vms_2"}`)})
+	a.machine.work.Wait()
+	a.MachinePass(ctx)
+	reported := fake.reports[len(fake.reports)-1].HostVM
+	if command := reported.LastCommand; command == nil || command.Type != "vm.start" || command.StepID != "vms_2" {
+		t.Fatalf("command = %+v", command)
+	}
+	if len(reported.EarlierFailures) != 1 || *reported.EarlierFailures[0] != (manifest.HostVMCommand{Type: "vm.reconfigure", Error: "Resize-VHD failed"}) {
+		t.Fatalf("earlier failures = %+v", reported.EarlierFailures)
+	}
+	a.MachinePass(ctx)
+	if next := fake.reports[len(fake.reports)-1].HostVM; next.LastCommand != nil || len(next.EarlierFailures) != 0 {
+		t.Fatalf("reported twice: %+v", next)
+	}
 }
 
 // The seed is removed once the host has reported after the VM was made: Symphony's answer shows a

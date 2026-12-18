@@ -864,7 +864,7 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
   defp decide_and_record(machine, entries, now) do
     {_hosts, attached} = attach_known_vms(machine, now, false)
     {:ok, rows} = sized(machine.id)
-    {decided, events} = rows |> Enum.map(&after_report_of(&1, machine, HostVmReports.command_for(entries, vm_of(&1)), now)) |> Enum.unzip()
+    {decided, events} = rows |> Enum.map(&after_report_of(&1, machine, said_of(entries, vm_of(&1)), now)) |> Enum.unzip()
     {:ok, Enum.reject(decided, &is_nil/1), attached ++ Enum.concat(events)}
   end
 
@@ -878,10 +878,20 @@ defmodule SymphonyElixir.Infrastructure.HostVm do
     end
   end
 
-  # A machine with no VM yet has a size to settle and nothing to recover.
-  defp after_report_of(sized, machine, command, now) do
+  defp said_of(entries, host), do: {HostVmReports.earlier_failures_for(entries, host), HostVmReports.command_for(entries, host)}
+
+  # A machine with no VM yet has a size to settle and nothing to recover. The failures a later command came after are
+  # each recorded for their own change or step first; only the last command says whether a stop was taken or overtaken.
+  defp after_report_of(sized, machine, {earlier_failures, command}, now) do
+    {sized, failed} = Enum.reduce(earlier_failures, {sized, []}, &record_earlier_failure(&1, &2, machine, now))
     {sized, settled} = settle_size(sized, machine, command, now)
-    if sized.id == machine.id, do: {nil, settled}, else: recover_after_report(sized, machine, command, now, settled)
+    if sized.id == machine.id, do: {nil, failed ++ settled}, else: recover_after_report(sized, machine, command, now, failed ++ settled)
+  end
+
+  defp record_earlier_failure(failure, {sized, events}, machine, now) do
+    {sized, settled} = if failure.type == "vm.reconfigure", do: settle_size(sized, machine, failure, now), else: {sized, []}
+    {sized, failed} = if sized.id == machine.id, do: {sized, []}, else: record_failure(sized, failure, now)
+    {sized, events ++ settled ++ failed}
   end
 
   defp recover_after_report(host, machine, command, now, settled) do

@@ -26,8 +26,11 @@ defmodule SymphonyElixir.Infrastructure.HostVmReports do
   @typedoc "How the last command the agent was sent for a VM ended."
   @type command :: %{type: String.t(), ok: boolean(), error: String.t() | nil, step_id: String.t() | nil}
 
-  @typedoc "One VM of a report, and how the last command for it ended (nil for none)."
-  @type entry :: %{vm: vm(), command: command() | nil}
+  @typedoc """
+  One VM of a report, how the last command for it ended (nil for none), and the earlier commands for it that failed
+  and that a later one came after before a report carried them, oldest first.
+  """
+  @type entry :: %{vm: vm(), command: command() | nil, earlier_failures: [command()]}
 
   @doc "The name of a machine's first VM, the only one an agent from before several VMs knows."
   @spec first_name() :: String.t()
@@ -42,8 +45,8 @@ defmodule SymphonyElixir.Infrastructure.HostVmReports do
   entry of the list with no name is left out: it can't be told from another.
   """
   @spec read(term(), term()) :: [entry()]
-  def read(host_vms, _host_vm) when is_list(host_vms), do: for(%{} = said <- host_vms, %{"name" => _name} = vm <- [read_vm(said)], do: %{vm: vm, command: read_command(said)})
-  def read(_none, %{} = host_vm), do: [%{vm: host_vm |> read_vm() |> Map.put("name", @first_name), command: read_command(host_vm)}]
+  def read(host_vms, _host_vm) when is_list(host_vms), do: for(%{} = said <- host_vms, %{"name" => _name} = vm <- [read_vm(said)], do: entry(vm, said))
+  def read(_none, %{} = host_vm), do: [host_vm |> read_vm() |> Map.put("name", @first_name) |> entry(host_vm)]
   def read(_none, _host_vm), do: []
 
   @doc "The fields of one VM Symphony keeps; nil for none."
@@ -72,6 +75,22 @@ defmodule SymphonyElixir.Infrastructure.HostVmReports do
   end
 
   def read_command(_none), do: nil
+
+  defp read_failure(failure), do: read_command(%{last_command: failure})
+
+  defp entry(vm, said), do: %{vm: vm, command: read_command(said), earlier_failures: read_earlier_failures(said)}
+
+  @doc """
+  The earlier failures of a VM (`earlier_failures`): commands that failed and that a later one came after before a
+  report carried them, oldest first. One that does not read, or did not fail, is left out.
+  """
+  @spec read_earlier_failures(map()) :: [command()]
+  def read_earlier_failures(%{} = vm) do
+    case field(vm, :earlier_failures) do
+      said when is_list(said) -> said |> Enum.map(&read_failure/1) |> Enum.filter(&match?(%{ok: false}, &1))
+      _none -> []
+    end
+  end
 
   defp command(type, ok, error, step_id) when type in @command_types and is_boolean(ok) do
     %{type: type, ok: ok, error: error_text(error, ok), step_id: if(is_binary(step_id) and step_id != "", do: step_id)}
@@ -106,9 +125,18 @@ defmodule SymphonyElixir.Infrastructure.HostVmReports do
   @doc "How the last command for the VM of `host` ended, among a report's `entries`; nil for none."
   @spec command_for([entry()], map()) :: command() | nil
   def command_for(entries, host) do
-    entry = Enum.find(entries, &made_for?(&1.vm, host)) || Enum.find(entries, &named?(&1.vm, host))
+    entry = entry_for(entries, host)
     entry && entry.command
   end
+
+  @doc "The earlier failures of the VM of `host`, among a report's `entries` (`read_earlier_failures/1`)."
+  @spec earlier_failures_for([entry()], map()) :: [command()]
+  def earlier_failures_for(entries, host) do
+    entry = entry_for(entries, host)
+    if entry, do: entry.earlier_failures, else: []
+  end
+
+  defp entry_for(entries, host), do: Enum.find(entries, &made_for?(&1.vm, host)) || Enum.find(entries, &named?(&1.vm, host))
 
   defp made_for?(vm, host), do: is_map_key(vm, "host_id") and vm["host_id"] == Map.get(host, :id)
   defp named?(vm, host), do: not is_map_key(vm, "host_id") and vm["name"] == name_of(host)

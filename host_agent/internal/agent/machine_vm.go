@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -35,6 +36,9 @@ type machineVM struct {
 	lastError   string
 	// lastCommand is how the last command Symphony sent for the VM ended, until a report has carried it.
 	lastCommand *manifest.HostVMCommand
+	// earlierFailures are the commands for the VM that failed and that a later one came after before a report carried
+	// them, oldest first, until a report has carried each: a failure is never lost to the command after it.
+	earlierFailures []*manifest.HostVMCommand
 	// lastCommandDone is closed once the last command received for the VM was carried out: the next waits for it, so
 	// they are carried out in the order they came (changing alone does not keep it). Nil before the first.
 	lastCommandDone chan struct{}
@@ -470,6 +474,7 @@ func (v *machineVM) look(ctx context.Context) (hostVM manifest.HostVM, foreign h
 		hostVM.HostID = v.hostID
 	}
 	hostVM.LastCommand = v.lastCommand
+	hostVM.EarlierFailures = slices.Clone(v.earlierFailures)
 	v.agent.machine.mu.Unlock()
 	v.sawVM(status.VM{Looked: err == nil, LeftDisk: state.LeftDisk != "", Exists: state.Exists, State: state.State, Heartbeat: state.Heartbeat, GuestReachable: state.GuestReachable})
 	return hostVM, foreign
@@ -498,12 +503,15 @@ func (v *machineVM) sawVM(vm status.VM) {
 
 // heard takes what Symphony answered of the VM to a report that carried sent of it: its host, its settings, whether its
 // host has reported, and whose it is.
-func (v *machineVM) heard(ctx context.Context, sent *manifest.HostVMCommand, foreign hostvm.Owner, summary *channel.HostVMSummary, settings *channel.VMSettings) {
+func (v *machineVM) heard(ctx context.Context, sent manifest.HostVM, foreign hostvm.Owner, summary *channel.HostVMSummary, settings *channel.VMSettings) {
 	v.keepSettings(settings)
 	v.agent.machine.mu.Lock()
-	if v.lastCommand == sent {
+	if v.lastCommand == sent.LastCommand {
 		v.lastCommand = nil
 	}
+	v.earlierFailures = slices.DeleteFunc(v.earlierFailures, func(failure *manifest.HostVMCommand) bool {
+		return slices.Contains(sent.EarlierFailures, failure)
+	})
 	if !v.owned && summary != nil {
 		v.hostID = summary.HostID
 	}
@@ -617,7 +625,10 @@ func (v *machineVM) change(ctx context.Context, step, stepID, reason string, set
 	v.record(done, reason)
 }
 
-// recordOutcome keeps how step ended for the next report. A recreate that failed may have removed
+// maxEarlierFailures is how many failures a later command came after wait for a report at most.
+const maxEarlierFailures = 16
+
+// recordOutcome keeps how step ended for the next report; a failure it comes after waits beside it (earlierFailures). A recreate that failed may have removed
 // the VM: the VM is prepared again (created when missing) after PrepareRetry, or after the backoff
 // of a creation that failed (countFailedCreation). One that worked made a
 // new seed.
@@ -628,6 +639,10 @@ func (v *machineVM) recordOutcome(step, stepID string, err error) {
 	}
 	v.agent.machine.mu.Lock()
 	defer v.agent.machine.mu.Unlock()
+	if v.lastCommand != nil && !v.lastCommand.OK {
+		// Bounded: the oldest go first while Symphony takes no report.
+		v.earlierFailures = append(v.earlierFailures[max(0, len(v.earlierFailures)-maxEarlierFailures+1):], v.lastCommand)
+	}
 	v.lastCommand = outcome
 	if step != "vm.recreate" {
 		return

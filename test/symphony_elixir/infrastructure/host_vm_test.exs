@@ -1320,6 +1320,20 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert Infrastructure.host_status(get(host)) == nil
     end
 
+    test "a reconfigure that failed before a command the machine carried out after it fails the change with its error" do
+      {machine, host} = sized_machine!()
+      {:ok, _} = Infrastructure.change_host_vm_settings(machine.id, @bigger, "mac_app")
+      assert_receive {CommandStream, :command, %{type: "vm.reconfigure"}}
+
+      started = %{"type" => "vm.start", "ok" => true}
+      failed = %{"type" => "vm.reconfigure", "ok" => false, "error" => "Resize-VHD failed"}
+      report = put_in(settings_report(started), ["host_vm", "earlier_failures"], [failed, %{"type" => "vm.restart", "ok" => true}, "nonsense"])
+      {:ok, _} = Infrastructure.report_host(machine.id, report)
+      assert %{vm_settings: @first, vm_settings_change: %{"failed" => "Resize-VHD failed"}} = get(machine)
+      assert Infrastructure.host_status(get(host)) == "Settings failed"
+      refute Map.has_key?(get(machine).last_report["host_vm"], "earlier_failures")
+    end
+
     test "settings that do not fit, a smaller disk, a machine that has not said what it has, and no machine are refused" do
       {machine, host} = sized_machine!()
 

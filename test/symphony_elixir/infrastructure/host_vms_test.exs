@@ -419,8 +419,11 @@ defmodule SymphonyElixir.Infrastructure.HostVmsTest do
       {:ok, %{recovery: %{"id" => stop_id}}} = Infrastructure.stop_host_vm(first.id, "Tony", nil)
       _sent = commands()
 
-      # The machine ran the stop, then the start: its one last command is the start's, and the VM runs.
-      report!(machine, [{first, %{"state" => "Running", "last_command" => %{"type" => "vm.start", "ok" => true, "step_id" => start_id}}}, {second, %{}}])
+      # The machine ran the stop, then the start: its one last command is the start's, and the VM runs. A failure of an
+      # older step beside it is no outcome of the stop.
+      older = %{"type" => "vm.restart", "ok" => false, "error" => "Start-VM failed", "step_id" => "vms_older"}
+      start = %{"type" => "vm.start", "ok" => true, "step_id" => start_id}
+      report!(machine, [{first, %{"state" => "Running", "last_command" => start, "earlier_failures" => [older]}}, {second, %{}}])
       assert [%{type: "vm.stop", step_id: ^stop_id}] = Enum.filter(commands(), &(&1.type == "vm.stop"))
       assert Infrastructure.host_status(get(first)) == "Stopping host"
 

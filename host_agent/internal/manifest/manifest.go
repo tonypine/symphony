@@ -459,6 +459,9 @@ type HostVM struct {
 	GuestReachable bool           `json:"guest_reachable"`
 	Address        string         `json:"address,omitempty"`
 	LastCommand    *HostVMCommand `json:"last_command,omitempty"`
+	// EarlierFailures are commands for the VM that failed and that a later one came after before a report carried them,
+	// oldest first: Symphony records each for its own change or step.
+	EarlierFailures []*HostVMCommand `json:"earlier_failures,omitempty"`
 	// The VM's cores, memory and disk now: Symphony settles a settings change from them when the
 	// command's outcome was lost.
 	CPUCores int `json:"cpu_cores,omitempty"`
