@@ -59,6 +59,9 @@ if config_env() == :test do
     # this machine's Tailscale (`SymphonyElixir.Infrastructure.AgentUrl`). No HTTPS listener for
     # hosts binds a port in tests (`SymphonyElixir.Infrastructure.HostsListener`); its tests start one.
     host_agent: [url: "https://symphony.test/agent", tls_port: false],
+    # No host agent is built in tests, whatever release build is on this machine's disk
+    # (`SymphonyElixir.Infrastructure.AgentBinary`): a test that needs one writes its own.
+    agent_build_dirs: [Path.join(System.tmp_dir!(), "symphony-elixir-test-no-agent-builds")],
     # A git fetch that fails on `cannot lock ref` is retried at once in tests.
     repo_fetch_retry_delay_ms: 0,
     # The app starts no config file watcher in tests: a watcher per folder bloats the host's file
