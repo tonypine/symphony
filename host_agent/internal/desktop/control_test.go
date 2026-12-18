@@ -108,3 +108,29 @@ func TestAPersonTakesADesktopAStepHoldsAndTheStepIsToldToRunAgain(t *testing.T) 
 		t.Fatalf("%d holds kept", len(lock.held))
 	}
 }
+
+func TestWhenTheTurnUnderAPersonEndsTheLockFileStaysTheirsSoNoOtherProgramTakesTheDesktop(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "desktop.lock")
+	lock, other := &Lock{Path: path}, &Lock{Path: path}
+	give, err := lock.Take(context.Background(), manifest.DesktopTurn{Kind: "qa", Sandbox: "sy-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := lock.HoldForPerson()
+	if err != nil {
+		t.Fatal(err)
+	}
+	give()
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if took, err := other.Take(ctx, manifest.DesktopTurn{}); err == nil {
+		took()
+		t.Fatal("another program took the desktop a person holds once the turn under them ended")
+	}
+	release()
+	took, err := other.Take(context.Background(), manifest.DesktopTurn{})
+	if err != nil {
+		t.Fatalf("the person gave the desktop back but the file stayed held: %v", err)
+	}
+	took()
+}

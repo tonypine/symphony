@@ -53,10 +53,12 @@ type Lock struct {
 	waiting []*waiter
 
 	// person is whether a person holds the desktop from a Watch window (HoldForPerson): no turn starts
-	// meanwhile. held is when each hold started and ended, the last ones (ControlledSince).
-	person  bool
-	held    []*hold
-	watches map[chan struct{}]struct{}
+	// meanwhile. personFile is the lock's file held for them, nil while another holds it. held is when each hold
+	// started and ended, the last ones (ControlledSince).
+	person     bool
+	personFile *os.File
+	held       []*hold
+	watches    map[chan struct{}]struct{}
 }
 
 // hold is one time a person held the desktop: to is zero while they still do.
@@ -161,8 +163,8 @@ var ErrPersonHolds = errors.New("another person holds this VM's desktop from the
 
 // HoldForPerson gives a person the desktop from a Watch window, at once: whatever holds it keeps it (a QA
 // step under way runs again, ControlledSince), and no other turn starts until the function it answers gives
-// it back. Free, the lock's file is taken for the person too, so another program waits as well. Another
-// person's hold is refused (ErrPersonHolds).
+// it back. The lock's file is held for the person too, so another program waits as well: taken now when free, or
+// handed over from the turn under them when it ends. Another person's hold is refused (ErrPersonHolds).
 func (l *Lock) HoldForPerson() (release func(), err error) {
 	l.mu.Lock()
 	if l.person {
@@ -175,27 +177,25 @@ func (l *Lock) HoldForPerson() (release func(), err error) {
 	if len(l.held) > maxHolds {
 		l.held = l.held[len(l.held)-maxHolds:]
 	}
-	free := l.holder == nil
-	l.mu.Unlock()
-	var file *os.File
-	if free {
+	if l.holder == nil {
 		if opened, err := os.OpenFile(l.Path, os.O_RDWR|os.O_CREATE, 0o644); err == nil {
 			if syscall.Flock(int(opened.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
-				file = opened
+				l.personFile = opened
 			} else {
 				opened.Close()
 			}
 		}
 	}
+	l.mu.Unlock()
 	l.tellTurnsChanged()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
-			if file != nil {
-				_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-				file.Close()
-			}
 			l.mu.Lock()
+			if l.personFile != nil {
+				unlock(l.personFile)
+				l.personFile = nil
+			}
 			l.person = false
 			own.to = time.Now()
 			l.wakeNext()
@@ -293,14 +293,23 @@ func (l *Lock) Take(ctx context.Context, turn manifest.DesktopTurn) (release fun
 		if writable {
 			_ = file.Truncate(0)
 		}
-		_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-		file.Close()
 		l.mu.Lock()
 		l.holder = nil
+		if l.person && l.personFile == nil {
+			// A person holds the desktop: the file goes on held for them, never let go for another program to take.
+			l.personFile = file
+		} else {
+			unlock(file)
+		}
 		l.wakeNext()
 		l.mu.Unlock()
 		l.tellTurnsChanged()
 	}, nil
+}
+
+func unlock(file *os.File) {
+	_ = syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
+	file.Close()
 }
 
 // wait is until turn came: it is the next one, and no other program has it.
