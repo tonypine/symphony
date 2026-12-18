@@ -1,5 +1,7 @@
 import asyncio
+import contextlib
 import http.server
+import io
 import json
 import socket
 import socketserver
@@ -11,10 +13,12 @@ import threading
 import time
 import unittest
 import urllib.request
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from stubs import cloudflare  # noqa: E402
 from stubs.cloudflare import CloudflareStub, dns_answer, edge_connection, serve_edge, serve_tunnel_edge  # noqa: E402
 
 
@@ -319,42 +323,21 @@ class BindTest(unittest.TestCase):
         with urllib.request.urlopen(f"http://127.0.0.1:{self.ports['api']}/_stub/state", timeout=5) as answer:
             self.assertEqual(answer.status, 200)
 
-    def test_its_edge_port_held_on_another_address_leaves_its_edge_up_serving_tls(self):
-        # As on GitHub's runners, whose outbound proxy holds 127.0.0.2:443 for the whole job: the edge binds
-        # its own address, so the port held elsewhere never stops it.
-        other = another_address()
-        if other is None:
-            self.skipTest("this machine has no IPv4 address but 127.0.0.1 a test may bind")
-        with hold(socket.SOCK_STREAM, other, self.ports["edge"]):
-            process = self.start(bind_wait=0.5)
-            self.assertIn("cloudflare stub on", process.stdout.readline())
-            context = ssl.create_default_context(cafile=str(self.cert))
-            with socket.create_connection(("127.0.0.1", self.ports["edge"]), timeout=5) as connection:
-                with context.wrap_socket(connection, server_hostname="one.e2e.test") as tls:
-                    tls.sendall(b"GET / HTTP/1.1\r\nHost: one.e2e.test\r\n\r\n")
-                    self.assertIn(b" 404 ", tls.recv(4096))
-            self.assertIsNone(process.poll())
+    def test_its_edge_binds_its_address_alone_never_every_address(self):
+        # GitHub's runners keep an outbound proxy on 127.0.0.2:443 for the whole job: an edge on every address
+        # (0.0.0.0) could never bind there, one on the address DNS answers does.
+        bound = []
 
+        def recording_bind(name, kind, host, port, wait=0, reuse=False):
+            bound.append((name, host, port))
+            raise cloudflare.BindFailed(f"cloudflare stub: the {name} stops here")
 
-def another_address():
-    """An IPv4 address of this machine other than 127.0.0.1 a socket may bind (127.0.0.2 on Linux, the
-    machine's own address elsewhere), or None."""
-    candidates = ["127.0.0.2"]
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as route:
-        try:
-            route.connect(("192.0.2.1", 9))
-            candidates.append(route.getsockname()[0])
-        except OSError:
-            pass
-    for candidate in (c for c in candidates if c != "0.0.0.0"):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-            try:
-                probe.bind((candidate, 0))
-                return candidate
-            except OSError:
-                continue
-    return None
-
+        with mock.patch.object(cloudflare, "bind", recording_bind), contextlib.redirect_stderr(io.StringIO()):
+            status = cloudflare.main(["--zone", "e2e.test", "--address", "192.0.2.7", "--dns-port", "15353",
+                                      "--edge-port", str(self.ports["edge"]), "--edge-cert", str(self.cert),
+                                      "--edge-key", str(self.key), "--tunnel-edge", "127.0.0.1:7844"])
+        self.assertEqual(status, 1)
+        self.assertEqual(bound, [("edge", "192.0.2.7", self.ports["edge"])])
 
 if __name__ == "__main__":
     unittest.main()
