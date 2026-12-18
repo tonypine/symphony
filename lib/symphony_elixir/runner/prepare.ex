@@ -70,7 +70,7 @@ defmodule SymphonyElixir.Runner.Prepare do
          :ok <- check_out(git, repo, get_in(spec, ["qa", "head"]), workspace),
          :ok <- clear_credential_helpers(git, workspace),
          :ok <- set_commit_identity(git, spec["commit_identity"], workspace),
-         :ok <- take_origin_branch(git, repo, get_in(spec, ["qa", "head"]), workspace),
+         :ok <- take_origin_branch(repo, get_in(spec, ["qa", "head"]), workspace),
          do: merge_base(git, repo, workspace)
   end
 
@@ -195,21 +195,15 @@ defmodule SymphonyElixir.Runner.Prepare do
   # have moved on GitHub since (its Update branch merged the base in, a person pushed): Symphony's
   # clone caught up with it before the dispatch, so `origin/<branch>` holds it. The run takes it in,
   # a fast-forward or a merge commit, or its push is refused as not a fast-forward with no way past
-  # it from the sandbox. A merge that conflicts is undone, and the branch stays as it was. A QA run
+  # it from the sandbox. A merge that conflicts is undone, and the branch stays as it was: the
+  # walk tells the agent (`SymphonyElixir.Runner.Walk`). A QA run
   # checks out the head it verifies, and takes nothing.
-  defp take_origin_branch(git, %{"branch" => branch}, nil, workspace) do
-    origin = "refs/remotes/origin/#{branch}"
-
-    with :ok <- git.(["rev-parse", "--verify", "--quiet", origin], workspace, "checkout"),
-         {:error, _part, _output} <- git.(["merge-base", "--is-ancestor", origin, "HEAD"], workspace, "checkout"),
-         {:error, _part, _output} <- git.(["merge", "--no-edit", "-m", "Merge GitHub's #{branch} into the run's branch", origin], workspace, "checkout") do
-      _aborted = git.(["merge", "--abort"], workspace, "checkout")
-    end
-
+  defp take_origin_branch(%{"branch" => branch}, nil, workspace) do
+    _taken = Git.take_origin_branch(workspace, branch)
     :ok
   end
 
-  defp take_origin_branch(_git, _repo, _qa_head, _workspace), do: :ok
+  defp take_origin_branch(_repo, _qa_head, _workspace), do: :ok
 
   # A spec from a Symphony that sends no identity leaves the clone's config as it is.
   defp set_commit_identity(git, %{"name" => name, "email" => email}, workspace) do
