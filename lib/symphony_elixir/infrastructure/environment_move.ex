@@ -52,6 +52,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
   # From here on the site is on the new host.
   @moved ["allow_writes"]
+  # Those the new version runs in while the move can still fail.
+  @proving ~w(check switch check_public)
   # The old site does not save: its maintenance page is up, and once it answers the site is stopped.
   @saving_off ~w(stop_writes copy check switch check_public)
   # How long the old host may take to show the maintenance page and stop the site, the new one to have its empty data
@@ -351,8 +353,13 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     for %{data: %{"services" => [_one | _more] = services} = data} = move <- moves,
         {side, state} = wanted(move, host_id),
         state != nil,
-        do: %{"id" => move.id, "project" => data[side], "services" => services, "state" => state}
+        do: Map.merge(%{"id" => move.id, "project" => data[side], "services" => services, "state" => state}, enforced(side, move))
   end
+
+  # The new version runs on the copy from `check` on: until the site is there for good the host keeps the site's own
+  # account from writing, where a read-only setting is one that account could leave.
+  defp enforced("to", %{state: "running", stage: stage}) when stage in @proving, do: %{"enforced" => true}
+  defp enforced(_side, _move), do: %{}
 
   defp wanted(%{from_host_id: host_id} = move, host_id), do: {"from", old_state(move)}
   defp wanted(move, _host_id), do: {"to", new_state(move)}
@@ -437,7 +444,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
   @doc "What a host's report says of the data of its moves; what does not read is left out."
   @spec read_report(term()) :: [map()]
-  def read_report(reports), do: for(%{"id" => id, "state" => state} = report <- List.wrap(reports), is_binary(id), is_binary(state), do: Map.take(report, ~w(id state error)))
+  def read_report(reports), do: for(%{"id" => id, "state" => state} = report <- List.wrap(reports), is_binary(id), is_binary(state), do: Map.take(report, ~w(id state error enforced)))
 
   @doc "Wakes the runner when the host `host_id`, which just reported, has a move that waits for it."
   @spec after_report(String.t()) :: :ok
@@ -559,7 +566,20 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
     end
   end
 
-  # The version starts once the data is there, and comes to its address by itself.
+  # The version starts once the data is there and its host keeps it from being written, and comes to its address by
+  # itself.
+  defp stage("check", %{released: false} = move, _deploy, now) do
+    case said(move, move.to_host_id) do
+      %{"state" => "read_only", "enforced" => true} ->
+        :ok = release(move, now)
+        :again
+
+      said ->
+        host = host_name(move.to_host_id)
+        late(move, move.to_host_id, now, "#{host} could not keep its copy of the data read-only: #{said["error"] || "it did not answer"}")
+    end
+  end
+
   defp stage("check", move, %{stage: stage}, now) when stage in ["address", "ready"], do: next(move, "switch", %{}, now)
   defp stage("check", _move, _deploy, _now), do: :wait
 
@@ -572,6 +592,12 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
   defp stage("allow_writes", move, _deploy, now) do
     if move.data["services"] == [] or said(move, move.to_host_id)["state"] == "writable", do: done(move, now), else: :wait
+  end
+
+  # The stage goes on, so no event says anything of it.
+  defp release(move, now) do
+    {:ok, _move, []} = Store.write(fn -> with({:ok, move} <- Store.update(Move, move.id, %{released: true}, now), do: {:ok, move, []}) end)
+    Deploys.tell(move.to_host_id)
   end
 
   defp site_stopped?(move) do
@@ -679,7 +705,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMove do
 
   defp compare(move, sent, received, now) do
     case Enum.flat_map(move.data["services"], &differences(&1, sent[&1] || %{}, received[&1] || %{})) do
-      [] -> next(move, "check", %{released: true, copy: Map.merge(move.copy, %{"sent" => sent, "received" => received})}, now)
+      [] -> next(move, "check", %{copy: Map.merge(move.copy, %{"sent" => sent, "received" => received})}, now)
       different -> failed(move, "The copy is not the same as the data: #{Enum.join(Enum.take(different, 5), ", ")}.", now)
     end
   end

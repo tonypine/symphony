@@ -295,7 +295,8 @@ is `idle`, so its agent stops them, and its data, which runs on for the copy, is
 (`site_data`). Visitors of the old host get the page from then until the address is on the new host. The data goes through Symphony's memory (`data_copy.ex`, `data.copy`; in no file, log or record): a `pg_dump` restored into
 another database that takes the site's name only once all of it came, and Redis's own dump loaded with its container
 stopped. Both sides say the SHA-256 they read or wrote, the rows of each table and the keys that do not expire, which
-is kept on the move as the copy ends; any difference fails the move. Then the version starts, the address goes to it (as for any deploy) and, once it answers,
+is kept on the move as the copy ends; any difference fails the move. Then the new host keeps the copy from being
+written (`enforced` in `site_data`, below) and, once it says so, the version starts, the address goes to it (as for any deploy) and, once it answers,
 one write makes it the live version, the new data writable and the old data stopped.
 
 What each host's data may do is made from the move's row, so only one side ever takes writes, whenever Symphony or an
@@ -325,6 +326,15 @@ holds only the deploy whose data it is. While the page is up, the check of the a
 host reads unhealthy, stopped or gone is started again (a label that counts the times makes the host create it anew),
 at most once a minute, and the move's event says so. The page's project is `<project>-maintenance`, so an
 environment whose own project would end so (one called `maintenance`, or `<anything>-maintenance`) is refused at save.
+
+**The copy takes no write before the site is there for good.** The version has to run on the new host from `check` to
+`check_public`: its health and its address are what is checked. Until then a write would be lost if the move failed. So
+before it starts, the agent puts another Postgres account in the place of the site's, under its name and password, that
+reads everything and has no right to write; the site's own, the server's first superuser, which Postgres lets no one
+demote, is `symphony_owner` meanwhile. `BEGIN READ WRITE`, a changed setting or a migration is refused by the server.
+`writable` gives the account back first; each change is one transaction, so an agent that stops between two goes on from
+the roles it finds. Temporary tables still work. Redis refuses every write by its own setting; what is left is an app
+that changes Redis's configuration itself, and a Redis that restarts in those minutes, until the agent's next pass.
 
 What a failed move copied is stopped on the new host (`new_copy: stopping`): once the failed version is gone from it,
 its manifest asks for the data `stopped` until the host says so, then `new_copy` is `stopped` and its volumes are kept.

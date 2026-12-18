@@ -398,3 +398,54 @@ func TestAFailedProgramsErrorLeavesOutTheValuesItQuotes(t *testing.T) {
 		}
 	}
 }
+
+// Enforced read-only data swaps the site's account for one that only reads, resumes wherever an agent stopped, and
+// gives the account back before the data takes writes again.
+func TestEnforcedReadOnlyDataSwapsTheSitesAccount(t *testing.T) {
+	for _, step := range []struct {
+		name, roles, state string
+		enforced           bool
+		want               []string
+		not                string
+	}{
+		{"first", "", manifest.SiteDataReadOnly, true, []string{"-U app -d postgres -tAc CREATE ROLE symphony_switch", "-U symphony_switch -d postgres -tAc DO", "pg_terminate_backend"}, ""},
+		{"stopped before the swap", "symphony_switch", manifest.SiteDataReadOnly, true, []string{"-U symphony_switch -d postgres -tAc DO"}, "CREATE ROLE symphony_switch"},
+		{"swapped", "symphony_owner\nsymphony_switch", manifest.SiteDataReadOnly, true, []string{"pg_terminate_backend"}, "RENAME"},
+		{"not enforced", "", manifest.SiteDataReadOnly, false, nil, "symphony_switch"},
+		{"given back", "symphony_owner\nsymphony_switch", manifest.SiteDataWritable, false, []string{"-U symphony_switch -d postgres -tAc DROP ROLE app; ALTER ROLE symphony_owner RENAME TO app", "-U app -d postgres -tAc DROP ROLE symphony_switch", "RESET default_transaction_read_only"}, ""},
+		{"stopped before the end", "symphony_switch", manifest.SiteDataWritable, false, []string{"-U app -d postgres -tAc DROP ROLE symphony_switch"}, "RENAME"},
+		{"never swapped", "", manifest.SiteDataWritable, false, []string{"RESET default_transaction_read_only"}, "symphony_switch SUPERUSER"},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			a, f := applier(t)
+			f.containers = "c1|shop-production-postgres-1|postgres|/w|running|Up|default|False\n"
+			run := a.Run
+			a.Run = func(ctx context.Context, dir string, args ...string) ([]byte, error) {
+				output, err := run(ctx, dir, args...)
+				switch statement := args[len(args)-1]; {
+				case strings.HasPrefix(statement, "SELECT rolname FROM pg_roles"):
+					return []byte(step.roles + "\n"), nil
+				case strings.HasPrefix(statement, "SELECT count(*) FROM pg_stat_activity"):
+					return []byte("0\n"), nil
+				}
+				return output, err
+			}
+			data := []manifest.SiteData{{ID: "mov_1", Project: "shop-production", Services: []string{"postgres"}, State: step.state, Enforced: step.enforced}}
+			if reports := a.SiteData(context.Background(), data, nil); reports[0].State != step.state || reports[0].Enforced != step.enforced {
+				t.Fatalf("reports = %+v", reports)
+			}
+			calls := strings.Join(f.calls, "\n")
+			rest := calls
+			for _, want := range step.want {
+				_, after, found := strings.Cut(rest, want)
+				if !found {
+					t.Fatalf("%q is not next in:\n%s", want, calls)
+				}
+				rest = after
+			}
+			if step.not != "" && strings.Contains(strings.ReplaceAll(calls, "rolname IN ('symphony_owner', 'symphony_switch')", ""), step.not) {
+				t.Fatalf("%q was run:\n%s", step.not, calls)
+			}
+		})
+	}
+}

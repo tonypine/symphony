@@ -47,6 +47,9 @@ type SiteData struct {
 	Project  string   `json:"project"`
 	Services []string `json:"services"`
 	State    string   `json:"state"`
+	// Enforced, of read-only data, has the site's database account lose what it could write with: the version of a site
+	// that moves runs on it before the site is there for good.
+	Enforced bool `json:"enforced,omitempty"`
 }
 
 // SiteDataReport is how the data a move named is: the state it was brought to, or SiteDataFailed and why.
@@ -55,6 +58,8 @@ type SiteDataReport struct {
 	Project string `json:"project"`
 	State   string `json:"state"`
 	Error   string `json:"error,omitempty"`
+	// Enforced says that the data was brought to what SiteData's Enforced asks.
+	Enforced bool `json:"enforced,omitempty"`
 }
 
 // Deploy is one version of an environment's app: its project, the images it runs by digest, pulled with a

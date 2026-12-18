@@ -59,7 +59,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     deploys =
       for %{"id" => id} = deploy <- manifest.deploys, do: DeployWorld.said(%{id: id}, Map.get(broken, :deploy, if(deploy["hold"], do: "running", else: "started")), held(deploy))
 
-    said = for %{"id" => id, "state" => state} <- site_data, do: Map.merge(%{"id" => id, "state" => state}, Map.get(broken, :site_data, %{}))
+    said = for data <- site_data, do: data |> Map.take(["id", "state", "enforced"]) |> Map.merge(Map.get(broken, :site_data, %{}))
     DeployWorld.report!(host, %{"moves_sites" => true, "deploys" => deploys, "site_data" => said, "services" => services, "services_age_ms" => 0} |> Map.merge(Map.get(broken, :report, %{})))
     manifest
   end
@@ -239,6 +239,8 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     round!(world, move.id, "copy")
     assert List.last(answers(world)) == :maintenance
     until!(world, move.id, "check")
+    pass!(world, world.to)
+    advance(DateTime.utc_now(), "check")
     assert [released] = manifest(world.to).deploys
     refute is_map_key(released, "hold")
     assert DeployWorld.records(world) == %{@hostname => tunnel(world.host)}
@@ -439,6 +441,9 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     assert %{stage: "copy", copy: ^copy} = move(move.id)
 
     until!(world, move.id, "check")
+    # The host keeps the copy from being written, then starts the version.
+    pass!(world, world.to)
+    advance(DateTime.utc_now(), "check")
     pass!(world, world.to)
     for deploy <- Deploys.unfinished(), do: Deploys.advance(deploy.id, DateTime.utc_now())
     for _try <- 1..2, do: EnvironmentMove.advance(move.id, DateTime.utc_now())
@@ -736,6 +741,41 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentMoveTest do
     pass!(world, world.to)
     assert %{new_copy: "stopped"} = move(move.id)
     assert (Map.get(manifest(world.to), :site_data) || []) == []
+  end
+
+  test "the version starts on the new host only once that host keeps its data from being written", world do
+    contract = "../../support/fixtures/host_agent/move.json" |> Path.expand(__DIR__) |> File.read!() |> Jason.decode!() |> Map.fetch!("enforced")
+    move = start!(world)
+    until!(world, move.id, "copy")
+    refute Enum.any?(manifest(world.to).site_data, &is_map_key(&1, "enforced"))
+    until!(world, move.id, "check")
+    assert Enum.map(manifest(world.to).site_data, &%{&1 | "id" => "mov_contract"}) == contract["site_data"]
+    assert [%{"hold" => true}] = manifest(world.to).deploys
+
+    # Read-only as the copy needed it is not enough, nor is a host that could not do it.
+    pass!(world, world.to, %{site_data: %{"enforced" => false}})
+    advance()
+    assert [%{"hold" => true}] = manifest(world.to).deploys
+    pass!(world, world.to, %{site_data: %{"state" => "failed", "error" => "postgres: exit status 1", "enforced" => false}})
+    advance(later(301))
+    assert %{state: "failed", cause: "sites-1 could not keep its copy of the data read-only: postgres: exit status 1"} = move(move.id)
+    until!(world, move.id, nil)
+
+    move = start!(world)
+    until!(world, move.id, "check")
+    pass!(world, world.to)
+    advance()
+    assert [released] = manifest(world.to).deploys
+    refute is_map_key(released, "hold")
+
+    for stage <- ["switch", "check_public"] do
+      until!(world, move.id, stage)
+      assert [%{"state" => "read_only", "enforced" => true}] = manifest(world.to).site_data
+    end
+
+    until!(world, move.id, "allow_writes")
+    assert [%{"state" => "writable"} = writable] = manifest(world.to).site_data
+    refute is_map_key(writable, "enforced")
   end
 
   test "a site moved again to the host whose copy was still to stop has its data there", world do

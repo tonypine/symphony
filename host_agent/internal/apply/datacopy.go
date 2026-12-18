@@ -442,6 +442,10 @@ func (s *incomingService) whole() error {
 }
 
 func (c *DataCopier) receivePostgres(ctx context.Context, container string, incoming *incomingService) error {
+	// A copy of a move that failed may have left the site's account without its writes.
+	if err := c.Applier.restoreAccount(ctx, container); err != nil {
+		return err
+	}
 	if err := c.emptyOrCopied(ctx, container); err != nil {
 		return err
 	}

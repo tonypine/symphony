@@ -24,6 +24,8 @@ const (
 	// refusingWrites is how many replicas Redis asks for before it takes a write: more than it can have. One that
 	// is being copied counts as a replica for a moment.
 	refusingWrites = "1000000"
+	// readOnlyDone is the comment of the site's role once its database is read-only.
+	readOnlyDone = "symphony: read only"
 	// copyMark is how a database or a Redis that a copy filled is known until it is a site's own: only such a one, or an
 	// empty one, is ever copied over.
 	copyMark = "symphony copy"
@@ -43,6 +45,8 @@ func (a Applier) SiteData(ctx context.Context, wanted []manifest.SiteData, deplo
 		report := manifest.SiteDataReport{ID: data.ID, Project: data.Project, State: data.State}
 		if err := a.settle(ctx, data, deploys); err != nil {
 			report.State, report.Error = manifest.SiteDataFailed, err.Error()
+		} else {
+			report.Enforced = data.Enforced
 		}
 		reports = append(reports, report)
 	}
@@ -60,7 +64,10 @@ func (a Applier) settle(ctx context.Context, data manifest.SiteData, deploys []m
 				return errors.Join(err, fmt.Errorf("%s still runs", strings.Join(serviceNames(busy), ", ")))
 			}
 		}
-		return a.eachDataService(ctx, data, a.refuseWrites)
+		if err := a.eachDataService(ctx, data, a.refuseWrites); err != nil || !data.Enforced {
+			return err
+		}
+		return a.eachDataService(ctx, data, a.enforceReadOnly)
 	case manifest.SiteDataWritable:
 		return a.eachDataService(ctx, data, a.allowWrites)
 	case manifest.SiteDataStopped:
@@ -109,7 +116,7 @@ func (a Applier) eachDataService(ctx context.Context, data manifest.SiteData, do
 func (a Applier) refuseWrites(ctx context.Context, service, container string) error {
 	switch service {
 	case postgresService:
-		return a.setRole(ctx, container, "ALTER ROLE app SET default_transaction_read_only = on", "symphony: read only")
+		return a.setRole(ctx, container, "ALTER ROLE app SET default_transaction_read_only = on", readOnlyDone)
 	case redisService:
 		return a.redisWrites(ctx, container, refusingWrites)
 	}
@@ -119,6 +126,9 @@ func (a Applier) refuseWrites(ctx context.Context, service, container string) er
 func (a Applier) allowWrites(ctx context.Context, service, container string) error {
 	switch service {
 	case postgresService:
+		if err := a.restoreAccount(ctx, container); err != nil {
+			return err
+		}
 		if marked, err := a.marked(ctx, container); err != nil {
 			return err
 		} else if marked {
@@ -134,6 +144,81 @@ func (a Applier) allowWrites(ctx context.Context, service, container string) err
 		return a.redisWrites(ctx, container, "0")
 	}
 	return errors.New("Symphony can't allow its writes")
+}
+
+// The roles a Postgres has beside the site's own while its read-only state is enforced.
+const (
+	// ownerRole is the site's own account, the superuser that owns all of it, under the name it has meanwhile.
+	ownerRole = "symphony_owner"
+	// switchRole carries the change out, since no session renames its own role. It has no password, so only the
+	// container's own socket lets it in, and it is dropped once the site has its account back.
+	switchRole = "symphony_switch"
+)
+
+// takeAccount puts an account that reads everything and may write nothing in the place of the site's, under its name and
+// password, in one transaction: the site's own is the server's first superuser, which nothing in SQL keeps from writing
+// and which Postgres lets no one demote.
+const takeAccount = `DO $$ DECLARE verifier text := (SELECT rolpassword FROM pg_authid WHERE rolname = 'app'); BEGIN
+ALTER ROLE app RENAME TO ` + ownerRole + `;
+EXECUTE format('CREATE ROLE app LOGIN BYPASSRLS PASSWORD %L', verifier);
+GRANT pg_read_all_data TO app;
+ALTER ROLE app SET default_transaction_read_only = on;
+COMMENT ON ROLE app IS '` + readOnlyDone + `';
+END $$`
+
+// giveAccountBack is takeAccount undone, in one transaction.
+const giveAccountBack = "DROP ROLE app; ALTER ROLE " + ownerRole + " RENAME TO app"
+
+// enforceReadOnly has a read-only Postgres refuse every write of the site's account, whatever it asks for. A Redis
+// refuses them by refuseWrites already: only a change of its configuration, or a restart until the next pass, lets one by.
+func (a Applier) enforceReadOnly(ctx context.Context, service, container string) error {
+	if service != postgresService {
+		return nil
+	}
+	roles, err := a.switchRoles(ctx, container)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(roles, ownerRole) {
+		if !slices.Contains(roles, switchRole) {
+			if _, err := a.sql(ctx, container, postgresService, "CREATE ROLE "+switchRole+" SUPERUSER LOGIN"); err != nil {
+				return err
+			}
+		}
+		if _, err := a.sqlAs(ctx, switchRole, container, postgresService, takeAccount); err != nil {
+			return err
+		}
+	}
+	// A session keeps the account it was opened with, the superuser's too; one left by an agent that stopped here as well.
+	_, err = a.sqlAs(ctx, switchRole, container, postgresService,
+		"SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE usename = '"+ownerRole+"'")
+	return err
+}
+
+// restoreAccount gives the site its own account back, when enforceReadOnly took it.
+func (a Applier) restoreAccount(ctx context.Context, container string) error {
+	roles, err := a.switchRoles(ctx, container)
+	if err != nil || len(roles) == 0 {
+		return err
+	}
+	if slices.Contains(roles, ownerRole) {
+		if _, err := a.sqlAs(ctx, switchRole, container, postgresService, giveAccountBack); err != nil {
+			return err
+		}
+		// The sessions of the account that went, which no role has any more.
+		if _, err := a.sqlAs(ctx, switchRole, container, postgresService,
+			"SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE backend_type = 'client backend' AND usename IS NULL"); err != nil {
+			return err
+		}
+	}
+	_, err = a.sql(ctx, container, postgresService, "DROP ROLE "+switchRole)
+	return err
+}
+
+// switchRoles are those of ownerRole and switchRole that the Postgres has.
+func (a Applier) switchRoles(ctx context.Context, container string) ([]string, error) {
+	said, err := a.sql(ctx, container, postgresService, "SELECT rolname FROM pg_roles WHERE rolname IN ('"+ownerRole+"', '"+switchRole+"')")
+	return strings.Fields(said), err
 }
 
 // marked says whether the site's database is a copy that no site has written in.
@@ -193,7 +278,11 @@ func (a Applier) renewConnections(ctx context.Context, container, before string)
 // sql runs statement on database as the site's user, over the container's own socket, and answers what it printed.
 // The setting that has a site's database read-only does not hold for it.
 func (a Applier) sql(ctx context.Context, container, database, statement string) (string, error) {
-	output, err := a.Run(ctx, "", "exec", "-e", writesAllowed, container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "app", "-d", database, "-tAc", statement)
+	return a.sqlAs(ctx, "app", container, database, statement)
+}
+
+func (a Applier) sqlAs(ctx context.Context, role, container, database, statement string) (string, error) {
+	output, err := a.Run(ctx, "", "exec", "-e", writesAllowed, container, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", role, "-d", database, "-tAc", statement)
 	said := strings.TrimSpace(string(output))
 	if err != nil {
 		return "", fmt.Errorf("%w: %s", err, said)

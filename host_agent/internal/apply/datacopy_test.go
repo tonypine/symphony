@@ -376,6 +376,44 @@ func TestConnectionsFollowTheSitesWrites(t *testing.T) {
 	}
 }
 
+// Read-only data that is enforced takes no write from the site's account, whatever it asks for, with its own password
+// still, and is the site's own again once it is writable.
+func TestEnforcedReadOnlyDataTakesNoWriteOfTheSite(t *testing.T) {
+	h := newDataHost(t)
+	project := h.dataProject(t, "enforced")
+	h.fill(t, project)
+	data := h.site("mov_1", project, manifest.SiteDataReadOnly)
+	data[0].Enforced = true
+	for range 2 {
+		if reports := h.Applier.SiteData(context.Background(), data, nil); reports[0].State != manifest.SiteDataReadOnly || !reports[0].Enforced {
+			t.Fatalf("reports = %+v", reports)
+		}
+	}
+	for _, write := range []string{
+		"BEGIN READ WRITE; INSERT INTO notes (note) VALUES ('x'); COMMIT",
+		"BEGIN READ WRITE; CREATE TABLE late (a int); COMMIT",
+		"BEGIN READ WRITE; ALTER ROLE app SUPERUSER; COMMIT",
+		"SET ROLE symphony_owner",
+	} {
+		if err := h.save(t, project, write); err == nil || !strings.Contains(err.Error(), "permission denied") {
+			t.Errorf("%s: %v", write, err)
+		}
+	}
+	login := exec.Command("docker", "exec", h.container(t, project, "postgres"), "sh", "-c",
+		`PGPASSWORD="$(cat /run/secrets/postgres_password)" psql -h "$(hostname -i | cut -d' ' -f1)" -U app -d app -tAc 'SELECT count(*) FROM notes'`)
+	if output, err := login.CombinedOutput(); err != nil || strings.TrimSpace(string(output)) != "20000" {
+		t.Fatalf("the site can't read with its password: %v: %s", err, output)
+	}
+	h.settled(t, "mov_1", project, manifest.SiteDataWritable)
+	h.settled(t, "mov_1", project, manifest.SiteDataWritable)
+	if err := h.save(t, project, "INSERT INTO notes (note) VALUES ('x'); ALTER TABLE notes ADD COLUMN more int"); err != nil {
+		t.Fatal(err)
+	}
+	if roles := h.read(t, project, "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'symphony%'"); roles != "0" {
+		t.Fatalf("%s roles of Symphony's are left", roles)
+	}
+}
+
 // The services no visitor waits for stop before the site stops saving, and run again once it saves.
 func TestIdleServicesStopBeforeTheWritesDo(t *testing.T) {
 	h := newDeployHost(t)
