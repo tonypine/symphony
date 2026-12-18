@@ -25,6 +25,7 @@ defmodule SymphonyElixir.Runner.SavedWork do
   """
 
   alias SymphonyElixir.Artifacts.Transcript
+  alias SymphonyElixir.GitConfigCommands
   alias SymphonyElixir.Runner.SecretRedaction
 
   @pieces ~w(commits.bundle changes.patch untracked.tar session.jsonl memory.tar)
@@ -258,7 +259,8 @@ defmodule SymphonyElixir.Runner.SavedWork do
 
   defp sha256(path), do: path |> File.stream!(65_536) |> Enum.reduce(:crypto.hash_init(:sha256), &:crypto.hash_update(&2, &1)) |> :crypto.hash_final() |> Base.encode16(case: :lower)
 
-  defp git(workspace, args), do: run("git", ["-C", workspace | args], "git " <> hd(args))
+  # A diff it prints runs no driver the clone's config names (`GitConfigCommands.subcommand_args/1`).
+  defp git(workspace, args), do: run("git", GitConfigCommands.subcommand_args(["-C", workspace | args]), "git " <> hd(args))
   defp git_ok(workspace, args), do: made(git(workspace, args))
 
   defp run(command, args), do: run(command, args, command <> " " <> hd(args))
