@@ -710,12 +710,10 @@ defmodule SymphonyElixir.VerificationTest do
       assert http_ok?("http://127.0.0.1:#{port}/")
       assert File.read!(Path.join(workspace, "tcp-listen.txt")) =~ "Operation not permitted"
 
-      # Another host on the network connects to this one's own address: nothing listens there.
-      assert [_address | _more] = addresses = host_addresses()
-
-      for address <- addresses do
-        assert {:error, :econnrefused} = :gen_tcp.connect(address, port, [], 5_000), "#{:inet.ntoa(address)}:#{port} accepted"
-      end
+      # Another host on the network finds nothing listening on the port at this one's own addresses: only 127.0.0.1 has
+      # it. Read from the server's sockets, not tried: a CI job's own account is fenced off the machine's own addresses,
+      # where a try is dropped, whether something listens there or not.
+      assert listening_addresses(port) == ["127.0.0.1"]
 
       assert :ok = DevServer.stop(pid)
     end
@@ -1036,12 +1034,12 @@ defmodule SymphonyElixir.VerificationTest do
     end
   end
 
-  # This host's own IPv4 addresses but loopback, such as its LAN address.
-  defp host_addresses do
-    {:ok, interfaces} = :inet.getifaddrs()
+  # The addresses this user's processes listen on port at, over TCP ("*" for every address).
+  defp listening_addresses(port) do
+    {listing, _status} = System.cmd("/usr/sbin/lsof", ["-nP", "-a", "-iTCP:#{port}", "-sTCP:LISTEN", "-Fn"])
 
-    for {_name, options} <- interfaces, {:addr, {first, _, _, _} = address} <- options, first != 127, uniq: true do
-      address
+    for "n" <> name <- String.split(listing, "\n"), uniq: true do
+      String.replace_suffix(name, ":#{port}", "")
     end
   end
 
