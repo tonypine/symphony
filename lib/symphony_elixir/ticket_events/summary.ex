@@ -47,6 +47,7 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   }
   # The step modes whose title is Symphony's words (the step list's), so a title may say it.
   @symphony_steps ["machine", "orchestrated"]
+  @github_job_state_words %{"queued" => "queued", "in_progress" => "running", "completed" => "finished"}
   @step_types ["step.started", "step.completed"]
   # The phases a review sends a ticket back from, and where it sends it.
   @review_phases ["Code Review", "QA"]
@@ -515,6 +516,11 @@ defmodule SymphonyElixir.TicketEvents.Summary do
   defp summary("infrastructure.github_runners_failing", payload, _event) do
     {"#{field(payload, :failures)} GitHub runners in a row failed on #{text(payload, :name)} for the same reason", [text(payload, :cause)]}
   end
+
+  defp summary("infrastructure.github_job_changed", payload, _event),
+    do: {"GitHub job #{field(payload, :github_job_id)} #{Map.get(@github_job_state_words, text(payload, :state), "changed")}", []}
+
+  defp summary("infrastructure.github_runner_changed", payload, _event), do: {"GitHub runner #{text(payload, :state)}", []}
 
   defp summary("infrastructure.host_vm_erase_allowed", payload, _event),
     do: {"Host VM erased to be made again", [suffix("Ended as lost: ", plural(length(list(field(payload, :lost_run_ids))), "run"))]}

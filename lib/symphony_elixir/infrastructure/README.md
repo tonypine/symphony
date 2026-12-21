@@ -956,6 +956,12 @@ the Mac app reads the view again on each notice. Nothing polls.
   `infrastructure`), on no ticket. The Journal shows two of its types, `infrastructure.github_runners_failing`
   and `infrastructure.github_job_not_rerun`, and no other. `Infrastructure.events/0` reads it. Events
   carry ids and names, never a value. Nothing is written to a log file in its place.
+- **A GitHub job's or runner's row that changes is a notice, not a ledger event.** Those rows move on several times
+  per job, so their writes (`Store.write_with_notices/1`) keep no event: each job or runner row added or changed,
+  and each queued job whose wait a look changed, sends `infrastructure.github_job_changed` (`github_job_id`,
+  `repository_id`, `state`) or `infrastructure.github_runner_changed` (`runner_id`, `host_id`, `repository_id`,
+  `state`) on the live channel only (`TicketEvents.notify/1`, issue id `infrastructure`), once the write committed, so
+  an open Runs tab (`GET /api/v1/infrastructure/runs`) reads again at once. A write that changes nothing sends none.
 
 ## Secrets
 

@@ -5614,6 +5614,10 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `repository_id`, `failures`, `cause`), once until another end comes between, and no person is asked. Starts go on being tried,
   each after a longer wait, and the queued job says the last reason meanwhile. Of several jobs queued with the same labels, the
   ones queued last say why they wait, as many as have no runner on its way.
+- A GitHub job's or runner's row that is added or changes, and a queued job whose wait changed, sends a notice on the live
+  channel (issue id `infrastructure`): `infrastructure.github_job_changed` (`github_job_id`, `repository_id`, `state`) or
+  `infrastructure.github_runner_changed` (`runner_id`, `host_id`, `repository_id`, `state`). The notice is kept on no stream;
+  it has a client showing the Runs tab read it again. A write that changes nothing sends none.
 - A host's report says of each GitHub runner whether it took a job (`took_job`), as GitHub's own runner program printed it
   (looked for in its whole log, however much follows the line), and comes at once when one ends. A runner that took a job counts as no failed start. A report that a runner took a job, or ended
   after one, has GitHub asked for the repository's jobs in the same look when GitHub has not said so itself, again each 10 seconds
