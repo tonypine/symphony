@@ -9,6 +9,10 @@ set -u
 helper="$(cd "$(dirname "$0")/.." && pwd)/Resources/update-helper.sh"
 root="$(mktemp -d "${TMPDIR:-/tmp}/update-helper-test.XXXXXX")"
 trap 'chmod -R u+w "$root"; rm -rf "$root"' EXIT
+# What the test makes takes no rights from where it is made: a GitHub job in an account of its own works in its home,
+# whose ACL gives the account write rights on all made in it, which a chmod a-w does not take away. The swaps that
+# fail do so in folders made read-only with chmod.
+chmod -N "$root" 2> /dev/null || true
 failures=0
 
 fail() {
