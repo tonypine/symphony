@@ -130,3 +130,4 @@ jobs:
               ;;
             *) exit 1 ;;
           esac
+# trial: every group on Symphony's Mac jobs VM
