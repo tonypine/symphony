@@ -593,3 +593,27 @@ func freePortOrFail(t *testing.T) int {
 	}
 	return port
 }
+
+// The job script, run as it is: a link the job makes is one the desktop user can read, as a step at the desktop follows
+// links to the tools the job installed (mise's installs/erlang/28 -> 28.5). A link takes no inherited rights, only its mode.
+func TestALinkAJobMakesIsReadableByTheDesktopUser(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	home, program := filepath.Join(root, "home"), filepath.Join(root, "program")
+	_ = os.MkdirAll(home, 0o700)
+	_ = os.MkdirAll(program, 0o755)
+	if err := os.WriteFile(filepath.Join(program, "run.sh"), []byte("#!/bin/sh\nln -s 28.5 28\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.Command("/bin/sh", "-c", "umask 077 && /bin/sh -c \"$0\" job \"$1\"", jobScript, program)
+	command.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	link, err := os.Lstat(filepath.Join(home, "runner", "28"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if link.Mode().Perm()&0o004 == 0 {
+		t.Fatalf("the link's mode is %v", link.Mode())
+	}
+}

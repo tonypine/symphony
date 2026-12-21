@@ -111,7 +111,11 @@ func (g *GitHubJobs) program(ctx context.Context) (string, error) {
 // into, with nothing of the job before.
 //
 // The folder is made before what goes in it: what mkdir makes takes the home's inherited rights (shareHome), a clone may not.
-const jobScript = clearScript + ` && mkdir -p .tmp runner ` + stepHome + ` ` + stepTemporary + ` && cp -cR "$1/." runner && cd runner && exec ./run.sh`
+// The job runs with umask 022: a link takes no inherited rights, only its mode, and a link of mode 0700 (umask 077) is one
+// the desktop user cannot read, so a step at the desktop does not follow it to a tool the job installed (mise's
+// installs/erlang/28 -> 28.5). The home itself (0700) keeps out every other account.
+const jobScript = clearScript + ` && umask 022 && mkdir -p .tmp runner ` + stepHome + ` ` + stepTemporary +
+	` && cp -cR "$1/." runner && cd runner && exec ./run.sh`
 
 const clearScript = `cd "$HOME" && umask 077 && { chmod -R u+rwX runner .tmp 2> /dev/null; rm -rf runner .tmp; }`
 

@@ -675,11 +675,33 @@ func (d *Driver) openHome(owner, home string) func() (func(), error) {
 		return func() {
 			ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 			defer cancel()
-			if _, err := d.run(ctx, d.Tools.Chmod, "-a", d.desktopOpen(), home); err != nil {
+			if err := d.takeBackHome(ctx, home, d.desktopOpen()); err != nil {
 				d.Log.Printf("%s: the desktop user keeps the home after its desktop job: %v", owner, err)
 			}
 		}, nil
 	}
+}
+
+// takeBackHome removes entries, the desktop user's, from home, and gives the home desktopInherited again: chmod -a
+// takes the rights it names from every entry of the user's that has them, desktopInherited's too, and what is made in the
+// home after would not carry the desktop user's rights. chmod +a adds no entry the home has already.
+func (d *Driver) takeBackHome(ctx context.Context, home string, entries ...string) error {
+	var errs []error
+	for _, entry := range entries {
+		if _, err := d.run(ctx, d.Tools.Chmod, "-a", entry, home); err != nil && !noSuchEntry(err) {
+			errs = append(errs, err)
+		}
+	}
+	if _, err := d.run(ctx, d.Tools.Chmod, "+a", d.desktopInherited(), home); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+// noSuchEntry is chmod -a's failure on a home without the entry, the one an earlier -a took it from too: nothing is left open.
+func noSuchEntry(err error) bool {
+	var failed *commandError
+	return errors.As(err, &failed) && (strings.Contains(failed.stderr, "Entry not found") || strings.Contains(failed.stderr, "No ACL present"))
 }
 
 // CloseHomes takes back from the desktop user every home a desktop job had open when the
@@ -696,9 +718,9 @@ func (d *Driver) CloseHomes(ctx context.Context) {
 			continue
 		}
 		home := filepath.Join(d.HomeRoot, entry.Name())
-		// An entry the home does not have is not an error: chmod says so, and nothing is left open.
-		_, _ = d.run(ctx, d.Tools.Chmod, "-a", d.desktopOpen(), home)
-		_, _ = d.run(ctx, d.Tools.Chmod, "-a", "user:"+d.desktopUserName()+" allow "+homeRights, home)
+		if err := d.takeBackHome(ctx, home, d.desktopOpen(), "user:"+d.desktopUserName()+" allow "+homeRights); err != nil {
+			d.Log.Printf("%s: %v", entry.Name(), err)
+		}
 	}
 }
 

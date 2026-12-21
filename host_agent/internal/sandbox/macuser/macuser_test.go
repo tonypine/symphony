@@ -1208,6 +1208,8 @@ func TestADesktopJobOpensItsHomeOnlyWhileItRuns(t *testing.T) {
 			order = append(order, "open")
 		case line == "chmod -a "+f.driver.desktopOpen()+" "+home:
 			order = append(order, "close")
+		case line == "chmod +a "+f.driver.desktopInherited()+" "+home:
+			order = append(order, "inherited again")
 		case strings.HasPrefix(line, "launchctl asuser") && strings.Contains(line, " build-for-testing "):
 			order = append(order, "build")
 		case strings.HasPrefix(line, "launchctl asuser") && strings.HasSuffix(line, "/swift -"):
@@ -1219,7 +1221,7 @@ func TestADesktopJobOpensItsHomeOnlyWhileItRuns(t *testing.T) {
 		}
 	}
 	// The screen is set once the build is done and the job holds the lock. The build runs before the home is opened: the desktop user never holds it while it builds.
-	if strings.Join(order, " ") != "build screen open job close" {
+	if strings.Join(order, " ") != "build screen open job close inherited again" {
 		t.Fatalf("%v\n%s", order, strings.Join(f.argv(t), "\n"))
 	}
 
@@ -1251,7 +1253,8 @@ func TestCloseHomesTakesBackEverySandboxsHome(t *testing.T) {
 	var want []string
 	for _, name := range []string{"symphony-run-A-1", "symphony-run-B-2"} {
 		home := filepath.Join(f.driver.HomeRoot, name)
-		want = append(want, "chmod -a "+f.driver.desktopOpen()+" "+home, "chmod -a user:symphony-desktop allow "+homeRights+" "+home)
+		want = append(want, "chmod -a "+f.driver.desktopOpen()+" "+home, "chmod -a user:symphony-desktop allow "+homeRights+" "+home,
+			"chmod +a "+f.driver.desktopInherited()+" "+home)
 	}
 	if got := f.argv(t); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -1263,6 +1266,55 @@ func TestCloseHomesTakesBackEverySandboxsHome(t *testing.T) {
 	f.driver.CloseHomes(context.Background())
 	if got := strings.Join(f.argv(t), ""); got != "" {
 		t.Fatalf("%v", f.argv(t))
+	}
+}
+
+// On a Mac, with macOS's own chmod: taking the desktop user's home back after a desktop job (and at the agent's start)
+// leaves the home without the job's grant and with desktopInherited, so what is made in the home later still carries the
+// desktop user's rights. chmod -a takes the rights it names from every entry of the user's that has them.
+func TestTakingAHomeBackKeepsTheDesktopUsersInheritedRights(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS's ACLs")
+	}
+	name := os.Getenv("USER")
+	if name == "" {
+		t.Skip("no user to name in an ACL entry")
+	}
+	d := &Driver{Tools: Tools{Chmod: "/bin/chmod"}, desktopUser: name, Log: log.New(io.Discard, "", 0)}
+	home := t.TempDir()
+	entries := func(path string) string {
+		output, err := exec.Command("/bin/ls", "-lde", path).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, output)
+		}
+		return string(output)
+	}
+	ctx := context.Background()
+	for _, entry := range []string{d.desktopInherited(), d.desktopOpen()} {
+		if _, err := d.run(ctx, d.Tools.Chmod, "+a", entry, home); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.takeBackHome(ctx, home, d.desktopOpen()); err != nil {
+		t.Fatal(err)
+	}
+	inherited := "user:" + name + " allow " + homeRights + ",only_inherit"
+	if got := entries(home); !strings.Contains(got, inherited) || strings.Count(got, "user:"+name+" ") != 1 {
+		t.Fatalf("after the job:\n%s", got)
+	}
+	// At the agent's start: no job's grant to take, and an older home's whole grant, which is not there either.
+	if err := d.takeBackHome(ctx, home, d.desktopOpen(), "user:"+name+" allow "+homeRights); err != nil {
+		t.Fatal(err)
+	}
+	if got := entries(home); !strings.Contains(got, inherited) || strings.Count(got, "user:"+name+" ") != 1 {
+		t.Fatalf("after the agent's start:\n%s", got)
+	}
+	made := filepath.Join(home, "made")
+	if err := os.Mkdir(made, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := entries(made); !strings.Contains(got, "user:"+name+" inherited allow "+homeRights) {
+		t.Fatalf("what is made in the home:\n%s", got)
 	}
 }
 
