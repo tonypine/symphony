@@ -187,6 +187,7 @@ func (a Applier) Unnamed(m manifest.Manifest) ([]string, error) {
 	for _, name := range present {
 		named := slices.ContainsFunc(m.Projects, func(project manifest.Project) bool { return project.Name == name }) ||
 			slices.ContainsFunc(m.Deploys, func(deploy manifest.Deploy) bool { return deploy.Project.Name == name }) ||
+			slices.ContainsFunc(m.SiteData, func(data manifest.SiteData) bool { return data.Project == name }) ||
 			slices.ContainsFunc(m.Removals, func(removal manifest.Removal) bool { return slices.Contains(removal.Projects, name) })
 		if !named {
 			unnamed = append(unnamed, name)

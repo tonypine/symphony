@@ -15,8 +15,8 @@ all() { build=true unit=true sandbox=true helpers=true update=true smoke=true in
 
 while IFS= read -r path; do
   case "$path" in
-    # The checks themselves, and the lock the desktop steps run under: prove the whole set.
-    .github/workflows/macos-ci.yml | .github/workflows/macos-checks.yml | scripts/ci/mac-check-groups.sh | scripts/ci/desktop-lock.sh) all ;;
+    # The checks themselves, and what the desktop steps run under: prove the whole set.
+    .github/workflows/macos-ci.yml | .github/workflows/macos-checks.yml | scripts/ci/mac-check-groups.sh | scripts/ci/desktop-lock.sh | scripts/ci/desktop-step.sh) all ;;
   esac
   case "$path" in
     macos/Sources/* | macos/Gallery/* | macos/Package.swift | macos/Makefile | macos/Info.plist | macos/Resources/* | .xcode-version) build=true ;;

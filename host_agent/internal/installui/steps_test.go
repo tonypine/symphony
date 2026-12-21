@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/tonypine/symphony/host_agent/internal/channel"
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 	"github.com/tonypine/symphony/host_agent/internal/hyperv"
 	"github.com/tonypine/symphony/host_agent/internal/status"
 )
@@ -91,6 +92,8 @@ func TestTheStepsFollowTheAgentFromInstallToTheHostVMReporting(t *testing.T) {
 			"agent:done enrolled:done size:done image:done created:done booting:done reporting:working:Restarting host"},
 		{"the image failed", Local{}, &status.Snapshot{Settings: &channel.VMSettings{Current: &chosen}, VMError: "the cloud image: offline"},
 			"agent:done enrolled:done size:done image:failed:the cloud image: offline created:pending booting:pending reporting:pending"},
+		{"setting up", Local{}, &status.Snapshot{Settings: &channel.VMSettings{Current: &chosen}, VMStage: &status.VMStage{Name: hostvm.StageSetUp}},
+			"agent:done enrolled:done size:done image:done created:working:Installing its programs: up to an hour, the first time only booting:pending reporting:pending"},
 		{"creating failed", Local{}, &status.Snapshot{Settings: &channel.VMSettings{Current: &chosen}, VMStage: &status.VMStage{Name: hyperv.StageCreate}, VMError: "qemu-img could not convert the cloud image"},
 			"agent:done enrolled:done size:done image:done created:failed:qemu-img could not convert the cloud image booting:pending reporting:pending"},
 		// An existing VM answers for the settings, whatever Symphony has said of them yet.

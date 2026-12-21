@@ -127,6 +127,12 @@ defmodule SymphonyElixir.Infrastructure.VersionsTest do
     assert [%{state: "live"}, %{state: "rolling_back", action: nil}] = list(world).list
   end
 
+  test "the version that serves is live while its site moves to another host", world do
+    live = DeployWorld.finish!(world, DeployWorld.start!(world))
+    moving = Map.merge(live, %{id: "dep_moving", state: "running", move_id: "mov_1"})
+    assert [%{state: "live", action: nil}] = Versions.list("shop", deploys(world) ++ [moving]).list
+  end
+
   test "a live version the clone does not hold is older than all there is", world do
     live = DeployWorld.finish!(world, DeployWorld.start!(world))
     {:ok, gone, []} = Store.write(fn -> with({:ok, gone} <- Store.update(Deploy, live.id, %{commit: String.duplicate("0", 40)}, DateTime.utc_now()), do: {:ok, gone, []}) end)

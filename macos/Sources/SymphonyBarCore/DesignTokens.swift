@@ -1663,6 +1663,8 @@ public enum DesignTokens {
     /// 8 pt apart with 8 pt more under it; the meters 12 pt apart. The page sits 24 pt from the top, 32 pt from the
     /// sides and 40 pt from the bottom, as Runs.
     public enum ProvidersPage {
+        /// How far a host's line sits in under its account: one step, two for a VM under its machine.
+        public static func hostIndent(inVM: Bool) -> Double { Space.s6 * (inVM ? 2 : 1) }
         public static let listWidth: Double = 340
         public static let columnGap = Space.s8
         public static let mainMaxWidth: Double = 1040
@@ -1865,6 +1867,15 @@ public enum DesignTokens {
         public static let gap = Space.s2
         public static let glass = Glass.thick
         public static let elevation = Elevation.level3
+    }
+
+    /// The sheet of a site's move to another host, wide enough for its steps, and the one that removes the old copy.
+    public enum MoveSheet {
+        public static let width: Double = 520
+        public static let confirmWidth: Double = 460
+        public static let padding = Space.s6
+        public static let labelWidth: Double = 80
+        public static let stepNumber: Double = 14
     }
 
     /// The catalog's List card (`.list-card`, TP-1530): one thing of the list beside a page, its name and one fact on

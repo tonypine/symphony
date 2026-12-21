@@ -75,6 +75,15 @@ type HostVM struct {
 	Recreate *channel.Erasure `json:"recreate"`
 }
 
+// OtherVM is a host VM of the machine beside its first: its name, how the hypervisor shows it, what Symphony said of it and
+// what the agent is doing to it now.
+type OtherVM struct {
+	Name   string  `json:"name"`
+	VM     VM      `json:"vm"`
+	HostVM *HostVM `json:"host_vm,omitempty"`
+	Doing  string  `json:"doing,omitempty"`
+}
+
 // Snapshot is the board at one moment, as /status.json answers it.
 type Snapshot struct {
 	Version string `json:"version"`
@@ -87,6 +96,8 @@ type Snapshot struct {
 	LastReportAt      time.Time `json:"last_report_at"`
 	VM                VM        `json:"vm"`
 	HostVM            *HostVM   `json:"host_vm,omitempty"`
+	// OtherVMs are the machine's VMs beside the first; nil only from an agent older than the field.
+	OtherVMs []OtherVM `json:"other_vms"`
 	// Doing is what the agent is doing to the VM now ("Restarting VM"), empty when nothing.
 	Doing string `json:"doing,omitempty"`
 	// WaitingForPairing: the machine holds no identity yet and waits for a code on its setup page.
@@ -126,7 +137,7 @@ type Board struct {
 
 // NewBoard is an empty board for the agent at version.
 func NewBoard(version string) *Board {
-	return &Board{Now: time.Now, snapshot: Snapshot{Version: version, Events: []Event{}, Log: []string{}}}
+	return &Board{Now: time.Now, snapshot: Snapshot{Version: version, OtherVMs: []OtherVM{}, Events: []Event{}, Log: []string{}}}
 }
 
 // Reported records a report's outcome: Symphony answered (with what it knows of the host VM), or
@@ -162,6 +173,35 @@ func (b *Board) SawVM(vm VM) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.snapshot.VM = vm
+}
+
+// SawOtherVM records the state of the VM called name, one beside the machine's first.
+func (b *Board) SawOtherVM(name string, vm VM) {
+	b.changeOtherVM(name, func(other *OtherVM) { other.VM = vm })
+}
+
+// HeardOfOtherVM records what Symphony said of the VM called name.
+func (b *Board) HeardOfOtherVM(name string, hostVM *HostVM) {
+	b.changeOtherVM(name, func(other *OtherVM) { other.HostVM = hostVM })
+}
+
+// DoingToOther records what the agent does to the VM called name now; empty when it is done.
+func (b *Board) DoingToOther(name, doing string) {
+	b.changeOtherVM(name, func(other *OtherVM) { other.Doing = doing })
+}
+
+func (b *Board) changeOtherVM(name string, change func(*OtherVM)) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i := range b.snapshot.OtherVMs {
+		if b.snapshot.OtherVMs[i].Name == name {
+			change(&b.snapshot.OtherVMs[i])
+			return
+		}
+	}
+	other := OtherVM{Name: name}
+	change(&other)
+	b.snapshot.OtherVMs = append(b.snapshot.OtherVMs, other)
 }
 
 // Doing records what the agent does to the VM now; empty when it is done, which ends its stage too.
@@ -246,6 +286,7 @@ func (b *Board) Snapshot() Snapshot {
 	snapshot.AgentDigest = digest
 	snapshot.Events = append([]Event{}, b.snapshot.Events...)
 	snapshot.Log = append([]string{}, b.snapshot.Log...)
+	snapshot.OtherVMs = append([]OtherVM{}, b.snapshot.OtherVMs...)
 	if b.snapshot.HostVM != nil {
 		hostVM := *b.snapshot.HostVM
 		snapshot.HostVM = &hostVM
@@ -288,6 +329,17 @@ func Summary(snapshot Snapshot) (Light, string) {
 	runs := 0
 	if snapshot.HostVM != nil {
 		runs = snapshot.HostVM.SlotsUsed
+	}
+	for _, other := range snapshot.OtherVMs {
+		switch {
+		case other.Doing != "":
+			return Amber, other.Name + ": " + other.Doing
+		case other.HostVM == nil:
+		case other.HostVM.Status != "":
+			return Amber, other.Name + ": " + other.HostVM.Status
+		default:
+			runs += other.HostVM.SlotsUsed
+		}
 	}
 	if runs == 1 {
 		return Green, "Host up · 1 run"
@@ -376,7 +428,8 @@ var page = template.Must(template.New("status").Parse(`<h1><span class="dot {{.L
 {{if not .LastReportAt.IsZero}}<div class="row"><span class="label">Last report</span><span class="value">{{.LastReportAt.Format "2006-01-02 15:04:05"}}</span></div>{{end}}
 <div class="row"><span class="label">Host VM</span><span class="value">{{if .VM.Exists}}{{.VM.State}}, heartbeat {{.VM.Heartbeat}}, guest {{if .VM.GuestReachable}}answers{{else}}does not answer{{end}}{{else}}none{{end}}</span></div>
 {{with .HostVM}}<div class="row"><span class="label">Host agent</span><span class="value">{{if .LastReportedAt}}last reported {{.LastReportedAt}}{{else}}never reported{{end}}{{if .Status}} · {{.Status}}{{end}}</span></div>{{end}}
-<div class="row"><span class="label">Agent</span><span class="mono">{{.Version}}</span></div>
+{{range .OtherVMs}}<div class="row"><span class="label">{{.Name}}</span><span class="value">{{if .VM.Exists}}{{.VM.State}}{{else}}none{{end}}{{with .HostVM}}{{if .Status}} · {{.Status}}{{end}}{{end}}</span></div>
+{{end}}<div class="row"><span class="label">Agent</span><span class="mono">{{.Version}}</span></div>
 </div></section>
 {{with .Settings}}{{with .Current}}<section class="group"><h2>Host VM settings</h2><div class="card">
 <div class="row"><span class="label">CPU</span><span class="value">{{.CPUCores}} cores</span></div>

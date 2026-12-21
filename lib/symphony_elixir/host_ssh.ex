@@ -137,4 +137,32 @@ defmodule SymphonyElixir.HostSsh do
   defp config_path(path), do: ~s("#{String.replace(path, "%", "%%")}")
 
   defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
+
+  @doc """
+  Writes in `folder` what the launcher runs for `symphony vm shell`: the host agent's `carry-vm-session`, this
+  machine's build of it, which opens a shell session on `vm` for `person` at Symphony's `control_url` with the
+  terminal's own size and carries it with the person's own streams. `session.json` names the file the control
+  token is in, never the token. Symphony records the session's start and its end itself.
+  """
+  @spec hand_off_vm_shell(Path.t(), String.t(), String.t(), String.t()) :: :ok | {:error, String.t()}
+  def hand_off_vm_shell(folder, vm, person, control_url) do
+    platform = Cloudflared.platform()
+
+    case AgentBinary.path(String.replace_prefix(platform, "linux-", "")) do
+      {:ok, agent} ->
+        session = Path.join(folder, "session.json")
+        command = Enum.map_join([agent, "carry-vm-session", session], " ", &shell_quote/1)
+
+        files = [
+          {session, Jason.encode!(%{control_url: control_url, token_file: Paths.control_token_file(), vm: vm, person: person})},
+          {Path.join(folder, "ssh.sh"), "exec #{command}\n"},
+          {Path.join(folder, "vm-session"), vm <> "\n"}
+        ]
+
+        Enum.reduce_while(files, :ok, &write/2)
+
+      {:error, _none} ->
+        {:error, "This build of Symphony holds no host agent for #{platform}, which carries the shell's streams: make host-agent builds it"}
+    end
+  end
 end

@@ -217,13 +217,13 @@ final class JournalReportsTests: XCTestCase {
         // The night's report ends at 03:00: after the 03:05 and 03:20 events, before the 02:48 one.
         XCTAssertEqual(today.items.prefix(4).map(\.id), ["event:j01", "event:j02", "report:rep-0300", "event:j03"])
         XCTAssertEqual(today.reports.map(\.id), ["rep-0300"])
-        XCTAssertEqual(today.rows.count, 12)
-        XCTAssertEqual(today.accessibilityLabel, "Today, Thu 12 Nov, 12 events, 1 report")
+        XCTAssertEqual(today.rows.count, 14)
+        XCTAssertEqual(today.accessibilityLabel, "Today, Thu 12 Nov, 14 events, 1 report")
         // The evening's ends at 21:00, with the event at 21:00 itself above it: that came after its period.
         let yesterday = try XCTUnwrap(model.days.last)
         XCTAssertEqual(yesterday.items.suffix(2).map(\.id), ["event:j16", "report:rep-2100"])
         XCTAssertEqual(model.reports.map(\.id), ["rep-0300", "rep-2100"])
-        XCTAssertEqual(model.rows.count, 16)
+        XCTAssertEqual(model.rows.count, 18)
     }
 
     func testReportsOnlyKeepsTheReportsAlone() throws {

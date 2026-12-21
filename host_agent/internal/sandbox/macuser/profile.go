@@ -35,10 +35,13 @@ type Profile struct {
 	HostPorts     []int
 }
 
+// macWaysIn are the macOS services a person comes into a Mac by, served on the loopback too: ssh, Kerberos,
+// Apple Remote Desktop and screen sharing. They take a user's password, so whatever reached them could try it.
+var macWaysIn = []int{22, 88, 3283, 5900}
+
 // systemLoopbackPorts are the macOS services a Mac may serve on the loopback, which no sandbox
-// reaches: ssh, Kerberos, Apple Remote Desktop, screen sharing, and the Android emulators' adb server,
-// consoles and adb ports (emulator.go).
-var systemLoopbackPorts = append([]int{22, 88, 3283, 5900, 5037}, portsFrom(5554, 5585)...)
+// reaches: its ways in, and the Android emulators' adb server, consoles and adb ports (emulator.go).
+var systemLoopbackPorts = append(append(slices.Clone(macWaysIn), 5037), portsFrom(5554, 5585)...)
 
 // portsFrom is first to last.
 func portsFrom(first, last int) []int {

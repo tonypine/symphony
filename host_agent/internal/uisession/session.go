@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/beneath"
+	"github.com/tonypine/symphony/host_agent/internal/heavy"
 )
 
 // Path is the request that opens a session.
@@ -138,7 +139,9 @@ type Server struct {
 	// Runtimes, when set, fills the host's runtime cache with a runtime the run asks for
 	// (RuntimePath); a host without it answers that it installs none.
 	Runtimes Runtimes
-	Log      *log.Logger
+	// Heavy answers heavy.Path, the turns of the sandbox's heavy steps; nil where another handler of the socket does.
+	Heavy http.Handler
+	Log   *log.Logger
 
 	mu       sync.Mutex
 	listener net.Listener
@@ -163,6 +166,10 @@ func (s *Server) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	}
 	if request.URL.Path == RuntimePath {
 		s.serveRuntime(writer, request)
+		return
+	}
+	if request.URL.Path == heavy.Path && s.Heavy != nil {
+		s.Heavy.ServeHTTP(writer, request)
 		return
 	}
 	if request.URL.Path != Path {

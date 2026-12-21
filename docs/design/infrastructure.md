@@ -260,10 +260,10 @@ person's.
 **The host agent's endpoints**, apart from the control API because the caller is a machine:
 `POST /agent/enrol`, `GET /agent/manifest`, `GET /agent/secrets?name=`, `POST /agent/report`, and the
 host's command stream (`GET /agent/commands`, server-sent events of `run.start`, `run.stop`, `run.remove`, `run.steer`
-and `answer`, a machine's `vm.restart`, `vm.recreate` and `vm.reconfigure`, any agent's `agent.update`, each acked by `POST /agent/commands/:id/ack` or declined with a reason by `POST /agent/commands/:id/decline`), authenticated by the agent credential, and `GET /agent/binary/:arch`, the agent itself (`amd64`, `arm64`, `darwin-arm64`, `windows-amd64`); reachable only over the tailnet
+and `answer`, a machine's `vm.restart`, `vm.recreate`, `vm.reconfigure`, `vm.stop` and `vm.start` for the VM each names, any agent's `agent.update`, each acked by `POST /agent/commands/:id/ack` or declined with a reason by `POST /agent/commands/:id/decline`), authenticated by the agent credential, and `GET /agent/binary/:arch`, the agent itself (`amd64`, `arm64`, `darwin-arm64`, `windows-amd64`); reachable only over the tailnet
 (D19). A run's secrets are read as `GET /agent/secrets?name=&run_id=`. The report carries the host's
-`capacity` (`slots_total`: the configured maximum, no more than one per 2 CPUs and per 4 GB;
-`slots_used`: tickets with a sandbox on the host), and the agent's build (`agent_digest`, `agent_arch`): a
+`capacity` (`slots_total`: the places tickets may take by the limits a person set on the host, else the configured maximum, no more than one per 2 CPUs and per 4 GB;
+`slots_used`: tickets with a sandbox on the host; `sandboxes`: which; `memory_available_mb`), and the agent's build (`agent_digest`, `agent_arch`): a
 build that is not the one Symphony serves gets `agent.update` once the host holds no run going (a run waiting on a person's answer is paused, not going: it holds no update), and the agent
 swaps its own program and exits for its service manager to start the new one
 (`lib/symphony_elixir/infrastructure/README.md`, The agent's own build).
@@ -277,7 +277,7 @@ codes from one address refuse it for 10 minutes. The page then asks for the host
 disk; 2 cores, 4 GB and 20 GB stay free for the machine, the disk only grows), changed later there or from
 the Mac app through one write path (`change_host_vm_settings/3`, a `person.action` with `by` `mac_app` or
 `machine_page`); Symphony sends `vm.reconfigure` once the host VM holds no run. Its agent is a Windows
-service that owns one Hyper-V host VM, built from the pinned Ubuntu cloud image with the cloud-init of
+service that owns its Hyper-V host VMs (one or several, each a host of its own), built from the pinned Ubuntu cloud image with the cloud-init of
 `POST /agent/host_vm/enrolment`, on its own internal switch with a fixed /24 (`192.168.231.0/24`, guest `.10`)
 and NAT, started with Windows. A second switch of the same name is removed, the one with the gateway address kept. A recreate
 has the network, the image and the enrolment ready before it removes the old VM, trying for two minutes beyond the image's download; if it can't, the old

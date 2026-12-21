@@ -225,6 +225,75 @@
       }
     },
     {
+      "id": "i01",
+      "seq": null,
+      "at": "2026-11-12T02:20:00Z",
+      "type": "infrastructure.github_runners_failing",
+      "phase": null,
+      "run_id": null,
+      "parent": null,
+      "actor": {
+        "kind": "machine"
+      },
+      "summary": {
+        "title": "3 GitHub runners in a row failed on linux-1 for the same reason",
+        "detail": "It could not start: its disks: no such volume"
+      },
+      "payload": {
+        "host_id": "hst_1",
+        "name": "linux-1",
+        "repository_id": "web-shop",
+        "failures": 3,
+        "cause": "It could not start: its disks: no such volume"
+      },
+      "artifacts": [],
+      "ticket": {
+        "repo_key": null,
+        "identifier": null,
+        "title": null
+      },
+      "class": "run",
+      "notable": true,
+      "by": {
+        "kind": "symphony",
+        "name": "Symphony"
+      }
+    },
+    {
+      "id": "i02",
+      "seq": null,
+      "at": "2026-11-12T02:15:00Z",
+      "type": "infrastructure.github_job_not_rerun",
+      "phase": null,
+      "run_id": null,
+      "parent": null,
+      "actor": {
+        "kind": "machine"
+      },
+      "summary": {
+        "title": "build (macos) was not run again",
+        "detail": "GitHub could not show its workflow run: gh: Not Found (HTTP 404)"
+      },
+      "payload": {
+        "github_job_id": 7,
+        "repository_id": "web-shop",
+        "name": "build (macos)",
+        "cause": "gh: Not Found (HTTP 404)"
+      },
+      "artifacts": [],
+      "ticket": {
+        "repo_key": "web-shop",
+        "identifier": null,
+        "title": null
+      },
+      "class": "run",
+      "notable": true,
+      "by": {
+        "kind": "symphony",
+        "name": "Symphony"
+      }
+    },
+    {
       "id": "j05",
       "seq": 5,
       "at": "2026-11-12T02:10:00Z",

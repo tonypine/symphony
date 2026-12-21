@@ -29,3 +29,66 @@ func TestHostKindNamesDarwinMacos(t *testing.T) {
 		t.Errorf("host kinds %q %q", HostKind("darwin"), HostKind("linux"))
 	}
 }
+
+func TestTicketPlacesLeaveTheOnesKeptForGitHub(t *testing.T) {
+	cases := []struct {
+		limits Limits
+		want   int
+	}{
+		{Limits{Places: 5, Tickets: 4, KeptForGitHub: 1}, 4},
+		{Limits{Places: 3, Tickets: 3, KeptForGitHub: 1}, 2},
+		{Limits{Places: 5, Tickets: 1}, 1},
+		{Limits{Tickets: 2}, 0},
+	}
+	for _, c := range cases {
+		if got := c.limits.TicketPlaces(); got != c.want {
+			t.Errorf("%+v: %d ticket places, want %d", c.limits, got, c.want)
+		}
+	}
+}
+
+func TestAPlaceTakesItsShareOfTheCPUs(t *testing.T) {
+	cases := []struct {
+		limits Limits
+		cpus   int
+		want   float64
+	}{
+		{Limits{Places: 4}, 8, 2},
+		{Limits{Places: 3}, 8, 8.0 / 3},
+		{Limits{Places: 8}, 4, 1},
+		{Limits{}, 8, 0},
+	}
+	for _, c := range cases {
+		if got := c.limits.PlaceCPUs(c.cpus); got != c.want {
+			t.Errorf("%+v of %d CPUs: %v, want %v", c.limits, c.cpus, got, c.want)
+		}
+	}
+}
+
+// The places share what is left of the disk once the rest of the VM has its reserve: 20 GB, or a quarter of a larger disk.
+func TestAPlaceTakesItsShareOfTheDiskLessTheReserve(t *testing.T) {
+	cases := []struct {
+		limits Limits
+		diskGB float64
+		want   int
+	}{
+		{Limits{Places: 1}, 80, 60},
+		{Limits{Places: 2}, 80, 30},
+		{Limits{Places: 4}, 120, 22},
+		{Limits{Places: 1}, 40, 20},
+		{Limits{Places: 2}, 15, 0},
+		{Limits{Places: 2}, 0, 0},
+		{Limits{}, 120, 0},
+	}
+	for _, c := range cases {
+		if got := c.limits.PlaceDiskGB(c.diskGB); got != c.want {
+			t.Errorf("%+v of %v GB: %d, want %d", c.limits, c.diskGB, got, c.want)
+		}
+	}
+}
+
+func TestHalfTheReserveStaysFree(t *testing.T) {
+	if small, large := DiskFloorGB(80), DiskFloorGB(200); small != 10 || large != 25 {
+		t.Fatalf("%v GB of 80, %v of 200", small, large)
+	}
+}

@@ -131,6 +131,7 @@ defmodule SymphonyElixir.CLI do
   defp dispatch(["pr" | pr_args], _deps), do: dispatch_pr(pr_args)
   defp dispatch(["report" | report_args], deps), do: evaluate_report(report_args, deps)
   defp dispatch(["run" | run_args], deps), do: evaluate_run(run_args, deps)
+  defp dispatch(["vm" | vm_args], deps), do: evaluate_vm(vm_args, deps)
   defp dispatch(["workflow" | workflow_args], _deps), do: evaluate_workflow(workflow_args)
   defp dispatch(args, deps), do: evaluate_service(args, deps)
 
@@ -429,6 +430,28 @@ defmodule SymphonyElixir.CLI do
     end
   end
 
+  # `vm shell`: a login shell on the VM through its agent, on the live session's own connection
+  # (`SymphonyElixir.Infrastructure.VmSession`), which the agent's build here carries with this terminal.
+  defp evaluate_vm(["shell", vm], deps) when vm != "--help" do
+    case deps.host_ssh_handoff_folder.() do
+      nil -> {:error, "symphony vm shell runs from the packaged symphony (Symphony.app's, or a release's bin/symphony-app), whose launcher gives it the terminal"}
+      folder -> with :ok <- HostSsh.hand_off_vm_shell(folder, vm, deps.person.(), deps.control_url.()), do: {:halt, 0}
+    end
+  end
+
+  # `vm run`: one command, as `host ssh <vm> -- <command>` runs it.
+  defp evaluate_vm(["run", vm, "--" | [_word | _words] = words], deps), do: evaluate_host(["ssh", vm, "--" | words], deps)
+  defp evaluate_vm(_args, _deps), do: {:error, vm_usage_message()}
+
+  defp vm_usage_message do
+    """
+    Usage: symphony vm shell <VM name or id>
+           symphony vm run <VM name or id> -- command...
+    shell opens a login shell on the VM in this terminal, through its agent: root on a Linux VM, the operator's user on a Mac's.
+    run runs one command there, as symphony host ssh does. Who opened it and when are recorded.\
+    """
+  end
+
   defp handed_off(:ok, _connection, _deps), do: {:halt, 0}
 
   # The start is on the ledger and ssh never ran: its end is recorded with ssh's own status for that.
@@ -561,7 +584,7 @@ defmodule SymphonyElixir.CLI do
       :not_packaged ->
         :ok
 
-      [command | _args] = args when command in ["check", "config", "dashboard", "host", "report"] ->
+      [command | _args] = args when command in ["check", "config", "dashboard", "host", "report", "vm"] ->
         args |> evaluate() |> halt()
 
       args ->

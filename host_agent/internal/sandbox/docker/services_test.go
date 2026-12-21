@@ -269,6 +269,10 @@ func TestEachServiceHoldsAnEvenPartOfTheServicesHalfOfTheSlotAndASlotTooSmallSta
 	}
 
 	f := setup(t)
+	reserving := appServices{limits: sandbox.Limits{CPUs: 2, MemoryMB: 4096, MemoryReservationMB: 2048}}
+	if two, err := reserving.serviceLimits(2); err != nil || two != (sandbox.Limits{CPUs: 0.5, MemoryMB: 1024, MemoryReservationMB: 512}) {
+		t.Fatalf("a part of each of two services beside a reservation: %+v %v", two, err)
+	}
 	tiny := appServices{ticket: "formbricks-SY-1", limits: sandbox.Limits{CPUs: 0.5, MemoryMB: 4096}, images: testImages}
 	err = tiny.Start(context.Background(), []uisession.Service{{Name: "postgres", Image: "postgres:16"}, {Name: "redis", Image: "redis:7"}, {Name: "nats", Image: "nats:2"}})
 	if err == nil || err.Error() != "the run's slot (0.5 CPUs, 4096 MB) cannot hold 3 app services: each needs at least 0.1 CPUs and 64 MB of its half" {

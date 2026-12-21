@@ -139,6 +139,9 @@ defmodule SymphonyElixir.Infrastructure.Versions do
     }
   end
 
+  # A move deploys the version that is live on another host: it is live all along.
+  defp state(commit, %{live: %{commit: commit}, last: %{move_id: "" <> _move}}), do: "live"
+
   defp state(commit, %{live: live, last: last}) do
     case last do
       %{state: "running", commit: ^commit, plan: %{"kind" => "rollback"}} -> "rolling_back"

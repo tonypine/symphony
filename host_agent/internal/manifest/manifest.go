@@ -22,8 +22,47 @@ type Manifest struct {
 	// ReservedMemoryMB is what the host's environments may use at most, those not deployed yet included, kept from the
 	// host's slots for runs.
 	ReservedMemoryMB int `json:"reserved_memory_mb"`
+	// SiteData is how the data of the sites that are being moved to another host, or were, is to be here.
+	SiteData []SiteData `json:"site_data"`
+	// PullAhead are images a project will need soon (a moving site's maintenance page): pulled now when absent, so
+	// that the project starts without a pull at the moment it is wanted.
+	PullAhead []string `json:"pull_ahead,omitempty"`
 	// Removals are the environments to take off the host for good.
 	Removals []Removal `json:"removals"`
+}
+
+// The states of a SiteData. SiteDataFailed is a report's only.
+const (
+	// SiteDataReadOnly is data that is read and takes no write.
+	SiteDataReadOnly = "read_only"
+	SiteDataWritable = "writable"
+	// SiteDataStopped is data a site left behind: its containers do not run, and they, their volumes and files stay.
+	SiteDataStopped = "stopped"
+	// SiteDataRemoved is such data that a person had removed: its containers, its volumes and its network go.
+	SiteDataRemoved = "removed"
+	SiteDataFailed  = "failed"
+)
+
+// SiteData is the state (State) the move ID wants a site's data in: the Compose project of its data and its services
+// there.
+type SiteData struct {
+	ID       string   `json:"id"`
+	Project  string   `json:"project"`
+	Services []string `json:"services"`
+	State    string   `json:"state"`
+	// Enforced, of read-only data, has the site's database account lose what it could write with: the version of a site
+	// that moves runs on it before the site is there for good.
+	Enforced bool `json:"enforced,omitempty"`
+}
+
+// SiteDataReport is how the data a move named is: the state it was brought to, or SiteDataFailed and why.
+type SiteDataReport struct {
+	ID      string `json:"id"`
+	Project string `json:"project"`
+	State   string `json:"state"`
+	Error   string `json:"error,omitempty"`
+	// Enforced says that the data was brought to what SiteData's Enforced asks.
+	Enforced bool `json:"enforced,omitempty"`
 }
 
 // Deploy is one version of an environment's app: its project, the images it runs by digest, pulled with a
@@ -39,6 +78,11 @@ type Deploy struct {
 	Images    []string `json:"images"`
 	Data      string   `json:"data"`
 	Migration string   `json:"migration"`
+	// Hold has a deploy that runs wait once its images and its data are there, before anything of it starts.
+	Hold bool `json:"hold,omitempty"`
+	// Idle are the services that do not run while the site can't save: no visitor waits for them, and they could not
+	// keep what they do.
+	Idle []string `json:"idle,omitempty"`
 	// Undo is the service, in the Compose profile undo, whose container undoes migrations once, when the deploy serves
 	// and nothing of the version it replaced is left; empty for none.
 	Undo string `json:"undo"`
@@ -150,6 +194,8 @@ type ContainerFacts struct {
 	// Check is ServesApp for a data service whose password file opens what a deploy would connect to,
 	// else why it does not; empty for any other container.
 	Check string `json:"check,omitempty"`
+	// DataBytes is how much a data service holds, in an answer that was asked for it.
+	DataBytes *int64 `json:"data_bytes,omitempty"`
 }
 
 // ServesApp is the Check of a data service a deploy can connect to.
@@ -211,8 +257,10 @@ type Report struct {
 	// AgentStartedAt is when the agent started (RFC 3339): Symphony ends a host's recovery on a
 	// report from an agent started after the step.
 	AgentStartedAt string `json:"agent_started_at,omitempty"`
-	// HostVM is a machine's host VM as Hyper-V shows it; only a machine's agent sends it.
-	HostVM *HostVM `json:"host_vm,omitempty"`
+	// HostVMs are a machine's host VMs as its hypervisor shows them, the first one first, and HostVM that one again, which
+	// a Symphony from before several VMs reads; only a machine's agent sends them.
+	HostVM  *HostVM  `json:"host_vm,omitempty"`
+	HostVMs []HostVM `json:"host_vms,omitempty"`
 	// HardwareID is which hardware a machine is, the same through a new pairing: Symphony gives a machine
 	// paired again the VM it made before.
 	HardwareID string `json:"hardware_id,omitempty"`
@@ -222,6 +270,9 @@ type Report struct {
 	// HostCommands says the agent runs a person's commands on the host (symphony host ssh); only a
 	// Linux host's sends it, and an agent from before it sends none.
 	HostCommands bool `json:"host_commands,omitempty"`
+	// VMSessions says the agent opens a person's live sessions on the VM (session.open): its shell, and a
+	// Mac's desktop to watch. An agent from before them sends none.
+	VMSessions bool `json:"vm_sessions,omitempty"`
 	// Contents is what lives on the host beside its runs, which a recreate of it would erase; nil while
 	// the agent has not looked yet, and from an agent before it.
 	Contents *HostContents `json:"contents,omitempty"`
@@ -230,6 +281,15 @@ type Report struct {
 	// list, as lost. Only a host with a sandbox driver sends it; an agent before it sends none, and
 	// says nothing of its runs.
 	Runs []Run `json:"runs"`
+	// GitHubRunner is whether the host can run GitHub jobs, and GitHubRunners the runners it has: Symphony takes one that is
+	// left out for gone, and null for a list the agent could not read.
+	GitHubRunner  *GitHubRunnerReadiness `json:"github_runner,omitempty"`
+	GitHubRunners []GitHubRunner         `json:"github_runners"`
+	// Desktop is the turns on the host's one desktop; nil for a host that has none to give.
+	Desktop *Desktop `json:"desktop,omitempty"`
+	// VMCheck is how a host VM stands with the checks a new one passes before it takes work; a host with none to pass,
+	// such as one made before them, sends none.
+	VMCheck *VMCheck `json:"vm_check,omitempty"`
 	// UnclosedPasses are the QA passes whose apps are not known to be closed and whose runner was not
 	// told (it is gone), and what holds the host's desktop now. Symphony tells each on its run's ticket,
 	// and what still runs on the host.
@@ -240,6 +300,12 @@ type Report struct {
 	CarriesDeploys bool            `json:"carries_deploys,omitempty"`
 	Deploys        []DeployReport  `json:"deploys,omitempty"`
 	Adopted        []AdoptedReport `json:"adopted,omitempty"`
+	// DataBytes is how much the data of each Compose project with a Postgres or a Redis holds.
+	DataBytes map[string]int64 `json:"data_bytes,omitempty"`
+	// MovesSites says the host can give a site's data to another host and take one's; SiteData is how the data of each
+	// move is.
+	MovesSites bool             `json:"moves_sites,omitempty"`
+	SiteData   []SiteDataReport `json:"site_data,omitempty"`
 	// CarriesUndo and CarriesRemovals say the host runs a deploy's undo and takes environments away.
 	CarriesUndo     bool            `json:"carries_undo,omitempty"`
 	CarriesRemovals bool            `json:"carries_removals,omitempty"`
@@ -250,6 +316,52 @@ type Report struct {
 	// Usage is nil when it could not be read, and on a host that runs no environments.
 	Usage *Usage `json:"usage,omitempty"`
 	Error string `json:"error,omitempty"`
+}
+
+// The states of a GitHubRunner.
+const (
+	GitHubRunnerStarting = "starting"
+	GitHubRunnerRunning  = "running"
+	GitHubRunnerEnded    = "ended"
+)
+
+// GitHubRunnerReadiness is whether a host can run GitHub jobs, or why not, in a person's words.
+type GitHubRunnerReadiness struct {
+	Ready   bool   `json:"ready"`
+	Problem string `json:"problem,omitempty"`
+}
+
+// GitHubRunner is a runner on the host. One that ended says why when it did not end by itself (Broke), and the last it printed.
+// TookJob says that GitHub gave it a job, as its own program said, whether or not Symphony has heard of it from GitHub.
+type GitHubRunner struct {
+	ID      string `json:"id"`
+	State   string `json:"state"`
+	TookJob bool   `json:"took_job,omitempty"`
+	Broke   bool   `json:"broke,omitempty"`
+	Why     string `json:"why,omitempty"`
+	Output  string `json:"output,omitempty"`
+}
+
+// Desktop is whose turn it is on a macOS host's one desktop, nil for no one's, and who waits for one, the next first.
+type Desktop struct {
+	Holder  *DesktopTurn  `json:"holder"`
+	Waiting []DesktopTurn `json:"waiting"`
+}
+
+// The kinds of a DesktopTurn.
+const (
+	DesktopTurnQA           = "qa"
+	DesktopTurnEndToEndTest = "end_to_end_test"
+	DesktopTurnGitHubJob    = "github_job"
+)
+
+// DesktopTurn is work that has the desktop, or waits for it, since Since (RFC 3339): a ticket's, named by its Sandbox, or a
+// GitHub job's, named by its RunnerID.
+type DesktopTurn struct {
+	Kind     string `json:"kind"`
+	Sandbox  string `json:"sandbox,omitempty"`
+	RunnerID string `json:"runner_id,omitempty"`
+	Since    string `json:"since"`
 }
 
 // UnclosedPass is a QA pass (PassID, its run's id, or "" for what no pass this agent knows left) and what
@@ -306,11 +418,14 @@ type OperatorAccess struct {
 // (SetupSteps), until a report carried them once its start ended. A run whose runner the agent saw
 // end says how (RunnerEnd), and its runner is gone at once.
 type Run struct {
-	RunID      string      `json:"run_id"`
-	Starting   bool        `json:"starting"`
-	RunnerGone bool        `json:"runner_gone"`
-	RunnerEnd  *RunnerEnd  `json:"runner_end,omitempty"`
-	SetupSteps []SetupStep `json:"setup_steps,omitempty"`
+	RunID      string     `json:"run_id"`
+	Starting   bool       `json:"starting"`
+	RunnerGone bool       `json:"runner_gone"`
+	RunnerEnd  *RunnerEnd `json:"runner_end,omitempty"`
+	// OutOfMemoryMB is the memory the sandbox was held to when the system killed a process of it for using all of that
+	// while this run, whose runner is gone, was in it.
+	OutOfMemoryMB int         `json:"out_of_memory_mb,omitempty"`
+	SetupSteps    []SetupStep `json:"setup_steps,omitempty"`
 }
 
 // RunnerEnd is how a run's runner process ended: its exit status as the system says it ("exit
@@ -342,16 +457,39 @@ type SetupStep struct {
 	BytesTotal int64  `json:"bytes_total,omitempty"`
 }
 
-// HostVM is the state of the host VM a machine's agent owns: Hyper-V's state of it ("Running",
+// How a new host VM stands with its checks (VMCheck.State).
+const (
+	VMCheckRunning = "running"
+	VMCheckPassed  = "passed"
+	VMCheckFailed  = "failed"
+)
+
+// VMCheck is how a new host VM stands with its checks, and which one fails, in a person's words.
+type VMCheck struct {
+	State  string `json:"state"`
+	Failed string `json:"failed,omitempty"`
+}
+
+// HostVM is the state of one host VM a machine's agent owns: its name on the machine and its host, when it was made for
+// this machine, Hyper-V's state of it ("Running",
 // "Off", or "Missing" when there is none), its heartbeat, whether the guest answers at its fixed
 // address, and that address; and how the last command Symphony sent for it ended, until a report
 // has carried it.
 type HostVM struct {
+	HostID string `json:"host_id,omitempty"`
+	Name   string `json:"name,omitempty"`
+	// Stopped: a person stopped it from Symphony, and it stays so until they start it.
+	Stopped bool `json:"stopped,omitempty"`
+	// Making: the agent is making it now, which may take over an hour; nothing is expected of its host meanwhile.
+	Making         bool           `json:"making,omitempty"`
 	State          string         `json:"state"`
 	Heartbeat      string         `json:"heartbeat,omitempty"`
 	GuestReachable bool           `json:"guest_reachable"`
 	Address        string         `json:"address,omitempty"`
 	LastCommand    *HostVMCommand `json:"last_command,omitempty"`
+	// EarlierFailures are commands for the VM that failed and that a later one came after before a report carried them,
+	// oldest first: Symphony records each for its own change or step.
+	EarlierFailures []*HostVMCommand `json:"earlier_failures,omitempty"`
 	// The VM's cores, memory and disk now: Symphony settles a settings change from them when the
 	// command's outcome was lost.
 	CPUCores int `json:"cpu_cores,omitempty"`
@@ -366,7 +504,7 @@ type HostVM struct {
 	OwnerHostID    string `json:"owner_host_id,omitempty"`
 }
 
-// HostVMCommand is how a vm.restart or vm.recreate ended: done, or the error that stopped it.
+// HostVMCommand is how a command for the VM ended, as vm.* whichever VM it was for: done, or the error that stopped it.
 type HostVMCommand struct {
 	Type  string `json:"type"`
 	OK    bool   `json:"ok"`
@@ -375,14 +513,17 @@ type HostVMCommand struct {
 	StepID string `json:"step_id,omitempty"`
 }
 
-// Machine is what the host is and how much of it is in use.
+// Machine is what the host is and how much of it is in use; a figure the host could not read is left out, since a zero would
+// say it is idle.
 type Machine struct {
-	VCPU       int     `json:"vcpu"`
-	RAMGB      float64 `json:"ram_gb"`
-	DiskGB     float64 `json:"disk_gb"`
-	CPUPercent float64 `json:"cpu_percent"`
-	RAMUsedMB  float64 `json:"ram_used_mb"`
-	DiskUsedGB float64 `json:"disk_used_gb"`
+	VCPU       int      `json:"vcpu"`
+	RAMGB      float64  `json:"ram_gb,omitempty"`
+	DiskGB     float64  `json:"disk_gb,omitempty"`
+	CPUPercent *float64 `json:"cpu_percent,omitempty"`
+	RAMUsedMB  *float64 `json:"ram_used_mb,omitempty"`
+	// RAMAvailableMB goes with the host's Capacity.
+	RAMAvailableMB float64  `json:"-"`
+	DiskUsedGB     *float64 `json:"disk_used_gb,omitempty"`
 	// DiskFreeGB is the free space of the disk a machine keeps its host VM on: what the VM's disk
 	// may grow into.
 	DiskFreeGB float64 `json:"disk_free_gb,omitempty"`
@@ -401,13 +542,17 @@ type Machine struct {
 // them needs no image pull credential. ClaudeCode is how the host stands with the Claude Code
 // version Symphony pins (ClaudeCodeStatus): a run waits until it is ready.
 type Capacity struct {
-	HostKind     string            `json:"host_kind"`
-	Platform     string            `json:"platform,omitempty"`
-	SlotsTotal   int               `json:"slots_total"`
-	SlotsUsed    int               `json:"slots_used"`
-	Capabilities map[string]string `json:"capabilities,omitempty"`
-	RunImages    []string          `json:"run_images,omitempty"`
-	ClaudeCode   *ClaudeCodeStatus `json:"claude_code,omitempty"`
+	HostKind   string `json:"host_kind"`
+	Platform   string `json:"platform,omitempty"`
+	SlotsTotal int    `json:"slots_total"`
+	SlotsUsed  int    `json:"slots_used"`
+	// Sandboxes are the names of the sandboxes the host holds, with a run in them or not, each of which holds a place.
+	Sandboxes []string `json:"sandboxes"`
+	// MemoryAvailableMB is the memory the host has left; nil where it can't be read.
+	MemoryAvailableMB *int              `json:"memory_available_mb,omitempty"`
+	Capabilities      map[string]string `json:"capabilities,omitempty"`
+	RunImages         []string          `json:"run_images,omitempty"`
+	ClaudeCode        *ClaudeCodeStatus `json:"claude_code,omitempty"`
 }
 
 // The states of the pinned Claude Code on a host (ClaudeCodeStatus.State).

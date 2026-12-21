@@ -72,8 +72,12 @@ defmodule SymphonyElixir.Artifacts.Transcript do
 
   defp reported(_path), do: :none
 
+  @doc "Where Claude Code keeps the session file of `session_id` run in `cwd`, whether or not it is there."
+  @spec session_path(:claude, Path.t(), String.t()) :: Path.t()
+  def session_path(:claude, cwd, session_id), do: Path.join([root(:claude), project_folder(cwd), session_id <> ".jsonl"])
+
   defp derived(cwd, session_id) when is_binary(cwd) and cwd != "" and is_binary(session_id) do
-    path = Path.join([root(:claude), project_folder(cwd), session_id <> ".jsonl"])
+    path = session_path(:claude, cwd, session_id)
     if String.match?(session_id, ~r/\A[A-Za-z0-9_-]+\z/) and File.regular?(path), do: {:ok, path}, else: :none
   end
 

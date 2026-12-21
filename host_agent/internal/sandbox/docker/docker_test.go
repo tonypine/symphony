@@ -7,6 +7,8 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/heavy"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
@@ -55,7 +58,7 @@ case "$1 $2" in
   [ -f "$state/image-$(echo "$last" | tr / _)" ] || { echo "Error: No such image: $last" >&2; exit 1; }
   exit 0 ;;
 "image ls") [ -f "$state/images" ] && cat "$state/images"; exit 0 ;;
-"image rm") exit 0 ;;
+"image rm"|"import -") exit 0 ;;
 "ps -a") [ -f "$state/used-images" ] && cat "$state/used-images"; exit 0 ;;
 "network inspect")
   [ -f "$state/network-$last" ] || { echo "Error: network $last not found" >&2; exit 1; }
@@ -167,6 +170,9 @@ exec)
     # The end of an adapter's processes prints those that still run.
     cat "$state/adapter-left" 2> /dev/null; exit 0 ;;
   *" kill "*) exit 0 ;;
+  *"/memory.events")
+    # The sandbox's count of what its memory limit did, in $state/memory-events.
+    cat "$state/memory-events" 2> /dev/null; exit $? ;;
   *" end-app "*)
     # The adapter's bin/end-app, in the sandbox: $state/end-app says its answer, else it fails.
     cat "$state/end-app" 2> /dev/null && exit 0; echo "android-appium: device offline" >&2; exit 1 ;;
@@ -360,6 +366,67 @@ func TestCreateMakesTheContainerWithItsLimitsNetworkAndVolumeOnce(t *testing.T) 
 
 // A Symphony with its own CA: every sandbox reads the bundle of the system's roots and that CA, and
 // its runner's calls trust it. With none, the run image's bundle, as before.
+func TestASandboxWithAReservationKeepsItAndUsesNoSwap(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	spec := parsedSpec(t)
+	spec.Limits.MemoryReservationMB = 2048
+	if _, err := f.driver.Create(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	if create := f.linesStarting(t, "create ")[0]; !strings.Contains(create, " --cpus 2 --memory 4096m --memory-swap 4096m --memory-reservation 2048m ") {
+		t.Fatalf("create %s", create)
+	}
+
+	// The limits may have changed by the ticket's next run: its sandbox and its services follow.
+	spec.Limits.MemoryMB, spec.Limits.MemoryReservationMB = 6144, 1024
+	if _, err := f.driver.Create(ctx, spec); err != nil {
+		t.Fatal(err)
+	}
+	if updates := f.linesStarting(t, "update "); len(updates) != 1 || updates[0] != "update --cpus 2 --memory 6144m --memory-swap 6144m --memory-reservation 1024m symphony-sbx-formbricks-SY-1" {
+		t.Fatalf("sized %q", updates)
+	}
+	if limits := (ticketServices{driver: f.driver, ticket: "formbricks-SY-1"}).now().limits; limits != spec.Limits {
+		t.Fatalf("the services' limits %+v", limits)
+	}
+}
+
+func TestASandboxSaysTheSystemKilledAProcessOfItForItsMemory(t *testing.T) {
+	f := setup(t)
+	ctx := context.Background()
+	box, err := f.driver.Create(ctx, parsedSpec(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(events string) {
+		if err := os.WriteFile(filepath.Join(f.state, "memory-events"), []byte(events), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A kill of an earlier run of the ticket is not this run's.
+	count("low 0\noom 1\noom_kill 1\noom_group_kill 0\n")
+	f.driver.startCountingMemoryKills(ctx, box.Key)
+	if at := f.driver.MemoryKilledAt(ctx, box); at != 0 {
+		t.Fatalf("killed at %d", at)
+	}
+	count("low 0\noom 2\noom_kill 2\noom_group_kill 0\n")
+	if at := f.driver.MemoryKilledAt(ctx, box); at != 4096 {
+		t.Fatalf("killed at %d", at)
+	}
+
+	// A sandbox that can't say, at either end, says nothing.
+	count("nothing here\n")
+	if at := f.driver.MemoryKilledAt(ctx, box); at != 0 {
+		t.Fatalf("killed at %d", at)
+	}
+	f.driver.startCountingMemoryKills(ctx, box.Key)
+	count("oom_kill 3\n")
+	if at := f.driver.MemoryKilledAt(ctx, box); at != 0 {
+		t.Fatalf("killed at %d", at)
+	}
+}
+
 func TestCreateMountsSymphonysCABundleOnlyWhenThereIsOne(t *testing.T) {
 	f := setup(t)
 	if _, err := f.driver.Create(context.Background(), parsedSpec(t)); err != nil {
@@ -923,4 +990,29 @@ func shortTempRoot() string {
 		return root
 	}
 	return "/tmp"
+}
+
+func TestTheAgentSocketAnswersHeavySteps(t *testing.T) {
+	f := setup(t)
+	if _, err := f.driver.Create(context.Background(), parsedSpec(t)); err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	f.driver.agentServers["formbricks-SY-1"].ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, heavy.Path, strings.NewReader(`{}`)))
+	if recorder.Code != http.StatusBadRequest || f.driver.HeavySteps() == nil {
+		t.Fatalf("answer %d %s", recorder.Code, recorder.Body)
+	}
+}
+
+func TestIsMissingReadsEveryWordingOfDocker(t *testing.T) {
+	for stderr, missing := range map[string]bool{
+		"Error response from daemon: No such container: web":       true,
+		"Error response from daemon: get web-data: no such volume": true,
+		"Error response from daemon: network web not found":        true,
+		"Error response from daemon: volume is in use":             false,
+	} {
+		if err := (&commandError{program: "docker", command: "volume", err: os.ErrInvalid, stderr: stderr}); isMissing(err) != missing {
+			t.Errorf("isMissing(%q) is not %v", stderr, missing)
+		}
+	}
 }

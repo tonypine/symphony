@@ -33,6 +33,10 @@ defmodule SymphonyElixir.Harnesses.EventStream do
   (`background_wait_ms/0`, counted once per turn from the first wait): a command still running
   then is stopped with the process's tree, and the turn ends on what it captured. A turn that
   waited carries `background_wait: %{outcome: :ended | :bound | :exited, waited_ms: ms}`.
+
+  A tool of the turn that waits for something outside it (its turn on the run's host,
+  `SymphonyElixir.Runner.HeavySteps`) holds the turn's clock meanwhile (`hold_clock/2`): neither
+  deadline passes, and both move by the time it was held.
   """
 
   require Logger
@@ -108,12 +112,30 @@ defmodule SymphonyElixir.Harnesses.EventStream do
       label: Keyword.get(opts, :label, "Agent"),
       run_id: Keyword.get(opts, :run_id),
       turn_timeout_ms: turn_timeout_ms,
+      clock_holders: %{},
+      clock_held_at: nil,
       background_commands: MapSet.new(),
       background_wait: nil,
       awaiting_continuation: false
     }
 
     read_loop(port, on_message, acc, loop_state)
+  end
+
+  @doc """
+  Holds the clock of the turn of run `run_id` that `reader` reads, until the calling process releases it
+  (`release_clock/2`) or ends.
+  """
+  @spec hold_clock(pid(), String.t()) :: :ok
+  def hold_clock(reader, run_id), do: tell_clock(reader, {:hold_clock, run_id, self()})
+
+  @doc "Has the clock the calling process held go on."
+  @spec release_clock(pid(), String.t()) :: :ok
+  def release_clock(reader, run_id), do: tell_clock(reader, {:release_clock, run_id, self()})
+
+  defp tell_clock(reader, message) do
+    send(reader, message)
+    :ok
   end
 
   # The token counts a turn reports count from zero in every turn (every `read/5` is a new process
@@ -143,6 +165,15 @@ defmodule SymphonyElixir.Harnesses.EventStream do
           do: interrupted(port, acc, loop_state),
           else: read_loop(port, on_message, acc, loop_state)
 
+      {:hold_clock, ^run_id, holder} when is_binary(run_id) ->
+        read_loop(port, on_message, acc, hold_clock_for(loop_state, holder))
+
+      {:release_clock, ^run_id, holder} when is_binary(run_id) ->
+        read_loop(port, on_message, acc, release_clock_of(loop_state, holder))
+
+      {:DOWN, _monitor, :process, holder, _reason} when is_map_key(loop_state.clock_holders, holder) ->
+        read_loop(port, on_message, acc, release_clock_of(loop_state, holder))
+
       {^port, {:data, {:eol, line}}} ->
         handle_eol_line(port, on_message, acc, loop_state, line)
 
@@ -160,6 +191,34 @@ defmodule SymphonyElixir.Harnesses.EventStream do
     end
   end
 
+  defp hold_clock_for(%{clock_holders: holders} = loop_state, holder) when is_map_key(holders, holder), do: loop_state
+
+  defp hold_clock_for(loop_state, holder) do
+    holders = Map.put(loop_state.clock_holders, holder, Process.monitor(holder))
+    held_at = loop_state.clock_held_at || System.monotonic_time(:millisecond)
+    %{loop_state | clock_holders: holders, clock_held_at: held_at}
+  end
+
+  defp release_clock_of(loop_state, holder) do
+    case Map.pop(loop_state.clock_holders, holder) do
+      {nil, _holders} ->
+        loop_state
+
+      {monitor, holders} ->
+        Process.demonitor(monitor, [:flush])
+        go_on(%{loop_state | clock_holders: holders})
+    end
+  end
+
+  defp go_on(%{clock_holders: holders} = loop_state) when map_size(holders) > 0, do: loop_state
+
+  defp go_on(loop_state) do
+    held_ms = System.monotonic_time(:millisecond) - loop_state.clock_held_at
+    turn_deadline = loop_state.turn_deadline + held_ms
+    command_deadline = loop_state.command_deadline && loop_state.command_deadline + held_ms
+    %{loop_state | clock_held_at: nil, turn_deadline: turn_deadline, command_deadline: command_deadline}
+  end
+
   defp interrupted(port, acc, loop_state) do
     Logger.info("#{loop_state.label} turn interrupted by the Conductor run_id=#{loop_state.run_id} session_id=#{inspect(acc.session_id)}")
     close(port)
@@ -171,6 +230,10 @@ defmodule SymphonyElixir.Harnesses.EventStream do
     now = System.monotonic_time(:millisecond)
     max(1, min(wait.deadline, wait.heartbeat_at) - now)
   end
+
+  # While a tool holds the clock only the grace after the turn's end counts.
+  defp compute_read_timeout(%{clock_held_at: held_at, post_completion_deadline: grace}) when held_at != nil,
+    do: if(grace, do: max(1, grace - System.monotonic_time(:millisecond)), else: :infinity)
 
   defp compute_read_timeout(%{turn_deadline: turn_deadline, command_deadline: command_deadline, post_completion_deadline: post_completion_deadline}) do
     now = System.monotonic_time(:millisecond)

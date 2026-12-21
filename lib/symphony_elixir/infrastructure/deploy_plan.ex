@@ -25,7 +25,8 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     HostProjects,
     Registry,
     RepositoryHistory,
-    Store
+    Store,
+    VmCheck
   }
 
   alias SymphonyElixir.Infrastructure.Drivers.Cloudflare
@@ -37,11 +38,16 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
   @typedoc "What a plan is made from: the environment's records, its deploys, oldest first, and the one that is live, nil before the first."
   @type subject :: %{environment: map(), revision: map() | nil, host: map() | nil, live: map() | nil, deploys: [map()]}
 
-  @typedoc "What is asked: the commit (nil: the newest of the repository's base branch) and, of a rollback, whether migrations are undone too."
+  @typedoc """
+  What is asked: the commit (nil: the newest of the repository's base branch) and, of a rollback, whether migrations are
+  undone too. One that is `moving?` starts the version that is live on another host, beside a copy of its data, which is
+  migrated already.
+  """
   @type asked :: %{
           required(:id) => String.t(),
           required(:commit) => String.t() | nil,
-          optional(:undo_migrations) => boolean()
+          optional(:undo_migrations) => boolean(),
+          optional(:moving?) => boolean()
         }
 
   @typedoc "A plan: what a deploy freezes, with `changes`, what differs from the live version."
@@ -67,6 +73,7 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
          {:ok, version} <- commit(clone, subject.environment.repository_id, commit),
          {:ok, before} <- version_before(clone, subject, version["commit"]),
          {:ok, deploy} <- deploy_block(clone, version["commit"], subject.environment.repository_id),
+         deploy = if(asked[:moving?], do: %{deploy | migrate: nil}, else: deploy),
          {:ok, services, data} <- services(deploy, subject),
          :ok <- taken_over(subject.environment, data) do
       found = %{id: id, version: version, before: before, deploy: deploy, services: services, data: data}
@@ -76,7 +83,9 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
       database = database(clone, subject, found)
       {undo, undo_problems} = chosen_undo(database, asked[:undo_migrations] == true)
 
-      case image_problems ++ address_problems ++ room(subject, services ++ data) ++ undo_problems do
+      room_problems = room(subject, services ++ data, asked[:moving?] == true)
+
+      case image_problems ++ address_problems ++ room_problems ++ undo_problems do
         [] -> {:ok, subject |> plan(Map.put(found, :undo, undo)) |> Map.merge(compared_with_live(clone, subject, found, database)) |> Map.put("unread", unread(newest, commit))}
         problems -> refuse(problems)
       end
@@ -99,7 +108,9 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     report = Map.get(host, :last_report) || %{}
 
     cond do
+      Map.get(host, :stopped_by) != nil -> refuse("#{host.name} is stopped: start it first.")
       silent?(host) -> refuse(silence(host))
+      why = VmCheck.refusal(host) -> refuse(why)
       report["carries_deploys"] != true -> refuse("The agent on #{host.name} is too old to deploy: it updates itself within minutes, so check again then.")
       platform = platform(host, report) -> {:ok, platform}
       true -> refuse("#{host.name} has not said which platform it runs: check again in a minute.")
@@ -212,6 +223,17 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
     end
   end
 
+  @doc "The services of `services` that no visitor waits for: neither the one the address reaches nor any it needs."
+  @spec background_services(RepoManifest.Deploy.t(), [String.t()]) :: [String.t()]
+  def background_services(deploy, services), do: services -- reached(deploy, List.wrap(deploy.public), [])
+
+  defp reached(_deploy, [], reached), do: reached
+
+  defp reached(deploy, [name | rest], reached) do
+    needs = if service = deploy.services[name], do: service.needs, else: []
+    reached(deploy, rest ++ (needs -- [name | reached]), Enum.uniq([name | reached]))
+  end
+
   # The images
 
   defp images(found, platform) do
@@ -304,13 +326,14 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
 
   # The room
 
-  # What is live already goes on: only a version that may use more than it has to find room for that.
-  defp room(%{environment: environment, revision: revision, host: host, live: live}, services) do
+  # What is live already goes on: only a version that may use more than it has to find room for that, and one that moves
+  # to another host has none there yet.
+  defp room(%{environment: environment, revision: revision, host: host, live: live}, services, moving?) do
     needed_mb = HostMemory.saved_mb(environment, Map.new(services, &{&1, %{"memory_mb" => Compose.memory_mb(&1, revision.services)}}))
     others = Store.read(fn -> HostMemory.promises(host.id) end) |> Enum.reject(&(&1.environment_id == environment.id))
     fit = if HostMemory.reported_mb(host), do: HostMemory.fit(host, others, needed_mb), else: %{missing_mb: 0}
 
-    if fit.missing_mb > 0 and (live == nil or needed_mb > HostMemory.deployed_mb(live.plan, environment)),
+    if fit.missing_mb > 0 and (moving? or live == nil or needed_mb > HostMemory.deployed_mb(live.plan, environment)),
       do: [problem("#{host.name} is #{gigabytes(fit.missing_mb)} short of memory for it.", "environment")],
       else: []
   end
@@ -386,7 +409,8 @@ defmodule SymphonyElixir.Infrastructure.DeployPlan do
       "undo" => found.undo && %{"files" => found.undo.files},
       "app" => rendered,
       "data_project" => data,
-      "memory_mb" => rendered.project.memory_mb + data_memory_mb
+      "memory_mb" => rendered.project.memory_mb + data_memory_mb,
+      "background" => background_services(found.deploy, found.services)
     }
 
     plan = Map.merge(plan, found |> web_apps(revision) |> planned_addresses())

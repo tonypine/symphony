@@ -119,7 +119,10 @@ func ElevatedUninstaller(self string) Uninstaller {
 	return func(ctx context.Context, vm VMRemoval, report func(Event)) error {
 		var extra []string
 		if vm != KeepVM {
-			extra = []string{ArgWithVM, string(vm)}
+			extra = []string{ArgWithVM, vm.What}
+			if vm.Others != "" {
+				extra = append(extra, vm.Others)
+			}
 		}
 		return elevated(ctx, self, ArgElevatedUninstall, extra, report)
 	}

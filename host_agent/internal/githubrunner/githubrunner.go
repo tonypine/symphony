@@ -1,0 +1,407 @@
+// Package githubrunner runs GitHub's own runner program on a host VM: one for each job, gone once the job ended. Symphony
+// says which to start and with what configuration, which works once (github_runner.start, then
+// GET /agent/github_runners/:id/configuration); the host's reports say how each stands.
+//
+// What a job runs is a repository's own code with nothing of the host's: a container with a Docker of its own on Linux
+// (Containers), an account of its own on macOS (package macuser). A runner outlives the agent: one that starts again finds those that run.
+package githubrunner
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"maps"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
+)
+
+// The commands Symphony sends, and Version, GitHub's runner program: it brings itself up to date when GitHub asks for a later one.
+const (
+	StartType = "github_runner.start"
+	StopType  = "github_runner.stop"
+	Version   = "2.339.1"
+)
+
+// MacDigest is the SHA-256 of Version's macOS tarball. Linux has the image of it (Dockerfile).
+const MacDigest = "7858ee3f0b31047857e4d2a5ab1858ac57dc585152033cc3c806434376826962"
+
+// OutputBytes is how much of the end of what a runner printed a report carries.
+const OutputBytes = 4000
+
+// Start is what a runner starts with. Configuration is a secret: it goes to the runner's program alone, on no command
+// line and in no log.
+type Start struct {
+	ID, Repository, Configuration string
+	// MemoryMB is the most it may use, 0 for no limit, CPUs the CPUs, 0 for no limit, and DiskGB its disks
+	// (disks.go).
+	MemoryMB int
+	CPUs     float64
+	DiskGB   int
+}
+
+// Found is a runner on the host: Running, or ended with Status (0 for one that ended by itself, its job done) and the last it
+// printed. TookJob is whether GitHub gave it a job (SaysItTookAJob).
+type Found struct {
+	ID      string
+	Running bool
+	TookJob bool
+	Status  int
+	Why     string
+	Output  string
+}
+
+// Machine is where the host's system runs them.
+type Machine interface {
+	// Ready is nil when a runner can start, else why none can, in a person's words.
+	Ready(ctx context.Context) error
+	Start(ctx context.Context, start Start) error
+	// List is every runner the host holds, until it is removed.
+	List(ctx context.Context) ([]Found, error)
+	// AwaitEnd returns once runner id, which runs, has ended: nil then, else why that is not known.
+	AwaitEnd(ctx context.Context, id string) error
+	// Remove ends a runner's processes, if any are left, and takes away all that was its alone.
+	Remove(ctx context.Context, id string) error
+}
+
+// Runners starts and ends the host's runners as Symphony asks.
+type Runners struct {
+	Machine Machine
+	// Configure fetches a runner's configuration from Symphony (channel.Client.GitHubRunnerConfiguration).
+	Configure func(ctx context.Context, id string) (string, error)
+	// MemoryMB is the most memory a runner may use, CPUs the most CPUs, and DiskGB the most disk.
+	MemoryMB func() int
+	CPUs     func() float64
+	DiskGB   func() int
+	// Changed asks for a report now.
+	Changed func()
+	Log     *log.Logger
+
+	mu sync.Mutex
+	// starting are those whose start goes on, ended what a report has to say of those that could not start or were ended for
+	// memory, and stopped those
+	// Symphony stopped, whose end is no breakdown. cancels ends a start that goes on, when Symphony stops its runner. removals
+	// are those that go on, and awaited the running ones whose end is waited for.
+	starting map[string]bool
+	cancels  map[string]context.CancelFunc
+	ended    map[string]manifest.GitHubRunner
+	stopped  map[string]bool
+	removals map[string]*removal
+	awaited  map[string]bool
+	updating bool
+	ready    error
+	readyAt  time.Time
+	asked    bool
+}
+
+// readyFor is how long an answer of Ready holds.
+const readyFor = time.Minute
+
+// idForm is an id of Symphony's: it names folders, containers and accounts.
+var idForm = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+
+// repositoryForm is a repository's key, which names caches.
+var repositoryForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+// Handle carries out a command of Symphony's. A start is accepted at once and goes on beside the command stream, as its image may take minutes.
+func (r *Runners) Handle(ctx context.Context, command commands.Command) error {
+	var asked struct {
+		RunnerID   string `json:"runner_id"`
+		Repository string `json:"repository"`
+	}
+	if err := json.Unmarshal(command.Data, &asked); err != nil || !idForm.MatchString(asked.RunnerID) {
+		return commands.Decline("the command names no GitHub runner")
+	}
+	if command.Type == StopType {
+		return r.stop(ctx, asked.RunnerID)
+	}
+	if !repositoryForm.MatchString(asked.Repository) {
+		return commands.Decline("the command names no repository")
+	}
+	found, err := r.Machine.List(ctx)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.updating {
+		return fmt.Errorf("the agent is being updated")
+	}
+	if r.starting[asked.RunnerID] || holds(found, asked.RunnerID) {
+		return nil
+	}
+	set(&r.starting, asked.RunnerID, true)
+	starting, cancel := context.WithCancel(ctx)
+	set(&r.cancels, asked.RunnerID, cancel)
+	go r.start(starting, asked.RunnerID, asked.Repository)
+	return nil
+}
+
+func holds(found []Found, id string) bool {
+	for _, runner := range found {
+		if runner.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Runners) start(ctx context.Context, id, repository string) {
+	r.changed()
+	err := r.Machine.Ready(ctx)
+	if err == nil {
+		// Asked for last: it works once, and a runner GitHub waits for and that never comes is in the way.
+		start := Start{ID: id, Repository: repository, MemoryMB: r.MemoryMB(), CPUs: r.CPUs(), DiskGB: r.DiskGB()}
+		err = r.startConfigured(ctx, start)
+	}
+	// Whether it was stopped is read in the lock that ends the start: a stop after it finds no start and removes the runner
+	// itself, and one before it is left to the start, which stays starting until the removal ended.
+	r.mu.Lock()
+	if r.stopped[id] {
+		r.mu.Unlock()
+		// Symphony stopped it while it started: what the start made is taken away, and its end is no breakdown.
+		err = r.removeStopped(ctx, id)
+		r.mu.Lock()
+	}
+	delete(r.starting, id)
+	r.cancels[id]()
+	delete(r.cancels, id)
+	if err != nil {
+		set(&r.ended, id, manifest.GitHubRunner{ID: id, State: manifest.GitHubRunnerEnded, Why: "It could not start: " + err.Error()})
+		r.Log.Printf("GitHub runner %s did not start: %v", id, err)
+	}
+	r.mu.Unlock()
+	r.changed()
+}
+
+// Preparing is a Machine with something to fetch before its first runner, which may take minutes.
+type Preparing interface {
+	Prepare(ctx context.Context) error
+}
+
+func (r *Runners) startConfigured(ctx context.Context, start Start) error {
+	if preparing, ok := r.Machine.(Preparing); ok {
+		if err := preparing.Prepare(ctx); err != nil {
+			return err
+		}
+	}
+	configuration, err := r.Configure(ctx, start.ID)
+	if err != nil {
+		return fmt.Errorf("its configuration: %w", err)
+	}
+	start.Configuration = configuration
+	if err := r.Machine.Start(ctx, start); err != nil {
+		if failure := r.remove(context.WithoutCancel(ctx), start.ID); failure != nil {
+			r.Log.Printf("GitHub runner %s did not start, and what its start made could not be removed: %v", start.ID, failure)
+		}
+		return err
+	}
+	return nil
+}
+
+// removal is one that goes on: err is how it came out, once done is closed.
+type removal struct {
+	done chan struct{}
+	err  error
+}
+
+// remove takes runner id away, once for all who ask meanwhile: the heartbeat's report and a pass's are taken side by side, and
+// Symphony's stop or the memory watch may come then too. A second removal beside the first would end, as a process of the
+// runner's account, what the first runs there to empty its work folder.
+func (r *Runners) remove(ctx context.Context, id string) error {
+	r.mu.Lock()
+	if going := r.removals[id]; going != nil {
+		r.mu.Unlock()
+		select {
+		case <-going.done:
+			return going.err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	going := &removal{done: make(chan struct{})}
+	set(&r.removals, id, going)
+	r.mu.Unlock()
+	going.err = r.Machine.Remove(ctx, id)
+	r.mu.Lock()
+	delete(r.removals, id)
+	r.mu.Unlock()
+	close(going.done)
+	return going.err
+}
+
+// removeStopped takes away a runner Symphony stopped while it started.
+func (r *Runners) removeStopped(ctx context.Context, id string) error {
+	if err := r.remove(context.WithoutCancel(ctx), id); err != nil {
+		return fmt.Errorf("it was stopped as it started, and could not be removed: %w", err)
+	}
+	r.mu.Lock()
+	delete(r.stopped, id)
+	r.mu.Unlock()
+	return nil
+}
+
+func (r *Runners) stop(ctx context.Context, id string) error {
+	r.mu.Lock()
+	set(&r.stopped, id, true)
+	if r.starting[id] {
+		// The start ends it once its machine answered: a removal now could come before what the start makes.
+		r.cancels[id]()
+		r.mu.Unlock()
+		r.changed()
+		return nil
+	}
+	r.mu.Unlock()
+	err := r.remove(ctx, id)
+	r.changed()
+	return err
+}
+
+func (r *Runners) changed() {
+	if r.Changed != nil {
+		r.Changed()
+	}
+}
+
+// Readiness is whether the host can run GitHub jobs, read at most once a minute.
+func (r *Runners) Readiness(ctx context.Context) *manifest.GitHubRunnerReadiness {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.asked || time.Since(r.readyAt) > readyFor {
+		r.ready, r.readyAt, r.asked = r.Machine.Ready(ctx), time.Now(), true
+	}
+	if r.ready != nil {
+		return &manifest.GitHubRunnerReadiness{Problem: r.ready.Error()}
+	}
+	return &manifest.GitHubRunnerReadiness{Ready: true}
+}
+
+// Reported is what a report says of the host's runners; nil when they can't be read, as Symphony takes a runner that a list
+// leaves out for gone.
+func (r *Runners) Reported(ctx context.Context) []manifest.GitHubRunner {
+	// Read after the starts: one that ends meanwhile is then found.
+	r.mu.Lock()
+	reported := []manifest.GitHubRunner{}
+	for id := range r.starting {
+		reported = append(reported, manifest.GitHubRunner{ID: id, State: manifest.GitHubRunnerStarting})
+	}
+	for _, runner := range r.ended {
+		reported = append(reported, runner)
+	}
+	said := maps.Clone(r.ended)
+	r.mu.Unlock()
+	found, err := r.Machine.List(ctx)
+	if err != nil {
+		r.Log.Printf("the GitHub runners could not be read: %v", err)
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, runner := range found {
+		switch {
+		case r.starting[runner.ID] || said[runner.ID].ID != "":
+		case runner.Running:
+			r.awaitEnd(ctx, runner.ID)
+			reported = append(reported, manifest.GitHubRunner{ID: runner.ID, State: manifest.GitHubRunnerRunning, TookJob: runner.TookJob})
+		default:
+			runner = judge(runner)
+			reported = append(reported, manifest.GitHubRunner{ID: runner.ID, State: manifest.GitHubRunnerEnded, TookJob: runner.TookJob, Broke: runner.Status != 0 && !r.stopped[runner.ID], Why: runner.Why, Output: runner.Output})
+		}
+	}
+	return reported
+}
+
+// awaitEnd has runner id's end reported at once, as its place is the next job's; r.mu is held. Every report asks, so one an
+// earlier agent started is waited for too, and so is one whose wait failed.
+func (r *Runners) awaitEnd(ctx context.Context, id string) {
+	if r.awaited[id] {
+		return
+	}
+	set(&r.awaited, id, true)
+	go func() {
+		err := r.Machine.AwaitEnd(ctx, id)
+		r.mu.Lock()
+		delete(r.awaited, id)
+		r.mu.Unlock()
+		if err == nil {
+			r.changed()
+		} else if ctx.Err() == nil {
+			r.Log.Printf("the end of GitHub runner %s could not be waited for: %v", id, err)
+		}
+	}()
+}
+
+// jobTaken is the line GitHub's runner program prints as it takes a job: "2026-12-18 20:37:50Z: Running job: build".
+var jobTaken = regexp.MustCompile(`(?m)^(\S+ \S+Z: )?Running job: `)
+
+// SaysItTookAJob is whether output, what a runner's program printed, says that GitHub gave it a job. What a job's steps print is
+// not in it.
+func SaysItTookAJob(output string) bool { return jobTaken.MatchString(output) }
+
+// broken are what GitHub's run.sh prints when its program died or could not go on. run.sh itself ends with status 0 then.
+var broken = []string{"exit with terminated error", "Exiting with unknown error code"}
+
+func judge(ended Found) Found {
+	for _, said := range broken {
+		if ended.Status == 0 && strings.Contains(ended.Output, said) {
+			ended.Status, ended.Why = 1, "GitHub's runner program stopped."
+		}
+	}
+	return ended
+}
+
+// Taken is told that Symphony took a report that said said: what ended is removed.
+func (r *Runners) Taken(ctx context.Context, said []manifest.GitHubRunner) {
+	for _, runner := range said {
+		if runner.State != manifest.GitHubRunnerEnded {
+			continue
+		}
+		if err := r.remove(ctx, runner.ID); err != nil {
+			r.Log.Printf("GitHub runner %s could not be removed: %v", runner.ID, err)
+			continue
+		}
+		r.mu.Lock()
+		delete(r.ended, runner.ID)
+		delete(r.stopped, runner.ID)
+		r.mu.Unlock()
+	}
+}
+
+// HoldForUpdate has no runner start until ReleaseUpdateHold; declined while one is here, as a job's VM is left as it is.
+func (r *Runners) HoldForUpdate(ctx context.Context) error {
+	found, err := r.Machine.List(ctx)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, runner := range found {
+		if runner.Running {
+			return commands.Decline("a GitHub job is running")
+		}
+	}
+	if len(r.starting) > 0 {
+		return commands.Decline("a GitHub job is starting")
+	}
+	r.updating = true
+	return nil
+}
+
+// ReleaseUpdateHold ends the hold of an update that failed.
+func (r *Runners) ReleaseUpdateHold() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.updating = false
+}
+
+func set[V any](of *map[string]V, id string, value V) {
+	if *of == nil {
+		*of = map[string]V{}
+	}
+	(*of)[id] = value
+}

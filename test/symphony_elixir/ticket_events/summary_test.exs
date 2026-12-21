@@ -3,6 +3,18 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
   alias SymphonyElixir.TicketEvents.{Event, Summary, Types}
 
+  @host_limits %{
+    host_id: "hst_1",
+    places: 5,
+    tickets: 4,
+    github_jobs: 2,
+    kept_for_github: 1,
+    heavy_steps: 2,
+    place_reserve_mb: 2048,
+    place_max_mb: 4096,
+    free_memory_floor_mb: 1024
+  }
+
   @long String.duplicate("word ", 100)
   @transcript String.duplicate("ab", 32)
   @run_ended %{run_id: "run-3", run_kind: "rework", run_number: 3, exit: "handoff", transcript: @transcript}
@@ -102,6 +114,16 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"runtime.not_added", %{run_id: "run-4", runtime: "python@3.9", error: "The host did not install python@3.9 (500): no"}, [],
      %{title: "Runtime not added", detail: "python@3.9 · The host did not install python@3.9 (500): no"}},
     {"service.started", %{run_id: "run-4", service: "redis", image: "redis:7-alpine", by: "agent"}, [], %{title: "Service started", detail: "redis:7-alpine · started by the agent"}},
+    {"work.save_asked", %{run_id: "run-4", host_id: "hst-1"}, [], %{title: "Saving the work before its VM is replaced", detail: nil}},
+    {"desktop.control_taken", %{run_id: "run-4", host_id: "hst-1", session_id: "vms_1"}, [], %{title: "A person took control of the VM's desktop", detail: nil}},
+    {"desktop.control_released", %{run_id: "run-4", host_id: "hst-1", session_id: "vms_1", why: "connection"}, [],
+     %{title: "A person gave the VM's desktop back", detail: "The Watch window's connection was lost"}},
+    {"work.saved", %{run_id: "run-4", head: "abc", pieces: []}, [], %{title: "Work saved", detail: nil}},
+    {"work.save_failed", %{run_id: "run-4", error: "session.jsonl could not be sent"}, [], %{title: "Work not saved", detail: "session.jsonl could not be sent"}},
+    {"work.restored", %{run_id: "run-5", saved_by: "run-4", continuation: "resume", why: "Its agent goes on in the session it had."}, [],
+     %{title: "Work put back, same session", detail: "Its agent goes on in the session it had."}},
+    {"heavy_step.waiting", %{run_id: "run-4", name: "tests", waiting_for: "SY-12's build"}, [], %{title: "Waiting for SY-12's build", detail: "tests"}},
+    {"heavy_step.started", %{run_id: "run-4", name: "tests", waited_ms: 900}, [], %{title: "Started after waiting", detail: "tests"}},
     {"agent.event", %{run_id: "run-4", kind: "message", text: "Reading the failing test."}, [], %{title: "Agent event", detail: "message · Reading the failing test."}},
     {"run.finished", %{run_id: "run-4", outcome: "failed", error: "The build step failed."}, [], %{title: "Run finished: failed", detail: "The build step failed."}},
     {"run.awaiting", %{run_id: "run-4", handed_off: true, head: "e051234abcdef", reason: "CI runs on the run's head"}, [],
@@ -166,6 +188,43 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
      %{title: "Deploy needs a look", detail: "storefront production · Cloudflare answered 500."}},
     {"infrastructure.deploy_trouble_over", %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "storefront", name: "production", host_id: "hst_1", outcome: "put_right"}, [],
      %{title: "Deploy put right", detail: "storefront production"}},
+    {"infrastructure.move_started",
+     %{
+       move_id: "mov_1",
+       environment_id: "env_1",
+       repository_id: "storefront",
+       name: "production",
+       from_host_id: "hst_1",
+       to_host_id: "hst_2",
+       to: "sites-1",
+       state: "running",
+       stage: "start_beside"
+     }, [], %{title: "Moving to sites-1", detail: "storefront production"}},
+    {"infrastructure.move_step",
+     %{
+       move_id: "mov_1",
+       environment_id: "env_1",
+       repository_id: "storefront",
+       name: "production",
+       from_host_id: "hst_1",
+       to_host_id: "hst_2",
+       to: "sites-1",
+       state: "running",
+       stage: "copy"
+     }, [], %{title: "Copying the data to sites-1", detail: "storefront production"}},
+    {"infrastructure.move_finished",
+     %{
+       move_id: "mov_1",
+       environment_id: "env_1",
+       repository_id: "storefront",
+       name: "production",
+       from_host_id: "hst_1",
+       to_host_id: "hst_2",
+       to: "sites-1",
+       state: "failed",
+       stage: "undo",
+       cause: "Tony stopped the move."
+     }, [], %{title: "Move to sites-1 failed", detail: "storefront production · Tony stopped the move."}},
     {"infrastructure.environment_adopted", %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "storefront", name: "production", host_id: "hst_1", project: "by-hand"}, [],
      %{title: "Site taken over", detail: "storefront production · by-hand"}},
     {"infrastructure.environment_removing", %{environment_id: "env_1", repository_id: "shop", name: "preview", state: "running"}, [], %{title: "Environment being removed", detail: "shop preview"}},
@@ -186,11 +245,18 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
      %{title: "Host recreate failed", detail: "the cloud image: offline"}},
     {"infrastructure.host_vm_kept", %{host_id: "hst_2", machine_id: "hst_1", reason: "symphony-host holds app (1 container)."}, [],
      %{title: "Host silent after its restart, and not recreated", detail: "symphony-host holds app (1 container)."}},
+    {"infrastructure.github_job_not_rerun", %{github_job_id: 7, repository_id: "web", name: "build (macos)", cause: "gh: Not Found (HTTP 404)"}, [],
+     %{title: "build (macos) was not run again", detail: "GitHub could not show its workflow run: gh: Not Found (HTTP 404)"}},
+    {"infrastructure.github_runners_failing", %{host_id: "hst_2", name: "linux-2", repository_id: "web", failures: 3, cause: "It could not start: its disks: no such volume"}, [],
+     %{title: "3 GitHub runners in a row failed on linux-2 for the same reason", detail: "It could not start: its disks: no such volume"}},
     {"infrastructure.host_vm_erase_allowed", %{host_id: "hst_2", machine_id: "hst_1", lost_run_ids: ["run-1", "run-2"]}, [],
      %{title: "Host VM erased to be made again", detail: "Ended as lost: 2 runs"}},
     {"infrastructure.host_vm_attached", %{host_id: "hst_2", machine_id: "hst_1", previous_machine_id: "hst_0", name: "symphony-host"}, [],
      %{title: "Host VM kept through a new pairing", detail: "symphony-host"}},
     {"infrastructure.host_recovered", %{host_id: "hst_2", step: "restart"}, [], %{title: "Host reporting again", detail: nil}},
+    {"infrastructure.host_vm_replace", %{host_id: "hst_2", machine_id: "hst_1", by: "Tony"}, [], %{title: "Host VM replace asked", detail: "Tony"}},
+    {"infrastructure.host_vm_replace_stopped", %{host_id: "hst_2", machine_id: "hst_1", by: "Tony", why: "A site is on it."}, [], %{title: "Host VM replace stopped", detail: "A site is on it."}},
+    {"infrastructure.host_vm_replaced", %{host_id: "hst_2", machine_id: "hst_1", by: "Tony"}, [], %{title: "Host VM replaced", detail: nil}},
     {"infrastructure.agent_update",
      %{
        host_id: "hst_2",
@@ -204,6 +270,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"infrastructure.machine_credential_reissued", %{host_id: "hst_1", name: "tony-mac"}, [], %{title: "Machine credential reissued", detail: "tony-mac"}},
     {"infrastructure.host_vm_settings_changed", %{machine_id: "hst_1", by: "mac_app", cpu_cores: 8, memory_gb: 16, disk_gb: 200}, [],
      %{title: "Host VM settings changed", detail: "8 cores · 16 GB memory · 200 GB disk"}},
+    {"infrastructure.host_limits_changed", @host_limits, [], %{title: "Host limits changed", detail: "5 places · 4 tickets · 2 GitHub jobs"}},
     {"infrastructure.host_vm_settings_applied", %{machine_id: "hst_1", cpu_cores: 8, memory_gb: 16, disk_gb: 200}, [],
      %{title: "Host VM settings applied", detail: "8 cores · 16 GB memory · 200 GB disk"}},
     {"infrastructure.host_vm_settings_failed", %{machine_id: "hst_1", error: "Resize-VHD failed"}, [], %{title: "Host VM settings failed", detail: "Resize-VHD failed"}},
@@ -266,6 +333,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
 
   test "a host's desktop nothing holds any more reads as free" do
     assert %{title: "Host desktop free again"} = render("infrastructure.host_desktop_changed", %{host_id: "hst_1"})
+    assert %{title: "Host desktop in use", detail: "SY-61 QA"} = render("infrastructure.host_desktop_changed", %{host_id: "hst_1", turn: "SY-61 QA"})
   end
 
   test "a setup step with no name still reads as one" do
@@ -291,6 +359,11 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     end
   end
 
+  test "a heavy step that started with no turn given says so, and why" do
+    assert render("heavy_step.started", %{name: "tests", waited_ms: 0, without_turn: "The host gives no turn for heavy steps: :enoent"}) ==
+             %{title: "Started without its turn", detail: "tests · The host gives no turn for heavy steps: :enoent"}
+  end
+
   test "a rule's action says what it did, and the ticket it filed; the rule is who did it" do
     assert render("rule.action", %{rule: "CI wait", action: "paused", text: "Waiting for CI on abc1234 to finish"}) ==
              %{title: "Paused the ticket", detail: "Waiting for CI on abc1234 to finish"}
@@ -314,6 +387,22 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     assert render("ticket.filed", %{identifier: "TP-1502", kind: "follow_up"}) == %{title: "Follow-up TP-1502 filed", detail: nil}
     assert render("ticket.filed", %{}).title == "Split off a ticket"
     assert render("ticket.filed_from", %{}).title == "Filed by the Conductor from another ticket"
+  end
+
+  test "who held the VM's desktop is named, and why it was given back" do
+    taken = %Event{type: "desktop.control_taken", payload: %{run_id: "run-4"}, actor: %{kind: :person, name: "tony"}}
+    assert Summary.render(taken) == %{title: "tony took control of the VM's desktop", detail: nil}
+
+    for {why, detail} <- [
+          {"person", nil},
+          {"closed", "The Watch window closed"},
+          {"connection", "The Watch window's connection was lost"},
+          {"ended", "The session ended"},
+          {"refused", "The VM could not give it"}
+        ] do
+      released = %Event{type: "desktop.control_released", payload: %{run_id: "run-4", why: why}, actor: %{kind: :person, name: "tony"}}
+      assert Summary.render(released) == %{title: "tony gave the VM's desktop back", detail: detail}
+    end
   end
 
   test "a message is the person's own words, and another writer is named" do
@@ -455,6 +544,37 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
   end
 
   describe "wording" do
+    test "a site that moves says what happens of it at each stage, and what becomes of the data it left" do
+      move = %{move_id: "mov_1", environment_id: "env_1", repository_id: "shop", name: "production", from_host_id: "hst_1", to_host_id: "hst_2", to: "sites-1"}
+      title = fn attrs -> render("infrastructure.move_step", Map.merge(move, attrs)).title end
+
+      assert for(stage <- ~w(stop_writes copy check switch check_public allow_writes), do: title.(%{state: "running", stage: stage})) == [
+               "Saving turned off",
+               "Copying the data to sites-1",
+               "Checking the copy on sites-1",
+               "Sending visitors to sites-1",
+               "Checking that the site answers",
+               "The site is on sites-1"
+             ]
+
+      assert title.(%{state: "failed"}) == "Saving again on the old host"
+      assert title.(%{state: "done", old_copy: "removing"}) == "Removing the old copy of the data"
+      assert title.(%{state: "done", old_copy: "removed"}) == "Old copy of the data removed"
+
+      not_back = "The site did not come back on pc within 5 minutes: site-x is unhealthy."
+      assert render("infrastructure.move_step", Map.merge(move, %{state: "failed", stage: "undo", not_back: not_back})) == %{title: "Site did not come back", detail: "shop production · " <> not_back}
+
+      restarted = "The maintenance page on pc was unhealthy: Symphony started it again."
+
+      assert render("infrastructure.move_step", Map.merge(move, %{state: "running", stage: "copy", maintenance_restarted: restarted})) ==
+               %{title: "Maintenance page started again", detail: "shop production · " <> restarted}
+    end
+
+    test "each step of a VM that failed names what was asked" do
+      titles = for step <- ~w(create stop start), do: render("infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: step, error: "x"}).title
+      assert titles == ["Making the VM failed", "Host stop failed", "Host start failed"]
+    end
+
     test "a finding's detail counts its class and screenshots when it has them, else it is the description" do
       base = %{class: "text truncated", severity: "minor", description: "The title ends mid-word"}
 
@@ -519,6 +639,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("person.action", %{action: "recreate_host", host_id: "hst_2"}).title == "The Director asked to recreate the host"
       assert render("person.action", %{action: "attach_host_vm", host_id: "hst_1"}).title == "The Director gave the machine its earlier host VM"
       assert render("person.action", %{action: "change_host_vm_settings", host_id: "hst_1", by: "mac_app", cpu_cores: 8}).title == "The Director changed the host VM's settings"
+
+      assert render("person.action", %{action: "change_host_limits", host_id: "hst_1"}).title == "The Director changed how much work the host takes"
 
       assert render("infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "restart", error: "Start-VM failed"}) ==
                %{title: "Host restart failed", detail: "Start-VM failed"}
@@ -851,6 +973,41 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.deploy_trouble",
        %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "storefront", name: "production", host_id: "hst_1", deploy_state: "live", cause: "Cloudflare answered 500."}},
       {"infrastructure.deploy_trouble_over", %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "storefront", name: "production", host_id: "hst_1"}},
+      {"infrastructure.move_started",
+       %{
+         move_id: "mov_1",
+         environment_id: "env_1",
+         repository_id: "storefront",
+         name: "production",
+         from_host_id: "hst_1",
+         to_host_id: "hst_2",
+         to: "sites-1",
+         state: "running",
+         stage: "start_beside"
+       }},
+      {"infrastructure.move_step",
+       %{
+         move_id: "mov_1",
+         environment_id: "env_1",
+         repository_id: "storefront",
+         name: "production",
+         from_host_id: "hst_1",
+         to_host_id: "hst_2",
+         to: "sites-1",
+         state: "running",
+         stage: "stop_writes"
+       }},
+      {"infrastructure.move_finished",
+       %{
+         move_id: "mov_1",
+         environment_id: "env_1",
+         repository_id: "storefront",
+         name: "production",
+         from_host_id: "hst_1",
+         to_host_id: "hst_2",
+         to: "sites-1",
+         state: "done"
+       }},
       {"infrastructure.environment_adopted", %{deploy_id: "dep_1", environment_id: "env_1", repository_id: "storefront", name: "production", host_id: "hst_1", project: "by-hand"}},
       {"infrastructure.environment_removing", %{environment_id: "env_1", repository_id: "shop", name: "preview", state: "failed", cause: "volume is in use"}},
       {"infrastructure.environment_removed", %{environment_id: "env_1", repository_id: "shop", name: "preview"}},
@@ -864,9 +1021,14 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.host_vm_recovery", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", by: "director", reason: "The Director asked to recreate the host."}},
       {"infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "recreate", error: "the cloud image: offline"}},
       {"infrastructure.host_vm_kept", %{host_id: "hst_2", machine_id: "hst_1", reason: "symphony-host holds app (1 container)."}},
+      {"infrastructure.github_job_not_rerun", %{github_job_id: 7, repository_id: "web", cause: "GitHub's answer could not be read"}},
+      {"infrastructure.github_runners_failing", %{host_id: "hst_2", name: "linux-2", repository_id: "web", failures: 3, cause: "It could not start: its disks: no such volume"}},
       {"infrastructure.host_vm_erase_allowed", %{host_id: "hst_2", machine_id: "hst_1", lost_run_ids: []}},
       {"infrastructure.host_vm_attached", %{host_id: "hst_2", machine_id: "hst_1", previous_machine_id: "hst_0", name: "symphony-host"}},
       {"infrastructure.host_recovered", %{host_id: "hst_2", step: "recreate"}},
+      {"infrastructure.host_vm_replace", %{host_id: "hst_2", machine_id: "hst_1", by: "Tony"}},
+      {"infrastructure.host_vm_replace_stopped", %{host_id: "hst_2", machine_id: "hst_1", by: "Tony", why: "A site is on it."}},
+      {"infrastructure.host_vm_replaced", %{host_id: "hst_2", machine_id: "hst_1", by: "Tony"}},
       {"infrastructure.agent_update",
        %{
          host_id: "hst_2",
@@ -879,6 +1041,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.machine_paired", %{host_id: "hst_1", provider_account_id: "pac_owned", name: "tony-pc"}},
       {"infrastructure.machine_credential_reissued", %{host_id: "hst_1", name: "tony-mac"}},
       {"infrastructure.host_vm_settings_changed", %{machine_id: "hst_1", by: "machine_page", cpu_cores: 8, memory_gb: 16, disk_gb: 200}},
+      {"infrastructure.host_limits_changed", @host_limits},
       {"infrastructure.host_vm_settings_applied", %{machine_id: "hst_1", cpu_cores: 8, memory_gb: 16, disk_gb: 200}},
       {"infrastructure.host_vm_settings_failed", %{machine_id: "hst_1", error: "Resize-VHD failed"}},
       {"infrastructure.operator_session_started", %{host_id: "hst_2", session_id: "ssh_1", person: "tony", command: "interactive"}},
@@ -897,6 +1060,12 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"runtime.added", %{run_id: "run_4", runtime: "python@3.12"}},
       {"runtime.not_added", %{run_id: "run_4", runtime: "python@3.9", error: "no"}},
       {"service.started", %{run_id: "run_4", service: "redis", image: "redis:7-alpine", by: "agent"}},
+      {"work.save_asked", %{run_id: "run-4", host_id: "hst-1"}},
+      {"desktop.control_taken", %{run_id: "run-4", host_id: "hst-1", session_id: "vms_1"}},
+      {"desktop.control_released", %{run_id: "run-4", host_id: "hst-1", session_id: "vms_1", why: "ended"}},
+      {"work.saved", %{run_id: "run-4", head: "abc", pieces: []}},
+      {"work.save_failed", %{run_id: "run-4", error: "the upload failed"}},
+      {"work.restored", %{run_id: "run-5", saved_by: "run-4", continuation: "new_session", why: "No session file was saved."}},
       {"agent.event", %{run_id: "run_4", kind: "message", text: "Reading the failing test."}},
       {"run.finished", %{run_id: "run_4", outcome: "failed", error: "The build step failed."}},
       {"run.awaiting", %{run_id: "run_4", handed_off: true, head: @sha, reason: "CI runs on the run's head"}},
@@ -909,6 +1078,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"ask.recorded", %{text: "Show the plan.", source: "parent", from: "TP-1"}},
       {"plan.drafted", %{summary: "Two parts."}},
       {"plan.traced", %{gaps: [], earlier: []}},
+      {"heavy_step.waiting", %{run_id: "run_4", name: "tests", waiting_for: "SY-12's build"}},
+      {"heavy_step.started", %{run_id: "run_4", name: "tests", waited_ms: 900}},
       {"plan.publish_refused", %{reason: "Its split leaves out MT-2."}},
       {"plan.written", %{version: 2, reason: "A sub-ticket ended.", by: "recalibration", shape: "split", summary: "Two parts."}},
       {"check.proved", %{check_id: "c1", by: "attached", evidence: "evt_1"}},
@@ -941,6 +1112,9 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("infrastructure.enrolment_token_minted", %{secret_id: "sec_1"}) == %{title: "Enrolment token minted", detail: nil}
       assert render("infrastructure.provider_account_checked", %{name: "Locaweb", result: "refused"}) == %{title: "Provider credential checked", detail: "Locaweb · refused"}
       assert render("infrastructure.provider_account_checked", %{name: "Locaweb"}) == %{title: "Provider credential checked", detail: "Locaweb"}
+
+      assert render("infrastructure.github_job_not_rerun", %{github_job_id: 7, repository_id: "web", cause: "GitHub's answer could not be read"}) ==
+               %{title: "GitHub job 7 was not run again", detail: "GitHub could not show its workflow run: GitHub's answer could not be read"}
     end
 
     test "the design files kept at filing are counted and named" do

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strings"
 
 	"github.com/tonypine/symphony/host_agent/internal/hyperv"
 	"github.com/tonypine/symphony/host_agent/internal/installer"
@@ -24,7 +26,7 @@ const (
 	ActStopProcesses = "stop-processes"
 	// ActDeleteRunValue deletes the value Target of HKLM's Run key (the tray icon at login).
 	ActDeleteRunValue = "delete-run-value"
-	// ActRemoveVM removes the Hyper-V VM Target, its switch and its NAT (hyperv's names).
+	// ActRemoveVM removes the Hyper-V VM Target; with the machine's first one its switch and its NAT too (hyperv's names).
 	ActRemoveVM = "remove-vm"
 	// ActRemove removes the file or folder Target; Keep names an entry of the folder left there.
 	ActRemove = "remove"
@@ -62,9 +64,19 @@ const (
 var errVMFound = errors.New("there is a host VM on this machine after all: press Erase to remove it too, or untick it")
 
 // refuseRemoval is why the uninstall does nothing: the person was shown no host VM, and there is one, or
-// Hyper-V does not say. It is asked by the elevated uninstall, which Hyper-V answers, before anything goes.
-func refuseRemoval(vm VMRemoval, there func() (bool, error)) error {
-	if vm != RemoveNoVM {
+// Hyper-V does not say; or there are others, beside the first, that they were not shown. It is asked by the elevated
+// uninstall, which Hyper-V answers and which may read the VMs' folder, before anything goes.
+func refuseRemoval(vm VMRemoval, others []string, there func() (bool, error)) error {
+	if vm == KeepVM {
+		return nil
+	}
+	shown := strings.Split(vm.Others, ",")
+	for _, name := range others {
+		if !slices.Contains(shown, name) {
+			return fmt.Errorf("this machine also holds the host VM %s, which this window did not show, so nothing was removed: start the Symphony agent and try again, or untick the host VM", name)
+		}
+	}
+	if vm.What != RemoveNoVM.What {
 		return nil
 	}
 	found, err := there()
@@ -79,9 +91,9 @@ func refuseRemoval(vm VMRemoval, there func() (bool, error)) error {
 
 // Plan is what an uninstall does: it stops the agent (its service, its tray icon and any install
 // window opened from the Start menu), removes its files, its Start menu shortcut and its
-// Add/Remove Programs entry. The host VM, its disks and its network stay unless withVM: a person
-// who kept it can still start it from Hyper-V.
-func Plan(paths Paths, withVM bool) []Removal {
+// Add/Remove Programs entry. The host VMs, their disks and their network stay unless withVM, which removes the first one
+// and others, the network last: a person who kept them can still start them from Hyper-V.
+func Plan(paths Paths, withVM bool, others []string) []Removal {
 	actions := []Removal{
 		{Step: UninstallStepAgent, Kind: ActStopService, Target: ServiceName},
 		{Step: UninstallStepAgent, Kind: ActStopProcesses, Target: AgentProgram},
@@ -90,6 +102,9 @@ func Plan(paths Paths, withVM bool) []Removal {
 		{Step: UninstallStepAgent, Kind: ActDeleteRunValue, Target: RunValue},
 	}
 	if withVM {
+		for _, name := range others {
+			actions = append(actions, Removal{Step: UninstallStepVM, Kind: ActRemoveVM, Target: name})
+		}
 		actions = append(actions, Removal{Step: UninstallStepVM, Kind: ActRemoveVM, Target: hyperv.New("", nil).Name})
 	}
 	actions = append(actions,

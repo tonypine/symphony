@@ -4,9 +4,10 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
   # spec for.
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.{Infrastructure, RepoManifest, TicketEvents}
   alias SymphonyElixir.Infrastructure.{Host, Store}
-  alias SymphonyElixir.RemoteRuns.Placement
+  alias SymphonyElixir.RemoteRuns.{Placement, Places}
 
   @ticket %{repo_key: "web", issue_id: "issue-1", identifier: "SY-1"}
 
@@ -165,7 +166,7 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     first =
       spawn(fn ->
         send(test, {:first, Placement.pick_in_order(@ticket, order, reserve_for: "run-a")})
-        receive do: (:release -> send(test, {:released, Placement.release("run-a")}))
+        receive do: (:release -> send(test, {:released, Places.release("run-a")}))
         receive do: (:stop -> :ok)
       end)
 
@@ -178,7 +179,7 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     send(first, :release)
     assert_receive {:released, :ok}
     assert Placement.pick_in_order(other_ticket, order, reserve_for: "run-b") == {:ok, host, :linux}
-    :ok = Placement.release("run-b")
+    :ok = Places.release("run-b")
     send(first, :stop)
   end
 
@@ -194,8 +195,66 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     # run-b's spec is kept while it is still reserved: one slot, not two.
     :ok = RunStore.put_run_spec("run-b", %{run_id: "run-b", host_id: host, ticket: other_ticket})
     assert Placement.pick_in_order(%{@ticket | issue_id: "issue-3"}, order) == {:ok, host, :linux}
-    :ok = Placement.release("run-b")
+    :ok = Places.release("run-b")
   end
+
+  test "what keeps a run from a host is told of the one that would have had a place, and reads in words" do
+    _full = host!("full", "linux", 2, 2)
+    low = host!("linux-1", "linux", 0, 0)
+    order = [{:linux, %{}}]
+    report_places!(low, [], 1843)
+    limits!(low, %{"places" => 2, "tickets" => 2, "heavy_steps" => 1, "place_reserve_mb" => 2048, "free_memory_floor_mb" => 1024})
+
+    assert {:error, hold} = Placement.pick_in_order(@ticket, order)
+    assert hold == {:low_memory, "linux-1", 1843, 3072}
+    assert Placement.pick(@ticket, :linux) == {:error, hold}
+    assert HostHold.describe(hold) == "linux-1 is low on memory (1.8 GB free, a run needs 3)"
+
+    # Its own ticket's run waits for the memory too.
+    dispatched!(@ticket, "run-0", low)
+    assert Placement.pick(@ticket, :linux) == {:error, hold}
+    assert Placement.pick_in_order(@ticket, order) == {:error, hold}
+
+    report_places!(low, ["web-issue-2"], 9000)
+    limits!(low, %{"github_jobs" => 1, "kept_for_github" => 1})
+    assert Placement.pick_in_order(@ticket, order) == {:ok, low, :linux}
+    assert Placement.pick_in_order(%{@ticket | issue_id: "issue-3"}, order) == {:error, {:kept_for_github, "linux-1"}}
+    assert HostHold.describe({:kept_for_github, "linux-1"}) == "linux-1 keeps its free room for GitHub jobs"
+  end
+
+  test "a ticket whose last host is low on memory goes on another VM of its system when its work is saved, and waits when not" do
+    low = host!("linux-1", "linux", 0, 0)
+    roomy = host!("linux-2", "linux", 2, 0)
+    _mac = host!("mac", "macos", 4, 0)
+    order = [{:linux, %{}}]
+    report_places!(low, ["web-issue-1"], 1843)
+    limits!(low, %{"places" => 2, "tickets" => 2, "heavy_steps" => 1, "place_reserve_mb" => 2048, "free_memory_floor_mb" => 1024})
+    dispatched!(@ticket, "run-0", low)
+
+    assert Placement.pick_in_order(@ticket, order) == {:error, {:low_memory, "linux-1", 1843, 3072}}
+
+    root = Path.join(System.tmp_dir!(), "placement-saved-#{System.unique_integer([:positive])}")
+    Application.put_env(:symphony_elixir, :saved_work_root, root)
+    on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_root) && File.rm_rf(root) end)
+    saved = Path.join([root, "web", "issue-1", "run-0"])
+    File.mkdir_p!(saved)
+
+    File.write!(Path.join(saved, "saved.json"), Jason.encode!(%{run_id: "run-0", host_kind: "macos", pieces: []}))
+    assert Placement.pick_in_order(@ticket, order) == {:error, {:low_memory, "linux-1", 1843, 3072}}
+
+    File.write!(Path.join(saved, "saved.json"), Jason.encode!(%{run_id: "run-0", host_kind: "linux", pieces: []}))
+    assert Placement.pick_in_order(@ticket, order) == {:ok, roomy, :linux}
+    assert Placement.pick_in_order(Map.delete(@ticket, :repo_key), order) == {:error, {:low_memory, "linux-1", 1843, 3072}}
+  end
+
+  defp report_places!(host_id, sandboxes, available_mb) do
+    capacity = %{host_kind: "linux", slots_total: 0, slots_used: length(sandboxes), sandboxes: sandboxes}
+    capacity = Map.put(capacity, :memory_available_mb, available_mb)
+    report = %{status: "live", services: %{}, machine: %{ram_gb: 10.8}, capacity: capacity}
+    {:ok, _host} = Infrastructure.report_host(host_id, report)
+  end
+
+  defp limits!(host_id, limits), do: {:ok, _host} = Infrastructure.change_host_limits(host_id, limits)
 
   describe "pick_in_order/3 for an Android product's run" do
     setup do
@@ -286,6 +345,16 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
       report = put_in(android_report("linux", "kvm", "hyperv", 2, 0), [:agent_started_at], "2026-12-08T10:00:00Z")
       {:ok, _host} = Infrastructure.report_host(windows, report)
       assert Placement.pick_in_order(@ticket, order) == {:ok, windows, :linux}
+    end
+
+    test "a new VM takes no run until its checks pass", %{order: order} do
+      new = android_host!("new-vm", "linux", "kvm", "hyperv")
+      report = fn vm_check -> {:ok, _host} = Infrastructure.report_host(new, Map.put(android_report("linux", "kvm", "hyperv", 2, 0), :vm_check, vm_check)) end
+
+      report.(%{state: "failed", failed: "A container can't be started"})
+      assert {:error, {:refused, "new-vm", "new-vm failed a new VM's checks: A container can't be started." <> _}} = Placement.pick_in_order(@ticket, order)
+      report.(%{state: "passed"})
+      assert Placement.pick_in_order(@ticket, order) == {:ok, new, :linux}
     end
 
     test "a run of any other kind keeps its manifest's host kind and needs no emulator" do

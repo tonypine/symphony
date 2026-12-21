@@ -32,6 +32,7 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
     DeployAddresses,
     Deploys,
     Environment,
+    EnvironmentMove,
     EnvironmentRemoval,
     Host,
     HostProjects,
@@ -58,16 +59,16 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   @doc "Looks at every address of the host `host_id`, and puts back what is not as it was set."
   @spec keep(String.t(), DateTime.t()) :: :ok
   def keep(host_id, %DateTime{} = now) when is_binary(host_id) do
-    {host, deploys, standing} =
+    {host, deploys, moving_away, standing} =
       Store.read(fn ->
         removing = EnvironmentRemoval.environment_ids()
         deploys = for deploy <- Store.where(Deploy, :host_id, host_id), deploy.environment_id not in removing, seen <- DeployAddresses.each(deploy), do: seen
-        {Store.get(Host, host_id), deploys, for(deploy <- standing(deploys), do: {deploy, Store.get(Environment, deploy.environment_id)})}
+        {Store.get(Host, host_id), deploys, moving_away(host_id), for(deploy <- standing(deploys), do: {deploy, Store.get(Environment, deploy.environment_id)})}
       end)
 
     if host != nil and HostProjects.tunnel(host) != nil and standing != [] do
       at = %{host: host, now: now, began: System.monotonic_time(:second)}
-      moving = Enum.flat_map(deploys, &moving/1)
+      moving = Enum.flat_map(deploys, &moving/1) ++ moving_away
       standing = Enum.reject(standing, fn {deploy, _environment} -> deploy.address["hostname"] in moving end)
       rest = for {deploy, _environment} <- standing, into: %{}, do: {deploy.address["hostname"], rest(deploy, now)}
       rules = if Enum.any?(deploys, &switched?/1), do: keep_rules(at, leave: moving, rest: rest), else: :ok
@@ -113,10 +114,15 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   defp switched?(deploy), do: is_map(deploy.address) and is_map_key(deploy.address, "before")
 
   # The hostnames that are a deploy's own to move now: being switched, put back or removed.
-  defp moving(%{state: "running", stage: "address", address: %{"hostname" => hostname}}), do: [hostname]
+  defp moving(%{state: "running", stage: stage, address: %{"hostname" => hostname}}) when stage in ["address", "ready"], do: [hostname]
   defp moving(%{state: "failed", stage: "undo", address: %{"hostname" => hostname}}), do: [hostname]
   defp moving(%{state: state, cleanup: [_one | _more] = left}) when state in ["live", "replaced"], do: Enum.map(left, & &1["hostname"])
   defp moving(_deploy), do: []
+
+  # A site that moves is being switched by its version on the other host.
+  defp moving_away(host_id) do
+    for deploy <- Store.all(Deploy), deploy.host_id != host_id, is_binary(Map.get(deploy, :move_id)), hostname <- moving(deploy), do: hostname
+  end
 
   # Put back not long ago, and changed again and again by someone: the next time is later, but no later than a minute
   # for an address that reaches nobody.
@@ -194,6 +200,13 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
   # Outside
 
   defp unanswered(%{state: "live", address: %{"hostname" => hostname}} = deploy) do
+    # A site a move holds answers its maintenance page's 503 on purpose.
+    if Store.read(fn -> EnvironmentMove.showing_maintenance?(deploy.environment_id) end), do: nil, else: outside(deploy, hostname)
+  end
+
+  defp unanswered(_failed), do: nil
+
+  defp outside(deploy, hostname) do
     case {Reachability.status(hostname, deploy.plan["public"]["health_path"] || "/"), deploy.kind} do
       {{:ok, status}, "deploy"} when status in 200..299 -> nil
       # The page of a site put up by hand may redirect, or want a sign-in.
@@ -202,8 +215,6 @@ defmodule SymphonyElixir.Infrastructure.AddressKeeper do
       {{:error, cause}, _kind} -> "#{hostname} does not answer from outside: #{cause}."
     end
   end
-
-  defp unanswered(_failed), do: nil
 
   # What is kept of it
 

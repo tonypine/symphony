@@ -140,6 +140,7 @@ defmodule SymphonyElixir.DirectorMoves do
     Decisions,
     DispatchLoop,
     ErrorSentence,
+    GitHubRunners,
     Handoff,
     IdlePark,
     Infrastructure,
@@ -238,13 +239,57 @@ defmodule SymphonyElixir.DirectorMoves do
   @spec recover_host(String.t(), :restart | :recreate, keyword()) :: {:ok, map()} | {:error, term()}
   def recover_host(host_id, step, opts) when is_binary(host_id) and step in [:restart, :recreate] do
     move = "#{step}_host"
-    {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
-    {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", %{action: move, host_id: host_id}, actor: @director)
 
-    with {:ok, host} <- Infrastructure.recover_host_vm(host_id, step, "director", [action], Keyword.get(opts, :confirmed)) do
+    with {:ok, host} <- Infrastructure.recover_host_vm(host_id, step, "director", [host_action(move, host_id)], Keyword.get(opts, :confirmed)) do
       record_host_audit(move, host, opts)
       {:ok, host}
     end
+  end
+
+  @doc """
+  A person's Replace… of host VM `host_id` (`SymphonyElixir.Infrastructure.replace_host_vm/4`), recorded as
+  `recover_host/3` is. `opts`: `:by`, the person's name, `:confirmed`, the digest of what they were shown, and `:audit_log`.
+  """
+  @spec replace_host(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def replace_host(host_id, opts) when is_binary(host_id) do
+    events = [host_action("replace_host", host_id)]
+
+    with {:ok, host} <- Infrastructure.replace_host_vm(host_id, person_name(opts), events, opts[:confirmed]) do
+      record_host_audit("replace_host", host, opts)
+      {:ok, host}
+    end
+  end
+
+  @doc """
+  A person's Stop of host VM `host_id` (`SymphonyElixir.Infrastructure.stop_host_vm/5`), recorded as `recover_host/3` is.
+  `opts`: `:by`, the person's name ("the Director" when nil), `:why`, `:confirmed`, the digest of what goes offline as they
+  were shown it, and `:audit_log`.
+  """
+  @spec stop_host(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def stop_host(host_id, opts) when is_binary(host_id) do
+    events = [host_action("stop_host", host_id)]
+
+    with {:ok, host} <- Infrastructure.stop_host_vm(host_id, person_name(opts), opts[:why], events, opts[:confirmed]) do
+      record_host_audit("stop_host", host, opts)
+      {:ok, host}
+    end
+  end
+
+  @doc "A person's Start of host VM `host_id`, which they stopped, recorded as `stop_host/2` is. `opts`: `:by` and `:audit_log`."
+  @spec start_host(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def start_host(host_id, opts) when is_binary(host_id) do
+    with {:ok, host} <- Infrastructure.start_host_vm(host_id, person_name(opts), [host_action("start_host", host_id)]) do
+      record_host_audit("start_host", host, opts)
+      {:ok, host}
+    end
+  end
+
+  defp person_name(opts), do: opts[:by] || elem(@director, 1)
+
+  defp host_action(action, host_id) do
+    {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
+    {:ok, event} = TicketEvents.build(repo_key, stream_id, "person.action", %{action: action, host_id: host_id}, actor: @director)
+    event
   end
 
   @doc """
@@ -253,17 +298,14 @@ defmodule SymphonyElixir.DirectorMoves do
   """
   @spec attach_host_vm(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
   def attach_host_vm(machine_id, opts \\ []) when is_binary(machine_id) do
-    {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
-    {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", %{action: "attach_host_vm", host_id: machine_id}, actor: @director)
-
-    with {:ok, host} <- Infrastructure.attach_host_vm(machine_id, [action]) do
+    with {:ok, host} <- Infrastructure.attach_host_vm(machine_id, [host_action("attach_host_vm", machine_id)]) do
       record_host_audit("attach_host_vm", host, opts)
       {:ok, host}
     end
   end
 
   @doc """
-  Changes the settings of a machine's host VM (`host_id`: the machine or its host VM) to `settings`
+  Changes the settings of a host VM (`host_id`: the VM, or a machine for its only one) to `settings`
   (`cpu_cores`, `memory_gb`, `disk_gb`), as `by` asks: `mac_app` (Settings › Infrastructure) or
   `machine_page` (the agent's page on the machine). Both go through here: the change and its
   `person.action` (`SymphonyElixir.Infrastructure.change_host_vm_settings/3`), then a
@@ -274,6 +316,30 @@ defmodule SymphonyElixir.DirectorMoves do
     with {:ok, machine} <- Infrastructure.change_host_vm_settings(host_id, settings, by) do
       record_host_audit("change_host_vm_settings", machine, opts)
       {:ok, machine}
+    end
+  end
+
+  @doc """
+  Adds a VM to machine `machine_id` (`SymphonyElixir.Infrastructure.create_vm/3`), recorded as `recover_host/3` is.
+  `opts`: `:audit_log`.
+  """
+  @spec create_vm(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def create_vm(machine_id, wanted, opts \\ []) when is_binary(machine_id) and is_map(wanted) do
+    with {:ok, host} <- Infrastructure.create_vm(machine_id, wanted, [host_action("create_vm", machine_id)]) do
+      record_host_audit("create_vm", host, opts)
+      {:ok, host}
+    end
+  end
+
+  @doc """
+  Changes how much work host `host_id` takes at once (`SymphonyElixir.Infrastructure.change_host_limits/2`), recorded as
+  `change_host_vm_settings/4` is.
+  """
+  @spec change_host_limits(String.t(), map(), keyword()) :: {:ok, map()} | {:error, term()}
+  def change_host_limits(host_id, limits, opts \\ []) when is_binary(host_id) and is_map(limits) do
+    with {:ok, host} <- Infrastructure.change_host_limits(host_id, limits) do
+      record_host_audit("change_host_limits", host, opts)
+      {:ok, host}
     end
   end
 
@@ -406,6 +472,7 @@ defmodule SymphonyElixir.DirectorMoves do
     :ok
   end
 
+  defp act_on_answer(%{step: "github_job:" <> _id}, _opts), do: GitHubRunners.wake()
   defp act_on_answer(_question, _opts), do: :ok
 
   defp subject_name(:symphony), do: "symphony"

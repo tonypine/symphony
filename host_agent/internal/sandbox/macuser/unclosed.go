@@ -49,5 +49,8 @@ func (d *Driver) tellChanged() {
 // what holds the desktop now when no such pass says it.
 func (d *Driver) UnclosedPasses() []manifest.UnclosedPass { return d.unclosedPasses().Passes() }
 
+// DesktopTurns is whose turn it is on the desktop and who waits.
+func (d *Driver) DesktopTurns() *manifest.Desktop { return d.Desktop.Lock.Turns() }
+
 // UnclosedPassesReported is told a report reached Symphony.
 func (d *Driver) UnclosedPassesReported() { d.unclosedPasses().Reported() }

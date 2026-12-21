@@ -74,9 +74,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   alias SymphonyElixir.{BuildInfo, Config, GitConfigCommands, RepoManifest, RunKind, RunStore, TicketEvents, Workspace}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{Address, AgentUrl, CommandStream, RunnerBuild, RunnerTarball}
-  alias SymphonyElixir.RemoteRuns.{CodingScope, Control, GitEndpoint, Lockfiles, Placement, QaProducts, RepoClone}
-  alias SymphonyElixir.RemoteRuns.{RunnerLoss, RunSpec, RunToken}
+  alias SymphonyElixir.Infrastructure.{Address, AgentUrl, CommandStream, RunnerBuild, RunnerTarball, VmLimits}
+  alias SymphonyElixir.RemoteRuns.{CodingScope, Control, GitEndpoint, Lockfiles, Placement, Places, QaProducts}
+  alias SymphonyElixir.RemoteRuns.{RepoClone, RunnerLoss, RunSpec, RunToken, SavedWork}
   alias SymphonyElixir.RemoteRuns.TicketContext
   alias SymphonyElixir.Repo.Fetcher
   alias SymphonyElixir.RepoManifest.Product
@@ -100,8 +100,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | {:invalid_manifest, [String.t()]}
           | {:no_host, Placement.host_kind()}
           | {:missing, [String.t()]}
-          | :no_free_slot
+          | Placement.full()
           | {:start_refused, String.t(), String.t()}
+          | {:host_stopped, String.t(), String.t()}
           | :no_platform
           | {:no_runner, String.t(), RunnerBuild.status()}
           | {:no_claude_code, claude_code_status()}
@@ -118,8 +119,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
           | {:invalid_manifest, [String.t()]}
           | :no_host
           | {:missing, [String.t()]}
-          | :no_free_slot
+          | Placement.full()
           | {:start_refused, String.t(), String.t()}
+          | {:host_stopped, String.t(), String.t()}
           | :no_platform
           | {:no_runner, String.t(), RunnerBuild.status()}
           | {:no_claude_code, claude_code_status()}
@@ -134,7 +136,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   Sends the run `run_id` of `kind` on `ticket` to a host (see the moduledoc). Options: `run_id`
   (required: the run Symphony recorded), `branch` (default `auto/<identifier>`, as a local
   worktree's), `prompt`, `plan`, `agent` (`RunSpec.build/4`), `phase`, `resume_id`, `credentials` (names),
-  `egress` (default the repository's allowed domains, `Config.host_run_allowed_domains/1`), `internet_access` (default the repository's, `Config.internet_access/1`), `limits` (default #{inspect(@default_limits)}), `image` (for a Linux host, this build's
+  `egress` (default the repository's allowed domains, `Config.host_run_allowed_domains/1`), `internet_access` (default the repository's, `Config.internet_access/1`), `limits` (the sandbox's, default what the host's places are set to, else #{inspect(@default_limits)}), `image` (for a Linux host, this build's
   run image, `BuildInfo.run_image/0`; none for a macOS host), `qa` (a QA run's pass context,
   `RunSpec.build/4`) and
   `symphony_url`, the address the host reaches Symphony at (default the agent channel's, without
@@ -156,7 +158,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     try do
       dispatch_placed(ticket, kind, run_id, opts)
     after
-      Placement.release(run_id)
+      Places.release(run_id)
     end
   end
 
@@ -173,19 +175,101 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
          {:ok, place} <- host(ticket, run_tree(base, work_tree(base, ticket, kind, opts)), place_opts) do
       api_url = "#{Address.run_api_base(place.host_id, symphony_url)}/run-api/#{run_id}"
       caches = Lockfiles.caches(place.clone, place.tree_commit, place.manifest)
-      spec = spec(ticket, kind, place, caches, [run_id: run_id, api_url: api_url, git_url: api_url <> "/git"] ++ opts)
+      run_opts = [run_id: run_id, api_url: api_url, git_url: api_url <> "/git"] ++ opts
+      spec = ticket |> spec(kind, place, caches, run_opts) |> with_saved_work(ticket, kind, place)
       encoded = RunSpec.encode(spec)
       # A run before it on the branch may have left parts of a push: this one starts without them.
       :ok = GitEndpoint.drop_parts(place.clone, spec.repo.branch)
 
-      with :ok <- RunStore.put_run_spec(run_id, encoded) do
-        send_start(ticket, kind, place, run_id, %{spec: encoded, caches: caches, runner: place.runner, claude_code: place.claude_code})
+      start_fields = %{spec: encoded, caches: caches, runner: place.runner, claude_code: place.claude_code}
+
+      with :ok <- RunStore.put_run_spec(run_id, encoded),
+           {:ok, ^run_id} <- send_start(ticket, kind, place, run_id, Map.merge(start_fields, limits_field(place.vm_limits))) do
+        :ok = record_restored(ticket, spec)
+        {:ok, run_id}
       end
     else
       {:held, {:no_host, _host_kind}} -> {:held, :no_host}
       other -> other
     end
   end
+
+  @doc """
+  Sends a run that only saves the work in `ticket`'s sandbox on host `host_id` and ends, for the VM's replace
+  (`SymphonyElixir.Infrastructure.HostVmReplace`): no placement, since the sandbox is where it is, and no agent. Its
+  runner saves the work as a ticket's run does at its end and reports `work.saved` or `work.save_failed`
+  (`SymphonyElixir.Runner.SavedWork`); its end is no end of the ticket's runs (`SymphonyElixir.RemoteRuns.Report`).
+  `work.save_asked` on the ticket says it was sent. Options: `run_id` (required) and `symphony_url`, as `dispatch/3`'s.
+  `{:held, reason}` while the host can't start it, as a run is held.
+  """
+  @spec save_work(ticket(), String.t(), keyword()) :: {:ok, String.t()} | {:held, held()} | {:error, term()}
+  def save_work(%{repo_key: repo_key, issue_id: issue_id} = ticket, host_id, opts) when is_binary(host_id) do
+    run_id = Keyword.fetch!(opts, :run_id)
+    capacity = Infrastructure.host_capacity(host_id) || %{}
+    image = if capacity["host_kind"] == "linux", do: image(:linux), else: image(:macos)
+
+    with {:ok, symphony_url} <- symphony_url(opts),
+         {:ok, runner} <- runner(BuildInfo.runner_tree(), capacity, ticket),
+         {:ok, claude_code} <- claude_code(runner.platform, capacity),
+         :ok <- image_pull(image) do
+      vm_limits = Infrastructure.host_vm_limits(host_id)
+      api_url = "#{Address.run_api_base(host_id, symphony_url)}/run-api/#{run_id}"
+
+      spec_opts = [
+        run_id: run_id,
+        api_url: api_url,
+        base_branch: Config.base_branch(repo_key),
+        limits: sandbox_limits(vm_limits),
+        image: image,
+        runner_tree: runner.tree,
+        claude_code_version: claude_code.version
+      ]
+
+      encoded = ticket |> RunSpec.build_save_work(host_id, spec_opts) |> RunSpec.encode()
+      start = Map.merge(%{type: "run.start", run_id: run_id, spec: encoded, caches: [], runner: runner, claude_code: claude_code}, limits_field(vm_limits))
+
+      with :ok <- RunStore.put_run_spec(run_id, encoded),
+           {:ok, _event} <- TicketEvents.record(repo_key, issue_id, "work.save_asked", %{run_id: run_id, host_id: host_id}, run_id: run_id),
+           {token, _digest} = RunToken.mint(run_id),
+           {:ok, _command_id} <- CommandStream.send(host_id, Map.put(start, :run_token, token)) do
+        {:ok, run_id}
+      else
+        error ->
+          :ok = finish(run_id)
+          error
+      end
+    end
+  end
+
+  # A ticket's run on a VM that does not hold its sandbox, or holds one older than its last save, puts back the work its
+  # last run saved, of the same system (`SavedWork.for_run/4`); its agent goes on in the saved session or starts a new
+  # one, as `SavedWork.continuation/1` says.
+  defp with_saved_work(%RunSpec{subject: {:ticket, _issue_id}} = spec, ticket, kind, place) when kind != :qa do
+    case SavedWork.for_run(ticket, Infrastructure.host_capacity(place.host_id), place.host_kind, place.host_id) do
+      nil ->
+        spec
+
+      saved ->
+        session_id = if elem(SavedWork.continuation(saved), 0) == :resume, do: saved["session_id"]
+        resume = spec.resume && %{spec.resume | session_id: session_id}
+        %{spec | saved_work: saved, session: %{resume_id: session_id}, resume: resume}
+    end
+  end
+
+  defp with_saved_work(spec, _ticket, _kind, _place), do: spec
+
+  defp record_restored(_ticket, %RunSpec{saved_work: nil}), do: :ok
+
+  defp record_restored(%{repo_key: repo_key, issue_id: issue_id}, %RunSpec{run_id: run_id, saved_work: saved}) do
+    {continuation, why} = SavedWork.continuation(saved)
+    payload = %{run_id: run_id, saved_by: saved["run_id"], continuation: continuation, why: why}
+    {:ok, _event} = TicketEvents.record(repo_key, issue_id, "work.restored", payload, run_id: run_id)
+    :ok
+  end
+
+  # The limits of the host as they are now: its agent may not have heard of a change of them yet.
+  defp limits_field(nil), do: %{}
+  defp limits_field(limits), do: %{vm_limits: VmLimits.to_map(limits)}
 
   defp send_start(%{repo_key: repo_key, issue_id: issue_id}, kind, place, run_id, start_fields) do
     {token, _digest} = RunToken.mint(run_id)
@@ -212,7 +296,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   `{:invalid_manifest, problems}` (the base branch's manifest is one Symphony's loader refuses, with
   the loader's problems, until the base branch moves),
   `{:no_host, host_kind}` (the kind of the first place the run may go), `{:missing, capabilities}`,
-  `:no_free_slot`, `:no_platform` (the placed host reports none), `{:no_runner, platform, build}` (the
+  `:no_free_slot` (or what else keeps a host from taking one more, `t:SymphonyElixir.RemoteRuns.Placement.full/0`), `:no_platform` (the placed host reports none), `{:no_runner, platform, build}` (the
   placed host's platform, whose runner tarball of this build Symphony does not hold, and where
   Symphony's build of it stands: asking starts it, `RunnerBuild.request/3`),
   `{:no_claude_code, status}` (the placed host does not hold the pinned Claude Code yet, and how
@@ -377,14 +461,20 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
   Removes the sandbox of `ticket` from the host of its last placement
   (`SymphonyElixir.RemoteRuns.Placement.sandbox/1`): the ticket ended or starts over. Sends
   `run.stop` then `run.remove` for the ticket's last run, records `run.removed` and cleans up after
-  that run as `finish/1` does. A ticket with no sandbox on a host is `:ok`.
+  that run as `finish/1` does. A ticket with no sandbox on a host is `:ok`. The ticket's saved work
+  (`SymphonyElixir.RemoteRuns.SavedWork`) is removed as well once the sandbox is: nothing goes on from it. A removal
+  that failed keeps it.
   """
   @spec remove_sandbox(%{repo_key: String.t(), issue_id: String.t()}) :: :ok | {:error, term()}
   def remove_sandbox(%{repo_key: repo_key, issue_id: issue_id} = ticket) when is_binary(repo_key) and is_binary(issue_id) do
-    case Placement.sandbox(issue_id) do
-      nil -> :ok
-      sandbox -> remove(ticket, sandbox)
-    end
+    removed =
+      case Placement.sandbox(issue_id) do
+        nil -> :ok
+        sandbox -> remove(ticket, sandbox)
+      end
+
+    # A removal that failed is Start over that did not happen: the save stays until one succeeds.
+    if removed == :ok, do: SavedWork.forget(repo_key, issue_id), else: removed
   end
 
   # Once `run.remove` went out the run is over on its host, so the cleanup runs whether or not the
@@ -501,7 +591,8 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
          {:ok, claude_code} <- claude_code(runner.platform, capacity),
          image = Keyword.get_lazy(opts, :image, fn -> image(host_kind) end),
          :ok <- image_pull(image) do
-      {:ok, Map.merge(place, %{host_id: host_id, host_kind: host_kind, runner: runner, claude_code: claude_code, image: image})}
+      vm_limits = Infrastructure.host_vm_limits(host_id)
+      {:ok, Map.merge(place, %{host_id: host_id, vm_limits: vm_limits, host_kind: host_kind, runner: runner, claude_code: claude_code, image: image})}
     end
   end
 
@@ -840,8 +931,9 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       {:ok, host_id, host_kind} -> {:ok, host_id, host_kind}
       {:error, :no_host} -> {:held, {:no_host, first_kind}}
       {:error, {:missing, capabilities}} -> {:held, {:missing, capabilities}}
-      {:error, :no_free_slot} -> {:held, :no_free_slot}
       {:error, {:refused, host_name, reason}} -> {:held, {:start_refused, host_name, reason}}
+      {:error, {:stopped, host_name, who}} -> {:held, {:host_stopped, host_name, who}}
+      {:error, full} -> {:held, full}
     end
   end
 
@@ -937,7 +1029,7 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
       merge_base: place.behind_base == :merges,
       branch: branch(ticket, opts),
       base_branch: place.base_branch,
-      limits: Keyword.get(opts, :limits, @default_limits),
+      limits: Keyword.get_lazy(opts, :limits, fn -> sandbox_limits(place.vm_limits) end),
       image: place.image,
       runner_tree: place.runner.tree,
       claude_code_version: place.claude_code.version,
@@ -960,6 +1052,10 @@ defmodule SymphonyElixir.RemoteRuns.Dispatcher do
     )
     |> Map.update!(:context, &TicketContext.cap(&1, @context_max_bytes))
   end
+
+  # What a sandbox gets of a host nobody set limits on is what its agent's slot is sized for.
+  defp sandbox_limits(nil), do: @default_limits
+  defp sandbox_limits(limits), do: %{@default_limits | memory_mb: limits.place_max_mb} |> Map.put(:memory_reservation_mb, limits.place_reserve_mb)
 
   # A Linux host runs the run in this build's run image, base tools only; on a macOS host the host
   # VM's image plays its part. Both start the runner tarball they fetched from Symphony.

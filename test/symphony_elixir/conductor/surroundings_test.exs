@@ -93,6 +93,10 @@ defmodule SymphonyElixir.Conductor.SurroundingsTest do
     assert %{reporting: false, free_slots: 1} = Enum.find(facts.live.hosts, &(&1.name == "silent"))
     assert [%{repository: "web", name: "staging", host: "mac", status: _status}] = facts.live.environments
     refute Jason.encode!(facts) =~ ~r/token|secret/i
+
+    # The GitHub runners hold places too: while they can't be read, no host's free places are known.
+    facts = run_store_table_unreadable(:symphony_infrastructure_runners, &Surroundings.facts/0)
+    assert %{free_slots: "Symphony could not read its GitHub runners"} = Enum.find(facts.live.hosts, &(&1.name == "mac"))
   end
 
   test "what cannot be read says so, and the rest is there", %{root: root} do

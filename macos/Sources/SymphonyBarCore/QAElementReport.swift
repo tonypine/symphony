@@ -234,6 +234,8 @@ public enum QAElementNames {
     public static let infrastructureSteps = "infrastructure-steps"
     public static let infrastructureAttention = "infrastructure-attention"
     public static let infrastructureDeploy = "infrastructure-deploy"
+    public static let infrastructureMove = "infrastructure-move"
+    public static let infrastructureOldCopy = "infrastructure-old-copy"
     public static let infrastructureRemoval = "infrastructure-removal"
     public static let environmentForm = "environment-form"
     public static let environmentSummary = "environment-summary"

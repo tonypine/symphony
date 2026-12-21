@@ -47,6 +47,8 @@ defmodule SymphonyElixir.DecisionRequestSourcesTest do
 
   # Each module that asks a Question directly, and what it asks.
   @question_sources %{
+    # A GitHub job of a release whose runner broke: run it again or not (`SymphonyElixir.GitHubRunners.Reruns`).
+    "lib/symphony_elixir/github_runners/reruns.ex" => [:github_job_rerun],
     # The report run's one Question for the Director (`SymphonyElixir.AgentTools.Report`).
     "lib/symphony_elixir/agent_tools/report.ex" => [:report],
     # A ticket held in its phase after turns with no new commit or state change

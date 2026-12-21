@@ -1,0 +1,71 @@
+gui/502/org.cirruslabs.tart-guest-agent = {
+	active count = 1
+	path = /Library/LaunchAgents/org.cirruslabs.tart-guest-agent.plist
+	type = LaunchAgent
+	state = running
+
+	program = /opt/homebrew/bin/tart-guest-agent
+	arguments = {
+		/opt/homebrew/bin/tart-guest-agent
+		--run-vdagent
+	}
+
+	stdout path = /tmp/org.cirruslabs.tart-guest-agent.log
+	stderr path = /tmp/org.cirruslabs.tart-guest-agent.log
+	inherited environment = {
+	}
+
+	default environment = {
+		PATH => /usr/bin:/bin:/usr/sbin:/sbin
+	}
+
+	environment = {
+		OSLogRateLimit => 64
+		PATH => /bin:/usr/bin:/usr/sbin:/usr/local/bin:/opt/homebrew/bin
+		XPC_SERVICE_NAME => org.cirruslabs.tart-guest-agent
+	}
+
+	domain = gui/502 [100003]
+	asid = 100003
+	minimum runtime = 10
+	exit timeout = 5
+	runs = 3
+	pid = 1093
+	immediate reason = inefficient
+	forks = 0
+	execs = 1
+	initialized = 1
+	trampolined = 1
+	started suspended = 0
+	proxy started suspended = 0
+	checked allocations = 0 (queried = 1)
+	checked allocations reason = no host
+	checked allocations flags = 0x0
+	last exit code = 0
+
+	resource coalition = {
+		ID = 575
+		type = resource
+		state = active
+		active count = 1
+		name = org.cirruslabs.tart-guest-agent
+	}
+
+	jetsam coalition = {
+		ID = 576
+		type = jetsam
+		state = active
+		active count = 1
+		name = org.cirruslabs.tart-guest-agent
+	}
+
+	spawn type = daemon (3)
+	jetsam priority = 40
+	jetsam memory limit (active) = (unlimited)
+	jetsam memory limit (inactive) = (unlimited)
+	jetsamproperties category = daemon
+	jetsam thread limit = 32
+	cpumon = default
+
+	properties = keepalive | runatload | inferred program | system service | managed LWCR | has LWCR | tle system
+}

@@ -50,5 +50,6 @@ let reposStates: [(name: String, page: ReposPage, selection: String?, section: R
     ("repos-page-flowing-review", galleryReposPage(), "web-shop", .review),
     ("repos-page-paused", galleryReposPage(), "docs-site", .source),
     ("repos-page-needs-attention", galleryReposPage(), "billing-api", .workflow),
+    ("repos-page-jobs-off", galleryReposPage(), "billing-api", .source),
     ("repos-page-empty", ReposPage(window: ReposWindow(chip: .running, content: .empty(.noRepos))), nil, .source),
 ]

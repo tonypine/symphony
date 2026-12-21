@@ -202,7 +202,7 @@ jobs:
     name: "ui adapters (macos: appium)"
     needs: changes
     if: ${{ needs.changes.outputs.macos-appium == 'true' || needs.changes.outputs.mac-app-places != '[]' }}
-    runs-on: [self-hosted, macOS, tahoe]
+    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","macOS","tahoe"]') }}
     # Room for the suite and the places to wait for the other runner's desktop steps.
     timeout-minutes: 90
 
@@ -308,7 +308,7 @@ jobs:
       # temp folder, where the upload below finds it.
       - name: Run the conformance suite
         if: ${{ needs.changes.outputs.macos-appium == 'true' }}
-        shell: bash scripts/ci/desktop-lock.sh --wait 15 --limit 20 -- bash -e {0}
+        shell: bash scripts/ci/desktop-step.sh --wait 15 --limit 20 --env TMPDIR --env ADAPTERS_DIRECTORY -- bash -e {0}
         timeout-minutes: 40
         env:
           TMPDIR: ${{ runner.temp }}
@@ -328,7 +328,7 @@ jobs:
       # QA walk step's app is put on it. It names each that failed and why.
       - name: Open the Mac app's places
         if: ${{ needs.changes.outputs.mac-app-places != '[]' }}
-        shell: bash scripts/ci/desktop-lock.sh --wait 15 --limit 20 -- bash -e {0}
+        shell: bash scripts/ci/desktop-step.sh --wait 15 --limit 20 --env TMPDIR --env ADAPTERS_DIRECTORY --env PLACES -- bash -e {0}
         timeout-minutes: 40
         env:
           TMPDIR: ${{ runner.temp }}
@@ -336,6 +336,11 @@ jobs:
         run: |
           [ "$PLACES" = all ] && set -- || set -- --places "$PLACES"
           mix ui_places.check macos-appium --product mac-app --adapters-directory "$ADAPTERS_DIRECTORY" "$@"
+
+      # /tmp is every account's on a VM whose jobs have accounts of their own: the next job's account could not replace it.
+      - name: Remove the fixture app
+        if: ${{ always() && needs.changes.outputs.macos-appium == 'true' }}
+        run: rm -rf /tmp/symphony-qa-fixture
 
       # Every adapter session the suite opened stopped what it started: xcodebuild, WebDriverAgentMac's
       # runner, the Appium server and its home, as each session's adapter-logs/servers.json names

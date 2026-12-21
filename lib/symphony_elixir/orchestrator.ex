@@ -84,6 +84,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Config.{Cache, Schema}
   alias SymphonyElixir.Dispatch.{Candidates, DependsOn, HostHold, HostRunHold, Order, Queue, Settings, Settle, Slots}
   alias SymphonyElixir.EpicReview.MainCi
+  alias SymphonyElixir.Infrastructure.HostVmReplace
   alias SymphonyElixir.Linear.{Client, Issue, RateLimit, TransientRetry, Usage}
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.StalledRun
@@ -430,6 +431,8 @@ defmodule SymphonyElixir.Orchestrator do
     # does not have, is ended lost, so the ticket's next run goes on (`SymphonyElixir.RemoteRuns.RunnerLoss`).
     # A run taken back above hears that end through its task, as a run lost at any other time does.
     RunnerLoss.start_reconcile()
+    # Once per boot: a host VM's replace goes on from the stage it was kept at (`HostVmReplace`).
+    :ok = HostVmReplace.start_advance_all()
     tick_token = make_ref()
     send(self(), {:tick, tick_token})
     schedule_snapshot_publish(config.observability.snapshot_publish_ms)
@@ -6553,6 +6556,8 @@ defmodule SymphonyElixir.Orchestrator do
   defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending], do: true
   defp uncounted_exit?({:host_held, {:start_refused, _host, _why}}), do: true
   defp uncounted_exit?({:host_held, :no_free_slot}), do: true
+  defp uncounted_exit?({:host_held, {:kept_for_github, _host}}), do: true
+  defp uncounted_exit?({:host_held, {:low_memory, _host, _free, _needed}}), do: true
   defp uncounted_exit?({:host_held, claude}) when claude in [:claude_not_connected, :claude_connection_expired], do: true
   defp uncounted_exit?(:held), do: true
   defp uncounted_exit?(_reason), do: false

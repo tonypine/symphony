@@ -6,21 +6,23 @@ defmodule SymphonyElixirWeb.AgentChannelController do
       POST /agent/enrol          {token, name, agent_version?, kind?} -> {"host_id", "agent_credential"}
       POST /agent/pairing        {code, name, agent_version?, cpu_cores, memory_gb, disk_free_gb}
                                                                  -> {"host_id", "agent_credential", "vm_settings"}
-      PUT  /agent/vm_settings    {cpu_cores, memory_gb, disk_gb} (a machine) -> {"vm_settings"}
+      PUT  /agent/vm_settings    {cpu_cores, memory_gb, disk_gb, host_id?} (a machine) -> {"vm_settings"}
       GET  /agent/manifest                                       -> {"id", "projects": [{name, files, secrets, services}], "deploys", "adopted",
                                                                      "networks", "removals", "reserved_memory_mb"} (`SymphonyElixir.Infrastructure.HostProjects`)
       GET  /agent/secrets?name=  (a secret a project names)      -> {"name", "value"}
       POST /agent/report         {status, host_manifest_id, services, machine, error?, agent_version?, agent_digest?, agent_arch?,
-                                  agent_started_at?, host_vm?, carries_deploys?, deploys?, adopted?,
+                                  agent_started_at?, host_vm?, host_vms?, vm_check?, carries_deploys?, deploys?, adopted?,
                                   carries_undo?, carries_removals?, removals?, stopping?, usage?}
-                                                                 -> {"host_id", "reported_at", "host_vm"?, "vm_settings"?, "claude_code"?}
-      POST /agent/host_vm/enrolment {agent_url?, platform?, making?, step_id?} (a machine) -> {"host_id", "user_data"}, its yes to make the VM; 409 `keep_host_vm`
+                                                                 -> {"host_id", "reported_at", "host_vm"?, "host_vms"?, "vm_settings"?, "claude_code"?, "vm_limits"?}
+      POST /agent/host_vm/enrolment {agent_url?, platform?, making?, step_id?, host_id?, name?} (a machine) -> {"host_id", "set_up", "user_data"}, its yes to make the VM; 409 `keep_host_vm`
       GET  /agent/binary/:arch   (amd64, arm64, darwin-arm64, windows-amd64) -> the agent's binary
       GET  /agent/binary/:arch/sha256                           -> its SHA-256, lowercase hex (text)
       GET  /agent/runner/:tree/:platform  (linux-amd64, linux-arm64, darwin-arm64) -> the runner release's tarball
       GET  /agent/image_pull_credential?run_id=  (a run placed on the host), or ?deploy_id= (a deploy it carries out) -> {"username", "token", "set_at"}
       POST /agent/image_pull_credential/refused {run_id or deploy_id, set_at} (ghcr refused it) -> {"refused": true}
       POST /agent/readings/:id   {projects, passwords or error} -> {"taken": true}: what Symphony asked of projects a person started (`SymphonyElixir.Infrastructure.HostReading`)
+
+      GET /agent/github_runners/:id/configuration -> {"configuration"}: what the GitHub runner Symphony has the host start begins with, once (`SymphonyElixir.GitHubRunners.Runners.configuration/3`)
 
   A host's report is answered with the Claude Code Symphony pins for the platform it reported
   (`claude_code`: `version`, `platform`, `sha256`; null when it reported none), which its agent
@@ -59,7 +61,9 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   alias Plug.Conn
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
+  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure.{AgentBinary, HostReading, RunnerTarball}
+  alias SymphonyElixir.RemoteRuns.Places
 
   @token_refusals [:invalid_enrolment_token, :enrolment_token_used, :enrolment_token_expired]
   @code_refusals [:expired, :used, :unknown]
@@ -114,19 +118,34 @@ defmodule SymphonyElixirWeb.AgentChannelController do
 
   @spec vm_settings(Conn.t(), map()) :: Conn.t()
   def vm_settings(%{assigns: %{host: %{kind: "machine"} = machine}} = conn, params) do
-    case DirectorMoves.change_host_vm_settings(machine.id, Map.take(params, ~w(cpu_cores memory_gb disk_gb)), "machine_page") do
-      {:ok, _machine} -> json(conn, %{vm_settings: Infrastructure.host_vm_settings(machine.id)})
+    with {:ok, host_id} <- own_vm(machine.id, params["host_id"]),
+         {:ok, host} <- DirectorMoves.change_host_vm_settings(host_id, Map.take(params, ~w(cpu_cores memory_gb disk_gb)), "machine_page") do
+      json(conn, %{vm_settings: Infrastructure.host_vm_settings(host.id)})
+    else
       {:error, reason} -> refuse(conn, 422, reason)
     end
   end
 
   def vm_settings(conn, _params), do: refuse(conn, 422, :not_a_machine)
 
+  # A page that names no VM means the machine's only one.
+  defp own_vm(machine_id, nil), do: {:ok, machine_id}
+  defp own_vm(machine_id, host_id), do: if(Enum.any?(Infrastructure.host_vm_views(machine_id), &(&1.host_id == host_id)), do: {:ok, host_id}, else: {:error, {:unknown_host, host_id}})
+
   @spec manifest(Conn.t(), map()) :: Conn.t()
   def manifest(conn, _params) do
     case Infrastructure.manifest_for_host(conn.assigns.host.id) do
-      {:ok, manifest} -> json(conn, Map.take(manifest, [:id, :projects, :deploys, :adopted, :networks, :removals, :reserved_memory_mb]))
-      {:error, reason} -> refuse(conn, 422, reason)
+      {:ok, manifest} ->
+        json(
+          conn,
+          manifest
+          |> Map.take([:id, :projects, :deploys, :adopted, :networks, :removals, :reserved_memory_mb])
+          |> Map.put(:site_data, Map.get(manifest, :site_data) || [])
+          |> Map.put(:pull_ahead, Map.get(manifest, :pull_ahead) || [])
+        )
+
+      {:error, reason} ->
+        refuse(conn, 422, reason)
     end
   end
 
@@ -149,7 +168,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
 
   @spec report(Conn.t(), map()) :: Conn.t()
   def report(conn, params) do
-    was_ready = claude_code_ready?(Infrastructure.host_capacity(conn.assigns.host.id))
+    was_held = run_holds(conn.assigns.host, Infrastructure.host_capacity(conn.assigns.host.id))
 
     case Infrastructure.report_host(conn.assigns.host.id, params, conn.assigns.host.agent_credential_id) do
       {:ok, %{kind: "machine"} = host} ->
@@ -157,19 +176,29 @@ defmodule SymphonyElixirWeb.AgentChannelController do
           host_id: host.id,
           reported_at: host.last_reported_at,
           host_vm: Infrastructure.host_vm_summary(host.id),
+          host_vms: Infrastructure.host_vm_views(host.id),
           vm_settings: Infrastructure.host_vm_settings(host.id),
           installer_sha256: installer_sha256(host)
         })
 
       {:ok, host} ->
-        refused = Infrastructure.run_start_refusal(conn.assigns.host)
-        now_ready = not was_ready and claude_code_ready?(Infrastructure.host_capacity(host.id))
-        if now_ready or (refused && !Infrastructure.run_start_refusal(host)), do: Orchestrator.queue_changed()
-        json(conn, %{host_id: host.id, reported_at: host.last_reported_at, claude_code: Infrastructure.claude_code_pin(host.id)})
+        if was_held -- run_holds(host, Infrastructure.host_capacity(host.id)) != [], do: Orchestrator.queue_changed()
+        answer = %{host_id: host.id, reported_at: host.last_reported_at, claude_code: Infrastructure.claude_code_pin(host.id)}
+        json(conn, if(limits = Map.get(host, :vm_limits), do: Map.put(answer, :vm_limits, limits), else: answer))
 
       {:error, reason} ->
         refuse(conn, 422, reason)
     end
+  end
+
+  # What keeps runs from the host that its next report may end: a run held for one of them starts then.
+  defp run_holds(host, capacity) do
+    [
+      !claude_code_ready?(capacity) && :claude_code,
+      Infrastructure.run_start_refusal(host) && :refuses_runs,
+      Places.low_memory(host) && :low_memory
+    ]
+    |> Enum.filter(& &1)
   end
 
   # The installer a Windows machine keeps to uninstall with; another machine has none.
@@ -186,10 +215,11 @@ defmodule SymphonyElixirWeb.AgentChannelController do
   def host_vm_enrolment(conn, params) do
     opts = if is_binary(params["agent_url"]), do: [agent_url: params["agent_url"]], else: []
     opts = if params["platform"] == "macos", do: [{:platform, "macos"} | opts], else: opts
-    opts = [making: params["making"], step_id: params["step_id"]] ++ opts
+    asked_vm = for {field, name} <- [host_id: "host_id", name: "name"], is_binary(params[name]), do: {field, params[name]}
+    opts = [making: params["making"], step_id: params["step_id"]] ++ asked_vm ++ opts
 
     case Infrastructure.enrol_host_vm(conn.assigns.host.id, opts) do
-      {:ok, %{host: host, user_data: user_data}} -> json(conn, %{host_id: host.id, user_data: user_data, allowed: true})
+      {:ok, %{host: host, user_data: user_data, set_up: set_up}} -> json(conn, %{host_id: host.id, user_data: user_data, set_up: set_up, allowed: true})
       {:error, {:keep_host_vm, _sentence} = reason} -> refuse(conn, 409, reason)
       {:error, reason} -> refuse(conn, 422, reason)
     end
@@ -260,6 +290,15 @@ defmodule SymphonyElixirWeb.AgentChannelController do
 
   defp answer_refusal(conn, :ok), do: json(conn, %{refused: true})
   defp answer_refusal(conn, {:error, reason}), do: refuse(conn, 404, reason)
+
+  @spec github_runner_configuration(Conn.t(), map()) :: Conn.t()
+  def github_runner_configuration(conn, %{"id" => id}) do
+    case Runners.configuration(conn.assigns.host.id, id) do
+      {:ok, configuration} -> json(conn, %{configuration: configuration})
+      {:error, :not_found} -> refuse(conn, 404, :not_found)
+      {:error, {:registration, _sentence} = reason} -> refuse(conn, 502, reason)
+    end
+  end
 
   @spec answer_reading(Conn.t(), map()) :: Conn.t()
   def answer_reading(conn, %{"id" => id} = params) do

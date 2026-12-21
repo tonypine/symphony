@@ -7,15 +7,17 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
   alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, Orchestrator, Questions, Situation}
   alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Dispatch.HostHold
-  alias SymphonyElixir.Infrastructure.{CommandStream, RunnerBuild, RunnerTarball, Secret, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Host, HostVmReplace, RunnerBuild, RunnerTarball, Secret, Store}
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.PrWatch.Ingest
-  alias SymphonyElixir.RemoteRuns.{BasePush, Dispatcher, GitEndpoint, Placement, RunSpec, RunToken}
+  alias SymphonyElixir.RemoteRuns.{BasePush, Dispatcher, GitEndpoint, Placement, Report, RunSpec, RunToken, SavedWork}
   alias SymphonyElixir.{RepoManifest, TicketEvents, WorkflowSource, WorkflowStore}
 
   @issue_id "issue-1"
   @ticket %{repo_key: "web", issue_id: @issue_id, identifier: "SY-1"}
   @empty_tree "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+  # A host VM's report of what is on it: no site, nothing else.
+  @nothing_but_sandboxes %{"projects" => [], "age_seconds" => 0}
   @manifests Path.expand("../../fixtures/manifests", __DIR__)
   @git_env [
     {"GIT_AUTHOR_NAME", "Symphony Test"},
@@ -193,6 +195,102 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       assert %{entry_step: "code", answer: %{text: _text, option: 1, label: "A"}, session_id: "session-0"} =
                RunStore.get_run_spec("run-2").resume
+    end
+
+    test "a ticket whose last run predates saved work goes on with its session once its VM is replaced", %{root: root} do
+      saved_root = Path.join(root, "saved-work")
+      Application.put_env(:symphony_elixir, :saved_work_root, saved_root)
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_root) end)
+
+      # The ticket's last run, by a runner older than saved work, left its sandbox on a VM and saved nothing.
+      {machine, host_id} = host_vm!(["web-#{@issue_id}"])
+      :ok = RunStore.update_ticket_state(@issue_id, %{issue_identifier: "SY-1"})
+      {:ok, _event} = TicketEvents.record("web", @issue_id, "run.dispatched", %{run_id: "run-0", host_id: host_id, kind: "implementation"}, run_id: "run-0")
+      session_event = %{run_id: "run-0", kind: "session", data: %{"session_id" => "session-0"}}
+      {:ok, _event} = TicketEvents.record("web", @issue_id, "agent.event", session_event, run_id: "run-0")
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      {:ok, _pending} = CommandStream.connect(machine.id, nil)
+
+      # Replace: no run is left on the VM, and its save asks the host to save the ticket's sandbox now.
+      offer = Infrastructure.replace_offer(Store.read(fn -> Store.get(Host, host_id) end))
+      {:ok, replacing} = Infrastructure.replace_host_vm(host_id, "Tony", [], offer.digest)
+      assert %{"stage" => "save", "waiting" => "saving 1 ticket's work"} = replacing.vm_replace
+      assert_receive {CommandStream, :command, %{type: "run.start", run_id: save_run, spec: %{kind: "save_work"} = spec}}
+      assert %{ticket: %{issue_id: @issue_id}, session: %{resume_id: "session-0"}, host_id: ^host_id, repo: %{branch: "auto/SY-1"}} = spec
+      assert [%{payload: %{run_id: ^save_run, host_id: ^host_id}}] = TicketEvents.query(@issue_id, types: ["work.save_asked"])
+      # Asked once, however often the replace goes on meanwhile.
+      {:ok, _host} = HostVmReplace.advance(host_id, DateTime.utc_now())
+      refute_receive {CommandStream, :command, %{type: "run.start"}}, 50
+
+      # Its runner sends the session file and says what it saved; its end is no end of the ticket's runs.
+      session = Path.join(root, "session.jsonl")
+      File.write!(session, "{}\n")
+      sha256 = :sha256 |> :crypto.hash(File.read!(session)) |> Base.encode16(case: :lower)
+      :ok = SavedWork.put_piece(save_run, "session.jsonl", session, sha256)
+      saved = %{"head" => "abc", "session_id" => "session-0", "pieces" => [%{"name" => "session.jsonl", "sha256" => sha256, "bytes" => 3}]}
+      reports = [%{"seq" => 1, "type" => "work.saved", "payload" => saved}, %{"seq" => 2, "type" => "run.finished", "payload" => %{"outcome" => "passed"}}]
+      assert Report.apply(save_run, reports) == {:ok, 2}
+      assert TicketEvents.query(@issue_id, types: ["run.finished"]) == []
+
+      # The VM is deleted and made again from its copy; its agent enrols and its checks pass: the replace is done.
+      assert %{"stage" => "copy", "recreate_id" => step_id} = Store.read(fn -> Store.get(Host, host_id) end).vm_replace
+      assert_receive {CommandStream, :command, %{type: "vm.recreate", step_id: ^step_id}}
+      {:ok, _} = Infrastructure.enrol_host_vm(machine.id, making: "recreate", step_id: step_id)
+      host_vm = %{"state" => "Running", "last_command" => %{"type" => "vm.recreate", "ok" => true, "step_id" => step_id}}
+      {:ok, _machine} = Infrastructure.report_host(machine.id, %{"status" => "live", "services" => %{}, "machine" => %{}, "agent_version" => "0.3.0", "host_vm" => host_vm})
+      vm_enrolled!(host_id)
+      report_facts!(host_id, sandboxes: [], contents: @nothing_but_sandboxes)
+      assert Store.read(fn -> Store.get(Host, host_id) end).vm_replace == nil
+
+      # The ticket's next run puts its work back on the new VM and goes on in the session it had.
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert %{saved_work: %{"run_id" => ^save_run}, session: %{resume_id: "session-0"}, host_id: ^host_id} = RunStore.get_run_spec("run-1")
+
+      assert [%{payload: %{continuation: "resume", saved_by: ^save_run, why: "Its agent goes on in the session it had" <> _rest}}] =
+               TicketEvents.query(@issue_id, types: ["work.restored"])
+
+      saved = Path.join([saved_root, "web", @issue_id, save_run])
+
+      # No session file saved: a new session, from the saved work and the ticket's record.
+      File.write!(Path.join(saved, "saved.json"), Jason.encode!(%{run_id: save_run, host_kind: "linux", session_id: "session-0", pieces: []}))
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2") == {:ok, "run-2"}
+      assert %{saved_work: %{"run_id" => ^save_run}, session: %{resume_id: nil}} = RunStore.get_run_spec("run-2")
+      assert %{payload: %{continuation: "new_session"}} = @issue_id |> TicketEvents.query(types: ["work.restored"]) |> List.last()
+    end
+
+    test "a ticket that went from A to B and comes back to A continues from B's save, over A's older sandbox", %{root: root} do
+      Application.put_env(:symphony_elixir, :saved_work_root, Path.join(root, "saved-work"))
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_root) end)
+
+      # Both VMs hold a sandbox of the ticket: A's from before it went to B, B's with its last run's work.
+      # B is full now.
+      host_a = host!("linux", 2, 0, %{}, sandboxes: ["web-#{@issue_id}"])
+      host_b = host!("linux", 2, 2, %{}, sandboxes: ["web-#{@issue_id}"])
+      {:ok, _pending} = CommandStream.connect(host_a, nil)
+      :ok = RunStore.put_run_spec("run-b", %{run_id: "run-b", host_id: host_b, ticket: @ticket})
+      session = Path.join(root, "session.jsonl")
+      File.write!(session, "{}\n")
+      sha256 = :sha256 |> :crypto.hash("{}\n") |> Base.encode16(case: :lower)
+      :ok = SavedWork.put_piece("run-b", "session.jsonl", session, sha256)
+      :ok = SavedWork.keep("run-b", %{"head" => "b", "session_id" => "session-b", "pieces" => [%{"name" => "session.jsonl", "sha256" => sha256}]})
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-a") == {:ok, "run-a"}
+      assert %{host_id: ^host_a, saved_work: %{"run_id" => "run-b"}, session: %{resume_id: "session-b"}} = RunStore.get_run_spec("run-a")
+      assert [%{payload: %{saved_by: "run-b", continuation: "resume"}}] = TicketEvents.query(@issue_id, types: ["work.restored"])
+    end
+
+    test "a save of a ticket that never ran names no session; one its host can't start is held, one it can't keep is taken back" do
+      host_id = host!("linux", 2, 0)
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+      ticket = %{@ticket | issue_id: "issue-2", identifier: "SY-2"}
+
+      assert Dispatcher.save_work(ticket, host_id, run_id: "save-1") == {:ok, "save-1"}
+      assert %{kind: "save_work", session: %{resume_id: nil}, steps: [], repo: %{base_branch: "main"}} = RunStore.get_run_spec("save-1")
+      assert_receive {CommandStream, :command, %{type: "run.start", run_id: "save-1", run_token: "" <> _token}}
+
+      assert Dispatcher.save_work(ticket, host!("linux", 2, 0, %{}, platform: nil), run_id: "save-2") == {:held, :no_platform}
+      assert {:error, _invalid} = Dispatcher.save_work(ticket, host_id, run_id: "")
+      assert RunStore.get_run_spec("") == nil
     end
 
     test "starts the run from its base branch as origin has it now: the dispatch fetches it first", %{root: root, clone: clone} do
@@ -571,6 +669,25 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.hold(@ticket) == :no_free_slot
     end
 
+    test "a run on a host whose places a person set gets their memory, and its start carries them" do
+      host_id = host!("linux", 2, 0)
+      report_facts!(host_id, machine: %{vcpu: 4, ram_gb: 16})
+      {:ok, _host} = Infrastructure.change_host_limits(host_id, %{"place_max_mb" => 5000, "place_reserve_mb" => 1500})
+      {:ok, _pending} = CommandStream.connect(host_id, nil)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert_receive {CommandStream, :command, %{type: "run.start", spec: spec, vm_limits: %{"place_max_mb" => 5000, "tickets" => _tickets}}}
+      assert spec.limits == %{cpus: 2, memory_mb: 5000, memory_reservation_mb: 1500}
+    end
+
+    test "a host whose free places are kept for GitHub holds the run, saying so" do
+      host_id = host!("linux", 1, 0)
+      {:ok, _host} = Infrastructure.change_host_limits(host_id, %{"github_jobs" => 1, "kept_for_github" => 1})
+
+      assert {:held, {:kept_for_github, _host_name}} = Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1")
+      assert {:kept_for_github, _host_name} = Dispatcher.hold(@ticket)
+    end
+
     test "a ticket that can go is not held; one whose repository names no clone is held, never dispatched", %{root: root} do
       _host_id = host!("linux", 2, 0)
 
@@ -693,6 +810,18 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
 
       report_facts!(host_id, agent_started_at: "2026-12-08T10:00:00Z")
       assert Dispatcher.hold(@ticket) == nil
+    end
+
+    test "a host VM a person stopped takes no run: the ticket is held naming who stopped it" do
+      host_id = host!("linux", 2, 0)
+      [%{name: name}] = Infrastructure.list_hosts()
+      stop = fn -> with {:ok, host} <- Store.update(Host, host_id, %{stopped_by: %{"by" => "Tony"}}, DateTime.utc_now()), do: {:ok, host, []} end
+      {:ok, _host, []} = Store.write(stop)
+
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:held, {:host_stopped, name, "Tony"}}
+
+      assert HostHold.reason(%Issue{id: @issue_id, identifier: "SY-1", title: "Fix it", state: "Todo"}, "web") ==
+               {"host #{name} is stopped, by Tony", :host_stopped}
     end
 
     test "the gate reads the manifest at the base commit its caller read for the poll, and none read is no hold", %{clone: clone, base_commit: base_commit} do
@@ -976,7 +1105,14 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       refute_receive {CommandStream, :command, %{type: "run.stop"}}
     end
 
-    test "removing a ticket's sandbox stops and removes its last run on its host, records it and frees the slot", %{host_id: host_id} do
+    test "removing a ticket's sandbox stops and removes its last run on its host, records it, frees the slot and forgets its saved work",
+         %{host_id: host_id, root: root} do
+      Application.put_env(:symphony_elixir, :saved_work_root, Path.join(root, "saved-work"))
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_root) end)
+      saved = Path.join([root, "saved-work", "web", @issue_id, "run-1"])
+      File.mkdir_p!(saved)
+      File.write!(Path.join(saved, "saved.json"), Jason.encode!(%{run_id: "run-1", host_kind: "linux", pieces: []}))
+
       other = %{@ticket | issue_id: "issue-2", identifier: "SY-2"}
       assert Placement.pick(other, :linux) == {:error, :no_free_slot}
 
@@ -988,9 +1124,28 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert RunStore.get_run_spec("run-1") == nil
       assert RunStore.get_run_token_digest("run-1") == nil
       assert Placement.pick(other, :linux) == {:ok, host_id}
+      assert SavedWork.latest("web", @issue_id) == nil
 
       assert Dispatcher.remove_sandbox(@ticket) == :ok
       refute_receive {CommandStream, :command, _command}
+    end
+
+    test "a removal that failed keeps the ticket's saved work, which a removal that succeeds then forgets", %{root: root} do
+      Application.put_env(:symphony_elixir, :saved_work_root, Path.join(root, "saved-work"))
+      on_exit(fn -> Application.delete_env(:symphony_elixir, :saved_work_root) end)
+      saved = Path.join([root, "saved-work", "web", @issue_id, "run-1"])
+      File.mkdir_p!(saved)
+      File.write!(Path.join(saved, "saved.json"), Jason.encode!(%{run_id: "run-1", host_kind: "linux", pieces: []}))
+      table = :symphony_run_store_ticket_events
+      on_exit(fn -> :mnesia.change_table_access_mode(table, :read_write) end)
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_only)
+
+      assert {:error, _reason} = Dispatcher.remove_sandbox(@ticket)
+      assert %{"run_id" => "run-1"} = SavedWork.latest("web", @issue_id)
+
+      {:atomic, :ok} = :mnesia.change_table_access_mode(table, :read_write)
+      assert Dispatcher.remove_sandbox(@ticket) == :ok
+      assert SavedWork.latest("web", @issue_id) == nil
     end
 
     test "a removal the ledger cannot record still cleans up the run: no token, no spec, no slot held", %{host_id: host_id} do
@@ -1468,6 +1623,25 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
     :ok
   end
 
+  # A Linux host VM of a machine, enrolled and reporting `sandboxes`: the machine and the VM's id.
+  defp host_vm!(sandboxes) do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: machine}} = Infrastructure.enrol_host(token, %{name: "machine-#{System.unique_integer([:positive])}", agent_version: "0.3.0", kind: "machine"})
+    {:ok, %{host: host}} = Infrastructure.enrol_host_vm(machine.id, making: "create")
+    vm_enrolled!(host.id)
+    report_facts!(host.id, sandboxes: sandboxes, contents: @nothing_but_sandboxes)
+    {machine, host.id}
+  end
+
+  # The VM's agent used its enrolment token.
+  defp vm_enrolled!(host_id) do
+    %{vm_made: %{"token_id" => token_id}} = Store.read(fn -> Store.get(Host, host_id) end)
+    at = DateTime.to_iso8601(DateTime.utc_now())
+    {:ok, _, []} = Store.write(fn -> with {:ok, secret} <- Store.update(Secret, token_id, %{used_at: at}, DateTime.utc_now()), do: {:ok, secret, []} end)
+    {:ok, _, []} = Store.write(fn -> with {:ok, host} <- Store.update(Host, host_id, %{enrolled_at: at}, DateTime.utc_now()), do: {:ok, host, []} end)
+    :ok
+  end
+
   defp host!(host_kind, slots_total, slots_used, capabilities \\ %{}, facts \\ []) do
     {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
     {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "host-#{System.unique_integer([:positive])}", agent_version: "0.1.4"})
@@ -1490,7 +1664,11 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       claude_code: Keyword.get(facts, :claude_code, %{version: Release.version(), state: "ready"})
     }
 
+    capacity = if sandboxes = Keyword.get(facts, :sandboxes), do: Map.put(capacity, :sandboxes, sandboxes), else: capacity
+
     report = %{status: "live", services: %{}, machine: %{}, capacity: capacity, agent_started_at: Keyword.get(facts, :agent_started_at)}
+    # What is on the VM besides sandboxes, which its replace reads.
+    report = if contents = Keyword.get(facts, :contents), do: Map.put(report, :contents, contents), else: report
     {:ok, _host} = Infrastructure.report_host(host_id, report)
   end
 

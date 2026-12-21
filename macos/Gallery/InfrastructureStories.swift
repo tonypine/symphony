@@ -5,7 +5,7 @@ import SymphonyBarUI
 // Settings › Infrastructure (SY-8), from the fixtures QA walks: `infrastructure` (the design's scenario: Magalu checked
 // with br-se1-a reporting and br-se1-b with no heartbeat, Locaweb refused, Owned with the Windows VM enrolled,
 // Cloudflare with two zones, and the control answers for a refused add, a refused Remove and a minted enrolment token)
-// and `infrastructure-empty` (the provider rows, and Owned with no machine). Each story is one state of the prototype's
+// `infrastructure-vms` (tony-pc with three host VMs, one of them stopped) and `infrastructure-empty` (the provider rows, and Owned with no machine). Each story is one state of the prototype's
 // Settings page (`docs/design/prototypes/repos-infrastructure`, Page = Settings).
 
 /// The fixtures' clock: Thursday 3 December 2026, 06:15 UTC.
@@ -19,7 +19,9 @@ func galleryInfrastructurePage(_ name: String = "infrastructure") -> Infrastruct
     guard let providers = InfrastructureProviders.decode(read("providers")), let hosts = InfrastructureHosts.decode(read("hosts")) else {
         fatalError("the \(name) fixture doesn't read as the infrastructure reads")
     }
-    return InfrastructurePage(providers: providers, hosts: hosts, now: infrastructureNow)
+    // A fixture without runs is a Symphony older than run records: the page has no Runs tab.
+    let runs = (try? Data(contentsOf: api.appendingPathComponent("infrastructure/runs.json"))).flatMap(InfrastructureRuns.decode)
+    return InfrastructurePage(providers: providers, hosts: hosts, now: infrastructureNow, runs: name == "infrastructure-vms" ? runs : nil)
 }
 
 /// The fixture's minted enrolment token and pairing code, as Add a machine… shows them.
@@ -39,13 +41,12 @@ func galleryEnrolment() -> InfrastructureEnrolment {
     )
 }
 
-/// VM settings… on the fixture's machine (tony-pc), its cores raised, or refused while a change is applied.
+/// VM settings… on the fixture's host VM (symphony-host on tony-pc), its cores raised, or refused while a change is applied.
 @MainActor
 func infrastructureVMSettingsSheet(refused: String? = nil) -> some View {
-    let machine = galleryInfrastructurePage().hosts.hosts.first { $0.name == "tony-pc" }!
+    let vm = galleryInfrastructurePage().hosts.hosts.first { $0.name == "symphony-host" }!
     var draft = InfrastructureVMSettingsDraft(
-        hostID: machine.id, machineName: machine.name, current: machine.vmSettings, limits: machine.vmSettingsLimits!,
-        chosen: machine.vmSettings!
+        hostID: vm.id, machineName: "tony-pc", vmName: vm.name, current: vm.vmSettings, limits: vm.vmSettingsLimits!, chosen: vm.vmSettings!
     )
     draft.chosen.cpuCores = 10
     if let refused { draft.phase = .refused(refused) }
@@ -53,18 +54,107 @@ func infrastructureVMSettingsSheet(refused: String? = nil) -> some View {
         .background(DesignTokens.Surface.window.color)
 }
 
+/// Limits… on the fixture's android VM (Linux, 5 at once) or on a Mac's VM, which takes tickets only or is asked for
+/// GitHub jobs beside them; with more than its memory holds, or refused.
+@MainActor
+func infrastructureWorkLimitsSheet(macOS: Bool = false, macOSJobsBesideTickets: Bool = false, atOnce: Int? = nil, refused: String? = nil) -> some View {
+    let vm = galleryInfrastructurePage("infrastructure-vms").hosts.hosts.first { $0.name == "android" }!
+    var draft = InfrastructureWorkLimitsDraft(
+        hostID: vm.id, machineName: macOS ? "tony-mac" : "tony-pc", vmName: macOS ? "mac-1" : vm.name, holdsMemoryPerPlace: !macOS,
+        vmMemoryGB: vm.vmSettings?.memoryGB, current: vm.workLimits!
+    )
+    if macOS {
+        draft.chosen = draft.chosen.setting(\.places, to: 3).setting(\.tickets, to: 2).setting(\.githubJobs, to: macOSJobsBesideTickets ? 1 : 0)
+            .setting(\.keptForGithub, to: 0)
+    }
+    if let atOnce { draft.chosen = draft.chosen.setting(\.places, to: atOnce) }
+    if let refused {
+        draft.chosen.keptForGithub = 3
+        draft.phase = .refused(refused)
+    }
+    return InfrastructureWorkLimitsSheet(draft: draft, edit: { _ in }, submit: {}, cancel: {})
+        .background(DesignTokens.Surface.window.color)
+}
+
+/// Add a VM… on the fixture's tony-pc, as it opens, named, or with a name its machine has.
+@MainActor
+func infrastructureNewVMSheet(name: String) -> some View {
+    let hosts = galleryInfrastructurePage().hosts.hosts
+    var draft = InfrastructureNewVMDraft(machine: hosts.first { $0.isMachine }!, takenNames: ["symphony-host"])!
+    draft.name = name
+    return InfrastructureNewVMSheet(draft: draft, edit: { _ in }, submit: {}, cancel: {})
+        .environment(\.offscreenSnapshot, true)
+        .background(DesignTokens.Surface.window.color)
+}
+
+/// The fixture's page with a VM its machine makes, or could not.
+@MainActor
+func infrastructureMakingPage(failed: String? = nil) -> InfrastructurePage {
+    let page = galleryInfrastructurePage()
+    var hosts = page.hosts
+    let machine = hosts.hosts.first { $0.isMachine }!
+    hosts.hosts.append(InfrastructureHost(
+        id: "hst_web", name: "web", accountID: machine.accountID, createdBy: "person", machineID: machine.id,
+        status: failed == nil ? InfrastructurePage.makingVM : InfrastructurePage.makingFailed,
+        vmSettings: InfrastructureVMSettings(cpuCores: 4, memoryGB: 4, diskGB: 100), stepFailed: failed
+    ))
+    return InfrastructurePage(providers: page.providers, hosts: hosts, now: infrastructureNow)
+}
+
+/// The page with three host VMs, the one for sites started and serving one.
+@MainActor
+func infrastructureSitesPage() -> InfrastructurePage {
+    let page = galleryInfrastructurePage("infrastructure-vms")
+    var hosts = page.hosts
+    let sites = hosts.hosts.firstIndex { $0.name == "web" }!
+    let running = hosts.hosts.first { $0.name == "symphony-host" }!
+    (hosts.hosts[sites].name, hosts.hosts[sites].status, hosts.hosts[sites].isStopped) = ("sites-1", nil, false)
+    (hosts.hosts[sites].lastReportedAt, hosts.hosts[sites].recreate, hosts.hosts[sites].stop) = (running.lastReportedAt, running.recreate, running.stop)
+    hosts.hosts[sites].repositories = ["mayor-profile"]
+    hosts.hosts[sites].sites = [InfrastructureSite(name: "mayor-profile production", memoryMB: 2432, dataBytes: 50_331_648)]
+    return InfrastructurePage(providers: page.providers, hosts: hosts, now: infrastructureNow)
+}
+
+/// The page with a Mac's VM whose desktop a QA pass has, an end-to-end test and a GitHub job waiting.
+@MainActor
+func infrastructureDesktopPage() -> InfrastructurePage {
+    let page = galleryInfrastructurePage()
+    var hosts = page.hosts
+    let vm = hosts.hosts.firstIndex { $0.machineID != nil }!
+    let machine = hosts.hosts.firstIndex { $0.id == hosts.hosts[vm].machineID }!
+    hosts.hosts[machine].name = "tony-mac"
+    hosts.hosts[vm].status = nil
+    hosts.hosts[vm].desktop = InfrastructureDesktop(holder: "SY-61 QA", waiting: ["SY-62 end-to-end test", "macos checks (app)"])
+    return InfrastructurePage(providers: page.providers, hosts: hosts, now: infrastructureNow)
+}
+
 /// The page in a window `window` pt wide, beside the sidebar and the Settings section list, drawn unscrolled at its
 /// whole height.
 @MainActor
 func infrastructureScreen(
-    _ page: InfrastructurePage, selection: String? = nil, notice: InfrastructureNotice? = nil, window: CGFloat
+    _ page: InfrastructurePage, selection: String? = nil, notice: InfrastructureNotice? = nil, tab: InfrastructurePage.Tab = .machines,
+    runFilter: InfrastructureRuns.Filter = .all, openRun: String? = nil, window: CGFloat
 ) -> some View {
-    InfrastructurePageView(page: page, selection: selection, notice: notice, actions: .none, scrolls: false)
+    InfrastructurePageView(
+        page: page, selection: selection, notice: notice, actions: .none, scrolls: false, tab: tab, runFilter: runFilter, openRun: openRun
+    )
         .inPageContainer()
         .environment(\.offscreenSnapshot, true)
         .frame(width: window - DesignTokens.Layout.sidebarWidth, alignment: .top)
         .fixedSize(horizontal: false, vertical: true)
         .background(DesignTokens.Surface.window.color)
+}
+
+/// Owned with `status` on its Mac's VM, and why the step failed.
+@MainActor
+private func infrastructureVMStatusPage(_ status: String, why: String? = nil) -> InfrastructurePage {
+    let page = galleryInfrastructurePage("infrastructure-vms")
+    var hosts = page.hosts.hosts
+    if let vm = hosts.firstIndex(where: { $0.machineID != nil && $0.system == "macos" }) ?? hosts.firstIndex(where: { $0.machineID != nil }) {
+        hosts[vm].status = status
+        hosts[vm].stepFailed = why
+    }
+    return InfrastructurePage(providers: page.providers, hosts: InfrastructureHosts(hosts: hosts), now: page.now)
 }
 
 /// The add sheet for `kind`, on the provider `provider`, in `phase`, its credential fields filled.
@@ -87,6 +177,23 @@ let infrastructureStates: [(name: String, page: InfrastructurePage, selection: S
     ("infrastructure-page-healthy", galleryInfrastructurePage(), "pac_01M8X6A", nil),
     ("infrastructure-page-check-refused", galleryInfrastructurePage(), "pac_01M8X6C", nil),
     ("infrastructure-page-owned", galleryInfrastructurePage(), "pac_owned", nil),
+    ("infrastructure-page-owned-vms", galleryInfrastructurePage("infrastructure-vms"), "pac_owned", nil),
+    ("infrastructure-page-sites-vm", infrastructureSitesPage(), "pac_owned", nil),
+    ("infrastructure-page-desktop", infrastructureDesktopPage(), "pac_owned", nil),
+    ("infrastructure-page-making-vm", infrastructureMakingPage(), "pac_owned", nil),
+    ("infrastructure-page-making-vm-failed", infrastructureMakingPage(failed: "the disk is full"), "pac_owned", nil),
+    (
+        "infrastructure-page-xcode-missing",
+        infrastructureVMStatusPage(
+            InfrastructurePage.recreateFailed,
+            why: "Xcode_26.6_Apple_silicon.xip is not in ~/Library/Application Support/Symphony/images: download it from developer.apple.com/download/all"),
+        "pac_owned", nil
+    ),
+    ("infrastructure-page-checking-vm", infrastructureVMStatusPage("Checking VM"), "pac_owned", nil),
+    ("infrastructure-page-check-failed", infrastructureVMStatusPage("Check failed: An app can't be opened, clicked and pictured"), "pac_owned", nil),
+    ("infrastructure-page-replacing", infrastructureVMStatusPage("Replacing: 2 runs or jobs left"), "pac_owned", nil),
+    ("infrastructure-page-replacing-copy", infrastructureVMStatusPage("Replacing: copying"), "pac_owned", nil),
+    ("infrastructure-page-replace-stopped", infrastructureVMStatusPage("Replace stopped: A site or its data is on it. Move it first."), "pac_owned", nil),
     ("infrastructure-page-domain", galleryInfrastructurePage(), "dpa_01M8X6E", nil),
     (
         "infrastructure-page-remove-refused", galleryInfrastructurePage(), "pac_01M8X6A",
@@ -94,3 +201,23 @@ let infrastructureStates: [(name: String, page: InfrastructurePage, selection: S
     ),
     ("infrastructure-page-empty", galleryInfrastructurePage("infrastructure-empty"), nil, nil),
 ]
+
+/// The Runs tab (R8): every run, Symphony's only, GitHub's only, nothing running, and one run's page; and the
+/// Machines tab beside it.
+@MainActor
+let infrastructureRunsStates: [(name: String, page: InfrastructurePage, tab: InfrastructurePage.Tab, filter: InfrastructureRuns.Filter, run: String?)] = [
+    ("infrastructure-runs", galleryInfrastructurePage("infrastructure-vms"), .runs, .all, nil),
+    ("infrastructure-runs-symphony", galleryInfrastructurePage("infrastructure-vms"), .runs, .symphony, nil),
+    ("infrastructure-runs-github", galleryInfrastructurePage("infrastructure-vms"), .runs, .github, nil),
+    ("infrastructure-runs-none", infrastructureRunsNonePage(), .runs, .all, nil),
+    ("infrastructure-runs-page", galleryInfrastructurePage("infrastructure-vms"), .runs, .all, "SY-61-qa-1"),
+    ("infrastructure-runs-page-coding", galleryInfrastructurePage("infrastructure-vms"), .runs, .all, "SY-58-coding-2"),
+    ("infrastructure-runs-machines", galleryInfrastructurePage("infrastructure-vms"), .machines, .all, nil),
+]
+
+/// The VMs with nothing running and nothing waiting.
+@MainActor
+private func infrastructureRunsNonePage() -> InfrastructurePage {
+    let page = galleryInfrastructurePage("infrastructure-vms")
+    return InfrastructurePage(providers: page.providers, hosts: page.hosts, now: page.now, runs: InfrastructureRuns(running: [], waiting: []))
+}

@@ -1,4 +1,4 @@
-// Package tart is a Mac's host VM, driven through the tart CLI: the counterpart of package hyperv on
+// Package tart is a Mac's host VMs, driven through the tart CLI: the counterpart of package hyperv on
 // a Windows machine, behind the same methods (agent.VM), so the machine's agent decides the same for
 // both. It only translates each step into tart's:
 //
@@ -13,6 +13,7 @@
 //     the guest, through the Tart Guest Agent (`tart exec`), on its standard input, so the
 //     enrolment token is never on a command line or on the Mac's disk (RemoveSeed has nothing to
 //     remove);
+//   - a VM set up and not yet any host's is kept as a copy (copies.go), which the next one is cloned from;
 //   - the owner (the enrolment the VM was made for) is kept in a file beside the job, as Hyper-V
 //     keeps it in the VM's notes.
 //
@@ -30,18 +31,22 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/hostvm"
+	"github.com/tonypine/symphony/host_agent/internal/machine"
 )
 
 // Image is the macOS image the host VM is cloned from: Cirrus Labs' macOS with Xcode, which carries
-// Homebrew, the Tart Guest Agent and an administrator with passwordless sudo.
-const Image = "ghcr.io/cirruslabs/macos-tahoe-xcode:latest"
+// Homebrew, the Tart Guest Agent and an administrator with passwordless sudo. It is pinned: a tag that moves would
+// download 69 GB again, and make a VM nobody tried.
+const Image = "ghcr.io/cirruslabs/macos-tahoe-xcode@sha256:71d9dc1d6c4614b7ecbb328753124912b43425fc8cf1c4085d7f352026df6601"
 
-// Label is the launchd job that runs the VM in the person's session.
+// Label is the launchd job that runs the Mac's first VM in the person's session; another VM's ends with its name.
 const Label = "com.tonypine.symphony.host-vm"
 
 // screen is the VM's display: an image's own is 1024x768, too small for a desktop suite's windows.
@@ -95,7 +100,7 @@ func tail(text string, size int) string {
 	return text
 }
 
-// VM is the Mac's host VM.
+// VM is one host VM of the Mac: the first one (New), or another (Fleet.Open).
 type VM struct {
 	Name string
 	// Dir holds the VM's owner file.
@@ -110,6 +115,10 @@ type VM struct {
 	LaunchAgents string
 	UID          int
 	Run          Runner
+	// ImagesDir is the person's folder with the Xcode a new VM gets (xcodeFile): Apple gives it only to who signs in.
+	ImagesDir string
+	// FreeDiskGB is the Mac's free disk, zero when it could not be read.
+	FreeDiskGB func() float64
 	// GuestWait is how long Create waits for the guest's agent to answer after the VM starts.
 	GuestWait time.Duration
 	// AnswerWithin is how long the guest has to end a short command: one that hangs answers none.
@@ -120,6 +129,13 @@ type VM struct {
 	Stage func(stage string, done, total int64)
 	// Log, when set, keeps the provisioning script's output of a creation that worked.
 	Log *log.Logger
+	// pulling is held by one of the Mac's VMs at a time, while it has tart pull the image they share.
+	pulling *sync.Mutex
+	// copying is held by one of the Mac's VMs at a time, while it clones the set-up's copy, keeps it or deletes it: a
+	// copy is never deleted in the middle of a sibling's clone. answeredCopies are the copies a VM made of them answered
+	// from, since the agent started: a good copy, which a later VM's silence does not remove.
+	copying        *sync.Mutex
+	answeredCopies *sync.Map
 }
 
 // New is the host VM `symphony-host`, cloned from Image, run by tart at tartPath, its owner kept
@@ -127,7 +143,7 @@ type VM struct {
 func New(dir, tartPath string) *VM {
 	home, _ := os.UserHomeDir()
 	return &VM{
-		Name:         "symphony-host",
+		Name:         hostvm.FirstName,
 		Dir:          dir,
 		Image:        Image,
 		Tart:         tartPath,
@@ -138,7 +154,13 @@ func New(dir, tartPath string) *VM {
 		Run:          Exec{},
 		GuestWait:    10 * time.Minute,
 		AnswerWithin: 10 * time.Second,
+		ImagesDir:    filepath.Join(home, "Library", "Application Support", "Symphony", "images"),
+		FreeDiskGB:   func() float64 { return machine.New().Read().DiskFreeGB },
 		Sleep:        time.Sleep,
+		pulling:      &sync.Mutex{},
+
+		copying:        &sync.Mutex{},
+		answeredCopies: &sync.Map{},
 	}
 }
 
@@ -174,8 +196,24 @@ func (v *VM) EnsureAutoStart(ctx context.Context) error {
 	return nil
 }
 
-// FetchImage pulls the image once: an image tart holds already is kept.
+// FetchImage has what a new VM is made from: the copy of one set up before, or the image, pulled once, and the Xcode
+// that goes into it. It refuses on a Mac with too little disk for either.
 func (v *VM) FetchImage(ctx context.Context) error {
+	v.pulling.Lock()
+	defer v.pulling.Unlock()
+	copied, err := v.holdsCopy(ctx)
+	if err != nil {
+		return err
+	}
+	if copied {
+		return hostvm.CheckRoom(v.FreeDiskGB(), copyNeedsGB)
+	}
+	if _, err := v.xcodeFile(); err != nil {
+		return err
+	}
+	if err := hostvm.CheckRoom(v.FreeDiskGB(), setUpNeedsGB); err != nil {
+		return err
+	}
 	held, _, err := v.heldImage(ctx)
 	if err != nil || held {
 		return err
@@ -231,20 +269,16 @@ func (v *VM) Inspect(ctx context.Context) (hostvm.State, error) {
 	_, imageDisk, _ := v.heldImage(ctx)
 	exists, err := v.exists(ctx)
 	if err != nil || !exists {
-		return hostvm.State{ImageDiskGB: imageDisk}, err
+		return hostvm.State{ImageDiskGB: imageDisk, Stopped: v.stop().Noted()}, err
 	}
-	output, err := v.Run.Run(ctx, "", v.Tart, "get", v.Name, "--format", "json")
+	found, err := v.describe(ctx)
 	if err != nil {
 		return hostvm.State{}, fmt.Errorf("the host VM's state: %w", err)
-	}
-	var found described
-	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &found); err != nil {
-		return hostvm.State{}, fmt.Errorf("the host VM's state: %q: %w", output, err)
 	}
 	state := hostvm.State{
 		Exists: true, State: stateWord(found.State),
 		CPUCores: found.CPU, MemoryGB: found.Memory / 1024, DiskGB: found.Disk,
-		Owner: v.readOwner(), ImageDiskGB: imageDisk, Unfinished: v.making().Unfinished(),
+		Owner: v.readOwner(), ImageDiskGB: imageDisk, Unfinished: v.making().Unfinished(), Stopped: v.stop().Noted(),
 	}
 	if state.State == "Running" {
 		state.Address = v.address(ctx)
@@ -270,20 +304,21 @@ func stateWord(state string) string {
 }
 
 func (v *VM) exists(ctx context.Context) (bool, error) {
+	vms, err := v.localVMs(ctx)
+	return slices.ContainsFunc(vms, func(vm listed) bool { return vm.Name == v.Name }), err
+}
+
+// localVMs are the VMs tart holds, whoever made them.
+func (v *VM) localVMs(ctx context.Context) ([]listed, error) {
 	output, err := v.Run.Run(ctx, "", v.Tart, "list", "--source", "local", "--format", "json")
 	if err != nil {
-		return false, fmt.Errorf("the host VM's state: %w", err)
+		return nil, fmt.Errorf("the host VM's state: %w", err)
 	}
 	var vms []listed
 	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &vms); err != nil {
-		return false, fmt.Errorf("the host VM's state: %q: %w", output, err)
+		return nil, fmt.Errorf("the host VM's state: %q: %w", output, err)
 	}
-	for _, vm := range vms {
-		if vm.Name == v.Name {
-			return true, nil
-		}
-	}
-	return false, nil
+	return vms, nil
 }
 
 // address is the guest's address from the NAT's leases; empty when it has none yet.
@@ -295,9 +330,9 @@ func (v *VM) address(ctx context.Context) string {
 	return strings.TrimSpace(output)
 }
 
-// Create clones the image into the VM for owner, gives it settings (its disk only grows from the
-// image's), starts it through its launchd job, waits for the guest's agent and runs userData
-// (Symphony's provisioning script) in it as root. Once the script's writes are synced it keeps owner
+// Create clones the copy of a VM set up before into the VM for owner, or the image, which it then sets up (setUp),
+// gives it settings (its disk only grows from the image's), starts it through its launchd job, waits for the guest's
+// agent and runs provisioning's Identity in it as root. Once the script's writes are synced it keeps owner
 // beside the VM, and restarts the VM: the script made the desktop user macOS logs in at boot, and installed the host
 // agent's daemon, which starts at boot (the script does not start it, so a restart never cuts the
 // agent's enrolment short). The script's output, a success's too, goes to Log.
@@ -310,7 +345,7 @@ func (v *VM) address(ctx context.Context) string {
 // would write over it. The error says why it failed, the
 // script's output with it. A restart that fails after that keeps the VM: its agent starts at its
 // next boot.
-func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) (err error) {
+func (v *VM) Create(ctx context.Context, provisioning hostvm.Provisioning, settings hostvm.Settings, owner hostvm.Owner) (err error) {
 	exists, err := v.exists(ctx)
 	if err != nil {
 		return err
@@ -321,11 +356,18 @@ func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settin
 	if err := v.making().Begin(); err != nil {
 		return err
 	}
+	if v.stop().Noted() {
+		// A VM that was stopped and is gone: the new one runs.
+		if err := errors.Join(v.setJobEnabled(ctx, true), v.stop().Forget()); err != nil {
+			return fmt.Errorf("creating the host VM: %w", err)
+		}
+	}
 	v.stage(hostvm.StageCreate, 0, 0)
 	// A job left loaded would start the VM before it has its settings.
 	v.stopVM(ctx)
-	if _, err := v.Run.Run(ctx, "", v.Tart, "clone", v.Image, v.Name); err != nil {
-		return fmt.Errorf("creating the host VM: %w", err)
+	source, setsUp, err := v.cloneSource(ctx, provisioning)
+	if err != nil {
+		return err
 	}
 	provisioned := false
 	defer func() {
@@ -333,6 +375,16 @@ func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settin
 			err = v.removeFailedVM(context.WithoutCancel(ctx), err)
 		}
 	}()
+	// madeCopy: the VM is made of the copy, or kept it from its set-up. Its guest answering proves the copy good.
+	madeCopy := source == v.copyName()
+	if setsUp {
+		kept, err := v.setUp(ctx, provisioning.SetUp, settings)
+		if err != nil {
+			return err
+		}
+		madeCopy = kept
+		v.stage(hostvm.StageCreate, 0, 0)
+	}
 	if err := v.set(ctx, settings); err != nil {
 		return fmt.Errorf("creating the host VM: %w", err)
 	}
@@ -340,9 +392,12 @@ func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settin
 		return err
 	}
 	if err := v.awaitGuest(ctx); err != nil {
-		return err
+		return v.copyAnswersNot(ctx, err, setsUp || source == v.copyName())
 	}
-	output, err := v.Run.Run(ctx, userData, v.Tart, "exec", "-i", v.Name, "/usr/bin/sudo", "-n", "/bin/sh", "-s")
+	if madeCopy {
+		v.answeredCopies.Store(v.copyName(), true)
+	}
+	output, err := v.Run.Run(ctx, provisioning.Identity, v.Tart, "exec", "-i", v.Name, "/usr/bin/sudo", "-n", "/bin/sh", "-s")
 	if err != nil {
 		return fmt.Errorf("provisioning the host VM: %w", err)
 	}
@@ -363,6 +418,40 @@ func (v *VM) Create(ctx context.Context, userData string, settings hostvm.Settin
 		return err
 	}
 	return v.awaitGuest(ctx)
+}
+
+// copyAnswersNot is failure, the guest of a VM made from a set-up's copy that never answered at its first boot, with what
+// tart said of the VM, and with the copy removed: every VM made of it would start the same, and the next VM is set up
+// again. A copy a VM made of it answered from stays: the silence is this VM's, or a Mac too busy. made says the VM was
+// made of the copy, or of the set-up that kept it.
+func (v *VM) copyAnswersNot(ctx context.Context, failure error, made bool) error {
+	if said := strings.TrimSpace(readTail(v.runLog(), 1500)); said != "" {
+		failure = fmt.Errorf("%w; tart run said: %s", failure, said)
+	}
+	if !made {
+		return failure
+	}
+	if _, answered := v.answeredCopies.Load(v.copyName()); answered {
+		return fmt.Errorf("%w (the set-up's copy %s it was made from is kept: a VM made of it answered)", failure, v.copyName())
+	}
+	v.copying.Lock()
+	defer v.copying.Unlock()
+	if copied, err := v.holdsCopy(ctx); err != nil || !copied {
+		return failure
+	}
+	if _, err := v.Run.Run(context.WithoutCancel(ctx), "", v.Tart, "delete", v.copyName()); err != nil {
+		return fmt.Errorf("%w (and the set-up's copy %s it was made from could not be removed: %w)", failure, v.copyName(), err)
+	}
+	return fmt.Errorf("%w (the set-up's copy %s it was made from is removed: the next VM is set up again)", failure, v.copyName())
+}
+
+// readTail is the last size bytes of the file at path; "" when there is none.
+func readTail(path string, size int) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return tail(string(data), size)
 }
 
 // removeFailedVM removes the VM a creation that failed with failure left, its launchd job (which
@@ -411,15 +500,23 @@ func (v *VM) set(ctx context.Context, settings hostvm.Settings) error {
 
 // disk is the size of the VM's disk, in GB.
 func (v *VM) disk(ctx context.Context) (int, error) {
-	output, err := v.Run.Run(ctx, "", v.Tart, "get", v.Name, "--format", "json")
+	found, err := v.describe(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("the host VM's disk: %w", err)
 	}
-	var found described
-	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &found); err != nil {
-		return 0, fmt.Errorf("the host VM's disk: %q: %w", output, err)
-	}
 	return found.Disk, nil
+}
+
+func (v *VM) describe(ctx context.Context) (described, error) {
+	var found described
+	output, err := v.Run.Run(ctx, "", v.Tart, "get", v.Name, "--format", "json")
+	if err != nil {
+		return found, err
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(output)), &found); err != nil {
+		return found, fmt.Errorf("%q: %w", output, err)
+	}
+	return found, nil
 }
 
 // awaitGuest waits until the guest's agent runs a command, at most GuestWait.
@@ -454,6 +551,11 @@ func (v *VM) inGuest(ctx context.Context, args ...string) error {
 // Restart has the guest shut down, when it still answers, and starts the VM again. tart has no clean stop of its
 // own, so the guest is told, and given a minute to end what runs in it before the VM is stopped.
 func (v *VM) Restart(ctx context.Context) error {
+	v.shutDownGuest(ctx)
+	return v.stopAndStart(ctx)
+}
+
+func (v *VM) shutDownGuest(ctx context.Context) {
 	if v.inGuest(ctx, "/bin/sync") == nil {
 		_ = v.inGuest(ctx, "/usr/bin/sudo", "-n", "/sbin/shutdown", "-h", "now")
 		for wait := 0; wait < 12 && v.inGuest(ctx, "/usr/bin/true") == nil; wait++ {
@@ -462,7 +564,45 @@ func (v *VM) Restart(ctx context.Context) error {
 		// Its agent ends before its disks are closed.
 		v.Sleep(5 * time.Second)
 	}
-	return v.stopAndStart(ctx)
+}
+
+// Stop has the guest shut down, when it still answers, and has launchd leave the VM's job alone, so it does not start
+// the VM again, at the next login either. One that could not be stopped is given back to launchd.
+func (v *VM) Stop(ctx context.Context) error {
+	if err := v.setJobEnabled(ctx, false); err != nil {
+		return fmt.Errorf("stopping the host VM: %w", err)
+	}
+	v.shutDownGuest(ctx)
+	v.stopVM(ctx)
+	found, err := v.describe(ctx)
+	if err == nil && stateWord(found.State) == "Running" {
+		err = errors.New("it still runs")
+	}
+	if err != nil {
+		return errors.Join(fmt.Errorf("stopping the host VM: %w", err), v.setJobEnabled(context.WithoutCancel(ctx), true))
+	}
+	return v.stop().Note()
+}
+
+// Start starts a VM that was stopped, and has launchd keep it running again.
+func (v *VM) Start(ctx context.Context) error {
+	if err := v.setJobEnabled(ctx, true); err != nil {
+		return fmt.Errorf("starting the host VM: %w", err)
+	}
+	if err := v.EnsureAutoStart(ctx); err != nil {
+		return err
+	}
+	return v.stop().Forget()
+}
+
+// setJobEnabled says whether launchd may load the VM's job, which it remembers across logins.
+func (v *VM) setJobEnabled(ctx context.Context, enabled bool) error {
+	verb := "disable"
+	if enabled {
+		verb = "enable"
+	}
+	_, err := v.Run.Run(ctx, "", v.Launchctl, verb, v.domain()+"/"+v.label())
+	return err
 }
 
 // stopAndStart stops the VM's job, and with it the VM, and starts it again.
@@ -509,9 +649,11 @@ func (v *VM) Finished() error { return v.making().End() }
 
 func (v *VM) making() hostvm.Making { return hostvm.MakingIn(v.Dir, v.Name) }
 
-// Recreate removes the VM and its owner file, whatever it holds, and creates it again with userData and
+func (v *VM) stop() hostvm.Stop { return hostvm.StopIn(v.Dir, v.Name) }
+
+// Recreate removes the VM and its owner file, whatever it holds, and creates it again with provisioning and
 // settings for owner. Its caller has Symphony's yes (agent.recreate), asked right before.
-func (v *VM) Recreate(ctx context.Context, userData string, settings hostvm.Settings, owner hostvm.Owner) error {
+func (v *VM) Recreate(ctx context.Context, provisioning hostvm.Provisioning, settings hostvm.Settings, owner hostvm.Owner) error {
 	if err := v.making().Begin(); err != nil {
 		return err
 	}
@@ -528,7 +670,7 @@ func (v *VM) Recreate(ctx context.Context, userData string, settings hostvm.Sett
 	if err := os.Remove(v.ownerPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("removing the host VM: %w", err)
 	}
-	return v.Create(ctx, userData, settings, owner)
+	return v.Create(ctx, provisioning, settings, owner)
 }
 
 // Reconfigure gives the VM settings: it stops the VM, sets its cores and memory, grows its disk when
@@ -575,7 +717,7 @@ func (v *VM) RemoveSeed(context.Context) error { return nil }
 // stopVM unloads the VM's job, which stops its `tart run`, and stops the VM should it still run.
 // Either may have nothing to stop.
 func (v *VM) stopVM(ctx context.Context) {
-	_, _ = v.Run.Run(ctx, "", v.Launchctl, "bootout", v.domain()+"/"+Label)
+	_, _ = v.Run.Run(ctx, "", v.Launchctl, "bootout", v.domain()+"/"+v.label())
 	_, _ = v.Run.Run(ctx, "", v.Tart, "stop", v.Name)
 }
 
@@ -585,23 +727,34 @@ func (v *VM) startJob(ctx context.Context) error {
 }
 
 func (v *VM) jobLoaded(ctx context.Context) bool {
-	_, err := v.Run.Run(ctx, "", v.Launchctl, "print", v.domain()+"/"+Label)
+	_, err := v.Run.Run(ctx, "", v.Launchctl, "print", v.domain()+"/"+v.label())
 	return err == nil
 }
 
 // writeJob writes the VM's launchd job: `tart run --no-graphics <name>`, kept alive and started at
 // load, its output in Dir.
 func (v *VM) writeJob() error {
+	return v.writeJobText(Job(v.Tart, v.Name, v.label(), v.runLog()))
+}
+
+func (v *VM) runLog() string { return filepath.Join(v.Dir, "tart-run.log") }
+
+func (v *VM) writeJobText(text string) error {
 	if err := os.MkdirAll(v.LaunchAgents, 0o755); err != nil {
 		return err
 	}
-	return os.WriteFile(v.jobPath(), []byte(Job(v.Tart, v.Name, filepath.Join(v.Dir, "tart-run.log"))), 0o644)
+	return os.WriteFile(v.jobPath(), []byte(text), 0o644)
 }
 
-// Job is the launchd job that runs the VM name with tart, its output going to log.
-func Job(tartPath, name, log string) string {
+// Job is the launchd job called label that runs the VM name with tart, its output going to log. It gives way to what the
+// person does on the Mac (Nice).
+func Job(tartPath, name, label, log string) string {
+	return jobText([]string{tartPath, "run", "--no-graphics", name}, label, log, true)
+}
+
+func jobText(command []string, label, log string, keptAlive bool) string {
 	var arguments strings.Builder
-	for _, value := range []string{tartPath, "run", "--no-graphics", name} {
+	for _, value := range command {
 		arguments.WriteString("\t\t<string>" + escape(value) + "</string>\n")
 	}
 	return `<?xml version="1.0" encoding="UTF-8"?>
@@ -609,14 +762,16 @@ func Job(tartPath, name, log string) string {
 <plist version="1.0">
 <dict>
 	<key>Label</key>
-	<string>` + Label + `</string>
+	<string>` + label + `</string>
 	<key>ProgramArguments</key>
 	<array>
 ` + arguments.String() + `	</array>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
-	<true/>
+	<` + strconv.FormatBool(keptAlive) + `/>
+	<key>Nice</key>
+	<integer>10</integer>
 	<key>StandardOutPath</key>
 	<string>` + escape(log) + `</string>
 	<key>StandardErrorPath</key>
@@ -633,7 +788,14 @@ func escape(text string) string {
 
 func (v *VM) domain() string { return "gui/" + strconv.Itoa(v.UID) }
 
-func (v *VM) jobPath() string { return filepath.Join(v.LaunchAgents, Label+".plist") }
+func (v *VM) label() string {
+	if v.Name == hostvm.FirstName {
+		return Label
+	}
+	return Label + "." + v.Name
+}
+
+func (v *VM) jobPath() string { return filepath.Join(v.LaunchAgents, v.label()+".plist") }
 
 func (v *VM) ownerPath() string { return filepath.Join(v.Dir, v.Name+".owner") }
 

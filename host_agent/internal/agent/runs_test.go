@@ -15,13 +15,17 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/heavy"
+	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
@@ -289,8 +293,8 @@ func TestRunStartCreatesTheSandboxAndStartsTheRunnerWithOnlyTheNamedCredentials(
 	if !reflect.DeepEqual(started.Env, want) {
 		t.Fatalf("env %v", started.Env)
 	}
-	if runs.SlotsUsed() != 1 {
-		t.Fatalf("slots used %d", runs.SlotsUsed())
+	if len(runs.Held()) != 1 {
+		t.Fatalf("slots used %d", len(runs.Held()))
 	}
 	if strings.Contains(logs.String(), "-value") {
 		t.Fatalf("a credential is in the logs: %q", logs.String())
@@ -302,8 +306,8 @@ func TestRunStartCreatesTheSandboxAndStartsTheRunnerWithOnlyTheNamedCredentials(
 	if err := runs.Handle(ctx, start(t, "run-2", next)); err != nil {
 		t.Fatal(err)
 	}
-	if runs.SlotsUsed() != 1 {
-		t.Fatalf("slots used %d", runs.SlotsUsed())
+	if len(runs.Held()) != 1 {
+		t.Fatalf("slots used %d", len(runs.Held()))
 	}
 }
 
@@ -319,8 +323,8 @@ func TestAPullRequestsRunGetsASandboxOfItsOwnBesideTheTicketsAndRemoveFreesIt(t 
 	if err := runs.Handle(ctx, start(t, "pr-formbricks-7-1", pullRequestSpec)); err != nil {
 		t.Fatal(err)
 	}
-	if runs.SlotsUsed() != 2 {
-		t.Fatalf("slots used %d", runs.SlotsUsed())
+	if len(runs.Held()) != 2 {
+		t.Fatalf("slots used %d", len(runs.Held()))
 	}
 	if err := runs.Handle(ctx, command(t, map[string]any{"id": 3, "type": "run.remove", "run_id": "pr-formbricks-7-1"})); err != nil {
 		t.Fatal(err)
@@ -329,8 +333,8 @@ func TestAPullRequestsRunGetsASandboxOfItsOwnBesideTheTicketsAndRemoveFreesIt(t 
 	if !reflect.DeepEqual(driver.calls, want) {
 		t.Fatalf("calls %v", driver.calls)
 	}
-	if runs.SlotsUsed() != 1 {
-		t.Fatalf("slots used %d", runs.SlotsUsed())
+	if len(runs.Held()) != 1 {
+		t.Fatalf("slots used %d", len(runs.Held()))
 	}
 }
 
@@ -367,7 +371,7 @@ func TestARunStartThatCannotRunIsRefused(t *testing.T) {
 		if declinedPermanently(err) != permanentCases[name] {
 			t.Errorf("%s: permanent %v", name, declinedPermanently(err))
 		}
-		if len(driver.started) != 0 || runs.SlotsUsed() != 0 {
+		if len(driver.started) != 0 || len(runs.Held()) != 0 {
 			t.Errorf("%s: started %v", name, driver.calls)
 		}
 		if _, err := os.Stat(runs.Runners.Folder(runnerTree)); err == nil && !runnerKept[name] {
@@ -471,8 +475,8 @@ func TestStopKeepsTheSandboxAndRemoveDeletesIt(t *testing.T) {
 	if err := runs.Handle(ctx, command(t, map[string]any{"id": 3, "type": "run.stop", "run_id": "run-1"})); err != nil {
 		t.Fatal(err)
 	}
-	if runs.SlotsUsed() != 1 {
-		t.Fatalf("a stopped run's ticket keeps its slot: %d", runs.SlotsUsed())
+	if len(runs.Held()) != 1 {
+		t.Fatalf("a stopped run's ticket keeps its slot: %d", len(runs.Held()))
 	}
 	if err := runs.Handle(ctx, command(t, map[string]any{"id": 4, "type": "run.remove", "run_id": "run-1"})); err != nil {
 		t.Fatal(err)
@@ -480,8 +484,8 @@ func TestStopKeepsTheSandboxAndRemoveDeletesIt(t *testing.T) {
 	if !reflect.DeepEqual(driver.calls, []string{"stop formbricks-SY-1", "remove formbricks-SY-1"}) {
 		t.Fatalf("calls %v", driver.calls)
 	}
-	if runs.SlotsUsed() != 0 {
-		t.Fatalf("slots used %d", runs.SlotsUsed())
+	if len(runs.Held()) != 0 {
+		t.Fatalf("slots used %d", len(runs.Held()))
 	}
 
 	// A run it does not know has nothing to stop or remove.
@@ -506,8 +510,8 @@ func TestAFailedStopOrRemoveIsRefused(t *testing.T) {
 			t.Errorf("%s accepted", kind)
 		}
 	}
-	if runs.SlotsUsed() != 1 {
-		t.Fatalf("slots used %d", runs.SlotsUsed())
+	if len(runs.Held()) != 1 {
+		t.Fatalf("slots used %d", len(runs.Held()))
 	}
 }
 
@@ -898,8 +902,8 @@ func TestAStopOrRemoveOfARunTheTicketMovedOnFromLeavesTheSandboxAlone(t *testing
 			t.Fatalf("%s: %v", kind, err)
 		}
 	}
-	if driver.count("stop ") != 0 || driver.count("remove ") != 0 || runs.SlotsUsed() != 1 {
-		t.Fatalf("calls %v slots %d", driver.calls, runs.SlotsUsed())
+	if driver.count("stop ") != 0 || driver.count("remove ") != 0 || len(runs.Held()) != 1 {
+		t.Fatalf("calls %v slots %d", driver.calls, len(runs.Held()))
 	}
 	if !strings.Contains(logs.String(), "run.stop for run run-1: the sandbox's run is now run-2") {
 		t.Fatalf("logs %q", logs.String())
@@ -911,7 +915,7 @@ func TestAStopOrRemoveOfARunTheTicketMovedOnFromLeavesTheSandboxAlone(t *testing
 	if err := runs.Handle(ctx, command(t, map[string]any{"id": 6, "type": "run.stop", "run_id": "run-2"})); err != nil || driver.count("stop ") != 1 {
 		t.Fatalf("stop run-2: %v %v", err, driver.calls)
 	}
-	if err := runs.Handle(ctx, command(t, map[string]any{"id": 7, "type": "run.remove", "run_id": "run-2"})); err != nil || driver.count("remove ") != 1 || runs.SlotsUsed() != 0 {
+	if err := runs.Handle(ctx, command(t, map[string]any{"id": 7, "type": "run.remove", "run_id": "run-2"})); err != nil || driver.count("remove ") != 1 || len(runs.Held()) != 0 {
 		t.Fatalf("remove run-2: %v %v", err, driver.calls)
 	}
 }
@@ -989,6 +993,33 @@ func TestARunWhoseRunnerTheDriverSawEndIsGoneAtOnceAndSaysHowItEnded(t *testing.
 	want := []manifest.Run{{RunID: "run-1", RunnerGone: true, RunnerEnd: &manifest.RunnerEnd{Status: "exit status 1", Output: "default CA trust store not available"}}}
 	if got := runs.Reported(ctx, time.Now()); !sameRuns(got, want) {
 		t.Fatalf("ended: %+v", got)
+	}
+}
+
+// killingDriver is a driver whose sandboxes' processes were killed for their memory (sandbox.MemoryKills).
+type killingDriver struct {
+	*sandboxes
+	killedAt int
+}
+
+func (d *killingDriver) MemoryKilledAt(context.Context, sandbox.Sandbox) int { return d.killedAt }
+
+func TestARunWhoseRunnerIsGoneSaysItsSandboxRanOutOfMemory(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	runs.Sandboxes = &killingDriver{sandboxes: driver, killedAt: 4096}
+	// A build that was killed leaves a runner that still runs: the step says it, not the host.
+	driver.state = sandbox.StateRunning
+	later := time.Now().Add(RunnerStartGrace)
+	if got := runs.Reported(ctx, later); !sameRuns(got, []manifest.Run{{RunID: "run-1"}}) {
+		t.Fatalf("running: %+v", got)
+	}
+	driver.state = sandbox.StateIdle
+	if got := runs.Reported(ctx, later); !sameRuns(got, []manifest.Run{{RunID: "run-1", RunnerGone: true, OutOfMemoryMB: 4096}}) {
+		t.Fatalf("gone: %+v", got)
 	}
 }
 
@@ -1254,4 +1285,90 @@ func TestTheContractsAnswerAndQuestionEndReachTheRunnerAsItsSocketLines(t *testi
 	}
 	same(driver.delivered[0], "answer_socket_line")
 	same(driver.delivered[1], "question_ended_socket_line")
+}
+
+// The limits a person set on the host hold from the run that brings them: a start past them is declined as full, and one
+// whose ticket has its sandbox here goes on.
+func TestARunPastTheHostsLimitsIsDeclinedFull(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	other := strings.ReplaceAll(strings.ReplaceAll(runSpec, "SY-1", "SY-2"), "run-1", "run-2")
+
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	runs.SetLimits(&capacity.Limits{Places: 2, Tickets: 2, GitHubJobs: 1, KeptForGitHub: 1})
+	err := runs.Handle(ctx, start(t, "run-2", other))
+	var declined *commands.Declined
+	if !errors.As(err, &declined) || declined.Code != commands.DeclinedFull || declined.Permanent || declined.Reason != "the host has no place left: it holds 1 of the 1 tickets it takes" {
+		t.Fatalf("err %v", err)
+	}
+	if held := runs.Held(); !reflect.DeepEqual(held, []string{"formbricks-SY-1"}) {
+		t.Fatalf("held %v", held)
+	}
+
+	driver.state = sandbox.StateIdle
+	if err := runs.Handle(ctx, start(t, "run-3", strings.ReplaceAll(runSpec, "run-1", "run-3"))); err != nil {
+		t.Fatalf("a ticket with its sandbox here: %v", err)
+	}
+
+	raised := start(t, "run-2", other)
+	var fields map[string]any
+	if err := json.Unmarshal(raised.Data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["vm_limits"] = map[string]any{"places": 3, "tickets": 2, "kept_for_github": 1}
+	if err := runs.Handle(ctx, command(t, fields)); err != nil {
+		t.Fatalf("with the limits the run brings: %v", err)
+	}
+}
+
+// queueingDriver is a driver whose sandboxes' heavy steps wait for their turn (sandbox.HeavySteps).
+type queueingDriver struct {
+	*sandboxes
+	queue heavy.Queue
+}
+
+func (d *queueingDriver) HeavySteps() *heavy.Queue { return &d.queue }
+
+func TestTheHostsLimitsHoldItsHeavySteps(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	queueing := &queueingDriver{sandboxes: driver}
+	runs.Sandboxes = queueing
+	runs.SetLimits(&capacity.Limits{Places: 2, Tickets: 2, HeavySteps: 1})
+	if _, err := queueing.queue.Wait(context.Background(), heavy.Step{Holder: "a"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	waited := make(chan error, 1)
+	go func() {
+		_, err := queueing.queue.Wait(context.Background(), heavy.Step{Holder: "b"}, func([]string) { runs.SetLimits(nil) })
+		waited <- err
+	}()
+	if err := <-waited; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAGitHubJobTakesItsPlacesShareOfTheCPUs(t *testing.T) {
+	runs, _, _, _ := newRuns(t, t.TempDir())
+	if cpus := runs.PlaceCPUs(); cpus != 0 {
+		t.Fatalf("%v CPUs with no limits", cpus)
+	}
+	runs.SetLimits(&capacity.Limits{Places: 1})
+	if cpus := runs.PlaceCPUs(); cpus != float64(runtime.NumCPU()) {
+		t.Fatalf("%v CPUs of %d", cpus, runtime.NumCPU())
+	}
+}
+
+func TestAGitHubJobTakesItsPlacesShareOfTheDisk(t *testing.T) {
+	runs, _, _, _ := newRuns(t, t.TempDir())
+	whole := capacity.Limits{Places: 1}.PlaceDiskGB(machine.DiskGB())
+	// A start may come before Symphony's limits: the job is capped all the same.
+	if gb := runs.PlaceDiskGB(); gb != whole || float64(gb) >= machine.DiskGB() {
+		t.Fatalf("%d GB of %v with no limits", gb, machine.DiskGB())
+	}
+	runs.SetLimits(&capacity.Limits{Places: 2})
+	if gb := runs.PlaceDiskGB(); gb > whole/2 {
+		t.Fatalf("%d GB of %d", gb, whole)
+	}
 }
