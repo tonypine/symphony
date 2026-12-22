@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -48,6 +49,8 @@ type Lock struct {
 	blocked error
 	// pass is the pass that left what the desktop is blocked by, "" when none is known to.
 	pass string
+	// blockedFor is what else blocks the desktop, by its cause (BlockFor), each until UnblockFor.
+	blockedFor map[string]error
 	// holder is whose turn it is, nil for no one's of this process, and waiting who asked for one, the first one next.
 	holder  *manifest.DesktopTurn
 	waiting []*waiter
@@ -257,17 +260,50 @@ func (l *Lock) Block(pass string, reason error) {
 // Unblock has Take wait for the lock again.
 func (l *Lock) Unblock() { l.Block("", nil) }
 
-// BlockedBy is what the desktop is blocked by (Block), nil when nothing.
+// BlockFor has every Take answer reason, as Block does, until UnblockFor(cause): what blocks the desktop for cause (a home
+// still open to the desktop user) is kept apart from Block's, so neither's end ends the other's.
+func (l *Lock) BlockFor(cause string, reason error) {
+	l.mu.Lock()
+	if l.blockedFor == nil {
+		l.blockedFor = map[string]error{}
+	}
+	_, before := l.blockedFor[cause]
+	l.blockedFor[cause] = reason
+	l.mu.Unlock()
+	if !before && l.Changed != nil {
+		l.Changed()
+	}
+}
+
+// UnblockFor ends what BlockFor(cause) blocked.
+func (l *Lock) UnblockFor(cause string) {
+	l.mu.Lock()
+	_, before := l.blockedFor[cause]
+	delete(l.blockedFor, cause)
+	l.mu.Unlock()
+	if before && l.Changed != nil {
+		l.Changed()
+	}
+}
+
+// BlockedBy is what the desktop is blocked by (Block, BlockFor), nil when nothing.
 func (l *Lock) BlockedBy() error {
 	_, reason := l.BlockedByPass()
 	return reason
 }
 
-// BlockedByPass is what the desktop is blocked by, with the pass that left it (Block).
+// BlockedByPass is what the desktop is blocked by, with the pass that left it (Block); what BlockFor blocks it for, its
+// first cause's, when Block does not, with no pass.
 func (l *Lock) BlockedByPass() (pass string, reason error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.pass, l.blocked
+	if l.blocked != nil {
+		return l.pass, l.blocked
+	}
+	for _, cause := range slices.Sorted(maps.Keys(l.blockedFor)) {
+		return "", l.blockedFor[cause]
+	}
+	return "", nil
 }
 
 // Ensure makes the lock file when it is not there, readable by all (0644), so a QA pass that is not

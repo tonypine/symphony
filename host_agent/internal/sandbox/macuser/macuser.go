@@ -707,13 +707,7 @@ func (d *Driver) openHome(owner, home string) (hold desktop.HomeHold, open func(
 			return nil, err
 		}
 		opened = true
-		return func() {
-			ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
-			defer cancel()
-			if err := d.takeBackHome(ctx, home, state, d.desktopOpen()); err != nil {
-				d.Log.Printf("%s: the home after its desktop job: %v", owner, err)
-			}
-		}, nil
+		return func() { d.takeBackOrBlock(owner, home, state, d.desktopOpen()) }, nil
 	}
 	return hold, open
 }
@@ -733,6 +727,9 @@ func (d *Driver) openFor(ctx context.Context, owner, home string, state *homeSta
 		return console, user, fmt.Errorf("the home's user %s is not there", owner)
 	}
 	if _, err = d.run(ctx, d.Tools.Chmod, "+a", d.desktopOpen(), home); err != nil {
+		// It may have been given all the same (chmod cut short by its timeout): it is taken back.
+		state.open = true
+		d.takeBackOrBlock(owner, home, state, d.desktopOpen())
 		return console, user, err
 	}
 	state.open = true
@@ -933,6 +930,53 @@ func noSuchEntry(err error) bool {
 	return errors.As(err, &failed) && (strings.Contains(failed.stderr, "Entry not found") || strings.Contains(failed.stderr, "No ACL present"))
 }
 
+// takeBackAgainEvery is how often a home whose take-back failed is tried again (takeBackOrBlock).
+var takeBackAgainEvery = 10 * time.Second
+
+// takeBackOrBlock takes home, owner's, back from the desktop user (takeBackHome, entries), its caller holding the home
+// (state). While the entries cannot be removed, the home stays open to the desktop user, so no one else's step may run
+// as that user: the desktop is blocked (desktop.Lock.BlockFor), before the one holding it gives it back, and every take
+// answers why (Symphony is told too: UnclosedPasses), and the take-back is tried again every takeBackAgainEvery, the
+// home taken for each try, until it is done, which unblocks the desktop. A home whose entries went but whose
+// desktopInherited could not be given again is closed: that is logged, and blocks nothing.
+func (d *Driver) takeBackOrBlock(owner, home string, state *homeState, entries ...string) {
+	try := func(state *homeState) error {
+		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+		defer cancel()
+		err := d.takeBackHome(ctx, home, state, entries...)
+		if !state.open {
+			if err != nil {
+				d.Log.Printf("%s: %v", owner, err)
+			}
+			return nil
+		}
+		return err
+	}
+	err := try(state)
+	if err == nil {
+		return
+	}
+	d.Log.Printf("%s: the desktop user keeps the home, so the desktop is kept from everyone until it is taken back: %v", owner, err)
+	if d.Desktop == nil || d.Desktop.Lock == nil {
+		return
+	}
+	cause, every := "home "+resolve(home), takeBackAgainEvery
+	d.Desktop.Lock.BlockFor(cause, fmt.Errorf("the home of %s is still open to %s: %w", owner, d.desktopUserName(), err))
+	go func() {
+		for {
+			time.Sleep(every)
+			again, release, _ := d.takeHome(context.Background(), home)
+			err := try(again)
+			release()
+			if err == nil {
+				d.Desktop.Lock.UnblockFor(cause)
+				d.Log.Printf("%s: the home is taken back from the desktop user: the desktop is free again", owner)
+				return
+			}
+		}
+	}()
+}
+
 // CloseHomes takes back from the desktop user every home a desktop job had open when the agent last stopped (openHome),
 // and the whole home sandboxes made before the job-only grant gave it, before it answers: the agent runs it at start,
 // before it serves, and no job of another ticket's reaches a home left open. Then, on their own, each home on its own,
@@ -959,12 +1003,8 @@ func (d *Driver) CloseHomes(ctx context.Context) {
 		// Whether the agent before left it open is not known: it is, until it is taken back.
 		state.open = true
 		// The home's user's own entry, which an earlier agent gave a ticket's home, goes too.
-		takeBack, cancel := context.WithTimeout(context.Background(), controlTimeout)
-		if err := d.takeBackHome(takeBack, home, state, d.desktopOpen(), "user:"+d.desktopUserName()+" allow "+homeRights,
-			"user:"+name+" allow "+homeRights); err != nil {
-			d.Log.Printf("%s: %v", name, err)
-		}
-		cancel()
+		d.takeBackOrBlock(name, home, state, d.desktopOpen(), "user:"+d.desktopUserName()+" allow "+homeRights,
+			"user:"+name+" allow "+homeRights)
 		go func() {
 			defer release()
 			if err := d.handBackAll(context.Background(), home, state, name); err != nil {

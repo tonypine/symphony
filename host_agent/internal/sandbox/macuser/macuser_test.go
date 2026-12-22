@@ -28,6 +28,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/beneath"
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
@@ -103,8 +104,9 @@ dscl)
   esac
   exit 0 ;;
 chmod)
-  # With <root>/s/take-back-fails an entry is not taken away.
-  [ "$1" = -a ] && [ -f "$state/take-back-fails" ] && { echo "chmod: refused" >&2; exit 1; }
+  # With <root>/s/take-back-fails an entry is not taken away, and with <root>/s/grant-fails one is given and said not to be.
+  [ "$1" = -a ] && [ -f "$state/take-back-fails" ] && { echo "chmod: timed out" >&2; exit 1; }
+  [ "$1" = +a ] && [ -f "$state/grant-fails" ] && { echo "chmod: timed out" >&2; exit 1; }
   # As macOS's: an access entry naming a user that is not there is refused.
   case "$1" in +a|-a)
     name=$(printf '%s' "$2" | sed -n 's/^user:\([^ ]*\) .*/\1/p')
@@ -2173,4 +2175,85 @@ func TestAWholeUserIsNeverRemovedAsHalfMade(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.state, "users", "whole")); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A home its job's close could not take back (chmod -a failed: a timeout under load) stays open to the desktop user, so
+// the desktop is kept from everyone, and said so, until a later try takes it back; then it is free again. A grant that
+// failed may have been given all the same: it is taken back too. And the agent's start, which closes every home, keeps
+// the desktop the same way from a home it could not close.
+func TestAHomeNotTakenBackKeepsTheDesktopFromEveryoneUntilItIs(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
+		t.Fatal(err)
+	}
+	every := takeBackAgainEvery
+	takeBackAgainEvery = 20 * time.Millisecond
+	t.Cleanup(func() { takeBackAgainEvery = every })
+	home := resolve(filepath.Join(f.driver.HomeRoot, user))
+	lock := f.driver.Desktop.Lock
+	takes := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		release, err := lock.Take(ctx, manifest.DesktopTurn{})
+		if err == nil {
+			release()
+		}
+		return err
+	}
+	keptUntilTakenBack := func(what string) {
+		t.Helper()
+		if err := takes(); err == nil || !strings.Contains(err.Error(), "still open to symphony-desktop") {
+			t.Fatalf("%s: the desktop was taken while a home is open: %v", what, err)
+		}
+		_ = os.Remove(filepath.Join(f.state, "take-back-fails"))
+		for range 200 {
+			if takes() == nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%s: the desktop stayed kept once the home was taken back", what)
+	}
+
+	// A job: its home held, opened, closed, then given up (its hand-back refused while the home is open).
+	job := func() (func(), error) {
+		hold, open := f.driver.openDesktop(user, home)
+		after, err := hold(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer after()
+		return open()
+	}
+	_ = os.WriteFile(filepath.Join(f.state, "take-back-fails"), nil, 0o644)
+	func() {
+		hold, open := f.driver.openDesktop(user, home)
+		after, err := hold(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer after()
+		_ = os.Remove(filepath.Join(f.state, "take-back-fails"))
+		closeHome, err := open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(f.state, "take-back-fails"), nil, 0o644)
+		closeHome()
+	}()
+	keptUntilTakenBack("a job's close")
+
+	_ = os.WriteFile(filepath.Join(f.state, "grant-fails"), nil, 0o644)
+	f.resetArgv()
+	if _, err := job(); err == nil {
+		t.Fatal("opened on a grant that failed")
+	}
+	_ = os.Remove(filepath.Join(f.state, "grant-fails"))
+	if !slices.Contains(f.argv(t), "chmod -a "+f.driver.desktopOpen()+" "+home) {
+		t.Fatalf("a grant that failed is not taken back:\n%s", strings.Join(f.argv(t), "\n"))
+	}
+
+	_ = os.WriteFile(filepath.Join(f.state, "take-back-fails"), nil, 0o644)
+	f.driver.CloseHomes(context.Background())
+	keptUntilTakenBack("the agent's start")
 }
