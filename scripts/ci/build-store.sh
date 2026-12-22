@@ -75,6 +75,9 @@ ROOT=${SYMPHONY_CI_CACHE:-}
 if [ -z "$ROOT" ] && own_account; then ROOT="$HOME/Library/Caches/symphony-ci"; fi
 RUNNER=${RUNNER_NAME:-}
 if [ -n "$RUNNER" ] && own_account; then RUNNER=$(id -un); fi
+# In a job VM Symphony makes for the repository, a job's runner has a new name at every job and its slot stays
+# (SYMPHONY_RUNNER_SLOT, with the slot's own SYMPHONY_CI_WORK): the slot is what owns a work area there.
+if [ -n "$RUNNER" ] && [ -n "${SYMPHONY_RUNNER_SLOT:-}" ]; then RUNNER="slot-$SYMPHONY_RUNNER_SLOT"; fi
 WORK=${SYMPHONY_CI_WORK:-${ROOT:+$ROOT/work}}
 KEEP_PIECES=${SYMPHONY_CI_KEEP_PIECES:-30}
 KEEP_REFS=${SYMPHONY_CI_KEEP_REFS:-20}

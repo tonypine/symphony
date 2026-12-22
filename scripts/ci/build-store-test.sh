@@ -316,6 +316,13 @@ age "$base/active/sandbox.ref" 90000
 # Xcode 1.0's folder was used an hour ago (a branch that moves .xcode-version), 0.9's over a day ago.
 age "$own/Xcode-1.0-Build-old" 3600; age "$own/Xcode-0.9-Build-older" 90000
 listing() { echo "$(ls "$base/refs" | tr '\n' ' ')| $(ls "$base/active" | tr '\n' ' ')| $(ls -A "$base/old" | wc -l | tr -d ' ')"; }
+# In a job VM a slot owns its work area: two jobs of the slot, each with a runner of another name, both use it, and
+# another slot's job in it stops.
+slot_area="$tmp/slot-area"
+slot() { local n=$1 runner=$2; shift 2; HOME="$tmp/no-runners" SYMPHONY_RUNNER_SLOT="$n" SYMPHONY_CI_WORK="$slot_area" RUNNER_NAME="$runner" $store "$@"; }
+slot 1 rnr_first work pr-a release > /dev/null 2>&1
+check "a slot's next job, its runner of another name, uses the slot's work area" "ok slot-1" "$(slot 1 rnr_second work pr-a release > /dev/null 2>&1 && echo ok) $(cat "$slot_area/.owner")"
+check "another slot's job in it stops" "exit 3" "$(slot 2 rnr_third work pr-a release > /dev/null 2>&1; echo "exit $?")"
 # Another runner's job in it (its SYMPHONY_CI_WORK lost, say) stops at once, naming both runners.
 shared=$(SYMPHONY_CI_WORK="$own" as ci-b room 2>&1; echo "exit $?")
 check "a job of another runner in a claimed work area fails at once" "exit 3" "$(echo "$shared" | tail -1)"
