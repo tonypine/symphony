@@ -96,7 +96,7 @@ func (l desktopLauncher) Launch(ctx context.Context, folder string, session uise
 		Env:     d.adapterEnvironment(home, session.EvidenceDir),
 		Pass:    l.ticket + "/" + session.PassID,
 		Turn:    manifest.DesktopTurn{Kind: manifest.DesktopTurnQA, Sandbox: l.ticket},
-		Open:    d.rememberingAdapter(folder, session.Target, d.openDesktop(userName(l.ticket), resolve(d.home(l.ticket)))),
+		Open:    d.rememberingAdapter(folder, session.Target, withHandBack(d.openDesktop(userName(l.ticket), resolve(d.home(l.ticket))))),
 		Stderr:  stderr,
 	})
 	if err != nil {

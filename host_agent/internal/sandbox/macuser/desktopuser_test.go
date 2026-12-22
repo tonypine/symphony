@@ -435,7 +435,7 @@ func TestALockedDesktopIsNotOfferedAndRefusesAJob(t *testing.T) {
 	if _, offered := f.driver.Capabilities()[CapabilityDesktop]; offered {
 		t.Fatal("a locked desktop was offered")
 	}
-	if _, err := f.driver.openDesktop("sy46", f.driver.home("sy46"))(); err == nil || !strings.Contains(err.Error(), "lock screen") {
+	if _, err := opening(f.driver.openDesktop("sy46", f.driver.home("sy46")))(); err == nil || !strings.Contains(err.Error(), "lock screen") {
 		t.Fatalf("a job on a locked desktop: %v", err)
 	}
 	if strings.Contains(f.read(t, "argv"), "/swift -") {
@@ -465,7 +465,7 @@ func TestADesktopWhoseLockCannotBeReadRefusesAJob(t *testing.T) {
 	if err := os.WriteFile(f.driver.Tools.Ioreg, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.driver.openDesktop("sy46", f.driver.home("sy46"))(); err == nil || !strings.Contains(err.Error(), "locked") {
+	if _, err := opening(f.driver.openDesktop("sy46", f.driver.home("sy46")))(); err == nil || !strings.Contains(err.Error(), "locked") {
 		t.Fatalf("%v", err)
 	}
 	if _, offered := f.driver.Capabilities()[CapabilityDesktop]; offered {

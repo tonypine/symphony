@@ -70,6 +70,9 @@ type Job struct {
 	// again, which runs when the command has ended, before the lock is given back. A job it fails
 	// does not run.
 	Open func() (close func(), err error)
+	// Released, when set, runs once the lock is given back, before Run answers, whether the job ran or not: work
+	// the job's end leaves that needs no desktop (a home handed back to its user), which no other job waits for.
+	Released func()
 }
 
 // The defaults of Jobs.
@@ -129,6 +132,10 @@ func (j *Jobs) Run(ctx context.Context, job Job) (Result, error) {
 			return Result{Output: output.String(), Status: 1}, nil
 		}
 		job.Argv = argv
+	}
+	if job.Released != nil {
+		// Deferred before the release, so it runs after it.
+		defer job.Released()
 	}
 	release, err := j.take(ctx, job)
 	if err != nil {

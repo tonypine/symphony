@@ -45,9 +45,9 @@ const screenTimeout = time.Minute
 
 // openDesktop readies the desktop for a job or a session of owner's (openHome), which holds the desktop lock:
 // it refuses a desktop behind the lock screen, covered by a first-login window or system dialog, which
-// no test gets past, or on a screen too small (checkDesktop), then opens the home.
-func (d *Driver) openDesktop(owner, home string) func() (func(), error) {
-	open := d.openHome(owner, home)
+// no test gets past, or on a screen too small (checkDesktop), then opens the home. handBack is openHome's.
+func (d *Driver) openDesktop(owner, home string) (open func() (func(), error), handBack func()) {
+	openHome, handBack := d.openHome(owner, home)
 	return func() (func(), error) {
 		ctx, cancel := context.WithTimeout(context.Background(), screenTimeout)
 		defer cancel()
@@ -61,8 +61,8 @@ func (d *Driver) openDesktop(owner, home string) func() (func(), error) {
 		if err := d.checkDesktop(ctx); err != nil {
 			return nil, err
 		}
-		return open()
-	}
+		return openHome()
+	}, handBack
 }
 
 // checkDesktop runs the screen script in the desktop user's session, as that user: what covers the

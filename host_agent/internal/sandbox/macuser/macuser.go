@@ -227,7 +227,7 @@ type Driver struct {
 	// Fchown gives an open file or folder to a user; os.File.Chown when unset.
 	Fchown func(file *os.File, uid, gid int) error
 	// HandOver gives a home's user what the desktop user made in it (handBack); beneath.Folder.HandOver when unset.
-	HandOver func(home *beneath.Folder, from, uid, gid int) error
+	HandOver func(home *beneath.Folder, from, uid, gid int, bound beneath.Bound) error
 	// DialControl connects to a sandbox's control socket, answered by its user; sandbox.DialControl when unset.
 	DialControl func(ctx context.Context, path string, user int) (net.Conn, error)
 	// Signal sends a process a signal; syscall.Kill when unset.
@@ -262,6 +262,8 @@ type Driver struct {
 	// desktopUser names the desktop user EnsureDesktopUser keeps in place of DesktopUser: a proof's
 	// scratch account.
 	desktopUser string
+	// homeTurns are the homes desktop jobs hold, each a *sync.Mutex (homeTurn).
+	homeTurns sync.Map
 	// existingDesktopUser: desktopUser is a user to use as it is (UseExistingDesktopUser).
 	existingDesktopUser bool
 
@@ -670,45 +672,124 @@ func (d *Driver) desktopOpen() string {
 	return "user:" + d.desktopUserName() + " allow " + folderRights
 }
 
-// openHome gives the desktop user owner's home, a sandbox's or a GitHub job's, for one desktop job, once the job holds the
-// desktop lock and the desktop user is still the one at the desktop, and answers how to take it
-// back, which the job does when it ends.
-func (d *Driver) openHome(owner, home string) func() (func(), error) {
-	return func() (func(), error) {
+// openHome answers how to give the desktop user owner's home, a sandbox's or a GitHub job's, for one desktop job, and
+// how to hand back what the job made there. open runs once the job holds the desktop lock and the desktop user is still
+// the one at the desktop; the close it answers takes the home back, at once, before the lock is given back. handBack,
+// which the job runs once the lock is given back (desktop.Job.Released), gives the home's user what the desktop user
+// made there (handBack): the desktop user, without the home's search right by then, makes nothing more in it.
+//
+// The home is the job's from open to the end of handBack: another job of the home's (a ticket's next) waits at its open
+// until the hand-back is done, so no walk gives away what a desktop job is making. handBack must run once open opened
+// the home, closed or not (a home its close did not take back is not handed back); it does nothing when open did not.
+func (d *Driver) openHome(owner, home string) (open func() (func(), error), handBack func()) {
+	// held is the home's turn while open holds it; give is the hand-back its close leaves.
+	var held *sync.Mutex
+	var give func()
+	open = func() (func(), error) {
+		turn := d.homeTurn(home)
+		turn.Lock()
 		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 		defer cancel()
-		console, found, err := d.consoleUser(ctx)
+		console, user, err := d.openFor(ctx, owner, home)
 		if err != nil {
-			return nil, err
-		} else if !found || console.name != d.desktopUserName() {
-			return nil, fmt.Errorf("%s left the desktop before the job ran", d.desktopUserName())
-		}
-		user, found, err := d.lookup(ctx, owner)
-		if err != nil {
-			return nil, err
-		} else if !found {
-			return nil, fmt.Errorf("the home's user %s is not there", owner)
-		}
-		if _, err := d.run(ctx, d.Tools.Chmod, "+a", d.desktopOpen(), home); err != nil {
+			turn.Unlock()
 			return nil, err
 		}
+		held = turn
 		return func() {
-			if err := d.handBack(home, console, user); err != nil {
-				d.Log.Printf("%s: what the desktop user made in the home is not all the home's user's: %v", owner, err)
-			}
 			ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 			defer cancel()
 			if err := d.takeBackHome(ctx, home, d.desktopOpen()); err != nil {
 				d.Log.Printf("%s: the desktop user keeps the home after its desktop job: %v", owner, err)
 			}
+			give = func() {
+				if err := d.handBack(home, console, user); err != nil {
+					d.Log.Printf("%s: what the desktop user made in the home is not all the home's user's: %v", owner, err)
+				}
+			}
+		}, nil
+	}
+	handBack = func() {
+		if held == nil {
+			return
+		}
+		if give != nil {
+			give()
+		}
+		held.Unlock()
+		held, give = nil, nil
+	}
+	return open, handBack
+}
+
+// openFor gives the desktop user home, the user named owner's, when the desktop user is still the one at the desktop,
+// and answers both accounts.
+func (d *Driver) openFor(ctx context.Context, owner, home string) (console, user account, err error) {
+	console, found, err := d.consoleUser(ctx)
+	if err != nil {
+		return console, user, err
+	} else if !found || console.name != d.desktopUserName() {
+		return console, user, fmt.Errorf("%s left the desktop before the job ran", d.desktopUserName())
+	}
+	if user, found, err = d.lookup(ctx, owner); err != nil {
+		return console, user, err
+	} else if !found {
+		return console, user, fmt.Errorf("the home's user %s is not there", owner)
+	}
+	_, err = d.run(ctx, d.Tools.Chmod, "+a", d.desktopOpen(), home)
+	return console, user, err
+}
+
+// homeTurn is home's lock: held from a desktop job's open to the end of its hand-back (openHome).
+func (d *Driver) homeTurn(home string) *sync.Mutex {
+	turn, _ := d.homeTurns.LoadOrStore(home, &sync.Mutex{})
+	return turn.(*sync.Mutex)
+}
+
+// withHandBack is open whose close hands back too, for a holder of the desktop lock that runs nothing once it gives the
+// lock back (a QA pass's sessions).
+func withHandBack(open func() (func(), error), handBack func()) func() (func(), error) {
+	return func() (func(), error) {
+		close, err := open()
+		if err != nil {
+			handBack()
+			return nil, err
+		}
+		return func() {
+			close()
+			handBack()
 		}, nil
 	}
 }
 
+// endingLeftovers is open whose close ends what the desktop user still runs before it closes, as a GitHub step's does
+// (openStep): a process of the job's left running could make more in the home after its hand-back.
+func (d *Driver) endingLeftovers(open func() (func(), error)) func() (func(), error) {
+	return func() (func(), error) {
+		close, err := open()
+		if err != nil {
+			return nil, err
+		}
+		return func() {
+			if err := d.sessions().EndLeftovers(); err != nil {
+				d.Log.Printf("what a desktop job left at the desktop: %v", err)
+			}
+			close()
+		}, nil
+	}
+}
+
+// The bound of a hand-back: the names it looks at and the time it takes, at most. A home past it is handed back in part,
+// the rest at the next hand-back (the home's next desktop job, the agent's start, a GitHub job's next start).
+var (
+	handBackEntries = 2_000_000
+	handBackWithin  = 5 * time.Minute
+)
+
 // handBack gives user, the home's, everything in home the desktop user made (beneath.Folder.HandOver): its desktop job
-// has ended, and the home's user works on what it left as on its own. The job's processes are ended first (a GitHub
-// step's close; a ticket's desktop job's process group): one still running could make more, which the next hand-back
-// gives (the home's next desktop job, the agent's start, a GitHub job's next start).
+// has ended, and the home's user works on what it left as on its own. What the job ran is ended first (a GitHub step's
+// close, a ticket's desktop job's close: endingLeftovers), and the desktop user has lost the home's search right, so
+// nothing more is made in it meanwhile.
 func (d *Driver) handBack(home string, desktopUser, user account) error {
 	from, fromErr := strconv.Atoi(desktopUser.uid)
 	uid, uidErr := strconv.Atoi(user.uid)
@@ -721,10 +802,11 @@ func (d *Driver) handBack(home string, desktopUser, user account) error {
 		return err
 	}
 	defer folder.Close()
+	bound := beneath.Bound{Entries: handBackEntries, Until: time.Now().Add(handBackWithin)}
 	if d.HandOver != nil {
-		return d.HandOver(folder, from, uid, gid)
+		return d.HandOver(folder, from, uid, gid, bound)
 	}
-	_, err = folder.HandOver(from, uid, gid)
+	_, err = folder.HandOver(from, uid, gid, bound)
 	return err
 }
 
@@ -1269,6 +1351,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		build = append(build, user.uid, user.gid, "--", d.Tools.SandboxExec, "-f", profilePath)
 		test := append([]string{d.Tools.Launchctl, "asuser", console.uid}, d.AsUser...)
 		test = append(test, console.uid, console.gid, "--")
+		open, handBack := d.openDesktop(userName(ticket), home)
 		return desktop.Job{
 			Turn:  manifest.DesktopTurn{Kind: manifest.DesktopTurnEndToEndTest, Sandbox: ticket},
 			Build: append(build, command.build...), BuildEnv: env(user),
@@ -1282,7 +1365,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 			},
 			Dir: cwd, Timeout: request.TimeoutDuration(),
 			Sweep: d.sessions().SweepForJob,
-			Open:  d.openDesktop(userName(ticket), home),
+			Open:  d.endingLeftovers(open), Released: handBack,
 		}, nil
 	}
 }

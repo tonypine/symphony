@@ -25,11 +25,13 @@ func openTheDesktop(t *testing.T, f *fixture) string {
 	if err := os.WriteFile(filepath.Join(f.state, "users", "sy46"), []byte("504\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	closeDesktop, err := f.driver.openDesktop("sy46", home)()
+	open, handBack := f.driver.openDesktop("sy46", home)
+	closeDesktop, err := open()
 	if err != nil {
 		t.Fatal(err)
 	}
 	closeDesktop()
+	handBack()
 	return logged.String()
 }
 
@@ -57,7 +59,7 @@ func TestADesktopThatFailsItsCheckRefusesTheJob(t *testing.T) {
 		f.write(t, "screen-fails", refusal.exit)
 		f.write(t, "screen-says", refusal.says+"\n")
 
-		_, err := f.driver.openDesktop("sy46", f.driver.home("sy46"))()
+		_, err := opening(f.driver.openDesktop("sy46", f.driver.home("sy46")))()
 		if err == nil || !strings.Contains(err.Error(), refusal.want) {
 			t.Fatalf("exit %s: %v, not %q", refusal.exit, err, refusal.want)
 		}
@@ -81,7 +83,7 @@ func TestACoveredDesktopRefusesTheJob(t *testing.T) {
 	f.write(t, "screen-fails", "3")
 	f.write(t, "screen-says", "the desktop is covered by Setup Assistant\n")
 
-	if _, err := f.driver.openDesktop("sy46", f.driver.home("sy46"))(); err == nil || !strings.Contains(err.Error(), "Setup Assistant") {
+	if _, err := opening(f.driver.openDesktop("sy46", f.driver.home("sy46")))(); err == nil || !strings.Contains(err.Error(), "Setup Assistant") {
 		t.Fatalf("a job on a covered desktop: %v", err)
 	}
 }
@@ -90,7 +92,7 @@ func TestAScreenNoDesktopUserIsAtIsLeft(t *testing.T) {
 	f := newFixture(t)
 	f.write(t, "console", "admin\n")
 
-	if _, err := f.driver.openDesktop("sy46", f.driver.home("sy46"))(); err == nil {
+	if _, err := opening(f.driver.openDesktop("sy46", f.driver.home("sy46")))(); err == nil {
 		t.Fatal("the desktop was opened to another user")
 	}
 
@@ -161,3 +163,6 @@ func (f *fixture) read(t *testing.T, name string) string {
 	data, _ := os.ReadFile(filepath.Join(f.state, name))
 	return string(data)
 }
+
+// opening is the open of an openDesktop, for a test whose open is refused: nothing is opened, so nothing is handed back.
+func opening(open func() (func(), error), _ func()) func() (func(), error) { return open }
