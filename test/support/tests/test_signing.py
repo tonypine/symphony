@@ -85,3 +85,37 @@ class Sha1Test(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SearchListTest(unittest.TestCase):
+    """The keychain goes on the search list of $HOME, whose Library/Preferences is made first."""
+
+    def fake_run(self, listed_after):
+        calls = []
+
+        class Done:
+            def __init__(self, stdout):
+                self.stdout = stdout
+
+        def run(argv):
+            calls.append([str(arg) for arg in argv])
+            if argv[-1] == "user":
+                return Done('    "/old.keychain-db"\n' if len(calls) == 1 else listed_after)
+            return Done("")
+
+        return run, calls
+
+    def test_the_keychain_goes_first_and_the_list_before_is_answered(self):
+        with tempfile.TemporaryDirectory() as home:
+            keychain = Path(home) / "e2e.keychain-db"
+            run, calls = self.fake_run(f'    "{keychain}"\n    "/old.keychain-db"\n')
+            self.assertEqual(signing.put_on_search_list(keychain, home=home, run=run), ["/old.keychain-db"])
+            self.assertIn(["security", "list-keychains", "-d", "user", "-s", str(keychain), "/old.keychain-db"], calls)
+            self.assertTrue((Path(home) / "Library" / "Preferences").is_dir())
+
+    def test_a_list_that_did_not_take_is_refused(self):
+        with tempfile.TemporaryDirectory() as home:
+            run, _calls = self.fake_run('    "/old.keychain-db"\n')
+            with self.assertRaises(BuildError):
+                signing.put_on_search_list(Path(home) / "e2e.keychain-db", home=home, run=run)
+

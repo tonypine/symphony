@@ -22,6 +22,9 @@ func openTheDesktop(t *testing.T, f *fixture) string {
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(f.state, "users", "sy46"), []byte("504\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	closeDesktop, err := f.driver.openDesktop("sy46", home)()
 	if err != nil {
 		t.Fatal(err)

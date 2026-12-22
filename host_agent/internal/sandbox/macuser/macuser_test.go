@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/beneath"
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
@@ -309,6 +310,7 @@ func newFixture(t *testing.T) *fixture {
 		DesktopProcesses: func(context.Context) ([]desktop.Process, error) { return nil, nil },
 	}
 	driver.Fchown = recordedIn(filepath.Join(state, "argv"))
+	driver.HandOver = handOverRecordedIn(filepath.Join(state, "argv"))
 	// The test's own user answers for every sandbox's.
 	driver.DialControl = func(ctx context.Context, path string, _ int) (net.Conn, error) {
 		return sandbox.DialControl(ctx, path, os.Getuid())
@@ -326,6 +328,20 @@ func recordedIn(log string) func(*os.File, int, int) error {
 		}
 		defer out.Close()
 		_, err = fmt.Fprintf(out, "fchown %d:%d %s\n", uid, gid, file.Name())
+		return err
+	}
+}
+
+// handOverRecordedIn stands for beneath.Folder.HandOver, which only root may run on another user's files (its own tests
+// run it for real): each is a line of the fake tools' log.
+func handOverRecordedIn(log string) func(*beneath.Folder, int, int, int) error {
+	return func(home *beneath.Folder, from, uid, gid int) error {
+		out, err := os.OpenFile(log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+		if err != nil {
+			return err
+		}
+		defer out.Close()
+		_, err = fmt.Fprintf(out, "handover %d to %d:%d %s\n", from, uid, gid, home.File().Name())
 		return err
 	}
 }
@@ -406,8 +422,8 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 		"dscl . -create /Groups/" + user + " PrimaryGroupID 501",
 		"dscl . -create /Users/" + user + " PrimaryGroupID 501",
 		"fchown 501:501 " + home,
-		"chmod +a user:" + user + " allow " + homeRights + " " + home,
-		"chmod +a user:symphony-desktop allow " + homeRights + ",only_inherit " + home,
+		"chmod +a user:symphony-desktop allow " + folderRights + ",directory_inherit,only_inherit " + home,
+		"chmod +a user:symphony-desktop allow " + fileRights + ",file_inherit,directory_inherit,only_inherit " + home,
 		"fchown 501:501 " + filepath.Join(f.driver.ControlRoot, ticket),
 		// Given away in the folder above, root's, before it is moved into the user's.
 		"chown -h 501:501 " + filepath.Join(f.driver.ControlRoot, ticket+"@desktop.sock"),
@@ -421,6 +437,10 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 	for _, line := range argv {
 		if strings.Contains(line, "-admin") || strings.Contains(line, "-password") {
 			t.Fatalf("an admin or a password: %q", line)
+		}
+		// The user's own files are under plain modes: no entry of its own makes a read-only folder writable to it.
+		if strings.HasPrefix(line, "chmod +a user:"+user+" ") {
+			t.Fatalf("an entry of the user's own on its home: %q", line)
 		}
 	}
 	if info, err := os.Stat(home); err != nil || info.Mode().Perm() != 0o700 || !info.IsDir() {
@@ -1165,12 +1185,17 @@ func TestTheHomeIsNotOpenToSymphonyDesktopWhenItIsMade(t *testing.T) {
 	}
 	home := filepath.Join(f.driver.HomeRoot, user)
 	for _, line := range f.argv(t) {
-		if strings.HasPrefix(line, "chmod +a user:symphony-desktop") && line != "chmod +a "+f.driver.desktopInherited()+" "+home {
+		if strings.HasPrefix(line, "chmod +a user:symphony-desktop") && line != "chmod +a "+f.driver.desktopInherited()[0]+" "+home &&
+			line != "chmod +a "+f.driver.desktopInherited()[1]+" "+home {
 			t.Fatalf("symphony-desktop is given the home: %q", line)
 		}
 	}
-	if f.driver.desktopInherited() != "user:symphony-desktop allow list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit,only_inherit" {
-		t.Fatalf("inherited entry %q", f.driver.desktopInherited())
+	// Folders' rights for folders; files' without execute (search), for files, carried down through the folders.
+	if want := []string{
+		"user:symphony-desktop allow list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity,directory_inherit,only_inherit",
+		"user:symphony-desktop allow list,add_file,add_subdirectory,readattr,writeattr,readextattr,writeextattr,readsecurity,file_inherit,directory_inherit,only_inherit",
+	}; !slices.Equal(f.driver.desktopInherited(), want) {
+		t.Fatalf("inherited entries %q", f.driver.desktopInherited())
 	}
 	if f.driver.desktopOpen() != "user:symphony-desktop allow list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity" {
 		t.Fatalf("job entry %q", f.driver.desktopOpen())
@@ -1208,6 +1233,12 @@ func TestADesktopJobOpensItsHomeOnlyWhileItRuns(t *testing.T) {
 			order = append(order, "open")
 		case line == "chmod -a "+f.driver.desktopOpen()+" "+home:
 			order = append(order, "close")
+		case line == "chmod +a "+f.driver.desktopInherited()[0]+" "+home:
+			order = append(order, "inherited again")
+		case line == "chmod +a "+f.driver.desktopInherited()[1]+" "+home:
+			order = append(order, "files' inherited again")
+		case line == "handover 502 to 501:501 "+home:
+			order = append(order, "hand back")
 		case strings.HasPrefix(line, "launchctl asuser") && strings.Contains(line, " build-for-testing "):
 			order = append(order, "build")
 		case strings.HasPrefix(line, "launchctl asuser") && strings.HasSuffix(line, "/swift -"):
@@ -1219,7 +1250,8 @@ func TestADesktopJobOpensItsHomeOnlyWhileItRuns(t *testing.T) {
 		}
 	}
 	// The screen is set once the build is done and the job holds the lock. The build runs before the home is opened: the desktop user never holds it while it builds.
-	if strings.Join(order, " ") != "build screen open job close" {
+	// What the desktop user made is the sandbox user's again before the home is taken back.
+	if strings.Join(order, " ") != "build screen open job hand back close inherited again files' inherited again" {
 		t.Fatalf("%v\n%s", order, strings.Join(f.argv(t), "\n"))
 	}
 
@@ -1246,14 +1278,25 @@ func TestCloseHomesTakesBackEverySandboxsHome(t *testing.T) {
 		_ = os.MkdirAll(filepath.Join(f.driver.HomeRoot, name), 0o755)
 	}
 	_ = os.WriteFile(filepath.Join(f.driver.HomeRoot, "symphony-run-file"), nil, 0o644)
+	// A-1's user is there: what a job the agent's stop cut short left in its home is handed back. B-2's is gone.
+	_ = os.WriteFile(filepath.Join(f.state, "users", "symphony-run-A-1"), []byte("601\n"), 0o644)
 	f.resetArgv()
 	f.driver.CloseHomes(context.Background())
-	var want []string
+	var want, got []string
+	for _, line := range f.argv(t) {
+		if strings.HasPrefix(line, "chmod") || strings.HasPrefix(line, "handover") {
+			got = append(got, line)
+		}
+	}
 	for _, name := range []string{"symphony-run-A-1", "symphony-run-B-2"} {
 		home := filepath.Join(f.driver.HomeRoot, name)
-		want = append(want, "chmod -a "+f.driver.desktopOpen()+" "+home, "chmod -a user:symphony-desktop allow "+homeRights+" "+home)
+		if name == "symphony-run-A-1" {
+			want = append(want, "handover 502 to 601:20 "+home)
+		}
+		want = append(want, "chmod -a "+f.driver.desktopOpen()+" "+home, "chmod -a user:symphony-desktop allow "+homeRights+" "+home,
+			"chmod +a "+f.driver.desktopInherited()[0]+" "+home, "chmod +a "+f.driver.desktopInherited()[1]+" "+home)
 	}
-	if got := f.argv(t); strings.Join(got, "\n") != strings.Join(want, "\n") {
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 
@@ -1263,6 +1306,71 @@ func TestCloseHomesTakesBackEverySandboxsHome(t *testing.T) {
 	f.driver.CloseHomes(context.Background())
 	if got := strings.Join(f.argv(t), ""); got != "" {
 		t.Fatalf("%v", f.argv(t))
+	}
+}
+
+// On a Mac, with macOS's own chmod: taking the desktop user's home back after a desktop job (and at the agent's start)
+// leaves the home without the job's grant and with desktopInherited, so what is made in the home later still carries the
+// desktop user's rights: a folder's on a folder at any depth, and on a file its rights but execute. chmod -a takes the
+// rights it names from every entry of the user's that has them.
+func TestTakingAHomeBackKeepsTheDesktopUsersInheritedRights(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS's ACLs")
+	}
+	name := os.Getenv("USER")
+	if name == "" {
+		t.Skip("no user to name in an ACL entry")
+	}
+	d := &Driver{Tools: Tools{Chmod: "/bin/chmod"}, desktopUser: name, Log: log.New(io.Discard, "", 0)}
+	home := t.TempDir()
+	entries := func(path string) string {
+		output, err := exec.Command("/bin/ls", "-lde", path).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, output)
+		}
+		return string(output)
+	}
+	ctx := context.Background()
+	// A home an earlier agent shared, with one entry for both, as CloseHomes finds it; then a job's grant.
+	for _, entry := range []string{"user:" + name + " allow " + homeRights + ",only_inherit", d.desktopOpen()} {
+		if _, err := d.run(ctx, d.Tools.Chmod, "+a", entry, home); err != nil {
+			t.Fatal(err)
+		}
+	}
+	inherited := func(got string) bool {
+		return strings.Contains(got, d.desktopInherited()[0]) && strings.Contains(got, d.desktopInherited()[1]) &&
+			strings.Count(got, "user:"+name+" ") == 2
+	}
+	// At the agent's start: the job's grant and the older home's whole grant go, the two entries come.
+	if err := d.takeBackHome(ctx, home, d.desktopOpen(), "user:"+name+" allow "+homeRights); err != nil {
+		t.Fatal(err)
+	}
+	if got := entries(home); !inherited(got) {
+		t.Fatalf("after the agent's start:\n%s", got)
+	}
+	// After a job: its grant goes, and the entries it took with it come back.
+	if _, err := d.run(ctx, d.Tools.Chmod, "+a", d.desktopOpen(), home); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.takeBackHome(ctx, home, d.desktopOpen()); err != nil {
+		t.Fatal(err)
+	}
+	if got := entries(home); !inherited(got) {
+		t.Fatalf("after the job:\n%s", got)
+	}
+	inner := filepath.Join(home, "made", "inner")
+	if err := os.MkdirAll(inner, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := entries(inner); !strings.Contains(got, "user:"+name+" inherited allow "+folderRights+",directory_inherit") {
+		t.Fatalf("a folder made in the home:\n%s", got)
+	}
+	file := filepath.Join(inner, "file")
+	if err := os.WriteFile(file, nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := entries(file); !strings.Contains(got, "user:"+name+" inherited allow read,write,append,readattr,writeattr,readextattr,writeextattr,readsecurity\n") {
+		t.Fatalf("a file made in the home:\n%s", got)
 	}
 }
 

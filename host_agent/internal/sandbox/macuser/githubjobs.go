@@ -111,7 +111,12 @@ func (g *GitHubJobs) program(ctx context.Context) (string, error) {
 // into, with nothing of the job before.
 //
 // The folder is made before what goes in it: what mkdir makes takes the home's inherited rights (shareHome), a clone may not.
-const jobScript = clearScript + ` && mkdir -p .tmp runner ` + stepHome + ` ` + stepTemporary + ` && cp -cR "$1/." runner && cd runner && exec ./run.sh`
+// The job runs with umask 022: a link takes no inherited rights, only its mode, and a link of mode 0700 (umask 077) is one
+// the desktop user cannot read, so a step at the desktop does not follow it to a tool the job installed (mise's
+// installs/erlang/28 -> 28.5). The home itself (0700) keeps out every other account. A step's home has a Library/Preferences:
+// where there is none macOS keeps no preference of the step's, a keychain search list (codesign) among them, and says nothing.
+const jobScript = clearScript + ` && umask 022 && mkdir -p .tmp runner ` + stepHome + `/Library/Preferences ` + stepTemporary +
+	` && cp -cR "$1/." runner && cd runner && exec ./run.sh`
 
 const clearScript = `cd "$HOME" && umask 077 && { chmod -R u+rwX runner .tmp 2> /dev/null; rm -rf runner .tmp; }`
 
@@ -231,12 +236,17 @@ func (g *GitHubJobs) ensureAccount(ctx context.Context, name string) (account, e
 	if _, err := d.ownedDir(user, d.HomeRoot, name); err != nil {
 		return user, err
 	}
-	// Anew each time, as no job of the account runs now: an entry given twice would be there twice.
+	// Anew each time, as no job of the account runs now: an entry given twice would be there twice. An earlier agent
+	// gave the account an entry of its own, which made a folder it made read-only writable to it all the same.
 	if _, err := d.run(ctx, d.Tools.Chmod, "-N", g.home(name)); err != nil {
 		return user, err
 	}
-	if err := d.shareHome(ctx, g.home(name), user); err != nil {
+	if err := d.shareHome(ctx, g.home(name)); err != nil {
 		return user, err
+	}
+	// What a step of an earlier job left that its close did not hand back (a process of the step that would not end).
+	if err := d.handBackAll(ctx, g.home(name), name); err != nil {
+		g.Log.Printf("%s: what the desktop user made in the home is not all the account's: %v", name, err)
 	}
 	// sysadminctl makes a home others can look into.
 	home, err := beneath.Open(d.HomeRoot, name)

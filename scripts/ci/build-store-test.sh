@@ -7,6 +7,11 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/build-store-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
+# The test plays runners of both kinds (in_account below): a job in an account of its own, symphony-desktop-step on its
+# PATH, runs it without that.
+if step=$(command -v symphony-desktop-step); then
+  PATH=":$PATH:"; PATH=${PATH//:$(dirname "$step"):/:}; PATH=${PATH#:}; PATH=${PATH%:}
+fi
 failures=0
 # A home of the test's own: prune reads ~/runner*/.runner and must never touch the machine's. No
 # free-space floor, so the machine's own disk never sets prune off; the room checks set their own.

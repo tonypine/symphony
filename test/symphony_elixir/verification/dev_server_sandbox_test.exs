@@ -623,13 +623,10 @@ defmodule SymphonyElixir.Verification.DevServerSandboxTest do
 
     test "a command gets no window server and no pasteboard, but still checks TLS certificates", %{workspace: workspace, tmp_dir: tmp_dir, home: home} do
       profile = DevServerSandbox.profile(workspace, [workspace, tmp_dir], [], home: home, socket_dir: tmp_dir)
-      clipboard = "symphony-clipboard-#{System.unique_integer([:positive])}"
-      {previous_clipboard, 0} = System.cmd("/usr/bin/pbpaste", [])
-      on_exit(fn -> System.cmd("/bin/sh", ["-c", "printf %s \"$1\" | /usr/bin/pbcopy", "sh", previous_clipboard]) end)
-      {_output, 0} = System.cmd("/bin/sh", ["-c", "printf %s \"$1\" | /usr/bin/pbcopy", "sh", clipboard])
-
-      assert {output, _status} = seatbelt(profile, workspace, "/usr/bin/pbpaste")
-      refute output =~ clipboard
+      # pbpaste reaches no pasteboard, so it reads nothing: in a person's account, which has one, as in a CI job's own
+      # account, which has none (the lookups below tell the sandbox's refusal from a pasteboard that is not there).
+      assert {_output, status} = seatbelt(profile, workspace, "/usr/bin/pbpaste")
+      assert status != 0
 
       lookup = fn service ->
         python = """
