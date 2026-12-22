@@ -1,0 +1,32 @@
+[
+  [
+    {
+      "type": "tool_use",
+      "name": "Bash",
+      "input": {
+        "command": "touch /tmp/e2e-hold-tests"
+      }
+    }
+  ],
+  [
+    {
+      "type": "tool_use",
+      "name": "mcp__symphony__run_tests",
+      "input": {
+        "files": [
+          "test/greet_test.sh"
+        ]
+      }
+    }
+  ],
+  [
+    {
+      "type": "wait",
+      "signal": "heavy-steps-over"
+    },
+    {
+      "type": "text",
+      "text": "The tests ran."
+    }
+  ]
+]

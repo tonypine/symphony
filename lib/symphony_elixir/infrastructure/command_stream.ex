@@ -6,15 +6,19 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   it (`POST /agent/commands/:id/ack`).
 
   A command is a map with a `type` (`run.start`, `run.stop`, `run.remove`, `run.steer`, `answer` or `question.ended`), the
-  `run_id` it is for, and the fields its type needs; or, to a machine, `vm.restart` or `vm.recreate`
-  with the `host_id` of its host VM and the `reason`, or `vm.reconfigure` with the VM's new
-  `cpu_cores`, `memory_gb` and `disk_gb` (`SymphonyElixir.Infrastructure.HostVm`); or, to any host's
+  `run_id` it is for, and the fields its type needs; or, to a machine, `vm.restart`, `vm.recreate`, `vm.stop` or
+  `vm.start` with the `host_id` and `name` of the host VM it is for and the `reason`, or `vm.reconfigure` with that VM's
+  new `cpu_cores`, `memory_gb` and `disk_gb`, each as `named_vm.*` for any VM but the machine's first
+  (`SymphonyElixir.Infrastructure.HostVm`); or, to any host's
   agent, `agent.update` with its own `host_id`, the `arch` and the `sha256` of the build to run
-  (`SymphonyElixir.Infrastructure.AgentUpdate`), or `agent.address` with its own `host_id` and the
+  and the `waiting_runs` that wait on a person's answer (`SymphonyElixir.Infrastructure.AgentUpdate`), or `agent.address` with its own `host_id` and the
   `url` of the agent channel at Symphony's new address (`SymphonyElixir.Infrastructure.Address`), or
   `host.command`, a person's command to run on the host (`SymphonyElixir.Infrastructure.HostCommand`), or
+  `session.open`, a person's live session on it, whose bytes go on connections of its own
+  (`SymphonyElixir.Infrastructure.VmSession`), or
   `environments.changed`, what its manifest holds changed, or `host.read_projects` and `host.read_passwords`,
-  a reading of it (`SymphonyElixir.Infrastructure.HostReading`). `send/3` gives it an id, keeps it, and hands it
+  a reading of it (`SymphonyElixir.Infrastructure.HostReading`), or `data.copy`, its side of a copy of a site's data to
+  another host (`SymphonyElixir.Infrastructure.DataCopy`). `send/3` gives it an id, keeps it, and hands it
   to the host's stream at once when one is connected. `connect/3` makes the calling process the
   host's stream: it returns the commands not yet acked, in order, after the `Last-Event-ID` the
   agent resumes from, and from then on the process receives `{CommandStream, :command, command}`
@@ -33,7 +37,8 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   import Kernel, except: [send: 2]
 
   @run_types ~w(run.start run.stop run.remove run.steer answer question.ended)
-  @host_types ~w(vm.restart vm.recreate vm.reconfigure agent.update agent.address host.command environments.changed host.read_projects host.read_passwords)
+  @vm_types for prefix <- ~w(vm named_vm), step <- ~w(create restart recreate reconfigure stop start), do: "#{prefix}.#{step}"
+  @host_types @vm_types ++ ~w(agent.update agent.address host.command session.open environments.changed host.read_projects host.read_passwords data.copy github_runner.start github_runner.stop)
 
   @typedoc "A command as it is kept and sent: its id with the fields it was sent with."
   @type command :: %{
@@ -75,9 +80,14 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
     do: GenServer.call(server, {:ack, host_id, command_id})
 
   @doc "Forgets the commands of `type` `host_id`'s agent has not acked: they are no longer wanted."
-  @spec withdraw(String.t(), String.t(), GenServer.server()) :: :ok
-  def withdraw(host_id, type, server \\ __MODULE__) when is_binary(host_id) and is_binary(type),
-    do: GenServer.call(server, {:withdraw, host_id, type})
+  @spec withdraw(String.t(), String.t()) :: :ok
+  def withdraw(host_id, type) when is_binary(host_id) and is_binary(type),
+    do: GenServer.call(__MODULE__, {:withdraw, host_id, &(&1.type == type)})
+
+  @doc "Forgets the commands of `type` about the host VM `vm_host_id` that machine `machine_id`'s agent has not acked; another VM's stay."
+  @spec withdraw(String.t(), String.t(), String.t()) :: :ok
+  def withdraw(machine_id, type, vm_host_id) when is_binary(machine_id) and is_binary(type) and is_binary(vm_host_id),
+    do: GenServer.call(__MODULE__, {:withdraw, machine_id, &(&1.type == type and Map.get(&1, :host_id) == vm_host_id)})
 
   @doc "Whether a command of `type` for run `run_id` waits for `host_id`'s agent to ack it."
   @spec pending?(String.t(), String.t(), String.t(), GenServer.server()) :: boolean()
@@ -129,9 +139,9 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   def handle_call({:pending?, host_id, run_id, type}, _from, hosts),
     do: {:reply, Enum.any?(host(hosts, host_id).pending, &match?(%{type: ^type, run_id: ^run_id}, &1)), hosts}
 
-  def handle_call({:withdraw, host_id, type}, _from, hosts) do
+  def handle_call({:withdraw, host_id, withdrawn?}, _from, hosts) do
     host = host(hosts, host_id)
-    {:reply, :ok, Map.put(hosts, host_id, %{host | pending: Enum.reject(host.pending, &(&1.type == type))})}
+    {:reply, :ok, Map.put(hosts, host_id, %{host | pending: Enum.reject(host.pending, withdrawn?)})}
   end
 
   def handle_call({:ack, host_id, command_id}, _from, hosts) do

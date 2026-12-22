@@ -341,13 +341,16 @@ defmodule SymphonyElixir.InfrastructureTest do
       refute Map.has_key?(account, :require_accepted_check)
     end
 
-    test "refusal_message words a refused credential and an account in use, and any other refusal plainly" do
+    test "refusal_message words a refused credential and an account in use, and any other refusal plainly with its cause" do
       assert Infrastructure.refusal_message({:credential_refused, "The provider could not be reached."}) == "The provider could not be reached."
       assert Infrastructure.refusal_message({:account_in_use, ["br-se1-a", "sp-a"]}) == "br-se1-a, sp-a still use this account."
-      assert Infrastructure.refusal_message({:account_in_use, []}) == "Symphony couldn't do that."
-      assert Infrastructure.refusal_message({:credential_refused, nil}) == "Symphony couldn't do that."
+      assert Infrastructure.refusal_message({:account_in_use, []}) == "Symphony couldn't do that: {:account_in_use, []}"
+      assert Infrastructure.refusal_message({:credential_refused, nil}) == "Symphony couldn't do that: {:credential_refused, nil}"
       assert Infrastructure.refusal_message(:not_yet) == "Symphony can't do that yet."
-      assert Infrastructure.refusal_message({:something_new, %{detail: 1}}) == "Symphony couldn't do that."
+      assert Infrastructure.refusal_message({:something_new, %{detail: 1}}) == "Symphony couldn't do that: {:something_new, %{detail: 1}}"
+      # A long cause is cut to its first 300 characters.
+      long = Infrastructure.refusal_message({:something_new, String.duplicate("x", 1_000)})
+      assert String.length(long) == String.length("Symphony couldn't do that: ") + 300
       assert Infrastructure.refusal_message(:no_machine_facts) =~ "has not said what it has"
       assert Infrastructure.refusal_message(:expired) =~ "expired"
       assert Infrastructure.refusal_message(:used) =~ "already used"
@@ -963,7 +966,7 @@ defmodule SymphonyElixir.InfrastructureTest do
       assert Infrastructure.events() |> Enum.map(& &1.issue_id) |> Enum.uniq() == ["infrastructure"]
     end
 
-    test "the infrastructure stream is in the ticket events table, on no ticket and out of the Journal" do
+    test "the infrastructure stream is in the ticket events table, on no ticket and out of the read across tickets" do
       _account = magalu_account!()
 
       assert [%{repo_key: nil, issue_id: "infrastructure"} | _] = Infrastructure.events()

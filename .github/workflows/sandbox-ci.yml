@@ -69,7 +69,7 @@ concurrency:
 jobs:
   sandbox-ci:
     name: sandbox-ci tests
-    runs-on: [self-hosted, macOS, tahoe]
+    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","macOS","tahoe"]') }}
     # One test builds this checkout's escript (`mix build`, outside the sandbox) before the
     # dashboard dev server serves it: the sandbox allows no TCP listener, so Mix can't run there.
     timeout-minutes: 45

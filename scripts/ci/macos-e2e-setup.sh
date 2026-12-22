@@ -15,6 +15,9 @@
 #   2. checks that mise is at /opt/homebrew/bin/mise, where the host agent's runtime cache runs it,
 #      and installs it with Homebrew when it is not.
 #
+# A VM Symphony makes needs none of this: its set-up (`symphony-agent set-up`) gives it both, and more. That set-up is not
+# run here: it ends the admin user's known password and closes the VM's screen, on a VM people still open.
+#
 # It is idempotent: a second run changes nothing. Undo step 1's drop-in with
 # `tart exec <vm> sudo rm /etc/sudoers.d/symphony-ci-host-e2e`.
 set -eu

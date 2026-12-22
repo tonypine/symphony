@@ -7,9 +7,11 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
   import Phoenix.ConnTest, only: [build_conn: 0, post: 3, get: 2, response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.{ManagedClone, PathUnlock, Questions, TicketEvents, WorkflowSource}
+  alias SymphonyElixir.{ManagedClone, PathUnlock, PhaseSteps, Questions, RepoManifest}
+  alias SymphonyElixir.PhaseSteps.LocalSink
   alias SymphonyElixir.RemoteRuns.{GitEndpoint, RunQuestions, RunToken}
   alias SymphonyElixir.Runner.Git
+  alias SymphonyElixir.{StepList, TicketEvents, WorkflowSource}
   alias SymphonyElixirWeb.Endpoint
 
   @endpoint Endpoint
@@ -201,7 +203,22 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       assert status != 0
       assert [%{payload: payload}] = TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all)
       assert payload.error =~ "permission denied"
-      assert payload.reason == "Push refused: Symphony could not push it to GitHub"
+      assert payload.reason == "Push refused: Symphony could not push it to GitHub: permission denied"
+
+      # git that says nothing of GitHub's leaves its own reason; git that did not run leaves none.
+      for {answer, reason} <- [
+            {{"fatal: unable to access 'https://user:secret@github.com/acme/web.git/'\n", 128}, ": unable to access 'https://github.com/acme/web.git/'"},
+            {{:error, :enoent}, ""}
+          ] do
+        Application.put_env(:symphony_elixir, :remote_runs_github_git_runner, fn
+          ["push" | _rest], _opts -> answer
+          args, opts -> Workspace.safe_git(args, opts)
+        end)
+
+        capture_log(fn -> assert {_output, 1} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"]) end)
+        reasons = for event <- TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all), do: event.payload.reason
+        assert ("Push refused: Symphony could not push it to GitHub" <> reason) in reasons
+      end
     end
   end
 
@@ -518,6 +535,34 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       assert [%{payload: %{head: ^head}}] = TicketEvents.query(@issue_id, types: ["git.pushed"], limit: :all)
     end
 
+    test "a check step with nothing to run at the head counts as passed, from Symphony's steps alone", %{root: root, url: url, token: token} do
+      work = clone_and_commit!(root, url, token)
+      head = rev!(work, "HEAD")
+      # The agent's own word for a step is no proof.
+      {:ok, _event} =
+        TicketEvents.record("web", @issue_id, "step.completed", %{step_id: "fast_checks", title: "Format and lint", mode: "delegated", outcome: "skipped", reason: "said so"},
+          run_id: "run-1",
+          head_sha: head
+        )
+
+      # The step runner's own events, as a run records them: the manifest has a format check for
+      # Elixir files alone, which the change has none of, and no types check.
+      run_check_step!("types", work, false)
+      run_check_step!("fast_checks", work, false)
+
+      capture_log(fn ->
+        assert {_output, status} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+        assert status != 0
+      end)
+
+      # Decided on a clean workspace, each names the head, and the push goes.
+      run_check_step!("types", work, true)
+      run_check_step!("fast_checks", work, true)
+      assert ["empty", "skipped"] = for(%{head_sha: ^head, payload: %{mode: "machine", outcome: outcome}} <- step_ends(), do: outcome) |> Enum.sort()
+      assert {_output, 0} = git(work, token, ["push", "origin", "HEAD:refs/heads/#{@branch}"])
+      assert_received {:github_push, _args, _cd}
+    end
+
     test "a run whose spec has no types step needs only fast_checks", %{root: root, url: url, token: token} do
       :ok = put_spec("run-1", "web", [%{id: "fast_checks"}])
       work = clone_and_commit!(root, url, token)
@@ -687,6 +732,35 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpointTest do
       repo: %{git_url: "unused", base_commit: "unused", branch: @branch},
       steps: steps
     })
+  end
+
+  defp step_ends, do: TicketEvents.query(@issue_id, types: ["step.completed"], limit: :all)
+
+  # Runs the check step `step_id` of the central list on a change of one file no check takes.
+  defp run_check_step!(step_id, workspace, clean?) do
+    lint = [%{"check" => "mix format", "files" => ["lib/**/*.ex"], "cost" => "fast", "tool" => "mix", "source" => "mix.exs"}]
+    toolchain = %{"host" => "linux", "lint" => lint}
+
+    {:ok, manifest} =
+      RepoManifest.from_document(%{"version" => 6, "status" => "mapped", "facts_hash" => "0000000000000000", "products" => [], "toolchain" => toolchain})
+
+    step = :implementation |> StepList.steps(manifest) |> Enum.find(&(&1.id == step_id))
+
+    context = %{
+      repo_key: "web",
+      issue_id: @issue_id,
+      identifier: "SY-1",
+      phase: "In Progress",
+      run_id: "run-1",
+      sink: LocalSink,
+      host: :linux,
+      workspace: workspace,
+      manifest: manifest,
+      changes: %{head: rev!(workspace, "HEAD"), clean: clean?, changed: ["README.md"], existing: ["README.md"]},
+      runner: fn command, _env, _timeout -> flunk("ran #{command}") end
+    }
+
+    assert PhaseSteps.run_machine_step(step, context) == :skipped
   end
 
   defp record_step!(step_id, outcome, head) do

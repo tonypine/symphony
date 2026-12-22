@@ -785,7 +785,8 @@ The infrastructure module (`lib/symphony_elixir/infrastructure/README.md`) recor
 an `infrastructure.*` event (machine only: an account added or removed, an account's credential checked
 by its driver with the result and the reason of a refusal, an enrolment token minted, a host
 enrolled, an environment saved as a new revision, deployed, rolled back or removed, a secret put) on a stream of its own in the same store,
-which belongs to no ticket and which the Journal does not read. Their payloads carry ids and names, never
+which belongs to no ticket and of which the Journal reads two types alone: the GitHub runners that keep failing on a host and a
+GitHub job not run again. Their payloads carry ids and names, never
 a secret's value.
 
 Where a repository runs is an environment that module keeps: made from the `deploy` block of the repository's manifest,
@@ -1788,8 +1789,11 @@ Fields:
   - `secret` (string, `$VAR` allowed): the hook's shared secret. When unset, Symphony reads
     `<state-root>/github_webhook_secret`. A delivery whose `X-Hub-Signature-256` does not verify
     gets `401` and is logged without its payload.
-  - `events` (list, default `[check_suite, check_run, workflow_run, pull_request, push, release]`):
-    the event types acted on.
+  - `events` (list, default `[check_suite, check_run, workflow_run, pull_request, push, release, workflow_job]`):
+    the event types acted on. `workflow_job` is acted on whatever the list says: a queued job that asks for
+    `symphony-linux` or `symphony-macos` gets a runner on a VM that takes GitHub jobs. A macOS VM
+    takes GitHub jobs or tickets, never both (`SymphonyElixir.Infrastructure.VmLimits`): on its
+    loopback no firewall rule can keep a job from a ticket's app under test. A Linux VM takes both.
   - `fallback_poll_interval_ms` (integer, default `300000`): the PR and CI watcher's timed poll
     while deliveries are healthy.
   - `silence_alert_minutes` (integer, default `10`): a repository with no delivery for this long is
@@ -2471,7 +2475,9 @@ command line or web pass Linux), a coding run by the parts its change and its pl
 reach, the end-to-end scenarios that will run and, for a rework, the hosts of the QA passes that
 failed (a backend-only change goes to Linux; a branch with no change, plan parts or failed pass
 takes the repository's placement, `placement/2`): no host of the first place's kind holds
-it ("no enrolled host takes linux runs"), one that lacks a capability its products need holds it as "No host
+it ("no enrolled host takes linux runs"), hosts whose free places are all kept for GitHub jobs hold it as
+"Room kept for GitHub jobs" and hosts with too little free memory for one more place as "Host low on memory"
+(`SymphonyElixir.Infrastructure.VmLimits`, the limits a person set on each host), one that lacks a capability its products need holds it as "No host
 with <capability>". Its spec carries the head its verdict binds to (kept in Symphony's clone on
 the run's branch `qa/<identifier>`), the products' UI adapters, the agent steps of `phases.qa`
 (one `qa_pass` step when it has none) and the pass's context. Its agent drives the products
@@ -2555,7 +2561,11 @@ still runs, was not checked or is gone since (`unclosed_passes`), by the pass's 
 a look that failed, and say what that one found. What holds the desktop MUST be reported with the pass that left it from
 the moment it holds it, before the host knows whether the runner is gone: Symphony
 notes each on the ticket of the pass's run, says gone only when the host does, and the host's `status` reads `Desktop held: …`
-while something holds its desktop. The host MUST
+while something holds its desktop. A person MAY hold a macOS host's desktop from its Watch window (Control it yourself,
+confirmed); while they do, a pass or desktop job that asks for the desktop MUST wait, and the window MUST say a run is waiting.
+One person holds a desktop at a time. Control MUST end when the person gives it back, closes the window or loses its connection. Each take and release is noted on
+the ticket of the run the window was opened from. A pass's app step that ran while a person held the desktop MUST run once
+more on a fresh launch, and that run counts. The host MUST
 look for what is left when its agent starts and whenever a pass or a desktop job takes the desktop. The evidence is found by the path the tool answered and by its artifact id, never by
 a file name alone. Symphony applies it: pass, fail, blocked and inconclusive move the ticket; a run that ended without a verdict is a block naming why. A
 `build` fault MUST fail the pass to `Rework` with the build's command, status and output, whatever verdict the agent recorded (a `fail` keeps its own
@@ -2704,8 +2714,8 @@ The QA agent:
   `blocked`.
 - On a macOS host the sandbox's user MUST NOT reach the desktop: the host agent runs a pass's UI
   adapter as the desktop user (`symphony-desktop`), in a desktop session that holds the host's
-  desktop lock for the whole pass (`host_agent/internal/desktop`), so one pass or desktop job at a
-  time drives the screen. Screen Recording and Accessibility are granted to that user on the host
+  desktop lock for the whole pass (`host_agent/internal/desktop`), so one pass, desktop job or GitHub job's desktop step at a
+  time drives the screen, in the order they asked; the host reports who has the desktop and who waits (`desktop`). Screen Recording and Accessibility are granted to that user on the host
   only, never to Symphony or the agents it spawns on the Symphony host.
 - A pass opens the app for each QA check at the window size and in the appearance the check names,
   and anywhere no check says at its QA target: its first check's, else the app's `minimum` size when it
@@ -3590,13 +3600,12 @@ question to the person (send it back, waive the checks and pass it on, cancel). 
 (End-to-end tests) runs the whole suite of every end-to-end scenario with a `run` line
 (`scenarios[]` in the repository's manifest) that the change reaches: one covering a part that owns
 a changed file or uses one that does, or a connection with such a part at an end, or whose own test
-files changed; every one when the manifest itself changed, and none otherwise; a suite that needs the desktop runs only as a desktop job of a
-macOS host, after the manifest's `prepare` commands ran in the workspace. A failing suite returns the
+files changed, and none otherwise (the manifest is Symphony's own file: a change to it reaches none); a suite that needs the desktop runs only as a desktop job of a
+macOS host, and a run on no such host leaves it to CI, saying so (skipped when it is the only one), after the manifest's `prepare` commands ran in the workspace. A failing suite returns the
 run to `code`, naming its failing tests; an `xcuitest` suite that says it ran no test fails. A failing
 suite is the ticket's: the step never runs it again on the commit the ticket branched from, whose
 CI already ran it (a red base branch is Symphony's own watch, which files its fix ticket); its failing output
-points the agent at `run_e2e_tests` to check its fix to an XCUITest test in the turn. A step out of time offers no way past it, and a step that could not run (no desktop to
-run a suite on, the host refused it, a suite that could not start) pauses on a Question, so it never
+points the agent at `run_e2e_tests` to check its fix to an XCUITest test in the turn. A step out of time offers no way past it, and a step that could not run (the host refused a suite, a suite that could not start) pauses on a Question, so it never
 passes by default and nothing is pushed. The rework default puts `findings` (machine) before them: it
 keeps the open findings by class as its output and, when the same class failed QA in two QA runs,
 ends `paused` on a Question listing both findings before any code is written. The `ci_fix` default
@@ -4324,6 +4333,11 @@ Rules:
   whichever way the question is answered. When the Conductor's answer waives an outcome, Symphony
   MUST record the waiver as the person's only when an answer the person gave on the ticket picked an
   option that waives that check; otherwise it MUST refuse it.
+- **Pausing the ticket by a pick.** An option of a question a run asks MAY carry `pause`. The
+  person's pick of it MUST stop the run that asked as the Director's Stop does (its workspace kept,
+  the ticket paused until their Unblock); the run MUST NOT be handed that answer, and the next run
+  of the ticket MUST NOT resume at the paused step with it. A run cannot close, cancel or end its
+  ticket or itself, so its question offers no such option.
 - **An answer Symphony refuses goes back to the Conductor.** When Symphony refuses a Conductor
   turn's answer (it cannot be read, its plan is refused, or it waives an outcome that is the
   person's to waive), it MUST ask the same turn again, with the reason, before anything of the
@@ -5508,10 +5522,37 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   (`run.awaiting` whose `ends_on` is `github` or `linear`), the ticket is never dispatched again.
   The status reads "Working on a host" or "Waiting on GitHub". A wait only the ticket's next run
   ends (`ends_on` `next_run`: CI passed or failed on the head, the pull request closed, review
-  comments to answer) holds nothing: the ticket's phase dispatches that run. A move, restart or
+  comments to answer, no pull request opened) holds nothing: the ticket's phase dispatches that run
+  at once. A move, restart or
   cancel of the ticket by a person or the Conductor, out of the run's phase while it works or any since, and any phase the
   ticket enters or run a person starts while the run's end waits, MUST end that wait: it neither holds
   the ticket nor parks it in the phase it moved to.
+- A machine holds one host VM or several. Each is a host of its own, with its own size, recovery and stop,
+  and every command for one names it (its host's id and its name on the machine): a command, a recovery or
+  a failure of one never changes another. A command for a VM the machine's agent does not know is not sent.
+- A person MAY add a host VM to a machine, with its own name, size and share of work. The others and their records stay as
+  they are, whether it is made or not, and one not made yet is neither restarted nor recreated for its silence.
+- A host VM a person stopped stays stopped until a person starts it: the implementation does not restart or
+  recreate it and places no run on it, and its machine's agent does not start it. A stop is refused while a
+  run is on the VM.
+- A ticket's run on a host saves the ticket's work at its end, after its clone is left as its outcome asks: the branch's
+  commits its remote lacks (a git bundle), its uncommitted changes (a binary diff), its untracked files, the agent's
+  session file and the notes Claude Code keeps beside it (none of them with the run's secrets: the session and notes redacted, a change or file that holds one
+  failing the save, named), each sent with its SHA-256 to
+  Symphony, which keeps them outside every clone (a run's pieces together at most 8 GB; a piece whose upload was cut off
+  is removed), then `work.saved` (or `work.save_failed` with why). Only the ticket's last save is kept, and the ticket's
+  end or Start over removes it. A run placed on a host of the same system that does not hold the ticket's sandbox puts
+  the last save back in a clone made new; one placed on a host whose sandbox of the ticket is older than the last save
+  (the save was made on another host) puts it back over that clone, whose own work gives way. `work.restored` says
+  whether its agent resumes the saved session or starts a new one from the saved work and the ticket's record. A ticket
+  whose last host is low on memory goes to another host of its system when its work is saved, rather than wait.
+- A person MAY replace a host VM (Replace…), once they confirm what it does. Its stages, each kept before it acts so a
+  restart of Symphony goes on from it: no new work; the runs and GitHub jobs on it end; the work of each ticket whose
+  sandbox is on it and has no save newer than its last run is saved by a run sent for that alone (kind `save_work`:
+  no agent, the same pieces and reports, `work.save_asked` on the ticket, and an end that is no end of the ticket's
+  runs); its recreate; the new VM made from its machine's saved copy; its agent enrolled; its checks passed. Replace
+  never waits on a ticket's next run. It is refused while a site or its data is on the VM, and stops, with why, when
+  one is found there before its recreate, or when a ticket's save fails (with the ticket).
 - A host VM that is recreated ends every run whose spec named it with a `run.finished` of outcome
   `lost`, applied as a runner's own report is: the spec is forgotten, the gate lifts and the run
   fails as any failed run does.
@@ -5561,14 +5602,39 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `silent_at`); at the first report after that, `infrastructure.host_heard_again` (`host_id`,
   `silent_at`), which clears it; and at a report whose host VM state differs from the last one,
   `infrastructure.host_vm_state_changed` (`machine_id`, `state`, `previous_state`). A report that says
-  something else than the last one of what holds the host's desktop records
-  `infrastructure.host_desktop_changed` (`host_id`, and `held_by` while something does).
+  something else than the last one of what holds the host's desktop, or of whose turn it is there and
+  who waits, records `infrastructure.host_desktop_changed` (`host_id`, `held_by` while something left
+  there holds it, and `turn`, the ticket or GitHub job that has it).
+- A GitHub job whose runner broke runs again once, after its workflow run is read (a release's asks a person first). One whose
+  workflow run GitHub answers 404 for, or that could not be read three times (counted on the job's row, so a restart goes on
+  from them), is not run again and no person is asked: `infrastructure.github_job_not_rerun` (`github_job_id`,
+  `repository_id`, `name`, `cause`, the 404 or the last read's error) is recorded on the infrastructure stream.
+- The third GitHub runner in a row that fails on a host VM for the same reason before it got a job (its start failed or was
+  declined, its VM never started it, or its program broke) records `infrastructure.github_runners_failing` (`host_id`, `name`,
+  `repository_id`, `failures`, `cause`), once until another end comes between, and no person is asked. Starts go on being tried,
+  each after a longer wait, and the queued job says the last reason meanwhile. Of several jobs queued with the same labels, the
+  ones queued last say why they wait, as many as have no runner on its way.
+- A host's report says of each GitHub runner whether it took a job (`took_job`), as GitHub's own runner program printed it
+  (looked for in its whole log, however much follows the line), and comes at once when one ends. A runner that took a job counts as no failed start. A report that a runner took a job, or ended
+  after one, has GitHub asked for the repository's jobs in the same look when GitHub has not said so itself, again each 10 seconds
+  at most and for five minutes at most, so a lost webhook delays no next job.
 - A person's SSH session on a macOS host VM (`symphony host ssh`) is recorded on the infrastructure
   stream before it opens, `infrastructure.operator_session_started` (`host_id`, `session_id`,
   `person`, `command`, which is `interactive` for a shell), and once it ends,
   `infrastructure.operator_session_ended` (`host_id`, `session_id`, `exit_status`). A session whose
   start can't be recorded does not open; one whose launcher was killed has no recorded end, which is
   read as that (`end_recorded` false), not as a session still open. SSH is for diagnosis: Symphony deploys nothing through it.
+- A host VM's Replace is recorded on the infrastructure stream: asked, `infrastructure.host_vm_replace`
+  (`host_id`, `machine_id`, `by`); stopped, `infrastructure.host_vm_replace_stopped` (the same and `why`);
+  and done, `infrastructure.host_vm_replaced`. A site's move to another host is too:
+  `infrastructure.move_started`, `infrastructure.move_step` at each stage and `infrastructure.move_finished`
+  (`move_id`, `environment_id`, `repository_id`, `name`, `from_host_id`, `to_host_id`, `to`, `state` `running`,
+  `done` or `failed`; `stage`, `cause` and `old_copy` when known).
+- A person who takes the desktop of the VM a ticket's run uses, from a Watch window opened from that run, is
+  recorded on the ticket: `desktop.control_taken` (`run_id`, `host_id`, `session_id`), and
+  `desktop.control_released` with `why`: `person` (given back), `closed` (the window closed), `connection` (its
+  connection was lost), `ended` (the session ended) or `refused` (the VM could not give it, or stopped taking the
+  person's input).
 - A ticket's run whose last step paused on a question that is answered now, asked by a run that is
   gone, enters at that step with the answer and the asking run's agent session (the spec's
   `resume`: `entry_step`, `answer`, `session_id`), and asks nothing again.
@@ -5601,6 +5667,13 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   issue tracker refuses for its rate limit is recorded as a wait and made again when the limit
   resets (a minute later when the tracker does not answer). A park whose note the tracker refused
   stands, and its deferred decision posts the note.
+- A passed run that pushed its head and opened no pull request does not wait on GitHub: its
+  `run.awaiting` says what it `owes` (`pull_request`), and the ticket's next run goes at once and is
+  told to open it. When that run opens none either, the ticket is held in its phase with a question.
+  One closed or merged with the run's head in it was ended on purpose, and nothing is owed. The run
+  itself is refused `step.completed` of `handoff` with `passed` or `skipped` (`no_pull_request`) while
+  its branch has commits no pull request carries, unless the ticket waits on a person or GitHub cannot
+  be read.
 - A passed run's pending review comments are completed as its `run.finished` arrives, before its
   end is decided: a comment the run answered holds no wait.
 - A passed run's uncommitted work is committed and pushed by the runner; a stopped run's is
@@ -5635,13 +5708,18 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   → `{applied_through}`): the run's events, numbered from 1 and resent from `applied_through` until
   acknowledged. A batch is checked whole before any of it is applied: each `type` MUST be one the
   step walker records or one of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`, `runtime.not_added`, `service.started`,
-  `agent.event`, `agent.usage`, `agent.activity`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
+  `heavy_step.waiting`, `heavy_step.started`, `agent.event`, `agent.usage`, `agent.activity`, `run.finished`), and its payload MUST pass the ticket event catalog; one invalid
   report refuses the batch (`422`). `agent.usage` (the agent's token counts) and `agent.activity`
   (what it said and did: a session started, a message, a tool's call or result, each with its time,
   texts at most 4,000 characters) are no ticket events: Symphony hands them to the run's entry as
   the Mac's harness updates are, so a run on a host shows its tokens, turns, last message and live
   lines as a run on the Mac does. A `protocol` other than this engine's or the one before it is
   `426`.
+- A heavy step of a run on a host (a build, the tests, the end-to-end tests, a failed check run again, `run_tests`,
+  `run_e2e_tests`, an Android session) MUST wait for its turn when its host already runs as many as its limits
+  allow. The wait is recorded on the ticket (`heavy_step.waiting` with what it waits for, such as "SY-12's build", then
+  `heavy_step.started`) and MUST NOT count against the step's, the tool's or the turn's time limit. A host whose agent
+  gives no turns runs the step at once, and its `heavy_step.started` says why (`without_turn`).
 - `POST questions`: a question at the step the run is on, through the one decision path; the answer
   comes down the host's command stream (`answer`) to the runner, which resumes the step. An answer
   the question already has comes back with it, and the step resumes on it at once; a machine
@@ -5675,7 +5753,12 @@ on the run's own ticket, repository and branch, read from the spec Symphony kept
   pushes the branch on to GitHub and opens the pull request. A push too large for one request goes in
   parts first, each to `refs/symphony/parts/<branch, hex>/<commit>` (made once, kept in Symphony's
   clone alone, deleted once the branch reaches GitHub, at the run's end and when the next run on the
-  branch starts).
+  branch starts). A fetch first brings the branch in Symphony's clone up to GitHub's. Before its push
+  the runner settles the branch: files left uncommitted, and a conflict with GitHub's side of the
+  branch, go back to the agent, named; GitHub's commits that merge cleanly are merged in; and a head
+  the run's own check steps did not pass at (or have nothing to run at) goes through them again. A
+  push GitHub refuses carries GitHub's reason, and the same refusal of the same head twice ends the
+  run failed.
 
 Every transfer between a host and Symphony stays under what Cloudflare passes, whatever the address:
 a request body under 100 MB (reports carry an artifact of at most about 69 MB; the ledger tool's
@@ -7321,6 +7404,9 @@ Minimum endpoints:
     invalid on the base branch ref (or a ref that no longer resolves) is reported as `missing` or
     `invalid` with that error while the last good snapshot is kept, until the ref loads again;
     the error is kept next to the snapshot, so a restart still reports it.
+  - `github_jobs` says which labels have a workflow's job run on this Symphony's VMs (`labels`, one for each system with a VM that takes
+    GitHub jobs) and why the repository's jobs get no runner (`refused`, else `null`). It is `null` while no VM takes GitHub jobs, and
+    for a repository not on GitHub.
   - `last_fetch` is the last `git fetch origin` before a dispatch on this host (the worktree
     source, Symphony's clone, or the checkout `WORKFLOW.md` is read from), with `result` `ok` or
     `error`; `null` until the first one. SSH-worker fetches run inside the remote prepare script
@@ -7346,6 +7432,7 @@ Minimum endpoints:
           "github": "acme/web",
           "routing": {"team": "ENG", "projects": ["web-platform"], "labels": ["frontend"], "assignee": "me"},
           "workflow": {"path": "/Users/me/code/web/WORKFLOW.md", "found": true, "status": "valid", "error": null},
+          "github_jobs": {"labels": ["symphony-linux"], "refused": null},
           "last_fetch": {"at": "2026-02-24T20:10:00Z", "result": "ok", "error": null},
           "worktrees": [
             {"issue_id": "abc123", "issue_identifier": "MT-649", "path": "/tmp/symphony_workspaces/web/MT-649", "worker_host": null}

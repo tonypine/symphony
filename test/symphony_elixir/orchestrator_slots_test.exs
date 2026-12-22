@@ -900,7 +900,7 @@ defmodule SymphonyElixir.OrchestratorSlotsTest do
       taken = orchestrator_state(2) |> holding(busy) |> run(busy) |> holding(issue("idle", "MT-IDLE", "Merging"))
       taken_order = Orchestrator.put_dispatch_order_for_test(taken, [first, late]).dispatch_order
       live = Situation.live_facts(%{snapshot | dispatch_order: taken_order})
-      assert %{word: "Waiting for a slot", cause: "The implementation run is next. It is next in line: work slots full."} = situation("f", live)
+      assert %{word: "Waiting for a slot", cause: "The implementation run is next. It is next in line: MT-IDLE holds a slot while it waits."} = situation("f", live)
     end
   end
 

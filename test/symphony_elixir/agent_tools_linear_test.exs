@@ -2115,6 +2115,22 @@ defmodule SymphonyElixir.AgentTools.LinearTest do
       assert Agent.get(registry, & &1.human_actions) == 1
     end
 
+    test "an option with pause is kept on the Question: its pick has Symphony stop the run" do
+      :ok = SymphonyElixir.RunStore.clear()
+      {:ok, registry} = Linear.CommentRegistry.start_link()
+      context = on_phase("repo-a", %{issue: %Issue{id: "issue-24", identifier: "MOT-24"}, comment_registry: registry})
+
+      options = [
+        %{"label" => "Pause the ticket", "effect" => "The run stops and MOT-24 waits for you.", "recommended" => true, "pause" => true},
+        %{"label" => "Run it again", "effect" => "The step runs again.", "pause" => false}
+      ]
+
+      attrs = put_in(@human_action, ["decision", "options"], options)
+      assert {:ok, %{"requested" => true}} = request_human_action(context, %{}, attrs)
+      assert %{options: [%{pause: true}, again]} = SymphonyElixir.Questions.deciding({:ticket, "repo-a", "issue-24"})
+      refute Map.has_key?(again, :pause)
+    end
+
     test "an option that unlocks a path still says what it allows in plain words, never the file name" do
       {:ok, registry} = Linear.CommentRegistry.start_link()
       context = on_phase("repo-a", %{issue: %Issue{id: "issue-24", identifier: "MOT-24"}, comment_registry: registry})

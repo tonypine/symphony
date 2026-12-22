@@ -25,9 +25,14 @@ defmodule SymphonyElixir.Runner.Walk do
     * The Conductor's guidance comes down the control socket too (`SymphonyElixir.Runner.Steers`):
       each agent turn's prompt opens with the steers that came since the last one, as a turn on the
       Mac does (`SymphonyElixir.Conductor.Steer.guidance/1`).
-    * Before the `handoff` step the walk waits until Symphony applied every report, the check steps'
-      passes at the head among them, then pushes the branch through Symphony's git endpoint: the push
-      is proved from those passes (`SymphonyElixir.RemoteRuns.GitEndpoint`). The agent's handoff turn
+    * A heavy step (a build, the tests, the end-to-end tests), of the walk or a tool of the agent's, waits for its
+      turn on the host (`SymphonyElixir.Runner.HeavySteps`), recorded as `heavy_step.waiting` and
+      `heavy_step.started`; the wait counts against no time limit.
+    * Before the `handoff` step the walk settles the branch: files left uncommitted, or a conflict with
+      GitHub's side of the branch, go back to the agent; GitHub's commits that merge cleanly are taken
+      in; and a head this run's check steps did not pass at goes through them again. It then waits until
+      Symphony applied every report, the check steps' passes at the head among them, and pushes the
+      branch through Symphony's git endpoint: the push is proved from those passes (`SymphonyElixir.RemoteRuns.GitEndpoint`). The agent's handoff turn
       then opens the pull request.
 
   A QA run's agent drives the products through the runner's `ui_*` tools and ends the pass with
@@ -60,14 +65,16 @@ defmodule SymphonyElixir.Runner.Walk do
   alias SymphonyElixir.{AgentProcesses, PathUnlock}
   alias SymphonyElixir.ClaudeCode.AppServer
   alias SymphonyElixir.Conductor.Steer
+  alias SymphonyElixir.Harnesses.EventStream
   alias SymphonyElixir.MachinePlatform
   alias SymphonyElixir.PhaseSteps
   alias SymphonyElixir.PhaseSteps.{FailedCheck, RemoteSink, Transcript}
   alias SymphonyElixir.PromptBuilder
-  alias SymphonyElixir.RemoteRuns.TicketContext
+  alias SymphonyElixir.RemoteRuns.{GitEndpoint, TicketContext}
   alias SymphonyElixir.RepoManifest
-  alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, Mcp, MissingRuntimes, Prepare, Runtimes}
-  alias SymphonyElixir.Runner.{KnownFacts, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices, Steers}
+  alias SymphonyElixir.Runner.{Answers, AppServices, DesktopJobs, Git, HeavySteps, Mcp, MissingRuntimes}
+  alias SymphonyElixir.Runner.{KnownFacts, Prepare, QaEvidence, QaSteps, ReportBuffer, RunApiClient, RunServices}
+  alias SymphonyElixir.Runner.{Runtimes, SavedWork, Steers}
   alias SymphonyElixir.Runner.{SecretRedaction, TestCommandWrappers, UiSessions, WorkspaceFacts}
   alias SymphonyElixir.StepList.Step
   alias SymphonyElixir.TestRunner.TestCommands
@@ -81,6 +88,8 @@ defmodule SymphonyElixir.Runner.Walk do
   @prepare_step "prepare"
   @handoff_step "handoff"
   @push_refusals_max 2
+  # The most uncommitted files a refusal names.
+  @files_named_max 10
   # Every turn: the agent's shell has no way to push, and a turn that tries spends itself on it.
   @push_words "\n\nCommit your work; never run git push. This run's shell cannot push: Symphony pushes the branch itself at the handoff step."
   @error_max 2_000
@@ -122,6 +131,15 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
+  # A run that only saves its ticket's work, for its VM's replace (`SymphonyElixir.RemoteRuns.Dispatcher.save_work/3`):
+  # the clone is as the ticket's last run left it, and the save's own report says how it went.
+  defp walk(%{"kind" => "save_work"} = spec, options) do
+    context = context(spec, options)
+    :ok = save_work(context)
+    _seq = ReportBuffer.append("run.finished", %{run_id: context.run_id, outcome: "passed"}, nil, server: context.report_buffer)
+    {:done, :handed_off}
+  end
+
   defp walk(spec, options) do
     context = context(spec, options)
     walker = self()
@@ -138,7 +156,7 @@ defmodule SymphonyElixir.Runner.Walk do
              :ok <- clear_evidence(context) do
           send(walker, {__MODULE__, :start_head, head(context)})
           manifest = driven_manifest(manifest, context.kind, spec)
-          context = context |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)}) |> start_services() |> start_ui_sessions()
+          context = context |> Map.merge(%{manifest: manifest, walker: walker, services_asked: services_asked(walker)}) |> start_services() |> start_ui_sessions() |> tell_conflict()
           walk_run(context, steps)
         end
       end)
@@ -204,6 +222,10 @@ defmodule SymphonyElixir.Runner.Walk do
       {__MODULE__, :usage_limit, usage_limit} ->
         supervise(task, step_id, Map.put(context, :usage_limit, usage_limit))
 
+      # The session the agent is in now, whose file the run's saved work carries (`save_work/1`).
+      {__MODULE__, :session_now, session_id} ->
+        supervise(task, step_id, %{context | session_id: session_id})
+
       {__MODULE__, :app_services_asked} ->
         supervise(task, step_id, Map.put(context, :app_services_asked, true))
 
@@ -267,14 +289,36 @@ defmodule SymphonyElixir.Runner.Walk do
     if ReportBuffer.reported?("run.finished", context.report_buffer) do
       :ok
     else
+      facts = end_facts(context, outcome)
+      save_work(context)
+
       payload =
         %{run_id: context.run_id, outcome: outcome, error: error && SecretRedaction.first_characters(error, @error_max), usage_limit: Map.get(context, :usage_limit)}
-        |> Map.merge(end_facts(context, outcome))
+        |> Map.merge(facts)
 
       _seq = ReportBuffer.append("run.finished", Map.reject(payload, fn {_key, value} -> is_nil(value) end), nil, server: context.report_buffer)
       :ok
     end
   end
+
+  # A ticket's run saves its work once its clone is left as its outcome asks, before its end is reported, so
+  # a VM that is replaced loses none of it (`SavedWork`). A QA run changes nothing to save, and a pull
+  # request's run has no ticket to go on.
+  defp save_work(%{kind: kind, spec: %{"subject" => %{"type" => "ticket"}}} = context) when kind != "qa" do
+    clone = %{workspace: context.workspace, branch: context.branch, base: context.base_branch, session_id: Map.get(context, :session_id)}
+    upload = Map.get(context, :save_upload) || fn name, path, sha256 -> RunApiClient.put_saved_work(name, path, sha256, context.run_api) end
+
+    {type, payload} =
+      case SavedWork.save(clone, upload) do
+        {:ok, saved} -> {"work.saved", Map.put(saved, :run_id, context.run_id)}
+        {:error, why} -> {"work.save_failed", %{run_id: context.run_id, error: SecretRedaction.first_characters(why, @error_max)}}
+      end
+
+    _seq = ReportBuffer.append(type, Map.reject(payload, fn {_key, value} -> is_nil(value) end), nil, server: context.report_buffer)
+    :ok
+  end
+
+  defp save_work(_context), do: :ok
 
   # A QA run's clone is left as it is (it commits and pushes nothing), and its end carries the pass;
   # any other run's clone is saved as its outcome asks (`WorkspaceFacts`).
@@ -421,9 +465,44 @@ defmodule SymphonyElixir.Runner.Walk do
       ui_sessions_options: Keyword.get(options, :ui_sessions_options, []),
       app_services: Keyword.get(options, :app_services, AppServices),
       run_services: Keyword.put(Keyword.get(options, :run_services, []), :report_buffer, report_buffer),
+      save_upload: Keyword.get(options, :save_upload),
       spec: spec
     }
     |> Map.merge(FailedCheck.host_context(spec["ci_failure"]))
+    |> then(&Map.put(&1, :heavy_steps, heavy_steps(&1, fn _notice -> :ok end)))
+  end
+
+  # How a heavy step of the run waits for its turn on the host (`HeavySteps`): the wait is told on the ticket, and
+  # `on_wait` hears it too.
+  defp heavy_steps(context, on_wait), do: &HeavySteps.run(&1, heavy_asker(context, on_wait), &2)
+
+  defp heavy_asker(context, on_wait) do
+    %{
+      agent_socket: context.agent_socket,
+      ticket: context.identifier,
+      on_wait: fn notice ->
+        on_wait.(notice)
+        tell_heavy_step(notice, context)
+      end
+    }
+  end
+
+  defp tell_heavy_step({:waiting, name, waiting_for}, context),
+    do: ReportBuffer.append("heavy_step.waiting", %{name: name, waiting_for: waiting_for}, nil, server: context.report_buffer)
+
+  defp tell_heavy_step({:started, name, waited_ms}, context),
+    do: ReportBuffer.append("heavy_step.started", %{name: name, waited_ms: waited_ms}, nil, server: context.report_buffer)
+
+  defp tell_heavy_step({:started, name, waited_ms, without_turn}, context),
+    do: ReportBuffer.append("heavy_step.started", %{name: name, waited_ms: waited_ms, without_turn: without_turn}, nil, server: context.report_buffer)
+
+  # A wait inside an agent's turn is not the turn's time: `reader` reads the turn.
+  defp hold_turn_clock(reader, run_id) do
+    fn
+      {:waiting, _name, _waiting_for} -> EventStream.hold_clock(reader, run_id)
+      {:started, _name, _waited_ms} -> EventStream.release_clock(reader, run_id)
+      {:started, _name, _waited_ms, _without_turn} -> EventStream.release_clock(reader, run_id)
+    end
   end
 
   defp prompt(%{"kind" => "qa", "prompt" => prompt}, evidence_folder) when is_binary(prompt), do: QaEvidence.fill_prompt(prompt, evidence_folder)
@@ -434,6 +513,8 @@ defmodule SymphonyElixir.Runner.Walk do
   # told of them, and closes them, every app they started stopped, before the walk reports its end
   # (`close_passes/1`).
   defp start_ui_sessions(%{kind: "qa", services_fault: services_fault, walker: walker} = context) do
+    context = Map.put(context, :heavy_asker, heavy_asker(context, hold_turn_clock(self(), context.run_id)))
+
     {:ok, ui_sessions} =
       UiSessions.start(
         context.ui_sessions_options ++
@@ -448,7 +529,8 @@ defmodule SymphonyElixir.Runner.Walk do
             adapters: List.wrap(context.spec["adapters"]),
             secrets: Mcp.secret_reader(context.spec),
             toolchain: Prepare.toolchain(context.spec["manifest"]),
-            services_fault: services_fault
+            services_fault: services_fault,
+            heavy_asker: context.heavy_asker
           ] ++ pass_end(context)
       )
 
@@ -602,6 +684,8 @@ defmodule SymphonyElixir.Runner.Walk do
   defp resume_machine(steps, step, answer, context) do
     case {PhaseSteps.machine_resume(answered_question(answer)), PhaseSteps.next(steps, step, :failed)} do
       {:go_on, _on_fail} ->
+        :ok = PhaseSteps.record_gone_past(step, Map.put(context, :changes, PhaseSteps.changes(context)))
+
         case PhaseSteps.next(steps, step, :passed) do
           {:ok, next_step} -> walk(steps, next_step, nil, %{}, context)
           :end -> {:done, :handed_off}
@@ -621,8 +705,9 @@ defmodule SymphonyElixir.Runner.Walk do
   defp answered_question(_words), do: %{}
 
   defp walk_agent(steps, %{id: @handoff_step} = step, carry, notes, context) do
-    case push_branch(context) do
+    case hand_over_branch(steps, context) do
       :ok -> agent_turn(steps, step, carry, notes, %{context | prompt: context.prompt <> pushed_words(context)})
+      {:check_again, check_step} -> walk(steps, check_step, nil, %{}, Map.put(context, :checked_again_at, head(context)))
       {:refused, output} -> push_refused(steps, step, output, context)
       {:error, output} -> {:failed, step.id, "The branch could not be pushed: #{output}"}
     end
@@ -630,15 +715,105 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp walk_agent(steps, step, carry, notes, context), do: agent_turn(steps, step, carry, notes, context)
 
+  # Settles the branch, then pushes it, so the push gate has nothing left to refuse that the run could
+  # have settled itself: everything is committed, GitHub's side of the branch is in it, and this run's
+  # check steps passed at its head. A head they did not (GitHub's commits were just taken in, or the
+  # run resumed past the checks of the run before it) goes through them again, once; a check whose
+  # inputs did not change is skipped there. A push refused because the branch moved on GitHub just
+  # then is settled the same way.
+  defp hand_over_branch(steps, context) do
+    with :ok <- committed(context),
+         :ok <- take_github_branch(context),
+         :ok <- checked(steps, context),
+         {:refused, output} <- push_branch(context) do
+      taken = fetch_and_take(context)
+      check_step = if taken == :taken, do: first_check_step(steps)
+      if check_step, do: {:check_again, check_step}, else: {:refused, output}
+    end
+  end
+
+  # The agent is told of files it left uncommitted as often as of any refusal; after that the push
+  # goes as it is, and the push gate judges the head.
+  defp committed(context) do
+    with true <- Map.get(context, :push_refusals, 0) < @push_refusals_max,
+         {:ok, status} <- Git.run(["status", "--porcelain=v1", "--untracked-files=all"], context.workspace, nil),
+         [_ | _] = lines <- String.split(status, "\n", trim: true) do
+      files = Enum.map_join(Enum.take(lines, @files_named_max), ", ", &String.slice(&1, 3..-1//1))
+      more = if length(lines) > @files_named_max, do: " and #{length(lines) - @files_named_max} more", else: ""
+      {:refused, "These files are not committed, so the checks did not run on what would be pushed: #{files}#{more}. Commit the ones that are part of the change, and delete or ignore the rest."}
+    else
+      _clean_or_told -> :ok
+    end
+  end
+
+  defp take_github_branch(context) do
+    case fetch_and_take(context) do
+      {:conflict, files} -> {:refused, conflict_words(context.branch, files)}
+      _current_or_taken -> :ok
+    end
+  end
+
+  # A fetch that fails takes nothing: the push then says what is wrong.
+  defp fetch_and_take(context) do
+    case Git.run(["fetch", "--quiet", "origin"], context.workspace, context.run_token) do
+      {:ok, _output} -> Git.take_origin_branch(context.workspace, context.branch)
+      {:error, _output} -> :current
+    end
+  end
+
+  defp checked(steps, context) do
+    head = head(context)
+
+    with false <- head == Map.get(context, :checked_again_at),
+         false <- head == origin_head(context),
+         %{} = check_step <- first_check_step(steps),
+         required = for(%{id: id} <- steps, id in GitEndpoint.check_steps(), do: id),
+         own = Enum.filter(RemoteSink.step_events(context), &(&1.type == "step.completed" and &1.run_id == context.run_id)),
+         false <- head in GitEndpoint.checked_heads(own, required) do
+      {:check_again, check_step}
+    else
+      _checked_or_nothing_to_check -> :ok
+    end
+  end
+
+  defp first_check_step(steps), do: Enum.find(steps, &(&1.id in GitEndpoint.check_steps()))
+
+  defp origin_head(context) do
+    case Git.run(["rev-parse", "--verify", "--quiet", "refs/remotes/origin/#{context.branch}"], context.workspace, nil) do
+      {:ok, sha} -> String.trim(sha)
+      {:error, _none} -> nil
+    end
+  end
+
+  defp conflict_words(branch, files) do
+    named = if files == [], do: "", else: " in #{Enum.join(files, ", ")}"
+
+    "GitHub's #{branch} has commits this branch does not, and they conflict with it#{named}. Run `git merge origin/#{branch}`, " <>
+      "resolve the conflict keeping both sides' work, and commit the merge."
+  end
+
+  # Told before its first turn too, when GitHub's branch could not be taken in as the run started.
+  defp tell_conflict(%{kind: "qa"} = context), do: context
+
+  defp tell_conflict(context) do
+    case Git.take_origin_branch(context.workspace, context.branch) do
+      {:conflict, files} -> %{context | prompt: context.prompt <> "\n\n" <> conflict_words(context.branch, files)}
+      _current_or_taken -> context
+    end
+  end
+
   # A push GitHub or Symphony's guards refused (a protected file, a line that looks like a secret)
   # is the agent's to fix: the walk goes back to the step the handoff fails to, with the refusal as
-  # the handoff's output, up to twice; the next refusal fails the run.
+  # the handoff's output, up to twice; the next refusal fails the run. So does the same refusal of the
+  # same head: the agent had nothing to change, and nothing would be different a third time.
   defp push_refused(steps, step, output, context) do
     refusals = Map.get(context, :push_refusals, 0)
+    last_refused = Map.get(context, :push_refused)
+    refused = {head(context), output}
 
     case PhaseSteps.next(steps, step, :failed) do
-      {:ok, back} when refusals < @push_refusals_max ->
-        walk(steps, back, %{step: step, output: refused_words(output)}, %{}, Map.put(context, :push_refusals, refusals + 1))
+      {:ok, back} when refusals < @push_refusals_max and last_refused != refused ->
+        walk(steps, back, %{step: step, output: refused_words(output)}, %{}, Map.merge(context, %{push_refusals: refusals + 1, push_refused: refused}))
 
       _end ->
         {:failed, step.id, "The branch could not be pushed: #{output}"}
@@ -763,7 +938,8 @@ defmodule SymphonyElixir.Runner.Walk do
           run_services: Keyword.put(context.run_services, :on_asked, context.services_asked),
           on_question: &asked(owner, &1, &2, context.answers),
           path_unlocks: context.path_unlocks,
-          desktop_jobs: Keyword.get(context.e2e_tests_opts, :desktop_jobs)
+          desktop_jobs: Keyword.get(context.e2e_tests_opts, :desktop_jobs),
+          heavy_steps: heavy_steps(context, hold_turn_clock(owner, context.run_id))
         ),
         context.session_options
       )
@@ -899,7 +1075,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
   # What Symphony already knows of the workspace, so the agent never probes for it.
   defp known_facts(context),
-    do: KnownFacts.section(context.spec, Prepare.toolchain(context.spec["manifest"]), context.ticket_context[:pull_request])
+    do: KnownFacts.section(context.spec, Prepare.toolchain(context.spec["manifest"]), context.ticket_context[:pull_request], context.ticket_context[:pull_request_owed] == true)
 
   # The steers that came since the last agent turn open this one's prompt.
   defp steered(context) do
@@ -921,6 +1097,7 @@ defmodule SymphonyElixir.Runner.Walk do
 
   defp report_update(%{event: :session_started, session_id: session_id} = update, owner, context) when is_binary(session_id) do
     if owner, do: send(owner, {__MODULE__, :session, session_id})
+    if walker = Map.get(context, :walker), do: send(walker, {__MODULE__, :session_now, session_id})
     payload = %{run_id: context.run_id, kind: @session_event_kind, data: %{session_id: session_id}}
     _seq = ReportBuffer.append("agent.event", payload, nil, server: context.report_buffer)
     report_activity(update, %{session_id: session_id}, context)

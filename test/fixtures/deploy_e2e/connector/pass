@@ -1,6 +1,12 @@
 #!/bin/sh
 # One connection: the token of the tunnel it came through and the service, then the request. Another tunnel's is
 # closed without a word. A name that is not on this connector's networks, or no answer, is a 502, as the real one's.
+# As the real one dials each address of the name in turn, the first that takes the connection gets the request: two
+# containers under one name (a site and its maintenance page) answer though one of them does not listen yet.
 read -r token service
 [ "$token" = "$(cat "$TUNNEL_TOKEN_FILE")" ] || exit 0
-nc "${service%:*}" "${service##*:}" || printf 'HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'
+name="${service%:*}" port="${service##*:}"
+for target in $(getent hosts "$name" 2>/dev/null | cut -d' ' -f1) "$name"; do
+  nc -z -w 1 "$target" "$port" </dev/null 2>/dev/null && exec nc "$target" "$port"
+done
+printf 'HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'

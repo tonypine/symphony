@@ -146,13 +146,7 @@ func (d *Driver) EnsureDesktopUser(ctx context.Context) (DesktopState, error) {
 		if name != DesktopUser {
 			fullName += " " + name
 		}
-		if _, err := d.run(ctx, d.Tools.Sysadminctl, "-addUser", name, "-fullName", fullName, "-home", home); err != nil {
-			return state, err
-		}
-		if user, found, err = d.lookup(ctx, name); err == nil && !found {
-			err = fmt.Errorf("user %s is not there after sysadminctl made it", name)
-		}
-		if err != nil {
+		if user, err = d.addUser(ctx, name, fullName, "-home", home); err != nil {
 			return state, err
 		}
 		state.Made = true
@@ -281,11 +275,11 @@ func (d *Driver) setAutoLogin(ctx context.Context, name, home string, existed bo
 	return err
 }
 
-// setPassword sets the desktop user's password with dscl, which reads it on its standard input. In
-// that mode dscl says a failure only in its output ("DS Error").
-func (d *Driver) setPassword(ctx context.Context, name, password string) error {
+// setPassword sets name's password with dscl, which reads passwords on its standard input: the new one, or the old one
+// and the new one. In that mode dscl says a failure only in its output ("DS Error").
+func (d *Driver) setPassword(ctx context.Context, name, passwords string) error {
 	command := exec.CommandContext(ctx, d.Tools.Dscl, ".")
-	command.Stdin = strings.NewReader("passwd /Users/" + name + " " + password + "\nquit\n")
+	command.Stdin = strings.NewReader("passwd /Users/" + name + " " + passwords + "\nquit\n")
 	var output bytes.Buffer
 	command.Stdout, command.Stderr = &output, &output
 	err := command.Run()

@@ -19,7 +19,8 @@ defmodule SymphonyElixir.WorkspaceRemoval do
 
   A ticket's remote runs keep its workspace in a sandbox on a host (`SymphonyElixir.RemoteRuns`): the
   ticket's end (`:terminal`) and Start over (`:restart`) remove that sandbox too, from the host of
-  the ticket's last placement (`SymphonyElixir.RemoteRuns.Dispatcher.remove_sandbox/1`). The age
+  the ticket's last placement (`SymphonyElixir.RemoteRuns.Dispatcher.remove_sandbox/1`), and the ticket's
+  saved work Symphony keeps for it. The age
   collector's and the startup sweep's folders are the Mac's alone.
 
   Every remover asks `check/1` first: `remove/3` (the orchestrator's removals, queued with

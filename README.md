@@ -410,6 +410,19 @@ QA-mode Symphony or app at it, and runs until stopped (see
 ./bin/symphony openrouter-stub --port 4100
 ```
 
+Open a shell on any VM, or run one command there, through its agent. The shell has a connection of its
+own for the session, sized as your terminal and resized with it; `vm run` uses the agent's command
+channel as `host ssh <vm> -- <command>` does. Both run from the installed app's `symphony`. The app opens
+the same shell in a window (Settings › Infrastructure › Runs, a run's Shell), and Watch shows a macOS
+VM's desktop while its window is open, or a Linux VM's newest QA picture; Control it yourself hands a
+macOS VM's pointer and keys to you until you give them back or close the window, and a run that needs
+the desktop waits meanwhile. A macOS VM made before this needs a recreate for Control it yourself:
+
+```bash
+"$symphony" vm shell symphony-host            # a login shell, as root on Linux, the operator on macOS
+"$symphony" vm run symphony-host -- uptime    # one command
+```
+
 ### Hosts and remote runs
 
 An Implementation, Rework, CI Fix or Review Feedback run, and every QA pass, runs on a host: a VM a

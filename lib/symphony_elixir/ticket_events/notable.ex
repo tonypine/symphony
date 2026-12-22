@@ -20,7 +20,10 @@ defmodule SymphonyElixir.TicketEvents.Notable do
     * `:factory_paused` - Symphony's own pause was set or cleared (`pause.set`, `pause.cleared` on
       Symphony's stream): the factory paused or resumed;
     * `:situation` - the ticket's situation (`situation.changed`) became one a person reads first:
-      waiting on you, retrying, blocked by a ticket, or not known.
+      waiting on you, retrying, blocked by a ticket, or not known;
+    * `:github_jobs_broke` - a VM's GitHub runners failed the same way several times in a row
+      (`infrastructure.github_runners_failing`), or a GitHub job whose runner broke is not run again
+      (`infrastructure.github_job_not_rerun`): no person is asked, so the Journal says it.
 
   A rule reads the event and its context (`t:context/0`): the events of its stream, oldest first,
   and the time the read is made, so a pause still going counts the time it has lasted.
@@ -39,7 +42,8 @@ defmodule SymphonyElixir.TicketEvents.Notable do
     :shipped_or_cancelled,
     :release_installed,
     :factory_paused,
-    :situation
+    :situation,
+    :github_jobs_broke
   ]
   @symphony_stream "symphony"
   @shipped_phases ["done", "canceled", "cancelled"]
@@ -56,6 +60,7 @@ defmodule SymphonyElixir.TicketEvents.Notable do
           | :release_installed
           | :factory_paused
           | :situation
+          | :github_jobs_broke
 
   @typedoc "What a rule reads besides the event: its stream's events, oldest first, and the time of the read."
   @type context :: %{events: [Event.t()], now: DateTime.t()}
@@ -93,6 +98,7 @@ defmodule SymphonyElixir.TicketEvents.Notable do
 
   def holds?(:factory_paused, %Event{type: type} = event, _context), do: symphony?(event) and type in ["pause.set", "pause.cleared"]
   def holds?(:situation, %Event{type: "situation.changed", payload: payload}, _context), do: field(payload, :to) in @situations
+  def holds?(:github_jobs_broke, %Event{type: type}, _context), do: type in ["infrastructure.github_runners_failing", "infrastructure.github_job_not_rerun"]
   def holds?(_rule, _event, _context), do: false
 
   # How long the pause `event` set lasted: until the first `pause.cleared` after it on its stream,

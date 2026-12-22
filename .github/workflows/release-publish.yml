@@ -8,6 +8,11 @@ name: release-publish
 
 on:
   workflow_call:
+    inputs:
+      tested-build-sha256:
+        description: The SHA-256 of the `tested-build` artifact the release gate kept.
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -65,7 +70,7 @@ jobs:
     name: adapter artifacts (macOS)
     needs: adapter-trees
     if: ${{ needs.adapter-trees.outputs.adapters != '' }}
-    runs-on: [self-hosted, macOS, tahoe]
+    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","macOS","tahoe"]') }}
     permissions:
       contents: read
     timeout-minutes: 30
@@ -188,7 +193,7 @@ jobs:
     # The app targets macOS 26; the whole job builds with the Xcode pinned in
     # .xcode-version. Apple silicon, so the release and the app build natively. It runs on the
     # self-hosted runner, as the gate does, so a release never waits for one of GitHub's Macs.
-    runs-on: [self-hosted, macOS, tahoe]
+    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","macOS","tahoe"]') }}
     permissions:
       contents: write
     env:
@@ -255,18 +260,21 @@ jobs:
           runner_work=$(dirname "$RUNNER_WORKSPACE")
           bash scripts/ci/build-store.sh room "$RUNNER_TEMP" "$runner_work" "$(dirname "$runner_work")/_diag"
 
-      # The release the gate's smoke test built from nothing for this commit and build number and
-      # smoke-tested, from the build store; built here, from nothing, when the store has none.
-      - name: Get the Symphony release
+      # The app's executable and the Symphony release the gate built from nothing for this commit and build number
+      # and smoke-tested (scripts/ci/tested-build.sh). Anything else is refused: a release builds nothing itself.
+      - name: Get the tested build
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: tested-build
+          path: ${{ runner.temp }}/tested-build
+
+      - name: Check that it is this commit's
         env:
-          # The commit and repository the app is built from: Symphony holds a ticket blocked by
-          # a fix in this repository until the running app includes the fix's merge commit. They
-          # are part of the release's key in the store.
-          SYMPHONY_BUILD_SHA: ${{ github.sha }}
-          SYMPHONY_BUILD_REPO: ${{ github.server_url }}/${{ github.repository }}
+          SHA256: ${{ inputs.tested-build-sha256 }}
+          COMMIT: ${{ github.sha }}
           BUILD_NUMBER: ${{ steps.version.outputs.build }}
         run: |
-          bash scripts/ci/build-store.sh server "$BUILD_NUMBER" "$RUNNER_TEMP/release/symphony"
+          bash scripts/ci/tested-build.sh unpack "$RUNNER_TEMP/tested-build/tested-build.tar.gz" "$RUNNER_TEMP/release" "$SHA256" "$COMMIT" "$BUILD_NUMBER"
           test -x "$RUNNER_TEMP/release/symphony/bin/symphony-app"
 
       - name: Get the Linux runners
@@ -293,20 +301,15 @@ jobs:
             ls -l "$priv/runner"
           done
 
-      # The executable the gate built from nothing for this commit, from the build store; built
-      # here, from nothing, when the store has none. A release never takes an incremental build.
-      - name: Get the app's executable
-        working-directory: macos
-        run: bash ../scripts/ci/build-store.sh app "$RUNNER_TEMP/release/SymphonyBar" --clean
-
       # The certificate goes into a temporary keychain put first on the user's search list, which
       # every runner of the VM shares: the update test and the QA signing identity test change that
       # list too, and restore it as they found it. So the import, the signing and the keychain's
-      # removal run in one step, under the desktop lock (scripts/ci/desktop-lock.sh).
+      # removal run in one step, under the desktop lock (scripts/ci/desktop-step.sh). In an
+      # account of the job's own no other job has that list, and it waits for nothing.
       - name: Sign and build Symphony.app
         id: signing
         working-directory: macos
-        shell: bash ../scripts/ci/desktop-lock.sh --wait 30 --limit 10 -- bash -e {0}
+        shell: bash ../scripts/ci/desktop-step.sh --no-screen --wait 30 --limit 10 -- bash -e {0}
         timeout-minutes: 40
         env:
           MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
@@ -351,7 +354,7 @@ jobs:
       # Only when the signing step was stopped before its own cleanup ran.
       - name: Delete the temporary keychain
         if: always()
-        shell: bash scripts/ci/desktop-lock.sh --wait 15 --limit 1 -- bash -e {0}
+        shell: bash scripts/ci/desktop-step.sh --no-screen --wait 15 --limit 1 -- bash -e {0}
         timeout-minutes: 16
         run: |
           keychain="$RUNNER_TEMP/symphony-signing.keychain-db"

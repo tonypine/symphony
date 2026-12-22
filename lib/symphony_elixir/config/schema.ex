@@ -601,10 +601,12 @@ defmodule SymphonyElixir.Config.Schema do
       # `gh webhook forward` (`SymphonyElixir.GitHub.WebhookSetup`). They feed the PR and CI watcher
       # the same facts its reads find; polling stays on, every `fallback_poll_interval_ms` while
       # deliveries are healthy, and catches up on anything a delivery drops.
+      # `workflow_job` is always among the events: Symphony's GitHub runners start by it
+      # (`SymphonyElixir.GitHubRunners`), and a file that lists events from before them goes on.
       use Ecto.Schema
       import Ecto.Changeset
 
-      @events ["check_suite", "check_run", "workflow_run", "pull_request", "push", "release"]
+      @events ["check_suite", "check_run", "workflow_run", "pull_request", "push", "release", "workflow_job"]
       @fields [:enabled, :secret, :events, :fallback_poll_interval_ms, :silence_alert_minutes]
 
       @type t :: %__MODULE__{}
@@ -624,6 +626,7 @@ defmodule SymphonyElixir.Config.Schema do
         schema
         |> cast(attrs, @fields, empty_values: [])
         |> validate_subset(:events, @events)
+        |> update_change(:events, &Enum.uniq(&1 ++ ["workflow_job"]))
         |> validate_number(:fallback_poll_interval_ms, greater_than: 0)
         |> validate_number(:silence_alert_minutes, greater_than: 0)
       end

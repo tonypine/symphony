@@ -100,11 +100,15 @@ defmodule SymphonyElixir.RunEnd do
   Answers `:ok` once decided, `{:continue, cause}` when nothing is decided yet and GitHub's next
   report ends the wait, with what the run's end waits on in plain words (`remote_wait_cause/3`),
   `{:next_run, cause}` when only the ticket's next run ends it (CI passed or failed on the run's
-  head, its pull request closed, review comments for it to answer), `{:error, {:ci_pending, wait}}`
-  for a wait on CI, or `{:error, reason}`. Options are `SymphonyElixir.AgentRunner.run/3`'s, `repo_key` and `run_id` among them.
+  head, its pull request closed, review comments for it to answer), `{:pull_request_owed, cause}`
+  when the run pushed its head and opened no pull request, which the ticket's next run does,
+  `{:error, {:ci_pending, wait}}` for a wait on CI, or `{:error, reason}`. Options are
+  `SymphonyElixir.AgentRunner.run/3`'s, `repo_key` and `run_id` among them, and `pull_request_owed_before`:
+  the ticket's run before this one opened no pull request either, so this one is parked rather than
+  followed by a third.
   """
   @spec decide_after_remote_run(Issue.t(), remote_run_end(), keyword()) ::
-          :ok | {:continue, String.t()} | {:next_run, String.t()} | {:error, term()}
+          :ok | {:continue, String.t()} | {:next_run, String.t()} | {:pull_request_owed, String.t()} | {:error, term()}
   def decide_after_remote_run(%Issue{} = issue, run_end, opts) do
     opts = remote_run_opts(issue, run_end, opts)
     run_context = remote_run_context(issue, run_end, opts)
@@ -130,6 +134,15 @@ defmodule SymphonyElixir.RunEnd do
     if Keyword.get(opts, :park_waiting, false), do: park_waited(issue, "CI runs on the run's head", run_context), else: waiting
   end
 
+  defp park_overdue({:pull_request_owed, _cause} = owed, %Issue{} = issue, %{opts: opts} = run_context) do
+    if Keyword.get(opts, :pull_request_owed_before, false) do
+      Logger.info("Parking #{issue_context(issue)}: two runs in a row pushed their head and opened no pull request")
+      park_idle_run(issue, %{run_context | parkable: true, park_cause: :no_pull_request})
+    else
+      owed
+    end
+  end
+
   defp park_overdue(decided, _issue, _run_context), do: decided
 
   defp park_waited(%Issue{} = issue, cause, run_context) do
@@ -149,9 +162,29 @@ defmodule SymphonyElixir.RunEnd do
     cond do
       not is_binary(head) -> {:continue, "The run's head could not be read from its clone"}
       Map.get(run_end, :unpushed_commits, 0) > 0 -> {:continue, "The run's head has commits that are not on GitHub"}
-      not is_binary(pr_url) -> {:continue, "The ticket has no open pull request"}
+      not is_binary(pr_url) -> missing_pr_cause(issue, run_end, run_context)
       pending_reviewer_comments(issue, opts) != [] -> {:next_run, "Review comments on the pull request wait for the ticket's next run"}
       true -> pr_wait_cause(Keyword.get(opts, :github, PullRequest).fetch_ci_status(pr_url, cwd: run_context.workspace), head)
+    end
+  end
+
+  # The head is pushed and no pull request is open for it. No report of GitHub opens one: the ticket's
+  # next run does. One closed or merged with this very head in it was ended on purpose, and what
+  # follows that is the PR and CI watcher's.
+  defp missing_pr_cause(%Issue{} = issue, run_end, %{progress: %{head: head}, opts: opts} = run_context) do
+    ended_pr_url = List.first(TicketPullRequest.recorded_urls(issue, Keyword.get(opts, :repo_key)))
+
+    cond do
+      Map.get(run_end, :pushed_head, head) != head -> {:continue, "The ticket has no open pull request"}
+      is_nil(ended_pr_url) or pr_ended_on_other_head?(ended_pr_url, run_context) -> {:pull_request_owed, "The run pushed its work and opened no pull request; the ticket's next run opens it"}
+      true -> {:continue, "The ticket has no open pull request"}
+    end
+  end
+
+  defp pr_ended_on_other_head?(pr_url, %{progress: %{head: head}, opts: opts, workspace: workspace}) do
+    case Keyword.get(opts, :github, PullRequest).fetch_ci_status(pr_url, cwd: workspace) do
+      {:ok, %{commit_sha: ended_head}} when is_binary(ended_head) -> ended_head != head
+      _unread -> false
     end
   end
 
@@ -1046,10 +1079,12 @@ defmodule SymphonyElixir.RunEnd do
     park_idle_issue(issue, park_cause(run_context), push_parked_work(issue, run_context), run_context)
   end
 
-  # Why a run is parked: it changed nothing, or its end waited on GitHub past its bound.
+  # Why a run is parked: it changed nothing, its end waited on GitHub past its bound, or it was the
+  # second in a row to open no pull request.
   defp park_cause(run_context), do: Map.get(run_context, :park_cause, :changed_nothing)
 
   defp park_why(:changed_nothing), do: "its run changed nothing"
+  defp park_why(:no_pull_request), do: "two runs in a row pushed their work and opened no pull request"
   defp park_why({:waited, wait}), do: "its run's end waited on GitHub past its hour: #{wait}"
 
   # The head the park leaves on the branch, which the hold reads the PR against. Commits left
@@ -1207,6 +1242,9 @@ defmodule SymphonyElixir.RunEnd do
 
   defp parked_cause_note(:changed_nothing),
     do: "its run made no new commit, no change to its files and no state change, so another run would repeat it."
+
+  defp parked_cause_note(:no_pull_request),
+    do: "two runs in a row pushed their work and opened no pull request, so another run would likely do the same."
 
   defp parked_cause_note({:waited, wait}),
     do: "its run's end waited on GitHub for an hour and nothing was decided (#{wait})."

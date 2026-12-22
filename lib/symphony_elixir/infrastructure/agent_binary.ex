@@ -5,7 +5,8 @@ defmodule SymphonyElixir.Infrastructure.AgentBinary do
   a macOS host by `darwin-arm64`, a Windows machine's installer by `windows-amd64`. `make host-agent` cross-compiles them into `host_agent/dist/` (a
   checkout, the QA server); the release carries them in its `priv/host_agent/`. The first that holds
   the architecture's binary answers. A folder configured under `:host_agent` `binary_dir` is the
-  only one searched.
+  only one searched. The tests search a folder of their own in place of both (`:agent_build_dirs`), so a build on this
+  machine's disk changes none of them.
   """
 
   @files %{
@@ -113,8 +114,12 @@ defmodule SymphonyElixir.Infrastructure.AgentBinary do
 
   defp folders do
     case Application.get_env(:symphony_elixir, :host_agent, [])[:binary_dir] do
-      nil -> [Path.join(List.to_string(:code.priv_dir(:symphony_elixir)), "host_agent"), Path.join(File.cwd!(), "host_agent/dist")]
+      nil -> Application.get_env(:symphony_elixir, :agent_build_dirs) || build_dirs()
       configured -> [configured]
     end
   end
+
+  @doc "Where the builds are put: the release's `priv/host_agent/`, then a checkout's `host_agent/dist/`."
+  @spec build_dirs() :: [Path.t()]
+  def build_dirs, do: [Path.join(List.to_string(:code.priv_dir(:symphony_elixir)), "host_agent"), Path.join(File.cwd!(), "host_agent/dist")]
 end

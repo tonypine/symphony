@@ -189,6 +189,20 @@ public struct InfrastructureProviders: Equatable {
     }
 }
 
+/// A site live on a host: the memory it is given with its data's, and how much its data holds, nil while its host has not
+/// measured it.
+public struct InfrastructureSite: Equatable {
+    public var name: String
+    public var memoryMB: Int?
+    public var dataBytes: Int?
+
+    public init(name: String, memoryMB: Int?, dataBytes: Int?) {
+        self.name = name
+        self.memoryMB = memoryMB
+        self.dataBytes = dataBytes
+    }
+}
+
 /// A machine the Symphony agent runs on, as `GET /api/v1/infrastructure/hosts` answers it.
 public struct InfrastructureHost: Equatable, Identifiable {
     /// What the agent last said the machine is.
@@ -228,17 +242,38 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var machineID: String?
     /// The engine's status beside the heartbeat: "Restarting host", "Recreating host", "Machine offline"; nil when none.
     public var status: String?
-    /// A machine's host VM as Hyper-V or tart showed it in the machine's last report ("Running", "Off", "Missing").
+    /// A machine's first host VM as Hyper-V or tart showed it in the machine's last report ("Running", "Off", "Missing").
     public var hostVMState: String?
-    /// A machine's host VM settings: the ones it has, a change waiting or being applied, why the last change failed, and
-    /// what each may be on the machine (nil before the machine said what it has).
+    /// A host VM's settings, or those a machine with no host VM yet makes its first with: the ones it has, a change
+    /// waiting or being applied, why the last change failed, and what each may be beside the machine's other VMs (nil
+    /// before the machine said what it has).
     public var vmSettings: InfrastructureVMSettings?
     public var vmSettingsWanted: InfrastructureVMSettings?
     public var vmSettingsFailed: String?
     public var vmSettingsLimits: InfrastructureVMSettingsLimits?
+    /// How much work a host that takes runs holds at once; nil for one that takes none.
+    public var workLimits: InfrastructureWorkLimits?
+    /// `linux` or `macos`, as a host that takes runs reports itself.
+    public var system: String?
     /// What a Recreate erases, in the engine's words; nil for a host nothing recreates. A machine has one only while it
     /// holds a VM another pairing made.
     public var recreate: InfrastructureErasure?
+    /// What stopping a host VM takes offline, in the engine's words; nil for any other host and for one that is stopped.
+    public var stop: InfrastructureErasure?
+    /// What Replace does, as a person confirms it; nil for a host it is not offered on.
+    public var replace: InfrastructureErasure?
+    /// Why the host VM can't be replaced now; nil when it can, or Replace isn't offered.
+    public var replaceRefusal: String?
+    /// A host VM a person stopped: it stays so until one starts it.
+    public var isStopped: Bool
+    /// What one more VM on a machine is offered; nil for any other host, and before the machine said what it has.
+    public var newVM: InfrastructureNewVMOffer?
+    /// The sites live on it.
+    public var sites: [InfrastructureSite]
+    /// Whose turn it is at its desktop, a Mac's; nil while it is nobody's.
+    public var desktop: InfrastructureDesktop?
+    /// Why the machine could not carry out the step for this VM (making, restarting, recreating…); nil when it could, or is at it.
+    public var stepFailed: String?
 
     public init(
         id: String, name: String, accountID: String, createdBy: String? = nil, sizeID: String? = nil, enrolledAt: Date? = nil,
@@ -246,7 +281,9 @@ public struct InfrastructureHost: Equatable, Identifiable {
         ramUsedMB: Double? = nil, diskUsedGB: Double? = nil, services: [String: String] = [:], kind: String = "host",
         machineID: String? = nil, status: String? = nil, hostVMState: String? = nil, vmSettings: InfrastructureVMSettings? = nil,
         vmSettingsWanted: InfrastructureVMSettings? = nil, vmSettingsFailed: String? = nil,
-        vmSettingsLimits: InfrastructureVMSettingsLimits? = nil, recreate: InfrastructureErasure? = nil
+        vmSettingsLimits: InfrastructureVMSettingsLimits? = nil, workLimits: InfrastructureWorkLimits? = nil, system: String? = nil,
+        recreate: InfrastructureErasure? = nil, stop: InfrastructureErasure? = nil, replace: InfrastructureErasure? = nil,
+        replaceRefusal: String? = nil, isStopped: Bool = false, newVM: InfrastructureNewVMOffer? = nil, sites: [InfrastructureSite] = [], desktop: InfrastructureDesktop? = nil, stepFailed: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -269,7 +306,17 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.vmSettingsWanted = vmSettingsWanted
         self.vmSettingsFailed = vmSettingsFailed
         self.vmSettingsLimits = vmSettingsLimits
+        self.workLimits = workLimits
+        self.system = system
         self.recreate = recreate
+        self.stop = stop
+        self.replace = replace
+        self.replaceRefusal = replaceRefusal
+        self.isStopped = isStopped
+        self.newVM = newVM
+        self.sites = sites
+        self.desktop = desktop
+        self.stepFailed = stepFailed
     }
 
     /// A Windows PC or a Mac whose agent owns a host VM.
@@ -311,9 +358,13 @@ public struct InfrastructureHosts: Equatable {
                 repositories: host.repositories ?? [], agentVersion: host.agentVersion, ramUsedMB: host.lastReport?.ramUsedMb,
                 diskUsedGB: host.lastReport?.diskUsedGb, services: host.lastReport?.services ?? [:], kind: host.kind ?? "host",
                 machineID: host.machineId, status: host.status, hostVMState: host.lastReport?.hostVm?.state,
-                vmSettings: host.vmSettings?.settings, vmSettingsWanted: host.vmSettingsChange?.wanted?.settings,
-                vmSettingsFailed: host.vmSettingsChange?.failed, vmSettingsLimits: host.vmSettingsLimits?.limits,
-                recreate: host.recreate
+                vmSettings: (host.vmSize ?? host.vmSettings)?.settings,
+                vmSettingsWanted: (host.vmSizeChange ?? host.vmSettingsChange)?.wanted?.settings,
+                vmSettingsFailed: (host.vmSizeChange ?? host.vmSettingsChange)?.failed, vmSettingsLimits: host.vmSettingsLimits?.limits,
+                workLimits: host.vmLimits, system: host.lastReport?.capacity?.hostKind, recreate: host.recreate, stop: host.stop,
+                replace: host.replace?.confirmation, replaceRefusal: host.replace?.refusal, isStopped: host.stoppedBy != nil,
+                newVM: host.newVm?.offer, sites: (host.sites ?? []).map { InfrastructureSite(name: $0.name, memoryMB: $0.memoryMb, dataBytes: $0.dataBytes) },
+                desktop: host.desktop.map { InfrastructureDesktop(holder: $0.holder?.name, waiting: $0.waiting.map(\.name)) }, stepFailed: host.recovery?.failed
             )
         })
     }
@@ -327,6 +378,11 @@ public struct InfrastructureHosts: Equatable {
             let diskUsedGb: Double?
             let services: [String: String]?
             let hostVm: HostVM?
+            let capacity: Capacity?
+        }
+
+        struct Capacity: Decodable {
+            let hostKind: String?
         }
 
         struct HostVM: Decodable {
@@ -344,6 +400,12 @@ public struct InfrastructureHosts: Equatable {
         struct SettingsChange: Decodable {
             let wanted: Settings?
             let failed: String?
+        }
+
+        struct Site: Decodable {
+            let name: String
+            let memoryMb: Int?
+            let dataBytes: Int?
         }
 
         struct Limit: Decodable {
@@ -382,16 +444,74 @@ public struct InfrastructureHosts: Equatable {
             let status: String?
             let vmSettings: Settings?
             let vmSettingsChange: SettingsChange?
+            /// A host VM's own settings; `vmSettings` are its machine's.
+            let vmSize: Settings?
+            let vmSizeChange: SettingsChange?
+            let stoppedBy: StoppedBy?
             let vmSettingsLimits: Limits?
+            let vmLimits: InfrastructureWorkLimits?
             let recreate: InfrastructureErasure?
+            let stop: InfrastructureErasure?
+            let replace: Replace?
+            let newVm: NewVM?
+            let sites: [Site]?
+            let recovery: Recovery?
+            let desktop: Desktop?
+        }
+
+        struct Desktop: Decodable {
+            struct Turn: Decodable {
+                let name: String
+            }
+
+            let holder: Turn?
+            let waiting: [Turn]
+        }
+
+        struct NewVM: Decodable {
+            let system: String
+            let limits: Limits
+            let suggested: Settings
+            let vmLimits: InfrastructureWorkLimits
+            let refused: String?
+
+            /// Refused by the engine whenever a setting has no value the machine allows.
+            var offer: InfrastructureNewVMOffer? {
+                guard refused == nil else { return .refused(refused!) }
+                guard let limits = limits.limits else { return nil }
+                return .open(system: system, limits: limits, suggested: suggested.settings, workLimits: vmLimits)
+            }
+        }
+
+        /// What Replace… asks; an empty `action` is a refusal, `message` saying why.
+        struct Replace: Decodable {
+            let title: String
+            let message: String
+            let digest: String
+            let action: String
+
+            var confirmation: InfrastructureErasure? {
+                action.isEmpty ? nil : InfrastructureErasure(holds: "nothing", title: title, message: message, digest: digest)
+            }
+
+            var refusal: String? { action.isEmpty ? message : nil }
+        }
+
+        struct Recovery: Decodable {
+            let step: String?
+            let failed: String?
+        }
+
+        struct StoppedBy: Decodable {
+            let by: String
         }
 
         let hosts: [Host]?
     }
 }
 
-/// What a Recreate of a host VM erases, as the engine says it and a person confirms it: the `digest` changes with what is
-/// on the VM, so a confirmation is of what was shown.
+/// What a Recreate of a host VM erases, or a Stop of it takes offline, as the engine says it and a person confirms it: the
+/// `digest` changes with what is on the VM, so a confirmation is of what was shown.
 public struct InfrastructureErasure: Equatable, Decodable, Sendable {
     /// `nothing`, `something` or `unknown`.
     public let holds: String
@@ -406,7 +526,7 @@ public struct InfrastructureErasure: Equatable, Decodable, Sendable {
         self.digest = digest
     }
 
-    /// The button that confirms it.
+    /// The button that confirms a Recreate.
     public var action: String { holds == "nothing" ? "Recreate" : "Erase and Recreate" }
 }
 
@@ -444,6 +564,154 @@ public struct InfrastructureVMSettingsLimits: Equatable {
     }
 }
 
+/// What the engine offers for one more VM on a machine: what its size may be and the one suggested, with how much work a VM
+/// of that size takes; or why none can be added now.
+public enum InfrastructureNewVMOffer: Equatable {
+    case open(system: String, limits: InfrastructureVMSettingsLimits, suggested: InfrastructureVMSettings, workLimits: InfrastructureWorkLimits)
+    case refused(String)
+
+    public var refusal: String? { if case let .refused(reason) = self { reason } else { nil } }
+}
+
+/// The turns at a Mac's desktop, one at a time: what has it now ("SY-61 QA"), and what waits, in order.
+public struct InfrastructureDesktop: Equatable, Sendable {
+    public let holder: String?
+    public let waiting: [String]
+
+    public init(holder: String?, waiting: [String] = []) {
+        self.holder = holder
+        self.waiting = waiting
+    }
+}
+
+/// How much work a host takes at once (the engine's `vm_limits`): the places its tickets and GitHub jobs share, the most of
+/// each, the places tickets never take, the heavy steps that run together, and the memory of a place.
+public struct InfrastructureWorkLimits: Equatable, Decodable, Sendable {
+    public var places: Int
+    public var tickets: Int
+    public var githubJobs: Int
+    public var keptForGithub: Int
+    public var heavySteps: Int
+    public var placeReserveMb: Int
+    public var placeMaxMb: Int
+    public var freeMemoryFloorMb: Int
+
+    public init(
+        places: Int, tickets: Int, githubJobs: Int, keptForGithub: Int, heavySteps: Int, placeReserveMb: Int, placeMaxMb: Int, freeMemoryFloorMb: Int
+    ) {
+        self.places = places
+        self.tickets = tickets
+        self.githubJobs = githubJobs
+        self.keptForGithub = keptForGithub
+        self.heavySteps = heavySteps
+        self.placeReserveMb = placeReserveMb
+        self.placeMaxMb = placeMaxMb
+        self.freeMemoryFloorMb = freeMemoryFloorMb
+    }
+
+    /// The control API's name of each limit.
+    static let names: [(name: String, value: KeyPath<InfrastructureWorkLimits, Int>)] = [
+        ("places", \.places), ("tickets", \.tickets), ("github_jobs", \.githubJobs), ("kept_for_github", \.keptForGithub),
+        ("heavy_steps", \.heavySteps), ("place_reserve_mb", \.placeReserveMb), ("place_max_mb", \.placeMaxMb),
+        ("free_memory_floor_mb", \.freeMemoryFloorMb),
+    ]
+
+    /// A row of a sheet that sets the limits: one of them, with the least and the most its field takes.
+    public struct Row: Identifiable {
+        public let label: String
+        public let value: WritableKeyPath<InfrastructureWorkLimits, Int>
+        public let range: ClosedRange<Int>
+        public var id: String { label }
+    }
+
+    public static let countsTitle = "Takes"
+    public static let counts: [Row] = [
+        Row(label: "Tickets and GitHub jobs at once", value: \.places, range: 0...32),
+        Row(label: "Tickets at most", value: \.tickets, range: 0...32),
+        Row(label: "GitHub jobs at most", value: \.githubJobs, range: 0...32),
+        Row(label: "Always kept for GitHub jobs", value: \.keptForGithub, range: 0...32),
+        Row(label: "Builds and test steps at once", value: \.heavySteps, range: 0...32),
+    ]
+    public static let memoryTitle = "Memory"
+    /// In GB.
+    public static let memory: [Row] = [
+        Row(label: "Reserved for each", value: \.placeReserveMb, range: 1...64),
+        Row(label: "Most each may use", value: \.placeMaxMb, range: 1...64),
+        Row(label: "Always left free on the VM", value: \.freeMemoryFloorMb, range: 0...64),
+    ]
+    public static let memorySumLabel = "Needed"
+    static let megabytesPerGigabyte = 1024
+
+    /// `limit` set to `count`. Lowering how many run at once lowers the others with it: none can be more.
+    public func setting(_ limit: WritableKeyPath<InfrastructureWorkLimits, Int>, to count: Int) -> InfrastructureWorkLimits {
+        var limits = self
+        limits[keyPath: limit] = count
+        guard limit == \.places, count < places else { return limits }
+        for other in [\.tickets, \.githubJobs, \.keptForGithub, \.heavySteps] as [WritableKeyPath<InfrastructureWorkLimits, Int>] {
+            limits[keyPath: other] = min(limits[keyPath: other], count)
+        }
+        return limits
+    }
+
+    /// A memory limit in the gigabytes its field shows.
+    public func gigabytes(_ limit: KeyPath<InfrastructureWorkLimits, Int>) -> Int {
+        Int((Double(self[keyPath: limit]) / Double(Self.megabytesPerGigabyte)).rounded())
+    }
+
+    /// `limit` set to `gigabytes`. One set to a part of a gigabyte elsewhere stays as it is while its field says the same.
+    public func setting(_ limit: WritableKeyPath<InfrastructureWorkLimits, Int>, toGigabytes gigabytes: Int) -> InfrastructureWorkLimits {
+        var limits = self
+        if gigabytes != self.gigabytes(limit) { limits[keyPath: limit] = gigabytes * Self.megabytesPerGigabyte }
+        return limits
+    }
+
+    private var neededMb: Int { places == 0 ? 0 : places * placeReserveMb + freeMemoryFloorMb }
+
+    /// "5 × 2 GB + 1 GB free = 11 of 11 GB": what is reserved and left free, of the memory the VM has, nil for unknown.
+    public func memorySum(ofVM memoryGB: Int?) -> String {
+        let have = memoryGB.map { "\(Self.spoken(neededMb)) of \($0) GB" } ?? "\(Self.spoken(neededMb)) GB"
+        guard places > 0 else { return have }
+        return "\(places) × \(Self.spoken(placeReserveMb)) GB + \(Self.spoken(freeMemoryFloorMb)) GB free = \(have)"
+    }
+
+    /// Why a Mac VM takes tickets or GitHub jobs, not both: the engine's own sentence.
+    public static let ticketsOrGitHubJobsOnMac = "A Mac VM takes tickets or GitHub jobs, not both: a job could reach a ticket's app on it."
+
+    /// The sentence for a Mac VM (`onMac`) asked for tickets and GitHub jobs together; nil while it takes one or the other,
+    /// and on a Linux VM, which takes both.
+    public func ticketsBesideGitHubJobs(onMac: Bool) -> String? {
+        onMac && tickets > 0 && githubJobs > 0 ? Self.ticketsOrGitHubJobsOnMac : nil
+    }
+
+    /// "2 GB more than the VM has."; nil while it fits, or what the VM has is not known.
+    public func missingMemory(ofVM memoryGB: Int?) -> String? {
+        guard let memoryGB else { return nil }
+        let missing = neededMb - memoryGB * Self.megabytesPerGigabyte
+        return missing > 0 ? "\(Self.spoken(missing)) GB more than the VM has." : nil
+    }
+
+    /// Megabytes as a person reads gigabytes: "3", "1.8".
+    static func spoken(_ megabytes: Int) -> String {
+        let tenths = Int((Double(megabytes) * 10 / Double(megabytesPerGigabyte)).rounded())
+        return tenths % 10 == 0 ? "\(tenths / 10)" : "\(tenths / 10).\(tenths % 10)"
+    }
+
+    /// The first row, of the ones shown, whose limit is no longer `current`'s: what a refusal is about.
+    public static func changedRow(_ chosen: InfrastructureWorkLimits, from current: InfrastructureWorkLimits, memory: Bool) -> Row? {
+        (counts + (memory ? Self.memory : [])).first { chosen[keyPath: $0.value] != current[keyPath: $0.value] }
+    }
+
+    /// Every limit, by the control API's names.
+    public var fields: [String: Int] { Self.names.reduce(into: [:]) { $0[$1.name] = self[keyPath: $1.value] } }
+
+    /// The limits that differ from `current`, by the control API's names: the engine keeps the others as they are.
+    public func changes(from current: InfrastructureWorkLimits) -> [String: Int] {
+        Self.names.reduce(into: [:]) { changes, limit in
+            if self[keyPath: limit.value] != current[keyPath: limit.value] { changes[limit.name] = self[keyPath: limit.value] }
+        }
+    }
+}
+
 /// Which list an account is on: Hosts (an account at a host provider), Networks (at a network provider) or Domains (at
 /// a domain provider).
 public enum InfrastructureKind: String, Equatable, CaseIterable {
@@ -465,8 +733,12 @@ public enum InfrastructureControl: Equatable {
     case mintEnrolmentToken(ownerID: String)
     /// Mints the pairing code a person types on a Windows PC's setup page, under the account `ownerID` (Owned).
     case mintPairingCode(ownerID: String)
-    /// Gives a machine's host VM new settings: kept at once, applied once the VM holds no run (`PUT`).
+    /// Gives a host VM, or the one a machine makes first, new settings: kept at once, applied once the VM holds no run (`PUT`).
     case changeVMSettings(hostID: String, settings: InfrastructureVMSettings)
+    /// Changes how much work a host takes at once (`PUT`), the limits in `changes` alone: it holds at once.
+    case changeWorkLimits(hostID: String, changes: [String: Int])
+    /// Adds a VM to a machine, which makes it: its name, its size and how much work it takes.
+    case createVM(machineID: String, name: String, size: InfrastructureVMSettings, limits: InfrastructureWorkLimits)
     /// Saves an environment's next revision (the Repos page's Infrastructure section, SY-9).
     case saveEnvironment(EnvironmentDraft)
     /// What a new environment of a repository starts with, or the one `environmentID` names.
@@ -481,11 +753,26 @@ public enum InfrastructureControl: Equatable {
     case planDeploy(environmentID: String, commit: String?, undoMigrations: Bool)
     /// Deploys `plan`'s commit to the environment, as `by` pressed it; refused when what the plan was read with changed.
     case deploy(environmentID: String, order: DeployOrder, by: String)
+    /// Reads what moving the environment to a host would do (`GET`): nothing changes.
+    case planMove(environmentID: String, hostID: String)
+    /// Moves the environment to a host as it was read: `confirmed` is the plan's digest.
+    case move(environmentID: String, hostID: String, confirmed: String, by: String)
+    /// Ends a move before the site is on its new host.
+    case stopMove(moveID: String, by: String)
+    /// Has the old host delete the data a move left there; `confirmed` is the site's repository and environment.
+    case removeOldCopy(moveID: String, confirmed: String, by: String)
     /// Has the machine restart its host VM, a Director move the host's ledger records.
     case restartHost(hostID: String)
     /// Has the machine recreate its host VM from its image. `confirmed` is the digest of what the person was shown it
     /// erases: the engine refuses another.
     case recreateHost(hostID: String, confirmed: String)
+    /// Has Symphony replace a host VM with a new one from its machine's saved copy, its tickets' work saved first.
+    /// `confirmed` is the digest of what the person was shown.
+    case replaceHost(hostID: String, by: String, confirmed: String)
+    /// Has the machine stop its host VM, which stays stopped until a Start. `confirmed` is the digest of what the person
+    /// was shown goes offline, nil when nothing does.
+    case stopHost(hostID: String, by: String, confirmed: String?)
+    case startHost(hostID: String, by: String)
     /// Stores the one credential hosts pull the private run image with: kept in Symphony's store, never read back.
     case setImagePullCredential(username: String, token: String)
     /// Starts Connect Claude: Symphony runs Claude Code's own login and answers its id and the sign-in address.
@@ -499,6 +786,13 @@ public enum InfrastructureControl: Equatable {
     case switchAddress(via: String, accountID: String, zone: String?, subdomain: String?)
     /// Tells Symphony this Mac's network changed (`NetworkChangeNotifier`): it brings its address back at once.
     case networkChanged
+    /// Opens a person's live session on a VM (`VmSession`): its shell sized `cols` x `rows`, or its desktop to watch;
+    /// `runID` is the run the window was opened from, on whose ticket a taken control is recorded.
+    case openSession(vm: String, kind: VmSessionKind, cols: Int, rows: Int, person: String, runID: String?)
+    /// One thing the person typed or did in the session's window.
+    case sessionInput(sessionID: String, input: VmSessionInput)
+    /// Ends the session: its window closed.
+    case endSession(sessionID: String)
 
     public static let prefix = "api/v1/control/infrastructure/"
 
@@ -510,6 +804,8 @@ public enum InfrastructureControl: Equatable {
         case .mintEnrolmentToken: Self.prefix + "hosts/enrolment_tokens"
         case .mintPairingCode: Self.prefix + "pairing_codes"
         case let .changeVMSettings(id, _): Self.prefix + "hosts/\(id)/vm_settings"
+        case let .changeWorkLimits(id, _): Self.prefix + "hosts/\(id)/limits"
+        case let .createVM(id, _, _, _): Self.prefix + "hosts/\(id)/vms"
         case .saveEnvironment: Self.prefix + "environments"
         case .setUpEnvironment: Self.prefix + "environments/setup"
         case .checkEnvironment: Self.prefix + "environments/check"
@@ -517,14 +813,23 @@ public enum InfrastructureControl: Equatable {
         case let .endUndo(id, _): Self.prefix + "environments/\(id)/undo/end"
         case let .planDeploy(id, _, _): Self.prefix + "environments/\(id)/plan"
         case let .deploy(id, _, _): Self.prefix + "environments/\(id)/deploy"
+        case let .planMove(id, _), let .move(id, _, _, _): Self.prefix + "environments/\(id)/move"
+        case let .stopMove(id, _): Self.prefix + "moves/\(id)/stop"
+        case let .removeOldCopy(id, _, _): Self.prefix + "moves/\(id)/remove_old_copy"
         case let .restartHost(id): Self.prefix + "hosts/\(id)/restart"
         case let .recreateHost(id, _): Self.prefix + "hosts/\(id)/recreate"
+        case let .replaceHost(id, _, _): Self.prefix + "hosts/\(id)/replace"
+        case let .stopHost(id, _, _): Self.prefix + "hosts/\(id)/stop"
+        case let .startHost(id, _): Self.prefix + "hosts/\(id)/start"
         case .setImagePullCredential: Self.prefix + "image_pull_credential"
         case .startClaudeLogin: Self.prefix + "claude/login"
         case let .submitClaudeLoginCode(loginID, _): Self.prefix + "claude/login/\(loginID)/code"
         case .disconnectClaude: Self.prefix + "claude/disconnect"
         case .switchAddress: Self.prefix + "address"
         case .networkChanged: Self.prefix + "network_changed"
+        case .openSession: Self.prefix + "sessions"
+        case let .sessionInput(id, _): Self.prefix + "sessions/\(id)/input"
+        case let .endSession(id): Self.prefix + "sessions/\(id)/end"
         }
     }
 
@@ -542,6 +847,10 @@ public enum InfrastructureControl: Equatable {
             return ["owner_id": ownerID]
         case let .changeVMSettings(_, settings):
             return ["cpu_cores": settings.cpuCores, "memory_gb": settings.memoryGB, "disk_gb": settings.diskGB]
+        case let .createVM(_, name, size, limits):
+            return ["name": name, "size": InfrastructureControl.changeVMSettings(hostID: "", settings: size).body, "limits": limits.fields]
+        case let .changeWorkLimits(_, changes):
+            return changes
         case let .saveEnvironment(draft), let .checkEnvironment(draft):
             return draft.body
         case let .removeEnvironment(_, name, by):
@@ -550,13 +859,31 @@ public enum InfrastructureControl: Equatable {
             return ["by": by]
         case let .recreateHost(_, confirmed):
             return ["confirmed": confirmed]
+        case let .replaceHost(_, by, confirmed):
+            return ["by": by, "confirmed": confirmed]
+        case let .stopHost(_, by, confirmed):
+            var body = ["by": by]
+            body["confirmed"] = confirmed
+            return body
+        case let .move(_, hostID, confirmed, by):
+            return ["host_id": hostID, "confirmed": confirmed, "by": by]
+        case let .removeOldCopy(_, confirmed, by):
+            return ["confirmed": confirmed, "by": by]
+        case let .startHost(_, by), let .stopMove(_, by):
+            return ["by": by]
         case let .deploy(_, order, by):
             var body: [String: Any] = ["commit": order.commit, "by": by, "live_id": order.liveID ?? NSNull()]
             body["revision_id"] = order.revisionID
             if order.undoMigrations { body["undo_migrations"] = true }
             return body
-        case .restartHost, .planDeploy, .setUpEnvironment, .startClaudeLogin, .disconnectClaude, .networkChanged:
+        case .restartHost, .planDeploy, .planMove, .setUpEnvironment, .startClaudeLogin, .disconnectClaude, .networkChanged, .endSession:
             return [:]
+        case let .openSession(vm, kind, cols, rows, person, runID):
+            var body: [String: Any] = ["vm": vm, "kind": kind.rawValue, "cols": cols, "rows": rows, "person": person]
+            if let runID { body["run_id"] = runID }
+            return body
+        case let .sessionInput(_, input):
+            return input.fields
         case let .setImagePullCredential(username, token):
             return ["username": username, "token": token]
         case let .submitClaudeLoginCode(_, code):
@@ -576,6 +903,7 @@ public enum InfrastructureControl: Equatable {
             [URLQueryItem(name: "repository_id", value: repositoryID)] + (environmentID.map { [URLQueryItem(name: "environment_id", value: $0)] } ?? [])
         case let .planDeploy(_, commit, undoMigrations):
             (commit.map { [URLQueryItem(name: "commit", value: $0)] } ?? []) + (undoMigrations ? [URLQueryItem(name: "undo_migrations", value: "true")] : [])
+        case let .planMove(_, hostID): [URLQueryItem(name: "host_id", value: hostID)]
         default: []
         }
     }
@@ -583,8 +911,8 @@ public enum InfrastructureControl: Equatable {
     /// The request's method: a settings change replaces them, a plan reads, every other one is a `POST`.
     public var method: String {
         switch self {
-        case .changeVMSettings: "PUT"
-        case .planDeploy, .setUpEnvironment: "GET"
+        case .changeVMSettings, .changeWorkLimits: "PUT"
+        case .planDeploy, .planMove, .setUpEnvironment: "GET"
         default: "POST"
         }
     }
@@ -597,7 +925,7 @@ public enum InfrastructureControl: Equatable {
         case .startClaudeLogin: 30 + 15
         case .submitClaudeLoginCode: 120 + 30
         // Symphony asks the registry for each image and Cloudflare for the address, at the plan and again at the deploy.
-        case .planDeploy, .deploy: 90
+        case .planDeploy, .deploy, .planMove, .move: 90
         default: InfrastructureAPI.timeout
         }
     }
@@ -611,6 +939,8 @@ public enum InfrastructureControl: Equatable {
         case .mintEnrolmentToken: "Couldn't make an enrolment token"
         case .mintPairingCode: "Couldn't make a pairing code"
         case .changeVMSettings: "Couldn't change the host VM's settings"
+        case .changeWorkLimits: "Couldn't change what the host takes"
+        case .createVM: "Couldn't add the VM"
         case .saveEnvironment: "Couldn't save the environment"
         case .setUpEnvironment: "Couldn't read the repository's services"
         case .checkEnvironment: "Couldn't check the environment"
@@ -618,14 +948,25 @@ public enum InfrastructureControl: Equatable {
         case .endUndo: "Couldn't end the undo"
         case .planDeploy: "Couldn't plan the deploy"
         case .deploy: "Couldn't deploy"
+        case .planMove: "Couldn't plan the move"
+        case .move: "Couldn't move the site"
+        case .stopMove: "Couldn't stop the move"
+        case .removeOldCopy: "Couldn't remove the old copy"
         case .restartHost: "Couldn't restart the host"
         case .recreateHost: "Couldn't recreate the host"
+        case .replaceHost: "Couldn't replace the host"
+        case .stopHost: "Couldn't stop the host"
+        case .startHost: "Couldn't start the host"
         case .setImagePullCredential: "Couldn't set the pull credential"
         case .startClaudeLogin: "Couldn't connect Claude"
         case .submitClaudeLoginCode: "Couldn't finish connecting Claude"
         case .disconnectClaude: "Couldn't disconnect Claude"
         case .switchAddress: "Couldn't switch Symphony's address"
         case .networkChanged: "Couldn't tell Symphony the network changed"
+        case .openSession(_, .shell, _, _, _, _): "Couldn't open the shell"
+        case .openSession(_, .watch, _, _, _, _): "Couldn't watch the VM"
+        case .sessionInput: "Couldn't send it to the VM"
+        case .endSession: "Couldn't close the session"
         }
     }
 }

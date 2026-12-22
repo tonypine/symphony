@@ -64,6 +64,18 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
              Store.read(fn -> Store.get(Host, host_id) end)
   end
 
+  test "a runner gone with its sandbox out of memory is lost saying so", %{host_id: host_id} do
+    run!("run-1", host_id)
+    run!("run-2", host_id)
+    unreadable = %{run_id: "run-2", runner_gone: true, out_of_memory_mb: "all"}
+    runs = [%{run_id: "run-1", runner_gone: true, out_of_memory_mb: 4096}, unreadable]
+    capture_log(fn -> assert {:ok, _host} = report(host_id, runs) end)
+
+    assert [%{payload: %{outcome: "lost", error: error, ended_because: "out_of_memory"}}] = finished("run-1")
+    assert error =~ "is gone, and the system killed a process of its sandbox, which had used all of its 4 GB of memory."
+    assert [%{payload: %{ended_because: "runner_gone"}}] = finished("run-2")
+  end
+
   test "a runner its host saw end is lost with its exit status and the end of what it printed as why", %{host_id: host_id} do
     for run_id <- ~w(run-1 run-2 run-3 run-4), do: run!(run_id, host_id)
     long = String.duplicate("x", 5_000) <> "\nthe last line"

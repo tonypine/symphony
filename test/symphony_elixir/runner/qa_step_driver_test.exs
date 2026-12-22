@@ -487,7 +487,7 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
 
       command = fn
         "git", ["merge-base", "origin/dev", "HEAD"], _dir -> {"base1234567890abc\n", 0}
-        "git", ["worktree", "add", "--detach", checkout, "base1234567890abc"], _dir -> send(test, {:checkout, checkout}) && {"", 0}
+        "git", ["worktree", "add", "--force", "--detach", checkout, "base1234567890abc"], _dir -> send(test, {:checkout, checkout}) && {"", 0}
         "git", ["worktree", "remove", "--force", _checkout], _dir -> {"", 0}
       end
 
@@ -819,5 +819,49 @@ defmodule SymphonyElixir.Runner.QaStepDriverTest do
       assert {:error, {:qa_tool, "qa_gallery_failed", detail}} = QaStepDriver.gallery_changes(driver(ctx, %{}))
       assert detail =~ "the merge-base of origin/main and HEAD could not be read"
     end
+  end
+
+  describe "qa_desktop_controlled" do
+    test "asks the host agent whether a person held the desktop since the step's start; no socket or no desktop is no", ctx do
+      socket = Path.join(System.tmp_dir!(), "qa-held-#{System.unique_integer([:positive])}.sock")
+      on_exit(fn -> File.rm(socket) end)
+      since = "2026-12-17T12:00:00Z"
+      asked = fn options -> ctx |> driver(%{}, options) |> QaStepDriver.call_tool("qa_desktop_controlled", %{"since" => since}) end
+
+      assert asked.([]) == {:ok, %{"controlled" => false}}
+
+      for {answer, result} <- [
+            {"HTTP/1.1 200 OK\r\nContent-Length: 19\r\n\r\n{\"controlled\":true}", {:ok, %{"controlled" => true}}},
+            {"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", {:ok, %{"controlled" => false}}},
+            {"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", {:error, {:qa_tool, "desktop_unreadable", "the host agent's answer is not one Symphony reads: {}"}}},
+            {"HTTP/1.1 400 Bad Request\r\nContent-Length: 4\r\n\r\nno\n", {:error, {:qa_tool, "desktop_unreadable", "the host agent answered 400: no"}}}
+          ] do
+        serve(socket, answer)
+        assert asked.(agent_socket: socket) == result
+        assert_receive {:request, "GET /run/desktop/controlled?since=2026-12-17T12%3A00%3A00Z HTTP/1.1"}
+      end
+
+      File.rm(socket)
+      assert {:error, {:qa_tool, "desktop_unreadable", _unreachable}} = asked.(agent_socket: socket)
+    end
+  end
+
+  # A host agent on `socket` that answers one request with `answer`, telling the test its line.
+  defp serve(socket, answer) do
+    File.rm(socket)
+    {:ok, listener} = :gen_tcp.listen(0, [:binary, ifaddr: {:local, socket}, active: false])
+    test = self()
+
+    acceptor =
+      spawn_link(fn ->
+        {:ok, connection} = :gen_tcp.accept(listener)
+        {:ok, request} = :gen_tcp.recv(connection, 0)
+        send(test, {:request, request |> String.split("\r\n") |> hd()})
+        :ok = :gen_tcp.send(connection, answer)
+        :gen_tcp.close(connection)
+        :gen_tcp.close(listener)
+      end)
+
+    :ok = :gen_tcp.controlling_process(listener, acceptor)
   end
 end

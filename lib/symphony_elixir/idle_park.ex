@@ -46,7 +46,7 @@ defmodule SymphonyElixir.IdlePark do
   @ended_outcomes ["skipped", "failed"]
 
   @typedoc "Why a run is parked: it changed nothing, or its end waited on GitHub past its hour (on what, in plain words)."
-  @type cause :: :changed_nothing | {:waited, String.t()}
+  @type cause :: :changed_nothing | :no_pull_request | {:waited, String.t()}
 
   @typedoc "What the idle run said on the ticket's history: its last note and its last skipped or failed step's reason."
   @type said :: %{optional(:note) => String.t(), optional(:step) => String.t()}
@@ -100,10 +100,14 @@ defmodule SymphonyElixir.IdlePark do
   end
 
   defp hold_title_cause(:changed_nothing), do: "its run changed nothing"
+  defp hold_title_cause(:no_pull_request), do: "its runs open no pull request"
   defp hold_title_cause({:waited, _wait}), do: "its run's end waited on GitHub for an hour"
 
   defp hold_why_cause(name, :changed_nothing),
     do: "The run on #{name} made no new commit, changed no file and moved it nowhere, so another run would repeat it. "
+
+  defp hold_why_cause(name, :no_pull_request),
+    do: "Two runs in a row on #{name} pushed their work to GitHub and opened no pull request, so there is nothing to review. "
 
   # What the wait was on is the hold's reason and the park's note; a question says it in plain words.
   defp hold_why_cause(name, {:waited, _wait}),
@@ -138,6 +142,7 @@ defmodule SymphonyElixir.IdlePark do
   end
 
   defp hold_text(phase, :changed_nothing), do: "No progress: the run in #{phase} made no new commit and no state change"
+  defp hold_text(phase, :no_pull_request), do: "No pull request: two runs in a row in #{phase} pushed their work and opened none"
   defp hold_text(phase, {:waited, wait}), do: "No decision: the run's end in #{phase} waited an hour on GitHub (#{wait})"
 
   @doc """

@@ -4,7 +4,9 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
   # Changes the app's `:host_agent` environment: not async.
   use SymphonyElixir.TestSupport
 
-  alias SymphonyElixir.Infrastructure
+  alias SymphonyElixir.{Infrastructure, Questions}
+
+  alias SymphonyElixir.GitHubRunners.Runners
   alias SymphonyElixir.Infrastructure.{AgentUpdate, CommandStream, Host, Store}
   alias SymphonyElixir.RemoteRuns.Control
 
@@ -26,6 +28,28 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
     File.write!(Path.join(tmp_dir, "symphony-agent-windows-amd64.exe"), "MZ the served build")
     File.write!(Path.join(tmp_dir, "symphony-agent-darwin-arm64"), "Mach-O the served build")
     %{served: digest("the served build"), tmp_dir: tmp_dir}
+  end
+
+  test "a host with a GitHub job on it is updated once the job's runner is gone", %{served: served} do
+    host = host!()
+    :ok = Runners.start(host.id, %{key: "web", github: "acme/web"}, ["symphony-linux"], DateTime.utc_now())
+    [%{id: runner}] = Runners.list_unended()
+    assert_receive {CommandStream, :command, %{type: "github_runner.start"}}
+    report!(host, %{"github_runners" => [%{"id" => runner, "state" => "running"}]})
+    refute_received {CommandStream, :command, %{type: "agent.update"}}
+
+    report!(host, %{"github_runners" => [%{"id" => runner, "state" => "ended"}]})
+    assert_receive {CommandStream, :command, %{type: "agent.update", sha256: ^served}}
+  end
+
+  test "a host whose GitHub runners can't be read waits: one may have a job on it", %{served: served} do
+    host = host!()
+    log = capture_log(fn -> run_store_table_unreadable(:symphony_infrastructure_runners, fn -> report!(host) end) end)
+    assert log =~ "The GitHub runners could not be read reason="
+    refute_received {CommandStream, :command, %{type: "agent.update"}}
+
+    report!(host)
+    assert_receive {CommandStream, :command, %{type: "agent.update", sha256: ^served}}
   end
 
   defp digest(content), do: Base.encode16(:crypto.hash(:sha256, content), case: :lower)
@@ -58,7 +82,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
     assert %{agent_digest: @old, agent_arch: "amd64", agent_update: update} = get(host)
     assert %{"to" => ^served, "from" => @old, "attempts" => 1, "sent_at" => _at} = update
     assert [%{host_id: ^host_id, from: @old, to: ^served, outcome: "sent"}] = updates()
-    assert Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+    assert Infrastructure.host_draining?(get(host))
 
     # In flight: the reports that follow from the same agent send nothing more, nor does one whose
     # start does not read as a time.
@@ -71,7 +95,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
     report!(host, %{"agent_digest" => served, "agent_started_at" => DateTime.to_iso8601(later(5))})
     assert %{agent_update: nil, agent_digest: ^served} = get(host)
     assert [_sent, %{outcome: "updated", from: @old, to: ^served}] = updates()
-    refute Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+    refute Infrastructure.host_draining?(get(host))
   end
 
   test "an agent on the served build, or one that says nothing of its build, is left alone", %{served: served} do
@@ -135,6 +159,30 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
     assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^host_id, sha256: ^served}}
   end
 
+  test "a run that waits on a person's answer is paused, not going: the update goes, naming it", %{served: served} do
+    host = host!()
+    host_id = host.id
+    ticket = %{repo_key: "symphony", issue_id: "issue-waiting"}
+    :ok = RunStore.put_run_spec("run-waiting", %{run_id: "run-waiting", host_id: host.id, ticket: ticket})
+
+    report!(host, %{"runs" => [%{"run_id" => "run-waiting", "starting" => false, "runner_gone" => false}]})
+    refute_receive {CommandStream, :command, %{type: "agent.update"}}, 50
+
+    request = %{
+      title: "Pick one",
+      question: "Which?",
+      why: "It asked.",
+      if_unanswered: "It waits.",
+      recommendation_reason: "A is fine.",
+      options: [%{label: "A", effect: "A.", recommended: true}, %{label: "B", effect: "B."}]
+    }
+
+    {:ok, _question} = Questions.ask({:ticket, "symphony", "issue-waiting"}, request, request: true, asked_by: %{kind: :run, name: "Run", run_id: "run-waiting"})
+
+    report!(host, %{"runs" => [%{"run_id" => "run-waiting", "starting" => false, "runner_gone" => false}]})
+    assert_receive {CommandStream, :command, %{type: "agent.update", host_id: ^host_id, sha256: ^served, waiting_runs: ["run-waiting"]}}
+  end
+
   test "the end of a host's last run sends the update at once" do
     host = host!()
     host_id = host.id
@@ -174,7 +222,7 @@ defmodule SymphonyElixir.Infrastructure.AgentUpdateTest do
     assert %{"error" => "The agent started again on its old build.", "retry_at" => retry_at, "attempts" => 1} = get(host).agent_update
     refute Map.has_key?(get(host).agent_update, "sent_at")
     assert [_sent, %{outcome: "failed", error: "The agent started again on its old build."}] = updates()
-    refute Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+    refute Infrastructure.host_draining?(get(host))
 
     # Backing off for a minute: a report now sends nothing.
     report!(host)

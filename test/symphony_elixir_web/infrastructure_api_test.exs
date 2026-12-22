@@ -181,6 +181,8 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
     test "with nothing saved, the hosts and environments reads are empty" do
       assert %{"environments" => []} = read!("environments")
       assert %{"hosts" => []} = read!("hosts")
+      assert %{"running" => [], "waiting" => _held_by_the_orchestrator} = read!("runs")
+      assert %{"picture" => nil} = read!("runs/run-none/picture")
     end
   end
 
@@ -227,8 +229,57 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
       assert %{"status" => "Machine offline"} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == host.id))
     end
 
+    test "a person replaces a host VM once they confirmed what Replace does, a Director move" do
+      %{"token" => token} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
+      %{"host" => machine} = ok!("/hosts/enrol", %{token: token, name: "tony-pc", kind: "machine"})
+      {:ok, %{host: host}} = Infrastructure.enrol_host_vm(machine["id"], making: "create")
+
+      [offer] = for %{"replace" => offer} when offer != nil <- read!("hosts")["hosts"], do: offer
+      assert %{"title" => "Replace symphony-host?", "action" => "Replace", "digest" => digest} = offer
+      assert %{"error" => %{"code" => "replace_changed"}} = "/hosts/#{host.id}/replace" |> control(%{}) |> json_response(409)
+      assert %{"host" => %{"vm_replace" => %{"stage" => "copy", "by" => "Tony"}}} = ok!("/hosts/#{host.id}/replace", %{confirmed: digest, by: "Tony"})
+      assert %{"vm_replace" => %{"stage" => "copy"}, "replace" => nil} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == host.id))
+      assert %{"error" => %{"code" => "replace_refused"}} = "/hosts/#{machine["id"]}/replace" |> control(%{}) |> json_response(422)
+
+      actions = for %{type: "person.action", payload: payload} <- Infrastructure.events(), do: payload.action
+      assert actions == ["replace_host"]
+    end
+
+    test "a person stops and starts a host VM, told first what goes offline" do
+      %{"token" => token} = ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})
+      %{"host" => machine} = ok!("/hosts/enrol", %{token: token, name: "tony-pc", kind: "machine"})
+      {:ok, %{host: host}} = Infrastructure.enrol_host_vm(machine["id"], making: "create")
+      {:ok, _} = Infrastructure.report_host(machine["id"], %{status: "live", host_vms: [%{"name" => "symphony-host", "state" => "Running"}]})
+      site = %{"projects" => [%{"name" => "cycle-dev", "containers" => 2, "volumes" => ["data"]}], "age_seconds" => 0}
+      {:ok, _} = Infrastructure.report_host(host.id, %{status: "live", contents: site})
+
+      refused = "/hosts/#{host.id}/stop" |> control(%{by: "Tony"}) |> json_response(409)
+      assert %{"error" => %{"code" => "stop_takes_offline", "message" => message}} = refused
+      %{"stop" => shown, "vm_size" => nil, "stopped_by" => nil} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == host.id))
+      assert message == shown["title"] <> "\n" <> shown["message"]
+      assert message =~ "cycle-dev: 2 containers, 1 volume"
+
+      assert %{"error" => %{"code" => "invalid_field"}} = "/hosts/#{host.id}/stop" |> control(%{by: 3}) |> json_response(422)
+      stop = %{by: "Tony", why: "maintenance", confirmed: shown["digest"]}
+      assert %{"host" => %{"stopped_by" => %{"by" => "Tony", "why" => "maintenance"}, "vm_name" => "symphony-host"}} = ok!("/hosts/#{host.id}/stop", stop)
+      assert %{"status" => "Stopping host", "stop" => nil} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == host.id))
+      assert %{"error" => %{"code" => "vm_stopped"}} = "/hosts/#{host.id}/restart" |> control(%{}) |> json_response(422)
+      assert %{"host" => %{"stopped_by" => nil, "recovery" => %{"step" => "start"}}} = ok!("/hosts/#{host.id}/start", %{by: "Tony"})
+      assert %{"error" => %{"code" => "vm_not_stopped"}} = "/hosts/#{host.id}/start" |> control(%{}) |> json_response(422)
+    end
+
     test "refuses every write without the control token" do
-      routes = ["/provider_accounts", "/provider_accounts/pac_owned/check", "/provider_accounts/pac_owned/remove", "/hosts/enrolment_tokens", "/hosts/enrol", "/environments", "/pairing_codes"]
+      routes = [
+        "/provider_accounts",
+        "/provider_accounts/pac_owned/check",
+        "/provider_accounts/pac_owned/remove",
+        "/hosts/enrolment_tokens",
+        "/hosts/enrol",
+        "/environments",
+        "/pairing_codes",
+        "/hosts/hst_any/stop",
+        "/hosts/hst_any/start"
+      ]
 
       for route <- routes do
         conn = build_conn() |> put_req_header("content-type", "application/json") |> post("/api/v1/control/infrastructure" <> route, "{}")
@@ -295,6 +346,77 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
 
       %{"host" => %{"id" => bare_id}} = ok!("/hosts/enrol", %{token: ok!("/hosts/enrolment_tokens", %{owner_id: "pac_owned"})["token"], name: "bare", kind: "machine"})
       assert %{"vm_settings_limits" => nil} = Enum.find(read!("hosts")["hosts"], &(&1["id"] == bare_id))
+    end
+
+    test "the Mac app changes how much work a host takes, read back with the limits it works by" do
+      %{"host" => %{"id" => host_id}} = enrolled!("pac_owned", "linux-1")
+      capacity = %{host_kind: "linux", slots_total: 2, slots_used: 0}
+      report = %{status: "live", services: %{}, machine: %{vcpu: 6, ram_gb: 10.8}, capacity: capacity}
+      {:ok, _} = Infrastructure.report_host(host_id, report)
+      read = fn -> Enum.find(read!("hosts")["hosts"], &(&1["id"] == host_id))["vm_limits"] end
+      assert %{"places" => 2, "tickets" => 2, "github_jobs" => 0} = read.()
+
+      limits = fn body, token ->
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> token)
+        |> put_req_header("content-type", "application/json")
+        |> put("/api/v1/control/infrastructure/hosts/#{host_id}/limits", Jason.encode!(body))
+      end
+
+      assert json_response(limits.(%{places: 1}, "wrong"), 401)
+      changed = %{places: 4, tickets: 3, github_jobs: 2, kept_for_github: 1, place_reserve_mb: 2048}
+      assert %{"host" => %{"vm_limits" => %{"places" => 4}}} = changed |> limits.(control_token()) |> json_response(200)
+      assert %{"places" => 4, "tickets" => 3, "github_jobs" => 2, "kept_for_github" => 1, "heavy_steps" => 2, "place_reserve_mb" => 2048} = read.()
+
+      assert %{"error" => %{"code" => "invalid_settings", "message" => "Tickets can't be more than what runs at once."}} =
+               %{tickets: 5} |> limits.(control_token()) |> json_response(422)
+    end
+
+    test "a Mac VM is refused tickets beside GitHub jobs, in one sentence; it takes either" do
+      %{"host" => %{"id" => host_id}} = enrolled!("pac_owned", "mac-1")
+      capacity = %{host_kind: "macos", slots_total: 2, slots_used: 0}
+      report = %{status: "live", services: %{}, machine: %{vcpu: 6, ram_gb: 12}, capacity: capacity}
+      {:ok, _} = Infrastructure.report_host(host_id, report)
+
+      limits = fn body ->
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> control_token())
+        |> put_req_header("content-type", "application/json")
+        |> put("/api/v1/control/infrastructure/hosts/#{host_id}/limits", Jason.encode!(body))
+      end
+
+      sentence = "A Mac VM takes tickets or GitHub jobs, not both: a job could reach a ticket's app on it."
+      assert %{"error" => %{"code" => "invalid_settings", "message" => ^sentence}} = %{github_jobs: 1} |> limits.() |> json_response(422)
+
+      assert %{"host" => %{"vm_limits" => %{"tickets" => 0, "github_jobs" => 2}}} = %{tickets: 0, github_jobs: 2} |> limits.() |> json_response(200)
+    end
+
+    test "adds a VM to a machine, as the hosts read offers it" do
+      facts = %{"vcpu" => 12, "ram_gb" => 31.7, "disk_free_gb" => 400, "host_vms" => []}
+      now = DateTime.utc_now()
+      machine = Entity.new(Host, %{name: "example-pc", kind: "machine", provider_account_id: "pac_owned", last_report: facts, last_reported_at: DateTime.to_iso8601(now)}, now)
+      first = Entity.new(Host, %{name: "symphony-host", kind: "host", machine_id: machine.id, vm_name: "symphony-host", provider_account_id: "pac_owned"}, now)
+      {:ok, :ok, []} = Store.write(fn -> {:ok, Enum.each([machine, first], &Store.insert(Host, &1)), []} end)
+
+      read = fn -> build_conn() |> get("/api/v1/infrastructure/hosts") |> json_response(200) |> Map.fetch!("hosts") |> Map.new(&{&1["id"], &1}) end
+      assert %{"system" => "linux", "refused" => nil, "suggested" => size, "vm_limits" => limits} = read.()[machine.id]["new_vm"]
+      assert read.()[first.id]["new_vm"] == nil
+
+      add = fn body, token ->
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> token)
+        |> put_req_header("content-type", "application/json")
+        |> post("/api/v1/control/infrastructure/hosts/#{machine.id}/vms", Jason.encode!(body))
+      end
+
+      assert json_response(add.(%{name: "web", size: size}, "wrong"), 401)
+      added = add.(%{name: "web", size: size, limits: limits}, control_token())
+      assert %{"host" => %{"id" => id, "name" => "web"}} = json_response(added, 200)
+      assert %{"vm_limits" => ^limits, "status" => "Making VM"} = read.()[id]
+      assert %{"error" => %{"message" => "This machine has a VM called web."}} = %{name: "web", size: size} |> add.(control_token()) |> json_response(422)
+
+      {:ok, _, []} = Store.write(fn -> with({:ok, row} <- Store.update(Host, machine.id, %{last_report: Map.put(facts, "ram_gb", 12)}, now), do: {:ok, row, []}) end)
+      assert read.()[machine.id]["new_vm"]["refused"] =~ "is left beside"
     end
 
     test "checks and removes a host provider's account and a domain provider's account, each through the context" do

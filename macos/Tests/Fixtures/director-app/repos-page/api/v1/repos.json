@@ -3,6 +3,7 @@
   "repos": [
     {
       "key": "web-shop",
+      "github_jobs": {"labels": ["symphony-linux", "symphony-macos"], "refused": null},
       "default": true,
       "base_branch": "main",
       "source": {
@@ -82,6 +83,7 @@
     },
     {
       "key": "billing-api",
+      "github_jobs": {"labels": ["symphony-linux", "symphony-macos"], "refused": "Set \"Require approval for all external contributors\" in the repository's Actions settings on GitHub."},
       "default": false,
       "base_branch": null,
       "source": {

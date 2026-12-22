@@ -1,0 +1,17 @@
+[
+  {
+    "what": "a note while the person holds the desktop: control stays theirs",
+    "desktop": {"run_waiting": false, "controlled": true, "notice": "While you control the desktop, the window shows all of it."},
+    "controlled_after": true
+  },
+  {
+    "what": "a run waits for the person",
+    "desktop": {"run_waiting": true, "controlled": true},
+    "controlled_after": true
+  },
+  {
+    "what": "control the VM could not give or stopped giving: the person no longer holds it",
+    "desktop": {"run_waiting": false, "controlled": false, "refusal": "The desktop stopped taking your input: broken pipe"},
+    "controlled_after": false
+  }
+]

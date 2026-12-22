@@ -24,6 +24,21 @@ defmodule SymphonyElixir.RunStoreTest do
     assert :ok = RunStore.clear()
   end
 
+  test "the most recently updated ticket records of a repository come newest first, as many as asked" do
+    at = ~U[2026-12-17 12:00:00Z]
+
+    for {issue_id, minutes} <- [{"issue-a", 1}, {"issue-b", 3}, {"issue-c", 2}] do
+      :ok = RunStore.put_ticket_state(%{TicketState.new("web", issue_id) | updated_at: DateTime.add(at, minutes, :minute)})
+    end
+
+    :ok = RunStore.put_ticket_state(%{TicketState.new("web", "issue-never") | updated_at: nil})
+    :ok = RunStore.put_ticket_state(%{TicketState.new("other", "issue-elsewhere") | updated_at: DateTime.add(at, 9, :minute)})
+
+    assert ["issue-b", "issue-c"] = "web" |> RunStore.list_recent_ticket_states(2) |> Enum.map(& &1.issue_id)
+    assert ["issue-b", "issue-c", "issue-a", "issue-never"] = "web" |> RunStore.list_recent_ticket_states(10) |> Enum.map(& &1.issue_id)
+    assert RunStore.list_recent_ticket_states("web", 0) == []
+  end
+
   test "rejects partitioned write shims without an explicit repo_key" do
     assert {:error, :missing_repo_key} = RunStore.put_run(%{run_id: "run-missing-repo"})
     assert {:error, :missing_repo_key} = RunStore.update_run("run-missing-repo", %{status: "success"})

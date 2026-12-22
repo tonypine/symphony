@@ -88,6 +88,14 @@ func testVM(t *testing.T, run *fakeRunner) *VM {
 	vm.Run = run
 	vm.GuestWait = time.Hour
 	vm.Sleep = func(time.Duration) {}
+	vm.FreeDiskGB = func() float64 { return 500 }
+	vm.ImagesDir = filepath.Join(root, "images")
+	if err := os.MkdirAll(vm.ImagesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vm.ImagesDir, "Xcode_"+hostvm.XcodeVersion+"_Apple_silicon.xip"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	return vm
 }
 
@@ -225,13 +233,14 @@ func TestCreate(t *testing.T) {
 	vm.LockDown(context.Background())
 	var stages []string
 	vm.Stage = func(stage string, _, _ int64) { stages = append(stages, stage) }
-	if err := vm.Create(context.Background(), "#!/bin/sh\necho token\n", settings, owner); err != nil {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "#!/bin/sh\necho token\n"}, settings, owner); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
 		listLocal,
 		"launchctl bootout gui/501/" + Label,
 		"tart stop symphony-host",
+		listLocal,
 		"tart clone " + Image + " symphony-host",
 		get,
 		"tart set symphony-host --cpu 6 --memory 12288 --display 2560x1440 --disk-size 120",
@@ -274,7 +283,7 @@ func TestCreateKeepsALargerImageDisk(t *testing.T) {
 	small := hostvm.Settings{CPUCores: 2, MemoryGB: 4, DiskGB: 60}
 	vm := testVM(t, run)
 	vm.LockDown(context.Background())
-	if err := vm.Create(context.Background(), "x", small, owner); err != nil {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "x"}, small, owner); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(run.seen(), "tart set symphony-host --cpu 2 --memory 4096 --display 2560x1440\n") {
@@ -297,7 +306,7 @@ func TestCreateReportsWhatFails(t *testing.T) {
 		vm := testVM(t, run)
 		vm.LockDown(context.Background())
 		vm.GuestWait = 0
-		err := vm.Create(context.Background(), "x", settings, owner)
+		err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner)
 		if step == "launchctl bootou" {
 			// bootout's failure is no failure: there was no job to stop.
 			if err != nil {
@@ -311,18 +320,18 @@ func TestCreateReportsWhatFails(t *testing.T) {
 	}
 	// A get whose answer does not read, and an owner file that cannot be written.
 	run := &fakeRunner{answers: map[string]string{get: "nope"}}
-	if err := testVM(t, run).Create(context.Background(), "x", settings, owner); err == nil || !strings.Contains(err.Error(), "the host VM's disk") {
+	if err := testVM(t, run).Create(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err == nil || !strings.Contains(err.Error(), "the host VM's disk") {
 		t.Fatalf("err = %v", err)
 	}
 	vm := testVM(t, &fakeRunner{answers: map[string]string{get: imageDisk}})
 	os.MkdirAll(filepath.Join(vm.ownerPath(), "x"), 0o700)
-	if err := vm.Create(context.Background(), "x", settings, owner); err == nil || !strings.Contains(err.Error(), "creating the host VM") {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err == nil || !strings.Contains(err.Error(), "creating the host VM") {
 		t.Fatalf("no folder for the owner: err = %v", err)
 	}
 	vm = testVM(t, &fakeRunner{answers: map[string]string{get: imageDisk}, fail: map[string]int{"launchctl print": -1}})
 	vm.LockDown(context.Background())
 	os.WriteFile(vm.LaunchAgents, nil, 0o600)
-	if err := vm.Create(context.Background(), "x", settings, owner); err == nil || !strings.Contains(err.Error(), "the host VM's auto start") {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err == nil || !strings.Contains(err.Error(), "the host VM's auto start") {
 		t.Fatalf("no folder for the job: err = %v", err)
 	}
 }
@@ -335,7 +344,7 @@ func TestAFailedProvisioningRemovesTheVMSoTheNextPrepareMakesItAgain(t *testing.
 		vm := testVM(t, run)
 		vm.LockDown(context.Background())
 		vm.GuestWait = 0
-		err := vm.Create(context.Background(), "x", settings, owner)
+		err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner)
 		if err == nil || !strings.Contains(err.Error(), step+" refused") || !strings.Contains(err.Error(), "(the VM was removed, to be made again)") {
 			t.Fatalf("%s: err = %v", step, err)
 		}
@@ -363,7 +372,7 @@ func TestTheOwnerIsKeptOnlyOnceTheProvisioningIsSynced(t *testing.T) {
 	vm.LockDown(context.Background())
 	ownerAt := map[string]bool{}
 	vm.Run = ownerWatch{run, vm, ownerAt}
-	if err := vm.Create(context.Background(), "x", settings, owner); err != nil {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err != nil {
 		t.Fatal(err)
 	}
 	if ownerAt["tart exec -i"] || ownerAt["tart exec symphony-host /bin/sync"] || !ownerAt["tart stop"] || vm.readOwner() != owner {
@@ -394,7 +403,7 @@ func TestAFailedProvisioningWhoseVMStaysSaysSo(t *testing.T) {
 	run := &fakeRunner{answers: map[string]string{get: imageDisk}, fail: map[string]int{"tart exec -i": -1, "tart delete": -1, "launchctl print": -1}}
 	vm := testVM(t, run)
 	vm.LockDown(context.Background())
-	err := vm.Create(context.Background(), "x", settings, owner)
+	err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner)
 	if err == nil || !strings.Contains(err.Error(), "provisioning the host VM: tart exec -i refused (and removing the VM it left failed: tart delete refused)") {
 		t.Fatalf("err = %v", err)
 	}
@@ -408,7 +417,7 @@ func TestARestartThatFailsAfterTheProvisioningKeepsTheVM(t *testing.T) {
 	vm.LockDown(context.Background())
 	vm.GuestWait = 0
 	vm.Run = silentAfterSync{run}
-	err := vm.Create(context.Background(), "x", settings, owner)
+	err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner)
 	if err == nil || !strings.Contains(err.Error(), "the host VM's guest never answered") || strings.Contains(run.seen(), "tart delete") || vm.readOwner() != owner {
 		t.Fatalf("err = %v, owner %+v, commands:\n%s", err, vm.readOwner(), run.seen())
 	}
@@ -444,7 +453,7 @@ func TestAProvisioningThatWorkedIsLogged(t *testing.T) {
 	vm.LockDown(context.Background())
 	var logged strings.Builder
 	vm.Log = log.New(&logged, "", 0)
-	if err := vm.Create(context.Background(), "x", settings, owner); err != nil {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err != nil {
 		t.Fatal(err)
 	}
 	if logged.String() != "provisioned the host VM:\ninstalled: node 22\nskipped: pf anchor (in place)\n" {
@@ -546,7 +555,7 @@ func TestRecreateRemovesTheVMAndItsOwnerThenCreatesIt(t *testing.T) {
 	vm := testVM(t, run)
 	vm.LockDown(context.Background())
 	os.WriteFile(vm.ownerPath(), []byte("symphony-machine=hst_old"), 0o600)
-	if err := vm.Recreate(context.Background(), "x", settings, owner); err != nil {
+	if err := vm.Recreate(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasPrefix(run.seen(), "launchctl bootout gui/501/"+Label+"\ntart stop symphony-host\n"+listLocal+"\ntart delete symphony-host\n") ||
@@ -558,7 +567,7 @@ func TestRecreateRemovesTheVMAndItsOwnerThenCreatesIt(t *testing.T) {
 	run = &fakeRunner{answers: map[string]string{listLocal: noVM, get: imageDisk}}
 	vm = testVM(t, run)
 	vm.LockDown(context.Background())
-	if err := vm.Recreate(context.Background(), "x", settings, owner); err != nil || strings.Contains(run.seen(), "delete") {
+	if err := vm.Recreate(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err != nil || strings.Contains(run.seen(), "delete") {
 		t.Fatalf("err = %v, commands %s", err, run.seen())
 	}
 
@@ -566,13 +575,13 @@ func TestRecreateRemovesTheVMAndItsOwnerThenCreatesIt(t *testing.T) {
 		"list":   {fail: map[string]int{listLocal: -1}},
 		"delete": {answers: map[string]string{listLocal: oneVM}, fail: map[string]int{"tart delete": -1}},
 	} {
-		if err := testVM(t, failing).Recreate(context.Background(), "x", settings, owner); err == nil {
+		if err := testVM(t, failing).Recreate(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err == nil {
 			t.Fatalf("%s: a failure is an error", name)
 		}
 	}
 	vm = testVM(t, &fakeRunner{answers: map[string]string{listLocal: noVM}})
 	os.MkdirAll(filepath.Join(vm.ownerPath(), "x"), 0o700)
-	if err := vm.Recreate(context.Background(), "x", settings, owner); err == nil || !strings.Contains(err.Error(), "removing the host VM") {
+	if err := vm.Recreate(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err == nil || !strings.Contains(err.Error(), "removing the host VM") {
 		t.Fatalf("err = %v", err)
 	}
 }
@@ -625,7 +634,7 @@ func TestReconfigureRefusesAShrinkAndStartsTheVMWhateverFails(t *testing.T) {
 }
 
 func TestJobEscapesItsStrings(t *testing.T) {
-	job := Job("/a&b/tart", "<vm>", "/l")
+	job := Job("/a&b/tart", "<vm>", "l", "/l")
 	if !strings.Contains(job, "<string>/a&amp;b/tart</string>") || !strings.Contains(job, "<string>&lt;vm&gt;</string>") {
 		t.Fatalf("job %s", job)
 	}
@@ -673,7 +682,7 @@ func TestCreateKeepsAVMThatIsThere(t *testing.T) {
 	run := &fakeRunner{answers: map[string]string{listLocal: oneVM, get: imageDisk}}
 	vm := testVM(t, run)
 	var kept *hostvm.ErrKept
-	if err := vm.Create(context.Background(), "x", settings, owner); !errors.As(err, &kept) || strings.Contains(run.seen(), "clone") || vm.making().Unfinished() {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); !errors.As(err, &kept) || strings.Contains(run.seen(), "clone") || vm.making().Unfinished() {
 		t.Fatalf("err = %v, commands %s", err, run.seen())
 	}
 	if err := vm.making().Begin(); err != nil {
@@ -682,7 +691,7 @@ func TestCreateKeepsAVMThatIsThere(t *testing.T) {
 	if state, err := vm.Inspect(context.Background()); err != nil || !state.Unfinished {
 		t.Fatalf("state %+v, %v", state, err)
 	}
-	if err := vm.Create(context.Background(), "x", settings, owner); err != nil || vm.making().Unfinished() {
+	if err := vm.Create(context.Background(), hostvm.Provisioning{Identity: "x"}, settings, owner); err != nil || vm.making().Unfinished() {
 		t.Fatalf("err = %v", err)
 	}
 }

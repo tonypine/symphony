@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 
 	"github.com/tonypine/symphony/host_agent/internal/console"
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 	"github.com/tonypine/symphony/host_agent/internal/hyperv"
 	"github.com/tonypine/symphony/host_agent/internal/installer"
 )
@@ -198,12 +199,16 @@ func UninstallAsAdministrator(ctx context.Context, self string, vm VMRemoval, ev
 		events.Emit(Event{Kind: EventFailed, Text: err.Error()})
 		return err
 	}
-	if err := refuseRemoval(vm, func() (bool, error) { return askHyperV(ctx, paths) }); err != nil {
+	others, err := hostvm.Names(vmFolder(paths))
+	if err == nil {
+		err = refuseRemoval(vm, others, func() (bool, error) { return askHyperV(ctx, paths) })
+	}
+	if err != nil {
 		events.Emit(Event{Kind: EventFailed, Text: err.Error()})
 		return err
 	}
 	step := ""
-	for _, removal := range Plan(paths, vm != KeepVM) {
+	for _, removal := range Plan(paths, vm != KeepVM, others) {
 		if removal.Step != step {
 			step = removal.Step
 			events.Emit(Event{Kind: EventStep, Text: step})
@@ -225,10 +230,13 @@ var askHyperV = hostVMThere
 
 // hostVMThere asks Hyper-V whether there is a host VM, and looks for a disk of one.
 func hostVMThere(ctx context.Context, paths Paths) (bool, error) {
-	vm := hyperv.New(filepath.Join(paths.Data, "agent", "vm"), hyperv.PowerShell{})
+	vm := hyperv.New(vmFolder(paths), hyperv.PowerShell{})
 	output, err := vm.Run.Run(ctx, FindVMScript(vm.Name, filepath.Join(vm.Dir, vm.Name+".vhdx")))
 	return strings.TrimSpace(output) != "none", err
 }
+
+// vmFolder is where the machine's agent keeps its host VMs.
+func vmFolder(paths Paths) string { return filepath.Join(paths.Data, "agent", "vm") }
 
 func remove(ctx context.Context, removal Removal) error {
 	switch removal.Kind {
@@ -251,8 +259,11 @@ func remove(ctx context.Context, removal Removal) error {
 		}
 		return nil
 	case ActRemoveVM:
-		vm := hyperv.New("", nil)
-		if _, err := (hyperv.PowerShell{}).Run(ctx, RemoveVMScript(vm.Name, vm.Switch, vm.NAT)); err != nil {
+		script := RemoveVMScript(removal.Target, "", "")
+		if first := hyperv.New("", nil); removal.Target == first.Name {
+			script = RemoveVMScript(first.Name, first.Switch, first.NAT)
+		}
+		if _, err := (hyperv.PowerShell{}).Run(ctx, script); err != nil {
 			return fmt.Errorf("removing the host VM: %w", err)
 		}
 		return nil

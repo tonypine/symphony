@@ -2650,7 +2650,7 @@ github:
   webhooks:
     enabled: false
     secret: $SYMPHONY_GITHUB_WEBHOOK_SECRET # unset: read <state-root>/github_webhook_secret
-    events: [check_suite, check_run, workflow_run, pull_request, push, release]
+    events: [check_suite, check_run, workflow_run, pull_request, push, release, workflow_job]
     fallback_poll_interval_ms: 300000 # the safety-net poll while deliveries are healthy
     silence_alert_minutes: 10 # warn after this long without a delivery
 ```
@@ -3805,15 +3805,15 @@ manifest (`.symphony/manifest.yml`): each scenario with a `run` line, `scenarios
 from, and what it `needs` (`desktop`, `emulator`). A changed file reaches the part that owns it
 (the longest matching path of the map) and every part that uses that one; the step runs every
 scenario that covers a reached part or a connection with a reached end, or whose `test_files`
-changed (every one when the manifest itself changed); which of the suite's tests run is the
+changed (a change to the manifest, Symphony's own file, reaches none); which of the suite's tests run is the
 tool's business, never the step's. It is skipped, saying why, when the change reaches no scenario
-with a run line. A
+with a run line, or only suites the run's host cannot run. A
 suite that needs the desktop (Symphony.app's, XCUITest, `xcodebuild test -project
 UITests/SymphonyE2ETests.xcodeproj -scheme SymphonyE2ETests` from `macos/`)
 runs only as a desktop job on a macOS host: the host agent runs its `xcodebuild test` as the desktop user
 `symphony-desktop`, one at a time under the host's desktop lock
-([infrastructure](design/infrastructure.md)); a run on no such host cannot run it, and the step says
-so. Any other suite runs in the run's workspace. Every suite's output is the step's output. A
+([infrastructure](design/infrastructure.md)); a run on no such host leaves it to CI, which runs the scenarios a pull request
+reaches, and the step says so. Any other suite runs in the run's workspace. Every suite's output is the step's output. A
 failing suite sends the run back to `code` with its failing tests and their messages (the last lines
 it printed when it names none), and the step's
 result on the ticket names each failed suite in its reason and keeps that list. The manifest's
@@ -3824,8 +3824,7 @@ it (a red base branch is Symphony's own watch, which files its fix ticket at the
 naming the failed tests; one that a rerun of the same commit passes is retitled as flaky and moves
 to the queue's end).
 The step never
-passes by default: when it could not run (no macOS host's desktop, the host refused the job, a suite
-that could not start), it pauses on a Question in the Inbox naming its cause, so the run stops
+passes by default: when it could not run (the host refused the job, a suite that could not start), it pauses on a Question in the Inbox naming its cause, so the run stops
 before Hand off and nothing is pushed; the answer runs it again, or sends the person's words to
 `code`, and starts the run by itself (a step that ran out of time asks the same, with no way past
 it): no separate Unblock is needed, whatever option the person
@@ -4311,7 +4310,7 @@ Every run kind, the reviewer and QA included, gets these tools on the current ti
 | `ticket_events` | Reads the ticket's events, oldest first, each with its id, seq, time, type, actor, summary, payload, head and artifacts (`{id, kind, label, url}`). `types`, `since` (ISO 8601, exclusive), `run_id`, `open_findings` (the findings QA has not confirmed fixed: open, resolved awaiting QA, reopened; each finding's `finding.recorded` carries `finding`, its `state`, resolution, the head it was resolved on, the event that reopened it and the resolution that event superseded) and `limit` (at most 200) narrow the read. |
 | `ticket_record` | Records one event: `finding.resolved`, a delegated step's `step.started` and `step.completed` (its `outcome`: `passed`, `failed` with the step it `returns_to`, `paused` with the `question_id` it waits on, `skipped` with a `reason`; Symphony records machine and orchestrated steps, and refuses them from an agent), `evidence` (with an optional `proof`: the walkthrough step and its test; `measures`, each measured value as `name`, a number `value`, `unit` and an optional number `expected`; and for a QA step its `step` and its answer as `result`: `status` and optional `expected`, `actual` and `measures`), `checklist.answered`, `check.proved` (a check of the plan by its `check_id`, and how it was proved: `by` `test` with the `test`, or, in a QA run, `qa` or `design`; recorded once per check and head, refused as `unknown_check`, with the ids the plan holds, for any other id, and as `proved_another_way` when the plan has the check proved another way: a `test` check takes a `test`, and a check QA walks or judges against a design takes `qa` or `design` from a QA run) and `note` (with an optional `tag`: `discovery` or `base_fault`) in any run, `finding.recorded` in a QA run, and `brief.written` (the ticket's brief: `text` and `walkthrough`, prose with no backtick) in an implementation, rework or review-feedback run. Symphony fills the run, run kind, phase and head. `artifacts` are files under the workspace or the run's `$TMPDIR`, kept in the artifact store: a tool argument, never a payload field. In a run on a host the two folders are the sandbox's own (its clone, and the `$TMPDIR` the host sets: `/tmp` in a Linux sandbox, `/private/tmp/sy/<8 hex>` in a macOS one): the runner checks each path there, reads the file (at most 25 MB) and sends its name and bytes to Symphony with the call, which keeps them with the event under the same size and type checks; a refused path names the two folders. Nothing is accepted and then dropped: a payload field the type lacks (`artifacts` inside the payload included) or a value out of shape is refused. The tool's description lists every type's payload shape, generated from the event catalog. A refusal (`unknown_type`, `not_allowed` with the types the run may record, `invalid_payload` naming the fields, `unknown_finding`, `already_resolved` naming the resolution, `no_head` for a resolution with no head that fixes it, `unknown_parent`, `invalid_artifact`) returns the type's schema and its one-line shape and writes nothing. |
 | `ticket_plan` | Reads what a groomed ticket works from, with no argument: `ask` (every `ask.recorded`, oldest first: `text`, `source`, `from`, `at`, `event_id`), `plan` (the newest `plan.written` without its checks, with its `event_id` and `at`; `null` for a ticket with no plan), `checks` (the plan's checks, each with its `state`, `open`, `proved` or `waived`, the newest proof in `proved_by` and the waiver in `waived`; the app state a `qa` check needs is `needs`) and `notes` (the notes tagged `discovery` or `base_fault` of the ticket and of its parent, each saying which it is `on`). Each ask's `text`, the plan's `text` and each sub-ticket's `ask` are wrapped as untrusted text (`<linear_ticket_plan>`), as in the prompts. |
-| `ticket_items` | Reads the items the run's kind must answer, with no argument: the points the Conductor recorded on the ticket (`item.recorded`, its answer's `items`), each with its `id` (`i1`, ...), `text`, the `junction` that asked, its `state` (`open` or `answered`) and the `answered` answer, and the `open` ids. A run answers each with `ticket_record`'s `item.answered` (`item_id`, `answer`, `evidence`), refused as `unknown_item`, `not_allowed` (another run kind's) or `already_answered`. The `review_verdict` and `qa_verdict` tools refuse any verdict while one of their run kind's items is open, naming the ids; `ticket_record` refuses an implementation or rework run's `step.completed` of `code` or `handoff` with `passed` the same way (`items_open`, with the `open` ids). A run with an open item is told in one line of its prompt to fetch them; their text is never in the prompt. |
+| `ticket_items` | Reads the items the run's kind must answer, with no argument: the points the Conductor recorded on the ticket (`item.recorded`, its answer's `items`), each with its `id` (`i1`, ...), `text`, the `junction` that asked, its `state` (`open` or `answered`) and the `answered` answer, and the `open` ids. A run answers each with `ticket_record`'s `item.answered` (`item_id`, `answer`, `evidence`), refused as `unknown_item`, `not_allowed` (another run kind's) or `already_answered`. The `review_verdict` and `qa_verdict` tools refuse any verdict while one of their run kind's items is open, naming the ids; `ticket_record` refuses an implementation or rework run's `step.completed` of `code` or `handoff` with `passed` the same way (`items_open`, with the `open` ids). It also refuses one of `handoff` while the ticket's branch has commits no pull request carries (`no_pull_request`): the run opens it with `github_create_pull_request` and ends the step again. A run with an open item is told in one line of its prompt to fetch them; their text is never in the prompt. |
 | `ticket_repo` | Reads the repository the ticket belongs to, from its record, with no argument: `key`, `github_repository` (`owner/repo`, `null` when it has none), `base_branch` and `workflow` (the `WORKFLOW.md` Symphony reads: `file`, `source` `ref` or `local`, and `read_from`, the remote base branch or the file's path). A ticket whose record names no configured repository is the `no_repo` refusal, logged. An implementation or rework run's prompt carries the same attributes in its runtime context. |
 
 ### The `run_tests` tool

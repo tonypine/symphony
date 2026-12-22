@@ -1494,6 +1494,37 @@ defmodule SymphonyElixir.DirectorMovesTest do
       assert RunStore.get_rework_base("repo-director", "pr") == nil
     end
 
+    test "a run's option that pauses the ticket stops the run as the Stop does; the run gets no answer, and no later run resumes with it", %{opts: opts} do
+      put_issues([%{pr("In Progress") | repo_key: "repo-director"}])
+      orchestrator = start_supervised!({FakeOrchestrator, self()})
+
+      question =
+        ask_decision(
+          %{
+            title: "The tests cannot run on this host",
+            question: "How should MOT-40 go on?",
+            options: [%{label: "Pause the ticket", effect: "The run stops and MOT-40 waits for you", recommended: true, pause: true}, %{label: "Run it again", effect: "The step runs again"}]
+          },
+          asked_by: %{kind: :run, name: "Run", run_id: "run-asked"},
+          step: "code"
+        )
+
+      assert [%{pause: true}, other] = question.options
+      refute Map.has_key?(other, :pause)
+
+      pick = [%{question: "How should MOT-40 go on?", answer: "Pause the ticket"}]
+      assert {:ok, %{moved: false}} = DirectorMoves.move(:decide, "MOT-40", %{picks: pick, request_comment_id: "comment-1"}, Keyword.put(opts, :orchestrator, orchestrator))
+      assert_received {:stop_running, "pr"}
+
+      answered = Questions.find({:ticket, "repo-director", "pr"}, question.id)
+      assert Questions.paused_by_pick?(answered)
+      refute Questions.paused_by_pick?(%{answered | answer: %{answered.answer | option: 2}})
+      refute Questions.paused_by_pick?(question)
+      # Only the stop's pause holds it: the pick wrote none of its own.
+      assert {:ok, %{reasons: [%{kind: :person}]}} = Pauses.get({:ticket, "repo-director", "pr"})
+      refute deciding("pr")
+    end
+
     test "QA's Send it back to Rework moves the ticket to Rework, and Run QA again moves nothing", %{opts: opts} do
       put_issues([%{pr("QA") | repo_key: "repo-director"}])
       set_qa_hold()

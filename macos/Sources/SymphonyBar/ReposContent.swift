@@ -37,7 +37,7 @@ struct ReposContent: View {
                 pickedID: infrastructure.environment?.id, detail: infrastructure.detail, detailError: infrastructure.detailError,
                 form: infrastructure.form, deploySheet: infrastructure.deploySheet, removalSheet: infrastructure.removalSheet,
                 retrying: infrastructure.retrying, retryProblems: infrastructure.retryProblems
-            ),
+            ).moving(infrastructure.moveSheet, oldCopy: infrastructure.oldCopySheet, stopRefusal: infrastructure.stopRefusal),
             infrastructureActions: Self.infrastructureActions(infrastructure, repos: repos, openSettings: host.openInfrastructureSettings)
         )
         .task(id: repository) { await infrastructure.show(repository: repository) }
@@ -106,6 +106,15 @@ struct ReposContent: View {
         actions.confirmDeploy = { run { await $0.confirmDeploy() } }
         actions.checkDeployAgain = { run { await $0.plan() } }
         actions.dismissDeploy = { [weak infrastructure] in infrastructure?.dismissDeploy() }
+        actions.openMove = { id in run { await $0.openMove(id) } }
+        actions.chooseMoveTarget = { id in run { await $0.chooseMoveTarget(id) } }
+        actions.readMove = { run { await $0.readMove() } }
+        actions.confirmMove = { run { await $0.confirmMove() } }
+        actions.dismissMove = { [weak infrastructure] in infrastructure?.dismissMove() }
+        actions.stopMove = { id in run { await $0.stopMove(id) } }
+        actions.askRemoveOldCopy = { [weak infrastructure] in infrastructure?.askRemoveOldCopy($0) }
+        actions.confirmRemoveOldCopy = { run { await $0.confirmRemoveOldCopy() } }
+        actions.dismissRemoveOldCopy = { [weak infrastructure] in infrastructure?.dismissRemoveOldCopy() }
         actions.retryDeploy = { id in run { await $0.retryDeploy(id) } }
         actions.endUndo = { id in run { await $0.endUndo(id) } }
         actions.openRemoval = { id in run { await $0.openRemoval(id) } }
@@ -124,6 +133,9 @@ struct ReposContent: View {
             reveal(path)
         case let .openOnGitHub(url):
             URLOpener.open(url)
+        case let .copy(text):
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
         case let .preview(path):
             NSWorkspace.shared.open(URL(fileURLWithPath: path))
         case .removeClone:

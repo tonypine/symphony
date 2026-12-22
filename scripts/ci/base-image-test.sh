@@ -109,6 +109,7 @@ check "an unknown name is refused" "$status" 2
 bad="$(awk '!/^#/ && NF && !(NF == 5 && $2 ~ /:[^:]+$/ && ($3 $4 $5) ~ /^(sha256:[0-9a-f]+)+$/ && length($3 $4 $5) == 213)' "$repo/images/base/images.txt")"
 check "every image of the list has a tag and three digests" "$bad" ""
 check "the run image's BASE is the list's debian" "$(sed -n 's/^ARG BASE=//p' "$repo/images/run/Dockerfile")" "$(awk '$1 == "debian" { print $2 "@" $3 }' "$repo/images/base/images.txt")"
+check "the maintenance page a moving site shows is the list's nginx" "$(sed -n 's/^ *@maintenance_image "\(.*\)"$/\1/p' "$repo/lib/symphony_elixir/infrastructure/compose.ex")" "$(awk '$1 == "nginx" { print $2 }' "$repo/images/base/images.txt")"
 
 [ "$failed" = 0 ] && echo "base-image: all cases passed"
 exit "$failed"

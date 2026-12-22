@@ -16,7 +16,7 @@ defmodule SymphonyElixir.Dispatch.HostRunHold do
       over its bound, rather than starting another run of the ticket (`:host_run_awaiting`). A move,
       restart or Start of the ticket ends the wait too (`FinishedRun.taken_over?/2`). A wait
       only the ticket's next run ends (`next_run`: CI passed or failed on its head, its pull request
-      closed, review comments to answer) holds nothing: the ticket's phase dispatches that run.
+      closed or never opened, review comments to answer) holds nothing: the ticket's phase dispatches that run.
 
   Every kind of run waits on the gate, so no run on this Mac judges a head a run on a host still
   writes. A store that cannot be read holds nothing: the dispatch reads it again next time.

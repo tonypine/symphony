@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 )
 
 func newJobs(t *testing.T) (*Jobs, string) {
@@ -137,7 +139,7 @@ func TestAJobsStatusAndTheTailOfItsOutputComeBack(t *testing.T) {
 
 func TestAJobWaitingForTheLockEndsWithItsContext(t *testing.T) {
 	jobs, _ := newJobs(t)
-	release, err := jobs.Lock.Take(context.Background())
+	release, err := jobs.Lock.Take(context.Background(), manifest.DesktopTurn{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +283,7 @@ func TestAJobsFoldersAreOpenOnlyWhileItHoldsTheLock(t *testing.T) {
 		t.Fatalf("log %q", data)
 	}
 	// The lock is free again.
-	if release, err := jobs.Lock.Take(context.Background()); err != nil {
+	if release, err := jobs.Lock.Take(context.Background(), manifest.DesktopTurn{}); err != nil {
 		t.Fatal(err)
 	} else {
 		release()
@@ -302,7 +304,7 @@ func TestAJobsFoldersAreOpenOnlyWhileItHoldsTheLock(t *testing.T) {
 // left of the timeout.
 func TestAJobsBuildRunsOutsideTheLockBeforeItsCommand(t *testing.T) {
 	jobs, dir := newJobs(t)
-	release, err := jobs.Lock.Take(context.Background())
+	release, err := jobs.Lock.Take(context.Background(), manifest.DesktopTurn{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -345,7 +347,7 @@ func TestAJobsBuildRunsOutsideTheLockBeforeItsCommand(t *testing.T) {
 func TestAJobWhoseBuildFailsOrRunsPastTheTimeoutRunsNoCommand(t *testing.T) {
 	jobs, dir := newJobs(t)
 	ran := filepath.Join(dir, "ran")
-	release, err := jobs.Lock.Take(context.Background())
+	release, err := jobs.Lock.Take(context.Background(), manifest.DesktopTurn{})
 	if err != nil {
 		t.Fatal(err)
 	}

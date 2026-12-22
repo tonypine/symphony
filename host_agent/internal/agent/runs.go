@@ -9,12 +9,17 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
@@ -104,6 +109,9 @@ type Runs struct {
 	// guarded by startingMu.
 	setups map[string]*runSetup
 
+	// limits are the host's, as Symphony last sent them (SetLimits); nil until it does.
+	limits atomic.Pointer[capacity.Limits]
+
 	// updating: an agent.update holds the host (HoldForUpdate); a run.start waits for the new build.
 	updating bool
 }
@@ -133,6 +141,8 @@ type startCommand struct {
 		Platform string `json:"platform"`
 		SHA256   string `json:"sha256"`
 	} `json:"claude_code"`
+	// VMLimits are the host's limits as they are now, which its last report may have come before.
+	VMLimits *capacity.Limits `json:"vm_limits"`
 }
 
 // answerCommand is what an answer carries. DeliveryID names this answer of the question: an answer
@@ -208,6 +218,11 @@ func (r *Runs) declineFailedStart(ctx context.Context, runID string, err error) 
 	if err == nil || ctx.Err() != nil {
 		return err
 	}
+	var full *commands.Declined
+	if errors.As(err, &full) {
+		r.Log.Printf("run.start for run %s declined: %v", runID, err)
+		return full
+	}
 	step := r.failSetup(runID, err)
 	var permanent permanentStart
 	if errors.As(err, &permanent) {
@@ -252,6 +267,12 @@ func (r *Runs) start(ctx context.Context, command commands.Command) error {
 	if r.started(spec.RunID) {
 		r.Log.Printf("run.start for run %s: started before", spec.RunID)
 		return nil
+	}
+	if fields.VMLimits != nil {
+		r.SetLimits(fields.VMLimits)
+	}
+	if full := r.full(key); full != nil {
+		return full
 	}
 	r.markStarting(spec.RunID, true)
 	defer r.markStarting(spec.RunID, false)
@@ -655,8 +676,9 @@ func (r *Runs) markAnswered(questionID string) {
 // HoldForUpdate holds the host for an agent.update: declined while a run is starting or a
 // sandbox's runner is running (or its state cannot be read); held, every run.start is refused until
 // ReleaseUpdateHold, and comes again to the new build. A sandbox kept without a runner does not
-// hold the update: the new agent sets it up again (Restore).
-func (r *Runs) HoldForUpdate(ctx context.Context) error {
+// hold the update, nor one whose run is in waiting (its runner waits on a person's answer, which
+// Symphony delivers again): the new agent sets it up again (Restore).
+func (r *Runs) HoldForUpdate(ctx context.Context, waiting []string) error {
 	if starting := r.startingRuns(); len(starting) > 0 {
 		return commands.Decline("run " + starting[0] + " is starting")
 	}
@@ -668,6 +690,9 @@ func (r *Runs) HoldForUpdate(ctx context.Context) error {
 	if r.Sandboxes != nil {
 		keys, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
 		for _, key := range keys {
+			if r.waitsOnAnswer(key.Name(), waiting) {
+				continue
+			}
 			state, err := r.Sandboxes.Health(ctx, sandbox.Sandbox{Key: key.Name()})
 			if err != nil {
 				return commands.Decline(fmt.Sprintf("sandbox %s: its runner's state is unknown: %v", key.Name(), err))
@@ -681,6 +706,12 @@ func (r *Runs) HoldForUpdate(ctx context.Context) error {
 	return nil
 }
 
+// waitsOnAnswer is whether the run sandbox key holds is one of waiting.
+func (r *Runs) waitsOnAnswer(key string, waiting []string) bool {
+	runID, err := os.ReadFile(filepath.Join(r.Dir, "tickets", key))
+	return err == nil && slices.Contains(waiting, string(runID))
+}
+
 // ReleaseUpdateHold ends the hold of an agent.update that failed: runs start again.
 func (r *Runs) ReleaseUpdateHold() {
 	r.mu.Lock()
@@ -688,14 +719,71 @@ func (r *Runs) ReleaseUpdateHold() {
 	r.updating = false
 }
 
-// SlotsUsed is the number of sandboxes on this host. It reads Dir without waiting for
-// a command being carried out (a sandbox's image may take minutes to pull).
-func (r *Runs) SlotsUsed() int {
-	entries, err := os.ReadDir(filepath.Join(r.Dir, "tickets"))
-	if err != nil {
-		return 0
+// SetLimits makes limits, which Symphony sent, the host's; nil from a Symphony that sets none.
+func (r *Runs) SetLimits(limits *capacity.Limits) {
+	r.limits.Store(limits)
+	if driver, ok := r.Sandboxes.(sandbox.HeavySteps); ok {
+		atOnce := 0
+		if limits != nil {
+			atOnce = limits.HeavySteps
+		}
+		driver.HeavySteps().SetLimit(atOnce)
 	}
-	return len(entries)
+}
+
+// PlaceMaxMB is the most memory a ticket or a GitHub job may use, 0 while Symphony set no limits.
+func (r *Runs) PlaceMaxMB() int {
+	if limits := r.limits.Load(); limits != nil {
+		return limits.PlaceMaxMB
+	}
+	return 0
+}
+
+// PlaceCPUs is the most CPUs a GitHub job may use, its place's share of the host's, 0 while Symphony set no limits.
+func (r *Runs) PlaceCPUs() float64 {
+	if limits := r.limits.Load(); limits != nil {
+		return limits.PlaceCPUs(runtime.NumCPU())
+	}
+	return 0
+}
+
+// PlaceDiskGB is the most disk a GitHub job may use, its place's share of the host's less what the rest of the host needs;
+// that of a host of one place while Symphony set no limits, as a job may start before they came.
+func (r *Runs) PlaceDiskGB() int {
+	limits := r.limits.Load()
+	if limits == nil {
+		limits = &capacity.Limits{Places: 1}
+	}
+	return limits.PlaceDiskGB(machine.DiskGB())
+}
+
+// FreeMemoryFloorMB is the memory that stays free on the host, 0 while Symphony set no limits.
+func (r *Runs) FreeMemoryFloorMB() int {
+	if limits := r.limits.Load(); limits != nil {
+		return limits.FreeMemoryFloorMB
+	}
+	return 0
+}
+
+// Held are the names of the sandboxes on this host, each of which holds a place. It reads Dir without waiting for
+// a command being carried out (a sandbox's image may take minutes to pull).
+func (r *Runs) Held() []string {
+	held := []string{}
+	entries, _ := os.ReadDir(filepath.Join(r.Dir, "tickets"))
+	for _, entry := range entries {
+		held = append(held, entry.Name())
+	}
+	return held
+}
+
+// full declines a start in sandbox key when the host's limits leave no place for it; one whose sandbox is here has its
+// place. Symphony counts the same before it sends a run: this holds where its count was of an older report.
+func (r *Runs) full(key string) error {
+	limits, held := r.limits.Load(), r.Held()
+	if limits == nil || slices.Contains(held, key) || len(held) < limits.TicketPlaces() {
+		return nil
+	}
+	return &commands.Declined{Code: commands.DeclinedFull, Reason: fmt.Sprintf("the host has no place left: it holds %d of the %d tickets it takes", len(held), limits.TicketPlaces())}
 }
 
 // Reported is what the host reports of its runs at now: the runs whose run.start is being carried
@@ -703,7 +791,7 @@ func (r *Runs) SlotsUsed() int {
 // the driver saw it end (sandbox.RunnerEnds: reported at once, with how it ended), or the sandbox's
 // health is not running, past the start's grace (RunnerStartGrace). A health the
 // driver cannot read says nothing: the runner is not gone. It reads Dir without waiting for a
-// command being carried out, as SlotsUsed does.
+// command being carried out, as Held does.
 func (r *Runs) Reported(ctx context.Context, now time.Time) []manifest.Run {
 	reported := []manifest.Run{}
 	if r.Sandboxes == nil {
@@ -732,6 +820,9 @@ func (r *Runs) Reported(ctx context.Context, now time.Time) []manifest.Run {
 		if !run.RunnerGone && now.Sub(started.ModTime()) >= RunnerStartGrace {
 			state, err := r.Sandboxes.Health(ctx, box)
 			run.RunnerGone = err == nil && state != sandbox.StateRunning
+			if kills, ok := r.Sandboxes.(sandbox.MemoryKills); ok && run.RunnerGone {
+				run.OutOfMemoryMB = kills.MemoryKilledAt(ctx, box)
+			}
 		}
 		reported = append(reported, run)
 	}

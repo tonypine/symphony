@@ -1,0 +1,373 @@
+defmodule SymphonyElixir.RemoteRuns.HostRunPushTest do
+  # A host run from its dispatch to GitHub taking its push, through the real parts: the dispatcher,
+  # the runner's preparation and walk, its reports and git over HTTP to Symphony's endpoint, and the
+  # push gate. Only the agent's turns are scripted, and a bare repository stands in for GitHub. The
+  # repository has a push check, as Symphony's own has, and the sandbox is kept between runs.
+  use SymphonyElixir.TestSupport
+
+  alias SymphonyElixir.{BuildInfo, Infrastructure, ManagedClone, TicketEvents, WorkflowSource}
+  alias SymphonyElixir.ClaudeCode.Release
+  alias SymphonyElixir.Infrastructure.{CommandStream, RunnerTarball}
+  alias SymphonyElixir.RemoteRuns.Dispatcher
+  alias SymphonyElixir.Runner.{Answers, ReportBuffer, RunApiClient, Steers, Walk}
+  alias SymphonyElixirWeb.Endpoint
+
+  @issue_id "issue-1"
+  @ticket %{repo_key: "web", issue_id: @issue_id, identifier: "SY-1"}
+  @branch "auto/SY-1"
+  @app_env [Endpoint, :managed_clone_url_base, :remote_runs_github_git_runner, :host_agent, :host_dispatcher]
+  @manifest """
+  version: 7
+  status: empty
+  toolchain:
+    lint:
+      - {check: test -e README.md, files: ["**/*.ex"], cost: fast, tool: other, source: README.md}
+  shared:
+    - {paths: ["**/*"], reaches: []}
+  """
+
+  # An agent of the test's: each turn calls the script with the step and the workspace.
+  defmodule ScriptedHarness do
+    def start_session(workspace, options), do: {:ok, %{workspace: workspace, options: options}}
+
+    def run_turn(session, prompt, _issue, _turn_options) do
+      [_turn, step] = Regex.run(~r/This turn is the `([a-z0-9_]+)` step/, prompt)
+      send(session.options[:test], {:turn, step, prompt})
+      session.options[:script].(step, session.workspace)
+      payload = %{step_id: step, mode: "delegated", title: step, outcome: "passed"}
+      %{"success" => true} = session.options[:forward_tool].("ticket_record", %{"type" => "step.completed", "payload" => payload})
+      {:ok, %{}}
+    end
+
+    def stop_session(_session), do: :ok
+  end
+
+  setup do
+    :ok = RunStore.clear()
+    root = Path.join(System.tmp_dir!(), "symphony-host-run-push-#{System.unique_integer([:positive])}")
+    previous = Map.new(@app_env, &{&1, Application.get_env(:symphony_elixir, &1)})
+    Application.delete_env(:symphony_elixir, :host_dispatcher)
+    Application.put_env(:symphony_elixir, :managed_clone_url_base, Path.join(root, "remotes") <> "/")
+    Application.put_env(:symphony_elixir, :remote_runs_github_git_runner, &Workspace.safe_git/2)
+
+    runners = Path.join(root, "runners")
+    File.mkdir_p!(runners)
+    for platform <- RunnerTarball.platforms(), do: File.write!(Path.join(runners, RunnerTarball.file_name(BuildInfo.runner_tree(), platform)), "runner")
+    Application.put_env(:symphony_elixir, :host_agent, Keyword.put(previous.host_agent || [], :runner_dir, runners))
+    :ok = Infrastructure.put_image_pull_credential("puller", "fake-pull-token")
+
+    server = [server: true, http: [ip: {127, 0, 0, 1}, port: 0], secret_key_base: String.duplicate("s", 64)]
+    Application.put_env(:symphony_elixir, Endpoint, Keyword.merge(previous[Endpoint] || [], server))
+    start_supervised!({Endpoint, []})
+    {:ok, {_ip, port}} = Bandit.PhoenixAdapter.server_info(Endpoint, :http)
+
+    on_exit(fn ->
+      Enum.each(previous, fn
+        {key, nil} -> Application.delete_env(:symphony_elixir, key)
+        {key, value} -> Application.put_env(:symphony_elixir, key, value)
+      end)
+
+      RunStore.clear()
+      File.rm_rf(root)
+    end)
+
+    github = github!(root)
+    write_symphony!(root)
+    :ok = ManagedClone.sync("web", "acme/web", Path.join([root, "clones", "acme/web"]))
+    {:ok, system_config} = Config.system()
+    :ok = WorkflowSource.refresh_all(system_config)
+    :ok = put_ticket_record(@issue_id, "web")
+    {:ok, _pending} = CommandStream.connect(host!(), nil)
+
+    %{root: root, port: port, github: github, workspace: Path.join(root, "workspace"), person: Path.join(root, "seed")}
+  end
+
+  test "a later run in a kept sandbox pushes, with main merged in on GitHub since and no check for its change", context do
+    assert run!(context, "run-1", commits("notes.txt")) == {:done, :handed_off}
+    assert_pushed(context)
+
+    update_branch_on_github!(context, "from_main.ex")
+    assert run!(context, "run-2", commits("more.txt")) == {:done, :handed_off}
+    assert_pushed(context)
+    assert files(context) |> Enum.filter(&(&1 in ["notes.txt", "from_main.ex", "more.txt"])) == ["from_main.ex", "more.txt", "notes.txt"]
+    assert refusals() == []
+  end
+
+  test "a branch that moves on GitHub while the run works is taken in and checked again before the push", context do
+    assert run!(context, "run-1", commits("notes.txt")) == {:done, :handed_off}
+
+    script = fn
+      "code", workspace ->
+        commit!(workspace, "more.txt")
+        update_branch_on_github!(context, "from_main.ex")
+
+      _step, _workspace ->
+        :ok
+    end
+
+    assert run!(context, "run-2", script) == {:done, :handed_off}
+    assert_pushed(context)
+    assert "from_main.ex" in files(context)
+    assert refusals() == []
+    # The agent wrote its code once: nothing about the move was its to fix.
+    assert length(turns("code")) == 2
+  end
+
+  test "a branch GitHub holds in conflict with the run's goes to the agent, named, and is pushed once merged", context do
+    assert run!(context, "run-1", commits("notes.txt")) == {:done, :handed_off}
+
+    script = fn
+      "code", workspace ->
+        if File.exists?(Path.join(workspace, "more.txt")) do
+          {_output, _conflict} = System.cmd("git", ["merge", "origin/#{@branch}"], cd: workspace, stderr_to_stdout: true, env: git_env())
+          commit!(workspace, "notes.txt", "both\n")
+        else
+          commit!(workspace, "more.txt")
+          commit!(workspace, "notes.txt", "the run's\n")
+          push_on_github!(context, "notes.txt", "a person's\n")
+        end
+
+      _step, _workspace ->
+        :ok
+    end
+
+    assert run!(context, "run-2", script) == {:done, :handed_off}
+    assert_pushed(context)
+    assert [_first_run, _second_run, conflict] = turns("code")
+    assert conflict =~ "git merge origin/#{@branch}"
+    assert conflict =~ "notes.txt"
+  end
+
+  test "a conflict GitHub's branch already held when the run started is told to the agent in its first turn", context do
+    assert run!(context, "run-1", commits("notes.txt")) == {:done, :handed_off}
+    # The stopped run's work, which is in the kept sandbox alone, and a person's on GitHub.
+    commit!(context.workspace, "notes.txt", "the run's\n")
+    push_on_github!(context, "notes.txt", "a person's\n")
+
+    script = fn
+      "code", workspace ->
+        {_output, _conflict} = System.cmd("git", ["merge", "origin/#{@branch}"], cd: workspace, stderr_to_stdout: true, env: git_env())
+        commit!(workspace, "notes.txt", "both\n")
+
+      _step, _workspace ->
+        :ok
+    end
+
+    assert run!(context, "run-2", script) == {:done, :handed_off}
+    assert_pushed(context)
+    assert [_first_run, told] = turns("code")
+    assert told =~ "git merge origin/#{@branch}"
+    assert refusals() == []
+  end
+
+  test "a file the agent left uncommitted is named to it, not a check that did not pass", context do
+    script = fn
+      "code", workspace ->
+        if File.exists?(Path.join(workspace, "left.ex")), do: File.rm!(Path.join(workspace, "left.ex")), else: File.write!(Path.join(workspace, "left.ex"), "x\n")
+        commit_tracked!(workspace, "notes.ex")
+
+      _step, _workspace ->
+        :ok
+    end
+
+    assert run!(context, "run-1", script) == {:done, :handed_off}
+    assert_pushed(context)
+    assert [_first, told] = turns("code")
+    assert told =~ "left.ex"
+    refute told =~ "push check"
+  end
+
+  test "a push GitHub itself refuses fails the run with GitHub's reason, once the agent changed nothing", context do
+    _hook = refuse_pushes!(context, "this repository is read only")
+
+    script = fn
+      "code", workspace -> if not File.exists?(Path.join(workspace, "notes.txt")), do: commit!(workspace, "notes.txt")
+      _step, _workspace -> :ok
+    end
+
+    capture_log(fn ->
+      assert {:failed, "handoff", reason} = run!(context, "run-1", script)
+      assert reason =~ "this repository is read only"
+    end)
+
+    assert length(turns("code")) == 2
+  end
+
+  test "a run Symphony's restart cut short after its checks is checked again by the run that resumes it", context do
+    hook = refuse_pushes!(context, "GitHub is down")
+
+    capture_log(fn -> assert {:failed, "handoff", _reason} = run!(context, "run-1", commits("notes.ex")) end)
+
+    {:ok, _count} = RunStore.interrupt_running_runs("web", RunStore.restart_error(), [])
+    File.rm!(hook)
+
+    _first_run = turns("code")
+    assert run!(context, "run-2", commits("unused.ex")) == {:done, :handed_off}
+    assert turns("code") == []
+    assert_pushed(context)
+  end
+
+  defp refuse_pushes!(context, reason) do
+    hook = Path.join(context.github, "hooks/pre-receive")
+    File.mkdir_p!(Path.dirname(hook))
+    File.write!(hook, "#!/bin/sh\necho '#{reason}' >&2\nexit 1\n")
+    File.chmod!(hook, 0o755)
+    hook
+  end
+
+  defp commits(file) do
+    fn
+      "code", workspace -> commit!(workspace, file)
+      _step, _workspace -> :ok
+    end
+  end
+
+  # Dispatches the run and walks it in the sandbox's workspace, which the ticket's runs share, as the
+  # host starts the runner: from the spec it was sent and the run's token.
+  defp run!(context, run_id, script) do
+    url = "https://127.0.0.1:#{context.port}"
+    run = %{repo_key: "web", run_id: run_id, issue_id: @issue_id, issue_identifier: "SY-1"}
+    :ok = RunStore.put_run(Map.merge(run, %{state: "In Progress", status: "running", started_at: DateTime.utc_now()}))
+    options = [run_id: run_id, phase: "In Progress", prompt: "Do it.", symphony_url: url]
+    assert Dispatcher.dispatch(@ticket, :implementation, options) == {:ok, run_id}
+    assert_receive {CommandStream, :command, %{type: "run.start", run_id: ^run_id, spec: spec, run_token: token}}
+    # The loopback server speaks plain HTTP.
+    spec = spec |> Jason.encode!() |> String.replace("https://127.0.0.1", "http://127.0.0.1") |> Jason.decode!()
+    names = Map.new([:buffer, :client, :answers, :steers], &{&1, :"push_#{&1}_#{System.unique_integer([:positive])}"})
+
+    start_supervised!({ReportBuffer, directory: Path.join(context.root, run_id), name: names.buffer, on_append: fn -> RunApiClient.flush(names.client) end}, id: names.buffer)
+    api = [api_url: spec["api_url"], run_token: fn -> token end, on_stop: fn _reason -> :ok end]
+    start_supervised!({RunApiClient, [name: names.client, buffer: names.buffer] ++ api}, id: names.client)
+    start_supervised!({Answers, name: names.answers}, id: names.answers)
+    start_supervised!({Steers, name: names.steers}, id: names.steers)
+
+    result =
+      Walk.run(spec,
+        workspace: context.workspace,
+        harness: ScriptedHarness,
+        session_options: [script: script, test: self()],
+        run_token: fn -> token end,
+        report_buffer: names.buffer,
+        run_api: names.client,
+        answers: names.answers,
+        steers: names.steers,
+        desktop_socket: Path.join(context.root, "desktop.sock")
+      )
+
+    _delivered = RunApiClient.await_delivered(names.client, 10_000)
+    result
+  end
+
+  defp assert_pushed(context), do: assert(rev!(context.github, "refs/heads/#{@branch}") == rev!(context.workspace, "HEAD"))
+  defp files(context), do: context.github |> git!(["ls-tree", "--name-only", @branch]) |> String.split("\n", trim: true)
+  defp refusals, do: for(event <- TicketEvents.query(@issue_id, types: ["git.push_failed"], limit: :all), do: event.payload.reason)
+
+  # The prompts of the turns the agent had at `step`, in order.
+  defp turns(step) do
+    receive do
+      {:turn, ^step, prompt} -> [prompt | turns(step)]
+    after
+      0 -> []
+    end
+  end
+
+  # GitHub's "Update branch": main moves, and is merged into the pull request's branch there.
+  defp update_branch_on_github!(%{person: person, github: github}, file) do
+    git!(person, ["checkout", "-q", "main"])
+    commit!(person, file)
+    git!(person, ["push", "-q", github, "main"])
+    git!(person, ["fetch", "-q", github, "+#{@branch}:theirs"])
+    git!(person, ["checkout", "-q", "theirs"])
+    git!(person, ["merge", "-q", "--no-edit", "main"])
+    git!(person, ["push", "-q", github, "theirs:#{@branch}"])
+  end
+
+  defp push_on_github!(%{person: person, github: github}, file, text) do
+    git!(person, ["fetch", "-q", github, "+#{@branch}:theirs"])
+    git!(person, ["checkout", "-q", "theirs"])
+    commit!(person, file, text)
+    git!(person, ["push", "-q", github, "theirs:#{@branch}"])
+  end
+
+  defp commit!(directory, file, text \\ "x\n") do
+    File.write!(Path.join(directory, file), text)
+    git!(directory, ["add", "-A"])
+    git!(directory, ["commit", "-q", "--allow-empty", "-m", "change #{file}"])
+  end
+
+  # Commits `file` alone, whatever else the workspace holds.
+  defp commit_tracked!(directory, file) do
+    File.write!(Path.join(directory, file), "x\n")
+    git!(directory, ["add", file])
+    git!(directory, ["commit", "-q", "--allow-empty", "-m", "change #{file}"])
+  end
+
+  defp rev!(directory, ref), do: directory |> git!(["rev-parse", ref]) |> String.trim()
+
+  defp git!(directory, args) do
+    {output, 0} = System.cmd("git", ["-C", directory | args], env: git_env(), stderr_to_stdout: true)
+    output
+  end
+
+  defp git_env do
+    for(role <- ["AUTHOR", "COMMITTER"], {field, value} <- [{"NAME", "Symphony Test"}, {"EMAIL", "symphony@example.com"}], do: {"GIT_#{role}_#{field}", value}) ++
+      [{"GIT_CONFIG_GLOBAL", "/dev/null"}, {"GIT_CONFIG_SYSTEM", "/dev/null"}]
+  end
+
+  defp github!(root) do
+    github = Path.join([root, "remotes", "acme/web.git"])
+    seed = Path.join(root, "seed")
+    File.mkdir_p!(Path.dirname(github))
+    git!(root, ["init", "-q", "--bare", "-b", "main", github])
+    git!(root, ["init", "-q", "-b", "main", seed])
+    File.mkdir_p!(Path.join(seed, ".symphony"))
+    File.write!(Path.join(seed, ".symphony/manifest.yml"), @manifest)
+    File.write!(Path.join(seed, "WORKFLOW.md"), "---\npush_check:\n  command: make check\n  paths: [\"*.ex\"]\n---\nWork the ticket.\n")
+    commit!(seed, "README.md")
+    git!(seed, ["push", "-q", github, "main"])
+    github
+  end
+
+  defp host! do
+    {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
+    {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "host-#{System.unique_integer([:positive])}", agent_version: "0.1.4"})
+
+    capacity = %{
+      host_kind: "linux",
+      slots_total: 4,
+      slots_used: 0,
+      capabilities: %{},
+      platform: "linux-arm64",
+      run_images: [BuildInfo.run_image()],
+      claude_code: %{version: Release.version(), state: "ready"}
+    }
+
+    report = %{status: "live", services: %{}, machine: %{}, capacity: capacity, agent_started_at: nil}
+    {:ok, _host} = Infrastructure.report_host(host.id, report)
+    host.id
+  end
+
+  defp write_symphony!(root) do
+    File.write!(Workflow.symphony_file_path(), """
+    issues:
+      provider: memory
+    repositories:
+      - key: web
+        route:
+          projects: [web]
+        workspace:
+          source: git@github.com:acme/web.git
+    workspaces:
+      root: #{Path.join(root, "workspaces")}
+      clones_root: #{Path.join(root, "clones")}
+    execution:
+      harnesses:
+        codex:
+          command: codex app-server
+    runs:
+      default: {harness: codex, provider: openai, model: gpt-test}
+    """)
+
+    Cache.clear()
+  end
+end

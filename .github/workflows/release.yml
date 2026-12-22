@@ -144,6 +144,8 @@ jobs:
     name: publish
     needs: [gate, linux-runners]
     uses: ./.github/workflows/release-publish.yml
+    with:
+      tested-build-sha256: ${{ needs.gate.outputs.tested-build-sha256 }}
     concurrency:
       group: release-publish
       queue: max

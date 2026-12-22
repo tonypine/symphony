@@ -7,7 +7,7 @@ defmodule SymphonyElixirWeb.JournalController do
 
   answers `{"events": [...], "next_until": iso8601 | null}`: each event in the ticket feed's shape
   (`SymphonyElixirWeb.Presenter.ticket_events_json/3`) with its `ticket` (`repo_key`, `identifier`,
-  `title`; null fields for Symphony's own stream), its `class`, whether it is `notable` and who did
+  `title`; null fields for Symphony's own stream and a VM's runners), its `class`, whether it is `notable` and who did
   it (`by`: `{kind, name}`, `kind` one of `symphony`, `rule`, `person`, `run`). `next_until` is the
   `at` the next, older page passes as `until` (exclusive); null on the last page.
 

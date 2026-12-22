@@ -14,9 +14,15 @@ import (
 
 // LaunchdJob is one job of the desktop user's launchd: its label, the plist it was loaded from (or who
 // submitted it, as launchd says it: "(submitted by launchctl.123)") and the program it runs, "" when
-// launchd does not say.
+// launchd does not say; the arguments and the environment it gives it ("NAME => value", in launchd's order); and the pid
+// it runs the program under, 0 for none. All but the label and the pid are what the job is (sameAs).
 type LaunchdJob struct {
-	Label, Path, Program string
+	Label       string   `json:"label"`
+	Path        string   `json:"path"`
+	Program     string   `json:"program"`
+	Arguments   []string `json:"arguments,omitempty"`
+	Environment []string `json:"environment,omitempty"`
+	PID         int      `json:"-"`
 }
 
 // Launchd is the desktop user's launchd. An app may register a job with it, which starts the app again each
@@ -28,6 +34,14 @@ type Launchd interface {
 	Describe(ctx context.Context, label string) (LaunchdJob, bool, error)
 	// Unload stops job and has launchd forget it, at the user's next login too.
 	Unload(ctx context.Context, job LaunchdJob) error
+	// Load loads job again from its plist, in its domain.
+	Load(ctx context.Context, job LaunchdJob) error
+}
+
+// sameAs is whether j is the job other is: the same plist, program, arguments and environment.
+func (j LaunchdJob) sameAs(other LaunchdJob) bool {
+	return j.Path == other.Path && j.Program == other.Program && slices.Equal(j.Arguments, other.Arguments) &&
+		slices.Equal(j.Environment, other.Environment)
 }
 
 // launchdWithin bounds what one sweep asks of launchd.

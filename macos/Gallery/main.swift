@@ -2354,6 +2354,13 @@ MainActor.assumeIsolated {
         for (name, page, selection, notice) in infrastructureStates {
             renderScreen(scheme, to: name) { infrastructureScreen(page, selection: selection, notice: notice, window: $0) }
         }
+        for (name, page, tab, filter, run) in infrastructureRunsStates {
+            renderScreen(scheme, to: name) { infrastructureScreen(page, selection: "pac_owned", tab: tab, runFilter: filter, openRun: run, window: $0) }
+        }
+        // A VM's Shell and Watch windows (R8).
+        if scheme == .light {
+            for (name, view) in vmSessionStories() { render(view, scheme, to: "\(name)-\(suffix).png") }
+        }
         // The Repos page's Infrastructure section, in the app's window.
         for story in repoInfrastructureStories {
             renderScreen(scheme, to: story.name, height: infrastructureWindowHeight) { repoInfrastructureWindow(story, window: $0) }
@@ -2374,6 +2381,19 @@ MainActor.assumeIsolated {
         render(
             infrastructureVMSettingsSheet(refused: "The host VM is applying its settings; change them once it has."), scheme,
             to: "infrastructure-vm-settings-refused-\(suffix).png"
+        )
+        render(infrastructureNewVMSheet(name: ""), scheme, to: "infrastructure-new-vm-\(suffix).png")
+        render(infrastructureNewVMSheet(name: "symphony-host"), scheme, to: "infrastructure-new-vm-name-taken-\(suffix).png")
+        render(infrastructureWorkLimitsSheet(), scheme, to: "infrastructure-work-limits-\(suffix).png")
+        render(infrastructureWorkLimitsSheet(atOnce: 6), scheme, to: "infrastructure-work-limits-memory-\(suffix).png")
+        render(infrastructureWorkLimitsSheet(macOS: true), scheme, to: "infrastructure-work-limits-macos-\(suffix).png")
+        render(
+            infrastructureWorkLimitsSheet(macOS: true, macOSJobsBesideTickets: true), scheme,
+            to: "infrastructure-work-limits-macos-tickets-and-jobs-\(suffix).png"
+        )
+        render(
+            infrastructureWorkLimitsSheet(refused: "Can't keep more for GitHub jobs than it takes."), scheme,
+            to: "infrastructure-work-limits-refused-\(suffix).png"
         )
         // Move to… (TP-1328): the move's sheet, also with a refusal.
         render(moveSheet(), scheme, to: "move-sheet-\(suffix).png")

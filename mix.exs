@@ -22,6 +22,14 @@ defmodule SymphonyElixir.MixProject do
             "test/symphony_elixir/remote_runs/qa_pass_test.exs",
             "test/symphony_elixir/remote_runs/qa_pass_verdicts_test.exs"
           ],
+          # What a host runs is rendered for its manifest, which the deploys', moves' and take-overs' tests read.
+          "lib/symphony_elixir/infrastructure/host_projects.ex" => [
+            "test/symphony_elixir/infrastructure/environment_move_test.exs",
+            "test/symphony_elixir/infrastructure/deploys_test.exs",
+            "test/symphony_elixir/infrastructure/adoption_test.exs",
+            "test/symphony_elixir/infrastructure/agent_channel_test.exs",
+            "test/symphony_elixir/infrastructure_test.exs"
+          ],
           # A steer a host never took is recorded where the run's API hears of it.
           "lib/symphony_elixir/conductor/steer.ex" => ["test/symphony_elixir_web/run_api_test.exs"],
           # GitHub's report on a waiting run is decided from the watcher's ingest, which its tests drive.
@@ -30,6 +38,8 @@ defmodule SymphonyElixir.MixProject do
           "lib/symphony_elixir/agent_tools/ticket_ledger.ex" => ["test/symphony_elixir/agent_tools/run_tests_test.exs"],
           # The map's findings are read when a run pushes its branch, which the GitHub tools' tests drive.
           "lib/symphony_elixir/repo_manifest.ex" => ["test/symphony_elixir/agent_tools_github_test.exs"],
+          # A host whose machine can't be sent its VM's size after a run ended is read through the run's report.
+          "lib/symphony_elixir/remote_runs/dispatcher.ex" => ["test/symphony_elixir/remote_runs/report_test.exs"],
           "lib/symphony_elixir/config/schema.ex" => [
             "test/symphony_elixir/agent_tools_linear_test.exs",
             "test/symphony_elixir/claude_code/app_server_test.exs",
@@ -151,6 +161,7 @@ defmodule SymphonyElixir.MixProject do
       test_ignore_filters: [
         "test/support/agent_runner_progress_support.exs",
         "test/support/fake_adapter.exs",
+        "test/support/heavy_steps_agent.exs",
         "test/support/png_fixture.exs",
         "test/support/pr_watch_support.exs",
         "test/support/qa_verification_support.exs",

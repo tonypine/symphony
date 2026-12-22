@@ -1253,6 +1253,8 @@ Development mode is for working on Symphony itself: the app runs `bin/symphony` 
 ### Prerequisites
 
 - Xcode, or the Command Line Tools (`xcode-select --install`). `swift --version` should work.
+- Network access on the first build: SwiftPM fetches the one third-party package, SwiftTerm (MIT, the VM Shell
+  window's terminal), at the revision `Package.resolved` pins. Its licence is in `ThirdParty/SwiftTerm/LICENSE`.
 - A Symphony checkout with `bin/symphony` built, as in the [Quickstart](../README.md#quickstart):
 
   ```bash

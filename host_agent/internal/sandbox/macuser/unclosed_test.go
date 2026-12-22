@@ -161,7 +161,7 @@ func TestACancelledRunsPassIsEndedCheckedAndToldByTheHost(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 			defer cancel()
-			if _, err := f.driver.Desktop.Lock.Take(ctx); err == nil {
+			if _, err := f.driver.Desktop.Lock.Take(ctx, manifest.DesktopTurn{}); err == nil {
 				t.Fatal("the desktop was given away with the app still on it")
 			}
 			if !test.startedBefore {
@@ -180,7 +180,7 @@ func TestACancelledRunsPassIsEndedCheckedAndToldByTheHost(t *testing.T) {
 			}
 			free, cancelFree := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancelFree()
-			release, err := f.driver.Desktop.Lock.Take(free)
+			release, err := f.driver.Desktop.Lock.Take(free, manifest.DesktopTurn{})
 			if err != nil {
 				t.Fatalf("the desktop was not given back: %v", err)
 			}

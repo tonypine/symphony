@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
+	"github.com/tonypine/symphony/host_agent/internal/vmsession"
 )
 
 const newBuild = "the new build"
@@ -87,7 +89,7 @@ func sandboxOf(t *testing.T, runs *Runs, key string) {
 func TestAPersonsCommandHoldsTheUpdate(t *testing.T) {
 	a := &Agent{Log: log.New(io.Discard, "", 0)}
 	a.runs = &Runs{Dir: t.TempDir(), Log: a.Log}
-	if err := a.holdForUpdate(context.Background()); err != nil {
+	if err := a.holdForUpdate(context.Background(), nil); err != nil {
 		t.Fatal(err)
 	}
 	if command := (commands.Command{Type: "host.command", Data: []byte(`{"session_id":"ssh_1","command":"true","time_limit_seconds":1}`)}); a.hostCommands.Start(context.Background(), command) == nil {
@@ -100,14 +102,14 @@ func TestAPersonsCommandHoldsTheUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	var declined *commands.Declined
-	if err := a.holdForUpdate(context.Background()); !errors.As(err, &declined) || a.runs.updating {
+	if err := a.holdForUpdate(context.Background(), nil); !errors.As(err, &declined) || a.runs.updating {
 		t.Fatalf("hold = %v, runs held %v", err, a.runs.updating)
 	}
 	close(blocked)
 	a.hostCommands.Wait()
 	// A run that holds the update gives the commands back.
 	a.runs.mu.Lock()
-	err := a.holdForUpdate(context.Background())
+	err := a.holdForUpdate(context.Background(), nil)
 	a.runs.mu.Unlock()
 	if !errors.As(err, &declined) {
 		t.Fatalf("hold = %v", err)
@@ -203,6 +205,32 @@ func TestAnAgentWithARunnerRunningRefusesTheUpdate(t *testing.T) {
 	}
 }
 
+// A runner that waits on a person's answer is paused, not running: Symphony names its run, and its
+// sandbox does not hold the update. Another sandbox's running runner still does.
+func TestARunnerWaitingOnAnAnswerDoesNotHoldTheUpdate(t *testing.T) {
+	a, runs, driver, _, _ := updating(t)
+	if err := runs.record("run-waiting", "formbricks-SY-1", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	driver.state = sandbox.StateRunning
+	waiting := command(t, map[string]any{"id": 7, "type": "agent.update", "arch": selfupdate.Arch(), "sha256": sha(newBuild), "waiting_runs": []string{"run-waiting"}})
+	if err := runs.record("run-busy", "formbricks-SY-2", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.handleHostCommand(context.Background(), waiting); !declined(err) || !strings.Contains(err.Error(), "a runner is running in sandbox formbricks-SY-2") {
+		t.Fatalf("err = %v", err)
+	}
+	if err := runs.forget("formbricks-SY-2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.handleHostCommand(context.Background(), waiting); err != nil {
+		t.Fatal(err)
+	}
+	if program(t, a) != newBuild || !runs.updating {
+		t.Fatal("the update was not installed past a waiting runner")
+	}
+}
+
 // unreadable is a sandbox driver whose sandboxes' state cannot be read.
 type unreadable struct{ *sandboxes }
 
@@ -273,17 +301,17 @@ func TestOnlyAnInstalledUpdateEndsTheAgent(t *testing.T) {
 
 func TestAMachineDeclinesTheUpdateWhileItsVMChanges(t *testing.T) {
 	a, _, _, exits, _ := updating(t)
-	a.machine.changing.Lock()
+	a.machine.first.changing.Lock()
 	err := a.HandleVM(context.Background(), update(t, selfupdate.Arch(), sha(newBuild)))
 	if !declined(err) || !strings.Contains(err.Error(), "a change of the host VM is going") {
 		t.Fatalf("err = %v", err)
 	}
-	a.machine.changing.Unlock()
+	a.machine.first.changing.Unlock()
 	// Idle, it updates, and holds the VM unchanged until it exits.
 	if err := a.HandleVM(context.Background(), update(t, selfupdate.Arch(), sha(newBuild))); err != nil {
 		t.Fatal(err)
 	}
-	if program(t, a) != newBuild || a.machine.changing.TryLock() {
+	if program(t, a) != newBuild || a.machine.first.changing.TryLock() {
 		t.Fatal("the machine did not update holding its VM")
 	}
 	a.restartAfterUpdate(update(t, selfupdate.Arch(), sha(newBuild)), nil)
@@ -297,7 +325,7 @@ func TestAMachineReleasesItsVMWhenTheUpdateFails(t *testing.T) {
 	if err := a.HandleVM(context.Background(), update(t, selfupdate.Arch(), sha("another build"))); !declined(err) {
 		t.Fatalf("err = %v", err)
 	}
-	if !a.machine.changing.TryLock() {
+	if !a.machine.first.changing.TryLock() {
 		t.Fatal("the VM stayed held")
 	}
 }
@@ -379,5 +407,86 @@ func TestANewBuildWhoseTrialDidNotEndInTimeExitsToBeStartedAgain(t *testing.T) {
 	(&Agent{}).watchTrial(ctx)
 	if len(*stoppedExits) != 0 {
 		t.Fatalf("a stopped agent exited: %v", *stoppedExits)
+	}
+}
+
+// sessionSymphony is Symphony's side of a person's session: no frame from the person, and the session's end kept.
+type sessionSymphony struct{ ended chan channel.SessionOutput }
+
+func (s sessionSymphony) SessionInput(ctx context.Context, _ string) (vmsession.InputStream, error) {
+	return quietInput{ctx: ctx}, nil
+}
+
+func (s sessionSymphony) SendSessionOutput(_ context.Context, _ string, frames []channel.SessionOutput) error {
+	for _, frame := range frames {
+		if frame.Exit != nil {
+			s.ended <- frame
+		}
+	}
+	return nil
+}
+
+type quietInput struct{ ctx context.Context }
+
+func (q quietInput) Next() (channel.SessionInput, error) {
+	<-q.ctx.Done()
+	return channel.SessionInput{}, q.ctx.Err()
+}
+
+func (quietInput) Close() error { return nil }
+
+// quietShell is a shell that prints nothing and ends once hung up.
+type quietShell struct {
+	hungUp chan struct{}
+	once   sync.Once
+}
+
+func (s *quietShell) Read([]byte) (int, error) {
+	<-s.hungUp
+	return 0, io.EOF
+}
+
+func (s *quietShell) Write(typed []byte) (int, error) { return len(typed), nil }
+func (s *quietShell) Resize(int, int) error           { return nil }
+func (s *quietShell) Hangup()                         { s.once.Do(func() { close(s.hungUp) }) }
+func (s *quietShell) Wait() int {
+	<-s.hungUp
+	return 0
+}
+
+func TestAnUpdateWhoseInstallFailsLeavesThePersonsSessionOpenAndOneInstalledEndsIt(t *testing.T) {
+	a, _, _, _, _ := updating(t)
+	symphony := sessionSymphony{ended: make(chan channel.SessionOutput, 1)}
+	a.vmSessions.Symphony, a.vmSessions.Log = symphony, a.Log
+	a.vmSessions.Shell = func(context.Context, int, int) (vmsession.Terminal, error) {
+		return &quietShell{hungUp: make(chan struct{})}, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer func() {
+		cancel()
+		a.vmSessions.Wait()
+	}()
+	opening := commands.Command{Type: vmsession.Type, Data: []byte(`{"session_id":"s1","kind":"shell","cols":80,"rows":24}`)}
+	if err := a.handleHostCommand(ctx, opening); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.handleHostCommand(ctx, update(t, selfupdate.Arch(), sha("another build"))); !declined(err) {
+		t.Fatalf("err = %v", err)
+	}
+	select {
+	case end := <-symphony.ended:
+		t.Fatalf("an update that was not installed ended the session: %q", end.Cause)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if err := a.handleHostCommand(ctx, update(t, selfupdate.Arch(), sha(newBuild))); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case end := <-symphony.ended:
+		if *end.Exit != vmsession.StatusLost || end.Cause != vmsession.UpdateCause {
+			t.Fatalf("ended with %d, %q", *end.Exit, end.Cause)
+		}
+	default:
+		t.Fatal("the installed update returned before the session's end was sent")
 	}
 }

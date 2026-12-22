@@ -24,7 +24,8 @@
 // grants file, the desktop user's pf anchor: macuser.Driver.ProvisionDesktop), and exits 1 with the
 // failed step on stderr when one fails. `symphony-agent provision-operator -authorized-key <public
 // key>` gives it, once, the user a person's SSH session opens as (macuser.Driver.ProvisionOperator),
-// and fails the same way. `symphony-agent carry-host-command <session file>` is the person's end of
+// and fails the same way. `symphony-agent set-up` gives a new host VM, before all of these and before it is any host's,
+// what every one of its platform has (setUp). `symphony-agent carry-host-command <session file>` is the person's end of
 // `symphony host ssh <Linux host> -- <command>`, on the machine they type it on (hostcommandcli);
 // `symphony-agent bound-host-command` is what the agent starts that command through on the host, which
 // ends it at its time limit even with the agent dead (hostcommand.Bound).
@@ -44,6 +45,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/agent"
 	"github.com/tonypine/symphony/host_agent/internal/apply"
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
+	"github.com/tonypine/symphony/host_agent/internal/desktopstep"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
 	"github.com/tonypine/symphony/host_agent/internal/hostcommandcli"
@@ -57,6 +59,7 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/tart"
 	"github.com/tonypine/symphony/host_agent/internal/tray"
 	"github.com/tonypine/symphony/host_agent/internal/trust"
+	"github.com/tonypine/symphony/host_agent/internal/vmcheck"
 )
 
 // version is set at build time: -ldflags "-X main.version=...".
@@ -80,6 +83,12 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "set-up" {
+		if err := setUp(os.Args[2:], os.Stdout, os.Stderr); err != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "provision-operator" {
 		if err := provisionOperator(os.Args[2:], os.Stdout, os.Stderr); err != nil {
 			os.Exit(1)
@@ -95,8 +104,14 @@ func main() {
 	if len(os.Args) > 2 && os.Args[1] == "carry-host-command" {
 		os.Exit(carryHostCommand(os.Args[2]))
 	}
+	if len(os.Args) > 2 && os.Args[1] == "carry-vm-session" {
+		os.Exit(carryVMSession(os.Args[2]))
+	}
 	if len(os.Args) > 1 && os.Args[1] == hostcommand.BoundSubcommand {
 		os.Exit(hostcommand.Bound(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == desktopstep.Subcommand {
+		os.Exit(desktopstep.Run(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "tray" {
 		if err := tray.Run(windowsLogPath()); err != nil {
@@ -130,8 +145,8 @@ func main() {
 
 	err := service.Run(func(ctx context.Context) error {
 		if *asMachine {
-			return runMachine(ctx, *configDir, *stateDir, *logPath, *interval, func(board *status.Board, logger *log.Logger) agent.VM {
-				return machineVM(*vmDir, *tartPath, *vmImage, board, logger)
+			return runMachine(ctx, *configDir, *stateDir, *logPath, *interval, func(board *status.Board, logger *log.Logger) (agent.VM, agent.Fleet) {
+				return machineVMs(*vmDir, *tartPath, *vmImage, board, logger)
 			})
 		}
 		logger := log.New(os.Stderr, "", 0)
@@ -166,6 +181,8 @@ func main() {
 			Digest:          digest,
 			OnTrial:         onTrial,
 			Trust:           symphonyTrust,
+			GitHubJobs:      githubJobs(driver, logger),
+			VMChecks:        &vmcheck.Checks{ConfigDir: *configDir, StateDir: *stateDir, Of: vmChecks(driver, executable), Logf: logger.Printf, Sleep: vmcheck.Sleep},
 		}
 		if runtime.GOOS == "darwin" {
 			a.FindDocker = func() (string, error) { return apply.FindMacDocker(desktopUserOption(*desktopUser, *configDir)) }
@@ -212,27 +229,27 @@ func caBundle(logger *log.Logger, symphonyTrust *trust.Trust, configDir string) 
 	return path
 }
 
-// machineVM is the host VM a machine owns: in tart on a Mac, in Hyper-V elsewhere (Windows). The
+// machineVMs are the first host VM a machine owns and those beside it: in tart on a Mac, in Hyper-V elsewhere (Windows). The
 // steps of making it, and the image's bytes as they download, are on the board: the installer's
 // window shows them. A Mac's provisioning output goes to logger.
-func machineVM(vmDir, tartPath, image string, board *status.Board, logger *log.Logger) agent.VM {
+func machineVMs(vmDir, tartPath, image string, board *status.Board, logger *log.Logger) (agent.VM, agent.Fleet) {
 	if runtime.GOOS == "darwin" {
 		vm := tart.New(vmDir, tartPath)
 		vm.Image = image
 		vm.Stage = board.AtVMStage
 		vm.Log = logger
-		return vm
+		return vm, tart.Fleet{First: vm}
 	}
 	vm := hyperv.New(vmDir, hyperv.PowerShell{Path: "powershell.exe"})
 	vm.Stage = board.AtVMStage
 	vm.Log = logger
 	vm.Fetch = hyperv.DownloadReporting(func(done, total int64) { board.AtVMStage(hyperv.StageImage, done, total) })
-	return vm
+	return vm, hyperv.Fleet{First: vm, Fetch: hyperv.Download}
 }
 
-// runMachine is a machine's agent: it owns the host VM makeVM makes, logs to logPath and to its
+// runMachine is a machine's agent: it owns the host VMs makeVMs makes, logs to logPath and to its
 // status board, and serves the status and setup pages on the loopback only.
-func runMachine(ctx context.Context, configDir, stateDir, logPath string, interval time.Duration, makeVM func(*status.Board, *log.Logger) agent.VM) error {
+func runMachine(ctx context.Context, configDir, stateDir, logPath string, interval time.Duration, makeVMs func(*status.Board, *log.Logger) (agent.VM, agent.Fleet)) error {
 	board := status.NewBoard(version)
 	var output io.Writer = os.Stderr
 	if logPath != "" {
@@ -246,6 +263,7 @@ func runMachine(ctx context.Context, configDir, stateDir, logPath string, interv
 	logger := log.New(io.MultiWriter(output, board), "", log.LstdFlags)
 	lockDownAgentFolders(ctx, logger, configDir, stateDir)
 	executable, digest, onTrial := ownProgram(logger)
+	vm, fleet := makeVMs(board, logger)
 	a := &agent.Agent{
 		ConfigDir:  configDir,
 		StateDir:   stateDir,
@@ -254,7 +272,8 @@ func runMachine(ctx context.Context, configDir, stateDir, logPath string, interv
 		Hostname:   os.Hostname,
 		Machine:    machine.New(),
 		Kind:       "machine",
-		VM:         makeVM(board, logger),
+		VM:         vm,
+		Fleet:      fleet,
 		Board:      board,
 		Log:        logger,
 		Executable: executable,

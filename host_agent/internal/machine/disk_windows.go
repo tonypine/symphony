@@ -22,3 +22,6 @@ func disk(path string) (total, used uint64, ok bool) {
 	}
 	return total, total - free, true
 }
+
+// AllocatedBytes is what the file of info takes of the disk, counted as its whole size.
+func AllocatedBytes(info os.FileInfo) int64 { return info.Size() }

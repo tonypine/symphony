@@ -1,0 +1,92 @@
+{
+  "running": [
+    {
+      "id": "SY-61-qa-1",
+      "by": "symphony",
+      "name": "SY-61",
+      "what": "QA",
+      "title": "Watch a VM's screen while a run uses it",
+      "repository": "example/symphony",
+      "host_id": "hst_01M8X7C",
+      "vm": "symphony-host",
+      "step": "Walk the story",
+      "step_seconds": 252,
+      "usual_seconds": 160,
+      "slow": true,
+      "total_seconds": 725,
+      "issue_id": "issue-61",
+      "url": null,
+      "steps": [
+        {"title": "Set up", "seconds": 95, "usual_seconds": 90, "state": "done", "slow": false},
+        {"title": "Build the app", "seconds": 378, "usual_seconds": 400, "state": "done", "slow": false},
+        {"title": "Walk the story", "seconds": 252, "usual_seconds": 160, "state": "now", "slow": true},
+        {"title": "Report", "seconds": null, "usual_seconds": 40, "state": "next", "slow": false}
+      ]
+    },
+    {
+      "id": "SY-58-coding-2",
+      "by": "symphony",
+      "name": "SY-58",
+      "what": "Coding",
+      "title": "A run's steps beside their usual time",
+      "repository": "example/symphony",
+      "host_id": "hst_01M8X7C",
+      "vm": "symphony-host",
+      "step": "Changed tests",
+      "step_seconds": 70,
+      "usual_seconds": 90,
+      "slow": false,
+      "total_seconds": 1540,
+      "issue_id": "issue-58",
+      "url": null,
+      "steps": [
+        {"title": "Set up", "seconds": 88, "usual_seconds": 90, "state": "done", "slow": false},
+        {"title": "Agent turn", "seconds": 1382, "usual_seconds": 1500, "state": "done", "slow": false},
+        {"title": "Changed tests", "seconds": 70, "usual_seconds": 90, "state": "now", "slow": false},
+        {"title": "Push", "seconds": null, "usual_seconds": 20, "state": "next", "slow": false}
+      ]
+    },
+    {
+      "id": "job-9001",
+      "by": "github",
+      "name": "elixir checks",
+      "what": "Job",
+      "title": "feat: run records",
+      "repository": "example/symphony",
+      "host_id": "hst_01M8X7E",
+      "vm": "android",
+      "step": "elixir checks",
+      "step_seconds": 312,
+      "usual_seconds": 420,
+      "slow": false,
+      "total_seconds": 312,
+      "issue_id": null,
+      "url": "https://github.com/example/symphony/actions/runs/1/job/9001",
+      "steps": [
+        {"title": "elixir checks", "seconds": 312, "usual_seconds": 420, "state": "now", "slow": false}
+      ]
+    }
+  ],
+  "waiting": [
+    {
+      "id": "issue-62",
+      "by": "symphony",
+      "name": "SY-62",
+      "what": "Ticket",
+      "title": "Take control of a VM's desktop",
+      "why": "Every place on the Linux VMs is in use",
+      "behind": "SY-61",
+      "waiting_seconds": 200
+    },
+    {
+      "id": "job-9002",
+      "by": "github",
+      "name": "macos checks (app)",
+      "what": "Job",
+      "title": "feat: run records",
+      "why": "A runner is on its way",
+      "behind": null,
+      "waiting_seconds": 40
+    }
+  ]
+}

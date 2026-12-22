@@ -31,6 +31,7 @@ public struct RepoInfrastructure: Equatable {
     public static let endUndoTitle = "End as Not Undone"
     public static let removingReason = "It is being removed"
     public static let deployingReason = "A deploy is running"
+    public static let movingReason = "It is moving"
 
     /// The repository's environments, oldest first.
     public func environments(of repository: String) -> [InfrastructureEnvironment] {
@@ -64,6 +65,8 @@ public struct RepoInfrastructure: Equatable {
         /// Why it can't be edited or removed now; nil when it can.
         public let editReason: String?
         public let removeReason: String?
+        /// Whether there is another host it can be moved to now.
+        public let movable: Bool
     }
 
     public func rows(_ repository: String) -> [EnvironmentRow] {
@@ -72,8 +75,10 @@ public struct RepoInfrastructure: Equatable {
             return EnvironmentRow(
                 id: environment.id, name: environment.name, status: status(environment), hostnames: environment.hostnames,
                 opens: environment.serves && environment.removal == nil, host: hostName(environment), serving: serving(environment),
-                editReason: environment.removal != nil ? Self.removingReason : nil,
-                removeReason: removing ? Self.removingReason : environment.busy ? Self.deployingReason : removalSilence(environment)
+                editReason: environment.removal != nil ? Self.removingReason : environment.runningMove != nil ? Self.movingReason : nil,
+                removeReason: removing ? Self.removingReason : environment.runningMove != nil ? Self.movingReason
+                    : environment.busy ? Self.deployingReason : removalSilence(environment),
+                movable: !moveTargets(environment).isEmpty
             )
         }
     }
@@ -94,6 +99,7 @@ public struct RepoInfrastructure: Equatable {
 
     private func serving(_ environment: InfrastructureEnvironment) -> EnvironmentRow.Serving {
         if let removal = environment.removal { return .word(removal.state == .running ? "Removing" : "Not removed") }
+        if environment.runningMove?.saving == false { return .word("Down for maintenance") }
         if let live = environment.live {
             return live.hash.map { .version(hash: $0, behind: environment.versionsBehind) } ?? .word("Put up by hand")
         }
@@ -109,6 +115,8 @@ public struct RepoInfrastructure: Equatable {
         public let sentence: String
         /// What a command printed about it.
         public var output: String?
+        /// It is the old copy a move left, which a person may have removed.
+        public var removesOldCopy = false
     }
 
     public func attention(_ environment: InfrastructureEnvironment) -> [Attention] {
@@ -121,6 +129,13 @@ public struct RepoInfrastructure: Equatable {
             attention.append(Attention(status: .problem, sentence: cause, output: environment.deploy?.output))
         }
         if environment.hostSilent { attention.append(Attention(status: .you, sentence: silence(environment))) }
+        if let move = environment.move {
+            switch move.oldCopy {
+            case .kept?: attention.append(Attention(status: .you, sentence: "The old copy of the data is still on \(move.from)", removesOldCopy: true))
+            case .removing?: attention.append(Attention(status: .working, sentence: "Removing the old copy of the data from \(move.from)"))
+            case .removed?, nil: break
+            }
+        }
         guard environment.serves else { return attention }
         if environment.addressUnanswered, environment.cause == nil {
             attention.append(Attention(status: .problem, sentence: "\(Self.and(environment.hostnames)) \(environment.hostnames.count > 1 ? "do" : "does") not answer from outside"))
@@ -158,9 +173,9 @@ public struct RepoInfrastructure: Equatable {
     // MARK: A deploy, a rollback or a removal
 
     public struct Progress: Equatable {
-        /// What its button does once it stopped halfway.
+        /// What its button does: once it stopped halfway, or to stop a move.
         public enum Retry: Equatable {
-            case deployAgain, removeAgain, endUndo
+            case deployAgain, removeAgain, endUndo, stopMove
         }
 
         public let title: String
@@ -182,6 +197,12 @@ public struct RepoInfrastructure: Equatable {
             )
         }
         guard environment.adoption == nil else { return nil }
+        if let move = environment.runningMove {
+            return Progress(title: move.title, steps: move.steps, retry: move.canStop ? .stopMove : nil, cause: nil, output: nil)
+        }
+        if let move = environment.failedMove {
+            return Progress(title: move.title, steps: move.steps, retry: nil, cause: environment.cause, output: environment.deploy?.output)
+        }
         let version = environment.deploy?.hash.map { " \($0)" } ?? ""
         if environment.status == "failed" {
             let failed = environment.deploy?.state == "failed"
@@ -248,7 +269,7 @@ public struct RepoInfrastructure: Equatable {
     /// failed, when Try Again does it. With saved changes to apply it shows though the latest is live.
     public func latestOffer(_ environment: InfrastructureEnvironment) -> (commit: String, primary: Bool)? {
         guard let latest = environment.latestCommit, !environment.busy, environment.removal == nil else { return nil }
-        let failed = environment.status == "failed" ? environment.deploy?.commit : nil
+        let failed = environment.status == "failed" && environment.failedMove == nil ? environment.deploy?.commit : nil
         guard failed != latest, environment.live?.commit != latest || environment.changesWaiting else { return nil }
         return (latest, failed == nil)
     }
@@ -317,7 +338,7 @@ public struct RepoInfrastructure: Equatable {
             let status: DesignTokens.Status = switch health {
             case "healthy"?, "running"?: .done
             case "starting"?: .working
-            case nil: .idle
+            case nil, "paused"?: .idle
             default: .problem
             }
             return ServiceRow(

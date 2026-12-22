@@ -3,7 +3,7 @@ defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Infrastructure
-  alias SymphonyElixir.Infrastructure.{Host, OperatorKey, OperatorSession, Store}
+  alias SymphonyElixir.Infrastructure.{Entity, Host, OperatorKey, OperatorSession, Store}
 
   @host_key "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMU+Gr58Apto+3nx5U71UD4jaUFqcQNfogu4cjPB8oPJ"
 
@@ -110,6 +110,10 @@ defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
     id = context.host_vm.id
     assert refusal("lab") == ~s|Symphony knows no host "lab". Its host VMs are symphony-host (tony-mac) [#{id}].|
     assert refusal("tony-mac") == "tony-mac is a machine: a session opens on its host VM, symphony-host (tony-mac) [#{id}]."
+
+    add_vm = fn -> Store.insert(Host, Entity.new(Host, %{name: "android", machine_id: context.machine.id, vm_name: "android"}, DateTime.utc_now())) end
+    {:ok, :ok, []} = Store.write(fn -> {:ok, add_vm.(), []} end)
+    assert refusal("tony-mac") =~ "a session opens on one of its host VMs, symphony-host (tony-mac) [#{id}], android (tony-mac) ["
 
     other = machine!("tony-pc")
     assert refusal("tony-pc") == "tony-pc is a machine with no host VM: a session opens on a host VM."
@@ -286,5 +290,16 @@ defmodule SymphonyElixir.Infrastructure.OperatorSessionTest do
     assert OperatorSession.read_report("no") == nil
     assert OperatorSession.read_report(%{"provisioned" => "yes", "host_key" => "", "error" => 3, "other" => "x"}) == %{"provisioned" => false}
     assert OperatorSession.forget_access(nil) == nil
+  end
+
+  test "a live session opens on a VM only: a machine is refused, and the person is recorded", context do
+    now = DateTime.utc_now()
+
+    assert {:error, {:operator_session_refused, "tony-mac is a machine: a session opens on one of its VMs."}} =
+             OperatorSession.start_vm_session("tony-mac", "shell", "tony", now)
+
+    assert {:error, {:operator_session_refused, "The person is empty."}} = OperatorSession.start_vm_session("symphony-host", "shell", "", now)
+    assert {:error, {:operator_session_refused, _no_such}} = OperatorSession.start_vm_session("nowhere", "shell", "tony", now)
+    assert context.machine.kind == "machine"
   end
 end

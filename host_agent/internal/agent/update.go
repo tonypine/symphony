@@ -8,9 +8,12 @@ import (
 	"os"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/apply"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/hostcommand"
 	"github.com/tonypine/symphony/host_agent/internal/selfupdate"
+	"github.com/tonypine/symphony/host_agent/internal/vmsession"
 )
 
 // commandAgentUpdate is Symphony asking the agent to run another build: the one it serves for the
@@ -21,15 +24,20 @@ const commandAgentUpdate = "agent.update"
 type updateCommand struct {
 	Arch   string `json:"arch"`
 	SHA256 string `json:"sha256"`
+	// WaitingRuns are the runs whose runner waits on a person's answer: paused, not running, so
+	// their sandboxes do not hold the update. The new agent sets them up again (Restore), and the
+	// answer reaches the runner after it.
+	WaitingRuns []string `json:"waiting_runs"`
 }
 
 // Update carries out agent.update: it holds the agent's work (hold: no run going, none started
 // from then on; declined when the agent is busy), downloads the build from Symphony, checks its
-// SHA-256 and swaps the agent's program for it (selfupdate.Install). Once Symphony has the ack, the
+// SHA-256 and swaps the agent's program for it (selfupdate.Install), then ends a person's open sessions
+// (vmsession.Sessions.EndForUpdate). Once Symphony has the ack, the
 // agent exits for its supervisor to start the new build (restartAfterUpdate). A command for another
 // architecture, a download that fails or does not match, is declined, and the hold released; one
 // for the build the agent runs is accepted and changes nothing.
-func (a *Agent) Update(ctx context.Context, command commands.Command, hold func(context.Context) error, release func()) error {
+func (a *Agent) Update(ctx context.Context, command commands.Command, hold func(context.Context, []string) error, release func()) error {
 	var fields updateCommand
 	if err := json.Unmarshal(command.Data, &fields); err != nil || fields.Arch == "" || fields.SHA256 == "" {
 		return commands.Decline("agent.update carries no architecture or no SHA-256")
@@ -47,7 +55,7 @@ func (a *Agent) Update(ctx context.Context, command commands.Command, hold func(
 		a.Log.Printf("agent.update from=%s to=%s outcome=declined reason=%q", a.Digest, fields.SHA256, err.Error())
 		return commands.Decline(err.Error())
 	}
-	if err := hold(ctx); err != nil {
+	if err := hold(ctx, fields.WaitingRuns); err != nil {
 		a.Log.Printf("agent.update from=%s to=%s outcome=declined reason=%q", a.Digest, fields.SHA256, err.Error())
 		return err
 	}
@@ -62,6 +70,8 @@ func (a *Agent) Update(ctx context.Context, command commands.Command, hold func(
 		return commands.Decline(err.Error())
 	}
 	a.updateInstalled.Store(true)
+	// Only now that the new build is in place: an install that fails leaves a person's sessions open.
+	a.vmSessions.EndForUpdate()
 	a.Log.Printf("agent.update from=%s to=%s outcome=installed: the agent exits once Symphony has the ack", a.Digest, fields.SHA256)
 	if a.Board != nil {
 		a.Board.Record("Installed the agent's new build", "It starts once this agent exits.")
@@ -144,7 +154,7 @@ func (a *Agent) watchTrial(ctx context.Context) {
 
 // handleHostCommand takes one command of a host's stream: agent.update, held while a run is going
 // (Runs.HoldForUpdate) or a person's command (hostcommand.Runner.HoldForUpdate), agent.address
-// (MoveAddress), host.command (hostcommand.Runner.Start), what concerns the host's environments
+// (MoveAddress), host.command (hostcommand.Runner.Start), data.copy (apply.DataCopier.Start), what concerns the host's environments
 // (environments.go), or a run's command (Runs.Handle).
 func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command) error {
 	switch command.Type {
@@ -157,6 +167,18 @@ func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command)
 		return nil
 	case commandReadProjects, commandReadPasswords:
 		return a.read(ctx, command)
+	case apply.CopyType:
+		if a.EnvironmentsOff {
+			return commands.Decline("environments are off on this host")
+		}
+		return a.dataCopier.Start(ctx, command)
+	case githubrunner.StartType, githubrunner.StopType:
+		if a.githubRunners == nil {
+			return commands.Decline("this host runs no GitHub jobs")
+		}
+		return a.githubRunners.Handle(ctx, command)
+	case vmsession.Type:
+		return a.vmSessions.Start(ctx, command)
 	case hostcommand.Type:
 		if !hostcommand.Supported {
 			return commands.Decline("only a Linux host takes a person's commands from Symphony")
@@ -166,28 +188,41 @@ func (a *Agent) handleHostCommand(ctx context.Context, command commands.Command)
 	return a.runs.Handle(ctx, command)
 }
 
-// holdForUpdate holds the host's work for the update: its runs and the commands a person gives it.
-func (a *Agent) holdForUpdate(ctx context.Context) error {
+// holdForUpdate holds the host's work for the update: its runs, the commands a person gives it and the copies of sites'
+// data. The runs in waiting wait on a person's answer and do not hold it. The sessions a person has open are held last,
+// once nothing else held the update off: none opens, and those open end only once the new build is installed (Update).
+func (a *Agent) holdForUpdate(ctx context.Context, waiting []string) error {
 	if err := a.hostCommands.HoldForUpdate(); err != nil {
 		return err
 	}
-	if err := a.runs.HoldForUpdate(ctx); err != nil {
+	if err := a.dataCopier.HoldForUpdate(); err != nil {
 		a.hostCommands.ReleaseUpdateHold()
 		return err
 	}
-	return nil
+	if a.githubRunners != nil {
+		if err := a.githubRunners.HoldForUpdate(ctx); err != nil {
+			a.hostCommands.ReleaseUpdateHold()
+			a.dataCopier.ReleaseUpdateHold()
+			return err
+		}
+	}
+	if err := a.runs.HoldForUpdate(ctx, waiting); err != nil {
+		if a.githubRunners != nil {
+			a.githubRunners.ReleaseUpdateHold()
+		}
+		a.hostCommands.ReleaseUpdateHold()
+		a.dataCopier.ReleaseUpdateHold()
+		return err
+	}
+	return a.vmSessions.HoldForUpdate()
 }
 
 func (a *Agent) releaseUpdateHold() {
+	a.vmSessions.ReleaseUpdateHold()
 	a.hostCommands.ReleaseUpdateHold()
+	a.dataCopier.ReleaseUpdateHold()
 	a.runs.ReleaseUpdateHold()
-}
-
-// holdMachineForUpdate takes the host VM's change lock for the update, declined while a change of
-// the VM (a restart, a recreate, its settings) is going; it stays held until the agent exits.
-func (a *Agent) holdMachineForUpdate(context.Context) error {
-	if !a.machine.changing.TryLock() {
-		return commands.Decline("a change of the host VM is going")
+	if a.githubRunners != nil {
+		a.githubRunners.ReleaseUpdateHold()
 	}
-	return nil
 }
