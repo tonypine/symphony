@@ -1027,6 +1027,27 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert Runners.list_kept_job_vms(mac!("lab-mac")) == []
     end
 
+    test "a Mac is told which job VM it keeps the moment that changes, and not again while it stays", %{github: github} = world do
+      mac = mac!("tony-mac")
+      kept = fn -> for %{type: "job_vm.keep", repositories: repositories} <- commands(mac), do: repositories end
+      github!(github, [job(1, "queued", %{"labels" => @macos})])
+      start!(world)
+      [runner] = Runners.list_unended()
+      # Told once as its runner starts: the look before had no Mac to tell.
+      assert kept.() == [["web"]]
+      look!()
+      assert kept.() == [["web"]]
+
+      # Its runner ended and GitHub says the job is over: it is told at that look that it keeps none.
+      mac_report!(mac, [%{"id" => runner.id, "state" => "running"}])
+      record!(job(1, "completed", %{"labels" => @macos, "conclusion" => "cancelled"}))
+      mac_report!(mac, [%{"id" => runner.id, "state" => "ended"}])
+      look!()
+      assert kept.() == [["web"], []]
+      look!()
+      assert kept.() == [["web"], []]
+    end
+
     test "of two Macs with room, the one that holds the repository's job VM takes its next job" do
       first = mac!("a-mac")
       second = mac!("b-mac")
@@ -1048,7 +1069,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       # The runner is the Mac's, and its start goes to the Mac's own stream.
       assert [%{state: "starting", host_id: ^mac, repository_id: "web", labels: @macos} = runner] = Runners.list_unended()
       runner_id = runner.id
-      assert [%{type: "github_runner.start", host_id: ^mac, runner_id: ^runner_id, repository: "web"}] = commands(mac)
+      assert [%{type: "github_runner.start", host_id: ^mac, runner_id: ^runner_id, repository: "web"}, %{type: "job_vm.keep", repositories: ["web"]}] = commands(mac)
       refute Enum.any?(commands(linux), &(&1.type == "github_runner.start"))
 
       # The Mac's agent gets the runner's configuration; another host's agent gets none.
