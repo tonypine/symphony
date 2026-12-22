@@ -64,7 +64,29 @@ export RELEASE_SYS_CONFIG
 # folder of its own (`SymphonyElixir.HostSsh`), this script runs it with its own streams, and the
 # release records the end. The exit status is ssh's, which is the remote command's. No `session`
 # file, no session: the release refused it and said why.
-if [ "${1:-}" = host ] && { [ "${2:-}" = ssh ] || [ "${2:-}" = screenshot ]; }; then
+# `vm shell` goes the same way: the agent's build here carries the shell's streams, and Symphony records the
+# session's start and end itself (`SymphonyElixir.Infrastructure.VmSession`): its folder holds `vm-session`, no
+# `session`. `vm run` is `host ssh` with a command.
+if [ "${1:-}" = vm ] && [ "${2:-}" = shell ]; then
+  run_release() {
+    "$root/erts-$erts_vsn/bin/erl" -boot "$rel_dir/start" -boot_var RELEASE_LIB "$root/lib" \
+      -config "$RELEASE_SYS_CONFIG" -args_file "$rel_dir/vm.args" -mode embedded -noshell -extra "$@"
+  }
+  SYMPHONY_HOST_SSH_HANDOFF="$(mktemp -d "${TMPDIR:-/tmp}/symphony-vm-shell.XXXXXX")"
+  export SYMPHONY_HOST_SSH_HANDOFF
+  trap 'rm -rf "$SYMPHONY_HOST_SSH_HANDOFF"' EXIT
+  status=0
+  run_release "$@" < /dev/null >&2 || status=$?
+  if [ "$status" -ne 0 ] || [ ! -f "$SYMPHONY_HOST_SSH_HANDOFF/vm-session" ]; then
+    [ "$status" -ne 0 ] || status=1
+    exit "$status"
+  fi
+  trap ':' INT HUP
+  /bin/sh "$SYMPHONY_HOST_SSH_HANDOFF/ssh.sh" || status=$?
+  exit "$status"
+fi
+
+if { [ "${1:-}" = host ] && { [ "${2:-}" = ssh ] || [ "${2:-}" = screenshot ]; }; } || { [ "${1:-}" = vm ] && [ "${2:-}" = run ]; }; then
   run_release() {
     "$root/erts-$erts_vsn/bin/erl" -boot "$rel_dir/start" -boot_var RELEASE_LIB "$root/lib" \
       -config "$RELEASE_SYS_CONFIG" -args_file "$rel_dir/vm.args" -mode embedded -noshell -extra "$@"

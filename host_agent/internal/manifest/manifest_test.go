@@ -72,8 +72,92 @@ func TestTheContractManifestOfADeployDecodes(t *testing.T) {
 	}
 }
 
+func TestTheContractOfAMoveIsDecodedAndReported(t *testing.T) {
+	var fixture struct {
+		Deploy   Deploy          `json:"deploy"`
+		SiteData []SiteData      `json:"site_data"`
+		Report   json.RawMessage `json:"report"`
+	}
+	if err := json.Unmarshal(contract(t, "move.json"), &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if !fixture.Deploy.Hold || !reflect.DeepEqual(fixture.Deploy.Idle, []string{"worker-contract00"}) {
+		t.Fatalf("deploy = %+v", fixture.Deploy)
+	}
+	// The manifest of the old host names the page's image to pull ahead.
+	var old Manifest
+	if err := json.Unmarshal(contract(t, "move.json"), &old); err != nil || !reflect.DeepEqual(old.PullAhead, []string{"nginx:1.30.9-alpine"}) {
+		t.Fatalf("pull ahead = %v, %v", old.PullAhead, err)
+	}
+	// The new host's data while the version runs on it before the site is there for good.
+	var agreed struct {
+		Enforced struct {
+			SiteData []SiteData `json:"site_data"`
+			Report   Report     `json:"report"`
+		} `json:"enforced"`
+	}
+	if err := json.Unmarshal(contract(t, "move.json"), &agreed); err != nil || !agreed.Enforced.SiteData[0].Enforced || !agreed.Enforced.Report.SiteData[0].Enforced {
+		t.Fatalf("enforced = %+v, %v", agreed, err)
+	}
+	want := []SiteData{{ID: "mov_contract", Project: "shop-production", Services: []string{"postgres", "redis"}, State: SiteDataReadOnly}}
+	if !reflect.DeepEqual(fixture.SiteData, want) {
+		t.Fatalf("site data = %+v", fixture.SiteData)
+	}
+	encoded, err := json.Marshal(Report{MovesSites: true, SiteData: []SiteDataReport{{ID: "mov_contract", Project: "shop-production", State: SiteDataReadOnly}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var said, wanted map[string]any
+	if json.Unmarshal(encoded, &said) != nil || json.Unmarshal(fixture.Report, &wanted) != nil {
+		t.Fatal("a report does not read")
+	}
+	for key, value := range wanted {
+		if !reflect.DeepEqual(said[key], value) {
+			t.Errorf("%s = %v, want %v", key, said[key], value)
+		}
+	}
+}
+
+// The maintenance page a move starts on the old host is a project like any other, which reaches nothing of the site's:
+// only the edge network, under the public service's name, and no secret.
+func TestTheContractOfAMaintenancePageIsAPlainProject(t *testing.T) {
+	var fixture struct {
+		Maintenance Project `json:"maintenance"`
+	}
+	if err := json.Unmarshal(contract(t, "move.json"), &fixture); err != nil {
+		t.Fatal(err)
+	}
+	page := fixture.Maintenance
+	if page.Name != "shop-production-maintenance" || !reflect.DeepEqual(page.Services, []string{"maintenance"}) || len(page.Secrets) != 0 {
+		t.Fatalf("page = %+v", page)
+	}
+	var compose struct {
+		Services map[string]struct {
+			Networks map[string]struct {
+				Aliases []string `json:"aliases"`
+			} `json:"networks"`
+			Volumes []string `json:"volumes"`
+		} `json:"services"`
+	}
+	if err := json.Unmarshal([]byte(page.Files["compose.yml"]), &compose); err != nil {
+		t.Fatal(err)
+	}
+	service := compose.Services["maintenance"]
+	if len(service.Networks) != 1 || !reflect.DeepEqual(service.Networks["edge"].Aliases, []string{"site-contract00"}) {
+		t.Fatalf("networks = %+v", service.Networks)
+	}
+	if !reflect.DeepEqual(service.Volumes, []string{"./maintenance.conf:/etc/nginx/conf.d/default.conf:ro"}) {
+		t.Fatalf("volumes = %v", service.Volumes)
+	}
+	for _, text := range []string{"listen 3000 default_server;", "add_header Retry-After 120 always;", "return 503 '"} {
+		if !strings.Contains(page.Files["maintenance.conf"], text) {
+			t.Errorf("maintenance.conf lacks %q:\n%s", text, page.Files["maintenance.conf"])
+		}
+	}
+}
+
 func TestAReportEncodesAsTheContractReport(t *testing.T) {
-	age, cpu := 2000, 1.2
+	age, available, cpu := 2000, 5120, 1.2
 	started := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
 	report := Report{
 		Status:         StatusLive,
@@ -82,9 +166,9 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 			"storefront-staging/postgres": "healthy",
 			"storefront-staging/redis":    "healthy",
 		},
-		Machine: Machine{VCPU: 4, RAMGB: 8, DiskGB: 60, CPUPercent: 3.5, RAMUsedMB: 912, DiskUsedGB: 7.2, VMPlatform: "hyperv"},
+		Machine: Machine{VCPU: 4, RAMGB: 8, DiskGB: 60, CPUPercent: figure(3.5), RAMUsedMB: figure(912), DiskUsedGB: figure(7.2), VMPlatform: "hyperv"},
 		Capacity: &Capacity{
-			HostKind: "linux", Platform: "linux-amd64", SlotsTotal: 2, SlotsUsed: 1,
+			HostKind: "linux", Platform: "linux-amd64", SlotsTotal: 2, SlotsUsed: 1, Sandboxes: []string{"mayor-profile-SY-1"}, MemoryAvailableMB: &available,
 			Capabilities: map[string]string{"node": "24", "android-emulator": "kvm"},
 			RunImages:    []string{"ghcr.io/tonypine/symphony-run:0123456789abcdef0123456789abcdef01234567"},
 			ClaudeCode: &ClaudeCodeStatus{
@@ -141,18 +225,24 @@ func TestAReportEncodesAsTheContractReport(t *testing.T) {
 }
 
 func TestAMachineReportEncodesAsTheContractMachineReport(t *testing.T) {
+	first := HostVM{
+		Name: "symphony-host", State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true, Address: "192.168.231.10",
+		LastCommand: &HostVMCommand{Type: "vm.restart", Error: "Start-VM: The virtual machine could not be started."},
+	}
 	report := Report{
 		Status:         StatusLive,
 		Services:       map[string]string{},
-		Machine:        Machine{VCPU: 12, RAMGB: 32, DiskGB: 931, CPUPercent: 8, RAMUsedMB: 20480, DiskUsedGB: 210},
+		Machine:        Machine{VCPU: 12, RAMGB: 32, DiskGB: 931, CPUPercent: figure(8), RAMUsedMB: figure(20480), DiskUsedGB: figure(210)},
 		AgentVersion:   "0.3.0",
 		AgentDigest:    "9c1d000000000000000000000000000000000000000000000000000000000000",
 		AgentArch:      "windows-amd64",
 		AgentStartedAt: "2026-12-07T09:00:00Z",
-		HostVM: &HostVM{
-			State: "Running", Heartbeat: "OkApplicationsUnknown", GuestReachable: true, Address: "192.168.231.10",
-			LastCommand: &HostVMCommand{Type: "vm.restart", Error: "Start-VM: The virtual machine could not be started."},
-		},
+		HostVM:         &first,
+		HostVMs: []HostVM{first, {
+			HostID: "hst_second", Name: "android", Stopped: true, State: "Off", Heartbeat: "NoContact", Address: "192.168.231.11",
+			CPUCores: 4, MemoryGB: 4, DiskGB: 100,
+			EarlierFailures: []*HostVMCommand{{Type: "vm.reconfigure", Error: "Resize-VHD: the disk is in use."}},
+		}},
 	}
 	encoded, err := json.Marshal(report)
 	if err != nil {
@@ -167,6 +257,19 @@ func TestAMachineReportEncodesAsTheContractMachineReport(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("report = %s", encoded)
+	}
+}
+
+func figure(value float64) *float64 { return &value }
+
+// How much is in use is left out when it was not read: a zero would say the host is idle.
+func TestAFigureNotReadIsLeftOut(t *testing.T) {
+	body, err := json.Marshal(Machine{VCPU: 8})
+	if err != nil || string(body) != `{"vcpu":8}` {
+		t.Fatalf("%s %v", body, err)
+	}
+	if body, _ := json.Marshal(Machine{VCPU: 8, CPUPercent: figure(0)}); string(body) != `{"vcpu":8,"cpu_percent":0}` {
+		t.Fatalf("a host measured idle says so: %s", body)
 	}
 }
 

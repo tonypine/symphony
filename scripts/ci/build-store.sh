@@ -20,7 +20,7 @@
 #                                        app      macos' SymphonyBar executable (release)
 #                                        server   the Symphony release (`make release`), per build number
 #
-# With SYMPHONY_CI_CACHE unset (GitHub's own runners) nothing is cached: `app` and `server` build
+# With SYMPHONY_CI_CACHE unset, a job in an account of its own caches in its home (own_account). On GitHub's own runners nothing is cached: `app` and `server` build
 # in place, as the workflows did before, and `get` always misses.
 #
 #   build-store.sh key app                      the app executable's key at HEAD
@@ -64,7 +64,13 @@
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
+# Whether this job has a macOS account of its own, kept between its repository's jobs, on a VM whose GitHub jobs Symphony
+# runs (symphony-desktop-step is on their PATH). Its cache is in its home, and its runner has a new name at every job.
+own_account() { command -v symphony-desktop-step > /dev/null 2>&1; }
 ROOT=${SYMPHONY_CI_CACHE:-}
+if [ -z "$ROOT" ] && own_account; then ROOT="$HOME/Library/Caches/symphony-ci"; fi
+RUNNER=${RUNNER_NAME:-}
+if [ -n "$RUNNER" ] && own_account; then RUNNER=$(id -un); fi
 WORK=${SYMPHONY_CI_WORK:-${ROOT:+$ROOT/work}}
 KEEP_PIECES=${SYMPHONY_CI_KEEP_PIECES:-30}
 KEEP_REFS=${SYMPHONY_CI_KEEP_REFS:-20}
@@ -157,7 +163,7 @@ stale() { [ "$(age_seconds "$1")" -ge $((STALE_HOURS * 3600)) ]; }
 # in it is never a gone owner: the job stops, naming the file.
 # Exit 1, with nothing claimed, for a job with no RUNNER_NAME (a run by hand, the test's): it keeps the wait.
 claim_work() {
-  [ -n "${RUNNER_NAME:-}" ] && [ -n "$WORK" ] || return 1
+  [ -n "$RUNNER" ] && [ -n "$WORK" ] || return 1
   local owner_file="$WORK/.owner" owner tmp
   mkdir -p "$WORK"
   # A claim's temp file left by a job stopped between writing and linking it.
@@ -165,24 +171,24 @@ claim_work() {
   tmp=$(mktemp "$WORK/.owner.XXXXXX") || return 1
   # A write that failed (a full disk) never claims nor replaces the owner file: the job prunes
   # as one that owns nothing, and the next job claims it.
-  if ! { echo "$RUNNER_NAME" > "$tmp"; } 2>/dev/null || [ ! -s "$tmp" ]; then
+  if ! { echo "$RUNNER" > "$tmp"; } 2>/dev/null || [ ! -s "$tmp" ]; then
     rm -f "$tmp"; note "work: could not write $tmp; $WORK is not claimed by this job"; return 1
   fi
   if ln "$tmp" "$owner_file" 2>/dev/null; then rm -f "$tmp"; return 0; fi
   owner=$(cat "$owner_file" 2>/dev/null || true)
   if [ -z "$owner" ]; then
     rm -f "$tmp"
-    echo "::error::The work area $WORK has an owner file with no runner name in it ($owner_file), so runner $RUNNER_NAME can't tell whether another runner uses the area. Delete the file if only $RUNNER_NAME uses $WORK." >&2
+    echo "::error::The work area $WORK has an owner file with no runner name in it ($owner_file), so runner $RUNNER can't tell whether another runner uses the area. Delete the file if only $RUNNER uses $WORK." >&2
     exit 3
   fi
-  if [ "$owner" != "$RUNNER_NAME" ]; then
+  if [ "$owner" != "$RUNNER" ]; then
     if ! runner_here "$owner"; then
-      note "work: $WORK belonged to runner $owner, which is no runner of this machine now; it is $RUNNER_NAME's now"
+      note "work: $WORK belonged to runner $owner, which is no runner of this machine now; it is $RUNNER's now"
     elif stale "$owner_file"; then
-      note "work: $WORK belonged to runner $owner, which has had no job in $STALE_HOURS hours; it is $RUNNER_NAME's now"
+      note "work: $WORK belonged to runner $owner, which has had no job in $STALE_HOURS hours; it is $RUNNER's now"
     else
       rm -f "$tmp"
-      echo "::error::Two runners share the work area $WORK: runner $owner owns it (its last job was $(( $(age_seconds "$owner_file") / 60 )) minutes ago) and runner $RUNNER_NAME's job uses it too. Give $RUNNER_NAME a work area of its own: SYMPHONY_CI_WORK in its .env." >&2
+      echo "::error::Two runners share the work area $WORK: runner $owner owns it (its last job was $(( $(age_seconds "$owner_file") / 60 )) minutes ago) and runner $RUNNER's job uses it too. Give $RUNNER a work area of its own: SYMPHONY_CI_WORK in its .env." >&2
       exit 3
     fi
   fi

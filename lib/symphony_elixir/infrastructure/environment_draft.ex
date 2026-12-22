@@ -24,6 +24,7 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     DomainProviderAccount,
     Entity,
     Environment,
+    EnvironmentMove,
     EnvironmentRemoval,
     EnvironmentRevision,
     EnvironmentServices,
@@ -262,10 +263,17 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
     cond do
       name == "" -> "Enter a name"
       not (name =~ ~r/\A[a-z0-9]+(-[a-z0-9]+)*\z/) or String.length(name) > 40 -> "Lowercase letters, numbers and hyphens, 40 at most"
-      used?(project) -> "Already used"
       # One a person started there; a draft that takes it over is about that one.
-      draft[:takes_over] == true or host == nil -> nil
-      true -> on_host(host, project)
+      true -> taken(project) || if(draft[:takes_over] != true and host != nil, do: on_host(host, project))
+    end
+  end
+
+  defp taken(project) do
+    cond do
+      # A moving site's maintenance page takes such a project's name, of any repository.
+      Compose.maintenance_project_name?(project) -> "Can't be maintenance or end in -maintenance"
+      used?(project) -> "Already used"
+      true -> nil
     end
   end
 
@@ -433,9 +441,17 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraft do
 
   defp can_change(%{environment: nil}, _resolved), do: :ok
   defp can_change(%{environment: %{removal: %{}} = environment}, _resolved), do: {:error, {:environment_removing, "#{environment.name} is being removed."}}
-  defp can_change(%{environment: %{host_id: host_id}}, %{host_id: host_id}), do: :ok
-  defp can_change(%{deploys: []}, _resolved), do: :ok
-  defp can_change(%{environment: environment, host: host}, _resolved), do: {:error, {:environment_deployed, "#{environment.name} runs on #{host.name}."}}
+
+  defp can_change(%{environment: %{id: id}} = current, resolved) do
+    case EnvironmentMove.find_unfinished(id) do
+      nil -> can_be_on_host(current, resolved)
+      move -> {:error, {:environment_deployed, EnvironmentMove.busy_message(move)}}
+    end
+  end
+
+  defp can_be_on_host(%{environment: %{host_id: host_id}}, %{host_id: host_id}), do: :ok
+  defp can_be_on_host(%{deploys: []}, _resolved), do: :ok
+  defp can_be_on_host(%{environment: environment, host: host}, _resolved), do: {:error, {:environment_deployed, "#{environment.name} runs on #{host.name}."}}
 
   defp problems(resolved, check) do
     addresses = for {web_app, problem} when is_binary(problem) <- Enum.sort(check.addresses), do: "#{presence(resolved.hostnames[web_app].hostname, web_app)}: #{problem}."

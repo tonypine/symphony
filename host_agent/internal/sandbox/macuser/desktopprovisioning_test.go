@@ -47,6 +47,9 @@ mise)
   printf '#!/bin/sh\n' > "$node/node"; chmod +x "$node/node"
   printf '#!/bin/sh\nexec "%s/npm" "$@"\n' "$(dirname "$0")" > "$node/npm"; chmod +x "$node/npm" ;;
 npm) touch appium-mac2-driver-5.3.0.tgz ;;
+swiftc)
+  while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
+  printf 'built' > "$out" ;;
 xcodebuild)
   while [ $# -gt 0 ]; do [ "$1" = -derivedDataPath ] && build=$2; shift; done
   mkdir -p "$build/Build/Products/Debug/WebDriverAgentRunner-Runner.app/Contents" "$build/Build/Intermediates.noindex" "$build/Index.noindex"
@@ -64,7 +67,7 @@ security)
   find-identity) [ -f "$state/identity" ] && echo '  1) 0123ABCD "Symphony WebDriverAgent signing"'; echo "     1 valid identities found" ;;
   -i) cat > "$state/security-stdin"; case "$(cat "$state/security-stdin")" in import*) touch "$state/identity" ;; esac ;;
   esac ;;
-csreq) cat > "$state/csreq-stdin"; printf '\372\336\014' > "$3" ;;
+csreq) cat >> "$state/csreq-stdin"; printf '\372\336\014' > "$3" ;;
 sqlite3)
   case "$2" in
   SELECT*sshd-keygen-wrapper*) [ -f "$state/no-ssh-grant" ] || echo 1 ;;
@@ -113,9 +116,11 @@ func newProvisioningFixture(t *testing.T) *provisioningFixture {
 		"tar": &tools.Tar, "xcodebuild": &tools.Xcodebuild, "chown": &tools.Chown, "chmod": &tools.Chmod,
 		"codesign": &tools.Codesign, "security": &tools.Security, "openssl": &tools.Openssl, "csreq": &tools.Csreq,
 		"sqlite3": &tools.Sqlite3, "defaults": &tools.Defaults, "xcode-select": &tools.XcodeSelect, "pfctl": &tools.Pfctl,
-		"dscl": &tools.Dscl,
-		"id":   &tools.ID,
-		"npm":  new(string),
+		"dscl":   &tools.Dscl,
+		"id":     &tools.ID,
+		"npm":    new(string),
+		"swift":  &tools.Swift,
+		"swiftc": new(string),
 	} {
 		path := filepath.Join(bin, name)
 		if err := os.WriteFile(path, []byte(fakeProvisioningTool), 0o755); err != nil {
@@ -138,13 +143,16 @@ func newProvisioningFixture(t *testing.T) *provisioningFixture {
 		HomeRoot:   filepath.Join(root, "Users"),
 		GrantsFile: filepath.Join(root, "db", "grants.json"),
 		ProvisioningPaths: DesktopProvisioningPaths{
-			WebDriverAgentRoot:  filepath.Join(root, "wda-mac"),
-			SystemKeychain:      filepath.Join(root, "System.keychain"),
-			TCCDatabase:         filepath.Join(root, "TCC.db"),
-			SymphonyFolder:      filepath.Join(root, "symphony"),
-			PfRulesFile:         filepath.Join(root, "pf.anchors", "symphony.desktop"),
-			PfLaunchDaemon:      filepath.Join(root, "LaunchDaemons", "com.symphony.desktop-pf.plist"),
-			DisplaySettingsFile: filepath.Join(root, "displays.plist"),
+			WebDriverAgentRoot:   filepath.Join(root, "wda-mac"),
+			SystemKeychain:       filepath.Join(root, "System.keychain"),
+			TCCDatabase:          filepath.Join(root, "TCC.db"),
+			SymphonyFolder:       filepath.Join(root, "symphony"),
+			PfRulesFile:          filepath.Join(root, "pf.anchors", "symphony.desktop"),
+			PfLaunchDaemon:       filepath.Join(root, "LaunchDaemons", "com.symphony.desktop-pf.plist"),
+			DisplaySettingsFile:  filepath.Join(root, "displays.plist"),
+			GuestAgentProgram:    filepath.Join(root, "homebrew", "bin", "tart-guest-agent"),
+			GuestAgentDaemon:     filepath.Join(root, "LaunchDaemons", "com.symphony.tart-guest-rpc.plist"),
+			GuestAgentSessionJob: filepath.Join(root, "LaunchAgents", "org.cirruslabs.tart-guest-agent.plist"),
 		},
 	}
 	return &provisioningFixture{driver: driver, root: root, state: state}
@@ -186,6 +194,8 @@ func TestABareHostVMIsProvisionedForDesktopSessionsAndASecondRunChangesNothing(t
 		"chown -R root:wheel " + build,
 		"chmod -R go+rX " + build,
 		"codesign --force --deep --sign 0123ABCD --keychain " + f.driver.ProvisioningPaths.SystemKeychain + " --preserve-metadata=identifier,entitlements " + runner,
+		"swiftc -O -o ",
+		"codesign --force --sign 0123ABCD --keychain " + f.driver.ProvisioningPaths.SystemKeychain + " ",
 		"csreq -r- -b",
 		"pfctl -a com.apple/symphony.desktop -f " + f.driver.ProvisioningPaths.PfRulesFile,
 		"pfctl -E",
@@ -203,14 +213,23 @@ func TestABareHostVMIsProvisionedForDesktopSessionsAndASecondRunChangesNothing(t
 		}
 	}
 	csreqInput, _ := os.ReadFile(filepath.Join(f.state, "csreq-stdin"))
-	if string(csreqInput) != "identifier \"WebDriverAgentRunner-Runner.app\" and certificate leaf = H\"0a1b\"\n" {
+	if !strings.Contains(string(csreqInput), "identifier \"WebDriverAgentRunner-Runner.app\" and certificate leaf = H\"0a1b\"\n") {
 		t.Fatalf("csreq read %q", csreqInput)
 	}
 	inserts, _ := os.ReadFile(filepath.Join(f.state, "tcc-inserts"))
 	for _, service := range []string{"kTCCServiceAccessibility", "kTCCServiceScreenCapture"} {
-		if !strings.Contains(string(inserts), "VALUES ('"+service+"', 'WebDriverAgentRunner-Runner.app', 0, 2, 4, 1, X'fade0c', 0,") {
-			t.Fatalf("no %s grant pinned to the runner's requirement:\n%s", service, inserts)
+		for _, app := range []string{"WebDriverAgentRunner-Runner.app", inputHelperName} {
+			if !strings.Contains(string(inserts), "VALUES ('"+service+"', '"+app+"', 0, 2, 4, 1, X'fade0c', 0,") {
+				t.Fatalf("no %s grant pinned to %s's requirement:\n%s", service, app, inserts)
+			}
 		}
+	}
+	helper := filepath.Join(f.driver.ProvisioningPaths.SymphonyFolder, inputHelperName, "Contents")
+	if program, err := os.ReadFile(filepath.Join(helper, "MacOS", "SymphonyInput")); err != nil || string(program) != "built" {
+		t.Fatalf("the input helper's program: %v", err)
+	}
+	if info, err := os.ReadFile(filepath.Join(helper, "Info.plist")); err != nil || !strings.Contains(string(info), "<string>"+inputHelperBundleID+"</string>") {
+		t.Fatalf("the input helper's Info.plist: %v %s", err, info)
 	}
 	if got := f.driver.grants(); !reflect.DeepEqual(got, []string{"accessibility", "automation-mode", "screen-capture"}) {
 		t.Fatalf("the agent offers %v", got)
@@ -245,7 +264,7 @@ func TestABareHostVMIsProvisionedForDesktopSessionsAndASecondRunChangesNothing(t
 		t.Fatalf("again: %v", err)
 	}
 	argv = f.argv()
-	for _, again := range []string{"DevToolsSecurity -enable", "mise", "automationmodetool enable", "npm", "xcodebuild", "codesign --force", "security -i", "openssl"} {
+	for _, again := range []string{"DevToolsSecurity -enable", "mise", "automationmodetool enable", "npm", "xcodebuild", "codesign --force", "security -i", "openssl", "swiftc"} {
 		if count(argv, again) != 0 {
 			t.Fatalf("%q again:\n%s", again, strings.Join(argv, "\n"))
 		}

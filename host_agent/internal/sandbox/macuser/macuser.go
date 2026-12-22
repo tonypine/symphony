@@ -55,6 +55,8 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/heavy"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/runtimecache"
@@ -72,8 +74,10 @@ type Tools struct {
 	Stat        string
 	Pkill       string
 	// Lsof and Ps name the process holding a port, for a sandbox's runner (portholder.go).
-	Lsof        string
-	Ps          string
+	Lsof string
+	Ps   string
+	// Top says what each process uses of the memory (githubjobs.go).
+	Top         string
 	Launchctl   string
 	Taskpolicy  string
 	SandboxExec string
@@ -105,6 +109,14 @@ type Tools struct {
 	Sshd       string
 	Visudo     string
 	Sudo       string
+	// Xip, Brew and Kickstart set a new host VM up (vmsetup.go); Swiftc and Plutil check it (vmchecks.go).
+	Xip       string
+	Brew      string
+	Kickstart string
+	Swiftc    string
+	Plutil    string
+	// Sysctl says whether the host is a VM (githubjobs.go).
+	Sysctl string
 }
 
 // SystemTools are macOS's own.
@@ -119,6 +131,7 @@ func SystemTools() Tools {
 		Pkill:         "/usr/bin/pkill",
 		Lsof:          "/usr/sbin/lsof",
 		Ps:            "/bin/ps",
+		Top:           "/usr/bin/top",
 		Launchctl:     "/bin/launchctl",
 		Taskpolicy:    "/usr/sbin/taskpolicy",
 		SandboxExec:   "/usr/bin/sandbox-exec",
@@ -146,6 +159,13 @@ func SystemTools() Tools {
 		Sshd:       "/usr/sbin/sshd",
 		Visudo:     "/usr/sbin/visudo",
 		Sudo:       "/usr/bin/sudo",
+
+		Xip:       "/usr/bin/xip",
+		Brew:      "/opt/homebrew/bin/brew",
+		Kickstart: "/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart",
+		Swiftc:    "/usr/bin/swiftc",
+		Plutil:    "/usr/bin/plutil",
+		Sysctl:    "/usr/sbin/sysctl",
 	}
 }
 
@@ -189,6 +209,9 @@ type Driver struct {
 	EvidenceRoot string
 	// GrantsFile is the OS grants the host's provisioning gave the desktop sessions (Capabilities).
 	GrantsFile string
+	// DesktopStepRecord is where the record of a GitHub job's step at the desktop is kept (desktop.Sessions.StepRecordPath):
+	// root's alone, and kept through a restart, which a LaunchAgent the step left outlives.
+	DesktopStepRecord string
 	// ProvisioningPaths are the places the host's provisioning of the desktop writes (ProvisionDesktop).
 	ProvisioningPaths DesktopProvisioningPaths
 	// OperatorPaths are the places the host's provisioning of the operator writes (ProvisionOperator).
@@ -249,8 +272,13 @@ type Driver struct {
 	runtimesMu sync.Mutex
 	runtimes   *runtimecache.Cache
 
+	heavySteps heavy.Queue
+
 	// portsMu keeps two sandboxes from taking the same proxy port at once (listen).
 	portsMu sync.Mutex
+	// usersMu keeps two users from being made at once (addUser): sysadminctl gives each the next
+	// free id, so two made together may be given the same one.
+	usersMu sync.Mutex
 
 	// lastGrantsFileError is the last error reading GrantsFile was logged with (grants), so the same
 	// error is logged once, not at every report.
@@ -294,6 +322,7 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 		AdapterRegistry:        adapterRegistry,
 		EvidenceRoot:           "/var/db/symphony-ui-evidence",
 		GrantsFile:             "/var/db/symphony-desktop-grants.json",
+		DesktopStepRecord:      "/var/db/symphony-agent/desktop-step.json",
 		ProvisioningPaths:      DefaultDesktopProvisioningPaths(),
 		OperatorPaths:          DefaultOperatorPaths(),
 		AndroidSDK:             DefaultAndroidSDK,
@@ -307,6 +336,10 @@ func New(proxy *egress.Proxy, jobs *desktop.Jobs, agentExecutable string, logger
 
 var _ sandbox.Driver = (*Driver)(nil)
 var _ sandbox.RunnerEnds = (*Driver)(nil)
+var _ sandbox.HeavySteps = (*Driver)(nil)
+
+// HeavySteps is sandbox.HeavySteps.
+func (d *Driver) HeavySteps() *heavy.Queue { return &d.heavySteps }
 
 // userPrefix starts every sandbox user's name; no other user is ever deleted.
 const userPrefix = "symphony-run-"
@@ -455,8 +488,7 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 // addAccount makes a user that is only ever started into (a ticket's, the runtime fills'): hidden,
 // not an admin, no shell, no password.
 func (d *Driver) addAccount(ctx context.Context, name, fullName, home string) (account, error) {
-	if _, err := d.run(ctx, d.Tools.Sysadminctl, "-addUser", name, "-fullName", fullName,
-		"-shell", "/usr/bin/false", "-home", home); err != nil {
+	if _, err := d.addUser(ctx, name, fullName, "-shell", "/usr/bin/false", "-home", home); err != nil {
 		return account{}, err
 	}
 	record := "/Users/" + name
@@ -468,11 +500,58 @@ func (d *Driver) addAccount(ctx context.Context, name, fullName, home string) (a
 	if _, err := d.run(ctx, d.Tools.Dscl, ".", "-create", record, "Password", "*"); err != nil {
 		return account{}, err
 	}
+	user, _, err := d.lookup(ctx, name)
+	return user, err
+}
+
+// addUser makes the user name, full name fullName, with sysadminctl's other options, one user at a
+// time (usersMu), and answers its ids. sysadminctl says why it made no user, as for a full name
+// another user has, and still exits 0: the error says what it said.
+//
+// A record of the name with no user id, which a refused try leaves, is removed before and after
+// (removeHalfMadeUser): left, sysadminctl refuses the name at every later try.
+func (d *Driver) addUser(ctx context.Context, name, fullName string, options ...string) (account, error) {
+	d.usersMu.Lock()
+	defer d.usersMu.Unlock()
+	if err := d.removeHalfMadeUser(ctx, name); err != nil {
+		return account{}, err
+	}
+	args := append([]string{"-addUser", name, "-fullName", fullName}, options...)
+	said, err := d.runSaying(ctx, d.Tools.Sysadminctl, args...)
+	if err != nil {
+		return account{}, err
+	}
 	user, found, err := d.lookup(ctx, name)
 	if err == nil && !found {
-		err = fmt.Errorf("user %s is not there after sysadminctl made it", name)
+		if said == "" {
+			said = "nothing"
+		}
+		err = fmt.Errorf("user %s is not there after sysadminctl made it; sysadminctl said: %s", name, said)
+		if removeErr := d.removeHalfMadeUser(ctx, name); removeErr != nil {
+			err = fmt.Errorf("%w; the record it left could not be removed: %v", err, removeErr)
+		}
 	}
 	return user, err
+}
+
+// removeHalfMadeUser removes the record of the user name when it has no user id: one a refused
+// sysadminctl left. A user with an id, or no record, is left as it is. dscl says a key a record has
+// not on standard error and exits 0; it exits 56 for no record.
+func (d *Driver) removeHalfMadeUser(ctx context.Context, name string) error {
+	record := "/Users/" + name
+	stdout, stderr, err := d.runBoth(ctx, d.Tools.Dscl, ".", "-read", record, "UniqueID")
+	switch {
+	case err != nil && exitCode(err) == 56:
+		return nil
+	case err != nil && !strings.Contains(err.Error(), "No such key"):
+		return err
+	case err == nil && strings.HasPrefix(strings.TrimSpace(string(stdout)), "UniqueID:"):
+		return nil
+	case err == nil && !strings.Contains(stderr, "No such key"):
+		return fmt.Errorf("dscl read %s's UniqueID as %q: %s", name, strings.TrimSpace(string(stdout)), stderr)
+	}
+	_, err = d.run(ctx, d.Tools.Dscl, ".", "-delete", record)
+	return err
 }
 
 // ownGroup makes the user's primary group a group of its own, named and numbered as the user, so a
@@ -578,10 +657,10 @@ func (d *Driver) desktopOpen() string {
 	return "user:" + d.desktopUserName() + " allow " + folderRights
 }
 
-// openHome gives the desktop user the sandbox's home for one desktop job, once the job holds the
+// openHome gives the desktop user owner's home, a sandbox's or a GitHub job's, for one desktop job, once the job holds the
 // desktop lock and the desktop user is still the one at the desktop, and answers how to take it
 // back, which the job does when it ends.
-func (d *Driver) openHome(ticket, home string) func() (func(), error) {
+func (d *Driver) openHome(owner, home string) func() (func(), error) {
 	return func() (func(), error) {
 		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 		defer cancel()
@@ -597,13 +676,13 @@ func (d *Driver) openHome(ticket, home string) func() (func(), error) {
 			ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 			defer cancel()
 			if _, err := d.run(ctx, d.Tools.Chmod, "-a", d.desktopOpen(), home); err != nil {
-				d.Log.Printf("sandbox %s: the desktop user keeps the home after its desktop job: %v", userName(ticket), err)
+				d.Log.Printf("%s: the desktop user keeps the home after its desktop job: %v", owner, err)
 			}
 		}, nil
 	}
 }
 
-// CloseHomes takes back from the desktop user every sandbox's home a desktop job had open when the
+// CloseHomes takes back from the desktop user every home a desktop job had open when the
 // agent last stopped (openHome), and the whole home sandboxes made before the job-only grant gave
 // it. The agent runs it at start, before it serves any desktop job.
 func (d *Driver) CloseHomes(ctx context.Context) {
@@ -613,7 +692,7 @@ func (d *Driver) CloseHomes(ctx context.Context) {
 		return
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), userPrefix) {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), userPrefix) && !strings.HasPrefix(entry.Name(), githubPrefix) {
 			continue
 		}
 		home := filepath.Join(d.HomeRoot, entry.Name())
@@ -1103,6 +1182,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 		test := append([]string{d.Tools.Launchctl, "asuser", console.uid}, d.AsUser...)
 		test = append(test, console.uid, console.gid, "--")
 		return desktop.Job{
+			Turn:  manifest.DesktopTurn{Kind: manifest.DesktopTurnEndToEndTest, Sandbox: ticket},
 			Build: append(build, command.build...), BuildEnv: env(user),
 			Argv: append(test, command.test...), Env: env(console),
 			Built: func(argv []string) ([]string, error) {
@@ -1114,7 +1194,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 			},
 			Dir: cwd, Timeout: request.TimeoutDuration(),
 			Sweep: d.sessions().SweepForJob,
-			Open:  d.openDesktop(ticket, home),
+			Open:  d.openDesktop(userName(ticket), home),
 		}, nil
 	}
 }
@@ -1305,14 +1385,14 @@ func (d *Driver) clearLeftovers(ctx context.Context, ticket string, user account
 	return d.stopUserProcesses(ctx, ticket, user)
 }
 
-// stopUserProcesses kills every process of the ticket's sandbox user, and only that user's: what
+// stopUserProcesses ends every process of the ticket's sandbox user, and only that user's: what
 // its runner left, such as a QA pass's app server. It fails while one still runs. An
 // Android mark no live session holds goes with them, as the emulator it marked does.
 func (d *Driver) stopUserProcesses(ctx context.Context, ticket string, user account) error {
 	if user.name != userName(ticket) || user.uid == "" || user.uid == "0" {
 		return fmt.Errorf("%q is not sandbox %s's user: its processes are never stopped", user.name, ticket)
 	}
-	if err := d.killUserProcesses(ctx, user, ""); err != nil {
+	if err := d.endAccountProcesses(ctx, user); err != nil {
 		return err
 	}
 	d.androidMu.Lock()
@@ -1326,20 +1406,57 @@ func (d *Driver) stopUserProcesses(ctx context.Context, ticket string, user acco
 // killedWithin is how long a process has to be gone once it was sent KILL.
 var killedWithin = 5 * time.Second
 
-// killUserProcesses kills user's processes, those whose command starts with prefix alone when it is
-// not "", and checks they are gone: its error names each that still runs. One that started since is
-// another process (launchd starts a user's agents again) and is not waited for.
+// endAccountProcesses ends every process of user, and what would start them again. Its launchd domains go first: a job of
+// its own there (launchctl submit, KeepAlive) would start its program again under another pid. Then its processes are stopped,
+// so none forks, and killed, by uid, again until ps lists none: a child forked meanwhile is the next round's. Its error names
+// each process still running past killedWithin, with why a domain could not be booted out (one the user has not is none).
+func (d *Driver) endAccountProcesses(ctx context.Context, user account) error {
+	var bootouts []error
+	for _, domain := range []string{"gui/" + user.uid, "user/" + user.uid} {
+		if said, err := d.run(ctx, d.Tools.Launchctl, "bootout", domain); err != nil {
+			bootouts = append(bootouts, fmt.Errorf("launchctl bootout %s: %w: %s", domain, err, strings.TrimSpace(string(said))))
+		}
+	}
+	deadline := time.Now().Add(killedWithin)
+	for {
+		for _, signal := range []string{"-STOP", "-KILL"} {
+			// pkill answers 1 when nothing matched.
+			if _, err := d.run(ctx, d.Tools.Pkill, signal, "-U", user.uid); err != nil && exitCode(err) != 1 {
+				return err
+			}
+		}
+		running, err := d.userProcesses(ctx, user, "")
+		if err != nil {
+			return err
+		}
+		if len(running) == 0 {
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			still := make([]string, 0, len(running))
+			for pid, command := range running {
+				still = append(still, "pid "+pid+" ("+command+")")
+			}
+			sort.Strings(still)
+			detail := fmt.Sprintf("%s of %s still running %s after SIGKILL", strings.Join(still, ", "), user.name, killedWithin)
+			if len(bootouts) > 0 {
+				detail += "; " + errors.Join(bootouts...).Error()
+			}
+			return uisession.StillRunning{Programs: slices.Collect(maps.Values(running)), Detail: detail}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// killUserProcesses kills those of user's processes whose command starts with prefix, and checks they are
+// gone: its error names each that still runs. One that started since is another process and is not waited for.
 func (d *Driver) killUserProcesses(ctx context.Context, user account, prefix string) error {
 	before, err := d.userProcesses(ctx, user, prefix)
 	if err != nil {
 		return err
 	}
-	argv := []string{"-KILL", "-U", user.uid}
-	if prefix != "" {
-		argv = append(argv, "-f", prefix)
-	}
 	// pkill answers 1 when nothing matched.
-	if _, err := d.run(ctx, d.Tools.Pkill, argv...); err != nil && exitCode(err) != 1 {
+	if _, err := d.run(ctx, d.Tools.Pkill, "-KILL", "-U", user.uid, "-f", prefix); err != nil && exitCode(err) != 1 {
 		return err
 	}
 	deadline := time.Now().Add(killedWithin)
@@ -1530,8 +1647,7 @@ func (d *Driver) Remove(ctx context.Context, box sandbox.Sandbox) error {
 		return err
 	}
 	if found {
-		// pkill answers 1 when the user runs nothing.
-		if _, err := d.run(ctx, d.Tools.Pkill, "-KILL", "-U", user.uid); err != nil && exitCode(err) != 1 {
+		if err := d.stopUserProcesses(ctx, ticket, user); err != nil {
 			return err
 		}
 		// Its sessions' connections went with it. The runner's own end does the same, for one this agent
@@ -1651,11 +1767,26 @@ func saysNothingRuns(err error) bool {
 // run runs tool with args and answers its standard output. The error names the tool only: a
 // command line is not logged.
 func (d *Driver) run(ctx context.Context, tool string, args ...string) ([]byte, error) {
+	stdout, _, err := d.runBoth(ctx, tool, args...)
+	return stdout, err
+}
+
+// runSaying is run for a tool that says why it did nothing even when it succeeds: it answers all
+// the tool printed, standard output then standard error.
+func (d *Driver) runSaying(ctx context.Context, tool string, args ...string) (string, error) {
+	stdout, stderr, err := d.runBoth(ctx, tool, args...)
+	return strings.TrimSpace(strings.TrimSpace(string(stdout)) + "\n" + stderr), err
+}
+
+// runBoth is run answering standard error too.
+func (d *Driver) runBoth(ctx context.Context, tool string, args ...string) ([]byte, string, error) {
 	command := exec.CommandContext(ctx, tool, args...)
 	var stdout, stderr bytes.Buffer
 	command.Stdout, command.Stderr = &stdout, &stderr
-	if err := command.Run(); err != nil {
-		return stdout.Bytes(), &commandError{tool: filepath.Base(tool), err: err, stderr: strings.TrimSpace(stderr.String())}
+	err := command.Run()
+	said := strings.TrimSpace(stderr.String())
+	if err != nil {
+		return stdout.Bytes(), said, &commandError{tool: filepath.Base(tool), err: err, stderr: said}
 	}
-	return stdout.Bytes(), nil
+	return stdout.Bytes(), said, nil
 }

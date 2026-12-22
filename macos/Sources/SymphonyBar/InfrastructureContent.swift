@@ -18,7 +18,8 @@ struct InfrastructureContent: View {
                 AddressReader(address: address) { url in
                     InfrastructurePageView(
                         page: page, selection: settings.selection, acting: settings.acting, actingHost: settings.actingHost, notice: settings.notice,
-                        actions: Self.actions(settings), pullCredential: settings.pullCredential, enrolAddress: url
+                        actions: Self.actions(settings), pullCredential: settings.pullCredential, enrolAddress: url,
+                        tab: settings.tab, runFilter: settings.runFilter, openRun: settings.openRun
                     )
                 }
             } else if let error = settings.readError {
@@ -46,6 +47,14 @@ struct InfrastructureContent: View {
                     InfrastructureVMSettingsSheet(
                         draft: draft, edit: { settings.editVMSettings($0) }, submit: { Task { await settings.submitVMSettings() } }, cancel: close
                     )
+                case let .workLimits(draft)?:
+                    InfrastructureWorkLimitsSheet(
+                        draft: draft, edit: { settings.editWorkLimits($0) }, submit: { Task { await settings.submitWorkLimits() } }, cancel: close
+                    )
+                case let .newVM(draft)?:
+                    InfrastructureNewVMSheet(
+                        draft: draft, edit: { settings.editNewVM($0) }, submit: { Task { await settings.submitNewVM() } }, cancel: close
+                    )
                 case let .pullCredential(draft)?:
                     InfrastructurePullCredentialSheet(
                         draft: draft, edit: { settings.editPullCredential($0) }, submit: { Task { await settings.submitPullCredential() } },
@@ -65,7 +74,7 @@ struct InfrastructureContent: View {
 
     /// What the page's controls do.
     static func actions(_ settings: InfrastructureSettings) -> InfrastructurePageActions {
-        InfrastructurePageActions(
+        var actions = InfrastructurePageActions(
             select: { [weak settings] in settings?.selection = $0 },
             add: { [weak settings] in settings?.openAdd($0) },
             check: { [weak settings] id, kind in Task { await settings?.check(id, kind: kind) } },
@@ -73,9 +82,30 @@ struct InfrastructureContent: View {
             addMachine: { [weak settings] in Task { await settings?.addMachine() } },
             restartHost: { [weak settings] id in Task { await settings?.restartHost(id) } },
             recreateHost: { [weak settings] id, confirmed in Task { await settings?.recreateHost(id, confirmed: confirmed) } },
+            replaceHost: { [weak settings] id, confirmed in Task { await settings?.replaceHost(id, confirmed: confirmed) } },
+            stopHost: { [weak settings] id, confirmed in Task { await settings?.stopHost(id, confirmed: confirmed) } },
+            startHost: { [weak settings] id in Task { await settings?.startHost(id) } },
             vmSettings: { [weak settings] id in settings?.openVMSettings(id) },
+            workLimits: { [weak settings] id in settings?.openWorkLimits(id) },
+            addVM: { [weak settings] id in settings?.openNewVM(id) },
             setPullCredential: { [weak settings] in settings?.openPullCredential() }
         )
+        actions.selectTab = { [weak settings] in settings?.showTab($0) }
+        actions.filterRuns = { [weak settings] in settings?.runFilter = $0 }
+        actions.runs = InfrastructureRunsActions(
+            openRun: { [weak settings] in settings?.openRun = $0 }, watch: { [weak settings] in settings?.watch($0) },
+            shell: { [weak settings] in settings?.shell($0) }, openOwner: { [weak settings] run in openOwner(run, settings: settings) }
+        )
+        return actions
+    }
+
+    /// A ticket's run opens its ticket's page; a GitHub job its page on GitHub.
+    private static func openOwner(_ run: InfrastructureRuns.Run, settings: InfrastructureSettings?) {
+        if run.isGitHub {
+            if let link = run.url.flatMap(URL.init(string:)) { NSWorkspace.shared.open(link) }
+        } else {
+            settings?.openTicket(run.name)
+        }
     }
 
     /// Why the page can't be drawn.

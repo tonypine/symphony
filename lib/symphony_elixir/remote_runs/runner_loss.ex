@@ -65,7 +65,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   require Logger
 
   alias SymphonyElixir.{Infrastructure, RunStore, TicketEvents}
-  alias SymphonyElixir.Infrastructure.CommandStream
+  alias SymphonyElixir.Infrastructure.{CommandStream, VmLimits}
   alias SymphonyElixir.RemoteRuns.{Control, Placement, RefusedReports, Report}
 
   # How long a run may be on its way to its host (its run.start taken, its runner started) before a
@@ -100,15 +100,24 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
   @doc """
   Ends run `run_id` lost because `host_id`'s agent declined its `run.start`, saying `why`
   (`SymphonyElixir.RemoteRuns.Control.decline/4`). `permanence` is the decline's: one declined for
-  good (`{:permanent, agent_started_at}`) ends its run marked `start_refused`. A run that is not on
-  that host, or ended already, is left alone.
+  good (`{:permanent, agent_started_at}`) ends its run marked `start_refused`; one declined by a `:full`
+  host, which made no sandbox for it, records that none is there (`run.removed`), so the ticket is placed afresh. A run
+  that is not on that host, or ended already, is left alone.
   """
   @spec start_declined(String.t(), String.t(), String.t(), Control.permanence()) :: :ok
+  def start_declined(host_id, run_id, why, :full) when is_binary(host_id) and is_binary(run_id) and is_binary(why) do
+    with %{host_id: ^host_id, ticket: %{repo_key: repo_key, issue_id: issue_id}} <- RunStore.get_run_spec(run_id) do
+      {:ok, _event} = TicketEvents.record(repo_key, issue_id, "run.removed", %{run_id: run_id, host_id: host_id}, run_id: run_id)
+      _ended_or_not = end_lost(run_id, host_id, "Host #{name_of(host_id)} did not start run #{run_id}: #{why}", ended_because: "host_full")
+    end
+
+    :ok
+  end
+
   def start_declined(host_id, run_id, why, permanence) when is_binary(host_id) and is_binary(run_id) and is_binary(why) do
     case RunStore.get_run_spec(run_id) do
       %{host_id: ^host_id} ->
-        name = Enum.find_value(hosts(), host_id, &(&1.id == host_id && host_name(&1)))
-        reason = String.slice("Host #{name} did not start run #{run_id}: #{why}", 0, @reason_max)
+        reason = String.slice("Host #{name_of(host_id)} did not start run #{run_id}: #{why}", 0, @reason_max)
         start_refused = match?({:permanent, _agent_started_at}, permanence)
         _ended_or_not = end_lost(run_id, host_id, reason, start_refused: start_refused, ended_because: "start_declined")
         :ok
@@ -335,6 +344,11 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
     end
   end
 
+  defp loss(spec, %{"runner_gone" => true, "out_of_memory_mb" => megabytes}, host, _reported_at) do
+    gone = "The runner of run #{spec.run_id} on host #{host_name(host)} is gone, and the system killed a process of its sandbox"
+    {gone <> ", which had used all of its #{VmLimits.gigabytes(megabytes)} GB of memory.", [ended_because: "out_of_memory"]}
+  end
+
   defp loss(spec, %{"runner_gone" => true}, host, _reported_at),
     do: {"The runner of run #{spec.run_id} on host #{host_name(host)} is gone: its sandbox runs no runner, so the run cannot report again.", [ended_because: "runner_gone"]}
 
@@ -379,6 +393,8 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLoss do
         :not_ended
     end
   end
+
+  defp name_of(host_id), do: Enum.find_value(hosts(), host_id, &(&1.id == host_id && host_name(&1)))
 
   defp host_name(host), do: Map.get(host, :name) || host.id
 end

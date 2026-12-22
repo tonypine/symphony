@@ -4,7 +4,9 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.{AuditLog, DirectorMoves, Infrastructure, SavedEnvironments, TicketEvents}
-  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostContents, HostVm, OperatorKey, Secret, Store}
+  alias SymphonyElixir.GitHubRunners.Runners
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostContents, HostVm, HostVmReports}
+  alias SymphonyElixir.Infrastructure.{OperatorKey, Secret, Store}
   alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, Placement}
 
   setup do
@@ -104,7 +106,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert again.id == host.id
       refute other == user_data
       assert Enum.count(Infrastructure.list_hosts()) == 2
-      assert HostVm.host_vm(machine.id).id == host.id
+      assert HostVm.first_host_vm(machine.id).id == host.id
       assert "infrastructure.host_vm_added" in event_types()
     end
 
@@ -116,8 +118,10 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert {:ok, %{host: host, user_data: script}} = Infrastructure.enrol_host_vm(machine.id, platform: "macos")
       assert %{name: "symphony-host", kind: "host", created_by: "symphony"} = host
       {:ok, public_key} = OperatorKey.public_key()
-      enrolment = %{agent_url: "https://symphony.test/agent", tailnet_auth_key: nil, operator_public_key: public_key}
+      enrolment = %{agent_url: "https://symphony.test/agent", tailnet_auth_key: nil, operator_public_key: public_key, computer_name: "symphony-host"}
       assert script == Infrastructure.macos_enrolment_script(token_in(script), enrolment)
+      # The VM's own name, not the image's: every VM of one copy would otherwise have the same one.
+      assert script =~ "\nscutil --set ComputerName 'symphony-host'\nscutil --set LocalHostName 'symphony-host'\nscutil --set HostName 'symphony-host'\n"
       assert String.starts_with?(script, "#!/bin/sh\n")
       assert script =~ "printf '%s' 'https://symphony.test/agent' > /etc/symphony-agent/url\n"
       assert script =~ "[ -x /opt/homebrew/bin/mise ] || brew install --quiet mise\n"
@@ -162,13 +166,22 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert script =~ "--retry-delay 5 --cacert /etc/symphony-agent/ca.pem -o /opt/symphony/symphony-agent.new"
     end
 
+    test "a host's name is the macOS guest's, written as macOS takes it; a host enrolled under an account keeps the image's" do
+      script = Infrastructure.macos_enrolment_script("sec_1.x", %{agent_url: "https://a/agent", operator_public_key: "k", computer_name: "Mac Lab_1."})
+      assert script =~ "scutil --set ComputerName 'mac-lab-1'\n"
+      assert script =~ "scutil --set LocalHostName 'mac-lab-1'\n"
+
+      {:ok, %{user_data: unnamed}} = Infrastructure.mint_enrolment_token("pac_owned", platform: "macos")
+      refute unnamed =~ "scutil"
+    end
+
     test "only a machine has a host VM" do
       {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
       {:ok, %{host: host}} = Infrastructure.enrol_host(token, %{name: "lab", kind: "nonsense"})
       assert host.kind == "host"
       assert {:error, :not_a_machine} = Infrastructure.enrol_host_vm(host.id)
       assert {:error, {:unknown_host, "hst_none"}} = Infrastructure.enrol_host_vm("hst_none")
-      assert HostVm.host_vm("hst_none") == nil
+      assert HostVm.first_host_vm("hst_none") == nil
     end
   end
 
@@ -268,6 +281,28 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert HostVm.decide(machine, %{host | created_at: ago(600)}, @now) == :none
     end
 
+    test "a VM its machine is making is left alone, and its first boot is counted from when it was made" do
+      {machine, host} = pair(10, nil)
+      making = Map.put(machine, :last_report, %{"host_vms" => [%{"name" => "symphony-host", "state" => "Running", "making" => true}]})
+      assert HostVm.decide(making, host, @now) == :none
+      assert HostVm.decide(machine, Map.put(host, :vm_making_at, ago(600)), @now) == :none
+      assert HostVm.decide(machine, Map.put(host, :vm_making_at, ago(901)), @now) == :restart
+      # One made again is heard from after: its old silence is no reason.
+      assert HostVm.decide(machine, Map.merge(host, %{last_reported_at: ago(4_000), vm_making_at: ago(60)}), @now) == :none
+    end
+
+    test "each report of a machine that makes a VM moves the start of the VM's first boot" do
+      machine = machine!("tony-mac")
+      {:ok, %{host: host}} = Infrastructure.enrol_host_vm(machine.id, platform: "macos")
+      report = fn vm -> Infrastructure.report_host(machine.id, Map.put(machine_report(), "host_vms", [Map.merge(%{"name" => "symphony-host", "state" => "Running"}, vm)])) end
+
+      {:ok, _} = report.(%{"making" => true})
+      assert %{vm_making_at: at} = get(host)
+      assert is_binary(at)
+      {:ok, _} = report.(%{})
+      assert get(host).vm_making_at == at
+    end
+
     test "the status a person reads" do
       {machine, host} = pair(200, 900)
       assert HostVm.status(host, machine, @now) == "Machine offline"
@@ -291,6 +326,11 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert HostVm.status(host, machine, @now) == nil
       assert HostVm.status(%{kind: "host", last_reported_at: ago(10)}, nil, @now) == nil
 
+      # A new VM's checks, as long as it says so now.
+      checked = Map.put(host, :last_report, %{"vm_check" => %{"state" => "failed", "failed" => "A container can't be started"}})
+      assert HostVm.status(checked, machine, @now) == "Check failed: A container can't be started"
+      assert HostVm.status(%{checked | last_reported_at: ago(900)}, machine, @now) == nil
+
       # A desktop still held is the status of a host that says so now, with a machine or without one.
       held = %{"unclosed_passes" => [%{"pass_id" => nil, "state" => "still_running", "holds_desktop" => true, "detail" => "QA (pid 7) still running"}]}
       assert HostVm.status(Map.put(host, :last_report, held), machine, @now) == "Desktop held: QA (pid 7) still running"
@@ -298,8 +338,8 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert HostVm.status(%{kind: "host", last_reported_at: ago(900), last_report: held}, nil, @now) == nil
 
       # A change waiting on a VM that holds no run is about to be sent.
-      waiting = Map.put(machine, :vm_settings_change, %{"wanted" => %{"cpu_cores" => 4, "memory_gb" => 8, "disk_gb" => 60}})
-      assert HostVm.status(Map.put(host, :id, "hst_vm_without_runs"), waiting, @now) == "Applying settings"
+      waiting = %{"wanted" => %{"cpu_cores" => 4, "memory_gb" => 8, "disk_gb" => 60}}
+      assert HostVm.status(Map.merge(host, %{id: "hst_vm_without_runs", vm_size_change: waiting}), machine, @now) == "Applying settings"
     end
   end
 
@@ -764,30 +804,54 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
     # Symphony has a VM erased by a command to its machine or by answering an enrolment, nowhere else. Each
     # place is here with what stands before it: a new one is added once the question above covers it.
     test "the places that can have a VM erased" do
+      # Every command any VM is sent, and the yes to erase one: each listed with what it may erase.
       places =
         for file <- Path.wildcard("lib/**/*.ex"),
             line <- file |> File.read!() |> String.split("\n"),
             not String.starts_with?(String.trim(line), "#"),
-            line =~ ~r/CommandStream\.send\(.*(vm\.|command)|mint_enrolment_token\(host\.id|\.enrol_host_vm\(/,
+            line =~ ~r/CommandStream\.send\(|mint_enrolment_token\(host\.id|\.enrol_host_vm\(/,
             do: {Path.basename(file), String.trim(line)}
 
-      assert Enum.sort(places) == [
-               # The question itself, asked by the machine's agent.
-               {"agent_channel_controller.ex", "case Infrastructure.enrol_host_vm(conn.assigns.host.id, opts) do"},
-               # agent.update, host.command (a person's command, as root: theirs to answer for) and run.stop.
-               {"agent_update.ex", "{:ok, _id} = CommandStream.send(host_id, command)"},
-               {"host_command.ex", "CommandStream.send(host_id, command)"},
-               # host.read_projects and host.read_passwords, which change nothing.
-               {"host_reading.ex", "{:ok, _command_id} = CommandStream.send(host_id, Map.merge(command, %{host_id: host_id, request_id: id}))"},
-               # The yes, behind `allow_making`.
-               {"host_vm.ex", "{:ok, %{user_data: user_data, secret_id: token_id}} <- Infrastructure.mint_enrolment_token(host.id, opts),"},
-               # vm.restart keeps the disk; vm.recreate erases nothing before the yes to its step_id.
-               {"host_vm.ex", ~S|{:ok, _id} = CommandStream.send(host.machine_id, %{type: "vm.#{step}", host_id: host.id, step_id: step_id, reason: reason})|},
-               # vm.reconfigure only grows the disk.
-               {"host_vm.ex", "{:ok, _id} = CommandStream.send(machine.id, reconfigure_command(machine, host_vm_id))"},
-               {"host_vm.ex", "{:ok, _id} = CommandStream.send(machine_id, reconfigure_command(machine, (host_vm && host_vm.id) || machine_id))"},
-               {"runner_loss.ex", ~S|{:ok, _command_id} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id}, command_stream)|}
-             ]
+      assert Enum.sort(places) ==
+               Enum.sort([
+                 # data.copy: a site's data written into the receiving VM's database, the one a move put there.
+                 {"data_copy.ex", "{:ok, _command_id} = CommandStream.send(host_id, %{type: @type_name, host_id: host_id, copy_id: id, side: side, project: project, services: services})"},
+                 # environments.changed: the agent applies its manifest; what it removes (a deploy's old containers, a
+                 # moved site's old volumes) is what a person's deploy, adoption or confirmed removal asked.
+                 {"adoption.ex", "{:ok, _id} = CommandStream.send(host.id, %{type: \"environments.changed\", host_id: host.id})"},
+                 # The question itself, asked by the machine's agent.
+                 {"agent_channel_controller.ex", "case Infrastructure.enrol_host_vm(conn.assigns.host.id, opts) do"},
+                 # agent.update, host.command (a person's command, as root: theirs to answer for) and run.stop.
+                 {"agent_update.ex", "{:ok, _id} = CommandStream.send(host_id, command)"},
+                 # answer, question.ended and run.steer: words for a run, which erase nothing.
+                 {"control.ex", "CommandStream.send(host_id, %{type: \"answer\", run_id: run_id, question_id: question_id, delivery_id: back_delivery_id(question), answer: notice})"},
+                 {"control.ex", "CommandStream.send(host_id, %{type: \"answer\", run_id: run_id, question_id: question_id, delivery_id: delivery_id(question), answer: answer})"},
+                 {"control.ex", "CommandStream.send(host_id, %{type: \"question.ended\", run_id: run_id, question_id: question_id, reason: reason})"},
+                 {"control.ex", "{:ok, _id} = CommandStream.send(host_id, %{type: \"run.steer\", run_id: run_id, steer_id: steer_id, text: steer.text})"},
+                 {"deploys.ex", "{:ok, _id} = CommandStream.send(host_id, %{type: \"environments.changed\", host_id: host_id})"},
+                 {"environment_removal.ex", "{:ok, _id} = CommandStream.send(host_id, %{type: \"environments.changed\", host_id: host_id})"},
+                 # run.start, run.stop and run.remove: a ticket's or pull request's sandbox, removed once its ticket is done
+                 # or its work saved, never the VM or a site.
+                 {"dispatcher.ex", "with {:ok, _stop} <- CommandStream.send(host_id, %{type: \"run.stop\", run_id: run_id}),"},
+                 {"dispatcher.ex", "{:ok, _command_id} <- CommandStream.send(host_id, Map.put(start, :run_token, token)) do"},
+                 {"dispatcher.ex", "{:ok, _command_id} <- CommandStream.send(place.host_id, start) do"},
+                 {"dispatcher.ex", "{:ok, _command_id} = CommandStream.send(host_id, %{type: \"run.stop\", run_id: run_id})"},
+                 {"dispatcher.ex", "{:ok, _remove} <- CommandStream.send(host_id, %{type: \"run.remove\", run_id: run_id}) do"},
+                 {"host_command.ex", "CommandStream.send(host_id, command)"},
+                 # host.read_projects and host.read_passwords, which change nothing.
+                 {"host_reading.ex", "{:ok, _command_id} = CommandStream.send(host_id, Map.merge(command, %{host_id: host_id, request_id: id}))"},
+                 # The yes, behind `allow_making`.
+                 {"host_vm.ex", "{:ok, %{user_data: user_data, secret_id: token_id} = minted} <- Infrastructure.mint_enrolment_token(host.id, [{:valid_seconds, @token_seconds} | opts]),"},
+                 # Every command for a VM, which it names: restart, stop and start keep the disk,
+                 # reconfigure only grows it; recreate erases nothing before the yes to its step_id.
+                 {"host_vm.ex", "{:ok, _id} = CommandStream.send(machine_id(host), command)"},
+                 {"runner_loss.ex", ~S|{:ok, _command_id} = CommandStream.send(host_id, %{type: "run.stop", run_id: run_id}, command_stream)|},
+                 # github_runner.start and github_runner.stop: a runner beside what the VM holds.
+                 {"runners.ex", "{:ok, _id} = CommandStream.send(host_id, %{type: \"github_runner.stop\", host_id: host_id, runner_id: runner_id})"},
+                 {"runners.ex", "{:ok, _id} = CommandStream.send(host_id, command)"},
+                 # session.open: a person's shell on the VM, or its desktop to watch; what they do in it is theirs.
+                 {"vm_session.ex", "CommandStream.send(host_id, command)"}
+               ])
     end
   end
 
@@ -947,17 +1011,17 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
     end
 
     test "how the last command ended reads only when it says a command and its outcome" do
-      assert HostVm.read_command(%{"last_command" => %{"type" => "vm.recreate", "ok" => false, "error" => "offline"}}) ==
+      assert HostVmReports.read_command(%{"last_command" => %{"type" => "vm.recreate", "ok" => false, "error" => "offline"}}) ==
                %{type: "vm.recreate", ok: false, error: "offline", step_id: nil}
 
-      assert HostVm.read_command(%{last_command: %{type: "vm.restart", ok: true, error: " "}}) ==
+      assert HostVmReports.read_command(%{last_command: %{type: "vm.restart", ok: true, error: " "}}) ==
                %{type: "vm.restart", ok: true, error: nil, step_id: nil}
 
-      assert HostVm.read_command(%{"last_command" => %{"type" => "run.start", "ok" => false}}) == nil
-      assert HostVm.read_command(%{"last_command" => %{"type" => "vm.restart", "ok" => "no"}}) == nil
-      assert HostVm.read_command(%{"last_command" => "failed"}) == nil
-      assert HostVm.read_command(%{"state" => "Running"}) == nil
-      assert HostVm.read_command(nil) == nil
+      assert HostVmReports.read_command(%{"last_command" => %{"type" => "run.start", "ok" => false}}) == nil
+      assert HostVmReports.read_command(%{"last_command" => %{"type" => "vm.restart", "ok" => "no"}}) == nil
+      assert HostVmReports.read_command(%{"last_command" => "failed"}) == nil
+      assert HostVmReports.read_command(%{"state" => "Running"}) == nil
+      assert HostVmReports.read_command(nil) == nil
     end
 
     @tag :tmp_dir
@@ -1067,13 +1131,16 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       :ok = RunStore.put_run_spec("run-busy", %{run_id: "run-busy", host_id: host.id})
 
       assert {:ok, changed} = DirectorMoves.change_host_vm_settings(host.id, @bigger, "mac_app", audit_log: [dir: tmp_dir])
-      assert changed.id == machine.id
-      assert changed.vm_settings == @first
-      assert %{"wanted" => @bigger, "by" => "mac_app"} = changed.vm_settings_change
-      assert Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
-      refute Infrastructure.host_draining?(get(machine), Infrastructure.list_hosts())
+      assert changed.id == host.id
+      assert changed.vm_size == @first
+      assert %{"wanted" => @bigger, "by" => "mac_app"} = changed.vm_size_change
+      # Where the version before this one reads them.
+      assert %{vm_settings: @first, vm_settings_change: change} = get(machine)
+      assert change == changed.vm_size_change
+      assert Infrastructure.host_draining?(get(host))
+      refute Infrastructure.host_draining?(get(machine))
 
-      machine_id = machine.id
+      {machine_id, host_id} = {machine.id, host.id}
 
       assert %{payload: %{action: "change_host_vm_settings", by: "mac_app", cpu_cores: 8, memory_gb: 16, disk_gb: 200}, summary: %{title: "The Director changed the host VM's settings"}} =
                Enum.find(Infrastructure.events(), &(&1.type == "person.action" and &1.payload.by == "mac_app"))
@@ -1082,7 +1149,36 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
                Enum.find(Infrastructure.events(), &(&1.type == "infrastructure.host_vm_settings_changed" and &1.payload.by == "mac_app"))
 
       {:ok, stream} = AuditLog.query(dir: tmp_dir, event_type: "director_move")
-      assert [%{"move" => "change_host_vm_settings", "host_id" => ^machine_id}] = Enum.to_list(stream)
+      assert [%{"move" => "change_host_vm_settings", "host_id" => ^host_id, "machine_id" => ^machine_id}] = Enum.to_list(stream)
+    end
+
+    test "with a GitHub job on it it waits for the job's runner to be gone" do
+      {machine, host} = sized_machine!()
+      :ok = Runners.start(host.id, %{key: "web", github: "acme/web"}, ["symphony-linux"], DateTime.utc_now())
+      [runner] = Runners.list_unended()
+
+      {:ok, _} = Infrastructure.change_host_vm_settings(machine.id, @bigger, "mac_app")
+      assert Infrastructure.host_status(get(host)) == "Applying settings · waiting for 1 run"
+      refute_receive {CommandStream, :command, %{type: "vm.reconfigure"}}, 50
+
+      :ok = Runners.declined(runner.id, "No room.", DateTime.utc_now())
+      {:ok, _} = Infrastructure.report_host(machine.id, settings_report(nil))
+      assert_receive {CommandStream, :command, %{type: "vm.reconfigure"}}
+    end
+
+    test "while its GitHub runners can't be read it waits: one may have a job on it" do
+      {machine, host} = sized_machine!()
+
+      change = fn ->
+        {:ok, _} = Infrastructure.change_host_vm_settings(machine.id, @bigger, "mac_app")
+        assert Infrastructure.host_status(get(host)) == "Applying settings"
+      end
+
+      capture_log(fn -> run_store_table_unreadable(:symphony_infrastructure_runners, change) end)
+      refute_receive {CommandStream, :command, %{type: "vm.reconfigure"}}, 50
+
+      {:ok, _} = Infrastructure.report_host(machine.id, settings_report(nil))
+      assert_receive {CommandStream, :command, %{type: "vm.reconfigure"}}
     end
 
     test "with one run left it waits for it; the run's end sends vm.reconfigure" do
@@ -1105,7 +1201,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert %{cpu_cores: 8, memory_gb: 16, disk_gb: 200} = command
       assert Infrastructure.host_status(get(host)) == "Applying settings"
       # Sent, the VM is being stopped: still no new run on it until the machine says how it went.
-      assert Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+      assert Infrastructure.host_draining?(get(host))
 
       # Sent once; the VM stopped for it is not recovered meanwhile, and no other change is taken.
       Infrastructure.after_run_finished(host.id)
@@ -1129,7 +1225,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert_receive {CommandStream, :command, %{type: "vm.reconfigure", id: id}}
       {:ok, _command} = CommandStream.ack(machine.id, id)
       sent_at = DateTime.utc_now() |> DateTime.add(-seconds) |> DateTime.to_iso8601()
-      machine = set!(machine, %{vm_settings_change: Map.put(get(machine).vm_settings_change, "sent_at", sent_at)})
+      host = set!(host, %{vm_size_change: Map.put(get(host).vm_size_change, "sent_at", sent_at)})
       {machine, host}
     end
 
@@ -1146,7 +1242,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       {:ok, _} = Infrastructure.report_host(machine.id, figures_report(@bigger))
       assert %{vm_settings: @bigger, vm_settings_change: nil} = get(machine)
       assert "infrastructure.host_vm_settings_applied" in event_types()
-      refute Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+      refute Infrastructure.host_draining?(get(host))
     end
 
     test "the machine's stream reconnecting without the outcome gets the change again; a settled one is not sent" do
@@ -1161,7 +1257,8 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       {:ok, _} = Infrastructure.report_host(machine.id, settings_report(%{"type" => "vm.reconfigure", "ok" => true}))
       {:ok, _commands} = Control.connect(machine.id, nil)
       refute_receive {CommandStream, :command, %{type: "vm.reconfigure"}}, 50
-      assert :ok = HostVm.resend_settings("hst_none")
+      assert :ok = HostVm.resend_unsettled("hst_none")
+      assert :ok = HostVm.resend_unsettled(host_id)
     end
 
     test "an agent that declines vm.reconfigure fails the change; the old settings stay" do
@@ -1174,8 +1271,8 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert Infrastructure.host_status(get(host)) == "Settings failed"
 
       # Declined twice, or for a machine with no change, nothing more.
-      assert :ok = HostVm.settings_declined(machine.id, "again")
-      assert :ok = HostVm.settings_declined("hst_none", "again")
+      assert :ok = HostVm.command_declined(%{type: "vm.reconfigure", host_id: host.id}, "again")
+      assert :ok = HostVm.command_declined(%{type: "vm.reconfigure", host_id: "hst_none"}, "again")
       assert get(machine).vm_settings_change["failed"] == "This agent does not know vm.reconfigure."
     end
 
@@ -1193,7 +1290,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
     test "past its deadline, an unsettled change no longer refuses another" do
       {machine, _host} = sent_change!(901)
       other = %{@first | "disk_gb" => 200}
-      assert {:ok, %{vm_settings_change: %{"wanted" => ^other}}} = Infrastructure.change_host_vm_settings(machine.id, other, "mac_app")
+      assert {:ok, %{vm_size_change: %{"wanted" => ^other}}} = Infrastructure.change_host_vm_settings(machine.id, other, "mac_app")
     end
 
     test "a change with no run on the VM is sent at once" do
@@ -1213,15 +1310,29 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert %{vm_settings: @first, vm_settings_change: %{"failed" => "Resize-VHD failed"}} = get(machine)
       assert Infrastructure.host_status(get(host)) == "Settings failed"
       assert Infrastructure.host_vm_settings(machine.id).failed == "Resize-VHD failed"
-      refute Infrastructure.host_draining?(get(host), Infrastructure.list_hosts())
+      refute Infrastructure.host_draining?(get(host))
       machine_id = machine.id
 
       assert [%{payload: %{machine_id: ^machine_id, error: "Resize-VHD failed"}, summary: %{title: "Host VM settings failed"}}] =
                Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.host_vm_settings_failed"))
 
       # Asking for the settings the VM has ends the failed change.
-      assert {:ok, %{vm_settings_change: nil}} = Infrastructure.change_host_vm_settings(machine.id, @first, "mac_app")
+      assert {:ok, %{vm_size_change: nil}} = Infrastructure.change_host_vm_settings(machine.id, @first, "mac_app")
       assert Infrastructure.host_status(get(host)) == nil
+    end
+
+    test "a reconfigure that failed before a command the machine carried out after it fails the change with its error" do
+      {machine, host} = sized_machine!()
+      {:ok, _} = Infrastructure.change_host_vm_settings(machine.id, @bigger, "mac_app")
+      assert_receive {CommandStream, :command, %{type: "vm.reconfigure"}}
+
+      started = %{"type" => "vm.start", "ok" => true}
+      failed = %{"type" => "vm.reconfigure", "ok" => false, "error" => "Resize-VHD failed"}
+      report = put_in(settings_report(started), ["host_vm", "earlier_failures"], [failed, %{"type" => "vm.restart", "ok" => true}, "nonsense"])
+      {:ok, _} = Infrastructure.report_host(machine.id, report)
+      assert %{vm_settings: @first, vm_settings_change: %{"failed" => "Resize-VHD failed"}} = get(machine)
+      assert Infrastructure.host_status(get(host)) == "Settings failed"
+      refute Map.has_key?(get(machine).last_report["host_vm"], "earlier_failures")
     end
 
     test "settings that do not fit, a smaller disk, a machine that has not said what it has, and no machine are refused" do
@@ -1240,7 +1351,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       {:ok, %{token: token}} = Infrastructure.mint_enrolment_token("pac_owned")
       {:ok, %{host: lone}} = Infrastructure.enrol_host(token, %{name: "lab"})
       assert {:error, :no_machine} = Infrastructure.change_host_vm_settings(lone.id, @first, "mac_app")
-      refute Infrastructure.host_draining?(lone, Infrastructure.list_hosts())
+      refute Infrastructure.host_draining?(lone)
 
       assert get(machine).vm_settings_change == nil
       refute_receive {CommandStream, :command, %{type: "vm.reconfigure"}}, 50
@@ -1257,7 +1368,7 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
   end
 
   test "the Entity keeps the new fields" do
-    assert [:kind, :machine_id, :recovery, :vm_settings, :vm_settings_change] -- Host.fields() == []
+    assert [:kind, :machine_id, :recovery, :vm_settings, :vm_settings_change, :vm_name, :vm_size, :vm_size_change, :vm_address, :stopped_by] -- Host.fields() == []
     assert %{kind: nil} = Entity.new(Host, %{}, @now)
   end
 end

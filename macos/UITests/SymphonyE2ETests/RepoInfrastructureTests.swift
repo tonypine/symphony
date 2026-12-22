@@ -55,7 +55,7 @@ final class RepoInfrastructureTests: XCTestCase {
         page.keepPicture("the menu of versions")
         page.app.typeKey(.escape, modifierFlags: [])
         try page.button("Cancel").click()
-        XCTAssertTrue(page.app.sheets.firstMatch.waitForNonExistence(timeout: 10), "Cancel left the deploy's sheet open")
+        XCTAssertTrue(page.app.sheets.firstMatch.isGone(within: 10), "Cancel left the deploy's sheet open")
 
         // Remove comes on once the name is whole.
         try page.found("label == 'More for preview'", "preview's menu").click()
@@ -84,7 +84,7 @@ private struct InfrastructurePage {
     @discardableResult
     func found(_ format: String, _ what: String, file: StaticString = #filePath, line: UInt = #line) throws -> XCUIElement {
         let element = app.descendants(matching: .any).matching(NSPredicate(format: format)).firstMatch
-        guard element.waitForExistence(timeout: 15) else {
+        guard element.exists(within: 15) else {
             keepPicture("when it was not there")
             throw stop("the page does not show \(what)", file: file, line: line)
         }

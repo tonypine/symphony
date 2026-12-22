@@ -15,10 +15,14 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
+	"github.com/tonypine/symphony/host_agent/internal/linuxsetup"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/docker"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox/macuser"
+	"github.com/tonypine/symphony/host_agent/internal/vmcheck"
 )
 
 func execAsUser(args []string) error { return macuser.ExecAsUser(args) }
@@ -84,7 +88,11 @@ func provisionDesktop(args []string, progress, failures io.Writer) error {
 	if name := desktopUserOption(*named, *configDir); name != "" {
 		driver.UseExistingDesktopUser(name)
 	}
-	return runProvisioning(desktopProvisioningTimeout, driver.ProvisionDesktop, progress, failures)
+	provision := driver.ProvisionDesktop
+	if vmcheck.IsSetUp(*configDir) {
+		provision = driver.ProvisionOwnDesktop
+	}
+	return runProvisioning(desktopProvisioningTimeout, provision, progress, failures)
 }
 
 // provisionOperator is `symphony-agent provision-operator -authorized-key <public key>`, run once as
@@ -176,6 +184,61 @@ func logDesktopUser(logger *log.Logger, name string, ensure func(context.Context
 		logger.Printf("the desktop user %s logs in at the host's next restart (made %t, auto-login set %t): until then desktop jobs are refused", name, state.Made, state.AutoLoginSet)
 	}
 	return state, err
+}
+
+// setUpPlatform gives a new host VM what every one of its platform has.
+func setUpPlatform(ctx context.Context, images string, withoutSysbox bool, progress io.Writer) error {
+	if runtime.GOOS != "darwin" {
+		return linuxsetup.SetUp{WithoutSysbox: withoutSysbox}.Run(ctx, progress)
+	}
+	driver, err := desktopUserDriver(log.New(progress, "", 0), "")
+	if err != nil {
+		return err
+	}
+	return driver.SetUpVM(ctx, hostvm.XcodeVersion, images, progress)
+}
+
+// macGitHubJobsAtStart are a Mac's GitHub jobs as the agent's start finds them (macuser.GitHubJobs).
+type macGitHubJobsAtStart interface {
+	githubrunner.Machine
+	FenceAtStart(ctx context.Context) error
+	ServeDesktops(ctx context.Context)
+}
+
+// macGitHubJobs are a Mac's GitHub jobs; a test puts others.
+var macGitHubJobs = func(driver *macuser.Driver, logger *log.Logger) macGitHubJobsAtStart {
+	return macuser.NewGitHubJobs(driver, logger)
+}
+
+// githubJobs is where the host's GitHub jobs run; nil where there are no sandboxes either.
+func githubJobs(driver sandbox.Driver, logger *log.Logger) githubrunner.Machine {
+	switch driver := driver.(type) {
+	case *docker.Driver:
+		containers := &githubrunner.Containers{Firewall: driver.Firewall}
+		if err := containers.Clean(context.Background()); err != nil {
+			logger.Printf("what a crash left of the GitHub jobs' disks stays: %v", err)
+		}
+		return containers
+	case *macuser.Driver:
+		jobs := macGitHubJobs(driver, logger)
+		if err := jobs.FenceAtStart(context.Background()); err != nil {
+			logger.Printf("%v: the next GitHub job loads it again, and does not start without it", err)
+		}
+		jobs.ServeDesktops(context.Background())
+		return jobs
+	}
+	return nil
+}
+
+// vmChecks are what a new host VM passes before it takes work.
+func vmChecks(driver sandbox.Driver, agentExecutable string) []vmcheck.Check {
+	switch driver := driver.(type) {
+	case *docker.Driver:
+		return driver.VMChecks(agentExecutable)
+	case *macuser.Driver:
+		return driver.VMChecks()
+	}
+	return nil
 }
 
 // startingDriver is what the agent's start clears and makes on a macOS host (macuser.Driver).

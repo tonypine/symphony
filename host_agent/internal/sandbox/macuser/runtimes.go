@@ -230,8 +230,7 @@ func (d *Driver) runFillMise(ctx context.Context, fresh string, network bool, en
 func (d *Driver) killFillProcesses(account account) {
 	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 	defer cancel()
-	// pkill answers 1 when the account runs nothing.
-	if _, err := d.run(ctx, d.Tools.Pkill, "-KILL", "-U", account.uid); err != nil && exitCode(err) != 1 {
+	if err := d.endAccountProcesses(ctx, account); err != nil {
 		d.Log.Printf("runtime fill: the fill account's processes: %v", err)
 	}
 }

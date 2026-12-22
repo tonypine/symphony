@@ -11,8 +11,8 @@ name: macos-checks
 #   macos checks (scripts) on ubuntu-latest: the Xcode selection script, the shared test helpers and the
 #                       macOS end-to-end test's scripts.
 # The two Mac jobs share one login session, so a step that uses the screen, the keyboard, the
-# keychain search list or the Symphony app runs under the desktop lock (scripts/ci/desktop-lock.sh,
-# its `shell:`): one such step at a time on the VM, while builds and tests run beside it. Its
+# keychain search list or the Symphony app runs through scripts/ci/desktop-step.sh (its
+# `shell:`), under the desktop lock there or at the agent's word on a VM whose jobs have accounts of their own: one such step at a time on the VM, while builds and tests run beside it. Its
 # timeout-minutes is the lock's wait plus its run limit, so a step waiting in line never reads as a
 # hang. A job runs only when one of its groups is on.
 #
@@ -75,6 +75,11 @@ on:
         type: boolean
         default: false
 
+    outputs:
+      tested-build-sha256:
+        description: The SHA-256 of the `tested-build` artifact, which a clean run's smoke test keeps for the release.
+        value: ${{ jobs.app.outputs.tested-build-sha256 }}
+
 permissions:
   contents: read
 
@@ -122,15 +127,26 @@ jobs:
           sh scripts/ci/macos-host-remote-login-test.sh
           python3 -I scripts/ci/host-e2e/scripted_model_test.py
 
+      # scripts/ci/desktop-step.sh, and that each step that runs through it names the variables it reads.
+      - name: Test the desktop steps
+        if: ${{ inputs.fail_fast && success() || !inputs.fail_fast && !cancelled() }}
+        run: python3 -I scripts/ci/desktop-steps-test.py
+
+      - name: Test the hand-over of the tested build
+        if: ${{ inputs.fail_fast && success() || !inputs.fail_fast && !cancelled() }}
+        run: bash scripts/ci/tested-build-test.sh
+
   # The app's executable and everything that runs on it or on the Symphony release.
   app:
     name: macos checks (app)
     if: ${{ inputs.build || inputs.update || inputs.smoke || inputs.installer || inputs.e2e || inputs.helpers }}
     # The app targets macOS 26 (DD3): its tests run only on 26 or later, built with the Xcode pinned
     # in .xcode-version, which the runner has beside the image's own.
-    runs-on: [self-hosted, macOS, tahoe]
+    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","macOS","tahoe"]') }}
     # Room for the desktop steps to wait for the other runner's.
     timeout-minutes: 115
+    outputs:
+      tested-build-sha256: ${{ steps.tested-build.outputs.sha256 }}
     env:
       SYMPHONY_CI_REF: ${{ inputs.ref }}
       CLEAN: ${{ inputs.clean }}
@@ -196,7 +212,7 @@ jobs:
       # change, so it holds the desktop.
       - name: Test the QA signing identity script
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.helpers }}
-        shell: bash scripts/ci/desktop-lock.sh --wait 15 --limit 5 -- bash -e {0}
+        shell: bash scripts/ci/desktop-step.sh --no-screen --wait 15 --limit 5 -- bash -e {0}
         timeout-minutes: 20
         run: time sh scripts/qa/install-test-signing-identity-test.sh
 
@@ -222,9 +238,9 @@ jobs:
       # The release and the app around it, built as the `release` workflow builds them, and the
       # release smoke test on the app's launcher: the service-instance step (the release running
       # as the service under symphony@127.0.0.1, registered with epmd) runs nowhere else. The release
-      # comes from the store under this run's build number and commit, and is filed there: on main
-      # the release job publishes that same build rather than compile it a second time.
+      # comes from the store under this run's build number and commit, and is filed there.
       - name: Smoke-test the release
+        id: smoke
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.smoke }}
         env:
           SYMPHONY_BUILD_NUMBER: ${{ github.run_number }}
@@ -248,6 +264,30 @@ jobs:
           time scripts/release/smoke_test.sh "$app/Contents/Resources/symphony" "$GITHUB_WORKSPACE/symphony.yml"
           ditto -c -k --keepParent "$app" "$RUNNER_TEMP/Symphony.zip"
           echo "Symphony.zip: $(stat -f %z "$RUNNER_TEMP/Symphony.zip") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # What passed the smoke test, as a file of the run's own with its SHA-256 (scripts/ci/tested-build.sh): the
+      # `release` job publishes it, on whichever Mac and account it runs.
+      - name: Pack the tested build
+        id: tested-build
+        if: ${{ !cancelled() && inputs.clean && steps.smoke.outcome == 'success' }}
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          sha256="$(bash scripts/ci/tested-build.sh pack "$RUNNER_TEMP/tested-build.tar.gz" "$RUNNER_TEMP/smoke/SymphonyBar" "$RUNNER_TEMP/smoke/symphony" "$COMMIT" "$BUILD_NUMBER")"
+          echo "sha256=$sha256" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Keep the tested build for the release
+        if: ${{ !cancelled() && steps.tested-build.outcome == 'success' }}
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: tested-build
+          path: ${{ runner.temp }}/tested-build.tar.gz
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+          # As long as GitHub lets the run be run again: the release job may be run again alone.
+          retention-days: 30
 
       # Update, Restart and rollback end to end (macos/Tests/e2e/README.md) on releases N and N+1
       # of this commit. The app's executable and the two Symphony releases come from the store,
@@ -297,7 +337,7 @@ jobs:
       # there fails here first: before the merge, and on main before a release.
       - name: Run the app's end-to-end tests
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.e2e && steps.e2e-tests.outcome == 'success' }}
-        shell: bash scripts/ci/desktop-lock.sh --wait 30 --limit 15 -- bash -e {0}
+        shell: bash scripts/ci/desktop-step.sh --wait 30 --limit 15 --env CLEAN --env SYMPHONY_CI_REF -- bash -e {0}
         timeout-minutes: 45
         run: |
           cd macos
@@ -317,7 +357,7 @@ jobs:
       # trusts it, and its XCUITests click the app's menu and alerts, so it holds the desktop.
       - name: Test update, restart and rollback
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.update && steps.update-pieces.outcome == 'success' && steps.e2e-tests.outcome == 'success' }}
-        shell: bash scripts/ci/desktop-lock.sh --wait 15 --limit 25 -- bash -e {0}
+        shell: bash scripts/ci/desktop-step.sh --wait 15 --limit 25 --env CLEAN --env SYMPHONY_CI_REF --env SYMPHONY_E2E_TRUST_CERT --env SYMPHONY_E2E_WORK_ROOT --env SYMPHONY_E2E_UI_TESTS_BUILD -- bash -e {0}
         timeout-minutes: 40
         env:
           # The runner may trust the throwaway signing certificate for code signing (with sudo)
@@ -341,7 +381,7 @@ jobs:
       - name: Remove what a killed update test left
         if: ${{ (failure() || cancelled()) && inputs.update }}
         continue-on-error: true
-        shell: bash scripts/ci/desktop-lock.sh --wait 2 --limit 1 -- bash -e {0}
+        shell: bash scripts/ci/desktop-step.sh --wait 2 --limit 1 --env CLEAN --env SYMPHONY_CI_REF -- bash -e {0}
         timeout-minutes: 4
         run: sh scripts/ci/update-test-leftovers.sh "$RUNNER_TEMP/symphony-e2e"
 
@@ -414,7 +454,7 @@ jobs:
   tests:
     name: macos checks (tests)
     if: ${{ inputs.unit || inputs.build || inputs.sandbox }}
-    runs-on: [self-hosted, macOS, tahoe]
+    runs-on: ${{ fromJSON(vars.MACOS_RUNNER || '["self-hosted","macOS","tahoe"]') }}
     # Room for the desktop steps to wait for the other runner's.
     timeout-minutes: 115
     env:

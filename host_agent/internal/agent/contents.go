@@ -14,6 +14,23 @@ import (
 // contentsWithin is how long docker has to say what the host holds.
 const contentsWithin = 20 * time.Second
 
+// dataMeasuredEvery is how long a measure of the sites' data is good for: one reads every file of a Redis and asks
+// Postgres.
+const dataMeasuredEvery = 10 * time.Minute
+
+// dataBytes measures the sites' data when the last measure is old; nil when it is not, or the host runs no site.
+func (a *Agent) dataBytes(ctx context.Context) map[string]int64 {
+	a.heartbeat.mu.Lock()
+	fresh := time.Since(a.heartbeat.dataBytesAt) < dataMeasuredEvery
+	a.heartbeat.mu.Unlock()
+	if fresh || a.EnvironmentsOff {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, contentsWithin)
+	defer cancel()
+	return apply.Applier{Run: a.Docker}.DataBytes(ctx)
+}
+
 // unnamedVolumes is the name volumes made without one are listed by, when no container that is there has
 // them.
 const unnamedVolumes = "unnamed volumes"

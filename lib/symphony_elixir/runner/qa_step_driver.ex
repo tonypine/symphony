@@ -24,6 +24,9 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
       (`UiSessions.check_places/2`) at the QA target, on starts of its own, stopped after: `checked`, each with its
       `problem` when it has one.
     * `qa_reached_places`: the names of the places the change reaches (`places`), with no app started.
+    * `qa_desktop_controlled`: whether a person held the VM's desktop from a Watch window at any time `since` (an ISO
+      8601 time), as the host agent's socket tells (`GET /run/desktop/controlled`): `controlled`. A sandbox with no
+      agent socket, or a host with no desktop to hold (it answers 404), says no.
     * `qa_gallery`: `ui_catalog_list`, as the plan's facts read the Gallery: one entry per component
       with its states as `variations`.
 
@@ -54,7 +57,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   manifest, nil when it has none Symphony reads), `catalog_draw_args` (its catalog's `draw_args`), `catalog_program?` (whether its built program draws it), `workspace`, `base_branch`, `open_base` (a function of the
   base's checkout and its manifest, nil for the change's, answering `{:ok, sessions}` or `{:error, reason}`), `close_base` (ends them; `UiSessions.close/1` by default) and `command` (a function of
   a program, its arguments and the directory, answering `{output, status}`; `System.cmd/3` by
-  default).
+  default), and `agent_socket` (the host agent's, which tells whether a person held the desktop).
   """
 
   use Agent
@@ -63,7 +66,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   alias SymphonyElixir.Png
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.Product.Catalog
-  alias SymphonyElixir.Runner.SecretRedaction
+  alias SymphonyElixir.Runner.{AgentSocket, Prepare, SecretRedaction}
   alias SymphonyElixir.Runner.UiSessions
   alias SymphonyElixir.Runner.UiTools
 
@@ -100,6 +103,7 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
         open_base: Keyword.fetch!(options, :open_base),
         close_base: Keyword.get(options, :close_base, &UiSessions.close/1),
         command: Keyword.get(options, :command, &command/3),
+        agent_socket: Keyword.get(options, :agent_socket),
         starts: 0,
         running: nil
       }
@@ -231,6 +235,8 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
     {with({:ok, names} <- reached_places(state), do: {:ok, %{"places" => names}}), state}
   end
 
+  defp tool("qa_desktop_controlled", %{"since" => since}, state) when is_binary(since), do: {desktop_controlled(state.agent_socket, since), state}
+
   defp tool("qa_gallery", _arguments, state) do
     answer =
       with {:ok, entries} <- with_fresh_app(state, fn -> catalog(state.ui_sessions, product_arguments(state)) end) do
@@ -242,6 +248,24 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   end
 
   defp tool(name, _arguments, state), do: {{:error, {:qa_tool, "qa_tool_unavailable", "#{name} is not a tool of a pass on a host"}}, state}
+
+  defp desktop_controlled(nil, _since), do: {:ok, %{"controlled" => false}}
+
+  defp desktop_controlled(socket, since) do
+    case AgentSocket.request(socket, "GET", "/run/desktop/controlled?" <> URI.encode_query(since: since), nil, timeout_ms: 10_000) do
+      {:ok, 200, body} -> read_controlled(body)
+      {:ok, 404, _body} -> {:ok, %{"controlled" => false}}
+      {:ok, status, body} -> {:error, {:qa_tool, "desktop_unreadable", "the host agent answered #{status}: #{String.slice(String.trim(body), 0, 200)}"}}
+      {:error, reason} -> {:error, {:qa_tool, "desktop_unreadable", inspect(reason)}}
+    end
+  end
+
+  defp read_controlled(body) do
+    case Jason.decode(body) do
+      {:ok, %{"controlled" => controlled}} when is_boolean(controlled) -> {:ok, %{"controlled" => controlled}}
+      _other -> {:error, {:qa_tool, "desktop_unreadable", "the host agent's answer is not one Symphony reads: #{String.slice(body, 0, 200)}"}}
+    end
+  end
 
   defp launch(arguments, settings, state) do
     start_arguments = start_arguments(state, settings, arguments["window"])
@@ -553,11 +577,11 @@ defmodule SymphonyElixir.Runner.QaStepDriver do
   defp base_pictures(_state, _base, {:no_list, _why}, _width), do: {:ok, %{}}
 
   defp base_pictures(state, base, {:ok, manifest}, width) do
-    checkout = state.workspace <> ".qa-base"
+    checkout = Prepare.beside_workspace(state.workspace, Path.basename(state.workspace) <> ".qa-base")
     _removed = git(state, ["worktree", "remove", "--force", checkout])
     File.rm_rf(checkout)
 
-    case git(state, ["worktree", "add", "--detach", checkout, base]) do
+    case git(state, ["worktree", "add", "--force", "--detach", checkout, base]) do
       {_output, 0} ->
         try do
           draw_base(state, {checkout, manifest}, width)

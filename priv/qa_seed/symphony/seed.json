@@ -1436,6 +1436,29 @@
           "runs": 3
         }
       }
+    },
+    {
+      "stream": "infrastructure",
+      "minutes_ago": 50,
+      "type": "infrastructure.github_job_not_rerun",
+      "payload": {
+        "github_job_id": 7,
+        "repository_id": "symphony",
+        "name": "build (macos)",
+        "cause": "gh: Not Found (HTTP 404)"
+      }
+    },
+    {
+      "stream": "infrastructure",
+      "minutes_ago": 30,
+      "type": "infrastructure.github_runners_failing",
+      "payload": {
+        "host_id": "hst_qa_br_se1",
+        "name": "br-se1-qa",
+        "repository_id": "symphony",
+        "failures": 3,
+        "cause": "It could not start: its disks: no such volume"
+      }
     }
   ]
 }

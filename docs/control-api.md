@@ -955,7 +955,8 @@ can't be read, as `GET /api/v1/state` does.
 # The events across tickets (the Journal)
 
 `GET /api/v1/events?since=&until=&repo=&epic=&classes=&notable=&limit=`: the events of every ticket,
-and of Symphony's own stream (its pauses and questions), newest first and paged
+of Symphony's own stream (its pauses and questions) and, of the infrastructure stream, the GitHub
+runners that keep failing on a VM and the GitHub jobs not run again, newest first and paged
 (`SymphonyElixir.TicketEvents.Journal`). It reads Symphony's store only and makes no Linear request.
 
 ```json
@@ -977,8 +978,8 @@ and of Symphony's own stream (its pauses and questions), newest first and paged
 | Parameter | What it does |
 | --- | --- |
 | `since`, `until` | ISO 8601; keep the events after `since` and before `until` (both exclusive). |
-| `repo` | A repository's key: its tickets' events, and Symphony's own (they hold every repository). |
-| `epic` | An epic's identifier: the epic's own events and its sub-tickets'. Symphony's own are left out. |
+| `repo` | A repository's key: its tickets' events, its GitHub jobs', and Symphony's own and the VMs' (they hold every repository). |
+| `epic` | An epic's identifier: the epic's own events and its sub-tickets'. Symphony's own and the infrastructure's are left out. |
 | `classes` | Comma-separated: `finding`, `move`, `note`, `pause`, `person`, `question`, `rule`, `run`, `situation`, `ticket`, `verdict`. |
 | `notable` | `true` (the default): the notable events only; `false`: every event. |
 | `limit` | Default 50, at most 200. A page never ends inside a group of events that share one `at`. |
@@ -987,7 +988,7 @@ Each event is the ticket feed's event (`GET /api/v1/repos/:repo_key/tickets/:id/
 
 | Field | What it holds |
 | --- | --- |
-| `ticket` | `repo_key`, `identifier` and `title` from the ticket's record; null fields on Symphony's own stream. |
+| `ticket` | `repo_key`, `identifier` and `title` from the ticket's record; null fields on Symphony's own stream and for a VM's runners; a GitHub job has its `repo_key` alone. |
 | `class` | The event's class, as `classes` filters it; `other` for a type no class names. |
 | `notable` | Whether a rule of the notable rule set holds for it (below). |
 | `by` | Who did it: `{kind, name}`, `kind` one of `symphony`, `rule` (`name` the rule: `CI wait`, `PR watcher R22`, `Self-heal`), `person` (the Director) or `run` (`name` its kind, with its `run_id`). |
@@ -1003,7 +1004,9 @@ phase entered, or a person's move or cancel; a question asked or answered; a tic
 lasted at least 15 minutes (or has, so far); a `rule.action`; a fix ticket self-heal filed or a ticket
 split off (`ticket.filed`); a ticket shipped (entered Done) or cancelled; a release installed
 (Symphony's pause lost an update's build reason); the factory paused or resumed (Symphony's own pause
-set or cleared); a `situation.changed` to `waiting_on_you`, `retrying` or `blocked_by_ticket`.
+set or cleared); a `situation.changed` to `waiting_on_you`, `retrying` or `blocked_by_ticket`; the
+third GitHub runner in a row that failed the same way on a VM (`infrastructure.github_runners_failing`);
+a GitHub job whose runner broke that is not run again (`infrastructure.github_job_not_rerun`).
 
 ## The `rule.action` event
 

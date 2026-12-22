@@ -10,7 +10,8 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
 
   alias SymphonyElixir.{BuildInfo, ControlToken, DeployWorld, Infrastructure, SavedEnvironments}
   alias SymphonyElixir.ClaudeCode.Release
-  alias SymphonyElixir.Infrastructure.{Environment, Host, HostManifest, Store}
+  alias SymphonyElixir.GitHubRunners.Runners
+  alias SymphonyElixir.Infrastructure.{Entity, Environment, Host, HostManifest, Store}
   alias SymphonyElixirWeb.Plugs.AgentCredential
 
   @endpoint SymphonyElixirWeb.Endpoint
@@ -156,6 +157,15 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
              ] = hosts["hosts"]
 
       assert [%{"last_report" => %{"contents" => %{"projects" => [%{"name" => "by-hand"}, %{"containers" => 2, "volumes" => [_postgres, _redis]}]}}}] = hosts["hosts"]
+
+      # What holds its places, and the memory it has left.
+      assert [%{"last_report" => %{"capacity" => %{"sandboxes" => ["mayor-profile-SY-1"], "memory_available_mb" => 5120}}}] = hosts["hosts"]
+
+      # The answer carries the limits a person set on the host, from then on.
+      refute Map.has_key?(post_json("/agent/report", report, credential) |> json_response(200), "vm_limits")
+      {:ok, _host} = Infrastructure.change_host_limits(host_id, %{"tickets" => 1})
+      assert %{"vm_limits" => %{"tickets" => 1, "places" => places}} = post_json("/agent/report", report, credential) |> json_response(200)
+      assert is_integer(places)
 
       odd_platform = put_in(report, ["machine", "vm_platform"], "virtualbox")
       assert %{"host_id" => ^host_id} = post_json("/agent/report", odd_platform, credential) |> json_response(200)
@@ -322,6 +332,29 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert Infrastructure.run_start_refusal(Store.read(fn -> Store.get(Host, host_id) end)) == nil
     end
 
+    test "a GitHub runner's configuration goes to the host it starts on, and why there is none", %{host_id: host_id, credential: credential} do
+      bin = Path.join(System.tmp_dir!(), "gh-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(bin)
+      path = System.get_env("PATH")
+      System.put_env("PATH", bin <> ":" <> path)
+      on_exit(fn -> System.put_env("PATH", path) end)
+
+      answer = fn script ->
+        File.write!(Path.join(bin, "gh"), "#!/bin/sh\n" <> script)
+        File.chmod!(Path.join(bin, "gh"), 0o755)
+      end
+
+      :ok = Runners.start(host_id, %{key: "web", github: "acme/web"}, ["symphony-linux"], DateTime.utc_now())
+      [%{id: id}] = Runners.list_unended()
+
+      answer.("echo 'gh: Forbidden (HTTP 403)'; exit 1\n")
+      assert %{"error" => %{"code" => "registration", "message" => "GitHub refused it" <> _rest}} = agent_get("/agent/github_runners/#{id}/configuration", credential) |> json_response(502)
+
+      answer.(~s(echo '{"runner": {"id": 7}, "encoded_jit_config": "jit"}'\n))
+      assert agent_get("/agent/github_runners/#{id}/configuration", credential) |> json_response(200) == %{"configuration" => "jit"}
+      assert agent_get("/agent/github_runners/rnr_none/configuration", credential) |> json_response(404)
+    end
+
     test "a manifest the store cannot keep is a refusal", %{host_id: host_id, credential: credential} do
       SavedEnvironments.save!("cycle", "dev", %{host_id: host_id, services: ["redis"]})
       table = HostManifest.table()
@@ -434,10 +467,11 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
     end
 
     test "a Mac's machine asks for the script that provisions its macOS host VM", %{credential: credential} do
-      assert %{"user_data" => "#!/bin/sh\n" <> script} =
+      assert %{"user_data" => "#!/bin/sh\n" <> script, "set_up" => "#!/bin/sh\n" <> set_up} =
                post_json("/agent/host_vm/enrolment", %{platform: "macos", agent_url: "http://192.168.64.1:4000/agent"}, credential) |> json_response(200)
 
       assert script =~ "printf '%s' 'http://192.168.64.1:4000/agent' > /etc/symphony-agent/url\n"
+      assert set_up =~ "printf '%s' 'http://192.168.64.1:4000/agent' > /etc/symphony-agent/url\n"
     end
 
     # The way in of a person's SSH session: the script's key, the VM's own report of its host key, and
@@ -495,6 +529,47 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"status" => "Restart failed"} = Enum.find(hosts["hosts"], &(&1["id"] == host_vm.id))
     end
 
+    test "with several host VMs, the agent reads each one's, asks for one by its host or name, and changes one by its host", context do
+      %{machine_id: machine_id, credential: credential} = context
+      {:ok, %{host: first}} = Infrastructure.enrol_host_vm(machine_id)
+      second = Entity.new(Host, %{name: "android", kind: "host", machine_id: machine_id, vm_name: "android", vm_address: "192.168.231.11", enrolled_at: "2026-12-17T09:00:00Z"}, DateTime.utc_now())
+      {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(Host, second), []} end)
+
+      report = "machine_report.json" |> contract() |> put_in(["machine", "disk_free_gb"], 400)
+      vms = for {vm, host} <- Enum.zip(report["host_vms"], [first, second]), do: Map.put(vm, "host_id", host.id)
+      answer = post_json("/agent/report", %{report | "host_vm" => hd(vms), "host_vms" => vms}, credential) |> json_response(200)
+      {first_id, second_id} = {first.id, second.id}
+
+      assert [
+               %{"host_id" => ^first_id, "name" => "symphony-host", "address" => nil, "vm_settings" => %{"current" => nil}},
+               %{"host_id" => ^second_id, "name" => "android", "address" => "192.168.231.11", "vm_settings" => %{"limits" => _limits}}
+             ] = answer["host_vms"]
+
+      # The first one alone, as an agent from before several reads it.
+      assert %{"host_id" => ^first_id} = answer["host_vm"]
+
+      hosts = build_conn() |> get("/api/v1/infrastructure/hosts") |> json_response(200)
+      machine = Enum.find(hosts["hosts"], &(&1["id"] == machine_id))
+      assert [%{"state" => "Running"} = kept, %{"state" => "Off", "stopped" => true}] = machine["last_report"]["host_vms"]
+      refute Map.has_key?(kept, "last_command")
+
+      ask = fn vm -> post_json("/agent/host_vm/enrolment", Map.merge(%{agent_url: "http://192.168.1.20:4000/agent", making: "create"}, vm), credential) end
+      assert %{"error" => %{"code" => "name_the_vm"}} = ask.(%{}) |> json_response(422)
+      assert %{"host_id" => ^second_id} = ask.(%{name: "android"}) |> json_response(200)
+      assert %{"host_id" => ^second_id} = ask.(%{host_id: second_id}) |> json_response(200)
+
+      change = fn vm ->
+        build_conn()
+        |> put_req_header("authorization", "Bearer " <> credential)
+        |> put_req_header("content-type", "application/json")
+        |> put("/agent/vm_settings", Jason.encode!(Map.merge(%{cpu_cores: 4, memory_gb: 8, disk_gb: 100}, vm)))
+      end
+
+      assert %{"error" => %{"code" => "name_the_vm"}} = change.(%{}) |> json_response(422)
+      assert %{"error" => %{"code" => "unknown_host"}} = change.(%{host_id: "hst_another_machines"}) |> json_response(422)
+      assert %{"vm_settings" => %{"current" => %{"memory_gb" => 8}}} = change.(%{host_id: second_id}) |> json_response(200)
+    end
+
     test "only a machine has a host VM", %{} do
       %{"agent_credential" => credential} = enrolled!()
       assert %{"error" => %{"code" => "not_a_machine"}} = post_json("/agent/host_vm/enrolment", %{}, credential) |> json_response(422)
@@ -532,6 +607,35 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert response(conn, 200) == Base.encode16(:crypto.hash(:sha256, "MZ agent"), case: :lower)
       assert %{"error" => %{"code" => "not_built"}} = build_conn() |> get("/agent/binary/arm64/sha256") |> json_response(404)
     end
+  end
+
+  test "a report of memory enough again starts the runs that waited for it, at once and once" do
+    %{"agent_credential" => credential, "host_id" => host_id} = enrolled!()
+    report = contract("report.json")
+    reported = fn available -> post_json("/agent/report", put_in(report, ["capacity", "memory_available_mb"], available), credential) |> json_response(200) end
+    reported.(1000)
+    {:ok, _host} = Infrastructure.change_host_limits(host_id, %{"tickets" => 1})
+    test = self()
+
+    start_supervised!(
+      {Task,
+       fn ->
+         Process.register(self(), SymphonyElixir.Orchestrator)
+         send(test, :listening)
+
+         Enum.each(Stream.cycle([:ok]), fn _again ->
+           receive do: ({:"$gen_call", from, :queue_changed} -> GenServer.reply(from, :ok) && send(test, :queue_changed))
+         end)
+       end}
+    )
+
+    assert_receive :listening
+    reported.(1200)
+    refute_received :queue_changed
+    reported.(6000)
+    assert_received :queue_changed
+    reported.(6100)
+    refute_received :queue_changed
   end
 
   describe "the runner" do

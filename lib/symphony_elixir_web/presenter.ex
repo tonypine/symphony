@@ -53,6 +53,7 @@ defmodule SymphonyElixirWeb.Presenter do
   alias SymphonyElixir.Dispatch.DependsOn
   alias SymphonyElixir.Dispatch.Order, as: DispatchOrder
   alias SymphonyElixir.GitHub.WebhookSetup.Cache, as: WebhookSetupCache
+  alias SymphonyElixir.GitHubRunners
   alias SymphonyElixir.Linear.Webhook, as: LinearWebhook
   alias SymphonyElixir.Linear.Webhook.Deliveries, as: LinearWebhookDeliveries
   alias SymphonyElixir.Pauses.Backfill, as: PauseBackfill
@@ -445,6 +446,7 @@ defmodule SymphonyElixirWeb.Presenter do
       end
 
     with {:ok, repos} <- RepoStatus.list(running) do
+      repos = Enum.map(repos, &Map.put(&1, :github_jobs, GitHubRunners.offer(&1.key, &1.github)))
       payload = %{generated_at: generated_at, repos: repos}
       {:ok, if(error, do: Map.put(payload, :error, error), else: payload)}
     end

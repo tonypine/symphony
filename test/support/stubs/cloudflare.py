@@ -20,7 +20,8 @@
   edge does with `http_status:404`. Each request passed on is logged as `{"edge": host, "path": path}`. A rule's
   `http_status` is answered here, and a service named as a container is (`http://site:3000`) is reached through
   the tunnel's connectors on this machine: containers of test/fixtures/deploy_e2e/connector, each taking the
-  requests sent with the token of its own tunnel, one after the other. The edge listens before the API answers;
+  requests sent with the token of its own tunnel, one after the other. Those of a second host, a container labelled
+  `symphony.e2e.host` with a Docker of its own, are reached through it. The edge listens before the API answers;
   if it cannot, or if it stops later, the stand-in exits non-zero with the reason on stderr.
 
 `GET /_stub/state` answers the tunnels, records, whether a connector dialled and how many dials came since the
@@ -57,14 +58,30 @@ ZONE_ID = "z1"
 API = "/client/v4"
 CONNECTOR_LABEL = "symphony.e2e.connector"
 CONNECTOR_PORT = 8080
+HOST_LABEL = "symphony.e2e.host"
+
+
+def containers(label, docker=("docker",)):
+    """The running containers of `docker` with `label`."""
+    return subprocess.run([*docker, "ps", "-q", "--filter", f"label={label}"], capture_output=True, text=True).stdout.split()
 
 
 def connectors():
-    """The address of every connector container that runs on this machine."""
-    ids = subprocess.run(["docker", "ps", "-q", "--filter", f"label={CONNECTOR_LABEL}"], capture_output=True, text=True).stdout.split()
+    """How to reach every connector container that runs on this machine, or on a second host in a container of it: an
+    address, or the command that is one connection to it."""
     address = "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}"
-    inspected = [subprocess.run(["docker", "inspect", "-f", address, id], capture_output=True, text=True).stdout.split() for id in ids]
-    return [(addresses[0], CONNECTOR_PORT) for addresses in inspected if addresses]
+    inspected = [subprocess.run(["docker", "inspect", "-f", address, id], capture_output=True, text=True).stdout.split() for id in containers(CONNECTOR_LABEL)]
+    here = [(addresses[0], CONNECTOR_PORT) for addresses in inspected if addresses]
+    inside = [("docker", "exec", "-i", host, "docker") for host in containers(HOST_LABEL)]
+    return here + [[*docker, "exec", "-i", id, "/app/pass"] for docker in inside for id in containers(CONNECTOR_LABEL, docker)]
+
+
+async def connect(target):
+    """One connection to `target`, as connectors/0 gives it: its streams."""
+    if isinstance(target, list):
+        process = await asyncio.create_subprocess_exec(*target, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        return process.stdout, process.stdin
+    return await asyncio.open_connection(*target)
 
 
 class Cloudflare:
@@ -151,7 +168,7 @@ class Cloudflare:
         return base64.b64encode(json.dumps(token).encode()).decode()
 
     def upstreams(self, host, service):
-        """Where to pass a request for `host` to `service`: each address to try, and what to say there first."""
+        """Where to pass a request for `host` to `service`: each connection to try, and what to say there first."""
         target = urllib.parse.urlsplit(service)
         if target.hostname == "localhost" or re.fullmatch(r"[0-9.]+", target.hostname):
             return [((target.hostname, target.port or 80), b"")]
@@ -368,9 +385,9 @@ async def answer_status(writer, status):
 async def open_upstream(upstreams, head):
     """The first of `upstreams` that answers the request `head`: its streams and what it said so far, or None.
     A connector of another tunnel closes without a word."""
-    for (host, port), greeting in upstreams:
+    for target, greeting in upstreams:
         try:
-            reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), 5)
+            reader, writer = await asyncio.wait_for(connect(target), 5)
             writer.write(greeting + head)
             first = await reader.read(65536)
         except (OSError, asyncio.TimeoutError):
@@ -393,7 +410,7 @@ async def edge_connection(cloudflare, reader, writer):
         # A request's body is sent on only once its head was answered, unless it goes straight to a service.
         upstreams = cloudflare.upstreams(host, service)
         if upstreams and not upstreams[0][1]:
-            upstream_reader, upstream_writer = await asyncio.open_connection(*upstreams[0][0])
+            upstream_reader, upstream_writer = await connect(upstreams[0][0])
             upstream_writer.write(head)
         else:
             opened = await open_upstream(upstreams, head)

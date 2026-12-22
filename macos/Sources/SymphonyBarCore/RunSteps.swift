@@ -846,8 +846,14 @@ public struct RunGroupModel: Equatable, Identifiable {
             steps[index] = step
         }
 
-        for event in events where event.type == "step.started" || event.type == "step.completed" || event.type == pushRefusedType {
+        for event in events where stepEventTypes.contains(event.type) {
             let at = event.date
+            // A heavy step that waits for its turn on its host says whose it waits for, until it starts.
+            if event.type == heavyStepWaitingType || event.type == heavyStepStartedType {
+                guard let index = steps.lastIndex(where: { $0.state == .current && !$0.stepID.hasPrefix(setupStepPrefix) }) else { continue }
+                steps[index].reason = event.type == heavyStepWaitingType ? event.summary?.title?.trimmingWhitespace().nonEmpty : nil
+                continue
+            }
             if event.type == pushRefusedType {
                 var refusal = RunStep(
                     id: "\(pushRefusedType)#\(steps.count)", stepID: pushRefusedType,
@@ -900,6 +906,10 @@ public struct RunGroupModel: Equatable, Identifiable {
         let spans = Dictionary(uniqueKeysWithValues: startedAt.map { index, start in (index, StepSpan(start: start, end: endedAt[index])) })
         return (steps, spans)
     }
+
+    static let heavyStepWaitingType = "heavy_step.waiting"
+    static let heavyStepStartedType = "heavy_step.started"
+    private static let stepEventTypes: Set<String> = ["step.started", "step.completed", pushRefusedType, heavyStepWaitingType, heavyStepStartedType]
 
     static let endedInStep = "The run ended during this step"
 

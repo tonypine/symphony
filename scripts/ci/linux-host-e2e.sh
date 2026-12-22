@@ -24,11 +24,15 @@
 #      run, so a PR that changes images/run never waits on, or races, its publish);
 #   4. the host: mint an enrolment token, write its address and Symphony's authority (the mint's
 #      agent_url and ca_pem) where the agent reads them, install the agent the release serves (its
-#      download trusting that authority) as root, wait for its enrolment and capacity;
+#      download trusting that authority) as root, set this machine up as a new host VM is (symphony-agent
+#      set-up), wait for its enrolment and capacity, and for the checks a new VM passes before it takes
+#      work (a container of its own);
 #      then, as a person would, run commands on it (bin/symphony-app host ssh <host> -- …): input of
 #      20 MB back byte for byte, both outputs, the exit status, root, a time limit that ends the
 #      process group, Ctrl-C, the same limit with the agent killed, a process left running that
 #      outlives that, no command without the control token and no command's text in the journal;
+#      and open a shell there (bin/symphony-app vm shell <host>) in a terminal of their own size,
+#      type in it and get its exit status back;
 #   5. file a ticket and follow it from the control API through each stage: dispatched to the host,
 #      setup steps; the agent's edit of a protected path (.github/workflows/greet.yml) refused, its
 #      question to the Director (whose option unlocks that path) and the step paused on it; the
@@ -40,7 +44,9 @@
 #      accepts the granted path), PR opened, the next turn opened with the changed answer
 #      (question.answer_corrected) and the handoff step passed. A stage that does not come in time
 #      fails with its name and the ticket's events. Code Review and the merge run on Symphony itself, not on a host: their
-#      own tests cover them, and the scripted model has no reviewer's replies;
+#      own tests cover them, and the scripted model has no reviewer's replies. Then two tickets at once on the host
+#      (scripts/ci/host-e2e/heavy_steps.sh), whose tests run one after the other: the host takes one heavy step at a time,
+#      and a GitHub job gets a runner there (scripts/ci/host-e2e/github_jobs.sh), which breaks; after the restart in 6 the job runs again;
 #   6. Symphony's address through Cloudflare, with Cloudflare's API, DNS and edge stood in
 #      (test/support/stubs/cloudflare.py, its edge on 443 under a certificate Symphony's authority
 #      signs) and the real, pinned cloudflared Symphony downloads, kept off Cloudflare by TUNNEL_EDGE
@@ -55,7 +61,9 @@
 #      over and deployed twice without a moment down, a third deploy's failed migration keeps the second,
 #      Symphony restarted as a release with another cloudflared replaces the host's connector, a live version
 #      that broke is replaced by the deploy that fixes it, and the site comes back from a restart of Docker;
-#   8. teardown: no sandbox container, network, volume or network monitor (`ip monitor`) left; after
+#   8. the move of that site to a second host with its data (scripts/ci/host-e2e/move.sh): no moment down, every row the
+#      old database took is in the new one, and the old copy goes only on a person's yes;
+#   9. teardown: no sandbox container, network, volume or network monitor (`ip monitor`) left; after
 #      the restart in 6 only the new Symphony's monitor runs.
 #
 # Environment: E2E_RELEASE (a built release to use), E2E_ENGINE_PORT (the loopback HTTP port,
@@ -69,7 +77,10 @@ stage_timeout="${E2E_STAGE_TIMEOUT:-300}"
 repo_key=greet
 owner_repo=e2e/greet
 
+. "$repo/scripts/ci/host-e2e/heavy_steps.sh"
+. "$repo/scripts/ci/host-e2e/github_jobs.sh"
 . "$repo/scripts/ci/host-e2e/deploys.sh"
+. "$repo/scripts/ci/host-e2e/move.sh"
 
 usage() {
   echo "usage: scripts/ci/linux-host-e2e.sh [--teardown] <work dir>" >&2
@@ -300,6 +311,27 @@ os.execv(sys.argv[2], sys.argv[2:])' "$work/host-command.pid" "$release/bin/symp
   log "stage passed: commands on the host"
 }
 
+# A person's shell on the host through the real CLI, Symphony and agent (`vm shell`): a login shell as
+# root in a terminal sized as the person's, on a connection of its own, never the command channel; what
+# is typed goes in, what it prints comes back, its exit status is the CLI's and the session's on the
+# ledger.
+vm_shell() {
+  log "stage: a shell on the host"
+  failed() { log "STAGE FAILED: a shell on the host: $1"; cat "$work/logs/vm-shell.out" >&2 || true; sudo tail -20 /var/log/symphony-agent.log >&2; exit 1; }
+  host="$(curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -r '[.hosts[] | select(.last_report.vm_sessions? == true) | .id] | first')"
+  [ -n "$host" ] && [ "$host" != null ] || failed "no host's agent takes live sessions"
+  status=0
+  # script gives the CLI the terminal a person has, 101 columns by 33 rows.
+  printf 'stty size; id -u; exit 5\n' | SYMPHONY_CONTROL_URL="$engine" SYMPHONY_CONTROL_TOKEN="$(cat "$work/state/control_token")" \
+    script -qec "stty cols 101 rows 33; '$release/bin/symphony-app' vm shell '$host'" /dev/null >"$work/logs/vm-shell.out" 2>&1 || status=$?
+  [ "$status" = 5 ] || failed "the shell's exit status came back as $status"
+  # The shell's prompt may end its bracketed paste on the same line: the size ends it.
+  tr -d '\r' <"$work/logs/vm-shell.out" | grep -q '33 101$' || failed "the shell's terminal is not sized as the person's"
+  tr -d '\r' <"$work/logs/vm-shell.out" | grep -qx '0' || failed "the shell is not root's"
+  control GET infrastructure/hosts/ssh_sessions | jq -e '.sessions[0] | .command == "shell" and .exit_status == 5' >/dev/null || failed "the ledger"
+  log "stage passed: a shell on the host"
+}
+
 # What lives on the host beside its runs: a volume made by hand is in the agent's report, as what a
 # recreate would erase, and a ticket's sandbox never is (checked again with one running).
 host_contents() {
@@ -320,6 +352,10 @@ teardown() {
   if [ -f "$work/ticket" ] && [ -f "$work/state/control_token" ] && [ -n "$(sandboxes_left)" ]; then
     curl -fsS -X POST -H "Authorization: Bearer $(cat "$work/state/control_token")" -H 'content-type: application/json' \
       "http://127.0.0.1:${E2E_ENGINE_PORT:-4777}/api/v1/control/cancel" -d "{\"issue_identifier\":\"$(cat "$work/ticket")\"}" >/dev/null 2>&1 || true
+    if [ -f "$work/second-ticket" ]; then
+      curl -fsS -X POST -H "Authorization: Bearer $(cat "$work/state/control_token")" -H 'content-type: application/json' \
+        "http://127.0.0.1:${E2E_ENGINE_PORT:-4777}/api/v1/control/cancel" -d "{\"issue_identifier\":\"$(cat "$work/second-ticket")\"}" >/dev/null 2>&1 || true
+    fi
     for _ in $(seq 60); do [ -z "$(sandboxes_left)" ] && break; sleep 2; done
   fi
   if [ -f "$work/agent.pid" ]; then sudo kill "$(cat "$work/agent.pid")" 2>/dev/null || true; fi
@@ -340,6 +376,8 @@ teardown() {
   fi
   monitors="$(pgrep -a -f 'ip monitor address route' || true)"
   sudo cp /var/log/symphony-agent.log "$work/logs/" 2>/dev/null || true
+  github_jobs_teardown
+  move_teardown
   deploys_teardown
   sudo docker volume rm e2e-by-hand >/dev/null 2>&1 || true
   left="$(sandboxes_left)"
@@ -465,6 +503,8 @@ YAML
     -days 2 -extfile "$work/model.ext" -out "$work/model.pem" 2>/dev/null
   mkdir -p "$work/signals"
   python3 -I "$repo/scripts/ci/host-e2e/scripted_model.py" --script "$repo/scripts/ci/host-e2e/linux-run.json" \
+    --script-for "Run the greeting's tests and hold them=$repo/scripts/ci/host-e2e/linux-run-tests-slow.json" \
+    --script-for "Run the greeting's tests beside them=$repo/scripts/ci/host-e2e/linux-run-tests.json" \
     --signals "$work/signals" --log "$work/logs/model-requests.jsonl" --host "$address" --tls-cert "$work/model.pem" --tls-key "$work/model-key.pem" \
     >"$work/logs/model.log" 2>&1 &
   echo $! >"$work/model.pid"
@@ -486,6 +526,12 @@ YAML
   log "agent channel at $agent_url"
   curl -fsS --cacert /etc/symphony-agent/ca.pem -o "$work/symphony-agent" "$agent_url/binary/$(dpkg --print-architecture)"
   sudo install -m 0755 "$work/symphony-agent" /usr/local/bin/symphony-agent
+  # The set-up of a new VM leaves it with no machine id, for the copy's sake; this machine goes on, and keeps its own.
+  machine_id="$(cat /etc/machine-id)"
+  # Sysbox's package restarts Docker and wants no container running, as in a new VM: not on this machine.
+  sudo /usr/local/bin/symphony-agent set-up -without-sysbox
+  [ ! -s /etc/machine-id ] || { log "the set-up left a machine id"; exit 1; }
+  printf '%s\n' "$machine_id" | sudo tee /etc/machine-id >/dev/null
   start_agent
   for _ in $(seq 120); do
     curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e '[.. | objects | select(.capacity? != null)] | length > 0' >/dev/null 2>&1 && break
@@ -494,7 +540,15 @@ YAML
   curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e '[.. | objects | select(.capacity? != null)] | length > 0' >/dev/null \
     || { log "the host did not enrol:"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
   log "host enrolled"
+  for _ in $(seq 120); do
+    curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e '[.. | objects | select(.vm_check?.state == "passed")] | length > 0' >/dev/null 2>&1 && break
+    sleep 1
+  done
+  curl -fsS "$engine/api/v1/infrastructure/hosts" | jq -e '[.. | objects | select(.vm_check?.state == "passed")] | length > 0' >/dev/null \
+    || { log "STAGE FAILED: the new VM's checks"; sudo tail -50 /var/log/symphony-agent.log >&2; exit 1; }
+  log "stage passed: the new VM's checks"
   host_commands
+  vm_shell
   host_contents
 
   # 5. The ticket, stage by stage.
@@ -578,8 +632,12 @@ YAML
     sleep 2
   done
 
+  heavy_steps_take_turns
+  github_job_runs_and_breaks
   switch_address
+  github_job_runs_again
   deploys
+  move_site
 }
 
 # 6. Symphony's address through Cloudflare, every part of Cloudflare stood in (see the top).

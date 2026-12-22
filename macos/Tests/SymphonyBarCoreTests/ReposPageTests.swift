@@ -239,16 +239,16 @@ final class ReposPageTests: XCTestCase {
     func testSourceHasKindRepositoryCloneWithRevealBaseBranchRemoveCloneAndDisconnect() throws {
         let page = try page()
         let web = page.groups(try repo(page, "web-shop"), section: .source)
-        XCTAssertEqual(web.map(\.title), ["Source", "Connection"], "a local folder has no clone to remove")
+        XCTAssertEqual(web.map(\.title), ["Source", "GitHub jobs", "Connection"], "a local folder has no clone to remove")
         XCTAssertEqual(web[0].edit, .source, "Source keeps its Edit…")
         XCTAssertEqual(web[0].rows.map(\.label), ["Kind", "Repository", "Folder", "Base branch"])
         XCTAssertEqual(web[0].rows.map(\.value), ["Local folder", "acme/web-shop", "/Projects/web-shop", "main"])
         XCTAssertEqual(web[0].rows[1].actions.map(\.kind), [.openOnGitHub(URL(string: "https://github.com/acme/web-shop")!)])
         XCTAssertEqual(web[0].rows[2].actions.map(\.kind), [.reveal(path: "/Projects/web-shop")])
         XCTAssertEqual(web[0].rows[2].actions.map(\.title), ["Reveal in Finder"])
-        XCTAssertEqual(web[1].rows.first?.actions.map(\.kind), [.disconnect])
-        XCTAssertEqual(web[1].rows.first?.actions.first?.title, "Disconnect…")
-        XCTAssertEqual(web[1].rows.first?.actions.first?.destructive, true)
+        XCTAssertEqual(web[2].rows.first?.actions.map(\.kind), [.disconnect])
+        XCTAssertEqual(web[2].rows.first?.actions.first?.title, "Disconnect…")
+        XCTAssertEqual(web[2].rows.first?.actions.first?.destructive, true)
 
         let docs = page.groups(try repo(page, "docs-site"), section: .source)
         XCTAssertEqual(docs.map(\.title), ["Source", "Clone", "Connection"])
@@ -348,6 +348,23 @@ final class ReposPageTests: XCTestCase {
         XCTAssertEqual(IssueStates.defaults.line, "Todo, In Progress, Rework, Merging → Closed, Cancelled, Canceled, Duplicate, Done")
         XCTAssertThrowsError(try IssueStates.read(in: "issues: {states: {}}\n"), "a flow mapping")
         XCTAssertThrowsError(try IssueStates.read(in: "issues:\n  states: {terminal: [Done]}\n"), "an inline states:")
+    }
+
+    func testGitHubJobsHasEachSystemsLabelToCopyOrWhyTheRepoHasNone() throws {
+        let page = try page()
+        let web = try XCTUnwrap(page.groups(try repo(page, "web-shop"), section: .source).first { $0.title == "GitHub jobs" })
+        XCTAssertEqual(web.rows.map(\.label), ["Linux label", "macOS label"])
+        XCTAssertEqual(web.rows.map(\.value), ["symphony-linux", "symphony-macos"])
+        XCTAssertEqual(web.rows[1].actions.map(\.kind), [.copy("symphony-macos")])
+
+        let billing = try XCTUnwrap(page.groups(try repo(page, "billing-api"), section: .source).first { $0.title == "GitHub jobs" })
+        XCTAssertEqual(billing.rows.map(\.label), ["Off"])
+        XCTAssertTrue(billing.rows[0].detail?.hasPrefix("Set \"Require approval") == true)
+        XCTAssertEqual(billing.rows[0].tone, .problem)
+        let settings = try XCTUnwrap(URL(string: "https://github.com/acme/billing-api/settings/actions"))
+        XCTAssertEqual(billing.rows[0].actions.map(\.kind), [.openOnGitHub(settings)])
+
+        XCTAssertFalse(page.groups(try repo(page, "docs-site"), section: .source).contains { $0.title == "GitHub jobs" }, "no VM takes jobs")
     }
 
     func testWorkflowHasTheFileWithPreviewItsLastReadAndTheRunningAgentsWithStop() throws {

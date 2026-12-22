@@ -8,7 +8,7 @@ defmodule SymphonyElixir.RunStore do
 
   alias SymphonyElixir.{Config, Paths, Pauses, TicketMerge, TicketState}
   alias SymphonyElixir.Dispatch.{Queue, SortKey}
-  alias SymphonyElixir.Infrastructure.{EnvironmentRecordsMigration, Seed}
+  alias SymphonyElixir.Infrastructure.{EnvironmentRecordsMigration, Seed, VmLimitsMigration, VmRecordsMigration}
   alias SymphonyElixir.RunStore.RunIndex
   alias SymphonyElixir.TicketEvents.Event
 
@@ -56,6 +56,9 @@ defmodule SymphonyElixir.RunStore do
     :symphony_infrastructure_environments,
     :symphony_infrastructure_environment_revisions,
     :symphony_infrastructure_deploys,
+    :symphony_infrastructure_moves,
+    :symphony_infrastructure_github_jobs,
+    :symphony_infrastructure_runners,
     :symphony_infrastructure_published_images,
     :symphony_infrastructure_service_usage,
     :symphony_infrastructure_host_manifests,
@@ -1050,6 +1053,40 @@ defmodule SymphonyElixir.RunStore do
   end
 
   @doc """
+  The `limit` most recently updated records of `repo_key`, newest first as `list_ticket_states/1` gives them. Only
+  each record's id and update time are taken from the table to choose them, and only the chosen records are read
+  out: a read that wants the newest costs the same however many tickets the repository ever had.
+  """
+  @spec list_recent_ticket_states(String.t(), non_neg_integer()) :: [map()] | {:error, term()}
+  def list_recent_ticket_states(repo_key, limit) when is_binary(repo_key) and is_integer(limit) and limit >= 0 do
+    with {:ok, repo_key} <- normalize_repo_key(repo_key),
+         :ok <- ensure_started() do
+      transaction(fn -> read_recent_ticket_records(repo_key, limit) end)
+    end
+  end
+
+  defp read_recent_ticket_records(repo_key, limit) do
+    repo_key
+    |> ticket_update_times()
+    |> Enum.sort_by(fn {_issue_id, updated_at} -> datetime_sort_key(updated_at) end, :desc)
+    |> Enum.take(limit)
+    |> Enum.flat_map(fn {issue_id, _updated_at} -> read_ticket_record(issue_id) end)
+  end
+
+  defp read_ticket_record(issue_id), do: for({_table, _issue_id, _repo, record} <- :mnesia.read(@ticket_index_table, issue_id), do: record)
+
+  # Each record of `repo_key` as `{issue_id, updated_at}` (nil for one with no update time), the records left in
+  # the table.
+  defp ticket_update_times(repo_key) do
+    spec = [
+      {{@ticket_index_table, :"$1", repo_key, %{updated_at: :"$2"}}, [], [{{:"$1", :"$2"}}]},
+      {{@ticket_index_table, :"$1", repo_key, :_}, [], [{{:"$1", nil}}]}
+    ]
+
+    :mnesia.select(@ticket_index_table, spec)
+  end
+
+  @doc """
   The records of `repo_key` that hold the PR and CI watcher's fact record (`pr_watch`), newest
   first as `list_ticket_states/1` gives them. Only those records are read out of the table: the
   watcher's reads cost what is watched, not every ticket the repository ever had.
@@ -1948,11 +1985,14 @@ defmodule SymphonyElixir.RunStore do
     with :ok <- ensure_started(), do: transaction(fun)
   end
 
-  @doc "The events of the infrastructure stream (`infrastructure_transaction/1`), oldest first by `at`, then `seq`."
-  @spec list_infrastructure_events() :: [Event.t()] | {:error, term()}
-  def list_infrastructure_events do
+  @doc """
+  The events of the infrastructure stream (`infrastructure_transaction/1`), oldest first by `at`, then `seq`. `opts`: `types:`,
+  as `list_ticket_events/2` takes them.
+  """
+  @spec list_infrastructure_events(keyword()) :: [Event.t()] | {:error, term()}
+  def list_infrastructure_events(opts \\ []) when is_list(opts) do
     with :ok <- ensure_started() do
-      transaction(fn -> read_subject_events(:infrastructure) end)
+      transaction(fn -> read_ticket_events({:subject, :infrastructure}, opts) end)
     end
   end
 
@@ -2920,7 +2960,9 @@ defmodule SymphonyElixir.RunStore do
              :ok <- place_queue(),
              :ok <- key_queue(),
              :ok <- transaction(fn -> drop_usage_readings_before(DateTime.utc_now()) end),
-             :ok <- seed_infrastructure() do
+             :ok <- seed_infrastructure(),
+             :ok <- durable_transaction(fn -> VmRecordsMigration.run(DateTime.utc_now()) end),
+             {:ok, :ok, _events} <- durable_transaction(fn -> write_infrastructure(VmLimitsMigration.run(DateTime.utc_now())) end) do
           :persistent_term.put({__MODULE__, :ready}, self())
           {:ok, %State{dir: dir}}
         else

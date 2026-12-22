@@ -31,7 +31,7 @@ final class HomeTests: XCTestCase {
 
         // Under a saved view the rows keep their real numbers and none moves.
         home.app.buttons["In review"].click()
-        XCTAssertTrue(home.row("TP-1596").waitForNonExistence(timeout: 10), "the saved view still shows TP-1596")
+        XCTAssertTrue(home.row("TP-1596").isGone(within: 10), "the saved view still shows TP-1596")
         home.drag("TP-1592", above: "TP-1590")
         home.expectNumbers(["TP-1590": "1", "TP-1592": "3"])
         home.app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'All tickets'")).firstMatch.click()
@@ -72,9 +72,9 @@ final class HomeTests: XCTestCase {
 
         // A click beside the title folds the epic, and unfolds it, and opens no page.
         home.clickNumber(of: "TP-975")
-        XCTAssertTrue(home.row("TP-976").waitForNonExistence(timeout: 10), "the epic did not fold")
+        XCTAssertTrue(home.row("TP-976").isGone(within: 10), "the epic did not fold")
         home.clickNumber(of: "TP-975")
-        XCTAssertTrue(home.row("TP-976").waitForExistence(timeout: 10), "the epic did not unfold")
+        XCTAssertTrue(home.row("TP-976").exists(within: 10), "the epic did not unfold")
 
         home.expectPage(of: "TP-979", opensFrom: home.row("TP-979"))
     }
@@ -113,7 +113,7 @@ final class HomeTests: XCTestCase {
     /// Launches Symphony.app on `fixture` and waits for Home.
     private func launchHome(_ fixture: String) throws -> Home {
         let home = Home(app: try launchSymphony(fixture, page: "overview"))
-        XCTAssertTrue(home.row("TP-1590").waitForExistence(timeout: 30), "Home never showed the fixture's queue (no row TP-1590)")
+        XCTAssertTrue(home.row("TP-1590").exists(within: 30), "Home never showed the fixture's queue (no row TP-1590)")
         return home
     }
 }
@@ -149,7 +149,7 @@ private struct Home {
     }
 
     func drag(_ ticket: String, onto slot: XCUIElement) {
-        XCTAssertTrue(slot.waitForExistence(timeout: 10), "\(slot) is not on Home")
+        XCTAssertTrue(slot.exists(within: 10), "\(slot) is not on Home")
         let middle = CGVector(dx: 0.5, dy: 0.5)
         row(ticket).coordinate(withNormalizedOffset: middle).drop(at: slot.coordinate(withNormalizedOffset: middle))
     }
@@ -162,9 +162,9 @@ private struct Home {
     /// Opens the sub-tickets to come under the first slot's epic, with the chevron at its band's left end.
     func openUpcoming() {
         let band = element("epic-slot-band-1")
-        XCTAssertTrue(band.waitForExistence(timeout: 10), "slot 1 shows no epic band")
+        XCTAssertTrue(band.exists(within: 10), "slot 1 shows no epic band")
         band.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5)).withOffset(CGVector(dx: 8, dy: 0)).click()
-        XCTAssertTrue(row("TP-1623").waitForExistence(timeout: 10), "the band's chevron opened no sub-tickets to come")
+        XCTAssertTrue(row("TP-1623").exists(within: 10), "the band's chevron opened no sub-tickets to come")
     }
 
     func scrollToTop() { page.scroll(byDeltaX: 0, deltaY: 100_000) }
@@ -188,7 +188,7 @@ private struct Home {
     /// where a drag scrolls the list (HomeQueueDrag.edge, 48 pt): a row cut by the page's edge is hittable in its shown
     /// part while its middle, where a drag takes it, lies off the page.
     private func bringIntoView(_ elements: XCUIElement...) {
-        for element in elements { XCTAssertTrue(element.waitForExistence(timeout: 10), "\(element) is not on Home") }
+        for element in elements { XCTAssertTrue(element.exists(within: 10), "\(element) is not on Home") }
         let clear = 56.0
         // The points the rows move for one unit of a scroll's delta, measured at each scroll.
         var pointsPerUnit = 1.0
@@ -220,9 +220,8 @@ private struct Home {
 
     func wait(for element: XCUIElement, _ format: String, _ arguments: CVarArg..., seconds: TimeInterval = 10) -> Bool {
         let predicate = NSPredicate(format: format, argumentArray: arguments)
-        // The expectation looks once a second: what already holds is not waited for.
-        if predicate.evaluate(with: element) { return true }
-        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: seconds) == .completed
+        // Asked every 0.1 s: XCTest's own predicate expectation looks once a second.
+        return waitForValue(seconds, every: 0.1) { predicate.evaluate(with: element) ? true : nil } ?? false
     }
 
     /// Each ticket's row shows its number.
@@ -246,17 +245,17 @@ private struct Home {
     /// Home says `text`, on its own or with more.
     func expectText(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
         let said = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
-        XCTAssertTrue(said.waitForExistence(timeout: 10), "Home does not say: \(text)", file: file, line: line)
+        XCTAssertTrue(said.exists(within: 10), "Home does not say: \(text)", file: file, line: line)
     }
 
     /// A click on `title` opens `ticket`'s page in Home's place; then back to Home.
     func expectPage(of ticket: String, opensFrom title: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertTrue(title.waitForExistence(timeout: 10), "\(title) is not on Home", file: file, line: line)
+        XCTAssertTrue(title.exists(within: 10), "\(title) is not on Home", file: file, line: line)
         title.click()
         let crumb = app.descendants(matching: .any).matching(identifier: "breadcrumb").firstMatch.staticTexts.matching(NSPredicate(format: "value == %@", ticket))
-        XCTAssertTrue(crumb.firstMatch.waitForExistence(timeout: 10), "the click did not open \(ticket)'s page", file: file, line: line)
+        XCTAssertTrue(crumb.firstMatch.exists(within: 10), "the click did not open \(ticket)'s page", file: file, line: line)
         app.buttons["sidebar-home"].click()
-        XCTAssertTrue(element("slot-card-1").waitForExistence(timeout: 10), "Home did not come back", file: file, line: line)
+        XCTAssertTrue(element("slot-card-1").exists(within: 10), "Home did not come back", file: file, line: line)
     }
 
     /// What Home shows when a check fails: the page's frame, each queue row's number and frame, and a screenshot kept with

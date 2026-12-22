@@ -6,7 +6,9 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
       GET  /api/v1/infrastructure/providers     -> {"providers": [provider + accounts], "domain_providers": [domain provider + accounts]}
       GET  /api/v1/infrastructure/hosts         -> {"hosts": [host + repositories + status]}
-      GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision + health + live + deploy + adoption + removal + behind ...]}: the version that is live, the last deploy and whether a site is being taken over, nil for none (`Payload.environment/1`)
+      GET  /api/v1/infrastructure/runs          -> {"running": [record], "waiting": [waiting]}: what runs on the VMs and what waits for them (`SymphonyElixir.Infrastructure.RunRecords`)
+      GET  /api/v1/infrastructure/runs/:run_id/picture -> {"picture": {artifact_id, captured_at} | null}: the newest picture the run's QA pass kept, what a Linux VM's Watch window shows
+      GET  /api/v1/infrastructure/environments  -> {"environments": [environment + current_revision + health + live + deploy + adoption + move + removal + behind ...]}: the version that is live, the last deploy and whether a site is being taken over, nil for none (`Payload.environment/1`)
       GET  /api/v1/infrastructure/environments/:id -> {"environment", "versions": {problem, list}, "services"}: the versions it can be taken to, newest first, and what each service used in the last day
       GET  /api/v1/infrastructure/image_pull_credential -> {"set": bool, "refused": bool}: never the credential; refused once ghcr refused it, until it is replaced
       GET  /api/v1/infrastructure/claude        -> {"connected": bool, "expired": bool, "set_at", "expires_at"}: never the token
@@ -17,10 +19,15 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/provider_accounts/:id/remove {kind} -> {"account": account}
       POST /api/v1/control/infrastructure/hosts/enrolment_tokens       {owner_id, agent_url?} -> {"token", "secret_id", "expires_at", "user_data", "agent_url", "ca_pem"}
       POST /api/v1/control/infrastructure/pairing_codes                {owner_id} -> {"code", "expires_at", "join_url"}: a machine joins from join_url with the code
-      PUT  /api/v1/control/infrastructure/hosts/:id/vm_settings        {cpu_cores, memory_gb, disk_gb} -> {"host": host}: the Director changes a machine's host VM
+      PUT  /api/v1/control/infrastructure/hosts/:id/vm_settings        {cpu_cores, memory_gb, disk_gb} -> {"host": host}: the Director changes host VM `id`, or (a machine's id) the machine's only one; 422 `name_the_vm` for a machine with several
       POST /api/v1/control/infrastructure/hosts/enrol                  {token, name?, ingress_mode?, agent_version?, kind?} -> {"host": host, "agent_credential"}
       POST /api/v1/control/infrastructure/hosts/:id/restart            {} -> {"host": host}: the Director restarts a host VM through its machine
       POST /api/v1/control/infrastructure/hosts/:id/recreate           {"confirmed": digest, optional} -> {"host": host}: the Director recreates it, or (a machine's id) the VM another pairing left on it; 409 `recreate_erases`, what it erases, unless confirmed with the digest the hosts read gives (`recreate`: holds, title, message, digest, cause)
+      POST /api/v1/control/infrastructure/hosts/:id/replace            {by?, "confirmed": digest} -> {"host": host}: a person replaces a host VM (`HostVmReplace`) once confirmed with the digest the hosts read gives (`replace`: title, message, digest, action; `action` empty when refused, with why); 409 `replace_changed` when what it does changed, 422 `replace_refused`
+      PUT  /api/v1/control/infrastructure/hosts/:id/limits             any of {places, tickets, github_jobs, kept_for_github, heavy_steps, place_reserve_mb, place_max_mb, free_memory_floor_mb} -> {"host": host}: how much work host `id` takes at once
+      POST /api/v1/control/infrastructure/hosts/:id/stop               {by?, why?, "confirmed": digest, optional} -> {"host": host}: a person stops a host VM, which stays stopped; 422 `runs_on_vm` while a run is on it; 409 `stop_takes_offline`, what goes offline, unless confirmed with the digest the hosts read gives (`stop`)
+      POST /api/v1/control/infrastructure/hosts/:id/start              {by?} -> {"host": host}: a person starts a host VM they stopped
+      POST /api/v1/control/infrastructure/hosts/:id/vms                {name, size: {cpu_cores, memory_gb, disk_gb}, limits?: as hosts/:id/limits} -> {"host": host}: a person adds a VM to machine `id`, which makes it
       POST /api/v1/control/infrastructure/hosts/:id/attach_vm          {} -> {"host": host}: the Director says the VM machine `id` holds, which its earlier pairing made, is its own: its host is the machine's from then on; 422 `no_vm_to_attach`
       GET  /api/v1/control/infrastructure/hosts/ssh_sessions           -> {"sessions": [{session_id, host_id, person, command, started_at, end_recorded, ended_at, exit_status}]}, the latest first; end_recorded false is a session with no recorded end (open, or its launcher was killed); a command may say more than a read without a token should
       POST /api/v1/control/infrastructure/hosts/ssh_sessions           {host, command?, person, time_limit_seconds?} -> {"session_id", "host_id", "name", "address", "user", "host_key", "key_file"}: a person's SSH session on a Mac's host VM, recorded as started; key_file is the private key's path, never the key
@@ -33,6 +40,10 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/environments/:id/remove      {name, by?} -> {"environment"}: a person removes it, with its data, by typing its name; asked again it goes on from the step that failed
       GET  /api/v1/control/infrastructure/environments/:id/adoption    ?project= -> {"adoption": {adopts, changes, stays, blocked, digest}}: what taking a site started by hand over would do; nothing changes
       POST /api/v1/control/infrastructure/environments/:id/adoption    {project, confirmed: digest, by?} -> {"deploy"}: it is taken over as it was read
+      GET  /api/v1/control/infrastructure/environments/:id/move        ?host_id= -> {"move": {from, to, steps, saving_off_seconds, data: [{service, bytes}], blocked, digest}}: what moving the site and its data to that host would do; nothing changes
+      POST /api/v1/control/infrastructure/environments/:id/move        {host_id, confirmed: digest, by?} -> {"ok"}: it is moved as it was read
+      POST /api/v1/control/infrastructure/moves/:id/stop               {by?} -> {"ok"}: the site stays on its old host and saves there again; 422 once it is on the new one
+      POST /api/v1/control/infrastructure/moves/:id/remove_old_copy    {confirmed: "<repository> <environment>"} -> {"ok"}: the old host removes the data the site left there, its volumes too
       POST /api/v1/control/infrastructure/image_pull_credential        {username, token} -> {"set": true}: the GitHub token (read:packages) hosts pull the private run image with; a dispatch cycle runs at once
       POST /api/v1/control/infrastructure/claude/login                 {} -> {"login_id", "url"}: Connect Claude; the person opens url and signs in
       POST /api/v1/control/infrastructure/claude/login/:id/code        {code} -> the Claude connection once its token is stored; a dispatch cycle runs at once
@@ -46,8 +57,14 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   `credentials` go to the secret store through the context and are in no log line, event or answer. A
   refusal is `404` for an id nothing has, `409` for an account a host or an environment still uses, and
   `422` for the rest, as `{"error": {"code", "message"}}`; the message names ids and fields, never a value.
-  A machine's host (`kind: machine`) also carries `vm_settings_limits`: what its host VM's settings
-  may be (`SymphonyElixir.Infrastructure.HostVmSettings.limits/1`), nil before it says what it has.
+  A host that takes runs carries the limits it works by (`vm_limits`: `SymphonyElixir.Infrastructure.VmLimits.of/1`).
+  A host VM also carries `vm_settings_limits`: what its settings may be beside its machine's other VMs
+  (`SymphonyElixir.Infrastructure.HostVmSettings.limits/1`), nil before the machine says what it has; a machine carries its
+  first VM's, and `new_vm`: what one more VM on it is offered (`SymphonyElixir.Infrastructure.HostVm.new_vm/1`), `refused` in words. A host VM nobody stopped carries `stop`: what stopping it takes offline, as `recreate` is what a recreate erases.
+  A host carries `sites`, the environments live on it: `name`, `memory_mb` (what its services may use) and `data_bytes`
+  (what its data held when the agent last measured it, nil before).
+  A macOS host whose desktop is in use carries `desktop`: the `holder` of the turn and who is `waiting` for the next, each with its `name`
+  and `since` (`SymphonyElixir.Infrastructure.DesktopTurns.get_named_turns/1`); nil while it is nobody's.
   A pairing code is answered once, in the body, never in a URL or a log line. A Claude login that
   ended is `422` with why (the CLI's words for a refused code), `404` `unknown_login` for a login
   Symphony has no record of.
@@ -65,14 +82,17 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     Address,
     Adoption,
     AgentUrl,
+    DesktopTurns,
     EnvironmentDraft,
+    EnvironmentMove,
     EnvironmentRemoval,
     EnvironmentServices,
     HostsListener,
     HostsTls,
-    HostVmSettings,
     Payload,
-    Versions
+    RunRecords,
+    Versions,
+    VmLimits
   }
 
   alias SymphonyElixirWeb.AgentCommandStreamController
@@ -110,26 +130,45 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     )
   end
 
+  @spec runs(Conn.t(), map()) :: Conn.t()
+  def runs(conn, _params), do: json(conn, RunRecords.read(DateTime.utc_now()))
+
+  @spec run_picture(Conn.t(), map()) :: Conn.t()
+  def run_picture(conn, %{"run_id" => run_id}), do: json(conn, %{picture: RunRecords.latest_picture(run_id)})
+
   @spec hosts(Conn.t(), map()) :: Conn.t()
   def hosts(conn, _params) do
     hosts =
       for host <- Infrastructure.list_hosts() do
         host
         |> Payload.host(Infrastructure.repositories_on_host(host.id), Infrastructure.host_status(host))
-        |> Map.merge(%{vm_settings_limits: vm_settings_limits(host), recreate: Infrastructure.recreate_erasure(host)})
+        |> Map.merge(%{
+          "vm_limits" => work_limits(host),
+          vm_settings_limits: vm_settings_limits(host),
+          new_vm: new_vm(host),
+          sites: Infrastructure.sites_on_host(host),
+          desktop: DesktopTurns.get_named_turns(host.last_report),
+          recreate: Infrastructure.recreate_erasure(host),
+          replace: Infrastructure.replace_offer(host),
+          stop: Infrastructure.stop_outage(host)
+        })
       end
 
     json(conn, %{hosts: hosts})
   end
 
-  defp vm_settings_limits(%{kind: "machine"} = machine) do
-    case HostVmSettings.facts(machine) do
-      nil -> nil
-      facts -> facts |> HostVmSettings.limits() |> HostVmSettings.limits_json()
+  # The limits it works by, set or not.
+  defp work_limits(host), do: with(%VmLimits{} = limits <- VmLimits.of(host), do: VmLimits.to_map(limits))
+
+  defp new_vm(host) do
+    with %{refused: refused} = offer <- Infrastructure.new_vm(host) do
+      %{offer | refused: refused && Infrastructure.refusal_message(refused)}
     end
   end
 
-  defp vm_settings_limits(_host), do: nil
+  defp vm_settings_limits(host) do
+    with %{limits: limits} <- Infrastructure.host_vm_settings(host.id), do: limits
+  end
 
   @spec environments(Conn.t(), map()) :: Conn.t()
   def environments(conn, _params), do: json(conn, %{environments: for(view <- Infrastructure.environments(:all), do: view |> standing() |> Payload.environment())})
@@ -228,6 +267,32 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     |> answer(conn)
   end
 
+  # A VM a person adds to a machine, a Director move too: its name, size and, where given, how much work it takes.
+  @spec create_vm(Conn.t(), map()) :: Conn.t()
+  def create_vm(conn, %{"id" => machine_id} = params) do
+    with {:ok, name} <- field(params, "name"),
+         {:ok, host} <- DirectorMoves.create_vm(machine_id, %{name: name, size: params["size"], limits: Map.take(object(params["limits"]), limit_names())}) do
+      {:ok, %{host: Payload.host(host)}}
+    end
+    |> answer(conn)
+  end
+
+  defp object(%{} = given), do: given
+  defp object(_none), do: %{}
+
+  defp limit_names, do: Enum.map(VmLimits.fields(), &Atom.to_string/1)
+
+  # A person's change of how much work a host takes, a Director move too.
+  @spec change_host_limits(Conn.t(), map()) :: Conn.t()
+  def change_host_limits(conn, %{"id" => id} = params) do
+    with {:ok, host} <- DirectorMoves.change_host_limits(id, Map.take(params, limit_names())) do
+      # A place it has now may be one a ticket waits for.
+      Orchestrator.queue_changed()
+      {:ok, %{host: Payload.host(host)}}
+    end
+    |> answer(conn)
+  end
+
   @spec enrol_host(Conn.t(), map()) :: Conn.t()
   def enrol_host(conn, params) do
     with {:ok, token} <- field(params, "token"),
@@ -247,6 +312,36 @@ defmodule SymphonyElixirWeb.InfrastructureController do
 
   @spec recreate_host(Conn.t(), map()) :: Conn.t()
   def recreate_host(conn, %{"id" => id} = params), do: recover_host(conn, id, :recreate, params["confirmed"])
+
+  # A person's Replace… of a host VM, once confirmed with the digest of what they were shown.
+  @spec replace_host(Conn.t(), map()) :: Conn.t()
+  def replace_host(conn, %{"id" => id} = params) do
+    with {:ok, by} <- optional(params, "by"),
+         {:ok, host} <- DirectorMoves.replace_host(id, by: by, confirmed: params["confirmed"]) do
+      {:ok, %{host: Payload.host(host)}}
+    end
+    |> answer(conn)
+  end
+
+  # A person's Stop and Start of a host VM, Director moves too (`SymphonyElixir.DirectorMoves.stop_host/2`).
+  @spec stop_host(Conn.t(), map()) :: Conn.t()
+  def stop_host(conn, %{"id" => id} = params) do
+    with {:ok, by} <- optional(params, "by"),
+         {:ok, why} <- optional(params, "why"),
+         {:ok, host} <- DirectorMoves.stop_host(id, by: by, why: why, confirmed: params["confirmed"]) do
+      {:ok, %{host: Payload.host(host)}}
+    end
+    |> answer(conn)
+  end
+
+  @spec start_host(Conn.t(), map()) :: Conn.t()
+  def start_host(conn, %{"id" => id} = params) do
+    with {:ok, by} <- optional(params, "by"),
+         {:ok, host} <- DirectorMoves.start_host(id, by: by) do
+      {:ok, %{host: Payload.host(host)}}
+    end
+    |> answer(conn)
+  end
 
   defp recover_host(conn, id, step, confirmed) do
     with {:ok, host} <- DirectorMoves.recover_host(id, step, confirmed: confirmed) do
@@ -433,6 +528,44 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     |> answer(conn)
   end
 
+  @spec read_move(Conn.t(), map()) :: Conn.t()
+  def read_move(conn, %{"id" => id} = params) do
+    with {:ok, host_id} <- field(params, "host_id"),
+         {:ok, reading} <- EnvironmentMove.plan(id, host_id) do
+      {:ok, %{move: reading}}
+    end
+    |> answer(conn)
+  end
+
+  @spec start_move(Conn.t(), map()) :: Conn.t()
+  def start_move(conn, %{"id" => id} = params) do
+    with {:ok, host_id} <- field(params, "host_id"),
+         {:ok, confirmed} <- field(params, "confirmed"),
+         {:ok, by} <- optional(params, "by"),
+         {:ok, _move} <- EnvironmentMove.start(id, host_id, %{confirmed: confirmed, by: by}) do
+      {:ok, %{ok: true}}
+    end
+    |> answer(conn)
+  end
+
+  @spec stop_move(Conn.t(), map()) :: Conn.t()
+  def stop_move(conn, %{"id" => id} = params) do
+    with {:ok, by} <- optional(params, "by"),
+         :ok <- EnvironmentMove.undo(id, by) do
+      {:ok, %{ok: true}}
+    end
+    |> answer(conn)
+  end
+
+  @spec remove_old_copy(Conn.t(), map()) :: Conn.t()
+  def remove_old_copy(conn, %{"id" => id} = params) do
+    with {:ok, confirmed} <- field(params, "confirmed"),
+         :ok <- EnvironmentMove.remove_old_copy(id, confirmed) do
+      {:ok, %{ok: true}}
+    end
+    |> answer(conn)
+  end
+
   defp optional(params, key) do
     case params[key] do
       absent when absent in [nil, ""] -> {:ok, nil}
@@ -524,6 +657,8 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   defp status({tag, _detail}) when tag in @not_found, do: 404
   defp status({:account_in_use, _users}), do: 409
   defp status({:recreate_erases, _erasure}), do: 409
+  defp status({:replace_changed, _offer}), do: 409
+  defp status({:stop_takes_offline, _outage}), do: 409
   defp status(:switch_running), do: 409
   defp status({tag, _sentence}) when tag in [:deploy_running, :plan_outdated, :environment_removing, :no_undo_to_end], do: 409
   defp status(_reason), do: 422

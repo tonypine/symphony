@@ -38,6 +38,11 @@
       "recovery": null,
       "vm_settings": null,
       "vm_settings_change": null,
+      "vm_name": null,
+      "vm_size": null,
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
       "created_at": "2026-12-03T06:12:10Z",
       "updated_at": "2026-12-03T06:14:30Z",
       "repositories": [
@@ -45,7 +50,14 @@
       ],
       "status": null,
       "recreate": null,
-      "vm_settings_limits": null
+      "stop": null,
+      "vm_settings_limits": null,
+      "vm_limits": null,
+      "new_vm": null,
+      "sites": [],
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
     },
     {
       "id": "hst_01M8X6M",
@@ -80,6 +92,11 @@
       "recovery": null,
       "vm_settings": null,
       "vm_settings_change": null,
+      "vm_name": null,
+      "vm_size": null,
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
       "created_at": "2026-12-03T01:40:11Z",
       "updated_at": "2026-12-03T06:14:12Z",
       "repositories": [
@@ -87,7 +104,14 @@
       ],
       "status": null,
       "recreate": null,
-      "vm_settings_limits": null
+      "stop": null,
+      "vm_settings_limits": null,
+      "vm_limits": null,
+      "new_vm": null,
+      "sites": [],
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
     }
   ]
 }

@@ -20,7 +20,7 @@ defmodule SymphonyElixir.TicketEvents.NotableTest do
   defp holds?(rule, event, events \\ []), do: Notable.holds?(rule, event, context(events))
 
   test "the rule set is the list the moduledoc names, and an event no rule holds for is not notable" do
-    assert Notable.rules() == [:verdict, :phase_move, :question, :long_pause, :rule_action, :ticket_filed, :shipped_or_cancelled, :release_installed, :factory_paused, :situation]
+    assert Notable.rules() == [:verdict, :phase_move, :question, :long_pause, :rule_action, :ticket_filed, :shipped_or_cancelled, :release_installed, :factory_paused, :situation, :github_jobs_broke]
     assert Notable.pause_threshold_ms() == 15 * 60_000
     refute Notable.notable?(event("run.started", %{run_id: "r", run_kind: "implementation"}), context())
     refute Notable.notable?(event("step.completed"), context())
@@ -103,5 +103,8 @@ defmodule SymphonyElixir.TicketEvents.NotableTest do
 
     for kind <- ["working", "waiting_for_ci", "done"], do: refute(holds?(:situation, event("situation.changed", %{to: kind})), kind)
     refute holds?(:situation, event("situation.changed", %{to: true}))
+
+    for type <- ["infrastructure.github_runners_failing", "infrastructure.github_job_not_rerun"], do: assert(Notable.notable?(event(type, %{}), context()), type)
+    refute Notable.notable?(event("infrastructure.host_silent", %{}), context())
   end
 end

@@ -33,10 +33,12 @@ const (
 // readingWithin bounds one reading.
 const readingWithin = 30 * time.Second
 
-// adopted is what became of the projects Symphony took over, as the last pass left them.
+// adopted is what became of the projects Symphony took over and how the data of the sites that move is, as the last
+// pass left them.
 type adopted struct {
-	mu      sync.Mutex
-	reports []manifest.AdoptedReport
+	mu       sync.Mutex
+	reports  []manifest.AdoptedReport
+	siteData []manifest.SiteDataReport
 }
 
 func (a *Agent) newDeployer() *apply.Deployer {
@@ -46,10 +48,14 @@ func (a *Agent) newDeployer() *apply.Deployer {
 	}
 }
 
-// converge brings the host to m: what it removes goes, then come its networks, the projects Symphony took over, its
-// own projects, its deploys and their undos. A removal that fails stops nothing. A project that could not be kept stops what comes after it but the deploys already started: the
-// connector must not take traffic for a site it can't reach.
+// converge brings the host to m: what it removes goes, then come the images it asks for ahead, its networks, the
+// projects Symphony took over, its own projects, its deploys and their undos. A removal that fails stops nothing. A
+// project taken over that could not be kept stops what comes after it but the deploys already started: the connector
+// must not take traffic for a site it can't reach. One of its own that could not be kept stops only the deploy whose
+// data it is (apply.BlockingDeploy).
 func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool) error {
+	a.converging.Lock()
+	defer a.converging.Unlock()
 	a.remove(ctx, m)
 	applier := a.applier
 	for _, removal := range m.Removals {
@@ -65,6 +71,10 @@ func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool)
 		applier.Keep = present
 		return applier.Apply(ctx, m, changed)
 	}
+	// A site saves again before its idle services start, and stops saving once they stopped.
+	again, rest := splitWritable(m.SiteData)
+	siteData := applier.SiteData(ctx, again, nil)
+	defer func() { a.keepSiteData(append(siteData, applier.SiteData(ctx, rest, m.Deploys)...)) }()
 	var reports []manifest.AdoptedReport
 	err := applier.EnsureNetworks(ctx, m.Networks)
 	if err == nil {
@@ -81,12 +91,31 @@ func (a *Agent) converge(ctx context.Context, m manifest.Manifest, changed bool)
 			}
 		}
 	}
+	// An image pulled ahead that is refused is said, and keeps nothing else from being done.
+	ahead := applier.PullAhead(ctx, m.PullAhead)
 	if err == nil {
 		err = applier.Apply(ctx, m, changed)
 	}
-	err = errors.Join(err, a.deployer.Converge(ctx, m.Deploys, changed, err))
+	err = errors.Join(err, a.deployer.Converge(ctx, m.Deploys, changed, err), ahead)
 	a.undo(ctx, m, reports)
 	return err
+}
+
+func splitWritable(all []manifest.SiteData) (writable, others []manifest.SiteData) {
+	for _, data := range all {
+		if data.State == manifest.SiteDataWritable {
+			writable = append(writable, data)
+		} else {
+			others = append(others, data)
+		}
+	}
+	return writable, others
+}
+
+func (a *Agent) keepSiteData(reports []manifest.SiteDataReport) {
+	a.adopted.mu.Lock()
+	defer a.adopted.mu.Unlock()
+	a.adopted.siteData = reports
 }
 
 // unreachable is why the connector must not start beside a project taken over: it could not reach it by the name
@@ -157,10 +186,21 @@ func (a *Agent) services(m manifest.Manifest) map[string][]string {
 	}
 	for _, deploy := range m.Deploys {
 		if started[deploy.ID] {
-			services[deploy.Project.Name] = deploy.Project.Services
+			services[deploy.Project.Name] = apply.Awake(deploy)
 		}
 	}
 	return services
+}
+
+// markPaused says paused, not stopped, of the services m has idle.
+func (a *Agent) markPaused(m manifest.Manifest, services map[string]string) {
+	for _, deploy := range m.Deploys {
+		for _, idle := range deploy.Idle {
+			if at := deploy.Project.Name + "/" + idle; services[at] == apply.Stopped {
+				services[at] = apply.Paused
+			}
+		}
+	}
 }
 
 // putDeploys adds to report where the host's deploys and the projects taken over stand.
@@ -171,13 +211,20 @@ func (a *Agent) putDeploys(report *manifest.Report) {
 	report.CarriesDeploys, report.Deploys = true, a.deployer.Reported()
 	a.adopted.mu.Lock()
 	report.Adopted = a.adopted.reports
+	report.MovesSites, report.SiteData = true, a.adopted.siteData
 	a.adopted.mu.Unlock()
 	a.putLeaving(report)
 }
 
-// slots are the host's for runs: what its environments may use is taken off its memory first. None is left on a host
-// whose memory is promised to them, as Symphony computes it too.
+// slots are the host's for runs: the limits a person set on the host say them outright; else what its environments may
+// use is taken off its memory first, and none is left on a host whose memory is promised to them, as Symphony computes
+// it too.
 func (a *Agent) slots(figures machine.Figures) int {
+	if a.runs != nil {
+		if limits := a.runs.limits.Load(); limits != nil {
+			return limits.TicketPlaces()
+		}
+	}
 	return capacity.Slots(a.MaxSlots, figures.VCPU, figures.RAMGB-float64(a.reservedMemoryMB.Load())/1024)
 }
 
@@ -225,6 +272,8 @@ func (a *Agent) read(ctx context.Context, command commands.Command) error {
 		Projects  []string          `json:"projects"`
 		Project   string            `json:"project"`
 		Secrets   map[string]string `json:"secrets"`
+		// Sizes asks for what the data services hold too.
+		Sizes bool `json:"sizes"`
 	}
 	if err := json.Unmarshal(command.Data, &asked); err != nil || asked.RequestID == "" {
 		return commands.Decline(command.Type + " carries no request")
@@ -239,6 +288,9 @@ func (a *Agent) read(ctx context.Context, command commands.Command) error {
 		var err error
 		if command.Type == commandReadProjects {
 			reading.Projects, err = a.applier.ReadProjects(ctx, asked.Projects)
+			if asked.Sizes {
+				a.applier.PutDataSizes(ctx, reading.Projects)
+			}
 		} else {
 			reading.Passwords, err = a.applier.ReadPasswords(ctx, asked.Project, asked.Secrets)
 		}

@@ -80,6 +80,7 @@ func TestASpecThatCannotMakeASandboxIsRefused(t *testing.T) {
 		"no run":        `{"ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1}}`,
 		"unsafe ticket": `{"run_id": "r", "ticket": {"repo_key": "../r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1}}`,
 		"no limits":     `{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i"}`,
+		"reserves more": `{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1, "memory_reservation_mb": 2}}`,
 		"unsafe cache":  `{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1}, "caches": [{"path": "a.lock", "sha256": "../x"}]}`,
 		"unsafe secret": `{"run_id": "r", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1}, "credentials": ["A=B"]}`,
 		"unsafe run id": `{"run_id": "r/1", "ticket": {"repo_key": "r", "issue_id": "1"}, "image": "i", "limits": {"cpus": 1, "memory_mb": 1}}`,

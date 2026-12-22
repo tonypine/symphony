@@ -123,7 +123,13 @@ type Declined struct {
 	Reason    string
 	Permanent bool
 	Step      string
+	// Code says which decline it is where Symphony acts on it: DeclinedFull.
+	Code string
 }
+
+// DeclinedFull is the Code of a run's start declined because the host has no place left for it: Symphony places the run
+// again.
+const DeclinedFull = "full"
 
 func (d *Declined) Error() string { return "declined: " + d.Reason }
 
@@ -142,6 +148,7 @@ type declineBody struct {
 	Permanent      bool   `json:"permanent"`
 	AgentStartedAt string `json:"agent_started_at,omitempty"`
 	Step           string `json:"step,omitempty"`
+	Code           string `json:"code,omitempty"`
 }
 
 // New is the command stream of the channel at baseURL, reconnecting after 1 s, then up to 30 s.
@@ -414,7 +421,7 @@ func (s *Stream) answer(ctx context.Context, id int64, outcome error) error {
 	var declined *Declined
 	if errors.As(outcome, &declined) {
 		path = "/commands/" + strconv.FormatInt(id, 10) + "/decline"
-		reason, err := json.Marshal(declineBody{Reason: declined.Reason, Permanent: declined.Permanent, AgentStartedAt: s.AgentStartedAt, Step: declined.Step})
+		reason, err := json.Marshal(declineBody{Reason: declined.Reason, Permanent: declined.Permanent, AgentStartedAt: s.AgentStartedAt, Step: declined.Step, Code: declined.Code})
 		if err != nil {
 			return err
 		}

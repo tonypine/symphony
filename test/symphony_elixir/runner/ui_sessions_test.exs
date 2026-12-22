@@ -85,6 +85,31 @@ defmodule SymphonyElixir.Runner.UiSessionsTest do
     end
   end
 
+  test "an Android session waits for a heavy step's turn and keeps it until it ends; beside a macOS app it does not wait", context do
+    start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
+    heavy = Path.join(context.root, "heavy.sock")
+    SymphonyElixir.HeavyStepsAgent.start(heavy)
+    phone = %Product{name: "Phone", kind: :frontend, platform: :android, ui: %Ui{adapter: "android-appium", target: %{package: "dev.app"}}}
+    asker = %{agent_socket: heavy, ticket: "SY-7", on_wait: fn _notice -> :ok end}
+    adapters = [%{"name" => "android-appium", "tree" => "ccc"}]
+    manifest = %RepoManifest{version: 6, products: [phone, desktop_app()]}
+    options = options(context, adapters: adapters, heavy_asker: asker, manifest: manifest, subjects: ["Phone"])
+
+    assert {:ok, %{session: session}} = UiSessions.open_session(phone, options)
+    assert_receive {:heavy_step, %{"name" => "Android session", "at_once" => false}}
+    refute_receive {:turn_given_back, _name}, 50
+    Session.close(session)
+    assert_receive {:turn_given_back, "Android session"}
+
+    # One that could not open gives its turn back; a pass of every product drives the macOS app too.
+    assert {:error, {:environment_fault, _no_agent}} = UiSessions.open_session(phone, Keyword.merge(options, agent_socket: nil, subjects: []))
+    assert_receive {:heavy_step, %{"at_once" => true}}
+    assert_receive {:turn_given_back, "Android session"}
+
+    assert {:ok, %{session: session}} = UiSessions.open_session(phone, Keyword.delete(options, :heavy_asker))
+    Session.close(session)
+  end
+
   test "a desktop app's session is relayed by the host agent, which starts the adapter at the run's tree", context do
     start_agent(context.socket, relay_to(FixtureApp.start(evidence_directory: context.evidence)))
 

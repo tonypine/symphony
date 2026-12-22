@@ -50,6 +50,20 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
     assert texts() == ["seq 1", "seq 2"]
   end
 
+  test "a run that only saved a ticket's work ends no run of the ticket; one lost before it saved records the save that failed" do
+    for run_id <- ["save-1", "save-2"] do
+      ticket = %{repo_key: @repo_key, issue_id: @issue_id}
+      :ok = RunStore.put_run_spec(run_id, %{run_id: run_id, kind: "save_work", host_id: "host-1", ticket: ticket})
+    end
+
+    assert Report.apply("save-1", [report(1, "run.finished", %{"outcome" => "passed"})]) == {:ok, 1}
+    assert RunStore.get_run_spec("save-1") == nil
+    assert events(["run.finished", "work.save_failed"]) == []
+
+    assert {:ok, 1} = Report.lost("save-2", "The host lost the runner.")
+    assert [%{type: "work.save_failed", payload: %{run_id: "save-2", error: "The host lost the runner."}}] = events(["run.finished", "work.save_failed"])
+  end
+
   describe "the agent's token usage" do
     @usage %{"event" => "turn_completed", "usage" => %{"input_tokens" => 12, "output_tokens" => 3, "usage_series" => 4}}
 
@@ -481,7 +495,7 @@ defmodule SymphonyElixir.RemoteRuns.ReportTest do
       end
 
       assert Report.reportable_types() ==
-               ~w(step.started step.completed question.answer_delivered question.answer_corrected note run.prepared run.setup_step runtime.added runtime.not_added service.started agent.event agent.usage agent.activity run.finished checks.refused checks.searched step.transcript checks.ran tests.ran)
+               ~w(step.started step.completed question.answer_delivered question.answer_corrected note run.prepared run.setup_step runtime.added runtime.not_added service.started heavy_step.waiting heavy_step.started agent.event agent.usage agent.activity run.finished checks.refused checks.searched step.transcript checks.ran tests.ran work.saved work.save_failed)
     end
 
     test "validate/2 checks a runner's batch without applying it" do

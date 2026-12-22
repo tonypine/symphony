@@ -894,6 +894,8 @@ public struct TimelineModel: Equatable {
             return outcomeKind(TicketEventsPayload.exitState(event.payload.exit).0)
         case "verdict.recorded":
             return outcomeKind(event.payload.outcome.map { TicketEventsPayload.verdictState(kind: event.payload.kind, outcome: $0).0 } ?? .done)
+        // On the Journal alone: no ticket holds them.
+        case "infrastructure.github_runners_failing", "infrastructure.github_job_not_rerun": return .runFailed
         case "person.action", "run.started_by_person": return .person
         case "rule.action": return .rule
         case "finding.recorded": return .finding

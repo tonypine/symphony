@@ -7,10 +7,13 @@ defmodule SymphonyElixir.Infrastructure.HostMemory do
   An environment is promised what its containers may use at most, from the moment it is saved, deployed or not: the larger
   of what it was saved with, what its live version runs with and what a deploy that runs starts, since the saved one
   comes into force with the next deploy and a deploy runs with what it planned.
-  A host with an environment also runs the connector to Cloudflare. Tickets get what is left, whole tickets only.
+  A site on its way to another host is promised as much there too, from the moment its move starts
+  (`SymphonyElixir.Infrastructure.EnvironmentMove`). A host with an environment also runs the connector to Cloudflare.
+  Tickets and GitHub jobs get what is left, whole ones only, each counted with what the host's limits reserve for it
+  (`SymphonyElixir.Infrastructure.VmLimits`).
   """
 
-  alias SymphonyElixir.Infrastructure.{Compose, Deploy, Environment, EnvironmentRevision, Store}
+  alias SymphonyElixir.Infrastructure.{Compose, Deploy, Environment, EnvironmentRevision, Move, Store, VmLimits}
 
   # What a ticket's sandbox is counted with: the agent counts one for each 4 GB.
   @ticket_memory_mb 4096
@@ -27,10 +30,12 @@ defmodule SymphonyElixir.Infrastructure.HostMemory do
           missing_mb: non_neg_integer()
         }
 
-  @doc "The environments saved on the host `host_id`, oldest first, each with what it is promised. Runs inside a transaction."
+  @doc "The environments saved on the host `host_id`, then those moving to it, each with what it is promised. Runs inside a transaction."
   @spec promises(String.t()) :: [promise()]
   def promises(host_id) do
-    for environment <- Store.where(Environment, :host_id, host_id) do
+    moving = for %{state: "running", to_host_id: ^host_id} = move <- Store.all(Move), environment = Store.get(Environment, move.environment_id), environment.host_id != host_id, do: environment
+
+    for environment <- Store.where(Environment, :host_id, host_id) ++ moving do
       %{environment_id: environment.id, label: "#{environment.repository_id}, #{environment.name}", memory_mb: promised_to(environment)}
     end
   end
@@ -71,11 +76,34 @@ defmodule SymphonyElixir.Infrastructure.HostMemory do
 
   @doc "What a ticket on `host` is counted with, in MB."
   @spec ticket_memory_mb(map()) :: pos_integer()
-  def ticket_memory_mb(_host), do: @ticket_memory_mb
+  def ticket_memory_mb(host) do
+    case VmLimits.of(host) do
+      nil -> @ticket_memory_mb
+      limits -> limits.place_reserve_mb
+    end
+  end
 
-  @doc "The most tickets `host` takes at once, whatever its memory is promised to: what its agent says."
+  @doc "The most tickets `host` takes at once, whatever its memory is promised to: by the limits set on it, else what its agent says."
   @spec most_tickets(map()) :: non_neg_integer()
-  def most_tickets(host), do: get_in(host, [:last_report, "capacity", "slots_total"]) || 0
+  def most_tickets(host) do
+    case VmLimits.of(host) do
+      nil -> 0
+      limits -> min(limits.tickets, limits.places - limits.kept_for_github)
+    end
+  end
+
+  @doc "The tickets and GitHub jobs `host`, which works by `limits`, holds at once beside `promises`: no more than its memory has room for."
+  @spec places_at_once(map(), VmLimits.t(), [promise()]) :: non_neg_integer()
+  def places_at_once(_host, limits, []), do: limits.places
+
+  def places_at_once(host, limits, promises) do
+    case reported_mb(host) do
+      nil -> limits.places
+      reported_mb -> min(limits.places, places_in(limits, reported_mb - reserved_mb(promises)))
+    end
+  end
+
+  defp places_in(limits, room_mb), do: div(max(room_mb - limits.free_memory_floor_mb, 0), limits.place_reserve_mb)
 
   @doc "The host's memory as its agent reports it, in MB; nil before it has."
   @spec reported_mb(map()) :: pos_integer() | nil
@@ -84,6 +112,8 @@ defmodule SymphonyElixir.Infrastructure.HostMemory do
 
   @doc "The tickets `host` runs at once beside `promises`. One whose memory is not known takes what its agent says."
   @spec tickets_at_once(map(), [promise()]) :: non_neg_integer()
+  def tickets_at_once(host, []), do: most_tickets(host)
+
   def tickets_at_once(host, promises) do
     case reported_mb(host) do
       nil -> most_tickets(host)
@@ -91,7 +121,12 @@ defmodule SymphonyElixir.Infrastructure.HostMemory do
     end
   end
 
-  defp tickets_in(host, room_mb), do: min(most_tickets(host), div(max(room_mb, 0), ticket_memory_mb(host)))
+  defp tickets_in(host, room_mb) do
+    case VmLimits.of(host) do
+      nil -> 0
+      limits -> min(most_tickets(host), max(places_in(limits, room_mb) - limits.kept_for_github, 0))
+    end
+  end
 
   @doc "How `host`, whose memory is known, stands with `promises` and an environment of `adds_mb` more."
   @spec fit(map(), [promise()], non_neg_integer()) :: fit()

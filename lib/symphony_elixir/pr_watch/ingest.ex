@@ -23,6 +23,7 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   | `workflow_run` completed on `main` of a configured repo, any other workflow, not a pull request's | none | a failed run files its workflow's fix ticket, or adds to the open one; a passed run turns its workflow green (`SymphonyElixir.MainWorkflows.delivered/2`) |
   | `push` to a configured repository's base branch, or a PR merged into it | none | Symphony's clone of the repository fetches the base, its `WORKFLOW.md` is read from it, and the repository gets a dispatch cycle at once, so a ticket held for its manifest or a workflow that did not render moves (`SymphonyElixir.RemoteRuns.BasePush`), whether or not a watcher runs |
   | `workflow_run`, `check_suite` completed | none | a ticket paused waiting for CI on that commit is lifted at once and dispatched (`SymphonyElixir.CiWait.finished/2`), and whether its images are published is asked again (`SymphonyElixir.Infrastructure.PublishedImages`) |
+  | `workflow_job` queued, started or ended, of a job that asks for one of Symphony's runners | none | kept, and the runners that are missing start (`SymphonyElixir.GitHubRunners.delivered/2`), whether or not a watcher runs |
   | `ping` | none | none: every watched PR is read now, catching up on what the relay missed |
 
   Each delivery also counts for its repository's health (`SymphonyElixir.PrWatch.Health`), and a
@@ -35,8 +36,8 @@ defmodule SymphonyElixir.PrWatch.Ingest do
   alias SymphonyElixir.CiWait
   alias SymphonyElixir.GitHub.Repo, as: GitHubRepo
   alias SymphonyElixir.GitHub.Webhook
+  alias SymphonyElixir.{GitHubRunners, MainWorkflows, ReleaseBuild, RunStore, TicketPullRequest}
   alias SymphonyElixir.Infrastructure.PublishedImages
-  alias SymphonyElixir.{MainWorkflows, ReleaseBuild, RunStore, TicketPullRequest}
   alias SymphonyElixir.PrWatch.{Health, Release, Repo}
   alias SymphonyElixir.RemoteRuns.{BasePush, FinishedRun}
 
@@ -60,8 +61,10 @@ defmodule SymphonyElixir.PrWatch.Ingest do
     opened? = opened(delivery) == :ok
     base_fetched? = delivery |> base_moved(repo_url) |> BasePush.delivered(opts) != []
 
+    job? = GitHubRunners.delivered(delivery, Keyword.get(opts, :github_runners, GitHubRunners)) == :ok
+
     case watchers(opts) do
-      [] -> if released? or opened? or base_fetched?, do: :ok, else: :unavailable
+      [] -> if released? or opened? or base_fetched? or job?, do: :ok, else: :unavailable
       watchers -> Enum.each(watchers, &Repo.ingest(&1, delivery, repo_url))
     end
   end

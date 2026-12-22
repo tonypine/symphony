@@ -1,6 +1,7 @@
 defmodule SymphonyElixir.TicketEvents.JournalTest do
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.Infrastructure.Store
   alias SymphonyElixir.{Pauses, RuleActions, TicketEvents}
   alias SymphonyElixir.TicketEvents.{Event, Journal}
 
@@ -137,6 +138,30 @@ defmodule SymphonyElixir.TicketEvents.JournalTest do
     assert Enum.map(page.entries, &{&1.event.type, &1.ticket}) == [{"pause.cleared", %{repo_key: nil, identifier: nil, title: nil}}, {"pause.set", %{repo_key: nil, identifier: nil, title: nil}}]
     assert Enum.all?(page.entries, &(&1.by == %{kind: "symphony", name: "Symphony"}))
     assert read!(epic: "FIX-1").entries == []
+  end
+
+  test "of the infrastructure's stream only GitHub runners that keep failing and a job not run again are read, notable, in no epic" do
+    failing = %{host_id: "hst_1", name: "linux-1", repository_id: @repo, failures: 3, cause: "It could not start: the disk is full."}
+    record_infrastructure!("infrastructure.github_runners_failing", failing, at(7))
+    record_infrastructure!("infrastructure.github_job_not_rerun", %{github_job_id: 7, repository_id: @repo, name: "test", cause: "gh: Not Found (HTTP 404)"}, at(8))
+    record_infrastructure!("infrastructure.host_silent", %{host_id: "hst_1", last_reported_at: "2026-11-09T08:58:00Z"}, at(9))
+
+    assert [job, runners] = read!(repo: @repo, classes: ["run"]).entries
+    assert job.ticket == %{repo_key: @repo, identifier: nil, title: nil}
+    assert job.event.summary.title == "test was not run again"
+    assert runners.ticket == %{repo_key: nil, identifier: nil, title: nil}
+    assert runners.event.summary.title == "3 GitHub runners in a row failed on linux-1 for the same reason"
+    assert Enum.all?([job, runners], &(&1.by == %{kind: "symphony", name: "Symphony"} and &1.class == "run"))
+
+    assert Enum.map(read!(notable: false).entries, & &1.event.type) == ["infrastructure.github_job_not_rerun", "infrastructure.github_runners_failing"]
+    # A VM serves every repository; a job is its own repository's.
+    assert Enum.map(read!(repo: @other_repo).entries, & &1.event.type) == ["infrastructure.github_runners_failing"]
+    assert read!(epic: "FIX-1").entries == []
+  end
+
+  defp record_infrastructure!(type, payload, at) do
+    {:ok, event} = TicketEvents.build_subject(:infrastructure, type, payload, at: at)
+    {:ok, :recorded, [_event]} = Store.write(fn -> {:ok, :recorded, [event]} end)
   end
 
   test "an event of a ticket with no record names no identifier, and a type no class names is other" do

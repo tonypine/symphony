@@ -46,11 +46,16 @@ func ParseArgs(args []string) Invocation {
 
 // vmRemoval reads the host VM's removal from what follows the events file; anything else keeps the VM.
 func vmRemoval(args []string) VMRemoval {
-	if len(args) >= 2 && args[0] == ArgWithVM {
-		switch removal := VMRemoval(args[1]); removal {
-		case RemoveNoVM, RemoveEmptyVM, EraseVM:
-			return removal
-		}
+	if len(args) < 2 || args[0] != ArgWithVM {
+		return KeepVM
+	}
+	removal := VMRemoval{What: args[1]}
+	if len(args) >= 3 {
+		removal.Others = args[2]
+	}
+	switch removal.What {
+	case RemoveNoVM.What, RemoveEmptyVM.What, EraseVM.What:
+		return removal
 	}
 	return KeepVM
 }

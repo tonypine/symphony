@@ -265,7 +265,10 @@ defmodule SymphonyElixir.DeployWorld do
 
   # ghcr and Cloudflare
 
-  defp answer(%{host: "ghcr.io"} = conn, outside), do: registry(conn, Plug.Conn.get_req_header(conn, "authorization"), outside)
+  defp answer(%{host: "ghcr.io" = host} = conn, outside) do
+    held(outside, host)
+    registry(conn, Plug.Conn.get_req_header(conn, "authorization"), outside)
+  end
 
   defp answer(conn, outside) do
     conn = Plug.Conn.fetch_query_params(conn)
@@ -301,7 +304,7 @@ defmodule SymphonyElixir.DeployWorld do
     end
   end
 
-  # The function under `before` is run once, before the answer of its path.
+  # The function under `before` is run once, before the answer of its path (ghcr.io's: any).
   defp held(outside, path) do
     hold = Agent.get_and_update(outside, fn state -> Map.pop(state, :before, {nil, nil}) end)
 

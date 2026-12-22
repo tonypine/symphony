@@ -2,7 +2,7 @@ import Combine
 import Foundation
 
 /// The Infrastructure section's reads and writes: the environments and the one picked, the page that makes or edits
-/// one, and the sheets that deploy and remove.
+/// one, and the sheets that deploy, move and remove.
 @MainActor
 public final class RepoInfrastructureModel: ObservableObject {
     /// How long the page waits after the last change before it asks Symphony about the draft.
@@ -16,6 +16,12 @@ public final class RepoInfrastructureModel: ObservableObject {
     @Published public private(set) var form: EnvironmentForm?
     @Published public private(set) var deploySheet: InfrastructureDeploySheet?
     @Published public private(set) var removalSheet: EnvironmentRemovalSheet?
+    /// The move being considered, nil when none is.
+    @Published public private(set) var moveSheet: InfrastructureMoveSheet?
+    /// The old copy whose removal is being confirmed.
+    @Published public private(set) var oldCopySheet: InfrastructureOldCopySheet?
+    /// Why a move could not be stopped.
+    @Published public private(set) var stopRefusal: String?
     /// A Try Again on its way to Symphony, by its environment.
     @Published public private(set) var retrying: String?
     /// What stood in the way of the last Try Again, by its environment.
@@ -33,6 +39,9 @@ public final class RepoInfrastructureModel: ObservableObject {
     private var checkTask: Task<Void, Never>?
     /// The environment's last deploy when Deploy was pressed: another one after it is the one that started.
     private var deployBefore: String?
+    /// The environment's last move when Move was pressed: another one after it is the one that started.
+    private var moveBefore: String?
+    private var moveGeneration = 0
     private lazy var liveReads = InfrastructureLiveReads { [weak self] in await self?.read() }
 
     private let api: InfrastructureAPI
@@ -93,6 +102,7 @@ public final class RepoInfrastructureModel: ObservableObject {
             section = RepoInfrastructure(environments: environments, hosts: hosts, now: clock())
             readError = nil
             settleDeploy()
+            settleMove()
         case let (.failure(error), _), let (_, .failure(error)):
             section = nil
             readError = error
@@ -248,6 +258,97 @@ public final class RepoInfrastructureModel: ObservableObject {
         }
         await read()
         retrying = nil
+    }
+
+    // MARK: Move
+
+    /// Move…: the sheet opens on the first host it can go to, and Symphony works out what that would do.
+    public func openMove(_ environmentID: String) async {
+        guard let section, let environment = section.environment(environmentID), let first = section.moveTargets(environment).first else { return }
+        moveSheet = InfrastructureMoveSheet(environmentID: environmentID, name: environment.name, targets: section.moveTargets(environment), targetID: first.id)
+        await readMove()
+    }
+
+    /// Another host on the sheet: what moving there would do.
+    public func chooseMoveTarget(_ hostID: String) async {
+        guard moveSheet?.targets.contains(where: { $0.id == hostID }) == true else { return }
+        moveSheet?.targetID = hostID
+        await readMove()
+    }
+
+    /// Reads what the move on the sheet would do, again on Check Again.
+    public func readMove() async {
+        guard let sheet = moveSheet else { return }
+        moveGeneration += 1
+        let generation = moveGeneration
+        moveSheet?.phase = .reading
+        let answer = await api.sendDeploy(.planMove(environmentID: sheet.environmentID, hostID: sheet.targetID))
+        guard generation == moveGeneration else { return }
+        moveSheet?.phase = switch answer {
+        case let .success(data):
+            InfrastructureMovePlan.decode(data).map { $0.blocked.isEmpty ? .ready($0) : .refused($0.blocked) } ?? .refused(["Symphony's plan couldn't be read."])
+        case let .failure(refusal): .refused(refusal.problems.map(\.message))
+        }
+    }
+
+    /// Move on the sheet, as it was read. Its steps show on the section once Symphony took it.
+    public func confirmMove() async {
+        guard let sheet = moveSheet, case let .ready(plan) = sheet.phase else { return }
+        let generation = moveGeneration
+        moveBefore = section?.environment(sheet.environmentID)?.move?.id
+        stopRefusal = nil
+        moveSheet?.phase = .starting(plan)
+        let answer = await api.sendDeploy(.move(environmentID: sheet.environmentID, hostID: sheet.targetID, confirmed: plan.digest, by: person()))
+        if generation == moveGeneration {
+            switch answer {
+            case .success: moveSheet = nil
+            case let .failure(refusal) where refusal.unanswered: moveSheet?.phase = .unanswered
+            case let .failure(refusal): moveSheet?.phase = .refused(refusal.problems.map(\.message))
+            }
+        }
+        await read()
+    }
+
+    private func settleMove() {
+        if section?.environments.environments.contains(where: { $0.runningMove?.canStop == true }) != true { stopRefusal = nil }
+        guard let sheet = moveSheet, sheet.phase == .unanswered, let move = section?.environment(sheet.environmentID)?.move, move.id != moveBefore else { return }
+        dismissMove()
+    }
+
+    public func dismissMove() {
+        moveGeneration += 1
+        moveSheet = nil
+    }
+
+    /// Stop the Move: the site stays on its old host, and saves there again.
+    public func stopMove(_ moveID: String) async {
+        let answer = await api.send(.stopMove(moveID: moveID, by: person()))
+        await read()
+        stopRefusal = switch answer {
+        case .done: nil
+        case let .refused(message), let .failed(message): message
+        }
+    }
+
+    /// Remove… on the old copy of the data: asks first.
+    public func askRemoveOldCopy(_ environmentID: String) {
+        guard let environment = section?.environment(environmentID), let move = environment.move, move.oldCopy == .kept else { return }
+        oldCopySheet = InfrastructureOldCopySheet(moveID: move.id, site: "\(environment.repositoryID) \(environment.name)", host: move.from)
+    }
+
+    public func confirmRemoveOldCopy() async {
+        guard let sheet = oldCopySheet, sheet.phase != .sending else { return }
+        oldCopySheet?.phase = .sending
+        switch await api.send(.removeOldCopy(moveID: sheet.moveID, confirmed: sheet.site, by: person())) {
+        case .done: oldCopySheet = nil
+        case let .refused(message), let .failed(message): oldCopySheet?.phase = .refused(message)
+        }
+        await read()
+    }
+
+    public func dismissRemoveOldCopy() {
+        guard oldCopySheet?.phase != .sending else { return }
+        oldCopySheet = nil
     }
 
     // MARK: Remove

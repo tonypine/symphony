@@ -39,7 +39,7 @@ defmodule SymphonyElixir.Runner.UiSessions do
 
   alias SymphonyElixir.QaAgent.Verdict
   alias SymphonyElixir.RepoManifest.Product
-  alias SymphonyElixir.Runner.{AgentSocket, QaEvidence, UiTools}
+  alias SymphonyElixir.Runner.{AgentSocket, HeavySteps, QaEvidence, UiTools}
   alias SymphonyElixir.UiDriver.{Registry, Session}
 
   @agent_socket "agent.sock"
@@ -522,19 +522,44 @@ defmodule SymphonyElixir.Runner.UiSessions do
   @doc """
   Opens a session on `product`'s adapter (see the moduledoc). Options: `adapters`, `agent_socket`, `evidence_directory`, `pass_id` (the QA
   pass a relayed session request names, so the host can tell one pass's sessions from another's)
-  and `hello_timeout_ms`.
+  `hello_timeout_ms`, and `heavy_asker` (`t:SymphonyElixir.Runner.HeavySteps.asker/0`) with the `manifest` and `subjects`:
+  an Android session waits for its turn on the host.
   """
   @spec open_session(Product.t(), keyword()) :: UiTools.opened()
   def open_session(product, options) do
     with {:ok, adapter} <- adapter_name(product),
          {:ok, tree} <- adapter_tree(adapter, Keyword.get(options, :adapters, [])),
          {connect, evidence_source} = connect(product, adapter, tree, options),
-         {:ok, session} <- Session.open(connect, open_options(options)) do
+         {:ok, session} <- open_in_its_turn(adapter, options, fn -> Session.open(connect, open_options(options)) end) do
       hello = Session.hello(session)
       {:ok, Map.merge(%{session: session, adapter: adapter, capabilities: hello.capabilities}, evidence_source)}
     else
       {:error, reason} -> {:error, open_error(reason)}
     end
+  end
+
+  # An Android emulator loads its whole host, so its session waits for a heavy step's turn and keeps it until it ends. A
+  # pass that drives a macOS app may hold the host's desktop, which another run's end-to-end tests wait for with their
+  # turn taken: it does not wait.
+  defp open_in_its_turn("android-" <> _tool, options, open) do
+    case Keyword.get(options, :heavy_asker) do
+      nil ->
+        open.()
+
+      asker ->
+        turn = HeavySteps.take_turn("Android session", asker, at_once: drives_desktop?(options))
+        opened = open.()
+        with {:ok, session} <- opened, do: HeavySteps.keep_until_ended(turn, session)
+        if not match?({:ok, _session}, opened), do: HeavySteps.give_back(turn)
+        opened
+    end
+  end
+
+  defp open_in_its_turn(_adapter, _options, open), do: open.()
+
+  defp drives_desktop?(options) do
+    subjects = Keyword.get(options, :subjects, [])
+    Enum.any?(options[:manifest].products, &(&1.platform == :macos and (subjects == [] or &1.name in subjects)))
   end
 
   defp open_options(options), do: [owner: self()] ++ Keyword.take(options, [:hello_timeout_ms])

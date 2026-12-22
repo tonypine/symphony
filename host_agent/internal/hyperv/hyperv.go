@@ -1,4 +1,4 @@
-// Package hyperv is a Windows machine's host VM, driven through Hyper-V's PowerShell cmdlets: the
+// Package hyperv is a Windows machine's host VMs, driven through Hyper-V's PowerShell cmdlets: the
 // machine's agent creates it from Ubuntu's cloud image with Symphony's cloud-init, gives it its own
 // internal switch with a fixed subnet and NAT (never the Default Switch, whose subnet changes at
 // every boot) and a static guest address, starts it with Windows, and restarts, recreates or
@@ -19,13 +19,15 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/hostvm"
+	"github.com/tonypine/symphony/host_agent/internal/machine"
 )
 
-// The host VM's network: one fixed private /24 on the machine's own internal switch, NATed to the
-// machine's network. The machine holds the gateway; the guest always has the same address.
+// The machine's VM network: one fixed private /24 on its own internal switch, NATed to the machine's
+// network. The machine holds the gateway; each guest always has the same address, the first VM's GuestAddress.
 const (
 	Subnet         = "192.168.231.0/24"
 	GatewayAddress = "192.168.231.1"
@@ -78,19 +80,25 @@ var ParseOwner = hostvm.ParseOwner
 // system short.
 var ErrDiskShrink = hostvm.ErrDiskShrink
 
-// VM is the machine's host VM.
+// VM is one host VM of the machine: the first one (New), or another (Fleet.Open).
 type VM struct {
-	Name   string
-	Switch string
-	NAT    string
+	Name string
+	// Address is the guest's fixed address on the switch.
+	Address string
+	Switch  string
+	NAT     string
 	// Dir holds the cloud image, the VM's disk and its cloud-init seed, which carries the host's
 	// enrolment token and tailnet key: only SYSTEM and Administrators may read it (LockDown).
 	Dir string
+	// ImageDir holds the cloud image, which the machine's VMs share.
+	ImageDir string
 	// QemuImg converts the cloud image (qcow2) into a VHDX Hyper-V reads.
 	QemuImg string
 	Image   Image
 	Run     Runner
 	Fetch   Fetcher
+	// FreeDiskGB is the free disk of the machine's volume with the VMs, zero when it could not be read.
+	FreeDiskGB func() float64
 	// Now names a seed's instance, so cloud-init runs again on a recreated disk.
 	Now func() time.Time
 	// Stage, when set, hears the step of making the VM Create is at (StageImage, StageCreate);
@@ -98,20 +106,31 @@ type VM struct {
 	Stage func(stage string, done, total int64)
 	// Log, when set, hears what was repaired.
 	Log *log.Logger
+	// shared is held by one of the machine's VMs at a time, around what they share.
+	shared *sharedLocks
 }
+
+// sharedLocks guard what the machine's VMs share: their network (switch, gateway address, NAT) and the image.
+type sharedLocks struct{ network, image sync.Mutex }
 
 // New is the host VM `symphony-host` under dir, on its own switch.
 func New(dir string, run Runner) *VM {
 	return &VM{
-		Name:    "symphony-host",
-		Switch:  "Symphony host",
-		NAT:     "symphony-host-nat",
-		Dir:     dir,
-		QemuImg: `C:\Program Files\qemu\qemu-img.exe`,
-		Image:   Ubuntu,
-		Run:     run,
-		Fetch:   Download,
-		Now:     time.Now,
+		Name:     hostvm.FirstName,
+		Address:  GuestAddress,
+		Switch:   "Symphony host",
+		NAT:      "symphony-host-nat",
+		Dir:      dir,
+		ImageDir: dir,
+		QemuImg:  `C:\Program Files\qemu\qemu-img.exe`,
+		Image:    Ubuntu,
+		Run:      run,
+		Fetch:    Download,
+		FreeDiskGB: func() float64 {
+			return (&machine.Sampler{Disk: filepath.VolumeName(dir) + `\`}).Read().DiskFreeGB
+		},
+		Now:    time.Now,
+		shared: &sharedLocks{},
 	}
 }
 
@@ -134,8 +153,8 @@ $nat = [bool]@(Get-NetNat | Where-Object { $_.Name -eq %s }).Count
 @{switches = $switches; address = $address; nat = $nat} | ConvertTo-Json -Compress`
 
 // removeDuplicateSwitches keeps, of the switches with the VM's switch's name, the one the gateway
-// address is on, puts the VM on it, removes the others and says which. An address on none of them is
-// an error: no switch is removed on a guess. With no such address, any one is kept.
+// address is on, puts the VM, and any other that is on one of them, on it, removes the others and says which. An
+// address on none of them is an error: no switch is removed on a guess. With no such address, any one is kept.
 const removeDuplicateSwitches = `$switches = @(Get-VMSwitch | Where-Object { $_.Name -eq %[1]s })
 $gateway = Get-NetIPAddress | Where-Object { $_.IPAddress -eq %[2]s } | Select-Object -First 1
 $keep = $switches[0]
@@ -145,7 +164,7 @@ if ($gateway) {
   $keep = $switches | Where-Object { $own -and ($_.Id -eq $own.SwitchId) } | Select-Object -First 1
   if (-not $keep) { throw "the gateway address is on interface $($gateway.InterfaceIndex) ($($gateway.InterfaceAlias)), which is on none of the switches: $($switches.Id -join ', ')" }
 }
-Get-VM | Where-Object { $_.Name -eq %[3]s } | Get-VMNetworkAdapter | Where-Object { $_.SwitchId -ne $keep.Id } | Connect-VMNetworkAdapter -VMSwitch $keep
+Get-VM | Get-VMNetworkAdapter | Where-Object { $_.SwitchId -ne $keep.Id -and ($_.VMName -eq %[3]s -or $switches.Id -contains $_.SwitchId) } | Connect-VMNetworkAdapter -VMSwitch $keep
 $removed = @($switches | Where-Object { $_.Id -ne $keep.Id })
 $removed | ForEach-Object { Remove-VMSwitch -VMSwitch $_ -Force }
 "kept $($keep.Id), removed $($removed.Id -join ', ')"`
@@ -161,6 +180,8 @@ New-NetIPAddress -IPAddress %[2]s -PrefixLength %[3]d -InterfaceIndex $adapter.I
 // EnsureNetwork makes what is missing of the VM's switch, the machine's gateway address on it and
 // the NAT of its subnet, removes a second switch of the same name, and leaves what exists.
 func (v *VM) EnsureNetwork(ctx context.Context) error {
+	v.shared.network.Lock()
+	defer v.shared.network.Unlock()
 	found, err := v.network(ctx)
 	if err != nil {
 		return err
@@ -254,7 +275,7 @@ if ($vm) {
 } else {
   '{"exists":false}'
 }`,
-		quote(v.Name), quote(GuestAddress), quote(v.disk())))
+		quote(v.Name), quote(v.Address), quote(v.disk())))
 	if err != nil {
 		return State{}, fmt.Errorf("the host VM's state: %w", err)
 	}
@@ -267,35 +288,39 @@ if ($vm) {
 	}
 	found.State.Owner = ParseOwner(found.Notes)
 	found.State.Unfinished = v.making().Unfinished()
+	found.State.Stopped = v.stop().Noted()
 	if found.State.Exists {
-		found.State.Address = GuestAddress
+		found.State.Address = v.Address
 	} else if _, err := os.Stat(v.disk()); !errors.Is(err, os.ErrNotExist) {
 		found.State.LeftDisk = v.disk()
 	}
 	return found.State, nil
 }
 
-// Create makes the VM with settings for owner: the cloud image (downloaded once, checked), converted
-// into its disk, a cloud-init seed disk with userData and its static address, the VM on its switch,
-// owner in its notes, started with Windows, then started. The seed's files are removed once the step ends, built or not; the
+// Create makes the VM with settings for owner: its disk, the copy of a VM set up before or the cloud image, set up first
+// (setUp), a cloud-init seed disk with provisioning's Identity and its static address, the VM on its switch, owner in
+// its notes, started with Windows, then started. The seed's files are removed once the step ends, built or not; the
 // seed disk stays until the host has enrolled (RemoveSeed).
 //
 // A disk already there is replaced only when the making of its VM never ended (hostvm.Making); any other is
 // kept (hostvm.ErrKept).
-func (v *VM) Create(ctx context.Context, userData string, settings Settings, owner Owner) error {
+func (v *VM) Create(ctx context.Context, provisioning hostvm.Provisioning, settings Settings, owner Owner) error {
 	if _, err := os.Stat(v.disk()); !errors.Is(err, os.ErrNotExist) && !v.making().Unfinished() {
 		return &hostvm.ErrKept{What: "a host VM's disk, " + v.disk() + ","}
 	}
-	if err := v.making().Begin(); err != nil {
+	if err := v.noteAddress(); err != nil {
 		return err
 	}
-	if err := v.create(ctx, userData, settings, owner); err != nil {
+	if err := errors.Join(v.making().Begin(), v.stop().Forget()); err != nil {
+		return err
+	}
+	if err := v.create(ctx, provisioning, settings, owner); err != nil {
 		return err
 	}
 	return v.making().End()
 }
 
-func (v *VM) create(ctx context.Context, userData string, settings Settings, owner Owner) error {
+func (v *VM) create(ctx context.Context, provisioning hostvm.Provisioning, settings Settings, owner Owner) error {
 	if err := os.MkdirAll(v.seedDir(), 0o700); err != nil {
 		return err
 	}
@@ -303,53 +328,84 @@ func (v *VM) create(ctx context.Context, userData string, settings Settings, own
 	if err := v.FetchImage(ctx); err != nil {
 		return err
 	}
-	image := v.imagePath()
+	disk := v.diskFromImage()
+	switch {
+	case v.holdsCopy():
+		disk = v.diskFromCopy()
+	case provisioning.SetUp != "":
+		if err := v.setUp(ctx, provisioning.SetUp, settings); err != nil {
+			return err
+		}
+		// The disk that was set up is the VM's.
+		disk = ""
+	}
 	v.stage(StageCreate, 0, 0)
-	if err := v.writeSeed(userData); err != nil {
+	if err := v.writeSeed(provisioning.Identity); err != nil {
 		return fmt.Errorf("the cloud-init seed: %w", err)
 	}
-	disk := v.disk()
-	seed := v.seedDisk()
-	script := fmt.Sprintf(`Remove-Item -Force -ErrorAction SilentlyContinue %[1]s, %[2]s
-& %[3]s convert -O vhdx -o subformat=dynamic %[4]s %[1]s
-if ($LASTEXITCODE -ne 0) { throw "qemu-img could not convert the cloud image" }
-fsutil sparse setflag %[1]s 0 | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "fsutil could not make the disk sparse" }
-Resize-VHD -Path %[1]s -SizeBytes %[5]dGB
-
-New-VHD -Path %[2]s -SizeBytes 64MB -Dynamic | Out-Null
-$number = (Mount-VHD -Path %[2]s -Passthru | Get-Disk).Number
-Initialize-Disk -Number $number -PartitionStyle MBR
-$partition = New-Partition -DiskNumber $number -UseMaximumSize -AssignDriveLetter
-Format-Volume -Partition $partition -FileSystem FAT32 -NewFileSystemLabel 'CIDATA' -Confirm:$false | Out-Null
-$drive = ($partition | Get-Partition).DriveLetter + ':\'
-Copy-Item -Path (Join-Path %[6]s '*') -Destination $drive
-Dismount-VHD -Path %[2]s
-
-New-VM -Name %[7]s -Generation 2 -MemoryStartupBytes %[8]dGB -VHDPath %[1]s -SwitchName %[9]s | Out-Null
-Set-VM -Name %[7]s -ProcessorCount %[10]d -StaticMemory -AutomaticCheckpointsEnabled $false -AutomaticStartAction Start -AutomaticStartDelay 0 -AutomaticStopAction ShutDown
-Set-VMFirmware -VMName %[7]s -SecureBootTemplate MicrosoftUEFICertificateAuthority
-Add-VMHardDiskDrive -VMName %[7]s -Path %[2]s
-Start-VM -Name %[7]s
-# Last: a VM that names its owner is whole.
-Set-VM -Name %[7]s -Notes %[11]s`,
-		quote(disk), quote(seed), quote(v.QemuImg), quote(image), settings.DiskGB, quote(v.seedDir()),
-		quote(v.Name), settings.MemoryGB, quote(v.Switch), settings.CPUCores, quote(owner.Notes()))
+	script := strings.Join([]string{
+		disk + fmt.Sprintf("Resize-VHD -Path %s -SizeBytes %dGB", quote(v.disk()), settings.DiskGB),
+		v.newSeedDisk(),
+		v.newVM(settings),
+		"# Last: a VM that names its owner is whole.",
+		fmt.Sprintf("Set-VM -Name %s -Notes %s", quote(v.Name), quote(owner.Notes())),
+	}, "\n")
 	if _, err := v.Run.Run(ctx, script); err != nil {
 		return fmt.Errorf("creating the host VM: %w", err)
 	}
 	return nil
 }
 
-// FetchImage downloads the cloud image once, checked against its SHA-256; an image on disk already
-// is kept. The machine fetches it before it asks Symphony for the VM's enrolment, so the host's
+// diskFromImage makes the VM's disk of the cloud image.
+func (v *VM) diskFromImage() string {
+	return fmt.Sprintf(`Remove-Item -Force -ErrorAction SilentlyContinue %[1]s
+& %[2]s convert -O vhdx -o subformat=dynamic %[3]s %[1]s
+if ($LASTEXITCODE -ne 0) { throw "qemu-img could not convert the cloud image" }
+fsutil sparse setflag %[1]s 0 | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "fsutil could not make the disk sparse" }
+`, quote(v.disk()), quote(v.QemuImg), quote(v.imagePath()))
+}
+
+// newSeedDisk makes the seed disk cloud-init reads, of the seed's files.
+func (v *VM) newSeedDisk() string {
+	return fmt.Sprintf(`Remove-Item -Force -ErrorAction SilentlyContinue %[1]s
+New-VHD -Path %[1]s -SizeBytes 64MB -Dynamic | Out-Null
+$number = (Mount-VHD -Path %[1]s -Passthru | Get-Disk).Number
+Initialize-Disk -Number $number -PartitionStyle MBR
+$partition = New-Partition -DiskNumber $number -UseMaximumSize -AssignDriveLetter
+Format-Volume -Partition $partition -FileSystem FAT32 -NewFileSystemLabel 'CIDATA' -Confirm:$false | Out-Null
+$drive = ($partition | Get-Partition).DriveLetter + ':\'
+Copy-Item -Path (Join-Path %[2]s '*') -Destination $drive
+Dismount-VHD -Path %[1]s
+`, quote(v.seedDisk()), quote(v.seedDir()))
+}
+
+// newVM makes the VM of its disk and its seed disk, and starts it.
+func (v *VM) newVM(settings Settings) string {
+	return fmt.Sprintf(`New-VM -Name %[1]s -Generation 2 -MemoryStartupBytes %[2]dGB -VHDPath %[3]s -SwitchName %[4]s | Out-Null
+Set-VM -Name %[1]s -ProcessorCount %[5]d -StaticMemory -AutomaticCheckpointsEnabled $false -AutomaticStartAction Start -AutomaticStartDelay 0 -AutomaticStopAction ShutDown
+Set-VMFirmware -VMName %[1]s -SecureBootTemplate MicrosoftUEFICertificateAuthority
+Add-VMHardDiskDrive -VMName %[1]s -Path %[6]s
+Start-VM -Name %[1]s`, quote(v.Name), settings.MemoryGB, quote(v.disk()), quote(v.Switch), settings.CPUCores, quote(v.seedDisk()))
+}
+
+// FetchImage has what a new VM is made from: the copy of one set up before, or the cloud image, downloaded once and
+// checked against its SHA-256. It refuses on a machine with too little disk for it. The machine fetches it before it asks Symphony for the VM's enrolment, so the host's
 // first boot is not timed while the image downloads.
 func (v *VM) FetchImage(ctx context.Context) error {
+	v.shared.image.Lock()
+	defer v.shared.image.Unlock()
+	if v.holdsCopy() {
+		return hostvm.CheckRoom(v.FreeDiskGB(), copyNeedsGB)
+	}
+	if err := hostvm.CheckRoom(v.FreeDiskGB(), setUpNeedsGB); err != nil {
+		return err
+	}
 	image := v.imagePath()
 	if _, err := os.Stat(image); err == nil {
 		return nil
 	}
-	if err := os.MkdirAll(v.Dir, 0o700); err != nil {
+	if err := os.MkdirAll(v.ImageDir, 0o700); err != nil {
 		return fmt.Errorf("the host VM's folder: %w", err)
 	}
 	v.stage(StageImage, 0, 0)
@@ -359,7 +415,9 @@ func (v *VM) FetchImage(ctx context.Context) error {
 	return nil
 }
 
-func (v *VM) imagePath() string { return filepath.Join(v.Dir, "ubuntu-"+v.Image.SHA256[:12]+".img") }
+func (v *VM) imagePath() string {
+	return filepath.Join(v.ImageDir, "ubuntu-"+v.Image.SHA256[:12]+".img")
+}
 
 // GuestPlatform is the platform the VM runs: Ubuntu, Linux.
 func (v *VM) GuestPlatform() string { return hostvm.PlatformLinux }
@@ -375,22 +433,45 @@ func (v *VM) stage(name string, done, total int64) {
 // window (HostVm's @boot_seconds).
 const shutdownSeconds = 180
 
-// Restart has the guest shut down, when it still answers (its heartbeat, or a ping), and starts the VM
-// again. One that does not answer, or does not end in time, is turned off: what runs on it recovers as from a
-// power cut.
-func (v *VM) Restart(ctx context.Context) error {
-	script := fmt.Sprintf(`$vm = Get-VM -Name %[1]s
+// shutDown has the guest shut down, when it still answers (its heartbeat, or a ping). One that does not answer, or
+// does not end in time, is turned off: what runs on it recovers as from a power cut.
+func (v *VM) shutDown() string {
+	return fmt.Sprintf(`$vm = Get-VM -Name %[1]s
 $answers = "$($vm.Heartbeat)" -like 'Ok*' -or (Test-Connection -ComputerName %[2]s -Count 1 -Quiet -ErrorAction SilentlyContinue)
 if ($vm.State -eq 'Running' -and $answers) { Stop-VM -Name %[1]s -Force -AsJob | Wait-Job -Timeout %[3]d | Out-Null }
 if ((Get-VM -Name %[1]s).State -ne 'Off') {
   try { Stop-VM -Name %[1]s -TurnOff -Force -ErrorAction Stop }
   catch { if ((Get-VM -Name %[1]s).State -ne 'Off') { throw "the VM did not shut down and could not be turned off: $_" } }
+}`, quote(v.Name), quote(v.Address), shutdownSeconds)
 }
-Start-VM -Name %[1]s`, quote(v.Name), quote(GuestAddress), shutdownSeconds)
-	if _, err := v.Run.Run(ctx, script); err != nil {
+
+// Restart shuts the VM down (shutDown) and starts it again.
+func (v *VM) Restart(ctx context.Context) error {
+	if _, err := v.Run.Run(ctx, v.shutDown()+"\nStart-VM -Name "+quote(v.Name)); err != nil {
 		return fmt.Errorf("restarting the host VM: %w", err)
 	}
 	return nil
+}
+
+// Stop shuts the VM down (shutDown) and has it stay so when Windows starts. One that could not be stopped starts
+// with Windows again.
+func (v *VM) Stop(ctx context.Context) error {
+	script := fmt.Sprintf("Set-VM -Name %s -AutomaticStartAction Nothing\n%s", quote(v.Name), v.shutDown())
+	if _, err := v.Run.Run(ctx, script); err != nil {
+		return errors.Join(fmt.Errorf("stopping the host VM: %w", err), v.EnsureAutoStart(context.WithoutCancel(ctx)))
+	}
+	return v.stop().Note()
+}
+
+// Start starts a VM that was stopped, and has Windows start it again.
+func (v *VM) Start(ctx context.Context) error {
+	if err := v.EnsureAutoStart(ctx); err != nil {
+		return err
+	}
+	if _, err := v.Run.Run(ctx, fmt.Sprintf("if ((Get-VM -Name %[1]s).State -ne 'Running') { Start-VM -Name %[1]s }", quote(v.Name))); err != nil {
+		return fmt.Errorf("starting the host VM: %w", err)
+	}
+	return v.stop().Forget()
 }
 
 // SetOwner writes owner in the notes of the VM: one an earlier pairing made, which Symphony says is this
@@ -420,9 +501,9 @@ func (v *VM) Hardware(ctx context.Context) (string, error) {
 // Finished says the VM is whole, whatever a making that was cut short left noted.
 func (v *VM) Finished() error { return v.making().End() }
 
-// Recreate removes the VM and its disks, whatever they hold, and creates it again with userData and
+// Recreate removes the VM and its disks, whatever they hold, and creates it again with provisioning and
 // settings for owner. Its caller has Symphony's yes (agent.recreate), asked right before.
-func (v *VM) Recreate(ctx context.Context, userData string, settings Settings, owner Owner) error {
+func (v *VM) Recreate(ctx context.Context, provisioning hostvm.Provisioning, settings Settings, owner Owner) error {
 	if err := v.making().Begin(); err != nil {
 		return err
 	}
@@ -435,7 +516,7 @@ Remove-Item -Force -ErrorAction SilentlyContinue %[2]s, %[3]s`,
 	if _, err := v.Run.Run(ctx, script); err != nil {
 		return fmt.Errorf("removing the host VM: %w", err)
 	}
-	return v.Create(ctx, userData, settings, owner)
+	return v.Create(ctx, provisioning, settings, owner)
 }
 
 // Reconfigure gives the VM settings: it shuts the VM down, sets its cores and its memory, grows its
@@ -491,6 +572,8 @@ func (v *VM) disk() string { return filepath.Join(v.Dir, v.Name+".vhdx") }
 
 func (v *VM) making() hostvm.Making { return hostvm.MakingIn(v.Dir, v.Name) }
 
+func (v *VM) stop() hostvm.Stop { return hostvm.StopIn(v.Dir, v.Name) }
+
 func (v *VM) seedDir() string { return filepath.Join(v.Dir, "seed") }
 
 func (v *VM) seedDisk() string { return filepath.Join(v.Dir, "seed.vhdx") }
@@ -502,7 +585,7 @@ func (v *VM) writeSeed(userData string) error {
 	files := map[string]string{
 		"user-data":      userData,
 		"meta-data":      metaData,
-		"network-config": NetworkConfig(),
+		"network-config": NetworkConfig(v.Address),
 	}
 	for name, content := range files {
 		if err := os.WriteFile(filepath.Join(v.seedDir(), name), []byte(content), 0o600); err != nil {
@@ -514,7 +597,7 @@ func (v *VM) writeSeed(userData string) error {
 
 // NetworkConfig is cloud-init's network config (version 2): the guest's static address on the VM's
 // switch, the machine as its gateway.
-func NetworkConfig() string {
+func NetworkConfig(address string) string {
 	return fmt.Sprintf(`version: 2
 ethernets:
   primary:
@@ -527,7 +610,7 @@ ethernets:
         via: %s
     nameservers:
       addresses: [1.1.1.1, 8.8.8.8]
-`, GuestAddress, PrefixLength, GatewayAddress)
+`, address, PrefixLength, GatewayAddress)
 }
 
 // quote is a PowerShell single-quoted string: a quote inside is doubled.

@@ -33,6 +33,7 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
 
   @redacted "[redacted]"
   @shortest 6
+  @in_work "holds the value of one of the run's secrets, which saved work does not keep: taking it out would change the work"
   @not_text "it holds the value of one of the run's secrets, which cannot be taken out of a file that is not text"
 
   # Where a text was cut: at its ends, and beside these, whatever blanks or brackets stand between.
@@ -144,6 +145,30 @@ defmodule SymphonyElixir.Runner.SecretRedaction do
       _no_entry -> redact(line, values)
     end
   end
+
+  @doc """
+  A file's `bytes` without the run's secrets, for a file Symphony keeps (a ticket's saved session and notes): a
+  transcript (`:transcript`, JSON lines) entry by entry, as a report's transcript is, any other text (`:text`) as it
+  stands. A file that is not text and holds one is refused, with why.
+  """
+  @spec redact_file(binary(), :transcript | :text) :: {:ok, binary()} | {:error, String.t()}
+  def redact_file(bytes, kind) do
+    values = held()
+
+    cond do
+      not holds?(bytes, values) -> {:ok, bytes}
+      not text?(bytes) -> {:error, @not_text}
+      kind == :transcript -> {:ok, bytes |> String.split("\n") |> Enum.map_join("\n", &redact_line(&1, values))}
+      true -> {:ok, redact(bytes, values)}
+    end
+  end
+
+  @doc """
+  Why a piece of a ticket's work (`bytes`: a change, a file) cannot be kept by Symphony: it holds one of the run's
+  secrets, which taking out would change the work put back.
+  """
+  @spec check_work(binary()) :: :ok | {:error, String.t()}
+  def check_work(bytes), do: if(holds?(bytes, held()), do: {:error, @in_work}, else: :ok)
 
   @doc "Why a file's `bytes` cannot go to Symphony: they hold one of the run's secrets, and are not text."
   @spec check_file(binary()) :: :ok | {:error, String.t()}

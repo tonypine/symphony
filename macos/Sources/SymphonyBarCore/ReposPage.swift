@@ -111,6 +111,7 @@ public struct RepoRowAction: Equatable {
         /// Shows the folder or the clone selected in Finder.
         case reveal(path: String)
         case openOnGitHub(URL)
+        case copy(String)
         /// Opens `WORKFLOW.md` in the app that opens it.
         case preview(path: String)
         /// Asks, then deletes Symphony's clone of a managed repo.
@@ -358,6 +359,7 @@ public struct ReposPage: Equatable {
         rows.append(RepoRow("Base branch", value: source.baseBranch, mono: source.baseBranch != ReposList.defaultBranchLine))
         if let internetAccess = InternetAccess.sourceRow(repo.internetAccess) { rows.append(internetAccess) }
         var groups = [RepoGroup(EditRepo.Section.source.rawValue, edit: .source, rows: rows)]
+        if let jobs = githubJobsGroup(repo) { groups.append(jobs) }
         if let removal = repo.actions.cloneRemoval, !source.notCloned {
             let blocked: String? = if case let .blocked(reason) = removal { reason } else { nil }
             let help = removal.path.map { "Delete Symphony's clone at \(($0 as NSString).abbreviatingWithTildeInPath)." }
@@ -375,6 +377,24 @@ public struct ReposPage: Equatable {
             )]
         )]))
         return groups
+    }
+
+    public static let githubJobsTitle = "GitHub jobs"
+    public static let copyTitle = "Copy"
+
+    /// The label a workflow's job asks for a VM with, by system; or why the repo's jobs run on none, with the GitHub page that changes it.
+    static func githubJobsGroup(_ repo: RepoDetail) -> RepoGroup? {
+        guard let jobs = repo.githubJobs else { return nil }
+        if let refused = jobs.refused {
+            let settings = repo.gitHubURL.map { RepoRowAction(.openOnGitHub($0.appendingPathComponent("settings/actions")), title: ReposList.openOnGitHubTitle) }
+            return RepoGroup(githubJobsTitle, rows: [RepoRow("Off", detail: refused, tone: .problem, actions: settings.map { [$0] } ?? [])])
+        }
+        return RepoGroup(githubJobsTitle, rows: jobs.labels.map { label in
+            RepoRow(
+                label.hasSuffix("macos") ? "macOS label" : "Linux label", value: label, mono: true,
+                actions: [RepoRowAction(.copy(label), title: copyTitle, help: "Copy \(label)")]
+            )
+        })
     }
 
     /// The route's team, projects, labels and assignee, then the states every repo shares, under the sentence that says
