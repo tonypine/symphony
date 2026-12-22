@@ -297,9 +297,17 @@ defmodule SymphonyElixir.Runner.Prepare do
 
   # `origin/<base>` is the base as Symphony last fetched it from GitHub (its clone's remote-tracking
   # ref), not the clone's local branch, which no fetch moves. A clone that has none keeps the local one.
+  # Every later fetch of the run's (the hand-over's, a tool's) takes it from there too: a plain fetch
+  # would map the clone's local branch onto `origin/<base>` and move it back.
   defp fetch_base(git, %{"base_branch" => base_branch}, workspace) when is_binary(base_branch) do
     ref = "refs/remotes/origin/#{base_branch}"
-    _fetched_or_absent = git.(["fetch", "--quiet", "origin", "+#{ref}:#{ref}"], workspace, "clone")
+
+    with :ok <- git.(["fetch", "--quiet", "origin", "+#{ref}:#{ref}"], workspace, "clone"),
+         :ok <- git.(["config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"], workspace, "clone"),
+         :ok <- git.(["config", "--add", "remote.origin.fetch", "^refs/heads/#{base_branch}"], workspace, "clone") do
+      git.(["config", "--add", "remote.origin.fetch", "+#{ref}:#{ref}"], workspace, "clone")
+    end
+
     :ok
   end
 

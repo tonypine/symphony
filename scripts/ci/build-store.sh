@@ -19,11 +19,13 @@
 #                                      building it again:
 #                                        app      macos' SymphonyBar executable (release)
 #                                        server   the Symphony release (`make release`), per build number
+#                                        gallery  the Component Gallery as an app (`make gallery-app`)
 #
 # With SYMPHONY_CI_CACHE unset, a job in an account of its own caches in its home (own_account). On GitHub's own runners nothing is cached: `app` and `server` build
 # in place, as the workflows did before, and `get` always misses.
 #
 #   build-store.sh key app                      the app executable's key at HEAD
+#   build-store.sh key gallery                  the gallery app's key at HEAD
 #   build-store.sh key server <build-number>    the release's key at HEAD for that build number
 #   build-store.sh work <ref> <flavour> [--fresh|--fresh-once]   puts the branch's saved state (else
 #                                               main's) in the active folder and prints it; --fresh
@@ -39,6 +41,8 @@
 #   build-store.sh app <dest> [--clean]         the executable at <dest>: from the store, else built
 #                                               (in <ref>'s working folder, $SYMPHONY_CI_REF) and filed
 #   build-store.sh server <build-number> <dest> the release at <dest>: from the store, else built and filed
+#   build-store.sh gallery <dest>               the gallery app at <dest>: from the store, else built (on
+#                                               <ref>'s debug working folder, the tests') and filed
 #   build-store.sh prune                        drops old pieces, never one used in the last
 #                                               $SYMPHONY_CI_IN_USE_MINUTES (180) (the other runner may be copying it),
 #                                               and trims this runner's own work area: states saves put
@@ -58,7 +62,7 @@
 #                                               nothing; then space; exit 1 when the floor is still not met,
 #                                               naming those sizes, so a full disk is named before a build fails on it
 #
-# The key lists (APP_INPUTS, SERVER_INPUTS) are the whole contract: a path that feeds a piece and
+# The key lists (APP_INPUTS, SERVER_INPUTS, GALLERY_INPUTS) are the whole contract: a path that feeds a piece and
 # is missing from its list lets a job take a stale piece. When unsure, list it. A release never
 # takes an incremental piece: main builds clean (`work main <flavour> --fresh`) and files `clean`.
 set -euo pipefail
@@ -85,6 +89,9 @@ STALE_HOURS=${SYMPHONY_CI_STALE_HOURS:-24}
 # What feeds the SymphonyBar executable. Tests, snapshots, Info.plist and Resources
 # are not in it: `make app` assembles those around it on every build.
 APP_INPUTS="macos/Sources macos/Package.swift macos/Makefile .xcode-version"
+# What feeds `make gallery-app`: the stories, the app's sources they are compiled with, and the fixtures
+# it copies into the gallery's bundle.
+GALLERY_INPUTS="macos/Gallery macos/Sources macos/Package.swift macos/Makefile .xcode-version macos/Tests/Fixtures test/fixtures/api"
 # What feeds `make release`.
 SERVER_INPUTS="lib config priv rel host_agent mix.exs mix.lock mise.toml Makefile"
 
@@ -108,6 +115,7 @@ key_of() { # "<inputs>" extra...
 }
 
 app_key() { key_of "$APP_INPUTS" release; }
+gallery_key() { key_of "$GALLERY_INPUTS" gallery; }
 server_key() { key_of "$SERVER_INPUTS" "build=$1" "sha=${SYMPHONY_BUILD_SHA:-}" "repo=${SYMPHONY_BUILD_REPO:-}"; }
 
 # The Xcode a working folder belongs to (another Xcode starts clean), named as `xcodebuild -version`
@@ -451,6 +459,20 @@ cmd_app() {
 # when there is one, so the second release of a job, and the next push, compile little. On main the
 # job's first release builds from nothing and its later ones build on that (--fresh-once): the
 # gate's three releases (the update test's two and the one the release job publishes) compile once.
+# The gallery is compiled against the app's views, so a view's change that breaks a story fails
+# here. A tree whose gallery was built already has passed that, and takes the piece.
+cmd_gallery() {
+  local dest=${1:?dest} key="" scratch=""
+  if enabled; then key=$(gallery_key) || { note "gallery: uncommitted changes under the gallery's inputs; building without the store"; key=""; }; fi
+  if [ -n "$key" ]; then take_piece gallery "$key" "$dest" && return 0; fi
+  if enabled; then scratch=$(cmd_work "${SYMPHONY_CI_REF:-main}" debug); fi
+  note "gallery: building SymphonyGallery.app (make gallery-app)"
+  # shellcheck disable=SC2086
+  (cd "$REPO/macos" && make gallery-app ${scratch:+SWIFT_FLAGS="--scratch-path $scratch"} >&2)
+  copy "$REPO/macos/build/SymphonyGallery.app" "$dest" || die "gallery: could not copy the app to $dest"
+  if [ -n "$key" ]; then cmd_put gallery "$key" "$dest" "$(mode_of)"; fi
+}
+
 cmd_server() {
   local build=${1:?build number} dest=${2:?dest} key="" work="" built
   if enabled; then key=$(server_key "$build") || { note "server: uncommitted changes under the release's inputs; building without the store"; key=""; }; fi
@@ -718,9 +740,10 @@ case "$command" in
     case "${1:-}" in
       app) app_key || die "key: uncommitted changes under: $APP_INPUTS";;
       server) server_key "${2:?build number}" || die "key: uncommitted changes under: $SERVER_INPUTS";;
-      *) die "key: app | server <build-number>";;
+      gallery) gallery_key || die "key: uncommitted changes under: $GALLERY_INPUTS";;
+      *) die "key: app | server <build-number> | gallery";;
     esac;;
-  inputs) case "${1:-}" in app) echo "$APP_INPUTS";; server) echo "$SERVER_INPUTS";; *) die "inputs: app | server";; esac;;
+  inputs) case "${1:-}" in app) echo "$APP_INPUTS";; server) echo "$SERVER_INPUTS";; gallery) echo "$GALLERY_INPUTS";; *) die "inputs: app | server | gallery";; esac;;
   work) cmd_work "$@";;
   save) cmd_save "$@";;
   stamp) cmd_stamp;;
@@ -728,8 +751,9 @@ case "$command" in
   put) cmd_put "$@";;
   app) cmd_app "$@";;
   server) cmd_server "$@";;
+  gallery) cmd_gallery "$@";;
   prune) cmd_prune;;
   space) cmd_space "$@";;
   room) cmd_room "$@";;
-  *) sed -n '2,63p' "$0" >&2; exit 2;;
+  *) sed -n '2,68p' "$0" >&2; exit 2;;
 esac

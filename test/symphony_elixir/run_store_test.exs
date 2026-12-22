@@ -1536,34 +1536,52 @@ defmodule SymphonyElixir.RunStoreTest do
   # whole supervisor down, so `terminate_child/2` exited with `shutdown`. A restart through
   # `terminate_child/2` and `restart_child/2` counts toward nothing.
   defp restart_run_store do
-    case Supervisor.terminate_child(SymphonyElixir.Supervisor, RunStore) do
-      :ok ->
-        {:ok, _pid} = Supervisor.restart_child(SymphonyElixir.Supervisor, RunStore)
-        :ok
-
-      # Without the orchestrator runtime nothing supervises it: `RunStore.ensure_started/0` starts it.
-      {:error, :not_found} ->
-        if pid = Process.whereis(RunStore), do: GenServer.stop(pid)
-        {:ok, _pid} = GenServer.start(RunStore, [], name: RunStore)
-        :ok
-    end
+    supervised? = stop_run_store()
+    start_run_store(supervised?)
   end
 
   # Stops RunStore for `fun` and starts it again afterwards, supervised or not.
   defp with_run_store_stopped(fun) do
-    supervised? = Supervisor.terminate_child(SymphonyElixir.Supervisor, RunStore) == :ok
-    pid = Process.whereis(RunStore)
-    if not supervised? and pid, do: GenServer.stop(pid)
+    supervised? = stop_run_store()
 
     try do
       fun.()
     after
-      if supervised? do
-        {:ok, _pid} = Supervisor.restart_child(SymphonyElixir.Supervisor, RunStore)
-      else
-        {:ok, _pid} = GenServer.start(RunStore, [], name: RunStore)
-      end
+      start_run_store(supervised?)
     end
+  end
+
+  # Whether the RunStore it stopped was the supervisor's. Without the orchestrator runtime nothing supervises
+  # it: `RunStore.ensure_started/0` starts it.
+  defp stop_run_store do
+    supervised? = Supervisor.terminate_child(SymphonyElixir.Supervisor, RunStore) == :ok
+    if not supervised?, do: stop_stray_run_store(Process.whereis(RunStore))
+    supervised?
+  end
+
+  # While RunStore is down, an async test that reads the store at the same moment starts one of its own
+  # (`RunStore.ensure_started/0`), and the start finds the name taken. That one is stopped and the start
+  # tried again: the supervised RunStore, or a fresh one, is the one the test goes on with.
+  defp start_run_store(supervised?) do
+    started = if supervised?, do: Supervisor.restart_child(SymphonyElixir.Supervisor, RunStore), else: GenServer.start(RunStore, [], name: RunStore)
+
+    case started do
+      {:ok, _pid} ->
+        :ok
+
+      {:error, {:already_started, pid}} ->
+        stop_stray_run_store(pid)
+        start_run_store(supervised?)
+    end
+  end
+
+  defp stop_stray_run_store(nil), do: :ok
+
+  defp stop_stray_run_store(pid) do
+    GenServer.stop(pid)
+  catch
+    # It stopped by itself meanwhile.
+    :exit, _gone -> :ok
   end
 
   defp with_table_wait(wait, fun) do

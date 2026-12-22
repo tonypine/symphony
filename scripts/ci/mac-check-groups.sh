@@ -31,7 +31,8 @@ while IFS= read -r path; do
       scripts/ci/swift-tests-check.exs | test/fixtures/swift_tests/*) unit=true ;;
   esac
   case "$path" in
-    macos/Package.swift | macos/Makefile | .xcode-version | lib/symphony_elixir/agent_tmp_dir.ex) sandbox=true ;;
+    # The sandbox step builds the small package with the env Symphony gives a session: not the app.
+    test/fixtures/swift_tests/* | .xcode-version | lib/symphony_elixir/agent_tmp_dir.ex) sandbox=true ;;
   esac
   case "$path" in
     scripts/ci/* | scripts/qa/* | test/support/* | macos/Resources/update-helper.sh | macos/Tests/update-helper-test.sh | .xcode-version) helpers=true ;;

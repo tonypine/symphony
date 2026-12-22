@@ -18,6 +18,10 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   The third runner in a row that fails on a VM for the same reason before it got a job records
   `infrastructure.github_runners_failing` on the infrastructure stream, once until something else happens there: no person is asked.
+
+  Each runner added or changed sends a notice (`infrastructure.github_runner_changed`) on the live channel once written, and keeps
+  no event: an open Runs tab reads again. A write that changes nothing sends none, nor one that only moves `state_at` of a runner
+  whose state stays, as each report of a starting one does.
   """
 
   require Logger
@@ -31,6 +35,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   alias SymphonyElixir.GitHubRunners.{Jobs, Registration}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, GitHubJob, Host, Runner, Store}
   alias SymphonyElixir.TicketEvents
+  alias SymphonyElixir.TicketEvents.Event
 
   @start_grace_seconds 120
   @silent_seconds 600
@@ -132,10 +137,10 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
     }
 
     runner = Entity.new(Runner, fields, now)
-    with {:ok, _runner, []} <- Store.write(fn -> insert(runner) end), do: send_start(runner)
+    with {:ok, _runner} <- Store.write_with_notices(fn -> insert(runner, now) end), do: send_start(runner)
   end
 
-  defp insert(runner), do: with(:ok <- Store.insert(Runner, runner), do: {:ok, runner, []})
+  defp insert(runner, now), do: with(:ok <- Store.insert(Runner, runner), do: {:ok, runner, [build_changed_event(runner, now)]})
 
   defp send_start(runner) do
     %{host_id: host_id, id: runner_id, repository_id: repository_id} = runner
@@ -399,7 +404,8 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   defp mark_outside(job, runner) do
     Logger.warning("Stopped a GitHub runner that runs another repository's code runner_id=#{runner.id} github_job_id=#{job.github_job_id} head=#{job.head_repository}")
-    {:ok, _job, []} = Store.write(fn -> with({:ok, job} <- Store.update(GitHubJob, job.id, %{rerun: "outside_code"}, DateTime.utc_now()), do: {:ok, job, []}) end)
+    now = DateTime.utc_now()
+    {:ok, _job} = Store.write_with_notices(fn -> with({:ok, updated} <- Store.update(GitHubJob, job.id, %{rerun: "outside_code"}, now), do: {:ok, updated, Jobs.notices(job, updated, now)}) end)
   end
 
   defp withdraw_registered(runner, why, now, opts) do
@@ -542,16 +548,33 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
 
   # Changes the row by what `change` answers of it as it is now; nil changes nothing.
   defp write(id, change) do
+    now = DateTime.utc_now()
+
     result =
-      Store.write(fn ->
-        with %{} = runner <- Store.get(Runner, id), %{} = fields <- change.(runner), {:ok, runner} <- Store.update(Runner, id, fields, DateTime.utc_now()) do
-          {:ok, {:ok, runner}, []}
+      Store.write_with_notices(fn ->
+        with %{} = runner <- Store.get(Runner, id), %{} = fields <- change.(runner), {:ok, updated} <- Store.update(Runner, id, fields, now) do
+          {:ok, {:ok, updated}, notices(runner, updated, now)}
         else
           _unchanged -> {:ok, :unchanged, []}
         end
       end)
 
-    with {:ok, written, []} <- result, do: written
+    with {:ok, written} <- result, do: written
+  end
+
+  # A starting runner's `state_at` moves at each report, as its start grace counts from it. No page
+  # shows it, so a move of it alone, with the same state, sends no notice.
+  defp notices(runner, updated, now) do
+    shown = fn row -> if row.state == runner.state, do: Map.delete(row, :state_at), else: row end
+    if Store.changed?(shown.(runner), shown.(updated)), do: [build_changed_event(updated, now)], else: []
+  end
+
+  @doc "The notice that the row of `runner` was added or changed (`infrastructure.github_runner_changed`), kept on no stream."
+  @spec build_changed_event(Entity.record(), DateTime.t()) :: Event.t()
+  def build_changed_event(runner, now) do
+    payload = %{runner_id: runner.id, host_id: runner.host_id, repository_id: runner.repository_id, state: runner.state}
+    {:ok, event} = TicketEvents.build_subject(:infrastructure, "infrastructure.github_runner_changed", payload, at: now)
+    event
   end
 
   # The later of an ISO 8601 time (or none) and `listening_since`.

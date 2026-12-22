@@ -249,6 +249,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
      %{title: "build (macos) was not run again", detail: "GitHub could not show its workflow run: gh: Not Found (HTTP 404)"}},
     {"infrastructure.github_runners_failing", %{host_id: "hst_2", name: "linux-2", repository_id: "web", failures: 3, cause: "It could not start: its disks: no such volume"}, [],
      %{title: "3 GitHub runners in a row failed on linux-2 for the same reason", detail: "It could not start: its disks: no such volume"}},
+    {"infrastructure.github_job_changed", %{github_job_id: 7, repository_id: "web", state: "in_progress"}, [], %{title: "GitHub job 7 running", detail: nil}},
+    {"infrastructure.github_runner_changed", %{runner_id: "rnr_1", host_id: "hst_2", repository_id: "web", state: "busy"}, [], %{title: "GitHub runner busy", detail: nil}},
     {"infrastructure.host_vm_erase_allowed", %{host_id: "hst_2", machine_id: "hst_1", lost_run_ids: ["run-1", "run-2"]}, [],
      %{title: "Host VM erased to be made again", detail: "Ended as lost: 2 runs"}},
     {"infrastructure.host_vm_attached", %{host_id: "hst_2", machine_id: "hst_1", previous_machine_id: "hst_0", name: "symphony-host"}, [],
@@ -1023,6 +1025,8 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.host_vm_kept", %{host_id: "hst_2", machine_id: "hst_1", reason: "symphony-host holds app (1 container)."}},
       {"infrastructure.github_job_not_rerun", %{github_job_id: 7, repository_id: "web", cause: "GitHub's answer could not be read"}},
       {"infrastructure.github_runners_failing", %{host_id: "hst_2", name: "linux-2", repository_id: "web", failures: 3, cause: "It could not start: its disks: no such volume"}},
+      {"infrastructure.github_job_changed", %{github_job_id: 7, repository_id: "web", state: "completed"}},
+      {"infrastructure.github_runner_changed", %{runner_id: "rnr_1", host_id: "hst_2", repository_id: "web", state: "ended"}},
       {"infrastructure.host_vm_erase_allowed", %{host_id: "hst_2", machine_id: "hst_1", lost_run_ids: []}},
       {"infrastructure.host_vm_attached", %{host_id: "hst_2", machine_id: "hst_1", previous_machine_id: "hst_0", name: "symphony-host"}},
       {"infrastructure.host_recovered", %{host_id: "hst_2", step: "recreate"}},
@@ -1112,6 +1116,9 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("infrastructure.enrolment_token_minted", %{secret_id: "sec_1"}) == %{title: "Enrolment token minted", detail: nil}
       assert render("infrastructure.provider_account_checked", %{name: "Locaweb", result: "refused"}) == %{title: "Provider credential checked", detail: "Locaweb · refused"}
       assert render("infrastructure.provider_account_checked", %{name: "Locaweb"}) == %{title: "Provider credential checked", detail: "Locaweb"}
+
+      assert render("infrastructure.github_job_changed", %{github_job_id: 7, repository_id: "web", state: "queued"}).title == "GitHub job 7 queued"
+      assert render("infrastructure.github_job_changed", %{github_job_id: 7, repository_id: "web", state: "held"}).title == "GitHub job 7 changed"
 
       assert render("infrastructure.github_job_not_rerun", %{github_job_id: 7, repository_id: "web", cause: "GitHub's answer could not be read"}) ==
                %{title: "GitHub job 7 was not run again", detail: "GitHub could not show its workflow run: GitHub's answer could not be read"}

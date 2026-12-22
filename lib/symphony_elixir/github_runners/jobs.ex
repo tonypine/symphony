@@ -11,12 +11,17 @@ defmodule SymphonyElixir.GitHubRunners.Jobs do
 
   Deliveries come late and out of order, so a job only goes forward: a `queued` that arrives after its `completed` changes
   nothing.
+
+  Each job added or changed sends a notice (`infrastructure.github_job_changed`, `build_changed_event/2`) on the live
+  channel once written, and keeps no event: an open Runs tab reads again. A write that changes nothing sends none.
   """
 
   require Logger
 
   alias SymphonyElixir.GitHubRunners.Api
   alias SymphonyElixir.Infrastructure.{Entity, GitHubJob, Store}
+  alias SymphonyElixir.TicketEvents
+  alias SymphonyElixir.TicketEvents.Event
 
   @host_labels %{"symphony-linux" => :linux, "symphony-macos" => :macos}
   @order %{"queued" => 0, "in_progress" => 1, "completed" => 2}
@@ -133,23 +138,35 @@ defmodule SymphonyElixir.GitHubRunners.Jobs do
 
   def record(%{state: state} = job, repository_id, now) when is_map_key(@order, state) do
     written =
-      Store.write(fn ->
+      Store.write_with_notices(fn ->
         kept = Enum.find(Store.where(GitHubJob, :github_job_id, job.github_job_id), &(&1.repository_id == repository_id))
         keep(kept, Map.put(job, :repository_id, repository_id), now)
       end)
 
-    with {:ok, _job, _events} <- written, do: :ok
+    with {:ok, _job} <- written, do: :ok
   end
 
   defp keep(nil, job, now) do
     kept = Entity.new(GitHubJob, job, now)
-    with :ok <- Store.insert(GitHubJob, kept), do: {:ok, kept, []}
+    with :ok <- Store.insert(GitHubJob, kept), do: {:ok, kept, [build_changed_event(kept, now)]}
   end
 
   defp keep(kept, job, now) do
     said = if @order[job.state] < @order[kept.state], do: %{}, else: Map.reject(job, fn {_field, value} -> value == nil end)
-    with {:ok, kept} <- Store.update(GitHubJob, kept.id, said, now), do: {:ok, kept, []}
+    with {:ok, updated} <- Store.update(GitHubJob, kept.id, said, now), do: {:ok, updated, notices(kept, updated, now)}
   end
+
+  @doc "The notice that the row of `job` was added or changed (`infrastructure.github_job_changed`), kept on no stream."
+  @spec build_changed_event(Entity.record(), DateTime.t()) :: Event.t()
+  def build_changed_event(job, now) do
+    payload = %{github_job_id: job.github_job_id, repository_id: job.repository_id, state: job.state}
+    {:ok, event} = TicketEvents.build_subject(:infrastructure, "infrastructure.github_job_changed", payload, at: now)
+    event
+  end
+
+  @doc "The notices of the write of `job` as `updated`: one when it changed, none when it did not."
+  @spec notices(Entity.record(), Entity.record(), DateTime.t()) :: [Event.t()]
+  def notices(job, updated, now), do: if(Store.changed?(job, updated), do: [build_changed_event(updated, now)], else: [])
 
   @doc "The jobs kept, oldest first: those of `state`, or all with none."
   @spec list(String.t() | nil) :: [Entity.record()]
@@ -218,13 +235,18 @@ defmodule SymphonyElixir.GitHubRunners.Jobs do
       # A fork that was deleted names no repository: its code is a stranger's all the same.
       head = get_in(run, ["head_repository", "full_name"]) || "deleted"
       jobs = Enum.filter(unread, &(&1.run_id == run_id))
-      {:ok, updated, _events} = Store.write(fn -> {:ok, Enum.map(jobs, &Store.update(GitHubJob, &1.id, %{head_repository: head, workflow_path: run["path"]}, DateTime.utc_now())), []} end)
+      {:ok, updated} = Store.write_with_notices(fn -> keep_heads(jobs, head, run["path"], DateTime.utc_now()) end)
 
       for {job, {:error, reason}} <- Enum.zip(jobs, updated),
           do: Logger.warning("Whose code a GitHub job runs could not be kept github_job_id=#{job.github_job_id} reason=#{inspect(reason)}")
 
       {:ok, head}
     end
+  end
+
+  defp keep_heads(jobs, head, workflow_path, now) do
+    updated = Enum.map(jobs, &Store.update(GitHubJob, &1.id, %{head_repository: head, workflow_path: workflow_path}, now))
+    {:ok, updated, for({job, {:ok, written}} <- Enum.zip(jobs, updated), event <- notices(job, written, now), do: event)}
   end
 
   @doc "Forgets the jobs that ended more than #{@kept_days} days before `now`."

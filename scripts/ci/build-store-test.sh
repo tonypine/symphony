@@ -50,9 +50,14 @@ unset RUNNER_NAME SYMPHONY_CI_WORK SYMPHONY_CI_IN_USE_MINUTES
 app1=$($store key app); server1=$($store key server 7)
 echo "more" >> "$repo/docs/x.md"; echo "// more" >> "$repo/macos/Tests/t.swift"; commit docs
 check "a change outside a piece's inputs keeps its key" "$app1 $server1" "$($store key app) $($store key server 7)"
+gallery1=$($store key gallery)
 echo "let b = 2" >> "$repo/macos/Sources/App/a.swift"; commit app
-app2=$($store key app)
+app2=$($store key app); gallery2=$($store key gallery)
 check "a change to the app's sources changes the app's key" changed "$([ "$app1" != "$app2" ] && echo changed || echo same)"
+check "and the gallery's, compiled with them" changed "$([ "$gallery1" != "$gallery2" ] && echo changed || echo same)"
+mkdir -p "$repo/macos/Gallery"; echo "// a story" > "$repo/macos/Gallery/Story.swift"; commit story
+check "a story's change changes the gallery's key" changed "$([ "$gallery2" != "$($store key gallery)" ] && echo changed || echo same)"
+check "and leaves the app's" "$app2" "$($store key app)"
 check "and leaves the release's key" "$server1" "$($store key server 7)"
 check "another build number is another release" changed "$([ "$server1" != "$($store key server 8)" ] && echo changed || echo same)"
 echo "x" >> "$repo/lib/a.ex"

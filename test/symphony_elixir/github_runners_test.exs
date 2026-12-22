@@ -10,6 +10,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
   alias SymphonyElixir.Infrastructure.{CommandStream, GitHubJob, Host, Runner, Store}
   alias SymphonyElixir.PrWatch.Ingest
   alias SymphonyElixir.RemoteRuns.{Control, Placement, Places}
+  alias SymphonyElixirWeb.ObservabilityPubSub
 
   @repository %{key: "web", github: "acme/web"}
   @linux ["self-hosted", "symphony-linux"]
@@ -87,6 +88,48 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert Ingest.deliver(delivery, "https://github.com/acme/web", watchers: [], github_runners: self()) == :unavailable
     end
 
+    test "a delivered workflow_job tells the live channel each time its job changes, and keeps no event", %{} do
+      :ok = ObservabilityPubSub.subscribe_ticket_events()
+      on_exit(fn -> ObservabilityPubSub.unsubscribe_ticket_events() end)
+
+      {:ok, queued} = parsed(job(1, "queued"))
+      assert GitHubRunners.delivered(queued, self(), [@repository]) == :ok
+      assert_receive {:ticket_event, %{issue_id: "infrastructure", repo_key: nil, type: "infrastructure.github_job_changed", event_id: event_id}}
+      assert is_binary(event_id)
+
+      # The same delivery again, as GitHub may send it, changes nothing: no notice.
+      assert GitHubRunners.delivered(queued, self(), [@repository]) == :ok
+      refute_receive {:ticket_event, %{issue_id: "infrastructure"}}
+
+      {:ok, completed} = parsed(job(1, "completed", %{"conclusion" => "success", "runner_name" => "rnr_1"}))
+      assert GitHubRunners.delivered(completed, self(), [@repository]) == :ok
+      assert_receive {:ticket_event, %{issue_id: "infrastructure", type: "infrastructure.github_job_changed"}}
+
+      refute Enum.any?(Infrastructure.events(), &(&1.type == "infrastructure.github_job_changed"))
+    end
+
+    test "a job's row sends a notice when it is added or changes, and none when a write changes nothing" do
+      :ok = ObservabilityPubSub.subscribe_ticket_events()
+      on_exit(fn -> ObservabilityPubSub.unsubscribe_ticket_events() end)
+
+      record!(job(1, "queued"))
+      assert_receive {:ticket_event, %{type: "infrastructure.github_job_changed", issue_id: "infrastructure"}}
+      record!(job(1, "queued"))
+      # A queued that arrives after its in_progress changes nothing either.
+      record!(job(1, "in_progress", %{"runner_name" => "rnr_1"}))
+      assert_receive {:ticket_event, %{type: "infrastructure.github_job_changed"}}
+      record!(job(1, "queued"))
+      refute_receive {:ticket_event, _notice}
+
+      [kept] = Jobs.list()
+      now = DateTime.utc_now()
+      assert Jobs.notices(kept, kept, now) == []
+      assert Jobs.notices(kept, %{kept | updated_at: "later"}, now) == []
+
+      assert [%{type: "infrastructure.github_job_changed", issue_id: "infrastructure", payload: %{github_job_id: 1, repository_id: "web", state: "completed"}}] =
+               Jobs.notices(kept, %{kept | state: "completed"}, now)
+    end
+
     test "a job that can't be kept is said in the log", %{} do
       {:ok, {:job, job}} = parsed(job(1, "queued"))
       take = fn -> assert GitHubRunners.delivered({:job, job}, self(), [@repository]) == :ignored end
@@ -161,6 +204,55 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       _state = :sys.get_state(GitHubRunners)
       assert length(Runners.list_unended()) == 2
       assert length(commands(host)) == 3
+    end
+
+    test "a runner's start and each move send a notice, as does a job whose wait changed; what changes nothing sends none", %{github: github} = world do
+      host = host!("linux-1", %{"github_jobs" => 1})
+      github!(github, [job(1, "queued")])
+      start!(world)
+      assert [runner] = Runners.list_unended()
+      :ok = ObservabilityPubSub.subscribe_ticket_events()
+      on_exit(fn -> ObservabilityPubSub.unsubscribe_ticket_events() end)
+
+      # A look that changes no row and no wait tells nothing.
+      look!()
+      refute_receive {:ticket_event, _notice}
+
+      # The second job waits for the place the first holds: its wait is told.
+      record!(job(2, "queued"))
+      assert_receive {:ticket_event, %{type: "infrastructure.github_job_changed"}}
+      look!()
+      assert waits_by_job() == %{2 => "Every VM is full."}
+      assert_receive {:ticket_event, %{type: "infrastructure.github_job_changed", issue_id: "infrastructure"}}
+
+      report!(host, [%{"id" => runner.id, "state" => "running"}])
+      assert_receive {:ticket_event, %{type: "infrastructure.github_runner_changed", issue_id: "infrastructure"}}
+      assert [%{state: "waiting"}] = Runners.list_unended()
+      refute Enum.any?(Infrastructure.events(), &(&1.type in ["infrastructure.github_job_changed", "infrastructure.github_runner_changed"]))
+    end
+
+    test "a runner's row sends a notice as it starts, and none for a write that changes nothing" do
+      host = host!("linux-1")
+      :ok = ObservabilityPubSub.subscribe_ticket_events()
+      on_exit(fn -> ObservabilityPubSub.unsubscribe_ticket_events() end)
+      now = DateTime.utc_now()
+
+      :ok = Runners.start(host, @repository, @linux, now)
+      [runner] = Runners.list_unended()
+      runner_id = runner.id
+      assert_receive {:ticket_event, %{type: "infrastructure.github_runner_changed", issue_id: "infrastructure"}}
+
+      # Its VM says it is still starting, report after report: the start grace counts from the last, and no notice goes.
+      still_starting = %{id: runner_id, state: "starting", took_job: false, broke: false, why: nil, output: nil}
+      :ok = Runners.after_report(host, [still_starting], now)
+      :ok = Runners.after_report(host, [still_starting], DateTime.add(now, 60))
+      :ok = Runners.after_report(host, [still_starting], DateTime.add(now, 120))
+      assert [%{state: "starting", state_at: state_at}] = Runners.list_unended()
+      assert state_at == now |> DateTime.add(120) |> DateTime.to_iso8601()
+      refute_receive {:ticket_event, _notice}
+
+      assert %{type: "infrastructure.github_runner_changed", payload: %{runner_id: ^runner_id, state: "starting", repository_id: "web"}} =
+               Runners.build_changed_event(runner, now)
     end
 
     test "of three jobs of two workflows and one place, one has a runner on its way and two wait for a place", %{github: github} = world do
