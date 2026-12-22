@@ -274,6 +274,10 @@ public struct InfrastructureHost: Equatable, Identifiable {
     public var desktop: InfrastructureDesktop?
     /// Why the machine could not carry out the step for this VM (making, restarting, recreating…); nil when it could, or is at it.
     public var stepFailed: String?
+    /// What a Mac's job VM is made with as a person set it; nil when nobody did, and the engine's defaults hold.
+    public var jobVM: InfrastructureJobVMSettings?
+    /// Where a Mac's network fence for its job VMs stands, as its agent last said; nil for any other machine.
+    public var jobVMFence: InfrastructureJobVMFence?
 
     public init(
         id: String, name: String, accountID: String, createdBy: String? = nil, sizeID: String? = nil, enrolledAt: Date? = nil,
@@ -283,7 +287,8 @@ public struct InfrastructureHost: Equatable, Identifiable {
         vmSettingsWanted: InfrastructureVMSettings? = nil, vmSettingsFailed: String? = nil,
         vmSettingsLimits: InfrastructureVMSettingsLimits? = nil, workLimits: InfrastructureWorkLimits? = nil, system: String? = nil,
         recreate: InfrastructureErasure? = nil, stop: InfrastructureErasure? = nil, replace: InfrastructureErasure? = nil,
-        replaceRefusal: String? = nil, isStopped: Bool = false, newVM: InfrastructureNewVMOffer? = nil, sites: [InfrastructureSite] = [], desktop: InfrastructureDesktop? = nil, stepFailed: String? = nil
+        replaceRefusal: String? = nil, isStopped: Bool = false, newVM: InfrastructureNewVMOffer? = nil, sites: [InfrastructureSite] = [], desktop: InfrastructureDesktop? = nil, stepFailed: String? = nil,
+        jobVM: InfrastructureJobVMSettings? = nil, jobVMFence: InfrastructureJobVMFence? = nil
     ) {
         self.id = id
         self.name = name
@@ -317,10 +322,20 @@ public struct InfrastructureHost: Equatable, Identifiable {
         self.sites = sites
         self.desktop = desktop
         self.stepFailed = stepFailed
+        self.jobVM = jobVM
+        self.jobVMFence = jobVMFence
     }
 
     /// A Windows PC or a Mac whose agent owns a host VM.
     public var isMachine: Bool { kind == "machine" }
+
+    /// A Mac's machine whose agent runs GitHub's macOS jobs in job VMs: only such an agent says where its network fence
+    /// stands.
+    public var runsJobVMs: Bool { isMachine && jobVMFence != nil }
+
+    /// The Mac the app runs on: Symphony enrols its own Mac's machine itself (`created_by` `symphony`), and the app reads the
+    /// Symphony that runs on this Mac.
+    public var isThisMac: Bool { isMachine && createdBy == "symphony" }
 
     /// Memory and disk in use, in percent of the machine, when its report says both.
     public var memoryPercent: Int? {
@@ -364,7 +379,8 @@ public struct InfrastructureHosts: Equatable {
                 workLimits: host.vmLimits, system: host.lastReport?.capacity?.hostKind, recreate: host.recreate, stop: host.stop,
                 replace: host.replace?.confirmation, replaceRefusal: host.replace?.refusal, isStopped: host.stoppedBy != nil,
                 newVM: host.newVm?.offer, sites: (host.sites ?? []).map { InfrastructureSite(name: $0.name, memoryMB: $0.memoryMb, dataBytes: $0.dataBytes) },
-                desktop: host.desktop.map { InfrastructureDesktop(holder: $0.holder?.name, waiting: $0.waiting.map(\.name)) }, stepFailed: host.recovery?.failed
+                desktop: host.desktop.map { InfrastructureDesktop(holder: $0.holder?.name, waiting: $0.waiting.map(\.name)) }, stepFailed: host.recovery?.failed,
+                jobVM: host.jobVm, jobVMFence: host.lastReport?.jobVmFence.flatMap { $0.state == .unknown ? nil : $0 }
             )
         })
     }
@@ -379,6 +395,7 @@ public struct InfrastructureHosts: Equatable {
             let services: [String: String]?
             let hostVm: HostVM?
             let capacity: Capacity?
+            let jobVmFence: InfrastructureJobVMFence?
         }
 
         struct Capacity: Decodable {
@@ -450,6 +467,7 @@ public struct InfrastructureHosts: Equatable {
             let stoppedBy: StoppedBy?
             let vmSettingsLimits: Limits?
             let vmLimits: InfrastructureWorkLimits?
+            let jobVm: InfrastructureJobVMSettings?
             let recreate: InfrastructureErasure?
             let stop: InfrastructureErasure?
             let replace: Replace?
@@ -573,6 +591,89 @@ public enum InfrastructureNewVMOffer: Equatable {
     public var refusal: String? { if case let .refused(reason) = self { reason } else { nil } }
 }
 
+/// What a Mac's job VM is made with (the engine's `job_vm`): its cores, its memory in MB, and how many GitHub jobs of one
+/// repository it runs at once.
+public struct InfrastructureJobVMSettings: Equatable, Decodable, Sendable {
+    public var cpu: Int
+    public var memoryMb: Int
+    public var slots: Int
+
+    public init(cpu: Int, memoryMb: Int, slots: Int) {
+        self.cpu = cpu
+        self.memoryMb = memoryMb
+        self.slots = slots
+    }
+
+    /// What a job VM is made with when nobody set it: the engine's `JobVmSettings.default/0`.
+    public static let defaults = InfrastructureJobVMSettings(cpu: 8, memoryMb: 6_144, slots: 1)
+    /// What each setting may be: a job VM runs 4 jobs at once at most and needs 4 GB of memory at least.
+    public static let slotsRange = 1...4
+    public static let leastMemoryGB = 4
+    static let megabytesPerGigabyte = 1_024
+
+    /// The memory in the gigabytes its field shows.
+    public var memoryGB: Int { Int((Double(memoryMb) / Double(Self.megabytesPerGigabyte)).rounded()) }
+
+    /// The memory set to `gigabytes`. One set to a part of a gigabyte elsewhere stays as it is while its field says the same.
+    public func setting(memoryGB gigabytes: Int) -> InfrastructureJobVMSettings {
+        var settings = self
+        if gigabytes != memoryGB { settings.memoryMb = gigabytes * Self.megabytesPerGigabyte }
+        return settings
+    }
+
+    /// The control API's name of each setting.
+    static let names: [(name: String, value: KeyPath<InfrastructureJobVMSettings, Int>)] = [
+        ("cpu", \.cpu), ("memory_mb", \.memoryMb), ("slots", \.slots),
+    ]
+
+    /// The settings that differ from `current`, by the control API's names: the engine keeps the others as they are.
+    public func changes(from current: InfrastructureJobVMSettings) -> [String: Int] {
+        Self.names.reduce(into: [:]) { changes, setting in
+            if self[keyPath: setting.value] != current[keyPath: setting.value] { changes[setting.name] = self[keyPath: setting.value] }
+        }
+    }
+}
+
+/// Where a Mac's network fence for its job VMs stands, as the Mac's agent reports it (`job_vm_fence`): installed; fetched
+/// and checked, at `source`, for a person to install; being fetched; or not fetched, and why. `sha256` is the digest of
+/// the fence's program itself, which its installed copy must have.
+public struct InfrastructureJobVMFence: Equatable, Decodable, Sendable {
+    public enum State: String, Decodable, Sendable {
+        case installed
+        case readyToInstall = "ready_to_install"
+        case fetching
+        case failed
+        /// A state this app does not know, from a newer agent: read as no fence at all.
+        case unknown
+    }
+
+    public let state: State
+    public let source: String?
+    public let version: String?
+    public let sha256: String?
+    public let problem: String?
+
+    public init(state: State, source: String? = nil, version: String? = nil, sha256: String? = nil, problem: String? = nil) {
+        self.state = state
+        self.source = source
+        self.version = version
+        self.sha256 = sha256
+        self.problem = problem
+    }
+
+    private enum CodingKeys: String, CodingKey { case state, source, version, sha256, problem }
+
+    /// Never fails: what it does not know it reads as `unknown`, so the hosts read still holds.
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        state = (try? container.decode(State.self, forKey: .state)) ?? .unknown
+        source = try? container.decode(String.self, forKey: .source)
+        version = try? container.decode(String.self, forKey: .version)
+        sha256 = try? container.decode(String.self, forKey: .sha256)
+        problem = try? container.decode(String.self, forKey: .problem)
+    }
+}
+
 /// The turns at a Mac's desktop, one at a time: what has it now ("SY-61 QA"), and what waits, in order.
 public struct InfrastructureDesktop: Equatable, Sendable {
     public let holder: String?
@@ -625,6 +726,7 @@ public struct InfrastructureWorkLimits: Equatable, Decodable, Sendable {
     }
 
     public static let countsTitle = "Takes"
+    /// What a Linux VM takes: tickets and GitHub jobs.
     public static let counts: [Row] = [
         Row(label: "Tickets and GitHub jobs at once", value: \.places, range: 0...32),
         Row(label: "Tickets at most", value: \.tickets, range: 0...32),
@@ -632,6 +734,16 @@ public struct InfrastructureWorkLimits: Equatable, Decodable, Sendable {
         Row(label: "Always kept for GitHub jobs", value: \.keptForGithub, range: 0...32),
         Row(label: "Builds and test steps at once", value: \.heavySteps, range: 0...32),
     ]
+    /// What a Mac VM takes: tickets, no GitHub job (the Mac runs those in a job VM of their own). Its tickets are what runs on
+    /// it at once (`setting(_:to:ticketsOnly:)`).
+    public static let macCounts: [Row] = [
+        Row(label: "Tickets at once", value: \.tickets, range: 0...32),
+        Row(label: "Builds and test steps at once", value: \.heavySteps, range: 0...32),
+    ]
+
+    /// The rows of what a VM takes: a Mac VM's (`ticketsOnly`) or a Linux VM's.
+    public static func counts(ticketsOnly: Bool) -> [Row] { ticketsOnly ? macCounts : counts }
+
     public static let memoryTitle = "Memory"
     /// In GB.
     public static let memory: [Row] = [
@@ -641,6 +753,15 @@ public struct InfrastructureWorkLimits: Equatable, Decodable, Sendable {
     ]
     public static let memorySumLabel = "Needed"
     static let megabytesPerGigabyte = 1024
+
+    /// `limit` set to `count` on a VM that takes tickets only (a Mac VM): its tickets are what runs at once, so setting them
+    /// sets both; on any other VM, as `setting(_:to:)`.
+    public func setting(_ limit: WritableKeyPath<InfrastructureWorkLimits, Int>, to count: Int, ticketsOnly: Bool) -> InfrastructureWorkLimits {
+        guard ticketsOnly, limit == \.tickets else { return setting(limit, to: count) }
+        var limits = setting(\.places, to: count)
+        limits.tickets = count
+        return limits
+    }
 
     /// `limit` set to `count`. Lowering how many run at once lowers the others with it: none can be more.
     public func setting(_ limit: WritableKeyPath<InfrastructureWorkLimits, Int>, to count: Int) -> InfrastructureWorkLimits {
@@ -674,15 +795,6 @@ public struct InfrastructureWorkLimits: Equatable, Decodable, Sendable {
         return "\(places) × \(Self.spoken(placeReserveMb)) GB + \(Self.spoken(freeMemoryFloorMb)) GB free = \(have)"
     }
 
-    /// Why a Mac VM takes tickets or GitHub jobs, not both: the engine's own sentence.
-    public static let ticketsOrGitHubJobsOnMac = "A Mac VM takes tickets or GitHub jobs, not both: a job could reach a ticket's app on it."
-
-    /// The sentence for a Mac VM (`onMac`) asked for tickets and GitHub jobs together; nil while it takes one or the other,
-    /// and on a Linux VM, which takes both.
-    public func ticketsBesideGitHubJobs(onMac: Bool) -> String? {
-        onMac && tickets > 0 && githubJobs > 0 ? Self.ticketsOrGitHubJobsOnMac : nil
-    }
-
     /// "2 GB more than the VM has."; nil while it fits, or what the VM has is not known.
     public func missingMemory(ofVM memoryGB: Int?) -> String? {
         guard let memoryGB else { return nil }
@@ -696,9 +808,10 @@ public struct InfrastructureWorkLimits: Equatable, Decodable, Sendable {
         return tenths % 10 == 0 ? "\(tenths / 10)" : "\(tenths / 10).\(tenths % 10)"
     }
 
-    /// The first row, of the ones shown, whose limit is no longer `current`'s: what a refusal is about.
+    /// The first row, of the ones shown, whose limit is no longer `current`'s: what a refusal is about. A VM that holds its
+    /// runs to a memory of their own (`memory`) is a Linux VM; any other takes tickets only.
     public static func changedRow(_ chosen: InfrastructureWorkLimits, from current: InfrastructureWorkLimits, memory: Bool) -> Row? {
-        (counts + (memory ? Self.memory : [])).first { chosen[keyPath: $0.value] != current[keyPath: $0.value] }
+        (counts(ticketsOnly: !memory) + (memory ? Self.memory : [])).first { chosen[keyPath: $0.value] != current[keyPath: $0.value] }
     }
 
     /// Every limit, by the control API's names.
@@ -737,6 +850,8 @@ public enum InfrastructureControl: Equatable {
     case changeVMSettings(hostID: String, settings: InfrastructureVMSettings)
     /// Changes how much work a host takes at once (`PUT`), the limits in `changes` alone: it holds at once.
     case changeWorkLimits(hostID: String, changes: [String: Int])
+    /// Changes what a Mac's job VM is made with from the next one on (`PUT`), the settings in `changes` alone.
+    case changeJobVM(hostID: String, changes: [String: Int])
     /// Adds a VM to a machine, which makes it: its name, its size and how much work it takes.
     case createVM(machineID: String, name: String, size: InfrastructureVMSettings, limits: InfrastructureWorkLimits)
     /// Saves an environment's next revision (the Repos page's Infrastructure section, SY-9).
@@ -805,6 +920,7 @@ public enum InfrastructureControl: Equatable {
         case .mintPairingCode: Self.prefix + "pairing_codes"
         case let .changeVMSettings(id, _): Self.prefix + "hosts/\(id)/vm_settings"
         case let .changeWorkLimits(id, _): Self.prefix + "hosts/\(id)/limits"
+        case let .changeJobVM(id, _): Self.prefix + "hosts/\(id)/job_vm"
         case let .createVM(id, _, _, _): Self.prefix + "hosts/\(id)/vms"
         case .saveEnvironment: Self.prefix + "environments"
         case .setUpEnvironment: Self.prefix + "environments/setup"
@@ -849,7 +965,7 @@ public enum InfrastructureControl: Equatable {
             return ["cpu_cores": settings.cpuCores, "memory_gb": settings.memoryGB, "disk_gb": settings.diskGB]
         case let .createVM(_, name, size, limits):
             return ["name": name, "size": InfrastructureControl.changeVMSettings(hostID: "", settings: size).body, "limits": limits.fields]
-        case let .changeWorkLimits(_, changes):
+        case let .changeWorkLimits(_, changes), let .changeJobVM(_, changes):
             return changes
         case let .saveEnvironment(draft), let .checkEnvironment(draft):
             return draft.body
@@ -911,7 +1027,7 @@ public enum InfrastructureControl: Equatable {
     /// The request's method: a settings change replaces them, a plan reads, every other one is a `POST`.
     public var method: String {
         switch self {
-        case .changeVMSettings, .changeWorkLimits: "PUT"
+        case .changeVMSettings, .changeWorkLimits, .changeJobVM: "PUT"
         case .planDeploy, .planMove, .setUpEnvironment: "GET"
         default: "POST"
         }
@@ -940,6 +1056,7 @@ public enum InfrastructureControl: Equatable {
         case .mintPairingCode: "Couldn't make a pairing code"
         case .changeVMSettings: "Couldn't change the host VM's settings"
         case .changeWorkLimits: "Couldn't change what the host takes"
+        case .changeJobVM: "Couldn't change the job VM"
         case .createVM: "Couldn't add the VM"
         case .saveEnvironment: "Couldn't save the environment"
         case .setUpEnvironment: "Couldn't read the repository's services"

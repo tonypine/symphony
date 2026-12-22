@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -135,5 +136,51 @@ func TestAMachineRecoversItsGitHubJobsBeforeItsFirstReport(t *testing.T) {
 	<-done
 	if reports != 0 {
 		t.Fatalf("%d reports before the recovery", reports)
+	}
+}
+
+// fencedJobs are GitHub jobs whose job VMs run behind a network fence that stands as fence says.
+type fencedJobs struct {
+	jobs
+	fence manifest.JobVMFence
+}
+
+func (f *fencedJobs) Fence(context.Context) *manifest.JobVMFence { return &f.fence }
+
+// A Mac's machine reports where its network fence stands, so the app knows what to offer; a machine whose GitHub jobs have
+// no fence reports none.
+func TestAMachineReportsWhereItsNetworkFenceStands(t *testing.T) {
+	fake := &symphony{}
+	a := machineAgent(t, fake, &fakeVM{exists: true, owner: madeForThisMachine, state: "Running", platform: "macos"})
+	ready := manifest.JobVMFence{State: manifest.JobVMFenceReadyToInstall, Source: "/Users/someone/vms/softnet/0.26.0/softnet", Version: "0.26.0", SHA256: "abc"}
+	a.GitHubJobs = &fencedJobs{fence: ready}
+	ctx := context.Background()
+	if err := a.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a.MachinePass(ctx)
+	fake.mu.Lock()
+	report := fake.reports[len(fake.reports)-1]
+	fake.mu.Unlock()
+	if report.JobVMFence == nil || *report.JobVMFence != ready {
+		t.Fatalf("fence %+v", report.JobVMFence)
+	}
+	sent, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(sent), `"job_vm_fence":{"state":"ready_to_install","source":"/Users/someone/vms/softnet/0.26.0/softnet","version":"0.26.0","sha256":"abc"}`) {
+		t.Fatalf("sent %s", sent)
+	}
+
+	plain := &symphony{}
+	b := machineAgent(t, plain, &fakeVM{exists: true, owner: madeForThisMachine, state: "Running", platform: "macos"})
+	b.GitHubJobs = &jobs{}
+	if err := b.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	b.MachinePass(ctx)
+	if fence := plain.reports[len(plain.reports)-1].JobVMFence; fence != nil {
+		t.Fatalf("fence %+v", fence)
 	}
 }

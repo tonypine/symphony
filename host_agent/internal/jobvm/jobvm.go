@@ -114,6 +114,12 @@ type Machine struct {
 	// Stat reads a file of the Mac (os.Stat); RootSetUID says whether it is root's with its set-user-ID bit.
 	Stat       func(path string) (fs.FileInfo, error)
 	RootSetUID func(fs.FileInfo) bool
+	// Softnet is the fence's program fetched and checked once (FetchSoftnet), for a person to install (fence.go); FileDigest
+	// is the SHA-256 of a file of the Mac (FileDigest when nil). FetchRetry is the least time between two fetches, once one
+	// failed.
+	Softnet    func(ctx context.Context) (string, error)
+	FileDigest func(path string) (string, error)
+	FetchRetry time.Duration
 	// GuestWait is how long a VM's guest has to answer once it started, its desktop session to come, its cache disk to
 	// mount and the job copy's VM to stop; RecoverWait is how long a job VM an earlier agent left has to answer, at this
 	// agent's start.
@@ -133,8 +139,9 @@ type Machine struct {
 	background context.Context
 	// lifecycle is held while the job VM is made or deleted: a start that comes meanwhile waits for it.
 	lifecycle sync.Mutex
-	// copying is what is known of the job copy's making (jobcopy.go).
+	// copying is what is known of the job copy's making (jobcopy.go); fencing of the fence's fetch (fence.go).
 	copying copying
+	fencing fencing
 
 	mu sync.Mutex
 	// vm is the job VM, nil while there is none ready. runners are the runners the Mac holds, by id, with their
@@ -176,6 +183,8 @@ func New(dir, tartPath, image string, logger *log.Logger) *Machine {
 		Tart: tartPath, Launchctl: "/bin/launchctl", Hdiutil: "/usr/bin/hdiutil", Diskutil: "/usr/sbin/diskutil",
 		Image: image, Dir: dir, UID: os.Getuid(), Path: os.Getenv("PATH"), Run: Exec{},
 		Program:     FetchGitHubRunner(&runnerrelease.Cache{Root: filepath.Join(dir, "github-runner")}, runnerrelease.GitHubRunnerDownload(runnerrelease.GitHubRunnerReleases, http.DefaultClient, 0)),
+		Softnet:     FetchSoftnet(&runnerrelease.Cache{Root: filepath.Join(dir, "softnet")}, runnerrelease.SoftnetDownload(runnerrelease.SoftnetReleases, http.DefaultClient, 0)),
+		FetchRetry:  10 * time.Minute,
 		Settings:    func() Settings { return DefaultSettings },
 		Listen:      net.Listen,
 		Stat:        os.Stat,
@@ -195,15 +204,15 @@ func (m *Machine) settings() Settings {
 }
 
 // Ready is githubrunner.Machine: nil when tart, softnet's fence and the job copy are there, and a macOS VM can start. A
-// Mac with the set-up's copy and no job copy starts making it, beside (jobcopy.go).
+// Mac with the set-up's copy and no job copy starts making it, beside (jobcopy.go); one with no fence installed starts
+// fetching it, beside, for a person to install (fence.go).
 func (m *Machine) Ready(ctx context.Context) error {
 	m.recover(ctx)
 	if _, err := m.Stat(m.Tart); err != nil {
 		return fmt.Errorf("This Mac has no tart at %s.", m.Tart)
 	}
-	softnet := filepath.Join(FenceFolder, "softnet")
-	if info, err := m.Stat(softnet); err != nil || !m.RootSetUID(info) {
-		return errors.New("This Mac has no network fence for job VMs yet: install it from Settings › Infrastructure.")
+	if info, err := m.Stat(fencePath); err != nil || !m.RootSetUID(info) {
+		return m.fenceMissing()
 	}
 	vms, err := m.localVMs(ctx)
 	if err != nil {

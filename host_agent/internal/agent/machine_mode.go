@@ -129,6 +129,11 @@ func (a *Agent) RunMachine(ctx context.Context) error {
 // recovering is a machine's GitHub jobs that find, once, what an earlier agent left (jobvm.Machine.Recover).
 type recovering interface{ Recover(ctx context.Context) }
 
+// fenced is a Mac's GitHub jobs, whose job VMs run behind a network fence a person installs (jobvm.Machine.Fence).
+type fenced interface {
+	Fence(ctx context.Context) *manifest.JobVMFence
+}
+
 // recoverGitHubJobs has the machine's GitHub jobs find what an earlier agent left, before the first report: its job VMs
 // and their runners, each silent one given a bounded wait. ctx is the agent's life, which they keep working in.
 func (a *Agent) recoverGitHubJobs(ctx context.Context) {
@@ -297,6 +302,9 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	if a.githubRunners != nil {
 		report.GitHubRunner = a.githubRunners.Readiness(ctx)
 		report.GitHubRunners = a.githubRunners.Reported(ctx)
+	}
+	if fence, ok := a.GitHubJobs.(fenced); ok {
+		report.JobVMFence = fence.Fence(ctx)
 	}
 	a.putBuild(&report)
 	answer, err := a.client.Report(ctx, report)

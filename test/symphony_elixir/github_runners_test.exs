@@ -956,6 +956,20 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert Placement.github_job_kinds(Infrastructure.list_hosts()) == [:linux, :macos]
     end
 
+    test "a Mac's report keeps where its network fence stands; a state the app does not know is dropped" do
+      fence = %{"state" => "ready_to_install", "source" => "/Users/tony/vms/softnet/0.26.0/softnet", "version" => "0.26.0", "sha256" => String.duplicate("2", 64)}
+      mac = mac!("tony-mac", %{job_vm_fence: fence})
+      assert host_row(mac).last_report["job_vm_fence"] == fence
+
+      mac_report!(mac, [], %{job_vm_fence: %{"state" => "failed", "version" => "0.26.0", "problem" => "No network.", "source" => 7}})
+      assert host_row(mac).last_report["job_vm_fence"] == %{"state" => "failed", "version" => "0.26.0", "problem" => "No network."}
+
+      mac_report!(mac, [], %{job_vm_fence: %{"state" => "melted"}})
+      refute Map.has_key?(host_row(mac).last_report, "job_vm_fence")
+      mac_report!(mac, [])
+      refute Map.has_key?(host_row(mac).last_report, "job_vm_fence")
+    end
+
     test "a Mac holds one job VM at a time, of as many jobs as it has slots; of two Macs, the free one takes another repository's" do
       place = &Placement.place_github_job(:macos, repository_id: &1)
       mac = mac!("tony-mac")

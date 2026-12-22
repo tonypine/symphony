@@ -2006,6 +2006,7 @@ defmodule SymphonyElixir.Infrastructure do
          runs: runs(attr(report, :runs)),
          github_runner: Runners.read_readiness(attr(report, :github_runner)),
          github_runners: Runners.read_report(attr(report, :github_runners), attr(report, :github_runner)),
+         job_vm_fence: job_vm_fence(attr(report, :job_vm_fence)),
          vm_check: VmCheck.read_report(attr(report, :vm_check)),
          unclosed_passes: UnclosedPasses.read(attr(report, :unclosed_passes)),
          desktop: DesktopTurns.read(attr(report, :desktop)),
@@ -2024,6 +2025,15 @@ defmodule SymphonyElixir.Infrastructure do
       {:error, :invalid_report}
     end
   end
+
+  # Where a Mac's network fence for its job VMs stands, as its agent says: a state the app knows, and its texts.
+  defp job_vm_fence(%{"state" => state} = fence) when state in ~w(installed ready_to_install fetching failed) do
+    for {key, value} <- Map.take(fence, ~w(state source version sha256 problem)), is_binary(value) and value != "", into: %{} do
+      {key, String.slice(value, 0, 1000)}
+    end
+  end
+
+  defp job_vm_fence(_none), do: nil
 
   # Kept only when the agent lists its VMs: that is how an agent that tells one from another is known.
   defp listed_vms(host_vms, entries) when is_list(host_vms), do: Enum.map(entries, & &1.vm)
@@ -2067,6 +2077,7 @@ defmodule SymphonyElixir.Infrastructure do
           |> put_present("vm_sessions", report.vm_sessions)
           |> put_present("runs", report.runs)
           |> put_present("github_runner", report.github_runner)
+          |> put_present("job_vm_fence", report.job_vm_fence)
           |> put_present("unclosed_passes", report.unclosed_passes)
           |> put_present("desktop", report.desktop)
           |> put_present("vm_check", report.vm_check)

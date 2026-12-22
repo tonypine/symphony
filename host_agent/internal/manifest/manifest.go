@@ -285,6 +285,8 @@ type Report struct {
 	// left out for gone, and null for a list the agent could not read.
 	GitHubRunner  *GitHubRunnerReadiness `json:"github_runner,omitempty"`
 	GitHubRunners []GitHubRunner         `json:"github_runners"`
+	// JobVMFence is where a Mac's network fence for its job VMs stands (package jobvm); only a Mac's machine sends it.
+	JobVMFence *JobVMFence `json:"job_vm_fence,omitempty"`
 	// Desktop is the turns on the host's one desktop; nil for a host that has none to give.
 	Desktop *Desktop `json:"desktop,omitempty"`
 	// VMCheck is how a host VM stands with the checks a new one passes before it takes work; a host with none to pass,
@@ -328,6 +330,29 @@ const (
 // GitHubRunnerReadiness is whether a host can run GitHub jobs, or why not, in a person's words.
 type GitHubRunnerReadiness struct {
 	Ready   bool   `json:"ready"`
+	Problem string `json:"problem,omitempty"`
+}
+
+// Where a Mac's network fence for its job VMs stands (JobVMFence.State).
+const (
+	// JobVMFenceInstalled: the root-owned copy is there, with its set-user-ID bit, and is the pinned version.
+	JobVMFenceInstalled = "installed"
+	// JobVMFenceReadyToInstall: the pinned version is fetched and checked, at Source, for a person to install.
+	JobVMFenceReadyToInstall = "ready_to_install"
+	// JobVMFenceFetching: the agent is fetching the pinned version.
+	JobVMFenceFetching = "fetching"
+	// JobVMFenceFailed: the last fetch failed, Problem says why.
+	JobVMFenceFailed = "failed"
+)
+
+// JobVMFence is where a Mac's network fence for its job VMs stands: its State, the absolute path of the fetched and
+// checked program while it is ready to install (Source), the pinned Version and the SHA-256 of the program file itself,
+// and why the last fetch failed.
+type JobVMFence struct {
+	State   string `json:"state"`
+	Source  string `json:"source,omitempty"`
+	Version string `json:"version"`
+	SHA256  string `json:"sha256"`
 	Problem string `json:"problem,omitempty"`
 }
 

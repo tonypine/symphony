@@ -116,9 +116,22 @@ func (w *world) machine(settings Settings) (*Machine, *bytes.Buffer) {
 	m.Listen = func(string, string) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
 	m.Stat = func(path string) (fs.FileInfo, error) { return os.Stat(os.Args[0]) }
 	m.RootSetUID = func(fs.FileInfo) bool { return true }
+	m.Softnet = fetched(w.t)
+	m.FileDigest = func(string) (string, error) { return SoftnetProgramDigest, nil }
 	m.GuestWait, m.RecoverWait, m.AnswerWithin, m.Poll = time.Second, time.Second, time.Second, time.Millisecond
 	m.Sleep = func(time.Duration) { time.Sleep(time.Millisecond) }
 	return m, &logs
+}
+
+// fetched is a fetch of the fence that answers a program of the test's at once.
+func fetched(t *testing.T) func(context.Context) (string, error) {
+	source := filepath.Join(t.TempDir(), SoftnetVersion, "softnet")
+	return func(context.Context) (string, error) {
+		if err := os.MkdirAll(filepath.Dir(source), 0o755); err != nil {
+			return "", err
+		}
+		return source, os.WriteFile(source, []byte("softnet"), 0o755)
+	}
 }
 
 func (w *world) Run(_ context.Context, stdin io.Reader, program string, args ...string) (string, error) {

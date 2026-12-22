@@ -455,8 +455,8 @@ func TestReadySaysWhatTheMacLacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.RootSetUID = func(fs.FileInfo) bool { return false }
-	if err := m.Ready(context.Background()); err == nil || err.Error() != "This Mac has no network fence for job VMs yet: install it from Settings › Infrastructure." {
-		t.Fatalf("err = %v", err)
+	if said := awaitFence(t, m); said[len(said)-1] != "This Mac has no network fence for job VMs yet: install it from Settings › Infrastructure." {
+		t.Fatalf("said %q", said)
 	}
 	m.Stat = func(path string) (fs.FileInfo, error) {
 		if strings.HasSuffix(path, "softnet") {
