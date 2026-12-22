@@ -128,6 +128,11 @@ func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	// Whoever asked for the making may have read the Mac's VMs before the making before this one kept its copy: the copy
+	// is there, whole, and making it again would fail at the keeping and take the good copy away with what it made.
+	if _, held := vms[name]; held && !m.copyMaking().Unfinished() {
+		return nil
+	}
 	if _, held := vms[setUp]; !held {
 		return errors.New("This Mac has no set-up copy of a VM yet.")
 	}

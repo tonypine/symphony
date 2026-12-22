@@ -332,3 +332,32 @@ func TestTheRecipesVersionHoldsTheGuestAgentAndTheFilter(t *testing.T) {
 		t.Fatal(recipe)
 	}
 }
+
+// A caller that read the Mac's VMs before a making kept its copy asks for the copy with that old reading: the copy that is
+// there, whole, is neither made again nor taken away.
+func TestAnOldReadingOfTheVMsMakesNoSecondJobCopy(t *testing.T) {
+	w := newWorld(t)
+	m, _ := w.machine(oneSlot)
+	name := JobCopyName(tart.CopyName(image))
+	before, err := m.localVMs(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(before, name)
+	if said := awaitReady(t, m); len(said) > 1 {
+		t.Fatalf("Ready said %q", said)
+	}
+	if w.vm(name) == nil {
+		t.Fatalf("no job copy:\n%s", w.seen())
+	}
+	clones := strings.Count(w.seen(), "tart clone "+copyMakingName+" "+name)
+	if err := m.jobCopyReady(before); err == nil || err.Error() != makingCopy {
+		t.Fatalf("with an old reading: %v", err)
+	}
+	if said := awaitReady(t, m); len(said) > 1 {
+		t.Fatalf("Ready said %q after the old reading", said)
+	}
+	if w.vm(name) == nil || strings.Count(w.seen(), "tart clone "+copyMakingName+" "+name) != clones || strings.Contains(w.seen(), "tart delete "+name) {
+		t.Fatalf("the job copy was made again or taken away:\n%s", w.seen())
+	}
+}
