@@ -31,6 +31,10 @@ func TestAsUserEntersTheFolderAsTheUser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// /tmp is a link on macOS, and pwd answers the folder it is really in.
+	if root, err = filepath.EvalSymlinks(root); err != nil {
+		t.Fatal(err)
+	}
 	defer os.RemoveAll(root)
 	closed, open := filepath.Join(root, "closed"), filepath.Join(root, "open")
 	for folder, mode := range map[string]os.FileMode{root: 0o755, closed: 0o700, open: 0o755} {
