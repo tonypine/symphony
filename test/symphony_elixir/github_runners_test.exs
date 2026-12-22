@@ -242,9 +242,13 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       runner_id = runner.id
       assert_receive {:ticket_event, %{type: "infrastructure.github_runner_changed", issue_id: "infrastructure"}}
 
-      # Its VM says it is still starting, at the same moment: the row stays as it was.
+      # Its VM says it is still starting, report after report: the start grace counts from the last, and no notice goes.
       still_starting = %{id: runner_id, state: "starting", took_job: false, broke: false, why: nil, output: nil}
       :ok = Runners.after_report(host, [still_starting], now)
+      :ok = Runners.after_report(host, [still_starting], DateTime.add(now, 60))
+      :ok = Runners.after_report(host, [still_starting], DateTime.add(now, 120))
+      assert [%{state: "starting", state_at: state_at}] = Runners.list_unended()
+      assert state_at == now |> DateTime.add(120) |> DateTime.to_iso8601()
       refute_receive {:ticket_event, _notice}
 
       assert %{type: "infrastructure.github_runner_changed", payload: %{runner_id: ^runner_id, state: "starting", repository_id: "web"}} =

@@ -20,7 +20,8 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   `infrastructure.github_runners_failing` on the infrastructure stream, once until something else happens there: no person is asked.
 
   Each runner added or changed sends a notice (`infrastructure.github_runner_changed`) on the live channel once written, and keeps
-  no event: an open Runs tab reads again. A write that changes nothing sends none.
+  no event: an open Runs tab reads again. A write that changes nothing sends none, nor one that only moves `state_at` of a runner
+  whose state stays, as each report of a starting one does.
   """
 
   require Logger
@@ -561,7 +562,12 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
     with {:ok, written} <- result, do: written
   end
 
-  defp notices(runner, updated, now), do: if(Store.changed?(runner, updated), do: [build_changed_event(updated, now)], else: [])
+  # A starting runner's `state_at` moves at each report, as its start grace counts from it. No page
+  # shows it, so a move of it alone, with the same state, sends no notice.
+  defp notices(runner, updated, now) do
+    shown = fn row -> if row.state == runner.state, do: Map.delete(row, :state_at), else: row end
+    if Store.changed?(shown.(runner), shown.(updated)), do: [build_changed_event(updated, now)], else: []
+  end
 
   @doc "The notice that the row of `runner` was added or changed (`infrastructure.github_runner_changed`), kept on no stream."
   @spec build_changed_event(Entity.record(), DateTime.t()) :: Event.t()
