@@ -245,9 +245,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   defp reporting_macs(architecture, opts) do
     reported_since = opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> DateTime.add(-@silent_after_seconds, :second)
 
-    Infrastructure.list_hosts()
-    |> Enum.filter(&(takes_mac_jobs?(&1) and reporting?(&1, reported_since)))
-    |> Enum.filter(&(runs_on?(&1, architecture) and not Infrastructure.host_draining?(&1)))
+    takes? = &(takes_mac_jobs?(&1) and reporting?(&1, reported_since) and runs_on?(&1, architecture))
+    Enum.filter(Infrastructure.list_hosts(), &(takes?.(&1) and not Infrastructure.host_draining?(&1)))
   end
 
   defp mac_room(mac, repository_id, unended) do
