@@ -12,15 +12,15 @@ import (
 )
 
 // ExecAsUser is the agent's own `as-user <uid> <gid> -- <program> [arguments...]`: run as root
-// (under `launchctl asuser`), it becomes the user and its primary group, and executes program with
-// the environment it was given. The sandbox's runner and the desktop jobs start through it, so their
+// (under `launchctl asuser`), it becomes the user, with its primary group and the groups it is a
+// member of (userGroups), as a login does, and executes program with the environment it was given. The sandbox's runner and the desktop jobs start through it, so their
 // variables pass from process to process and are never on a command line.
 func ExecAsUser(args []string) error {
 	uid, gid, argv, err := parseAsUser(args)
 	if err != nil {
 		return err
 	}
-	if err := syscall.Setgroups([]int{gid}); err != nil {
+	if err := userGroups(uid, gid); err != nil {
 		return fmt.Errorf("as-user: groups: %w", err)
 	}
 	if err := syscall.Setgid(gid); err != nil {
