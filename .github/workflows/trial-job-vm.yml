@@ -1,0 +1,28 @@
+# A throwaway trial of a job VM: closed with its pull request, never merged.
+name: trial-job-vm
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: [self-hosted, symphony-trial-jobvm]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Where it runs
+        run: |
+          sw_vers -productVersion; id -un
+          echo "slot=$SYMPHONY_RUNNER_SLOT cache=$SYMPHONY_CI_CACHE work=$SYMPHONY_CI_WORK"
+          mkdir -p "$SYMPHONY_CI_CACHE" && touch "$SYMPHONY_CI_CACHE/trial"
+          sudo -n true && echo "administrator: yes"
+      - name: The fence
+        run: |
+          gw=$(/sbin/route -n get default | awk '/gateway/{print $2}')
+          /usr/bin/nc -z -G 3 -w 3 github.com 443 && echo "github: reached"
+          if /usr/bin/nc -z -G 3 -w 3 "$gw" 4443; then echo "the Mac: REACHED"; exit 1; else echo "the Mac: blocked"; fi
+      - name: The screen
+        run: |
+          /usr/sbin/screencapture -x "$RUNNER_TEMP/screen.png" && ls -l "$RUNNER_TEMP/screen.png"
+          xcodebuild -version
+      - name: The build store
+        run: bash scripts/ci/build-store.sh work trial release
