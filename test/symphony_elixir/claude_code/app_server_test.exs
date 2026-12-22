@@ -4531,6 +4531,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
         context,
         "printf '%s' \"$CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS\" > '#{env_file}'\n" <>
           "printf '%s' \"$CLAUDE_CODE_FORK_SUBAGENT\" > '#{env_file}.fork'\n" <>
+          "printf '%s' \"$CLAUDE_CODE_OAUTH_TOKEN\" > '#{env_file}.token'\n" <>
           init_line() <>
           task_started("b1") <>
           result_line(11) <>
@@ -4546,6 +4547,8 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
           result_line(33)
       )
 
+      # Claude is connected in Symphony: the local run signs in with that token, as a host's does.
+      {:ok, _connection} = SymphonyElixir.Infrastructure.put_claude_token("sk-ant-oat01-local-run-test")
       test_pid = self()
       session = local_session(context.workspace, context.test_root)
 
@@ -4560,6 +4563,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
       assert File.read!(env_file) == Integer.to_string(EventStream.background_wait_ms() + 60_000)
       # The local run gets forks off too.
       assert File.read!(env_file <> ".fork") == "0"
+      assert File.read!(env_file <> ".token") == "sk-ant-oat01-local-run-test"
 
       messages = collect_messages()
       assert {:notification, "Waiting on a background command"} in messages
