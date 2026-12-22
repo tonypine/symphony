@@ -28,7 +28,7 @@ func openTheDesktop(t *testing.T, f *fixture) string {
 		t.Fatal(err)
 	}
 	hold, open := f.driver.openDesktop("sy46", home)
-	after, _, err := hold(context.Background())
+	after, err := hold(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

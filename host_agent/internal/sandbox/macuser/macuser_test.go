@@ -1245,8 +1245,8 @@ func TestADesktopJobOpensItsHomeOnlyWhileItRuns(t *testing.T) {
 	if _, err := f.driver.Desktop.Run(context.Background(), job); err != nil {
 		t.Fatal(err)
 	}
-	// The hand-back runs once the job answered.
-	f.driver.Desktop.Drain()
+	// The hand-back runs once the job answered, holding the home.
+	settled(t, f.driver, home)
 	var order []string
 	for _, line := range f.argv(t) {
 		switch {
@@ -1303,7 +1303,7 @@ func TestAHomesNextDesktopJobWaitsForTheHandBack(t *testing.T) {
 	}
 	home := resolve(filepath.Join(f.driver.HomeRoot, user))
 	hold, open := f.driver.openHome(user, home)
-	after, _, err := hold(context.Background())
+	after, err := hold(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1315,12 +1315,12 @@ func TestAHomesNextDesktopJobWaitsForTheHandBack(t *testing.T) {
 	nextHold, _ := f.driver.openHome(user, home)
 	waiting, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if _, _, err := nextHold(waiting); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := nextHold(waiting); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the next job took the home before the hand-back: %v", err)
 	}
 	held := make(chan func())
 	go func() {
-		nextAfter, _, err := nextHold(context.Background())
+		nextAfter, err := nextHold(context.Background())
 		if err != nil {
 			t.Error(err)
 		}
@@ -1343,7 +1343,7 @@ func TestAHomesNextDesktopJobWaitsForTheHandBack(t *testing.T) {
 	if slices.ContainsFunc(f.argv(t), func(line string) bool { return strings.HasPrefix(line, "handover ") }) {
 		t.Fatalf("handed back what was not opened:\n%s", strings.Join(f.argv(t), "\n"))
 	}
-	if again, _, err := nextHold(context.Background()); err != nil {
+	if again, err := nextHold(context.Background()); err != nil {
 		t.Fatal(err)
 	} else {
 		again()
@@ -1358,7 +1358,7 @@ func TestAHomeNotTakenBackIsNotHandedBack(t *testing.T) {
 	}
 	home := resolve(filepath.Join(f.driver.HomeRoot, user))
 	hold, open := f.driver.openHome(user, home)
-	after, _, err := hold(context.Background())
+	after, err := hold(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1375,18 +1375,47 @@ func TestAHomeNotTakenBackIsNotHandedBack(t *testing.T) {
 	}
 }
 
-// On a real tree: a home past the bound is handed back in parts by a sweeper, the home taken for each, so its jobs go
-// between them, and its desktop jobs say so meanwhile. A job that opens the home during a sweep makes the sweep go over
-// the whole home once more, so what it made before where the sweep had got to is handed back too. The home is held, and
-// its sweep known, by its path however it is named (a link to it).
+// settled waits until home is held by no one and handed back whole: no sweep goes on.
+func settled(t *testing.T, d *Driver, home string) {
+	t.Helper()
+	for range 500 {
+		state, release, err := d.takeHome(context.Background(), home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := state.sweep == nil && !state.sweeper
+		release()
+		if done {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("%s is still handed back", home)
+}
+
+// partsOf is a hand-back of a real tree, its parts each two names at most, which says what each gave in given.
+func partsOf(given *[]string, mu *sync.Mutex) func(*beneath.Folder, int, int, int, beneath.Bound) (beneath.HandedOver, error) {
+	return func(folder *beneath.Folder, from, uid, gid int, bound beneath.Bound) (beneath.HandedOver, error) {
+		bound.Entries = 2
+		walk, err := folder.HandOver(from, uid, gid, bound)
+		mu.Lock()
+		*given = append(*given, walk.Given...)
+		mu.Unlock()
+		return walk, err
+	}
+}
+
+// On a real tree: a home past a part is handed back in parts by a sweeper, the home taken for each, so its jobs go
+// between them. A job that opens the home during a sweep makes the sweep go over the whole home once more, so what it
+// made before where the sweep had got to is handed back too. The home is held, and its state kept, by its path however it
+// is named (a link to it).
 func TestAHomeIsHandedBackInPartsUntilItIsAll(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("macOS's hand-back")
 	}
 	d := &Driver{Log: log.New(io.Discard, "", 0)}
 	root := t.TempDir()
-	home := filepath.Join(root, "home")
-	link := filepath.Join(root, "link")
+	home, link := filepath.Join(root, "home"), filepath.Join(root, "link")
 	for _, name := range []string{"b", "c", "d", "e"} {
 		if err := os.MkdirAll(filepath.Join(home, name), 0o755); err != nil {
 			t.Fatal(err)
@@ -1397,16 +1426,7 @@ func TestAHomeIsHandedBackInPartsUntilItIsAll(t *testing.T) {
 	}
 	var mu sync.Mutex
 	var given []string
-	d.HandOver = func(folder *beneath.Folder, from, uid, gid int, bound beneath.Bound) (beneath.HandedOver, error) {
-		walk, err := folder.HandOver(from, uid, gid, bound)
-		mu.Lock()
-		given = append(given, walk.Given...)
-		mu.Unlock()
-		return walk, err
-	}
-	entries := handBackEntries
-	handBackEntries = 2
-	t.Cleanup(func() { handBackEntries = entries })
+	d.HandOver = partsOf(&given, &mu)
 	me := account{name: "me", uid: strconv.Itoa(os.Getuid()), gid: strconv.Itoa(os.Getgid())}
 	gave := func() string {
 		mu.Lock()
@@ -1415,36 +1435,100 @@ func TestAHomeIsHandedBackInPartsUntilItIsAll(t *testing.T) {
 		given = nil
 		return got
 	}
-
-	// Alone: the sweeper hands back the rest.
-	release, err := d.takeHome(context.Background(), link)
+	state, release, err := d.takeHome(context.Background(), link)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := d.handBack(home, me, me); !errors.Is(err, beneath.ErrBounded) {
-		t.Fatal(err)
-	}
-	if got := gave(); got != "b c" || d.handBackNote(link) == "" {
-		t.Fatalf("first part %q, note %q", got, d.handBackNote(link))
+	d.handBack(home, state, me, me)
+	if got := gave(); got != "b c" || state.sweep == nil || !state.sweeper {
+		t.Fatalf("first part %q, %+v", got, state)
 	}
 	// A job opens the home between the parts, and makes a folder before where the sweep has got to.
-	d.opened(link)
+	state.opens++
 	if err := os.Mkdir(filepath.Join(home, "a"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	release()
-	d.sweepers.Wait()
+	settled(t, d, home)
 	if got := gave(); got != "d e a b c d e" {
 		t.Fatalf("the sweeper gave %q", got)
 	}
-	if note := d.handBackNote(home); note != "" {
-		t.Fatalf("a home all handed back says %q", note)
+}
+
+// Jobs that take the home and hand back while a sweeper goes on, its last part among them: the sweep ends handed back
+// whole, and no sweep is left without a sweeper.
+func TestJobsBetweenASweepersPartsLeaveNoSweepBehind(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS's hand-back")
 	}
-	// The home is free again.
-	if again, err := d.takeHome(context.Background(), home); err != nil {
-		t.Fatal(err)
-	} else {
-		again()
+	d := &Driver{Log: log.New(io.Discard, "", 0)}
+	home := t.TempDir()
+	for i := range 20 {
+		if err := os.Mkdir(filepath.Join(home, fmt.Sprintf("f%02d", i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var mu sync.Mutex
+	var given []string
+	d.HandOver = partsOf(&given, &mu)
+	me := account{name: "me", uid: strconv.Itoa(os.Getuid()), gid: strconv.Itoa(os.Getgid())}
+	var jobs sync.WaitGroup
+	for job := range 30 {
+		jobs.Add(1)
+		go func() {
+			defer jobs.Done()
+			time.Sleep(time.Duration(job) * time.Millisecond)
+			state, release, err := d.takeHome(context.Background(), home)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if job%3 == 0 {
+				state.opens++
+			}
+			d.handBack(home, state, me, me)
+			release()
+		}()
+	}
+	jobs.Wait()
+	settled(t, d, home)
+	state, release, _ := d.takeHome(context.Background(), home)
+	defer release()
+	if state.sweep != nil || state.sweeper {
+		t.Fatalf("left %+v", state)
+	}
+	// The last sweep went through every folder.
+	mu.Lock()
+	defer mu.Unlock()
+	for i := range 20 {
+		if !slices.Contains(given, fmt.Sprintf("f%02d", i)) {
+			t.Fatalf("f%02d not handed back: %v", i, given)
+		}
+	}
+}
+
+// Nothing is handed back while the desktop user may still reach the home: its take-back failed, or the agent's start
+// could not take it back.
+func TestAHomeTheDesktopUserMayReachIsNotHandedBack(t *testing.T) {
+	d := &Driver{Log: log.New(io.Discard, "", 0)}
+	home := t.TempDir()
+	var handed bool
+	d.HandOver = func(*beneath.Folder, int, int, int, beneath.Bound) (beneath.HandedOver, error) {
+		handed = true
+		return beneath.HandedOver{}, nil
+	}
+	me := account{name: "me", uid: strconv.Itoa(os.Getuid()), gid: strconv.Itoa(os.Getgid())}
+	state, release, _ := d.takeHome(context.Background(), home)
+	defer release()
+	state.open = true
+	d.handBack(home, state, me, me)
+	if handed || state.sweeper {
+		t.Fatal("handed back a home the desktop user may reach")
+	}
+	state.open = false
+	d.handBack(home, state, me, me)
+	if !handed || state.sweep != nil {
+		t.Fatalf("not handed back once closed: %+v", state)
 	}
 }
 
@@ -1461,7 +1545,9 @@ func TestCloseHomesTakesBackEverySandboxsHome(t *testing.T) {
 	closeHomes := func() []string {
 		f.resetArgv()
 		f.driver.CloseHomes(context.Background())
-		f.driver.closingHomes.Wait()
+		for _, name := range []string{"symphony-run-A-1", "symphony-run-B-2"} {
+			settled(t, f.driver, filepath.Join(f.driver.HomeRoot, name))
+		}
 		var got []string
 		for _, line := range f.argv(t) {
 			if strings.HasPrefix(line, "chmod") || strings.HasPrefix(line, "handover") {
@@ -1531,23 +1617,32 @@ func TestCloseHomesTakesBackEverySandboxsHome(t *testing.T) {
 	hold, _ := f.driver.openHome("symphony-run-A-1", filepath.Join(f.driver.HomeRoot, "symphony-run-A-1"))
 	waiting, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if _, _, err := hold(waiting); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := hold(waiting); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a job took a home still being closed: %v", err)
 	}
 	close(walked)
-	if after, _, err := hold(context.Background()); err != nil {
+	if after, err := hold(context.Background()); err != nil {
 		t.Fatal(err)
 	} else {
 		after()
 	}
-	f.driver.closingHomes.Wait()
+	settled(t, f.driver, filepath.Join(f.driver.HomeRoot, "symphony-run-B-2"))
 	f.driver.HandOver = recorded
+
+	// A home the start could not take back is not handed back: the desktop user may still reach it.
+	_ = os.WriteFile(filepath.Join(f.state, "take-back-fails"), nil, 0o644)
+	f.resetArgv()
+	f.driver.CloseHomes(context.Background())
+	settled(t, f.driver, filepath.Join(f.driver.HomeRoot, "symphony-run-A-1"))
+	if slices.ContainsFunc(f.argv(t), func(line string) bool { return strings.HasPrefix(line, "handover ") }) {
+		t.Fatalf("handed back a home not taken back:\n%s", strings.Join(f.argv(t), "\n"))
+	}
+	_ = os.Remove(filepath.Join(f.state, "take-back-fails"))
 
 	// No homes folder: nothing is done, and the agent still starts.
 	f.driver.HomeRoot = filepath.Join(f.state, "none")
 	f.resetArgv()
 	f.driver.CloseHomes(context.Background())
-	f.driver.closingHomes.Wait()
 	if got := strings.Join(f.argv(t), ""); got != "" {
 		t.Fatalf("%v", f.argv(t))
 	}
@@ -1651,100 +1746,67 @@ func migratedFolder(desktopUser string) []string {
 		"user:" + desktopUser + " allow " + fileRights + ",file_inherit,directory_inherit,only_inherit"}
 }
 
-// Two migrations of a home at once (one an agent that stopped left running, and the next start's): the second neither
-// runs nor counts a try while the first holds the home's lock; a run an earlier agent left is killed, as the user's,
-// and counted as a try, before the next runs.
-func TestTwoMigrationsOfAHomeNeverRunAtOnce(t *testing.T) {
-	root := t.TempDir()
-	launchctl := filepath.Join(root, "launchctl")
-	if err := os.WriteFile(launchctl, []byte(`#!/bin/sh
-echo run >> "`+root+`/runs"
-[ -f "`+root+`/slow" ] && /bin/sleep 1
-exit 0
-`), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	var logged bytes.Buffer
-	var mu sync.Mutex
-	d := &Driver{Tools: Tools{Launchctl: launchctl, Ps: "/bin/ps"}, AsUser: []string{"as-user"},
-		StateRoot: filepath.Join(root, "db", "sandboxes"), Log: log.New(&lockedWriter{mu: &mu, to: &logged}, "", 0)}
-	user := account{name: "symphony-run-A-1", uid: strconv.Itoa(os.Getuid()), gid: strconv.Itoa(os.Getgid())}
-	runs := func() int {
-		data, _ := os.ReadFile(filepath.Join(root, "runs"))
-		return strings.Count(string(data), "run")
-	}
-	_ = os.WriteFile(filepath.Join(root, "slow"), nil, 0o644)
-	var both sync.WaitGroup
-	for range 2 {
-		both.Add(1)
-		go func() {
-			defer both.Done()
-			d.migrateHome(context.Background(), root, user)
-		}()
-		time.Sleep(200 * time.Millisecond)
-	}
-	both.Wait()
-	mu.Lock()
-	said := logged.String()
-	mu.Unlock()
-	if runs() != 1 || !strings.Contains(said, "still holds its lock") || strings.Contains(said, "try 1") {
-		t.Fatalf("%d runs:\n%s", runs(), said)
-	}
-
-	// An earlier agent's run, still running as the user in its own group: killed, counted, then the migration runs.
-	_ = os.Remove(filepath.Join(root, "slow"))
-	_ = os.Remove(filepath.Join(d.migrated(), user.name))
-	// It holds the home's lock, as a run does, alone once its agent is gone.
-	lock, err := os.OpenFile(filepath.Join(d.migrated(), user.name+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		t.Fatal(err)
-	}
-	orphan := exec.Command("/bin/sleep", "60")
-	orphan.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	orphan.ExtraFiles = []*os.File{lock}
-	if err := orphan.Start(); err != nil {
-		t.Fatal(err)
-	}
-	lock.Close()
-	ended := make(chan error, 1)
-	go func() { ended <- orphan.Wait() }()
-	t.Cleanup(func() { _ = orphan.Process.Kill() })
-	if err := os.WriteFile(filepath.Join(d.migrated(), user.name+".pgid"), []byte(strconv.Itoa(orphan.Process.Pid)+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	before := runs()
-	d.migrateHome(context.Background(), root, user)
-	select {
-	case <-ended:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the earlier agent's run was not killed")
-	}
-	mu.Lock()
-	said = logged.String()
-	mu.Unlock()
-	if runs() != before+1 || !strings.Contains(said, "(try 1 of 3): a run an earlier agent started did not end") {
-		t.Fatalf("%d runs:\n%s", runs()-before, said)
-	}
-	for _, kept := range []string{".pgid", ".tries"} {
-		if _, err := os.Stat(filepath.Join(d.migrated(), user.name+kept)); err == nil {
-			t.Fatalf("%s kept after the migration was done", kept)
+// A run of a home's migration an earlier agent left running holds the home's lock while any of its processes lives: the
+// next migration neither runs nor counts a try meanwhile, so two runs never change the home's entries at once. Once it
+// has ended, a run that said it began (<name>.running) and did not end as done counts as a failed try before the next
+// runs; one that did not get as far is no try.
+func TestAMigrationAnEarlierAgentLeftRunningIsLeftToEnd(t *testing.T) {
+	for _, began := range []bool{true, false} {
+		root := t.TempDir()
+		launchctl := filepath.Join(root, "launchctl")
+		if err := os.WriteFile(launchctl, []byte("#!/bin/sh\necho run >> \""+root+"/runs\"\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var logged bytes.Buffer
+		d := &Driver{Tools: Tools{Launchctl: launchctl}, AsUser: []string{"as-user"},
+			StateRoot: filepath.Join(root, "db", "sandboxes"), Log: log.New(&logged, "", 0)}
+		user := account{name: "symphony-run-A-1", uid: strconv.Itoa(os.Getuid()), gid: strconv.Itoa(os.Getgid())}
+		runs := func() int {
+			data, _ := os.ReadFile(filepath.Join(root, "runs"))
+			return strings.Count(string(data), "run")
+		}
+		if err := rootDir(d.migrated(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		marker := filepath.Join(d.migrated(), user.name)
+		if began {
+			_ = os.WriteFile(marker+".running", nil, 0o600)
+		}
+		// The earlier agent's run: a process that holds the lock, alone, its agent gone.
+		lock, err := os.OpenFile(marker+".lock", os.O_RDONLY|os.O_CREATE, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+			t.Fatal(err)
+		}
+		orphan := exec.Command("/bin/sleep", "60")
+		orphan.ExtraFiles = []*os.File{lock}
+		if err := orphan.Start(); err != nil {
+			t.Fatal(err)
+		}
+		lock.Close()
+		d.migrateHome(context.Background(), root, user)
+		if runs() != 0 || !strings.Contains(logged.String(), "a run an earlier agent started still runs") || strings.Contains(logged.String(), "try ") {
+			t.Fatalf("began %v, %d runs while it ran:\n%s", began, runs(), logged.String())
+		}
+		_ = orphan.Process.Kill()
+		_ = orphan.Wait()
+		logged.Reset()
+		d.migrateHome(context.Background(), root, user)
+		counted := strings.Contains(logged.String(), "(try 1 of 3): a run an earlier agent started did not end")
+		if runs() != 1 || counted != began {
+			t.Fatalf("began %v, %d runs once it ended:\n%s", began, runs(), logged.String())
+		}
+		for _, left := range []string{".running", ".tries"} {
+			if _, err := os.Stat(marker + left); err == nil {
+				t.Fatalf("began %v: %s left once it was done", began, left)
+			}
+		}
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatalf("began %v: not marked done: %v", began, err)
 		}
 	}
-}
-
-// lockedWriter is a writer several goroutines share.
-type lockedWriter struct {
-	mu *sync.Mutex
-	to io.Writer
-}
-
-func (w *lockedWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.to.Write(p)
 }
 
 // A migration that fails is tried again at the next start, at most migrateTries times, then logged and left; one that runs
@@ -1843,7 +1905,7 @@ func TestTakingAHomeBackKeepsTheDesktopUsersInheritedRights(t *testing.T) {
 			strings.Count(got, "user:"+name+" ") == 2
 	}
 	// At the agent's start: the job's grant and the older home's whole grant go, the two entries come.
-	if err := d.takeBackHome(ctx, home, d.desktopOpen(), "user:"+name+" allow "+homeRights); err != nil {
+	if err := d.takeBackHome(ctx, home, &homeState{}, d.desktopOpen(), "user:"+name+" allow "+homeRights); err != nil {
 		t.Fatal(err)
 	}
 	if got := entries(home); !inherited(got) {
@@ -1853,7 +1915,7 @@ func TestTakingAHomeBackKeepsTheDesktopUsersInheritedRights(t *testing.T) {
 	if _, err := d.run(ctx, d.Tools.Chmod, "+a", d.desktopOpen(), home); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.takeBackHome(ctx, home, d.desktopOpen()); err != nil {
+	if err := d.takeBackHome(ctx, home, &homeState{}, d.desktopOpen()); err != nil {
 		t.Fatal(err)
 	}
 	if got := entries(home); !inherited(got) {

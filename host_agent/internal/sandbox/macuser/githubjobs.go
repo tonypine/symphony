@@ -241,7 +241,7 @@ func (g *GitHubJobs) ensureAccount(ctx context.Context, name string) (account, e
 	}
 	// The home may still be held, by the agent's start (CloseHomes) or the hand-back of the account's last desktop step:
 	// the job waits for it, as long as its start may.
-	release, err := d.takeHome(ctx, g.home(name))
+	state, release, err := d.takeHome(ctx, g.home(name))
 	if err != nil {
 		return user, fmt.Errorf("the account's home is still being closed: %w", err)
 	}
@@ -251,11 +251,13 @@ func (g *GitHubJobs) ensureAccount(ctx context.Context, name string) (account, e
 	if _, err := d.run(ctx, d.Tools.Chmod, "-N", g.home(name)); err != nil {
 		return user, err
 	}
+	// No entry is left: the desktop user reaches the home no more.
+	state.open = false
 	if err := d.shareHome(ctx, g.home(name)); err != nil {
 		return user, err
 	}
 	// What a step of an earlier job left that its close did not hand back (a process of the step that would not end).
-	if err := d.handBackAll(ctx, g.home(name), name); err != nil {
+	if err := d.handBackAll(ctx, g.home(name), state, name); err != nil {
 		g.Log.Printf("%s: what the desktop user made in the home is not all the account's: %v", name, err)
 	}
 	// Once: what an earlier agent's jobs made in the home (the account's caches) carries that agent's entries.
