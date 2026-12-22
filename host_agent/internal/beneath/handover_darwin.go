@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -21,68 +23,100 @@ import (
 // as the link, O_SYMLINK), and what was opened must be what was looked at (its device and inode) before it is given
 // through its descriptor (fchown). A file with another name (a hard link) is left as it is: that name may be outside
 // the folder, someone else's. Nothing on another device is looked into or given: a mount in the folder is not the
-// folder's. A folder's contents are given before the folder. The user flags of what is given are cleared first: an
-// immutable file (chflags uchg) would refuse its owner every change, its removal too.
+// folder's. A folder's contents are given before the folder. An immutable or append-only file (chflags uchg, uappnd)
+// is made neither first, since either refuses its owner every change, its removal too; its other flags stay (a
+// compressed file, UF_COMPRESSED, would read empty without its own).
 //
-// The walk looks at most bound.Entries names and ends at bound.Until (when set): past either it stops and answers
-// ErrBounded with what it gave. An entry that cannot be opened (a socket, a name gone meanwhile) is passed over; the
-// other failures are answered together, once every other entry was given.
-func (f *Folder) HandOver(from, uid, gid int, bound Bound) ([]string, error) {
+// The walk looks at the names of each folder in order, at most bound.Entries of them, until bound.Until (when set):
+// past either it stops and answers ErrBounded, with Next, the first name it did not look at. A walk whose Bound.From is
+// that name goes on from there, so a folder too big for one walk is given in the walks that follow. An entry that
+// cannot be opened (a socket, a name gone meanwhile) is passed over; the other failures are answered together, once
+// every other entry was given.
+func (f *Folder) HandOver(from, uid, gid int, bound Bound) (HandedOver, error) {
 	var root unix.Stat_t
 	if err := unix.Fstat(f.descriptor(), &root); err != nil {
-		return nil, f.failed("stat", ".", err)
+		return HandedOver{}, f.failed("stat", ".", err)
 	}
 	walk := &handOver{from: from, uid: uid, gid: gid, device: root.Dev, bound: bound}
-	err := walk.folder(f, "")
-	if walk.bounded {
-		err = errors.Join(fmt.Errorf("%w: %d names looked at", ErrBounded, walk.looked), err)
+	err := walk.folder(f, "", splitPath(bound.From))
+	if walk.next != "" {
+		err = errors.Join(fmt.Errorf("%w: %d names looked at, the next %s", ErrBounded, walk.looked, walk.next), err)
 	}
-	return walk.given, err
+	return HandedOver{Given: walk.given, Looked: walk.looked, Next: walk.next}, err
 }
 
-// Bound bounds a walk: Entries names at most (none when 0), until Until (none when zero).
+// Bound bounds a walk: Entries names at most (none when 0), until Until (none when zero). From, when set, is where a
+// walk its bound stopped goes on (HandedOver.Next): the names before it were looked at.
 type Bound struct {
 	Entries int
 	Until   time.Time
+	From    string
+}
+
+// HandedOver is what a walk gave, how many names it looked at, and Next, the first it did not look at when its bound
+// stopped it ("" when it went through).
+type HandedOver struct {
+	Given  []string
+	Looked int
+	Next   string
 }
 
 // ErrBounded is a walk its bound stopped.
 var ErrBounded = errors.New("the walk stopped at its bound")
+
+// lockingFlags are the user flags that refuse an owner a change: immutable, append-only.
+const lockingFlags = unix.UF_IMMUTABLE | unix.UF_APPEND
 
 type handOver struct {
 	from, uid, gid int
 	device         int32
 	bound          Bound
 	looked         int
-	bounded        bool
+	next           string
 	given          []string
 }
 
-func (h *handOver) over() bool {
-	if h.bounded {
-		return true
+// over says whether the bound stops the walk at path, noting it as the walk's next.
+func (h *handOver) over(path string) bool {
+	if h.next == "" && (h.bound.Entries > 0 && h.looked >= h.bound.Entries || !h.bound.Until.IsZero() && time.Now().After(h.bound.Until)) {
+		h.next = path
 	}
-	h.looked++
-	h.bounded = h.bound.Entries > 0 && h.looked > h.bound.Entries || !h.bound.Until.IsZero() && time.Now().After(h.bound.Until)
-	return h.bounded
+	return h.next != ""
 }
 
-func (h *handOver) folder(f *Folder, at string) error {
+// folder walks f, at in the walk; from is the rest of the path where the walk goes on (Bound.From), nil for all of it.
+func (h *handOver) folder(f *Folder, at string, from []string) error {
 	names, err := f.entries()
 	if err != nil {
 		return f.failed("read", ".", err)
 	}
+	slices.Sort(names)
 	var errs []error
 	for _, name := range names {
-		if h.over() {
-			break
+		within := []string(nil)
+		if len(from) > 0 {
+			if name < from[0] {
+				continue
+			}
+			if name == from[0] {
+				within = from[1:]
+			}
+			from = nil
 		}
-		errs = append(errs, h.entry(f, name, filepath.Join(at, name)))
+		path := filepath.Join(at, name)
+		// A folder on the way to where the walk goes on was looked at by the walk before: it is not looked at again.
+		if len(within) == 0 {
+			if h.over(path) {
+				break
+			}
+			h.looked++
+		}
+		errs = append(errs, h.entry(f, name, path, within))
 	}
 	return errors.Join(errs...)
 }
 
-func (h *handOver) entry(f *Folder, name, path string) error {
+func (h *handOver) entry(f *Folder, name, path string, from []string) error {
 	var named unix.Stat_t
 	if err := unix.Fstatat(f.descriptor(), name, &named, unix.AT_SYMLINK_NOFOLLOW); err != nil {
 		if passedOver(err) {
@@ -118,11 +152,15 @@ func (h *handOver) entry(f *Folder, name, path string) error {
 	}
 	var errs []error
 	if folder {
-		errs = append(errs, h.folder(&Folder{entry}, path))
+		errs = append(errs, h.folder(&Folder{entry}, path, from))
+		// A folder the bound stopped in is given by the walk that ends it.
+		if h.next != "" {
+			return errors.Join(errs...)
+		}
 	}
 	if int(opened.Uid) == h.from && (folder || opened.Nlink == 1) {
-		if opened.Flags&unix.UF_SETTABLE != 0 {
-			if err := unix.Fchflags(descriptor, int(opened.Flags&^unix.UF_SETTABLE)); err != nil {
+		if opened.Flags&lockingFlags != 0 {
+			if err := unix.Fchflags(descriptor, int(opened.Flags&^lockingFlags)); err != nil {
 				return errors.Join(append(errs, f.failed("chflags", name, err))...)
 			}
 		}
@@ -133,6 +171,14 @@ func (h *handOver) entry(f *Folder, name, path string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// splitPath is a walk's path as its names, nil for "".
+func splitPath(path string) []string {
+	if path == "" {
+		return nil
+	}
+	return strings.Split(filepath.Clean(path), string(filepath.Separator))
 }
 
 // entries are the names in the folder, read through its descriptor from the start.

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tonypine/symphony/host_agent/internal/desktop"
 )
 
 // openTheDesktop opens the desktop for ticket sy46's job, as a job holding the lock does, and answers
@@ -25,13 +27,17 @@ func openTheDesktop(t *testing.T, f *fixture) string {
 	if err := os.WriteFile(filepath.Join(f.state, "users", "sy46"), []byte("504\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	open, handBack := f.driver.openDesktop("sy46", home)
+	hold, open := f.driver.openDesktop("sy46", home)
+	after, _, err := hold(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
 	closeDesktop, err := open()
 	if err != nil {
 		t.Fatal(err)
 	}
 	closeDesktop()
-	handBack()
+	after()
 	return logged.String()
 }
 
@@ -165,4 +171,4 @@ func (f *fixture) read(t *testing.T, name string) string {
 }
 
 // opening is the open of an openDesktop, for a test whose open is refused: nothing is opened, so nothing is handed back.
-func opening(open func() (func(), error), _ func()) func() (func(), error) { return open }
+func opening(_ desktop.HomeHold, open func() (func(), error)) func() (func(), error) { return open }

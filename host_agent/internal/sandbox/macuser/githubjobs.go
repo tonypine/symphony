@@ -239,6 +239,13 @@ func (g *GitHubJobs) ensureAccount(ctx context.Context, name string) (account, e
 	if _, err := d.ownedDir(user, d.HomeRoot, name); err != nil {
 		return user, err
 	}
+	// The home may still be held, by the agent's start (CloseHomes) or the hand-back of the account's last desktop step:
+	// the job waits for it, as long as its start may.
+	release, err := d.takeHome(ctx, g.home(name))
+	if err != nil {
+		return user, fmt.Errorf("the account's home is still being closed: %w", err)
+	}
+	defer release()
 	// Anew each time, as no job of the account runs now: an entry given twice would be there twice. An earlier agent
 	// gave the account an entry of its own, which made a folder it made read-only writable to it all the same.
 	if _, err := d.run(ctx, d.Tools.Chmod, "-N", g.home(name)); err != nil {

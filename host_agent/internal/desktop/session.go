@@ -36,8 +36,12 @@ type Session struct {
 	Env     []string
 	Pass    string
 	// Turn says whose pass it is (Lock.Turns).
-	Turn   manifest.DesktopTurn
-	Open   func() (close func(), err error)
+	Turn manifest.DesktopTurn
+	Open func() (close func(), err error)
+	// Home, when set, takes what the pass holds alone besides the desktop (its sandbox's home), once, before its first
+	// session waits for the desktop lock (Job.Home); what it answers runs when the pass's leftovers were ended, what it
+	// opened closed and the lock given back. Its note is logged.
+	Home   HomeHold
 	Stderr io.Writer
 }
 
@@ -94,7 +98,12 @@ type Sessions struct {
 	sweeping sync.Mutex
 	// unnamed numbers the sessions that name no pass, each its own.
 	unnamed atomic.Int64
+	// after counts what the passes run once they gave the lock back (Session.Home).
+	after sync.WaitGroup
 }
+
+// Drain waits for what the passes run once they gave the lock back (Session.Home): the hand-backs of their homes.
+func (s *Sessions) Drain() { s.after.Wait() }
 
 // passHold is one pass's hold on the desktop lock: taken by its first session, kept while any of
 // its sessions lives or waits.
@@ -104,7 +113,9 @@ type passHold struct {
 	left     chan struct{}
 	release  func()
 	closed   func()
-	err      error
+	// after is what Session.Home answered, run once the lock was given back.
+	after func()
+	err   error
 	// keptAlive are the programs that started again each time they were ended before the pass opened
 	// anything: not the pass's (sweep).
 	keptAlive map[string]bool
@@ -146,7 +157,7 @@ func (s *Sessions) Start(ctx context.Context, session Session) (io.ReadWriteClos
 		}
 		return nil, fmt.Errorf("the desktop belongs to %q, not %s: a desktop session runs only as %s", console, s.User, s.User)
 	}
-	leave, err := s.hold(ctx, session.Pass, session.Turn, session.Open)
+	leave, err := s.hold(ctx, session.Pass, session.Turn, session.Home, session.Open)
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +175,7 @@ const unnamed = "\x00"
 // hold joins pass's hold on the desktop lock, taking the lock for a pass that holds none (and
 // opening what open opens), and answers how to leave it: the last to leave closes it and gives the
 // lock back.
-func (s *Sessions) hold(ctx context.Context, pass string, turn manifest.DesktopTurn, open func() (func(), error)) (leave func(), err error) {
+func (s *Sessions) hold(ctx context.Context, pass string, turn manifest.DesktopTurn, home HomeHold, open func() (func(), error)) (leave func(), err error) {
 	if pass == "" {
 		pass = unnamed + strconv.FormatInt(s.unnamed.Add(1), 10)
 	}
@@ -182,7 +193,17 @@ func (s *Sessions) hold(ctx context.Context, pass string, turn manifest.DesktopT
 	s.mu.Unlock()
 
 	if first {
-		release, err := s.Lock.Take(ctx, turn)
+		var release func()
+		var err error
+		if home != nil {
+			var note string
+			if held.after, note, err = home(ctx); note != "" {
+				s.logf("desktop: pass %s: %s", pass, note)
+			}
+		}
+		if err == nil {
+			release, err = s.Lock.Take(ctx, turn)
+		}
 		if err == nil {
 			// What was left by anything that did not end its own (another program's run) is ended here.
 			var comeBack []Process
@@ -255,7 +276,22 @@ func (s *Sessions) leave(pass string, held *passHold) {
 	if !last {
 		return
 	}
+	if held.after != nil {
+		s.after.Add(1)
+		// After the lock is given back (or kept by a leftover that will not end), on its own: no one waits for it.
+		defer func() {
+			go func() {
+				defer s.after.Done()
+				held.after()
+			}()
+		}()
+	}
 	if held.closed != nil {
+		// What the pass left is ended before what it opened closes, as for a job: a process of the pass's left
+		// running could make more in what is handed back after.
+		if _, _, err := s.sweep(held.keptAlive); err != nil {
+			s.logf("desktop: pass %s: what it left before its close: %v", pass, err)
+		}
 		held.closed()
 	}
 	if end == nil {
