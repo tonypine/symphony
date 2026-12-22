@@ -116,3 +116,38 @@ func TestAnotherProgramsTurnAndTheAgentsOwnSweepAreNobodysInTheReport(t *testing
 	release()
 	(<-took)()
 }
+
+// What BlockFor blocks the desktop for is kept apart from Block's: each ends only by its own end, Take answers either
+// while it holds, and Changed is told when a cause starts and ends.
+func TestBlockForAndBlockEndEachOnlyTheirOwn(t *testing.T) {
+	changed := 0
+	lock := &Lock{Path: filepath.Join(t.TempDir(), "symphony-desktop.lock"), Holder: "test", Changed: func() { changed++ }}
+	takes := func() error {
+		release, err := lock.Take(context.Background(), manifest.DesktopTurn{})
+		if err == nil {
+			release()
+		}
+		return err
+	}
+	lock.BlockFor("home a", errors.New("home a is open"))
+	lock.BlockFor("home a", errors.New("home a is still open"))
+	lock.Block("pass-1", errors.New("an app of pass-1 still runs"))
+	if pass, err := lock.BlockedByPass(); pass != "pass-1" || err == nil || err.Error() != "an app of pass-1 still runs" {
+		t.Fatalf("%q %v", pass, err)
+	}
+	lock.Unblock()
+	if err := takes(); err == nil || !strings.Contains(err.Error(), "home a is still open") {
+		t.Fatalf("taken while home a is open: %v", err)
+	}
+	if pass, _ := lock.BlockedByPass(); pass != "" {
+		t.Fatalf("a home's block names pass %q", pass)
+	}
+	lock.UnblockFor("home a")
+	lock.UnblockFor("home a")
+	if err := takes(); err != nil {
+		t.Fatal(err)
+	}
+	if changed != 4 {
+		t.Fatalf("told %d times", changed)
+	}
+}

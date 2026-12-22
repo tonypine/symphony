@@ -1740,6 +1740,21 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: :writer
     },
+    # Notices only, never kept on a stream: a GitHub job's or runner's row changed, so an open Runs tab reads again.
+    "infrastructure.github_job_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [github_job_id: :non_neg_integer, repository_id: :string, state: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.github_runner_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [runner_id: :string, host_id: :string, repository_id: :string, state: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
     "infrastructure.pairing_code_minted" => %{
       writers: [:machine],
       run_kinds: [],

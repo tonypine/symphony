@@ -71,6 +71,19 @@ defmodule SymphonyElixir.Situation.RecorderTest do
     assert MapSet.size(dirty) == 0
   end
 
+  test "an infrastructure notice reads no ticket: no flush is queued for it, as one is for a ticket's" do
+    pid = start()
+    snapshot(pid)
+
+    send(pid, {:ticket_event, %{type: "infrastructure.github_job_changed", issue_id: "infrastructure"}})
+    assert %{dirty: dirty, flush_queued: false} = :sys.get_state(pid)
+    assert MapSet.size(dirty) == 0
+
+    send(pid, {:ticket_event, %{type: "note", issue_id: @id}})
+    assert %{flush_queued: true} = :sys.get_state(pid)
+    settle(pid)
+  end
+
   test "a record's change is a reason too, and a ticket with no record is left" do
     pid = start()
     snapshot(pid)

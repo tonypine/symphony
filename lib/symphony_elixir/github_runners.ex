@@ -16,6 +16,10 @@ defmodule SymphonyElixir.GitHubRunners do
   hold tickets, not GitHub's jobs. No runner starts for a repository whose outside contributors' workflows run
   without an approval (`SymphonyElixir.GitHubRunners.OutsideCode`), and while a job whose code is not known to be the
   repository's own is queued, the runners that have all its labels and no job yet are taken away from GitHub.
+
+  A job or runner row that changes sends a notice on the live channel (`SymphonyElixir.GitHubRunners.Jobs`,
+  `SymphonyElixir.GitHubRunners.Runners`), and so does a queued job whose wait a look changed (`waits/1`): an open Runs
+  tab reads again at once.
   """
 
   use GenServer
@@ -27,6 +31,7 @@ defmodule SymphonyElixir.GitHubRunners do
   alias SymphonyElixir.GitHubRunners.{Api, Demand, Jobs, OutsideCode, Reruns, Runners}
   alias SymphonyElixir.Infrastructure
   alias SymphonyElixir.RemoteRuns.Placement
+  alias SymphonyElixir.TicketEvents
 
   @busy_interval_ms 15_000
   @idle_interval_ms 60_000
@@ -135,7 +140,9 @@ defmodule SymphonyElixir.GitHubRunners do
 
   defp look(state) do
     if state.timer, do: Process.cancel_timer(state.timer)
+    waits = state.waits
     state = looked(state)
+    notify_waits(waits, state.waits)
     busy? = Runners.list_unended() != [] or Jobs.list("queued") != [] or Runners.list_unsettled(DateTime.utc_now()) != []
     %{state | timer: Process.send_after(self(), :look, if(busy?, do: @busy_interval_ms, else: @idle_interval_ms))}
   end
@@ -158,6 +165,16 @@ defmodule SymphonyElixir.GitHubRunners do
     exception ->
       Logger.error("GitHub's runners could not be looked at reason=#{Exception.format(:error, exception, __STACKTRACE__)}")
       state
+  end
+
+  # The Runs tab shows why each queued job waits: a job whose wait changed is told.
+  defp notify_waits(waits, waits), do: :ok
+
+  defp notify_waits(before, waits) do
+    changed = for id <- Map.keys(Map.merge(before, waits)), before[id] != waits[id], do: id
+    now = DateTime.utc_now()
+    for job <- Jobs.list(), job.id in changed, do: TicketEvents.notify(Jobs.build_changed_event(job, now))
+    :ok
   end
 
   # A Mac that slept heard no report meanwhile: it listens again from now.
