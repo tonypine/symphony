@@ -15,6 +15,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/state"
@@ -72,6 +73,8 @@ type machineState struct {
 	setup setupProgram
 	// wake has the next pass run now rather than after Interval.
 	wake chan struct{}
+	// jobVM is what Symphony last said of a Mac's job VM; nil until it said anything.
+	jobVM *channel.JobVMSettings
 }
 
 // RunMachine is a machine's agent: it waits for a pairing code typed on its setup page (or enrols
@@ -94,6 +97,7 @@ func (a *Agent) RunMachine(ctx context.Context) error {
 	}
 	a.Board.Record("Agent started", "")
 	go a.watchTrial(ctx)
+	a.recoverGitHubJobs(ctx)
 	a.openKnownVMs()
 	var stream sync.WaitGroup
 	stream.Add(1)
@@ -119,6 +123,17 @@ func (a *Agent) RunMachine(ctx context.Context) error {
 		case <-a.wakeSignal():
 		case <-time.After(a.Interval):
 		}
+	}
+}
+
+// recovering is a machine's GitHub jobs that find, once, what an earlier agent left (jobvm.Machine.Recover).
+type recovering interface{ Recover(ctx context.Context) }
+
+// recoverGitHubJobs has the machine's GitHub jobs find what an earlier agent left, before the first report: its job VMs
+// and their runners, each silent one given a bounded wait. ctx is the agent's life, which they keep working in.
+func (a *Agent) recoverGitHubJobs(ctx context.Context) {
+	if jobs, ok := a.GitHubJobs.(recovering); ok {
+		jobs.Recover(ctx)
 	}
 }
 
@@ -279,6 +294,10 @@ func (a *Agent) MachinePass(ctx context.Context) {
 		HardwareID:     a.hardwareID(ctx),
 		Error:          a.vmErrors(vms),
 	}
+	if a.githubRunners != nil {
+		report.GitHubRunner = a.githubRunners.Readiness(ctx)
+		report.GitHubRunners = a.githubRunners.Reported(ctx)
+	}
 	a.putBuild(&report)
 	answer, err := a.client.Report(ctx, report)
 	if err != nil {
@@ -289,6 +308,10 @@ func (a *Agent) MachinePass(ctx context.Context) {
 		return
 	}
 	a.reportTaken()
+	if a.githubRunners != nil {
+		a.githubRunners.Taken(ctx, report.GitHubRunners)
+	}
+	a.keepJobVMSettings(answer.JobVM)
 	vms[0].heard(ctx, seen[0], foreign[0], answer.HostVM, answer.VMSettings)
 	for i, vm := range vms[1:] {
 		var summary *channel.HostVMSummary
@@ -301,6 +324,23 @@ func (a *Agent) MachinePass(ctx context.Context) {
 	}
 	a.openAnsweredVMs(answer)
 	a.keepSetupProgram(ctx, answer.InstallerSHA256)
+}
+
+// JobVMSettings is what Symphony last said of the machine's job VM (package jobvm); nil before it said anything.
+func (a *Agent) JobVMSettings() *channel.JobVMSettings {
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	return a.machine.jobVM
+}
+
+// keepJobVMSettings keeps what a report's answer said of the job VM; an answer that says nothing leaves the last.
+func (a *Agent) keepJobVMSettings(settings *channel.JobVMSettings) {
+	if settings == nil {
+		return
+	}
+	a.machine.mu.Lock()
+	defer a.machine.mu.Unlock()
+	a.machine.jobVM = settings
 }
 
 // vmErrors is why VMs could not be prepared, or opened, each other than the first by its name.
@@ -350,15 +390,21 @@ func (a *Agent) hardwareID(ctx context.Context) string {
 // HandleVM takes one command of the machine's stream: one for a VM (vm.create, vm.restart, vm.stop, vm.start,
 // vm.recreate, or vm.reconfigure with the settings to give it), carried out on the VM it names (vmOf) beside the passes, in the order they came,
 // one change of a VM at a time, with Symphony's reason on the status page; or agent.update (Update), declined while a
-// change of a VM is going; or agent.address (MoveAddress). Symphony sends named_vm.* for any VM but the first: an agent
-// that knows one VM refuses those, where it would do a vm.* to the one it has. The command is acked when taken; how it
-// ended goes to Symphony with the next report. Any other command is refused: a machine takes no run.
+// change of a VM is going or a GitHub job runs; or agent.address (MoveAddress); or github_runner.start and
+// github_runner.stop, for a Mac's job VMs (githubrunner.Runners.Handle). Symphony sends named_vm.* for any VM but the
+// first: an agent that knows one VM refuses those, where it would do a vm.* to the one it has. The command is acked when
+// taken; how it ended goes to Symphony with the next report. Any other command is refused: a machine takes no run.
 func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 	switch command.Type {
 	case commandAgentUpdate:
 		return a.Update(ctx, command, a.holdMachineForUpdate, a.releaseMachine)
 	case commandAgentAddress:
 		return a.MoveAddress(command)
+	case githubrunner.StartType, githubrunner.StopType:
+		if a.githubRunners == nil {
+			return commands.Decline("this machine runs no GitHub jobs")
+		}
+		return a.githubRunners.Handle(ctx, command)
 	}
 	step, isNamed := strings.CutPrefix(command.Type, "named_")
 	switch step {

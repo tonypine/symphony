@@ -1,0 +1,438 @@
+package jobvm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// fenceFlags have tart run the VM on softnet's network, which keeps it off the Mac (and so off every port the Mac
+// serves, Symphony's and the host VMs' among them) and lets it reach the internet, the Mac's DNS and DHCP.
+var fenceFlags = []string{
+	"--net-softnet",
+	"--net-softnet-block=out @host",
+	"--net-softnet-allow=out proto udp @host port 53,out proto tcp @host port 53,out proto udp @host port 67",
+}
+
+// vmFolder holds the job VMs' launchd jobs and tart's logs.
+func (m *Machine) vmFolder() string { return filepath.Join(m.Dir, "job-vms") }
+
+func (m *Machine) label(name string) string { return vmLabel + name }
+func (m *Machine) jobPath(name string) string {
+	return filepath.Join(m.vmFolder(), name+".plist")
+}
+func (m *Machine) runLog(name string) string { return filepath.Join(m.vmFolder(), name+".log") }
+func (m *Machine) domain() string            { return "gui/" + strconv.Itoa(m.UID) }
+
+// ensureVM is repository's job VM, made when there is none. Another repository's VM refuses it: the engine places so
+// that this does not happen, and a Mac runs one job VM at a time.
+func (m *Machine) ensureVM(ctx context.Context, repository string) (*jobVM, error) {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	m.mu.Lock()
+	vm := m.vm
+	m.mu.Unlock()
+	if vm != nil {
+		if vm.repository != repository {
+			return nil, fmt.Errorf("%s's jobs hold this Mac's job VM.", vm.repository)
+		}
+		return vm, nil
+	}
+	vm, err := m.makeVM(ctx, repository)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	m.vm = vm
+	m.mu.Unlock()
+	return vm, nil
+}
+
+// makeVM clones the job copy (jobcopy.go) into repository's job VM, sizes it, runs it behind the fence with the
+// repository's cache disk and waits until it is ready (readyVM). Everything else a job VM has, the job copy has: nothing
+// is set in it at its start. One that fails after the clone is deleted.
+func (m *Machine) makeVM(ctx context.Context, repository string) (vm *jobVM, err error) {
+	name := NamePrefix + repository
+	vms, err := m.localVMs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("This Mac's VMs could not be read: %w", err)
+	}
+	if err := m.jobCopyReady(vms); err != nil {
+		return nil, err
+	}
+	settings := m.settings()
+	disk, err := m.ensureCacheDisk(ctx, repository, settings.CacheGB)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := m.Run.Run(ctx, nil, m.Tart, "clone", m.jobCopyName(), name); err != nil {
+		return nil, fmt.Errorf("The job VM could not be cloned from the job copy: %w", err)
+	}
+	defer func() {
+		if err != nil {
+			err = m.deleteFailed(context.WithoutCancel(ctx), name, err)
+		}
+	}()
+	if _, err := m.Run.Run(ctx, nil, m.Tart, "set", name, "--cpu", strconv.Itoa(settings.CPUs), "--memory", strconv.Itoa(settings.MemoryMB)); err != nil {
+		return nil, fmt.Errorf("The job VM's size could not be set: %w", err)
+	}
+	if err := m.writeJob(name, disk); err != nil {
+		return nil, err
+	}
+	// A job of this name that an earlier VM left loaded, its VM gone, would refuse the load.
+	_, _ = m.Run.Run(ctx, nil, m.Launchctl, "bootout", m.domain()+"/"+m.label(name))
+	if _, err := m.Run.Run(ctx, nil, m.Launchctl, "bootstrap", m.domain(), m.jobPath(name)); err != nil {
+		return nil, fmt.Errorf("The job VM could not be started: %w", err)
+	}
+	vm = &jobVM{name: name, repository: repository}
+	if err := m.readyVM(ctx, vm); err != nil {
+		return nil, err
+	}
+	return vm, nil
+}
+
+// deleteFailed deletes job VM name, which failure left unready; failure is kept, and says so.
+func (m *Machine) deleteFailed(ctx context.Context, name string, failure error) error {
+	if err := m.destroy(ctx, name); err != nil {
+		return fmt.Errorf("%w (and the job VM could not be deleted: %w)", failure, err)
+	}
+	return fmt.Errorf("%w (the job VM was deleted)", failure)
+}
+
+// readyVM waits for the job VM's guest, for its desktop user at the desktop (the job copy logs it in at boot) and for
+// its cache disk, gives the cache disk to the desktop user, and checks the fence, once, before any runner starts.
+func (m *Machine) readyVM(ctx context.Context, vm *jobVM) error {
+	if err := m.awaitGuest(ctx, vm.name, m.GuestWait); err != nil {
+		return err
+	}
+	uid, err := m.inGuest(ctx, vm.name, "/usr/bin/id", "-u", DesktopUser)
+	if err != nil {
+		return fmt.Errorf("The job VM has no user %s: %w", DesktopUser, err)
+	}
+	vm.uid = strings.TrimSpace(uid)
+	if err := m.awaitInGuest(ctx, vm.name, DesktopUser+" at its desktop", "/usr/bin/sudo", "-n", "/bin/launchctl", "print", "gui/"+vm.uid); err != nil {
+		return err
+	}
+	if err := m.awaitInGuest(ctx, vm.name, "its cache disk at "+CacheVolume, "/bin/test", "-d", CacheVolume); err != nil {
+		return err
+	}
+	if _, err := m.asRoot(ctx, vm.name, nil, cacheScript, "cache", DesktopUser, CacheVolume); err != nil {
+		return fmt.Errorf("The job VM's cache disk could not be given to %s: %w", DesktopUser, err)
+	}
+	return m.checkFence(ctx, vm.name)
+}
+
+// cacheScript gives the cache disk's root to the user ($1, the disk at $2) and makes its shared cache: each slot's work
+// folder the runner's job makes beside it.
+const cacheScript = `set -eu
+chown "$1" "$2"
+mkdir -p "$2/ci-cache" "$2/tools"
+chown "$1" "$2/ci-cache" "$2/tools"`
+
+// writeJob writes the launchd job that runs VM name: tart behind the fence, with disk when it is not "", its PATH
+// starting at FenceFolder. It is not kept alive, and in no folder launchd loads at login: a VM that stopped is deleted.
+// tart takes a disk's options after a colon (`tart run --help`: --disk <path[:options]>), so a path with one is refused.
+func (m *Machine) writeJob(name, disk string) error {
+	if strings.Contains(disk, ":") {
+		return fmt.Errorf("the cache disk's path %q has a colon, which tart reads as the start of its options", disk)
+	}
+	if err := os.MkdirAll(m.vmFolder(), 0o700); err != nil {
+		return fmt.Errorf("the job VMs' folder: %w", err)
+	}
+	// What an earlier VM of the name had tart say is not this one's.
+	if err := removeIfThere(m.runLog(name)); err != nil {
+		return fmt.Errorf("the job VM's log: %w", err)
+	}
+	command := append([]string{m.Tart, "run", "--no-graphics"}, fenceFlags...)
+	if disk != "" {
+		command = append(command, "--disk", disk)
+	}
+	command = append(command, name)
+	path := FenceFolder
+	if m.Path != "" {
+		path += ":" + m.Path
+	}
+	if err := os.WriteFile(m.jobPath(name), []byte(launchdJob(m.label(name), command, map[string]string{"PATH": path}, m.runLog(name), "")), 0o600); err != nil {
+		return fmt.Errorf("the job VM's launchd job: %w", err)
+	}
+	return nil
+}
+
+// stop stops job VM name: its launchd job, and tart's VM should it still run. Either may have nothing to stop.
+func (m *Machine) stop(ctx context.Context, name string) {
+	_, _ = m.Run.Run(ctx, nil, m.Launchctl, "bootout", m.domain()+"/"+m.label(name))
+	_, _ = m.Run.Run(ctx, nil, m.Tart, "stop", name)
+}
+
+// destroy stops and deletes job VM name, and its launchd job.
+func (m *Machine) destroy(ctx context.Context, name string) error {
+	m.stop(ctx, name)
+	vms, err := m.localVMs(ctx)
+	if err != nil {
+		return err
+	}
+	if _, there := vms[name]; there {
+		if _, err := m.Run.Run(ctx, nil, m.Tart, "delete", name); err != nil {
+			return err
+		}
+	}
+	if err := os.Remove(m.jobPath(name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// deleteIfIdle deletes repository's job VM once no runner of it is left, and no start of one goes on: those hold a
+// record from their first moment.
+func (m *Machine) deleteIfIdle(ctx context.Context, repository string) error {
+	m.lifecycle.Lock()
+	defer m.lifecycle.Unlock()
+	m.mu.Lock()
+	vm := m.vm
+	held := vm == nil || vm.repository != repository
+	for _, kept := range m.runners {
+		held = held || kept.Repository == repository
+	}
+	if !held {
+		m.vm = nil
+	}
+	m.mu.Unlock()
+	if held {
+		return nil
+	}
+	if err := m.destroy(ctx, vm.name); err != nil {
+		return fmt.Errorf("The job VM %s could not be deleted: %w", vm.name, err)
+	}
+	return nil
+}
+
+// fenceScript tries, from the VM, its default gateway (the Mac) on the port given ($1), and GitHub: the gateway must not
+// answer, GitHub must.
+const fenceScript = `gateway=$(/sbin/route -n get default 2>&1 | /usr/bin/awk '/gateway:/ {print $2}')
+if [ -z "$gateway" ]; then echo "no gateway"; exit 0; fi
+echo "gateway $gateway"
+if /usr/bin/nc -z -G 3 -w 3 "$gateway" "$1" > /dev/null 2>&1; then echo "mac reached"; else echo "mac blocked"; fi
+if /usr/bin/nc -z -G 5 -w 5 github.com 443 > /dev/null 2>&1; then echo "github reached"; else echo "github blocked"; fi`
+
+// checkFence shows, from inside job VM name, that its fence holds: it reaches github.com:443, and not the Mac on a port
+// the Mac opens on all its addresses for the check.
+func (m *Machine) checkFence(ctx context.Context, name string) error {
+	listener, err := m.Listen("tcp", "0.0.0.0:0")
+	if err != nil {
+		return fmt.Errorf("The job VM's fence could not be checked: this Mac could not open a port: %w", err)
+	}
+	defer listener.Close()
+	go func() {
+		for {
+			connection, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			connection.Close()
+		}
+	}()
+	port := listener.Addr().(*net.TCPAddr).Port
+	said, err := m.inGuest(ctx, name, "/bin/sh", "-c", fenceScript, "fence", strconv.Itoa(port))
+	if err != nil {
+		return fmt.Errorf("The job VM's fence could not be checked: %w", err)
+	}
+	gateway := ""
+	for _, line := range strings.Split(said, "\n") {
+		if found, ok := strings.CutPrefix(strings.TrimSpace(line), "gateway "); ok {
+			gateway = found
+		}
+	}
+	switch {
+	case gateway == "":
+		return fmt.Errorf("The job VM's fence could not be checked: it has no default gateway (%s).", strings.TrimSpace(said))
+	case strings.Contains(said, "mac reached"):
+		return fmt.Errorf("The job VM reached this Mac at %s port %d: its network fence does not hold.", gateway, port)
+	case !strings.Contains(said, "github reached"):
+		return errors.New("The job VM could not reach github.com on port 443.")
+	}
+	return nil
+}
+
+// awaitGuest waits until job VM name's guest runs a command, at most wait.
+func (m *Machine) awaitGuest(ctx context.Context, name string, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
+	for {
+		_, err := m.inGuest(ctx, name, "/usr/bin/true")
+		if err == nil {
+			return nil
+		}
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			return fmt.Errorf("The job VM's guest did not answer within %s: %w%s", wait, err, m.runSaid(name))
+		}
+		m.Sleep(m.Poll)
+	}
+}
+
+// awaitInGuest waits until command succeeds in job VM name, at most GuestWait; what names what it waits for.
+func (m *Machine) awaitInGuest(ctx context.Context, name, what string, command ...string) error {
+	deadline := time.Now().Add(m.GuestWait)
+	for {
+		_, err := m.inGuest(ctx, name, command...)
+		if err == nil {
+			return nil
+		}
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			return fmt.Errorf("The job VM did not have %s within %s: %w", what, m.GuestWait, err)
+		}
+		m.Sleep(m.Poll)
+	}
+}
+
+// runSaid is the end of what tart said as it ran job VM name, for an error.
+func (m *Machine) runSaid(name string) string {
+	data, err := os.ReadFile(m.runLog(name))
+	if err != nil || strings.TrimSpace(string(data)) == "" {
+		return ""
+	}
+	return "; tart run said: " + tail(string(data), 1500)
+}
+
+// inGuest runs a short command in job VM name, at most AnswerWithin, as the user `tart exec` runs as.
+func (m *Machine) inGuest(ctx context.Context, name string, command ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, m.AnswerWithin)
+	defer cancel()
+	return m.Run.Run(ctx, nil, m.Tart, append([]string{"exec", name}, command...)...)
+}
+
+// asRoot runs script as root in job VM name, called what, with args, and stdin on its standard input when not nil.
+func (m *Machine) asRoot(ctx context.Context, name string, stdin io.Reader, script, what string, args ...string) (string, error) {
+	argv := append([]string{"exec"}, name)
+	if stdin != nil {
+		argv = []string{"exec", "-i", name}
+	}
+	argv = append(argv, "/usr/bin/sudo", "-n", "/bin/sh", "-c", script, what)
+	argv = append(argv, args...)
+	if stdin == nil {
+		ctx, cancel := context.WithTimeout(ctx, m.AnswerWithin)
+		defer cancel()
+		return m.Run.Run(ctx, nil, m.Tart, argv...)
+	}
+	return m.Run.Run(ctx, stdin, m.Tart, argv...)
+}
+
+// recover finds, once, the job VMs and runners an earlier agent left: a job VM whose guest answers within RecoverWait is
+// taken on, with the runners in it; any other is deleted, and its runners reported ended, with why. A job VM with no
+// runner left is deleted.
+func (m *Machine) recover(ctx context.Context) {
+	m.recovery.Do(func() {
+		m.lifecycle.Lock()
+		defer m.lifecycle.Unlock()
+		if err := m.recoverLeftovers(ctx); err != nil {
+			m.logf("what an earlier agent left of the job VMs could not be read: %v", err)
+		}
+		if err := m.removeHalfMadeCopy(ctx); err != nil {
+			m.logf("the job copy an earlier agent left half made could not be removed: %v", err)
+		}
+	})
+}
+
+// Recover finds what an earlier agent left (recover), at the machine agent's start and before its first report: each job
+// VM an earlier agent left gets RecoverWait to answer. ctx is the agent's life: the job copy is made in it.
+func (m *Machine) Recover(ctx context.Context) {
+	m.copying.mu.Lock()
+	m.background = ctx
+	m.copying.mu.Unlock()
+	m.recover(ctx)
+}
+
+func (m *Machine) recoverLeftovers(ctx context.Context) error {
+	records, err := m.readRecords()
+	if err != nil {
+		return err
+	}
+	vms, err := m.localVMs(ctx)
+	if err != nil {
+		return err
+	}
+	lost := map[string]string{}
+	var taken *jobVM
+	for name, state := range vms {
+		repository, isJobVM := strings.CutPrefix(name, NamePrefix)
+		if !isJobVM {
+			continue
+		}
+		why := ""
+		if taken != nil {
+			why = "Another job VM was there when the agent started again; it was deleted."
+		} else if state != "running" {
+			why = "Its job VM had stopped when the agent started again; it was deleted."
+		} else if err := m.awaitGuest(ctx, name, m.RecoverWait); err != nil {
+			why = "Its job VM did not answer when the agent started again; it was deleted: " + err.Error()
+		} else {
+			vm := &jobVM{name: name, repository: repository}
+			found, err := m.takeOn(ctx, vm, records)
+			if err != nil {
+				why = "Its job VM could not be read when the agent started again; it was deleted: " + err.Error()
+			} else if found {
+				taken = vm
+				continue
+			}
+		}
+		for id, kept := range records {
+			if kept.Repository == repository {
+				lost[id] = why
+			}
+		}
+		if err := m.destroy(ctx, name); err != nil {
+			m.logf("the job VM %s an earlier agent left could not be deleted: %v", name, err)
+		} else {
+			m.logf("deleted the job VM %s an earlier agent left", name)
+		}
+	}
+	for id, kept := range records {
+		if _, said := lost[id]; !said && (taken == nil || kept.Repository != taken.repository) {
+			lost[id] = "Its job VM was gone when the agent started again."
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.vm, m.lost = taken, lost
+	for id, kept := range records {
+		if m.runners == nil {
+			m.runners = map[string]record{}
+		}
+		m.runners[id] = kept
+	}
+	return nil
+}
+
+// takeOn reads job VM vm, which an earlier agent left running: its desktop user and the runners in it, which are kept in
+// records when the Mac had no record of them. found is whether a runner of it is left; one with none is deleted.
+func (m *Machine) takeOn(ctx context.Context, vm *jobVM, records map[string]record) (found bool, err error) {
+	uid, err := m.inGuest(ctx, vm.name, "/usr/bin/id", "-u", DesktopUser)
+	if err != nil {
+		return false, err
+	}
+	vm.uid = strings.TrimSpace(uid)
+	inVM, err := m.readRunners(ctx, vm)
+	if err != nil {
+		return false, err
+	}
+	for id, runner := range inVM {
+		if kept, known := records[id]; !known || kept.Repository != vm.repository {
+			records[id] = record{Repository: vm.repository, Slot: runner.slot}
+			m.mu.Lock()
+			err := m.keep(id, records[id])
+			m.mu.Unlock()
+			if err != nil {
+				return false, err
+			}
+		}
+	}
+	for _, kept := range records {
+		found = found || kept.Repository == vm.repository
+	}
+	return found, nil
+}

@@ -1,0 +1,369 @@
+package jobvm
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log"
+	"maps"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/tart"
+)
+
+// world is tart, launchctl, hdiutil and diskutil on a Mac, and the job VMs they run, held in memory: it records every
+// command line and what went to its standard input, and answers as the real ones do for what this package asks.
+type world struct {
+	t  *testing.T
+	mu sync.Mutex
+	// lines are the command lines run, the program's base name first; stdins what each read, by its index.
+	lines  []string
+	stdins map[int]string
+	vms    map[string]*guest
+	// fence is what a VM's fence check prints.
+	fence string
+	// fail makes the command lines that start with one of its keys fail.
+	fail []string
+	// deleting, when set, is told of a `tart delete` and holds it until release is closed.
+	deleting chan string
+	release  chan struct{}
+}
+
+// guest is a VM tart holds: whether it runs, whether its desktop user logs in at boot and is at the desktop, whether
+// GitHub's program is in it, and its runners.
+type guest struct {
+	state      string
+	system     string
+	autoLogin  bool
+	atDesktop  bool
+	installed  bool
+	runners    map[string]*guestRunner
+	bootstraps int
+	// recipe are the steps of the job copy's recipe it went through, starter and program what they were given.
+	recipe           []string
+	starter, program string
+}
+
+// guestRunner is a runner in a guest: its slot, its launchd job, whether that runs, its status ("" while it has none),
+// what it printed and the configuration its folder got.
+type guestRunner struct {
+	slot          string
+	job           string
+	running       bool
+	status        string
+	log           string
+	configuration string
+	// stubborn: a process of it outlives its job and every KILL.
+	stubborn bool
+}
+
+const (
+	defaultFence = "gateway 192.168.64.1\nmac blocked\ngithub reached\n"
+	image        = "ghcr.io/cirruslabs/macos-tahoe-xcode@sha256:71d9dc1d6c4614b7ecbb328753124912b43425fc8cf1c4085d7f352026df6601"
+	secret       = "the-one-job-configuration-SECRET"
+)
+
+// newWorld is a Mac that runs one macOS VM of its own (a CI VM) and holds the set-up's copy and its job copy, made.
+func newWorld(t *testing.T) *world {
+	w := &world{t: t, stdins: map[int]string{}, vms: map[string]*guest{}, fence: defaultFence}
+	w.vms["ci-macos"] = &guest{state: "running", system: "darwin", runners: map[string]*guestRunner{}}
+	w.vms[tart.CopyName(image)] = &guest{state: "stopped", system: "darwin", runners: map[string]*guestRunner{}}
+	w.vms[JobCopyName(tart.CopyName(image))] = &guest{state: "stopped", system: "darwin", autoLogin: true, installed: true, runners: map[string]*guestRunner{}}
+	return w
+}
+
+// withoutJobCopy is w with no job copy.
+func (w *world) withoutJobCopy() *world {
+	delete(w.vms, JobCopyName(tart.CopyName(image)))
+	return w
+}
+
+// machine is a Mac's job VMs in w, with settings, its folder a test's own and GitHub's program a folder of the test's.
+func (w *world) machine(settings Settings) (*Machine, *bytes.Buffer) {
+	w.t.Helper()
+	dir := w.t.TempDir()
+	program := filepath.Join(w.t.TempDir(), "program")
+	if err := os.MkdirAll(filepath.Join(program, "bin"), 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(program, "run.sh"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.Symlink("../run.sh", filepath.Join(program, "bin", "run")); err != nil {
+		w.t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	m := New(dir, "/opt/homebrew/bin/tart", image, log.New(&logs, "", 0))
+	m.Run, m.UID, m.Path = w, 501, "/usr/bin:/bin"
+	m.Program = func(context.Context) (string, error) { return program, nil }
+	m.AgentProgram = filepath.Join(w.t.TempDir(), "symphony-agent")
+	if err := os.WriteFile(m.AgentProgram, []byte("this agent's program"), 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+	m.Settings = func() Settings { return settings }
+	m.Listen = func(string, string) (net.Listener, error) { return net.Listen("tcp", "127.0.0.1:0") }
+	m.Stat = func(path string) (fs.FileInfo, error) { return os.Stat(os.Args[0]) }
+	m.RootSetUID = func(fs.FileInfo) bool { return true }
+	m.GuestWait, m.RecoverWait, m.AnswerWithin, m.Poll = time.Second, time.Second, time.Second, time.Millisecond
+	m.Sleep = func(time.Duration) { time.Sleep(time.Millisecond) }
+	return m, &logs
+}
+
+func (w *world) Run(_ context.Context, stdin io.Reader, program string, args ...string) (string, error) {
+	var read []byte
+	if stdin != nil {
+		var err error
+		if read, err = io.ReadAll(stdin); err != nil {
+			return "", err
+		}
+	}
+	w.mu.Lock()
+	line := strings.Join(append([]string{filepath.Base(program)}, args...), " ")
+	w.lines = append(w.lines, line)
+	if stdin != nil {
+		w.stdins[len(w.lines)-1] = string(read)
+	}
+	deleting, release := w.deleting, w.release
+	w.mu.Unlock()
+	if deleting != nil && len(args) == 2 && args[0] == "delete" {
+		deleting <- args[1]
+		<-release
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, failing := range w.fail {
+		if strings.HasPrefix(line, failing) {
+			return "it failed", errors.New("exit status 1: it failed")
+		}
+	}
+	switch filepath.Base(program) {
+	case "tart":
+		return w.tart(args, string(read))
+	case "launchctl":
+		return w.launchctl(args)
+	case "hdiutil":
+		if args[0] == "attach" {
+			return "/dev/disk9          \t\n", nil
+		}
+		return "", nil
+	case "diskutil":
+		return "", nil
+	}
+	return "", fmt.Errorf("%s is not on this Mac", program)
+}
+
+func (w *world) tart(args []string, stdin string) (string, error) {
+	switch args[0] {
+	case "list":
+		type listed struct{ Name, State string }
+		vms := []listed{}
+		for name, vm := range w.vms {
+			vms = append(vms, listed{name, vm.state})
+		}
+		data, _ := json.Marshal(vms)
+		return string(data), nil
+	case "get":
+		vm := w.vms[args[1]]
+		if vm == nil {
+			return "", fmt.Errorf("no VM %s", args[1])
+		}
+		return `{"OS":"` + vm.system + `","State":"` + vm.state + `"}`, nil
+	case "clone":
+		source := w.vms[args[1]]
+		if source == nil {
+			return "", fmt.Errorf("no VM %s", args[1])
+		}
+		if w.vms[args[2]] != nil {
+			return "", fmt.Errorf("a VM %s is there", args[2])
+		}
+		w.vms[args[2]] = &guest{state: "stopped", system: source.system, autoLogin: source.autoLogin, installed: source.installed,
+			recipe: slices.Clone(source.recipe), starter: source.starter, program: source.program, runners: map[string]*guestRunner{}}
+		return "", nil
+	case "set":
+		return "", nil
+	case "stop":
+		if vm := w.vms[args[1]]; vm != nil {
+			vm.state, vm.atDesktop = "stopped", false
+		}
+		return "", nil
+	case "delete":
+		if w.vms[args[1]] == nil {
+			return "", fmt.Errorf("no VM %s", args[1])
+		}
+		delete(w.vms, args[1])
+		return "", nil
+	case "exec":
+		command := args[1:]
+		if command[0] == "-i" {
+			command = command[1:]
+		}
+		vm := w.vms[command[0]]
+		if vm == nil || vm.state != "running" {
+			return "", fmt.Errorf("tart exec: the VM %s is not running", command[0])
+		}
+		return w.inGuest(vm, command[1:], stdin)
+	}
+	return "", fmt.Errorf("tart %s?", args[0])
+}
+
+func (w *world) inGuest(vm *guest, command []string, stdin string) (string, error) {
+	line := strings.Join(command, " ")
+	switch {
+	case line == "/usr/bin/true", line == "/bin/sync", strings.HasPrefix(line, "/bin/test -d "+CacheVolume):
+		return "", nil
+	case line == "/usr/bin/sudo -n /sbin/shutdown -h now":
+		vm.state, vm.atDesktop = "stopped", false
+		return "", errors.New("the connection closed")
+	case line == "/usr/bin/id -u "+DesktopUser:
+		return "502\n", nil
+	case line == "/usr/bin/sudo -n /bin/launchctl print gui/502":
+		if vm.atDesktop {
+			return "gui/502 = {...}", nil
+		}
+		return "", errors.New("Could not find domain for gui/502")
+	case line == "/usr/bin/sudo -n "+agentProgram+" desktop-user":
+		vm.autoLogin = true
+		vm.recipe = append(vm.recipe, "desktop-user")
+		return "", nil
+	case len(command) > 3 && command[0] == "/bin/sh" && command[3] == "fence":
+		return w.fence, nil
+	case len(command) > 5 && command[2] == "/bin/sh" && command[3] == "-c":
+		return w.script(vm, command[5], command[6:], stdin)
+	}
+	return "", fmt.Errorf("the guest has no %q", line)
+}
+
+func (w *world) script(vm *guest, what string, args []string, stdin string) (string, error) {
+	switch what {
+	case "cache":
+		return "", nil
+	case "home", "administrator", "grants":
+		vm.recipe = append(vm.recipe, what)
+		return "", nil
+	case "starter":
+		vm.recipe, vm.starter = append(vm.recipe, what), stdin
+		return "", nil
+	case "program":
+		if stdin == "" {
+			return "", errors.New("no tarball")
+		}
+		vm.recipe, vm.program, vm.installed = append(vm.recipe, what), stdin, true
+		return "", nil
+	case "launch":
+		// user uid jobs id slot job script
+		if !vm.installed {
+			return "", errors.New("no runner program in the VM")
+		}
+		vm.runners[args[3]] = &guestRunner{slot: args[4], job: args[5], running: true, configuration: stdin}
+		return "", nil
+	case "list":
+		var said strings.Builder
+		for _, id := range slices.Sorted(maps.Keys(vm.runners)) {
+			runner := vm.runners[id]
+			running, status := "no", runner.status
+			if runner.running {
+				running = "yes"
+			}
+			if status == "" {
+				status = "-"
+			}
+			fmt.Fprintf(&said, "runner %s %s %s %s\n", id, runner.slot, running, status)
+		}
+		return said.String(), nil
+	case "log":
+		id := filepath.Base(filepath.Dir(args[0]))
+		if runner := vm.runners[id]; runner != nil {
+			return runner.log, nil
+		}
+		return "", nil
+	case "remove":
+		if runner := vm.runners[args[2]]; runner != nil && runner.stubborn {
+			said := "processes that carry SYMPHONY_JOB=" + args[2] + " still run: 812"
+			return said, errors.New("exit status 1: " + said)
+		}
+		delete(vm.runners, args[2])
+		return "", nil
+	}
+	return "", fmt.Errorf("no script %s", what)
+}
+
+var labelOf = regexp.MustCompile(`<key>Label</key>\s*<string>([^<]+)</string>`)
+
+func (w *world) launchctl(args []string) (string, error) {
+	switch args[0] {
+	case "bootstrap":
+		text, err := os.ReadFile(args[2])
+		if err != nil {
+			return "", err
+		}
+		label := labelOf.FindStringSubmatch(string(text))
+		name, ok := strings.CutPrefix(label[1], vmLabel)
+		if !ok || w.vms[name] == nil {
+			return "", fmt.Errorf("Bootstrap failed: 5: Input/output error")
+		}
+		vm := w.vms[name]
+		vm.state, vm.atDesktop, vm.bootstraps = "running", vm.autoLogin, vm.bootstraps+1
+		return "", nil
+	case "bootout":
+		name, ok := strings.CutPrefix(args[1], "gui/501/"+vmLabel)
+		if vm := w.vms[name]; ok && vm != nil {
+			vm.state, vm.atDesktop = "stopped", false
+			return "", nil
+		}
+		return "", errors.New("Boot-out failed: 3: No such process")
+	}
+	return "", fmt.Errorf("launchctl %s?", args[0])
+}
+
+func (w *world) seen() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return strings.Join(w.lines, "\n")
+}
+
+func (w *world) count(prefix string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for _, line := range w.lines {
+		if strings.HasPrefix(line, prefix) {
+			n++
+		}
+	}
+	return n
+}
+
+func (w *world) vm(name string) *guest {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.vms[name]
+}
+
+func (w *world) runner(vm, id string) *guestRunner {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.vms[vm] == nil {
+		return nil
+	}
+	return w.vms[vm].runners[id]
+}
+
+// end has runner id of vm end with status, having printed printed.
+func (w *world) end(vm, id, status, printed string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	runner := w.vms[vm].runners[id]
+	runner.running, runner.status, runner.log = false, status, printed
+}

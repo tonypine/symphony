@@ -1,0 +1,266 @@
+package jobvm
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
+	"github.com/tonypine/symphony/host_agent/internal/tart"
+)
+
+// awaitReady asks Ready until it is nil, and answers what it said before.
+func awaitReady(t *testing.T, m *Machine) []string {
+	t.Helper()
+	var said []string
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		err := m.Ready(context.Background())
+		if err == nil {
+			return said
+		}
+		if len(said) == 0 || said[len(said)-1] != err.Error() {
+			said = append(said, err.Error())
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("never ready: %q", said)
+		}
+	}
+}
+
+func TestTheJobCopysNameIsTheSetUpCopysWithTheRecipesVersion(t *testing.T) {
+	setUp := tart.CopyName(image)
+	name := JobCopyName(setUp)
+	if !regexp.MustCompile(`^symphony\.job\.71d9dc1d6c46\.[0-9a-f]{12}\.[0-9a-f]{12}$`).MatchString(name) ||
+		name != "symphony.job."+strings.TrimPrefix(setUp, "symphony.set-up.")+"."+recipeVersion() {
+		t.Fatalf("%s from %s", name, setUp)
+	}
+	if JobCopyName("symphony.set-up.0123456789ab."+hostvm.SetUpVersion("darwin")) == name {
+		t.Fatal("another set-up names the same job copy")
+	}
+}
+
+// The job copy is made once, beside, from the set-up's copy: Ready says so meanwhile, and a VM of it is set up as root
+// through tart exec, run behind the fence with no cache disk, shut down and kept. Every job VM is cloned from it.
+func TestTheJobCopyIsMadeOnceFromTheSetUpCopyAndEveryJobVMIsClonedFromIt(t *testing.T) {
+	w := newWorld(t).withoutJobCopy()
+	m, _ := w.machine(oneSlot)
+	if said := awaitReady(t, m); len(said) != 1 || said[0] != "This Mac is making its job VM's copy." {
+		t.Fatalf("Ready said %q", said)
+	}
+	setUp, name := tart.CopyName(image), JobCopyName(tart.CopyName(image))
+	seen := w.seen()
+	inOrder := []string{
+		"tart clone " + setUp + " " + copyMakingName,
+		"launchctl bootstrap gui/501 " + filepath.Join(m.Dir, "job-vms", copyMakingName+".plist"),
+		"tart exec " + copyMakingName + " /usr/bin/true",
+		"tart exec " + copyMakingName + " /usr/bin/sudo -n " + agentProgram + " desktop-user",
+		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + homeScript + " home " + DesktopUser + " /Users/" + DesktopUser,
+		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + administratorScript + " administrator " + DesktopUser,
+		"tart exec -i " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + starterScript + " starter " + JobStarter,
+		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + grantsScript + " grants " + JobStarter + " " + tccDatabase,
+		"tart exec -i " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + programScript + " program " + DesktopUser + " " + jobsFolder,
+		"tart exec " + copyMakingName + " /bin/sync",
+		"tart exec " + copyMakingName + " /usr/bin/sudo -n /sbin/shutdown -h now",
+		"tart clone " + copyMakingName + " " + name,
+		"tart delete " + copyMakingName,
+	}
+	at := 0
+	for _, want := range inOrder {
+		found := strings.Index(seen[at:], want)
+		if found < 0 {
+			t.Fatalf("missing, or out of order: %q in\n%s", want, seen)
+		}
+		at += found + len(want)
+	}
+	if _, err := os.Stat(filepath.Join(m.Dir, "job-vms", copyMakingName+".plist")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the making's launchd job is left: %v", err)
+	}
+	copied := w.vm(name)
+	if copied == nil || strings.Join(copied.recipe, " ") != "desktop-user home administrator starter grants program" || copied.starter != "this agent's program" {
+		t.Fatalf("the job copy: %+v", copied)
+	}
+	if w.vm(copyMakingName) != nil || m.copyMaking().Unfinished() {
+		t.Fatal("the making's VM or note is left")
+	}
+	program := t.TempDir()
+	if err := untar(copied.program, program); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(filepath.Join(program, "run.sh")); err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("run.sh: %v", err)
+	}
+	if link, err := os.Readlink(filepath.Join(program, "bin", "run")); err != nil || link != "../run.sh" {
+		t.Fatalf("link %q %v", link, err)
+	}
+
+	// Made once.
+	if err := m.Start(context.Background(), start("rnr_1", "greet")); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Ready(context.Background()); err != nil || w.count("tart clone "+setUp) != 1 || w.count("tart clone "+name+" "+NamePrefix+"greet") != 1 {
+		t.Fatalf("err = %v\n%s", err, w.seen())
+	}
+	if w.vm(setUp) == nil {
+		t.Fatal("the set-up's copy went")
+	}
+}
+
+// The making's VM runs behind the same fence as a job VM, and with no cache disk.
+func TestTheJobCopysVMRunsFenced(t *testing.T) {
+	w := newWorld(t).withoutJobCopy()
+	m, _ := w.machine(oneSlot)
+	if err := m.writeJob(copyMakingName, ""); err != nil {
+		t.Fatal(err)
+	}
+	job, _ := os.ReadFile(m.jobPath(copyMakingName))
+	want := append(append([]string{"/opt/homebrew/bin/tart", "run", "--no-graphics"}, fenceFlags...), copyMakingName)
+	if got := argumentsOf(t, string(job)); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("%q", got)
+	}
+	if err := m.writeJob(NamePrefix+"greet", "/a:b/greet.img"); err == nil || !strings.Contains(err.Error(), "colon") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// Another set-up names another job copy: it is made, and the older one deleted.
+func TestANewSetUpMakesANewJobCopyAndTheOlderGoes(t *testing.T) {
+	w := newWorld(t)
+	older := JobCopyName(tart.CopyName(image))
+	m, _ := w.machine(oneSlot)
+	m.Image = "ghcr.io/cirruslabs/macos-tahoe-xcode@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	w.mu.Lock()
+	w.vms[tart.CopyName(m.Image)] = &guest{state: "stopped", system: "darwin", runners: map[string]*guestRunner{}}
+	w.mu.Unlock()
+	if said := awaitReady(t, m); len(said) != 1 || said[0] != makingCopy {
+		t.Fatalf("Ready said %q", said)
+	}
+	if w.vm(JobCopyName(tart.CopyName(m.Image))) == nil || w.vm(older) != nil {
+		t.Fatalf("\n%s", w.seen())
+	}
+}
+
+// A making an earlier agent cut short is removed, the job copy its note says is not whole too, and made again.
+func TestAHalfMadeJobCopyIsRemovedAndMadeAgain(t *testing.T) {
+	w := newWorld(t)
+	m, _ := w.machine(oneSlot)
+	name := JobCopyName(tart.CopyName(image))
+	w.mu.Lock()
+	w.vms[copyMakingName] = &guest{state: "running", system: "darwin", runners: map[string]*guestRunner{}}
+	w.mu.Unlock()
+	if err := m.copyMaking().Begin(); err != nil {
+		t.Fatal(err)
+	}
+	m.Recover(context.Background())
+	seen := w.seen()
+	if !strings.Contains(seen, "tart delete "+copyMakingName) || !strings.Contains(seen, "tart delete "+name) || w.vm(name) != nil || m.copyMaking().Unfinished() {
+		t.Fatalf("\n%s", seen)
+	}
+	if said := awaitReady(t, m); len(said) != 1 || said[0] != makingCopy {
+		t.Fatalf("Ready said %q", said)
+	}
+	if copied := w.vm(name); copied == nil || len(copied.recipe) != 6 {
+		t.Fatalf("%+v", copied)
+	}
+}
+
+// A making that fails leaves nothing, is said with its cause, and is tried again no sooner than CopyRetry.
+func TestAFailedJobCopyIsSaidAndTriedAgainAfterTheWait(t *testing.T) {
+	w := newWorld(t).withoutJobCopy()
+	w.fail = []string{"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + administratorScript}
+	m, logs := w.machine(oneSlot)
+	now := time.Date(2026, 12, 22, 14, 0, 0, 0, time.UTC)
+	m.Now = func() time.Time { return now }
+	var said error
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		said = m.Ready(context.Background())
+		if said != nil && said.Error() != makingCopy {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("still %v", said)
+		}
+	}
+	if !strings.HasPrefix(said.Error(), "This Mac could not make its job VM's copy, and tries again at 14:10: the desktop user could not be made an administrator") ||
+		!strings.Contains(said.Error(), "it failed") || !strings.Contains(logs.String(), "could not be made") {
+		t.Fatalf("Ready said %v", said)
+	}
+	if w.vm(copyMakingName) != nil || m.copyMaking().Unfinished() {
+		t.Fatal("the failed making left its VM")
+	}
+	clones := w.count("tart clone")
+	now = now.Add(9 * time.Minute)
+	if err := m.Ready(context.Background()); err == nil || !strings.Contains(err.Error(), "could not make") || w.count("tart clone") != clones {
+		t.Fatalf("tried again too soon: %v", err)
+	}
+	w.mu.Lock()
+	w.fail = nil
+	w.mu.Unlock()
+	now = now.Add(2 * time.Minute)
+	if said := awaitReady(t, m); len(said) != 1 || said[0] != makingCopy {
+		t.Fatalf("Ready said %q", said)
+	}
+}
+
+// With two macOS VMs running, the job copy waits: Ready says why, and nothing is cloned.
+func TestTheJobCopyWaitsForAFreeVMSlot(t *testing.T) {
+	w := newWorld(t).withoutJobCopy()
+	w.vms["symphony-host"] = &guest{state: "running", system: "darwin"}
+	m, _ := w.machine(oneSlot)
+	if err := m.Ready(context.Background()); err == nil || err.Error() != twoMacOSVMs || w.count("tart clone") != 0 {
+		t.Fatalf("err = %v\n%s", err, w.seen())
+	}
+	if err := m.MakeJobCopy(context.Background()); err == nil || err.Error() != twoMacOSVMs {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A job whose process outlives every KILL keeps its runner: the removal says so, and the record stays for the next try.
+func TestARemovalThatLeavesAJobsProcessSaysSo(t *testing.T) {
+	w := newWorld(t)
+	m, _ := w.machine(oneSlot)
+	if err := m.Start(context.Background(), start("rnr_1", "greet")); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.vms[NamePrefix+"greet"].runners["rnr_1"].stubborn = true
+	w.mu.Unlock()
+	err := m.Remove(context.Background(), "rnr_1")
+	if err == nil || !strings.Contains(err.Error(), "processes that carry SYMPHONY_JOB=rnr_1 still run: 812") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, there := listed(t, m, "rnr_1"); !there || w.vm(NamePrefix+"greet") == nil {
+		t.Fatal("the runner was forgotten while its process runs")
+	}
+	if !strings.Contains(w.seen(), " remove 502 "+jobsFolder+" rnr_1 1") {
+		t.Fatalf("\n%s", w.seen())
+	}
+}
+
+// At the agent's start, a job VM an earlier agent left that does not answer within RecoverWait is deleted, its runners
+// ended with why, and the wait is bounded.
+func TestAtTheStartASilentJobVMIsGivenItsWaitThenDeleted(t *testing.T) {
+	w := newWorld(t)
+	earlier, _ := w.machine(oneSlot)
+	if err := earlier.Start(context.Background(), start("rnr_1", "greet")); err != nil {
+		t.Fatal(err)
+	}
+	w.mu.Lock()
+	w.fail = []string{"tart exec " + NamePrefix + "greet /usr/bin/true"}
+	w.mu.Unlock()
+	m, _ := w.machine(oneSlot)
+	m.Dir, m.RecoverWait = earlier.Dir, 50*time.Millisecond
+	began := time.Now()
+	m.Recover(context.Background())
+	if time.Since(began) > 2*time.Second || w.vm(NamePrefix+"greet") != nil {
+		t.Fatalf("took %s\n%s", time.Since(began), w.seen())
+	}
+	found, _ := listed(t, m, "rnr_1")
+	if found.Running || !strings.HasPrefix(found.Why, "Its job VM did not answer when the agent started again; it was deleted") {
+		t.Fatalf("%+v", found)
+	}
+}

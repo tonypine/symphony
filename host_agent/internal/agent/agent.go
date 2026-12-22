@@ -64,7 +64,8 @@ type Agent struct {
 	// (runnerrelease.ClaudeCodeDownload from Anthropic's releases when nil).
 	Runners            *runnerrelease.Cache
 	DownloadClaudeCode runnerrelease.Download
-	// GitHubJobs is where the host runs GitHub jobs; nil for a host that runs none.
+	// GitHubJobs is where the host runs GitHub jobs, a Mac's machine in its job VMs (package jobvm); nil for one that runs
+	// none.
 	GitHubJobs githubrunner.Machine
 	// VMChecks are what a new host VM passes before it takes work; nil for none.
 	VMChecks *vmcheck.Checks
@@ -288,7 +289,12 @@ func (a *Agent) Start(ctx context.Context) error {
 		PinnedClaudeCode: a.claudeCode.Folder, Changed: a.askReport,
 	}
 	if a.GitHubJobs != nil {
-		a.githubRunners = &githubrunner.Runners{Machine: a.GitHubJobs, Configure: a.client.GitHubRunnerConfiguration, MemoryMB: a.runs.PlaceMaxMB, CPUs: a.runs.PlaceCPUs, DiskGB: a.runs.PlaceDiskGB, Changed: a.askReport, Log: a.Log}
+		// A machine reports from its pass, which a wake runs at once; a host from its heartbeat.
+		changed := a.askReport
+		if a.VM != nil {
+			changed = a.wakeUp
+		}
+		a.githubRunners = &githubrunner.Runners{Machine: a.GitHubJobs, Configure: a.client.GitHubRunnerConfiguration, MemoryMB: a.runs.PlaceMaxMB, CPUs: a.runs.PlaceCPUs, DiskGB: a.runs.PlaceDiskGB, Changed: changed, Log: a.Log}
 	}
 	a.hostCommands.Symphony, a.hostCommands.Log = a.client, a.Log
 	a.hostCommands.Scopes = hostcommand.SystemdScopes(filepath.Join(a.StateDir, "host-commands"))

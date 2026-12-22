@@ -70,6 +70,8 @@ type symphony struct {
 	claudeCode string
 	// vmLimits are the host's limits Symphony answers a report with.
 	vmLimits string
+	// jobVM is what Symphony answers a machine's report with of its job VM.
+	jobVM string
 	// pullCredential is the status Symphony answers a deploy's ask for the pull credential with, 200 when
 	// zero; pulls are the asks and what was told of a refused credential, and readings the answers to its
 	// readings, by request.
@@ -177,6 +179,8 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&report)
 		s.reports = append(s.reports, report)
 		switch {
+		case s.jobVM != "":
+			_, _ = w.Write([]byte(`{"job_vm":` + s.jobVM + `}`))
 		case s.hostVMs != "":
 			_, _ = w.Write([]byte(`{"host_vms":` + s.hostVMs + `}`))
 		case s.hostVM != "":

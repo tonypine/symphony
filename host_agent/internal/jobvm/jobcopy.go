@@ -1,0 +1,329 @@
+package jobvm
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
+	"github.com/tonypine/symphony/host_agent/internal/tart"
+)
+
+// A job VM's settings are set once, when the job copy is made: a stopped tart VM made from the set-up's copy (which stays as
+// it is) with what a job VM has beyond a host VM: its desktop user logged in at boot, an administrator with passwordless
+// sudo (as on GitHub's own Mac runners), the job starter with the screen's grants, and GitHub's runner program. Each job
+// VM is cloned from it and set nothing at its start.
+//
+// The job copy's name is the set-up copy's with JobCopyPrefix for its own, and the version of this recipe after it
+// (recipeVersion): a new set-up, runner program or recipe names another job copy, which is made in its turn, and the
+// older ones are deleted once it is kept.
+
+const (
+	// JobCopyPrefix starts the name of every job copy, and of nothing else.
+	JobCopyPrefix = "symphony.job."
+	// copyMakingName is the VM the job copy is made in; one there when no making goes on was cut short.
+	copyMakingName = "symphony.job-making"
+	// setUpCopyPrefix starts the set-up copies' names (package tart).
+	setUpCopyPrefix = "symphony.set-up."
+	// makingCopy is what Ready says while the job copy is made.
+	makingCopy = "This Mac is making its job VM's copy."
+	// tccDatabase is the system TCC database in the guest: the job starter's grants are written there, as the set-up's
+	// own are (the image's SIP is off).
+	tccDatabase = "/Library/Application Support/com.apple.TCC/TCC.db"
+)
+
+// JobCopyName is the name of the job copy of the set-up copy setUpCopy: symphony.job.<the set-up copy's image digest and
+// set-up version>.<recipeVersion>.
+func JobCopyName(setUpCopy string) string {
+	return JobCopyPrefix + strings.TrimPrefix(setUpCopy, setUpCopyPrefix) + "." + recipeVersion()
+}
+
+// recipeVersion names what the job copy is made with and of: GitHub's runner program, the job starter's place and grants,
+// the desktop user and every script of the recipe. A change of any of them names another job copy.
+func recipeVersion() string {
+	sum := sha256.New()
+	for _, part := range []string{githubrunner.Version, githubrunner.MacDigest, JobStarter, DesktopUser, jobsFolder, agentProgram, tccDatabase,
+		administratorScript, starterScript, grantsScript, programScript, homeScript} {
+		fmt.Fprintf(sum, "%d\n%s\n", len(part), part)
+	}
+	return hex.EncodeToString(sum.Sum(nil))[:12]
+}
+
+// copying is what is known of the job copy's making: whether it goes on, and how the last failed, and when.
+type copying struct {
+	mu       sync.Mutex
+	making   bool
+	failure  error
+	failedAt time.Time
+}
+
+func (m *Machine) jobCopyName() string { return JobCopyName(tart.CopyName(m.Image)) }
+
+// copyMaking is the note that is there while the job copy is made: a job copy of its name with the note is not whole.
+func (m *Machine) copyMaking() hostvm.Making { return hostvm.MakingIn(m.vmFolder(), m.jobCopyName()) }
+
+// jobCopyReady is nil once the job copy is there, whole. Else it starts making it beside, one making at a time, unless the
+// last try failed less than CopyRetry ago, and says which.
+func (m *Machine) jobCopyReady(vms map[string]string) error {
+	m.copying.mu.Lock()
+	defer m.copying.mu.Unlock()
+	if m.copying.making {
+		return errors.New(makingCopy)
+	}
+	if _, held := vms[m.jobCopyName()]; held && !m.copyMaking().Unfinished() {
+		return nil
+	}
+	if m.copying.failure != nil && m.now().Sub(m.copying.failedAt) < m.CopyRetry {
+		return fmt.Errorf("This Mac could not make its job VM's copy, and tries again at %s: %w", m.copying.failedAt.Add(m.CopyRetry).Format("15:04"), m.copying.failure)
+	}
+	m.copying.making = true
+	ctx := m.background
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go func() {
+		err := m.MakeJobCopy(ctx)
+		m.copying.mu.Lock()
+		defer m.copying.mu.Unlock()
+		m.copying.making, m.copying.failure, m.copying.failedAt = false, err, m.now()
+		if err != nil {
+			m.logf("the job VM's copy could not be made: %v", err)
+		} else {
+			m.logf("made the job VM's copy %s", m.jobCopyName())
+		}
+	}()
+	return errors.New(makingCopy)
+}
+
+func (m *Machine) now() time.Time {
+	if m.Now == nil {
+		return time.Now()
+	}
+	return m.Now()
+}
+
+// MakeJobCopy makes the job copy: it clones the set-up's copy into a VM of its own, runs it behind the fence (it needs no
+// network), sets it up through `tart exec` as root (the desktop user logged in at boot, an administrator with
+// passwordless sudo, the job starter granted the screen, GitHub's runner program), shuts it down and keeps it as the job
+// copy. A making that fails, or one an earlier agent cut short, leaves nothing: its VM is deleted, and so is a job copy
+// its note says is not whole.
+func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
+	setUp, name := tart.CopyName(m.Image), m.jobCopyName()
+	vms, err := m.localVMs(ctx)
+	if err != nil {
+		return err
+	}
+	if _, held := vms[setUp]; !held {
+		return errors.New("This Mac has no set-up copy of a VM yet.")
+	}
+	if full, err := m.twoMacOSRunning(ctx, vms); err != nil || full {
+		return errors.Join(err, errorIf(full, twoMacOSVMs))
+	}
+	program, err := m.Program(ctx)
+	if err != nil {
+		return fmt.Errorf("GitHub's runner program: %w", err)
+	}
+	if m.AgentProgram == "" {
+		return errors.New("this agent does not know its own program, the job starter")
+	}
+	if err := m.removeHalfMadeCopy(ctx); err != nil {
+		return err
+	}
+	making := m.copyMaking()
+	if err := making.Begin(); err != nil {
+		return err
+	}
+	defer func() {
+		if err == nil {
+			return
+		}
+		if removeErr := m.removeHalfMadeCopy(context.WithoutCancel(ctx)); removeErr != nil {
+			err = fmt.Errorf("%w (and what it made could not be removed: %w)", err, removeErr)
+		}
+	}()
+	if _, err := m.Run.Run(ctx, nil, m.Tart, "clone", setUp, copyMakingName); err != nil {
+		return fmt.Errorf("the set-up's copy could not be cloned: %w", err)
+	}
+	if err := m.writeJob(copyMakingName, ""); err != nil {
+		return err
+	}
+	if _, err := m.Run.Run(ctx, nil, m.Launchctl, "bootstrap", m.domain(), m.jobPath(copyMakingName)); err != nil {
+		return fmt.Errorf("the job copy's VM could not be started: %w", err)
+	}
+	if err := m.awaitGuest(ctx, copyMakingName, m.GuestWait); err != nil {
+		return err
+	}
+	if err := m.setUpJobCopy(ctx, program); err != nil {
+		return err
+	}
+	if err := m.shutDown(ctx, copyMakingName); err != nil {
+		return err
+	}
+	if _, err := m.Run.Run(ctx, nil, m.Tart, "clone", copyMakingName, name); err != nil {
+		return fmt.Errorf("the job copy could not be kept: %w", err)
+	}
+	if err := m.destroy(ctx, copyMakingName); err != nil {
+		return fmt.Errorf("the job copy's VM could not be deleted: %w", err)
+	}
+	if err := making.End(); err != nil {
+		return err
+	}
+	m.deleteOlderJobCopies(ctx, name)
+	return nil
+}
+
+func errorIf(condition bool, sentence string) error {
+	if condition {
+		return errors.New(sentence)
+	}
+	return nil
+}
+
+// setUpJobCopy gives the job copy's VM, as root, what every job VM has.
+func (m *Machine) setUpJobCopy(ctx context.Context, program string) error {
+	if _, err := m.Run.Run(ctx, nil, m.Tart, "exec", copyMakingName, "/usr/bin/sudo", "-n", agentProgram, "desktop-user"); err != nil {
+		return fmt.Errorf("the desktop user could not be logged in at boot: %w", err)
+	}
+	if _, err := m.asRoot(ctx, copyMakingName, nil, homeScript, "home", DesktopUser, "/Users/"+DesktopUser); err != nil {
+		return fmt.Errorf("the desktop user's home: %w", err)
+	}
+	if _, err := m.asRoot(ctx, copyMakingName, nil, administratorScript, "administrator", DesktopUser); err != nil {
+		return fmt.Errorf("the desktop user could not be made an administrator with passwordless sudo: %w", err)
+	}
+	starter, err := os.Open(m.AgentProgram)
+	if err != nil {
+		return fmt.Errorf("this agent's own program, the job starter: %w", err)
+	}
+	_, err = m.asRoot(ctx, copyMakingName, starter, starterScript, "starter", JobStarter)
+	starter.Close()
+	if err != nil {
+		return fmt.Errorf("the job starter could not be put in place: %w", err)
+	}
+	if _, err := m.asRoot(ctx, copyMakingName, nil, grantsScript, "grants", JobStarter, tccDatabase); err != nil {
+		return fmt.Errorf("the job starter could not be granted the screen: %w", err)
+	}
+	tarball, writer := io.Pipe()
+	go func() { writer.CloseWithError(writeTarball(writer, program)) }()
+	_, err = m.asRoot(ctx, copyMakingName, tarball, programScript, "program", DesktopUser, jobsFolder)
+	tarball.Close()
+	if err != nil {
+		return fmt.Errorf("GitHub's runner program could not be put in place: %w", err)
+	}
+	return nil
+}
+
+// homeScript checks that user $1's home is $2, where the runners' folders are.
+const homeScript = `home=$(/usr/bin/dscl . -read "/Users/$1" NFSHomeDirectory | /usr/bin/awk '{print $2}')
+[ "$home" = "$2" ] || { echo "the home of $1 is $home, not $2"; exit 1; }`
+
+// administratorScript makes user $1 an administrator with passwordless sudo: a rule of its own in /etc/sudoers.d, checked
+// by visudo before it is moved in, and sudo asked whether it holds.
+const administratorScript = `set -eu
+/usr/sbin/dseditgroup -o checkmember -m "$1" admin > /dev/null 2>&1 || /usr/sbin/dseditgroup -o edit -a "$1" -t user admin
+mkdir -p /etc/sudoers.d
+rule=$(mktemp /etc/sudoers.d/.symphony-job.XXXXXX)
+printf '%s ALL=(ALL) NOPASSWD: ALL\n' "$1" > "$rule"
+chown root:wheel "$rule"
+chmod 0440 "$rule"
+/usr/sbin/visudo -cf "$rule" || { rm -f "$rule"; exit 1; }
+mv -f "$rule" /etc/sudoers.d/symphony-job
+/usr/bin/sudo -l -U "$1" | grep -q 'NOPASSWD: ALL' || { echo "sudo does not take the rule"; exit 1; }`
+
+// starterScript puts the program on its standard input at $1, root's, whole or not at all.
+const starterScript = `set -eu
+mkdir -p "$(dirname "$1")"
+cat > "$1.new"
+chown root:wheel "$1.new"
+chmod 0755 "$1.new"
+mv -f "$1.new" "$1"`
+
+// grantsScript grants the program at $1, by its path, the screen's accessibility, its capture and posting events, in the
+// TCC database $2, and checks the three are there.
+const grantsScript = `set -eu
+for service in kTCCServiceAccessibility kTCCServiceScreenCapture kTCCServicePostEvent; do
+  /usr/bin/sqlite3 "$2" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, csreq, flags, last_modified) VALUES ('$service', '$1', 1, 2, 4, 1, NULL, 0, CAST(strftime('%s', 'now') AS INTEGER))"
+done
+granted=$(/usr/bin/sqlite3 "$2" "SELECT count(*) FROM access WHERE client = '$1' AND client_type = 1 AND auth_value = 2")
+[ "$granted" = 3 ] || { echo "the TCC database holds $granted of the job starter's 3 grants"; exit 1; }`
+
+// programScript unpacks the tarball on its standard input as user $1's program in $2, whole or not at all.
+const programScript = `set -eu
+user=$1 jobs=$2
+mkdir -p "$jobs"
+chown "$user" "$jobs"
+chmod 700 "$jobs"
+rm -rf "$jobs/program.partial"
+mkdir "$jobs/program.partial"
+tar -xzf - -C "$jobs/program.partial"
+chown -R "$user" "$jobs/program.partial"
+rm -rf "$jobs/program"
+mv "$jobs/program.partial" "$jobs/program"`
+
+// shutDown has VM name's guest shut down, and waits until tart says the VM stopped, at most GuestWait.
+func (m *Machine) shutDown(ctx context.Context, name string) error {
+	if _, err := m.inGuest(ctx, name, "/bin/sync"); err != nil {
+		return fmt.Errorf("the job copy's VM could not write its disk: %w", err)
+	}
+	// The guest may end the command's connection as it goes down.
+	_, _ = m.inGuest(ctx, name, "/usr/bin/sudo", "-n", "/sbin/shutdown", "-h", "now")
+	deadline := time.Now().Add(m.GuestWait)
+	for {
+		vms, err := m.localVMs(ctx)
+		if err == nil && vms[name] != "running" {
+			m.stop(ctx, name)
+			return nil
+		}
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			return fmt.Errorf("the job copy's VM did not shut down within %s%s", m.GuestWait, m.runSaid(name))
+		}
+		m.Sleep(m.Poll)
+	}
+}
+
+// removeHalfMadeCopy deletes what a making that did not end left: its VM, and the job copy when its note says it is not
+// whole; the note goes once they are gone.
+func (m *Machine) removeHalfMadeCopy(ctx context.Context) error {
+	vms, err := m.localVMs(ctx)
+	if err != nil {
+		return err
+	}
+	making := m.copyMaking()
+	var failures []error
+	if _, there := vms[copyMakingName]; there {
+		failures = append(failures, m.destroy(ctx, copyMakingName))
+	}
+	if _, there := vms[m.jobCopyName()]; there && making.Unfinished() {
+		if _, err := m.Run.Run(ctx, nil, m.Tart, "delete", m.jobCopyName()); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	if err := errors.Join(failures...); err != nil {
+		return err
+	}
+	return making.End()
+}
+
+// deleteOlderJobCopies deletes the job copies of other set-ups and recipes than kept's. One that can't be deleted is
+// logged: it costs disk, not the jobs.
+func (m *Machine) deleteOlderJobCopies(ctx context.Context, kept string) {
+	vms, err := m.localVMs(ctx)
+	if err != nil {
+		m.logf("the older job copies could not be listed: %v", err)
+		return
+	}
+	for name := range vms {
+		if strings.HasPrefix(name, JobCopyPrefix) && name != kept {
+			if _, err := m.Run.Run(ctx, nil, m.Tart, "delete", name); err != nil {
+				m.logf("the older job copy %s could not be deleted: %v", name, err)
+			}
+		}
+	}
+}
