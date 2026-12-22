@@ -1346,24 +1346,44 @@ func TestCloseHomesTakesBackEverySandboxsHome(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(f.driver.HomeRoot, "symphony-run-file"), nil, 0o644)
 	// A-1's user is there: what a job the agent's stop cut short left in its home is handed back. B-2's is gone.
 	_ = os.WriteFile(filepath.Join(f.state, "users", "symphony-run-A-1"), []byte("601\n"), 0o644)
-	f.resetArgv()
-	f.driver.CloseHomes(context.Background())
-	var want, got []string
-	for _, line := range f.argv(t) {
-		if strings.HasPrefix(line, "chmod") || strings.HasPrefix(line, "handover") {
-			got = append(got, line)
+	closeHomes := func() []string {
+		f.resetArgv()
+		f.driver.CloseHomes(context.Background())
+		var got []string
+		for _, line := range f.argv(t) {
+			if strings.HasPrefix(line, "chmod") || strings.HasPrefix(line, "handover") {
+				got = append(got, line)
+			} else if strings.HasPrefix(line, "launchctl asuser ") && strings.HasSuffix(line, " /bin/sh -c "+strings.SplitN(migrateScript, "\n", 2)[0]) {
+				// The migration, its script's lines between its command and its arguments.
+				got = append(got, "migrate "+strings.TrimSuffix(strings.TrimPrefix(line, "launchctl asuser "), " -c "+strings.SplitN(migrateScript, "\n", 2)[0]))
+			} else if strings.HasPrefix(line, "exit 0 migrate ") {
+				got = append(got, strings.TrimPrefix(line, "exit 0 "))
+			}
 		}
+		return got
 	}
+	got := closeHomes()
+	var want []string
 	for _, name := range []string{"symphony-run-A-1", "symphony-run-B-2"} {
 		home := filepath.Join(f.driver.HomeRoot, name)
 		if name == "symphony-run-A-1" {
 			want = append(want, "handover 502 to 601:20 "+home)
 		}
 		want = append(want, "chmod -a "+f.driver.desktopOpen()+" "+home, "chmod -a user:symphony-desktop allow "+homeRights+" "+home,
+			"chmod -a user:"+name+" allow "+homeRights+" "+home,
 			"chmod +a "+f.driver.desktopInherited()[0]+" "+home, "chmod +a "+f.driver.desktopInherited()[1]+" "+home)
+		// What an earlier agent left in the home is migrated once, as its user, which only A-1 has.
+		if name == "symphony-run-A-1" {
+			want = append(want, "migrate 601 /opt/symphony/symphony-agent as-user 601 20 -- /bin/sh",
+				"migrate symphony-run-A-1 symphony-desktop "+folderRights+" "+fileRights)
+		}
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	// The next start migrates nothing again.
+	if got := closeHomes(); slices.ContainsFunc(got, func(line string) bool { return strings.HasPrefix(line, "migrate") }) {
+		t.Fatalf("migrated twice:\n%s", strings.Join(got, "\n"))
 	}
 
 	// No homes folder: nothing is done, and the agent still starts.
@@ -1379,6 +1399,78 @@ func TestCloseHomesTakesBackEverySandboxsHome(t *testing.T) {
 // leaves the home without the job's grant and with desktopInherited, so what is made in the home later still carries the
 // desktop user's rights: a folder's on a folder at any depth, and on a file its rights but execute. chmod -a takes the
 // rights it names from every entry of the user's that has them.
+// On a Mac, with macOS's own chmod and find: the migration takes an earlier agent's entries from what was made in a home,
+// its user's and the desktop user's with execute on files, and leaves the entries a home now gives what is made in it,
+// through no link. The test's user stands for the home's, _www for the desktop user.
+func TestMigratingAHomeLeavesTheEntriesOfNow(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS's ACLs")
+	}
+	name := os.Getenv("USER")
+	if name == "" {
+		t.Skip("no user to name in an ACL entry")
+	}
+	const desktopUser = "_www"
+	home := t.TempDir()
+	entries := func(path string) string {
+		output, err := exec.Command("/bin/ls", "-lde", path).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%v: %s", err, output)
+		}
+		return string(output)
+	}
+	for _, entry := range []string{"user:" + name + " allow " + homeRights, "user:" + desktopUser + " allow " + homeRights + ",only_inherit"} {
+		if output, err := exec.Command("/bin/chmod", "+a", entry, home).CombinedOutput(); err != nil {
+			t.Fatalf("%v: %s", err, output)
+		}
+	}
+	folder := filepath.Join(home, "cache", "inner")
+	if err := os.MkdirAll(folder, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(folder, "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(folder, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if got := entries(file); !strings.Contains(got, "user:"+desktopUser+" inherited allow read,write,execute") {
+		t.Fatalf("the earlier agent's file:\n%s", got)
+	}
+	command := exec.Command("/bin/sh", "-c", migrateScript, "migrate", name, desktopUser, folderRights, fileRights)
+	command.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+	if output, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	for _, path := range []string{filepath.Join(home, "cache"), folder} {
+		got := entries(path)
+		if strings.Contains(got, "user:"+name+" ") || strings.Count(got, "user:"+desktopUser+" ") != 2 ||
+			!strings.Contains(got, "user:"+desktopUser+" allow "+folderRights+",directory_inherit\n") ||
+			!strings.Contains(got, "user:"+desktopUser+" allow "+fileRights+",file_inherit,directory_inherit,only_inherit\n") {
+			t.Fatalf("a folder:\n%s", got)
+		}
+	}
+	fileOnly := "user:" + desktopUser + " allow read,write,append,readattr,writeattr,readextattr,writeextattr,readsecurity\n"
+	if got := entries(file); strings.Contains(got, "user:"+name+" ") || strings.Count(got, "user:"+desktopUser+" ") != 1 || !strings.Contains(got, fileOnly) {
+		t.Fatalf("a file:\n%s", got)
+	}
+	if got := entries(outside); strings.Contains(got, desktopUser) {
+		t.Fatalf("what a link leads to:\n%s", got)
+	}
+	made := filepath.Join(folder, "made")
+	if err := os.WriteFile(made, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := entries(made); strings.Contains(got, "user:"+name+" ") || !strings.Contains(got, "user:"+desktopUser+" inherited allow read,write,append,readattr") {
+		t.Fatalf("a file made after:\n%s", got)
+	}
+}
+
 func TestTakingAHomeBackKeepsTheDesktopUsersInheritedRights(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("macOS's ACLs")

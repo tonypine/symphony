@@ -125,6 +125,14 @@ exit 4`)
 				t.Fatalf("an entry of the account's own: %q", line)
 			}
 		}
+		// An earlier agent's entries in what the home holds are migrated at most once (none: a new account's home).
+		name := filepath.Base(home)
+		if count(argv, "exit 0 migrate "+name+" ") > 1 {
+			t.Fatalf("%s migrated twice:\n%s", name, strings.Join(argv, "\n"))
+		}
+		if _, err := os.Stat(filepath.Join(f.driver.migrated(), name)); err != nil {
+			t.Fatalf("%s is not marked migrated: %v", name, err)
+		}
 	}
 	rules, _ := os.ReadFile(filepath.Join(f.state, "rules"))
 	if !strings.Contains(string(rules), "192.168.0.0/16") || !strings.Contains(string(rules), "user { 501 501 502 }") || strings.Contains(string(rules), "tag") {

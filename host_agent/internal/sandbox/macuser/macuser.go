@@ -440,6 +440,9 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		if err := d.shareHome(ctx, home); err != nil {
 			return box, err
 		}
+		if err := d.markMigrated(user.name); err != nil {
+			return box, err
+		}
 	}
 	// The desktop jobs' folders (desktopState): its HOME and TMPDIR are there before the first job,
 	// which writes in them as soon as it starts.
@@ -866,9 +869,68 @@ func (d *Driver) CloseHomes(ctx context.Context) {
 		if err := d.handBackAll(ctx, home, entry.Name()); err != nil {
 			d.Log.Printf("%s: what the desktop user made in the home is not all the home's user's: %v", entry.Name(), err)
 		}
-		if err := d.takeBackHome(ctx, home, d.desktopOpen(), "user:"+d.desktopUserName()+" allow "+homeRights); err != nil {
+		// The home's user's own entry, which an earlier agent gave a ticket's home, goes too.
+		if err := d.takeBackHome(ctx, home, d.desktopOpen(), "user:"+d.desktopUserName()+" allow "+homeRights,
+			"user:"+entry.Name()+" allow "+homeRights); err != nil {
 			d.Log.Printf("%s: %v", entry.Name(), err)
 		}
+		if user, found, err := d.lookup(ctx, entry.Name()); err != nil {
+			d.Log.Printf("%s: %v", entry.Name(), err)
+		} else if found {
+			d.migrateHome(ctx, home, user)
+		}
+	}
+}
+
+// migrateScript is run as a home's user, in it ($HOME), once (migrateHome). An earlier agent gave what is made in the
+// home an entry of its user's ($1), which made a folder it made read-only writable to it all the same, and one of the
+// desktop user's ($2) with execute on files; both are inherited by what was made since, where a reset of the home's own
+// entries does not reach. It takes both from everything in the home (a folder's rights by name, $3, which chmod reads
+// for a file's too), then gives the desktop user what desktopInherited gives what is made now: a folder's rights on a
+// folder, with what its files and folders inherit ($4, fileRights), and fileRights on a file. It follows no link and
+// crosses no mount (find -x); what is not the user's to change (the agent's own) keeps its entries.
+const migrateScript = `cd "$HOME" || exit 1
+for entry in "user:$1 allow $3" "user:$2 allow $3"; do
+  find -x . -mindepth 1 ! -type l \( -type d -o -type f \) -exec chmod -h -a "$entry" {} + 2> /dev/null
+done
+find -x . -mindepth 1 -type d -exec chmod -h +a "user:$2 allow $3,directory_inherit" {} + 2> /dev/null
+find -x . -mindepth 1 -type d -exec chmod -h +a "user:$2 allow $4,file_inherit,directory_inherit,only_inherit" {} + 2> /dev/null
+find -x . -mindepth 1 -type f -exec chmod -h +a "user:$2 allow $4" {} + 2> /dev/null
+exit 0`
+
+// migrateWithin bounds a home's migration: one past it is left as it is, logged, and not tried again.
+var migrateWithin = 5 * time.Minute
+
+// migrated is the folder of the homes that need no migration, root's alone: a home's user can neither mark its home
+// migrated nor take the mark away.
+func (d *Driver) migrated() string { return filepath.Join(filepath.Dir(d.StateRoot), "migrated-homes") }
+
+// markMigrated marks the home of user migrated: a home made by this agent needs no migration.
+func (d *Driver) markMigrated(name string) error {
+	if err := rootDir(d.migrated(), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(d.migrated(), name), nil, 0o600)
+}
+
+// migrateHome runs migrateScript in home once, as user: at the agent's start (CloseHomes) and at a GitHub job's
+// account's next job. As the user, not root: what it changes it could change itself, whatever a link in the home leads to.
+func (d *Driver) migrateHome(ctx context.Context, home string, user account) {
+	if _, err := os.Stat(filepath.Join(d.migrated(), user.name)); err == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, migrateWithin)
+	defer cancel()
+	argv := append([]string{d.Tools.Launchctl, "asuser", user.uid}, d.AsUser...)
+	argv = append(argv, user.uid, user.gid, "--", "/bin/sh", "-c", migrateScript, "migrate", user.name, d.desktopUserName(),
+		folderRights, fileRights)
+	command := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	command.Dir, command.Env, command.WaitDelay = "/", []string{"HOME=" + home, "PATH=/usr/bin:/bin"}, time.Second
+	if said, err := command.CombinedOutput(); err != nil {
+		d.Log.Printf("%s: the home's entries of an earlier agent are left (not tried again): %v: %s", user.name, err, strings.TrimSpace(string(said)))
+	}
+	if err := d.markMigrated(user.name); err != nil {
+		d.Log.Printf("%s: the home could not be marked migrated: %v", user.name, err)
 	}
 }
 
