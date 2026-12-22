@@ -97,6 +97,25 @@ def select(folder, env=None, create=None, vm_identity=VM_IDENTITY):
     return (create or ThrowawayIdentity.create)(Path(folder), trust=trust_requested(env), made=made)
 
 
+def put_on_search_list(keychain, home=None, run=run):
+    """Puts `keychain` first on the search list of $HOME, and answers the list before.
+
+    codesign only finds an identity in a keychain on the search list, even with --keychain. The list is kept in
+    $HOME/Library/Preferences, so it is the step's own where a step has a HOME of its own (a CI step at the desktop of a
+    VM whose GitHub jobs run in accounts of their own), and macOS keeps no list, saying nothing, where that folder is
+    not there yet: it is made first."""
+    home = Path.home() if home is None else Path(home)
+    (home / "Library" / "Preferences").mkdir(parents=True, exist_ok=True)
+    output = run(["security", "list-keychains", "-d", "user"]).stdout
+    search_list = [line.strip().strip('"') for line in output.splitlines() if line.strip()]
+    run(["security", "list-keychains", "-d", "user", "-s", keychain, *search_list])
+    listed = run(["security", "list-keychains", "-d", "user"]).stdout
+    if str(Path(keychain).resolve()) not in {str(Path(line.strip().strip('"')).resolve()) for line in listed.splitlines()
+                                              if line.strip()}:
+        raise BuildError(f"the keychain {keychain} could not be put on the search list of {home}")
+    return search_list
+
+
 class ThrowawayIdentity(Identity):
     """A self-signed code-signing identity in a temporary keychain, on the user's search list until `cleanup`."""
 
@@ -122,10 +141,7 @@ class ThrowawayIdentity(Identity):
         run(["security", "import", p12, "-k", keychain, "-f", "pkcs12", "-P", password, "-T", "/usr/bin/codesign"])
         run(["security", "set-key-partition-list", "-S", "apple-tool:,apple:,codesign:", "-s", "-k", password,
              keychain])
-        # codesign only finds an identity in a keychain on the search list, even with --keychain.
-        output = run(["security", "list-keychains", "-d", "user"]).stdout
-        search_list = [line.strip().strip('"') for line in output.splitlines() if line.strip()]
-        run(["security", "list-keychains", "-d", "user", "-s", keychain, *search_list])
+        search_list = put_on_search_list(keychain)
         # The keychain is new: what it holds is the one just imported.
         sha, name = next(iter(find_identities(keychain)), (None, None))
         identity = cls(folder, sha, keychain, cert, search_list)
