@@ -623,12 +623,8 @@ defmodule SymphonyElixir.Verification.DevServerSandboxTest do
 
     test "a command gets no window server and no pasteboard, but still checks TLS certificates", %{workspace: workspace, tmp_dir: tmp_dir, home: home} do
       profile = DevServerSandbox.profile(workspace, [workspace, tmp_dir], [], home: home, socket_dir: tmp_dir)
-      # pbpaste reaches no pasteboard, so it reads nothing: in a person's account, which has one, as in a CI job's own
-      # account, which has none (the lookups below tell the sandbox's refusal from a pasteboard that is not there).
-      assert {_output, status} = seatbelt(profile, workspace, "/usr/bin/pbpaste")
-      assert status != 0
 
-      lookup = fn service ->
+      lookup = fn service, run ->
         python = """
         import ctypes
         libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
@@ -637,13 +633,25 @@ defmodule SymphonyElixir.Verification.DevServerSandboxTest do
         print(libc.bootstrap_look_up(bootstrap, b"#{service}", ctypes.byref(port)))
         """
 
-        seatbelt(profile, workspace, "python3 -c '#{python}'")
+        run.("python3 -c '#{python}'")
       end
 
-      # 1100 is BOOTSTRAP_NOT_PRIVILEGED: the sandbox refused the lookup.
-      assert {"1100\n", 0} = lookup.("com.apple.windowserver.active")
-      assert {"1100\n", 0} = lookup.("com.apple.pasteboard.1")
-      assert {"0\n", 0} = lookup.("com.apple.trustd.agent")
+      sandboxed = &seatbelt(profile, workspace, &1)
+      outside = &System.cmd("/bin/sh", ["-c", &1], cd: workspace, stderr_to_stdout: true)
+
+      # 1100 is BOOTSTRAP_NOT_PRIVILEGED: the sandbox refused the lookup. Outside it the same lookup is not refused:
+      # it finds the service (0), or, in an account with no window server or pasteboard (a CI job's own), finds none
+      # (1102). So the refusal is the sandbox's, and pbpaste in it reaches no pasteboard, whatever the account has.
+      for service <- ["com.apple.windowserver.active", "com.apple.pasteboard.1"] do
+        assert {"1100\n", 0} = lookup.(service, sandboxed)
+        assert {found, 0} = lookup.(service, outside)
+        assert found in ["0\n", "1102\n"], "#{service} outside the sandbox: #{found}"
+      end
+
+      assert {_output, status} = seatbelt(profile, workspace, "/usr/bin/pbpaste")
+      assert status != 0
+
+      assert {"0\n", 0} = lookup.("com.apple.trustd.agent", sandboxed)
 
       proxy = start_supervised!({EgressProxy, allowed_domains: ["repo.hex.pm"]})
       curl = "curl -sS -o /dev/null -w %{http_code} --proxy http://127.0.0.1:#{EgressProxy.port(proxy)} https://repo.hex.pm/"

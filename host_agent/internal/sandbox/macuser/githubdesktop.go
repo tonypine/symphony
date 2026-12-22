@@ -135,9 +135,10 @@ func (g *GitHubJobs) stepJob(ctx context.Context, user account, request desktops
 	}
 	argv := append([]string{d.Tools.Launchctl, "asuser", console.uid}, d.AsUser...)
 	argv = append(argv, console.uid, console.gid, "--", "/usr/bin/env", "--")
+	open, handBack := g.openStep(user, console, home)
 	return desktop.Job{
 		Argv: append(argv, request.Argv...), Dir: dir, Env: environment, Timeout: request.Limit(), Wait: request.Wait(),
-		Sweep: d.sessions().SweepForJob, Open: g.openStep(user, console, home),
+		Sweep: d.sessions().SweepForJob, Open: open, Released: handBack,
 	}, nil
 }
 
@@ -145,8 +146,8 @@ func (g *GitHubJobs) stepJob(ctx context.Context, user account, request desktops
 // has to be now, and what it runs is recorded (desktop.Sessions.OpenStep). Its close ends whatever the step left, wherever
 // its program is, before the job's home is closed: nothing of the job's code outlives the step with the desktop user's reach,
 // into another repository's step. What will not end keeps the desktop, named, until it is gone.
-func (g *GitHubJobs) openStep(user, desktopUser account, home string) func() (func(), error) {
-	open := g.Driver.openDesktop(user.name, home)
+func (g *GitHubJobs) openStep(user, desktopUser account, home string) (func() (func(), error), func()) {
+	open, handBack := g.Driver.openDesktop(user.name, home)
 	return func() (func(), error) {
 		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 		defer cancel()
@@ -166,7 +167,7 @@ func (g *GitHubJobs) openStep(user, desktopUser account, home string) func() (fu
 			}
 			closeHome()
 		}, nil
-	}
+	}, handBack
 }
 
 // putStepProgram puts symphony-desktop-step, the agent's own program, in a folder every job has on its PATH.

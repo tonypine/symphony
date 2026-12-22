@@ -3,12 +3,17 @@
 package beneath
 
 import (
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // tree makes, in mine: a file, a folder with a file in it, a link to a file elsewhere, a link to a folder elsewhere, and
@@ -50,7 +55,7 @@ func TestHandOverGivesWhatIsInTheFolderAndNothingALinkLeadsTo(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer folder.Close()
-	given, err := folder.HandOver(os.Getuid(), os.Getuid(), os.Getgid())
+	given, err := folder.HandOver(os.Getuid(), os.Getuid(), os.Getgid(), Bound{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +67,7 @@ func TestHandOverGivesWhatIsInTheFolderAndNothingALinkLeadsTo(t *testing.T) {
 		t.Fatalf("a folder before its contents: %v", given)
 	}
 	// Someone else's: nothing is given.
-	if given, err := folder.HandOver(os.Getuid()+1, os.Getuid(), os.Getgid()); err != nil || len(given) != 0 {
+	if given, err := folder.HandOver(os.Getuid()+1, os.Getuid(), os.Getgid(), Bound{}); err != nil || len(given) != 0 {
 		t.Fatalf("%v %v", given, err)
 	}
 }
@@ -94,7 +99,7 @@ func TestHandOverAsRootChangesOnlyTheOwnersInTheFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer folder.Close()
-	if _, err := folder.HandOver(from, to, toGroup); err != nil {
+	if _, err := folder.HandOver(from, to, toGroup, Bound{}); err != nil {
 		t.Fatal(err)
 	}
 	owner := func(path string) (int, int) {
@@ -115,6 +120,106 @@ func TestHandOverAsRootChangesOnlyTheOwnersInTheFolder(t *testing.T) {
 	for _, path := range append(outside, every(elsewhere)...) {
 		if uid, _ := owner(path); uid != from {
 			t.Fatalf("%s outside the folder is %d's now", path, uid)
+		}
+	}
+}
+
+// A walk past its bound stops, says so, and has given what it reached.
+func TestHandOverStopsAtItsBound(t *testing.T) {
+	_, mine, elsewhere := folders(t)
+	tree(t, mine, elsewhere)
+	folder, err := Open(mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer folder.Close()
+	given, err := folder.HandOver(os.Getuid(), os.Getuid(), os.Getgid(), Bound{Entries: 2})
+	if !errors.Is(err, ErrBounded) || len(given) > 2 {
+		t.Fatalf("%v %v", given, err)
+	}
+	if _, err := folder.HandOver(os.Getuid(), os.Getuid(), os.Getgid(), Bound{Until: time.Now().Add(-time.Second)}); !errors.Is(err, ErrBounded) {
+		t.Fatalf("past its time: %v", err)
+	}
+}
+
+// An immutable file (chflags uchg) of the user's is given, its user flags cleared: its new owner may remove it.
+func TestHandOverClearsTheUserFlags(t *testing.T) {
+	_, mine, _ := folders(t)
+	file := filepath.Join(mine, "locked")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Chflags(file, unix.UF_IMMUTABLE|unix.UF_HIDDEN); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = unix.Chflags(file, 0) })
+	folder, err := Open(mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer folder.Close()
+	if given, err := folder.HandOver(os.Getuid(), os.Getuid(), os.Getgid(), Bound{}); err != nil || !slices.Equal(given, []string{"locked"}) {
+		t.Fatalf("%v %v", given, err)
+	}
+	var status unix.Stat_t
+	if err := unix.Lstat(file, &status); err != nil || status.Flags&unix.UF_SETTABLE != 0 {
+		t.Fatalf("flags %#x, %v", status.Flags, err)
+	}
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// As root: a volume mounted in the folder is not the folder's, and nothing in it is given.
+func TestHandOverAsRootCrossesNoMount(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("mounting a volume needs root")
+	}
+	const from, to = 4242, 4343
+	_, mine, _ := folders(t)
+	attached, err := exec.Command("/usr/bin/hdiutil", "attach", "-nomount", "ram://8192").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk := strings.TrimSpace(string(attached))
+	t.Cleanup(func() { _ = exec.Command("/usr/bin/hdiutil", "detach", "-force", disk).Run() })
+	if output, err := exec.Command("/sbin/newfs_hfs", disk).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	mounted := filepath.Join(mine, "mounted")
+	if err := os.Mkdir(mounted, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command("/sbin/mount", "-t", "hfs", disk, mounted).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, output)
+	}
+	t.Cleanup(func() { _ = exec.Command("/sbin/umount", "-f", mounted).Run() })
+	inside := filepath.Join(mounted, "file")
+	if err := os.WriteFile(inside, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beside := filepath.Join(mine, "beside")
+	if err := os.WriteFile(beside, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{inside, mounted, beside} {
+		if err := os.Lchown(path, from, from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	folder, err := Open(mine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer folder.Close()
+	given, err := folder.HandOver(from, to, to, Bound{})
+	if err != nil || !slices.Equal(given, []string{"beside"}) {
+		t.Fatalf("%v %v", given, err)
+	}
+	for _, path := range []string{inside, mounted} {
+		info, err := os.Lstat(path)
+		if err != nil || int(info.Sys().(*syscall.Stat_t).Uid) != from {
+			t.Fatalf("%s: %v %v", path, info, err)
 		}
 	}
 }

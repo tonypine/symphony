@@ -229,6 +229,9 @@ func (g *GitHubJobs) ensureAccount(ctx context.Context, name string) (account, e
 		if user, err = d.addAccount(ctx, name, "GitHub jobs "+name, g.home(name)); err != nil {
 			return user, err
 		}
+		if err := d.markMigrated(name); err != nil {
+			return user, err
+		}
 	}
 	if user, err = d.ownGroup(ctx, user); err != nil {
 		return user, err
@@ -248,6 +251,8 @@ func (g *GitHubJobs) ensureAccount(ctx context.Context, name string) (account, e
 	if err := d.handBackAll(ctx, g.home(name), name); err != nil {
 		g.Log.Printf("%s: what the desktop user made in the home is not all the account's: %v", name, err)
 	}
+	// Once: what an earlier agent's jobs made in the home (the account's caches) carries that agent's entries.
+	d.migrateHome(ctx, g.home(name), user)
 	// sysadminctl makes a home others can look into.
 	home, err := beneath.Open(d.HomeRoot, name)
 	if err != nil {

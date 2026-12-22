@@ -275,11 +275,13 @@ func TestAJobsFoldersAreOpenOnlyWhileItHoldsTheLock(t *testing.T) {
 		note("open")
 		return func() { note("close") }, nil
 	}
+	// What the job leaves that needs no desktop runs once the lock is given back, before Run answers.
+	job.Released = func() { note("released") }
 	if result, err := jobs.Run(context.Background(), job); err != nil || result.Status != 0 {
 		t.Fatalf("%+v %v", result, err)
 	}
 	data, _ := os.ReadFile(log)
-	if string(data) != "open held=true\nran held=yes\nclose held=true\n" {
+	if string(data) != "open held=true\nran held=yes\nclose held=true\nreleased held=false\n" {
 		t.Fatalf("log %q", data)
 	}
 	// The lock is free again.
@@ -294,8 +296,8 @@ func TestAJobsFoldersAreOpenOnlyWhileItHoldsTheLock(t *testing.T) {
 	if _, err := jobs.Run(context.Background(), job); err == nil || err.Error() != "the desktop job's folders could not be opened to it: chmod: refused" {
 		t.Fatalf("err %v", err)
 	}
-	if _, err := os.Stat(log); !os.IsNotExist(err) {
-		t.Fatal("a job whose folders could not be opened ran")
+	if data, _ := os.ReadFile(log); string(data) != "released held=false\n" {
+		t.Fatalf("a job whose folders could not be opened: %q", data)
 	}
 }
 
