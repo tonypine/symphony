@@ -87,13 +87,14 @@ func (l desktopLauncher) Launch(ctx context.Context, folder string, session uise
 		return nil, fmt.Errorf("the session's evidence folder: %w", err)
 	}
 	argv := append([]string{d.Tools.Launchctl, "asuser", user.uid}, d.AsUser...)
-	argv = append(argv, user.uid, user.gid, "--", filepath.Join(folder, "bin", "adapter"))
+	// The adapter's folder is entered as the desktop user (asUserIn), as every desktop command's.
+	argv = append(append(argv, asUserIn(user.uid, user.gid, folder)...), filepath.Join(folder, "bin", "adapter"))
 	home := filepath.Join(d.HomeRoot, d.desktopUserName())
 	stderr := &uisession.Tail{}
 	hold, open := d.openDesktop(userName(l.ticket), resolve(d.home(l.ticket)))
 	stdio, err := d.sessions().Start(ctx, desktop.Session{
 		Adapter: argv,
-		Dir:     folder,
+		Dir:     "/",
 		Env:     d.adapterEnvironment(home, session.EvidenceDir),
 		Pass:    l.ticket + "/" + session.PassID,
 		Turn:    manifest.DesktopTurn{Kind: manifest.DesktopTurnQA, Sandbox: l.ticket},

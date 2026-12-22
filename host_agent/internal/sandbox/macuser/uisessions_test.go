@@ -124,7 +124,7 @@ func TestADesktopAppsUISessionRunsTheAdapterAsTheDesktopUserOnTheDesktopSocket(t
 	}
 
 	// As symphony-desktop in its own launchd domain, the adapter from the cache, no profile.
-	want := "launchctl asuser " + desktop + " /opt/symphony/symphony-agent as-user " + desktop + " 20 -- " + filepath.Join(folder, "bin", "adapter")
+	want := "launchctl asuser " + desktop + " /opt/symphony/symphony-agent as-user " + desktop + " 20 --dir " + folder + " -- " + filepath.Join(folder, "bin", "adapter")
 	if !contains(f.argv(t), want) {
 		t.Fatalf("argv %v\nwant %s", f.argv(t), want)
 	}

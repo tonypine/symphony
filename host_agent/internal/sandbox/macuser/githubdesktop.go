@@ -133,11 +133,13 @@ func (g *GitHubJobs) stepJob(ctx context.Context, user account, request desktops
 	for name, value := range request.Environment {
 		environment = append(environment, name+"="+value)
 	}
+	// The folder is entered as the desktop user (asUserIn), not by root: by the time the step starts, the job may have
+	// swapped a folder on its path for a link into another job's home, which the desktop user cannot enter.
 	argv := append([]string{d.Tools.Launchctl, "asuser", console.uid}, d.AsUser...)
-	argv = append(argv, console.uid, console.gid, "--", "/usr/bin/env", "--")
+	argv = append(append(argv, asUserIn(console.uid, console.gid, dir)...), "/usr/bin/env", "--")
 	hold, open := g.openStep(user, console, home)
 	return desktop.Job{
-		Argv: append(argv, request.Argv...), Dir: dir, Env: environment, Timeout: request.Limit(), Wait: request.Wait(),
+		Argv: append(argv, request.Argv...), Dir: "/", Env: environment, Timeout: request.Limit(), Wait: request.Wait(),
 		Sweep: d.sessions().SweepForJob, Home: hold, Open: open,
 	}, nil
 }

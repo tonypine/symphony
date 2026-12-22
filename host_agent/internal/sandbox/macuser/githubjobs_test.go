@@ -33,7 +33,8 @@ func newGitHubJobs(t *testing.T, program string) (*GitHubJobs, *fixture) {
 	for name, body := range map[string]string{
 		// The desktop user's launchd domains hold no job; <root>/s/launchd-jobs, when there, holds the lines of one more.
 		"launchctl": `case "$1" in print) printf '%s = {\n\tservices = {\n' "$2"; cat ` + f.state + `/launchd-jobs 2> /dev/null; printf '\t}\n}\n'; exit 0 ;; esac
-while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done; [ $# -gt 0 ] || exit 0; shift; exec "$@"`,
+# As as-user: the folder after --dir is entered (by the test's own user, as the desktop user would).
+while [ $# -gt 0 ] && [ "$1" != -- ]; do [ "$1" = --dir ] && { cd "$2" || exit 1; }; shift; done; [ $# -gt 0 ] || exit 0; shift; exec "$@"`,
 		"taskpolicy": `shift 2; exec "$@"`,
 		"pfctl":      `echo "pfctl $*" >> ` + f.state + `/argv; [ "$3" = -f ] && cat > ` + f.state + `/rules; exit 0`,
 	} {
