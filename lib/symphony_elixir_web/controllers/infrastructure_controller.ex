@@ -25,6 +25,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
       POST /api/v1/control/infrastructure/hosts/:id/recreate           {"confirmed": digest, optional} -> {"host": host}: the Director recreates it, or (a machine's id) the VM another pairing left on it; 409 `recreate_erases`, what it erases, unless confirmed with the digest the hosts read gives (`recreate`: holds, title, message, digest, cause)
       POST /api/v1/control/infrastructure/hosts/:id/replace            {by?, "confirmed": digest} -> {"host": host}: a person replaces a host VM (`HostVmReplace`) once confirmed with the digest the hosts read gives (`replace`: title, message, digest, action; `action` empty when refused, with why); 409 `replace_changed` when what it does changed, 422 `replace_refused`
       PUT  /api/v1/control/infrastructure/hosts/:id/limits             any of {places, tickets, github_jobs, kept_for_github, heavy_steps, place_reserve_mb, place_max_mb, free_memory_floor_mb} -> {"host": host}: how much work host `id` takes at once
+      PUT  /api/v1/control/infrastructure/hosts/:id/job_vm             any of {cpu, memory_mb, slots} -> {"host": host}: what the Mac `id`'s job VM, which runs GitHub's macOS jobs, is made with from the next one on (`JobVmSettings`); 422 `not_a_mac`, `invalid_settings`
       POST /api/v1/control/infrastructure/hosts/:id/stop               {by?, why?, "confirmed": digest, optional} -> {"host": host}: a person stops a host VM, which stays stopped; 422 `runs_on_vm` while a run is on it; 409 `stop_takes_offline`, what goes offline, unless confirmed with the digest the hosts read gives (`stop`)
       POST /api/v1/control/infrastructure/hosts/:id/start              {by?} -> {"host": host}: a person starts a host VM they stopped
       POST /api/v1/control/infrastructure/hosts/:id/vms                {name, size: {cpu_cores, memory_gb, disk_gb}, limits?: as hosts/:id/limits} -> {"host": host}: a person adds a VM to machine `id`, which makes it
@@ -76,7 +77,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   use Phoenix.Controller, formats: [:json]
 
   alias Plug.Conn
-  alias SymphonyElixir.{DirectorMoves, Infrastructure, Orchestrator}
+  alias SymphonyElixir.{DirectorMoves, GitHubRunners, Infrastructure, Orchestrator}
 
   alias SymphonyElixir.Infrastructure.{
     Address,
@@ -89,6 +90,7 @@ defmodule SymphonyElixirWeb.InfrastructureController do
     EnvironmentServices,
     HostsListener,
     HostsTls,
+    JobVmSettings,
     Payload,
     RunRecords,
     Versions,
@@ -281,6 +283,17 @@ defmodule SymphonyElixirWeb.InfrastructureController do
   defp object(_none), do: %{}
 
   defp limit_names, do: Enum.map(VmLimits.fields(), &Atom.to_string/1)
+
+  # A person's change of what a Mac's job VM is made with, a Director move too.
+  @spec change_job_vm(Conn.t(), map()) :: Conn.t()
+  def change_job_vm(conn, %{"id" => id} = params) do
+    with {:ok, host} <- DirectorMoves.change_job_vm(id, Map.take(params, Enum.map(JobVmSettings.fields(), &Atom.to_string/1))) do
+      # A job that waited for a slot may have one now.
+      GitHubRunners.wake()
+      {:ok, %{host: Payload.host(host)}}
+    end
+    |> answer(conn)
+  end
 
   # A person's change of how much work a host takes, a Director move too.
   @spec change_host_limits(Conn.t(), map()) :: Conn.t()

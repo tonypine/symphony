@@ -1806,6 +1806,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [reason: :string] ++ @signal,
       idempotency: :writer
     },
+    "infrastructure.job_vm_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, cpu: :non_neg_integer, memory_mb: :non_neg_integer, slots: :non_neg_integer],
+      optional: @signal,
+      idempotency: :writer
+    },
     "infrastructure.host_vm_settings_applied" => %{
       writers: [:machine],
       run_kinds: [],

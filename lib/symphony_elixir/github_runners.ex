@@ -282,7 +282,7 @@ defmodule SymphonyElixir.GitHubRunners do
   defp place_one(missing, repository, now), do: Placement.exclusively(fn -> place_and_start(missing, repository, now) end)
 
   defp place_and_start(missing, repository, now) do
-    case missing.labels |> Jobs.host_kind() |> Placement.place_github_job(now: now, architecture: Jobs.find_architecture(missing.labels)) do
+    case missing.labels |> Jobs.host_kind() |> Placement.place_github_job(now: now, architecture: Jobs.find_architecture(missing.labels), repository_id: missing.repository_id) do
       {:ok, host_id} -> start_on(host_id, missing, repository, now)
       {:error, why} -> why
     end

@@ -60,6 +60,7 @@ defmodule SymphonyElixir.Infrastructure do
     HostVm,
     HostVmReplace,
     HostVmReports,
+    JobVmSettings,
     OperatorKey,
     OperatorSession,
     Pairing,
@@ -131,6 +132,7 @@ defmodule SymphonyElixir.Infrastructure do
     two_macos_vms: "macOS runs two VMs at once.",
     vm_being_made: "The host VM is being made again: wait for it to report.",
     not_a_machine: "That host isn't a machine.",
+    not_a_mac: "Only a Mac has a job VM.",
     invalid_report: "The host's report isn't valid.",
     invalid_command: "That command isn't valid.",
     invalid_key: "Symphony's key for its saved secrets isn't valid.",
@@ -806,6 +808,46 @@ defmodule SymphonyElixir.Infrastructure do
     {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
     {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", %{action: "change_host_limits", host_id: host_id}, actor: {:person, "the Director"})
     HostVm.change_limits(host_id, limits, now(), [action])
+  end
+
+  @doc """
+  Changes what the Mac `host_id`'s job VM is made with to `settings` (`SymphonyElixir.Infrastructure.JobVmSettings`'s names; any
+  left out stays), with a `person.action` (`change_job_vm`) in the same transaction. It holds from the next job VM the Mac makes.
+  Refused: a host that is no Mac (`:not_a_mac`), and settings that do not fit (`{:invalid_settings, reasons}`).
+  """
+  @spec change_job_vm(String.t(), map()) :: {:ok, record()} | error()
+  def change_job_vm(host_id, settings) when is_binary(host_id) and is_map(settings) do
+    now = now()
+    with {:ok, host, _events} <- Store.write(fn -> record_job_vm(Store.get(Host, host_id), host_id, settings, now) end), do: {:ok, host}
+  end
+
+  defp record_job_vm(nil, host_id, _settings, _now), do: {:error, {:unknown_host, host_id}}
+
+  defp record_job_vm(%{kind: "machine", agent_arch: "darwin-" <> _processor} = host, _host_id, settings, now) do
+    case JobVmSettings.change(JobVmSettings.of(host), settings) do
+      {:ok, wanted} ->
+        fields = JobVmSettings.to_map(wanted)
+        {:ok, host} = Store.update(Host, host.id, %{job_vm: fields}, now)
+        {repo_key, stream_id} = TicketEvents.stream(:infrastructure)
+        {:ok, action} = TicketEvents.build(repo_key, stream_id, "person.action", %{action: "change_job_vm", host_id: host.id}, actor: {:person, "the Director"}, at: now)
+        payload = %{host_id: host.id, cpu: wanted.cpu, memory_mb: wanted.memory_mb, slots: wanted.slots}
+        {:ok, changed} = TicketEvents.build(repo_key, stream_id, "infrastructure.job_vm_changed", payload, at: now)
+        {:ok, host, [action, changed]}
+
+      {:error, reasons} ->
+        {:error, {:invalid_settings, reasons}}
+    end
+  end
+
+  defp record_job_vm(_no_mac, _host_id, _settings, _now), do: {:error, :not_a_mac}
+
+  @doc "What the Mac `host_id`'s job VM is made with (`SymphonyElixir.Infrastructure.JobVmSettings.of/1`); nil for a host that is no Mac."
+  @spec job_vm_settings(String.t()) :: %{String.t() => pos_integer()} | nil
+  def job_vm_settings(host_id) when is_binary(host_id) do
+    case Store.read(fn -> Store.get(Host, host_id) end) do
+      %{kind: "machine", agent_arch: "darwin-" <> _processor} = host -> host |> JobVmSettings.of() |> JobVmSettings.to_map()
+      _no_mac -> nil
+    end
   end
 
   @doc "The limits a person set on host `host_id`'s work (`SymphonyElixir.Infrastructure.VmLimits.read/1`); nil for none."
