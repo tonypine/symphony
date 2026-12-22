@@ -77,6 +77,7 @@ defmodule SymphonyElixir.Infrastructure do
 
   alias SymphonyElixir.Infrastructure.Drivers.{Driver, Tailscale}
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
+  alias SymphonyElixir.Orchestrator
   alias SymphonyElixir.RemoteRuns.{HostRun, Placement, RunnerLoss, RunSpec, SetupSteps, UnclosedPasses}
   alias SymphonyElixir.{RepoManifest, RunStore, TicketEvents}
   alias SymphonyElixir.TicketEvents.Event
@@ -1295,7 +1296,20 @@ defmodule SymphonyElixir.Infrastructure do
     expires_at = now |> DateTime.add(@claude_token_life_days, :day) |> DateTime.to_iso8601()
 
     with {:ok, _secret_id} <- store_secret("application_secret", {:name, @claude_token}, token, now, %{expires_at: expires_at}) do
+      :ok = Orchestrator.claude_signed_in()
       {:ok, claude_connection()}
+    end
+  end
+
+  @doc """
+  The token Connect Claude stored (`put_claude_token/1`), the one every run signs in to Claude with,
+  on a host and on this machine; `:error` while Claude is not connected.
+  """
+  @spec claude_token() :: {:ok, String.t()} | :error
+  def claude_token do
+    case Store.read(fn -> application_secret(@claude_token) end) do
+      %{id: secret_id} -> Vault.fetch(secret_id)
+      nil -> :error
     end
   end
 

@@ -512,6 +512,12 @@ defmodule SymphonyElixir.Orchestrator do
 
   defp handle_cast_message({:conductor_owed, issue_id}, state), do: {:noreply, tend_owed_turn(state, issue_id)}
 
+  defp handle_cast_message(:claude_signed_in, state) do
+    state = end_claude_sign_in_holds(state)
+    notify_dashboard()
+    {:noreply, state}
+  end
+
   defp handle_cast_message({:usage_limit_seen, info, identifier}, state) do
     if UsageLimit.api_unreachable?(info) or Config.settings!().execution.usage_limit.auto_pause,
       do: {:noreply, record_usage_limit_seen(state, info, identifier)},
@@ -9407,6 +9413,17 @@ defmodule SymphonyElixir.Orchestrator do
   @spec try_usage_limit_now(String.t()) :: {:ok, map()} | :unavailable | {:error, term()}
   def try_usage_limit_now(condition), do: try_usage_limit_now(__MODULE__, condition)
 
+  @doc """
+  A Claude token was just stored in Symphony (`SymphonyElixir.Infrastructure.put_claude_token/1`):
+  every run signs in with it, so the Anthropic holds on a sign-in failure end at once, with their
+  pause reason and question, and the runs they held dispatch. No probe run is waited for.
+  """
+  @spec claude_signed_in(GenServer.server()) :: :ok
+  def claude_signed_in(server \\ __MODULE__) do
+    if server_available?(server), do: GenServer.cast(server, :claude_signed_in)
+    :ok
+  end
+
   @spec try_usage_limit_now(GenServer.server(), String.t()) :: {:ok, map()} | :unavailable | {:error, term()}
   def try_usage_limit_now(server, condition) when is_binary(condition) do
     if server_available?(server), do: GenServer.call(server, {:try_usage_limit_now, condition}), else: :unavailable
@@ -11900,6 +11917,12 @@ defmodule SymphonyElixir.Orchestrator do
     |> held_usage_limit_retries(key)
     |> Enum.reduce(state, fn {issue_id, retry}, acc -> release_usage_limit_retry(acc, issue_id, retry) end)
     |> schedule_immediate_tick()
+  end
+
+  defp end_claude_sign_in_holds(%State{} = state) do
+    claude_sign_in? = fn {_key, entry} -> Map.get(entry, :provider) == "anthropic" and UsageLimit.sign_in_failed?(entry) end
+    state = state.usage_limits |> Enum.filter(claude_sign_in?) |> Enum.reduce(state, fn {key, entry}, acc -> clear_usage_limit(acc, key, entry) end)
+    state.api_outages |> Enum.filter(claude_sign_in?) |> Enum.reduce(state, fn {key, outage}, acc -> finish_api_outage(acc, key, outage) end)
   end
 
   # An unreachable-API hold with no run held on it (a hold taken outside an agent run) has no

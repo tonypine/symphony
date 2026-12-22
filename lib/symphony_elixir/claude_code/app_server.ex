@@ -7,7 +7,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   alias SymphonyElixir.AgentCaches
   alias SymphonyElixir.{AgentEnv, AgentMcp, AgentSandboxConfig, Config, McpServer, PathSafety, SSH}
   alias SymphonyElixir.{AgentPriority, AgentProcesses}
-  alias SymphonyElixir.AgentProviders
+  alias SymphonyElixir.{AgentProviders, Infrastructure}
   alias SymphonyElixir.ClaudeCode.{AppLaunchHook, GitHubCliHook, McpConfig}
   alias SymphonyElixir.Config.Schema
   alias SymphonyElixir.Config.Schema.Execution
@@ -948,6 +948,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
         |> Map.merge(Map.get(session, :extra_env, %{}))
         |> Map.merge(Map.get(session, :endpoint_env, %{}))
         |> Map.merge(provider_env)
+        |> Map.merge(claude_token_env(Map.get(session, :run_profile)))
         |> Map.merge(credentials_env(session))
 
       case open_local_prompt_port(executable, args, prompt_path, workspace, env) do
@@ -1290,6 +1291,19 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
     case provider in [nil, "anthropic"] && Execution.base_url(settings.execution, "anthropic") do
       url when is_binary(url) -> %{"ANTHROPIC_BASE_URL" => url}
       _none -> %{}
+    end
+  end
+
+  # A run on Anthropic's own provider signs in with the token stored in Symphony (Connect Claude), as
+  # a run on a host does, never with this machine's own Claude Code login.
+  defp claude_token_env(profile) do
+    provider = if is_map(profile), do: Map.get(profile, :provider)
+
+    with nil <- AgentProviders.claude_base_url(provider),
+         {:ok, token} <- Infrastructure.claude_token() do
+      %{Infrastructure.claude_credential_name() => token}
+    else
+      _other_provider_or_none -> %{}
     end
   end
 
