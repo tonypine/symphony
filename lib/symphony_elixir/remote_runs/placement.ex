@@ -19,8 +19,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   A host VM a person stops is stopped under the same lock (`exclusively/1`).
   """
 
-  alias SymphonyElixir.{Infrastructure, TicketEvents}
   alias SymphonyElixir.GitHubRunners.Runners
+  alias SymphonyElixir.{Infrastructure, TicketEvents}
   alias SymphonyElixir.Infrastructure.{JobVmSettings, VmLimits}
   alias SymphonyElixir.RemoteRuns.{Places, SavedWork}
 
@@ -188,7 +188,8 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   def place_github_job(host_kind, opts \\ [])
 
   @spec place_github_job(atom(), keyword()) :: {:ok, String.t()} | {:error, String.t()}
-  # A macOS job runs in a job VM of its repository (`:repository_id`), which a Mac's own agent makes: the Mac is what takes it.
+  # A macOS job runs in a job VM of its repository (`:repository_id`), which a Mac's own agent makes: the Mac is what
+  # takes it.
   def place_github_job(:macos, opts) do
     case Runners.fetch_unended() do
       {:ok, unended} -> place_on_mac(Keyword.fetch!(opts, :repository_id), unended, opts)
@@ -224,25 +225,29 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
     end
   end
 
-  # The Mac with a free slot for one more job of the repository: one whose job VM is the repository's already, else one that
-  # holds none. A Mac holds one job VM at a time (`SymphonyElixir.Infrastructure.JobVmSettings`).
+  # The Mac with a free slot for one more job of the repository: one whose job VM is the repository's already, else
+  # one that holds none. A Mac holds one job VM at a time (`SymphonyElixir.Infrastructure.JobVmSettings`).
   defp place_on_mac(repository_id, unended, opts) do
     architecture = Keyword.get(opts, :architecture)
-    reported_since = opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> DateTime.add(-@silent_after_seconds, :second)
-
-    macs =
-      Enum.filter(Infrastructure.list_hosts(), &(takes_mac_jobs?(&1) and reporting?(&1, reported_since) and not Infrastructure.host_draining?(&1) and runs_on?(&1, architecture)))
-
-    {open, refusing} = Enum.split_with(macs, &(mac_job_refusal(&1) == nil))
+    {open, refusing} = architecture |> reporting_macs(opts) |> Enum.split_with(&(mac_job_refusal(&1) == nil))
     answers = Enum.map(open, &{&1, mac_room(&1, repository_id, unended)})
 
-    case Enum.find(answers, &match?({_mac, :room}, &1)) || List.first(answers) do
+    case Enum.find(answers, &match?({_mac, :room}, &1)) || List.first(answers) || List.first(refusing) do
       {mac, :room} -> {:ok, mac.id}
       {mac, {:held_by, github}} -> {:error, "#{mac.name}'s job VM runs the jobs of #{github}, and a Mac holds one job VM at a time."}
       {mac, :full} -> {:error, "#{mac.name}'s job VM runs as many jobs as it takes at once."}
-      nil when refusing != [] -> {:error, "#{hd(refusing).name}: #{mac_job_refusal(hd(refusing))}"}
+      %{} = mac -> {:error, "#{mac.name}: #{mac_job_refusal(mac)}"}
       nil -> {:error, "No Mac#{if architecture, do: " on #{architecture}"} takes GitHub jobs."}
     end
+  end
+
+  # The Macs whose agents say whether they can make job VMs, report, are not drained and run on `architecture`.
+  defp reporting_macs(architecture, opts) do
+    reported_since = opts |> Keyword.get_lazy(:now, &DateTime.utc_now/0) |> DateTime.add(-@silent_after_seconds, :second)
+
+    Infrastructure.list_hosts()
+    |> Enum.filter(&(takes_mac_jobs?(&1) and reporting?(&1, reported_since)))
+    |> Enum.filter(&(runs_on?(&1, architecture) and not Infrastructure.host_draining?(&1)))
   end
 
   defp mac_room(mac, repository_id, unended) do
