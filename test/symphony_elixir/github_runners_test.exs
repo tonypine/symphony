@@ -1069,7 +1069,8 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       # The runner is the Mac's, and its start goes to the Mac's own stream.
       assert [%{state: "starting", host_id: ^mac, repository_id: "web", labels: @macos} = runner] = Runners.list_unended()
       runner_id = runner.id
-      assert [%{type: "github_runner.start", host_id: ^mac, runner_id: ^runner_id, repository: "web"}, %{type: "job_vm.keep", repositories: ["web"]}] = commands(mac)
+      start = %{type: "github_runner.start", host_id: mac, runner_id: runner_id, repository: "web"}
+      assert [^start, %{type: "job_vm.keep", repositories: ["web"]}] = for(command <- commands(mac), do: Map.delete(command, :id))
       refute Enum.any?(commands(linux), &(&1.type == "github_runner.start"))
 
       # The Mac's agent gets the runner's configuration; another host's agent gets none.

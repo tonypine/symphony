@@ -73,7 +73,7 @@ func TestTheFirstStartMakesTheRepositorysJobVMBehindTheFenceWithItsCacheDisk(t *
 		"hdiutil attach -nomount -imagekey diskimage-class=CRawDiskImage " + disk + ".partial",
 		"diskutil eraseDisk APFS SymphonyCache GPT /dev/disk9",
 		"hdiutil detach /dev/disk9",
-		"tart clone " + JobCopyName(tart.CopyName(image)) + " " + name,
+		"tart clone " + jobCopy() + " " + name,
 		"tart set " + name + " --cpu 6 --memory 4096",
 		"launchctl bootstrap gui/501 " + filepath.Join(m.Dir, "job-vms", name+".plist"),
 		"tart exec " + name + " /usr/bin/true",
@@ -274,11 +274,13 @@ func TestAStartDuringTheDeletionWaitsAndClonesAgain(t *testing.T) {
 	if deleted := <-w.deleting; deleted != "symphony-job-greet" {
 		t.Fatalf("deleted %s", deleted)
 	}
+	waiting := make(chan string, 1)
+	m.waiting = func(what string) { waiting <- what }
 	started := make(chan error, 1)
-	go func() { started <- m.Start(context.Background(), start("rnr_2", "greet")) }()
-	time.Sleep(50 * time.Millisecond)
-	if w.count("tart clone") != 1 {
-		t.Fatal("cloned during the deletion")
+	go func() { started <- m.Start(bounded(t), start("rnr_2", "greet")) }()
+	// The start waits on the deletion: it cannot have cloned.
+	if what := awaitWaiting(t, waiting, started); what != "the job VM's making or deletion" || w.count("tart clone") != 1 {
+		t.Fatalf("waits for %q, after %d clones", what, w.count("tart clone"))
 	}
 	w.mu.Lock()
 	w.deleting = nil
@@ -432,16 +434,13 @@ func TestAJobVMThatStoppedEndsItsRunners(t *testing.T) {
 	}
 }
 
-// At the agent's start, a job VM an earlier agent left running is taken on with the runners in it, even those the Mac
-// kept no record of; one with no runner is deleted, and so is one that stopped, whose runners are ended with why.
+// At the agent's start, a job VM an earlier agent left, which the Mac's own record says passed its checks, is taken on with
+// the runners the Mac recorded in it, their slots known; one with no runner left goes as Symphony says (here: with its last
+// runner); one that stopped is deleted, its runners ended with why.
 func TestTheStartFindsWhatAnEarlierAgentLeft(t *testing.T) {
 	w := newWorld(t)
 	earlier, _ := w.machine(oneSlot)
 	if err := earlier.Start(context.Background(), start("rnr_1", "greet")); err != nil {
-		t.Fatal(err)
-	}
-	// Its record is lost: the runner in the VM is enough.
-	if err := os.Remove(filepath.Join(earlier.Dir, "job-vms", "runners", "rnr_1.json")); err != nil {
 		t.Fatal(err)
 	}
 	m, _ := w.machine(oneSlot)
@@ -449,9 +448,6 @@ func TestTheStartFindsWhatAnEarlierAgentLeft(t *testing.T) {
 	found, there := listed(t, m, "rnr_1")
 	if !there || !found.Running {
 		t.Fatalf("%+v", found)
-	}
-	if _, err := os.Stat(filepath.Join(m.Dir, "job-vms", "runners", "rnr_1.json")); err != nil {
-		t.Fatal("no record kept of it")
 	}
 	if err := m.Start(context.Background(), start("rnr_2", "greet")); err == nil || !strings.Contains(err.Error(), "no free slot") {
 		t.Fatalf("its slot is not known: %v", err)
@@ -464,14 +460,8 @@ func TestTheStartFindsWhatAnEarlierAgentLeft(t *testing.T) {
 	}
 
 	// One with no runner left.
-	w.mu.Lock()
-	delete(w.vms["symphony-job-greet"].runners, "rnr_1")
-	w.mu.Unlock()
-	_ = os.Remove(filepath.Join(m.Dir, "job-vms", "runners", "rnr_1.json"))
-	empty, _ := w.machine(oneSlot)
-	empty.Dir = m.Dir
-	if found, err := empty.List(context.Background()); err != nil || len(found) != 0 {
-		t.Fatalf("%+v %v", found, err)
+	if err := m.Remove(context.Background(), "rnr_1"); err != nil {
+		t.Fatal(err)
 	}
 	if w.vm("symphony-job-greet") != nil {
 		t.Fatal("an empty job VM is left")
@@ -493,6 +483,73 @@ func TestTheStartFindsWhatAnEarlierAgentLeft(t *testing.T) {
 	}
 	if w.vm("symphony-job-other") != nil {
 		t.Fatal("the stopped VM is left")
+	}
+}
+
+// A job is an administrator in its VM: a runner's folder it made there, which the Mac never recorded, is never taken on at
+// the agent's start; it is removed. A runner the Mac recorded and whose record went is not taken on either: what the VM
+// says of its runners is no record.
+func TestAtTheStartOnlyTheRunnersTheMacRecordedAreTakenOn(t *testing.T) {
+	w := newWorld(t)
+	earlier, _ := w.machine(Settings{Slots: 3})
+	for _, id := range []string{"rnr_1", "rnr_2"} {
+		if err := earlier.Start(context.Background(), start(id, "greet")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.mu.Lock()
+	w.vms[NamePrefix+"greet"].runners["rnr_planted"] = &guestRunner{slot: "3", running: true, log: "Running job: x\n"}
+	w.mu.Unlock()
+	if err := os.Remove(filepath.Join(earlier.Dir, "job-vms", "runners", "rnr_2.json")); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := w.machine(Settings{Slots: 3})
+	m.Dir = earlier.Dir
+	found, err := m.List(context.Background())
+	if err != nil || len(found) != 1 || found[0].ID != "rnr_1" || !found[0].Running {
+		t.Fatalf("listed %+v, %v", found, err)
+	}
+	if w.runner(NamePrefix+"greet", "rnr_planted") != nil || w.runner(NamePrefix+"greet", "rnr_2") != nil {
+		t.Fatal("a runner's folder the Mac does not hold a record of is left in the VM")
+	}
+	if !strings.Contains(w.seen(), " unrecorded "+jobsFolder+" rnr_1\n") {
+		t.Fatalf("\n%s", w.seen())
+	}
+}
+
+// At the agent's start, a job VM without the Mac's own record that it passed its checks (the fence's among them) is
+// deleted, as is one whose record says it never did: it may never have been checked. Its runners are ended with why.
+func TestAtTheStartAJobVMWithoutTheMacsReadyRecordIsDeleted(t *testing.T) {
+	for _, record := range []string{"", `{"repository":"greet","ready":false}`, `{"repository":"other","ready":true}`} {
+		w := newWorld(t)
+		earlier, _ := w.machine(oneSlot)
+		if err := earlier.Start(context.Background(), start("rnr_1", "greet")); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(earlier.Dir, "job-vms", NamePrefix+"greet.json")
+		if kept, err := os.ReadFile(path); err != nil || string(kept) != `{"repository":"greet","ready":true}` {
+			t.Fatalf("the Mac's record of its job VM: %s %v", kept, err)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if record != "" {
+			if err := os.WriteFile(path, []byte(record), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		m, _ := w.machine(oneSlot)
+		m.Dir = earlier.Dir
+		found, _ := listed(t, m, "rnr_1")
+		if found.Running || !strings.Contains(found.Why, "had not passed its checks when the agent started again") {
+			t.Fatalf("record %q: %+v", record, found)
+		}
+		if w.vm(NamePrefix+"greet") != nil {
+			t.Fatalf("record %q: the job VM is left", record)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("record %q: its record is left", record)
+		}
 	}
 }
 
@@ -628,9 +685,13 @@ func TestAwaitEndReturnsOnceTheRunnerEnded(t *testing.T) {
 	if err := m.Start(context.Background(), start("rnr_1", "greet")); err != nil {
 		t.Fatal(err)
 	}
+	polls := make(chan struct{}, 100)
+	m.Sleep = func(time.Duration) { polls <- struct{}{}; time.Sleep(time.Millisecond) }
 	ended := make(chan error, 1)
 	go func() { ended <- m.AwaitEnd(context.Background(), "rnr_1") }()
-	time.Sleep(20 * time.Millisecond)
+	// It polls only after it found the runner running, twice here.
+	<-polls
+	<-polls
 	select {
 	case err := <-ended:
 		t.Fatalf("returned while it runs: %v", err)

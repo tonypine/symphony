@@ -3,8 +3,13 @@
 //
 //   - a job VM is a tart VM cloned from the job copy (jobcopy.go), named NamePrefix and the repository's key: the job
 //     copy, made once from the set-up's copy, holds all a job VM has, so nothing is set in it at its start; it is made
-//     when a runner of the repository starts and none is there, and stopped and deleted at once when the repository's
-//     last runner is removed;
+//     when a runner of the repository starts and none is there;
+//   - Symphony decides when it goes, not its last runner (Keep, settle): one with no runner left stays while Symphony's
+//     latest answer names its repository, and goes when it does not, or when Symphony did not answer for KeepFor. One
+//     that cannot be trusted or cleaned goes at once (lostVM, spent): deleting the VM is the clean-up that always works;
+//   - nothing the VM says is trusted beyond what it is: a job is an administrator in it. What is read from it is bounded
+//     and checked as the small value it must be, and never goes into a command line on the Mac; a VM is taken on at the
+//     agent's start only when the Mac's own record says it passed its checks, with the runners the Mac recorded;
 //   - it runs behind softnet's fence: it reaches the internet and not the Mac (fenceFlags), which is checked from inside
 //     it at every start before any runner starts (checkFence);
 //   - a cache disk of the repository's, a raw image on the Mac formatted on the Mac (cache.go), outlives it and is
@@ -89,6 +94,9 @@ func (s Settings) normal() Settings {
 // repositoryForm is a repository's key (githubrunner's own form): it names the job VM and the cache disk.
 var repositoryForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 
+// idForm is a runner's id (githubrunner's own form): it names the runner's launchd job, folder and record.
+var idForm = regexp.MustCompile(`^[A-Za-z0-9_]{1,64}$`)
+
 // Machine is a Mac's job VMs, as githubrunner.Machine.
 type Machine struct {
 	// Tart, Launchctl, Hdiutil and Diskutil are the programs run on the Mac.
@@ -136,11 +144,28 @@ type Machine struct {
 	AnswerWithin, Poll, ListFor time.Duration
 	Sleep                       func(time.Duration)
 	Log                         *log.Logger
+	// KeepFor is how long a job VM with no runner left stays without an answer of Symphony's (Keep): Symphony is away,
+	// and the VM is not kept for nobody.
+	KeepFor time.Duration
+	// Addresses are the IPv4 addresses of this Mac's own interfaces, which the fence check tries from the VM besides its
+	// gateway (MacAddresses).
+	Addresses func() ([]string, error)
+	// MacCores and MacMemoryMB are what this Mac has, 0 when unknown: a job VM is never set to more (MacHardware).
+	MacCores, MacMemoryMB func() int
 
 	// recovery looks, once, for what an earlier agent left (Recover); background is the agent's life, which the job
-	// copy is made in.
+	// copy is made in; started is when this machine began, which KeepFor counts from until Symphony answers.
 	recovery   sync.Once
 	background context.Context
+	started    time.Time
+	// starter is the SHA-256 of AgentProgram, the job starter, read once (starterDigest).
+	starter struct {
+		once   sync.Once
+		digest string
+		err    error
+	}
+	// waiting, set by a test, is told what a start waits for before it blocks.
+	waiting func(what string)
 	// lifecycle is held while the job VM is made or deleted: a start that comes meanwhile waits for it.
 	lifecycle sync.Mutex
 	// copying is what is known of the job copy's making (jobcopy.go); fencing of the fence's fetch (fence.go).
@@ -156,16 +181,34 @@ type Machine struct {
 
 	mu sync.Mutex
 	// vm is the job VM, nil while there is none ready. runners are the runners the Mac holds, by id, with their
-	// repository and slot; lost says why of those whose VM went without them.
-	vm      *jobVM
-	runners map[string]record
-	lost    map[string]string
+	// repository and slot; lost says why of those whose VM went without them; removing are those whose removal goes on.
+	vm       *jobVM
+	runners  map[string]record
+	lost     map[string]string
+	removing map[string]bool
+	// keeping is what Symphony's latest answer said of the job VMs to keep (Keep).
+	keeping keeping
+	// changed is closed, and made again, whenever a runner is forgotten or the job VM goes: a start that waits for a slot
+	// or for a spent VM's end looks again then.
+	changed chan struct{}
 }
 
-// jobVM is the job VM: its repository, and its desktop user's uid.
+// keeping is what Symphony last said of the job VMs to keep: whether it answered since the agent's start, when, and the
+// repositories it names (none from a Symphony before job_vm_keep: each job VM then goes with its last runner).
+type keeping struct {
+	answered     bool
+	at           time.Time
+	repositories map[string]bool
+}
+
+// jobVM is the job VM: its repository, and its desktop user's uid. spent is set once a removal left a process in it: no
+// runner starts in it any more, and it goes once none of its runners is left. silentSince is when its guest last stopped
+// answering, zero while it answers.
 type jobVM struct {
 	name, repository string
 	uid              string
+	spent            bool
+	silentSince      time.Time
 }
 
 // jobsFolder is the desktop user's folder of GitHub's program, the slots and the runners in a job VM; the job copy holds
@@ -204,7 +247,8 @@ func New(dir, tartPath, image string, logger *log.Logger) *Machine {
 		GuestWait:   10 * time.Minute,
 		RecoverWait: 30 * time.Second, ListFor: 2 * time.Second, AnswerWithin: 30 * time.Second, Poll: 5 * time.Second,
 		Sleep: time.Sleep,
-		Log:   logger,
+		Log:   logger, KeepFor: 10 * time.Minute, Addresses: MacAddresses, MacCores: macCores, MacMemoryMB: macMemoryMB,
+		started: time.Now(),
 	}
 }
 
@@ -215,11 +259,20 @@ func (m *Machine) settings() Settings {
 	return m.Settings().normal()
 }
 
-// Ready is githubrunner.Machine: nil when tart, softnet's fence and the job copy are there, and a macOS VM can start. A
-// Mac with the set-up's copy and no job copy starts making it, beside (jobcopy.go); one with no fence installed starts
-// fetching it, beside, for a person to install (fence.go).
+// Ready is githubrunner.Machine: one answer for the whole Mac. It is nil while a job VM is there that a runner can start
+// in (not spent): a start for its repository needs nothing else, and one for another repository is refused by Start, with
+// why. Else it is nil when tart, softnet's fence and the job copy are there, and a macOS VM can start. A Mac with the
+// set-up's copy and no job copy starts making it, beside (jobcopy.go); one with no fence installed starts fetching it,
+// beside, for a person to install (fence.go).
 func (m *Machine) Ready(ctx context.Context) error {
 	m.recover(ctx)
+	m.settle(ctx)
+	m.mu.Lock()
+	healthy := m.vm != nil && !m.vm.spent
+	m.mu.Unlock()
+	if healthy {
+		return nil
+	}
 	if _, err := m.Stat(m.Tart); err != nil {
 		return fmt.Errorf("This Mac has no tart at %s.", m.Tart)
 	}
@@ -233,7 +286,7 @@ func (m *Machine) Ready(ctx context.Context) error {
 	if _, ok := vms[tart.CopyName(m.Image)]; !ok {
 		return errors.New("This Mac has no set-up copy of a VM yet.")
 	}
-	full, err := m.twoMacOSRunning(ctx, vms)
+	full, err := m.twoMacOSRunning(ctx, vms, false)
 	if err != nil {
 		return fmt.Errorf("This Mac's VMs could not be read: %w", err)
 	}
@@ -247,12 +300,13 @@ func (m *Machine) Ready(ctx context.Context) error {
 // says less.
 const twoMacOSVMs = "This Mac already runs two macOS VMs."
 
-// twoMacOSRunning is whether two macOS VMs run that are not the job VM or the job copy's VM: those are counted out, as a
-// start for the job VM's repository needs no other, and one for another repository is refused before tart.
-func (m *Machine) twoMacOSRunning(ctx context.Context, vms map[string]string) (bool, error) {
+// twoMacOSRunning is whether two macOS VMs run that are not the job copy's VM, nor, unless withJobVM, the job VM: Ready
+// counts the job VM out, as a start for its repository needs no other VM and one for another repository is refused
+// before tart; the job copy's making counts it in, as its VM is one more.
+func (m *Machine) twoMacOSRunning(ctx context.Context, vms map[string]string, withJobVM bool) (bool, error) {
 	running := 0
 	for name, state := range vms {
-		if state != "running" || strings.HasPrefix(name, NamePrefix) || name == copyMakingName {
+		if state != "running" || !withJobVM && strings.HasPrefix(name, NamePrefix) || name == copyMakingName {
 			continue
 		}
 		system, err := m.vmSystem(ctx, name)
@@ -307,30 +361,169 @@ func (m *Machine) localVMs(ctx context.Context) (map[string]string, error) {
 // recordsDir holds the runners' records.
 func (m *Machine) recordsDir() string { return filepath.Join(m.Dir, "job-vms", "runners") }
 
-// keep writes runner id's record, under mu.
+// keep writes runner id's record, under mu: whole or not at all.
 func (m *Machine) keep(id string, kept record) error {
 	if m.runners == nil {
 		m.runners = map[string]record{}
 	}
 	m.runners[id] = kept
-	if err := os.MkdirAll(m.recordsDir(), 0o700); err != nil {
-		return fmt.Errorf("the runners' records: %w", err)
-	}
 	data, _ := json.Marshal(kept)
-	if err := os.WriteFile(filepath.Join(m.recordsDir(), id+".json"), data, 0o600); err != nil {
+	if err := writeWhole(filepath.Join(m.recordsDir(), id+".json"), data); err != nil {
 		return fmt.Errorf("the record of runner %s: %w", id, err)
 	}
 	return nil
 }
 
-// forget removes runner id's record, under mu.
+// writeWhole writes data to path through a file beside it, moved over it: a reader finds the old or the new, whole.
+func writeWhole(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path+".new", data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(path+".new", path)
+}
+
+// forget removes runner id's record, under mu, and tells a start that waits for a slot.
 func (m *Machine) forget(id string) error {
 	delete(m.runners, id)
 	delete(m.lost, id)
+	m.notify()
 	if err := os.Remove(filepath.Join(m.recordsDir(), id+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("the record of runner %s: %w", id, err)
 	}
 	return nil
+}
+
+// notify tells, under mu, whoever waits on changed that a runner was forgotten or the job VM went.
+func (m *Machine) notify() {
+	if m.changed != nil {
+		close(m.changed)
+	}
+	m.changed = make(chan struct{})
+}
+
+// changes is, under mu, what closes at the next notify.
+func (m *Machine) changes() <-chan struct{} {
+	if m.changed == nil {
+		m.changed = make(chan struct{})
+	}
+	return m.changed
+}
+
+// waitFor tells the test what a start waits for (waiting), then waits for changed or the end of ctx.
+func (m *Machine) waitFor(ctx context.Context, what string, changed <-chan struct{}) error {
+	if m.waiting != nil {
+		m.waiting(what)
+	}
+	select {
+	case <-changed:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("the start waited for %s and stopped: %w", what, ctx.Err())
+	}
+}
+
+// vmRecord is the Mac's own record of a job VM (<Dir>/job-vms/<name>.json): its repository, and whether it passed its
+// checks (readyVM, the fence's among them). The agent's start takes on no job VM without one that says so.
+type vmRecord struct {
+	Repository string `json:"repository"`
+	Ready      bool   `json:"ready"`
+}
+
+func (m *Machine) vmRecordPath(name string) string { return filepath.Join(m.vmFolder(), name+".json") }
+
+func (m *Machine) writeVMRecord(name string, kept vmRecord) error {
+	data, _ := json.Marshal(kept)
+	if err := writeWhole(m.vmRecordPath(name), data); err != nil {
+		return fmt.Errorf("the record of the job VM %s: %w", name, err)
+	}
+	return nil
+}
+
+// readVMRecord is the Mac's record of job VM name; found is false when there is none, or none that could be read.
+func (m *Machine) readVMRecord(name string) (kept vmRecord, found bool) {
+	data, err := os.ReadFile(m.vmRecordPath(name))
+	if err != nil || json.Unmarshal(data, &kept) != nil {
+		return vmRecord{}, false
+	}
+	return kept, true
+}
+
+// Keep is what Symphony's answer at said of the job VMs to keep (job_vm_keep): the repositories whose job VM this Mac
+// keeps while none of its runners is left. A Symphony that says nothing of it (nil) keeps none: the job VM then goes with
+// its last runner, as before. An answer moves the job VM that is no longer kept out (settle).
+func (m *Machine) Keep(repositories []string, at time.Time) {
+	m.mu.Lock()
+	m.keeping = keeping{answered: true, at: at, repositories: map[string]bool{}}
+	for _, repository := range repositories {
+		m.keeping.repositories[repository] = true
+	}
+	ctx := m.background
+	m.mu.Unlock()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.settle(ctx)
+}
+
+// settle deletes the job VM when it is to go (goes): it is left to the next look while a start or a deletion holds the
+// VM's lifecycle, as that one decides it then.
+func (m *Machine) settle(ctx context.Context) {
+	if !m.lifecycle.TryLock() {
+		return
+	}
+	defer m.lifecycle.Unlock()
+	m.mu.Lock()
+	vm := m.vm
+	why := m.goes(vm)
+	if why != "" {
+		m.vm = nil
+		m.notify()
+	}
+	m.mu.Unlock()
+	if why == "" {
+		return
+	}
+	if err := m.destroy(context.WithoutCancel(ctx), vm.name); err != nil {
+		m.logf("the job VM %s goes (%s), and could not be deleted: %v", vm.name, why, err)
+		return
+	}
+	m.logf("deleted the job VM %s: %s", vm.name, why)
+}
+
+// goes is, under mu, why job VM vm is to go now, "" while it stays. A spent one goes once none of its runners is left in
+// it. Any other stays while a runner of its repository is in it or starts, and, with none, while Symphony's latest
+// answer names its repository; before Symphony's first answer since the agent's start, it stays. With no answer for
+// KeepFor, whether one came since the start or not, it goes.
+func (m *Machine) goes(vm *jobVM) string {
+	if vm == nil {
+		return ""
+	}
+	inVM, starting := false, false
+	for _, kept := range m.runners {
+		if kept.Repository == vm.repository {
+			inVM, starting = inVM || kept.Slot > 0, starting || kept.Slot == 0
+		}
+	}
+	since := m.keeping.at
+	if !m.keeping.answered {
+		since = m.started
+	}
+	switch {
+	case inVM:
+		return ""
+	case vm.spent:
+		return "a removal left a process in it, and none of its runners is left"
+	case starting:
+		return ""
+	case m.KeepFor > 0 && m.now().Sub(since) > m.KeepFor:
+		return fmt.Sprintf("Symphony did not answer for %s, and none of its runners is left", m.KeepFor)
+	case !m.keeping.answered, m.keeping.repositories[vm.repository]:
+		return ""
+	}
+	return "Symphony keeps no job VM of " + vm.repository + ", and none of its runners is left"
 }
 
 // readRecords are the runners' records an earlier agent kept.

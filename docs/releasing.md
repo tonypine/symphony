@@ -185,7 +185,8 @@ for the macOS end-to-end test, which installs a host agent of its own with `sudo
 runs. With the variable unset, and in a pull request from a fork, which gets no variables, the labels are
 `["self-hosted","macOS","tahoe"]`. `MACOS_RUNNER` set to `["self-hosted","symphony-macos"]` sends the others to the Macs whose
 GitHub jobs Symphony runs ([GitHub jobs](../lib/symphony_elixir/infrastructure/README.md#github-jobs)), each job in a slot of its
-repository's job VM.
+repository's job VM. The jobs of one repository are not kept apart there: they run as one administrator user, so a release job,
+which holds the signing secrets, would run in the same job VM as the repository's other jobs, and they can read what it has.
 
 A step that needs the screen, or changes the login session, runs through
 [`desktop-step.sh`](../scripts/ci/desktop-step.sh), which works on both. In a job VM the job runs as the desktop's user, logged in

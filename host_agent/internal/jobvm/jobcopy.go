@@ -40,23 +40,25 @@ const (
 	tccDatabase = "/Library/Application Support/com.apple.TCC/TCC.db"
 )
 
-// JobCopyName is the name of the job copy of the set-up copy setUpCopy: symphony.job.<the set-up copy's image digest and
-// set-up version>.<recipeVersion>.
-func JobCopyName(setUpCopy string) string {
-	return JobCopyPrefix + strings.TrimPrefix(setUpCopy, setUpCopyPrefix) + "." + recipeVersion()
+// JobCopyName is the name of the job copy of the set-up copy setUpCopy, its job starter the program whose SHA-256 is
+// starter: symphony.job.<the set-up copy's image digest and set-up version>.<recipeVersion>.
+func JobCopyName(setUpCopy, starter string) string {
+	return JobCopyPrefix + strings.TrimPrefix(setUpCopy, setUpCopyPrefix) + "." + recipeVersion(starter)
 }
 
 // recipeVersion names what the job copy is made with and of: GitHub's runner program, the tart guest agent, the job
-// starter's place and grants, the desktop user, the packet filter it takes away and every script of the recipe. A change of any of them names another job copy.
-func recipeVersion() string {
-	sum := sha256.Sum256([]byte(recipeParts()))
+// starter (the agent's own program, by its SHA-256 starter: a new agent build makes a new job copy) with its place and
+// grants, the desktop user, the packet filter it takes away and every script of the recipe. A change of any of them names
+// another job copy.
+func recipeVersion(starter string) string {
+	sum := sha256.Sum256([]byte(recipeParts(starter)))
 	return hex.EncodeToString(sum[:])[:12]
 }
 
 // recipeParts is everything recipeVersion names, each part led by its length.
-func recipeParts() string {
+func recipeParts(starter string) string {
 	var parts strings.Builder
-	for _, part := range []string{githubrunner.Version, githubrunner.MacDigest, GuestAgentVersion, GuestAgentArchiveDigest, guestAgentProgram,
+	for _, part := range []string{starter, githubrunner.Version, githubrunner.MacDigest, GuestAgentVersion, GuestAgentArchiveDigest, guestAgentProgram,
 		JobStarter, DesktopUser, jobsFolder, agentProgram, tccDatabase, desktopPfAnchor, desktopPfRules, desktopPfDaemon, desktopPfLabel,
 		administratorScript, networkScript, starterScript, grantsScript, programScript, homeScript, guestAgentScript, internetScript} {
 		fmt.Fprintf(&parts, "%d\n%s\n", len(part), part)
@@ -72,7 +74,26 @@ type copying struct {
 	failedAt time.Time
 }
 
-func (m *Machine) jobCopyName() string { return JobCopyName(tart.CopyName(m.Image)) }
+func (m *Machine) jobCopyName() string {
+	digest, _ := m.starterDigest()
+	return JobCopyName(tart.CopyName(m.Image), digest)
+}
+
+// starterDigest is the SHA-256 of AgentProgram, the job starter the job copy holds, read once: the agent's program does
+// not change while it runs.
+func (m *Machine) starterDigest() (string, error) {
+	m.starter.once.Do(func() {
+		if m.AgentProgram == "" {
+			m.starter.err = errors.New("this agent does not know its own program, the job starter")
+			return
+		}
+		m.starter.digest, m.starter.err = FileDigest(m.AgentProgram)
+		if m.starter.err != nil {
+			m.starter.err = fmt.Errorf("this agent's own program, the job starter: %w", m.starter.err)
+		}
+	})
+	return m.starter.digest, m.starter.err
+}
 
 // copyMaking is the note that is there while the job copy is made: a job copy of its name with the note is not whole.
 func (m *Machine) copyMaking() hostvm.Making { return hostvm.MakingIn(m.vmFolder(), m.jobCopyName()) }
@@ -136,7 +157,8 @@ func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
 	if _, held := vms[setUp]; !held {
 		return errors.New("This Mac has no set-up copy of a VM yet.")
 	}
-	if full, err := m.twoMacOSRunning(ctx, vms); err != nil || full {
+	// The job VM is counted in: the making's VM would be one more.
+	if full, err := m.twoMacOSRunning(ctx, vms, true); err != nil || full {
 		return errors.Join(err, errorIf(full, twoMacOSVMs))
 	}
 	program, err := m.Program(ctx)
@@ -147,8 +169,8 @@ func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if m.AgentProgram == "" {
-		return errors.New("this agent does not know its own program, the job starter")
+	if _, err := m.starterDigest(); err != nil {
+		return err
 	}
 	if err := m.removeHalfMadeCopy(ctx); err != nil {
 		return err

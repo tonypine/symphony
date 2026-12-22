@@ -3,7 +3,9 @@ package jobvm
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 	"github.com/tonypine/symphony/host_agent/internal/tart"
 )
 
@@ -33,8 +36,15 @@ type world struct {
 	lines  []string
 	stdins map[int]string
 	vms    map[string]*guest
-	// fence is what a VM's fence check prints.
-	fence string
+	// fence is what a VM's fence check prints of its gateway and GitHub; addresses are the Mac's own, which the check tries
+	// too, and reached those it reaches.
+	fence     string
+	addresses []string
+	reached   map[string]bool
+	// listExtra is a line the VM's listing says beyond those asked of, as a job may make it say.
+	listExtra string
+	// uid, when set, is what `id -u` says of the desktop user in every VM (502 when not).
+	uid string
 	// filterStays: the recipe's network step ends well, yet the desktop user's packet filter stays.
 	filterStays bool
 	// fail makes the command lines that start with one of its keys fail.
@@ -42,6 +52,10 @@ type world struct {
 	// deleting, when set, is told of a `tart delete` and holds it until release is closed.
 	deleting chan string
 	release  chan struct{}
+	// holding, when set, is told of the first command line that holds hold, and holds it until let is closed.
+	hold    string
+	holding chan string
+	let     chan struct{}
 }
 
 // guest is a VM tart holds: whether it runs, whether its desktop user logs in at boot and is at the desktop, whether
@@ -85,13 +99,13 @@ func newWorld(t *testing.T) *world {
 	w := &world{t: t, stdins: map[int]string{}, vms: map[string]*guest{}, fence: defaultFence}
 	w.vms["ci-macos"] = &guest{state: "running", system: "darwin", runners: map[string]*guestRunner{}}
 	w.vms[tart.CopyName(image)] = &guest{state: "stopped", system: "darwin", offline: true, runners: map[string]*guestRunner{}}
-	w.vms[JobCopyName(tart.CopyName(image))] = &guest{state: "stopped", system: "darwin", autoLogin: true, installed: true, runners: map[string]*guestRunner{}}
+	w.vms[jobCopy()] = &guest{state: "stopped", system: "darwin", autoLogin: true, installed: true, runners: map[string]*guestRunner{}}
 	return w
 }
 
 // withoutJobCopy is w with no job copy.
 func (w *world) withoutJobCopy() *world {
-	delete(w.vms, JobCopyName(tart.CopyName(image)))
+	delete(w.vms, jobCopy())
 	return w
 }
 
@@ -130,7 +144,18 @@ func (w *world) machine(settings Settings) (*Machine, *bytes.Buffer) {
 	m.FileDigest = func(string) (string, error) { return SoftnetProgramDigest, nil }
 	m.GuestWait, m.RecoverWait, m.AnswerWithin, m.Poll, m.ListFor = time.Second, time.Second, time.Second, time.Millisecond, 0
 	m.Sleep = func(time.Duration) { time.Sleep(time.Millisecond) }
+	m.MacCores, m.MacMemoryMB = func() int { return 16 }, func() int { return 65536 }
+	m.Addresses = func() ([]string, error) { return w.addresses, nil }
+	// Answered by a Symphony that says nothing of the job VMs to keep: each goes with its last runner. A test of Keep says
+	// otherwise.
+	m.Keep(nil, time.Now())
 	return m, &logs
+}
+
+// jobCopy is the job copy's name in a world: its set-up copy's, and its job starter the agent's program machine writes.
+func jobCopy() string {
+	sum := sha256.Sum256([]byte("this agent's program"))
+	return JobCopyName(tart.CopyName(image), hex.EncodeToString(sum[:]))
 }
 
 // fetched is a fetch of the fence that answers a program of the test's at once.
@@ -159,7 +184,15 @@ func (w *world) Run(_ context.Context, stdin io.Reader, program string, args ...
 		w.stdins[len(w.lines)-1] = string(read)
 	}
 	deleting, release := w.deleting, w.release
+	holding, let := (chan string)(nil), w.let
+	if w.hold != "" && strings.Contains(line, w.hold) {
+		holding, w.hold = w.holding, ""
+	}
 	w.mu.Unlock()
+	if holding != nil {
+		holding <- line
+		<-let
+	}
 	if deleting != nil && len(args) == 2 && args[0] == "delete" {
 		deleting <- args[1]
 		<-release
@@ -251,6 +284,9 @@ func (w *world) inGuest(vm *guest, command []string, stdin string) (string, erro
 		vm.state, vm.atDesktop = "stopped", false
 		return "", errors.New("the connection closed")
 	case line == "/usr/bin/id -u "+DesktopUser:
+		if w.uid != "" {
+			return w.uid + "\n", nil
+		}
 		return "502\n", nil
 	case line == "/usr/bin/sudo -n /bin/launchctl print gui/502":
 		if vm.atDesktop {
@@ -261,8 +297,14 @@ func (w *world) inGuest(vm *guest, command []string, stdin string) (string, erro
 		vm.autoLogin = true
 		vm.recipe = append(vm.recipe, "desktop-user")
 		return "", nil
-	case len(command) > 3 && command[0] == "/bin/sh" && command[3] == "fence":
-		return w.fence, nil
+	case len(command) > 5 && command[0] == "/bin/sh" && command[3] == "fence":
+		said := w.fence
+		for _, address := range command[6:] {
+			if address != "192.168.64.1" {
+				said += "user " + address + map[bool]string{true: " reached\n", false: " blocked\n"}[w.reached[address]]
+			}
+		}
+		return said, nil
 	case len(command) > 5 && command[2] == "/bin/sh" && command[3] == "-c":
 		return w.script(vm, command[5], command[6:], stdin)
 	}
@@ -306,8 +348,12 @@ func (w *world) script(vm *guest, what string, args []string, stdin string) (str
 		vm.runners[args[3]] = &guestRunner{slot: args[4], job: args[5], running: true, configuration: stdin}
 		return "", nil
 	case "list":
+		// uid jobs id...: only the runners asked of are said.
 		var said strings.Builder
 		for _, id := range slices.Sorted(maps.Keys(vm.runners)) {
+			if !slices.Contains(args[2:], id) {
+				continue
+			}
 			runner := vm.runners[id]
 			running, status := "no", runner.status
 			if runner.running {
@@ -316,17 +362,25 @@ func (w *world) script(vm *guest, what string, args []string, stdin string) (str
 			if status == "" {
 				status = "-"
 			}
-			printed := "-"
+			printed, took := "-", map[bool]string{true: "yes", false: "no"}[githubrunner.SaysItTookAJob(runner.log)]
 			if runner.log != "" {
-				printed = base64.StdEncoding.EncodeToString([]byte(runner.log))
+				printed = base64.StdEncoding.EncodeToString([]byte(runner.log[max(0, len(runner.log)-printedBytes):]))
 			}
-			fmt.Fprintf(&said, "runner %s %s %s %s %s\n", id, runner.slot, running, status, printed)
+			fmt.Fprintf(&said, "runner %s %s %s %s %s\n", id, running, status, took, printed)
 		}
-		return said.String(), nil
+		return said.String() + w.listExtra, nil
+	case "unrecorded":
+		// jobs id...: the runners' folders no id names go.
+		for id := range vm.runners {
+			if !slices.Contains(args[1:], id) {
+				delete(vm.runners, id)
+			}
+		}
+		return "", nil
 	case "remove":
 		if runner := vm.runners[args[2]]; runner != nil && runner.stubborn {
 			said := "processes that carry SYMPHONY_JOB=" + args[2] + " still run: 812"
-			return said, errors.New("exit status 1: " + said)
+			return said, errors.New("exit status 3: " + said)
 		}
 		delete(vm.runners, args[2])
 		return "", nil

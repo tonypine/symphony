@@ -85,6 +85,8 @@ func TestTrialRunsAJobVM(t *testing.T) {
 			t.Error("the job VM is left")
 		}
 	}()
+	// Symphony keeps the repository's job VM: it has jobs to come.
+	m.Keep([]string{"trial-job-vm"}, time.Now())
 	if err := m.Start(ctx, start("trial_1", "trial-job-vm")); err != nil {
 		t.Fatal(err)
 	}
@@ -103,11 +105,45 @@ func TestTrialRunsAJobVM(t *testing.T) {
 			}
 			t.Logf("%5.1f min  it ended: %q", time.Since(started).Minutes(), found.Output)
 			trialGuest(t, m, NamePrefix+"trial-job-vm")
+			trialKept(t, m)
 			return
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("still running: %+v", found)
 		}
+	}
+}
+
+// trialKept checks that the next runner, started right after the first was removed, starts in the same job VM while
+// Symphony keeps it, and that the VM goes once Symphony keeps it no more.
+func trialKept(t *testing.T, m *Machine) {
+	t.Helper()
+	ctx := context.Background()
+	m.mu.Lock()
+	first := m.vm
+	m.mu.Unlock()
+	if err := m.Remove(ctx, "trial_1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Start(ctx, start("trial_2", "trial-job-vm")); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	same := m.vm == first
+	m.mu.Unlock()
+	if !same {
+		t.Fatal("the next runner started in another job VM")
+	}
+	if err := m.Remove(ctx, "trial_2"); err != nil {
+		t.Fatal(err)
+	}
+	m.Keep([]string{}, time.Now())
+	vms, err := m.localVMs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, there := vms[NamePrefix+"trial-job-vm"]; there {
+		t.Fatal("the job VM is kept once Symphony keeps it no more")
 	}
 }
 
@@ -200,6 +236,8 @@ func TestTrialRunsGitHubsRunner(t *testing.T) {
 			t.Error("the job VM is left")
 		}
 	}()
+	// As a Symphony that names no job VM to keep: the VM goes with its last runner.
+	m.Keep(nil, time.Now())
 	begin := start("trial_real", "trial-real")
 	begin.Configuration = string(configuration)
 	if err := m.Start(ctx, begin); err != nil {

@@ -87,8 +87,10 @@ type Runners struct {
 	// starting are those whose start goes on, ended what a report has to say of those that could not start or were ended for
 	// memory, and stopped those
 	// Symphony stopped, whose end is no breakdown. cancels ends a start that goes on, when Symphony stops its runner. removals
-	// are those that go on, and awaited the running ones whose end is waited for.
+	// are those that go on, and awaited the running ones whose end is waited for. finished counts the starts that ended: a
+	// listing read while one ended may not hold what it started (Handle).
 	starting map[string]bool
+	finished int
 	cancels  map[string]context.CancelFunc
 	ended    map[string]manifest.GitHubRunner
 	stopped  map[string]bool
@@ -124,11 +126,24 @@ func (r *Runners) Handle(ctx context.Context, command commands.Command) error {
 	if !repositoryForm.MatchString(asked.Repository) {
 		return commands.Decline("the command names no repository")
 	}
-	found, err := r.Machine.List(ctx)
-	if err != nil {
-		return err
+	// Listed before the lock, as listing may take an exec into a VM: when a start ended meanwhile, the listing may miss the
+	// runner it started, and it is read again. Symphony sends a start again while it waits for the runner, and a second
+	// start of a runner that runs would end it.
+	var found []Found
+	for {
+		r.mu.Lock()
+		finished := r.finished
+		r.mu.Unlock()
+		var err error
+		if found, err = r.Machine.List(ctx); err != nil {
+			return err
+		}
+		r.mu.Lock()
+		if r.finished == finished {
+			break
+		}
+		r.mu.Unlock()
 	}
-	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.updating {
 		return fmt.Errorf("the agent is being updated")
@@ -170,6 +185,7 @@ func (r *Runners) start(ctx context.Context, id, repository string) {
 		r.mu.Lock()
 	}
 	delete(r.starting, id)
+	r.finished++
 	r.cancels[id]()
 	delete(r.cancels, id)
 	if err != nil {

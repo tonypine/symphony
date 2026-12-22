@@ -757,11 +757,14 @@ is `symphony-macos` in a Mac's job VM (below), in GitHub's own runner program, r
   already or which holds none, while a slot is free, and tries first the Mac that holds the repository's job VM. A Mac holds one
   job VM at a time (macOS runs two macOS VMs, and the tickets' VM is one), so another repository's jobs wait, and the job says
   why.
-- Symphony's state decides when a job VM goes. Each answer to a Mac's report names the repositories whose job VM it keeps
-  (`job_vm_keep`, `Runners.list_kept_job_vms/1`): those of its runners that have not ended, else the repository of its runner that
-  ended last while a macOS job of that repository's own code waits or runs. A job VM with no runner left is deleted when an
-  answer does not name its repository, never before the first answer since the agent's start, and after ten minutes with no
-  answer at all.
+- Symphony's state decides when a job VM goes. It names the repositories whose job VM a Mac keeps
+  (`Runners.list_kept_job_vms/1`): those of its runners that have not ended, else the repository of its runner that ended
+  last while a macOS job of that repository's own code waits or runs. The Mac is told the moment that changes: `job_vm.keep`
+  on its command stream, sent at the look that follows GitHub's word of a job or a report of a runner
+  (`GitHubRunners`), so a job cancelled while it waits takes its idle job VM with it at once. The answer to each report says
+  the same (`job_vm_keep`), for a Mac whose stream was down. A job VM with no runner left is deleted when the Mac is told a
+  list that does not name its repository, never before it was told once since the agent's start, and after ten minutes of
+  hearing nothing.
 - A job VM that can't be trusted or cleaned is deleted. One whose guest stays silent for the whole wait (10 minutes), or that
   stopped, is lost: its runners are reported ended, with why, and it is deleted. A removal that leaves a process spends it: it
   takes no new runner, is deleted once none of its runners is left, and the next start clones a fresh one. After an agent

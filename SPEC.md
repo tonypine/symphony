@@ -1794,7 +1794,10 @@ Fields:
     `symphony-linux` gets a runner on a Linux VM that takes GitHub jobs, in a container of its own beside
     the VM's tickets. One that asks for `symphony-macos` gets a runner on a Mac, in the job VM of its
     repository that the Mac's own agent makes (`SymphonyElixir.Infrastructure.JobVmSettings`); a Mac
-    holds one job VM at a time. A macOS VM takes tickets only (`SymphonyElixir.Infrastructure.VmLimits`).
+    holds one job VM at a time, and placement tries first the Mac that holds the repository's. The job
+    VM is the wall between repositories and between a job and the Mac; the jobs of one repository
+    trust each other, as they run as one administrator user in it, side by side and one after the
+    other while it lives. A macOS VM takes tickets only (`SymphonyElixir.Infrastructure.VmLimits`).
   - `fallback_poll_interval_ms` (integer, default `300000`): the PR and CI watcher's timed poll
     while deliveries are healthy.
   - `silence_alert_minutes` (integer, default `10`): a repository with no delivery for this long is
@@ -5617,8 +5620,16 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   ones queued last say why they wait, as many as have no runner on its way.
 - A person's change of what a Mac's job VM is made with (Job VM…, `PUT /api/v1/control/infrastructure/hosts/:id/job_vm`:
   `cpu`, `memory_mb`, `slots`, the jobs it runs at once, 4 at most) records `person.action` (`change_job_vm`) and
-  `infrastructure.job_vm_changed` (`host_id`, `cpu`, `memory_mb`, `slots`) on the infrastructure stream. It holds from the next
-  job VM the Mac makes: its agent hears it in the answer to each report (`job_vm`).
+  `infrastructure.job_vm_changed` (`host_id`, `cpu`, `memory_mb`, `slots`) on the infrastructure stream. Its agent hears it in the
+  answer to each report (`job_vm`): `slots` holds at once, cores and memory from the next job VM the Mac makes.
+- Symphony decides when a Mac's job VM goes: it names the repositories whose job VM the Mac keeps, those of its runners that
+  have not ended, else the repository of its runner that ended last while a macOS job of that repository's own code waits or
+  runs. It tells the Mac the moment that changes (`job_vm.keep` on its command stream, at the look that follows GitHub's word
+  of a job or a report of a runner), and again in the answer to each report (`job_vm_keep`), for a Mac whose stream was down.
+  The agent deletes a job VM with no runner left when it is told one that does not name its repository, never before it was
+  told once since its start, and after ten minutes of hearing nothing. A job VM whose guest
+  stays silent is lost (its runners end, with why) and deleted, and one a runner's removal left a process in takes no new
+  runner and is deleted once its runners are gone.
 - A GitHub job's or runner's row that is added or changes, and a queued job whose wait changed, sends a notice on the live
   channel (issue id `infrastructure`): `infrastructure.github_job_changed` (`github_job_id`, `repository_id`, `state`) or
   `infrastructure.github_runner_changed` (`runner_id`, `host_id`, `repository_id`, `state`). The notice is kept on no stream;

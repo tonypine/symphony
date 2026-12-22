@@ -25,33 +25,44 @@ import (
 // its slot, its launchd job, its job script, what it printed and, once it ended, its status).
 
 // Start is githubrunner.Machine: it starts runner start.ID in its repository's job VM, which it makes when there is none,
-// in the lowest slot no runner of the VM holds. The configuration goes to the VM on `tart exec`'s standard input, into a
-// file of the desktop user's alone that the job reads and deletes: on no command line, in no log.
+// in the lowest slot no runner of the VM holds; while every slot is held and one of them is the slot of a runner that
+// ended or is being removed, it waits for that removal. The configuration goes to the VM on `tart exec`'s standard input,
+// into a file of the desktop user's alone that the job reads and deletes: on no command line, in no log. A start for a
+// runner the Mac holds already, for the same repository, does nothing: Symphony sends a start again while it waits.
 func (m *Machine) Start(ctx context.Context, start githubrunner.Start) error {
 	if !repositoryForm.MatchString(start.Repository) {
 		return fmt.Errorf("%q is no repository's key", start.Repository)
 	}
+	if !idForm.MatchString(start.ID) {
+		return fmt.Errorf("%q is no runner's id", start.ID)
+	}
 	m.recover(ctx)
 	m.mu.Lock()
-	_, held := m.runners[start.ID]
+	kept, held := m.runners[start.ID]
 	var err error
-	if held {
-		err = fmt.Errorf("GitHub runner %s is on this Mac already", start.ID)
-	} else {
-		// From now on the VM is not deleted under the start (deleteIfIdle).
+	switch {
+	case held && kept.Repository == start.Repository:
+		m.mu.Unlock()
+		return nil
+	case held:
+		err = fmt.Errorf("GitHub runner %s is on this Mac already, for %s", start.ID, kept.Repository)
+	default:
+		// From now on the VM is not deleted under the start (goes).
 		err = m.keep(start.ID, record{Repository: start.Repository})
 	}
 	m.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	vm, err := m.ensureVM(ctx, start.Repository)
-	if err != nil {
-		return err
-	}
-	slot, err := m.takeSlot(start.ID, vm)
-	if err != nil {
-		return err
+	var vm *jobVM
+	slot := 0
+	for slot == 0 {
+		if vm, err = m.ensureVM(ctx, start.Repository); err != nil {
+			return err
+		}
+		if slot, err = m.takeSlot(ctx, start.ID, vm); err != nil {
+			return err
+		}
 	}
 	runner := vm.jobs() + "/runners/" + start.ID
 	job := launchdJob(jobLabel+start.ID, []string{JobStarter, "/bin/sh", runner + "/job.sh"}, jobEnvironment(start.ID, slot), runner+"/log", "Aqua")
@@ -140,23 +151,54 @@ unset configuration
 finish $?
 `
 
-// takeSlot gives runner id the lowest slot of vm no other runner of it holds.
-func (m *Machine) takeSlot(id string, vm *jobVM) (int, error) {
+// takeSlot gives runner id the lowest slot of vm no other runner of it holds; 0 when vm is no longer the job VM, or is
+// spent, for the start to look again. While none is free, it waits for a runner's removal that goes on, or that comes
+// for a runner that ended (Symphony takes its end, then removes it); with neither, the start asks for more than the VM
+// runs.
+func (m *Machine) takeSlot(ctx context.Context, id string, vm *jobVM) (int, error) {
 	slots := m.settings().Slots
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	taken := map[int]bool{}
-	for other, kept := range m.runners {
-		if other != id && kept.Repository == vm.repository {
-			taken[kept.Slot] = true
+	for {
+		m.mu.Lock()
+		if m.vm != vm || vm.spent {
+			m.mu.Unlock()
+			return 0, nil
+		}
+		taken := map[int]bool{}
+		var holders []string
+		removing := false
+		for other, kept := range m.runners {
+			if other != id && kept.Repository == vm.repository && kept.Slot > 0 {
+				taken[kept.Slot] = true
+				holders = append(holders, other)
+				removing = removing || m.removing[other]
+			}
+		}
+		for slot := 1; slot <= slots; slot++ {
+			if !taken[slot] {
+				err := m.keep(id, record{Repository: vm.repository, Slot: slot})
+				m.mu.Unlock()
+				m.forgetListed()
+				return slot, err
+			}
+		}
+		changed := m.changes()
+		m.mu.Unlock()
+		if !removing {
+			inside, err := m.readRunners(ctx, vm)
+			if err != nil {
+				return 0, fmt.Errorf("%s's job VM has no free slot, and its runners could not be read: %w", vm.repository, err)
+			}
+			for _, holder := range holders {
+				removing = removing || !inside[holder].running
+			}
+		}
+		if !removing {
+			return 0, fmt.Errorf("%s's job VM has no free slot: it runs %d jobs at once.", vm.repository, slots)
+		}
+		if err := m.waitFor(ctx, "a slot of "+vm.repository+"'s job VM, once its ended runner is removed", changed); err != nil {
+			return 0, err
 		}
 	}
-	for slot := 1; slot <= slots; slot++ {
-		if !taken[slot] {
-			return slot, m.keep(id, record{Repository: vm.repository, Slot: slot})
-		}
-	}
-	return 0, fmt.Errorf("%s's job VM has no free slot: it runs %d jobs at once.", vm.repository, slots)
 }
 
 // writeTarball writes folder to out as a gzipped tarball: its files, folders and links, with their modes.
@@ -210,65 +252,99 @@ func writeTarball(out io.Writer, folder string) error {
 	return zipped.Close()
 }
 
-// inVM is a runner as its VM holds it: its slot, whether its launchd job runs, and how it ended once it did.
+// inVM is a runner as its VM holds it: whether its launchd job runs, how it ended once it did, whether it took a job, and
+// the end of what it printed.
 type inVM struct {
-	slot      int
 	running   bool
 	hasStatus bool
 	status    int
-	// printed is what its program printed, and printedErr why it could not be read.
+	tookJob   bool
+	// printed is the end of what its program printed (printedBytes at most), and printedErr why it could not be read.
 	printed    string
 	printedErr error
 }
 
-// listScript says, as root, each runner in user uid $1's symphony-jobs folder $2: its id, its slot, whether its launchd
-// job runs and its status ("-" while it has none).
-const listScript = `uid=$1
-cd "$2/runners" 2> /dev/null || exit 0
-for id in *; do
-  [ -d "$id" ] || continue
-  slot=$(cat "$id/slot" 2> /dev/null || echo 0)
+// printedBytes is the most of a runner's log a listing carries: the end of it. Whether it took a job is looked for in the
+// whole log, in the VM.
+const printedBytes = 64 << 10
+
+// listScript says, as root, each runner $3 on (those the Mac started) in user uid $1's symphony-jobs folder $2: its id,
+// whether its launchd job runs, its status ("-" while it has none), whether its log says it took a job, and the end of
+// its log (printedBytes at most), in base64 ("-" for none). A folder the Mac did not name is not read.
+const listScript = `uid=$1 jobs=$2
+shift 2
+for id in "$@"; do
+  runner="$jobs/runners/$id"
+  [ -d "$runner" ] || continue
   status=-
-  [ -f "$id/status" ] && status=$(tr -d ' \n' < "$id/status")
+  [ -f "$runner/status" ] && status=$(head -c 16 "$runner/status" | tr -cd '0-9')
   running=no
   if /bin/launchctl print "gui/$uid/` + jobLabel + `$id" 2> /dev/null | grep -q 'state = running'; then running=yes; fi
-  printf 'runner %s %s %s %s ' "$id" "${slot:-0}" "$running" "${status:--}"
-  if [ -s "$id/log" ]; then /usr/bin/base64 -i "$id/log" | tr -d '\n'; else printf -; fi
+  took=no
+  /usr/bin/grep -Eq '^([^ ]+ [^ ]+Z: )?Running job: ' "$runner/log" 2> /dev/null && took=yes
+  printf 'runner %s %s %s %s ' "$id" "$running" "${status:--}" "$took"
+  if [ -s "$runner/log" ]; then /usr/bin/tail -c ` + "65536" + ` "$runner/log" | /usr/bin/base64 | tr -d '\n'; else printf -; fi
   echo
 done`
 
-// readRunners are the runners vm holds, by id, with what each printed: one exec, shared by every caller within ListFor
-// (a report, the wait for a runner's end and a command may ask at once).
+// readRunners are the runners the Mac started in vm, by id, with what each printed: one exec, shared by every caller
+// within ListFor (a report, the wait for a runner's end and a command may ask at once). What the VM says is checked as
+// what it must be: a runner it was asked of, a status of 0 to 255; anything else is left out.
 func (m *Machine) readRunners(ctx context.Context, vm *jobVM) (map[string]inVM, error) {
+	return m.readRunnersIn(ctx, vm, vm.jobs())
+}
+
+// readRunnersIn is readRunners with the VM's symphony-jobs folder at jobs.
+func (m *Machine) readRunnersIn(ctx context.Context, vm *jobVM, jobs string) (map[string]inVM, error) {
 	m.listing.Lock()
 	defer m.listing.Unlock()
 	if m.listed.vm == vm && time.Since(m.listed.at) < m.ListFor {
 		return m.listed.runners, nil
 	}
-	said, err := m.asRoot(ctx, vm.name, nil, listScript, "list", vm.uid, vm.jobs())
+	m.mu.Lock()
+	asked := map[string]bool{}
+	ids := []string{}
+	for id, kept := range m.runners {
+		if kept.Repository == vm.repository && kept.Slot > 0 {
+			asked[id] = true
+			ids = append(ids, id)
+		}
+	}
+	m.mu.Unlock()
+	said, err := m.asRoot(ctx, vm.name, nil, listScript, "list", append([]string{vm.uid, jobs}, ids...)...)
 	if err != nil {
 		return nil, err
 	}
+	m.heard(vm)
 	found := map[string]inVM{}
 	for _, line := range strings.Split(said, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) != 6 || fields[0] != "runner" {
+		if len(fields) != 6 || fields[0] != "runner" || !asked[fields[1]] || fields[2] != "yes" && fields[2] != "no" {
 			continue
 		}
-		runner := inVM{running: fields[3] == "yes"}
-		runner.slot, _ = strconv.Atoi(fields[2])
-		if fields[4] != "-" {
-			status, err := strconv.Atoi(fields[4])
-			runner.hasStatus, runner.status = err == nil, status
+		runner := inVM{running: fields[2] == "yes", tookJob: fields[4] == "yes"}
+		if status, err := strconv.Atoi(fields[3]); err == nil && status >= 0 && status <= 255 && len(fields[3]) <= 3 {
+			runner.hasStatus, runner.status = true, status
 		}
 		if fields[5] != "-" {
 			printed, err := base64.StdEncoding.DecodeString(fields[5])
+			if err == nil && len(printed) > printedBytes {
+				err = fmt.Errorf("the VM sent %d bytes of it, more than the %d asked for", len(printed), printedBytes)
+				printed = printed[len(printed)-printedBytes:]
+			}
 			runner.printed, runner.printedErr = string(printed), err
 		}
 		found[fields[1]] = runner
 	}
 	m.listed.vm, m.listed.at, m.listed.runners = vm, time.Now(), found
 	return found, nil
+}
+
+// heard notes that vm's guest answered: it is no longer silent.
+func (m *Machine) heard(vm *jobVM) {
+	m.mu.Lock()
+	vm.silentSince = time.Time{}
+	m.mu.Unlock()
 }
 
 // forgetListed has the next List read the VM again: a runner started or removed since.
@@ -278,28 +354,34 @@ func (m *Machine) forgetListed() {
 	m.listed.vm = nil
 }
 
-// List is githubrunner.Machine: every runner the Mac holds, until it is removed, as its job VM says it stands.
+// List is githubrunner.Machine: every runner the Mac holds, until it is removed, as its job VM says it stands. A job VM
+// that stopped, or whose guest has not answered for GuestWait, is lost (lostVM): its runners are listed as ended, with
+// why, and it is deleted.
 func (m *Machine) List(ctx context.Context) ([]githubrunner.Found, error) {
 	m.recover(ctx)
-	m.mu.Lock()
-	vm, records, lost := m.vm, maps.Clone(m.runners), maps.Clone(m.lost)
-	m.mu.Unlock()
-	var inside map[string]inVM
-	if vm != nil && holdsRunnerOf(records, vm.repository) {
-		var err error
-		if inside, err = m.readRunners(ctx, vm); err != nil {
-			why, gone := m.lostVM(ctx, vm, err)
-			if !gone {
-				return nil, fmt.Errorf("the runners in the job VM %s could not be read: %w", vm.name, err)
-			}
-			for id, kept := range records {
-				if kept.Repository == vm.repository {
-					lost[id] = why
+	m.settle(ctx)
+	for look := 0; ; look++ {
+		m.mu.Lock()
+		vm, records, lost := m.vm, maps.Clone(m.runners), maps.Clone(m.lost)
+		m.mu.Unlock()
+		var inside map[string]inVM
+		if vm != nil && holdsRunnerIn(records, vm.repository) {
+			var err error
+			if inside, err = m.readRunners(ctx, vm); err != nil {
+				if _, gone := m.lostVM(ctx, vm, err); !gone || look > 0 {
+					return nil, fmt.Errorf("the runners in the job VM %s could not be read: %w", vm.name, err)
 				}
+				// Once more, as the VM's loss left them.
+				continue
 			}
-			vm = nil
 		}
+		return standing(vm, records, lost, inside), nil
 	}
+}
+
+// standing is how each runner of records stands: lost with why, cut short when vm, the job VM, is not its own or holds no
+// such runner, else as inside, the VM's listing, says.
+func standing(vm *jobVM, records map[string]record, lost map[string]string, inside map[string]inVM) []githubrunner.Found {
 	found := []githubrunner.Found{}
 	for id, kept := range records {
 		runner := githubrunner.Found{ID: id, Status: 137}
@@ -313,7 +395,7 @@ func (m *Machine) List(ctx context.Context) ([]githubrunner.Found, error) {
 			runner.Running = state.running
 			printed, err := githubrunner.ReadPrinted(strings.NewReader(state.printed), state.running)
 			err = errors.Join(state.printedErr, err)
-			runner.TookJob = printed.TookJob
+			runner.TookJob = state.tookJob || printed.TookJob
 			if !runner.Running {
 				runner.Output = printed.Last()
 				if err != nil {
@@ -334,43 +416,64 @@ func (m *Machine) List(ctx context.Context) ([]githubrunner.Found, error) {
 		}
 		found = append(found, runner)
 	}
-	return found, nil
+	return found
 }
 
-func holdsRunnerOf(records map[string]record, repository string) bool {
+// holdsRunnerIn is whether records hold a runner that has a slot in repository's job VM.
+func holdsRunnerIn(records map[string]record, repository string) bool {
 	for _, kept := range records {
-		if kept.Repository == repository {
+		if kept.Repository == repository && kept.Slot > 0 {
 			return true
 		}
 	}
 	return false
 }
 
-// lostVM is, when vm no longer runs (failure is how reading it failed), why its runners ended, with the VM deleted and
-// its runners kept as lost; gone is false while it runs, as failure was then something else.
+// lostVM is, when failure is how a command in vm failed, whether vm is lost: it stopped, or its guest has not answered
+// for GuestWait, counted from the first failure since it last answered. A lost VM is deleted and its runners are kept as
+// ended, with why; gone is false while it is not lost. Once the job VM is another VM than vm, vm went already, and
+// nothing is done.
 func (m *Machine) lostVM(ctx context.Context, vm *jobVM, failure error) (why string, gone bool) {
+	now := m.now()
+	m.mu.Lock()
+	if vm.silentSince.IsZero() {
+		vm.silentSince = now
+	}
+	silentFor := now.Sub(vm.silentSince)
+	m.mu.Unlock()
 	vms, err := m.localVMs(ctx)
-	if err != nil || vms[vm.name] == "running" {
+	stopped := err == nil && vms[vm.name] != "running"
+	if !stopped && silentFor < m.GuestWait {
 		return "", false
 	}
 	m.lifecycle.Lock()
 	defer m.lifecycle.Unlock()
-	why = "Its job VM stopped while it ran: " + failure.Error() + m.runSaid(vm.name)
+	if stopped {
+		why = "Its job VM stopped while it ran: " + failure.Error() + m.runSaid(vm.name)
+	} else {
+		why = fmt.Sprintf("Its job VM stopped answering for %s: %s", silentFor.Round(time.Second), failure.Error())
+	}
 	m.mu.Lock()
-	if m.vm == vm {
-		m.vm = nil
-		for id, kept := range m.runners {
-			if kept.Repository == vm.repository {
-				if m.lost == nil {
-					m.lost = map[string]string{}
-				}
-				m.lost[id] = why
+	if m.vm != vm {
+		m.mu.Unlock()
+		return why, true
+	}
+	m.vm = nil
+	for id, kept := range m.runners {
+		if kept.Repository == vm.repository {
+			if m.lost == nil {
+				m.lost = map[string]string{}
 			}
+			m.lost[id] = why
 		}
 	}
+	m.notify()
 	m.mu.Unlock()
+	m.forgetListed()
 	if err := m.destroy(context.WithoutCancel(ctx), vm.name); err != nil {
-		m.logf("the job VM %s stopped by itself, and could not be deleted: %v", vm.name, err)
+		m.logf("the job VM %s is lost (%s), and could not be deleted: %v", vm.name, why, err)
+	} else {
+		m.logf("deleted the job VM %s: %s", vm.name, why)
 	}
 	return why, true
 }
@@ -399,36 +502,63 @@ func (m *Machine) AwaitEnd(ctx context.Context, id string) error {
 }
 
 // removeScript ends, as root, runner $3's launchd job in user uid $1's desktop session, every process that carries its
-// mark and those of its process group (which no other runner's job has: a group's number is used again once it is
-// empty), and removes its folder and its slot $4's copy of the program, in the symphony-jobs folder $2.
+// mark and those of its process group, and removes its folder and its slot $4's copy of the program, in the
+// symphony-jobs folder $2. The group is the job's own word (its group file): it is used only as a number above 1 that no
+// other runner's group file says too (a group's number is used again once it is empty). A process still there after the
+// sweep ends it with status 3, its folders left.
 const removeScript = sweepFunction + `uid=$1 jobs=$2 id=$3 slot=$4
 /bin/launchctl bootout "gui/$uid/` + jobLabel + `$id" 2> /dev/null
 set -e
-group=$(cat "$jobs/runners/$id/group" 2> /dev/null || true)
+group=$(head -c 16 "$jobs/runners/$id/group" 2> /dev/null | tr -d ' \n' || true)
+case "$group" in '' | *[!0-9]* | 0 | 1) group= ;; esac
 for other in "$jobs"/runners/*/group; do
-  if [ -f "$other" ] && [ "$other" != "$jobs/runners/$id/group" ] && [ "$(cat "$other")" = "$group" ]; then group=; fi
+  if [ -f "$other" ] && [ "$other" != "$jobs/runners/$id/group" ] && [ "$(head -c 16 "$other" | tr -d ' \n')" = "$group" ]; then group=; fi
 done
-sweep "` + DesktopUser + `" "` + jobMark + `=$id" "$group"
+sweep "` + DesktopUser + `" "` + jobMark + `=$id" "$group" || exit 3
 rm -rf "$jobs/runners/$id"
 if [ "$slot" -gt 0 ]; then
   chmod -R u+rwX "$jobs/slot-$slot" 2> /dev/null || true
   rm -rf "$jobs/slot-$slot/runner" "$jobs/slot-$slot/.tmp"
 fi`
 
-// Remove is githubrunner.Machine: it ends runner id's job and removes its folders in the VM, and its record; the
-// repository's job VM goes with its last runner.
+// Remove is githubrunner.Machine: it ends runner id's job and removes its folders in the VM, and its record. A removal that
+// leaves a process of the job spends the VM: the runner is forgotten all the same, no runner starts in the VM any more,
+// and it goes once none of its runners is left. A VM that stopped, or stopped answering, is lost (lostVM). Whether the VM
+// goes then is Symphony's to say (Keep, settle).
 func (m *Machine) Remove(ctx context.Context, id string) error {
 	m.recover(ctx)
 	m.mu.Lock()
 	kept, held := m.runners[id]
 	_, lost := m.lost[id]
 	vm := m.vm
+	if held {
+		if m.removing == nil {
+			m.removing = map[string]bool{}
+		}
+		m.removing[id] = true
+	}
 	m.mu.Unlock()
 	if !held {
 		return nil
 	}
-	if !lost && vm != nil && vm.repository == kept.Repository && vm.uid != "" {
-		if _, err := m.asRoot(ctx, vm.name, nil, removeScript, "remove", vm.uid, vm.jobs(), id, strconv.Itoa(kept.Slot)); err != nil {
+	defer func() {
+		m.mu.Lock()
+		delete(m.removing, id)
+		m.notify()
+		m.mu.Unlock()
+	}()
+	if !lost && vm != nil && vm.repository == kept.Repository && kept.Slot > 0 && vm.uid != "" {
+		_, err := m.asRoot(ctx, vm.name, nil, removeScript, "remove", vm.uid, vm.jobs(), id, strconv.Itoa(kept.Slot))
+		switch {
+		case err == nil:
+			m.heard(vm)
+		case strings.Contains(err.Error(), "exit status 3"):
+			m.heard(vm)
+			m.mu.Lock()
+			vm.spent = true
+			m.mu.Unlock()
+			m.logf("GitHub runner %s left a process in the job VM %s, which goes once none of its runners is left: %v", id, vm.name, err)
+		default:
 			if _, gone := m.lostVM(ctx, vm, err); !gone {
 				return fmt.Errorf("GitHub runner %s could not be removed from its job VM: %w", id, err)
 			}
@@ -438,8 +568,6 @@ func (m *Machine) Remove(ctx context.Context, id string) error {
 	m.mu.Lock()
 	err := m.forget(id)
 	m.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	return m.deleteIfIdle(ctx, kept.Repository)
+	m.settle(ctx)
+	return err
 }

@@ -129,6 +129,35 @@ func (a *Agent) RunMachine(ctx context.Context) error {
 // recovering is a machine's GitHub jobs that find, once, what an earlier agent left (jobvm.Machine.Recover).
 type recovering interface{ Recover(ctx context.Context) }
 
+// keeping is a machine's GitHub jobs that are told, at each answer, which job VMs Symphony keeps (jobvm.Machine.Keep).
+type keeping interface {
+	Keep(repositories []string, at time.Time)
+}
+
+// commandJobVMKeep says which repositories' job VMs the Mac keeps, the moment Symphony knows it changed: an idle job VM
+// of any other repository goes at once, at no report's time. The answer to each report says the same (MachinePass), for
+// a Mac whose stream was down.
+const commandJobVMKeep = "job_vm.keep"
+
+// keepJobVMs takes a job_vm.keep.
+func (a *Agent) keepJobVMs(command commands.Command) error {
+	jobs, ok := a.GitHubJobs.(keeping)
+	if !ok {
+		return commands.Decline("this machine runs no GitHub jobs")
+	}
+	var body struct {
+		Repositories []string `json:"repositories"`
+	}
+	if err := json.Unmarshal(command.Data, &body); err != nil {
+		return fmt.Errorf("a job_vm.keep that can't be read: %w", err)
+	}
+	if body.Repositories == nil {
+		body.Repositories = []string{}
+	}
+	jobs.Keep(body.Repositories, time.Now())
+	return nil
+}
+
 // fenced is a Mac's GitHub jobs, whose job VMs run behind a network fence a person installs (jobvm.Machine.Fence).
 type fenced interface {
 	Fence(ctx context.Context) *manifest.JobVMFence
@@ -316,6 +345,10 @@ func (a *Agent) MachinePass(ctx context.Context) {
 		return
 	}
 	a.reportTaken()
+	// Before the ended runners are removed: whether their job VM stays is the answer's to say.
+	if jobs, ok := a.GitHubJobs.(keeping); ok {
+		jobs.Keep(answer.JobVMKeep, time.Now())
+	}
 	if a.githubRunners != nil {
 		a.githubRunners.Taken(ctx, report.GitHubRunners)
 	}
@@ -399,7 +432,7 @@ func (a *Agent) hardwareID(ctx context.Context) string {
 // vm.recreate, or vm.reconfigure with the settings to give it), carried out on the VM it names (vmOf) beside the passes, in the order they came,
 // one change of a VM at a time, with Symphony's reason on the status page; or agent.update (Update), declined while a
 // change of a VM is going or a GitHub job runs; or agent.address (MoveAddress); or github_runner.start and
-// github_runner.stop, for a Mac's job VMs (githubrunner.Runners.Handle). Symphony sends named_vm.* for any VM but the
+// github_runner.stop, for a Mac's job VMs (githubrunner.Runners.Handle), and job_vm.keep (keepJobVMs). Symphony sends named_vm.* for any VM but the
 // first: an agent that knows one VM refuses those, where it would do a vm.* to the one it has. The command is acked when
 // taken; how it ended goes to Symphony with the next report. Any other command is refused: a machine takes no run.
 func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
@@ -413,6 +446,8 @@ func (a *Agent) HandleVM(ctx context.Context, command commands.Command) error {
 			return commands.Decline("this machine runs no GitHub jobs")
 		}
 		return a.githubRunners.Handle(ctx, command)
+	case commandJobVMKeep:
+		return a.keepJobVMs(command)
 	}
 	step, isNamed := strings.CutPrefix(command.Type, "named_")
 	switch step {

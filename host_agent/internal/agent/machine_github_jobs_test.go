@@ -3,8 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/channel"
 	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
@@ -182,5 +184,78 @@ func TestAMachineReportsWhereItsNetworkFenceStands(t *testing.T) {
 	b.MachinePass(ctx)
 	if fence := plain.reports[len(plain.reports)-1].JobVMFence; fence != nil {
 		t.Fatalf("fence %+v", fence)
+	}
+}
+
+// keepingJobs are GitHub jobs told which job VMs Symphony keeps: each answer's list, nil for none said, and how many runners
+// they held then.
+type keepingJobs struct {
+	jobs
+	kept    [][]string
+	runners []int
+}
+
+func (k *keepingJobs) Keep(repositories []string, _ time.Time) {
+	found, _ := k.List(context.Background())
+	k.kept, k.runners = append(k.kept, repositories), append(k.runners, len(found))
+}
+
+// Each answer tells the machine which job VMs Symphony keeps (job_vm_keep), before the runners whose end it took are removed:
+// whether their VM stays is that answer's to say. A Symphony that says nothing of it is told as nil, and an empty list as
+// one that keeps none.
+func TestEachAnswerSaysWhichJobVMsToKeepBeforeTheEndedRunnersGo(t *testing.T) {
+	fake := &symphony{answer: `{"job_vm_keep":["greet"]}`}
+	a := machineAgent(t, fake, &fakeVM{exists: true, owner: madeForThisMachine, state: "Running", platform: "macos"})
+	machine := &keepingJobs{}
+	a.GitHubJobs = machine
+	ctx := context.Background()
+	if err := a.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	machine.put(githubrunner.Found{ID: "rnr_1", Output: "done"})
+	a.MachinePass(ctx)
+	a.MachinePass(ctx)
+	for _, answer := range []string{`{"job_vm_keep":[]}`, `{}`} {
+		fake.mu.Lock()
+		fake.answer = answer
+		fake.mu.Unlock()
+		a.MachinePass(ctx)
+	}
+	if len(machine.kept) != 4 || !slices.Equal(machine.kept[0], []string{"greet"}) || machine.kept[2] == nil || len(machine.kept[2]) != 0 || machine.kept[3] != nil {
+		t.Fatalf("kept %#v", machine.kept)
+	}
+	// The first answer took the ended runner's end: it was still there when the machine heard what to keep.
+	if machine.runners[0] != 1 || machine.runners[1] != 0 {
+		t.Fatalf("runners at each answer %v", machine.runners)
+	}
+}
+
+// Symphony says which job VM a Mac keeps the moment it changes, on the stream: the Mac hears it then, at no report's time.
+func TestAMacHearsWhichJobVMsToKeepOnItsStream(t *testing.T) {
+	fake := &symphony{}
+	a := machineAgent(t, fake, &fakeVM{exists: true, owner: madeForThisMachine, state: "Running", platform: "macos"})
+	machine := &keepingJobs{}
+	a.GitHubJobs = machine
+	ctx := context.Background()
+	if err := a.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before := len(machine.kept)
+	for _, said := range []map[string]any{
+		{"id": 1, "type": "job_vm.keep", "repositories": []string{"greet"}},
+		{"id": 2, "type": "job_vm.keep", "repositories": []string{}},
+	} {
+		if err := a.HandleVM(ctx, command(t, said)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := machine.kept[before:]
+	if len(kept) != 2 || !slices.Equal(kept[0], []string{"greet"}) || kept[1] == nil || len(kept[1]) != 0 {
+		t.Fatalf("kept %#v", kept)
+	}
+	// A machine that runs no GitHub jobs declines it.
+	a.GitHubJobs = nil
+	if err := a.HandleVM(ctx, command(t, map[string]any{"id": 3, "type": "job_vm.keep", "repositories": []string{}})); !declined(err) {
+		t.Fatalf("err = %v", err)
 	}
 }

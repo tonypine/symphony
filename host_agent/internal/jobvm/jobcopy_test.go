@@ -34,13 +34,42 @@ func awaitReady(t *testing.T, m *Machine) []string {
 
 func TestTheJobCopysNameIsTheSetUpCopysWithTheRecipesVersion(t *testing.T) {
 	setUp := tart.CopyName(image)
-	name := JobCopyName(setUp)
+	name := JobCopyName(setUp, "starter")
 	if !regexp.MustCompile(`^symphony\.job\.71d9dc1d6c46\.[0-9a-f]{12}\.[0-9a-f]{12}$`).MatchString(name) ||
-		name != "symphony.job."+strings.TrimPrefix(setUp, "symphony.set-up.")+"."+recipeVersion() {
+		name != "symphony.job."+strings.TrimPrefix(setUp, "symphony.set-up.")+"."+recipeVersion("starter") {
 		t.Fatalf("%s from %s", name, setUp)
 	}
-	if JobCopyName("symphony.set-up.0123456789ab."+hostvm.SetUpVersion("darwin")) == name {
+	if JobCopyName("symphony.set-up.0123456789ab."+hostvm.SetUpVersion("darwin"), "starter") == name {
 		t.Fatal("another set-up names the same job copy")
+	}
+}
+
+// The job starter is the agent's own program: a new build of it names a new job copy, which is made in its turn. Its
+// digest is read once.
+func TestANewAgentBuildNamesANewJobCopy(t *testing.T) {
+	w := newWorld(t)
+	m, _ := w.machine(oneSlot)
+	if m.jobCopyName() != jobCopy() {
+		t.Fatalf("%s, not %s", m.jobCopyName(), jobCopy())
+	}
+	if err := os.WriteFile(m.AgentProgram, []byte("a later build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if m.jobCopyName() != jobCopy() {
+		t.Fatal("the job starter's digest was read again")
+	}
+	later, _ := w.machine(oneSlot)
+	if err := os.WriteFile(later.AgentProgram, []byte("a later build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if later.jobCopyName() == jobCopy() {
+		t.Fatal("a new agent build names the same job copy")
+	}
+	if said := awaitReady(t, later); len(said) != 1 || said[0] != makingCopy || w.vm(later.jobCopyName()) == nil {
+		t.Fatalf("Ready said %q; the new job copy: %v", said, w.vm(later.jobCopyName()))
+	}
+	if copied := w.vm(later.jobCopyName()); copied.starter != "a later build" {
+		t.Fatalf("its job starter %q", copied.starter)
 	}
 }
 
@@ -52,7 +81,7 @@ func TestTheJobCopyIsMadeOnceFromTheSetUpCopyAndEveryJobVMIsClonedFromIt(t *test
 	if said := awaitReady(t, m); len(said) != 1 || said[0] != "This Mac is making its job VM's copy." {
 		t.Fatalf("Ready said %q", said)
 	}
-	setUp, name := tart.CopyName(image), JobCopyName(tart.CopyName(image))
+	setUp, name := tart.CopyName(image), jobCopy()
 	seen := w.seen()
 	inOrder := []string{
 		"tart clone " + setUp + " " + copyMakingName,
@@ -135,7 +164,7 @@ func TestTheJobCopysVMRunsFenced(t *testing.T) {
 // Another set-up names another job copy: it is made, and the older one deleted.
 func TestANewSetUpMakesANewJobCopyAndTheOlderGoes(t *testing.T) {
 	w := newWorld(t)
-	older := JobCopyName(tart.CopyName(image))
+	older := jobCopy()
 	m, _ := w.machine(oneSlot)
 	m.Image = "ghcr.io/cirruslabs/macos-tahoe-xcode@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 	w.mu.Lock()
@@ -144,7 +173,7 @@ func TestANewSetUpMakesANewJobCopyAndTheOlderGoes(t *testing.T) {
 	if said := awaitReady(t, m); len(said) != 1 || said[0] != makingCopy {
 		t.Fatalf("Ready said %q", said)
 	}
-	if w.vm(JobCopyName(tart.CopyName(m.Image))) == nil || w.vm(older) != nil {
+	if w.vm(m.jobCopyName()) == nil || w.vm(older) != nil {
 		t.Fatalf("\n%s", w.seen())
 	}
 }
@@ -153,7 +182,7 @@ func TestANewSetUpMakesANewJobCopyAndTheOlderGoes(t *testing.T) {
 func TestAHalfMadeJobCopyIsRemovedAndMadeAgain(t *testing.T) {
 	w := newWorld(t)
 	m, _ := w.machine(oneSlot)
-	name := JobCopyName(tart.CopyName(image))
+	name := jobCopy()
 	w.mu.Lock()
 	w.vms[copyMakingName] = &guest{state: "running", system: "darwin", runners: map[string]*guestRunner{}}
 	w.mu.Unlock()
@@ -224,25 +253,73 @@ func TestTheJobCopyWaitsForAFreeVMSlot(t *testing.T) {
 	}
 }
 
-// A job whose process outlives every KILL keeps its runner: the removal says so, and the record stays for the next try.
-func TestARemovalThatLeavesAJobsProcessSaysSo(t *testing.T) {
+// A removal that leaves a process of its job spends the VM: the runner is forgotten all the same (its end was reported as it
+// ended), no runner starts in the VM any more, and it goes once none of its runners is left, whatever Symphony keeps. A
+// start for the repository meanwhile waits for that, then clones a fresh VM.
+func TestARemovalThatLeavesAProcessSpendsTheJobVM(t *testing.T) {
 	w := newWorld(t)
-	m, _ := w.machine(oneSlot)
-	if err := m.Start(context.Background(), start("rnr_1", "greet")); err != nil {
-		t.Fatal(err)
+	m, logs := w.machine(Settings{Slots: 2})
+	m.Keep([]string{"greet"}, time.Now())
+	for _, id := range []string{"rnr_1", "rnr_2"} {
+		if err := m.Start(context.Background(), start(id, "greet")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	w.mu.Lock()
 	w.vms[NamePrefix+"greet"].runners["rnr_1"].stubborn = true
 	w.mu.Unlock()
-	err := m.Remove(context.Background(), "rnr_1")
-	if err == nil || !strings.Contains(err.Error(), "processes that carry SYMPHONY_JOB=rnr_1 still run: 812") {
-		t.Fatalf("err = %v", err)
+	if err := m.Remove(context.Background(), "rnr_1"); err != nil {
+		t.Fatal(err)
 	}
-	if _, there := listed(t, m, "rnr_1"); !there || w.vm(NamePrefix+"greet") == nil {
-		t.Fatal("the runner was forgotten while its process runs")
+	if _, there := listed(t, m, "rnr_1"); there || !strings.Contains(logs.String(), "processes that carry SYMPHONY_JOB=rnr_1 still run: 812") {
+		t.Fatalf("the runner is still held, or the leftover not said:\n%s", logs.String())
 	}
-	if !strings.Contains(w.seen(), " remove 502 "+jobsFolder+" rnr_1 1") {
+	if !strings.Contains(w.seen(), " remove 502 "+jobsFolder+" rnr_1 1") || w.vm(NamePrefix+"greet") == nil {
 		t.Fatalf("\n%s", w.seen())
+	}
+	waiting := make(chan string, 1)
+	m.waiting = func(what string) { waiting <- what }
+	started := make(chan error, 1)
+	go func() { started <- m.Start(bounded(t), start("rnr_3", "greet")) }()
+	if what := awaitWaiting(t, waiting, started); !strings.Contains(what, "a removal left a process in") {
+		t.Fatalf("waits for %q", what)
+	}
+	if w.count("tart clone") != 1 || w.runner(NamePrefix+"greet", "rnr_3") != nil {
+		t.Fatal("a runner started in the spent VM, or a VM was cloned beside it")
+	}
+	if err := m.Remove(context.Background(), "rnr_2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
+	if w.count("tart clone") != 2 || w.count("tart delete "+NamePrefix+"greet") != 1 || w.runner(NamePrefix+"greet", "rnr_3") == nil {
+		t.Fatalf("\n%s", w.seen())
+	}
+	if guest := w.vm(NamePrefix + "greet"); guest.runners["rnr_3"].slot != "1" {
+		t.Fatalf("the fresh VM's slot %q", guest.runners["rnr_3"].slot)
+	}
+}
+
+// A start waiting for a spent VM stops with its context, saying what it waited for.
+func TestAStartWaitingForASpentJobVMStopsWithItsContext(t *testing.T) {
+	w := newWorld(t)
+	m, _ := w.machine(Settings{Slots: 2})
+	for _, id := range []string{"rnr_1", "rnr_2"} {
+		if err := m.Start(context.Background(), start(id, "greet")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.mu.Lock()
+	w.vms[NamePrefix+"greet"].runners["rnr_1"].stubborn = true
+	w.mu.Unlock()
+	if err := m.Remove(context.Background(), "rnr_1"); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.waiting = func(string) { cancel() }
+	if err := m.Start(ctx, start("rnr_3", "greet")); err == nil || !strings.Contains(err.Error(), "waited for the end of the job VM a removal left a process in") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
@@ -290,7 +367,7 @@ func TestAJobCopyWhoseDesktopUserCannotReachGitHubIsNotKept(t *testing.T) {
 		!strings.Contains(said.Error(), "Connection refused") {
 		t.Fatalf("Ready said %v", said)
 	}
-	if w.vm(JobCopyName(tart.CopyName(image))) != nil || w.vm(copyMakingName) != nil {
+	if w.vm(jobCopy()) != nil || w.vm(copyMakingName) != nil {
 		t.Fatal("a job copy that cannot reach GitHub was kept")
 	}
 	if w.count("tart exec "+copyMakingName+" /usr/bin/sudo -n /bin/sh -c "+internetScript+" internet "+DesktopUser) != 1 {
@@ -322,9 +399,9 @@ func TestAJobCopyNeedsThePinnedGuestAgent(t *testing.T) {
 
 // The recipe's version changes with the pinned guest agent and with the packet filter it takes away.
 func TestTheRecipesVersionHoldsTheGuestAgentAndTheFilter(t *testing.T) {
-	recipe := recipeVersion()
+	recipe := recipeVersion("starter")
 	for _, part := range []string{GuestAgentVersion, GuestAgentArchiveDigest, guestAgentScript, networkScript, internetScript, desktopPfRules} {
-		if !strings.Contains(recipeParts(), part) {
+		if !strings.Contains(recipeParts("starter"), part) {
 			t.Fatalf("the recipe's version does not hold %q", part)
 		}
 	}
@@ -338,7 +415,7 @@ func TestTheRecipesVersionHoldsTheGuestAgentAndTheFilter(t *testing.T) {
 func TestAnOldReadingOfTheVMsMakesNoSecondJobCopy(t *testing.T) {
 	w := newWorld(t)
 	m, _ := w.machine(oneSlot)
-	name := JobCopyName(tart.CopyName(image))
+	name := jobCopy()
 	before, err := m.localVMs(context.Background())
 	if err != nil {
 		t.Fatal(err)
