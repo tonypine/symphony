@@ -183,13 +183,14 @@ and builds nothing itself. It signs, smoke-tests the signed app, packages and pu
 Every Mac job takes its runner's labels from a repository variable, a JSON list: `MACOS_RUNNER`, and `MACOS_HOST_RUNNER`
 for the macOS end-to-end test, which installs a host agent of its own with `sudo` and so needs a Mac where nothing else
 runs. With the variable unset, and in a pull request from a fork, which gets no variables, the labels are
-`["self-hosted","macOS","tahoe"]`. `MACOS_RUNNER` set to `["self-hosted","symphony-macos"]` sends the others to the Mac VMs whose
-GitHub jobs Symphony runs ([GitHub jobs](../lib/symphony_elixir/infrastructure/README.md#github-jobs)), each job in an account of its own.
+`["self-hosted","macOS","tahoe"]`. `MACOS_RUNNER` set to `["self-hosted","symphony-macos"]` sends the others to the Macs whose
+GitHub jobs Symphony runs ([GitHub jobs](../lib/symphony_elixir/infrastructure/README.md#github-jobs)), each job in a slot of its
+repository's job VM.
 
 A step that needs the screen, or changes the login session, runs through
-[`desktop-step.sh`](../scripts/ci/desktop-step.sh), which works on both. On Symphony's VMs the command runs as the desktop's
-user with the variables it names by `--env` alone, so each such step names all of its `env:`
-(`scripts/ci/desktop-steps-test.py` checks it). A step marked `--no-screen` (the signing) runs in the job's own account.
+[`desktop-step.sh`](../scripts/ci/desktop-step.sh), which works on both. In a job VM the job runs as the desktop's user, logged in
+at the VM's desktop, and the jobs of its other slots share that session, so the step runs under
+[`desktop-lock.sh`](../scripts/ci/desktop-lock.sh) with its whole environment, one such step at a time.
 
 ## The macOS end-to-end test
 

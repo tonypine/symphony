@@ -85,8 +85,8 @@ checks for the update on its next status poll instead of waiting for its own tim
 `workflow_run` that finished on a commit a held ticket waits on checks that commit's release build at
 once (`docs/pr-ci-decisions.md`, "Release builds"), as the poll otherwise does on its next cycle.
 
-A `workflow_job` is the moment a job asks for a runner: one that names `symphony-linux` or `symphony-macos` gets a runner on a VM that
-takes GitHub jobs (`lib/symphony_elixir/infrastructure/README.md`, "GitHub jobs"). Symphony always listens to it, whatever `events` says;
+A `workflow_job` is the moment a job asks for a runner: one that names `symphony-linux` gets a runner on a Linux VM that takes GitHub
+jobs, and one that names `symphony-macos` a runner in a Mac's job VM (`lib/symphony_elixir/infrastructure/README.md`, "GitHub jobs"). Symphony always listens to it, whatever `events` says;
 a hook Symphony made is given it at the next start, and one made by hand needs "Workflow jobs" ticked. Without it a job waits for the
 read of GitHub's jobs every five minutes.
 
