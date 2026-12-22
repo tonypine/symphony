@@ -139,6 +139,13 @@ sandboxes_left() {
   sudo docker volume ls --filter label=symphony.ticket --format '{{.Name}}'
 }
 
+# What the Cloudflare stand-in said, and who listens on the edge's port 443, for a failure that may
+# be the stand-in's: it exits with the reason when its edge cannot listen or stops.
+cloudflare_diagnostics() {
+  echo "--- cloudflare stand-in log" >&2; cat "$work/logs/cloudflare.log" >&2 || true
+  echo "--- listening on port 443" >&2; sudo ss -ltnp 'sport = :443' >&2 || true
+}
+
 # Waits until `jq_test` holds for [GET /api/v1/infrastructure/address, the Cloudflare stand-in's
 # state]; fails naming the stage, with both and the engine log's tail.
 address_stage() {
@@ -156,6 +163,7 @@ address_stage() {
   echo "--- address" >&2; curl -fsS "$engine/api/v1/infrastructure/address" >&2 || true
   echo "--- cloudflare stand-in" >&2; curl -fsS "$cloudflare/_stub/state" >&2 || true
   echo "--- engine log" >&2; tail -80 "$work/logs/engine.log" >&2 || true
+  cloudflare_diagnostics
   exit 1
 }
 
@@ -645,8 +653,13 @@ switch_address() {
     --port '${E2E_CLOUDFLARE_PORT:-4780}' --dns-port 15353 --edge-port 443 --edge-cert '$work/edge.pem' \
     --edge-key '$work/edge-key.pem' --tunnel-edge 127.0.0.1:7844 --log '$work/logs/cloudflare-requests.jsonl' \
     >'$work/logs/cloudflare.log' 2>&1 & echo \$! >'$work/cloudflare.pid'"
-  for _ in $(seq 100); do curl -fsS "$cloudflare/_stub/state" >/dev/null 2>&1 && break; sleep 0.1; done
-  curl -fsS "$cloudflare/_stub/state" >/dev/null || { log "the Cloudflare stand-in did not start:"; cat "$work/logs/cloudflare.log" >&2; exit 1; }
+  # Stops waiting as soon as the stand-in exits: it does when its edge cannot listen.
+  for _ in $(seq 100); do
+    curl -fsS "$cloudflare/_stub/state" >/dev/null 2>&1 && break
+    sudo kill -0 "$(cat "$work/cloudflare.pid")" 2>/dev/null || break
+    sleep 0.1
+  done
+  curl -fsS "$cloudflare/_stub/state" >/dev/null 2>&1 || { log "the Cloudflare stand-in did not start:"; cloudflare_diagnostics; exit 1; }
   printf '%s one.e2e.test two.e2e.test\n' "$address" | sudo tee -a /etc/hosts >/dev/null
 
   account="$(control POST infrastructure/provider_accounts \
