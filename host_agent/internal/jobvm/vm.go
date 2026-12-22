@@ -213,16 +213,18 @@ func (m *Machine) deleteIfIdle(ctx context.Context, repository string) error {
 	return nil
 }
 
-// fenceScript tries, from the VM, its default gateway (the Mac) on the port given ($1), and GitHub: the gateway must not
-// answer, GitHub must.
+// fenceScript tries, from the VM, its default gateway (the Mac) on the port given ($1), as root and as user $2 (the one
+// jobs run as), and GitHub as that user: the gateway must answer neither, GitHub must answer the user. Root is tried too
+// because an administrator's job can become it. Each half says "<who> <what> reached|blocked".
 const fenceScript = `gateway=$(/sbin/route -n get default 2>&1 | /usr/bin/awk '/gateway:/ {print $2}')
 if [ -z "$gateway" ]; then echo "no gateway"; exit 0; fi
 echo "gateway $gateway"
-if /usr/bin/nc -z -G 3 -w 3 "$gateway" "$1" > /dev/null 2>&1; then echo "mac reached"; else echo "mac blocked"; fi
-if /usr/bin/nc -z -G 5 -w 5 github.com 443 > /dev/null 2>&1; then echo "github reached"; else echo "github blocked"; fi`
+if /usr/bin/nc -z -G 3 -w 3 "$gateway" "$1" > /dev/null 2>&1; then echo "root mac reached"; else echo "root mac blocked"; fi
+if /usr/bin/sudo -n -u "$2" /usr/bin/nc -z -G 3 -w 3 "$gateway" "$1" > /dev/null 2>&1; then echo "user mac reached"; else echo "user mac blocked"; fi
+if /usr/bin/sudo -n -u "$2" /usr/bin/nc -z -G 5 -w 5 github.com 443 > /dev/null 2>&1; then echo "user github reached"; else echo "user github blocked"; fi`
 
-// checkFence shows, from inside job VM name, that its fence holds: it reaches github.com:443, and not the Mac on a port
-// the Mac opens on all its addresses for the check.
+// checkFence shows, from inside job VM name, that its fence holds: as the user jobs run as, it reaches github.com:443, and
+// neither that user nor root reaches the Mac on a port the Mac opens on all its addresses for the check.
 func (m *Machine) checkFence(ctx context.Context, name string) error {
 	listener, err := m.Listen("tcp", "0.0.0.0:0")
 	if err != nil {
@@ -239,23 +241,28 @@ func (m *Machine) checkFence(ctx context.Context, name string) error {
 		}
 	}()
 	port := listener.Addr().(*net.TCPAddr).Port
-	said, err := m.inGuest(ctx, name, "/bin/sh", "-c", fenceScript, "fence", strconv.Itoa(port))
+	said, err := m.inGuest(ctx, name, "/bin/sh", "-c", fenceScript, "fence", strconv.Itoa(port), DesktopUser)
 	if err != nil {
 		return fmt.Errorf("The job VM's fence could not be checked: %w", err)
 	}
 	gateway := ""
+	halves := map[string]bool{}
 	for _, line := range strings.Split(said, "\n") {
-		if found, ok := strings.CutPrefix(strings.TrimSpace(line), "gateway "); ok {
+		line = strings.TrimSpace(line)
+		if found, ok := strings.CutPrefix(line, "gateway "); ok {
 			gateway = found
 		}
+		halves[line] = true
 	}
 	switch {
 	case gateway == "":
 		return fmt.Errorf("The job VM's fence could not be checked: it has no default gateway (%s).", strings.TrimSpace(said))
-	case strings.Contains(said, "mac reached"):
-		return fmt.Errorf("The job VM reached this Mac at %s port %d: its network fence does not hold.", gateway, port)
-	case !strings.Contains(said, "github reached"):
-		return errors.New("The job VM could not reach github.com on port 443.")
+	case !halves["root mac blocked"]:
+		return fmt.Errorf("The job VM reached this Mac at %s port %d as root: its network fence does not hold.", gateway, port)
+	case !halves["user mac blocked"]:
+		return fmt.Errorf("The job VM reached this Mac at %s port %d as %s: its network fence does not hold.", gateway, port, DesktopUser)
+	case !halves["user github reached"]:
+		return fmt.Errorf("The job VM could not reach github.com on port 443 as %s, the user its jobs run as.", DesktopUser)
 	}
 	return nil
 }

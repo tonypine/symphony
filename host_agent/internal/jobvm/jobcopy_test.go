@@ -61,9 +61,13 @@ func TestTheJobCopyIsMadeOnceFromTheSetUpCopyAndEveryJobVMIsClonedFromIt(t *test
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n " + agentProgram + " desktop-user",
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + homeScript + " home " + DesktopUser + " /Users/" + DesktopUser,
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + administratorScript + " administrator " + DesktopUser,
+		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + networkScript + " network " + desktopPfRules + " " + desktopPfDaemon + " " +
+			desktopPfLabel + " " + desktopPfAnchor,
 		"tart exec -i " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + starterScript + " starter " + JobStarter,
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + grantsScript + " grants " + JobStarter + " " + tccDatabase,
 		"tart exec -i " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + programScript + " program " + DesktopUser + " " + jobsFolder,
+		"tart exec -i " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + guestAgentScript + " guest-agent " + guestAgentProgram + " " + GuestAgentVersion,
+		"tart exec " + copyMakingName + " /usr/bin/sudo -n /bin/sh -c " + internetScript + " internet " + DesktopUser,
 		"tart exec " + copyMakingName + " /bin/sync",
 		"tart exec " + copyMakingName + " /usr/bin/sudo -n /sbin/shutdown -h now",
 		"tart clone " + copyMakingName + " " + name,
@@ -81,7 +85,8 @@ func TestTheJobCopyIsMadeOnceFromTheSetUpCopyAndEveryJobVMIsClonedFromIt(t *test
 		t.Fatalf("the making's launchd job is left: %v", err)
 	}
 	copied := w.vm(name)
-	if copied == nil || strings.Join(copied.recipe, " ") != "desktop-user home administrator starter grants program" || copied.starter != "this agent's program" {
+	if copied == nil || strings.Join(copied.recipe, " ") != "desktop-user home administrator network starter grants program guest-agent internet" ||
+		copied.starter != "this agent's program" || copied.guestAgent != "tart-guest-agent "+GuestAgentVersion || copied.offline {
 		t.Fatalf("the job copy: %+v", copied)
 	}
 	if w.vm(copyMakingName) != nil || m.copyMaking().Unfinished() {
@@ -163,7 +168,7 @@ func TestAHalfMadeJobCopyIsRemovedAndMadeAgain(t *testing.T) {
 	if said := awaitReady(t, m); len(said) != 1 || said[0] != makingCopy {
 		t.Fatalf("Ready said %q", said)
 	}
-	if copied := w.vm(name); copied == nil || len(copied.recipe) != 6 {
+	if copied := w.vm(name); copied == nil || len(copied.recipe) != 9 {
 		t.Fatalf("%+v", copied)
 	}
 }
@@ -262,5 +267,68 @@ func TestAtTheStartASilentJobVMIsGivenItsWaitThenDeleted(t *testing.T) {
 	found, _ := listed(t, m, "rnr_1")
 	if found.Running || !strings.HasPrefix(found.Why, "Its job VM did not answer when the agent started again; it was deleted") {
 		t.Fatalf("%+v", found)
+	}
+}
+
+// The making proves, as the desktop user, that the job copy reaches github.com:443: a packet filter that outlived the
+// network step fails the making, saying which user and why, and no job copy is kept.
+func TestAJobCopyWhoseDesktopUserCannotReachGitHubIsNotKept(t *testing.T) {
+	w := newWorld(t).withoutJobCopy()
+	w.filterStays = true
+	m, _ := w.machine(oneSlot)
+	var said error
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		said = m.Ready(context.Background())
+		if said != nil && said.Error() != makingCopy {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("still %v", said)
+		}
+	}
+	if !strings.Contains(said.Error(), "as "+DesktopUser+", the job copy's VM could not reach github.com on port 443") ||
+		!strings.Contains(said.Error(), "Connection refused") {
+		t.Fatalf("Ready said %v", said)
+	}
+	if w.vm(JobCopyName(tart.CopyName(image))) != nil || w.vm(copyMakingName) != nil {
+		t.Fatal("a job copy that cannot reach GitHub was kept")
+	}
+	if w.count("tart exec "+copyMakingName+" /usr/bin/sudo -n /bin/sh -c "+internetScript+" internet "+DesktopUser) != 1 {
+		t.Fatalf("the proof did not run as the desktop user:\n%s", w.seen())
+	}
+}
+
+// Without the pinned tart guest agent there is no job copy: the making fails before any VM is cloned.
+func TestAJobCopyNeedsThePinnedGuestAgent(t *testing.T) {
+	w := newWorld(t).withoutJobCopy()
+	m, _ := w.machine(oneSlot)
+	m.GuestAgent = func(context.Context) (string, error) {
+		return "", errors.New("the tart guest agent 0.16.0's archive is not the pinned one: its SHA-256 is 00, not eb")
+	}
+	var said error
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		said = m.Ready(context.Background())
+		if said != nil && said.Error() != makingCopy {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("still %v", said)
+		}
+	}
+	if !strings.Contains(said.Error(), "is not the pinned one") || w.count("tart clone") != 0 {
+		t.Fatalf("Ready said %v after:\n%s", said, w.seen())
+	}
+}
+
+// The recipe's version changes with the pinned guest agent and with the packet filter it takes away.
+func TestTheRecipesVersionHoldsTheGuestAgentAndTheFilter(t *testing.T) {
+	recipe := recipeVersion()
+	for _, part := range []string{GuestAgentVersion, GuestAgentArchiveDigest, guestAgentScript, networkScript, internetScript, desktopPfRules} {
+		if !strings.Contains(recipeParts(), part) {
+			t.Fatalf("the recipe's version does not hold %q", part)
+		}
+	}
+	if len(recipe) != 12 {
+		t.Fatal(recipe)
 	}
 }

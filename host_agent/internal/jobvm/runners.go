@@ -4,6 +4,8 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/githubrunner"
 )
@@ -56,6 +59,7 @@ func (m *Machine) Start(ctx context.Context, start githubrunner.Start) error {
 		DesktopUser, vm.uid, vm.jobs(), start.ID, strconv.Itoa(slot), job, jobScript); err != nil {
 		return fmt.Errorf("The runner could not be started in the job VM: %w", err)
 	}
+	m.forgetListed()
 	return nil
 }
 
@@ -212,6 +216,9 @@ type inVM struct {
 	running   bool
 	hasStatus bool
 	status    int
+	// printed is what its program printed, and printedErr why it could not be read.
+	printed    string
+	printedErr error
 }
 
 // listScript says, as root, each runner in user uid $1's symphony-jobs folder $2: its id, its slot, whether its launchd
@@ -225,11 +232,19 @@ for id in *; do
   [ -f "$id/status" ] && status=$(tr -d ' \n' < "$id/status")
   running=no
   if /bin/launchctl print "gui/$uid/` + jobLabel + `$id" 2> /dev/null | grep -q 'state = running'; then running=yes; fi
-  echo "runner $id ${slot:-0} $running ${status:--}"
+  printf 'runner %s %s %s %s ' "$id" "${slot:-0}" "$running" "${status:--}"
+  if [ -s "$id/log" ]; then /usr/bin/base64 -i "$id/log" | tr -d '\n'; else printf -; fi
+  echo
 done`
 
-// readRunners are the runners vm holds, by id.
+// readRunners are the runners vm holds, by id, with what each printed: one exec, shared by every caller within ListFor
+// (a report, the wait for a runner's end and a command may ask at once).
 func (m *Machine) readRunners(ctx context.Context, vm *jobVM) (map[string]inVM, error) {
+	m.listing.Lock()
+	defer m.listing.Unlock()
+	if m.listed.vm == vm && time.Since(m.listed.at) < m.ListFor {
+		return m.listed.runners, nil
+	}
 	said, err := m.asRoot(ctx, vm.name, nil, listScript, "list", vm.uid, vm.jobs())
 	if err != nil {
 		return nil, err
@@ -237,7 +252,7 @@ func (m *Machine) readRunners(ctx context.Context, vm *jobVM) (map[string]inVM, 
 	found := map[string]inVM{}
 	for _, line := range strings.Split(said, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) != 5 || fields[0] != "runner" {
+		if len(fields) != 6 || fields[0] != "runner" {
 			continue
 		}
 		runner := inVM{running: fields[3] == "yes"}
@@ -246,18 +261,21 @@ func (m *Machine) readRunners(ctx context.Context, vm *jobVM) (map[string]inVM, 
 			status, err := strconv.Atoi(fields[4])
 			runner.hasStatus, runner.status = err == nil, status
 		}
+		if fields[5] != "-" {
+			printed, err := base64.StdEncoding.DecodeString(fields[5])
+			runner.printed, runner.printedErr = string(printed), err
+		}
 		found[fields[1]] = runner
 	}
+	m.listed.vm, m.listed.at, m.listed.runners = vm, time.Now(), found
 	return found, nil
 }
 
-// readPrinted is what runner id printed in vm, read as githubrunner.ReadPrinted does.
-func (m *Machine) readPrinted(ctx context.Context, vm *jobVM, id string, isRunning bool) (*githubrunner.Printed, error) {
-	said, err := m.asRoot(ctx, vm.name, nil, `cat "$1" 2> /dev/null || true`, "log", vm.jobs()+"/runners/"+id+"/log")
-	if err != nil {
-		return &githubrunner.Printed{}, err
-	}
-	return githubrunner.ReadPrinted(strings.NewReader(said), isRunning)
+// forgetListed has the next List read the VM again: a runner started or removed since.
+func (m *Machine) forgetListed() {
+	m.listing.Lock()
+	defer m.listing.Unlock()
+	m.listed.vm = nil
 }
 
 // List is githubrunner.Machine: every runner the Mac holds, until it is removed, as its job VM says it stands.
@@ -293,7 +311,8 @@ func (m *Machine) List(ctx context.Context) ([]githubrunner.Found, error) {
 			runner.Why = "Its start was cut short before its job ran."
 		default:
 			runner.Running = state.running
-			printed, err := m.readPrinted(ctx, vm, id, state.running)
+			printed, err := githubrunner.ReadPrinted(strings.NewReader(state.printed), state.running)
+			err = errors.Join(state.printedErr, err)
 			runner.TookJob = printed.TookJob
 			if !runner.Running {
 				runner.Output = printed.Last()
@@ -415,6 +434,7 @@ func (m *Machine) Remove(ctx context.Context, id string) error {
 			}
 		}
 	}
+	m.forgetListed()
 	m.mu.Lock()
 	err := m.forget(id)
 	m.mu.Unlock()

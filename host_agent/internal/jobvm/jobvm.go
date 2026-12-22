@@ -107,6 +107,9 @@ type Machine struct {
 	// copy holds it. AgentProgram is this agent's own program, the job copy's job starter.
 	Program      func(ctx context.Context) (string, error)
 	AgentProgram string
+	// GuestAgent is the pinned tart guest agent's program on the Mac, fetched and checked once (FetchGuestAgent): the job
+	// copy runs it.
+	GuestAgent func(ctx context.Context) (string, error)
 	// Settings are what Symphony last said of the job VM's settings (DefaultSettings for what it left out).
 	Settings func() Settings
 	// Listen opens the port the fence check tries from the VM (net.Listen).
@@ -128,10 +131,11 @@ type Machine struct {
 	CopyRetry time.Duration
 	// Now is the time (time.Now).
 	Now func() time.Time
-	// AnswerWithin is how long the guest has to end a short command; Poll is the wait between two looks.
-	AnswerWithin, Poll time.Duration
-	Sleep              func(time.Duration)
-	Log                *log.Logger
+	// AnswerWithin is how long the guest has to end a short command; Poll is the wait between two looks; ListFor is how
+	// long one reading of the VM's runners stands for List.
+	AnswerWithin, Poll, ListFor time.Duration
+	Sleep                       func(time.Duration)
+	Log                         *log.Logger
 
 	// recovery looks, once, for what an earlier agent left (Recover); background is the agent's life, which the job
 	// copy is made in.
@@ -142,6 +146,13 @@ type Machine struct {
 	// copying is what is known of the job copy's making (jobcopy.go); fencing of the fence's fetch (fence.go).
 	copying copying
 	fencing fencing
+	// listing is held while the VM's runners are read; listed is the last reading, which ListFor long stands for a new one.
+	listing sync.Mutex
+	listed  struct {
+		vm      *jobVM
+		at      time.Time
+		runners map[string]inVM
+	}
 
 	mu sync.Mutex
 	// vm is the job VM, nil while there is none ready. runners are the runners the Mac holds, by id, with their
@@ -185,12 +196,13 @@ func New(dir, tartPath, image string, logger *log.Logger) *Machine {
 		Program:     FetchGitHubRunner(&runnerrelease.Cache{Root: filepath.Join(dir, "github-runner")}, runnerrelease.GitHubRunnerDownload(runnerrelease.GitHubRunnerReleases, http.DefaultClient, 0)),
 		Softnet:     FetchSoftnet(&runnerrelease.Cache{Root: filepath.Join(dir, "softnet")}, runnerrelease.SoftnetDownload(runnerrelease.SoftnetReleases, http.DefaultClient, 0)),
 		FetchRetry:  10 * time.Minute,
+		GuestAgent:  FetchGuestAgent(filepath.Join(dir, "tart-guest-agent"), GuestAgentReleases, &http.Client{Timeout: 10 * time.Minute}),
 		Settings:    func() Settings { return DefaultSettings },
 		Listen:      net.Listen,
 		Stat:        os.Stat,
 		RootSetUID:  rootSetUID,
 		GuestWait:   10 * time.Minute,
-		RecoverWait: 30 * time.Second, AnswerWithin: 30 * time.Second, Poll: 5 * time.Second,
+		RecoverWait: 30 * time.Second, ListFor: 2 * time.Second, AnswerWithin: 30 * time.Second, Poll: 5 * time.Second,
 		Sleep: time.Sleep,
 		Log:   logger,
 	}

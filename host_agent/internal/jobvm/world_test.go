@@ -3,6 +3,7 @@ package jobvm
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,6 +35,8 @@ type world struct {
 	vms    map[string]*guest
 	// fence is what a VM's fence check prints.
 	fence string
+	// filterStays: the recipe's network step ends well, yet the desktop user's packet filter stays.
+	filterStays bool
 	// fail makes the command lines that start with one of its keys fail.
 	fail []string
 	// deleting, when set, is told of a `tart delete` and holds it until release is closed.
@@ -51,9 +54,11 @@ type guest struct {
 	installed  bool
 	runners    map[string]*guestRunner
 	bootstraps int
-	// recipe are the steps of the job copy's recipe it went through, starter and program what they were given.
-	recipe           []string
-	starter, program string
+	// recipe are the steps of the job copy's recipe it went through, starter, program and guestAgent what they were
+	// given. offline: its desktop user does not reach GitHub, as the set-up's packet filter would have it.
+	recipe                       []string
+	starter, program, guestAgent string
+	offline                      bool
 }
 
 // guestRunner is a runner in a guest: its slot, its launchd job, whether that runs, its status ("" while it has none),
@@ -70,7 +75,7 @@ type guestRunner struct {
 }
 
 const (
-	defaultFence = "gateway 192.168.64.1\nmac blocked\ngithub reached\n"
+	defaultFence = "gateway 192.168.64.1\nroot mac blocked\nuser mac blocked\nuser github reached\n"
 	image        = "ghcr.io/cirruslabs/macos-tahoe-xcode@sha256:71d9dc1d6c4614b7ecbb328753124912b43425fc8cf1c4085d7f352026df6601"
 	secret       = "the-one-job-configuration-SECRET"
 )
@@ -79,7 +84,7 @@ const (
 func newWorld(t *testing.T) *world {
 	w := &world{t: t, stdins: map[int]string{}, vms: map[string]*guest{}, fence: defaultFence}
 	w.vms["ci-macos"] = &guest{state: "running", system: "darwin", runners: map[string]*guestRunner{}}
-	w.vms[tart.CopyName(image)] = &guest{state: "stopped", system: "darwin", runners: map[string]*guestRunner{}}
+	w.vms[tart.CopyName(image)] = &guest{state: "stopped", system: "darwin", offline: true, runners: map[string]*guestRunner{}}
 	w.vms[JobCopyName(tart.CopyName(image))] = &guest{state: "stopped", system: "darwin", autoLogin: true, installed: true, runners: map[string]*guestRunner{}}
 	return w
 }
@@ -109,6 +114,11 @@ func (w *world) machine(settings Settings) (*Machine, *bytes.Buffer) {
 	m.Run, m.UID, m.Path = w, 501, "/usr/bin:/bin"
 	m.Program = func(context.Context) (string, error) { return program, nil }
 	m.AgentProgram = filepath.Join(w.t.TempDir(), "symphony-agent")
+	guestAgent := filepath.Join(w.t.TempDir(), "tart-guest-agent")
+	if err := os.WriteFile(guestAgent, []byte("tart-guest-agent "+GuestAgentVersion), 0o755); err != nil {
+		w.t.Fatal(err)
+	}
+	m.GuestAgent = func(context.Context) (string, error) { return guestAgent, nil }
 	if err := os.WriteFile(m.AgentProgram, []byte("this agent's program"), 0o755); err != nil {
 		w.t.Fatal(err)
 	}
@@ -118,7 +128,7 @@ func (w *world) machine(settings Settings) (*Machine, *bytes.Buffer) {
 	m.RootSetUID = func(fs.FileInfo) bool { return true }
 	m.Softnet = fetched(w.t)
 	m.FileDigest = func(string) (string, error) { return SoftnetProgramDigest, nil }
-	m.GuestWait, m.RecoverWait, m.AnswerWithin, m.Poll = time.Second, time.Second, time.Second, time.Millisecond
+	m.GuestWait, m.RecoverWait, m.AnswerWithin, m.Poll, m.ListFor = time.Second, time.Second, time.Second, time.Millisecond, 0
 	m.Sleep = func(time.Duration) { time.Sleep(time.Millisecond) }
 	return m, &logs
 }
@@ -202,7 +212,8 @@ func (w *world) tart(args []string, stdin string) (string, error) {
 			return "", fmt.Errorf("a VM %s is there", args[2])
 		}
 		w.vms[args[2]] = &guest{state: "stopped", system: source.system, autoLogin: source.autoLogin, installed: source.installed,
-			recipe: slices.Clone(source.recipe), starter: source.starter, program: source.program, runners: map[string]*guestRunner{}}
+			recipe: slices.Clone(source.recipe), starter: source.starter, program: source.program, guestAgent: source.guestAgent,
+			offline: source.offline, runners: map[string]*guestRunner{}}
 		return "", nil
 	case "set":
 		return "", nil
@@ -265,6 +276,19 @@ func (w *world) script(vm *guest, what string, args []string, stdin string) (str
 	case "home", "administrator", "grants":
 		vm.recipe = append(vm.recipe, what)
 		return "", nil
+	case "network":
+		vm.recipe, vm.offline = append(vm.recipe, what), vm.offline && w.filterStays
+		return "", nil
+	case "guest-agent":
+		vm.recipe, vm.guestAgent = append(vm.recipe, what), stdin
+		return "/opt/homebrew/Cellar/tart-guest-agent/0.14.1/bin/tart-guest-agent\n", nil
+	case "internet":
+		vm.recipe = append(vm.recipe, what)
+		if vm.offline {
+			said := "nc: connectx to github.com port 443 (tcp) failed: Connection refused"
+			return said, errors.New("exit status 1: " + said)
+		}
+		return "Connection to github.com port 443 [tcp/https] succeeded!", nil
 	case "starter":
 		vm.recipe, vm.starter = append(vm.recipe, what), stdin
 		return "", nil
@@ -292,15 +316,13 @@ func (w *world) script(vm *guest, what string, args []string, stdin string) (str
 			if status == "" {
 				status = "-"
 			}
-			fmt.Fprintf(&said, "runner %s %s %s %s\n", id, runner.slot, running, status)
+			printed := "-"
+			if runner.log != "" {
+				printed = base64.StdEncoding.EncodeToString([]byte(runner.log))
+			}
+			fmt.Fprintf(&said, "runner %s %s %s %s %s\n", id, runner.slot, running, status, printed)
 		}
 		return said.String(), nil
-	case "log":
-		id := filepath.Base(filepath.Dir(args[0]))
-		if runner := vm.runners[id]; runner != nil {
-			return runner.log, nil
-		}
-		return "", nil
 	case "remove":
 		if runner := vm.runners[args[2]]; runner != nil && runner.stubborn {
 			said := "processes that carry SYMPHONY_JOB=" + args[2] + " still run: 812"

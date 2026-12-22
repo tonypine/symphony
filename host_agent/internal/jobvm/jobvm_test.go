@@ -80,6 +80,7 @@ func TestTheFirstStartMakesTheRepositorysJobVMBehindTheFenceWithItsCacheDisk(t *
 		"tart exec " + name + " /usr/bin/sudo -n /bin/launchctl print gui/502",
 		"tart exec " + name + " /bin/test -d " + CacheVolume,
 		"tart exec " + name + " /bin/sh -c " + fenceScript + " fence ",
+		" " + DesktopUser + "\n",
 		"tart exec -i " + name + " /usr/bin/sudo -n /bin/sh -c " + launchScript + " launch " + DesktopUser + " 502 /Users/" + DesktopUser + "/symphony-jobs rnr_1 1 ",
 	}
 	at := 0
@@ -157,8 +158,12 @@ func TestTheFirstStartMakesTheRepositorysJobVMBehindTheFenceWithItsCacheDisk(t *
 // A job VM whose fence does not hold, or that cannot reach GitHub, is deleted and its start fails saying which.
 func TestAJobVMWhoseFenceFailsIsDeletedAndTheStartSaysWhy(t *testing.T) {
 	for _, fence := range []struct{ said, want string }{
-		{"gateway 192.168.64.1\nmac reached\ngithub reached\n", "The job VM reached this Mac at 192.168.64.1 port "},
-		{"gateway 192.168.64.1\nmac blocked\ngithub blocked\n", "The job VM could not reach github.com on port 443."},
+		{"gateway 192.168.64.1\nroot mac reached\nuser mac blocked\nuser github reached\n", "The job VM reached this Mac at 192.168.64.1 port "},
+		{"gateway 192.168.64.1\nroot mac blocked\nuser mac reached\nuser github reached\n", " as " + DesktopUser + ": its network fence does not hold."},
+		{"gateway 192.168.64.1\nroot mac blocked\nuser mac blocked\nuser github blocked\n",
+			"The job VM could not reach github.com on port 443 as " + DesktopUser + ", the user its jobs run as."},
+		// A check that says nothing of a half is no proof of it.
+		{"gateway 192.168.64.1\nuser mac blocked\nuser github reached\n", " as root: its network fence does not hold."},
 		{"no gateway\n", "it has no default gateway"},
 	} {
 		w := newWorld(t)
@@ -356,6 +361,49 @@ func TestListSaysHowEachRunnerStands(t *testing.T) {
 	defer cancel()
 	if err := m.AwaitEnd(ctx, "rnr_1"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// List reads the job VM once per call, whatever its runners, and a reading stands for ListFor: a burst of Lists (a
+// report, AwaitEnd, a command) shares one. A start or a removal is seen at the next List.
+func TestListReadsTheJobVMOnceAndABurstSharesIt(t *testing.T) {
+	w := newWorld(t)
+	m, _ := w.machine(Settings{Slots: 3, CacheGB: 1})
+	m.ListFor = time.Hour
+	for _, id := range []string{"rnr_1", "rnr_2"} {
+		if err := m.Start(context.Background(), start(id, "greet")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.end("symphony-job-greet", "rnr_1", "0", "√ Connected to GitHub\n2026-12-18 20:37:50Z: Running job: build\n")
+	reads := func() int { return w.count("tart exec symphony-job-greet /usr/bin/sudo -n /bin/sh -c " + listScript) }
+	execs := func() int {
+		return w.count("tart exec symphony-job-greet ") + w.count("tart exec -i symphony-job-greet ")
+	}
+	before, execsBefore := reads(), execs()
+	for range 5 {
+		found, err := m.List(context.Background())
+		if err != nil || len(found) != 2 {
+			t.Fatalf("listed %+v, %v", found, err)
+		}
+	}
+	if reads()-before != 1 || execs()-execsBefore != 1 {
+		t.Fatalf("%d readings, %d execs for 5 Lists:\n%s", reads()-before, execs()-execsBefore, w.seen())
+	}
+	if found, _ := listed(t, m, "rnr_1"); !found.TookJob || found.Running {
+		t.Fatalf("rnr_1 %+v", found)
+	}
+	if err := m.Start(context.Background(), start("rnr_3", "greet")); err != nil {
+		t.Fatal(err)
+	}
+	if _, there := listed(t, m, "rnr_3"); !there || reads()-before != 2 {
+		t.Fatalf("the start was not seen at the next List (%d readings)", reads()-before)
+	}
+	if err := m.Remove(context.Background(), "rnr_3"); err != nil {
+		t.Fatal(err)
+	}
+	if _, there := listed(t, m, "rnr_3"); there || reads()-before != 3 {
+		t.Fatalf("the removal was not seen at the next List (%d readings)", reads()-before)
 	}
 }
 

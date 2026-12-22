@@ -46,15 +46,22 @@ func JobCopyName(setUpCopy string) string {
 	return JobCopyPrefix + strings.TrimPrefix(setUpCopy, setUpCopyPrefix) + "." + recipeVersion()
 }
 
-// recipeVersion names what the job copy is made with and of: GitHub's runner program, the job starter's place and grants,
-// the desktop user and every script of the recipe. A change of any of them names another job copy.
+// recipeVersion names what the job copy is made with and of: GitHub's runner program, the tart guest agent, the job
+// starter's place and grants, the desktop user, the packet filter it takes away and every script of the recipe. A change of any of them names another job copy.
 func recipeVersion() string {
-	sum := sha256.New()
-	for _, part := range []string{githubrunner.Version, githubrunner.MacDigest, JobStarter, DesktopUser, jobsFolder, agentProgram, tccDatabase,
-		administratorScript, starterScript, grantsScript, programScript, homeScript} {
-		fmt.Fprintf(sum, "%d\n%s\n", len(part), part)
+	sum := sha256.Sum256([]byte(recipeParts()))
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+// recipeParts is everything recipeVersion names, each part led by its length.
+func recipeParts() string {
+	var parts strings.Builder
+	for _, part := range []string{githubrunner.Version, githubrunner.MacDigest, GuestAgentVersion, GuestAgentArchiveDigest, guestAgentProgram,
+		JobStarter, DesktopUser, jobsFolder, agentProgram, tccDatabase, desktopPfAnchor, desktopPfRules, desktopPfDaemon, desktopPfLabel,
+		administratorScript, networkScript, starterScript, grantsScript, programScript, homeScript, guestAgentScript, internetScript} {
+		fmt.Fprintf(&parts, "%d\n%s\n", len(part), part)
 	}
-	return hex.EncodeToString(sum.Sum(nil))[:12]
+	return parts.String()
 }
 
 // copying is what is known of the job copy's making: whether it goes on, and how the last failed, and when.
@@ -131,6 +138,10 @@ func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
 	if err != nil {
 		return fmt.Errorf("GitHub's runner program: %w", err)
 	}
+	guestAgent, err := m.GuestAgent(ctx)
+	if err != nil {
+		return err
+	}
 	if m.AgentProgram == "" {
 		return errors.New("this agent does not know its own program, the job starter")
 	}
@@ -161,7 +172,7 @@ func (m *Machine) MakeJobCopy(ctx context.Context) (err error) {
 	if err := m.awaitGuest(ctx, copyMakingName, m.GuestWait); err != nil {
 		return err
 	}
-	if err := m.setUpJobCopy(ctx, program); err != nil {
+	if err := m.setUpJobCopy(ctx, program, guestAgent); err != nil {
 		return err
 	}
 	if err := m.shutDown(ctx, copyMakingName); err != nil {
@@ -188,7 +199,7 @@ func errorIf(condition bool, sentence string) error {
 }
 
 // setUpJobCopy gives the job copy's VM, as root, what every job VM has.
-func (m *Machine) setUpJobCopy(ctx context.Context, program string) error {
+func (m *Machine) setUpJobCopy(ctx context.Context, program, guestAgent string) error {
 	if _, err := m.Run.Run(ctx, nil, m.Tart, "exec", copyMakingName, "/usr/bin/sudo", "-n", agentProgram, "desktop-user"); err != nil {
 		return fmt.Errorf("the desktop user could not be logged in at boot: %w", err)
 	}
@@ -197,6 +208,9 @@ func (m *Machine) setUpJobCopy(ctx context.Context, program string) error {
 	}
 	if _, err := m.asRoot(ctx, copyMakingName, nil, administratorScript, "administrator", DesktopUser); err != nil {
 		return fmt.Errorf("the desktop user could not be made an administrator with passwordless sudo: %w", err)
+	}
+	if _, err := m.asRoot(ctx, copyMakingName, nil, networkScript, "network", desktopPfRules, desktopPfDaemon, desktopPfLabel, desktopPfAnchor); err != nil {
+		return fmt.Errorf("the desktop user's packet filter could not be taken away: %w", err)
 	}
 	starter, err := os.Open(m.AgentProgram)
 	if err != nil {
@@ -217,8 +231,49 @@ func (m *Machine) setUpJobCopy(ctx context.Context, program string) error {
 	if err != nil {
 		return fmt.Errorf("GitHub's runner program could not be put in place: %w", err)
 	}
+	agent, err := os.Open(guestAgent)
+	if err != nil {
+		return fmt.Errorf("the tart guest agent %s: %w", GuestAgentVersion, err)
+	}
+	_, err = m.asRoot(ctx, copyMakingName, agent, guestAgentScript, "guest-agent", guestAgentProgram, GuestAgentVersion)
+	agent.Close()
+	if err != nil {
+		return fmt.Errorf("the tart guest agent %s could not be put in place: %w", GuestAgentVersion, err)
+	}
+	if _, err := m.asRoot(ctx, copyMakingName, nil, internetScript, "internet", DesktopUser); err != nil {
+		return fmt.Errorf("as %s, the job copy's VM could not reach github.com on port 443, as every job must: %w", DesktopUser, err)
+	}
 	return nil
 }
+
+// The desktop user's packet filter, which the set-up's desktop provisioning gives every Mac VM (macuser's
+// ensureDesktopNetwork): its rules file, the LaunchDaemon that loads it into the anchor and turns pf on at each boot, and
+// the anchor, which the system's pf.conf evaluates (com.apple/*; pf.conf itself is not changed). It keeps a tickets VM's
+// screen sessions off the network, and would keep every job off GitHub.
+const (
+	desktopPfRules  = "/etc/pf.anchors/symphony.desktop"
+	desktopPfDaemon = "/Library/LaunchDaemons/com.symphony.desktop-pf.plist"
+	desktopPfLabel  = "com.symphony.desktop-pf"
+	desktopPfAnchor = "com.apple/symphony.desktop"
+)
+
+// networkScript takes the desktop user's packet filter away ($1 its rules, $2 its LaunchDaemon, $3 that daemon's label,
+// $4 its anchor): the daemon unloaded and deleted, the rules deleted, the anchor emptied and pf turned off, as macOS
+// leaves it. It then checks that no rule of Symphony's is left: no such file, no LaunchDaemon that names pf among
+// Symphony's, nothing of Symphony's in /etc/pf.conf, and the anchor empty.
+const networkScript = `set -eu
+/bin/launchctl bootout "system/$3" 2> /dev/null || true
+rm -f "$2" "$1"
+/sbin/pfctl -a "$4" -F all 2> /dev/null || true
+/sbin/pfctl -d 2> /dev/null || true
+for left in "$1" "$2"; do [ ! -e "$left" ] || { echo "$left is still there"; exit 1; }; done
+if grep -il symphony /etc/pf.conf > /dev/null 2>&1; then echo "/etc/pf.conf names Symphony"; exit 1; fi
+if grep -il pfctl /Library/LaunchDaemons/com.symphony.* > /dev/null 2>&1; then echo "a LaunchDaemon of Symphony's still runs pfctl"; exit 1; fi
+if [ -n "$(/sbin/pfctl -a "$4" -s rules 2> /dev/null)" ]; then echo "the anchor $4 still holds rules"; exit 1; fi`
+
+// internetScript proves, as user $1 (the one jobs run as), that the VM reaches github.com on port 443; nc says why when
+// it does not.
+const internetScript = `/usr/bin/sudo -n -u "$1" /usr/bin/nc -z -v -G 5 -w 5 github.com 443 2>&1`
 
 // homeScript checks that user $1's home is $2, where the runners' folders are.
 const homeScript = `home=$(/usr/bin/dscl . -read "/Users/$1" NFSHomeDirectory | /usr/bin/awk '{print $2}')
