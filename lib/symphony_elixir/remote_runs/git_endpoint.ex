@@ -45,8 +45,10 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   deleted. The parts of a run that failed or ended before are deleted at its end and when the next
   run on the branch starts (`drop_parts/2`).
 
-  A runner's fetch first brings the clone's branch up to GitHub's (`RepoClone.catch_up_branch/2`), so a
-  branch that moved on GitHub while the run works reaches the run. A run sees only its own branch and the base branch, in the clone and as `origin`'s
+  A runner's fetch first brings the clone's branch up to GitHub's (`catch_up/4`), so a branch that
+  moved on GitHub while the run works reaches the run. A push holds the branch's lock
+  (`RepoClone.with_branch_lock/3`) from git moving it to GitHub taking it or the move undone, so a
+  catch-up never resets a branch GitHub has not taken yet. A run sees only its own branch and the base branch, in the clone and as `origin`'s
   (`transfer.hideRefs`): never another ticket's branch. Fetches are served at protocol v0 or v1
   only, where a client may ask only for what was advertised.
 
@@ -163,6 +165,72 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
     end
   end
 
+  @doc """
+  Brings `clone`'s `branch` of `ticket`'s run (`issue_id`, `repo_key`, `identifier`) to GitHub's head
+  (`RepoClone.catch_up_branch/3`), with the ticket's refused heads (`refused_heads/2`): before a
+  ticket's run starts (`SymphonyElixir.RemoteRuns.Dispatcher`) and at each fetch of its runner. A
+  branch it kept, or moved past commits GitHub lacks, is logged and recorded on the ticket as a
+  note naming the branch, both heads and those commits, once per run and outcome, so a person can
+  settle a branch that stays. Neither fails the caller.
+  """
+  @spec catch_up(Path.t(), map(), String.t(), String.t() | nil) :: RepoClone.catch_up()
+  def catch_up(clone, %{repo_key: repo_key, issue_id: issue_id} = ticket, branch, run_id) when is_binary(branch) do
+    refused = refused_heads(issue_id, branch)
+    result = RepoClone.catch_up_branch(clone, branch, repo_key: repo_key, refused_heads: refused)
+    record_catch_up(ticket, branch, run_id, result)
+    result
+  end
+
+  @doc """
+  The heads of the pushes of `branch` GitHub refused on ticket `issue_id`: the `head` of each of its
+  `git.push_failed` events for that branch, oldest first. Commits only such a push carried are a
+  run's, never a person's.
+  """
+  @spec refused_heads(String.t(), String.t()) :: [String.t()]
+  def refused_heads(issue_id, branch) when is_binary(issue_id) and is_binary(branch) do
+    events = with {:error, _reason} <- TicketEvents.query(issue_id, types: ["git.push_failed"], limit: :all), do: []
+    Enum.uniq(for %{payload: %{branch: ^branch, head: head}} <- events, do: head)
+  end
+
+  defp record_catch_up(_ticket, _branch, _run_id, :ok), do: :ok
+
+  defp record_catch_up(ticket, branch, run_id, result) do
+    {key, text} = catch_up_words(branch, result)
+    opts = [idempotency: "branch_catch_up:#{run_id}:#{branch}:#{key}"] ++ if(run_id, do: [run_id: run_id], else: [])
+    recorded = TicketEvents.record(ticket.repo_key, ticket.issue_id, "note", %{text: String.slice(text, 0, 4_000)}, opts)
+
+    Logger.warning(
+      "remote_runs.ticket_branch_catch_up issue_id=#{ticket.issue_id} issue_identifier=#{Map.get(ticket, :identifier)} repo_key=#{ticket.repo_key} " <>
+        "run_id=#{run_id} branch=#{branch} outcome=#{key} recorded=#{match?({:ok, _event}, recorded)}"
+    )
+  end
+
+  defp catch_up_words(branch, {:moved, from, to, dropped}) do
+    {"moved:#{from}:#{to}",
+     "Symphony moved its copy of #{branch} from #{from} to GitHub's head #{to}, past commits GitHub never took " <>
+       "(#{commits(dropped)}): they came from pushes GitHub refused, or the copy is Symphony's own clone. " <>
+       "The commits stay in the clone, and GitHub's branch is unchanged."}
+  end
+
+  defp catch_up_words(branch, {:kept, {:apart, %{from: from, to: to, commits: lacked}}}) do
+    {"apart:#{from}:#{to}",
+     "Symphony kept its copy of #{branch} at #{from}, apart from GitHub's head #{to}: it holds commits GitHub lacks " <>
+       "(#{commits(lacked)}) that no push GitHub refused names, so they may be a person's. The run does not get GitHub's " <>
+       "head, and its push is refused until the branch in that checkout holds it (merge GitHub's head into it, or reset it to GitHub's)."}
+  end
+
+  defp catch_up_words(branch, {:kept, {:checked_out, worktrees}}) do
+    {"checked_out",
+     "Symphony kept its copy of #{branch}: a person's worktree has it checked out (#{Enum.join(worktrees, ", ")}), " <>
+       "so the run may not get GitHub's head."}
+  end
+
+  defp catch_up_words(branch, {:kept, {:fetch_failed, error}}) do
+    {"fetch_failed", "Symphony could not fetch GitHub's #{branch}, so its copy stays where it was and the run may not get GitHub's head: #{error}"}
+  end
+
+  defp commits(shas), do: Enum.map_join(shas, ", ", &String.slice(&1, 0, 12))
+
   defp request(%Conn{method: "GET", query_params: %{"service" => service}}, ["info", "refs"]) when service in @services,
     do: {:ok, %{service: service, method: "GET", path_info: "/info/refs", query: "service=" <> service}}
 
@@ -174,7 +242,9 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   # A runner that fetches is told the branch as GitHub holds it now: it takes the branch in before its
   # push, which GitHub would refuse otherwise. A QA run's branch is Symphony's own, at the head it verifies.
   defp serve_request(conn, run, %{method: "GET"} = request) do
-    if request.service == "git-upload-pack" and to_string(Map.get(run.spec, :kind)) != "qa", do: RepoClone.catch_up_branch(run.clone, run.spec.repo.branch)
+    if request.service == "git-upload-pack" and to_string(Map.get(run.spec, :kind)) != "qa",
+      do: catch_up(run.clone, run.spec.ticket, run.spec.repo.branch, run.run_id)
+
     run_backend(conn, run, Map.merge(request, %{stdin: "/dev/null", size: 0}), &stream_response/2)
   end
 
@@ -226,12 +296,17 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
          :ok <- guard(run, updates, capabilities) do
       # The Mac's Code Review workspace of the ticket may have the branch checked out, which makes
       # `git receive-pack` refuse to move it (`RepoClone.detach_workspaces/2`).
-      Enum.each(updates, fn {_old, _new, ref} -> RepoClone.detach_workspaces(run.clone, ref) end)
-      run_backend(conn, run, request, &finish_push(&1, &2, run, {updates, capabilities}))
+      # The branch stays locked until GitHub took it or the move is undone (`catch_up/4`).
+      RepoClone.with_branch_lock(run.clone, run.spec.repo.branch, fn -> push(conn, run, request, {updates, capabilities}) end)
     else
       {:malformed, reason} -> send_resp(conn, 400, "Malformed receive-pack request: " <> reason)
       {:refused, updates, capabilities, reason} -> refuse_push(conn, updates, capabilities, reason)
     end
+  end
+
+  defp push(conn, run, request, {updates, _capabilities} = commands) do
+    Enum.each(updates, fn {_old, _new, ref} -> RepoClone.detach_workspaces(run.clone, ref) end)
+    run_backend(conn, run, request, &finish_push(&1, &2, run, commands))
   end
 
   defp guard(%{spec: spec}, updates, capabilities) do
