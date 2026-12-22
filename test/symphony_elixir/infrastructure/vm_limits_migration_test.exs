@@ -54,13 +54,13 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsMigrationTest do
     left = Map.new(~w(mac-3 linux-1 linux-2), &{&1, named(&1)})
     restart_symphony_store()
 
-    # One that took both keeps its tickets; one that took GitHub jobs alone takes as many tickets as it has places.
+    # One that took both keeps its tickets; one that took GitHub jobs alone, which nobody chose for tickets, takes no work.
     mac_1 = named("mac-1")
     assert %{"places" => 3, "tickets" => 2, "github_jobs" => 0, "kept_for_github" => 0} = mac_1.vm_limits
     assert VmLimits.check(VmLimits.read(mac_1), nil, :macos) == :ok
 
     mac_2 = named("mac-2")
-    assert %{"places" => 2, "tickets" => 2, "github_jobs" => 0, "kept_for_github" => 0} = mac_2.vm_limits
+    assert %{"places" => 0, "tickets" => 0, "github_jobs" => 0, "kept_for_github" => 0} = mac_2.vm_limits
     assert VmLimits.check(VmLimits.read(mac_2), nil, :macos) == :ok
 
     for {name, host} <- left, do: assert(named(name) == host)
@@ -68,9 +68,12 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsMigrationTest do
     {mac_1_id, mac_2_id} = {mac_1.id, mac_2.id}
     events = Enum.sort_by(Infrastructure.events(), &(&1.payload.host_id == mac_2_id))
     assert [%{payload: %{host_id: ^mac_1_id, tickets: 2, github_jobs: 0, reason: reason}}, %{payload: second}] = events
-    assert %{host_id: ^mac_2_id, tickets: 2, github_jobs: 0, reason: ^reason} = second
+    assert %{host_id: ^mac_2_id, places: 0, tickets: 0, github_jobs: 0, reason: alone} = second
     assert Enum.all?(events, &(&1.type == "infrastructure.host_limits_changed"))
     assert reason == "Symphony stopped this Mac VM taking GitHub jobs: the Mac runs them in a job VM of their own."
+
+    assert alone ==
+             "Symphony stopped this Mac VM taking GitHub jobs, its only work: the Mac runs them in a job VM of their own, which it can make once this VM is removed."
 
     # Once: the next start finds nothing to change.
     restart_symphony_store()

@@ -230,7 +230,9 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   defp place_on_mac(repository_id, unended, opts) do
     architecture = Keyword.get(opts, :architecture)
     {open, refusing} = architecture |> reporting_macs(opts) |> Enum.split_with(&(mac_job_refusal(&1) == nil))
-    answers = Enum.map(open, &{&1, mac_room(&1, repository_id, unended)})
+    # A Mac that holds the repository's job VM already comes first: another would make a second VM for it.
+    holds? = fn mac -> Enum.any?(unended, &(&1.host_id == mac.id and &1.repository_id == repository_id)) end
+    answers = open |> Enum.sort_by(&(not holds?.(&1))) |> Enum.map(&{&1, mac_room(&1, repository_id, unended)})
 
     case Enum.find(answers, &match?({_mac, :room}, &1)) || List.first(answers) || List.first(refusing) do
       {mac, :room} -> {:ok, mac.id}

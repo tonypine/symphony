@@ -32,7 +32,7 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
   # How long GitHub is asked which job a runner took, or whether its job is over, before only the usual reads are left.
   @settling_seconds 300
 
-  alias SymphonyElixir.GitHubRunners.{Jobs, Registration}
+  alias SymphonyElixir.GitHubRunners.{Demand, Jobs, Registration}
   alias SymphonyElixir.Infrastructure.{CommandStream, Entity, GitHubJob, Host, Runner, Store}
   alias SymphonyElixir.TicketEvents
   alias SymphonyElixir.TicketEvents.Event
@@ -121,6 +121,29 @@ defmodule SymphonyElixir.GitHubRunners.Runners do
       runners ->
         runners
     end
+  end
+
+  @doc """
+  The repositories whose job VM the Mac `host_id` keeps: those of its runners that have not ended, else the one of its runner
+  that ended last, while a macOS job of that repository's own code waits or runs. Its agent hears it in the answer to each
+  report, and removes an idle job VM of any other repository. A Mac holds one job VM, so this is one repository at most.
+  """
+  @spec list_kept_job_vms(String.t()) :: [String.t()]
+  def list_kept_job_vms(host_id) do
+    on_mac = Enum.filter(list(), &(&1.host_id == host_id))
+
+    case Enum.reject(on_mac, &(&1.state == "ended")) do
+      [] -> on_mac |> Enum.max_by(& &1.state_at, fn -> nil end) |> list_kept_for_jobs()
+      unended -> unended |> Enum.map(& &1.repository_id) |> Enum.uniq()
+    end
+  end
+
+  defp list_kept_for_jobs(nil), do: []
+
+  defp list_kept_for_jobs(%{repository_id: repository_id, github: github}) do
+    own? = &(&1.head_repository != nil and not Demand.runs_outside_code?(&1, %{repository_id => github}))
+    going? = &(&1.repository_id == repository_id and &1.state in ["queued", "in_progress"] and Jobs.host_kind(&1.labels) == :macos)
+    if Enum.any?(Jobs.list(), &(going?.(&1) and own?.(&1))), do: [repository_id], else: []
   end
 
   @doc "Starts a runner on `host_id` for a job of `repository` with `labels`: its row, then the command to the host."

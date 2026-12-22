@@ -991,6 +991,53 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       assert place.("api") == {:ok, mac}
     end
 
+    test "a Mac keeps the job VM of its runners' repository, and after them while a job of the repository's own code goes on" do
+      mac = mac!("tony-mac")
+      assert Runners.list_kept_job_vms(mac) == []
+
+      :ok = Runners.start(mac, @repository, @macos, DateTime.utc_now())
+      assert Runners.list_kept_job_vms(mac) == ["web"]
+
+      # Its last runner ended and no job of the repository waits: the job VM goes.
+      [runner] = Runners.list_unended()
+      :ok = Runners.declined(runner.id, "No room.", DateTime.utc_now())
+      assert Runners.list_kept_job_vms(mac) == []
+
+      # A job whose code is not read yet, a Linux job, and another repository's keep none.
+      record!(job(1, "queued", %{"labels" => @macos}))
+      record!(job(2, "queued", %{"labels" => @linux}))
+      :ok = 3 |> job("queued", %{"labels" => @macos}) |> Jobs.read() |> Jobs.record("api")
+      head!(2, "acme/web")
+      head!(3, "acme/api")
+      assert Runners.list_kept_job_vms(mac) == []
+
+      # A fork's keeps none: it gets no runner here.
+      head!(1, "stranger/web")
+      assert Runners.list_kept_job_vms(mac) == []
+
+      # A macOS job of the repository's own code that waits keeps it, and so does one that runs; an ended one does not.
+      head!(1, "acme/web")
+      assert Runners.list_kept_job_vms(mac) == ["web"]
+      record!(job(1, "in_progress", %{"labels" => @macos}))
+      assert Runners.list_kept_job_vms(mac) == ["web"]
+      record!(job(1, "completed", %{"labels" => @macos, "conclusion" => "success"}))
+      assert Runners.list_kept_job_vms(mac) == []
+
+      # Another Mac, which ran none of them, keeps none.
+      assert Runners.list_kept_job_vms(mac!("lab-mac")) == []
+    end
+
+    test "of two Macs with room, the one that holds the repository's job VM takes its next job" do
+      first = mac!("a-mac")
+      second = mac!("b-mac")
+      for mac <- [first, second], do: slots!(mac, 2)
+      assert Placement.place_github_job(:macos, repository_id: "web") == {:ok, first}
+
+      :ok = Runners.start(second, @repository, @macos, DateTime.utc_now())
+      assert Placement.place_github_job(:macos, repository_id: "web") == {:ok, second}
+      assert Placement.place_github_job(:macos, repository_id: "api") == {:ok, first}
+    end
+
     test "is run by a ready Mac's own agent, which reports its runner as a VM's does", %{github: github} = world do
       mac = mac!("tony-mac")
       linux = host!("linux-1")
@@ -1561,6 +1608,12 @@ defmodule SymphonyElixir.GitHubRunnersTest do
   end
 
   defp host_row(id), do: Store.read(fn -> Store.get(Host, id) end)
+
+  # Whose code job `github_job_id` runs, as a read of its workflow run found it.
+  defp head!(github_job_id, head) do
+    %{id: id} = Enum.find(Jobs.list(), &(&1.github_job_id == github_job_id))
+    {:ok, _job, []} = Store.write(fn -> with({:ok, row} <- Store.update(GitHubJob, id, %{head_repository: head}, DateTime.utc_now()), do: {:ok, row, []}) end)
+  end
 
   # The job VM's slots as a person set them (`Infrastructure.change_job_vm/2`, tested with the control API).
   defp slots!(mac_id, slots) do

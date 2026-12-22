@@ -445,8 +445,12 @@ defmodule SymphonyElixirWeb.AgentChannelTest do
       assert %{"host_id" => ^machine_id, "job_vm" => nil} = "/agent/report" |> post_json(Map.put(report, :agent_arch, "windows-amd64"), credential) |> json_response(200)
       assert Infrastructure.job_vm_settings(machine_id) == nil
 
-      assert %{"job_vm" => %{"cpu" => 8, "memory_mb" => 6144, "slots" => 1}} =
+      assert %{"job_vm" => %{"cpu" => 8, "memory_mb" => 6144, "slots" => 1}, "job_vm_keep" => []} =
                "/agent/report" |> post_json(Map.put(report, :agent_arch, "darwin-arm64"), credential) |> json_response(200)
+
+      # The answer names the repository whose job VM the Mac keeps: the one a runner of its is for.
+      :ok = SymphonyElixir.GitHubRunners.Runners.start(machine_id, %{key: "web", github: "acme/web"}, ["self-hosted", "symphony-macos"], DateTime.utc_now())
+      assert %{"job_vm_keep" => ["web"]} = "/agent/report" |> post_json(Map.put(report, :agent_arch, "darwin-arm64"), credential) |> json_response(200)
 
       # A host's answer has no job VM, and Symphony reads none of a host or of one it does not know.
       %{"host_id" => host_id, "agent_credential" => host_credential} = enrolled!()

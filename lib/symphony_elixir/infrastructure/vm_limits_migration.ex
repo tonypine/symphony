@@ -2,8 +2,9 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsMigration do
   @moduledoc """
   Brings the limits a person set on a macOS VM to what this version takes (`SymphonyElixir.Infrastructure.VmLimits`): a
   Mac VM takes no GitHub job, as the Mac runs them in a job VM of their own. One whose limits take any keeps its tickets:
-  `github_jobs` and `kept_for_github` go to 0, a VM that took GitHub jobs alone takes as many tickets as it has places, and
-  `infrastructure.host_limits_changed` records the new limits with the reason. Symphony's store runs it at every start
+  `github_jobs` and `kept_for_github` go to 0, and `infrastructure.host_limits_changed` records the new limits with the
+  reason. A VM that took GitHub jobs alone takes no work at all from then on (`places` 0): nobody chose it for tickets, and
+  while it runs beside the Mac's tickets VM the Mac can make no job VM, so its reason says to remove it. Symphony's store runs it at every start
   (`SymphonyElixir.RunStore`), in one transaction with its events. A VM whose limits already fit, a Linux VM, and one
   nobody set limits on are left as they are.
   """
@@ -13,6 +14,8 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsMigration do
   alias SymphonyElixir.TicketEvents.Event
 
   @reason "Symphony stopped this Mac VM taking GitHub jobs: the Mac runs them in a job VM of their own."
+
+  @reason_jobs_alone "Symphony stopped this Mac VM taking GitHub jobs, its only work: the Mac runs them in a job VM of their own, which it can make once this VM is removed."
 
   @doc "Takes GitHub jobs off every macOS VM that takes any, at `at`, and the events that say so. Runs inside a transaction."
   @spec run(DateTime.t()) :: {:ok, :ok, [Event.t()]}
@@ -30,10 +33,11 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsMigration do
 
   defp tickets_only(host, at) do
     limits = VmLimits.read(host)
-    tickets = if limits.tickets == 0, do: limits.places, else: limits.tickets
-    fields = limits |> struct!(github_jobs: 0, kept_for_github: 0, tickets: tickets) |> VmLimits.to_map()
+    places = if limits.tickets == 0, do: 0, else: limits.places
+    fields = limits |> struct!(github_jobs: 0, kept_for_github: 0, places: places) |> VmLimits.to_map()
+    reason = if places == 0, do: @reason_jobs_alone, else: @reason
     {:ok, host} = Store.update(Host, host.id, %{vm_limits: fields}, at)
-    payload = for {field, value} <- fields, into: %{host_id: host.id, reason: @reason}, do: {String.to_existing_atom(field), value}
+    payload = for {field, value} <- fields, into: %{host_id: host.id, reason: reason}, do: {String.to_existing_atom(field), value}
     {repo_key, issue_id} = TicketEvents.stream(:infrastructure)
     {:ok, event} = TicketEvents.build(repo_key, issue_id, "infrastructure.host_limits_changed", payload, at: at)
     event

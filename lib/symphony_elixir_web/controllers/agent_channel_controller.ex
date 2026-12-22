@@ -179,6 +179,7 @@ defmodule SymphonyElixirWeb.AgentChannelController do
           host_vms: Infrastructure.host_vm_views(host.id),
           vm_settings: Infrastructure.host_vm_settings(host.id),
           job_vm: Infrastructure.job_vm_settings(host.id),
+          job_vm_keep: Runners.list_kept_job_vms(host.id),
           installer_sha256: installer_sha256(host)
         })
 
