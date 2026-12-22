@@ -1016,7 +1016,7 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert rev_parse!(clone, "refs/heads/auto/SY-1") == updated
     end
 
-    test "a ticket's branch the clone holds apart from GitHub's, or that a person's worktree has checked out, stays as it is",
+    test "a ticket's branch Symphony's own clone holds apart from GitHub's moves to GitHub's; one a person's worktree has checked out stays, recorded",
          %{root: root, clone: clone} do
       host_id = host!("linux", 3, 0)
       {:ok, _pending} = CommandStream.connect(host_id, nil)
@@ -1026,9 +1026,11 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       git!(clone, ["update-ref", "-d", "refs/heads/auto/SY-1"])
       apart = ticket_branch!(root, clone, "auto/SY-1", &File.write!(Path.join(&1, "more.txt"), "more\n"))
 
-      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
-      assert rev_parse!(clone, "refs/heads/auto/SY-1") == apart
       refute apart == on_github
+      assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-1") == {:ok, "run-1"}
+      assert rev_parse!(clone, "refs/heads/auto/SY-1") == on_github
+      assert [%{run_id: "run-1", payload: %{text: moved}}] = TicketEvents.query(@issue_id, types: ["note"], limit: :all)
+      assert moved =~ "from #{apart} to GitHub's head #{on_github}"
 
       # A person's worktree outside the workspace root has the branch, which GitHub moved on.
       git!(clone, ["update-ref", "refs/heads/auto/SY-1", on_github])
@@ -1039,6 +1041,8 @@ defmodule SymphonyElixir.RemoteRuns.DispatcherTest do
       assert Dispatcher.dispatch(@ticket, :implementation, run_id: "run-2") == {:ok, "run-2"}
       assert rev_parse!(clone, "refs/heads/auto/SY-1") == on_github
       assert git_output!(persons, ["branch", "--show-current"]) == "auto/SY-1"
+      assert [_moved, %{run_id: "run-2", payload: %{text: kept}}] = TicketEvents.query(@issue_id, types: ["note"], limit: :all)
+      assert kept =~ "a person's worktree has it checked out (#{persons})"
     end
 
     test "no address a host can reach Symphony at is an error" do
