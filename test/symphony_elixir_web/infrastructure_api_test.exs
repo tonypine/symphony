@@ -7,7 +7,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
   import Phoenix.ConnTest, only: [build_conn: 0, get: 2, post: 3, put: 3, json_response: 2]
   import Plug.Conn, only: [put_req_header: 3]
 
-  alias SymphonyElixir.{ControlToken, Infrastructure, SavedEnvironments}
+  alias SymphonyElixir.{AuditLog, ControlToken, DirectorMoves, Infrastructure, SavedEnvironments}
   alias SymphonyElixir.Infrastructure.{Address, Entity, Host, HostsListener, HostsTls, PublicAddress, Secret, Store}
   alias SymphonyElixir.Infrastructure.Drivers.Driver
   alias SymphonyElixir.Infrastructure.Secrets.Store, as: Vault
@@ -372,7 +372,7 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
                %{tickets: 5} |> limits.(control_token()) |> json_response(422)
     end
 
-    test "a Mac VM is refused tickets beside GitHub jobs, in one sentence; it takes either" do
+    test "a Mac VM is refused GitHub jobs, beside tickets or alone, in one sentence; it takes tickets" do
       %{"host" => %{"id" => host_id}} = enrolled!("pac_owned", "mac-1")
       capacity = %{host_kind: "macos", slots_total: 2, slots_used: 0}
       report = %{status: "live", services: %{}, machine: %{vcpu: 6, ram_gb: 12}, capacity: capacity}
@@ -385,10 +385,81 @@ defmodule SymphonyElixirWeb.InfrastructureApiTest do
         |> put("/api/v1/control/infrastructure/hosts/#{host_id}/limits", Jason.encode!(body))
       end
 
-      sentence = "A Mac VM takes tickets or GitHub jobs, not both: a job could reach a ticket's app on it."
+      sentence = "A Mac VM takes no GitHub jobs: the Mac runs them in a job VM of their own."
       assert %{"error" => %{"code" => "invalid_settings", "message" => ^sentence}} = %{github_jobs: 1} |> limits.() |> json_response(422)
+      assert %{"error" => %{"code" => "invalid_settings", "message" => ^sentence}} = %{tickets: 0, github_jobs: 2} |> limits.() |> json_response(422)
 
-      assert %{"host" => %{"vm_limits" => %{"tickets" => 0, "github_jobs" => 2}}} = %{tickets: 0, github_jobs: 2} |> limits.() |> json_response(200)
+      assert %{"host" => %{"vm_limits" => %{"tickets" => 1, "github_jobs" => 0}}} = %{tickets: 1} |> limits.() |> json_response(200)
+    end
+
+    # A Mac and a Windows PC, each paired by a person, and what the Mac app sends to change a host's job VM.
+    defp job_vm_machines! do
+      now = DateTime.utc_now()
+      mac = Entity.new(Host, %{name: "tony-mac", kind: "machine", agent_arch: "darwin-arm64", provider_account_id: "pac_owned"}, now)
+      pc = Entity.new(Host, %{name: "tony-pc", kind: "machine", agent_arch: "windows-amd64", provider_account_id: "pac_owned"}, now)
+      {:ok, :ok, []} = Store.write(fn -> {:ok, Enum.each([mac, pc], &Store.insert(Host, &1)), []} end)
+      %{mac: mac.id, pc: pc.id}
+    end
+
+    defp put_job_vm(host_id, body) do
+      build_conn()
+      |> put_req_header("authorization", "Bearer " <> control_token())
+      |> put_req_header("content-type", "application/json")
+      |> put("/api/v1/control/infrastructure/hosts/#{host_id}/job_vm", Jason.encode!(body))
+    end
+
+    test "the Mac app changes what a Mac's job VM is made with, read back with the host" do
+      %{mac: mac} = job_vm_machines!()
+      assert Enum.find(read!("hosts")["hosts"], &(&1["id"] == mac))["job_vm"] == nil
+
+      assert %{"host" => %{"id" => ^mac, "job_vm" => %{"cpu" => 8, "memory_mb" => 8192, "slots" => 2}}} =
+               mac |> put_job_vm(%{memory_mb: 8192, slots: 2}) |> json_response(200)
+
+      assert Enum.find(read!("hosts")["hosts"], &(&1["id"] == mac))["job_vm"] == %{"cpu" => 8, "memory_mb" => 8192, "slots" => 2}
+
+      assert [%{payload: %{action: "change_job_vm", host_id: ^mac}, summary: %{title: "The Director changed the Mac's job VM"}}] =
+               Enum.filter(Infrastructure.events(), &(&1.type == "person.action"))
+
+      assert [%{payload: %{host_id: ^mac, cpu: 8, memory_mb: 8192, slots: 2}, summary: %{title: "Job VM settings changed"}}] =
+               Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.job_vm_changed"))
+    end
+
+    test "a job VM is refused to a host that is no Mac, to one Symphony does not know, and with settings that do not fit, each in words" do
+      %{mac: mac, pc: pc} = job_vm_machines!()
+      %{"host" => %{"id" => linux}} = enrolled!("pac_owned", "linux-1")
+
+      for host <- [pc, linux] do
+        assert %{"error" => %{"code" => "not_a_mac", "message" => "Only a Mac has a job VM."}} = host |> put_job_vm(%{slots: 2}) |> json_response(422)
+      end
+
+      assert %{"error" => %{"code" => "unknown_host"}} = "hst_none" |> put_job_vm(%{slots: 2}) |> json_response(422)
+
+      for {body, sentence} <- [
+            {%{cpu: 0}, "Cores must be a whole number above zero."},
+            {%{memory_mb: "lots"}, "Memory must be a whole number above zero."},
+            {%{slots: -1}, "Jobs at once must be a whole number above zero."},
+            {%{slots: 5}, "A job VM runs 4 jobs at once at most."},
+            {%{memory_mb: 2048}, "A job VM needs 4 GB of memory at least."},
+            {%{slots: 5, memory_mb: 2048}, "A job VM runs 4 jobs at once at most. A job VM needs 4 GB of memory at least."}
+          ] do
+        assert %{"error" => %{"code" => "invalid_settings", "message" => ^sentence}} = mac |> put_job_vm(body) |> json_response(422)
+      end
+
+      assert Enum.find(read!("hosts")["hosts"], &(&1["id"] == mac))["job_vm"] == nil
+      refute Enum.any?(Infrastructure.events(), &(&1.type in ["person.action", "infrastructure.job_vm_changed"]))
+    end
+
+    @tag :tmp_dir
+    test "a change of a Mac's job VM is a Director move, in the audit log; a refused one records nothing", %{tmp_dir: tmp_dir} do
+      %{mac: mac, pc: pc} = job_vm_machines!()
+
+      assert {:error, :not_a_mac} = DirectorMoves.change_job_vm(pc, %{"slots" => 2}, audit_log: [dir: tmp_dir])
+      {:ok, stream} = AuditLog.query(dir: tmp_dir, event_type: "director_move")
+      assert Enum.to_list(stream) == []
+
+      assert {:ok, %{job_vm: %{"slots" => 3}}} = DirectorMoves.change_job_vm(mac, %{"slots" => 3}, audit_log: [dir: tmp_dir])
+      {:ok, stream} = AuditLog.query(dir: tmp_dir, event_type: "director_move")
+      assert [%{"move" => "change_job_vm", "host_id" => ^mac, "host" => "tony-mac"}] = Enum.to_list(stream)
     end
 
     test "adds a VM to a machine, as the hosts read offers it" do

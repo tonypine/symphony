@@ -273,6 +273,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
     {"infrastructure.host_vm_settings_changed", %{machine_id: "hst_1", by: "mac_app", cpu_cores: 8, memory_gb: 16, disk_gb: 200}, [],
      %{title: "Host VM settings changed", detail: "8 cores · 16 GB memory · 200 GB disk"}},
     {"infrastructure.host_limits_changed", @host_limits, [], %{title: "Host limits changed", detail: "5 places · 4 tickets · 2 GitHub jobs"}},
+    {"infrastructure.job_vm_changed", %{host_id: "hst_1", cpu: 8, memory_mb: 6144, slots: 2}, [], %{title: "Job VM settings changed", detail: "8 cores · 6144 MB · 2 jobs at once"}},
     {"infrastructure.host_vm_settings_applied", %{machine_id: "hst_1", cpu_cores: 8, memory_gb: 16, disk_gb: 200}, [],
      %{title: "Host VM settings applied", detail: "8 cores · 16 GB memory · 200 GB disk"}},
     {"infrastructure.host_vm_settings_failed", %{machine_id: "hst_1", error: "Resize-VHD failed"}, [], %{title: "Host VM settings failed", detail: "Resize-VHD failed"}},
@@ -643,6 +644,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       assert render("person.action", %{action: "change_host_vm_settings", host_id: "hst_1", by: "mac_app", cpu_cores: 8}).title == "The Director changed the host VM's settings"
 
       assert render("person.action", %{action: "change_host_limits", host_id: "hst_1"}).title == "The Director changed how much work the host takes"
+      assert render("person.action", %{action: "change_job_vm", host_id: "hst_1"}).title == "The Director changed the Mac's job VM"
 
       assert render("infrastructure.host_vm_step_failed", %{host_id: "hst_2", machine_id: "hst_1", step: "restart", error: "Start-VM failed"}) ==
                %{title: "Host restart failed", detail: "Start-VM failed"}
@@ -1046,6 +1048,7 @@ defmodule SymphonyElixir.TicketEvents.SummaryTest do
       {"infrastructure.machine_credential_reissued", %{host_id: "hst_1", name: "tony-mac"}},
       {"infrastructure.host_vm_settings_changed", %{machine_id: "hst_1", by: "machine_page", cpu_cores: 8, memory_gb: 16, disk_gb: 200}},
       {"infrastructure.host_limits_changed", @host_limits},
+      {"infrastructure.job_vm_changed", %{host_id: "hst_1", cpu: 8, memory_mb: 6144, slots: 2}},
       {"infrastructure.host_vm_settings_applied", %{machine_id: "hst_1", cpu_cores: 8, memory_gb: 16, disk_gb: 200}},
       {"infrastructure.host_vm_settings_failed", %{machine_id: "hst_1", error: "Resize-VHD failed"}},
       {"infrastructure.operator_session_started", %{host_id: "hst_2", session_id: "ssh_1", person: "tony", command: "interactive"}},
