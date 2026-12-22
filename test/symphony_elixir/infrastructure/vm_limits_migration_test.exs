@@ -54,7 +54,8 @@ defmodule SymphonyElixir.Infrastructure.VmLimitsMigrationTest do
     left = Map.new(~w(mac-3 linux-1 linux-2), &{&1, named(&1)})
     restart_symphony_store()
 
-    # One that took both keeps its tickets; one that took GitHub jobs alone, which nobody chose for tickets, takes no work.
+    # One that took both keeps its tickets; one that took GitHub jobs alone, which nobody chose for tickets, takes no
+    # work.
     mac_1 = named("mac-1")
     assert %{"places" => 3, "tickets" => 2, "github_jobs" => 0, "kept_for_github" => 0} = mac_1.vm_limits
     assert VmLimits.check(VmLimits.read(mac_1), nil, :macos) == :ok

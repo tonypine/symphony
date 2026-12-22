@@ -230,9 +230,7 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
   defp place_on_mac(repository_id, unended, opts) do
     architecture = Keyword.get(opts, :architecture)
     {open, refusing} = architecture |> reporting_macs(opts) |> Enum.split_with(&(mac_job_refusal(&1) == nil))
-    # A Mac that holds the repository's job VM already comes first: another would make a second VM for it.
-    holds? = fn mac -> Enum.any?(unended, &(&1.host_id == mac.id and &1.repository_id == repository_id)) end
-    answers = open |> Enum.sort_by(&(not holds?.(&1))) |> Enum.map(&{&1, mac_room(&1, repository_id, unended)})
+    answers = open |> holder_first(repository_id, unended) |> Enum.map(&{&1, mac_room(&1, repository_id, unended)})
 
     case Enum.find(answers, &match?({_mac, :room}, &1)) || List.first(answers) || List.first(refusing) do
       {mac, :room} -> {:ok, mac.id}
@@ -241,6 +239,11 @@ defmodule SymphonyElixir.RemoteRuns.Placement do
       %{} = mac -> {:error, "#{mac.name}: #{mac_job_refusal(mac)}"}
       nil -> {:error, "No Mac#{if architecture, do: " on #{architecture}"} takes GitHub jobs."}
     end
+  end
+
+  # The Mac that holds the repository's job VM already comes first: another would make a second VM for it.
+  defp holder_first(macs, repository_id, unended) do
+    Enum.sort_by(macs, fn mac -> not Enum.any?(unended, &(&1.host_id == mac.id and &1.repository_id == repository_id)) end)
   end
 
   # The Macs whose agents say whether they can make job VMs, report, are not drained and run on `architecture`.
