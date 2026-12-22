@@ -633,16 +633,15 @@ defmodule SymphonyElixir.AgentTools.GitHub do
     end
   end
 
-  # The lines the push adds to what the remote already has (the branch's remote copy, else where
-  # the branch left the base branch) hold no secret pattern.
+  # The lines the branch adds since it left the base branch hold no secret pattern. Not since its
+  # remote copy: a merge of the base would bring in every line the base gained meanwhile, which
+  # GitHub already has, and scanning those can take longer than the push may wait.
   defp verify_push_secrets(context, workspace, branch, heads, opts) do
     with {:ok, from} <- secret_scan_start(workspace, branch, heads, opts),
          {:ok, diff} <- run_git(["diff", "--no-color", "--no-ext-diff", "--unified=0", from, "refs/heads/#{branch}"], workspace, opts) do
       SecretScanner.reject_if_secret_pattern(added_lines(diff), context, "github_push_branch", "diff", opts)
     end
   end
-
-  defp secret_scan_start(_workspace, _branch, %{branch_sha: branch_sha}, _opts) when is_binary(branch_sha), do: {:ok, branch_sha}
 
   defp secret_scan_start(workspace, branch, %{base_sha: base_sha}, opts) do
     with {:ok, output} <- run_git(["merge-base", base_sha, "refs/heads/#{branch}"], workspace, opts), do: {:ok, String.trim(output)}
