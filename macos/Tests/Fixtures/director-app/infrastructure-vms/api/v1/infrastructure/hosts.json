@@ -1,0 +1,536 @@
+{
+  "hosts": [
+    {
+      "id": "hst_01M8X6G",
+      "name": "br-se1-a",
+      "provider_account_id": "pac_01M8X6A",
+      "created_by": "symphony",
+      "region": "br-se1",
+      "size_id": "cloud-bs1.small",
+      "ingress_mode": "public_ip",
+      "public_ip": "201.23.4.5",
+      "provider_resource_ids": {
+        "instance": "inst-9f2a",
+        "security_group": "sg-11c"
+      },
+      "opentofu_state_secret_id": "sec_01M8X6H",
+      "enrolled_at": "2026-12-03T06:13:02Z",
+      "agent_credential_id": "agc_01M8X6I",
+      "agent_version": "0.1.4",
+      "last_reported_at": "2026-12-03T06:14:30Z",
+      "last_report": {
+        "vcpu": 2,
+        "ram_gb": 4,
+        "disk_gb": 50,
+        "cpu_percent": 12,
+        "ram_used_mb": 1480,
+        "disk_used_gb": 9.2
+      },
+      "kind": "host",
+      "machine_id": null,
+      "recovery": null,
+      "vm_settings": null,
+      "vm_settings_change": null,
+      "created_at": "2026-12-03T06:12:10Z",
+      "updated_at": "2026-12-03T06:14:30Z",
+      "repositories": [
+        "mayor-profile"
+      ],
+      "status": null,
+      "recreate": null,
+      "vm_settings_limits": null,
+      "vm_name": null,
+      "vm_size": null,
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
+      "stop": null,
+      "vm_limits": null,
+      "new_vm": null,
+      "sites": [],
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
+    },
+    {
+      "id": "hst_01M8X6P",
+      "name": "br-se1-b",
+      "provider_account_id": "pac_01M8X6A",
+      "created_by": "symphony",
+      "region": "br-se1",
+      "size_id": "cloud-bs1.small",
+      "ingress_mode": "public_ip",
+      "public_ip": "201.23.4.9",
+      "provider_resource_ids": {
+        "instance": "inst-a07c",
+        "security_group": "sg-11c"
+      },
+      "opentofu_state_secret_id": "sec_01M8X6Q",
+      "enrolled_at": null,
+      "agent_credential_id": null,
+      "agent_version": null,
+      "last_reported_at": null,
+      "last_report": null,
+      "kind": "host",
+      "machine_id": null,
+      "recovery": null,
+      "vm_settings": null,
+      "vm_settings_change": null,
+      "created_at": "2026-12-03T06:13:40Z",
+      "updated_at": "2026-12-03T06:13:40Z",
+      "repositories": [],
+      "status": null,
+      "recreate": null,
+      "vm_settings_limits": null,
+      "vm_name": null,
+      "vm_size": null,
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
+      "stop": null,
+      "vm_limits": null,
+      "new_vm": null,
+      "sites": [],
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
+    },
+    {
+      "id": "hst_01M8X6M",
+      "name": "windows-vm",
+      "provider_account_id": "pac_owned",
+      "created_by": "person",
+      "region": null,
+      "size_id": null,
+      "ingress_mode": "tunnel",
+      "public_ip": null,
+      "provider_resource_ids": null,
+      "opentofu_state_secret_id": null,
+      "enrolled_at": "2026-12-03T01:40:11Z",
+      "agent_credential_id": "agc_01M8X6O",
+      "agent_version": "0.1.4",
+      "last_reported_at": "2026-12-03T06:14:12Z",
+      "last_report": {
+        "vcpu": 4,
+        "ram_gb": 8,
+        "disk_gb": 80,
+        "cpu_percent": 1,
+        "ram_used_mb": 650,
+        "disk_used_gb": 4.0
+      },
+      "kind": "host",
+      "machine_id": null,
+      "recovery": null,
+      "vm_settings": null,
+      "vm_settings_change": null,
+      "created_at": "2026-12-03T01:40:11Z",
+      "updated_at": "2026-12-03T06:14:12Z",
+      "repositories": [
+        "mayor-profile"
+      ],
+      "status": null,
+      "recreate": null,
+      "vm_settings_limits": null,
+      "vm_name": null,
+      "vm_size": null,
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
+      "stop": null,
+      "vm_limits": null,
+      "new_vm": null,
+      "sites": [],
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
+    },
+    {
+      "id": "hst_01M8X7A",
+      "name": "tony-pc",
+      "provider_account_id": "pac_owned",
+      "created_by": "person",
+      "region": null,
+      "size_id": null,
+      "ingress_mode": "tunnel",
+      "public_ip": null,
+      "provider_resource_ids": null,
+      "opentofu_state_secret_id": null,
+      "enrolled_at": "2026-12-02T18:02:00Z",
+      "agent_credential_id": "agc_01M8X7B",
+      "agent_version": "0.3.0",
+      "last_reported_at": "2026-12-03T06:14:50Z",
+      "last_report": {
+        "vcpu": 12,
+        "ram_gb": 31,
+        "disk_gb": 931,
+        "cpu_percent": 8,
+        "ram_used_mb": 20480,
+        "disk_used_gb": 210,
+        "host_vm": {
+          "state": "Running",
+          "heartbeat": "OkApplicationsUnknown",
+          "guest_reachable": true,
+          "address": "192.168.231.10"
+        }
+      },
+      "kind": "machine",
+      "machine_id": null,
+      "recovery": null,
+      "vm_settings": {
+        "cpu_cores": 6,
+        "memory_gb": 11,
+        "disk_gb": 100
+      },
+      "vm_settings_change": null,
+      "created_at": "2026-12-02T18:02:00Z",
+      "updated_at": "2026-12-03T06:14:50Z",
+      "repositories": [],
+      "status": null,
+      "recreate": null,
+      "vm_settings_limits": {
+        "cpu_cores": {
+          "min": 1,
+          "max": 10
+        },
+        "memory_gb": {
+          "min": 4,
+          "max": 12
+        },
+        "disk_gb": {
+          "min": 100,
+          "max": 480
+        }
+      },
+      "vm_name": null,
+      "vm_size": null,
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
+      "stop": null,
+      "vm_limits": null,
+      "new_vm": {
+        "system": "linux",
+        "limits": {
+          "cpu_cores": {
+            "min": 1,
+            "max": 10
+          },
+          "memory_gb": {
+            "min": 4,
+            "max": 1
+          },
+          "disk_gb": {
+            "min": 40,
+            "max": 480
+          }
+        },
+        "suggested": {
+          "cpu_cores": 6,
+          "memory_gb": 4,
+          "disk_gb": 100
+        },
+        "refused": "1 GB is left beside the machine's other VMs, and a VM takes at least 4.",
+        "vm_limits": {
+          "places": 1,
+          "tickets": 1,
+          "github_jobs": 1,
+          "kept_for_github": 0,
+          "heavy_steps": 1,
+          "place_reserve_mb": 2048,
+          "place_max_mb": 4096,
+          "free_memory_floor_mb": 1024
+        }
+      },
+      "sites": [],
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
+    },
+    {
+      "id": "hst_01M8X7C",
+      "name": "symphony-host",
+      "provider_account_id": "pac_owned",
+      "created_by": "symphony",
+      "region": null,
+      "size_id": null,
+      "ingress_mode": "tunnel",
+      "public_ip": null,
+      "provider_resource_ids": null,
+      "opentofu_state_secret_id": null,
+      "enrolled_at": "2026-12-02T18:20:00Z",
+      "agent_credential_id": "agc_01M8X7D",
+      "agent_version": "0.3.0",
+      "last_reported_at": "2026-12-03T06:14:40Z",
+      "last_report": {
+        "vcpu": 6,
+        "ram_gb": 16,
+        "disk_gb": 100,
+        "cpu_percent": 14,
+        "ram_used_mb": 2100,
+        "disk_used_gb": 12,
+        "capacity": {
+          "slots_total": 4,
+          "slots_used": 1,
+          "host_kind": "linux"
+        }
+      },
+      "kind": "host",
+      "machine_id": "hst_01M8X7A",
+      "recovery": null,
+      "vm_settings": null,
+      "vm_settings_change": null,
+      "created_at": "2026-12-02T18:19:00Z",
+      "updated_at": "2026-12-03T06:13:20Z",
+      "repositories": [],
+      "status": null,
+      "recreate": {
+        "holds": "something",
+        "title": "Erase symphony-host on tony-pc?",
+        "message": "Everything on this VM is deleted, data included:\ncycle-dev: 2 containers, 1 volume\n\nSandboxes of tickets are deleted too.",
+        "digest": "5c1f0d8e3b7a4926",
+        "cause": null
+      },
+      "vm_settings_limits": {
+        "cpu_cores": {
+          "min": 1,
+          "max": 10
+        },
+        "memory_gb": {
+          "min": 4,
+          "max": 12
+        },
+        "disk_gb": {
+          "min": 100,
+          "max": 480
+        }
+      },
+      "vm_name": "symphony-host",
+      "vm_size": {
+        "cpu_cores": 6,
+        "memory_gb": 11,
+        "disk_gb": 100
+      },
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
+      "stop": {
+        "holds": "something",
+        "title": "Stop symphony-host on tony-pc?",
+        "message": "These go offline until it starts again:\ncycle-dev: 2 containers, 1 volume",
+        "digest": "2b7de1c09a5f3348",
+        "cause": null
+      },
+      "vm_limits": {
+        "places": 5,
+        "tickets": 4,
+        "github_jobs": 2,
+        "kept_for_github": 1,
+        "heavy_steps": 2,
+        "place_reserve_mb": 2048,
+        "place_max_mb": 4096,
+        "free_memory_floor_mb": 1024
+      },
+      "new_vm": null,
+      "sites": [],
+      "desktop": null,
+      "replace": {
+        "title": "Replace symphony-host?",
+        "message": "It takes no new work, finishes what it runs, and is made again from the saved copy.\nThe work of its 2 tickets is saved first.",
+        "digest": "7e2a",
+        "action": "Replace"
+      },
+      "vm_replace": null
+    },
+    {
+      "id": "hst_01M8X7E",
+      "name": "android",
+      "provider_account_id": "pac_owned",
+      "created_by": "symphony",
+      "region": null,
+      "size_id": null,
+      "ingress_mode": "tunnel",
+      "public_ip": null,
+      "provider_resource_ids": null,
+      "opentofu_state_secret_id": null,
+      "enrolled_at": "2026-12-02T18:20:00Z",
+      "agent_credential_id": "agc_01M8X7F",
+      "agent_version": "0.3.0",
+      "last_reported_at": "2026-12-03T06:14:40Z",
+      "last_report": {
+        "vcpu": 6,
+        "ram_gb": 16,
+        "disk_gb": 100,
+        "cpu_percent": 14,
+        "ram_used_mb": 2100,
+        "disk_used_gb": 12,
+        "capacity": {
+          "slots_total": 4,
+          "slots_used": 1,
+          "host_kind": "linux"
+        }
+      },
+      "kind": "host",
+      "machine_id": "hst_01M8X7A",
+      "recovery": null,
+      "vm_settings": null,
+      "vm_settings_change": null,
+      "created_at": "2026-12-02T18:19:00Z",
+      "updated_at": "2026-12-03T06:13:20Z",
+      "repositories": [],
+      "status": null,
+      "recreate": {
+        "holds": "nothing",
+        "title": "Erase android on tony-pc?",
+        "message": "Sandboxes of tickets are deleted.",
+        "digest": "7f30c5d81ab9e264",
+        "cause": null
+      },
+      "vm_settings_limits": {
+        "cpu_cores": {
+          "min": 1,
+          "max": 10
+        },
+        "memory_gb": {
+          "min": 4,
+          "max": 12
+        },
+        "disk_gb": {
+          "min": 100,
+          "max": 480
+        }
+      },
+      "vm_name": "android",
+      "vm_size": {
+        "cpu_cores": 6,
+        "memory_gb": 11,
+        "disk_gb": 100
+      },
+      "vm_size_change": null,
+      "vm_address": "192.168.231.11",
+      "stopped_by": null,
+      "stop": {
+        "holds": "nothing",
+        "title": "Stop android on tony-pc?",
+        "message": "",
+        "digest": "91c4a07be2d35f16",
+        "cause": null
+      },
+      "vm_limits": {
+        "places": 5,
+        "tickets": 4,
+        "github_jobs": 2,
+        "kept_for_github": 1,
+        "heavy_steps": 2,
+        "place_reserve_mb": 2048,
+        "place_max_mb": 4096,
+        "free_memory_floor_mb": 1024
+      },
+      "new_vm": null,
+      "sites": [],
+      "desktop": null,
+      "replace": {
+        "title": "android can't be replaced",
+        "message": "A site or its data is on it. Move it first.",
+        "digest": "",
+        "action": ""
+      },
+      "vm_replace": null
+    },
+    {
+      "id": "hst_01M8X7G",
+      "name": "web",
+      "provider_account_id": "pac_owned",
+      "created_by": "symphony",
+      "region": null,
+      "size_id": null,
+      "ingress_mode": "tunnel",
+      "public_ip": null,
+      "provider_resource_ids": null,
+      "opentofu_state_secret_id": null,
+      "enrolled_at": "2026-12-02T18:20:00Z",
+      "agent_credential_id": "agc_01M8X7H",
+      "agent_version": "0.3.0",
+      "last_reported_at": "2026-12-03T05:40:12Z",
+      "last_report": {
+        "vcpu": 6,
+        "ram_gb": 16,
+        "disk_gb": 100,
+        "cpu_percent": 14,
+        "ram_used_mb": 2100,
+        "disk_used_gb": 12,
+        "capacity": {
+          "slots_total": 4,
+          "slots_used": 1,
+          "host_kind": "linux"
+        }
+      },
+      "kind": "host",
+      "machine_id": "hst_01M8X7A",
+      "recovery": {
+        "step": "stop",
+        "by": "director",
+        "at": "2026-12-03T05:40:00Z",
+        "reason": "Stopped by tonypine.",
+        "id": "vms_01M8X7I",
+        "kept": "Stopped by tonypine.",
+        "done": "2026-12-03T05:40:30Z"
+      },
+      "vm_settings": null,
+      "vm_settings_change": null,
+      "created_at": "2026-12-02T18:19:00Z",
+      "updated_at": "2026-12-03T06:13:20Z",
+      "repositories": [],
+      "status": "Stopped by tonypine",
+      "recreate": {
+        "holds": "nothing",
+        "title": "Erase android on tony-pc?",
+        "message": "Sandboxes of tickets are deleted.",
+        "digest": "7f30c5d81ab9e264",
+        "cause": null
+      },
+      "vm_settings_limits": {
+        "cpu_cores": {
+          "min": 1,
+          "max": 10
+        },
+        "memory_gb": {
+          "min": 4,
+          "max": 5
+        },
+        "disk_gb": {
+          "min": 100,
+          "max": 480
+        }
+      },
+      "vm_name": "web",
+      "vm_size": {
+        "cpu_cores": 4,
+        "memory_gb": 4,
+        "disk_gb": 100
+      },
+      "vm_size_change": null,
+      "vm_address": "192.168.231.12",
+      "stopped_by": {
+        "by": "tonypine",
+        "why": null,
+        "at": "2026-12-03T05:40:00Z"
+      },
+      "stop": null,
+      "vm_limits": {
+        "places": 0,
+        "tickets": 0,
+        "github_jobs": 0,
+        "kept_for_github": 0,
+        "heavy_steps": 0,
+        "place_reserve_mb": 2048,
+        "place_max_mb": 4096,
+        "free_memory_floor_mb": 1024
+      },
+      "new_vm": null,
+      "sites": [],
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
+    }
+  ]
+}

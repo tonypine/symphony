@@ -33,6 +33,19 @@ func waitForValue<T>(_ seconds: TimeInterval = 5, every: TimeInterval = 0.2, _ c
     return condition()
 }
 
+extension XCUIElement {
+    /// Whether the element is there within `seconds`. It looks at once and then every 0.1 s: XCUITest's own
+    /// `waitForExistence` first looks a second later, so each wait for an element already there cost a second.
+    func exists(within seconds: TimeInterval) -> Bool {
+        waitForValue(seconds, every: 0.1) { exists ? true : nil } ?? false
+    }
+
+    /// Whether the element is gone within `seconds`, looked for as `exists(within:)` looks.
+    func isGone(within seconds: TimeInterval) -> Bool {
+        waitForValue(seconds, every: 0.1) { exists ? nil : true } ?? false
+    }
+}
+
 extension XCTestCase {
     /// The window's size when the app opens (DesignTokens.Layout), which macOS shrinks on a smaller screen.
     private static let windowSize = CGSize(width: 1440, height: 900)
@@ -65,7 +78,7 @@ extension XCTestCase {
         app.launch()
 
         let window = app.windows.firstMatch
-        XCTAssertTrue(window.waitForExistence(timeout: 40), "the app's window never showed")
+        XCTAssertTrue(window.exists(within: 40), "the app's window never showed")
         let size = window.frame.size
         XCTAssertTrue(
             size.width >= Self.windowSize.width && size.height >= Self.windowSize.height,

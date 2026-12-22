@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
 
@@ -100,10 +101,13 @@ func resolvedExecPath(path string, resolve func(string) (string, error)) (string
 // leftovers are the processes outside the login session: every one whose executable is not the
 // system's. An app the adapter started through Launch Services is not in the adapter's process
 // group, so the group's kill misses it; it is one of these.
-func leftovers(processes []Process) []Process {
+func leftovers(processes []Process) []Process { return leftoversSince(processes, nil) }
+
+// leftoversSince are the leftovers, and every process that is new since step opened, its program the system's or not.
+func leftoversSince(processes []Process, step *stepRecord) []Process {
 	var found []Process
 	for _, process := range processes {
-		if !systemExecutable(process.Path) {
+		if !systemExecutable(process.Path) || step.newSince(process) {
 			found = append(found, process)
 		}
 	}
@@ -140,7 +144,8 @@ const notListed = "this host does not list its desktop user's processes"
 // One kept alive by launchd for the machine (a provisioned agent of the desktop user's) comes back too,
 // and is no pass's. It is told from a pass's app by two facts: it came back before the pass opened
 // anything (keptAlive, the paths a sweep at the take answered), and its program is not where runs and
-// their apps put theirs (RunFolders). It is left, and logged.
+// their apps put theirs (RunFolders). It is left, and logged, unless a step's record is kept (steps.go): what is new since
+// the step is first stopped under every pid it takes, then killed, and anything still running then keeps the desktop.
 //
 // Once they are gone, what an adapter changed of the desktop itself and did not put back is (PutBack),
 // whether it was killed or failed at it: its error is what is still not as it was, and holds the desktop
@@ -179,14 +184,29 @@ func (s *Sessions) endLeftovers(keptAlive map[string]bool) (comeBack []Process, 
 	if grace == 0 {
 		grace = leftoverStopGrace
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), launchdWithin+grace+2*killedWithin+5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*launchdWithin+grace+2*killedWithin+5*time.Second)
 	defer cancel()
+	step, err := s.readStep()
+	if err != nil {
+		return nil, "", err
+	}
+	defer func() {
+		if step != nil && err == nil && unswept == "" {
+			// Look at launchd again, now that nothing of the step runs: a job it loaded as it ended would start once launchd's
+			// throttle passed, with nothing running at the last listing.
+			if err = s.undoStep(step); err != nil {
+				err = fmt.Errorf("what a step at the desktop left: %w", err)
+				return
+			}
+			err = s.forgetStep()
+		}
+	}()
 	list := func() ([]Process, error) {
 		processes, err := s.Processes(ctx)
 		if err != nil {
 			return nil, err
 		}
-		return leftovers(processes), nil
+		return leftoversSince(processes, step), nil
 	}
 	left, err := list()
 	var notSwept NotSwept
@@ -198,6 +218,14 @@ func (s *Sessions) endLeftovers(keptAlive map[string]bool) (comeBack []Process, 
 	}
 	// First what would start them again.
 	s.unloadJobs()
+	if step != nil {
+		if err := s.undoStep(step); err != nil {
+			return nil, "", fmt.Errorf("what a step at the desktop left: %w", err)
+		}
+		if left, err = s.freezeStepLeftovers(left, step, signal, list); err != nil {
+			return nil, "", err
+		}
+	}
 	for _, process := range left {
 		// A refused TERM is the KILL's to repeat, and its error is then said.
 		_ = signal(process.PID, syscall.SIGTERM)
@@ -225,13 +253,69 @@ func (s *Sessions) endLeftovers(keptAlive map[string]bool) (comeBack []Process, 
 			others = append(others, process)
 		}
 	}
+	if step.tracksProcesses() && len(others) > 0 {
+		// While a step's record is kept, only a program launchd kept alive since before the step opened is left.
+		running, err := s.launchdJobsByPID()
+		if err != nil {
+			return nil, "", err
+		}
+		var kept []Process
+		for _, process := range others {
+			if step.keptAliveSinceBefore(process, s.inRunFolder, running) {
+				kept = append(kept, process)
+			} else {
+				passes = append(passes, process)
+			}
+		}
+		others = kept
+	}
 	if len(passes) > 0 {
-		return nil, "", stillRunning(passes, describe(passes)+" still running: started again under another pid each time it was ended")
+		return nil, "", startedAgain(passes)
 	}
 	if len(others) > 0 {
 		s.logf("desktop: processes of %s that start again each time they are ended are left: %s", s.User, describe(others))
 	}
 	return others, "", nil
+}
+
+// freezeStepLeftovers ends what is new since step: it stops each such process, and lists again until a listing brings none it
+// has not stopped, so none of them forks a child under another pid while they end; then it kills them (killAndCheck). One
+// that still brings new pids after killedWithin outruns the stops: it is still running. It answers the leftovers listed
+// last.
+func (s *Sessions) freezeStepLeftovers(left []Process, step *stepRecord, signal func(int, syscall.Signal) error, list func() ([]Process, error)) ([]Process, error) {
+	var stopped []Process
+	deadline := time.Now().Add(killedWithin)
+	for {
+		var unstopped []Process
+		for _, process := range left {
+			if step.newSince(process) && !slices.Contains(stopped, process) {
+				unstopped = append(unstopped, process)
+			}
+		}
+		if len(unstopped) == 0 {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			return nil, startedAgain(unstopped)
+		}
+		for _, process := range unstopped {
+			// One gone since the listing leaves its children to the next listing; any other refusal is the KILL's to name.
+			_ = signal(process.PID, syscall.SIGSTOP)
+			stopped = append(stopped, process)
+		}
+		var err error
+		if left, err = list(); err != nil {
+			return nil, s.notListable(err)
+		}
+	}
+	if len(stopped) == 0 {
+		return left, nil
+	}
+	return s.killAndCheck(stopped, signal, list)
+}
+
+func startedAgain(processes []Process) error {
+	return stillRunning(processes, describe(processes)+" still running: started again under another pid each time it was ended")
 }
 
 func (s *Sessions) notListable(err error) error {
@@ -258,12 +342,18 @@ func (s *Sessions) SweepForJob() (ended func(), err error) {
 	}, nil
 }
 
+// EndLeftovers ends what the desktop user still runs, for the holder of the lock.
+func (s *Sessions) EndLeftovers() error {
+	_, _, err := s.sweep(nil)
+	return err
+}
+
 // SweepAtStart ends what a pass or a desktop job of an agent that died left on the desktop, before this
 // agent gives it to anyone: what will not end keeps the desktop, named to every take, until it is gone.
 // A lock held by another program (a CI job on this Mac) is left to it: the next take sweeps. It answers
 // whether it looked.
 func (s *Sessions) SweepAtStart(ctx context.Context) (looked bool) {
-	release, err := s.Lock.Take(ctx)
+	release, err := s.Lock.Take(ctx, manifest.DesktopTurn{})
 	if err != nil {
 		s.logf("desktop: not swept at the agent's start: %v", err)
 		return false

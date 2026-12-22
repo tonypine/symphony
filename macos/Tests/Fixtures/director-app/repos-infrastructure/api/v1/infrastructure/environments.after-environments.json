@@ -185,6 +185,7 @@
         "undo_migrations": false
       },
       "adoption": null,
+      "move": null,
       "host_silent": false,
       "host_silence": null,
       "address_unanswered": false,
@@ -247,6 +248,7 @@
       "live": null,
       "deploy": null,
       "adoption": null,
+      "move": null,
       "host_silent": false,
       "host_silence": null,
       "address_unanswered": false,

@@ -56,6 +56,38 @@ defmodule SymphonyElixir.Runner.Git do
     end
   end
 
+  @typedoc "What taking GitHub's branch in did: nothing to take, taken, or left out for the files that conflict."
+  @type taken :: :current | :taken | {:conflict, [String.t()]}
+
+  @doc """
+  Takes `origin/<branch>`, the branch as GitHub holds it, into the branch checked out in `directory`,
+  as the clone last fetched it: a fast-forward or a merge commit. A merge that conflicts is undone, and
+  the branch stays as it was. Without it the push is refused as not a fast-forward.
+  """
+  @spec take_origin_branch(Path.t(), String.t()) :: taken()
+  def take_origin_branch(directory, branch) do
+    origin = "refs/remotes/origin/#{branch}"
+
+    with {:ok, _sha} <- run(["rev-parse", "--verify", "--quiet", origin], directory, nil),
+         {:error, _behind} <- run(["merge-base", "--is-ancestor", origin, "HEAD"], directory, nil) do
+      merge_origin_branch(directory, branch, origin)
+    else
+      _absent_or_held -> :current
+    end
+  end
+
+  defp merge_origin_branch(directory, branch, origin) do
+    case run(["merge", "--no-verify", "--no-edit", "-m", "Merge GitHub's #{branch} into the run's branch", origin], directory, nil) do
+      {:ok, _output} ->
+        :taken
+
+      {:error, _output} ->
+        unmerged = run(["diff", "--name-only", "--diff-filter=U"], directory, nil)
+        _aborted = run(["merge", "--abort"], directory, nil)
+        {:conflict, with({:ok, files} <- unmerged, do: String.split(files, "\n", trim: true))}
+    end
+  end
+
   # Until the commits left fit one push, the longest run of them that fits goes to a part ref.
   defp push_parts(directory, branch, read_run_token, max_bytes, sent \\ "") do
     held = held(directory, branch)

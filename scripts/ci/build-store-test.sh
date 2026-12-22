@@ -50,9 +50,14 @@ unset RUNNER_NAME SYMPHONY_CI_WORK SYMPHONY_CI_IN_USE_MINUTES
 app1=$($store key app); server1=$($store key server 7)
 echo "more" >> "$repo/docs/x.md"; echo "// more" >> "$repo/macos/Tests/t.swift"; commit docs
 check "a change outside a piece's inputs keeps its key" "$app1 $server1" "$($store key app) $($store key server 7)"
+gallery1=$($store key gallery)
 echo "let b = 2" >> "$repo/macos/Sources/App/a.swift"; commit app
-app2=$($store key app)
+app2=$($store key app); gallery2=$($store key gallery)
 check "a change to the app's sources changes the app's key" changed "$([ "$app1" != "$app2" ] && echo changed || echo same)"
+check "and the gallery's, compiled with them" changed "$([ "$gallery1" != "$gallery2" ] && echo changed || echo same)"
+mkdir -p "$repo/macos/Gallery"; echo "// a story" > "$repo/macos/Gallery/Story.swift"; commit story
+check "a story's change changes the gallery's key" changed "$([ "$gallery2" != "$($store key gallery)" ] && echo changed || echo same)"
+check "and leaves the app's" "$app2" "$($store key app)"
 check "and leaves the release's key" "$server1" "$($store key server 7)"
 check "another build number is another release" changed "$([ "$server1" != "$($store key server 8)" ] && echo changed || echo same)"
 echo "x" >> "$repo/lib/a.ex"
@@ -337,6 +342,15 @@ echo ci-a > "$renamed/.owner"
 check "while a live other runner's area still fails the job" "exit 3" "$(SYMPHONY_CI_WORK="$renamed" as ci-b prune >/dev/null 2>&1; echo "exit $?")"
 check "and so it does when no runner's file says which runners there are" "exit 3" "$(SYMPHONY_CI_WORK="$renamed" RUNNERS_HOME="$tmp/no-runners" as ci-b prune >/dev/null 2>&1; echo "exit $?")"
 
+# On a VM whose jobs run in accounts of their own, every job has a runner of a new name, and the account is what stays.
+accounts="$tmp/accounts"; mkdir -p "$accounts/bin" "$accounts/home"
+printf '#!/bin/sh\n' > "$accounts/bin/symphony-desktop-step"; chmod +x "$accounts/bin/symphony-desktop-step"
+in_account() { (unset SYMPHONY_CI_CACHE; HOME="$accounts/home" PATH="$accounts/bin:$PATH" RUNNER_NAME="$1" $store "${@:2}"); }
+kept="$accounts/home/Library/Caches/symphony-ci"
+check "a job in an account of its own caches in its home" yes "$(in_account one-job-1 work main release --fresh 2>/dev/null | grep -q "^$kept/work/" && echo yes || echo no)"
+check "claiming the area in the account's name" "$(id -un)" "$(cat "$kept/work/.owner")"
+check "so the next job, its runner of another name, uses it" 0 "$(in_account one-job-2 work main release > /dev/null 2>&1; echo $?)"
+
 # A drop stopped half-way (here: a file it can't delete) never leaves a half-deleted folder in
 # place: the .ref goes first and the folder leaves its place before it is deleted.
 cut="$SYMPHONY_CI_CACHE/work-cut"
@@ -500,6 +514,7 @@ check "the install script" "any installer" "$(groups success scripts/install-mac
 check "a red gate on main turns every group on" "any build unit sandbox helpers update smoke installer e2e" "$(groups failure README.md)"
 check "so does a change to the checks themselves" "any build unit sandbox helpers update smoke installer e2e" "$(groups success .github/workflows/macos-checks.yml)"
 check "and to the desktop lock" "any build unit sandbox helpers update smoke installer e2e" "$(groups success scripts/ci/desktop-lock.sh)"
+check "and to what runs a step at the desktop" "any build unit sandbox helpers update smoke installer e2e" "$(groups success scripts/ci/desktop-step.sh)"
 check "but not to its test alone" "any helpers" "$(groups success scripts/ci/desktop-lock-test.sh)"
 
 # Whether backend-ci's jobs have anything to check.

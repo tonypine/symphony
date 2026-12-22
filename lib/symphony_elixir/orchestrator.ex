@@ -84,6 +84,7 @@ defmodule SymphonyElixir.Orchestrator do
   alias SymphonyElixir.Config.{Cache, Schema}
   alias SymphonyElixir.Dispatch.{Candidates, DependsOn, HostHold, HostRunHold, Order, Queue, Settings, Settle, Slots}
   alias SymphonyElixir.EpicReview.MainCi
+  alias SymphonyElixir.Infrastructure.HostVmReplace
   alias SymphonyElixir.Linear.{Client, Issue, RateLimit, TransientRetry, Usage}
   alias SymphonyElixir.Pauses.Dependencies
   alias SymphonyElixir.PrWatch.StalledRun
@@ -430,6 +431,8 @@ defmodule SymphonyElixir.Orchestrator do
     # does not have, is ended lost, so the ticket's next run goes on (`SymphonyElixir.RemoteRuns.RunnerLoss`).
     # A run taken back above hears that end through its task, as a run lost at any other time does.
     RunnerLoss.start_reconcile()
+    # Once per boot: a host VM's replace goes on from the stage it was kept at (`HostVmReplace`).
+    :ok = HostVmReplace.start_advance_all()
     tick_token = make_ref()
     send(self(), {:tick, tick_token})
     schedule_snapshot_publish(config.observability.snapshot_publish_ms)
@@ -508,6 +511,12 @@ defmodule SymphonyElixir.Orchestrator do
   defp slow_callback_ms, do: Application.get_env(:symphony_elixir, :orchestrator_slow_callback_ms, @slow_callback_ms)
 
   defp handle_cast_message({:conductor_owed, issue_id}, state), do: {:noreply, tend_owed_turn(state, issue_id)}
+
+  defp handle_cast_message(:claude_signed_in, state) do
+    state = end_claude_sign_in_holds(state)
+    notify_dashboard()
+    {:noreply, state}
+  end
 
   defp handle_cast_message({:usage_limit_seen, info, identifier}, state) do
     if UsageLimit.api_unreachable?(info) or Config.settings!().execution.usage_limit.auto_pause,
@@ -6553,6 +6562,8 @@ defmodule SymphonyElixir.Orchestrator do
   defp uncounted_exit?({uncounted, _info}) when uncounted in [:usage_limited, :model_api_unreachable, :ci_pending], do: true
   defp uncounted_exit?({:host_held, {:start_refused, _host, _why}}), do: true
   defp uncounted_exit?({:host_held, :no_free_slot}), do: true
+  defp uncounted_exit?({:host_held, {:kept_for_github, _host}}), do: true
+  defp uncounted_exit?({:host_held, {:low_memory, _host, _free, _needed}}), do: true
   defp uncounted_exit?({:host_held, claude}) when claude in [:claude_not_connected, :claude_connection_expired], do: true
   defp uncounted_exit?(:held), do: true
   defp uncounted_exit?(_reason), do: false
@@ -9402,6 +9413,17 @@ defmodule SymphonyElixir.Orchestrator do
   @spec try_usage_limit_now(String.t()) :: {:ok, map()} | :unavailable | {:error, term()}
   def try_usage_limit_now(condition), do: try_usage_limit_now(__MODULE__, condition)
 
+  @doc """
+  A Claude token was just stored in Symphony (`SymphonyElixir.Infrastructure.put_claude_token/1`):
+  every run signs in with it, so the Anthropic holds on a sign-in failure end at once, with their
+  pause reason and question, and the runs they held dispatch. No probe run is waited for.
+  """
+  @spec claude_signed_in(GenServer.server()) :: :ok
+  def claude_signed_in(server \\ __MODULE__) do
+    if server_available?(server), do: GenServer.cast(server, :claude_signed_in)
+    :ok
+  end
+
   @spec try_usage_limit_now(GenServer.server(), String.t()) :: {:ok, map()} | :unavailable | {:error, term()}
   def try_usage_limit_now(server, condition) when is_binary(condition) do
     if server_available?(server), do: GenServer.call(server, {:try_usage_limit_now, condition}), else: :unavailable
@@ -11895,6 +11917,12 @@ defmodule SymphonyElixir.Orchestrator do
     |> held_usage_limit_retries(key)
     |> Enum.reduce(state, fn {issue_id, retry}, acc -> release_usage_limit_retry(acc, issue_id, retry) end)
     |> schedule_immediate_tick()
+  end
+
+  defp end_claude_sign_in_holds(%State{} = state) do
+    claude_sign_in? = fn {_key, entry} -> Map.get(entry, :provider) == "anthropic" and UsageLimit.sign_in_failed?(entry) end
+    state = state.usage_limits |> Enum.filter(claude_sign_in?) |> Enum.reduce(state, fn {key, entry}, acc -> clear_usage_limit(acc, key, entry) end)
+    state.api_outages |> Enum.filter(claude_sign_in?) |> Enum.reduce(state, fn {key, outage}, acc -> finish_api_outage(acc, key, outage) end)
   end
 
   # An unreachable-API hold with no run held on it (a hold taken outside an agent run) has no

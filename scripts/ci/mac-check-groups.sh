@@ -15,8 +15,8 @@ all() { build=true unit=true sandbox=true helpers=true update=true smoke=true in
 
 while IFS= read -r path; do
   case "$path" in
-    # The checks themselves, and the lock the desktop steps run under: prove the whole set.
-    .github/workflows/macos-ci.yml | .github/workflows/macos-checks.yml | scripts/ci/mac-check-groups.sh | scripts/ci/desktop-lock.sh) all ;;
+    # The checks themselves, and what the desktop steps run under: prove the whole set.
+    .github/workflows/macos-ci.yml | .github/workflows/macos-checks.yml | scripts/ci/mac-check-groups.sh | scripts/ci/desktop-lock.sh | scripts/ci/desktop-step.sh) all ;;
   esac
   case "$path" in
     macos/Sources/* | macos/Gallery/* | macos/Package.swift | macos/Makefile | macos/Info.plist | macos/Resources/* | .xcode-version) build=true ;;
@@ -31,7 +31,8 @@ while IFS= read -r path; do
       scripts/ci/swift-tests-check.exs | test/fixtures/swift_tests/*) unit=true ;;
   esac
   case "$path" in
-    macos/Package.swift | macos/Makefile | .xcode-version | lib/symphony_elixir/agent_tmp_dir.ex) sandbox=true ;;
+    # The sandbox step builds the small package with the env Symphony gives a session: not the app.
+    test/fixtures/swift_tests/* | .xcode-version | lib/symphony_elixir/agent_tmp_dir.ex) sandbox=true ;;
   esac
   case "$path" in
     scripts/ci/* | scripts/qa/* | test/support/* | macos/Resources/update-helper.sh | macos/Tests/update-helper-test.sh | .xcode-version) helpers=true ;;

@@ -262,7 +262,9 @@ defmodule SymphonyElixir.TicketEvents.Types do
   account, the zones it sees), an enrolment token minted,
   a host enrolled, a machine's host VM added, a step of its recovery (restart or recreate, by
   Symphony or the Director, with the runs a recreate loses) and its end, a person's session on a
-  host started (who, and the command or `interactive`) and ended (the exit status, and why when a command did not end by itself), an environment saved as a
+  host started (who, and the command or `interactive`) and ended (the exit status, and why when a command did not end by itself),
+  a GitHub job whose runner broke not run again as its workflow run could not be read (`cause`), the GitHub runners of a host that
+  failed the same way several times in a row (`cause`), an environment saved as a
   new revision, a secret put. Their payloads carry ids
   and names only, never a secret's value.
 
@@ -376,7 +378,8 @@ defmodule SymphonyElixir.TicketEvents.Types do
   @type error :: {:unknown_type, term()} | {:invalid_payload, [atom() | String.t()]} | {:not_allowed, String.t()}
 
   @verdict_kinds ~w(code_review qa ci_fix epic_review)
-  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label restart_host recreate_host attach_host_vm change_host_vm_settings)
+  @host_vm_steps ~w(create restart recreate stop start)
+  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label create_vm restart_host recreate_host replace_host stop_host start_host attach_host_vm change_host_vm_settings change_host_limits)
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}
   # A QA step's result and the environment it was proved in (`fixture`: the committed state
@@ -494,12 +497,32 @@ defmodule SymphonyElixir.TicketEvents.Types do
     state: {:enum, ~w(running live failed)}
   ]
   @signal [signal: :string, signal_details: :map]
+  # A piece of a ticket's saved work, as `work.saved` names it.
+  @saved_piece [name: {:string, 40}, sha256: {:string, 64}, bytes: :non_neg_integer]
   # A note Symphony wrote itself as a wait or status message (`SymphonyElixir.TicketSignals`, the PR
   # head sync): the Director's timeline lists it only with "Show all events".
   @status [status: :boolean]
   # The fields only the machinery passes: an agent never records them and a tool's caller never sees
   # them. A note's `status` is the machinery's; evidence has a `status` of its own an agent records.
   @machine_fields Keyword.keys(@signal)
+  @move_event %{
+    writers: [:machine],
+    run_kinds: [],
+    required: [
+      move_id: :string,
+      environment_id: :string,
+      repository_id: :string,
+      name: :string,
+      from_host_id: :string,
+      to_host_id: :string,
+      to: :string,
+      state: {:enum, ~w(running done failed)}
+    ],
+    optional:
+      [stage: :string, cause: :string, old_copy: {:enum, ~w(kept removing removed)}, not_back: :string, maintenance_restarted: :string] ++
+        @signal,
+    idempotency: :writer
+  }
   @note_machine_fields @machine_fields ++ Keyword.keys(@status)
   # The model and effort the run profile resolved at dispatch (`run.started`, copied onto `run.ended`).
   @run_profile [model: :string, effort: :string]
@@ -694,13 +717,21 @@ defmodule SymphonyElixir.TicketEvents.Types do
     # `run.awaiting` while the decision waits on GitHub (a pushed head the PR has not picked up, CI
     # running on it), re-decided at GitHub's next event for it and at startup, with what ends it
     # (`ends_on`: GitHub's report, Linear's reset, or the ticket's next run) and, for a park whose
-    # note Linear refused, the note still owed (`owed_note`); `run.decided` once the
+    # note Linear refused, the note still owed (`owed_note`), and what the run left for the ticket's
+    # next run to do (`owes`: open the pull request); `run.decided` once the
     # rules decided (`decided`) or could not (`failed`, with why).
     "run.awaiting" => %{
       writers: [:machine],
       run_kinds: [],
       required: [run_id: :string, handed_off: :boolean],
-      optional: [head: :string, reason: {:string, 500}, ends_on: {:enum, ~w(github linear next_run)}, owed_note: {:string, 4_000}] ++ @signal,
+      optional:
+        [
+          head: :string,
+          reason: {:string, 500},
+          ends_on: {:enum, ~w(github linear next_run)},
+          owed_note: {:string, 4_000},
+          owes: {:enum, ~w(pull_request)}
+        ] ++ @signal,
       idempotency: :writer
     },
     "run.decided" => %{
@@ -743,6 +774,60 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: @signal,
       idempotency: :writer
     },
+    # A ticket's run saved its work at its end (`SymphonyElixir.Runner.SavedWork`), so another VM of the
+    # same system can go on from it: the branch, its head, the session saved, and each piece's name,
+    # SHA-256 and size.
+    "work.saved" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, head: :string, pieces: {:list, {:map, @saved_piece}}],
+      optional: [branch: :string, session_id: :string] ++ @signal,
+      idempotency: {:fields, [:run_id]}
+    },
+    # A ticket's run could not save its work, or Symphony did not keep what it sent: why.
+    "work.save_failed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, error: {:string, 2_000}],
+      optional: @signal,
+      idempotency: {:fields, [:run_id]}
+    },
+    # A person took the desktop of the VM a run of the ticket uses, from its Watch window
+    # (`SymphonyElixir.Infrastructure.VmSession`), and gave it back: why (`person`, `closed`, `connection`, `ended`, or
+    # `refused`: the VM could not give it).
+    "desktop.control_taken" => %{
+      writers: [:person],
+      run_kinds: [],
+      required: [run_id: :string, host_id: :string, session_id: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "desktop.control_released" => %{
+      writers: [:person],
+      run_kinds: [],
+      required: [run_id: :string, host_id: :string, session_id: :string],
+      optional: [why: {:enum, ~w(person closed connection ended refused)}] ++ @signal,
+      idempotency: :writer
+    },
+    # Symphony sent a run that only saves the work in the ticket's sandbox, on host `host_id`, whose VM is being
+    # replaced (`SymphonyElixir.RemoteRuns.Dispatcher.save_work/3`).
+    "work.save_asked" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, host_id: :string],
+      optional: @signal,
+      idempotency: {:fields, [:run_id]}
+    },
+    # A run put back the ticket's work saved on another VM (`SymphonyElixir.RemoteRuns.SavedWork`): the run
+    # that saved it, and whether its agent goes on in the saved session (`resume`) or starts a new one
+    # (`new_session`), and why.
+    "work.restored" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, saved_by: :string, continuation: {:enum, ~w(resume new_session)}, why: {:string, 500}],
+      optional: @signal,
+      idempotency: {:fields, [:run_id]}
+    },
     # A runtime the runner could not add for the run (`SymphonyElixir.Runner.Runtimes.install/4`), as
     # `tool@version`, and why.
     "runtime.not_added" => %{
@@ -761,6 +846,23 @@ defmodule SymphonyElixir.TicketEvents.Types do
       required: [run_id: :string, service: {:string, 100}, image: {:string, 255}, by: {:string, 20}],
       optional: @signal,
       idempotency: {:fields, [:run_id, :service]}
+    },
+    # A heavy step of the run (`name`: a build, the tests) waits for its turn on its host, which others
+    # hold (`waiting_for`: "SY-12's build"), then starts (`SymphonyElixir.Runner.HeavySteps`).
+    "heavy_step.waiting" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, name: {:string, 60}, waiting_for: {:string, 500}],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "heavy_step.started" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [run_id: :string, name: {:string, 60}, waited_ms: :non_neg_integer],
+      # Why it started with no turn given, when it did (the host's agent has none, or went away).
+      optional: [without_turn: {:string, 500}] ++ @signal,
+      idempotency: :writer
     },
     "agent.event" => %{
       writers: [:machine],
@@ -1507,6 +1609,10 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [cause: :string] ++ @signal,
       idempotency: :writer
     },
+    # A site that moves to another host: it starts, comes to a stage, and ends done or failed (`cause`).
+    "infrastructure.move_started" => @move_event,
+    "infrastructure.move_step" => @move_event,
+    "infrastructure.move_finished" => @move_event,
     # What is left to do of a deploy or an adoption that ended, and was refused: it is tried again. Of an
     # adoption that failed, why.
     "infrastructure.deploy_trouble" => %{
@@ -1576,7 +1682,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
     "infrastructure.host_vm_recovery" => %{
       writers: [:machine],
       run_kinds: [],
-      required: [host_id: :string, machine_id: :string, step: {:enum, ~w(restart recreate)}, by: {:enum, ~w(symphony director)}, reason: :string],
+      required: [
+        host_id: :string,
+        machine_id: :string,
+        step: {:enum, @host_vm_steps},
+        by: {:enum, ~w(symphony director)},
+        reason: :string
+      ],
       optional: [lost_run_ids: {:list, :string}] ++ @signal,
       idempotency: :writer
     },
@@ -1597,7 +1709,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
     "infrastructure.host_vm_step_failed" => %{
       writers: [:machine],
       run_kinds: [],
-      required: [host_id: :string, machine_id: :string, step: {:enum, ~w(restart recreate)}, error: :string],
+      required: [host_id: :string, machine_id: :string, step: {:enum, @host_vm_steps}, error: :string],
       optional: @signal,
       idempotency: :writer
     },
@@ -1605,6 +1717,41 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [host_id: :string, machine_id: :string, reason: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.github_job_not_rerun" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [github_job_id: :non_neg_integer, repository_id: :string, cause: {:string, 500}],
+      optional: [name: {:string, 300}] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.github_runners_failing" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        host_id: :string,
+        name: {:string, 200},
+        repository_id: :string,
+        failures: :non_neg_integer,
+        cause: {:string, 500}
+      ],
+      optional: @signal,
+      idempotency: :writer
+    },
+    # Notices only, never kept on a stream: a GitHub job's or runner's row changed, so an open Runs tab reads again.
+    "infrastructure.github_job_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [github_job_id: :non_neg_integer, repository_id: :string, state: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.github_runner_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [runner_id: :string, host_id: :string, repository_id: :string, state: :string],
       optional: @signal,
       idempotency: :writer
     },
@@ -1639,7 +1786,24 @@ defmodule SymphonyElixir.TicketEvents.Types do
         memory_gb: :non_neg_integer,
         disk_gb: :non_neg_integer
       ],
-      optional: @signal,
+      optional: [host_id: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_limits_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [
+        host_id: :string,
+        places: :non_neg_integer,
+        tickets: :non_neg_integer,
+        github_jobs: :non_neg_integer,
+        kept_for_github: :non_neg_integer,
+        heavy_steps: :non_neg_integer,
+        place_reserve_mb: :non_neg_integer,
+        place_max_mb: :non_neg_integer,
+        free_memory_floor_mb: :non_neg_integer
+      ],
+      optional: [reason: :string] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.host_vm_settings_applied" => %{
@@ -1651,14 +1815,14 @@ defmodule SymphonyElixir.TicketEvents.Types do
         memory_gb: :non_neg_integer,
         disk_gb: :non_neg_integer
       ],
-      optional: @signal,
+      optional: [host_id: :string] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.host_vm_settings_failed" => %{
       writers: [:machine],
       run_kinds: [],
       required: [machine_id: :string, error: :string],
-      optional: @signal,
+      optional: [host_id: :string] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.agent_update" => %{
@@ -1686,21 +1850,22 @@ defmodule SymphonyElixir.TicketEvents.Types do
       writers: [:machine],
       run_kinds: [],
       required: [machine_id: :string, state: :string],
-      optional: [previous_state: :string] ++ @signal,
+      optional: [previous_state: :string, name: :string, host_id: :string] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.host_desktop_changed" => %{
       writers: [:machine],
       run_kinds: [],
       required: [host_id: :string],
-      optional: [held_by: {:string, 200}] ++ @signal,
+      optional: [held_by: {:string, 200}, turn: {:string, 200}] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.operator_session_started" => %{
       writers: [:machine],
       run_kinds: [],
       required: [host_id: :string, session_id: :string, person: {:string, 200}, command: {:string, 10_000}],
-      optional: @signal,
+      # A live session's (`SymphonyElixir.Infrastructure.VmSession`): its command is its kind.
+      optional: [kind: {:enum, ~w(shell watch)}] ++ @signal,
       idempotency: :writer
     },
     "infrastructure.operator_session_ended" => %{
@@ -1710,10 +1875,32 @@ defmodule SymphonyElixir.TicketEvents.Types do
       optional: [cause: {:string, 500}] ++ @signal,
       idempotency: {:fields, [:session_id]}
     },
+    # A host VM's replace (`SymphonyElixir.Infrastructure.HostVmReplace`): asked, stopped with why, and done.
+    "infrastructure.host_vm_replace" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, by: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_replace_stopped" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, by: :string, why: {:string, 2_000}],
+      optional: @signal,
+      idempotency: :writer
+    },
+    "infrastructure.host_vm_replaced" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, machine_id: :string, by: :string],
+      optional: @signal,
+      idempotency: :writer
+    },
     "infrastructure.host_recovered" => %{
       writers: [:machine],
       run_kinds: [],
-      required: [host_id: :string, step: {:enum, ~w(restart recreate)}],
+      required: [host_id: :string, step: {:enum, @host_vm_steps}],
       optional: @signal,
       idempotency: :writer
     },

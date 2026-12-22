@@ -3,6 +3,7 @@ package installui
 import (
 	"fmt"
 
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 	"github.com/tonypine/symphony/host_agent/internal/hyperv"
 	"github.com/tonypine/symphony/host_agent/internal/status"
 )
@@ -192,6 +193,9 @@ func Steps(local Local, agent *status.Snapshot) []Step {
 	case stage != nil && stage.Name == hyperv.StageCreate:
 		set(StepImage, Done, "")
 		set(StepCreated, Running, "")
+	case stage != nil && stage.Name == hostvm.StageSetUp:
+		set(StepImage, Done, "")
+		set(StepCreated, Running, "Installing its programs: up to an hour, the first time only")
 	case stage != nil:
 		set(StepImage, Running, percent(stage))
 	case !ours:

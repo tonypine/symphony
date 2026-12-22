@@ -41,7 +41,7 @@ final class GitHubUpdatesCardTests: XCTestCase {
             localURL: "http://127.0.0.1:4040/api/v1/github/webhook"
         ))
         XCTAssertEqual(section.secret, GitHubUpdatesSection.Secret(present: true, item: "symphony-github-webhook"))
-        XCTAssertEqual(section.events, ["check_suite", "check_run", "workflow_run", "pull_request", "push", "release"])
+        XCTAssertEqual(section.events, ["check_suite", "check_run", "workflow_run", "pull_request", "push", "release", "workflow_job"])
         XCTAssertEqual(section.steps.map(\.id), ["relay", "gh_ready", "secret", "port", "repo:app", "repo:lib", "test:app", "test:lib"])
         XCTAssertEqual(section.step("repo:lib")?.status, .failed)
         XCTAssertEqual(section.step("repo:lib")?.fix, "Ask an owner of acme/lib for admin access, or leave lib on polling.")

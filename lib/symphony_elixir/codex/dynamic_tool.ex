@@ -355,6 +355,11 @@ defmodule SymphonyElixir.Codex.DynamicTool do
                       "description" =>
                         "True when picking this option sends the pull request back to Code Review as it is, with no change: the pick moves the ticket to Code Review itself and no rework run starts. Only on a ticket in Rework; elsewhere the request is refused."
                     },
+                    "pause" => %{
+                      "type" => "boolean",
+                      "description" =>
+                        "True when picking this option pauses the ticket: Symphony stops this run itself, as the Director's Stop does, keeping its workspace, and the ticket waits until the Director unblocks it. Use it for the option that stops work, labelled `Pause the ticket`. A run cannot close, cancel or end its ticket or itself: offer no such option."
+                    },
                     "waives" => %{
                       "type" => "array",
                       "items" => %{"type" => "string"},

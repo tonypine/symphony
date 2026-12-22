@@ -214,4 +214,10 @@ func TestUnnamedAreTheProjectsAManifestDropped(t *testing.T) {
 	if unnamed, err := a.Unnamed(m); err != nil || !reflect.DeepEqual(unnamed, []string{"shop-pre-abc"}) {
 		t.Fatalf("unnamed %v, %v", unnamed, err)
 	}
+
+	// What a site that moved away left here stays until a person has it removed: it is not on its way out.
+	m.SiteData = []manifest.SiteData{{ID: "mov_1", Project: "shop-pre-abc", State: manifest.SiteDataStopped}}
+	if unnamed, err := a.Unnamed(m); err != nil || len(unnamed) != 0 {
+		t.Fatalf("with the data a site left: unnamed %v, %v", unnamed, err)
+	}
 }

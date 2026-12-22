@@ -26,7 +26,7 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   """
 
   alias SymphonyElixir.{HostSsh, Infrastructure, TicketEvents}
-  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostCommand, OperatorKey, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, Host, HostCommand, HostVmReports, OperatorKey, Store}
 
   @user "symphony-operator"
   @interactive "interactive"
@@ -120,6 +120,51 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
 
       get_in(Map.get(host, :last_report) || %{}, ["host_commands"]) != true ->
         refuse("#{name}'s agent is older than host commands: update the agent. It updates itself once the host has no run going.")
+
+      not CommandStream.connected?(host.id) ->
+        refuse("#{name}'s agent is not connected to Symphony (it last reported at #{host.last_reported_at}): try again once it is.")
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc """
+  Records that `person` opens a live session of `kind` (`shell` or `watch`, `SymphonyElixir.Infrastructure.VmSession`)
+  on the VM named `wanted`, and answers its id, the VM's id and its name. Only a VM whose agent is connected and
+  carries live sessions takes one, and only a Mac's VM a watch: a Linux VM's QA pass shows its evidence pictures.
+  """
+  @spec start_vm_session(String.t(), String.t(), String.t(), DateTime.t()) ::
+          {:ok, %{session_id: String.t(), host_id: String.t(), name: String.t()}} | {:error, term()}
+  def start_vm_session(wanted, kind, person, %DateTime{} = now) when is_binary(wanted) do
+    with :ok <- recordable("person", person, @person_max),
+         {:ok, opened, _events} <- Store.write(fn -> record_vm_session(wanted, kind, person, now) end) do
+      {:ok, opened}
+    end
+  end
+
+  defp record_vm_session(wanted, kind, person, now) do
+    hosts = Store.all(Host)
+
+    with {:ok, host} <- find(hosts, wanted),
+         name = full_name(host, hosts),
+         :ok <- takes_vm_sessions(host, name, kind) do
+      session_id = Entity.new_id("vms", now)
+      payload = %{host_id: host.id, session_id: session_id, person: person, command: kind, kind: kind}
+      {:ok, %{session_id: session_id, host_id: host.id, name: name}, [event(@started, payload, now)]}
+    end
+  end
+
+  defp takes_vm_sessions(host, name, kind) do
+    cond do
+      Map.get(host, :kind) == "machine" ->
+        refuse("#{name} is a machine: a session opens on one of its VMs.")
+
+      kind == "watch" and Map.get(host, :agent_arch) != "darwin-arm64" ->
+        refuse("#{name} is not a Mac's VM: its desktop is not watched live. A Linux VM's QA pass shows its latest pictures.")
+
+      get_in(Map.get(host, :last_report) || %{}, ["vm_sessions"]) != true ->
+        refuse("#{name}'s agent is older than live sessions: update the agent. It updates itself once the VM has no run going.")
 
       not CommandStream.connected?(host.id) ->
         refuse("#{name}'s agent is not connected to Symphony (it last reported at #{host.last_reported_at}): try again once it is.")
@@ -292,9 +337,10 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
   end
 
   defp mac_host_vm(%{kind: "machine"} = machine, name, hosts) do
-    case Enum.find(hosts, &(Map.get(&1, :machine_id) == machine.id)) do
-      nil -> refuse("#{name} is a machine with no host VM: a session opens on a host VM.")
-      host_vm -> refuse("#{name} is a machine: a session opens on its host VM, #{full_name(host_vm, hosts)} [#{host_vm.id}].")
+    case Enum.filter(hosts, &(Map.get(&1, :machine_id) == machine.id)) do
+      [] -> refuse("#{name} is a machine with no host VM: a session opens on a host VM.")
+      [host_vm] -> refuse("#{name} is a machine: a session opens on its host VM, #{listed([host_vm], hosts)}.")
+      host_vms -> refuse("#{name} is a machine: a session opens on one of its host VMs, #{listed(host_vms, hosts)}.")
     end
   end
 
@@ -308,7 +354,7 @@ defmodule SymphonyElixir.Infrastructure.OperatorSession do
 
   defp address(host, name, hosts) do
     machine = Enum.find(hosts, &(&1.id == Map.get(host, :machine_id)))
-    host_vm = get_in(machine || %{}, [:last_report, "host_vm"]) || %{}
+    host_vm = HostVmReports.of_host(machine || %{}, host) || %{}
     state = host_vm["state"]
     address = host_vm["address"]
 

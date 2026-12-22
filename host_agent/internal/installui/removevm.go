@@ -3,18 +3,21 @@ package installui
 import "strings"
 
 // RemoveVMScript is the PowerShell that removes the host VM name, its switch and its NAT, each
-// only when it is there; nothing when Hyper-V is off.
+// only when it is there; nothing when Hyper-V is off. With no switch named, the network the machine's VMs share stays.
 func RemoveVMScript(name, vmSwitch, nat string) string {
 	q := func(text string) string { return "'" + strings.ReplaceAll(text, "'", "''") + "'" }
+	network, address := "", ""
+	if vmSwitch != "" {
+		network = "\n  Get-VMSwitch -Name " + q(vmSwitch) + " -ErrorAction SilentlyContinue | Remove-VMSwitch -Force"
+		address = "\nGet-NetNat -Name " + q(nat) + " -ErrorAction SilentlyContinue | Remove-NetNat -Confirm:$false"
+	}
 	return `if (Get-Command Get-VM -ErrorAction SilentlyContinue) {
   $VM = Get-VM -Name ` + q(name) + ` -ErrorAction SilentlyContinue
   if ($VM) {
     Stop-VM -VM $VM -TurnOff -Force -ErrorAction SilentlyContinue
     Remove-VM -VM $VM -Force
-  }
-  Get-VMSwitch -Name ` + q(vmSwitch) + ` -ErrorAction SilentlyContinue | Remove-VMSwitch -Force
-}
-Get-NetNat -Name ` + q(nat) + ` -ErrorAction SilentlyContinue | Remove-NetNat -Confirm:$false`
+  }` + network + `
+}` + address
 }
 
 // FindVMScript answers "none" when Hyper-V has no VM called name and there is no disk file, "there" else. The

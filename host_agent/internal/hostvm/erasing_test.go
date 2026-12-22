@@ -18,23 +18,35 @@ var erasing = map[string]struct {
 	places int
 	why    string
 }{
-	"internal/hyperv/hyperv.go":                       {7, "Create goes over a VM or a disk only with the making's note; Recreate runs only from agent.recreate and prepareVM, on Symphony's yes; the rest is the seed"},
-	"internal/tart/tart.go":                           {3, "as hyperv.go; a failed provisioning deletes the VM it was making"},
-	"internal/installui/removevm.go":                  {1, "the uninstaller's: the person was shown what it deletes, or that there is none, which the elevated step asks Hyper-V again"},
+	"internal/hyperv/hyperv.go":                       {8, "Create goes over a VM or a disk only with the making's note; Recreate runs only from machineVM.recreate and machineVM.make, on Symphony's yes for the VM they name; each VM's disk and seed are in its own folder; the rest is the seed"},
+	"internal/tart/tart.go":                           {3, "a failed provisioning deletes the VM it was making; and the set-up's copy, when no VM made from it answers"},
+	"internal/tart/copies.go":                         {3, "the copy of a set-up VM, which holds nothing of a host, and those of older set-ups, by the prefix no host VM's name can have; and Create's clone, which goes over a VM only with the making's note (as hyperv.go)"},
+	"internal/hyperv/copies.go":                       {2, "as tart/copies.go: files of the images folder with the copies' prefix"},
+	"internal/installui/removevm.go":                  {1, "the uninstaller's: the person was shown what it deletes of each VM, or that there is none, and the elevated step stops at one they were not shown"},
 	"internal/installui/worker_windows.go":            {2, "the uninstall's folders, after the VM's removal was agreed"},
 	"internal/installer/installer.go":                 {4, "the installer's own download, program and CA file"},
 	"internal/apply/apply.go":                         {3, "the agent's own containers and folders of a project, never with volumes"},
 	"internal/apply/adopted.go":                       {1, "the containers and networks of an app a person put up, once Symphony says a deploy replaced it; never its data's project, a volume or a file"},
+	"internal/apply/datacopy.go":                      {1, "the file a copy was brought in, inside the new database's container"},
+	"internal/apply/sitedata.go":                      {3, "the mark of a finished copy; and an old copy's containers and volumes, once a person asked for it by name and the move has ended"},
 	"internal/apply/removal.go":                       {3, "an environment's containers, volumes and folders, data too: only the projects a removal of Symphony's manifest names, which a person asked for by the environment's name, each thing's own label compared, and none the manifest also keeps"},
 	"internal/sandbox/docker/docker.go":               {6, "a ticket's sandbox, by its name, and its container alone when made from an older image (its workspace volume stays); an image no container uses"},
 	"internal/sandbox/docker/services.go":             {1, "a ticket's services, by their label"},
+	"internal/sandbox/docker/vmchecks.go":             {1, "the image of a new VM's check, by its name"},
 	"internal/sandbox/docker/adapters.go":             {3, "the container an adapter's image was copied from, and the copy"},
 	"internal/sandbox/macuser/macuser.go":             {1, "a ticket's folders"},
+	"internal/githubrunner/containers.go":             {3, "an ended GitHub job's container and network, by its runner's id, its caches stay; and older images of the runner"},
+	"internal/githubrunner/disks.go":                  {2, "an ended GitHub job's volumes, by its runner's label, and the uncapped volumes its repository's jobs had in the place before; the files under them stay for its repository's next job, made again for another size, and removed, those unused longest first and never one a runner has, when the VM has no room for the next job's"},
+	"internal/sandbox/macuser/githubjobs.go":          {1, "an ended GitHub job's record; its account empties its own work folder"},
+	"internal/sandbox/macuser/githubdesktop.go":       {1, "the folder of a GitHub runner's desktop socket, under the agent's control root"},
+	"internal/sandbox/macuser/vmsetup.go":             {2, "temporary folders of a new VM's set-up"},
+	"internal/sandbox/macuser/vmchecks.go":            {1, "a temporary folder"},
 	"internal/sandbox/macuser/adapters.go":            {3, "a fetched adapter"},
 	"internal/sandbox/macuser/runtimes.go":            {1, "a fetched runtime"},
 	"internal/sandbox/macuser/screen.go":              {1, "a picture's temporary folder"},
 	"internal/sandbox/macuser/operatoraccess.go":      {1, "a temporary folder"},
-	"internal/sandbox/macuser/desktopprovisioning.go": {3, "temporary folders"},
+	"internal/sandbox/macuser/desktopprovisioning.go": {5, "temporary folders, and the input helper's old build in the Symphony folder"},
+	"internal/linuxsetup/linuxsetup.go":               {1, "a temporary folder"},
 	"internal/sandbox/runtimecache/runtimecache.go":   {3, "fetched runtimes"},
 	"internal/runnerrelease/runnerrelease.go":         {6, "fetched runners"},
 }
@@ -72,13 +84,24 @@ func TestEveryPlaceThatCanEraseIsKnown(t *testing.T) {
 	}
 }
 
-// Only the agent's two ways to a new VM call Recreate, and both hold Symphony's answer.
+// Only the agent's two ways to a new VM call Recreate, and both hold Symphony's answer for the VM they name.
 func TestOnlyTheAgentsTwoPathsRecreateTheVM(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("..", "agent", "machine_mode.go"))
-	if err != nil {
-		t.Fatal(err)
+	sources, err := filepath.Glob(filepath.Join("..", "agent", "*.go"))
+	if err != nil || len(sources) == 0 {
+		t.Fatalf("the agent's sources: %d, %v", len(sources), err)
 	}
-	if calls := strings.Count(string(data), "a.VM.Recreate("); calls != 2 {
-		t.Fatalf("%d calls of Recreate, 2 known (prepareVM for a VM never finished, recreate for a step of Symphony's): each needs its yes", calls)
+	calls := 0
+	for _, source := range sources {
+		if strings.HasSuffix(source, "_test.go") {
+			continue
+		}
+		data, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls += strings.Count(string(data), ".Recreate(")
+	}
+	if calls != 2 {
+		t.Fatalf("%d calls of Recreate, 2 known (make for a VM never finished, recreate for a step of Symphony's): each needs its yes", calls)
 	}
 }

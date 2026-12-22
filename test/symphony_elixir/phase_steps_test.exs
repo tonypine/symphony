@@ -466,6 +466,25 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
     defp box_runs, do: Enum.reject(ran_commands([]), &(elem(&1, 0) =~ "merge-base"))
 
+    test "a heavy step waits for its turn once it is under way, and its time starts with its turn; the others run beside them", ctx do
+      test = self()
+
+      heavy_steps = fn name, run ->
+        send(test, {:heavy_step, name, length(events("step.started"))})
+        Process.sleep(60)
+        run.()
+      end
+
+      context = box_context(ctx, fn _command -> {:ok, {"", 0}} end, %{heavy_steps: heavy_steps})
+      assert run_box(context, "fast_checks") == :passed
+      refute_received {:heavy_step, _name, _started}
+      assert run_box(context, "tests_changed") == :passed
+      assert_received {:heavy_step, "tests", 2}
+
+      assert %{payload: %{step_id: "tests_changed", duration_ms: duration_ms}} = List.last(events("step.completed"))
+      assert duration_ms < 60
+    end
+
     test "the fast format and lint checks pass when every one that applies passes, each run from its entry's directory and changing no file; a slow one waits for the types step", ctx do
       context = box_context(ctx, fn _command -> {:ok, {"", 0}} end)
 
@@ -1353,7 +1372,8 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert {:turn, %Step{id: "handoff"}, nil} = walk_again(ctx, @clean)
       refute_received {:ran, _command, _env, _timeout}
 
-      assert [_build, _tests, %{payload: build}, %{payload: tests}] = events("step.completed")
+      # A skip records the clean head it was decided on, as a pass does: the push gate reads it.
+      assert [_build, _tests, %{payload: build, head_sha: "1111111122222222"}, %{payload: tests, head_sha: "1111111122222222"}] = events("step.completed")
       assert %{step_id: "build", outcome: "skipped", reason: "passed on 11111111 at " <> _} = build
       assert build.reason =~ "UTC, with nothing changed since"
       assert %{step_id: "tests", outcome: "skipped"} = tests
@@ -1824,6 +1844,20 @@ defmodule SymphonyElixir.PhaseStepsTest do
       # A list without the step resumes nothing, and neither does a step event after the pause.
       assert PhaseSteps.resume_point(Enum.reject(steps, &(&1.id == "code")), context) == nil
       :ok = PhaseSteps.record_turn_started(step(steps, "code"), context)
+      assert PhaseSteps.resume_point(steps, context) == nil
+    end
+
+    test "a step whose question was answered with the option that pauses the ticket resumes nowhere: the next run walks from the start", ctx do
+      steps = steps()
+      context = context(ctx, %{})
+      ticket = {:ticket, @repo_key, @issue_id}
+      paused = update_in(request("Pick a layout").options, fn [first, second] -> [first, Map.put(second, :pause, true)] end)
+
+      {:ok, question} = Questions.ask(ticket, paused, asked_by: %{kind: :run, name: "The run"})
+      :ok = PhaseSteps.record_turn_started(step(steps, "code"), context)
+      :ok = PhaseSteps.record_turn_completed(step(steps, "code"), context, %{outcome: "paused", question_id: question.id}, 5)
+
+      {:ok, _answered} = Questions.answer(ticket, question.id, "2")
       assert PhaseSteps.resume_point(steps, context) == nil
     end
 

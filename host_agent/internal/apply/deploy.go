@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -122,13 +123,16 @@ func (d *Deployer) converge(ctx context.Context, deploy manifest.Deploy, fetchSe
 		if err := d.Applier.write(ctx, deploy.Project, fetchSecrets); err != nil {
 			return err
 		}
-		return d.Applier.compose(ctx, deploy.Project.Name, "up", "-d", "--pull", "never")
+		return d.keepUp(ctx, deploy)
 	}
 	err := d.start(ctx, deploy, projects)
 	if err == nil {
 		err = d.change(deploy.ID, func(report *manifest.DeployReport) { report.State = manifest.DeployStarted })
 	}
 	if err == nil {
+		return nil
+	}
+	if errors.Is(err, errHeld) {
 		return nil
 	}
 	if ctx.Err() != nil || d.unanswered(ctx, err) {
@@ -144,6 +148,39 @@ func (d *Deployer) converge(ctx context.Context, deploy manifest.Deploy, fetchSe
 	})
 	d.Log.Printf("deploy %s failed at %s", deploy.ID, lastStep(d.report(deploy.ID)))
 	return d.converge(ctx, deploy, false, nil)
+}
+
+// errHeld is a deploy that waits for Symphony before anything of it starts (manifest.Deploy.Hold).
+var errHeld = errors.New("the deploy is held")
+
+// keepUp has the services of a deploy that was started run, and those of them that are to be idle not.
+func (d *Deployer) keepUp(ctx context.Context, deploy manifest.Deploy) error {
+	busy, err := d.Applier.runningIdle(ctx, deploy)
+	if err != nil {
+		return err
+	}
+	for _, container := range busy {
+		if output, err := d.Applier.Run(ctx, "", "stop", "-t", removeGrace, container.id); err != nil {
+			return fmt.Errorf("%s could not be stopped: %w: %s", container.service, err, strings.TrimSpace(string(output)))
+		}
+	}
+	if len(Awake(deploy)) == 0 {
+		return nil
+	}
+	return d.Applier.compose(ctx, deploy.Project.Name, append([]string{"up", "-d", "--pull", "never"}, awake(deploy)...)...)
+}
+
+// awake are the services to start of a deploy with idle ones, none named for one without: all of them.
+func awake(deploy manifest.Deploy) []string {
+	if len(deploy.Idle) == 0 {
+		return nil
+	}
+	return Awake(deploy)
+}
+
+// Awake are the services of deploy that are to run.
+func Awake(deploy manifest.Deploy) []string {
+	return slices.DeleteFunc(slices.Clone(deploy.Project.Services), func(service string) bool { return slices.Contains(deploy.Idle, service) })
 }
 
 // unanswered says whether err is of something that will answer later: Symphony (Retry) or a Docker daemon
@@ -164,8 +201,8 @@ func (d *Deployer) start(ctx context.Context, deploy manifest.Deploy, projects e
 		return err
 	}
 	if err := d.step(deploy.ID, manifest.DeployStepData, func() error {
-		if projects != nil {
-			return projects
+		if err := BlockingDeploy(projects, deploy.Data); err != nil {
+			return err
 		}
 		if err := d.Applier.write(ctx, deploy.Project, true); err != nil {
 			return err
@@ -182,18 +219,26 @@ func (d *Deployer) start(ctx context.Context, deploy manifest.Deploy, projects e
 	}); err != nil {
 		return err
 	}
+	if deploy.Hold {
+		return errHeld
+	}
 	if deploy.Migration != "" {
 		if err := d.step(deploy.ID, manifest.DeployStepMigrate, func() error { return d.migrate(ctx, deploy) }); err != nil {
 			return err
 		}
 	}
 	return d.step(deploy.ID, manifest.DeployStepStart, func() error {
+		if len(Awake(deploy)) == 0 {
+			return nil
+		}
 		seconds := strconv.Itoa(int(orDefault(d.StartWithin, 5*time.Minute).Seconds()))
-		up := d.Applier.compose(ctx, name, "up", "-d", "--wait", "--wait-timeout", seconds, "--pull", "never")
+		up := d.Applier.compose(ctx, name, append([]string{"up", "-d", "--wait", "--wait-timeout", seconds, "--pull", "never"}, awake(deploy)...)...)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return d.started(ctx, deploy.Project, up)
+		project := deploy.Project
+		project.Services = Awake(deploy)
+		return d.started(ctx, project, up)
 	})
 }
 

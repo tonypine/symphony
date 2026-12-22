@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/apply"
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 	"github.com/tonypine/symphony/host_agent/internal/machine"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/runnerrelease"
@@ -44,8 +45,11 @@ type symphony struct {
 	acks           []string
 	// kind is what the agent enrolled as; hostVM is the report's answer for a machine, and
 	// vmEnrolments counts the host VM's enrolments.
-	kind         string
-	hostVM       string
+	kind   string
+	hostVM string
+	// hostVMs is the report's answer for a machine with several VMs, and enrolledVMs the VM each enrolment named.
+	hostVMs      string
+	enrolledVMs  []string
 	vmEnrolments int
 	// vmPlatform is the platform the last host VM enrolment was asked for.
 	vmPlatform string
@@ -64,6 +68,8 @@ type symphony struct {
 	changes    []map[string]any
 	// claudeCode is the Claude Code pin Symphony answers a report with.
 	claudeCode string
+	// vmLimits are the host's limits Symphony answers a report with.
+	vmLimits string
 	// pullCredential is the status Symphony answers a deploy's ask for the pull credential with, 200 when
 	// zero; pulls are the asks and what was told of a refused credential, and readings the answers to its
 	// readings, by request.
@@ -138,6 +144,11 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"code": "keep_host_vm", "message": s.keepVM}})
 			return
 		}
+		s.enrolledVMs = append(s.enrolledVMs, body["name"]+" "+body["host_id"])
+		if body["name"] != hostvm.FirstName {
+			_, _ = fmt.Fprintf(w, `{"host_id":%q,"user_data":%q,"allowed":true}`, "hst_"+body["name"], "#for "+body["name"])
+			return
+		}
 		_, _ = fmt.Fprintf(w, `{"host_id":"hst_vm","user_data":"#cloud-config\n","allowed":%t}`, !s.beforeTheQuestion)
 	case "/agent/image_pull_credential":
 		s.pulls = append(s.pulls, "asked for "+r.URL.Query().Get("deploy_id"))
@@ -151,12 +162,14 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		s.pulls = append(s.pulls, "refused "+string(bytes.TrimSpace(body)))
 		_, _ = w.Write([]byte(`{"refused":true}`))
-	case "/agent/readings/hrd_1", "/agent/readings/hrd_2", "/agent/readings/hrd_3":
+	case "/agent/readings/hrd_1", "/agent/readings/hrd_2", "/agent/readings/hrd_3", "/agent/data_copies/cpy_1/end":
 		body, _ := io.ReadAll(r.Body)
 		if s.readings == nil {
 			s.readings = map[string]string{}
 		}
 		s.readings[strings.TrimPrefix(r.URL.Path, "/agent/readings/")] = string(bytes.TrimSpace(body))
+	case "/agent/github_runners/rnr_1/configuration":
+		_, _ = w.Write([]byte(`{"configuration":"works-once"}`))
 	case "/agent/commands/41/ack", "/agent/commands/42/ack", "/agent/commands/43/ack":
 		s.acks = append(s.acks, r.URL.Path)
 	case "/agent/report":
@@ -164,12 +177,16 @@ func (s *symphony) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&report)
 		s.reports = append(s.reports, report)
 		switch {
+		case s.hostVMs != "":
+			_, _ = w.Write([]byte(`{"host_vms":` + s.hostVMs + `}`))
 		case s.hostVM != "":
 			_, _ = w.Write([]byte(`{"host_vm":` + s.hostVM + `}`))
 		case s.vmSettings != "":
 			_, _ = w.Write([]byte(`{"vm_settings":` + s.vmSettings + `}`))
 		case s.installerSHA256 != "":
 			_, _ = w.Write([]byte(`{"installer_sha256":"` + s.installerSHA256 + `"}`))
+		case s.vmLimits != "":
+			_, _ = w.Write([]byte(`{"vm_limits":` + s.vmLimits + `}`))
 		case s.claudeCode != "":
 			_, _ = w.Write([]byte(`{"claude_code":` + s.claudeCode + `}`))
 		default:
@@ -651,6 +668,34 @@ func TestWithEnvironmentsOffNothingIsAppliedAndAnEnvironmentIsAFailure(t *testin
 	}
 }
 
+// The limits Symphony answers a report with are the host's from then on, whatever its CPUs and memory.
+func TestAHostTakesWhatSymphonysLimitsSay(t *testing.T) {
+	fake := &symphony{manifest: `{"id":"hmf_1","projects":[]}`, vmLimits: `{"places":5,"tickets":4,"github_jobs":2,"kept_for_github":1}`}
+	a, _ := setup(t, fake, &docker{})
+	a.EnvironmentsOff = true
+	a.Sandboxes = &sandboxes{}
+	a.MaxSlots = 4
+	if err := a.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	a.Pass(context.Background())
+	a.Pass(context.Background())
+	before, after := fake.reports[0].Capacity, fake.reports[1].Capacity
+	if before.SlotsTotal != 2 || after.SlotsTotal != 4 || after.Sandboxes == nil || len(after.Sandboxes) != 0 {
+		t.Fatalf("capacity %+v, then %+v", before, after)
+	}
+
+	// A Symphony that sets none, as one that went back a version: what the host counts itself.
+	fake.mu.Lock()
+	fake.vmLimits = ""
+	fake.mu.Unlock()
+	a.Pass(context.Background())
+	a.Pass(context.Background())
+	if last := fake.reports[len(fake.reports)-1].Capacity; last.SlotsTotal != 2 {
+		t.Fatalf("capacity %+v", last)
+	}
+}
+
 // A host without a sandbox driver takes no run: it reports no slots.
 func TestAHostWithoutASandboxDriverReportsNoSlots(t *testing.T) {
 	fake := &symphony{manifest: `{"id":"hmf_1","projects":[]}`}
@@ -689,6 +734,10 @@ func (s offeringSandboxes) UnclosedPassesReported() {
 	}
 }
 
+func (offeringSandboxes) DesktopTurns() *manifest.Desktop {
+	return &manifest.Desktop{Holder: &manifest.DesktopTurn{Kind: manifest.DesktopTurnQA, Sandbox: "greet-SY-1"}, Waiting: []manifest.DesktopTurn{}}
+}
+
 // A host reports what its sandboxes offer, which places the runs that require it.
 func TestAHostReportsWhatItsSandboxesOffer(t *testing.T) {
 	fake := &symphony{manifest: `{"id":"hmf_1","projects":[]}`}
@@ -707,6 +756,10 @@ func TestAHostReportsWhatItsSandboxesOffer(t *testing.T) {
 	// And the passes whose apps it does not know to be closed, told once a report took them.
 	if len(last.UnclosedPasses) != 1 || last.UnclosedPasses[0].PassID != "run-1" || passesReported != len(fake.reports) {
 		t.Fatalf("unclosed %+v, %d taken of %d", last.UnclosedPasses, passesReported, len(fake.reports))
+	}
+	// And whose turn it is on its desktop.
+	if last.Desktop == nil || last.Desktop.Holder == nil || last.Desktop.Holder.Sandbox != "greet-SY-1" {
+		t.Fatalf("desktop %+v", last.Desktop)
 	}
 	// And how a person's SSH session reaches it.
 	if last.OperatorAccess == nil || !last.OperatorAccess.Provisioned || last.OperatorAccess.HostKey != "ssh-ed25519 AAAAhost" {

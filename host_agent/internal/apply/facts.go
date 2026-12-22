@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
@@ -81,6 +82,61 @@ func (a Applier) ReadProjects(ctx context.Context, names []string) ([]manifest.P
 		facts = append(facts, project)
 	}
 	return facts, nil
+}
+
+// dataSizes print how many bytes each data service holds.
+var dataSizes = map[string]string{
+	postgresService: `psql -X -U app -d app -tAc "SELECT pg_database_size('app')"`,
+	redisService:    `echo $(($(du -sk /data | cut -f1) * 1024))`,
+}
+
+// PutDataSizes adds to each data service of projects how much it holds; one that can't say is left without.
+func (a Applier) PutDataSizes(ctx context.Context, projects []manifest.ProjectFacts) {
+	for _, project := range projects {
+		for i, container := range project.Containers {
+			if container.State != "running" {
+				continue
+			}
+			if bytes, said := a.dataBytes(ctx, container.ID, container.Service); said {
+				project.Containers[i].DataBytes = &bytes
+			}
+		}
+	}
+}
+
+// DataBytes is how much the data of each Compose project that runs on the host holds, but for a run's own. A service
+// that can't say is left out, and so is its project when none can.
+func (a Applier) DataBytes(ctx context.Context) map[string]int64 {
+	output, err := a.Run(ctx, "", "ps", "--no-trunc", "--filter", "label=com.docker.compose.project", "--format",
+		`{{.ID}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}|{{.Label "symphony.ticket"}}`)
+	if err != nil {
+		return nil
+	}
+	held := map[string]int64{}
+	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
+		fields := strings.Split(line, "|")
+		if len(fields) != 4 || fields[3] != "" {
+			continue
+		}
+		if bytes, said := a.dataBytes(ctx, fields[0], fields[2]); said {
+			held[fields[1]] += bytes
+		}
+	}
+	return held
+}
+
+// dataBytes is how much the data service of container id holds; false for another service and for one that can't say.
+func (a Applier) dataBytes(ctx context.Context, id, service string) (int64, bool) {
+	size, known := dataSizes[service]
+	if !known {
+		return 0, false
+	}
+	output, err := a.Run(ctx, "", "exec", id, "sh", "-c", size)
+	if err != nil {
+		return 0, false
+	}
+	bytes, err := strconv.ParseInt(strings.TrimSpace(string(output)), 10, 64)
+	return bytes, err == nil
 }
 
 func (a Applier) readProject(ctx context.Context, name string) (manifest.ProjectFacts, error) {

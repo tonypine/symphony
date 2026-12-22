@@ -1,0 +1,38 @@
+{
+  "deploy": {
+    "hold": true,
+    "idle": ["worker-contract00"]
+  },
+  "report": {
+    "moves_sites": true,
+    "site_data": [
+      { "id": "mov_contract", "project": "shop-production", "state": "read_only" }
+    ]
+  },
+  "site_data": [
+    { "id": "mov_contract", "project": "shop-production", "services": ["postgres", "redis"], "state": "read_only" }
+  ],
+  "maintenance": {
+    "name": "shop-production-maintenance",
+    "services": [
+      "maintenance"
+    ],
+    "files": {
+      "compose.yml": "{\n  \"name\": \"shop-production-maintenance\",\n  \"networks\": {\n    \"edge\": {\n      \"external\": true,\n      \"name\": \"symphony_edge\"\n    }\n  },\n  \"services\": {\n    \"maintenance\": {\n      \"entrypoint\": [\n        \"nginx\",\n        \"-g\",\n        \"daemon off;\"\n      ],\n      \"healthcheck\": {\n        \"interval\": \"10s\",\n        \"retries\": 5,\n        \"test\": [\n          \"CMD-SHELL\",\n          \"wget -O /dev/null http://127.0.0.1:3000/ 2>&1 | grep -q 'HTTP/1.1 503'\"\n        ],\n        \"timeout\": \"5s\"\n      },\n      \"image\": \"nginx:1.30.9-alpine\",\n      \"logging\": {\n        \"driver\": \"json-file\",\n        \"options\": {\n          \"max-file\": \"5\",\n          \"max-size\": \"10m\"\n        }\n      },\n      \"mem_limit\": \"32m\",\n      \"networks\": {\n        \"edge\": {\n          \"aliases\": [\n            \"site-contract00\"\n          ]\n        }\n      },\n      \"restart\": \"unless-stopped\",\n      \"volumes\": [\n        \"./maintenance.conf:/etc/nginx/conf.d/default.conf:ro\"\n      ]\n    }\n  }\n}\n",
+      "maintenance.conf": "server {\n    listen 3000 default_server;\n    server_tokens off;\n    location / {\n        types { }\n        default_type \"text/html; charset=utf-8\";\n        add_header Retry-After 120 always;\n        add_header Cache-Control \"no-store\" always;\n        return 503 '<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Down for maintenance</title></head><body><h1>Down for maintenance</h1><p>This site will be back in a few minutes.</p></body></html>';\n    }\n}\n"
+    },
+    "secrets": []
+  },
+  "enforced": {
+    "report": {
+      "moves_sites": true,
+      "site_data": [
+        { "id": "mov_contract", "project": "shop-production", "state": "read_only", "enforced": true }
+      ]
+    },
+    "site_data": [
+      { "id": "mov_contract", "project": "shop-production", "services": ["postgres", "redis"], "state": "read_only", "enforced": true }
+    ]
+  },
+  "pull_ahead": ["nginx:1.30.9-alpine"]
+}

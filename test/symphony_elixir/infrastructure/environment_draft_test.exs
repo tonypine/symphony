@@ -116,6 +116,11 @@ defmodule SymphonyElixir.Infrastructure.EnvironmentDraftTest do
     assert {:error, {:cannot_save, ["Name: Enter a name." | _]}} = EnvironmentDraft.save(new(world, %{name: ""}), nil)
   end
 
+  test "a name a moving site's maintenance page would take is refused", world do
+    for name <- ["maintenance", "production-maintenance"], do: assert(%{name: "Can't be maintenance or end in -maintenance"} = check!(new(world, %{name: name})))
+    assert %{name: nil} = check!(new(world, %{name: "maintenance-tests"}))
+  end
+
   test "a name whose project a person started on the host is refused, unless the draft takes that one over", world do
     contents = %{"projects" => [%{"name" => "shop-staging", "containers" => 1, "volumes" => ["shop-staging_data"]}], "read_at" => DateTime.to_iso8601(DateTime.utc_now())}
     row!(Host, world.host.id, %{last_report: Map.put(DeployWorld.host(world).last_report, "contents", contents)})

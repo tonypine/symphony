@@ -556,8 +556,7 @@ defmodule SymphonyElixir.RepoManifest do
   reached scenario that needs one, a macOS host with its desktop for one that needs the desktop,
   else a macOS host when a check that runs only on macOS takes a changed file, or a part the change
   reaches through code runs on macOS and not on Linux; else a Linux host. A backend-only change goes
-  to Linux. A change to the manifest itself (every check and scenario may run differently) falls
-  back to `placement/2`.
+  to Linux. The manifest is Symphony's own file and needs nothing: a change to it places nothing.
 
   A coding run is placed for what it will work on too, not only what its branch changed so far:
   `parts:` the parts of the map its plan names, reached as the files they own would reach, and
@@ -580,7 +579,7 @@ defmodule SymphonyElixir.RepoManifest do
 
     cond do
       kind == :qa and passes != [] -> passes_placement(manifest, passes)
-      kind in @coding_kinds and changed? -> change_placement(manifest, kind, {files, parts, passes})
+      kind in @coding_kinds and changed? -> change_placement(manifest, {files, parts, passes})
       true -> placement(manifest, kind)
     end
   end
@@ -604,16 +603,13 @@ defmodule SymphonyElixir.RepoManifest do
   defp platform_atom(platform) when is_atom(platform), do: platform
   defp platform_atom(platform) when is_binary(platform), do: String.to_existing_atom(platform)
 
-  defp change_placement(manifest, kind, {files, parts, passes}) do
+  defp change_placement(manifest, {files, parts, passes}) do
     code_parts = Enum.uniq(Reach.trace(manifest, files).code_parts ++ Reach.trace_parts(manifest, parts).code_parts)
     reached = MapSet.new(code_parts)
     covering = Enum.filter(manifest.scenarios, &Enum.any?(&1.covers, fn covered -> covered_reached?(covered, reached) end))
     needs = for scenario <- reached_scenarios(manifest, files) ++ covering, scenario.run, need <- scenario.needs, uniq: true, do: need
     for_passes = if passes == [], do: nil, else: passes_placement(manifest, passes)
-
-    if @manifest_path in files,
-      do: placement(manifest, kind),
-      else: by_needs(needs, for_passes, macos_change?(manifest, files, code_parts))
+    by_needs(needs, for_passes, macos_change?(manifest, files, code_parts))
   end
 
   # The most a coding run's change needs: an emulator, then a desktop, then macOS, else Linux; its
@@ -718,23 +714,18 @@ defmodule SymphonyElixir.RepoManifest do
   (`mix manifest.reached_scenarios`). A scenario is reached when its own test files changed, when
   its `workflow` file changed, or when it covers a part the change reaches through code
   (`SymphonyElixir.RepoManifest.Reach`'s `code_parts`: the parts that own a changed file, not a
-  test, and every part that uses one or runs in one) or a connection to or from one. A change to
-  the manifest itself reaches every scenario. `opts[:called_by]` is `Reach.trace/3`'s: the parts
+  test, and every part that uses one or runs in one) or a connection to or from one. The manifest is
+  Symphony's own file and reaches nothing: a change to it reaches no scenario. `opts[:called_by]` is `Reach.trace/3`'s: the parts
   whose code calls a changed file directly are reached as by their own files.
   """
   @spec reached_scenarios(t, [String.t()], keyword()) :: [Scenario.t()]
   def reached_scenarios(%__MODULE__{scenarios: scenarios} = manifest, files, opts \\ []) do
     reach = Reach.trace(manifest, files, opts)
+    parts = MapSet.new(reach.code_parts)
 
-    if reach.manifest_changed? do
-      scenarios
-    else
-      parts = MapSet.new(reach.code_parts)
-
-      Enum.filter(scenarios, fn scenario ->
-        scenario.id in reach.scenarios or scenario.workflow in files or Enum.any?(scenario.covers, &covered_reached?(&1, parts))
-      end)
-    end
+    Enum.filter(scenarios, fn scenario ->
+      scenario.id in reach.scenarios or scenario.workflow in files or Enum.any?(scenario.covers, &covered_reached?(&1, parts))
+    end)
   end
 
   defp covered_reached?(covered, parts) do

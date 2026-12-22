@@ -19,6 +19,10 @@ defmodule SymphonyElixir.Infrastructure.Deploy do
   remove, `retry` how often what is left was refused and when it is tried next (`tries`, `at`), and `finished_at`
   when it ended. `address_check` is what Symphony found wrong with its address since
   (`SymphonyElixir.Infrastructure.AddressKeeper`).
+
+  One with a `move_id` is the version of a site on the host it moves to (`SymphonyElixir.Infrastructure.EnvironmentMove`):
+  its agent holds it until the site's data is there, and once its address answers it waits in the stage `ready`, as the
+  move makes it live together with the data that takes the site's writes from then on.
   """
 
   @behaviour SymphonyElixir.Infrastructure.Entity
@@ -32,7 +36,7 @@ defmodule SymphonyElixir.Infrastructure.Deploy do
   @impl true
   def fields do
     ~w(environment_id revision_id host_id from_host_id kind commit started_by plan state stage stage_at steps cause output
-       migration_output trouble retry address more_addresses cleanup finished_at address_check)a
+       migration_output trouble retry address more_addresses cleanup finished_at address_check move_id)a
   end
 
   @impl true

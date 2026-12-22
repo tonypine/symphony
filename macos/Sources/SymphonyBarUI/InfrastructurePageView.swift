@@ -18,16 +18,35 @@ public struct InfrastructurePageActions {
     /// Restart and Recreate on a machine's host VM, by the host's id.
     public var restartHost: (String) -> Void
     public var recreateHost: (String, _ confirmed: String) -> Void
-    /// VM settings… on a machine, by the machine's id.
+    /// Replace… on a host VM, with the digest of what its confirmation showed.
+    public var replaceHost: (String, _ confirmed: String) -> Void
+    /// Stop on a host VM, with the digest of what its confirmation showed (nil when nothing goes offline), and Start on one
+    /// that is stopped.
+    public var stopHost: (String, _ confirmed: String?) -> Void
+    public var startHost: (String) -> Void
+    /// VM settings… on a host VM, or on a machine before its first is made, by its id.
     public var vmSettings: (String) -> Void
+    /// Limits… on a host VM, by its id.
+    public var workLimits: (String) -> Void
+    /// Add a VM… on a machine, by its id.
+    public var addVM: (String) -> Void
     /// Set… or Replace… beside the run image's pull credential.
     public var setPullCredential: () -> Void
+    /// The tab picked, and the Runs tab's filter.
+    public var selectTab: (InfrastructurePage.Tab) -> Void = { _ in }
+    public var filterRuns: (InfrastructureRuns.Filter) -> Void = { _ in }
+    /// What the Runs tab's controls do.
+    public var runs = InfrastructureRunsActions()
 
     public init(
         select: @escaping (String) -> Void, add: @escaping (InfrastructureKind) -> Void,
         check: @escaping (String, InfrastructureKind) -> Void, remove: @escaping (String, InfrastructureKind) -> Void,
         addMachine: @escaping () -> Void, restartHost: @escaping (String) -> Void = { _ in },
-        recreateHost: @escaping (String, _ confirmed: String) -> Void = { _, _ in }, vmSettings: @escaping (String) -> Void = { _ in },
+        recreateHost: @escaping (String, _ confirmed: String) -> Void = { _, _ in },
+        replaceHost: @escaping (String, _ confirmed: String) -> Void = { _, _ in },
+        stopHost: @escaping (String, _ confirmed: String?) -> Void = { _, _ in }, startHost: @escaping (String) -> Void = { _ in },
+        vmSettings: @escaping (String) -> Void = { _ in }, workLimits: @escaping (String) -> Void = { _ in },
+        addVM: @escaping (String) -> Void = { _ in },
         setPullCredential: @escaping () -> Void = {}
     ) {
         self.select = select
@@ -37,7 +56,12 @@ public struct InfrastructurePageActions {
         self.addMachine = addMachine
         self.restartHost = restartHost
         self.recreateHost = recreateHost
+        self.replaceHost = replaceHost
+        self.stopHost = stopHost
+        self.startHost = startHost
         self.vmSettings = vmSettings
+        self.workLimits = workLimits
+        self.addVM = addVM
         self.setPullCredential = setPullCredential
     }
 
@@ -64,11 +88,18 @@ public struct InfrastructurePageView: View {
     let enrolAddress: String?
     /// Snapshots draw both columns unscrolled, at their whole height: a picture renderer draws a scroll view empty.
     let scrolls: Bool
+    let tab: InfrastructurePage.Tab
+    let runFilter: InfrastructureRuns.Filter
+    let openRun: String?
 
     public init(
         page: InfrastructurePage, selection: String?, acting: String? = nil, actingHost: String? = nil, notice: InfrastructureNotice? = nil,
-        actions: InfrastructurePageActions, pullCredential: PullCredentialState? = nil, enrolAddress: String? = nil, scrolls: Bool = true
+        actions: InfrastructurePageActions, pullCredential: PullCredentialState? = nil, enrolAddress: String? = nil, scrolls: Bool = true,
+        tab: InfrastructurePage.Tab = .machines, runFilter: InfrastructureRuns.Filter = .all, openRun: String? = nil
     ) {
+        self.tab = tab
+        self.runFilter = runFilter
+        self.openRun = openRun
         self.page = page
         self.pullCredential = pullCredential
         self.enrolAddress = enrolAddress
@@ -81,8 +112,52 @@ public struct InfrastructurePageView: View {
     }
 
     public var body: some View {
+        if let runs = page.runs {
+            VStack(alignment: .leading, spacing: DesignTokens.Space.s4) {
+                tabBar
+                if tab == .runs {
+                    column {
+                        InfrastructureRunsView(page: page, runs: runs.filtered(runFilter), openRun: openRun, actions: actions.runs, ticking: scrolls)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                } else {
+                    machines
+                }
+            }
+            .padding(.top, DesignTokens.ReposPage.top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        } else {
+            machines.padding(.top, DesignTokens.ReposPage.top)
+        }
+    }
+
+    /// Runs or Machines, and on the Runs tab which runs it shows.
+    private var tabBar: some View {
+        HStack(spacing: DesignTokens.Space.s3) {
+            SegmentedControl(
+                SettingsSection.infrastructure.title,
+                selection: Binding(get: { tab }, set: actions.selectTab),
+                segments: InfrastructurePage.Tab.allCases.map { Segment($0, $0.title) }
+            )
+            .fixedSize()
+            .qaName("infrastructure-tab")
+            Spacer(minLength: 0)
+            if tab == .runs, openRun == nil {
+                SegmentedControl(
+                    InfrastructureRuns.tabTitle,
+                    selection: Binding(get: { runFilter }, set: actions.filterRuns),
+                    segments: InfrastructureRuns.Filter.allCases.map { Segment($0, $0.title) }
+                )
+                .fixedSize()
+                .qaName("infrastructure-runs-filter")
+            }
+        }
+    }
+
+    private var machines: some View {
         let tokens = DesignTokens.ReposPage.self
-        HStack(alignment: .top, spacing: tokens.columnGap) {
+        return HStack(alignment: .top, spacing: tokens.columnGap) {
             column { lists }
                 .frame(width: tokens.listWidth)
             column {
@@ -97,7 +172,6 @@ public struct InfrastructurePageView: View {
             }
             .frame(maxWidth: .infinity, alignment: .topLeading)
         }
-        .padding(.top, tokens.top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
@@ -227,7 +301,7 @@ struct InfrastructureDetailView: View {
                 machines
             } else if !detail.hosts.isEmpty {
                 SettingsGroup(InfrastructurePage.hostsTitle) {
-                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0, acting: actingHost == $0.id, actions: actions) }
+                    hostLines
                 }
             }
             if !detail.zones.isEmpty {
@@ -285,6 +359,24 @@ struct InfrastructureDetailView: View {
     }
 
     /// Owned's machines, with Add a machine… beside their title; the card only when a machine enrolled.
+    /// Each host with the sites live on it under it.
+    private var hostLines: some View {
+        ForEach(detail.hosts) { host in
+            VStack(alignment: .leading, spacing: 0) {
+                InfrastructureHostLine(host: host, acting: actingHost == host.id, actions: actions)
+                if let failure = host.failure { InfrastructureFailureLine(host: host.name, why: failure, inVM: host.hostVM) }
+                if let desktop = host.desktop {
+                    InfrastructureHostDetailLine(glyph: "display", name: InfrastructurePage.desktopTitle, value: desktop, inVM: host.hostVM)
+                        .qaName("infrastructure-desktop-" + QAElementNames.slug(host.name))
+                }
+                ForEach(host.sites) { site in
+                    InfrastructureHostDetailLine(glyph: "globe", name: site.name, value: site.uses, inVM: host.hostVM)
+                        .qaName("infrastructure-site-" + QAElementNames.slug(site.name))
+                }
+            }
+        }
+    }
+
     private var machines: some View {
         VStack(alignment: .leading, spacing: DesignTokens.SettingsRow.groupGap) {
             HStack {
@@ -297,23 +389,74 @@ struct InfrastructureDetailView: View {
             }
             if !detail.hosts.isEmpty {
                 SettingsGroup {
-                    ForEach(detail.hosts) { InfrastructureHostLine(host: $0, acting: actingHost == $0.id, actions: actions) }
+                    hostLines
                 }
             }
         }
     }
 }
 
+/// Why a host's last step, settings or check failed, under it: its whole text on hover when it is long.
+struct InfrastructureFailureLine: View {
+    let host: String
+    let why: String
+    let inVM: Bool
+
+    var body: some View {
+        FieldFootnote(footnote: .error(why))
+            .lineLimit(3)
+            .textSelection(.enabled)
+            .help(why)
+            .padding(.leading, DesignTokens.SettingsRow.horizontalPadding + DesignTokens.ProvidersPage.hostIndent(inVM: inVM))
+            .padding(.trailing, DesignTokens.SettingsRow.horizontalPadding)
+            .padding(.bottom, DesignTokens.Space.s3)
+            .qaName("infrastructure-failure-" + QAElementNames.slug(host))
+    }
+}
+
+/// What a host has, under it: a site live on it, with the memory it is given and how much its data holds, or its
+/// desktop, with whose turn it is.
+struct InfrastructureHostDetailLine: View {
+    let glyph: String
+    let name: String
+    let value: String
+    let inVM: Bool
+
+    var body: some View {
+        SettingsLine {
+            HStack(spacing: DesignTokens.Space.s3) {
+                Image(systemName: glyph)
+                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                    .accessibilityHidden(true)
+                    .padding(.leading, DesignTokens.ProvidersPage.hostIndent(inVM: inVM))
+                Text(name)
+                    .foregroundStyle(DesignTokens.TextColor.primary.color)
+                    .layoutPriority(1)
+                Spacer(minLength: DesignTokens.Space.s2)
+                Text(value)
+                    .foregroundStyle(DesignTokens.TextColor.secondary.color)
+            }
+            .textStyle(.body)
+            .lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// A host on one line: its heartbeat dot (live while it reports), its name, what the machine is and the repositories
 /// on it, then its price or when it enrolled, the engine's status, and its heartbeat or that it has none. A machine
-/// shows its host VM's settings with VM settings…; its host VM is drawn under it, indented, with Restart and Recreate…
-/// (confirmed: its sandboxes are lost, and what else the engine says lives on it).
+/// shows the memory its host VMs have; each VM is drawn under it, indented, with its size, then Restart and Stop (confirmed
+/// when something more than sandboxes goes offline), or Start once it is stopped, and More: VM settings…, Replace… (confirmed:
+/// its tickets' work is saved and it is made again; off, with why, while a site is on it) and Recreate… (confirmed: its
+/// sandboxes are lost, and what else the engine says lives on it).
 struct InfrastructureHostLine: View {
     let host: InfrastructurePage.HostRow
     /// A Restart or Recreate is on its way for it.
     var acting = false
     var actions: InfrastructurePageActions = .none
     @State private var confirmingRecreate = false
+    @State private var confirmingStop = false
+    @State private var confirmingReplace = false
 
     var body: some View {
         SettingsLine {
@@ -355,44 +498,114 @@ struct InfrastructureHostLine: View {
                         .fixedSize()
                         .qaPart("vm-settings")
                 }
-                if host.vmSettingsEditable {
+                if host.vmSettingsEditable, !host.hostVM {
                     Button(InfrastructurePage.vmSettingsTitle) { actions.vmSettings(host.id) }
                         .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
                         .fixedSize()
                         .accessibilityLabel("VM settings of \(host.name)")
                         .qaPart("edit-vm-settings")
                 }
+                // A machine with no room for another VM shows none: its trail says what its VMs take of it.
+                if let newVM = host.newVM, newVM.refusal == nil {
+                    Button(InfrastructurePage.addVMTitle) { actions.addVM(host.id) }
+                        .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
+                        .fixedSize()
+                        .accessibilityLabel("Add a VM to \(host.name)")
+                        .qaPart("add-vm")
+                }
                 if host.hostVM || host.recreate != nil, acting {
                     InfrastructureWorkingMark()
                 }
                 if host.hostVM {
-                    Button(InfrastructurePage.restartHostTitle) { actions.restartHost(host.id) }
-                        .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
-                        .fixedSize()
-                        .accessibilityLabel("Restart \(host.name)")
-                        .qaPart("restart")
-                }
-                if let erasure = host.recreate {
+                    vmActions
+                } else if host.recreate != nil {
                     Button(InfrastructurePage.recreateHostTitle) { confirmingRecreate = true }
                         .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
                         .fixedSize()
                         .accessibilityLabel("Recreate \(host.name)")
                         .qaPart("recreate")
-                        .confirmationDialog(erasure.title, isPresented: $confirmingRecreate, titleVisibility: .visible) {
-                            Button(erasure.action, role: .destructive) { actions.recreateHost(host.id, erasure.digest) }
-                                .directorButton(.destructiveFilled)
-                            // Return never erases.
-                            Button("Cancel", role: .cancel) {}
-                                .directorButton(.quiet)
-                                .keyboardShortcut(.defaultAction)
-                        } message: {
-                            Text(erasure.message)
-                        }
                 }
             }
         }
-        .accessibilityElement(children: host.hostVM || host.recreate != nil || host.vmSettingsEditable ? .contain : .combine)
+        .modifier(VMConfirmation(erasure: host.recreate, action: host.recreate?.action ?? "", isPresented: $confirmingRecreate) {
+            actions.recreateHost(host.id, $0.digest)
+        })
+        .modifier(VMConfirmation(erasure: host.stop, action: InfrastructurePage.stopHostTitle, isPresented: $confirmingStop) {
+            actions.stopHost(host.id, $0.digest)
+        })
+        .modifier(VMConfirmation(erasure: host.replace, action: "Replace", isPresented: $confirmingReplace) {
+            actions.replaceHost(host.id, $0.digest)
+        })
+        .accessibilityElement(children: host.hostVM || host.recreate != nil || host.newVM != nil || host.vmSettingsEditable ? .contain : .combine)
         .qaName("infrastructure-host-" + QAElementNames.slug(host.name))
+    }
+
+    @ViewBuilder private var vmActions: some View {
+        if host.isStopped {
+            vmButton(InfrastructurePage.startHostTitle, part: "start") { actions.startHost(host.id) }
+        } else {
+            // Neither is there for a VM not made yet.
+            if host.recreate != nil {
+                vmButton(InfrastructurePage.restartHostTitle, part: "restart") { actions.restartHost(host.id) }
+            }
+            if host.stop != nil {
+                vmButton(InfrastructurePage.stopHostTitle, part: "stop") {
+                    if host.stopAsks { confirmingStop = true } else { actions.stopHost(host.id, nil) }
+                }
+            }
+        }
+        if !moreItems.isEmpty {
+            MenuButton(
+                InfrastructurePage.moreTitle, glyph: "ellipsis", size: DesignTokens.ReposPage.rowControl, quiet: true, alignment: .trailing,
+                accessibilityLabel: "\(InfrastructurePage.moreTitle), \(host.name)"
+            ) { moreItems }
+                .qaPart("more")
+        }
+    }
+
+    private func vmButton(_ title: String, part: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .directorButton(.quiet, size: DesignTokens.ReposPage.rowControl)
+            .fixedSize()
+            .accessibilityLabel("\(title) \(host.name)")
+            .qaPart(part)
+    }
+
+    private var moreItems: [MenuItem] {
+        var items: [MenuItem] = []
+        if host.vmSettingsEditable { items.append(MenuItem(InfrastructurePage.vmSettingsTitle) { actions.vmSettings(host.id) }) }
+        if host.workLimitsEditable { items.append(MenuItem(InfrastructurePage.workLimitsTitle) { actions.workLimits(host.id) }) }
+        if host.recreate != nil || host.replace != nil || host.replaceRefusal != nil {
+            if !items.isEmpty { items.append(.separator) }
+        }
+        if host.replace != nil || host.replaceRefusal != nil {
+            items.append(MenuItem(InfrastructurePage.replaceHostTitle, destructive: true, disabledReason: host.replaceRefusal) { confirmingReplace = true })
+        }
+        if host.recreate != nil {
+            items.append(MenuItem(InfrastructurePage.recreateHostTitle, destructive: true) { confirmingRecreate = true })
+        }
+        return items
+    }
+}
+
+/// Asks before a host VM's Recreate or Stop, in the engine's words: what goes, and the button that does it.
+private struct VMConfirmation: ViewModifier {
+    let erasure: InfrastructureErasure?
+    let action: String
+    @Binding var isPresented: Bool
+    let confirm: (InfrastructureErasure) -> Void
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(erasure?.title ?? "", isPresented: $isPresented, titleVisibility: .visible, presenting: erasure) { erasure in
+            Button(action, role: .destructive) { confirm(erasure) }
+                .directorButton(.destructiveFilled)
+            // Return never erases, nor stops.
+            Button("Cancel", role: .cancel) {}
+                .directorButton(.quiet)
+                .keyboardShortcut(.defaultAction)
+        } message: { erasure in
+            Text(erasure.message)
+        }
     }
 }
 
@@ -691,37 +904,188 @@ public struct InfrastructureVMSettingsSheet: View {
                 .foregroundStyle(DesignTokens.TextColor.primary.color)
                 .accessibilityAddTraits(.isHeader)
             SettingsGroup {
-                SettingsRow(InfrastructureVMSettingsDraft.cpuLabel) {
-                    NumberField(value: binding(\.cpuCores), in: draft.limits.cpuCores, unit: "cores", size: .small)
-                        .controlLabel("Cores")
-                }
-                SettingsRow(InfrastructureVMSettingsDraft.memoryLabel) {
-                    NumberField(value: binding(\.memoryGB), in: draft.limits.memoryGB, unit: "GB", size: .small)
-                        .controlLabel("Memory in GB")
-                }
-                SettingsRow(InfrastructureVMSettingsDraft.diskLabel, error: draft.refusal) {
-                    NumberField(value: binding(\.diskGB), in: draft.limits.diskGB, step: 10, unit: "GB", size: .small)
-                        .controlLabel("Disk in GB")
-                }
+                InfrastructureVMSizeRows(
+                    size: Binding(get: { draft.chosen }, set: { size in edit { $0.chosen = size } }), limits: draft.limits, refusal: draft.refusal
+                )
             }
-            HStack(spacing: DesignTokens.Space.s3) {
-                Spacer()
-                Button("Cancel", action: cancel)
-                    .keyboardShortcut(.cancelAction)
-                    .directorButton(.quiet)
-                Button(draft.phase == .saving ? InfrastructureVMSettingsDraft.savingTitle : InfrastructureVMSettingsDraft.saveTitle, action: submit)
-                    .keyboardShortcut(.defaultAction)
-                    .directorButton(.primary, disabledReason: draft.waitReason)
-                    .qaName("infrastructure-vm-settings-save")
-            }
+            SheetButtons(
+                draft.phase == .saving ? InfrastructureVMSettingsDraft.savingTitle : InfrastructureVMSettingsDraft.saveTitle,
+                waitReason: draft.waitReason, saveName: "infrastructure-vm-settings-save", save: submit, cancel: cancel
+            )
         }
         .padding(DesignTokens.Space.s6)
         .frame(width: Self.width, alignment: .leading)
         .qaName("infrastructure-vm-settings-sheet")
     }
+}
 
-    private func binding(_ path: WritableKeyPath<InfrastructureVMSettings, Int>) -> Binding<Int> {
-        Binding(get: { draft.chosen[keyPath: path] }, set: { value in edit { $0.chosen[keyPath: path] = value } })
+/// A host VM's cores, memory and disk, a row each, within what its machine allows; `refusal`, the engine's, under the last.
+struct InfrastructureVMSizeRows: View {
+    @Binding var size: InfrastructureVMSettings
+    let limits: InfrastructureVMSettingsLimits
+    var refusal: String?
+
+    var body: some View {
+        SettingsRow(InfrastructureVMSettingsDraft.cpuLabel) {
+            NumberField(value: $size.cpuCores, in: limits.cpuCores, unit: "cores", size: .small)
+                .controlLabel("Cores")
+        }
+        SettingsRow(InfrastructureVMSettingsDraft.memoryLabel) {
+            NumberField(value: $size.memoryGB, in: limits.memoryGB, unit: "GB", size: .small)
+                .controlLabel("Memory in GB")
+        }
+        SettingsRow(InfrastructureVMSettingsDraft.diskLabel, error: refusal) {
+            NumberField(value: $size.diskGB, in: limits.diskGB, step: 10, unit: "GB", size: .small)
+                .controlLabel("Disk in GB")
+        }
+    }
+}
+
+/// Add a VM… on a machine: its name and size, and how much work it takes, in two columns so that the sheet fits the
+/// smallest window; then Add.
+public struct InfrastructureNewVMSheet: View {
+    let draft: InfrastructureNewVMDraft
+    let edit: ((inout InfrastructureNewVMDraft) -> Void) -> Void
+    let submit: () -> Void
+    let cancel: () -> Void
+
+    public static let columnWidth: CGFloat = 432
+
+    public init(
+        draft: InfrastructureNewVMDraft, edit: @escaping ((inout InfrastructureNewVMDraft) -> Void) -> Void,
+        submit: @escaping () -> Void, cancel: @escaping () -> Void
+    ) {
+        self.draft = draft
+        self.edit = edit
+        self.submit = submit
+        self.cancel = cancel
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
+            Text(draft.title)
+                .textStyle(.sentence)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .top, spacing: DesignTokens.Space.s5) {
+                SettingsGroup("VM") {
+                    SettingsRow(InfrastructureNewVMDraft.nameLabel, error: draft.nameError ?? (draft.refused == nil ? draft.refusal : nil)) {
+                        DirectorTextField(nil, text: Binding(get: { draft.name }, set: { name in edit { $0.name = name } }), size: .small)
+                            .frame(width: DesignTokens.SettingsRow.fieldWidth)
+                    }
+                    InfrastructureVMSizeRows(size: Binding(get: { draft.size }, set: { size in edit { $0.size = size } }), limits: draft.limits)
+                }
+                .frame(width: Self.columnWidth)
+                VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
+                    InfrastructureWorkLimitsGroups(
+                        limits: Binding(get: { draft.work }, set: { work in edit { $0.work = work } }), showsMemory: draft.holdsMemoryPerPlace,
+                        vmMemoryGB: draft.size.memoryGB, ticketsBesideGitHubJobs: draft.ticketsBesideGitHubJobs, refusal: draft.refusal,
+                        refused: draft.refused
+                    )
+                }
+                .frame(width: Self.columnWidth)
+            }
+            SheetButtons(
+                draft.phase == .saving ? InfrastructureNewVMDraft.addingTitle : InfrastructureNewVMDraft.addTitle,
+                waitReason: draft.waitReason, saveName: "infrastructure-new-vm-add", save: submit, cancel: cancel
+            )
+        }
+        .padding(DesignTokens.Space.s6)
+        .fixedSize()
+        .qaName("infrastructure-new-vm-sheet")
+    }
+}
+
+/// Limits… on a host VM: how much work it takes at once, the memory of each on a VM that holds its runs to it, and Save.
+public struct InfrastructureWorkLimitsSheet: View {
+    let draft: InfrastructureWorkLimitsDraft
+    let edit: ((inout InfrastructureWorkLimitsDraft) -> Void) -> Void
+    let submit: () -> Void
+    let cancel: () -> Void
+
+    public static let width: CGFloat = 480
+
+    public init(
+        draft: InfrastructureWorkLimitsDraft, edit: @escaping ((inout InfrastructureWorkLimitsDraft) -> Void) -> Void,
+        submit: @escaping () -> Void, cancel: @escaping () -> Void
+    ) {
+        self.draft = draft
+        self.edit = edit
+        self.submit = submit
+        self.cancel = cancel
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: DesignTokens.Space.s5) {
+            Text(draft.title)
+                .textStyle(.sentence)
+                .foregroundStyle(DesignTokens.TextColor.primary.color)
+                .accessibilityAddTraits(.isHeader)
+            InfrastructureWorkLimitsGroups(
+                limits: Binding(get: { draft.chosen }, set: { limits in edit { $0.chosen = limits } }), showsMemory: draft.holdsMemoryPerPlace,
+                vmMemoryGB: draft.vmMemoryGB, ticketsBesideGitHubJobs: draft.ticketsBesideGitHubJobs, refusal: draft.refusal,
+                refused: InfrastructureWorkLimits.changedRow(draft.chosen, from: draft.current, memory: draft.holdsMemoryPerPlace)
+            )
+            SheetButtons(
+                draft.phase == .saving ? InfrastructureWorkLimitsDraft.savingTitle : InfrastructureWorkLimitsDraft.saveTitle,
+                waitReason: draft.waitReason, saveName: "infrastructure-work-limits-save", save: submit, cancel: cancel
+            )
+        }
+        .padding(DesignTokens.Space.s6)
+        .frame(width: Self.width, alignment: .leading)
+        .qaName("infrastructure-work-limits-sheet")
+    }
+}
+
+/// The limits of a host VM's work, a row each: what it takes at once and, on a VM that holds its runs to a memory of their
+/// own, the memory of each with what they need together of what the VM has. `ticketsBesideGitHubJobs`, on a Mac VM asked
+/// for both, goes under GitHub jobs; `refusal`, the engine's, goes under the row `refused`.
+struct InfrastructureWorkLimitsGroups: View {
+    @Binding var limits: InfrastructureWorkLimits
+    let showsMemory: Bool
+    let vmMemoryGB: Int?
+    var ticketsBesideGitHubJobs: String?
+    var refusal: String?
+    var refused: InfrastructureWorkLimits.Row?
+
+    var body: some View {
+        SettingsGroup(InfrastructureWorkLimits.countsTitle) {
+            ForEach(InfrastructureWorkLimits.counts) { row in
+                SettingsRow(row.label, error: error(row)) {
+                    NumberField(
+                        value: Binding(get: { limits[keyPath: row.value] }, set: { limits = limits.setting(row.value, to: $0) }), in: row.range, size: .small
+                    )
+                    .controlLabel(row.label)
+                }
+            }
+        }
+        if showsMemory {
+            SettingsGroup(InfrastructureWorkLimits.memoryTitle) {
+                ForEach(InfrastructureWorkLimits.memory) { row in
+                    SettingsRow(row.label, error: error(row)) {
+                        NumberField(
+                            value: Binding(get: { limits.gigabytes(row.value) }, set: { limits = limits.setting(row.value, toGigabytes: $0) }),
+                            in: row.range, unit: "GB", size: .small
+                        )
+                        .controlLabel("\(row.label) in GB")
+                    }
+                }
+                SettingsRow(InfrastructureWorkLimits.memorySumLabel, error: limits.missingMemory(ofVM: vmMemoryGB)) {
+                    Text(limits.memorySum(ofVM: vmMemoryGB))
+                        .textStyle(.secondary)
+                        .foregroundStyle(DesignTokens.TextColor.secondary.color)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .fixedSize()
+                        .qaName("infrastructure-work-limits-memory")
+                }
+            }
+        }
+    }
+
+    private func error(_ row: InfrastructureWorkLimits.Row) -> String? {
+        if row.value == \.githubJobs, let ticketsBesideGitHubJobs { return ticketsBesideGitHubJobs }
+        return row.id == refused?.id ? refusal : nil
     }
 }
 
@@ -762,19 +1126,10 @@ public struct InfrastructurePullCredentialSheet: View {
                     .frame(width: DesignTokens.SettingsRow.fieldWidth)
                 }
             }
-            HStack(spacing: DesignTokens.Space.s3) {
-                Spacer()
-                Button("Cancel", action: cancel)
-                    .keyboardShortcut(.cancelAction)
-                    .directorButton(.quiet)
-                Button(
-                    draft.phase == .saving ? InfrastructurePullCredentialDraft.savingTitle : InfrastructurePullCredentialDraft.saveTitle,
-                    action: submit
-                )
-                .keyboardShortcut(.defaultAction)
-                .directorButton(.primary, disabledReason: draft.waitReason)
-                .qaName("infrastructure-pull-credential-save")
-            }
+            SheetButtons(
+                draft.phase == .saving ? InfrastructurePullCredentialDraft.savingTitle : InfrastructurePullCredentialDraft.saveTitle,
+                waitReason: draft.waitReason, saveName: "infrastructure-pull-credential-save", save: submit, cancel: cancel
+            )
         }
         .padding(DesignTokens.Space.s6)
         .frame(width: Self.width, alignment: .leading)

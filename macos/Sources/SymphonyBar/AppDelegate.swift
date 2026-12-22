@@ -21,6 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         conditional: LiveAPIClient.conditionalFetch(base: { [weak self] in self?.apiBase() }, transport: AppStores.current.apiTransport)
     )
     private lazy var symphonyWindow = SymphonyWindowController(client: apiClient)
+    /// The VMs' Shell and Watch windows, made with the infrastructure API.
+    private var vmSessionWindows: VmSessionWindows?
     /// SU12: the first run on this Mac, and the repos Add Repo saved while Symphony was stopped, wait here for Symphony's
     /// first setup check.
     private let setupOnStart = SetupOnStartStore(defaults: AppStores.current.defaults)
@@ -261,6 +263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             transport: AppStores.current.apiTransport
         )
         reposPage.infrastructure = RepoInfrastructureModel(api: infrastructureAPI)
+        vmSessionWindows = VmSessionWindows(sessions: VmSessionAPI(api: infrastructureAPI, connect: EventStream.streaming()), api: infrastructureAPI)
         reposPage.openInfrastructureSettings = { [weak self] in
             guard let self else { return }
             settingsPage.section = .infrastructure
@@ -273,6 +276,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                 NSPasteboard.general.setString(text, forType: .string)
             }
         )
+        settingsPage.infrastructure?.openTicket = { [weak self] identifier in self?.symphonyWindow.model?.openTicket(identifier) }
+        settingsPage.infrastructure?.openWatchWindow = { [weak self] hostID, name, mac, run in
+            self?.vmSessionWindows?.openWatch(hostID: hostID, name: name, mac: mac, run: run)
+        }
+        settingsPage.infrastructure?.openShellWindow = { [weak self] hostID, name in self?.vmSessionWindows?.openShell(hostID: hostID, name: name) }
         settingsPage.address = SymphonyAddressModel(api: infrastructureAPI)
         // A change of this Mac's network brings Symphony's address back at once.
         networkChanges = NetworkChangeNotifier { Task { _ = await infrastructureAPI.send(.networkChanged) } }

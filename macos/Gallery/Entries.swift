@@ -306,8 +306,8 @@ let galleryEntries: [GalleryEntry] = [
         files: [
             "SymphonyBarUI/RepoInfrastructureView.swift", "SymphonyBarUI/EnvironmentFormView.swift", "SymphonyBarUI/InfrastructureSheets.swift",
             "SymphonyBarUI/DesignSystem/ColumnsTable.swift", "SymphonyBarUI/DesignSystem/CardGrid.swift", "SymphonyBarUI/DesignSystem/FloatingLayer.swift",
-            "SymphonyBarCore/RepoInfrastructure", "SymphonyBarCore/RepoDeploy.swift", "SymphonyBarCore/Environment",
-            "SymphonyBarCore/InfrastructureEnvironment.swift", "SymphonyBarCore/Infrastructure.swift", "SymphonyBar/ReposContent.swift",
+            "SymphonyBarCore/RepoInfrastructure", "SymphonyBarCore/RepoDeploy.swift", "SymphonyBarCore/RepoMove.swift", "SymphonyBarUI/RepoMoveView.swift",
+            "SymphonyBarCore/Environment", "SymphonyBarCore/InfrastructureEnvironment.swift", "SymphonyBarCore/Infrastructure.swift", "SymphonyBar/ReposContent.swift",
         ]),
     GalleryEntry(
         id: "runs", title: "Factory › Runs", kind: .screen, prefixes: ["runs-page"],
@@ -322,11 +322,14 @@ let galleryEntries: [GalleryEntry] = [
         id: "providers", title: "Factory › Providers", kind: .screen, prefixes: ["providers-page"],
         files: ["SymphonyBarUI/ProvidersPageView.swift", "SymphonyBar/ProvidersPageContent.swift", "SymphonyBarCore/ProvidersPage.swift"]),
     GalleryEntry(
-        id: "settings-infrastructure", title: "Settings › Infrastructure", kind: .screen, prefixes: ["infrastructure-page", "infrastructure-add-", "infrastructure-vm-settings"],
+        id: "settings-infrastructure", title: "Settings › Infrastructure", kind: .screen, prefixes: ["infrastructure-page", "infrastructure-runs", "infrastructure-add-", "infrastructure-vm-settings", "infrastructure-work-limits", "infrastructure-new-vm"],
         files: [
             "SymphonyBarUI/InfrastructurePageView.swift", "SymphonyBar/InfrastructureContent.swift", "SymphonyBarCore/InfrastructurePage.swift",
-            "SymphonyBarCore/Infrastructure.swift",
+            "SymphonyBarCore/Infrastructure.swift", "SymphonyBarUI/InfrastructureRunsView.swift", "SymphonyBarCore/InfrastructureRuns.swift",
         ]),
+    GalleryEntry(
+        id: "vm-sessions", title: "Settings › Infrastructure › Shell and Watch", kind: .screen, prefixes: ["vm-shell", "vm-watch"],
+        files: ["SymphonyBarUI/VmSessionViews.swift", "SymphonyBarCore/VmSession.swift", "SymphonyBar/VmSessionWindows.swift"]),
 ]
 
 /// The files every entry is drawn with: a change to one is a reason to look at all of them.

@@ -5,7 +5,7 @@ defmodule SymphonyElixir.GitHubWebhookTest do
   alias SymphonyElixir.GitHub.Webhook
   alias SymphonyElixir.{Paths, Secret}
 
-  @events ["check_suite", "check_run", "workflow_run", "pull_request", "push", "release"]
+  @events ["check_suite", "check_run", "workflow_run", "pull_request", "push", "release", "workflow_job"]
   @repository %{"full_name" => "example/repo", "html_url" => "https://github.com/example/repo"}
 
   describe "config" do
@@ -36,10 +36,17 @@ defmodule SymphonyElixir.GitHubWebhookTest do
 
       webhooks = Config.settings!().github.webhooks
 
-      assert %Webhooks{enabled: true, events: ["check_suite"]} = webhooks
+      assert %Webhooks{enabled: true, events: ["check_suite", "workflow_job"]} = webhooks
       assert Secret.unwrap(webhooks.secret) == "s3cret"
       refute inspect(webhooks) =~ "s3cret"
       assert Webhook.settings() == webhooks
+    end
+
+    test "a symphony.yml of the last release that lists events loads, and gains workflow_job" do
+      for listed <- [["check_suite"], ["check_suite", "workflow_job"]] do
+        write_workflow_file!(Workflow.workflow_file_path(), github: %{webhooks: %{events: listed}})
+        assert Config.settings!().github.webhooks.events == ["check_suite", "workflow_job"]
+      end
     end
 
     test "an unknown event is a config error" do

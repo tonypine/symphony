@@ -75,8 +75,8 @@ defmodule SymphonyElixir.StepList do
 
   @doc """
   The scenarios whose whole suite a change to `files` (relative to the workspace) runs: those with
-  a `run` line the change reaches (`SymphonyElixir.RepoManifest.reached_scenarios/2`), every one
-  when the manifest itself changed. One with only a `workflow` runs in CI alone.
+  a `run` line the change reaches (`SymphonyElixir.RepoManifest.reached_scenarios/2`); a change to
+  the manifest reaches none. One with only a `workflow` runs in CI alone.
   """
   @spec e2e_scenarios(RepoManifest.t(), [String.t()]) :: [Scenario.t()]
   def e2e_scenarios(%RepoManifest{} = manifest, files), do: manifest |> RepoManifest.reached_scenarios(files) |> Enum.filter(& &1.run)
@@ -159,6 +159,18 @@ defmodule SymphonyElixir.StepList do
         entry <- StaticChecks.entries(toolchain, box, files, host: Keyword.fetch!(opts, :host), cost: cost),
         do: entry["check"] || entry["fix"] || entry["run"]
   end
+
+  @doc """
+  What `step` is to the runs that wait for it, when it loads its whole host (a build, the tests, the end-to-end tests,
+  a failed check run again); nil for a step that runs beside others. A heavy step waits for its turn on its host
+  (`SymphonyElixir.Runner.HeavySteps`).
+  """
+  @spec heavy_name(struct()) :: String.t() | nil
+  def heavy_name(%Step{box: :generated}), do: "build"
+  def heavy_name(%Step{box: box}) when box in [:tests, :wider], do: "tests"
+  def heavy_name(%Step{id: "e2e_tests"}), do: "end-to-end tests"
+  def heavy_name(%Step{id: "failed_check"}), do: "failed check"
+  def heavy_name(_step), do: nil
 
   @doc "Whether `step` runs commands the manifest names: `prepare`, or a step bound to one of its boxes."
   @spec manifest_step?(Step.t()) :: boolean()

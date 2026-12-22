@@ -38,7 +38,19 @@
       ],
       "status": null,
       "recreate": null,
-      "vm_settings_limits": null
+      "vm_settings_limits": null,
+      "vm_name": null,
+      "vm_size": null,
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
+      "stop": null,
+      "vm_limits": null,
+      "new_vm": null,
+      "sites": [],
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
     },
     {
       "id": "hst_01M8X6P",
@@ -69,7 +81,19 @@
       "repositories": [],
       "status": null,
       "recreate": null,
-      "vm_settings_limits": null
+      "vm_settings_limits": null,
+      "vm_name": null,
+      "vm_size": null,
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
+      "stop": null,
+      "vm_limits": null,
+      "new_vm": null,
+      "sites": [],
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
     },
     {
       "id": "hst_01M8X6M",
@@ -106,7 +130,19 @@
       ],
       "status": null,
       "recreate": null,
-      "vm_settings_limits": null
+      "vm_settings_limits": null,
+      "vm_name": null,
+      "vm_size": null,
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
+      "stop": null,
+      "vm_limits": null,
+      "new_vm": null,
+      "sites": [],
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
     },
     {
       "id": "hst_01M8X7A",
@@ -154,7 +190,7 @@
       "vm_settings_limits": {
         "cpu_cores": {
           "min": 1,
-          "max": 14
+          "max": 10
         },
         "memory_gb": {
           "min": 4,
@@ -164,7 +200,51 @@
           "min": 100,
           "max": 480
         }
-      }
+      },
+      "vm_name": null,
+      "vm_size": null,
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
+      "stop": null,
+      "vm_limits": null,
+      "new_vm": {
+        "system": "linux",
+        "limits": {
+          "cpu_cores": {
+            "min": 1,
+            "max": 10
+          },
+          "memory_gb": {
+            "min": 4,
+            "max": 12
+          },
+          "disk_gb": {
+            "min": 40,
+            "max": 480
+          }
+        },
+        "suggested": {
+          "cpu_cores": 6,
+          "memory_gb": 12,
+          "disk_gb": 100
+        },
+        "refused": null,
+        "vm_limits": {
+          "places": 5,
+          "tickets": 4,
+          "github_jobs": 2,
+          "kept_for_github": 1,
+          "heavy_steps": 2,
+          "place_reserve_mb": 2048,
+          "place_max_mb": 4096,
+          "free_memory_floor_mb": 1024
+        }
+      },
+      "sites": [],
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
     },
     {
       "id": "hst_01M8X7C",
@@ -185,9 +265,14 @@
         "vcpu": 6,
         "ram_gb": 16,
         "disk_gb": 100,
-        "cpu_percent": 0,
+        "cpu_percent": 14,
         "ram_used_mb": 2100,
-        "disk_used_gb": 12
+        "disk_used_gb": 12,
+        "capacity": {
+          "slots_total": 4,
+          "slots_used": 1,
+          "host_kind": "linux"
+        }
       },
       "kind": "host",
       "machine_id": "hst_01M8X7A",
@@ -210,7 +295,51 @@
         "digest": "5c1f0d8e3b7a4926",
         "cause": null
       },
-      "vm_settings_limits": null
+      "vm_settings_limits": {
+        "cpu_cores": {
+          "min": 1,
+          "max": 10
+        },
+        "memory_gb": {
+          "min": 4,
+          "max": 28
+        },
+        "disk_gb": {
+          "min": 100,
+          "max": 480
+        }
+      },
+      "vm_name": "symphony-host",
+      "vm_size": {
+        "cpu_cores": 8,
+        "memory_gb": 16,
+        "disk_gb": 100
+      },
+      "vm_size_change": null,
+      "vm_address": null,
+      "stopped_by": null,
+      "stop": {
+        "holds": "something",
+        "title": "Stop symphony-host on tony-pc?",
+        "message": "These go offline until it starts again:\ncycle-dev: 2 containers, 1 volume",
+        "digest": "2b7de1c09a5f3348",
+        "cause": null
+      },
+      "vm_limits": {
+        "places": 5,
+        "tickets": 4,
+        "github_jobs": 2,
+        "kept_for_github": 1,
+        "heavy_steps": 2,
+        "place_reserve_mb": 2048,
+        "place_max_mb": 4096,
+        "free_memory_floor_mb": 1024
+      },
+      "new_vm": null,
+      "sites": [],
+      "desktop": null,
+      "replace": null,
+      "vm_replace": null
     }
   ]
 }

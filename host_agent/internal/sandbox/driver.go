@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/heavy"
 )
 
 // Driver makes and drives the sandboxes of one host kind.
@@ -41,6 +42,20 @@ type RunnerEnds interface {
 	// RunnerEnd is how the sandbox's last runner ended, false while it runs, before any was
 	// started, and after an agent's restart (the agent that started it saw it end).
 	RunnerEnd(sandbox Sandbox) (RunnerEnd, bool)
+}
+
+// HeavySteps is a driver whose sandboxes' runners ask for their heavy steps' turns on their agent socket (heavy.Handler).
+type HeavySteps interface {
+	// HeavySteps is the queue they wait in.
+	HeavySteps() *heavy.Queue
+}
+
+// MemoryKills is a driver whose sandboxes are each held to their memory, and who knows when the system killed a process
+// of one for using all of it.
+type MemoryKills interface {
+	// MemoryKilledAt is the memory the sandbox is held to, in MB, when the system killed a process of it for using all
+	// of that since its last runner was started; zero when it did not, or it can't be known.
+	MemoryKilledAt(ctx context.Context, sandbox Sandbox) int
 }
 
 // RunnerEnd is how a runner's process ended: its exit status as the system says it ("exit status
@@ -247,10 +262,12 @@ type Ticket struct {
 	IssueID string `json:"issue_id"`
 }
 
-// Limits are a sandbox's share of the host.
+// Limits are a sandbox's share of the host: the most it may use, and MemoryReservationMB, the memory it keeps when the
+// host runs short; zero from a Symphony that reserves none.
 type Limits struct {
-	CPUs     float64 `json:"cpus"`
-	MemoryMB int     `json:"memory_mb"`
+	CPUs                float64 `json:"cpus"`
+	MemoryMB            int     `json:"memory_mb"`
+	MemoryReservationMB int     `json:"memory_reservation_mb"`
 }
 
 // Toolchain is what the repository manifest's toolchain says a sandbox needs.
@@ -286,6 +303,9 @@ func ParseSpec(data []byte) (Spec, error) {
 		if !IsVariableName(name) {
 			return Spec{}, fmt.Errorf("the run spec's secret %q is not a variable name", name)
 		}
+	}
+	if spec.Limits.MemoryReservationMB < 0 || spec.Limits.MemoryReservationMB > spec.Limits.MemoryMB {
+		return Spec{}, fmt.Errorf("the run spec reserves %d MB of memory of the %d MB it may use", spec.Limits.MemoryReservationMB, spec.Limits.MemoryMB)
 	}
 	return spec, nil
 }

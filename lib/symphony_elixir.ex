@@ -22,6 +22,7 @@ defmodule SymphonyElixir.Application do
   alias SymphonyElixir.Config
   alias SymphonyElixir.Config.SystemSchema
   alias SymphonyElixir.Infrastructure.{Address, Tunnels}
+  alias SymphonyElixir.RemoteRuns.SavedWork
 
   @required_runtime_functions [
     {SymphonyElixir.ProjectGuidePrompt, :append_to_prompt, 4},
@@ -33,6 +34,8 @@ defmodule SymphonyElixir.Application do
     :ok = SymphonyElixir.CLI.maybe_configure_packaged_runtime()
     :ok = SymphonyElixir.LauncherEnv.clear()
     :ok = SymphonyElixir.LogFile.configure()
+    # A piece of saved work whose upload was cut off by Symphony's stop.
+    :ok = SavedWork.sweep_receiving()
 
     children = child_specs_for_runtime()
 
@@ -161,6 +164,8 @@ defmodule SymphonyElixir.Application do
              SymphonyElixir.Infrastructure.PublishedImages,
              # After the run store and the command stream: the deploys a restart came in the middle of.
              SymphonyElixir.Infrastructure.DeployRunner,
+             # After the command stream and the run store: the GitHub jobs queued while Symphony was away.
+             github_runners_child_spec(),
              # After the address: a change of this machine's network brings its addresses back.
              network_watch_child_spec(),
              # After the HTTP server: the Mac's machine agent reaches the port it listens on.
@@ -291,6 +296,10 @@ defmodule SymphonyElixir.Application do
   end
 
   # Off in tests (`config/config.exs`): it would watch the network of the machine the tests run on.
+  defp github_runners_child_spec do
+    if Application.get_env(:symphony_elixir, :github_runners, true), do: SymphonyElixir.GitHubRunners
+  end
+
   defp network_watch_child_spec do
     if Application.get_env(:symphony_elixir, :network_watch, true), do: SymphonyElixir.Infrastructure.NetworkWatch
   end

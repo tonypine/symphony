@@ -38,7 +38,8 @@ defmodule SymphonyElixir.PhaseSteps do
   - a step whose last run of the same commands passed on the head the workspace holds now, with
     nothing uncommitted then and now (`changes/1`'s `head` and `clean`), is `skipped` naming that
     pass: a run restarted on the same head goes on past it. A pass records the head it ran on
-    (`head_sha`) only from a clean workspace; a failure or pause since (a person's "Run it again"
+    (`head_sha`) only from a clean workspace, and so does a step that had nothing to run there
+    (`skipped`, `empty`), which the push gate counts (`SymphonyElixir.RemoteRuns.GitEndpoint`); a failure or pause since (a person's "Run it again"
     answers a pause), another head or other commands run it again, and a step of Symphony's own
     commands below always runs;
   - a step of the central list whose last run in the same run, of the same commands, passed on an
@@ -203,7 +204,8 @@ defmodule SymphonyElixir.PhaseSteps do
   hears the step start and end (`on_step`), on an agent step the lines of its turns so far
   (`transcript_lines`) and where its answer goes (`answer_dir`, `answer_path/2`), the walk's own
   commands (`builtins`), and on a CI Fix run the red head's failure it was sent for (`ci_failure`),
-  the merge conflict it was sent for (`pr_conflict`) and its pull request (`pr_url`), which the
+  the merge conflict it was sent for (`pr_conflict`), how a heavy step waits for its turn on the host
+  (`heavy_steps`, given the step's name and what runs it) and its pull request (`pr_url`), which the
   failed-check step reads. A caller keeps keys of its own in it too (the runner's walk does).
   """
   @type context :: %{
@@ -231,6 +233,7 @@ defmodule SymphonyElixir.PhaseSteps do
           optional(:manifest) => RepoManifest.t() | nil,
           optional(:host) => MachinePlatform.t(),
           optional(:last_failures) => [String.t()],
+          optional(:heavy_steps) => (String.t(), (-> term()) -> term()),
           optional(atom()) => term()
         }
 
@@ -471,11 +474,11 @@ defmodule SymphonyElixir.PhaseSteps do
   defp run_machine(%_{} = step, context, attempt) do
     cond do
       reason = empty_reason(step, context) ->
-        record(context, "step.completed", Map.merge(step_payload(step), %{outcome: "empty", reason: reason}), [])
+        record(context, "step.completed", Map.merge(step_payload(step), %{outcome: "empty", reason: reason}), [], head_sha: clean_head(context))
         :skipped
 
       reason = skip_reason(step, context) || builtin_skip_reason(step, context) || passed_reason(step, context) ->
-        record(context, "step.completed", Map.merge(step_payload(step), %{outcome: "skipped", reason: reason}), [])
+        record(context, "step.completed", Map.merge(step_payload(step), %{outcome: "skipped", reason: reason}), [], head_sha: clean_head(context))
         :skipped
 
       true ->
@@ -627,10 +630,21 @@ defmodule SymphonyElixir.PhaseSteps do
 
   defp execute(step, context, attempt) do
     commands = commands(step, context)
+    record(context, "step.started", Map.put(step_payload(step), :command, command_line(commands)), [])
+    in_its_turn(step, context, fn -> execute(step, commands, context, attempt) end)
+  end
+
+  # A heavy step waits for its turn on its host first (`heavy_steps`), so its time starts with its turn.
+  defp in_its_turn(step, context, run) do
+    case {StepList.heavy_name(step), Map.get(context, :heavy_steps)} do
+      {name, heavy_steps} when is_binary(name) and is_function(heavy_steps, 2) -> heavy_steps.(name, run)
+      _runs_beside_others -> run.()
+    end
+  end
+
+  defp execute(step, commands, context, attempt) do
     started_ms = System.monotonic_time(:millisecond)
     deadline = DateTime.add(DateTime.utc_now(), step.timeout_ms, :millisecond)
-
-    record(context, "step.started", Map.put(step_payload(step), :command, command_line(commands)), [])
     if shell_command?(step, context), do: notify(context, {:started, step, deadline})
 
     result = run_step(step, commands, context, step_env(context.changes), started_ms + step.timeout_ms)
@@ -1426,7 +1440,9 @@ defmodule SymphonyElixir.PhaseSteps do
   The step a new run of `context`'s ticket resumes at: when the ticket's last step event is a
   `step.completed` paused on a Question that is now answered, that step of `steps` with every
   Question the run that paused it asked at it and nobody withdrew, oldest first: the answered ones,
-  and the ones still open, which the new run waits for before the step goes on; else nil. It is how
+  and the ones still open, which the new run waits for before the step goes on; else nil, and nil
+  when the answer picked the option that paused the ticket (`Questions.paused_by_pick?/1`): the
+  run after the Director's Unblock walks from the start, as after their Stop. It is how
   a step paused by a run that is gone (Symphony restarted while it waited, its runner was lost)
   resumes on its answers.
   """
@@ -1438,7 +1454,8 @@ defmodule SymphonyElixir.PhaseSteps do
            Enum.max_by(step_events, &event_order/1),
          %_{} = step <- Enum.find(steps, &(&1.id == id)),
          ticket = {:ticket, context.repo_key, context.issue_id},
-         %{state: :answered} = question <- Questions.find(ticket, question_id) do
+         %{state: :answered} = question <- Questions.find(ticket, question_id),
+         false <- Questions.paused_by_pick?(question) do
       {step, step_questions(ticket, step.id, question, pause_started(step_events, paused))}
     else
       _none -> nil
@@ -1563,6 +1580,18 @@ defmodule SymphonyElixir.PhaseSteps do
   @doc "The label of the option that goes on past a machine step's Question, counting the step done."
   @spec go_on_past() :: String.t()
   def go_on_past, do: @go_on
+
+  @doc """
+  Records that a person's answer took the run on past the machine step `step` (`go_on_past/0`): it
+  ends `skipped`, saying so, on the clean head it was decided on, so the push gate counts it as it
+  does any skip of Symphony's. `context` needs `changes` (`changes/1`).
+  """
+  @spec record_gone_past(step(), context()) :: :ok
+  def record_gone_past(step, context) do
+    reason = "a person's answer went on past it"
+    record(context, "step.completed", Map.merge(step_payload(step), %{outcome: "skipped", reason: reason}), [], head_sha: clean_head(context))
+    :ok
+  end
 
   @doc "The label of the option that runs a machine step again."
   @spec run_again() :: String.t()

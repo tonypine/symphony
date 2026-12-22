@@ -105,6 +105,7 @@ defmodule SymphonyElixirWeb.ObservabilityReposTest do
              "github" => "acme/app",
              "routing" => %{"team" => "ENG", "projects" => ["app-platform"], "labels" => ["frontend"], "assignee" => "me"},
              "prefix" => nil,
+             "github_jobs" => nil,
              "effective_prefix" => "RE",
              "default_prefix" => "RE",
              "team_keys" => ["ENG"],
@@ -130,6 +131,7 @@ defmodule SymphonyElixirWeb.ObservabilityReposTest do
              "github" => "acme/web",
              "routing" => %{"team" => nil, "projects" => ["web"], "labels" => [], "assignee" => nil},
              "prefix" => nil,
+             "github_jobs" => nil,
              "effective_prefix" => "REP",
              "default_prefix" => "REP",
              "team_keys" => [],
@@ -145,6 +147,7 @@ defmodule SymphonyElixirWeb.ObservabilityReposTest do
 
     assert %{
              "key" => "repos-docs",
+             "github_jobs" => nil,
              "effective_prefix" => "REPO",
              "source" => %{"kind" => "local", "path" => ^docs},
              "github" => nil,
@@ -174,8 +177,8 @@ defmodule SymphonyElixirWeb.ObservabilityReposTest do
     assert [app_repo, web_repo, docs_repo] = get(build_conn(), "/api/v1/repos") |> json_response(200) |> Map.fetch!("repos")
 
     # The web repo's team RE is found only through its project: no default takes it.
-    assert %{"prefix" => "AB", "effective_prefix" => "AB", "default_prefix" => "REP", "team_keys" => ["ENG"]} = app_repo
-    assert %{"prefix" => nil, "effective_prefix" => "REP", "default_prefix" => "REP", "team_keys" => ["RE"]} = web_repo
+    assert %{"prefix" => "AB", "github_jobs" => nil, "effective_prefix" => "AB", "default_prefix" => "REP", "team_keys" => ["ENG"]} = app_repo
+    assert %{"prefix" => nil, "github_jobs" => nil, "effective_prefix" => "REP", "default_prefix" => "REP", "team_keys" => ["RE"]} = web_repo
     assert %{"effective_prefix" => "REPO", "team_keys" => []} = docs_repo
   end
 

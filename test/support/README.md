@@ -63,7 +63,7 @@ Only test identities: never Symphony's release key or signing certificate.
 
 | Variable | Effect |
 | --- | --- |
-| *(none set)* | A throwaway self-signed code-signing identity in a temporary keychain, on the keychain search list until the build ends. Where this Mac's `codesign --verify` refuses a certificate it doesn't trust, the build needs `SYMPHONY_E2E_TRUST_CERT=1`. |
+| *(none set)* | On a host VM, the test certificate its set-up made and trusted (`/opt/symphony/test-signing`), with no `sudo`. Elsewhere a throwaway self-signed code-signing identity in a temporary keychain, on the keychain search list until the build ends. Where this Mac's `codesign --verify` refuses a certificate it doesn't trust, the build needs `SYMPHONY_E2E_TRUST_CERT=1`. |
 | `SYMPHONY_E2E_SIGNING_IDENTITY` | Sign with this identity instead (a name or its SHA-1), such as a QA host's persistent test identity (`scripts/qa/install-test-signing-identity.sh`, which the QA driver's `qa_build_release_pair` signs with). |
 | `SYMPHONY_E2E_KEYCHAIN` | The keychain that holds that identity, when it isn't on the search list. |
 | `SYMPHONY_E2E_TRUST_CERT=1` | Trust the throwaway certificate for code signing until the build ends (`sudo security add-trusted-cert`; CI sets this). |

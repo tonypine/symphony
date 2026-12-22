@@ -10,7 +10,7 @@ defmodule SymphonyElixir.Conductor.Surroundings do
 
   alias SymphonyElixir.{Config, Infrastructure, Workspace}
   alias SymphonyElixir.Infrastructure.Address
-  alias SymphonyElixir.RemoteRuns.{Placement, RepoClone}
+  alias SymphonyElixir.RemoteRuns.{Placement, Places, RepoClone}
   alias SymphonyElixir.Repo.Fetcher
 
   @repository_timeout_ms 30_000
@@ -90,8 +90,15 @@ defmodule SymphonyElixir.Conductor.Surroundings do
 
   defp reporting?(_host, _now), do: false
 
-  defp free_slots(host, %{"slots_total" => total, "slots_used" => used}) when is_integer(total) and is_integer(used), do: max(Placement.slots(host) - used, 0)
-  defp free_slots(_host, _capacity), do: nil
+  # The GitHub runners hold places too: while they can't be read, no host's free places are known.
+  defp free_slots(host, %{"slots_total" => _total}) do
+    case Places.fetch_holders() do
+      {:ok, held} -> host |> Places.free(:ticket, held) |> elem(0)
+      {:error, _reason} -> "Symphony could not read its GitHub runners"
+    end
+  end
+
+  defp free_slots(_host, _no_capacity), do: nil
 
   defp environments do
     case Infrastructure.environments(:all) do

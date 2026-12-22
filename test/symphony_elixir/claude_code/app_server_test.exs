@@ -167,6 +167,39 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
       assert "Read(~/Library/CloudStorage)" in deny
       refute "Edit" in deny
     end
+
+    test "on the Mac, refuses the file tools what the shell's denyRead refuses, less allow_read_paths" do
+      network_access = %Execution.NetworkAccess{mode: "allowlist", allowed_domains: [], denied_domains: []}
+
+      for opts <- [[], [read_only: true]] do
+        deny = AppServer.build_claude_settings(network_access, [], [], [], opts) |> get_in(["permissions", "deny"])
+
+        for rule <- ["Read(~/.ssh)", "Read(~/.claude/projects)", "Read(//etc/sudoers)", "Read(~/Library/CloudStorage)"] do
+          assert rule in deny
+        end
+
+        assert deny == Enum.uniq(deny)
+
+        opened = AppServer.build_claude_settings(network_access, ["~/.ssh"], [], [], opts) |> get_in(["permissions", "deny"])
+        refute "Read(~/.ssh)" in opened
+        assert "Read(~/.claude/projects)" in opened
+      end
+    end
+
+    test "a host session keeps only the cloud folders' and Symphony's secrets' Read rules" do
+      network_access = %Execution.NetworkAccess{mode: "allowlist", allowed_domains: [], denied_domains: []}
+
+      deny = AppServer.build_claude_settings(network_access, [], [], [], sandbox: :host_provided) |> get_in(["permissions", "deny"])
+
+      kept = AgentSandboxConfig.claude_cloud_read_deny_rules() ++ AgentSandboxConfig.claude_state_secret_deny_rules()
+
+      for rule <- kept do
+        assert rule in deny
+      end
+
+      refute "Read(~/.ssh)" in deny
+      refute "Read(~/.claude/projects)" in deny
+    end
   end
 
   describe "parse_event/1" do
@@ -925,8 +958,11 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
                    "Bash(git remote add:*)",
                    "Bash(git remote set-url:*)"
                  ] ++
-                   AgentSandboxConfig.claude_edit_deny_rules() ++
-                   AgentSandboxConfig.claude_read_deny_rules() ++ AgentSandboxConfig.claude_state_secret_deny_rules()
+                   Enum.uniq(
+                     AgentSandboxConfig.claude_edit_deny_rules() ++
+                       AgentSandboxConfig.claude_read_deny_rules() ++
+                       AgentSandboxConfig.claude_state_secret_deny_rules()
+                   )
 
         if session.mcp_session.transport == :unix do
           assert File.exists?(session.mcp_session.socket_path)
@@ -4495,6 +4531,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
         context,
         "printf '%s' \"$CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS\" > '#{env_file}'\n" <>
           "printf '%s' \"$CLAUDE_CODE_FORK_SUBAGENT\" > '#{env_file}.fork'\n" <>
+          "printf '%s' \"$CLAUDE_CODE_OAUTH_TOKEN\" > '#{env_file}.token'\n" <>
           init_line() <>
           task_started("b1") <>
           result_line(11) <>
@@ -4510,6 +4547,8 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
           result_line(33)
       )
 
+      # Claude is connected in Symphony: the local run signs in with that token, as a host's does.
+      {:ok, _connection} = SymphonyElixir.Infrastructure.put_claude_token("sk-ant-oat01-local-run-test")
       test_pid = self()
       session = local_session(context.workspace, context.test_root)
 
@@ -4524,6 +4563,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServerTest do
       assert File.read!(env_file) == Integer.to_string(EventStream.background_wait_ms() + 60_000)
       # The local run gets forks off too.
       assert File.read!(env_file <> ".fork") == "0"
+      assert File.read!(env_file <> ".token") == "sk-ant-oat01-local-run-test"
 
       messages = collect_messages()
       assert {:notification, "Waiting on a background command"} in messages

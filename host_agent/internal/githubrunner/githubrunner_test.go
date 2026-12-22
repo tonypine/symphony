@@ -1,0 +1,441 @@
+package githubrunner
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tonypine/symphony/host_agent/internal/commands"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
+)
+
+// fakeMachine holds runners in memory. wait, when set, holds a start until it is closed.
+type fakeMachine struct {
+	mu                          sync.Mutex
+	runners                     map[string]Found
+	started                     []Start
+	prepared                    int
+	ready, prepare, fails, list error
+	removes                     error
+	wait                        chan struct{}
+}
+
+func (m *fakeMachine) Ready(context.Context) error { return m.ready }
+
+func (m *fakeMachine) Prepare(context.Context) error {
+	m.prepared++
+	return m.prepare
+}
+
+func (m *fakeMachine) Start(_ context.Context, start Start) error {
+	if m.wait != nil {
+		<-m.wait
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.started = append(m.started, start)
+	if m.fails != nil {
+		return m.fails
+	}
+	m.runners[start.ID] = Found{ID: start.ID, Running: true}
+	return nil
+}
+
+func (m *fakeMachine) List(context.Context) ([]Found, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	found := []Found{}
+	for _, runner := range m.runners {
+		found = append(found, runner)
+	}
+	return found, m.list
+}
+
+func (m *fakeMachine) AwaitEnd(ctx context.Context, id string) error {
+	for ctx.Err() == nil {
+		m.mu.Lock()
+		running := m.runners[id].Running
+		m.mu.Unlock()
+		if !running {
+			return nil
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return ctx.Err()
+}
+
+func (m *fakeMachine) put(runner Found) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.runners[runner.ID] = runner
+}
+
+func (m *fakeMachine) Remove(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.removes != nil {
+		return m.removes
+	}
+	delete(m.runners, id)
+	return nil
+}
+
+func newRunners() (*Runners, *fakeMachine) {
+	machine := &fakeMachine{runners: map[string]Found{}}
+	return &Runners{
+		Machine:   machine,
+		Configure: func(_ context.Context, id string) (string, error) { return "jit-" + id, nil },
+		MemoryMB:  func() int { return 4096 },
+		CPUs:      func() float64 { return 2 },
+		DiskGB:    func() int { return 30 },
+		Log:       log.New(io.Discard, "", 0),
+	}, machine
+}
+
+func command(kind, id, repository string) commands.Command {
+	data, _ := json.Marshal(map[string]string{"runner_id": id, "repository": repository})
+	return commands.Command{Type: kind, Data: data}
+}
+
+// awaited is the report once no runner is starting.
+func awaited(t *testing.T, runners *Runners) []manifest.GitHubRunner {
+	t.Helper()
+	for range 500 {
+		reported := runners.Reported(context.Background())
+		if !slices.ContainsFunc(reported, func(runner manifest.GitHubRunner) bool { return runner.State == manifest.GitHubRunnerStarting }) {
+			return reported
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	t.Fatal("still starting")
+	return nil
+}
+
+func TestARunnerStartsOnceRunsAndIsRemovedOnceItsEndWasTaken(t *testing.T) {
+	runners, machine := newRunners()
+	machine.wait = make(chan struct{})
+	ctx := context.Background()
+	for range 2 {
+		if err := runners.Handle(ctx, command(StartType, "rnr_1", "web")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if reported := runners.Reported(ctx); len(reported) != 1 || reported[0].State != manifest.GitHubRunnerStarting {
+		t.Fatalf("reported %+v", reported)
+	}
+	if err := runners.HoldForUpdate(ctx); err == nil {
+		t.Fatal("updated over a start")
+	}
+	close(machine.wait)
+	if reported := awaited(t, runners); len(reported) != 1 || reported[0].State != manifest.GitHubRunnerRunning {
+		t.Fatalf("reported %+v", reported)
+	}
+	if err := runners.Handle(ctx, command(StartType, "rnr_1", "web")); err != nil || len(machine.started) != 1 {
+		t.Fatalf("err = %v, started %+v", err, machine.started)
+	}
+	if want := (Start{ID: "rnr_1", Repository: "web", Configuration: "jit-rnr_1", MemoryMB: 4096, CPUs: 2, DiskGB: 30}); machine.started[0] != want || machine.prepared != 1 {
+		t.Fatalf("started %+v", machine.started)
+	}
+	if err := runners.HoldForUpdate(ctx); err == nil {
+		t.Fatal("updated over a job")
+	}
+
+	machine.put(Found{ID: "rnr_1", Status: 137, Why: "It was killed.", Output: "last"})
+	reported := runners.Reported(ctx)
+	if want := (manifest.GitHubRunner{ID: "rnr_1", State: manifest.GitHubRunnerEnded, Broke: true, Why: "It was killed.", Output: "last"}); len(reported) != 1 || reported[0] != want {
+		t.Fatalf("reported %+v", reported)
+	}
+	machine.removes = errors.New("busy")
+	runners.Taken(ctx, reported)
+	if len(runners.Reported(ctx)) != 1 {
+		t.Fatal("not removed, and no longer said")
+	}
+	machine.removes = nil
+	runners.Taken(ctx, reported)
+	if reported := runners.Reported(ctx); reported == nil || len(reported) != 0 {
+		t.Fatalf("reported %+v", reported)
+	}
+	if err := runners.HoldForUpdate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := runners.Handle(ctx, command(StartType, "rnr_2", "web")); err == nil {
+		t.Fatal("started while the agent is updated")
+	}
+	runners.ReleaseUpdateHold()
+	if err := runners.Handle(ctx, command(StartType, "rnr_2", "web")); err != nil {
+		t.Fatal(err)
+	}
+	awaited(t, runners)
+}
+
+// A runner's end frees its place: Symphony is told at once, by an agent that started after the runner too, and whether it had a job.
+func TestTheEndOfARunnerIsReportedAtOnceWithWhetherItTookAJob(t *testing.T) {
+	runners, machine := newRunners()
+	changed := make(chan struct{}, 10)
+	runners.Changed = func() { changed <- struct{}{} }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	machine.put(Found{ID: "rnr_1", Running: true})
+	for range 2 {
+		if reported := runners.Reported(ctx); len(reported) != 1 || reported[0].TookJob {
+			t.Fatalf("reported %+v", reported)
+		}
+	}
+	machine.put(Found{ID: "rnr_1", Running: true, TookJob: true})
+	if reported := runners.Reported(ctx); !reported[0].TookJob || reported[0].State != manifest.GitHubRunnerRunning {
+		t.Fatalf("reported %+v", reported)
+	}
+	machine.put(Found{ID: "rnr_1", TookJob: true})
+	select {
+	case <-changed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("its end waits for the next report")
+	}
+	if want, reported := (manifest.GitHubRunner{ID: "rnr_1", State: manifest.GitHubRunnerEnded, TookJob: true}), runners.Reported(ctx); len(reported) != 1 || reported[0] != want {
+		t.Fatalf("reported %+v", reported)
+	}
+	if len(changed) != 0 {
+		t.Fatal("its end was reported more than once")
+	}
+}
+
+// unawaitedMachine can't wait for a runner's end.
+type unawaitedMachine struct{ *fakeMachine }
+
+func (unawaitedMachine) AwaitEnd(context.Context, string) error { return errors.New("no daemon") }
+
+func TestAnEndThatCantBeWaitedForIsSaidAndAsksForNoReport(t *testing.T) {
+	runners, machine := newRunners()
+	said := make(chan string, 1)
+	runners.Machine, runners.Log = unawaitedMachine{machine}, log.New(writerFunc(func(text []byte) (int, error) {
+		said <- string(text)
+		return len(text), nil
+	}), "", 0)
+	runners.Changed = func() { t.Error("a report was asked for: one that fails each time would be asked for without end") }
+	machine.put(Found{ID: "rnr_1", Running: true})
+	runners.Reported(context.Background())
+	if text := <-said; !strings.Contains(text, "the end of GitHub runner rnr_1 could not be waited for: no daemon") {
+		t.Fatal(text)
+	}
+}
+
+func TestARunnersOwnOutputSaysWhetherItTookAJob(t *testing.T) {
+	for output, want := range map[string]bool{
+		"\n√ Connected to GitHub\n\nCurrent runner version: '2.339.1'\n2026-12-18 20:37:45Z: Listening for Jobs\n":                                                                                       false,
+		"2026-12-18 20:37:45Z: Listening for Jobs\n2026-12-18 20:37:50Z: Running job: disk-cap\n":                                                                                                        true,
+		"2026-12-18 20:37:50Z: Running job: disk-cap\r\n2026-12-18 20:39:02Z: Job disk-cap completed with result: Failed\nRunner listener exit with 0 return code, stop the service, no retry needed.\n": true,
+		"An error occurred: Not configured. Not Running job: x\n":                                                                                                                                        false,
+		"": false,
+	} {
+		if SaysItTookAJob(output) != want {
+			t.Errorf("%q: not %t", output, want)
+		}
+	}
+}
+
+// removingMachine's removals take until release says so.
+type removingMachine struct {
+	*fakeMachine
+	begun   chan string
+	release chan error
+}
+
+func (m *removingMachine) Remove(_ context.Context, id string) error {
+	m.begun <- id
+	return <-m.release
+}
+
+// The heartbeat and a pass report at once as the agent starts, and Symphony may stop the runner meanwhile: one removal goes on
+// for all of them, as a second would kill what the first runs as the account. One that failed is done again by the next report.
+func TestARunnerIsRemovedByOneAtATime(t *testing.T) {
+	runners, fake := newRunners()
+	machine := &removingMachine{fakeMachine: fake, begun: make(chan string, 9), release: make(chan error)}
+	runners.Machine = machine
+	ctx := context.Background()
+	said := []manifest.GitHubRunner{{ID: "rnr_1", State: manifest.GitHubRunnerEnded}}
+	for _, failure := range []error{errors.New("busy"), nil} {
+		stopped, done := make(chan error, 1), make(chan struct{}, 2)
+		go func() { runners.Taken(ctx, said); done <- struct{}{} }()
+		<-machine.begun
+		go func() { runners.Taken(ctx, said); done <- struct{}{} }()
+		go func() { stopped <- runners.Handle(ctx, command(StopType, "rnr_1", "web")) }()
+		select {
+		case <-machine.begun:
+			t.Fatal("a second removal began beside the first")
+		case <-time.After(100 * time.Millisecond):
+		}
+		machine.release <- failure
+		if err := <-stopped; !errors.Is(err, failure) {
+			t.Fatalf("stop: %v", err)
+		}
+		<-done
+		<-done
+	}
+}
+
+func TestAStartThatFailsSaysWhyUntilItWasTaken(t *testing.T) {
+	for name, breaks := range map[string]func(*Runners, *fakeMachine){
+		"not ready": func(_ *Runners, m *fakeMachine) { m.ready = errors.New("broken") },
+		"no image":  func(_ *Runners, m *fakeMachine) { m.prepare = errors.New("broken") },
+		"no configuration": func(r *Runners, _ *fakeMachine) {
+			r.Configure = func(context.Context, string) (string, error) { return "", errors.New("broken") }
+		},
+		"no container": func(_ *Runners, m *fakeMachine) { m.fails = errors.New("broken") },
+	} {
+		runners, machine := newRunners()
+		changed := make(chan struct{}, 8)
+		runners.Changed = func() { changed <- struct{}{} }
+		breaks(runners, machine)
+		if err := runners.Handle(context.Background(), command(StartType, "rnr_1", "web")); err != nil {
+			t.Fatal(err)
+		}
+		reported := awaited(t, runners)
+		if len(reported) != 1 || reported[0].State != manifest.GitHubRunnerEnded || reported[0].Broke || !strings.Contains(reported[0].Why, "broken") {
+			t.Fatalf("%s: reported %+v", name, reported)
+		}
+		runners.Taken(context.Background(), reported)
+		if left := runners.Reported(context.Background()); len(left) != 0 {
+			t.Fatalf("%s: left %+v", name, left)
+		}
+		<-changed
+	}
+}
+
+func TestARunnerSymphonyStoppedDidNotBreak(t *testing.T) {
+	runners, machine := newRunners()
+	machine.runners["rnr_1"] = Found{ID: "rnr_1", Running: true}
+	machine.removes = errors.New("busy")
+	if err := runners.Handle(context.Background(), command(StopType, "rnr_1", "")); err == nil {
+		t.Fatal("not removed, and no error")
+	}
+	machine.runners["rnr_1"] = Found{ID: "rnr_1", Status: 143}
+	if reported := runners.Reported(context.Background()); len(reported) != 1 || reported[0].Broke {
+		t.Fatalf("reported %+v", reported)
+	}
+}
+
+func TestGitHubsProgramThatDiedBrokeThoughItsScriptEndedWell(t *testing.T) {
+	runners, machine := newRunners()
+	machine.runners["rnr_1"] = Found{ID: "rnr_1", Output: "Exiting with unknown error code: 137\nExiting runner...\n"}
+	if reported := runners.Reported(context.Background()); !reported[0].Broke || reported[0].Why == "" {
+		t.Fatalf("reported %+v", reported)
+	}
+	machine.runners["rnr_1"] = Found{ID: "rnr_1", Output: "Runner listener exit with 0 return code, stop the service, no retry needed.\n"}
+	if reported := runners.Reported(context.Background()); reported[0].Broke {
+		t.Fatalf("reported %+v", reported)
+	}
+}
+
+func TestWhatCantBeReadIsNotSaidToBeNone(t *testing.T) {
+	runners, machine := newRunners()
+	machine.list = errors.New("no docker")
+	if reported := runners.Reported(context.Background()); reported != nil {
+		t.Fatalf("reported %+v", reported)
+	}
+	if runners.Handle(context.Background(), command(StartType, "rnr_1", "web")) == nil || runners.HoldForUpdate(context.Background()) == nil {
+		t.Fatal("went on without knowing what runs")
+	}
+}
+
+func TestACommandThatNamesNoRunnerOrRepositoryIsDeclined(t *testing.T) {
+	runners, _ := newRunners()
+	for _, asked := range []commands.Command{command(StartType, "../x", "web"), command(StartType, "rnr_1", "a/b"), {Type: StopType, Data: json.RawMessage("[]")}} {
+		var declined *commands.Declined
+		if err := runners.Handle(context.Background(), asked); !errors.As(err, &declined) {
+			t.Fatalf("err = %v", err)
+		}
+	}
+}
+
+func TestReadinessIsReadOnceAMinute(t *testing.T) {
+	runners, machine := newRunners()
+	if said := runners.Readiness(context.Background()); !said.Ready {
+		t.Fatalf("%+v", said)
+	}
+	machine.ready = errors.New("no Docker")
+	if said := runners.Readiness(context.Background()); !said.Ready {
+		t.Fatal("read again at once")
+	}
+	runners.readyAt = time.Now().Add(-2 * readyFor)
+	if said := runners.Readiness(context.Background()); said.Ready || said.Problem != "no Docker" {
+		t.Fatalf("%+v", said)
+	}
+}
+
+func TestAStopDuringAStartEndsTheRunnerOnceItStarted(t *testing.T) {
+	runners, machine := newRunners()
+	machine.wait = make(chan struct{})
+	ctx := context.Background()
+	if err := runners.Handle(ctx, command(StartType, "rnr_1", "web")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runners.Handle(ctx, command(StopType, "rnr_1", "")); err != nil {
+		t.Fatal(err)
+	}
+	close(machine.wait)
+	reported := awaited(t, runners)
+	if slices.ContainsFunc(reported, func(runner manifest.GitHubRunner) bool {
+		return runner.State == manifest.GitHubRunnerRunning || runner.Broke
+	}) {
+		t.Fatalf("reported %+v", reported)
+	}
+	if found, _ := machine.List(ctx); len(found) != 0 {
+		t.Fatalf("still on the machine: %+v", found)
+	}
+
+	machine.wait = make(chan struct{})
+	if err := runners.Handle(ctx, command(StartType, "rnr_2", "web")); err != nil {
+		t.Fatal(err)
+	}
+	if err := runners.Handle(ctx, command(StopType, "rnr_2", "")); err != nil {
+		t.Fatal(err)
+	}
+	machine.removes = errors.New("busy")
+	close(machine.wait)
+	reported = awaited(t, runners)
+	if len(reported) != 1 || reported[0].State != manifest.GitHubRunnerEnded || reported[0].Broke || !strings.Contains(reported[0].Why, "busy") {
+		t.Fatalf("reported %+v", reported)
+	}
+	machine.removes = nil
+	runners.Taken(ctx, reported)
+	if found, _ := machine.List(ctx); len(found) != 0 {
+		t.Fatalf("still on the machine: %+v", found)
+	}
+}
+
+// TestAStopAsAStartReturnsEndsTheRunner has the stop come between the start's look at whether it was stopped and its
+// end. It holds the runners' lock while the start, then the stop, wait for it, and takes it back once at once: the
+// start, woken late, puts the lock in Go's starvation mode, which hands it to each waiter in turn.
+func TestAStopAsAStartReturnsEndsTheRunner(t *testing.T) {
+	for attempt := range 5 {
+		runners, machine := newRunners()
+		machine.wait = make(chan struct{})
+		if err := runners.Handle(context.Background(), command(StartType, "rnr_1", "web")); err != nil {
+			t.Fatal(err)
+		}
+		runners.mu.Lock()
+		close(machine.wait)
+		time.Sleep(5 * time.Millisecond)
+		stopped := make(chan error, 1)
+		go func() { stopped <- runners.Handle(context.Background(), command(StopType, "rnr_1", "")) }()
+		time.Sleep(5 * time.Millisecond)
+		runners.mu.Unlock()
+		runners.mu.Lock()
+		time.Sleep(5 * time.Millisecond)
+		runners.mu.Unlock()
+		if err := <-stopped; err != nil {
+			t.Fatal(err)
+		}
+		awaited(t, runners)
+		if found, _ := machine.List(context.Background()); len(found) != 0 {
+			t.Fatalf("attempt %d: still on the machine after its stop: %+v", attempt, found)
+		}
+	}
+}

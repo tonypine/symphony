@@ -95,6 +95,46 @@ private func infrastructureRemoval(_ change: (inout EnvironmentRemovalSheet) -> 
     return content
 }
 
+/// The steps of production's move to sites-2 with `current` under way: those before it done.
+private func moveSteps(current: Int, failed: Bool = false) -> [InfrastructureEnvironment.Step] {
+    let titles = [
+        "Get sites-2 ready", "Stop the site and show a maintenance page", "Copy the data from apps", "Check the copy and start the site on sites-2", "Send visitors to sites-2",
+        "Check that the site answers", "Allow changes again",
+    ]
+    return titles.enumerated().map { position, title in
+        let state: InfrastructureEnvironment.Step.State = position < current ? .done : position > current ? .pending : failed ? .failed : .current
+        return .init(title: title, state: state, seconds: position < current ? [48, 31, 22, 35, 4, 6, 2][position] : failed && position == current ? 22 : nil)
+    }
+}
+
+/// Production beside another host it can move to, with `move` of it made by `change`.
+private func infrastructureMove(_ change: (inout InfrastructureEnvironment, inout InfrastructureMove) -> Void = { _, _ in }, moves: Bool = true) -> RepoInfrastructureContent {
+    var content = infrastructureContent("behind")
+    guard let read = content.section, var environment = read.environments(of: "shop").first, var other = read.hosts.hosts.first(where: { $0.id == environment.hostID }) else { return content }
+    var (environments, hosts) = (read.environments, read.hosts)
+    (other.id, other.name) = ("hst_sites_2", "sites-2")
+    hosts.hosts.append(other)
+    if moves {
+        var move = InfrastructureMove(id: "mov_1", state: .running, from: "apps", to: "sites-2")
+        change(&environment, &move)
+        environment.move = move
+        if let place = environments.environments.firstIndex(where: { $0.id == environment.id }) { environments.environments[place] = environment }
+    }
+    content.section = RepoInfrastructure(environments: environments, hosts: hosts, now: infrastructureNow, calendar: infrastructureCalendar)
+    return content
+}
+
+/// The move's sheet in `phase`, over the section it was opened from.
+private func infrastructureMoveSheet(_ phase: (InfrastructureMovePlan) -> InfrastructureMoveSheet.Phase) -> RepoInfrastructureContent {
+    let plan = InfrastructureMovePlan(
+        from: "apps", to: "sites-2", steps: moveSteps(current: 0).map(\.title), savingOffSeconds: 96,
+        data: [.init(service: "postgres", bytes: 50_331_648), .init(service: "redis", bytes: 1_200_000)], digest: "d"
+    )
+    let targets = [InfrastructureMoveSheet.Target(id: "hst_sites_2", name: "sites-2")]
+    return infrastructureMove(moves: false)
+        .moving(InfrastructureMoveSheet(environmentID: "env_01M8X6R", name: "production", targets: targets, targetID: "hst_sites_2", phase: phase(plan)))
+}
+
 struct RepoInfrastructureStory {
     let name: String
     let content: RepoInfrastructureContent
@@ -133,6 +173,21 @@ let repoInfrastructureStories: [RepoInfrastructureStory] = {
         environments: infrastructureAnswer("environments/none", InfrastructureEnvironments.decode), hosts: infrastructureAnswer("hosts", InfrastructureHosts.decode),
         now: infrastructureNow, calendar: infrastructureCalendar
     )
+    // While the site is down for maintenance its host keeps every service of it stopped and says them paused; only its
+    // data runs, for the copy.
+    var moving = infrastructureMove { environment, move in
+        (move.steps, move.canStop, move.saving) = (moveSteps(current: 2), true, false)
+        for service in environment.live?.services ?? [] where !["postgres", "redis"].contains(service) { environment.health[service] = "paused" }
+        environment.status = "applying"
+    }
+    if var detail = moving.detail {
+        for place in detail.services.indices where !["postgres", "redis"].contains(detail.services[place].name) { detail.services[place].health = "paused" }
+        moving.detail = detail
+    }
+    let moved = infrastructureMove { environment, move in
+        (move.state, move.oldCopy) = (.done, .kept)
+        environment.hostID = "hst_sites_2"
+    }
     return [
         // The walk, in its order.
         .init("new-environment", newForm),
@@ -196,6 +251,21 @@ let repoInfrastructureStories: [RepoInfrastructureStory] = {
         .init("not-taken-over", infrastructureContent("not-taken-over")),
         .init("by-hand", infrastructureContent("by-hand")),
         .init("two-addresses", infrastructureContent("two-addresses")),
+        // A move to another host, and what it leaves.
+        .init("move-menu", infrastructureMove(moves: false), still: .init(openMenu: .environment("production"))),
+        .init("move-reading", infrastructureMoveSheet { _ in .reading }),
+        .init("move-ready", infrastructureMoveSheet { .ready($0) }),
+        .init("move-starting", infrastructureMoveSheet { .starting($0) }),
+        .init("move-unanswered", infrastructureMoveSheet { _ in .unanswered }),
+        .init("move-refused", infrastructureMoveSheet { _ in .refused(["sites-2 is offline: turn it on, or check its connection."]) }),
+        .init("moving", moving),
+        .init("move-not-stopped", moving.moving(nil, stopRefusal: "The site is on its new host already, and may have saved there. Move it back instead.")),
+        .init("not-moved", infrastructureMove { environment, move in
+            (move.state, move.steps, move.deployID) = (.failed, moveSteps(current: 2, failed: true), environment.deploy?.id)
+            (environment.status, environment.cause) = ("failed", "The data could not be copied: postgres: no space left on device.")
+        }),
+        .init("moved", moved),
+        .init("old-copy", moved.moving(nil, oldCopy: InfrastructureOldCopySheet(moveID: "mov_1", site: "shop production", host: "apps"))),
         .init("images-unread", infrastructureContent("behind", detail: "images-unread")),
         .init("no-usage", infrastructureContent("behind", detail: "no-usage")),
         .init("versions-unread", unread),
@@ -247,7 +317,7 @@ func repoInfrastructureWindow(_ story: RepoInfrastructureStory, window: CGFloat)
 @MainActor @ViewBuilder
 private func repoInfrastructureSheet(_ content: RepoInfrastructureContent) -> some View {
     let shape = RoundedRectangle(cornerRadius: DesignTokens.RepoInfrastructure.sheetRadius, style: .continuous)
-    if content.deploySheet != nil || content.removalSheet != nil {
+    if content.deploySheet != nil || content.removalSheet != nil || content.moveSheet != nil || content.oldCopySheet != nil {
         ZStack {
             DesignTokens.ColorToken.surfaceOverlay.color
             Group {
@@ -255,6 +325,10 @@ private func repoInfrastructureSheet(_ content: RepoInfrastructureContent) -> so
                     InfrastructureDeploySheetView(sheet: sheet, section: content.section, actions: .none)
                 } else if let sheet = content.removalSheet {
                     EnvironmentRemovalSheetView(sheet: sheet, actions: .none)
+                } else if let sheet = content.moveSheet {
+                    InfrastructureMoveSheetView(sheet: sheet, confirm: {}, cancel: {}).background(DesignTokens.Surface.window.color)
+                } else if let sheet = content.oldCopySheet {
+                    InfrastructureOldCopySheetView(sheet: sheet, confirm: {}, cancel: {}).background(DesignTokens.Surface.window.color)
                 }
             }
             .clipShape(shape)

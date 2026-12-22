@@ -24,6 +24,21 @@ defmodule SymphonyElixir.RunStoreTest do
     assert :ok = RunStore.clear()
   end
 
+  test "the most recently updated ticket records of a repository come newest first, as many as asked" do
+    at = ~U[2026-12-17 12:00:00Z]
+
+    for {issue_id, minutes} <- [{"issue-a", 1}, {"issue-b", 3}, {"issue-c", 2}] do
+      :ok = RunStore.put_ticket_state(%{TicketState.new("web", issue_id) | updated_at: DateTime.add(at, minutes, :minute)})
+    end
+
+    :ok = RunStore.put_ticket_state(%{TicketState.new("web", "issue-never") | updated_at: nil})
+    :ok = RunStore.put_ticket_state(%{TicketState.new("other", "issue-elsewhere") | updated_at: DateTime.add(at, 9, :minute)})
+
+    assert ["issue-b", "issue-c"] = "web" |> RunStore.list_recent_ticket_states(2) |> Enum.map(& &1.issue_id)
+    assert ["issue-b", "issue-c", "issue-a", "issue-never"] = "web" |> RunStore.list_recent_ticket_states(10) |> Enum.map(& &1.issue_id)
+    assert RunStore.list_recent_ticket_states("web", 0) == []
+  end
+
   test "rejects partitioned write shims without an explicit repo_key" do
     assert {:error, :missing_repo_key} = RunStore.put_run(%{run_id: "run-missing-repo"})
     assert {:error, :missing_repo_key} = RunStore.update_run("run-missing-repo", %{status: "success"})
@@ -1521,34 +1536,52 @@ defmodule SymphonyElixir.RunStoreTest do
   # whole supervisor down, so `terminate_child/2` exited with `shutdown`. A restart through
   # `terminate_child/2` and `restart_child/2` counts toward nothing.
   defp restart_run_store do
-    case Supervisor.terminate_child(SymphonyElixir.Supervisor, RunStore) do
-      :ok ->
-        {:ok, _pid} = Supervisor.restart_child(SymphonyElixir.Supervisor, RunStore)
-        :ok
-
-      # Without the orchestrator runtime nothing supervises it: `RunStore.ensure_started/0` starts it.
-      {:error, :not_found} ->
-        if pid = Process.whereis(RunStore), do: GenServer.stop(pid)
-        {:ok, _pid} = GenServer.start(RunStore, [], name: RunStore)
-        :ok
-    end
+    supervised? = stop_run_store()
+    start_run_store(supervised?)
   end
 
   # Stops RunStore for `fun` and starts it again afterwards, supervised or not.
   defp with_run_store_stopped(fun) do
-    supervised? = Supervisor.terminate_child(SymphonyElixir.Supervisor, RunStore) == :ok
-    pid = Process.whereis(RunStore)
-    if not supervised? and pid, do: GenServer.stop(pid)
+    supervised? = stop_run_store()
 
     try do
       fun.()
     after
-      if supervised? do
-        {:ok, _pid} = Supervisor.restart_child(SymphonyElixir.Supervisor, RunStore)
-      else
-        {:ok, _pid} = GenServer.start(RunStore, [], name: RunStore)
-      end
+      start_run_store(supervised?)
     end
+  end
+
+  # Whether the RunStore it stopped was the supervisor's. Without the orchestrator runtime nothing supervises
+  # it: `RunStore.ensure_started/0` starts it.
+  defp stop_run_store do
+    supervised? = Supervisor.terminate_child(SymphonyElixir.Supervisor, RunStore) == :ok
+    if not supervised?, do: stop_stray_run_store(Process.whereis(RunStore))
+    supervised?
+  end
+
+  # While RunStore is down, an async test that reads the store at the same moment starts one of its own
+  # (`RunStore.ensure_started/0`), and the start finds the name taken. That one is stopped and the start
+  # tried again: the supervised RunStore, or a fresh one, is the one the test goes on with.
+  defp start_run_store(supervised?) do
+    started = if supervised?, do: Supervisor.restart_child(SymphonyElixir.Supervisor, RunStore), else: GenServer.start(RunStore, [], name: RunStore)
+
+    case started do
+      {:ok, _pid} ->
+        :ok
+
+      {:error, {:already_started, pid}} ->
+        stop_stray_run_store(pid)
+        start_run_store(supervised?)
+    end
+  end
+
+  defp stop_stray_run_store(nil), do: :ok
+
+  defp stop_stray_run_store(pid) do
+    GenServer.stop(pid)
+  catch
+    # It stopped by itself meanwhile.
+    :exit, _gone -> :ok
   end
 
   defp with_table_wait(wait, fun) do

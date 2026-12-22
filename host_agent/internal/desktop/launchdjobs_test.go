@@ -21,6 +21,23 @@ type fakeLaunchd struct {
 	unloaded []string
 	fails    error
 	pid      int
+	// refused are labels whose unload fails; pidOf, when set, is the pid launchd runs a label's program under.
+	refused map[string]bool
+	pidOf   func(label string) int
+	// loaded are the labels loaded again, in order; loadFails, when set, is why a load fails.
+	loaded    []string
+	loadFails error
+}
+
+func (l *fakeLaunchd) Load(_ context.Context, job LaunchdJob) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.loadFails != nil {
+		return l.loadFails
+	}
+	l.loaded = append(l.loaded, job.Label)
+	l.jobs = append(l.jobs, job)
+	return nil
 }
 
 func (l *fakeLaunchd) load(jobs ...LaunchdJob) {
@@ -46,17 +63,21 @@ func (l *fakeLaunchd) Describe(_ context.Context, label string) (LaunchdJob, boo
 	if at < 0 {
 		return LaunchdJob{}, false, nil
 	}
-	return l.jobs[at], true, nil
+	job := l.jobs[at]
+	if l.pidOf != nil {
+		job.PID = l.pidOf(label)
+	}
+	return job, true, nil
 }
 
 func (l *fakeLaunchd) Unload(_ context.Context, unloaded LaunchdJob) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if strings.HasPrefix(unloaded.Label, "stuck") {
+	if strings.HasPrefix(unloaded.Label, "stuck") || l.refused[unloaded.Label] {
 		return errors.New("bootout: Input/output error")
 	}
 	l.unloaded = append(l.unloaded, unloaded.Label)
-	l.jobs = slices.DeleteFunc(l.jobs, func(job LaunchdJob) bool { return job == unloaded })
+	l.jobs = slices.DeleteFunc(l.jobs, func(job LaunchdJob) bool { return job.Label == unloaded.Label })
 	return nil
 }
 

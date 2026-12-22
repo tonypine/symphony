@@ -592,11 +592,54 @@ defmodule SymphonyElixir.AgentSandboxConfigTest do
     end
   end
 
-  test "Claude Read deny rules keep the file tools out of cloud-synced folders unless allowed" do
-    assert AgentSandboxConfig.claude_read_deny_rules() == ["Read(~/Library/CloudStorage)", "Read(~/Library/Mobile Documents)"]
+  test "Claude Read deny rules refuse the file tools every path the shell's denyRead refuses" do
+    rules = AgentSandboxConfig.claude_read_deny_rules()
 
-    assert AgentSandboxConfig.claude_read_deny_rules([" ~/Library/CloudStorage ", :bad]) == ["Read(~/Library/Mobile Documents)"]
-    assert AgentSandboxConfig.claude_read_deny_rules(:bad) == AgentSandboxConfig.claude_read_deny_rules()
+    assert length(rules) == length(AgentSandboxConfig.deny_read_paths())
+
+    for path <- AgentSandboxConfig.deny_read_paths() do
+      rule = if String.starts_with?(path, "/"), do: "Read(/#{path})", else: "Read(#{path})"
+      assert Enum.count(rules, &(&1 == rule)) == 1
+      assert path in AgentSandboxConfig.claude_filesystem_settings()["denyRead"]
+    end
+
+    for rule <- [
+          "Read(//Volumes)",
+          "Read(//var/root)",
+          "Read(//etc/sudoers)",
+          "Read(~/.ssh)",
+          "Read(~/Library/Application Support)",
+          "Read(~/Library/CloudStorage)"
+        ] do
+      assert rule in rules
+    end
+  end
+
+  test "Claude Read deny rules refuse other sessions' files by refusing ~/.claude/projects whole" do
+    # The settings are written before the session has an id, and a deny rule beats an allow rule,
+    # so no rule can leave this session's own saved output open: the folder is refused whole.
+    rules = AgentSandboxConfig.claude_read_deny_rules()
+
+    assert "Read(~/.claude/projects)" in rules
+    refute Enum.any?(rules, &String.starts_with?(&1, "Read(~/.claude/projects/"))
+  end
+
+  test "an allow_read_paths entry lifts its own Claude Read rule and no other" do
+    full = AgentSandboxConfig.claude_read_deny_rules()
+
+    for allowed <- ["~/.ssh", " ~/.ssh ", "/var/root"] do
+      rule = "Read(#{if String.starts_with?(String.trim(allowed), "/"), do: "/", else: ""}#{String.trim(allowed)})"
+      assert AgentSandboxConfig.claude_read_deny_rules([allowed, :bad]) == full -- [rule]
+    end
+
+    assert AgentSandboxConfig.claude_read_deny_rules(:bad) == full
+  end
+
+  test "host sessions keep only the cloud-synced folders' Claude Read rules" do
+    assert AgentSandboxConfig.claude_cloud_read_deny_rules() == ["Read(~/Library/CloudStorage)", "Read(~/Library/Mobile Documents)"]
+
+    assert AgentSandboxConfig.claude_cloud_read_deny_rules([" ~/Library/CloudStorage ", :bad]) == ["Read(~/Library/Mobile Documents)"]
+    assert AgentSandboxConfig.claude_cloud_read_deny_rules(:bad) == AgentSandboxConfig.claude_cloud_read_deny_rules()
 
     for path <- ["~/Library/CloudStorage", "~/Library/Mobile Documents"] do
       assert path in AgentSandboxConfig.claude_filesystem_settings()["denyRead"]

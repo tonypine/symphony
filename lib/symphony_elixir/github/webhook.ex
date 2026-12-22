@@ -10,6 +10,7 @@ defmodule SymphonyElixir.GitHub.Webhook do
 
   alias SymphonyElixir.{Config, Paths, Secret}
   alias SymphonyElixir.Config.Schema.GitHub.Webhooks
+  alias SymphonyElixir.GitHubRunners.Jobs
 
   @signature_prefix "sha256="
 
@@ -34,7 +35,10 @@ defmodule SymphonyElixir.GitHub.Webhook do
   @typedoc "A release published on `repo` (`owner/name`): its tag and when it was published."
   @type release :: %{repo: String.t(), tag: String.t(), published_at: DateTime.t() | nil, prerelease: boolean()}
 
-  @type delivery :: {:ci, ci_event()} | {:push, push()} | {:release, release()} | :ping | :ignored
+  @typedoc "A job that asks for one of Symphony's runners, in the repository `repo` (`owner/name`)."
+  @type job :: %{repo: String.t(), job: Jobs.job()}
+
+  @type delivery :: {:ci, ci_event()} | {:push, push()} | {:release, release()} | {:job, job()} | :ping | :ignored
 
   @doc "The `github.webhooks` settings, or the defaults (off) when the config can't be read."
   @spec settings() :: Webhooks.t()
@@ -86,7 +90,8 @@ defmodule SymphonyElixir.GitHub.Webhook do
   Reads a delivery: `{:ci, event}` when a check finished or a pull request opened, changed its head,
   closed or reopened (with its head branch, `head_branch`; `merged: true` when it closed by
   merging, which moves its base branch, `base_ref`),
-  `{:push, push}` when a branch moved, `{:release, release}` when a release was published, `:ping`
+  `{:push, push}` when a branch moved, `{:release, release}` when a release was published, `{:job, job}`
+  when a job that asks for one of Symphony's runners was queued, started or ended, `:ping`
   when GitHub (re)connected the hook, and `:ignored` for anything else, including event types left
   out of `github.webhooks.events`.
   """
@@ -144,6 +149,13 @@ defmodule SymphonyElixir.GitHub.Webhook do
       :ignored
     else
       {:release, %{repo: repo, tag: tag, published_at: parse_datetime(Map.get(release, "published_at")), prerelease: Map.get(release, "prerelease") == true}}
+    end
+  end
+
+  defp parse_event("workflow_job", %{"workflow_job" => said, "repository" => %{"full_name" => repo}}) when is_binary(repo) do
+    case Jobs.read(said) do
+      nil -> :ignored
+      job -> {:job, %{repo: repo, job: job}}
     end
   end
 

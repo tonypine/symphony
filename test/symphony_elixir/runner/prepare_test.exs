@@ -2,13 +2,23 @@ defmodule SymphonyElixir.Runner.PrepareTest do
   # One test puts the run's tokens in this process's environment, which every test shares.
   use ExUnit.Case, async: false
 
-  alias SymphonyElixir.Runner.{Prepare, ReportBuffer}
+  alias SymphonyElixir.Runner.{Git, Prepare, ReportBuffer, SavedWork}
 
   @run_token "run-token-for-tests"
 
   setup do
     root = Path.join(System.tmp_dir!(), "runner-prepare-#{System.unique_integer([:positive])}")
     on_exit(fn -> File.rm_rf(root) end)
+    File.mkdir_p!(root)
+
+    # No git identity of this machine's, as on a run's sandbox, nor the one macOS makes git guess from the account: a
+    # merge has the run's own or fails.
+    global = Path.join(root, "gitconfig")
+    File.write!(global, "[user]\n\tuseConfigOnly = true\n")
+    no_identity = %{"GIT_CONFIG_GLOBAL" => global, "GIT_CONFIG_NOSYSTEM" => "1", "EMAIL" => nil}
+    machine = Map.new(no_identity, fn {name, _value} -> {name, System.get_env(name)} end)
+    System.put_env(no_identity)
+    on_exit(fn -> System.put_env(machine) end)
 
     origin = Path.join(root, "origin.git")
     seed = Path.join(root, "seed")
@@ -30,6 +40,52 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     }
 
     %{root: root, origin: origin, seed: seed, spec: spec, base_commit: base_commit, server: server, workspace: Path.join(root, "workspace")}
+  end
+
+  test "a kept clone takes in the branch as it moved on its origin: a merge when apart, nothing on a conflict",
+       %{root: root, spec: spec, workspace: workspace, origin: origin, server: server} do
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
+    options = options ++ [command_runner: recording_runner(start_recording())]
+    spec = Map.put(spec, "commit_identity", %{"name" => "Symphony run", "email" => "run@symphony.test"})
+    assert Prepare.run(spec, options) == :ok
+
+    # The run commits on its branch and its push is not taken; GitHub's copy moves on apart from it.
+    File.write!(Path.join(workspace, "run.txt"), "the run's\n")
+    commit!(workspace, "the run's work")
+    github = Path.join(root, "github")
+    git!(root, ["clone", "-q", "-b", "main", origin, github])
+    git!(github, ["checkout", "-q", "-b", "tp-1-change"])
+    File.write!(Path.join(github, "main.txt"), "main's\n")
+    commit!(github, "Merge main into tp-1-change")
+    git!(github, ["push", "-q", "origin", "tp-1-change"])
+    moved = github |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+    # The repository's own hooks, which its last install put there, have no say in it.
+    for hook <- ["pre-merge-commit", "commit-msg"] do
+      path = Path.join(workspace, ".git/hooks/" <> hook)
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, "#!/bin/sh\nexit 1\n")
+      File.chmod!(path, 0o755)
+    end
+
+    assert Prepare.run(spec, options) == :ok
+    assert File.read!(Path.join(workspace, "run.txt")) == "the run's\n"
+    assert File.read!(Path.join(workspace, "main.txt")) == "main's\n"
+    assert {_output, 0} = System.cmd("git", ["-C", workspace, "merge-base", "--is-ancestor", moved, "HEAD"])
+    assert workspace |> git!(["log", "-1", "--format=%s"]) |> String.trim() == "Merge GitHub's tp-1-change into the run's branch"
+
+    # Taken in, a later call has nothing to take.
+    head = workspace |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == head
+
+    # A change on origin that conflicts with the run's leaves the run's branch as it was, with no merge going.
+    File.write!(Path.join(github, "run.txt"), "someone else's\n")
+    commit!(github, "Change the same file")
+    git!(github, ["push", "-q", "origin", "tp-1-change"])
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == head
+    refute File.exists?(Path.join(workspace, ".git/MERGE_HEAD"))
   end
 
   test "the first call clones and checks out a new branch at the base commit; the second fetches into the same clone",
@@ -117,7 +173,7 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert workspace |> git!(["config", "--local", "--get-all", "credential.helper"]) == "\n"
   end
 
-  test "the clone commits with the spec's identity, a spec without one leaves the clone's config as it is",
+  test "the clone commits with the spec's identity, a spec without one leaves the clone's own as it is",
        %{spec: spec, workspace: workspace, server: server} do
     options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
     options = options ++ [command_runner: recording_runner(start_recording())]
@@ -187,6 +243,8 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert Prepare.run(spec, Keyword.put(options, :workspace, conflicting)) == :ok
     assert conflicting |> git!(["rev-parse", "HEAD"]) |> String.trim() == branch_head
     assert conflicting |> git!(["status", "--porcelain"]) == ""
+    # The ticket is told the merge was left out, and where it conflicted.
+    assert notes(server) == ["main was not merged into tp-1-change: it conflicts in change.txt"]
   end
 
   test "a QA run's branch is set to the head its pass verifies, whatever the sandbox held", %{spec: spec, workspace: workspace, seed: seed, origin: origin, server: server} do
@@ -222,6 +280,179 @@ defmodule SymphonyElixir.Runner.PrepareTest do
            ] = ReportBuffer.journal(server)
 
     refute error =~ @run_token
+  end
+
+  test "a clone made new takes the saved work of the ticket's last VM, and so does an older clone it went on from (A to B to A)",
+       %{spec: spec, workspace: workspace, seed: seed, root: root, server: server} do
+    # The ticket's work on its last VM: a commit origin never got, and a file not yet committed.
+    git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
+    File.write!(Path.join(seed, "done.txt"), "done\n")
+    commit!(seed, "done")
+    File.write!(Path.join(seed, "half.txt"), "half\n")
+    stored = Path.join(root, "stored")
+    File.mkdir_p!(stored)
+    upload = fn name, path, _sha256 -> File.cp(path, Path.join(stored, name)) end
+    {:ok, saved} = SavedWork.save(%{workspace: seed, branch: "tp-1-change", base: "main", session_id: nil}, upload)
+    saved = saved |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end) |> Map.put("run_id", "run-0")
+
+    download = fn name, path -> File.cp(Path.join(stored, name), path) end
+    runner = fn _command, _dir, _timeout -> {:ok, {"", 0}} end
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server, command_runner: runner]
+    options = options ++ [saved_work_download: download]
+    spec = Map.put(spec, "saved_work", saved)
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == saved["head"]
+    assert File.read!(Path.join(workspace, "half.txt")) == "half\n"
+
+    # A spec with no saved work: the sandbox holds the ticket's clone, and its own work stands.
+    File.write!(Path.join(workspace, "half.txt"), "further\n")
+    assert Prepare.run(Map.delete(spec, "saved_work"), options) == :ok
+    assert File.read!(Path.join(workspace, "half.txt")) == "further\n"
+
+    # A to B to A: the sandbox holds the ticket's clone as it was before the ticket went on elsewhere (a commit, a
+    # change and a file of its own), and Symphony sends the save made since: the save's work replaces the older clone's.
+    File.write!(Path.join(workspace, "older.txt"), "older\n")
+    commit!(workspace, "older")
+    File.write!(Path.join(workspace, "half.txt"), "older\n")
+    File.write!(Path.join(workspace, "stray.txt"), "older\n")
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == saved["head"]
+    assert workspace |> git!(["rev-parse", "--abbrev-ref", "HEAD"]) |> String.trim() == "tp-1-change"
+    assert File.read!(Path.join(workspace, "half.txt")) == "half\n"
+    refute File.exists?(Path.join(workspace, "older.txt"))
+    refute File.exists?(Path.join(workspace, "stray.txt"))
+  end
+
+  test "saved changes go back before the base merge, and a branch origin moved on since the save takes origin's commits too",
+       %{spec: spec, workspace: workspace, seed: seed, origin: origin, root: root, server: server} do
+    # The ticket's work on its last VM: its branch on origin, one commit origin never got and a change to the README.
+    git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
+    git!(seed, ["push", "-q", origin, "tp-1-change"])
+    File.write!(Path.join(seed, "done.txt"), "done\n")
+    commit!(seed, "done")
+    File.write!(Path.join(seed, "README.md"), "base\nsaved change\n")
+    stored = Path.join(root, "stored")
+    File.mkdir_p!(stored)
+    upload = fn name, path, _sha256 -> File.cp(path, Path.join(stored, name)) end
+    {:ok, saved} = SavedWork.save(%{workspace: seed, branch: "tp-1-change", base: "main", session_id: nil}, upload)
+    saved = saved |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end) |> Map.put("run_id", "run-0")
+
+    # Since the save, the base changed the README, and GitHub moved the ticket's branch on origin.
+    other = Path.join(root, "other")
+    git!(root, ["clone", "-q", origin, other])
+    File.write!(Path.join(other, "README.md"), "newer base\n")
+    commit!(other, "newer base")
+    git!(other, ["push", "-q", "origin", "main"])
+    newer_base = other |> git!(["rev-parse", "HEAD"]) |> String.trim()
+    git!(other, ["checkout", "-q", "tp-1-change"])
+    File.write!(Path.join(other, "github.txt"), "github\n")
+    commit!(other, "on origin")
+    git!(other, ["push", "-q", "origin", "tp-1-change"])
+    moved = other |> git!(["rev-parse", "HEAD"]) |> String.trim()
+
+    download = fn name, path -> File.cp(Path.join(stored, name), path) end
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
+    runner = fn _command, _dir, _timeout -> {:ok, {"", 0}} end
+    options = options ++ [saved_work_download: download, command_runner: runner]
+    spec = spec |> Map.put("saved_work", saved) |> update_in(["repo"], &Map.merge(&1, %{"merge_base" => true, "base_commit" => newer_base}))
+
+    assert Prepare.run(spec, options) == :ok
+    # The saved change is there; the base merge, which would overwrite it, is left out, and the branch has both its
+    # saved commit and origin's.
+    assert File.read!(Path.join(workspace, "README.md")) == "base\nsaved change\n"
+    assert {_output, 0} = System.cmd("git", ["merge-base", "--is-ancestor", saved["head"], "HEAD"], cd: workspace)
+    assert {_output, 0} = System.cmd("git", ["merge-base", "--is-ancestor", moved, "HEAD"], cd: workspace)
+    assert {_output, 1} = System.cmd("git", ["merge-base", "--is-ancestor", newer_base, "HEAD"], cd: workspace)
+  end
+
+  test "after a restore, origin's branch that conflicts with the save is left out and the ticket told where; an abort that fails stops the clone step",
+       %{spec: spec, workspace: workspace, seed: seed, origin: origin, root: root, server: server} do
+    git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
+    git!(seed, ["push", "-q", origin, "tp-1-change"])
+    File.write!(Path.join(seed, "README.md"), "saved\n")
+    commit!(seed, "saved")
+    stored = Path.join(root, "stored")
+    File.mkdir_p!(stored)
+    upload = fn name, path, _sha256 -> File.cp(path, Path.join(stored, name)) end
+    {:ok, saved} = SavedWork.save(%{workspace: seed, branch: "tp-1-change", base: "main", session_id: nil}, upload)
+    saved = saved |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end) |> Map.put("run_id", "run-0")
+
+    # Since the save, origin's branch changed the same line.
+    other = Path.join(root, "other")
+    git!(root, ["clone", "-q", "-b", "tp-1-change", origin, other])
+    File.write!(Path.join(other, "README.md"), "on origin\n")
+    commit!(other, "on origin")
+    git!(other, ["push", "-q", "origin", "tp-1-change"])
+
+    download = fn name, path -> File.cp(Path.join(stored, name), path) end
+    runner = fn _command, _dir, _timeout -> {:ok, {"", 0}} end
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
+    options = options ++ [saved_work_download: download, command_runner: runner]
+    spec = Map.put(spec, "saved_work", saved)
+
+    assert Prepare.run(spec, options) == :ok
+    assert workspace |> git!(["rev-parse", "HEAD"]) |> String.trim() == saved["head"]
+    assert workspace |> git!(["status", "--porcelain"]) == ""
+    assert notes(server) == ["origin/tp-1-change was not merged into tp-1-change: it conflicts in README.md"]
+
+    # A merge that can't be aborted leaves the clone half merged: the clone step fails with git's own words.
+    failing_abort = fn
+      ["merge", "--abort"], _directory, _run_token -> {:error, "fatal: could not abort the merge"}
+      args, directory, run_token -> Git.run(args, directory, run_token)
+    end
+
+    assert {:error, "clone", "fatal: could not abort the merge"} =
+             Prepare.run(spec, Keyword.merge(options, workspace: Path.join(root, "again"), git_command: failing_abort))
+  end
+
+  test "a merge that fails for another reason than a conflict or a change it would overwrite stops the clone step with git's words",
+       %{spec: spec, workspace: workspace, seed: seed, origin: origin, server: server} do
+    options = [workspace: workspace, run_token: fn -> @run_token end, report_buffer: server]
+    options = options ++ [command_runner: recording_runner(start_recording())]
+    assert Prepare.run(spec, options) == :ok
+    File.write!(Path.join(workspace, "run.txt"), "the run's\n")
+    commit!(workspace, "the run's work")
+    git!(seed, ["checkout", "-q", "-b", "tp-1-change"])
+    File.write!(Path.join(seed, "github.txt"), "github\n")
+    commit!(seed, "on origin")
+    git!(seed, ["push", "-q", origin, "tp-1-change"])
+
+    failing_merge = fn
+      ["merge" | _args], _directory, _run_token -> {:error, "fatal: unable to write new index file"}
+      args, directory, run_token -> Git.run(args, directory, run_token)
+    end
+
+    assert Prepare.run(spec, Keyword.put(options, :git_command, failing_merge)) ==
+             {:error, "clone", "origin/tp-1-change could not be merged into tp-1-change: fatal: unable to write new index file"}
+
+    assert notes(server) == []
+
+    # A file not committed that the merge would overwrite leaves it out, as git says, and the file stays.
+    File.write!(Path.join(workspace, "github.txt"), "the run's own\n")
+    assert Prepare.run(spec, options) == :ok
+    assert File.read!(Path.join(workspace, "github.txt")) == "the run's own\n"
+    assert [note] = notes(server)
+    assert note =~ "origin/tp-1-change was not merged into tp-1-change"
+    assert note =~ "github.txt"
+
+    # GitHub's branch begun again with no commit in common: git merges no such branch.
+    File.rm!(Path.join(workspace, "github.txt"))
+    git!(seed, ["checkout", "-q", "--orphan", "again"])
+    commit!(seed, "begun again")
+    git!(seed, ["push", "-q", "--force", origin, "again:tp-1-change"])
+    assert {:error, "clone", unrelated} = Prepare.run(spec, options)
+    assert unrelated =~ "origin/tp-1-change could not be merged into tp-1-change"
+    assert unrelated =~ "unrelated histories"
+  end
+
+  test "saved work that cannot be put back stops the clone step, saying why", %{spec: spec, root: root, server: server} do
+    saved = %{"branch" => "tp-1-change", "pieces" => [%{"name" => "commits.bundle", "sha256" => String.duplicate("0", 64)}]}
+    options = [workspace: Path.join(root, "workspace"), run_token: fn -> @run_token end, report_buffer: server, saved_work_download: fn _name, path -> File.write(path, "x") end]
+
+    assert {:error, "clone", "The saved work could not be put back: commits.bundle is not the piece saved: its SHA-256 differs"} =
+             Prepare.run(Map.put(spec, "saved_work", saved), options)
   end
 
   test "a failing install command stops preparing at install, before prepare", %{spec: spec, workspace: workspace, server: server} do
@@ -368,6 +599,20 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     assert Prepare.default_workspace() == Path.join(System.user_home!(), "workspace")
   end
 
+  test "a pass's files go beside the clone, or in the home folder where the user may not write there" do
+    root = Path.join(System.tmp_dir!(), "beside-workspace-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(root, "work"))
+
+    on_exit(fn ->
+      File.chmod!(root, 0o755)
+      File.rm_rf!(root)
+    end)
+
+    assert Prepare.beside_workspace(Path.join(root, "work"), "qa") == Path.join(root, "qa")
+    File.chmod!(root, 0o555)
+    assert Prepare.beside_workspace(Path.join(root, "work"), "qa") == Path.join(System.get_env("HOME"), "qa")
+  end
+
   defp manifest(options) do
     toolchain =
       %{"host" => "linux", "install" => Enum.map(options[:install], &%{"run" => &1, "source" => "test"}), "prepare" => Enum.map(options[:prepare], &%{"run" => &1, "source" => "test"})}
@@ -397,4 +642,6 @@ defmodule SymphonyElixir.Runner.PrepareTest do
     {output, 0} = System.cmd("git", args, cd: directory, stderr_to_stdout: true)
     output
   end
+
+  defp notes(server), do: for(%{"type" => "note", "payload" => %{"text" => text}} <- ReportBuffer.journal(server), do: text)
 end

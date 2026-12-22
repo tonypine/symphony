@@ -160,7 +160,8 @@ public struct JournalQuery: Equatable {
 /// A page of the read across tickets: each event the ticket feed's, with its ticket, class, whether it is notable and
 /// who did it.
 public struct JournalPayload: Equatable {
-    /// The ticket an event is on; every field nil on Symphony's own stream (its pauses and questions).
+    /// The ticket an event is on; every field nil on Symphony's own stream (its pauses and questions) and for GitHub
+    /// runners that keep failing on a VM, and a GitHub job not run again has its repository alone.
     public struct Ticket: Decodable, Equatable {
         public var repoKey: String?
         public var identifier: String?

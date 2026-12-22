@@ -410,6 +410,19 @@ QA-mode Symphony or app at it, and runs until stopped (see
 ./bin/symphony openrouter-stub --port 4100
 ```
 
+Open a shell on any VM, or run one command there, through its agent. The shell has a connection of its
+own for the session, sized as your terminal and resized with it; `vm run` uses the agent's command
+channel as `host ssh <vm> -- <command>` does. Both run from the installed app's `symphony`. The app opens
+the same shell in a window (Settings › Infrastructure › Runs, a run's Shell), and Watch shows a macOS
+VM's desktop while its window is open, or a Linux VM's newest QA picture; Control it yourself hands a
+macOS VM's pointer and keys to you until you give them back or close the window, and a run that needs
+the desktop waits meanwhile. A macOS VM made before this needs a recreate for Control it yourself:
+
+```bash
+"$symphony" vm shell symphony-host            # a login shell, as root on Linux, the operator on macOS
+"$symphony" vm run symphony-host -- uptime    # one command
+```
+
 ### Hosts and remote runs
 
 An Implementation, Rework, CI Fix or Review Feedback run, and every QA pass, runs on a host: a VM a
@@ -456,7 +469,8 @@ Before a ticket can run:
    cross-compiles the host agent and the Windows installer (Go, from `mise install`). Symphony
    builds the runner a host needs itself, once per runner tree and platform
    (`scripts/build-runner.sh`); the ticket reads "Building the runner" meanwhile.
-3. **Connect Claude** on the Providers page: runs on hosts use Symphony's own Claude Code token.
+3. **Connect Claude** on the Providers page: every Claude run, on a host or on this Mac, signs in
+   with Symphony's own Claude Code token, never with a Claude Code login of the machine.
    A Symphony started without the Mac app (a Linux server, CI) takes that token at start from
    `SYMPHONY_CLAUDE_TOKEN` (what `claude setup-token` prints) and stores it as Connect Claude
    would; the variable is removed from Symphony's environment once read.

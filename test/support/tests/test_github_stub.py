@@ -45,6 +45,25 @@ class GitHubStubTest(unittest.TestCase):
         self.assertTrue(head.startswith("HTTP/2.0 200"))
         return json.loads(body)["data"]["repository"]["pullRequest"]
 
+    def test_a_queued_job_gets_a_registered_runner_and_can_be_rerun(self):
+        def api(path, *args):
+            status, out = self.github.answer(["api", f"repos/e2e/greet{path}", *args])
+            self.assertEqual(status, 200, out)
+            return json.loads(out) if out else None
+
+        self.assertFalse(api("")["private"])
+        self.assertEqual(api("/actions/runs?status=queued&per_page=100")["workflow_runs"], [])
+        job = self.github.stub_job("e2e/greet")
+        self.assertEqual(api("/actions/runs?status=queued&per_page=100")["workflow_runs"], [{"id": job["run_id"]}])
+        self.assertEqual(api(f"/actions/runs/{job['run_id']}/jobs?per_page=100")["jobs"], [job])
+        self.assertEqual(api(f"/actions/runs/{job['run_id']}")["head_repository"], {"full_name": "e2e/greet"})
+        made = api("/actions/runners/generate-jitconfig", "--method", "POST", "-f", "name=rnr_1", "-F", "runner_group_id=1")
+        self.assertEqual(made["runner"], {"id": 1, "name": "rnr_1"})
+        self.github.stub_job("e2e/greet", "failure")
+        self.assertEqual(api(f"/actions/jobs/{job['id']}")["runner_name"], "rnr_1")
+        self.assertIsNone(api(f"/actions/jobs/{job['id']}/rerun", "--method", "POST"))
+        self.assertEqual(self.github.reruns, [job["id"]])
+
     def test_a_pull_request_opens_reads_and_squash_merges_into_the_bare_repo(self):
         status, url = self.github.answer(["pr", "create", "--repo", "e2e/greet", "--head", "e2e-1", "--base", "main",
                                           "--title", "Add b", "--body", "Adds b."])

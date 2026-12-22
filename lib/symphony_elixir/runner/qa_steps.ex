@@ -189,7 +189,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
       workspace: context.workspace,
       base_branch: context.base_branch,
       open_base: &open_base(context, &1, &2),
-      close_base: &close_base(context, &1)
+      close_base: &close_base(context, &1),
+      agent_socket: context[:agent_socket]
     ]
   end
 
@@ -228,7 +229,8 @@ defmodule SymphonyElixir.Runner.QaSteps do
       evidence_directory: folder,
       adapters: List.wrap(context.spec["adapters"]),
       secrets: Mcp.secret_reader(context.spec),
-      toolchain: Prepare.toolchain(context.spec["manifest"])
+      toolchain: Prepare.toolchain(context.spec["manifest"]),
+      heavy_asker: context[:heavy_asker]
     ]
     |> Keyword.merge(base_pass(context))
     |> UiSessions.start()
@@ -274,7 +276,7 @@ defmodule SymphonyElixir.Runner.QaSteps do
       qa_step_context:
         context
         |> Map.take([:ticket_context, :report_buffer, :run_api, :answers])
-        |> Map.put(:pass_file, Path.join(Path.dirname(context.workspace), "qa-pass-#{context.issue_id}.term")),
+        |> Map.put(:pass_file, Prepare.beside_workspace(context.workspace, "qa-pass-#{context.issue_id}.term")),
       qa_session_options: [host_walk: context]
     ]
   end

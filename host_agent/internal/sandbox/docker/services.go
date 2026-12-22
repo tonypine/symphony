@@ -121,6 +121,28 @@ func imageRegistry(image string) string {
 	return first
 }
 
+// ticketServices are a ticket's app services by its last run's limits and images (the driver's, set at each Create).
+type ticketServices struct {
+	driver *Driver
+	ticket string
+}
+
+func (t ticketServices) now() appServices {
+	t.driver.agentMu.Lock()
+	defer t.driver.agentMu.Unlock()
+	return appServices{ticket: t.ticket, limits: t.driver.limits[t.ticket], images: t.driver.serviceImages[t.ticket]}
+}
+
+func (t ticketServices) Start(ctx context.Context, services []uisession.Service) error {
+	return t.now().Start(ctx, services)
+}
+
+func (t ticketServices) Add(ctx context.Context, services []uisession.Service) error {
+	return t.now().Add(ctx, services)
+}
+
+func (t ticketServices) Stop(ctx context.Context) error { return t.now().Stop(ctx) }
+
 func serviceContainer(ticket, name string) string { return "symphony-svc-" + ticket + "-" + name }
 
 // Start removes the ticket's services, then starts these: a pass starts from fresh databases. A
@@ -193,7 +215,10 @@ func (s appServices) startBeside(ctx context.Context, running []string, fresh, a
 				return fmt.Errorf("sizing app service %s beside the new ones: %w", name, err)
 			}
 		}
-		if err := s.limitSandbox(ctx, sandbox.Limits{CPUs: s.limits.CPUs - share.CPUs*float64(count), MemoryMB: s.limits.MemoryMB - share.MemoryMB*count}); err != nil {
+		if err := s.limitSandbox(ctx, sandbox.Limits{
+			CPUs: s.limits.CPUs - share.CPUs*float64(count), MemoryMB: s.limits.MemoryMB - share.MemoryMB*count,
+			MemoryReservationMB: s.limits.MemoryReservationMB - share.MemoryReservationMB*count,
+		}); err != nil {
 			return err
 		}
 		for _, service := range fresh {
@@ -237,7 +262,7 @@ func (s appServices) serviceLimits(count int) (sandbox.Limits, error) {
 		return sandbox.Limits{}, fmt.Errorf("the run's slot (%s CPUs, %d MB) cannot hold %d app services: each needs at least %s CPUs and %d MB of its half",
 			strconv.FormatFloat(s.limits.CPUs, 'f', -1, 64), s.limits.MemoryMB, count, strconv.FormatFloat(serviceMinCPUs, 'f', -1, 64), serviceMinMemoryMB)
 	}
-	return sandbox.Limits{CPUs: cpus, MemoryMB: memory}, nil
+	return sandbox.Limits{CPUs: cpus, MemoryMB: memory, MemoryReservationMB: int(float64(s.limits.MemoryReservationMB)*serviceShare) / count}, nil
 }
 
 // limitSandbox sets the running sandbox's CPUs and memory to limits.
@@ -248,8 +273,15 @@ func (s appServices) limitSandbox(ctx context.Context, limits sandbox.Limits) er
 	return nil
 }
 
+// limitArgs hold a container to limits. One with a reservation uses no swap (its most is memory and swap together), so
+// it ends at its limit and not by slowing the host down.
 func limitArgs(limits sandbox.Limits) []string {
-	return []string{"--cpus", strconv.FormatFloat(limits.CPUs, 'f', -1, 64), "--memory", strconv.Itoa(limits.MemoryMB) + "m"}
+	memory := strconv.Itoa(limits.MemoryMB) + "m"
+	args := []string{"--cpus", strconv.FormatFloat(limits.CPUs, 'f', -1, 64), "--memory", memory}
+	if limits.MemoryReservationMB > 0 {
+		args = append(args, "--memory-swap", memory, "--memory-reservation", strconv.Itoa(limits.MemoryReservationMB)+"m")
+	}
+	return args
 }
 
 func (s appServices) runArgs(service uisession.Service, limits sandbox.Limits) []string {

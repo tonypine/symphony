@@ -3,7 +3,7 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
 
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.AgentTools.TicketLedger
-  alias SymphonyElixir.{Artifacts, Paths, Questions, TicketEvents, TicketPlan}
+  alias SymphonyElixir.{Artifacts, Paths, Questions, TicketEvents, TicketPlan, TicketPullRequest}
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Linear.Issue
   alias SymphonyElixir.TicketEvents.Types
@@ -879,6 +879,96 @@ defmodule SymphonyElixir.AgentTools.TicketLedgerTest do
       assert {true, %{"note" => note}} = call("ticket_record", %{"type" => "check.proved", "payload" => payload}, session(ctx))
       assert note =~ "looks for the test by its name in this run's checkout when the plan's checks step runs"
       assert {true, %{"note" => ^note}} = call("ticket_record", %{"type" => "check.proved", "payload" => payload}, session(ctx, workspace: nil))
+    end
+  end
+
+  describe "the pull request a handoff needs" do
+    @pr_url "https://github.com/example/web/pull/7"
+    @ended %{"type" => "step.completed", "payload" => %{"step_id" => "handoff", "mode" => "delegated", "title" => "Hand off", "outcome" => "passed"}}
+
+    # GitHub as a run on a host reads it: `pr` is what `gh pr view` says of the branch, `ahead` the
+    # commits the branch has that the compared commit lacks.
+    defp forwarded(ctx, pr, ahead, extra \\ []) do
+      test = self()
+
+      gh = fn args, _opts ->
+        send(test, {:gh, args})
+
+        case {args, pr, ahead} do
+          {["pr", "view" | _rest], :none, _ahead} -> {"no pull requests found for branch \"auto/TP-1\"", 1}
+          {["pr", "view" | _rest], :unreadable, _ahead} -> {"HTTP 502", 1}
+          {["pr", "view" | _rest], %{}, _ahead} -> {Jason.encode!(pr), 0}
+          {["api" | _rest], _pr, :unreadable} -> {"HTTP 502", 1}
+          {["api" | _rest], _pr, _ahead} -> {Jason.encode!(%{status: "ahead", total: ahead, files: [], commits: []}), 0}
+        end
+      end
+
+      security = %{origin_repo: "example/web", origin_gh_repo: "example/web", current_branch: "auto/TP-1", base_branch: "release/2"}
+      session(ctx, [workspace: nil, run_kind: "implementation", gh_runner: gh, command_security: security] ++ extra)
+    end
+
+    test "is asked for while the pushed branch has none, and taken once it is open", ctx do
+      session = forwarded(ctx, :none, 2)
+
+      assert {false, %{"error" => %{"reason" => "no_pull_request", "message" => message}}} = call("ticket_record", @ended, session)
+      assert message =~ "Open it with github_create_pull_request, then end the step again."
+      assert_received {:gh, ["api" | args]}
+      assert "repos/example/web/compare/release%2F2...auto%2FTP-1" in args
+
+      # A step ended skipped is one the walk goes on from as passed: it is held the same way.
+      skipped = @ended |> put_in(["payload", "outcome"], "skipped") |> put_in(["payload", "reason"], "Symphony opens it.")
+      assert {false, %{"error" => %{"reason" => "no_pull_request"}}} = call("ticket_record", skipped, session)
+      assert TicketEvents.query(@issue_id, types: ["step.completed"]) == []
+
+      # Any other end of the step, and any other step, waits on none.
+      failed = @ended |> put_in(["payload", "outcome"], "failed") |> put_in(["payload", "returns_to"], "code")
+      assert {true, _event} = call("ticket_record", failed, session)
+      assert {true, _event} = call("ticket_record", put_in(@ended, ["payload", "step_id"], "code"), session)
+
+      :ok = TicketPullRequest.record_created(@repo_key, @issue_id, @pr_url, "auto/TP-1")
+      assert {true, _event} = call("ticket_record", @ended, session)
+    end
+
+    test "found open on GitHub and not on the ticket's record yet is recorded", ctx do
+      assert {true, _event} = call("ticket_record", @ended, forwarded(ctx, %{state: "OPEN", url: @pr_url, headRefOid: "aaa"}, 2))
+      assert %{state: "open", pr_url: @pr_url, branch: "auto/TP-1"} = TicketPullRequest.get(@repo_key, @issue_id)
+    end
+
+    test "closed or merged is enough for what it held, and not for the commits after it", ctx do
+      for state <- ["CLOSED", "MERGED"] do
+        ended = %{state: state, url: @pr_url, headRefOid: "aaa"}
+        assert {false, %{"error" => %{"reason" => "no_pull_request"}}} = call("ticket_record", @ended, forwarded(ctx, ended, 1))
+        assert_received {:gh, ["api" | args]}
+        assert "repos/example/web/compare/aaa...auto%2FTP-1" in args
+        assert {true, _event} = call("ticket_record", @ended, forwarded(ctx, ended, 0))
+      end
+    end
+
+    test "is not asked for with nothing to open it for, or of a run that asked the person", ctx do
+      assert {true, _event} = call("ticket_record", @ended, forwarded(ctx, :none, 0))
+
+      {:ok, registry} = CommentRegistry.start_link()
+      :ok = CommentRegistry.record_human_action_request(registry)
+      assert {true, _event} = call("ticket_record", @ended, forwarded(ctx, :none, 2, comment_registry: registry))
+    end
+
+    test "holds no handoff while GitHub cannot be read", ctx do
+      log =
+        capture_log(fn ->
+          assert {true, _event} = call("ticket_record", @ended, forwarded(ctx, :unreadable, 2))
+          assert {true, _event} = call("ticket_record", @ended, forwarded(ctx, :none, :unreadable))
+          assert {true, _event} = call("ticket_record", @ended, forwarded(ctx, %{"state" => "CLOSED"}, 2))
+          no_base = ctx |> forwarded(:none, 2) |> Keyword.update!(:command_security, &Map.delete(&1, :base_branch))
+          assert {true, _event} = call("ticket_record", @ended, no_base)
+        end)
+
+      assert log =~ "was taken without knowing whether its pull request is open"
+    end
+
+    test "that Symphony's record cannot take is open all the same", ctx do
+      session = forwarded(ctx, %{state: "OPEN", url: "", headRefOid: "aaa"}, 2)
+      log = capture_log(fn -> assert {true, _event} = call("ticket_record", @ended, session) end)
+      assert log =~ "could not be recorded"
     end
   end
 

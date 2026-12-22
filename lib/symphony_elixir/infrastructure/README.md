@@ -46,6 +46,8 @@ agent-credential hash.
 | `GET /api/v1/infrastructure/providers` | `providers` and `domain_providers`, each with its `accounts` | `list_providers/0`, `list_provider_accounts/0`, `list_domain_providers/0`, `list_domain_provider_accounts/0` |
 | `GET /api/v1/infrastructure/hosts` | `hosts`, each with the `repositories` that have an environment on it | `list_hosts/0`, `repositories_on_host/1` |
 | `GET /api/v1/infrastructure/environments` | `environments`, each with its `current_revision`, its running or failed deploy's `steps` and `cause`, the `health` of its services as its host last said it, the version that is `live`, the last `deploy` a person started, and the `adoption` its status is about (`running` or `failed`), each null for none, `host_silent`, when the `health` is an old one, and `address_unanswered`, when the live version has not answered at its address from outside for a minute, or at once while a failed deploy gives it back | `environments/1` (`:all`) |
+| `GET /api/v1/infrastructure/runs` | `running` (each run or GitHub job on a VM, a person's live sessions not among them: owner, VM, `step` with its seconds beside `usual_seconds` and `slow`, the run's total, its `steps`), `waiting` (with `why` and `behind`) | `RunRecords.read/1` |
+| `GET /api/v1/infrastructure/runs/:run_id/picture` | `picture`: the newest picture the run's QA pass kept (`artifact_id`, `captured_at`), or null; a Linux VM's Watch window reads it every 2 s while open | `RunRecords.latest_picture/1` |
 | `GET /api/v1/infrastructure/environments/:id` | `environment` (as above), `versions` (`problem`, `list`: newest first, each with its `state`, `migrations`, `images` (and `unpublished`, the services switched on since a version that ran here whose images are not published) and what can be done with it), `services` (each with its health, what it uses now, its last 24 hours, its limit and storage) | `environment/1`, `Versions.list/3`, `ServiceUsage.of_services/4` |
 | `GET /api/v1/infrastructure/image_pull_credential` | `set`: whether the image pull credential is set, `refused`: whether ghcr refused it (until it is replaced), never its value | `image_pull_credential_state/0` |
 | `GET /api/v1/infrastructure/claude` | `connected`, `expired`, `set_at`, `expires_at`: where Symphony's Claude connection stands, never the token | `claude_connection/1` |
@@ -68,7 +70,12 @@ still uses an account) is the message.
 | `POST …/hosts/enrolment_tokens` | `owner_id`, `agent_url` | `mint_enrolment_token/2` (the token, answered once, with the cloud-init `user_data` that carries it: `enrolment_user_data/2`). The agent's address is `agent_url`, else `:host_agent` `url` (`SYMPHONY_AGENT_URL`), else this Mac's tailnet name, else Symphony's own HTTPS listener on the machine's network address (`agent_url.ex`, `hosts_listener.ex`); with none, `422` `no_agent_url`. An address on that listener answers its CA too (`ca_pem`, else null), and the `user_data` writes it to `/etc/symphony-agent/ca.pem`. With a Tailscale account, the `user_data` also carries a single-use auth key and joins the tailnet before it downloads the agent; a key Tailscale refuses is `422` `credential_refused` and no token is minted |
 | `POST …/hosts/enrol` | `token`, `name`, `ingress_mode`, `agent_version` | `enrol_host/2` (the agent credential, answered once) |
 | `POST …/hosts/:id/restart` | none | `recover_host_vm/3` (`:restart`, by `director`): a machine's host VM restarted, the step on the host's ledger; `422` `unknown_host` or `no_machine` for a host that is not a host VM |
+| `POST …/hosts/:id/replace` | `confirmed` (the `digest` of the hosts read's `replace`), `by` | `replace_host_vm/4` (`HostVmReplace`): the VM drained, its tickets' work saved, then recreated from the saved copy, enrolled and checked, each stage on the host's `vm_replace`; `409` `replace_changed` when what it does changed, `422` `replace_refused` while a site or its data is on it |
 | `POST …/hosts/:id/recreate` | `confirmed` (the `digest` of what the person was shown it erases) | `recover_host_vm/5` (`:recreate`, by `director`): the host VM recreated from its image; `409` `recreate_erases`, saying what it erases, when the VM holds something, or may, and `confirmed` is not that digest. A machine's id recreates the VM it holds that another pairing made |
+| `PUT …/hosts/:id/limits` | any of `places`, `tickets`, `github_jobs`, `kept_for_github`, `heavy_steps`, `place_reserve_mb`, `place_max_mb`, `free_memory_floor_mb` | `change_host_limits/2` (`VmLimits`): how much work the host takes at once, from now on; `422` `takes_no_runs` for a host that takes none, `invalid_settings` for limits that contradict each other or its memory, or a Mac VM asked for tickets and GitHub jobs together |
+| `POST …/hosts/:id/stop` | `by`, `why` (optional), `confirmed` (the `digest` of what the person was shown goes offline) | `stop_host_vm/5`: the host VM shut down, to stay so; `422` `runs_on_vm` while a run is on it, `move_running` while a site moves to or from it, `vm_being_replaced` while a replace saves its tickets' work or deletes it, `409` `stop_takes_offline`, saying what, unless `confirmed` is that digest |
+| `POST …/hosts/:id/start` | `by` (optional) | `start_host_vm/3`: a host VM a person stopped runs again; `422` `vm_not_stopped` for any other |
+| `POST …/hosts/:id/vms` | `name`, `size` (`cpu_cores`, `memory_gb`, `disk_gb`), `limits` (optional, as `…/limits`) | `create_vm/3` (`HostVm.create/4`): one more VM on machine `:id`, which makes it (`named_vm.create`, and every answer to its reports names it); the VM reads "Making VM" until its agent reports, "Making failed" with the reason when it could not be made; `422` for a name in use, a size that does not fit beside the other VMs, a third macOS VM |
 | `POST …/hosts/:id/attach_vm` | none | `attach_host_vm/2` (by `director`): the VM machine `:id` holds, which its earlier pairing made, is its own, as a person says: its host is the machine's from then on; `422` `no_vm_to_attach` |
 | `GET …/hosts/ssh_sessions` | none | `list_operator_sessions/0`: each session a person opened on a host, the latest first; `end_recorded` false when the ledger holds no end (open, or its launcher was killed) |
 | `POST …/hosts/ssh_sessions` | `host` (id or name), `command` (optional), `person`, `time_limit_seconds` (optional, a Linux host's) | `start_operator_session/4`: recorded as started, then answered with a Mac's VM's address, its host key and the key's path, never the key; on a Linux host the command starts (`HostCommand`) and the answer says `carried`; `422` `operator_session_refused` with why |
@@ -77,6 +84,10 @@ still uses an account) is the message.
 | `GET …/hosts/ssh_sessions/:id/output?after=` | none | `HostCommand.read_output/2` → `pieces` (`number`, `stream`, `data`), `ending` (`exit_status`, `cause`) or null |
 | `POST …/hosts/ssh_sessions/:id/keep_alive` | none | `HostCommand.keep_alive/1`: the CLI is still there; not heard for 15 s, the command is stopped |
 | `GET …/environments/setup?repository_id=&environment_id=` | none | `EnvironmentDraft.setup/2` → `setup`: the manifest's `services` (`kind`, `stack`, `needs`, `memory_mb`, `on`), the `domains` of the Cloudflare accounts, the memory steps, and what an existing environment has |
+| `POST …/sessions` | `vm` (id or name), `kind` (`shell` or `watch`), `cols`, `rows`, `person`, `run_id` (optional) | `VmSession.open/1`: a person's live session on the VM, sent to its agent as `session.open`; `422` `operator_session_refused` with why (no such VM, its agent not connected or too old to take sessions, busy) |
+| `GET …/sessions/:id/output?after=` | none | `VmSession.follow/2`: NDJSON held open, each frame numbered (`output`, `picture`, `desktop`), `{}` every 10 s, `ended` (`exit_status`, `cause`) last; the last 1 MB is kept 15 s for a window that comes back; `404` once gone |
+| `POST …/sessions/:id/input` | one of `input` (base64), `size` (`cols`, `rows`), `view` (`desktop`, `app`), `control` (`take` with `confirmed: true`, `release`), `event` (pointer, scroll, key, text; only while the person holds the desktop) | `VmSession.put_input/2`; `409` `ended` |
+| `POST …/sessions/:id/end` | none | `VmSession.finish/1`: closing the window |
 | `POST …/environments/check` | a draft: `repository_id`, `environment_id` (an existing one's), `name`, `host_id`, `services` (by name, `memory_mb`; a web app that is not in it is off), `addresses` (by web app: `subdomain`, `domain`, `account_id`) | `EnvironmentDraft.check/1` → `check`: what is wrong with the name and each address, and each host with what is there, what this adds and what is left; it changes nothing |
 | `POST …/environments` | the draft, with `by`, and `takes_over` for a site put up by hand, whose address is not free | `EnvironmentDraft.save/2` → `environment`, `revision`: the same check, then a new environment or a new revision. `422` `cannot_save` with a sentence a line |
 | `GET …/environments/:id/plan?commit=&undo_migrations=` | none | `plan_deploy/3` → `plan`: what a deploy of `commit` (its hash; the newest of the base branch when absent) would do: its `kind` (`deploy`, or `rollback` to a version before the live one, which must have run there), `changes` (`what`, `from`, `to`), `live` (the deploy that is live: `id`, `commit`, `title`, `memory_mb`), `commits` (the newest `titles` between the two, neither one's own, and their `count`; null when not known), `migrations` (what the database does not have yet, or for a rollback what came after that version; null when not known), `undo` (whether these can be undone, and why not), `revision_id`, and `unread` when the newest commit could not be read (git's `error`, and `fetched_at`, when the one it is of came); it changes nothing. What stands in the way is `422` `cannot_deploy`, a sentence a line |
@@ -85,6 +96,10 @@ still uses an account) is the message.
 | `POST …/environments/:id/remove` | `name` (the environment's, as the person typed it), `by` | `EnvironmentRemoval.start/2` → `environment`, whose `removal` has the steps. Asked again after a failure, it goes on from there; `422` `cannot_remove` with why |
 | `GET …/environments/:id/adoption?project=` | none | `Adoption.read/2` → `adoption` (`adopts`, `changes`, `stays`, `blocked`, `digest`): what taking over the site a person put up in the Compose project `project` would do; it changes nothing |
 | `POST …/environments/:id/adoption` | `project`, `confirmed` (the `digest` read), `by` | `Adoption.adopt/3` → `deploy`, `running`: the environment's `status` says when it is `live`, or `failed` with its `cause`. The same asked again answers it; `422` `cannot_adopt` with what is in the way, or when anything changed since it was read |
+| `GET …/environments/:id/move?host_id=` | none | `EnvironmentMove.plan/2` → `move` (`from`, `to`, `steps`, `saving_off_seconds`, `data`, `blocked`, `digest`): what moving the site and its data to that host would do |
+| `POST …/environments/:id/move` | `host_id`, `confirmed` (the `digest` read), `by` | `EnvironmentMove.start/3` → `ok`: the environment's `move` says where it is |
+| `POST …/moves/:id/stop` | `by` | `EnvironmentMove.undo/2` → `ok`: the site stays on its old host; `422` once it is on the new one |
+| `POST …/moves/:id/remove_old_copy` | `confirmed` (`<repository> <environment>`) | `EnvironmentMove.remove_old_copy/2` → `ok`: the old host removes the data left there, its volumes too |
 | `POST …/image_pull_credential` | `username`, `token` | `put_image_pull_credential/2`: the GitHub token (`read:packages`) hosts pull the private run image with, kept as the application secret `@symphony/image-pull:ghcr.io`; write-only, `GET /api/v1/infrastructure/image_pull_credential` answers only `set` and `refused`; a put clears a refusal and runs a dispatch cycle at once |
 | `POST …/claude/login` | none | `start_claude_login/0` → `login_id`, `url`: Connect Claude. `ClaudeLogin` starts Claude Code's own `claude setup-token` (`claude` on Symphony's `PATH`) in a pseudo-terminal it owns (`script`), with `BROWSER` set to `true` so it opens no browser and prints the sign-in address instead; the person opens `url` and signs in. One login at a time: a new one ends the one before it. Claude Code missing is `422` `claude_code_not_found` |
 | `POST …/claude/login/:id/code` | `code` | `submit_claude_login_code/2`: the code the sign-in page showed is typed into the login; the long-lived token Claude Code prints is kept as the application secret `@symphony/CLAUDE_CODE_OAUTH_TOKEN` with `expires_at` a year after it is put (`put_claude_token/1`), and the answer is the connection; a dispatch cycle runs at once. A wrong code, Claude Code exiting, or no code for 10 minutes ends the login with its reason (`422`) and stores nothing; a login that ended or never was is `404` `unknown_login`. Reading Claude Code's output is confined to `ClaudeLogin.Output`; the token is in no log, event, answer or error |
@@ -104,22 +119,24 @@ accept the other, the agent's tests decode the one and emit the other (`deploy_m
 | Route | Body or answer | Context |
 | --- | --- | --- |
 | `POST /agent/enrol` | `token`, `name`, `agent_version`, `kind` (`machine` for a Windows PC's or a Mac's machine agent) → `host_id`, `agent_credential` (once) | `enrol_host/2` |
-| `GET /agent/manifest` | → `id`, `projects` (each `name`, `services`, `files`, `secrets` as `{name, file}`, and `keep_until_healthy` when the containers it no longer names stay until its own are healthy), `deploys` (each its `id`, its `state` (`running` for one the host is to start, `started` for one to keep up), its `project`, its `images` by digest, the `data` project it waits for and the `migration` service it runs once), `adopted` (a person's projects: `project`, `folder`, `services`, `joins`, `remove`), `networks` and `reserved_memory_mb` (what the projects may use, kept from the slots for runs) | `manifest_for_host/1` |
+| `GET /agent/manifest` | → `id`, `projects` (each `name`, `services`, `files`, `secrets` as `{name, file}`, and `keep_until_healthy` when the containers it no longer names stay until its own are healthy), `deploys` (each its `id`, its `state` (`running` for one the host is to start, `started` for one to keep up), its `project`, its `images` by digest, the `data` project it waits for and the `migration` service it runs once), `adopted` (a person's projects: `project`, `folder`, `services`, `joins`, `remove`), `networks` `reserved_memory_mb` (what the projects may use, kept from the slots for runs) and `pull_ahead` (images to pull when absent, ahead of a project that needs them) | `manifest_for_host/1` |
 | `GET /agent/secrets?name=` | → `name`, `value`: only a secret the caller's last manifest names, else `404`; `…/DATABASE_URL` and `…/REDIS_URL` are made from the password when they are asked for | `agent_secret/2` |
 | `GET /agent/secrets?name=&run_id=` | → `name`, `value`: a credential or manifest secret the spec of run `run_id`, placed on the caller's host, names; the value is the application secret `<repository>/<name>`, for a credential else Symphony's own `@symphony/<name>`; `CLAUDE_CODE_OAUTH_TOKEN`, which every run on a host names, is the token Connect Claude stored (`@symphony/CLAUDE_CODE_OAUTH_TOKEN`) when the repository has none of its own; a dispatch holds `Claude not connected` while there is none and `Claude connection expired` once it is past `expires_at`; else `404` | `run_secret/3` |
-| `POST /agent/report` | `status` (`live`, `applying`, `failed`), `host_manifest_id`, `services` (and `services_age_ms`, how many milliseconds before the report they were read; one that is `stopped`, `unhealthy` or `missing` makes the status `failed`, and a one-shot that ended with 0, whose restart policy is `no` and which the manifest does not name, is `finished`), `machine`, `agent_version`, `agent_digest` and `agent_arch` (the SHA-256 of the agent's program and the architecture it was built for: `AgentUpdate`), `host_commands` (true from an agent that runs a person's commands), `contents` (what lives on the host beside its runs: `projects`, each with its `name`, `containers` and `volumes`, and `age_seconds`, how long before the report the agent read it; `no_docker` from a Mac with none; or the `error` that kept it from reading it: `HostContents`), `error`, `agent_started_at`, a machine's `hardware_id`; a host with sandboxes also `runs` (each run being started, `starting`, and each sandbox's latest started run: `run_id`, `starting`, `runner_gone`, and `runner_end` when the host saw the runner's process end: its exit `status` and the end of its `output`, which become the lost run's reason; a starting run is never lost; a run whose runner is gone, or that the host does not list past its start's grace, ends `lost`: `RemoteRuns.RunnerLoss`) and, when there are any, `unclosed_passes` (the QA passes it ended for a runner that is gone, and what holds its desktop: `pass_id`, `state` (`still_running`, `not_checked`, `gone`), `holds_desktop`, `programs`, `detail`: `RemoteRuns.UnclosedPasses`); a machine's also `host_vm` (`state`, `owner_machine_id` and `owner_host_id` for a VM another pairing made (`Foreign`), `heartbeat`, `guest_reachable`, `address`, the VM's `cpu_cores`, `memory_gb` and `disk_gb`, and on a Mac `image_disk_gb`, the least disk a VM made now has) → `host_id`, `reported_at`, a host's `claude_code` (the Claude Code Symphony pins for its reported platform: `version`, `platform`, `sha256`, or null), a machine's `host_vm` (its host, `status`, `last_reported_at`, `slots_used`, `recreate`: what a recreate erases) and, for a Windows machine, `installer_sha256` (the program it keeps to uninstall with) | `report_host/2`, `claude_code_pin/1`, `host_vm_summary/1` |
+| `POST /agent/report` | `status` (`live`, `applying`, `failed`), `host_manifest_id`, `services` (and `services_age_ms`, how many milliseconds before the report they were read; one that is `stopped`, `unhealthy` or `missing` makes the status `failed`, and a one-shot that ended with 0, whose restart policy is `no` and which the manifest does not name, is `finished`, and one a move keeps stopped while it holds its site is `paused`), `machine`, `agent_version`, `agent_digest` and `agent_arch` (the SHA-256 of the agent's program and the architecture it was built for: `AgentUpdate`), `host_commands` (true from an agent that runs a person's commands), `contents` (what lives on the host beside its runs: `projects`, each with its `name`, `containers` and `volumes`, and `age_seconds`, how long before the report the agent read it; `no_docker` from a Mac with none; or the `error` that kept it from reading it: `HostContents`), `data_bytes` (how much the Postgres and Redis of each Compose project hold, by project, measured every 10 minutes), `error`, `agent_started_at`, a machine's `hardware_id`; a new host VM's `vm_check` (`state`, `failed`); a host with sandboxes also `runs` (each run being started, `starting`, and each sandbox's latest started run: `run_id`, `starting`, `runner_gone`, and `runner_end` when the host saw the runner's process end: its exit `status` and the end of its `output`, which become the lost run's reason; a starting run is never lost; a run whose runner is gone, or that the host does not list past its start's grace, ends `lost`: `RemoteRuns.RunnerLoss`) and, when there are any, `unclosed_passes` (the QA passes it ended for a runner that is gone, and what holds its desktop: `pass_id`, `state` (`still_running`, `not_checked`, `gone`), `holds_desktop`, `programs`, `detail`: `RemoteRuns.UnclosedPasses`), `desktop` on a Mac (whose turn it is there, `holder`, and who is `waiting`: `kind`, `sandbox` or `runner_id`, `since`: `DesktopTurns`); a machine's also `host_vm` (`state`, `owner_machine_id` and `owner_host_id` for a VM another pairing made (`Foreign`), `heartbeat`, `guest_reachable`, `address`, the VM's `cpu_cores`, `memory_gb` and `disk_gb`, and on a Mac `image_disk_gb`, the least disk a VM made now has) → `host_id`, `reported_at`, a host's `claude_code` (the Claude Code Symphony pins for its reported platform: `version`, `platform`, `sha256`, or null), a machine's `host_vm` (its host, `status`, `last_reported_at`, `slots_used`, `recreate`: what a recreate erases) and, for a Windows machine, `installer_sha256` (the program it keeps to uninstall with) | `report_host/2`, `claude_code_pin/1`, `host_vm_summary/1` |
 | `GET /agent/runner/:tree/:platform` | the runner release tarball of runner tree `tree` for the platform `linux-amd64`, `linux-arm64` or `darwin-arm64`, with the agent credential: a host reports its `platform` in `capacity` (on Linux the Docker daemon's architecture), and `run.start` carries `runner`: `tree`, `platform`, `sha256` of that one tarball; the host checks it, caches it by tree and checks its cache against the digest again at each use; `run.start` also carries `claude_code`: `version`, `platform`, `sha256` of the Claude Code Symphony pins (`ClaudeCode.Release`), which the host fetches from Anthropic's native releases, checks and caches by version the same way; the host fetches the pinned version ahead of its runs (the report's answer names it, `claude_code`) and reports how it stands in `capacity.claude_code`, and a dispatch to it holds `No Claude Code` until that reads `ready` for the pinned version (`Claude Code checksum mismatch` on a mismatch); `404` when Symphony holds no such tarball, and a dispatch to a host whose platform has none holds: from a source checkout Symphony builds it itself (`scripts/build-runner.sh <platform>` into `_build/runner-dist`, one build per runner tree and platform, `RunnerBuild`), the hold reading `Building the runner` (since when) or `Runner build failed` (why in a plain sentence: uncommitted changes, Docker not running, past its 20-minute deadline, else "see the Symphony log", which has its output; tried again ten minutes later, at a restart, or once uncommitted changes are gone), and the build's end runs a dispatch cycle at once; a release builds none and holds `No runner in this build` ("Update Symphony") | `RunnerTarball.path/2`, `RunnerTarball.digest/2` |
 | `GET /agent/image_pull_credential?deploy_id=`, `POST …/refused` with `deploy_id` | as for a run, below: only for a deploy the caller's host is carrying out | `deploy_pull_credential/2`, `refuse_deploy_pull_credential/3` |
 | `POST /agent/readings/:id` | `projects`, `passwords` or `error` → `taken: true`: the answer to `host.read_projects` or `host.read_passwords` (`HostReading`), from the host that was asked, once | `HostReading.answer/3` |
 | `GET /agent/image_pull_credential?run_id=` | → `username`, `token`: the credential a host pulls the private run image (`ghcr.io/tonypine/symphony-run`) with, only for run `run_id` placed on the caller's host with a run image, asked when the image is not on the host; `404` `not_found` for any other run, `404` `no_pull_credential` when none is set, `409` `pull_credential_refused` once ghcr refused it, `409` with the secret store's own sentence when it can't be read (`503` while it starts); `set_at` names this credential for a refusal | `image_pull_credential/2` |
 | `POST /agent/image_pull_credential/refused` | `run_id`, `set_at` → `refused: true`: ghcr refused the credential set at `set_at` for run `run_id`'s pull; Symphony records it on the secret (`refused_at`, event `infrastructure.secret_refused`), hands it out no more and holds the runs that need a pull (`Image pull credential refused`) until a person replaces it; one replaced since is left as it is | `refuse_image_pull_credential/3` |
 | `POST /agent/host_commands/:id/claim`, `GET …/input?offset=`, `POST …/output`, `GET …/stop`, `POST …/end` | a person's command on the caller's host, whose `host.command` gave its session id: taken once (`claim`; `409` after), its input by offset, its output in numbered pieces (`number`, `stream`, `data`; `503` with no room yet), whether to stop it, its end (`exit_status`, `cause`); `404` for another host's, or once Symphony gave it up | `HostCommand` |
-| `POST /agent/host_vm/enrolment` | `agent_url` (optional), `platform` (`macos` for a Mac's VM, else Linux), `making` (`create`, `replace`, `recreate`) and the recreate's `step_id`, a machine only → `host_id`, `allowed` (true: an agent erases nothing on an answer without it), `user_data`: the host VM's host (made once) and the cloud-init it boots with (a Mac's: the shell script that provisions its macOS guest, `macos_enrolment_script/2`), a fresh token each time; `422` `not_a_machine`, `409` `keep_host_vm` when the VM the machine has may not be erased (below) | `enrol_host_vm/2` |
+| `GET /agent/sessions/:id/input`, `POST /agent/sessions/:id/output` | the caller's side of a person's session on it: the input as NDJSON held open (`{}` every 10 s), the output as short sequential posts of `frames` (`output`, `picture`, `desktop`, `exit`), never the command channel | `VmSession` |
+| `POST /agent/data_copies/:id/pieces`, `GET …/pieces/:number`, `POST …/alive`, `POST …/end` | the caller's side of a copy of a site's data, whose `data.copy` gave its id: the old host puts numbered pieces (`number`, `service`, base64 `data`, and `end` with the `sha256` of all of a service's), `503` with no room; the new one takes them, `piece` null when none came in time; both say they go on and what they read or wrote (`services`: `sha256`, `bytes`, `counts`) or why not (`error`) | `DataCopy`; `409` with the reason once it failed, `404` once Symphony carries no such copy |
+| `POST /agent/host_vm/enrolment` | `agent_url` (optional), `platform` (`macos` for a Mac's VM, else Linux), `making` (`create`, `replace`, `recreate`) the recreate's `step_id` and the VM's `host_id` and `name` (none for the first), a machine only → `host_id`, `allowed` (true: an agent erases nothing on an answer without it), `set_up`: what any VM of the platform is set up with first (`VmSetUp`), `user_data`: the host VM's host (made once) and the cloud-init it boots with (a Mac's: the shell script that provisions its macOS guest, `macos_enrolment_script/2`), a fresh token each time; `422` `not_a_machine`, `409` `keep_host_vm` when the VM the machine has may not be erased (below) | `enrol_host_vm/2` |
 | `POST /agent/pairing` | `code`, `name`, `agent_version`, `cpu_cores`, `memory_gb`, `disk_free_gb`, no credential → `host_id`, `agent_credential` (once), `vm_settings`; `422` `expired`/`used`/`unknown`, `429` `too_many_attempts` | `Pairing.redeem/3` |
-| `PUT /agent/vm_settings` | `cpu_cores`, `memory_gb`, `disk_gb`, a machine only → `vm_settings` (`current`, `wanted`, `failed`, `limits`, `suggested`); `422` outside the limits or while a change is sent | `change_host_vm_settings/3` (`by` `machine_page`) |
+| `PUT /agent/vm_settings` | `cpu_cores`, `memory_gb`, `disk_gb`, `host_id` (the VM; none for the first), a machine only → `vm_settings` (`current`, `wanted`, `failed`, `limits`, `suggested`); `422` outside the limits or while a change is sent | `change_host_vm_settings/3` (`by` `machine_page`) |
 | `GET /agent/binary/:arch` | the agent for Linux `amd64` or `arm64`, macOS `darwin-arm64` or Windows `windows-amd64`, no credential (`agent_binary.ex`) | none |
 | `GET /agent/binary/:arch/sha256` | that binary's SHA-256 in lowercase hex, no credential: the Windows installer compares it with the running agent's (`AgentBinary.sha256/1`) | none |
-| `GET /agent/commands` | `text/event-stream` held open: each command (`id`, `type` `run.start`/`run.stop`/`run.remove`/`answer` with its `run_id`, or a machine's `vm.restart`/`vm.recreate` with its `host_id` and `reason`, or `vm.reconfigure` with its `cpu_cores`, `memory_gb`, `disk_gb`, and its fields, or `agent.update` with its `host_id`, `arch` and `sha256`) as `id:` and `data:`, the unacked ones after `Last-Event-ID` first; `: ping` every 15 s (`agent_command_stream_controller.ex`) | `command_stream.ex`, `RemoteRuns.Control.connect/2` |
+| `GET /agent/commands` | `text/event-stream` held open: each command (`id`, `type` `run.start`/`run.stop`/`run.remove`/`answer` with its `run_id`, or a machine's `vm.restart`/`vm.recreate`/`vm.stop`/`vm.start` with its VM's `host_id` and `name`, its `step_id` and `reason`, or `vm.reconfigure` with the VM's `cpu_cores`, `memory_gb`, `disk_gb` (`named_vm.*` for any VM but the machine's first), or `agent.update` with its `host_id`, `arch` and `sha256`) as `id:` and `data:`, the unacked ones after `Last-Event-ID` first; `: ping` every 15 s (`agent_command_stream_controller.ex`) | `command_stream.ex`, `RemoteRuns.Control.connect/2` |
 | `POST /agent/commands/:id/ack` | → `id`, once the agent's driver accepted the command; `404` for one not waiting | `RemoteRuns.Control.acknowledge/2` |
 | `POST /agent/commands/:id/decline` | `reason`, `permanent`?, `agent_started_at`?, `step`? → `id`: no runner on the host will take the command; a `run.start` names the setup step that failed (`step`), recorded as a failed `run.setup_step` and read in the run's loss; a `run.start` declined with `permanent: true` (no try can succeed until a person acts) makes the host refuse runs until its agent restarts or Symphony runs another build (keyed on the declining agent's `agent_started_at`: `Infrastructure.refuse_run_starts/4`, `run_start_refusal/1`); the declined run's ticket is held, not retried; `404` for one not waiting, `422` without a reason | `RemoteRuns.Control.decline/5` |
 
@@ -163,6 +180,7 @@ secret and no provider call. The states of an environment's page are `macos/Test
 | Environment | `environments` | `environment.ex` | `env_` | where one repository runs: its host, its current and applied revision, its status, its running or failed deploy's `steps` and `cause`, the data project it was adopted with (`adopted_data`), and its `removal` while or after a person removes it |
 | Environment revision | `environment_revisions` | `environment_revision.ex` | `enr_` | immutable: the memory limit of each service that is on, the address of each web app with its domain account, the rollout rule. `released_fields` is what a revision from before that held (`environment_records_migration.ex`) |
 | Deploy | `deploys` | `deploy.ex` | `dep_` | one version of an environment's app on a host: its commit, who started it, its frozen plan (images by digest, projects, address), its `state` (`running`, `live`, `failed`, `replaced`), its steps, and why it failed with what the failed part printed. `kind` `adopted` is an app a person put up by hand |
+| Move | `moves` | `move.ex` | `mov_` | a site going to another host with its data: its stage, what was copied, when the site was stopped for it and what the old host still holds |
 | Published image | `published_images` | `published_image.ex` | `pim_` | whether the registry holds an image for a commit, and when that was read: once found it is never asked for again (`published_images.ex`) |
 | Service usage | `service_usage` | `service_usage.ex` | `sus_` | what the services of one environment used in one quarter of an hour, the highest kept; a day of them, 97 rows at most |
 | Host manifest | `host_manifests` | `host_manifest.ex` | `hmf_` | what one host must run, rendered from the deploys on it: its Compose projects, deploys, adopted projects and networks, and their digest. A new row only when the digest changes |
@@ -196,7 +214,8 @@ Other pieces:
 - `repository_history.ex` (what git says of the commits), `versions.ex` (what an environment can be taken to),
   `database_migrations.ex` (what a database has, and how it is undone), `environment_removal.ex`: see below.
 - `agent_url.ex`: the address cloud-init gives the agent; `agent_binary.ex`: where the agent's binary is.
-- `host_vm.ex`: a machine's host VM (see "A machine and its host VM" below); `host_vm_settings.ex`: the
+- `host_vm.ex`: a machine's host VMs (see "A machine and its host VM" below); `host_vm_reports.ex`: what a
+  machine's agent says of each; `vm_set_up.ex` and `vm_check.ex`: what a new one is set up with, and the checks it passes before it takes work; `vm_records_migration.ex`: the sizes a machine kept for its one VM, given to the VM; `host_vm_settings.ex`: the
   host VM's cores, memory and disk, and the limits that keep the machine usable; `pairing.ex`: the codes a
   machine joins with.
 - `operator_key.ex`: the one SSH key a person reaches Mac host VMs with; `operator_session.ex`: a person's
@@ -320,6 +339,77 @@ The site is kept from the tickets' sandboxes: its containers are on networks no 
 on the host, its memory limits are kept from the slots (`reserved_memory_mb`), and no cleanup of runs removes its
 containers, images or volumes. A recreate of its VM is refused unless a person confirms what it erases.
 
+**Moving a site to another host with its data** (`environment_move.ex`). `EnvironmentMove.plan/2` says what would
+happen, about how long the site is down for it and what is in the way, and changes nothing; `start/3` does it as it was
+read. The version that is live is started on the new host as a deploy with a `move_id`, which its agent holds (`hold` in
+the manifest) once its images and its data services are there. Then the old host holds the site, in two steps of
+`stop_writes`: it starts the site's maintenance page (`Compose.maintenance/3`, a project of the manifest like any other)
+beside the site, and once it reads the page healthy the site stops (`saving_off_at`): every service of the live version
+is `idle`, so its agent stops them, and its data, which runs on for the copy, is then said to take no write
+(`site_data`). Visitors of the old host get the page from then until the address is on the new host. The data goes through Symphony's memory (`data_copy.ex`, `data.copy`; in no file, log or record): a `pg_dump` restored into
+another database that takes the site's name only once all of it came, and Redis's own dump loaded with its container
+stopped. Both sides say the SHA-256 they read or wrote, the rows of each table and the keys that do not expire, which
+is kept on the move as the copy ends; any difference fails the move. Then the new host keeps the copy from being
+written (`enforced` in `site_data`, below) and, once it says so, the version starts, the address goes to it (as for any deploy) and, once it answers,
+one write makes it the live version, the new data writable and the old data stopped.
+
+What each host's data may do is made from the move's row, so only one side ever takes writes, whenever Symphony or an
+agent restarts. Until that one write every failure, or a person's stop (`undo/2`), gives the old site its writes back,
+its address first when it was switched; after it there is no way back by itself. The old containers stay stopped with their
+volumes (`old_copy: kept`) until a person has them removed (`remove_old_copy/2`, confirmed by the site's name), and the
+site can't move back there before. A copy is never put over data that is not a copy's own. A Symphony from before moves
+says nothing of `site_data`: go back to one only with no move running, as the old site would stay without its writes.
+
+**The hold, and why it is enforced.** While the site is held nothing of it runs on the old host that could write:
+its app and worker containers are stopped, whatever its database account may do, so a connection that asks for writes,
+a Redis that restarts or a process that writes as it starts has nothing to write with. The maintenance page is nginx
+(`nginx:1.30.9-alpine`, pinned in `compose.ex` and in `images/base/images.txt`) with one configuration file: it
+answers every request with 503, a plain page (`Down for maintenance`) and `Retry-After: 120`. It joins only the edge
+network, under the name and port the tunnel's rule reaches the public service by, so neither the tunnel nor Cloudflare
+is written to; it joins no data network and reads no secret. Docker answers that name with the page's address and the
+site's while both run: cloudflared dials each address in turn, so one that does not listen yet (the page as it starts,
+the site as it comes back) is passed over. The site stops only once the page answers, and a page that does not answer
+within five minutes ends the move with the site untouched. A host fails a stage for lateness only on what it said since Symphony started, so a
+downtime of Symphony's longer than those five minutes fails nothing on a report from before it. The data is copied only once the old
+host says it takes no write and has read every service of the site stopped since saving went off. The page's image is pulled ahead: the old host's manifest names it (`pull_ahead`) from `start_beside` on, and its
+agent pulls it when absent, so the page starts with no pull when the site is to stop. A page that does not answer
+ends the move with the host's own words of its project (a pull refused, say), from its report's `error`, where each
+project the agent could not keep is a line: one project that fails keeps none of the others from being applied, and
+holds only the deploy whose data it is. While the page is up, the check of the address from outside
+(`AddressKeeper`) leaves the site's 503 unsaid: the site is held on purpose. The page is watched meanwhile: one its
+host reads unhealthy, stopped or gone is started again (a label that counts the times makes the host create it anew),
+at most once a minute, and the move's event says so. The page's project is `<project>-maintenance`, so an
+environment whose own project would end so (one called `maintenance`, or `<anything>-maintenance`) is refused at save.
+
+**The copy takes no write before the site is there for good.** The version has to run on the new host from `check` to
+`check_public`: its health and its address are what is checked. Until then a write would be lost if the move failed. So
+before it starts, the agent puts another Postgres account in the place of the site's, under its name and password, that
+reads everything and has no right to write; the site's own, the server's first superuser, which Postgres lets no one
+demote, is `symphony_owner` meanwhile. `BEGIN READ WRITE`, a changed setting or a migration is refused by the server.
+`writable` gives the account back first; each change is one transaction, so an agent that stops between two goes on from
+the roles it finds. Temporary tables still work. Redis refuses every write by its own setting; what is left is an app
+that changes Redis's configuration itself, and a Redis that restarts in those minutes, until the agent's next pass.
+
+What a failed move copied is stopped on the new host (`new_copy: stopping`): once the failed version is gone from it,
+its manifest asks for the data `stopped` until the host says so, then `new_copy` is `stopped` and its volumes are kept.
+The undo does not wait for it, as that host may be why the move failed, and a move to it again takes the data over.
+
+When a held move fails or is stopped, the old site comes back as it was: its data takes writes first, then the agent
+starts every service of the live version again, and the page goes only once the old host reads those services
+running: visitors get the page, never an error. A site that does not run again within five minutes keeps its page,
+and the move says so once (`not_back`: "The site did not come back on <host> within 5 minutes: <service> is
+<health>, …"); from then a person may deploy it again, and the page goes once the site runs, or once a version
+deployed meanwhile is live in its place. The data's
+read-only setting (postgres by its role's setting and new connections, Redis by asking for more replicas than it can
+have) stays under the hold as a second layer: it costs nothing, the new host's data needs it until `allow_writes`
+anyway, and it holds a move a release before the hold had begun, whose site still ran.
+
+What the hold does not cover is the new host between `check` and `allow_writes`: its data is read-only by that same
+setting, which the site's `app` role, the Postgres image's superuser, can leave (`SET default_transaction_read_only =
+off`), and a version that writes to its database as it starts (migrations its own process runs, rather than its
+`migration` service) fails there, and so fails every move, the old site coming back. Visitors reach the new host only
+once the address is switched, so what it takes in that time is lost only when the move fails after the switch.
+
 **Taking over a site put up by hand** (`adoption.ex`). `Adoption.read/2` is the dry run: it reads the host (its
 agent answers `host.read_projects` with facts, never a file's content) and Cloudflare, and says what it would adopt,
 what it would change and what is in the way: an app whose project holds data, data a deploy could not connect to
@@ -442,6 +532,40 @@ VM's own host row (`machine_id` set) and takes runs like any Linux host. The mac
 (Hyper-V's state, its heartbeat, whether the guest answers) and its own CPU and memory use, which Windows
 answers (`GetSystemTimes`, `GlobalMemoryStatusEx`); the machine takes no run (no `capacity`).
 
+**A new VM is set up once, and proves itself.** The enrolment's answer is in two parts. `set_up`
+(`VmSetUp`) holds no token, key or id of a host: it downloads the host agent, whose `symphony-agent set-up` gives the VM
+what every one of its platform has. On a Mac (`macuser.Driver.SetUpVM`): the Xcode `.xcode-version` names, at
+`/Applications/Xcode_<version>.app`, from the `.xip` a person put in `~/Library/Application Support/Symphony/images`
+(Apple gives it only to who signs in), which the guest reads while it is set up and not after; mise, shellcheck, minisign, socat, jq and
+xcodegen; the desktop user and what its sessions need; screen sharing off; the image's
+administrator with a random password kept nowhere; and the tart guest agent's RPC service, which answers `tart exec`, run
+as root from boot (`com.symphony.tart-guest-rpc`), with the image's job in a user's session left only the clipboard. The
+image runs it in the session of its administrator, who logs in by itself; at a copy's first boot nobody does, and the
+machine reaches the VM through `tart exec` to make it its host's. On Linux (`linuxsetup`): Docker, Sysbox (a GitHub job's Docker runs under it), and no
+machine id. No secret is left that two VMs made of the copy would share: the desktop user's password is removed, and the
+certificates are not made. Each VM makes its own as it becomes a host's, with `desktop-user` and `provision-desktop`: the password, the
+certificate WebDriverAgentMac is signed with and the grants that name it, and the one tests sign with, trusted for code signing in that VM
+only (`/opt/symphony/test-signing`, which `test/support/macos_release/signing.py` reads). A set-up that fails is known
+at once, with its step and what it printed: on a Mac the command in the VM ends; a Linux VM writes it on its seed disk (`set-up.txt`) and turns
+itself off, and the machine reads it there. The 90 and 30 minutes are only for one that hangs. The VM is then shut down and the
+machine keeps a **copy** of it: the tart VM `symphony.set-up.<image>.<version>`, or
+`set-up-<image>-<version>.vhdx` beside the cloud image. `user_data` then makes the VM its host's, with the token. The next VM,
+and a recreate, start from the copy and need `user_data` only. The version is a digest of the set-up's own source and the Xcode's version
+(`hostvm.SetUpVersion`, `host_agent/sources.go`), so any change of what it installs or how is another one: a copy of another one is not used, and is deleted when a new one is kept. A Mac VM made of a copy, or of the set-up that kept it, whose guest never answers at its first boot takes the copy with it: the error says so, with what `tart run` said, and the next VM is set up again. A copy a VM made of it answered from, since the agent started, stays: the silence is that VM's. One of the Mac's VMs at a time clones, keeps or deletes the copy, so none is deleted in the middle of a sibling's clone. Before anything is
+asked or erased the machine checks for the Xcode's file and for free disk (45 GB on a Mac and 30 GB on a PC without a copy, 20 GB
+with one), and says the file's name and folder, or the GB needed. While the machine makes a VM its report says so (`host_vms`' `making`):
+Symphony does not count it as silent, and the VM's first boot is counted from the last such report (`vm_making_at`). The
+token is valid for 3 hours.
+
+A VM set up this way (its mark is `/etc/symphony-agent/set-up`) runs its **checks** at its first start as a host
+(`host_agent/internal/vmcheck`): a Mac opens a small app through WebDriverAgentMac, finds its window in a picture of the
+screen, clicks it and finds the click in another; a Linux VM runs a container of the agent's own program; both
+see that nobody can open the screen over the network (port 5900), and a Mac that the image's password opens nothing. Its report's
+`vm_check` says how it stands (`running`, `passed`, or `failed` with which one). Until they pass it takes no run
+(`run_start_refusal/1`), no deploy and no moved site (`DeployPlan`), and its row says "Checking VM" or "Check failed: " and
+which (`VmCheck`). Failed ones run again every 5 minutes; once passed they never do. A VM made before all this has no mark, reports no
+`vm_check` and works as it did.
+
 **The Mac Symphony runs on is a machine too**, with no pairing: at every start Symphony enrols it itself
 (`ThisMac`, `kind` `machine`, `created_by` `symphony`, under Owned, with the Mac's hardware UUID as its
 `machine_identity`) when the credential it keeps in `<state root>/machine-agent/state/credential.json` no
@@ -452,7 +576,7 @@ It writes the channel's loopback
 address beside it, copies the `darwin-arm64` agent there and loads its launchd job (kept alive; started again
 when its identity, address or program changed). It needs tart and the agent built; without either it is
 skipped. Its agent runs the same machine mode with tart in place of Hyper-V (`host_agent/internal/tart`): the
-VM `symphony-host` is cloned from a macOS image (`ghcr.io/cirruslabs/macos-tahoe-xcode`, pulled before the
+VM `symphony-host` is cloned from the copy of one set up before, or from a macOS image (`ghcr.io/cirruslabs/macos-tahoe-xcode`, pinned by its digest, pulled before the
 enrolment so the first boot window does not time the download), given its cores, memory and disk with
 `tart set` (the disk only grows), run headless by a launchd job of its own (`tart run --no-graphics`), and
 provisioned through the guest agent (`tart exec`) with the script of `POST /agent/host_vm/enrolment`
@@ -500,13 +624,16 @@ the step's event), never the agent:
   (`infrastructure.host_vm_kept`, once, with what it holds) and reads `Silent after restart`;
 - then nothing more until the host reports from an agent started after the step (`agent_started_at`), which
   ends the episode (`infrastructure.host_recovered`); any report ends a step Symphony decided (a recreate until it said
-  yes to it), and a VM kept.
+  yes to it), but not a replace's recreate (`replace_id`), whose VM reports until it is deleted, and a VM kept.
 
 Each step is an `infrastructure.host_vm_recovery` event on the host's ledger (`by` `symphony` or `director`,
 with the reason). The machine's agent acks a command when it takes it and reports how it ended with its next
-report (`host_vm.last_command`: `type`, `ok`, `error`); a step it could not carry out is recorded on the host
+report (`host_vm.last_command`: `type`, `ok`, `error`). A failure that another command came after before a report
+carried it goes beside it (`earlier_failures`, oldest first), and is recorded for its own step or settings change; only
+`last_command` says whether a stop was taken or overtaken. A step it could not carry out is recorded on the host
 (`recovery.failed`) and its ledger (`infrastructure.host_vm_step_failed`). A failed restart is still followed by
-the recreate; after a failed recreate Symphony waits, and the machine prepares the VM again by itself. The
+the recreate; after a failed recreate Symphony waits, and the machine prepares the VM again by itself. A failed
+start is followed by nothing (`Start failed`) until a person acts or the VM's agent reports. The
 host's `status` in the hosts read is `Restarting host`, `Recreating host`, `Restart failed`, `Recreate failed`, `Silent after restart`,
 `Desktop held: …`, naming it, while something a QA pass left holds a macOS host's desktop, or `Machine offline` when the machine itself is silent. The Director's Restart and Recreate… on the host VM's
 row are Director moves (`DirectorMoves.recover_host/3`): the same step, with a `director_move` audit record and
@@ -537,6 +664,116 @@ with why it can't take an environment's data, in `host_agent/internal/hostvm/era
 The agent's apply removes only containers started from its own project folders: a project whose name someone
 else's containers have is not brought up, and the report names them. `vm.reconfigure` keeps the disk, so it erases nothing.
 
+### Several host VMs on one machine
+
+A machine holds its first VM, `symphony-host`, and others beside it. Each is a host row of its own with the machine's
+`machine_id`: its name there (`vm_name`), its size and a waiting change (`vm_size`, `vm_size_change`), its fixed
+address on a PC's switch (`vm_address`, nil for the first), its `recovery` and who stopped it (`stopped_by`). What one
+does or has done to it never touches another:
+
+- **A command names its VM** by `host_id` and `name`. The first takes `vm.*`, any other `named_vm.*`: an agent from
+  before several VMs does any `vm.*` to the one it has, and refuses the rest as unknown. Symphony also sends such an
+  agent (its report has no `host_vms`) nothing for another VM. The agent declines a command for a VM it does not have,
+  or that is another host's; one that names none is for a machine's only VM.
+- **The report** lists every VM (`host_vms`: `host_id`, `name`, `state`, `stopped`, its size, its `last_command` and
+  `earlier_failures`) and
+  repeats the first as `host_vm`; the answer does the same with each VM's host, address and settings.
+- **On the machine** the first VM keeps its files, its launchd label and its address; another's are in
+  `vms/<name>` beside them (its disk, seed, owner and address), under the label `com.tonypine.symphony.host-vm.<name>`
+  on a Mac. The switch, the NAT and the image are made once. A VM a person made by hand is none of the agent's.
+- **Memory is shared**: a VM's limit is what the machine has for VMs less what its others have, and a Mac has two
+  macOS VMs at most.
+- **Stop** shuts a VM down, and it stays so whatever restarts: nothing recovers it, no run is placed on it, and no
+  deploy goes there until **Start**. It is refused while a run, a deploy or a site's move is there, or a replace saves its tickets'
+  work or deletes it (`vm_being_replaced`), and asks first when an environment goes offline.
+- **Add a VM…** on the machine's row (`POST …/hosts/:id/vms`) gives the VM its row at once, with its size, its fixed address
+  (a Windows machine's, the first free one from .11) and what it takes. The machine makes it on `named_vm.create`, or from
+  the answer to its next report, which names every VM. Its `recovery` is the step `create` until its agent first reports:
+  "Making VM", or "Making failed" and why; the agent tries a failed making again by itself, and at once when the size
+  changes. Nothing can be restarted, recreated or stopped before the machine asked to make it. Refused: a name in use, a
+  size that does not fit beside the others, a third macOS VM, a machine with no first VM yet.
+
+The machine's row keeps its first VM's size too (`vm_settings`, `vm_settings_change`), so a Symphony from before several
+VMs reads it. `VmRecordsMigration` runs at every start and writes only where the two differ: the machine's stands.
+
+### What a VM takes at once
+
+`VmLimits` (`vm_limits` on the host's row, set with `PUT …/hosts/:id/limits` or Limits… in the app): `places`, which tickets
+and GitHub jobs share; `tickets` and `github_jobs`, the most of each; `kept_for_github`, the places tickets never take;
+`heavy_steps`, how many run at the same time; and the memory of a place (`place_reserve_mb`, `place_max_mb`) with what
+stays free (`free_memory_floor_mb`). They hold at once and restart nothing: Symphony places by them (`RemoteRuns.Places`,
+the one count of a host's places), and the agent hears them in the answer to its report (`vm_limits`) and with each
+`run.start`, so it declines a run its VM has no place for (`full`) whatever Symphony counted.
+
+A host nobody set them on works as it did before there were any: its agent's `slots_total` places, all of them for tickets, no
+check of free memory, no reservation. The first change of any number stores them all.
+
+A macOS VM takes tickets or GitHub jobs, never both: macOS can't keep a job's network apart from a ticket's app under test on
+the VM's loopback (see GitHub jobs below). `VmLimits.check/3` refuses both in one sentence, the app's Limits… says the same
+before Save, and a Mac's first VM takes tickets while a VM added beside it starts with GitHub jobs only (`VmLimits.default/2`).
+`VmLimitsMigration` runs at every start: a Mac VM whose saved limits take both keeps its tickets, and its `github_jobs` and
+`kept_for_github` go to 0, with the reason on `infrastructure.host_limits_changed`. A Linux VM takes both.
+
+On a Linux VM with limits a run's container reserves `place_reserve_mb` and may use `place_max_mb`, with no swap. A process
+killed for memory is told on the ticket (`out_of_memory`).
+
+A heavy step (the build, tests and end-to-end steps, `run_tests`, `run_e2e_tests`, a failed check run again, an Android
+session) waits for its turn on the agent (`POST /run/heavy-step` on the socket of the run's sandbox,
+`host_agent/internal/heavy`, `SymphonyElixir.Runner.HeavySteps`): first come first served, the steps of one ticket
+sharing a turn, given back when the connection closes. The ticket says what it waits for, and the wait counts against no
+time limit. A build an agent starts itself in its shell takes no turn: only its memory and its cores hold it.
+
+### GitHub jobs
+
+A workflow's job whose `runs-on` is `symphony-linux` or `symphony-macos` runs on a VM that takes GitHub jobs (`vm_limits`), in GitHub's
+own runner program, registered for that one job (`SymphonyElixir.GitHubRunners` and its modules say the rules). Two tables hold it:
+`symphony_infrastructure_github_jobs`, what GitHub said of each job, and `symphony_infrastructure_runners`, the runners started.
+
+- A runner is missing when a repository has more queued jobs with the same labels than runners waiting with them. GitHub hands a runner
+  any job its labels fit, so none is ever started for one job. Releases go first. Runners that end without a job one after the other wait longer each time.
+- The host gets `github_runner.start`, fetches the configuration from `GET /agent/github_runners/:id/configuration`, where GitHub makes it at
+  that moment, and lists its runners in every report. One it no longer lists is gone. The configuration works once, and is
+  never stored, logged or on a command line.
+- On Linux (`host_agent/internal/githubrunner/`) a job is a container under Sysbox with a Docker of its own, on a network that
+  reaches the internet and neither the VM nor any private network. It is held to its place's memory, its place's share of the
+  VM's CPUs and 8192 processes, as tickets run beside it. Its Docker and caches are each an ext4 file system in a sparse file
+  of the VM's (`/var/lib/symphony/github-disks`, three quarters and one quarter of the job's disk), on a loop device a volume
+  of the runner's mounts (`githubrunner/disks.go`). A job's disk is its place's share of the VM's less a reserve for the rest
+  of the VM, 20 GB or a quarter of a larger disk: 60 GB of 80 with one place, 30 GB with two. The files stay for the
+  repository's next job in the place, and count: all of them full may not pass the disk less the reserve, nor leave less
+  free than half of it. A start first removes the files of jobs that ended, those unused longest first, then gives the job
+  less, and under 5 GB it is refused and the runner says why. The volumes and loop devices go with the runner, and the
+  agent's start removes those a crash left. What a job writes elsewhere in its container, its work folder and `/tmp` among
+  it, is on the VM's own disk, as is what it writes to the folders Sysbox mounts in it (`/var/lib/kubelet`,
+  `/var/lib/containerd` and the like, kept under `/var/lib/sysbox`), and watched (`diskwatch.go`): once less than that half is free, the job that wrote most there
+  since the VM last had room, and at least 1 GB, is ended, and its runner says why; when none did, the agent's log says so.
+  Known limit: the tickets' sandboxes and their images have no disk limit, and neither the caps nor the watch holds them. A VM without Sysbox, made before this, says so and takes none.
+- On macOS (`host_agent/internal/sandbox/macuser/githubjobs.go`) a job is an account, without administrator rights, of its repository
+  and place, on a VM that takes no ticket. `pf` keeps it off the private networks and, on the loopback, off the agent's ports and
+  the VM's own ways in, SSH, Kerberos, Remote Management and screen sharing (`githubfence.go`). From the VM's first job the desktop user is fenced the same,
+  for good (the agent's start loads the fence again, as pf forgets it when the VM restarts), as a step at the desktop runs the job's code as that user; the agent's tray, if it runs as that user, no longer
+  reads the agent's status page there. What a step leaves running, whatever its program, is ended at its end, stopped first under every pid it forks itself to, with the
+  launchd jobs and LaunchAgents it added (`host_agent/internal/desktop/steps.go`); until it all is, the desktop stays held. A launchd job and a LaunchAgents file are told by what they are, not by their name: a job the step loaded again under a label that was there, with its own program, arguments or environment, is unloaded, and a file it rewrote or removed is put back and its job loaded again at once, as is a job of the host's it booted out; launchd is looked at again once nothing of the step runs, before its record goes. The record of what it found at its open, with the boot's own id, outlives a restart; after one, its processes are gone, and what it put in the LaunchAgents goes, with the job the login loaded from it. A program launchd keeps alive in the desktop user's session (the tart guest agent) is left while launchd runs it under a job as it was at the step's open. A login item a step registers through Background Task Management is not recorded nor removed: macOS keeps every user's in one root database with no supported way to list or remove one user's. Its program sits in an app bundle, never a system path, so every sweep ends it, and the network fence holds it. What another account serves on the loopback it can reach: macOS `pf` loses its tag between a packet's way out and in, so
+  no rule knows both ends. The agent shows the fence with real connections before every job (its own server reached; a port of
+  the agent's on `127.0.0.1` and `::1`, the VM's private address, the agent's status page and the ways in refused, over TCP; the agent listens on those nothing serves, so a refusal is the fence's; and over UDP, against servers of the agent's that answer each datagram, its own reached and the agent's port on `127.0.0.1` and `::1` and the private address not), and the job does not start when it fails. macOS gives an account no memory limit, so the agent
+  watches: while the VM has less memory free than has to stay free, the job that uses most beyond its place is ended, and its runner says why.
+- A step that needs the screen asks for it with `symphony-desktop-step` and waits its turn with the QA passes and the end-to-end tests, in the
+  order they asked. It runs as the desktop's user, with the variables the job names alone, while the job's folder is open to that user.
+- What the tools fetched stays for the repository's next job in the same place; the work folder and the processes do not.
+- A running job holds an update of the agent, a stop, a recreate and a change of size.
+- The agent says whether a runner took a job, from what GitHub's program prints (`Running job: `), and reports a runner's end at
+  once. Symphony then asks GitHub for the repository's jobs, unless a delivery said it already, and starts the next one's runner in the
+  same look. A runner that took a job is no failed start.
+- A job whose runner broke runs again once. A job of `release.yml` never does by itself: a question asks a person. A job whose
+  workflow run GitHub answers 404 for, or could not be read three times (counted on the job), is not run again and no one is
+  asked: `infrastructure.github_job_not_rerun` records it, with the cause.
+- The third runner in a row that fails on a VM for the same reason with no job yet is recorded, once, as
+  `infrastructure.github_runners_failing`, with the cause; no one is asked, and starts go on being tried.
+- An outside contributor's code never runs: a repository whose settings let it run without an approval gets no runner, and a job
+  of a fork gets none, nor do the jobs beside it whose runner would have all its labels. GitHub gives a job to any runner that has
+  each of its labels, so a fork's job that asks for fewer, `self-hosted` alone, is kept too, and the free runners it fits are
+  withdrawn. While Symphony can't read its runners, a report stops none of them, and the withdrawal goes by GitHub's own list.
+
 ## The agent's own build
 
 Symphony keeps every agent on the build it serves (`agent_update.ex`). Each report carries the agent's
@@ -544,13 +781,14 @@ Symphony keeps every agent on the build it serves (`agent_update.ex`). Each repo
 one `AgentBinary.sha256/1` gives for that architecture (`amd64`, `arm64`, `windows-amd64`; `darwin-arm64` only
 for the Mac's own machine and a machine's host VM, whose agents launchd keeps alive under Symphony's job: any
 other macOS host has no supervisor in this repository to start it again, and is left alone) and the host holds no run (no run spec
-placed on it, or on a machine's host VM, and no reported run starting or with its runner alive), Symphony
-sends `agent.update` on the host's command stream, deciding and recording it in one transaction, so a host
+placed on it, or on a machine's host VM, and no reported run starting or with its runner alive; a run whose
+runner waits on a person's answer is paused, not going, and holds none), Symphony
+sends `agent.update` on the host's command stream, naming those waiting runs (`waiting_runs`), deciding and recording it in one transaction, so a host
 has one update in flight (`agent_update` on the host: `to`, `from`, `sent_at`, `attempts`). It decides after
 each report and after each run's end on the host. While it is in flight placement drains the host.
 
-The agent declines it while a run is starting or a sandbox's runner is running (Symphony tries again at the
-next report), else holds its runs, downloads `GET /agent/binary/:arch`, checks it against the command's
+The agent declines it while a run is starting or a sandbox's runner is running, one of `waiting_runs`
+aside (Symphony tries again at the next report), else holds its runs, downloads `GET /agent/binary/:arch`, checks it against the command's
 `sha256`, puts it in place of its program keeping the old one aside (`host_agent/internal/selfupdate`), acks,
 and exits with code 75: systemd (`Restart=always`) or the Windows service manager (its recovery actions, for a
 service process that ends without stopping) starts the new build. The new build is on trial until Symphony
@@ -715,8 +953,15 @@ the Mac app reads the view again on each notice. Nothing polls.
 - **Every write is a ledger event.** Each write through the context records a typed `infrastructure.*`
   event (`SymphonyElixir.TicketEvents.Types`) in the same transaction, on the infrastructure stream: the
   ticket events table, under its own key (`{:subject, :infrastructure}`, events carrying `issue_id`
-  `infrastructure`), on no ticket and outside the Journal. `Infrastructure.events/0` reads it. Events
+  `infrastructure`), on no ticket. The Journal shows two of its types, `infrastructure.github_runners_failing`
+  and `infrastructure.github_job_not_rerun`, and no other. `Infrastructure.events/0` reads it. Events
   carry ids and names, never a value. Nothing is written to a log file in its place.
+- **A GitHub job's or runner's row that changes is a notice, not a ledger event.** Those rows move on several times
+  per job, so their writes (`Store.write_with_notices/1`) keep no event: each job or runner row added or changed,
+  and each queued job whose wait a look changed, sends `infrastructure.github_job_changed` (`github_job_id`,
+  `repository_id`, `state`) or `infrastructure.github_runner_changed` (`runner_id`, `host_id`, `repository_id`,
+  `state`) on the live channel only (`TicketEvents.notify/1`, issue id `infrastructure`), once the write committed, so
+  an open Runs tab (`GET /api/v1/infrastructure/runs`) reads again at once. A write that changes nothing sends none.
 
 ## Secrets
 

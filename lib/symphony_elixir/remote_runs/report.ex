@@ -8,7 +8,7 @@ defmodule SymphonyElixir.RemoteRuns.Report do
   numbers its reports from 1 and resends what Symphony has not acknowledged. The sandbox runs
   untrusted code, so a batch is checked whole before any of it is applied (`validate/1`): the `type`
   must be one the walker records through its sink (`step.started`, `step.completed`, `note`) or one
-  of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`, `service.started`, `agent.event`, `run.finished`; and `agent.usage`, its agent's token counts, and `agent.activity`, what its agent said and did, which are no ticket events: Symphony hands them to the run's waiting task, `HostRun.notify_usage/3` and `HostRun.notify_activity/2`); the payload must pass the
+  of the runner's own (`run.prepared`, `run.setup_step`, `runtime.added`, `service.started`, `heavy_step.waiting`, `heavy_step.started`, `agent.event`, `run.finished`; and `agent.usage`, its agent's token counts, and `agent.activity`, what its agent said and did, which are no ticket events: Symphony hands them to the run's waiting task, `HostRun.notify_usage/3` and `HostRun.notify_activity/2`); the payload must pass the
   ticket event catalog (`SymphonyElixir.TicketEvents.Types`) as the machine's, with the `run_id` of
   the events that name one set to the run's own, never the body's. Two more are the agent's: what
   its `run_checks` and `run_tests` tools record (`checks.ran`, `tests.ran`), which the runner runs
@@ -60,19 +60,19 @@ defmodule SymphonyElixir.RemoteRuns.Report do
 
   alias SymphonyElixir.{Artifacts, CheckProof, ChecksHold, RunStore, TicketEvents, TicketJourney}
   alias SymphonyElixir.PhaseSteps.LocalSink
-  alias SymphonyElixir.RemoteRuns.{Dispatcher, FinishedRun, HostRun, RefusedReports, RunSpec}
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, FinishedRun, HostRun, RefusedReports, RunSpec, SavedWork}
   alias SymphonyElixir.TicketEvents.Types
 
   # What the step walker records through its sink, the runner's own events and what the agent's
   # tools run in the sandbox record. Nothing else a machine may write to a ticket (a verdict, a
   # proved check, a cleared hold) is a runner's to write.
-  @reportable_types ~w(step.started step.completed question.answer_delivered question.answer_corrected note run.prepared run.setup_step runtime.added runtime.not_added service.started agent.event agent.usage agent.activity run.finished checks.refused checks.searched step.transcript checks.ran tests.ran)
+  @reportable_types ~w(step.started step.completed question.answer_delivered question.answer_corrected note run.prepared run.setup_step runtime.added runtime.not_added service.started heavy_step.waiting heavy_step.started agent.event agent.usage agent.activity run.finished checks.refused checks.searched step.transcript checks.ran tests.ran work.saved work.save_failed)
   # The reportable types the run's agent records, through the tools the runner runs for it.
   @agent_types ~w(checks.ran tests.ran)
   # The reportable types that are not ticket events but what the walker's sink does on the Mac.
   @sink_actions ~w(checks.refused checks.searched step.transcript agent.usage agent.activity)
   # The reportable types whose payload names the run: set from the path, never from the body.
-  @run_types ~w(question.answer_delivered question.answer_corrected run.prepared run.setup_step runtime.added runtime.not_added service.started agent.event run.finished)
+  @run_types ~w(question.answer_delivered question.answer_corrected run.prepared run.setup_step runtime.added runtime.not_added service.started heavy_step.waiting heavy_step.started agent.event run.finished work.saved work.save_failed)
   # The reportable types of the run's setup, which its waiting task follows (`HostRun.notify_setup/3`).
   @setup_types ~w(run.prepared run.setup_step)
   # The token counts a runner reports of its agent's turns (`SymphonyElixir.Runner.Walk`).
@@ -364,17 +364,44 @@ defmodule SymphonyElixir.RemoteRuns.Report do
     end
   end
 
-  defp keep(run_id, %{applied_through: applied} = progress, %{seq: seq, type: type} = report) do
+  # A run that only saved its ticket's work (`Dispatcher.save_work/3`) ends no run of the ticket: its end is recorded
+  # only when it could not report its save (lost, stopped), as the save that failed.
+  defp keep(run_id, progress, %{type: "run.finished"} = report) do
+    if run_kind(run_id) == "save_work", do: keep_save_end(run_id, progress, report), else: keep_event(run_id, progress, report)
+  end
+
+  defp keep(run_id, progress, report), do: keep_event(run_id, progress, report)
+
+  defp keep_save_end(_run_id, _progress, %{payload: %{outcome: "passed"}}), do: :ok
+
+  defp keep_save_end(run_id, progress, %{payload: payload} = report) do
+    error = Map.get(payload, :error) || "Its run ended (#{payload[:outcome]}) before it saved the work."
+    keep_event(run_id, progress, %{report | type: "work.save_failed", payload: %{run_id: run_id, error: String.slice(error, 0, 2_000)}})
+  end
+
+  defp keep_event(run_id, %{applied_through: applied} = progress, %{seq: seq, type: type} = report) do
     context = %{repo_key: progress.repo_key, issue_id: progress.issue_id, run_id: run_id, identifier: Map.get(progress, :identifier)}
 
     with {:ok, artifacts} <- keep_artifact(context, report),
          opts = [actor: report.actor, run_id: run_id, idempotency: "remote:#{run_id}:#{seq}", artifacts: artifacts, head_sha: report.head_sha],
          {:ok, _event} <- TicketEvents.record(progress.repo_key, progress.issue_id, type, report.payload, opts) do
       if type in @setup_types, do: HostRun.notify_setup(run_id, type, report.payload)
+      if type == "work.saved", do: keep_saved_work(progress, run_id, report.payload)
       :ok
     else
       {:error, reason} -> unavailable(run_id, applied, reason)
     end
+  end
+
+  # A save that its pieces do not bear out is not kept, and the ticket says why: the work before it stays the
+  # one put back.
+  defp keep_saved_work(progress, run_id, payload) do
+    with {:error, why} <- SavedWork.keep(run_id, payload) do
+      opts = [run_id: run_id, idempotency: "saved_work_refused:#{run_id}"]
+      {:ok, _event} = TicketEvents.record(progress.repo_key, progress.issue_id, "work.save_failed", %{run_id: run_id, error: why}, opts)
+    end
+
+    :ok
   end
 
   defp agent_completion(issue_id, run_id, event_id) do

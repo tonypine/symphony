@@ -76,6 +76,19 @@ public struct RepoStatus: Equatable {
         }
     }
 
+    /// The repo's GitHub jobs on Symphony's VMs.
+    public struct GitHubJobs: Equatable {
+        /// What a job's `runs-on` asks with, one for each system a VM takes jobs on.
+        public var labels: [String]
+        /// Why none of its jobs run here.
+        public var refused: String?
+
+        public init(labels: [String], refused: String? = nil) {
+            self.labels = labels
+            self.refused = refused
+        }
+    }
+
     public var key: String
     public var isDefault: Bool
     public var baseBranch: String?
@@ -89,6 +102,8 @@ public struct RepoStatus: Equatable {
     public var worktrees: [Worktree]
     /// Nil from a Symphony older than repo prefixes.
     public var prefix: Prefix?
+    /// Nil while no VM takes GitHub jobs.
+    public var githubJobs: GitHubJobs?
 
     public init(
         key: String,
@@ -100,9 +115,11 @@ public struct RepoStatus: Equatable {
         workflow: Workflow = Workflow(state: .valid),
         lastFetch: Fetch? = nil,
         worktrees: [Worktree] = [],
-        prefix: Prefix? = nil
+        prefix: Prefix? = nil,
+        githubJobs: GitHubJobs? = nil
     ) {
         self.prefix = prefix
+        self.githubJobs = githubJobs
         self.key = key
         self.isDefault = isDefault
         self.baseBranch = baseBranch
@@ -206,7 +223,8 @@ public enum ReposAPI {
                 guard let identifier = worktree.issueIdentifier ?? worktree.issueId else { return nil }
                 return RepoStatus.Worktree(issueIdentifier: identifier, path: worktree.path, workerHost: worktree.workerHost)
             },
-            prefix: prefix(repo)
+            prefix: prefix(repo),
+            githubJobs: repo.githubJobs.map { RepoStatus.GitHubJobs(labels: $0.labels, refused: $0.refused) }
         )
     }
 
@@ -286,7 +304,13 @@ public enum ReposAPI {
             let workerHost: String?
         }
 
+        struct GitHubJobs: Decodable {
+            let labels: [String]
+            let refused: String?
+        }
+
         struct Repo: Decodable {
+            let githubJobs: GitHubJobs?
             let key: String
             let `default`: Bool?
             let baseBranch: String?
@@ -605,6 +629,8 @@ public struct RepoDetail: Equatable, Identifiable {
     public var pause: RepoPauseControl?
     /// `WORKFLOW.md` as Symphony reports where it is, in full so it can be opened; nil while Symphony doesn't say.
     public var workflowPath: String?
+    /// Its GitHub jobs on Symphony's VMs, nil while no VM takes any.
+    public var githubJobs: RepoStatus.GitHubJobs?
 
     public init(
         key: String,
@@ -617,9 +643,11 @@ public struct RepoDetail: Equatable, Identifiable {
         manualReview: RepoField? = nil,
         actions: RepoActions = RepoActions(),
         health: RepoHealth = .notChecked(status: .stopped, poll: nil),
-        workflowPath: String? = nil
+        workflowPath: String? = nil,
+        githubJobs: RepoStatus.GitHubJobs? = nil
     ) {
         self.workflowPath = workflowPath
+        self.githubJobs = githubJobs
         self.key = key
         self.isDefault = isDefault
         self.github = github
@@ -859,7 +887,8 @@ public enum ReposList {
                 agentsProblem: warning.map { "Symphony couldn't list its running agents: \($0)" }
             ),
             health: RepoHealth.of(repo, warning: warning, runs: runs, pending: pending, now: now),
-            workflowPath: repo.workflow.path
+            workflowPath: repo.workflow.path,
+            githubJobs: repo.githubJobs
         )
     }
 

@@ -23,7 +23,7 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
   alias SymphonyElixir.AgentTools.Linear.CommentRegistry
   alias SymphonyElixir.Dispatch.HostRunHold
   alias SymphonyElixir.PrWatch.Attempts
-  alias SymphonyElixir.RemoteRuns.{FinishedRun, HostRun, Report}
+  alias SymphonyElixir.RemoteRuns.{FinishedRun, HostRun, Report, TicketContext}
 
   @pr_url "https://github.com/example/repo/pull/337"
   @now_ms 1_791_000_000_000
@@ -317,10 +317,75 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
     end
   end
 
+  describe "a run that pushed its head and opened no pull request" do
+    @no_pr [start_head: "sha-old", head: "sha-new", pr_url: nil]
+
+    test "is followed at once by the ticket's next run, which is told to open it" do
+      refute FinishedRun.pull_request_owed?("issue-progress")
+      assert finish_remote_run!("In Progress", @no_pr) == :awaiting
+
+      assert {"run.awaiting", %{reason: "The run pushed its work and opened no pull request; the ticket's next run opens it", ends_on: "next_run", owes: "pull_request"}} = remote_decision()
+      assert HostRunHold.reason("issue-progress") == nil
+      ticket = %{repo_key: "default", issue_id: "issue-progress"}
+      assert %{pull_request_owed: true, pull_request: nil} = TicketContext.gather(ticket, :implementation, run_id: "run-next", phase: "In Progress")
+      refute_received {:memory_tracker_comment, "issue-progress", _note}
+
+      # The next run opens it on the head it found, and hands it off.
+      pr_head("sha-new")
+      assert finish_remote_run!("In Progress", start_head: "sha-new") == :decided
+      assert_received {:memory_tracker_state_update, "issue-progress", "Code Review"}
+    end
+
+    test "after another that did the same is parked with a question, and a person's Unblock starts the count again" do
+      assert finish_remote_run!("In Progress", @no_pr) == :awaiting
+      capture_log(fn -> assert finish_remote_run!("In Progress", Keyword.merge(@no_pr, start_head: "sha-new", head: "sha-third")) == :decided end)
+
+      assert [%{title: "TP-337 is paused in In Progress: its runs open no pull request", why: why}] = Questions.open({:ticket, "default", "issue-progress"})
+      assert why =~ "Two runs in a row on TP-337 pushed their work to GitHub and opened no pull request"
+      assert_received {:memory_tracker_comment, "issue-progress", note}
+      assert note =~ "two runs in a row pushed their work and opened no pull request"
+
+      next_run()
+      assert FinishedRun.pull_request_owed?("issue-progress")
+
+      # With the ticket's events out of reach nothing says one is owed, and that is said.
+      unread = fn -> FinishedRun.pull_request_owed?("issue-progress") end
+      log = capture_log(fn -> refute run_store_table_unreadable(:symphony_run_store_ticket_events, unread) end)
+      assert log =~ "Whether ticket issue-progress owes a pull request could not be read"
+      assert finish_remote_run!("In Progress", Keyword.merge(@no_pr, start_head: "sha-third", head: "sha-fourth")) == :awaiting
+    end
+
+    test "waits as it is when it is asked again about the same run" do
+      assert finish_remote_run!("In Progress", @no_pr) == :awaiting
+      assert FinishedRun.redecide_awaiting(github: ProgressGitHub) == :ok
+      assert [_one] = TicketEvents.query("issue-progress", types: ["run.awaiting"])
+      assert Questions.open({:ticket, "default", "issue-progress"}) == []
+    end
+
+    test "for one closed on an older head owes another, and for one closed on this head owes none" do
+      for {closed_head, owes} <- [{"sha-closed", "pull_request"}, {"sha-new", nil}] do
+        RunStore.delete_ticket_state("issue-progress")
+        :ok = TicketPullRequest.record_created("default", "issue-progress", @pr_url, "auto/TP-337")
+        :ok = TicketPullRequest.mark_finished("default", @pr_url, "closed")
+        pr_head(closed_head)
+
+        assert finish_remote_run!("In Progress", @no_pr) == :awaiting
+        {"run.awaiting", payload} = remote_decision()
+        assert Map.get(payload, :owes) == owes
+      end
+
+      # A closed one GitHub cannot read is left to GitHub's next report.
+      RunStore.delete_ticket_state("issue-progress")
+      Application.put_env(:symphony_elixir, :progress_pr_head_result, {:error, :gh_unavailable})
+      assert finish_remote_run!("In Progress", @no_pr) == :awaiting
+      assert {"run.awaiting", %{ends_on: "github"}} = remote_decision()
+    end
+  end
+
   describe "a run's wait" do
-    # A run that pushed a head of a ticket with no PR waits on GitHub.
+    # A run whose head GitHub's branch does not have, of a ticket with no PR, waits on GitHub.
     defp finish_awaiting!(opts \\ []) do
-      assert finish_remote_run!("In Progress", [start_head: "sha-old", head: "sha-new", pr_url: nil] ++ opts) == :awaiting
+      assert finish_remote_run!("In Progress", [start_head: "sha-old", head: "sha-new", pushed_head: "sha-old", pr_url: nil] ++ opts) == :awaiting
       [finished] = FinishedRun.awaiting()
       finished
     end
@@ -598,6 +663,18 @@ defmodule SymphonyElixir.RemoteRuns.FinishedRunTest do
         pr_head("sha-new")
 
         assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new") == :decided
+        assert_received {:"$gen_cast", {:request_refresh, "default", :now}}
+      end
+    end
+
+    test "to wait for the ticket's next run dispatches it at once, and one to wait for GitHub does not" do
+      if Process.whereis(SymphonyElixir.Orchestrator) == nil do
+        Process.register(self(), SymphonyElixir.Orchestrator)
+
+        assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new", pushed_head: "sha-old", pr_url: nil) == :awaiting
+        refute_received {:"$gen_cast", {:request_refresh, "default", :now}}
+
+        assert finish_remote_run!("In Progress", start_head: "sha-old", head: "sha-new", pr_url: nil) == :awaiting
         assert_received {:"$gen_cast", {:request_refresh, "default", :now}}
       end
     end

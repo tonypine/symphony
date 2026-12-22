@@ -28,7 +28,9 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
     * `handoff_state`: the state a handoff moves the ticket to, which the plan's checks step names
       when it asks to waive checks (`SymphonyElixir.ChecksHold.question/3`);
     * `pull_request`: the ticket's pull request as Symphony recorded it (`url`, `state`), nil when
-      it has none yet, which the agent is told up front (`SymphonyElixir.Runner.KnownFacts`).
+      it has none yet, which the agent is told up front (`SymphonyElixir.Runner.KnownFacts`);
+    * `pull_request_owed`: whether an earlier run pushed the ticket's work and opened no pull request
+      (`SymphonyElixir.RemoteRuns.FinishedRun.pull_request_owed?/1`), so this one is told to open it.
 
   `encode/1` makes it JSON (artifacts as base64) and `decode/1` reads it back as the walker reads
   its stores: events as `SymphonyElixir.TicketEvents.Event`, maps with atom keys.
@@ -37,7 +39,7 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
   alias SymphonyElixir.{ChecksHold, Config, Questions, TicketPullRequest, TransitionGuard}
   alias SymphonyElixir.CodeReview.ChangeRequests
   alias SymphonyElixir.PhaseSteps.LocalSink
-  alias SymphonyElixir.RemoteRuns.TransferLimits
+  alias SymphonyElixir.RemoteRuns.{FinishedRun, TransferLimits}
   alias SymphonyElixir.TicketEvents.Event
 
   @walker_event_types ~w(step.started step.completed phase.entered ticket.moved finding.recorded finding.resolved finding.confirmed tests.ran)
@@ -55,7 +57,8 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
           artifact_max_bytes: pos_integer(),
           answered_questions: [%{asked_at: DateTime.t(), options: [%{label: String.t()}]}],
           handoff_state: String.t() | nil,
-          pull_request: %{url: String.t(), state: String.t()} | nil
+          pull_request: %{url: String.t(), state: String.t()} | nil,
+          pull_request_owed: boolean()
         }
 
   @doc "The context of a ticket with no past."
@@ -70,7 +73,8 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
       artifact_max_bytes: @default_artifact_max_bytes,
       answered_questions: [],
       handoff_state: nil,
-      pull_request: nil
+      pull_request: nil,
+      pull_request_owed: false
     }
   end
 
@@ -97,7 +101,8 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
       artifact_max_bytes: TransferLimits.artifact_max_bytes(),
       answered_questions: {:ticket, repo_key, issue_id} |> Questions.answered() |> Enum.map(&answered_question/1),
       handoff_state: handoff_state(repo_key),
-      pull_request: pull_request(repo_key, issue_id)
+      pull_request: pull_request(repo_key, issue_id),
+      pull_request_owed: FinishedRun.pull_request_owed?(issue_id)
     }
   end
 
@@ -144,7 +149,8 @@ defmodule SymphonyElixir.RemoteRuns.TicketContext do
       artifact_max_bytes: Map.get(encoded, "artifact_max_bytes") || @default_artifact_max_bytes,
       answered_questions: encoded |> Map.get("answered_questions", []) |> Enum.map(&decode_answered_question/1),
       handoff_state: Map.get(encoded, "handoff_state"),
-      pull_request: encoded |> Map.get("pull_request") |> with_atom_keys()
+      pull_request: encoded |> Map.get("pull_request") |> with_atom_keys(),
+      pull_request_owed: Map.get(encoded, "pull_request_owed") == true
     }
   end
 

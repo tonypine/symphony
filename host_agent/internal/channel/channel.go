@@ -16,9 +16,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/capacity"
 	"github.com/tonypine/symphony/host_agent/internal/download"
+	"github.com/tonypine/symphony/host_agent/internal/hostvm"
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
@@ -68,6 +71,9 @@ type Client struct {
 	// (download.StallTimeout when zero): a stream that stalls is cancelled, so the run.start
 	// waiting on it is declined rather than hold the host's commands.
 	RunnerStall time.Duration
+	// SessionSilentAfter is how long a session's input may bring nothing before it is broken off (30 seconds when
+	// zero): Symphony writes to it every 10 seconds, so a silent one is a dead connection.
+	SessionSilentAfter time.Duration
 }
 
 // New is a client of the channel at baseURL, with a timeout on every request.
@@ -164,13 +170,18 @@ func (c *Client) Pair(ctx context.Context, code string, facts MachineFacts) (Pai
 	return pairing, err
 }
 
-// ChangeVMSettings asks Symphony to give the host VM settings (a machine's agent only), as a person
-// on the machine's page did: Symphony keeps them and applies them once the VM has no run.
-func (c *Client) ChangeVMSettings(ctx context.Context, settings Settings) (VMSettings, error) {
+// ChangeVMSettings asks Symphony to give the machine's host VM hostID settings (a machine's agent only), as a person
+// on the machine's page did: Symphony keeps them and applies them once the VM has no run. An empty hostID is the first
+// VM, whose host is not made yet.
+func (c *Client) ChangeVMSettings(ctx context.Context, hostID string, settings Settings) (VMSettings, error) {
 	var answer struct {
 		VMSettings VMSettings `json:"vm_settings"`
 	}
-	err := c.do(ctx, http.MethodPut, "/vm_settings", settings, true, &answer)
+	body := struct {
+		HostID string `json:"host_id,omitempty"`
+		Settings
+	}{hostID, settings}
+	err := c.do(ctx, http.MethodPut, "/vm_settings", body, true, &answer)
 	return answer.VMSettings, err
 }
 
@@ -209,6 +220,16 @@ func (c *Client) ImagePullCredential(ctx context.Context, runID string) (sandbox
 	query := url.Values{"run_id": {runID}}
 	err := c.do(ctx, http.MethodGet, "/image_pull_credential?"+query.Encode(), nil, true, &credential)
 	return credential, err
+}
+
+// GitHubRunnerConfiguration is what the runner id starts with, made for this call: it works once, and a second call undoes the
+// first (GET /agent/github_runners/:id/configuration).
+func (c *Client) GitHubRunnerConfiguration(ctx context.Context, id string) (string, error) {
+	var answer struct {
+		Configuration string `json:"configuration"`
+	}
+	err := c.do(ctx, http.MethodGet, "/github_runners/"+url.PathEscape(id)+"/configuration", nil, true, &answer)
+	return answer.Configuration, err
 }
 
 // RefuseImagePullCredential tells Symphony the registry refused the image pull credential set at
@@ -301,6 +322,175 @@ func hostCommandPath(sessionID, part string) string {
 	return "/host_commands/" + url.PathEscape(sessionID) + "/" + part
 }
 
+// SessionSize is a live session's window: its columns and rows.
+type SessionSize struct {
+	Cols int `json:"cols"`
+	Rows int `json:"rows"`
+}
+
+// SessionInput is one frame of what a person sends a live session (vmsession): what is typed, the window's size,
+// taking or giving back the desktop, a pointer or key event while it is held, or the session's end.
+type SessionInput struct {
+	Input   []byte       `json:"input,omitempty"`
+	Size    *SessionSize `json:"size,omitempty"`
+	Control string       `json:"control,omitempty"`
+	// View is what the window shows: the whole desktop ("desktop", the default) or the front app's window ("app").
+	View  string          `json:"view,omitempty"`
+	Event json.RawMessage `json:"event,omitempty"`
+	End   bool            `json:"end,omitempty"`
+}
+
+// SessionDesktop is the desktop's state a Watch window shows: whether a person holds it, and whether a run waits
+// for it meanwhile.
+type SessionDesktop struct {
+	RunWaiting bool `json:"run_waiting"`
+	Controlled bool `json:"controlled"`
+	// Refusal is why the person does not hold control: it was not given when asked, or it stopped. Symphony takes
+	// it as control let go.
+	Refusal string `json:"refusal,omitempty"`
+	// Notice is a note for the person that changes nothing about who holds the desktop.
+	Notice string `json:"notice,omitempty"`
+}
+
+// SessionOutput is one frame a live session puts out: what the shell printed, a picture of the desktop (JPEG),
+// the desktop's state, or the session's end with its exit status and why.
+type SessionOutput struct {
+	Output  []byte          `json:"output,omitempty"`
+	Picture []byte          `json:"picture,omitempty"`
+	Desktop *SessionDesktop `json:"desktop,omitempty"`
+	Exit    *int            `json:"exit,omitempty"`
+	Cause   string          `json:"cause,omitempty"`
+}
+
+// SessionInputStream reads a live session's frames from Symphony, one at a time, as they come. One that brings
+// nothing for silentAfter is broken off: Next answers why.
+type SessionInputStream struct {
+	body        io.ReadCloser
+	decoder     *json.Decoder
+	silentAfter time.Duration
+	silence     *time.Timer
+	silent      atomic.Bool
+}
+
+// Next is the next frame; io.EOF once Symphony ended the stream. An empty frame is Symphony saying the stream lives.
+func (s *SessionInputStream) Next() (SessionInput, error) {
+	var frame SessionInput
+	err := s.decoder.Decode(&frame)
+	if err == nil {
+		// A frame read whole is the person's, even one read as the silence was called: the next read answers it.
+		if s.silence.Stop() {
+			s.silence.Reset(s.silentAfter)
+		}
+		return frame, nil
+	}
+	if s.silent.Load() {
+		return frame, fmt.Errorf("Symphony sent nothing on the session's input for %s: its connection is taken as lost", s.silentAfter)
+	}
+	return frame, err
+}
+
+// Close ends the stream.
+func (s *SessionInputStream) Close() error {
+	s.silence.Stop()
+	return s.body.Close()
+}
+
+// SessionInput opens the session's input: one long request whose answer is the frames the person sends, the
+// window's size first, kept open for as long as the session is. It is the session's own connection, never the
+// command stream's.
+func (c *Client) SessionInput(ctx context.Context, sessionID string) (*SessionInputStream, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base()+sessionPath(sessionID, "input"), nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+c.Credential)
+	// No timeout on the whole answer: it lasts the session. Symphony writes to it every 10 seconds.
+	client := &http.Client{Transport: c.HTTP.Transport, CheckRedirect: c.HTTP.CheckRedirect, Jar: c.HTTP.Jar}
+	response, err := client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode/100 != 2 {
+		defer response.Body.Close()
+		data, _ := io.ReadAll(io.LimitReader(response.Body, 64<<10))
+		return nil, refusal(http.MethodGet, sessionPath(sessionID, "input"), response.StatusCode, data)
+	}
+	stream := &SessionInputStream{body: response.Body, decoder: json.NewDecoder(response.Body), silentAfter: c.SessionSilentAfter}
+	if stream.silentAfter <= 0 {
+		stream.silentAfter = 30 * time.Second
+	}
+	stream.silence = time.AfterFunc(stream.silentAfter, func() {
+		stream.silent.Store(true)
+		_ = response.Body.Close()
+	})
+	return stream, nil
+}
+
+// SendSessionOutput gives Symphony the frames the session put out since the last send.
+func (c *Client) SendSessionOutput(ctx context.Context, sessionID string, frames []SessionOutput) error {
+	body := struct {
+		Frames []SessionOutput `json:"frames"`
+	}{frames}
+	return c.do(ctx, http.MethodPost, sessionPath(sessionID, "output"), body, true, nil)
+}
+
+func sessionPath(sessionID, part string) string {
+	return "/sessions/" + url.PathEscape(sessionID) + "/" + part
+}
+
+// CopyPiece is one piece of a site's data on its way to another host: its number in the copy, from 1, the service it is
+// of and, with End, the SHA-256 (lowercase hex) of all that service's bytes, after which the next service's come.
+type CopyPiece struct {
+	Number  int64  `json:"number"`
+	Service string `json:"service"`
+	Data    []byte `json:"data"`
+	End     bool   `json:"end,omitempty"`
+	SHA256  string `json:"sha256,omitempty"`
+}
+
+// CopyResult is how a copy went on one of its two hosts: what it read or wrote of each service, or why it failed.
+type CopyResult struct {
+	Services map[string]CopiedService `json:"services,omitempty"`
+	Error    string                   `json:"error,omitempty"`
+}
+
+// CopiedService is one service's data as a host read or wrote it. Counts are the rows of each table, or the keys that
+// do not expire of each Redis database.
+type CopiedService struct {
+	SHA256 string           `json:"sha256"`
+	Bytes  int64            `json:"bytes"`
+	Counts map[string]int64 `json:"counts"`
+}
+
+// SendCopyPiece gives Symphony one piece of the copy copyID; 503 while it has no room for it.
+func (c *Client) SendCopyPiece(ctx context.Context, copyID string, piece CopyPiece) error {
+	return c.do(ctx, http.MethodPost, copyPath(copyID, "pieces"), piece, true, nil)
+}
+
+// CopyPiece is the piece number of the copy copyID, waited for a few seconds, nil when it was not there in time.
+// Asking for it says those before it were taken.
+func (c *Client) CopyPiece(ctx context.Context, copyID string, number int64) (*CopyPiece, error) {
+	var answer struct {
+		Piece *CopyPiece `json:"piece"`
+	}
+	err := c.do(ctx, http.MethodGet, copyPath(copyID, "pieces")+"/"+strconv.FormatInt(number, 10), nil, true, &answer)
+	return answer.Piece, err
+}
+
+// KeepCopy says this host goes on with the copy copyID. It is refused once the copy failed elsewhere.
+func (c *Client) KeepCopy(ctx context.Context, copyID string) error {
+	return c.do(ctx, http.MethodPost, copyPath(copyID, "alive"), nil, true, nil)
+}
+
+// EndCopy tells Symphony how the copy copyID went on this host.
+func (c *Client) EndCopy(ctx context.Context, copyID string, result CopyResult) error {
+	return c.do(ctx, http.MethodPost, copyPath(copyID, "end"), result, true, nil)
+}
+
+func copyPath(copyID, part string) string {
+	return "/data_copies/" + url.PathEscape(copyID) + "/" + part
+}
+
 // Runner writes the tarball of the runner release of tree for platform (linux-amd64, linux-arm64,
 // darwin-arm64) to out, as Symphony serves it (GET /agent/runner/<tree>/<platform>). A release is
 // tens of megabytes, past the client's timeout: the download is bounded by ctx and by its progress,
@@ -346,13 +536,17 @@ func (c *Client) stream(ctx context.Context, address, what string, out io.Writer
 }
 
 // ReportAnswer is Symphony's answer to a report. A machine's carries what Symphony knows of its
-// host VM (nil before the VM's host is made) and its settings.
+// first host VM (nil before the VM's host is made) and its settings, and of every one it has (none from a Symphony
+// that knows one for each machine).
 type ReportAnswer struct {
 	HostVM     *HostVMSummary `json:"host_vm"`
+	HostVMs    []HostVMAnswer `json:"host_vms"`
 	VMSettings *VMSettings    `json:"vm_settings"`
 	// ClaudeCode is the Claude Code Symphony pins, for the platform the host reported: the host
 	// fetches it ahead of its runs. Nil when the host reported no platform Symphony pins one for.
 	ClaudeCode *ClaudeCodePin `json:"claude_code"`
+	// VMLimits are the limits a person set on the host's work; nil while nobody did, and from a Symphony before them.
+	VMLimits *capacity.Limits `json:"vm_limits"`
 	// InstallerSHA256 is the digest of the installer Symphony serves, without the address after it, which a
 	// Windows machine keeps to uninstall with; empty for any other and from a Symphony that has none.
 	InstallerSHA256 string `json:"installer_sha256"`
@@ -376,6 +570,14 @@ type HostVMSummary struct {
 	SlotsUsed      int    `json:"slots_used"`
 	// Recreate is what a recreate, or the VM's removal, erases; nil from a Symphony that does not say.
 	Recreate *Erasure `json:"recreate"`
+}
+
+// HostVMAnswer is one of the machine's VMs in host_vms: what Symphony knows of it, its settings, and its fixed address on
+// the machine; empty for the first one's and where the machine gives none.
+type HostVMAnswer struct {
+	HostVMSummary
+	Address    string      `json:"address"`
+	VMSettings *VMSettings `json:"vm_settings"`
 }
 
 // What a VM holds (Erasure.Holds).
@@ -405,8 +607,15 @@ func (c *Client) Report(ctx context.Context, report manifest.Report) (ReportAnsw
 type HostVMEnrolment struct {
 	HostID   string `json:"host_id"`
 	UserData string `json:"user_data"`
+	// SetUp installs what every VM of the platform has, before UserData; empty from a Symphony that has none.
+	SetUp string `json:"set_up"`
 	// Allowed says Symphony looked at what the VM holds: an older one answers any ask.
 	Allowed bool `json:"allowed"`
+}
+
+// Provisioning is what the VM is made with.
+func (e HostVMEnrolment) Provisioning() hostvm.Provisioning {
+	return hostvm.Provisioning{SetUp: e.SetUp, Identity: e.UserData}
 }
 
 // ErrNoYes is an answer of a Symphony that does not say whether the VM may be erased.
@@ -422,8 +631,9 @@ const (
 	MakingAgain = "recreate"
 )
 
-// Making is what a machine is about to do to its host VM, and for MakingAgain the step it carries out.
-type Making struct{ What, StepID string }
+// Making is what a machine is about to do to a host VM, for MakingAgain the step it carries out, and which VM: its name on
+// the machine, and its host when the machine knows it.
+type Making struct{ What, StepID, HostID, Name string }
 
 // HostVMEnrolment mints the host VM's enrolment (a machine's agent only), for a VM that runs platform
 // (hostvm.PlatformLinux: cloud-init; hostvm.PlatformMacOS: a provisioning script). It is also Symphony's yes
@@ -434,6 +644,12 @@ func (c *Client) HostVMEnrolment(ctx context.Context, platform string, making Ma
 	body := map[string]string{"platform": platform, "making": making.What}
 	if making.StepID != "" {
 		body["step_id"] = making.StepID
+	}
+	if making.HostID != "" {
+		body["host_id"] = making.HostID
+	}
+	if making.Name != "" {
+		body["name"] = making.Name
 	}
 	if err := c.do(ctx, http.MethodPost, "/host_vm/enrolment", body, true, &enrolment); err != nil {
 		return enrolment, err

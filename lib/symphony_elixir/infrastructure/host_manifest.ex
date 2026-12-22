@@ -7,7 +7,7 @@ defmodule SymphonyElixir.Infrastructure.HostManifest do
   `deploys` are the deploys it carries out or keeps up, `adopted` the projects a person started that it keeps or
   removes, `networks` the ones they share, `removals` the projects of environments being removed, which it takes away with
   their data, and `reserved_memory_mb` what they may use of its memory
-  (`SymphonyElixir.Infrastructure.HostProjects`).
+  (`SymphonyElixir.Infrastructure.HostProjects`). `site_data` is how the data of the sites that move is to be there.
   A new row is written only when what the host must run changes; the agent reports the id it applied.
   """
 
@@ -20,7 +20,7 @@ defmodule SymphonyElixir.Infrastructure.HostManifest do
   def prefix, do: "hmf"
 
   @impl true
-  def fields, do: ~w(host_id environment_revision_ids deploy_tree_id projects files images secret_names health_urls digest deploys adopted networks removals reserved_memory_mb)a
+  def fields, do: ~w(host_id environment_revision_ids deploy_tree_id projects files images secret_names health_urls digest deploys adopted networks removals reserved_memory_mb site_data pull_ahead)a
 
   @impl true
   def append_only?, do: false

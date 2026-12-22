@@ -24,6 +24,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
@@ -47,7 +48,28 @@ id)
   exit 0 ;;
 sysadminctl)
   case "$1" in
-  -addUser) echo 501 > "$state/users/$2"; [ "$3" = -fullName ] && printf '%s' "$4" > "$state/users/$2.RealName" ;;
+  -addUser)
+    # As macOS's: a user whose full name another has is not made, and it says so but exits 0. Two
+    # at once are found when <root>/s/one-at-a-time is there: the second fails, saying so.
+    if [ -f "$state/one-at-a-time" ]; then
+      mkdir "$state/adding" 2> /dev/null || { echo "sysadminctl: two at once" >&2; exit 1; }
+      sleep 0.3
+    fi
+    taken=
+    for other in "$state"/users/*.RealName; do
+      [ -f "${other%.RealName}" ] && [ "$(cat "$other")" = "$4" ] && taken=1
+    done
+    # A refused user leaves a record with no id behind, a bare one (<root>/s/users/<name>.RecordName).
+    if [ -f "$state/users/$2" ] || [ -f "$state/users/$2.RecordName" ]; then
+      echo "User named '$2' already exists." >&2
+    elif [ "$3" = -fullName ] && [ -n "$taken" ]; then
+      echo "User with full name '$4' already exists." >&2
+      touch "$state/users/$2.RecordName"
+    else
+      echo 501 > "$state/users/$2"; [ "$3" = -fullName ] && printf '%s' "$4" > "$state/users/$2.RealName"
+    fi
+    rmdir "$state/adding" 2> /dev/null
+    ;;
   -deleteUser)
     rm -f "$state/users/$2" "$state/users/$2.gid"
     # Killed once the record is gone, as the agent's stop does to it.
@@ -63,11 +85,24 @@ dscl)
   "-search /Groups") cat "$state/groups-taken" 2> /dev/null ;;
   "-create /Groups/"*) touch "$state/groups/${3#/Groups/}" ;;
   "-delete /Groups/"*) rm -f "$state/groups/${3#/Groups/}" ;;
+  "-delete /Users/"*) [ $# -eq 3 ] && rm -f "$state/users/${3#/Users/}" "$state/users/${3#/Users/}".* ;;
   "-create /Users/"*) case "$4" in PrimaryGroupID) echo "$5" > "$state/users/${3#/Users/}.gid" ;; Comment|RealName) printf '%s' "$5" > "$state/users/${3#/Users/}.$4" ;; esac ;;
-  "-read /Users/"*) [ -f "$state/users/${3#/Users/}.$4" ] || { echo "No such key: $4" >&2; exit 181; }; printf '%s: %s\n' "$4" "$(cat "$state/users/${3#/Users/}.$4")" ;;
+  "-read /Users/"*)
+    # As macOS's: a key a record has not is said on standard error, exiting 0; no record exits 56.
+    user="$state/users/${3#/Users/}"
+    if [ "$4" = UniqueID ]; then
+      if [ -f "$user" ]; then printf 'UniqueID: %s\n' "$(cat "$user")"
+      elif [ -f "$user.RecordName" ]; then echo "No such key: UniqueID" >&2
+      else echo "<dscl_cmd> DS Error: -14136 (eDSRecordNotFound)" >&2; exit 56; fi
+      exit 0
+    fi
+    [ -f "$state/users/${3#/Users/}.$4" ] || { echo "No such key: $4" >&2; exit 181; }; printf '%s: %s\n' "$4" "$(cat "$state/users/${3#/Users/}.$4")" ;;
   esac
   exit 0 ;;
 chmod)
+  # With <root>/s/take-back-fails an entry is not taken away, and with <root>/s/grant-fails one is given and said not to be.
+  [ "$1" = -a ] && [ -f "$state/take-back-fails" ] && { echo "chmod: timed out" >&2; exit 1; }
+  [ "$1" = +a ] && [ -f "$state/grant-fails" ] && { echo "chmod: timed out" >&2; exit 1; }
   # As macOS's: an access entry naming a user that is not there is refused.
   case "$1" in +a|-a)
     name=$(printf '%s' "$2" | sed -n 's/^user:\([^ ]*\) .*/\1/p')
@@ -967,9 +1002,11 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 	buildProfile := filepath.Join(f.driver.ControlRoot, ticket+"@desktop-build.sb")
 	// The build as the sandbox's user under its profile, then the tests on the run file it made as
 	// symphony-desktop, under no profile.
-	want := "desktop build: asuser 501 /opt/symphony/symphony-agent as-user 501 501 -- " + f.driver.Tools.SandboxExec + " -f " + buildProfile +
+	// Each enters the job's folder as its own user (--dir): root never does.
+	inFolder := " --dir " + resolve(macos) + " -- "
+	want := "desktop build: asuser 501 /opt/symphony/symphony-agent as-user 501 501" + inFolder + f.driver.Tools.SandboxExec + " -f " + buildProfile +
 		" /usr/bin/xcodebuild build-for-testing" + folders + " -project UITests/W.xcodeproj -scheme W -destination platform=macOS\n" +
-		"desktop job: asuser 502 /opt/symphony/symphony-agent as-user 502 20 -- /usr/bin/xcodebuild test-without-building" + folders +
+		"desktop job: asuser 502 /opt/symphony/symphony-agent as-user 502 20" + inFolder + "/usr/bin/xcodebuild test-without-building" + folders +
 		" -only-testing:W/QaKeyTests -destination platform=macOS -xctestrun " + state + "/DerivedData/Build/Products/W_macosx27.0-arm64.xctestrun\n"
 	if status != http.StatusOK || result.Output != want || result.Status != 0 {
 		t.Fatalf("%d %+v\nwant %q", status, result, want)
@@ -1257,12 +1294,21 @@ func TestADesktopJobsRefusalSaysWhy(t *testing.T) {
 }
 
 func TestAsUserReadsItsArguments(t *testing.T) {
-	uid, gid, argv, err := parseAsUser([]string{"501", "20", "--", "/usr/bin/true", "x"})
-	if err != nil || uid != 501 || gid != 20 || strings.Join(argv, " ") != "/usr/bin/true x" {
-		t.Fatalf("%d %d %v %v", uid, gid, argv, err)
+	uid, gid, dir, argv, err := parseAsUser([]string{"501", "20", "--", "/usr/bin/true", "x"})
+	if err != nil || uid != 501 || gid != 20 || dir != "" || strings.Join(argv, " ") != "/usr/bin/true x" {
+		t.Fatalf("%d %d %q %v %v", uid, gid, dir, argv, err)
 	}
-	for _, bad := range [][]string{{"501", "20", "/usr/bin/true"}, {"0", "20", "--", "/usr/bin/true"}, {"x", "20", "--", "/bin/sh"}, {"501", "20", "--"}, {"501", "20", "--", "true"}} {
-		if _, _, _, err := parseAsUser(bad); err == nil {
+	uid, gid, dir, argv, err = parseAsUser(append([]string{"501", "20", "--dir", "/Users/x/repo", "--"}, "/usr/bin/true"))
+	if err != nil || uid != 501 || gid != 20 || dir != "/Users/x/repo" || strings.Join(argv, " ") != "/usr/bin/true" {
+		t.Fatalf("%d %d %q %v %v", uid, gid, dir, argv, err)
+	}
+	if got := asUserIn("501", "20", "/Users/x/repo"); strings.Join(got, " ") != "501 20 --dir /Users/x/repo --" {
+		t.Fatalf("%v", got)
+	}
+	for _, bad := range [][]string{{"501", "20", "/usr/bin/true"}, {"0", "20", "--", "/usr/bin/true"}, {"x", "20", "--", "/bin/sh"},
+		{"501", "20", "--"}, {"501", "20", "--", "true"}, {"501", "20", "--dir", "repo", "--", "/usr/bin/true"},
+		{"501", "20", "--dir", "/repo", "/usr/bin/true"}, {"501", "20", "--dir", "/repo", "--"}} {
+		if _, _, _, _, err := parseAsUser(bad); err == nil {
 			t.Fatalf("%v read", bad)
 		}
 	}
@@ -1376,4 +1422,149 @@ func TestTheRunnersRootsAreSymphonysBundleWhenItHasACA(t *testing.T) {
 	if !slices.Contains(systemReads("/r", "/m"), resolve("/private/etc")) {
 		t.Fatal("the bundle's folder is not read by sandboxes")
 	}
+}
+
+func TestAUserSysadminctlDidNotMakeIsAnErrorSayingWhatItSaid(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if _, err := f.driver.addAccount(ctx, "first", "Same name", "/var/empty"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.driver.addAccount(ctx, "second", "Same name", "/var/empty")
+	if err == nil || !strings.Contains(err.Error(), "user second is not there after sysadminctl made it; sysadminctl said: User with full name 'Same name' already exists.") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestUsersAreMadeOneAtATime(t *testing.T) {
+	f := newFixture(t)
+	if err := os.WriteFile(filepath.Join(f.state, "one-at-a-time"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	errs := make(chan error, 2)
+	for _, name := range []string{"first", "second"} {
+		go func() {
+			_, err := f.driver.addAccount(context.Background(), name, "Run "+name, "/var/empty")
+			errs <- err
+		}()
+	}
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestARecordARefusedUserLeftIsRemovedSoTheNextTryMakesIt(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if _, err := f.driver.addAccount(ctx, "first", "Same name", "/var/empty"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.driver.addAccount(ctx, "second", "Same name", "/var/empty"); err == nil {
+		t.Fatal("a user whose full name another has was made")
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "users", "second.RecordName")); !os.IsNotExist(err) {
+		t.Fatalf("the refused user's record is still there: %v", err)
+	}
+	if _, err := f.driver.addAccount(ctx, "second", "Another name", "/var/empty"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestABareRecordOfTheNameIsRemovedBeforeTheUserIsMade(t *testing.T) {
+	f := newFixture(t)
+	if err := os.MkdirAll(filepath.Join(f.state, "users"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.state, "users", "left.RecordName"), []byte("left"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.driver.addAccount(context.Background(), "left", "Left", "/var/empty"); err != nil {
+		t.Fatal(err)
+	}
+	if argv := strings.Join(f.argv(t), "\n"); !strings.Contains(argv, "dscl . -delete /Users/left\n") {
+		t.Fatalf("argv\n%s", argv)
+	}
+}
+
+func TestAWholeUserIsNeverRemovedAsHalfMade(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if _, err := f.driver.addAccount(ctx, "whole", "Whole", "/var/empty"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.driver.removeHalfMadeUser(ctx, "whole"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.driver.removeHalfMadeUser(ctx, "nobody-at-all"); err != nil {
+		t.Fatal(err)
+	}
+	if argv := strings.Join(f.argv(t), "\n"); strings.Contains(argv, "-delete /Users/whole\n") || strings.Contains(argv, "-delete /Users/nobody-at-all") {
+		t.Fatalf("argv\n%s", argv)
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "users", "whole")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A home its job's close could not take back (chmod -a failed: a timeout under load) stays open to the desktop user, so
+// the desktop is kept from everyone, and said so, until a later try takes it back; then it is free again. A grant that
+// failed may have been given all the same: it is taken back too. And the agent's start, which closes every home, keeps
+// the desktop the same way from a home it could not close.
+func TestAHomeNotTakenBackKeepsTheDesktopFromEveryoneUntilItIs(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
+		t.Fatal(err)
+	}
+	every := takeBackAgainEvery
+	takeBackAgainEvery = 20 * time.Millisecond
+	t.Cleanup(func() { takeBackAgainEvery = every })
+	home := resolve(filepath.Join(f.driver.HomeRoot, user))
+	lock := f.driver.Desktop.Lock
+	takes := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		release, err := lock.Take(ctx, manifest.DesktopTurn{})
+		if err == nil {
+			release()
+		}
+		return err
+	}
+	keptUntilTakenBack := func(what string) {
+		t.Helper()
+		if err := takes(); err == nil || !strings.Contains(err.Error(), "still open to symphony-desktop") {
+			t.Fatalf("%s: the desktop was taken while a home is open: %v", what, err)
+		}
+		_ = os.Remove(filepath.Join(f.state, "take-back-fails"))
+		for range 200 {
+			if takes() == nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%s: the desktop stayed kept once the home was taken back", what)
+	}
+
+	closeHome, err := f.driver.openDesktop(user, home)()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(f.state, "take-back-fails"), nil, 0o644)
+	closeHome()
+	keptUntilTakenBack("a job's close")
+
+	_ = os.WriteFile(filepath.Join(f.state, "grant-fails"), nil, 0o644)
+	f.resetArgv()
+	if _, err := f.driver.openDesktop(user, home)(); err == nil {
+		t.Fatal("opened on a grant that failed")
+	}
+	_ = os.Remove(filepath.Join(f.state, "grant-fails"))
+	if !slices.Contains(f.argv(t), "chmod -a "+f.driver.desktopOpen()+" "+home) {
+		t.Fatalf("a grant that failed is not taken back:\n%s", strings.Join(f.argv(t), "\n"))
+	}
+
+	_ = os.WriteFile(filepath.Join(f.state, "take-back-fails"), nil, 0o644)
+	f.driver.CloseHomes(context.Background())
+	keptUntilTakenBack("the agent's start")
 }

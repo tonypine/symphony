@@ -88,6 +88,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
             adapters: [],
             session: %{resume_id: nil},
             resume: nil,
+            saved_work: nil,
             path_unlocks: [],
             corrections: [],
             qa: nil,
@@ -109,12 +110,12 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           ticket: %{repo_key: String.t(), issue_id: String.t(), identifier: String.t()},
           repo: %{
             git_url: String.t(),
-            base_commit: String.t(),
+            base_commit: String.t() | nil,
             branch: String.t(),
             base_branch: String.t(),
             merge_base: boolean()
           },
-          kind: RunKind.t(),
+          kind: RunKind.t() | :save_work,
           prompt: String.t() | nil,
           plan: map() | nil,
           agent: %{
@@ -125,7 +126,11 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           },
           manifest: map(),
           steps: [map()],
-          limits: %{cpus: pos_integer(), memory_mb: pos_integer()},
+          limits: %{
+            required(:cpus) => pos_integer(),
+            required(:memory_mb) => pos_integer(),
+            optional(:memory_reservation_mb) => pos_integer()
+          },
           egress: [String.t()],
           internet_access: String.t(),
           image: String.t() | nil,
@@ -138,6 +143,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
           adapters: [%{name: String.t(), tree: String.t() | nil, artifact: String.t() | nil}],
           session: %{resume_id: String.t() | nil},
           resume: resume() | nil,
+          saved_work: map() | nil,
           path_unlocks: [PathUnlock.grant()],
           corrections: [Control.answer()],
           qa: qa() | nil,
@@ -204,7 +210,7 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   The spec of a run of `kind` (a coding kind) for `ticket` (`repo_key`, `issue_id`, `identifier`)
   in a repository with `manifest`. Options: `run_id`, `git_url`, `base_commit`, `branch`, `base_branch`
   (the repository's base, which the run's branch is compared with and merges into) and `limits`
-  (`cpus`, `memory_mb`) are required; `merge_base` (default false) tells the runner to merge
+  (`cpus`, `memory_mb`, and the part of it reserved, `memory_reservation_mb`, when the host's places are set) are required; `merge_base` (default false) tells the runner to merge
   `base_commit` into the branch it checked out (`SymphonyElixir.Runner.Prepare`). `runner_tree` defaults to this build's
   (`BuildInfo.runner_tree/0`), the runner release the host fetches from Symphony, `claude_code_version`
   to the pinned one (`SymphonyElixir.ClaudeCode.Release.version/0`), which the host fetches beside it, and `image` to
@@ -277,6 +283,43 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
   end
 
   @doc """
+  The spec of a run that only saves the work of `ticket`'s sandbox on host `host_id` and ends
+  (`SymphonyElixir.RemoteRuns.Dispatcher.save_work/3`): kind `save_work`, no steps, no agent. Its
+  session is the one the ticket's last run reported, whose file the save carries. Options `run_id`,
+  `api_url`, `base_branch`, `limits`, `image`, `runner_tree` and `claude_code_version` are required.
+  """
+  @spec build_save_work(%{repo_key: String.t(), issue_id: String.t(), identifier: String.t()}, String.t(), keyword()) ::
+          t()
+  def build_save_work(%{repo_key: repo_key, issue_id: issue_id, identifier: identifier}, host_id, opts) do
+    api_url = Keyword.fetch!(opts, :api_url)
+
+    %__MODULE__{
+      run_id: Keyword.fetch!(opts, :run_id),
+      subject: {:ticket, issue_id},
+      ticket: %{repo_key: repo_key, issue_id: issue_id, identifier: identifier},
+      repo: %{git_url: api_url <> "/git", base_commit: nil, branch: "auto/#{identifier}", base_branch: Keyword.fetch!(opts, :base_branch), merge_base: false},
+      kind: :save_work,
+      manifest: %{},
+      steps: [],
+      limits: Keyword.fetch!(opts, :limits),
+      image: Keyword.fetch!(opts, :image),
+      runner_tree: Keyword.fetch!(opts, :runner_tree),
+      claude_code_version: Keyword.fetch!(opts, :claude_code_version),
+      session: %{resume_id: last_session(issue_id)},
+      host_id: host_id,
+      api_url: api_url
+    }
+  end
+
+  # The session of the ticket's last run: its last `run.dispatched`.
+  defp last_session(issue_id) do
+    case TicketEvents.query(issue_id, types: ["run.dispatched"], limit: :all) do
+      [_ | _] = dispatched -> session_of(issue_id, List.last(dispatched).payload)
+      _none -> nil
+    end
+  end
+
+  @doc """
   The git identity Symphony's clone at `directory` commits with, as a run on this Mac does: its
   `user.name` and `user.email` as git reads them there (the clone's config, else the user's, else
   the system's), each `Symphony AI <symphony-ai@users.noreply.github.com>`'s when git has none.
@@ -289,6 +332,10 @@ defmodule SymphonyElixir.RemoteRuns.RunSpec do
       email: git_config(directory, "user.email", env) || @default_commit_identity.email
     }
   end
+
+  @doc "The identity a run's commits are made with when Symphony's clone has none."
+  @spec default_commit_identity() :: commit_identity()
+  def default_commit_identity, do: @default_commit_identity
 
   defp git_config(directory, key, env) do
     options = [stderr_to_stdout: true, env: env]

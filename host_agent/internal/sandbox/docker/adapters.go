@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/capacity"
+	"github.com/tonypine/symphony/host_agent/internal/heavy"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 	"github.com/tonypine/symphony/host_agent/internal/uisession"
 )
@@ -368,10 +369,7 @@ const endSessionScript = `mark="$1"; found=" "; ` +
 // serveAgentSocket has the ticket's agent socket answer UI sessions, app services and runtime
 // fills (with the spec's image, as Create's fill), once; the services are held to the spec's
 // limits, the sandbox's, and to the images the spec names, which each of the ticket's runs sets
-// again. The limits are taken once per ticket, at its first
-// Create: a later spec with other limits has Create restore those, but the services are still cut
-// from the first. A ticket's host and slot do not change between its runs; passing the limits with
-// each start would need the services request to carry them.
+// again.
 func (d *Driver) serveAgentSocket(ticket string, spec sandbox.Spec) error {
 	d.agentMu.Lock()
 	defer d.agentMu.Unlock()
@@ -385,15 +383,20 @@ func (d *Driver) serveAgentSocket(ticket string, spec sandbox.Spec) error {
 		d.serviceImages[ticket] = images
 	}
 	images.set(spec.AppServiceImages)
+	if d.limits == nil {
+		d.limits = map[string]sandbox.Limits{}
+	}
+	d.limits[ticket] = spec.Limits
 	if _, serving := d.agentServers[ticket]; serving {
 		return nil
 	}
-	image, limits := spec.Image, spec.Limits
+	image := spec.Image
 	server := &uisession.Server{
 		Fetcher:  d.fetcher(),
 		Launcher: adapterLauncher{root: d.AdapterRoot, container: containerName(ticket), started: func() { d.watchRunner(ticket) }},
-		Services: appServices{ticket: ticket, limits: limits, images: images},
+		Services: ticketServices{driver: d, ticket: ticket},
 		Runtimes: runtimeFiller{driver: d, image: image},
+		Heavy:    heavy.Handler(&d.heavySteps, ticket),
 		Log:      d.Log,
 	}
 	if err := server.Listen(filepath.Join(d.ControlRoot, ticket, agentSocket)); err != nil {
@@ -411,6 +414,8 @@ func (d *Driver) closeAgentSocket(ticket string) {
 		_ = server.Close()
 		delete(d.agentServers, ticket)
 		delete(d.serviceImages, ticket)
+		delete(d.limits, ticket)
+		delete(d.memoryKills, ticket)
 	}
 }
 

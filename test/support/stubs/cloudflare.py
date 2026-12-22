@@ -14,13 +14,15 @@
   Cloudflare, and is counted (`dials`). cloudflared's tunnel protocol (its RPC over QUIC or HTTP/2, the edge
   certificate it pins) is not stood in: the edge below passes requests to the service itself, not through
   cloudflared, and the API's size and time limits are not enforced here (the driver's tests own those).
-- The edge (HTTPS on `--address`:`--edge-port`, under `--edge-cert`/`--edge-key`): a request whose Host is a
+- The edge (HTTPS on `--edge-port` at `--address` only, under `--edge-cert`/`--edge-key`): a request whose Host is a
   name with a CNAME to a live, dialled tunnel and whose path one of that tunnel's ingress rules takes is passed to
   the rule's service, one request per connection (an upgrade stays open); anything else is a 404, as Cloudflare's
   edge does with `http_status:404`. Each request passed on is logged as `{"edge": host, "path": path}`. A rule's
   `http_status` is answered here, and a service named as a container is (`http://site:3000`) is reached through
   the tunnel's connectors on this machine: containers of test/fixtures/deploy_e2e/connector, each taking the
-  requests sent with the token of its own tunnel, one after the other.
+  requests sent with the token of its own tunnel, one after the other. Those of a second host, a container labelled
+  `symphony.e2e.host` with a Docker of its own, are reached through it. The edge listens before the API answers;
+  if it cannot, or if it stops later, the stand-in exits non-zero with the reason on stderr.
 
 Every listener (the edge, DNS and the tunnel edge) is bound before the API answers and before the ready line
 (`cloudflare stub on ...`) is printed. A port in use is tried again for `--bind-wait` seconds (30 by default); a port
@@ -67,14 +69,30 @@ CONNECTOR_LABEL = "symphony.e2e.connector"
 CONNECTOR_PORT = 8080
 # How long a listener waits for its port while something else holds it (EADDRINUSE), in seconds.
 BIND_WAIT = 30.0
+HOST_LABEL = "symphony.e2e.host"
+
+
+def containers(label, docker=("docker",)):
+    """The running containers of `docker` with `label`."""
+    return subprocess.run([*docker, "ps", "-q", "--filter", f"label={label}"], capture_output=True, text=True).stdout.split()
 
 
 def connectors():
-    """The address of every connector container that runs on this machine."""
-    ids = subprocess.run(["docker", "ps", "-q", "--filter", f"label={CONNECTOR_LABEL}"], capture_output=True, text=True).stdout.split()
+    """How to reach every connector container that runs on this machine, or on a second host in a container of it: an
+    address, or the command that is one connection to it."""
     address = "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}"
-    inspected = [subprocess.run(["docker", "inspect", "-f", address, id], capture_output=True, text=True).stdout.split() for id in ids]
-    return [(addresses[0], CONNECTOR_PORT) for addresses in inspected if addresses]
+    inspected = [subprocess.run(["docker", "inspect", "-f", address, id], capture_output=True, text=True).stdout.split() for id in containers(CONNECTOR_LABEL)]
+    here = [(addresses[0], CONNECTOR_PORT) for addresses in inspected if addresses]
+    inside = [("docker", "exec", "-i", host, "docker") for host in containers(HOST_LABEL)]
+    return here + [[*docker, "exec", "-i", id, "/app/pass"] for docker in inside for id in containers(CONNECTOR_LABEL, docker)]
+
+
+async def connect(target):
+    """One connection to `target`, as connectors/0 gives it: its streams."""
+    if isinstance(target, list):
+        process = await asyncio.create_subprocess_exec(*target, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        return process.stdout, process.stdin
+    return await asyncio.open_connection(*target)
 
 
 class Cloudflare:
@@ -161,7 +179,7 @@ class Cloudflare:
         return base64.b64encode(json.dumps(token).encode()).decode()
 
     def upstreams(self, host, service):
-        """Where to pass a request for `host` to `service`: each address to try, and what to say there first."""
+        """Where to pass a request for `host` to `service`: each connection to try, and what to say there first."""
         target = urllib.parse.urlsplit(service)
         if target.hostname == "localhost" or re.fullmatch(r"[0-9.]+", target.hostname):
             return [((target.hostname, target.port or 80), b"")]
@@ -327,7 +345,7 @@ def bind(name, kind, host, port, wait=BIND_WAIT, reuse=False):
             if error.errno != errno.EADDRINUSE or time.monotonic() >= deadline:
                 reason = os.strerror(error.errno).lower() if error.errno else str(error)
                 waited = f" after {wait:g}s" if error.errno == errno.EADDRINUSE else ""
-                raise BindFailed(f"cloudflare stub: the {name} could not bind {host}:{port}{waited}: {reason}") from error
+                raise BindFailed(f"cloudflare stub: the {name} cannot listen on {host}:{port}{waited}: {reason}") from error
             time.sleep(0.1)
 
 
@@ -409,9 +427,9 @@ async def answer_status(writer, status):
 async def open_upstream(upstreams, head):
     """The first of `upstreams` that answers the request `head`: its streams and what it said so far, or None.
     A connector of another tunnel closes without a word."""
-    for (host, port), greeting in upstreams:
+    for target, greeting in upstreams:
         try:
-            reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), 5)
+            reader, writer = await asyncio.wait_for(connect(target), 5)
             writer.write(greeting + head)
             first = await reader.read(65536)
         except (OSError, asyncio.TimeoutError):
@@ -434,7 +452,7 @@ async def edge_connection(cloudflare, reader, writer):
         # A request's body is sent on only once its head was answered, unless it goes straight to a service.
         upstreams = cloudflare.upstreams(host, service)
         if upstreams and not upstreams[0][1]:
-            upstream_reader, upstream_writer = await asyncio.open_connection(*upstreams[0][0])
+            upstream_reader, upstream_writer = await connect(upstreams[0][0])
             upstream_writer.write(head)
         else:
             opened = await open_upstream(upstreams, head)
@@ -447,25 +465,46 @@ async def edge_connection(cloudflare, reader, writer):
         writer.close()
 
 
-def serve_edge(cloudflare, port, cert, key, sock=None):
-    """Serves the edge on `sock`, a bound TCP socket, else on one bound here to every address at `port`."""
+def edge_ended(reason):
+    """The stand-in never serves its API without an edge: an edge that ends takes the whole process down."""
+    print(reason, file=sys.stderr, flush=True)
+    os._exit(1)
+
+
+def serve_edge(cloudflare, address, port, cert, key, on_end=edge_ended, sock=None):
+    """Listens on `sock`, a bound TCP socket, else at `address`:`port`, before it returns (a port already taken
+    raises OSError here), and serves the edge in a thread. Answers the edge's server; if it ends, `on_end` is
+    called with the reason."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(cert, key)
     context.set_alpn_protocols(["http/1.1"])
-    sock = sock or bind("edge", socket.SOCK_STREAM, "0.0.0.0", port, reuse=True)
+    where = {"sock": sock} if sock is not None else {"host": address, "port": port}
+    loop = asyncio.new_event_loop()
+    try:
+        server = loop.run_until_complete(
+            asyncio.start_server(lambda r, w: edge_connection(cloudflare, r, w), ssl=context, **where))
+    except BaseException:
+        loop.close()
+        raise
 
-    async def main():
-        server = await asyncio.start_server(lambda r, w: edge_connection(cloudflare, r, w), sock=sock, ssl=context)
-        async with server:
-            await server.serve_forever()
+    def run():
+        try:
+            loop.run_until_complete(server.serve_forever())
+            reason = "its server returned"
+        except asyncio.CancelledError:
+            reason = "its server was closed"
+        except BaseException as error:  # noqa: BLE001 - any end is reported, then the process exits
+            reason = f"{type(error).__name__}: {error}"
+        on_end(f"cloudflare stub: the edge on {address}:{port} stopped: {reason}")
 
-    threading.Thread(target=lambda: asyncio.run(main()), daemon=True).start()
+    threading.Thread(target=run, daemon=True).start()
+    return server
 
 
 class CloudflareStub(StandIn):
-    def __init__(self, zone, address, port=0, log=None):
+    def __init__(self, zone, address, port=0, log=None, cloudflare=None):
         super().__init__(Handler, port=port, log=log)
-        self.cloudflare = Cloudflare(zone, address)
+        self.cloudflare = cloudflare or Cloudflare(zone, address)
         self.cloudflare.log = self.server.request_log
         self.server.cloudflare = self.cloudflare
 
@@ -498,10 +537,11 @@ def main(argv=None):
     except BindFailed as failed:
         print(failed, file=sys.stderr, flush=True)
         return 1
-    stub = CloudflareStub(args.zone, args.address, port=args.port, log=args.log)
-    threading.Thread(target=serve_dns, args=(stub.cloudflare, dns), daemon=True).start()
-    serve_tunnel_edge(stub.cloudflare, host, int(port), tunnel_edge)
-    serve_edge(stub.cloudflare, args.edge_port, args.edge_cert, args.edge_key, edge)
+    cloudflare = Cloudflare(args.zone, args.address)
+    serve_edge(cloudflare, args.address, args.edge_port, args.edge_cert, args.edge_key, sock=edge)
+    stub = CloudflareStub(args.zone, args.address, port=args.port, log=args.log, cloudflare=cloudflare)
+    threading.Thread(target=serve_dns, args=(cloudflare, dns), daemon=True).start()
+    serve_tunnel_edge(cloudflare, host, int(port), tunnel_edge)
     serve_cli(stub.server, f"cloudflare stub on {stub.url}")
     return 0
 
