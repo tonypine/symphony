@@ -173,3 +173,45 @@ func TestAStepIsRefusedWhileSomeoneElseIsAtTheDesktop(t *testing.T) {
 		t.Fatalf("output %s", output)
 	}
 }
+
+// A step's folder is checked when the step asks, and entered only by the step's own user when it starts: a job that swaps a
+// folder on the checked path for a link into another job's home meanwhile does not have the step start there. The agent
+// starts the command in "/", never in the folder (root would follow the link), and the user's own entry fails where the
+// user may not go (here a folder no one may enter, as another job's closed home is to the desktop user).
+func TestAStepsFolderSwappedForALinkAfterItsCheckIsNotEntered(t *testing.T) {
+	jobs, f := newGitHubJobs(t, "exit 0")
+	ctx := context.Background()
+	user := account{name: "symphony-gh-web-1", uid: "501", gid: "501"}
+	home := resolve(jobs.home(user.name))
+	checked := filepath.Join(home, "runner", "work", "repo")
+	other := filepath.Join(f.state, "other-home")
+	for _, folder := range []string{checked, filepath.Join(other, "repo")} {
+		if err := os.MkdirAll(folder, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	job, err := jobs.stepJob(ctx, user, desktopstep.Request{Argv: []string{"/bin/pwd"}, Dir: checked})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.Dir != "/" || !strings.Contains(strings.Join(job.Argv, " "), " --dir "+checked+" -- ") {
+		t.Fatalf("dir %q, argv %v", job.Dir, job.Argv)
+	}
+	// After the check: the job's work folder becomes a link to the other home, closed to the step's user.
+	if err := os.RemoveAll(filepath.Join(home, "runner", "work")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(home, "runner", "work")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(other, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(other, 0o755) })
+	command := exec.Command(job.Argv[0], job.Argv[1:]...)
+	command.Dir, command.Env = job.Dir, job.Env
+	output, err := command.CombinedOutput()
+	if err == nil || strings.Contains(string(output), other) {
+		t.Fatalf("the step started in the other home: %q, %v", output, err)
+	}
+}

@@ -1177,10 +1177,12 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 			env = append(env, proxyEnv(port)...)
 			return append(env, d.caBundleEnv()...)
 		}
+		// Each enters the folder as its own user (asUserIn), never root: the sandbox may have swapped a folder on its path
+		// for a link since it was checked.
 		build := append([]string{d.Tools.Launchctl, "asuser", user.uid}, d.AsUser...)
-		build = append(build, user.uid, user.gid, "--", d.Tools.SandboxExec, "-f", profilePath)
+		build = append(append(build, asUserIn(user.uid, user.gid, cwd)...), d.Tools.SandboxExec, "-f", profilePath)
 		test := append([]string{d.Tools.Launchctl, "asuser", console.uid}, d.AsUser...)
-		test = append(test, console.uid, console.gid, "--")
+		test = append(test, asUserIn(console.uid, console.gid, cwd)...)
 		return desktop.Job{
 			Turn:  manifest.DesktopTurn{Kind: manifest.DesktopTurnEndToEndTest, Sandbox: ticket},
 			Build: append(build, command.build...), BuildEnv: env(user),
@@ -1192,7 +1194,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 				}
 				return append(argv, "-xctestrun", run), nil
 			},
-			Dir: cwd, Timeout: request.TimeoutDuration(),
+			Dir: "/", Timeout: request.TimeoutDuration(),
 			Sweep: d.sessions().SweepForJob,
 			Open:  d.openDesktop(userName(ticket), home),
 		}, nil
