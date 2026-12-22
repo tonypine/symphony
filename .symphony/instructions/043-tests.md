@@ -30,3 +30,7 @@
   desktop, after the manifest's prepare, and records it as `run_tests` does. A
   test that passed runs once per round of the step, and one that failed up to 3 more times. It runs XCUITest suites only, in a run on a macOS host;
   elsewhere it says why it cannot.
+- In the app's XCUITest suite (`macos/UITests`), wait with the helpers in `TestSupport.swift`:
+  `exists(within:)`, `isGone(within:)` and `waitForValue`. Never call XCUITest's own
+  `waitForExistence`, `waitForNonExistence` or `XCTNSPredicateExpectation`: each first looks a
+  second later, so every wait costs a second even when the element is already there.

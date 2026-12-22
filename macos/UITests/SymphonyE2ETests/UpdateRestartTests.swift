@@ -171,12 +171,12 @@ final class StatusMenuApp {
 
     /// Opens the status item's menu and returns it.
     private func openMenu() throws -> XCUIElement {
-        guard statusItem.waitForExistence(timeout: 10) else { throw stop("the app shows no status item") }
+        guard statusItem.exists(within: 10) else { throw stop("the app shows no status item") }
         statusItem.click()
         let menu = statusItem.menus.firstMatch
-        if menu.waitForExistence(timeout: 3) { return menu }
+        if menu.exists(within: 3) { return menu }
         let anyMenu = app.menus.firstMatch
-        guard anyMenu.waitForExistence(timeout: 2) else { throw stop("the status item opened no menu") }
+        guard anyMenu.exists(within: 2) else { throw stop("the status item opened no menu") }
         return anyMenu
     }
 
