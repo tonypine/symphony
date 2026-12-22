@@ -4,6 +4,7 @@ package desktop
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -308,7 +309,7 @@ func TestThePassOpensWhatItsSessionsReadOnceAndClosesItWhenItsLastSessionEnds(t 
 	}
 }
 
-// A pass takes its home once, before the desktop lock, and at its end ends what it left before it closes what it opened,
+// A pass takes its home once, before the desktop lock, says its note in its record, and at its end ends what it left before it closes what it opened,
 // and gives the home back once the lock is given back.
 func TestAPassTakesItsHomeBeforeTheLockAndHandsItBackAfter(t *testing.T) {
 	sessions := newSessions(t, "symphony-desktop")
@@ -324,11 +325,13 @@ func TestAPassTakesItsHomeBeforeTheLockAndHandsItBackAfter(t *testing.T) {
 		note("leftovers")
 		return nil, nil
 	}
-	homing := func() Session {
+	var record, second bytes.Buffer
+	homing := func(stderr *bytes.Buffer) Session {
 		session := echoing("pass-1")
+		session.Stderr = stderr
 		session.Home = func(context.Context) (func(), string, error) {
 			note("home")
-			return func() { note("after") }, "", nil
+			return func() { note("after") }, "the home is handed back in parts", nil
 		}
 		session.Open = func() (func(), error) {
 			note("open")
@@ -336,11 +339,11 @@ func TestAPassTakesItsHomeBeforeTheLockAndHandsItBackAfter(t *testing.T) {
 		}
 		return session
 	}
-	primary, err := sessions.Start(context.Background(), homing())
+	primary, err := sessions.Start(context.Background(), homing(&record))
 	if err != nil {
 		t.Fatal(err)
 	}
-	catalog, err := sessions.Start(context.Background(), homing())
+	catalog, err := sessions.Start(context.Background(), homing(&second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -355,6 +358,10 @@ func TestAPassTakesItsHomeBeforeTheLockAndHandsItBackAfter(t *testing.T) {
 	got := strings.Join(slices.Compact(order), ", ")
 	if got != "home held=false, leftovers held=true, open held=true, leftovers held=true, close held=true, leftovers held=true, after held=false" {
 		t.Fatalf("order: %s", got)
+	}
+	// The home's note is the pass's record (its first session's stderr), once.
+	if record.String() != "the home is handed back in parts\n" || second.Len() != 0 {
+		t.Fatalf("records %q, %q", record.String(), second.String())
 	}
 }
 

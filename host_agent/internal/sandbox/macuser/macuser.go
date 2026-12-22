@@ -264,10 +264,17 @@ type Driver struct {
 	desktopUser string
 	// homeTurns are the homes' turns, each a chan struct{} of one (takeHome).
 	homeTurns sync.Map
+	// migrating are the homes' users whose migration this agent runs now (migrateHome).
+	migrating sync.Map
 	// closingHomes is CloseHomes's walk through the homes, on its own.
 	closingHomes sync.WaitGroup
-	// handBackFrom is where the next hand-back of a home its last one's bound stopped goes on (handBack).
-	handBackFrom sync.Map
+	// sweeps are the homes handed back in parts, by resolved path, opens how many times a job opened each, and sweeping
+	// those a sweeper goes on with (handBack), all under sweepsMu; sweepers counts the sweepers.
+	sweepsMu sync.Mutex
+	sweeps   map[string]*sweep
+	opens    map[string]int
+	sweeping map[string]bool
+	sweepers sync.WaitGroup
 	// existingDesktopUser: desktopUser is a user to use as it is (UseExistingDesktopUser).
 	existingDesktopUser bool
 
@@ -713,11 +720,15 @@ func (d *Driver) openHome(owner, home string) (hold desktop.HomeHold, open func(
 			return nil, err
 		}
 		opened = true
+		d.opened(home)
 		return func() {
 			ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 			defer cancel()
 			if err := d.takeBackHome(ctx, home, d.desktopOpen()); err != nil {
-				d.Log.Printf("%s: the desktop user keeps the home after its desktop job: %v", owner, err)
+				// A home the desktop user may still reach is not handed back: what it makes there would be
+				// given away with the rest. The next take-back (the home's next job, the agent's start) hands back.
+				opened = false
+				d.Log.Printf("%s: the desktop user keeps the home after its desktop job, so it is not handed back: %v", owner, err)
 			}
 		}, nil
 	}
@@ -746,7 +757,7 @@ func (d *Driver) openFor(ctx context.Context, owner, home string) (console, user
 // a desktop job or pass from its hold to the end of its hand-back (openHome), the agent's start (CloseHomes), or a GitHub
 // job's account being readied (ensureAccount).
 func (d *Driver) takeHome(ctx context.Context, home string) (release func(), err error) {
-	turn, _ := d.homeTurns.LoadOrStore(home, make(chan struct{}, 1))
+	turn, _ := d.homeTurns.LoadOrStore(resolve(home), make(chan struct{}, 1))
 	select {
 	case turn.(chan struct{}) <- struct{}{}:
 		var once sync.Once
@@ -773,35 +784,63 @@ func (d *Driver) endingLeftovers(open func() (func(), error)) func() (func(), er
 	}
 }
 
-// The bound of a hand-back: the names it looks at and the time it takes, at most. A home past it is handed back in part:
-// the next hand-back of the home (its next desktop job's, a GitHub job's next start) goes on where it stopped
-// (handBackFrom), and the home's next desktop job says so first in its output (handBackNote). An agent that starts again
-// starts over.
+// The bound of a part of a hand-back: the names it looks at and the time it takes, at most. A home past it is handed back
+// in parts (handBack), one at a time with the home's jobs, and the home's desktop jobs say so first in their output
+// meanwhile (handBackNote).
 var (
 	handBackEntries = 2_000_000
 	handBackWithin  = 5 * time.Minute
 )
 
+// sweep is a hand-back of a home in parts: where its next part goes on ("" the start), and how many times a job had
+// opened the home when it began (openHome).
+type sweep struct {
+	next   string
+	opened int
+}
+
 // handBack gives user, the home's, everything in home the desktop user made (beneath.Folder.HandOver): its desktop job
 // has ended, and the home's user works on what it left as on its own. What the job ran is ended first (a GitHub step's
 // close, a ticket's desktop job's close: endingLeftovers; a pass's end), and the desktop user has lost the home's search
 // right, so nothing more is made in it meanwhile. Its caller holds the home (takeHome).
+//
+// A home its bound stops is handed back in parts: a sweeper goes on with the next part on its own, the home taken for
+// each, so the home's jobs go between them, and the next part goes on where the last stopped. A sweep that reached the
+// end while a job opened the home since it began goes over the whole home once more: what the job made before where the
+// sweep had got to is not looked at otherwise. So a home is all handed back once its jobs stop.
 func (d *Driver) handBack(home string, desktopUser, user account) error {
+	done, err := d.handBackPart(home, desktopUser, user)
+	if !done {
+		d.sweepOn(home, desktopUser, user)
+	}
+	return err
+}
+
+// handBackPart is one part of home's sweep, its caller holding the home, and answers whether the sweep is done.
+func (d *Driver) handBackPart(home string, desktopUser, user account) (done bool, err error) {
 	from, fromErr := strconv.Atoi(desktopUser.uid)
 	uid, uidErr := strconv.Atoi(user.uid)
 	gid, gidErr := strconv.Atoi(user.gid)
 	if err := errors.Join(fromErr, uidErr, gidErr); err != nil {
-		return err
+		return true, err
 	}
 	folder, err := beneath.Open(filepath.Dir(home), filepath.Base(home))
 	if err != nil {
-		return err
+		return true, err
 	}
 	defer folder.Close()
-	bound := beneath.Bound{Entries: handBackEntries, Until: time.Now().Add(handBackWithin)}
-	if next, ok := d.handBackFrom.Load(home); ok {
-		bound.From = next.(string)
+	key := resolve(home)
+	d.sweepsMu.Lock()
+	if d.sweeps == nil {
+		d.sweeps, d.opens, d.sweeping = map[string]*sweep{}, map[string]int{}, map[string]bool{}
 	}
+	part := d.sweeps[key]
+	if part == nil {
+		part = &sweep{opened: d.opens[key]}
+		d.sweeps[key] = part
+	}
+	bound := beneath.Bound{Entries: handBackEntries, Until: time.Now().Add(handBackWithin), From: part.next}
+	d.sweepsMu.Unlock()
 	handOver := d.HandOver
 	if handOver == nil {
 		handOver = func(home *beneath.Folder, from, uid, gid int, bound beneath.Bound) (beneath.HandedOver, error) {
@@ -809,28 +848,89 @@ func (d *Driver) handBack(home string, desktopUser, user account) error {
 		}
 	}
 	walk, err := handOver(folder, from, uid, gid, bound)
-	if walk.Next != "" {
-		d.handBackFrom.Store(home, walk.Next)
-	} else {
-		d.handBackFrom.Delete(home)
+	d.sweepsMu.Lock()
+	defer d.sweepsMu.Unlock()
+	switch {
+	case walk.Next != "":
+		part.next = walk.Next
+		return false, err
+	case d.opens[key] != part.opened:
+		part.next, part.opened = "", d.opens[key]
+		return false, err
 	}
-	return err
+	delete(d.sweeps, key)
+	return true, err
 }
 
-// handBackNote is what a desktop job of home's says first in its output when the home's last hand-back stopped at its
-// bound, "" when it did not.
+// sweepOn goes on with home's sweep on its own, one part at a time, each holding the home, until it is done; one at a
+// time for a home.
+func (d *Driver) sweepOn(home string, desktopUser, user account) {
+	key := resolve(home)
+	d.sweepsMu.Lock()
+	if d.sweeping[key] {
+		d.sweepsMu.Unlock()
+		return
+	}
+	d.sweeping[key] = true
+	d.sweepsMu.Unlock()
+	d.sweepers.Add(1)
+	go func() {
+		defer d.sweepers.Done()
+		for {
+			release, _ := d.takeHome(context.Background(), home)
+			d.sweepsMu.Lock()
+			_, going := d.sweeps[key]
+			if !going {
+				// Done by a part a job's hand-back ran meanwhile.
+				delete(d.sweeping, key)
+			}
+			d.sweepsMu.Unlock()
+			if !going {
+				release()
+				return
+			}
+			done, err := d.handBackPart(home, desktopUser, user)
+			release()
+			if err != nil && !errors.Is(err, beneath.ErrBounded) {
+				d.Log.Printf("%s: what the desktop user made in the home is not all the home's user's: %v", user.name, err)
+			}
+			if done {
+				d.sweepsMu.Lock()
+				delete(d.sweeping, key)
+				d.sweepsMu.Unlock()
+				return
+			}
+		}
+	}()
+}
+
+// opened counts a desktop job's open of home: a sweep that began before it goes over the home once more (handBack).
+func (d *Driver) opened(home string) {
+	d.sweepsMu.Lock()
+	defer d.sweepsMu.Unlock()
+	if d.opens == nil {
+		d.sweeps, d.opens, d.sweeping = map[string]*sweep{}, map[string]int{}, map[string]bool{}
+	}
+	d.opens[resolve(home)]++
+}
+
+// handBackNote is what a desktop job of home's says first in its output while the home is handed back in parts, ""
+// when it is not.
 func (d *Driver) handBackNote(home string) string {
-	next, ok := d.handBackFrom.Load(home)
-	if !ok {
+	d.sweepsMu.Lock()
+	defer d.sweepsMu.Unlock()
+	if d.sweeps[resolve(home)] == nil {
 		return ""
 	}
-	return fmt.Sprintf("symphony: what the desktop user made in this home is not all handed back to its user yet: the last "+
-		"hand-back stopped at its bound (%d names, %s) at %s; it goes on from there after this job", handBackEntries, handBackWithin, next)
+	return fmt.Sprintf("symphony: what the desktop user made in this home is not all handed back to its user yet: it is "+
+		"handed back in parts (each at most %d names, %s), between the home's jobs, until it is all", handBackEntries, handBackWithin)
 }
 
 // handBackAll is handBack for the home of the user named owner, the accounts looked up first: the agent's start, a
 // GitHub job's start.
 func (d *Driver) handBackAll(ctx context.Context, home, owner string) error {
+	ctx, cancel := context.WithTimeout(ctx, controlTimeout)
+	defer cancel()
 	desktopUser, desktopFound, err := d.lookup(ctx, d.desktopUserName())
 	if err != nil || !desktopFound {
 		return err
@@ -867,58 +967,54 @@ func noSuchEntry(err error) bool {
 }
 
 // CloseHomes takes back from the desktop user every home a desktop job had open when the agent last stopped (openHome),
-// and the whole home sandboxes made before the job-only grant gave it, hands back what a job the stop cut short made
-// there, and migrates the home once (migrateHome). The agent runs it at start. It takes every home first, at once, and
-// answers: the rest runs on its own, a home after the other, each given up when it is done, so the agent serves at once.
-// A desktop job or pass of a home not done yet waits for it at its hold, before the desktop lock (openHome), and a
-// GitHub job of the home at its account's readying (ensureAccount), as long as each waits; the others run.
+// and the whole home sandboxes made before the job-only grant gave it, before it answers: the agent runs it at start,
+// before it serves, and no job of another ticket's reaches a home left open. Then, on their own, a home beside the other,
+// it hands back what a job the stop cut short made there and migrates the home once (migrateHome), each home held
+// (takeHome) until it is done, so the agent serves at once. A desktop job or pass of a home not done yet waits for it
+// at its hold, before the desktop lock (openHome), and a GitHub job of the home at its account's readying
+// (ensureAccount), as long as each waits; the others run.
 func (d *Driver) CloseHomes(ctx context.Context) {
 	entries, err := os.ReadDir(d.HomeRoot)
 	if err != nil {
 		d.Log.Printf("sandboxes' homes: %v", err)
 		return
 	}
-	type held struct {
-		name, home string
-		release    func()
-	}
-	var homes []held
 	for _, entry := range entries {
 		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), userPrefix) && !strings.HasPrefix(entry.Name(), githubPrefix) {
 			continue
 		}
-		home := filepath.Join(d.HomeRoot, entry.Name())
+		name, home := entry.Name(), filepath.Join(d.HomeRoot, entry.Name())
 		release, err := d.takeHome(ctx, home)
 		if err != nil {
-			d.Log.Printf("%s: the home is not closed at the agent's start: %v", entry.Name(), err)
+			d.Log.Printf("%s: the home is not closed at the agent's start: %v", name, err)
 			continue
 		}
-		homes = append(homes, held{entry.Name(), home, release})
-	}
-	d.closingHomes.Add(1)
-	go func() {
-		defer d.closingHomes.Done()
-		for _, home := range homes {
-			d.closeHome(home.name, home.home)
-			home.release()
+		// The home's user's own entry, which an earlier agent gave a ticket's home, goes too.
+		takeBack, cancel := context.WithTimeout(context.Background(), controlTimeout)
+		if err := d.takeBackHome(takeBack, home, d.desktopOpen(), "user:"+d.desktopUserName()+" allow "+homeRights,
+			"user:"+name+" allow "+homeRights); err != nil {
+			d.Log.Printf("%s: %v", name, err)
 		}
-	}()
+		cancel()
+		d.closingHomes.Add(1)
+		go func() {
+			defer d.closingHomes.Done()
+			defer release()
+			d.closeHome(name, home)
+		}()
+	}
 }
 
-// closeHome is CloseHomes for the home of the user named name, which its caller holds.
+// closeHome is the rest of CloseHomes for the home of the user named name, which its caller holds, the home taken back:
+// what a desktop job the agent's stop cut short made there is handed back, then the home is migrated.
 func (d *Driver) closeHome(name, home string) {
-	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
-	defer cancel()
-	// A desktop job the agent's stop cut short did not hand back what it made.
-	if err := d.handBackAll(ctx, home, name); err != nil {
+	if err := d.handBackAll(context.Background(), home, name); err != nil {
 		d.Log.Printf("%s: what the desktop user made in the home is not all the home's user's: %v", name, err)
 	}
-	// The home's user's own entry, which an earlier agent gave a ticket's home, goes too.
-	if err := d.takeBackHome(ctx, home, d.desktopOpen(), "user:"+d.desktopUserName()+" allow "+homeRights,
-		"user:"+name+" allow "+homeRights); err != nil {
-		d.Log.Printf("%s: %v", name, err)
-	}
-	if user, found, err := d.lookup(ctx, name); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+	user, found, err := d.lookup(ctx, name)
+	cancel()
+	if err != nil {
 		d.Log.Printf("%s: %v", name, err)
 	} else if found {
 		d.migrateHome(context.Background(), home, user)
@@ -979,11 +1075,53 @@ func (d *Driver) markMigrated(name string) error {
 // migrateHome runs migrateScript in home, as user, until a try is done: its caller holds the home (takeHome). As the
 // user, not root: what it changes it could change itself, whatever a link in the home leads to. The script runs in a
 // process group of its own, killed whole past migrateWithin.
+//
+// A run outlives the agent that started it when the agent stops (its own process group): its group is kept in
+// <name>.pgid while it runs, and the next migration of the home kills what of that group still runs as the user, and
+// counts it as a try that failed. It also holds <name>.lock, which the run's processes keep held while any lives: a run
+// that still holds it (one whose group could not be killed) is left to end, and the migration is not tried meanwhile, nor
+// counted. So two runs never change the same home's entries at once (chmod -a# takes an entry by its place).
 func (d *Driver) migrateHome(ctx context.Context, home string, user account) {
 	marker := filepath.Join(d.migrated(), user.name)
 	if _, err := os.Stat(marker); err == nil {
 		return
 	}
+	if err := rootDir(d.migrated(), 0o700); err != nil {
+		d.Log.Printf("%s: the home's migration: %v", user.name, err)
+		return
+	}
+	lock, err := os.OpenFile(marker+".lock", os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		d.Log.Printf("%s: the home's migration: %v", user.name, err)
+		return
+	}
+	defer lock.Close()
+	locked := func() bool { return syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil }
+	if !locked() {
+		if _, ours := d.migrating.Load(user.name); ours {
+			d.Log.Printf("%s: the home's migration is not tried now: a run of it still holds its lock", user.name)
+			return
+		}
+		// An earlier agent's run, which holds the lock while any of its processes lives.
+		if d.endOrphanedMigration(user) && d.migrationFailed(user, "a run an earlier agent started did not end") {
+			return
+		}
+		for range 50 {
+			if locked() {
+				break
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		if !locked() {
+			d.Log.Printf("%s: the home's migration is not tried now: a run of it still holds its lock", user.name)
+			return
+		}
+	} else if d.endOrphanedMigration(user) && d.migrationFailed(user, "a run an earlier agent started did not end") {
+		// An earlier agent's run that let the lock go (it ended, or its processes dropped it) did not end as done.
+		return
+	}
+	d.migrating.Store(user.name, true)
+	defer d.migrating.Delete(user.name)
 	caller := ctx
 	ctx, cancel := context.WithTimeout(ctx, migrateWithin)
 	defer cancel()
@@ -994,7 +1132,17 @@ func (d *Driver) migrateHome(ctx context.Context, home string, user account) {
 	command.Dir, command.Env, command.WaitDelay = "/", []string{"HOME=" + home, "PATH=/usr/bin:/bin"}, time.Second
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	command.Cancel = func() error { return syscall.Kill(-command.Process.Pid, syscall.SIGKILL) }
-	said, err := command.CombinedOutput()
+	// The run's processes hold the lock with the agent, and alone once it is gone.
+	command.ExtraFiles = []*os.File{lock}
+	var said bytes.Buffer
+	command.Stdout, command.Stderr = &said, &said
+	if err = command.Start(); err == nil {
+		if writeErr := os.WriteFile(marker+".pgid", []byte(strconv.Itoa(command.Process.Pid)+"\n"), 0o600); writeErr != nil {
+			d.Log.Printf("%s: the migration's process group is not kept: %v", user.name, writeErr)
+		}
+		err = command.Wait()
+		_ = os.Remove(marker + ".pgid")
+	}
 	if err == nil {
 		if err := d.markMigrated(user.name); err != nil {
 			d.Log.Printf("%s: the home could not be marked migrated: %v", user.name, err)
@@ -1007,29 +1155,75 @@ func (d *Driver) migrateHome(ctx context.Context, home string, user account) {
 		d.Log.Printf("%s: the home's migration was cut short by its caller: %v", user.name, caller.Err())
 		return
 	}
+	d.migrationFailed(user, fmt.Sprintf("%v: %s", err, strings.TrimSpace(said.String())))
+}
+
+// endOrphanedMigration kills what still runs, as user, of the migration run whose group <name>.pgid keeps (one the agent
+// that started it did not see end), and answers whether there was such a run. A process of the group that is not the
+// user's (its number taken again since) is left alone.
+func (d *Driver) endOrphanedMigration(user account) bool {
+	kept := filepath.Join(d.migrated(), user.name+".pgid")
+	data, err := os.ReadFile(kept)
+	if err != nil {
+		return false
+	}
+	defer os.Remove(kept)
+	pgid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil || pgid <= 1 {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+	defer cancel()
+	for range 50 {
+		output, err := d.run(ctx, d.Tools.Ps, "-axo", "pid=,pgid=,uid=")
+		if err != nil {
+			d.Log.Printf("%s: the migration an earlier agent started could not be looked for: %v", user.name, err)
+			return true
+		}
+		var running []int
+		for _, line := range strings.Split(string(output), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) == 3 && fields[1] == strconv.Itoa(pgid) && fields[2] == user.uid {
+				if pid, err := strconv.Atoi(fields[0]); err == nil {
+					running = append(running, pid)
+				}
+			}
+		}
+		if len(running) == 0 {
+			return true
+		}
+		for _, pid := range running {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	d.Log.Printf("%s: the migration an earlier agent started still runs after it was killed", user.name)
+	return true
+}
+
+// migrationFailed counts a try of user's home's migration that failed, saying why, and answers whether it was the last:
+// past migrateTries the home is marked migrated, what is left logged and not tried again.
+func (d *Driver) migrationFailed(user account, why string) (last bool) {
+	marker := filepath.Join(d.migrated(), user.name)
 	tries := 1
 	if kept, readErr := os.ReadFile(marker + ".tries"); readErr == nil {
 		if before, convErr := strconv.Atoi(strings.TrimSpace(string(kept))); convErr == nil {
 			tries = before + 1
 		}
 	}
-	d.Log.Printf("%s: the home's entries of an earlier agent are not all migrated (try %d of %d): %v: %s", user.name, tries,
-		migrateTries, err, strings.TrimSpace(string(said)))
+	d.Log.Printf("%s: the home's entries of an earlier agent are not all migrated (try %d of %d): %s", user.name, tries, migrateTries, why)
 	if tries >= migrateTries {
 		d.Log.Printf("%s: the home's migration is not tried again after %d tries: what is left keeps an earlier agent's entries", user.name, tries)
 		if err := d.markMigrated(user.name); err != nil {
 			d.Log.Printf("%s: the home could not be marked migrated: %v", user.name, err)
 		}
 		_ = os.Remove(marker + ".tries")
-		return
+		return true
 	}
-	err = rootDir(d.migrated(), 0o700)
-	if err == nil {
-		err = os.WriteFile(marker+".tries", []byte(strconv.Itoa(tries)+"\n"), 0o600)
-	}
-	if err != nil {
+	if err := os.WriteFile(marker+".tries", []byte(strconv.Itoa(tries)+"\n"), 0o600); err != nil {
 		d.Log.Printf("%s: the home's failed try could not be counted: %v", user.name, err)
 	}
+	return false
 }
 
 // consoleUser is the user logged in at the desktop, found false when no one is.
