@@ -186,7 +186,7 @@ func TestASandboxOnAHostWithoutTheDesktopUserMakesItBeforeItsHome(t *testing.T) 
 		if strings.HasPrefix(line, "sysadminctl -addUser "+DesktopUser+" ") {
 			made = i
 		}
-		if strings.HasPrefix(line, "chmod +a "+f.driver.desktopInherited()) {
+		if strings.HasPrefix(line, "chmod +a "+f.driver.desktopInherited()[0]) {
 			shared = i
 		}
 	}

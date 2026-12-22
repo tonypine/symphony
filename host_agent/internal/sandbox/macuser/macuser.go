@@ -355,8 +355,13 @@ const (
 	// folderRights are what the sandbox user, and the desktop user while a desktop job of the
 	// sandbox runs, have on a folder of the home.
 	folderRights = "list,add_file,search,add_subdirectory,delete_child,readattr,writeattr,readextattr,writeextattr,readsecurity"
-	// homeRights are what the sandbox user has on the home and everything made in it later.
-	homeRights     = folderRights + ",file_inherit,directory_inherit"
+	// homeRights are what an earlier agent gave a home's user and the desktop user on the home and everything made in
+	// it later: CloseHomes takes them back.
+	homeRights = folderRights + ",file_inherit,directory_inherit"
+	// fileRights are the desktop user's on a file of a home, by their folder names as chmod reads them: read, write,
+	// append and the attributes, not execute. A file is run by its mode's bits, so a file made not executable (chmod
+	// a-x) is not, as on any Mac; write stays, for a file of the job's a step writes (the runner's GITHUB_OUTPUT).
+	fileRights     = "list,add_file,add_subdirectory,readattr,writeattr,readextattr,writeextattr,readsecurity"
 	controlTimeout = 10 * time.Second
 	searchPath     = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
 )
@@ -640,16 +645,25 @@ func (d *Driver) own(file *os.File, user account) error {
 // plain modes, so a folder it makes read-only is read-only to it, as on any Mac. What the desktop
 // user makes there is handed back to it when the job ends (handBack).
 func (d *Driver) shareHome(ctx context.Context, home string) error {
-	_, err := d.run(ctx, d.Tools.Chmod, "+a", d.desktopInherited(), home)
-	return err
+	for _, entry := range d.desktopInherited() {
+		if _, err := d.run(ctx, d.Tools.Chmod, "+a", entry, home); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // The desktop user's entries on a sandbox's home. desktopInherited stays: it is inherited by what
 // is made in the home (only_inherit), and gives nothing on the home itself, so without the home's
 // search right nothing in it is reached. desktopOpen is that right, the home's only, which the
 // desktop user holds while one of the sandbox's desktop jobs runs, under the desktop lock.
-func (d *Driver) desktopInherited() string {
-	return "user:" + d.desktopUserName() + " allow " + homeRights + ",only_inherit"
+//
+// desktopInherited is two entries: a folder's rights for folders, and fileRights for files. The files' entry is
+// inherited by folders too (directory_inherit), and gives them nothing the folders' does not, so it reaches the files
+// at any depth.
+func (d *Driver) desktopInherited() []string {
+	user := "user:" + d.desktopUserName() + " allow "
+	return []string{user + folderRights + ",directory_inherit,only_inherit", user + fileRights + ",file_inherit,directory_inherit,only_inherit"}
 }
 
 func (d *Driver) desktopOpen() string {
@@ -738,8 +752,10 @@ func (d *Driver) takeBackHome(ctx context.Context, home string, entries ...strin
 			errs = append(errs, err)
 		}
 	}
-	if _, err := d.run(ctx, d.Tools.Chmod, "+a", d.desktopInherited(), home); err != nil {
-		errs = append(errs, err)
+	for _, entry := range d.desktopInherited() {
+		if _, err := d.run(ctx, d.Tools.Chmod, "+a", entry, home); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }

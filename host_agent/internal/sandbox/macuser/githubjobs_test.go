@@ -116,7 +116,8 @@ exit 4`)
 	for _, home := range []string{first, second} {
 		argv := f.argv(t)
 		reset, given := slices.Index(argv, "chmod -N "+home), slices.Index(argv, "handover 502 to 501:501 "+home)
-		if reset < 0 || given < reset || !slices.Contains(argv, "chmod +a "+f.driver.desktopInherited()+" "+home) {
+		if reset < 0 || given < reset || !slices.Contains(argv, "chmod +a "+f.driver.desktopInherited()[0]+" "+home) ||
+			!slices.Contains(argv, "chmod +a "+f.driver.desktopInherited()[1]+" "+home) {
 			t.Fatalf("%s:\n%s", home, strings.Join(argv, "\n"))
 		}
 		for _, line := range argv {
