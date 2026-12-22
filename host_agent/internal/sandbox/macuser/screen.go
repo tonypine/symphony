@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/tonypine/symphony/host_agent/internal/beneath"
+	"github.com/tonypine/symphony/host_agent/internal/desktop"
 )
 
 // screenScript checks that a test can use the desktop: nothing covers it, and its screen is the
@@ -45,10 +46,10 @@ const screenTimeout = time.Minute
 
 // openDesktop readies the desktop for a job or a session of owner's (openHome), which holds the desktop lock:
 // it refuses a desktop behind the lock screen, covered by a first-login window or system dialog, which
-// no test gets past, or on a screen too small (checkDesktop), then opens the home. handBack is openHome's.
-func (d *Driver) openDesktop(owner, home string) (open func() (func(), error), handBack func()) {
-	openHome, handBack := d.openHome(owner, home)
-	return func() (func(), error) {
+// no test gets past, or on a screen too small (checkDesktop), then opens the home. hold is openHome's.
+func (d *Driver) openDesktop(owner, home string) (hold desktop.HomeHold, open func() (func(), error)) {
+	hold, openHome := d.openHome(owner, home)
+	return hold, func() (func(), error) {
 		ctx, cancel := context.WithTimeout(context.Background(), screenTimeout)
 		defer cancel()
 		if console, found, err := d.consoleUser(ctx); err == nil && found && console.name == d.desktopUserName() {
@@ -62,7 +63,7 @@ func (d *Driver) openDesktop(owner, home string) (open func() (func(), error), h
 			return nil, err
 		}
 		return openHome()
-	}, handBack
+	}
 }
 
 // checkDesktop runs the screen script in the desktop user's session, as that user: what covers the

@@ -70,10 +70,17 @@ type Job struct {
 	// again, which runs when the command has ended, before the lock is given back. A job it fails
 	// does not run.
 	Open func() (close func(), err error)
-	// Released, when set, runs once the lock is given back, before Run answers, whether the job ran or not: work
-	// the job's end leaves that needs no desktop (a home handed back to its user), which no other job waits for.
-	Released func()
+	// Home, when set, takes what the job must hold alone besides the desktop (its sandbox's home), before the job
+	// waits for the desktop lock, waiting as long as for the lock (Wait), so a home another job of its own still holds
+	// keeps no one else from the desktop. Its note, when there is one, opens the job's output. The function it answers
+	// runs once the job is over, the lock given back and Run answered, whether the job ran or not: it gives back
+	// what Home took, after what needs no desktop (the home handed back to its user).
+	Home HomeHold
 }
+
+// HomeHold takes a home for a desktop job or a QA pass (Job.Home, Session.Home), waiting until ctx ends, and answers
+// what runs once the job or pass is over and the lock given back, and a note for the job's output ("" for none).
+type HomeHold func(ctx context.Context) (after func(), note string, err error)
 
 // The defaults of Jobs.
 const (
@@ -96,7 +103,12 @@ type Jobs struct {
 	MaxTimeout time.Duration
 	// MaxOutput is how much of a job's output, its end, comes back.
 	MaxOutput int
+	// after counts what the jobs run once they answered (Job.Home).
+	after sync.WaitGroup
 }
+
+// Drain waits for what the jobs run once they answered (Job.Home): the hand-backs of their homes.
+func (j *Jobs) Drain() { j.after.Wait() }
 
 // ErrBusy is a job whose Wait was over before the desktop was free.
 var ErrBusy = errors.New("the desktop was not free in time")
@@ -133,14 +145,43 @@ func (j *Jobs) Run(ctx context.Context, job Job) (Result, error) {
 		}
 		job.Argv = argv
 	}
-	if job.Released != nil {
-		// Deferred before the release, so it runs after it.
-		defer job.Released()
+	waiting, waited := ctx, func() {}
+	if job.Wait > 0 {
+		waiting, waited = context.WithTimeout(ctx, job.Wait)
 	}
-	release, err := j.take(ctx, job)
+	busy := func(err error) error {
+		waited()
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			return ErrBusy
+		}
+		return err
+	}
+	if job.Home != nil {
+		after, note, err := job.Home(waiting)
+		if err != nil {
+			return Result{}, busy(err)
+		}
+		// Deferred before the lock's release, so it runs after it; on its own, so Run answers first.
+		j.after.Add(1)
+		defer func() {
+			go func() {
+				defer j.after.Done()
+				after()
+			}()
+		}()
+		if note != "" {
+			if job.Output != nil {
+				fmt.Fprintln(job.Output, note)
+			} else {
+				fmt.Fprintln(output, note)
+			}
+		}
+	}
+	release, err := j.Lock.Take(waiting, job.Turn)
 	if err != nil {
-		return Result{}, err
+		return Result{}, busy(err)
 	}
+	waited()
 	defer release()
 	if job.Sweep != nil {
 		ended, err := job.Sweep()
@@ -162,19 +203,6 @@ func (j *Jobs) Run(ctx context.Context, job Job) (Result, error) {
 	result, err := run(ctx, job.Argv, job.Dir, job.Env, timeout, output)
 	result.Output = output.String()
 	return result, err
-}
-
-func (j *Jobs) take(ctx context.Context, job Job) (release func(), err error) {
-	if job.Wait <= 0 {
-		return j.Lock.Take(ctx, job.Turn)
-	}
-	waiting, cancel := context.WithTimeout(ctx, job.Wait)
-	defer cancel()
-	release, err = j.Lock.Take(waiting, job.Turn)
-	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		return nil, ErrBusy
-	}
-	return release, err
 }
 
 // run runs argv in dir with env, at most timeout, its output into output, and answers its result

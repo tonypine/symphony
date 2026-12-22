@@ -255,7 +255,8 @@ type startingDriver interface {
 const desktopFreeWithin = time.Second
 
 // clearWhatAgentsLeft clears, before this agent serves anything, what the agent before it left. Startup
-// is a trigger: a home a desktop job had open when the agent stopped is closed now, and an Android mark no
+// is a trigger: a home a desktop job had open when the agent stopped is taken now and closed on its own (its jobs
+// wait for it, the agent serves at once: CloseHomes), and an Android mark no
 // session holds (none lives yet) is cleared before the first report. The desktop user desktop jobs and UI
 // sessions run as is made, and logged in automatically at boot: a person may have changed either since the
 // last start. Then, the user known to be the agent's or not, what a pass left on its desktop is ended

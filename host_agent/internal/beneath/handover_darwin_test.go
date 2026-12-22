@@ -3,6 +3,9 @@
 package beneath
 
 import (
+	"bytes"
+	"compress/zlib"
+	"encoding/binary"
 	"errors"
 	"os"
 	"os/exec"
@@ -55,10 +58,11 @@ func TestHandOverGivesWhatIsInTheFolderAndNothingALinkLeadsTo(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer folder.Close()
-	given, err := folder.HandOver(os.Getuid(), os.Getuid(), os.Getgid(), Bound{})
-	if err != nil {
-		t.Fatal(err)
+	walk, err := folder.HandOver(os.Getuid(), os.Getuid(), os.Getgid(), Bound{})
+	if err != nil || walk.Next != "" {
+		t.Fatal(walk, err)
 	}
+	given := walk.Given
 	want := []string{"file", "folder/inner/file", "folder/inner", "folder", "folder-link", "link"}
 	if !slices.Equal(slices.Sorted(slices.Values(given)), slices.Sorted(slices.Values(want))) {
 		t.Fatalf("given %v, want %v", given, want)
@@ -67,8 +71,8 @@ func TestHandOverGivesWhatIsInTheFolderAndNothingALinkLeadsTo(t *testing.T) {
 		t.Fatalf("a folder before its contents: %v", given)
 	}
 	// Someone else's: nothing is given.
-	if given, err := folder.HandOver(os.Getuid()+1, os.Getuid(), os.Getgid(), Bound{}); err != nil || len(given) != 0 {
-		t.Fatalf("%v %v", given, err)
+	if walk, err := folder.HandOver(os.Getuid()+1, os.Getuid(), os.Getgid(), Bound{}); err != nil || len(walk.Given) != 0 {
+		t.Fatalf("%v %v", walk, err)
 	}
 }
 
@@ -124,8 +128,9 @@ func TestHandOverAsRootChangesOnlyTheOwnersInTheFolder(t *testing.T) {
 	}
 }
 
-// A walk past its bound stops, says so, and has given what it reached.
-func TestHandOverStopsAtItsBound(t *testing.T) {
+// A walk past its bound stops, says so and where, has given what it reached, and the walks that go on from there give
+// the rest, each folder after its contents, until one goes through.
+func TestHandOverStopsAtItsBoundAndGoesOnFromThere(t *testing.T) {
 	_, mine, elsewhere := folders(t)
 	tree(t, mine, elsewhere)
 	folder, err := Open(mine)
@@ -133,37 +138,78 @@ func TestHandOverStopsAtItsBound(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer folder.Close()
-	given, err := folder.HandOver(os.Getuid(), os.Getuid(), os.Getgid(), Bound{Entries: 2})
-	if !errors.Is(err, ErrBounded) || len(given) > 2 {
-		t.Fatalf("%v %v", given, err)
+	var given []string
+	bound := Bound{Entries: 2}
+	for walks := 1; ; walks++ {
+		walk, err := folder.HandOver(os.Getuid(), os.Getuid(), os.Getgid(), bound)
+		if walk.Looked > 2 || walk.Next == "" && err != nil || walk.Next != "" && !errors.Is(err, ErrBounded) {
+			t.Fatalf("walk %d: %+v %v", walks, walk, err)
+		}
+		given = append(given, walk.Given...)
+		if walk.Next == "" {
+			break
+		}
+		if walks > 10 {
+			t.Fatalf("no end: %v", given)
+		}
+		bound.From = walk.Next
 	}
-	if _, err := folder.HandOver(os.Getuid(), os.Getuid(), os.Getgid(), Bound{Until: time.Now().Add(-time.Second)}); !errors.Is(err, ErrBounded) {
-		t.Fatalf("past its time: %v", err)
+	want := []string{"file", "folder", "folder-link", "folder/inner", "folder/inner/file", "link"}
+	if !slices.Equal(slices.Sorted(slices.Values(given)), want) {
+		t.Fatalf("given %v, want %v", given, want)
+	}
+	if slices.Index(given, "folder/inner/file") > slices.Index(given, "folder") {
+		t.Fatalf("a folder before its contents: %v", given)
+	}
+	if walk, err := folder.HandOver(os.Getuid(), os.Getuid(), os.Getgid(), Bound{Until: time.Now().Add(-time.Second)}); !errors.Is(err, ErrBounded) || walk.Next != "file" {
+		t.Fatalf("past its time: %+v %v", walk, err)
 	}
 }
 
-// An immutable file (chflags uchg) of the user's is given, its user flags cleared: its new owner may remove it.
-func TestHandOverClearsTheUserFlags(t *testing.T) {
+// A file of the user's that is immutable and append-only (chflags uchg, uappnd) is given, made neither: its new owner may
+// change and remove it. Its other flags stay: hidden, tracked, and compressed, without which it would read empty.
+func TestHandOverClearsOnlyTheFlagsThatLockAFile(t *testing.T) {
 	_, mine, _ := folders(t)
 	file := filepath.Join(mine, "locked")
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := unix.Chflags(file, unix.UF_IMMUTABLE|unix.UF_HIDDEN); err != nil {
+	// Compressed as decmpfs stores it: zlib in the file's com.apple.decmpfs attribute (type 3), the file flagged so.
+	text := []byte(strings.Repeat("kept compressed\n", 10))
+	var compressed bytes.Buffer
+	writer := zlib.NewWriter(&compressed)
+	_, _ = writer.Write(text)
+	_ = writer.Close()
+	header := binary.LittleEndian.AppendUint32([]byte("fpmc"), 3)
+	header = binary.LittleEndian.AppendUint64(header, uint64(len(text)))
+	if err := unix.Setxattr(file, "com.apple.decmpfs", append(header, compressed.Bytes()...), 0); err != nil {
+		t.Fatal(err)
+	}
+	const kept = unix.UF_COMPRESSED | unix.UF_HIDDEN | unix.UF_TRACKED
+	if err := unix.Chflags(file, kept); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Chflags(file, kept|unix.UF_IMMUTABLE|unix.UF_APPEND); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = unix.Chflags(file, 0) })
+	if read, err := os.ReadFile(file); err != nil || !bytes.Equal(read, text) {
+		t.Fatalf("not compressed: %q %v", read, err)
+	}
 	folder, err := Open(mine)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer folder.Close()
-	if given, err := folder.HandOver(os.Getuid(), os.Getuid(), os.Getgid(), Bound{}); err != nil || !slices.Equal(given, []string{"locked"}) {
-		t.Fatalf("%v %v", given, err)
+	if walk, err := folder.HandOver(os.Getuid(), os.Getuid(), os.Getgid(), Bound{}); err != nil || !slices.Equal(walk.Given, []string{"locked"}) {
+		t.Fatalf("%v %v", walk, err)
 	}
 	var status unix.Stat_t
-	if err := unix.Lstat(file, &status); err != nil || status.Flags&unix.UF_SETTABLE != 0 {
+	if err := unix.Lstat(file, &status); err != nil || status.Flags&unix.UF_SETTABLE != kept {
 		t.Fatalf("flags %#x, %v", status.Flags, err)
+	}
+	if read, err := os.ReadFile(file); err != nil || !bytes.Equal(read, text) {
+		t.Fatalf("read after: %q %v", read, err)
 	}
 	if err := os.Remove(file); err != nil {
 		t.Fatal(err)
@@ -212,9 +258,9 @@ func TestHandOverAsRootCrossesNoMount(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer folder.Close()
-	given, err := folder.HandOver(from, to, to, Bound{})
-	if err != nil || !slices.Equal(given, []string{"beside"}) {
-		t.Fatalf("%v %v", given, err)
+	walk, err := folder.HandOver(from, to, to, Bound{})
+	if err != nil || !slices.Equal(walk.Given, []string{"beside"}) {
+		t.Fatalf("%v %v", walk, err)
 	}
 	for _, path := range []string{inside, mounted} {
 		info, err := os.Lstat(path)

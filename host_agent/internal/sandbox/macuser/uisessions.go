@@ -90,13 +90,15 @@ func (l desktopLauncher) Launch(ctx context.Context, folder string, session uise
 	argv = append(argv, user.uid, user.gid, "--", filepath.Join(folder, "bin", "adapter"))
 	home := filepath.Join(d.HomeRoot, d.desktopUserName())
 	stderr := &uisession.Tail{}
+	hold, open := d.openDesktop(userName(l.ticket), resolve(d.home(l.ticket)))
 	stdio, err := d.sessions().Start(ctx, desktop.Session{
 		Adapter: argv,
 		Dir:     folder,
 		Env:     d.adapterEnvironment(home, session.EvidenceDir),
 		Pass:    l.ticket + "/" + session.PassID,
 		Turn:    manifest.DesktopTurn{Kind: manifest.DesktopTurnQA, Sandbox: l.ticket},
-		Open:    d.rememberingAdapter(folder, session.Target, withHandBack(d.openDesktop(userName(l.ticket), resolve(d.home(l.ticket))))),
+		Home:    hold,
+		Open:    d.rememberingAdapter(folder, session.Target, open),
 		Stderr:  stderr,
 	})
 	if err != nil {

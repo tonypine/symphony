@@ -259,6 +259,46 @@ func TestEnsureMakesTheLockFileReadableByAll(t *testing.T) {
 	}
 }
 
+// A job answers before what it runs after its end (Job.Home): its home's hand-back, which no one waits for. Its home's
+// note opens its output. A home that is not free by the job's Wait leaves the job busy, the desktop untaken.
+func TestAJobAnswersBeforeItsHomeIsHandedBackAndWaitsForItsHome(t *testing.T) {
+	jobs, _ := newJobs(t)
+	handedBack, handing := make(chan struct{}), make(chan struct{})
+	job := Job{Argv: []string{"/bin/echo", "ran"}, Timeout: 10 * time.Second}
+	job.Home = func(context.Context) (func(), string, error) {
+		return func() {
+			close(handing)
+			<-handedBack
+		}, "the last hand-back stopped at its bound", nil
+	}
+	result, err := jobs.Run(context.Background(), job)
+	if err != nil || result.Output != "the last hand-back stopped at its bound\nran\n" {
+		t.Fatalf("%+v %v", result, err)
+	}
+	<-handing
+	drained := make(chan struct{})
+	go func() {
+		jobs.Drain()
+		close(drained)
+	}()
+	select {
+	case <-drained:
+		t.Fatal("drained before the hand-back ended")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(handedBack)
+	<-drained
+
+	job.Wait = 100 * time.Millisecond
+	job.Home = func(ctx context.Context) (func(), string, error) {
+		<-ctx.Done()
+		return nil, "", ctx.Err()
+	}
+	if _, err := jobs.Run(context.Background(), job); !errors.Is(err, ErrBusy) {
+		t.Fatalf("err %v", err)
+	}
+}
+
 // What a job may reach is opened only while it holds the lock, and closed before the lock is given
 // back; a job whose opening fails does not run.
 func TestAJobsFoldersAreOpenOnlyWhileItHoldsTheLock(t *testing.T) {
@@ -275,13 +315,17 @@ func TestAJobsFoldersAreOpenOnlyWhileItHoldsTheLock(t *testing.T) {
 		note("open")
 		return func() { note("close") }, nil
 	}
-	// What the job leaves that needs no desktop runs once the lock is given back, before Run answers.
-	job.Released = func() { note("released") }
+	// The home is taken before the lock; what the job leaves that needs no desktop runs once the lock is given back.
+	job.Home = func(context.Context) (func(), string, error) {
+		note("home")
+		return func() { note("after") }, "", nil
+	}
 	if result, err := jobs.Run(context.Background(), job); err != nil || result.Status != 0 {
 		t.Fatalf("%+v %v", result, err)
 	}
+	jobs.Drain()
 	data, _ := os.ReadFile(log)
-	if string(data) != "open held=true\nran held=yes\nclose held=true\nreleased held=false\n" {
+	if string(data) != "home held=false\nopen held=true\nran held=yes\nclose held=true\nafter held=false\n" {
 		t.Fatalf("log %q", data)
 	}
 	// The lock is free again.
@@ -296,7 +340,8 @@ func TestAJobsFoldersAreOpenOnlyWhileItHoldsTheLock(t *testing.T) {
 	if _, err := jobs.Run(context.Background(), job); err == nil || err.Error() != "the desktop job's folders could not be opened to it: chmod: refused" {
 		t.Fatalf("err %v", err)
 	}
-	if data, _ := os.ReadFile(log); string(data) != "released held=false\n" {
+	jobs.Drain()
+	if data, _ := os.ReadFile(log); string(data) != "home held=false\nafter held=false\n" {
 		t.Fatalf("a job whose folders could not be opened: %q", data)
 	}
 }

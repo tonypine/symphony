@@ -7,9 +7,13 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -301,6 +305,56 @@ func TestThePassOpensWhatItsSessionsReadOnceAndClosesItWhenItsLastSessionEnds(t 
 	case <-closes:
 	case <-time.After(3 * time.Second):
 		t.Fatal("not closed when the pass's last session ended")
+	}
+}
+
+// A pass takes its home once, before the desktop lock, and at its end ends what it left before it closes what it opened,
+// and gives the home back once the lock is given back.
+func TestAPassTakesItsHomeBeforeTheLockAndHandsItBackAfter(t *testing.T) {
+	sessions := newSessions(t, "symphony-desktop")
+	var mu sync.Mutex
+	var order []string
+	note := func(what string) {
+		holder, _ := os.ReadFile(sessions.Lock.Path)
+		mu.Lock()
+		defer mu.Unlock()
+		order = append(order, what+" held="+strconv.FormatBool(strings.Contains(string(holder), "runner=test")))
+	}
+	sessions.Processes = func(context.Context) ([]Process, error) {
+		note("leftovers")
+		return nil, nil
+	}
+	homing := func() Session {
+		session := echoing("pass-1")
+		session.Home = func(context.Context) (func(), string, error) {
+			note("home")
+			return func() { note("after") }, "", nil
+		}
+		session.Open = func() (func(), error) {
+			note("open")
+			return func() { note("close") }, nil
+		}
+		return session
+	}
+	primary, err := sessions.Start(context.Background(), homing())
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := sessions.Start(context.Background(), homing())
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary.Close()
+	catalog.Close()
+	if _, err := sessions.AwaitEnd(context.Background(), "pass-1"); err != nil {
+		t.Fatal(err)
+	}
+	sessions.Drain()
+	mu.Lock()
+	defer mu.Unlock()
+	got := strings.Join(slices.Compact(order), ", ")
+	if got != "home held=false, leftovers held=true, open held=true, leftovers held=true, close held=true, leftovers held=true, after held=false" {
+		t.Fatalf("order: %s", got)
 	}
 }
 
