@@ -7,10 +7,6 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/build-store-test.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-# What the test makes takes no rights from where it is made: a GitHub job in an account of its own works in its home,
-# whose ACL gives the account write rights on all made in it, which a chmod 555 does not take away. The checks of a
-# copy or a delete that fails make their folders read-only with chmod.
-chmod -N "$tmp" 2> /dev/null || true
 # The test plays runners of both kinds (in_account below): a job in an account of its own, symphony-desktop-step on its
 # PATH, runs it without that.
 if step=$(command -v symphony-desktop-step); then

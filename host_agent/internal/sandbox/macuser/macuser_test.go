@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tonypine/symphony/host_agent/internal/beneath"
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
@@ -309,6 +310,7 @@ func newFixture(t *testing.T) *fixture {
 		DesktopProcesses: func(context.Context) ([]desktop.Process, error) { return nil, nil },
 	}
 	driver.Fchown = recordedIn(filepath.Join(state, "argv"))
+	driver.HandOver = handOverRecordedIn(filepath.Join(state, "argv"))
 	// The test's own user answers for every sandbox's.
 	driver.DialControl = func(ctx context.Context, path string, _ int) (net.Conn, error) {
 		return sandbox.DialControl(ctx, path, os.Getuid())
@@ -326,6 +328,20 @@ func recordedIn(log string) func(*os.File, int, int) error {
 		}
 		defer out.Close()
 		_, err = fmt.Fprintf(out, "fchown %d:%d %s\n", uid, gid, file.Name())
+		return err
+	}
+}
+
+// handOverRecordedIn stands for beneath.Folder.HandOver, which only root may run on another user's files (its own tests
+// run it for real): each is a line of the fake tools' log.
+func handOverRecordedIn(log string) func(*beneath.Folder, int, int, int) error {
+	return func(home *beneath.Folder, from, uid, gid int) error {
+		out, err := os.OpenFile(log, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o644)
+		if err != nil {
+			return err
+		}
+		defer out.Close()
+		_, err = fmt.Fprintf(out, "handover %d to %d:%d %s\n", from, uid, gid, home.File().Name())
 		return err
 	}
 }
@@ -406,7 +422,6 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 		"dscl . -create /Groups/" + user + " PrimaryGroupID 501",
 		"dscl . -create /Users/" + user + " PrimaryGroupID 501",
 		"fchown 501:501 " + home,
-		"chmod +a user:" + user + " allow " + homeRights + " " + home,
 		"chmod +a user:symphony-desktop allow " + homeRights + ",only_inherit " + home,
 		"fchown 501:501 " + filepath.Join(f.driver.ControlRoot, ticket),
 		// Given away in the folder above, root's, before it is moved into the user's.
@@ -421,6 +436,10 @@ func TestCreateMakesAHiddenUserWithoutAdminWhoseHomeIsTheWorkspace(t *testing.T)
 	for _, line := range argv {
 		if strings.Contains(line, "-admin") || strings.Contains(line, "-password") {
 			t.Fatalf("an admin or a password: %q", line)
+		}
+		// The user's own files are under plain modes: no entry of its own makes a read-only folder writable to it.
+		if strings.HasPrefix(line, "chmod +a user:"+user+" ") {
+			t.Fatalf("an entry of the user's own on its home: %q", line)
 		}
 	}
 	if info, err := os.Stat(home); err != nil || info.Mode().Perm() != 0o700 || !info.IsDir() {
@@ -1210,6 +1229,8 @@ func TestADesktopJobOpensItsHomeOnlyWhileItRuns(t *testing.T) {
 			order = append(order, "close")
 		case line == "chmod +a "+f.driver.desktopInherited()+" "+home:
 			order = append(order, "inherited again")
+		case line == "handover 502 to 501:501 "+home:
+			order = append(order, "hand back")
 		case strings.HasPrefix(line, "launchctl asuser") && strings.Contains(line, " build-for-testing "):
 			order = append(order, "build")
 		case strings.HasPrefix(line, "launchctl asuser") && strings.HasSuffix(line, "/swift -"):
@@ -1221,7 +1242,8 @@ func TestADesktopJobOpensItsHomeOnlyWhileItRuns(t *testing.T) {
 		}
 	}
 	// The screen is set once the build is done and the job holds the lock. The build runs before the home is opened: the desktop user never holds it while it builds.
-	if strings.Join(order, " ") != "build screen open job close inherited again" {
+	// What the desktop user made is the sandbox user's again before the home is taken back.
+	if strings.Join(order, " ") != "build screen open job hand back close inherited again" {
 		t.Fatalf("%v\n%s", order, strings.Join(f.argv(t), "\n"))
 	}
 
@@ -1248,15 +1270,25 @@ func TestCloseHomesTakesBackEverySandboxsHome(t *testing.T) {
 		_ = os.MkdirAll(filepath.Join(f.driver.HomeRoot, name), 0o755)
 	}
 	_ = os.WriteFile(filepath.Join(f.driver.HomeRoot, "symphony-run-file"), nil, 0o644)
+	// A-1's user is there: what a job the agent's stop cut short left in its home is handed back. B-2's is gone.
+	_ = os.WriteFile(filepath.Join(f.state, "users", "symphony-run-A-1"), []byte("601\n"), 0o644)
 	f.resetArgv()
 	f.driver.CloseHomes(context.Background())
-	var want []string
+	var want, got []string
+	for _, line := range f.argv(t) {
+		if strings.HasPrefix(line, "chmod") || strings.HasPrefix(line, "handover") {
+			got = append(got, line)
+		}
+	}
 	for _, name := range []string{"symphony-run-A-1", "symphony-run-B-2"} {
 		home := filepath.Join(f.driver.HomeRoot, name)
+		if name == "symphony-run-A-1" {
+			want = append(want, "handover 502 to 601:20 "+home)
+		}
 		want = append(want, "chmod -a "+f.driver.desktopOpen()+" "+home, "chmod -a user:symphony-desktop allow "+homeRights+" "+home,
 			"chmod +a "+f.driver.desktopInherited()+" "+home)
 	}
-	if got := f.argv(t); strings.Join(got, "\n") != strings.Join(want, "\n") {
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 

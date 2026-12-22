@@ -226,6 +226,8 @@ type Driver struct {
 	DesktopProcesses func(ctx context.Context) ([]desktop.Process, error)
 	// Fchown gives an open file or folder to a user; os.File.Chown when unset.
 	Fchown func(file *os.File, uid, gid int) error
+	// HandOver gives a home's user what the desktop user made in it (handBack); beneath.Folder.HandOver when unset.
+	HandOver func(home *beneath.Folder, from, uid, gid int) error
 	// DialControl connects to a sandbox's control socket, answered by its user; sandbox.DialControl when unset.
 	DialControl func(ctx context.Context, path string, user int) (net.Conn, error)
 	// Signal sends a process a signal; syscall.Kill when unset.
@@ -428,7 +430,7 @@ func (d *Driver) Create(ctx context.Context, spec sandbox.Spec) (sandbox.Sandbox
 		if _, err := d.EnsureDesktopUser(ctx); err != nil {
 			return box, fmt.Errorf("the desktop user %s: %w", d.desktopUserName(), err)
 		}
-		if err := d.shareHome(ctx, home, user); err != nil {
+		if err := d.shareHome(ctx, home); err != nil {
 			return box, err
 		}
 	}
@@ -632,17 +634,14 @@ func (d *Driver) own(file *os.File, user account) error {
 	return file.Chown(uid, gid)
 }
 
-// shareHome lets the user work on whatever is made in the home, the desktop user's desktop jobs
-// too, and lets everything made in it carry the desktop user's rights (desktopInherited) without
-// giving it the home itself: it reaches nothing in the home but while one of the sandbox's desktop
-// jobs runs (openHome).
-func (d *Driver) shareHome(ctx context.Context, home string, user account) error {
-	for _, entry := range []string{"user:" + user.name + " allow " + homeRights, d.desktopInherited()} {
-		if _, err := d.run(ctx, d.Tools.Chmod, "+a", entry, home); err != nil {
-			return err
-		}
-	}
-	return nil
+// shareHome lets everything made in the home carry the desktop user's rights (desktopInherited)
+// without giving it the home itself: it reaches nothing in the home but while one of the home's
+// desktop jobs runs (openHome). The home's own user has no entry: what it makes is its own, under
+// plain modes, so a folder it makes read-only is read-only to it, as on any Mac. What the desktop
+// user makes there is handed back to it when the job ends (handBack).
+func (d *Driver) shareHome(ctx context.Context, home string) error {
+	_, err := d.run(ctx, d.Tools.Chmod, "+a", d.desktopInherited(), home)
+	return err
 }
 
 // The desktop user's entries on a sandbox's home. desktopInherited stays: it is inherited by what
@@ -664,15 +663,25 @@ func (d *Driver) openHome(owner, home string) func() (func(), error) {
 	return func() (func(), error) {
 		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 		defer cancel()
-		if console, found, err := d.consoleUser(ctx); err != nil {
+		console, found, err := d.consoleUser(ctx)
+		if err != nil {
 			return nil, err
 		} else if !found || console.name != d.desktopUserName() {
 			return nil, fmt.Errorf("%s left the desktop before the job ran", d.desktopUserName())
+		}
+		user, found, err := d.lookup(ctx, owner)
+		if err != nil {
+			return nil, err
+		} else if !found {
+			return nil, fmt.Errorf("the home's user %s is not there", owner)
 		}
 		if _, err := d.run(ctx, d.Tools.Chmod, "+a", d.desktopOpen(), home); err != nil {
 			return nil, err
 		}
 		return func() {
+			if err := d.handBack(home, console, user); err != nil {
+				d.Log.Printf("%s: what the desktop user made in the home is not all the home's user's: %v", owner, err)
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
 			defer cancel()
 			if err := d.takeBackHome(ctx, home, d.desktopOpen()); err != nil {
@@ -680,6 +689,43 @@ func (d *Driver) openHome(owner, home string) func() (func(), error) {
 			}
 		}, nil
 	}
+}
+
+// handBack gives user, the home's, everything in home the desktop user made (beneath.Folder.HandOver): its desktop job
+// has ended, and the home's user works on what it left as on its own. The job's processes are ended first (a GitHub
+// step's close; a ticket's desktop job's process group): one still running could make more, which the next hand-back
+// gives (the home's next desktop job, the agent's start, a GitHub job's next start).
+func (d *Driver) handBack(home string, desktopUser, user account) error {
+	from, fromErr := strconv.Atoi(desktopUser.uid)
+	uid, uidErr := strconv.Atoi(user.uid)
+	gid, gidErr := strconv.Atoi(user.gid)
+	if err := errors.Join(fromErr, uidErr, gidErr); err != nil {
+		return err
+	}
+	folder, err := beneath.Open(filepath.Dir(home), filepath.Base(home))
+	if err != nil {
+		return err
+	}
+	defer folder.Close()
+	if d.HandOver != nil {
+		return d.HandOver(folder, from, uid, gid)
+	}
+	_, err = folder.HandOver(from, uid, gid)
+	return err
+}
+
+// handBackAll is handBack for the home of the user named owner, the accounts looked up first: the agent's start, a
+// GitHub job's start.
+func (d *Driver) handBackAll(ctx context.Context, home, owner string) error {
+	desktopUser, desktopFound, err := d.lookup(ctx, d.desktopUserName())
+	if err != nil || !desktopFound {
+		return err
+	}
+	user, found, err := d.lookup(ctx, owner)
+	if err != nil || !found {
+		return err
+	}
+	return d.handBack(home, desktopUser, user)
 }
 
 // takeBackHome removes entries, the desktop user's, from home, and gives the home desktopInherited again: chmod -a
@@ -718,6 +764,10 @@ func (d *Driver) CloseHomes(ctx context.Context) {
 			continue
 		}
 		home := filepath.Join(d.HomeRoot, entry.Name())
+		// A desktop job the agent's stop cut short did not hand back what it made.
+		if err := d.handBackAll(ctx, home, entry.Name()); err != nil {
+			d.Log.Printf("%s: what the desktop user made in the home is not all the home's user's: %v", entry.Name(), err)
+		}
 		if err := d.takeBackHome(ctx, home, d.desktopOpen(), "user:"+d.desktopUserName()+" allow "+homeRights); err != nil {
 			d.Log.Printf("%s: %v", entry.Name(), err)
 		}
