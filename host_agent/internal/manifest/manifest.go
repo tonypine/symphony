@@ -377,16 +377,13 @@ type Desktop struct {
 const (
 	DesktopTurnQA           = "qa"
 	DesktopTurnEndToEndTest = "end_to_end_test"
-	DesktopTurnGitHubJob    = "github_job"
 )
 
-// DesktopTurn is work that has the desktop, or waits for it, since Since (RFC 3339): a ticket's, named by its Sandbox, or a
-// GitHub job's, named by its RunnerID.
+// DesktopTurn is a ticket's work that has the desktop, or waits for it, since Since (RFC 3339), named by its Sandbox.
 type DesktopTurn struct {
-	Kind     string `json:"kind"`
-	Sandbox  string `json:"sandbox,omitempty"`
-	RunnerID string `json:"runner_id,omitempty"`
-	Since    string `json:"since"`
+	Kind    string `json:"kind"`
+	Sandbox string `json:"sandbox,omitempty"`
+	Since   string `json:"since"`
 }
 
 // UnclosedPass is a QA pass (PassID, its run's id, or "" for what no pass this agent knows left) and what

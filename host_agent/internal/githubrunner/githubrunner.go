@@ -3,7 +3,8 @@
 // GET /agent/github_runners/:id/configuration); the host's reports say how each stands.
 //
 // What a job runs is a repository's own code with nothing of the host's: a container with a Docker of its own on Linux
-// (Containers), an account of its own on macOS (package macuser). A runner outlives the agent: one that starts again finds those that run.
+// (Containers) on a Linux host VM, and a job VM of its repository on a Mac (package jobvm, run by the Mac's own agent). A
+// runner outlives the agent: one that starts again finds those that run.
 package githubrunner
 
 import (

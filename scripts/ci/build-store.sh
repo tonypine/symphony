@@ -21,7 +21,7 @@
 #                                        server   the Symphony release (`make release`), per build number
 #                                        gallery  the Component Gallery as an app (`make gallery-app`)
 #
-# With SYMPHONY_CI_CACHE unset, a job in an account of its own caches in its home (own_account). On GitHub's own runners nothing is cached: `app` and `server` build
+# With SYMPHONY_CI_CACHE unset (GitHub's own runners) nothing is cached: `app` and `server` build
 # in place, as the workflows did before, and `get` always misses.
 #
 #   build-store.sh key app                      the app executable's key at HEAD
@@ -68,13 +68,8 @@
 set -euo pipefail
 
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
-# Whether this job has a macOS account of its own, kept between its repository's jobs, on a VM whose GitHub jobs Symphony
-# runs (symphony-desktop-step is on their PATH). Its cache is in its home, and its runner has a new name at every job.
-own_account() { command -v symphony-desktop-step > /dev/null 2>&1; }
 ROOT=${SYMPHONY_CI_CACHE:-}
-if [ -z "$ROOT" ] && own_account; then ROOT="$HOME/Library/Caches/symphony-ci"; fi
 RUNNER=${RUNNER_NAME:-}
-if [ -n "$RUNNER" ] && own_account; then RUNNER=$(id -un); fi
 # In a job VM Symphony makes for the repository, a job's runner has a new name at every job and its slot stays
 # (SYMPHONY_RUNNER_SLOT, with the slot's own SYMPHONY_CI_WORK): the slot is what owns a work area there.
 if [ -n "$RUNNER" ] && [ -n "${SYMPHONY_RUNNER_SLOT:-}" ]; then RUNNER="slot-$SYMPHONY_RUNNER_SLOT"; fi
