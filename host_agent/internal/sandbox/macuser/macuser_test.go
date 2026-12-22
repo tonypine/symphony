@@ -24,6 +24,7 @@ import (
 
 	"github.com/tonypine/symphony/host_agent/internal/desktop"
 	"github.com/tonypine/symphony/host_agent/internal/egress"
+	"github.com/tonypine/symphony/host_agent/internal/manifest"
 	"github.com/tonypine/symphony/host_agent/internal/sandbox"
 )
 
@@ -99,6 +100,9 @@ dscl)
   esac
   exit 0 ;;
 chmod)
+  # With <root>/s/take-back-fails an entry is not taken away, and with <root>/s/grant-fails one is given and said not to be.
+  [ "$1" = -a ] && [ -f "$state/take-back-fails" ] && { echo "chmod: timed out" >&2; exit 1; }
+  [ "$1" = +a ] && [ -f "$state/grant-fails" ] && { echo "chmod: timed out" >&2; exit 1; }
   # As macOS's: an access entry naming a user that is not there is refused.
   case "$1" in +a|-a)
     name=$(printf '%s' "$2" | sed -n 's/^user:\([^ ]*\) .*/\1/p')
@@ -998,9 +1002,11 @@ func TestTheRunnerAsksForADesktopJobOnTheSocketBesideItsControlSocket(t *testing
 	buildProfile := filepath.Join(f.driver.ControlRoot, ticket+"@desktop-build.sb")
 	// The build as the sandbox's user under its profile, then the tests on the run file it made as
 	// symphony-desktop, under no profile.
-	want := "desktop build: asuser 501 /opt/symphony/symphony-agent as-user 501 501 -- " + f.driver.Tools.SandboxExec + " -f " + buildProfile +
+	// Each enters the job's folder as its own user (--dir): root never does.
+	inFolder := " --dir " + resolve(macos) + " -- "
+	want := "desktop build: asuser 501 /opt/symphony/symphony-agent as-user 501 501" + inFolder + f.driver.Tools.SandboxExec + " -f " + buildProfile +
 		" /usr/bin/xcodebuild build-for-testing" + folders + " -project UITests/W.xcodeproj -scheme W -destination platform=macOS\n" +
-		"desktop job: asuser 502 /opt/symphony/symphony-agent as-user 502 20 -- /usr/bin/xcodebuild test-without-building" + folders +
+		"desktop job: asuser 502 /opt/symphony/symphony-agent as-user 502 20" + inFolder + "/usr/bin/xcodebuild test-without-building" + folders +
 		" -only-testing:W/QaKeyTests -destination platform=macOS -xctestrun " + state + "/DerivedData/Build/Products/W_macosx27.0-arm64.xctestrun\n"
 	if status != http.StatusOK || result.Output != want || result.Status != 0 {
 		t.Fatalf("%d %+v\nwant %q", status, result, want)
@@ -1288,12 +1294,21 @@ func TestADesktopJobsRefusalSaysWhy(t *testing.T) {
 }
 
 func TestAsUserReadsItsArguments(t *testing.T) {
-	uid, gid, argv, err := parseAsUser([]string{"501", "20", "--", "/usr/bin/true", "x"})
-	if err != nil || uid != 501 || gid != 20 || strings.Join(argv, " ") != "/usr/bin/true x" {
-		t.Fatalf("%d %d %v %v", uid, gid, argv, err)
+	uid, gid, dir, argv, err := parseAsUser([]string{"501", "20", "--", "/usr/bin/true", "x"})
+	if err != nil || uid != 501 || gid != 20 || dir != "" || strings.Join(argv, " ") != "/usr/bin/true x" {
+		t.Fatalf("%d %d %q %v %v", uid, gid, dir, argv, err)
 	}
-	for _, bad := range [][]string{{"501", "20", "/usr/bin/true"}, {"0", "20", "--", "/usr/bin/true"}, {"x", "20", "--", "/bin/sh"}, {"501", "20", "--"}, {"501", "20", "--", "true"}} {
-		if _, _, _, err := parseAsUser(bad); err == nil {
+	uid, gid, dir, argv, err = parseAsUser(append([]string{"501", "20", "--dir", "/Users/x/repo", "--"}, "/usr/bin/true"))
+	if err != nil || uid != 501 || gid != 20 || dir != "/Users/x/repo" || strings.Join(argv, " ") != "/usr/bin/true" {
+		t.Fatalf("%d %d %q %v %v", uid, gid, dir, argv, err)
+	}
+	if got := asUserIn("501", "20", "/Users/x/repo"); strings.Join(got, " ") != "501 20 --dir /Users/x/repo --" {
+		t.Fatalf("%v", got)
+	}
+	for _, bad := range [][]string{{"501", "20", "/usr/bin/true"}, {"0", "20", "--", "/usr/bin/true"}, {"x", "20", "--", "/bin/sh"},
+		{"501", "20", "--"}, {"501", "20", "--", "true"}, {"501", "20", "--dir", "repo", "--", "/usr/bin/true"},
+		{"501", "20", "--dir", "/repo", "/usr/bin/true"}, {"501", "20", "--dir", "/repo", "--"}} {
+		if _, _, _, _, err := parseAsUser(bad); err == nil {
 			t.Fatalf("%v read", bad)
 		}
 	}
@@ -1491,4 +1506,65 @@ func TestAWholeUserIsNeverRemovedAsHalfMade(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.state, "users", "whole")); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A home its job's close could not take back (chmod -a failed: a timeout under load) stays open to the desktop user, so
+// the desktop is kept from everyone, and said so, until a later try takes it back; then it is free again. A grant that
+// failed may have been given all the same: it is taken back too. And the agent's start, which closes every home, keeps
+// the desktop the same way from a home it could not close.
+func TestAHomeNotTakenBackKeepsTheDesktopFromEveryoneUntilItIs(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.driver.Create(context.Background(), spec(t)); err != nil {
+		t.Fatal(err)
+	}
+	every := takeBackAgainEvery
+	takeBackAgainEvery = 20 * time.Millisecond
+	t.Cleanup(func() { takeBackAgainEvery = every })
+	home := resolve(filepath.Join(f.driver.HomeRoot, user))
+	lock := f.driver.Desktop.Lock
+	takes := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		release, err := lock.Take(ctx, manifest.DesktopTurn{})
+		if err == nil {
+			release()
+		}
+		return err
+	}
+	keptUntilTakenBack := func(what string) {
+		t.Helper()
+		if err := takes(); err == nil || !strings.Contains(err.Error(), "still open to symphony-desktop") {
+			t.Fatalf("%s: the desktop was taken while a home is open: %v", what, err)
+		}
+		_ = os.Remove(filepath.Join(f.state, "take-back-fails"))
+		for range 200 {
+			if takes() == nil {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("%s: the desktop stayed kept once the home was taken back", what)
+	}
+
+	closeHome, err := f.driver.openDesktop(user, home)()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(f.state, "take-back-fails"), nil, 0o644)
+	closeHome()
+	keptUntilTakenBack("a job's close")
+
+	_ = os.WriteFile(filepath.Join(f.state, "grant-fails"), nil, 0o644)
+	f.resetArgv()
+	if _, err := f.driver.openDesktop(user, home)(); err == nil {
+		t.Fatal("opened on a grant that failed")
+	}
+	_ = os.Remove(filepath.Join(f.state, "grant-fails"))
+	if !slices.Contains(f.argv(t), "chmod -a "+f.driver.desktopOpen()+" "+home) {
+		t.Fatalf("a grant that failed is not taken back:\n%s", strings.Join(f.argv(t), "\n"))
+	}
+
+	_ = os.WriteFile(filepath.Join(f.state, "take-back-fails"), nil, 0o644)
+	f.driver.CloseHomes(context.Background())
+	keptUntilTakenBack("the agent's start")
 }

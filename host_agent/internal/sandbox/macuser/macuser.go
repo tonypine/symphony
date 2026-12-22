@@ -669,17 +669,67 @@ func (d *Driver) openHome(owner, home string) func() (func(), error) {
 		} else if !found || console.name != d.desktopUserName() {
 			return nil, fmt.Errorf("%s left the desktop before the job ran", d.desktopUserName())
 		}
+		takeBack := func(ctx context.Context) error { return d.removeEntries(ctx, home, d.desktopOpen()) }
 		if _, err := d.run(ctx, d.Tools.Chmod, "+a", d.desktopOpen(), home); err != nil {
+			// It may have been given all the same (chmod cut short by its timeout): it is taken back.
+			d.takeBackOrBlock(owner, home, takeBack)
 			return nil, err
 		}
-		return func() {
-			ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
-			defer cancel()
-			if _, err := d.run(ctx, d.Tools.Chmod, "-a", d.desktopOpen(), home); err != nil {
-				d.Log.Printf("%s: the desktop user keeps the home after its desktop job: %v", owner, err)
-			}
-		}, nil
+		return func() { d.takeBackOrBlock(owner, home, takeBack) }, nil
 	}
+}
+
+// takeBackAgainEvery is how often a home whose take-back failed is tried again (takeBackOrBlock).
+var takeBackAgainEvery = 10 * time.Second
+
+// takeBackOrBlock takes home, owner's, back from the desktop user (takeBack). While it cannot, the home stays open to the
+// desktop user, so no one else's step may run as that user: the desktop is blocked (desktop.Lock.BlockFor), before the
+// one holding it gives it back, and every take answers why (Symphony is told too: UnclosedPasses), and the take-back
+// is tried again every takeBackAgainEvery until it is done, which unblocks the desktop.
+func (d *Driver) takeBackOrBlock(owner, home string, takeBack func(ctx context.Context) error) {
+	try := func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), controlTimeout)
+		defer cancel()
+		return takeBack(ctx)
+	}
+	err := try()
+	if err == nil {
+		return
+	}
+	d.Log.Printf("%s: the desktop user keeps the home, so the desktop is kept from everyone until it is taken back: %v", owner, err)
+	if d.Desktop == nil || d.Desktop.Lock == nil {
+		return
+	}
+	cause, every := "home "+resolve(home), takeBackAgainEvery
+	d.Desktop.Lock.BlockFor(cause, fmt.Errorf("the home of %s is still open to %s: %w", owner, d.desktopUserName(), err))
+	go func() {
+		for {
+			time.Sleep(every)
+			if err := try(); err == nil {
+				d.Desktop.Lock.UnblockFor(cause)
+				d.Log.Printf("%s: the home is taken back from the desktop user: the desktop is free again", owner)
+				return
+			}
+		}
+	}()
+}
+
+// removeEntries removes entries from home: one the home does not have is no error (noSuchEntry), so a removal cut
+// short and tried again ends done.
+func (d *Driver) removeEntries(ctx context.Context, home string, entries ...string) error {
+	var errs []error
+	for _, entry := range entries {
+		if _, err := d.run(ctx, d.Tools.Chmod, "-a", entry, home); err != nil && !noSuchEntry(err) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// noSuchEntry is chmod -a's failure on a home without the entry, the one an earlier -a took it from too: nothing is left open.
+func noSuchEntry(err error) bool {
+	var failed *commandError
+	return errors.As(err, &failed) && (strings.Contains(failed.stderr, "Entry not found") || strings.Contains(failed.stderr, "No ACL present"))
 }
 
 // CloseHomes takes back from the desktop user every home a desktop job had open when the
@@ -696,9 +746,9 @@ func (d *Driver) CloseHomes(ctx context.Context) {
 			continue
 		}
 		home := filepath.Join(d.HomeRoot, entry.Name())
-		// An entry the home does not have is not an error: chmod says so, and nothing is left open.
-		_, _ = d.run(ctx, d.Tools.Chmod, "-a", d.desktopOpen(), home)
-		_, _ = d.run(ctx, d.Tools.Chmod, "-a", "user:"+d.desktopUserName()+" allow "+homeRights, home)
+		d.takeBackOrBlock(entry.Name(), home, func(ctx context.Context) error {
+			return d.removeEntries(ctx, home, d.desktopOpen(), "user:"+d.desktopUserName()+" allow "+homeRights)
+		})
 	}
 }
 
@@ -1177,10 +1227,12 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 			env = append(env, proxyEnv(port)...)
 			return append(env, d.caBundleEnv()...)
 		}
+		// Each enters the folder as its own user (asUserIn), never root: the sandbox may have swapped a folder on its path
+		// for a link since it was checked.
 		build := append([]string{d.Tools.Launchctl, "asuser", user.uid}, d.AsUser...)
-		build = append(build, user.uid, user.gid, "--", d.Tools.SandboxExec, "-f", profilePath)
+		build = append(append(build, asUserIn(user.uid, user.gid, cwd)...), d.Tools.SandboxExec, "-f", profilePath)
 		test := append([]string{d.Tools.Launchctl, "asuser", console.uid}, d.AsUser...)
-		test = append(test, console.uid, console.gid, "--")
+		test = append(test, asUserIn(console.uid, console.gid, cwd)...)
 		return desktop.Job{
 			Turn:  manifest.DesktopTurn{Kind: manifest.DesktopTurnEndToEndTest, Sandbox: ticket},
 			Build: append(build, command.build...), BuildEnv: env(user),
@@ -1192,7 +1244,7 @@ func (d *Driver) prepareDesktopJob(ticket string) desktop.Prepare {
 				}
 				return append(argv, "-xctestrun", run), nil
 			},
-			Dir: cwd, Timeout: request.TimeoutDuration(),
+			Dir: "/", Timeout: request.TimeoutDuration(),
 			Sweep: d.sessions().SweepForJob,
 			Open:  d.openDesktop(userName(ticket), home),
 		}, nil
