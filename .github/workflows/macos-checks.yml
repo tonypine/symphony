@@ -216,24 +216,21 @@ jobs:
         timeout-minutes: 20
         run: time sh scripts/qa/install-test-signing-identity-test.sh
 
-      # Builds in the branch's saved state, so a push compiles what it changed; main builds from
-      # nothing. The executable is filed in the store for the steps and jobs that need the app.
+      # The executable is built once per tree: on a miss it is built in the branch's saved state,
+      # so a push compiles what it changed (main builds from nothing), and filed in the store for
+      # the steps and jobs that need the app.
       - name: Build app
         id: build
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.build }}
         working-directory: macos
         run: |
+          # The executable is this tree's: taken from the store when a job already built it, else
+          # built and filed there. `make app` only puts the app around it.
           store="bash $GITHUB_WORKSPACE/scripts/ci/build-store.sh"
-          fresh=""; mode=incremental
-          if [ "$CLEAN" = true ]; then fresh="--fresh"; mode=clean; fi
-          scratch="$($store work "$SYMPHONY_CI_REF" release $fresh)"
-          time make app ${scratch:+SWIFT_FLAGS="--scratch-path $scratch"}
-          if [ -n "$scratch" ]; then
-            $store save "$SYMPHONY_CI_REF" release
-            if key="$($store key app)"; then
-              $store put app "$key" "$(swift build -c release --show-bin-path --scratch-path "$scratch")/SymphonyBar" "$mode"
-            fi
-          fi
+          only=""; if [ "$CLEAN" = true ]; then only="--clean"; fi
+          executable="$RUNNER_TEMP/app-piece/SymphonyBar"; rm -rf "$RUNNER_TEMP/app-piece"
+          time $store app "$executable" $only
+          time make app PREBUILT_EXECUTABLE="$executable"
 
       # The release and the app around it, built as the `release` workflow builds them, and the
       # release smoke test on the app's launcher: the service-instance step (the release running
@@ -522,37 +519,31 @@ jobs:
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.build }}
         working-directory: macos
         run: |
-          store="bash $GITHUB_WORKSPACE/scripts/ci/build-store.sh"
-          scratch="$($store work "$SYMPHONY_CI_REF" debug)"
-          time make gallery-app ${scratch:+SWIFT_FLAGS="--scratch-path $scratch"}
+          time bash "$GITHUB_WORKSPACE/scripts/ci/build-store.sh" gallery "$RUNNER_TEMP/gallery-piece/SymphonyGallery.app"
 
-      # An agent's sandbox can't write the per-user temp dir, where a sandboxed Foundation stages
-      # its atomic writes, so a plain `swift build` fails there. Symphony gives a local macOS
-      # Claude session the env that routes them elsewhere (`SymphonyElixir.AgentTmpDir.env/3`);
-      # this builds and tests with that env in a sandbox that also denies those writes. The build
-      # that must fail runs in an empty folder: in a built one it has nothing to write. The build
-      # with the env is incremental on main too, from main's last one, as an agent's is: the
-      # from-nothing builds of this commit are the tests' and the app's, and this step proves the
-      # env, not the sources.
+      # Claude Code's own sandbox, which Symphony turns on for every Claude session, can't write the
+      # per-user temp dir, where a sandboxed Foundation stages its atomic writes, so a plain
+      # `swift build` fails there. Symphony gives the session the env that routes them elsewhere
+      # (`SymphonyElixir.AgentTmpDir.env/3`); this builds and tests with that env in a sandbox that
+      # also denies those writes. It proves the env, not the app's sources, so it builds the small
+      # package of test/fixtures/swift_tests: the app's own build and tests are the steps above.
+      # The build that must fail proves the sandbox still stands in for an agent's.
       - name: Build and test in a sandbox like an agent's
         if: ${{ (inputs.fail_fast && success() || !inputs.fail_fast && !cancelled()) && inputs.sandbox }}
-        working-directory: macos
         run: |
-          store="bash $GITHUB_WORKSPACE/scripts/ci/build-store.sh"
           profile='(version 1)(allow default)(deny file-write* (subpath "/private/var/folders"))'
+          package="$GITHUB_WORKSPACE/test/fixtures/swift_tests"
           scratch="$RUNNER_TEMP/agent-sandbox"
           rm -rf "$scratch"; mkdir -p "$scratch/tmp"
           export TMPDIR="$scratch/tmp" SWIFTPM_MODULECACHE_OVERRIDE="$scratch/tmp/swiftpm-module-cache"
-          if sandbox-exec -p "$profile" swift build --disable-sandbox --build-system native --scratch-path "$scratch/probe" > "$scratch/without-env.log" 2>&1; then
+          if sandbox-exec -p "$profile" swift build --package-path "$package" --disable-sandbox --build-system native --scratch-path "$scratch/probe" > "$scratch/without-env.log" 2>&1; then
             echo "swift build passed in the sandbox without DIRHELPER_USER_DIR_SUFFIX, so the sandbox no longer stands in for an agent's"
             exit 1
           fi
           tail -n 3 "$scratch/without-env.log"
-          build="$($store work "$SYMPHONY_CI_REF" sandbox)"; build="${build:-$scratch/build}"
           export DIRHELPER_USER_DIR_SUFFIX=symphony/none
-          time sandbox-exec -p "$profile" swift build --disable-sandbox --build-system native --scratch-path "$build"
-          time sandbox-exec -p "$profile" swift test --disable-sandbox --build-system native --scratch-path "$build"
-          $store save "$SYMPHONY_CI_REF" sandbox
+          time sandbox-exec -p "$profile" swift build --package-path "$package" --disable-sandbox --build-system native --scratch-path "$scratch/build"
+          time sandbox-exec -p "$profile" swift test --package-path "$package" --disable-sandbox --build-system native --scratch-path "$scratch/build"
 
       - name: Tidy the build cache
         if: ${{ always() }}
