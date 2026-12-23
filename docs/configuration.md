@@ -924,7 +924,7 @@ execution:
   and `opencode-go`, whose windows its usage API reports (below). Any other provider is refused, naming the key (`` `execution.providers.openai.reserve` is not accepted: Symphony can't
   read OpenAI's usage ``), and so is a provider no harness reaches.
   - Symphony reads Anthropic's usage from the Claude Code CLI's usage request (no model turn, no
-    tokens) each time the state is asked for, at start, and before a run starts on Anthropic, so a
+    tokens) at start, when a run on Anthropic ends, and before one starts, so a
     run past the reserve is held even right after a restart. A per-model weekly limit counts as
     that model family's week and holds only its runs. When that read, or a running Claude agent,
     reports a window at or above the reserve, Anthropic is at its reserve until that window resets (plus `resume_margin_seconds`). It is unavailable for new runs
@@ -947,8 +947,8 @@ execution:
   - OpenCode Go (TP-1642): Symphony reads its usage from its usage API,
     `GET https://opencode.ai/inference/go/v1/usage` with `OPENCODE_API_KEY` as a bearer token: the
     5-hour (`five_hour`), weekly (`seven_day`) and monthly (`monthly`) windows, each with the share
-    used and its reset. It reads each time the state is asked for, at start, before a run on
-    OpenCode Go starts and when one ends; there is no poller, and it only reads.
+    used and its reset. It reads at start, before a run on OpenCode Go starts and when one
+    ends; there is no poller, and it only reads. The state shows the latest reading and starts no read.
     The windows show on OpenCode Go's Providers entry as Anthropic's do, and a window at or above
     `providers.opencode-go.reserve` holds it at its reserve the same way, a used-up window too. A
     read that fails (no key, a 401, a 403 for a key Go doesn't cover, no network) keeps the last

@@ -4,12 +4,13 @@ defmodule SymphonyElixir.ProviderUsage do
   through the Claude Code CLI's usage request (`SymphonyElixir.ClaudeCode.Usage`), OpenCode Go
   through its usage API (`SymphonyElixir.OpencodeGo.Usage`).
 
-  A read is made when it is asked for, never on a timer and never answered from a copy: the state
-  (`/api/v1/state`, `SymphonyElixirWeb.Presenter`) asks with `windows/2` each time it is built, the
-  orchestrator asks with `request/2` at boot, when a run ends and before it starts a run on a
-  provider that has a reserve. There is no minimum interval and no time-to-live. While a read of a
-  provider is in flight, every call for that provider joins it: one request, one answer for all,
-  which matters most for Anthropic, whose read starts a CLI process (about a second, no tokens).
+  A read is made when something happens that it is for, never on a timer: the orchestrator asks with
+  `request/2` at boot, when a run ends and before it starts a run on a provider that has a reserve.
+  Nothing that shows usage starts one: the state (`/api/v1/state`, `SymphonyElixirWeb.Presenter`),
+  which the app asks for every few seconds, answers the latest reading (`latest/2`), so what is used
+  outside Symphony shows at the next read. While a read of a provider is in flight, every ask for
+  that provider joins it: one request for all, which matters most for Anthropic, whose read starts a
+  CLI process (about a second, no tokens).
 
   This process never reads in itself: each read runs in a task under
   `SymphonyElixir.TaskSupervisor`, so the callers and the orchestrator never block on the network.
@@ -18,8 +19,7 @@ defmodule SymphonyElixir.ProviderUsage do
   `{:provider_usage_read, provider, result}`, whoever asked for it, so the reserve holds follow
   every read.
 
-  It keeps each provider's latest reading only as the answer for a read that fails or does not
-  answer in time: a good read replaces it, and a reading a Claude run sends inside the run
+  It keeps each provider's latest reading: a good read replaces it, a failed one leaves it, and a reading a Claude run sends inside the run
   (`rate_limit_event`) is merged into it at its time (`remember/3`). A provider never read and
   never reported by a run has none, so its window list is empty only then. Nothing is kept across
   restarts.
@@ -37,9 +37,6 @@ defmodule SymphonyElixir.ProviderUsage do
   alias SymphonyElixir.UsageReadings
 
   @providers ["anthropic", "opencode-go"]
-  # A state request waits this long for a read, then shows the latest reading. Shorter than
-  # Anthropic's own 30-second read limit, so a slow CLI never holds the state that long.
-  @default_timeout_ms 5_000
 
   @typedoc "A provider's windows, by name, in the shape `SymphonyElixir.OpencodeGo.Usage.read/1` returns."
   @type windows :: %{optional(String.t()) => map()}
@@ -53,23 +50,6 @@ defmodule SymphonyElixir.ProviderUsage do
   @doc "The providers whose usage Symphony reads from the provider itself."
   @spec providers() :: [String.t()]
   def providers, do: @providers
-
-  @doc """
-  `provider`'s windows, read now: the read's windows when it succeeds, else the latest reading this
-  process has (from a read or a run's event), else none. Joins a read in flight. Waits at most
-  `timeout` (default 5 seconds), then answers the latest reading. Options: `server`, `timeout`.
-  """
-  @spec windows(String.t(), keyword()) :: windows()
-  def windows(provider, opts \\ []) do
-    server = Keyword.get(opts, :server, __MODULE__)
-
-    try do
-      GenServer.call(server, {:windows, provider}, Keyword.get(opts, :timeout, @default_timeout_ms))
-    catch
-      :exit, {:timeout, _call} -> latest(provider, opts)
-      :exit, _not_running -> %{}
-    end
-  end
 
   @doc "The latest reading of `provider` this process has, without reading. Options: `server`."
   @spec latest(String.t(), keyword()) :: windows()
@@ -137,7 +117,7 @@ defmodule SymphonyElixir.ProviderUsage do
      %{
        reader: Keyword.get(opts, :reader),
        supervisor: Keyword.get(opts, :supervisor, SymphonyElixir.TaskSupervisor),
-       # provider => %{ref: task ref, waiters: [from]}
+       # provider => its read's task ref
        in_flight: %{},
        latest: %{},
        subscribers: %{}
@@ -145,12 +125,6 @@ defmodule SymphonyElixir.ProviderUsage do
   end
 
   @impl true
-  def handle_call({:windows, provider}, from, state) when provider in @providers do
-    {:noreply, start_read(state, provider, [from])}
-  end
-
-  def handle_call({:windows, _provider}, _from, state), do: {:reply, %{}, state}
-
   def handle_call({:latest, provider}, _from, state), do: {:reply, Map.get(state.latest, provider, %{}), state}
 
   def handle_call({:subscribe, pid}, _from, state), do: {:reply, :ok, put_subscriber(state, pid)}
@@ -158,7 +132,7 @@ defmodule SymphonyElixir.ProviderUsage do
   @impl true
   def handle_cast({:request, provider, subscriber}, state) do
     state = if is_pid(subscriber), do: put_subscriber(state, subscriber), else: state
-    if provider in @providers, do: {:noreply, start_read(state, provider, [])}, else: {:noreply, state}
+    if provider in @providers, do: {:noreply, start_read(state, provider)}, else: {:noreply, state}
   end
 
   def handle_cast({:remember, provider, windows}, state) do
@@ -186,36 +160,25 @@ defmodule SymphonyElixir.ProviderUsage do
 
   defp find_subscriber(state, ref), do: Enum.find_value(state.subscribers, fn {pid, monitor} -> if monitor == ref, do: pid end)
 
-  defp start_read(state, provider, waiters) do
-    case Map.get(state.in_flight, provider) do
-      %{waiters: waiting} = read ->
-        %{state | in_flight: Map.put(state.in_flight, provider, %{read | waiters: waiters ++ waiting})}
+  defp start_read(state, provider) when is_map_key(state.in_flight, provider), do: state
 
-      nil ->
-        reader = state.reader || Application.get_env(:symphony_elixir, :provider_usage_reader, &read/1)
-
-        try do
-          task = Task.Supervisor.async_nolink(state.supervisor, fn -> reader.(provider) end)
-          %{state | in_flight: Map.put(state.in_flight, provider, %{ref: task.ref, waiters: waiters})}
-        catch
-          :exit, reason ->
-            # A read that can't start answers like a failed one; the next ask tries again.
-            Logger.warning("Provider usage read not started provider=#{provider} reason=#{inspect(reason)}")
-            Enum.each(waiters, &GenServer.reply(&1, Map.get(state.latest, provider, %{})))
-            state
-        end
-    end
+  defp start_read(state, provider) do
+    reader = state.reader || Application.get_env(:symphony_elixir, :provider_usage_reader, &read/1)
+    task = Task.Supervisor.async_nolink(state.supervisor, fn -> reader.(provider) end)
+    %{state | in_flight: Map.put(state.in_flight, provider, task.ref)}
+  catch
+    :exit, reason ->
+      # A read that can't start leaves the latest reading; the next ask tries again.
+      Logger.warning("Provider usage read not started provider=#{provider} reason=#{inspect(reason)}")
+      state
   end
 
   defp finish_read(state, ref, result) do
-    case Enum.find(state.in_flight, fn {_provider, read} -> read.ref == ref end) do
-      {provider, %{waiters: waiters}} ->
+    case Enum.find(state.in_flight, fn {_provider, in_flight} -> in_flight == ref end) do
+      {provider, _ref} ->
         record_reading(provider, result)
-        latest = put_result(state.latest, provider, result)
-        windows = Map.get(latest, provider, %{})
-        Enum.each(waiters, &GenServer.reply(&1, windows))
         Enum.each(Map.keys(state.subscribers), &send(&1, {:provider_usage_read, provider, result}))
-        %{state | in_flight: Map.delete(state.in_flight, provider), latest: latest}
+        %{state | in_flight: Map.delete(state.in_flight, provider), latest: put_result(state.latest, provider, result)}
 
       nil ->
         state

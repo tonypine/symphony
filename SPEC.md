@@ -5066,8 +5066,8 @@ operator's own sessions: the provider is at its reserve.
   moved out or raised. Emit one `usage_limit_headroom` notification when it is created and one
   `usage_limit_resumed` when it clears.
 
-Symphony also reads each provider's usage from the provider itself when it is asked for
-(TP-1642, TP-1735), never on a timer and never from a copy:
+Symphony also reads each provider's usage from the provider itself (TP-1642, TP-1735), never on a
+timer:
 - Anthropic: the Claude Code CLI's `get_usage` control request (no model turn, no tokens), whose
   `five_hour`, `seven_day`, `seven_day_opus` and `seven_day_sonnet` windows give `utilization` as a
   percentage; each per-model weekly limit in its `rate_limits.limits` (`kind: weekly_scoped` with a
@@ -5078,9 +5078,10 @@ Symphony also reads each provider's usage from the provider itself when it is as
   key, whose `rolling`, `weekly` and `monthly` meters (`status` `ok` or `rate-limited`, `percent`,
   `resetsAt`) become the windows `five_hour`, `seven_day` and `monthly` (`utilization = percent /
   100`). It only reads.
-- A read is made each time the state is built, at startup, when a run on the provider ends, and
-  before a run starts on a provider that has a reserve. Calls that arrive while a read of the same
-  provider is in flight share it. The read runs apart from the orchestrator, which never waits on
+- A read is made at startup, when a run on the provider ends, and before a run starts on a provider
+  that has a reserve. Building the state MUST NOT start one: it shows the latest reading, so usage
+  from outside Symphony shows at the next read. Asks that arrive while a read of the same provider
+  is in flight share it. The read runs apart from the orchestrator, which never waits on
   it: a run about to start waits in its place (keeping the slot it would take) until the read
   answers, then starts or is held by the hold the read placed. A read that fails, or does not answer
   within a minute, holds nothing by itself.
