@@ -13,6 +13,10 @@ defmodule SymphonyElixir.Verification.LoopbackBridge do
 
   use GenServer
 
+  # How many connections may wait to be accepted: a page opens more at once than the default of 5,
+  # past which macOS resets them.
+  @backlog 1024
+
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts)
 
@@ -33,7 +37,7 @@ defmodule SymphonyElixir.Verification.LoopbackBridge do
     listen = Keyword.get(opts, :listen, &:gen_tcp.listen/2)
 
     # A listen error (`eaddrinuse`) fails the start, so the dev server that owns the bridge can clean up.
-    case listen.(port, [:binary, active: false, ip: {127, 0, 0, 1}, reuseaddr: true]) do
+    case listen.(port, [:binary, active: false, ip: {127, 0, 0, 1}, reuseaddr: true, backlog: @backlog]) do
       {:ok, listen_socket} ->
         {:ok, clients} = Task.Supervisor.start_link()
         acceptor = spawn_link(fn -> accept_loop(listen_socket, accept, clients, socket) end)

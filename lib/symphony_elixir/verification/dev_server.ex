@@ -332,7 +332,10 @@ defmodule SymphonyElixir.Verification.DevServer do
     :ok
   end
 
-  defp sandbox_opts, do: Application.get_env(:symphony_elixir, :verification_dev_server_sandbox, [])
+  defp sandbox_opts do
+    configured = Application.get_env(:symphony_elixir, :verification_dev_server_sandbox, [])
+    [{:mise_data_dir, System.get_env(@mise_data_dir_env)} | configured]
+  end
 
   defp tmp_bases, do: Application.get_env(:symphony_elixir, :agent_run_tmp_bases) || AgentTmpDir.default_bases()
 
