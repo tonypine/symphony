@@ -117,26 +117,6 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
     assert {:error, "Leaky: exited with status 5 before `false` answered: key=[redac\n"} = AppEnvironment.start([leaky], context.options ++ [secrets: fn "KEY" -> "s3cr3t" end])
   end
 
-  test "a prepare step that names what it leaves is asked of the sandbox's build store, any other runs as written", context do
-    bin = Path.join(context.logs, "bin")
-    File.mkdir_p!(bin)
-    asked = Path.join(context.workspace, "asked")
-    File.write!(Path.join(bin, "symphony-build"), "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\" > '#{asked}'\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n")
-    File.chmod!(Path.join(bin, "symphony-build"), 0o755)
-    path = System.get_env("PATH")
-    System.put_env("PATH", bin <> ":" <> path)
-    on_exit(fn -> System.put_env("PATH", path) end)
-
-    File.mkdir_p!(Path.join(context.workspace, "web"))
-    build = step("pwd > ../built; mkdir -p dist", %{"dir" => "web", "artifacts" => ["web/dist"], "env" => %{"MODE" => "test"}})
-    app = %App{prepare: [step("touch migrated"), build], start: step("true"), ready: "true"}
-
-    assert {:ok, _started} = AppEnvironment.start([product("Web", app)], context.options)
-    assert File.exists?(Path.join(context.workspace, "migrated"))
-    assert String.trim(File.read!(Path.join(context.workspace, "built"))) |> Path.basename() == "web"
-    assert ["workspace", "--artifact", "web/dist", "--env", "MODE", "--", "sh", "-c" | _line] = asked |> File.read!() |> String.split("\n") |> List.update_at(0, &Path.basename/1)
-  end
-
   test "a failing prepare, a missing secret and a start that exits stop the start, naming why", context do
     # A prepare step builds the change's own code: its failure is the change's build failure.
     assert {:error, {:build_failed, "Broken", %{command: "echo oops; exit 3", exit_status: 3, output: "oops\n"}}} =
@@ -647,5 +627,34 @@ defmodule SymphonyElixir.Runner.AppEnvironmentProxyTest do
     assert {:ok, environment} = AppEnvironment.start([app], options ++ [service_env: %{"DATABASE_URL" => "postgres://postgres@postgres:5432/postgres"}])
     assert File.read!(Path.join(root, "app.env")) == "url=postgres://postgres@postgres:5432/postgres\n"
     assert :ok = AppEnvironment.stop(environment)
+  end
+
+  test "a prepare step that names what it leaves is asked of the sandbox's build store, any other runs as written" do
+    root = Path.join(System.tmp_dir!(), "app-environment-build-store-#{System.unique_integer([:positive])}")
+    workspace = Path.join(root, "workspace")
+    File.mkdir_p!(workspace)
+    bin = Path.join(root, "bin")
+    File.mkdir_p!(bin)
+    asked = Path.join(workspace, "asked")
+    File.write!(Path.join(bin, "symphony-build"), "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$@\" > '#{asked}'\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n")
+    File.chmod!(Path.join(bin, "symphony-build"), 0o755)
+    path = System.get_env("PATH")
+    System.put_env("PATH", bin <> ":" <> path)
+
+    on_exit(fn ->
+      System.put_env("PATH", path)
+      File.rm_rf(root)
+    end)
+
+    File.mkdir_p!(Path.join(workspace, "web"))
+    build = %{"run" => "pwd > ../built; mkdir -p dist", "source" => "test", "dir" => "web", "artifacts" => ["web/dist"], "env" => %{"MODE" => "test"}}
+    app = %App{prepare: [%{"run" => "touch migrated", "source" => "test"}, build], start: %{"run" => "true", "source" => "test"}, ready: "true"}
+
+    assert {:ok, _started} =
+             AppEnvironment.start([%Product{name: "Web", kind: :frontend, platform: :web, app: app}], workspace: workspace, log_directory: Path.join(root, "evidence"), ready_timeout_ms: 2_000)
+
+    assert File.exists?(Path.join(workspace, "migrated"))
+    assert String.trim(File.read!(Path.join(workspace, "built"))) |> Path.basename() == "web"
+    assert ["workspace", "--artifact", "web/dist", "--env", "MODE", "--", "sh", "-c" | _line] = asked |> File.read!() |> String.split("\n") |> List.update_at(0, &Path.basename/1)
   end
 end
