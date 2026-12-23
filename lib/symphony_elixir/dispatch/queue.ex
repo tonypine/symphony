@@ -32,6 +32,7 @@ defmodule SymphonyElixir.Dispatch.Queue do
 
   alias SymphonyElixir.Dispatch.SortKey
   alias SymphonyElixir.Linear.Issue
+  alias SymphonyElixir.TicketState
 
   # The phases a ticket that has not started is in.
   @unstarted_phases ["todo", "backlog", "triage"]
@@ -98,6 +99,25 @@ defmodule SymphonyElixir.Dispatch.Queue do
   @spec parents([map()]) :: %{String.t() => String.t()}
   def parents(records) when is_list(records) do
     for %{issue_id: id, parent: %{identifier: parent}} <- records, is_binary(parent), into: %{}, do: {id, parent}
+  end
+
+  @doc """
+  The ids of the tickets `issue_id` is under, its parent first, then the parent's parent and so on,
+  from `records` (ticket records, whether or not they hold a place). A parent a record names by the
+  Linear key of a ticket with a Symphony identifier is that ticket. A parent cycle is cut where it
+  closes.
+  """
+  @spec ancestors([map()], String.t()) :: [String.t()]
+  def ancestors(records, issue_id) when is_list(records) and is_binary(issue_id), do: ancestors(records, issue_id, [])
+
+  defp ancestors(records, issue_id, found) do
+    with %{parent: %{identifier: named}} when is_binary(named) <- Enum.find(records, &(&1.issue_id == issue_id)),
+         %{issue_id: parent_id} <- Enum.find(records, &(&1.issue_identifier == named)) || Enum.find(records, &TicketState.known_as?(&1, named)),
+         false <- parent_id in found do
+      ancestors(records, parent_id, found ++ [parent_id])
+    else
+      _top_or_cycle -> found
+    end
   end
 
   # The keyed tickets' keys and the parent each one is ordered under (one that holds a key), by id:

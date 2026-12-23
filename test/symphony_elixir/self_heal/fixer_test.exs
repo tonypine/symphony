@@ -288,7 +288,8 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
         Map.merge(create_attrs(scope), %{
           issue: parent,
           parent_id: "parent-id",
-          depends_on: [{"parent-id", :done}],
+          depends_on: [{"sibling-id", :done}],
+          after_parent: true,
           ask_opts: [source: "parent", from: "TP-1"],
           filed_from: {%{from: "TP-1", by: "conductor", kind: "follow_up"}, []}
         })
@@ -297,7 +298,7 @@ defmodule SymphonyElixir.SelfHeal.FixerTest do
 
       record = record(id)
       assert %{phase: "Todo", parent: %{identifier: "TP-1"}} = record
-      assert [%{issue_id: "parent-id"}] = record.depends_on
+      assert [%{issue_id: "sibling-id"}, %{issue_id: "parent-id", identifier: "TP-1", kind: :done}] = record.depends_on
       assert [%{text: "the evidence", source: "parent", from: "TP-1"}] = TicketPlan.ask(id)
       assert [{"ticket.filed_from", %{from: "TP-1", kind: "follow_up"}}] = ticket_events(scope, id, "ticket.filed_from")
     end

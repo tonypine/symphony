@@ -4722,8 +4722,12 @@ or with a running build that has no sha, it is released at `Done`).
 
 1. Only the engine's add and remove operations write the field; no read of the tracker, and no other
    write of the record, fills, changes or clears it. Adding the same pair again replaces its kind; a
-   dependency of an issue on itself, or one that closes a cycle, is refused; removing one not
-   stored is fine.
+   dependency of an issue on itself, one that closes a cycle, or one of a sub-issue on an issue it is
+   under (its parent, or any above it) is refused, with the reason: a parent waits for its sub-issues
+   to end, so neither could ever end. The one dependency on a parent there is belongs to a sub-issue
+   the Conductor filed to do after its parent, stored as it is created: the parent's own pull request
+   merging ends it, so it is refused when the parent's plan is a split, which has none. A write that
+   puts an issue under one it depends on removes that dependency. Removing one not stored is fine.
 2. A dependency points upward in the queue: added on an issue that sits lower, it moves the
    depending issue to just below it, where their scopes meet (the depending issue's ancestor and
    the other's that share a parent, or are both top-level), in the same transaction. On an issue
@@ -6280,7 +6284,8 @@ Scoped Linear tool extension contract:
   non-empty `blocked_by` list of issue identifiers and stores one `done` dependency of the current
   issue on each; it writes no tracker link. Every identifier MUST be looked up among the issues
   Symphony tracks before any dependency is stored; an unknown identifier or the current issue itself
-  MUST fail with an explicit error and store nothing. A final
+  MUST fail with an explicit error and store nothing, and an issue the current one is a sub-issue of
+  MUST be refused with the reason. A final
   verification uses it to wait on its gaps in `Todo`. The read-only reviewer scope MUST NOT
   advertise or execute it.
 - `linear_create_project_update` MUST only post to the current issue's project, resolved

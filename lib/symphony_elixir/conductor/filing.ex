@@ -22,7 +22,10 @@ defmodule SymphonyElixir.Conductor.Filing do
     * `after`: the current ticket goes on at once, and the sub-ticket is created in `Todo` with a
       stored dependency on the current ticket (`:done`, written with its record in one transaction,
       `SymphonyElixir.TicketCreation.file/2`; no Linear blocker link), so the `:depends_on` dispatch
-      gate holds it until the current ticket is done.
+      gate holds it until the current ticket is done. It is the one dependency on a parent Symphony
+      stores: the current ticket's own pull request ends it before the current ticket waits on its
+      sub-tickets. A ticket whose plan is a split has no pull request of its own, so there each would
+      wait for the other: `after` is refused on it.
 
   A sub-ticket holds the current ticket's close (`SymphonyElixir.Conductor.Tree`). Its description
   is recorded on it as its ask (`ask.recorded`, `source: parent`). `blocks` and `follow_up` read as `before` and `after` there, and on a ticket with no
@@ -105,7 +108,7 @@ defmodule SymphonyElixir.Conductor.Filing do
   What the turn's facts say about the route (`filings`): whether it is `open` now and, when it is
   not, why (`closed`); the tickets the Conductor already filed or linked for this ticket (`filed`);
   how many filings remain (`left`); the relations it takes on this ticket (`relations`: `before` and
-  `after` on a groomed ticket, `blocks` and `follow_up` on any other); and the repos a ticket may be
+  `after` on a groomed ticket, `before` alone on one whose plan is a split, `blocks` and `follow_up` on any other); and the repos a ticket may be
   filed in (`repos`). `opts`:
   `repos` (the managed repo keys, default `Config.repos/0`'s).
   """
@@ -116,7 +119,7 @@ defmodule SymphonyElixir.Conductor.Filing do
     filed = for ticket <- filed(events), do: if(groomed?, do: %{ticket | relation: Map.fetch!(@child, ticket.relation)}, else: ticket)
 
     %{
-      relations: if(groomed?, do: ["before", "after"], else: @plain),
+      relations: relations(events, groomed?),
       open: closed(events, settings) == nil,
       closed: closed(events, settings),
       filed: Enum.map(filed, &Map.take(&1, [:identifier, :relation, :repo, :title, :existing, :event_id])),
@@ -139,6 +142,7 @@ defmodule SymphonyElixir.Conductor.Filing do
   def file(%{to: "ticket"} = route, %{issue: %Issue{} = issue, events: events} = context, %Schema.Conductor{} = settings, opts \\ []) do
     with nil <- closed(events, settings),
          {:ok, relation} <- relation(route, TicketPlan.groomed?(events)),
+         :ok <- ends_before_its_sub_tickets(relation, events),
          :ok <- managed(route.repo, opts),
          :ok <- sections(route),
          existing = existing(route, issue, events, opts),
@@ -219,6 +223,17 @@ defmodule SymphonyElixir.Conductor.Filing do
   defp relation(_route, true), do: "the ticket route's relation must be before or after"
   defp relation(%{relation: relation}, false) when relation in @plain, do: {:ok, relation}
   defp relation(_route, false), do: "the ticket route's relation must be blocks or follow_up"
+
+  defp relations(_events, false), do: @plain
+  defp relations(events, true), do: if(split?(events), do: ["before"], else: ["before", "after"])
+
+  # A split's work is its sub-tickets: one that waited for it would keep it open for ever.
+  defp ends_before_its_sub_tickets("after", events),
+    do: if(split?(events), do: "this ticket's work is its sub-tickets, so none of them can wait for it to be done: the relation must be before", else: :ok)
+
+  defp ends_before_its_sub_tickets(_relation, _events), do: :ok
+
+  defp split?(events), do: match?(%{shape: "split"}, TicketPlan.current(events))
 
   # A sub-ticket counts against what its parent may get (`Tree.room/3`), from whatever source.
   # A link to a ticket that exists creates nothing. A blocking ticket on a ticket with no plan is
@@ -326,7 +341,7 @@ defmodule SymphonyElixir.Conductor.Filing do
       existing: existing && existing.identifier,
       parent_id: if(parented?, do: issue.id),
       # One that comes after waits on its parent's merge from the start: its dependency is stored with it.
-      depends_on: if(relation == "after", do: [{issue.id, :done}], else: []),
+      after_parent: relation == "after",
       # A sub-ticket's ask is recorded on it from its parent, so its own Grooming plans from it.
       ask_opts: if(parented?, do: [source: "parent", from: from, idempotency: "ask.recorded:parent"]),
       filed_from: {%{from: from, by: "conductor", kind: kind}, run_id: context.run_id, idempotency: "ticket.filed_from:#{context.run_id}"}

@@ -296,7 +296,7 @@ What the read and the call each answer for:
   done (`stopped: false`).
 - A call refuses on its own argument, which is no fact of the ticket: a phase the workflow doesn't
   name (`states` lists those it does), a blocker that is the ticket itself, already linked, finished
-  or making a cycle, a label already on or off, the priority it already has, a ruling already recorded,
+  making a cycle or one the ticket is a sub-ticket of, a label already on or off, the priority it already has, a ruling already recorded,
   a Question closed since. Empty input (`Write a note first.`) is the app's own.
 - A call judges the ticket as Linear last answered it where it reads Linear, the read as the record
   holds it, so the two can part only while Linear lags a move.
@@ -494,7 +494,7 @@ afterwards.
 | `ask` | Required. What is asked, word for word, at most 100,000 characters: recorded as the ticket's first ask (`source: "control"`) and its description. |
 | `priority` | Required. One of Linear's five, by name (`urgent`, `high`, `medium`, `low`, `none`) or number, as `/control/priority` takes it. |
 | `parent` | Optional. The ticket it is a sub-ticket of, by its identifier, its id or an external key. |
-| `depends_on` | Optional. A list of tickets, named the same way, it cannot start before: each is stored as a `done` dependency, as `/control/dependency` stores one. |
+| `depends_on` | Optional. A list of tickets, named the same way, it cannot start before: each is stored as a `done` dependency, as `/control/dependency` stores one. A ticket the new one is under (its `parent`, or any above it) is refused: it waits for its sub-tickets to end. |
 | `position`, `after`, `before` | Optional, one of them. Its place in the queue, as `/control/queue/move` takes it: `top` or `end`, or after or before a ticket of the same scope (the top level, or the parent's sub-tickets). With none it joins the end of its scope. |
 
 ```json

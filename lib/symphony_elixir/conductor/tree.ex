@@ -751,14 +751,15 @@ defmodule SymphonyElixir.Conductor.Tree do
   end
 
   # What the sub-ticket waits on, each by id and identifier: the siblings its entry waits after, as
-  # the parent's sub-tickets name them, or the parent itself.
+  # the parent's sub-tickets name them. One the plan does not list waits on nothing: never on the
+  # parent, which waits for it to end.
   defp blockers(%{identifier: identifier}, entries, %Issue{} = parent) do
     by_key = for %{key: key, identifier: named} <- entries, into: %{}, do: {key, named}
     ids = for %{id: id, identifier: named} <- parent.sub_issues, into: %{}, do: {named, id}
 
     case Enum.find(entries, &(Map.get(&1, :identifier) == identifier)) do
       %{after: waits} -> for key <- waits, blocker = by_key[key], id = ids[blocker], do: %{id: id, identifier: blocker}
-      nil -> [%{id: parent.id, identifier: parent.identifier}]
+      nil -> []
     end
   end
 
