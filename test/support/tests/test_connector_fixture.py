@@ -72,7 +72,17 @@ class ConnectorFixtureTest(unittest.TestCase):
         serving.start()
         self.addCleanup(serving.join, BOUND)
         self.addCleanup(listener.close)
+        # Closing a listener does not end an accept that waits in another thread on Linux; shutting it down does, on
+        # every system. Run first, so the thread has ended by the join above.
+        self.addCleanup(self._shut, listener)
         return listener.getsockname()[1], sent
+
+    @staticmethod
+    def _shut(listener):
+        try:
+            listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass  # it listens no more already
 
     def named(self, name, *addresses):
         Path(self.hosts, name).write_text("".join(f"{address}\n" for address in addresses))
