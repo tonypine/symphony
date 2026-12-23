@@ -39,7 +39,8 @@ type keptPath struct {
 }
 
 // prune drops what no job used for long and, while the disk is short of space, the least recently used builds and branches'
-// folders. A build another job is taking or making is left alone: its lock is held.
+// folders. A build another job is taking or making is left alone: its lock is held. A disk still short of space after it is
+// named, since what fails next on a full disk seldom says so.
 func (s Store) prune() {
 	now := s.Now()
 	kept := []keptPath{}
@@ -69,6 +70,9 @@ func (s Store) prune() {
 			}
 		}
 		s.drop(entry)
+	}
+	if free, err := s.FreeBytes(s.Dir); err == nil && free < minFreeBytes {
+		s.note("the disk has %d GB free, less than the %d GB a build may need, and no kept build is left to remove", free>>30, minFreeBytes>>30)
 	}
 }
 

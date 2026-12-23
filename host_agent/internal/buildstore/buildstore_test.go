@@ -424,6 +424,26 @@ func TestPruneDropsTheUnusedAndUnderTheFloorTheLeastRecent(t *testing.T) {
 	}
 }
 
+func TestAFullDiskGetsRoomBeforeTheBuildAndIsNamedWhenNoneIsLeft(t *testing.T) {
+	c := newCheckout(t)
+	c.expect(c.build(), 1)
+	c.write("src/main.txt", "two")
+	// The disk has room once the first build is gone, which the command reads for itself.
+	builds := func() int { found, _ := filepath.Glob(filepath.Join(c.store.Dir, "*", recordName)); return len(found) }
+	c.store.FreeBytes = func(string) (uint64, error) {
+		if builds() > 0 {
+			return 0, nil
+		}
+		return 3 << 30, nil
+	}
+	build := c.build()
+	build.Command = []string{"sh", "-c", `ls "` + c.store.Dir + `"/*/` + recordName + ` 2>/dev/null && exit 9; ` + buildScript}
+	c.expect(build, 2)
+	if !strings.Contains(c.said.String(), "the disk has 3 GB free") {
+		t.Fatalf("the disk is not named: %s", c.said)
+	}
+}
+
 func TestTheCommandsArguments(t *testing.T) {
 	c := newCheckout(t)
 	before, err := os.Getwd()

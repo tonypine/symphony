@@ -109,6 +109,7 @@ func (s Store) Run(build Build) int {
 // executeOnKept runs a command that leaves nothing to put back, on what its compiler keeps. What it compiled is kept
 // though it fails: tests that fail were built all the same. A command a signal ended may have stopped in a write.
 func (s Store) executeOnKept(build Build, key buildKey) int {
+	s.prune()
 	kept := s.keptFolders(build, key)
 	if err := kept.prepare(); err != nil {
 		s.note("kept folders: %v", err)
@@ -124,6 +125,8 @@ func (s Store) executeOnKept(build Build, key buildKey) int {
 }
 
 func (s Store) make(build Build, key buildKey) int {
+	// Before the build too: on a full disk it would fail, and nothing would ever make room.
+	s.prune()
 	kept := s.keptFolders(build, key)
 	if err := kept.prepare(); err != nil {
 		s.note("kept folders: %v", err)
