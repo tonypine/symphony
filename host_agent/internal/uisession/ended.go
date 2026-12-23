@@ -20,10 +20,14 @@ const EndedMethod = "$/ended"
 // MaxStderrBytes is how much of an adapter's stderr a session keeps: its last bytes.
 const MaxStderrBytes = 8 << 10
 
-// Ended is how an adapter ended: what its process came to (Status) and the last of its stderr.
+// Ended is how an adapter ended: what its process came to (Status), the last of its stderr, and
+// whether the runner's side of its input had ended before its output did (InputEnded: the runner
+// closed the session, or the relay could not write to the adapter's stdin). An agent older than
+// InputEnded leaves it out, and the runner then says nothing of it.
 type Ended struct {
-	Status string `json:"status"`
-	Stderr string `json:"stderr"`
+	Status     string `json:"status"`
+	Stderr     string `json:"stderr"`
+	InputEnded *bool  `json:"input_ended,omitempty"`
 }
 
 // endedLine is the EndedMethod notification for ended, newline included. It starts with a newline

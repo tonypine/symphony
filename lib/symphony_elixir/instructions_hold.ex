@@ -17,9 +17,9 @@ defmodule SymphonyElixir.InstructionsHold do
   own fix lands, so it is never held, and a reason it already holds is cleared.
 
   `resolve/4`, in the poll task, compares the running build's commit with the base branch on GitHub
-  (`SymphonyElixir.GitHub.PullRequest.compare_to_branch/4`) and brings each polled ticket's pause in
-  line: held while the build is behind on those files, released once it is not (the app updated),
-  so the same poll dispatches it. A compare that fails changes nothing. A build with no sha or
+  (`SymphonyElixir.GitHub.PullRequest.compare_to_branch/4`) and brings the pause of each ticket
+  dispatch would take, one only Symphony has too, in line: held while the build is behind on those
+  files, released once it is not (the app updated), so the same poll dispatches it. A compare that fails changes nothing. A build with no sha or
   repository (a build from a checkout), or a repo that is not the build's, holds nothing.
 
   A run whose first prompt fails to render asks `check/2`: when the build is behind, the run
@@ -104,7 +104,7 @@ defmodule SymphonyElixir.InstructionsHold do
   defp renderer_file?(file), do: Enum.any?(@renderer_paths, &(file == &1 or (String.ends_with?(&1, "/") and String.starts_with?(file, &1))))
 
   @doc """
-  Brings the pause of each of `issues` (polled tickets of `repo_key`) in line with `check/2`: while
+  Brings the pause of each of `issues` (the tickets of `repo_key` dispatch would take) in line with `check/2`: while
   the build is behind, each ticket holds one reason waiting on the base branch's head (one it holds
   already stays while the build still lacks its commit); once the build is not behind, every such
   reason is cleared. A failed compare changes nothing. Returns what `check/2` said. `opts`: those of

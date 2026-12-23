@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
 import { errorObject, fromPlaywright } from "../lib/errors.mjs";
-import { FIND_LIMIT, PROTOCOL, TOOLS, VARIANTS, toolsOf, answer, gapReason, serve } from "../lib/protocol.mjs";
+import { FIND_LIMIT, PROTOCOL, TOOLS, VARIANTS, toolsOf, answer, gapReason, logLine, serve } from "../lib/protocol.mjs";
 
 const capabilities = {
   adapter: "web-playwright",
@@ -171,4 +171,30 @@ test("the three adapters carry the same protocol module", () => {
     readFileSync(new URL(`../../${adapter}/lib/protocol.mjs`, import.meta.url), "utf8"),
   );
   assert.equal(new Set(copies).size, 1);
+});
+
+test("the log has one line per request, with its method, id and outcome but never its params, and says input ended", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  output.resume();
+  const driver = {
+    type: async () => ({}),
+    find: async () => {
+      throw Object.assign(new Error("nothing"), { code: "not_found" });
+    },
+  };
+  const logged = [];
+  const told = [];
+  const served = serve({ input, output, identity, driver, log: (line) => logged.push(line), stderr: (line) => told.push(line) });
+  input.write('{"jsonrpc":"2.0","id":1,"method":"type","params":{"text":"a-typed-secret"}}\n');
+  input.write('{"jsonrpc":"2.0","id":2,"method":"no_such","params":{"url":"https://example.com/?token=x"}}\n');
+  input.end();
+  await served;
+
+  assert.match(logged[0], /^request type id=1 ok \d+ms$/);
+  assert.match(logged[1], /^request unknown id=2 invalid_params \d+ms$/);
+  assert.equal(logged[2], "input ended");
+  assert.doesNotMatch(logged.join("\n"), /a-typed-secret|example\.com|token/);
+  assert.deepEqual(told, ["the adapter's input ended: it stops what it drives and exits"]);
+  assert.equal(logLine({ id: "x", method: 3 }, "ok", 1), "request unknown id=? ok 1ms");
 });

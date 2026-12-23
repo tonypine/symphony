@@ -202,6 +202,47 @@ defmodule SymphonyElixir.UiDriver.SessionTest do
       assert {:error, {:hello_failed, %{code: :adapter_gone, detail: "the adapter closed its stream"}}} = Session.open(closed_stream_with(""))
     end
 
+    test "an adapter that ends with nothing on its stderr says whether its input ended first and the last lines of its log" do
+      ended = fn params -> "\n" <> Jason.encode!(%{"jsonrpc" => "2.0", "method" => "$/ended", "params" => params}) <> "\n" end
+      tail = "request open id=3 ok 41ms | input ended"
+      silent = %{"status" => "exited with status 0", "stderr" => ""}
+
+      detail = "the adapter exited with status 0, and wrote nothing on its stderr; its input had ended first; the last lines of its log: " <> tail
+      opened = Session.open(closed_stream_with(ended.(Map.put(silent, "input_ended", true))), log_tail: fn -> {:ok, tail} end)
+      assert {:error, {:hello_failed, %{code: :adapter_gone, detail: ^detail}}} = opened
+
+      detail = "the adapter exited with status 0, and wrote nothing on its stderr; its input was still open; its log could not be read: no adapter.log"
+      opened = Session.open(closed_stream_with(ended.(Map.put(silent, "input_ended", false))), log_tail: fn -> {:error, "no adapter.log"} end)
+      assert {:error, {:hello_failed, %{code: :adapter_gone, detail: ^detail}}} = opened
+
+      detail = "the adapter was killed by signal 9 (killed): Error: boom; its input was still open; its log is empty"
+      killed = %{"status" => "was killed by signal 9 (killed)", "stderr" => "Error: boom", "input_ended" => false}
+      assert {:error, {:hello_failed, %{detail: ^detail}}} = Session.open(closed_stream_with(ended.(killed)), log_tail: fn -> {:ok, ""} end)
+
+      # An older agent says nothing of the input; the log is said all the same, and a stream with no end line too.
+      detail = "the adapter exited with status 0, and wrote nothing on its stderr; the last lines of its log: " <> tail
+      assert {:error, {:hello_failed, %{detail: ^detail}}} = Session.open(closed_stream_with(ended.(silent)), log_tail: fn -> {:ok, tail} end)
+      detail = "the adapter closed its stream; the last lines of its log: " <> tail
+      assert {:error, {:hello_failed, %{detail: ^detail}}} = Session.open(closed_stream_with(""), log_tail: fn -> {:ok, tail} end)
+    end
+
+    test "a call in flight when the adapter ends is answered with the whole detail" do
+      tail = "request status id=2 ok 3ms"
+
+      fake =
+        FakeAdapter.scripted([
+          hello(),
+          {"status", {:raw, "\n" <> ~s({"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 0","stderr":"","input_ended":false}})}},
+          {"status", :close}
+        ])
+
+      {:ok, session} = Session.open(fake.connect, log_tail: fn -> {:ok, tail} end)
+      on_exit(fn -> Session.close(session) end)
+      assert {:error, %{code: :timeout}} = Session.call(session, "status", %{}, 100)
+      detail = "the adapter exited with status 0, and wrote nothing on its stderr; its input was still open; the last lines of its log: " <> tail
+      assert {:error, %{code: :adapter_gone, detail: ^detail}} = Session.call(session, "status", %{}, 1_000)
+    end
+
     test "a stream that ends before hello is asked answers hello with its first end, whatever ends come after" do
       fake = FakeAdapter.scripted([])
       {:ok, session} = GenServer.start(Session, {fake.connect, self(), 1_024})

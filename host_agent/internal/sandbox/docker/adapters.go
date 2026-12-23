@@ -188,7 +188,10 @@ type adapterLauncher struct {
 
 // Launch starts the adapter with `docker exec -i` as the sandbox's user, marked (uisession.SessionMark),
 // so it and everything it starts (a browser, which puts itself in a session of its own) can be ended
-// together.
+// together. setsid waits for the adapter (-w): runc starts an exec's process as a session leader, so
+// setsid forks, and without -w its parent exited at once with status 0, ending the exec; Docker then
+// closed the exec's streams, the adapter's stdin with them, two seconds later, and the adapter ended
+// after its first commands.
 func (l adapterLauncher) Launch(ctx context.Context, folder string, session uisession.Request) (uisession.Process, error) {
 	relative, err := filepath.Rel(l.root, folder)
 	if err != nil || strings.HasPrefix(relative, "..") || strings.Contains(relative, "/") {
@@ -201,7 +204,7 @@ func (l adapterLauncher) Launch(ctx context.Context, folder string, session uise
 	mark := uisession.NewSessionMark()
 	executable := adaptersDir + "/" + relative + "/bin/adapter"
 	command := exec.Command("docker", "exec", "-i", "-u", sandboxUser, "-w", adaptersDir+"/"+relative, l.container,
-		"setsid", "sh", "-c", adapterScript, "adapter", node, mark, session.EvidenceDir, executable)
+		"setsid", "-w", "sh", "-c", adapterScript, "adapter", node, mark, session.EvidenceDir, executable)
 	stdout, err := uisession.NewAdapterOutput(command)
 	if err != nil {
 		return nil, err

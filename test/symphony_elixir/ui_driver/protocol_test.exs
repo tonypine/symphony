@@ -113,7 +113,9 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
 
     test "reads how a relayed adapter ended, as its host agent says" do
       line = ~s({"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 1","stderr":"Error: EACCES"}})
-      assert {:ok, {:ended, %{status: "exited with status 1", stderr: "Error: EACCES"}}} = Protocol.decode_frame(line)
+      assert {:ok, {:ended, %{status: "exited with status 1", stderr: "Error: EACCES", input_ended: nil}}} = Protocol.decode_frame(line)
+      newer = ~s({"jsonrpc":"2.0","method":"$/ended","params":{"status":"exited with status 0","stderr":"","input_ended":true}})
+      assert {:ok, {:ended, %{status: "exited with status 0", stderr: "", input_ended: true}}} = Protocol.decode_frame(newer)
       assert {:error, "not a JSON-RPC response: " <> _} = Protocol.decode_frame(~s({"jsonrpc":"2.0","method":"$/ended","params":{"status":1}}))
     end
 
