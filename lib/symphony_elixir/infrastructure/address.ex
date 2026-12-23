@@ -413,15 +413,16 @@ defmodule SymphonyElixir.Infrastructure.Address do
   The address a remote run on `host_id` reports to Symphony at (its Run API's base): the one the
   host's command stream reached Symphony at when it isn't one of Symphony's public names (Symphony's
   own listener on the host's network, or the tailnet, even at the name Funnel publishes), else
-  `default`, the agent channel's.
+  `default`, the agent channel's. The agent of the machine Symphony runs on reaches it at the loopback, which in a run's VM
+  is the VM itself: its runs report at `default`.
   """
   @spec run_api_base(String.t(), String.t(), GenServer.server()) :: String.t()
   def run_api_base(host_id, default, server \\ __MODULE__) do
     publics = for %{state: state} = record <- records(), state in ["active", "retiring"], name <- names(record), do: name
 
     case reached(server)[host_id] do
-      reached when is_binary(reached) -> if reached in publics, do: default, else: "https://" <> without_tailnet(reached)
-      _not_reached -> default
+      nil -> default
+      reached -> if reached in publics or loopback?(reached), do: default, else: "https://" <> without_tailnet(reached)
     end
   end
 
@@ -1251,6 +1252,8 @@ defmodule SymphonyElixir.Infrastructure.Address do
   # A host reaching the active address's name over the tailnet (`tailnet:<name>`, its Serve) reaches
   # it too.
   defp host_moved(host_id, reached), do: waited_for_left?("hosts", host_id, without_tailnet(reached))
+
+  defp loopback?(reached), do: URI.parse("https://" <> reached).host in ["127.0.0.1", "localhost", "::1"]
 
   defp without_tailnet(reached), do: String.replace_prefix(reached, "tailnet:", "")
 
