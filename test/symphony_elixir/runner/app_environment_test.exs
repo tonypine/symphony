@@ -153,6 +153,33 @@ defmodule SymphonyElixir.Runner.AppEnvironmentTest do
              AppEnvironment.start([product("Stuck", %App{start: step("sleep 5")})], Keyword.put(context.options, :command_timeout_ms, 100))
   end
 
+  test "every prepare step and the start command get the started services' connection variables; app.env and secrets win over them", context do
+    service_env = %{"DATABASE_URL" => "postgres://postgres@postgres:5432/postgres", "REDIS_URL" => "redis://redis:6379", "API_KEY" => "from-service"}
+
+    api =
+      product("api", %App{
+        prepare: [step(~S(test -n "$DATABASE_URL" && echo "$DATABASE_URL" > migrated)), step(~S(echo "$REDIS_URL" > cached))],
+        start: step(~S(echo "$DATABASE_URL $API_KEY $TOKEN" > started)),
+        env: %{"API_KEY" => "from-app-env"},
+        secrets: ["TOKEN", "REDIS_URL"]
+      })
+
+    secrets = fn
+      "TOKEN" -> "s3cr3t"
+      "REDIS_URL" -> "redis://secret:6379"
+    end
+
+    assert {:ok, environment} = AppEnvironment.start([api], context.options ++ [secrets: secrets, service_env: service_env])
+    read = &(context.workspace |> Path.join(&1) |> File.read!())
+    assert read.("migrated") == "postgres://postgres@postgres:5432/postgres\n"
+    assert read.("cached") == "redis://secret:6379\n"
+    assert read.("started") == "postgres://postgres@postgres:5432/postgres from-app-env s3cr3t\n"
+    assert :ok = AppEnvironment.stop(environment)
+
+    checked = step(~S(test "$DATABASE_URL" = "postgres://postgres@postgres:5432/postgres"))
+    assert {:ok, 0} = AppEnvironment.run_step(product("Builder", nil), checked, context.options ++ [service_env: service_env])
+  end
+
   test "run_step runs one step with the product's variables and adds what it printed to its log", context do
     builder = product("Builder", %App{env: %{"FLAVOUR" => "release"}})
 
@@ -565,6 +592,29 @@ defmodule SymphonyElixir.Runner.AppEnvironmentProxyTest do
     refute Map.has_key?(variables, "https_proxy")
     refute Map.has_key?(variables, "SYMPHONY_RUN_TOKEN")
     refute Map.has_key?(variables, "ANTHROPIC_API_KEY")
+    assert :ok = AppEnvironment.stop(environment)
+  end
+
+  test "a DATABASE_URL of the runner's own reaches an app's command only when a started service gives it" do
+    root = Path.join(System.tmp_dir!(), "app-environment-service-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(root)
+    saved = System.get_env("DATABASE_URL")
+
+    on_exit(fn ->
+      File.rm_rf(root)
+      if saved, do: System.put_env("DATABASE_URL", saved), else: System.delete_env("DATABASE_URL")
+    end)
+
+    System.put_env("DATABASE_URL", "postgres://runner@elsewhere/runner")
+    app = %Product{name: "App", kind: :backend, platform: :web, app: %App{prepare: [%{"run" => ~S(echo "url=$DATABASE_URL" > app.env), "source" => "test"}]}}
+    options = [workspace: root, log_directory: Path.join(root, "evidence"), ready_timeout_ms: 2_000]
+
+    assert {:ok, environment} = AppEnvironment.start([app], options)
+    assert File.read!(Path.join(root, "app.env")) == "url=\n"
+    assert :ok = AppEnvironment.stop(environment)
+
+    assert {:ok, environment} = AppEnvironment.start([app], options ++ [service_env: %{"DATABASE_URL" => "postgres://postgres@postgres:5432/postgres"}])
+    assert File.read!(Path.join(root, "app.env")) == "url=postgres://postgres@postgres:5432/postgres\n"
     assert :ok = AppEnvironment.stop(environment)
   end
 end
