@@ -40,6 +40,22 @@ defmodule SymphonyElixir.Artifacts.TranscriptTest do
       assert Transcript.locate(:claude, "/Users/tonypine/symphony-workspaces/symphony/TP-1082", @session, nil) == {:ok, workspace}
     end
 
+    # The folder Claude Code 2.1.337 wrote for this working directory (SY-132's trial): a name past 200
+    # characters is cut there and ends in a hash of the path.
+    test "of a long working directory sits in the folder Claude Code cuts and names with a hash of the path", %{root: root} do
+      cwd = "/tmp/wsA/" <> String.duplicate("a", 120) <> "/" <> String.duplicate("b", 120)
+      folder = String.slice("-tmp-wsA-" <> String.duplicate("a", 120) <> "-" <> String.duplicate("b", 120), 0, 200) <> "-1l4fcu"
+
+      assert Transcript.session_path(:claude, cwd, @session) == Path.join([root, folder, @session <> ".jsonl"])
+      assert Transcript.locate(:claude, cwd, @session, nil) == :none
+      path = write!(root, "#{folder}/#{@session}.jsonl")
+      assert Transcript.locate(:claude, cwd, @session, nil) == {:ok, path}
+    end
+
+    test "names a character outside the letters and digits with one dash, as Claude Code does", %{root: root} do
+      assert Transcript.session_path(:claude, "/w/café", @session) == Path.join([root, "-w-caf-", @session <> ".jsonl"])
+    end
+
     test "is none when the file is missing, or the session has no id or working directory", %{root: root} do
       write!(root, "-w/#{@session}.jsonl")
 

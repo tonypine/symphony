@@ -17,6 +17,12 @@ defmodule SymphonyElixir.MixProject do
           "lib/symphony_elixir/prompt_builder.ex" => ["test/symphony_elixir/groomed_prompts_test.exs"],
           # The stepped QA pass (walk/1, HostAgent) runs in the walk's tests, which reach it without naming it.
           "lib/symphony_elixir/runner/qa_steps.ex" => ["test/symphony_elixir/runner/walk_test.exs"],
+          # A host VM's steps and the Director's host actions read in the ticket's history from the host VM tests.
+          "lib/symphony_elixir/ticket_events/summary.ex" => [
+            "test/symphony_elixir/infrastructure/host_vms_test.exs",
+            "test/symphony_elixir/infrastructure/host_vm_test.exs",
+            "test/symphony_elixir_web/infrastructure_api_test.exs"
+          ],
           # A pass's close as the host answers it (settled_as/2, unchecked/2) runs in the UI sessions' tests, and a file
           # refused for a secret in it in the run's secrets' tests.
           "lib/symphony_elixir/runner/ui_tools.ex" => [

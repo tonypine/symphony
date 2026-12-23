@@ -125,7 +125,7 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
     with {:ok, prompt} <- ProjectGuidePrompt.append_to_prompt(prompt, workspace, settings, :claude),
          {:ok, port, prompt_cleanup_paths} <- start_port(workspace, command, prompt, worker_host, session) do
       try do
-        EventStream.read(port, on_message, turn_timeout_ms, command_timeout_ms, read_opts)
+        port |> EventStream.read(on_message, turn_timeout_ms, command_timeout_ms, read_opts) |> named_exit()
       after
         EventStream.close(port)
         remove_local_prompt_files(prompt_cleanup_paths)
@@ -377,9 +377,12 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
     do: classify_rate_limit_event(info)
 
   defp parse_decoded_event(%{"type" => "result", "is_error" => true} = event, line) do
-    case usage_limit_from_result(event) do
+    with :error <- resume_not_found(result_error_text(event)),
+         :error <- usage_limit_from_result(event) do
+      parse_reachable_result(event, line)
+    else
       {:ok, info} -> {:usage_limited, info}
-      :error -> parse_reachable_result(event, line)
+      {:resume_not_found, info} -> {:resume_not_found, info}
     end
   end
 
@@ -408,6 +411,34 @@ defmodule SymphonyElixir.ClaudeCode.AppServer do
   end
 
   defp parse_result_event(_event, line), do: {:malformed, line}
+
+  # A `--resume` of a session Claude Code cannot find ends before its first turn: one
+  # `error_during_execution` result naming the session in its `errors`, the same sentence on stderr,
+  # and exit 1 (SY-132). The caller may start a new session instead.
+  @resume_not_found ~r/No conversation found with session ID: ([A-Za-z0-9_-]+)/
+
+  defp result_error_text(event) do
+    errors = event |> Map.get("errors") |> List.wrap() |> Enum.filter(&is_binary/1)
+    result = if is_binary(event["result"]), do: [event["result"]], else: []
+    Enum.join(errors ++ result, "\n")
+  end
+
+  defp resume_not_found(text) do
+    case Regex.run(@resume_not_found, text) do
+      [message, session_id] -> {:resume_not_found, %{session_id: session_id, message: message}}
+      nil -> :error
+    end
+  end
+
+  # The sentence may come only as a line of the process's own output, with no result line.
+  defp named_exit({:error, {:exit_status, _status, %{stderr: output}}} = error) when is_binary(output) do
+    case resume_not_found(output) do
+      {:resume_not_found, info} -> {:error, {:resume_not_found, info}}
+      :error -> error
+    end
+  end
+
+  defp named_exit(result), do: result
 
   @allowed_rate_limit_statuses ["allowed", "allowed_warning"]
   @usage_windows ["five_hour", "seven_day", "seven_day_opus", "seven_day_sonnet"]

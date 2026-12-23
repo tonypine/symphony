@@ -8,7 +8,8 @@ defmodule SymphonyElixir.Runner.SavedWork do
       that was refused); none when it has them all;
     * `changes.patch`: what is changed and not committed, as a binary diff; none when nothing is;
     * `untracked.tar`: the files git does not track and does not ignore; none when there are none;
-    * `session.jsonl`: the agent's Claude Code session file; none when the run reported no session;
+    * `session.jsonl`: the agent's Claude Code session file; none when the run reported no session, or its session holds
+      no message of the conversation (Claude Code would not resume it);
     * `memory.tar`: the notes Claude Code keeps for the clone's folder (`memory/` beside the session files); none when
       it wrote none.
 
@@ -142,14 +143,27 @@ defmodule SymphonyElixir.Runner.SavedWork do
     end)
   end
 
+  # A session with no message of the conversation (it ended before its prompt was written) is not
+  # saved: Claude Code answers a resume of it with "No conversation found" (SY-132), so the next run
+  # starts a new session instead.
   defp session(%{workspace: workspace, session_id: session_id}, path) when is_binary(session_id) do
-    case Transcript.locate(:claude, workspace, session_id, nil) do
-      {:ok, found} -> redacted_copy(found, path, :transcript)
-      :none -> :none
+    with {:ok, found} <- Transcript.locate(:claude, workspace, session_id, nil),
+         true <- conversation?(found) do
+      redacted_copy(found, path, :transcript)
+    else
+      _none -> :none
     end
   end
 
   defp session(_clone, _path), do: :none
+
+  defp conversation?(session_file) do
+    session_file
+    |> File.stream!()
+    |> Enum.any?(fn line ->
+      match?({:ok, %{"type" => type}} when type in ["user", "assistant"], Jason.decode(line))
+    end)
+  end
 
   defp memory(%{workspace: workspace}, path) do
     folder = Path.join(project_folder(workspace), "memory")

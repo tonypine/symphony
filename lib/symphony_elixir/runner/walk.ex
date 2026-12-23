@@ -15,7 +15,9 @@ defmodule SymphonyElixir.Runner.Walk do
     * An agent step is a turn of the harness (Claude Code, `SymphonyElixir.ClaudeCode.AppServer`) in
       a session whose tools the runner serves (`SymphonyElixir.Runner.Mcp`). The session id is
       reported as an `agent.event` of kind `session`, so a later run of the ticket resumes it
-      (`spec.session.resume_id`); each turn resumes the run's last session.
+      (`spec.session.resume_id`); each turn resumes the run's last session. A session Claude Code cannot
+      find to resume (`{:resume_not_found, info}`: saved work restored on another host) gives way, once,
+      to a new session on the same workspace, reported as an `agent.event` of kind `session_not_resumed`.
     * The agent's shell refuses the repository's test commands, which its `run_tests` runs
       (`SymphonyElixir.Runner.TestCommandWrappers`); each refusal is reported as an `agent.event` of
       kind `test_command_refused` whose text is the command.
@@ -970,26 +972,51 @@ defmodule SymphonyElixir.Runner.Walk do
 
     with {:ok, session} <- harness.start_session(context.workspace, session_options) do
       context = took_corrections(context, corrections, from_spec)
-      on_message = &on_message(&1, owner, context)
-      # The turn launches with the session's settings, the runner's own: it reads no Symphony config.
-      turn_options = [
-        on_message: on_message,
-        resume_session_id: context.session_id,
-        run_id: context.run_id,
-        settings: session_options[:settings]
-      ]
 
-      issue = %{id: context.issue_id, identifier: context.identifier}
+      case turn_in(session, prompt, session_options, corrections, context) do
+        {:error, {:resume_not_found, info}} when is_binary(context.session_id) ->
+          report_agent_event("session_not_resumed", not_resumed_text(context.session_id, info), context)
+          new_session_turn(prompt, session_options, corrections, %{context | session_id: nil})
 
-      try do
-        # A turn told an answer was taken back pauses its step on that question, as on one it asked.
-        with {:ok, _turn} <- harness.run_turn(session, prompt, issue, turn_options),
-             do: {:ok, %{context | session_id: last_session_id(context.session_id)}, Enum.uniq(asked_questions([]) ++ PhaseSteps.taken_back_questions(corrections))}
-      after
-        harness.stop_session(session)
-        record_refused_test_commands(context)
+        result ->
+          result
       end
     end
+  end
+
+  # The session to resume is not on this host (saved work restored on another one): the turn runs
+  # once more in a new session on the same workspace, with the same prompt. Its failure is the turn's.
+  defp new_session_turn(prompt, session_options, corrections, context) do
+    with {:ok, session} <- context.harness.start_session(context.workspace, session_options),
+         do: turn_in(session, prompt, session_options, corrections, context)
+  end
+
+  defp turn_in(session, prompt, session_options, corrections, context) do
+    owner = self()
+    on_message = &on_message(&1, owner, context)
+    # The turn launches with the session's settings, the runner's own: it reads no Symphony config.
+    turn_options = [
+      on_message: on_message,
+      resume_session_id: context.session_id,
+      run_id: context.run_id,
+      settings: session_options[:settings]
+    ]
+
+    issue = %{id: context.issue_id, identifier: context.identifier}
+
+    try do
+      # A turn told an answer was taken back pauses its step on that question, as on one it asked.
+      with {:ok, _turn} <- context.harness.run_turn(session, prompt, issue, turn_options),
+           do: {:ok, %{context | session_id: last_session_id(context.session_id)}, Enum.uniq(asked_questions([]) ++ PhaseSteps.taken_back_questions(corrections))}
+    after
+      context.harness.stop_session(session)
+      record_refused_test_commands(context)
+    end
+  end
+
+  defp not_resumed_text(session_id, info) do
+    message = if is_map(info) and is_binary(info[:message]), do: " (#{info.message})", else: ""
+    "Started a new session: saved session #{session_id} could not be resumed#{message}."
   end
 
   # An agent that has `run_tests` runs no test in its shell: the repository's test commands are
