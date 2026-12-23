@@ -1,7 +1,7 @@
 defmodule SymphonyElixir.Dispatch.DependsOn.BackfillTest do
   # TP-1627: at the first start after dependencies are stored, the order Symphony itself recorded for
-  # a split's open sub-tickets (the plan's `after`, a sub-ticket filed to do after its ticket) becomes
-  # stored dependencies, read from Symphony's events and records only.
+  # a split's open sub-tickets (the plan's `after`) becomes stored dependencies, read from
+  # Symphony's events and records only.
   use SymphonyElixir.TestSupport
 
   alias SymphonyElixir.Dispatch.DependsOn
@@ -62,11 +62,12 @@ defmodule SymphonyElixir.Dispatch.DependsOn.BackfillTest do
   test "the after Symphony recorded for open sub-tickets becomes stored dependencies, once, with no read of the tracker" do
     epic!()
 
-    assert Backfill.run(terminal_states: @terminal) == 4
+    assert Backfill.run(terminal_states: @terminal) == 3
 
     assert depends_on("b") == [{"a", "MT-1", :done}]
     assert depends_on("c") == [{"a", "MT-1", :done}, {"b", "MT-2", :done}]
-    assert depends_on("e") == [{"p", "MT-0", :done}]
+    # One filed to do after its ticket takes no dependency on it: the parent waits for it to end.
+    assert depends_on("e") == []
     # A done sub-ticket gets none.
     assert depends_on("d") == []
 
@@ -83,7 +84,7 @@ defmodule SymphonyElixir.Dispatch.DependsOn.BackfillTest do
     epic!()
     :ok = RunStore.add_dependency("a", "b", :done)
 
-    log = ExUnit.CaptureLog.capture_log(fn -> assert Backfill.run(terminal_states: @terminal, now: ~U[2026-11-23 12:00:00Z]) == 3 end)
+    log = ExUnit.CaptureLog.capture_log(fn -> assert Backfill.run(terminal_states: @terminal, now: ~U[2026-11-23 12:00:00Z]) == 2 end)
 
     assert log =~ "Could not store the dependency of issue_id=b on issue_id=a: :dependency_cycle"
     assert depends_on("b") == []
@@ -92,7 +93,7 @@ defmodule SymphonyElixir.Dispatch.DependsOn.BackfillTest do
 
   test "runs with the settings' terminal states by default" do
     epic!()
-    assert Backfill.run() == 4
+    assert Backfill.run() == 3
   end
 
   defp put!(id, identifier, phase, attrs \\ []) do

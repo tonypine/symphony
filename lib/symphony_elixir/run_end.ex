@@ -100,7 +100,8 @@ defmodule SymphonyElixir.RunEnd do
   Answers `:ok` once decided, `{:continue, cause}` when nothing is decided yet and GitHub's next
   report ends the wait, with what the run's end waits on in plain words (`remote_wait_cause/3`),
   `{:next_run, cause}` when only the ticket's next run ends it (CI passed or failed on the run's
-  head, its pull request closed, review comments for it to answer), `{:pull_request_owed, cause}`
+  head, its pull request closed, review comments for it to answer, commits of the run that its push
+  left off GitHub), `{:pull_request_owed, cause}`
   when the run pushed its head and opened no pull request, which the ticket's next run does,
   `{:error, {:ci_pending, wait}}` for a wait on CI, or `{:error, reason}`. Options are
   `SymphonyElixir.AgentRunner.run/3`'s, `repo_key` and `run_id` among them, and `pull_request_owed_before`:
@@ -161,7 +162,8 @@ defmodule SymphonyElixir.RunEnd do
 
     cond do
       not is_binary(head) -> {:continue, "The run's head could not be read from its clone"}
-      Map.get(run_end, :unpushed_commits, 0) > 0 -> {:continue, "The run's head has commits that are not on GitHub"}
+      # Its push was refused or failed and its runner is gone: nothing pushes them, so no report of GitHub ends this.
+      Map.get(run_end, :unpushed_commits, 0) > 0 -> {:next_run, "The run left commits that are not on GitHub, which only the ticket's next run can push"}
       not is_binary(pr_url) -> missing_pr_cause(issue, run_end, run_context)
       pending_reviewer_comments(issue, opts) != [] -> {:next_run, "Review comments on the pull request wait for the ticket's next run"}
       true -> pr_wait_cause(Keyword.get(opts, :github, PullRequest).fetch_ci_status(pr_url, cwd: run_context.workspace), head)

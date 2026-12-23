@@ -20,8 +20,9 @@ defmodule SymphonyElixir.TicketCreation do
   unknown repo, parent, dependency or neighbour, with an ask too long, a priority that is not one,
   or for a repo whose identifier prefix is refused (`SymphonyElixir.TicketIssuer`), is refused with
   `{:error, {:invalid, message}}`, the message naming the problem; one whose place breaks the queue
-  (a neighbour in another scope, the ticket above one it depends on) with `{:error, {:conflict,
-  message}}`. A refusal writes no record, no event and no dependency.
+  (a neighbour in another scope, the ticket above one it depends on), or that depends on a ticket
+  the new one is under (its parent, or any above it: they wait for their sub-tickets to end), with
+  `{:error, {:conflict, message}}`. A refusal writes no record, no event and no dependency.
 
   Then, in one transaction of the store (`SymphonyElixir.RunStore.create_ticket/4`), the ticket is
   given a Symphony-issued id and identifier (`SY-12`) and its record written: the repo, title,
@@ -83,6 +84,7 @@ defmodule SymphonyElixir.TicketCreation do
   @filing_defaults %{
     parent: nil,
     depends_on: [],
+    after_parent: false,
     dependency_names: %{},
     place: :end,
     labels: [],
@@ -114,7 +116,9 @@ defmodule SymphonyElixir.TicketCreation do
 
   `fields`, already checked by the caller: `repo`, `title`, `ask` (the description), `priority`
   (Linear's 0 to 4, or nil), and optionally `parent` (its `identifier` and `title`, nil for a ticket
-  of its own), `depends_on` (`{issue_id, kind}` pairs stored with the record), `place` (as `create/2`
+  of its own), `depends_on` (`{issue_id, kind}` pairs stored with the record), `after_parent` (true
+  for a sub-ticket to do once its parent's pull request merged: its dependency on its parent, which
+  `depends_on` can't name, is stored with the record), `place` (as `create/2`
   takes it, `:end` by default), `labels` (set on the Linear issue once it exists),
   `assignee` (a Linear user id; the user the repo's route polls with by default), `team` and
   `project` (the Linear team, `%{key: key}`, and project, `%{id | slug_id | name: value}`, the issue
@@ -340,7 +344,7 @@ defmodule SymphonyElixir.TicketCreation do
       |> TicketState.mark_projection(:linear_issue, nil, now)
     end
 
-    store_opts = [dependencies: request.depends_on, place: request.place]
+    store_opts = [dependencies: request.depends_on, after_parent: request.after_parent, place: request.place]
 
     case Keyword.get(opts, :store, RunStore).create_ticket(request.repo, {TicketIssuer.new_ticket_id(), prefix}, build, store_opts) do
       {:ok, record} -> {:ok, TicketState.normalize(record)}
@@ -368,6 +372,11 @@ defmodule SymphonyElixir.TicketCreation do
 
   defp refused({:dependency_order, _ticket, on}, request),
     do: conflict("the new ticket depends on #{Map.get(request.dependency_names, on, on)} and must stay below it")
+
+  defp refused({:ancestor_dependency, on}, request) do
+    above = Map.get(request.dependency_names, on, on)
+    conflict("the new ticket can't depend on #{above}, which it is a sub-ticket of: #{above} waits for its sub-tickets to end, so neither could ever end")
+  end
 
   defp refused(reason, _request), do: {:error, {:store, ErrorSentence.describe_failure("Symphony couldn't store the ticket.", reason)}}
 

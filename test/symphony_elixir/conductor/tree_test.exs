@@ -1176,6 +1176,13 @@ defmodule SymphonyElixir.Conductor.TreeTest do
   end
 
   describe "a sub-ticket an older build left in Backlog" do
+    # The parent's plan: MT-1, then MT-3 after it.
+    defp planned!(issue_id) do
+      first = %{key: "s1", title: "The API filter", ask: "a", after: [], identifier: "MT-1"}
+      entries = [first, %{key: "s2", title: "The list", ask: "b", after: ["s1"], identifier: "MT-3"}]
+      {:ok, _event} = TicketPlan.write("default", issue_id, Map.merge(plan(entries), %{reason: "Sub-tickets created", by: "grooming"}))
+    end
+
     @left %{id: "c3", identifier: "MT-3", state: "Backlog"}
 
     setup ctx do
@@ -1184,7 +1191,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       # which it said on the parent.
       failed = "Symphony created MT-3 but could not make its dependency on MT-1 (:dependency_cycle). It stays in Backlog, where it holds this ticket, and Symphony tries again."
       {:ok, _event} = TicketEvents.record("default", ctx.issue_id, "note", %{text: failed, status: true}, idempotency: "tree.start_failed:c3")
-      # MT-1 and the parent already depend on MT-3, so MT-3 can depend on neither: a cycle.
+      # MT-1 and the parent already depend on MT-3, so MT-3 can't depend on MT-1: a cycle.
       :ok = RunStore.add_dependency("c1", "c3", :done)
       :ok = RunStore.add_dependency(ctx.issue_id, "c3", :done)
       mailbox()
@@ -1196,6 +1203,8 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       # One a person keeps in Backlog, which Symphony never failed to start, owes nothing.
       by_hand = %{ctx.parent | sub_issues: [hd(ended()), %{id: "c4", identifier: "MT-4", state: "Backlog"}]}
       assert Tree.due(by_hand, @terminal, conductor: @off) == nil
+      # Its plan entry waits after MT-1.
+      planned!(ctx.issue_id)
 
       for _try <- 1..2, do: assert(Conductor.tend(ctx.parent, "start", "default") == :ok)
       assert Questions.open({:ticket, "default", ctx.issue_id}) == []
@@ -1208,8 +1217,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       :ok = RunStore.put_ticket_state(record)
 
       assert [_failed, first, _second, third, asked] = status_notes(ctx.issue_id)
-      # Its plan names nothing it waits after, so it waits on its parent, as one a run's turn filed does.
-      assert first == "Symphony could not start MT-3 again: its dependency on #{ctx.issue.identifier} (:dependency_cycle)."
+      assert first == "Symphony could not start MT-3 again: its dependency on MT-1 (:dependency_cycle)."
       assert third == "Symphony could not start MT-3 again: it has no record."
       assert asked == "A sub-ticket could not be started, 3 times, so Symphony asked the person."
       assert [%{title: "A sub-ticket could not be started", question: question, options: options}] = Questions.open({:ticket, "default", ctx.issue_id})
@@ -1222,15 +1230,14 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       assert List.last(status_notes(ctx.issue_id)) == "Symphony could not start MT-3 again: it could not be read (:timeout)."
     end
 
-    test "is given its dependency and started once the step goes through, by the poll, and then owes nothing", ctx do
+    test "SY-20: one the plan does not list is started by the poll with no dependency on its parent, and then owes nothing", ctx do
       :ok = RunStore.remove_dependency("c1", "c3")
       :ok = RunStore.remove_dependency(ctx.issue_id, "c3")
       state = %Orchestrator.State{max_concurrent_agents: 1, running: %{}, claimed: MapSet.new(), retry_attempts: %{}}
 
       Orchestrator.tend_groomed_parents_for_test([ctx.parent], state)
 
-      parent_id = ctx.issue_id
-      assert [%{issue_id: ^parent_id, kind: :done}] = depends_on("c3")
+      assert depends_on("c3") == []
       refute_received {:memory_tracker_blocked_by_added, _blocker, "c3"}
       assert_received {:memory_tracker_state_update, "c3", "Todo"}
       assert List.last(status_notes(ctx.issue_id)) == "Symphony started MT-3, which it had left in Backlog, once its dependencies were stored."
@@ -1243,9 +1250,7 @@ defmodule SymphonyElixir.Conductor.TreeTest do
       :ok = RunStore.remove_dependency(ctx.issue_id, "c3")
       # Its record already depends on MT-1, the sibling its plan entry waits after.
       :ok = RunStore.add_dependency("c3", "c1", :done)
-      first = %{key: "s1", title: "The API filter", ask: "a", after: [], identifier: "MT-1"}
-      entries = [first, %{key: "s2", title: "The list", ask: "b", after: ["s1"], identifier: "MT-3"}]
-      {:ok, _event} = TicketPlan.write("default", ctx.issue_id, Map.merge(plan(entries), %{reason: "Sub-tickets created", by: "grooming"}))
+      planned!(ctx.issue_id)
 
       # A person moved it on: nothing is done, and nothing is said.
       :ok = RunStore.update_ticket_state("c3", %{phase: "Todo"})

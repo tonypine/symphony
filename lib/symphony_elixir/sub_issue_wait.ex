@@ -233,19 +233,25 @@ defmodule SymphonyElixir.SubIssueWait do
   @doc """
   What Symphony's record of the ticket `issue_id` says of its pull request: `:merged`, `:unmerged`
   (it has one, open or closed) or `:none` (it never had one, or Symphony holds no record of the
-  ticket). The ticket's pull request record comes first (`SymphonyElixir.TicketPullRequest`), then
+  ticket). A ticket its own merge put in the waiting state (`wait_on_merge/3`) is `:merged` at once:
+  Symphony merged it itself, and its pull request record follows only when the watcher reads GitHub
+  again. Otherwise the ticket's pull request record comes first (`SymphonyElixir.TicketPullRequest`), then
   the PR and CI watcher's last read of it (`pull_request`, kept once the watch ends, and
   `pr_watch`'s facts).
   """
   @spec pull_request(String.t() | term()) :: :merged | :unmerged | :none
   def pull_request(issue_id) when is_binary(issue_id) do
     case RunStore.get_ticket_state(issue_id) do
-      %{} = record -> record |> TicketState.normalize() |> recorded_pull_request()
+      %{} = record -> record |> TicketState.normalize() |> known_pull_request()
       _none -> :none
     end
   end
 
   def pull_request(_issue_id), do: :none
+
+  defp known_pull_request(%{issue_id: issue_id, phase: phase} = record) do
+    if is_binary(phase) and merged_waiting?(issue_id, phase), do: :merged, else: recorded_pull_request(record)
+  end
 
   defp recorded_pull_request(record) do
     case TicketPullRequest.get(record.repo_key, record.issue_id) do

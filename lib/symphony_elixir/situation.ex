@@ -4,8 +4,9 @@ defmodule SymphonyElixir.Situation do
   page (`docs/design/director-ticket-page.md`, section 3). `kinds/0` lists them in the design's
   precedence: when more than one holds, the first is the situation and `and_more` counts the pause's
   further reasons. A ticket a live run works on is never read as blocked by a ticket, whatever wait
-  its pause still holds: the run is what is true of it. A blocker that ended without landing
-  (Canceled) is never said to land.
+  its pause still holds: the run is what is true of it. A ticket that ended (Done, or any terminal
+  phase) with no run on it reads its end, whatever it still waited on. A blocker that ended without
+  landing (Canceled) is never said to land.
 
   `compute/4` reads the ticket's record (`SymphonyElixir.TicketState`), its ledger
   (`SymphonyElixir.TicketEvents`) and what the orchestrator holds in memory and publishes
@@ -39,7 +40,9 @@ defmodule SymphonyElixir.Situation do
   `:depends_on` gate, `SymphonyElixir.Dispatch.DependsOn`) reads `blocked_by_ticket` exactly as one
   paused on a blocker does: "Blocked by TP-1", `waits_on` that ticket, its phase as the cause; the
   ticket named is the first dependency whose ticket is not Done, else the first that needs a
-  Symphony update including it, whose cause says so. A ticket that is no plan, which its PR's merge put in `Waiting on sub-tickets`
+  Symphony update including it, whose cause says so. What that pass said ends with the wait: once
+  every ticket it depends on is Done in its own record, and none has to be in a Symphony update, the
+  ticket reads what it waits on now (a slot, say), though no pass went by it since. A ticket that is no plan, which its PR's merge put in `Waiting on sub-tickets`
   and whose sub-tickets all ended, reads `waiting_for_ci` "Closing": Symphony moves it to `Done` on
   its next poll. Only a plan there has "The epic review" next.
 
@@ -468,16 +471,19 @@ defmodule SymphonyElixir.Situation do
     running = Map.get(live.running, issue_id)
     # What the last dispatch pass said of a ticket that has ended since was said before its end: it waits on nothing.
     waits? = phase != "done" and phase not in Enum.map(live.terminal_states, &normalized/1)
-    skip = if waits?, do: live.skipped |> Map.get(issue_id) |> skip_that_stands(record)
+    skip = if waits?, do: Map.get(live.skipped, issue_id)
+    tickets = read_once(tickets, phase, skip)
+    skip = skip_that_stands(skip, record, tickets)
     gate_skip = gate_skip(skip, running)
 
     %{
       record: record,
       events: events,
       live: live,
-      tickets: read_once(tickets, phase, gate_skip),
+      tickets: tickets,
       reasons: reasons(record),
       phase: phase,
+      waits?: waits?,
       running: running,
       retry: live.retrying |> Map.get(issue_id) |> failure_retry(),
       ci_retry: live.retrying |> Map.get(issue_id) |> ci_retry(),
@@ -489,12 +495,12 @@ defmodule SymphonyElixir.Situation do
     }
   end
 
-  # A ticket that waits on its sub-tickets asks for them more than once (does it wait, is it closing,
-  # how many are done): the store is read once for all of them. Any other ticket keeps the reader,
-  # which most situations never call.
+  # A ticket that waits on its sub-tickets, or that a pass held on its dependencies, asks for them more
+  # than once (does it wait, is it closing, how many are done): the store is read once for all of them.
+  # Any other ticket keeps the reader, which most situations never call.
   defp read_once(tickets, "waiting on sub-tickets", _gate_skip) when is_function(tickets, 0), do: tickets.()
-  defp read_once(tickets, _phase, %{gate: :sub_tickets}) when is_function(tickets, 0), do: tickets.()
-  defp read_once(tickets, _phase, _gate_skip), do: tickets
+  defp read_once(tickets, _phase, %{gate: gate}) when is_function(tickets, 0) and gate in [:sub_tickets, :depends_on], do: tickets.()
+  defp read_once(tickets, _phase, _skip), do: tickets
 
   defp reasons(%{pause: %{reasons: reasons}}), do: reasons
   defp reasons(_record), do: []
@@ -504,8 +510,15 @@ defmodule SymphonyElixir.Situation do
 
   # A pass skipped the ticket for its pause, which the record says better: once it has none, the skip is over, though no
   # pass went by the ticket since.
-  defp skip_that_stands(%{gate: :paused}, %{pause: nil}), do: nil
-  defp skip_that_stands(skip, _record), do: skip
+  defp skip_that_stands(%{gate: :paused}, %{pause: nil}, _tickets), do: nil
+
+  # Nor does a skip for its dependencies stand once each one's own record says Done. One that needs a
+  # Symphony update including it is the pass's to judge: the records don't say what the build holds.
+  defp skip_that_stands(%{gate: :depends_on} = skip, %{depends_on: dependencies}, tickets) do
+    if Enum.any?(dependencies, &(&1.kind == :released or normalized(dependency_phase(&1, tickets)) != "done")), do: skip
+  end
+
+  defp skip_that_stands(skip, _record, _tickets), do: skip
 
   # A skip for a paused provider names it; nil for any other.
   defp provider_skip(%{rule: :provider_pause, provider: provider} = skip) when is_binary(provider), do: skip
@@ -544,6 +557,8 @@ defmodule SymphonyElixir.Situation do
   defp failure_retry?(%{delay_type: delay_type}), do: delay_type not in @quiet_retries
   defp failure_retry?(_retry), do: false
 
+  # A ticket that ended waits on nothing, whatever its record still names.
+  defp holds?(kind, %{waits?: false}) when kind in @wait_kinds, do: false
   defp holds?("waiting_on_you", ctx), do: open_questions(ctx) != [] or reason(ctx, :question) != nil
   defp holds?("retrying", ctx), do: ctx.retry != nil
   # A live run is what is true of the ticket: a wait its pause still holds never reads over it.
@@ -606,8 +621,10 @@ defmodule SymphonyElixir.Situation do
   # The tickets whose record names this one as parent, each in its own record's phase.
   defp sub_tickets(ctx), do: ctx |> tickets_of() |> TicketState.sub_tickets(ctx.record.issue_identifier)
 
-  defp tickets_of(%{tickets: tickets}) when is_function(tickets, 0), do: tickets.()
-  defp tickets_of(%{tickets: tickets}), do: tickets
+  defp tickets_of(%{tickets: tickets}), do: listed(tickets)
+
+  defp listed(tickets) when is_function(tickets, 0), do: tickets.()
+  defp listed(tickets), do: tickets
 
   # A head handed off waits for its checks whatever else runs on the ticket; a run still writing the
   # next head on a ticket not yet handed off is working, not waiting.
@@ -648,7 +665,7 @@ defmodule SymphonyElixir.Situation do
     case reason(ctx, :ticket) do
       %{} = reason ->
         identifier = Map.get(reason.waits_on, :identifier, "another ticket")
-        blocked(identifier, phase_of_ticket(identifier, ctx), reason.text, reason.set_at)
+        blocked(identifier, phase_of_ticket(identifier, ctx.tickets), reason.text, reason.set_at)
 
       nil ->
         depends_on_blocked(ctx)
@@ -1135,6 +1152,9 @@ defmodule SymphonyElixir.Situation do
   end
 
   # The pause's reasons the situation does not already name, and a cause within what the event keeps.
+  # A ticket that ended waits on nothing more, whatever reasons its pause still holds.
+  defp finish(situation, %{waits?: false}), do: %{situation | cause: cut(situation.cause)}
+
   defp finish(situation, ctx) do
     %{situation | and_more: length(ctx.reasons) - if(headline_reason?(situation, ctx), do: 1, else: 0), cause: cut(situation.cause)}
   end
@@ -1202,7 +1222,7 @@ defmodule SymphonyElixir.Situation do
   # whose run just filed its blocker never reads as retrying or waiting on a question meanwhile.
   defp waits_on_dependency?(ctx) do
     Enum.any?(ctx.record.depends_on, fn dependency ->
-      phase = dependency.identifier && phase_of_ticket(dependency.identifier, ctx)
+      phase = dependency_phase(dependency, ctx.tickets)
       is_binary(phase) and normalized(phase) != "done"
     end)
   end
@@ -1211,30 +1231,28 @@ defmodule SymphonyElixir.Situation do
   # first that waits for a Symphony update including its Done ticket.
   defp depends_on_blocked(ctx) do
     since = ctx.gate_skip[:since] || ctx.record.phase_at
-    dependencies = Enum.map(ctx.record.depends_on, &{&1, &1.identifier && phase_of_ticket(&1.identifier, ctx)})
+    dependencies = Enum.map(ctx.record.depends_on, &{&1, dependency_phase(&1, ctx.tickets)})
 
-    cond do
-      waited = Enum.find(dependencies, fn {_dependency, phase} -> normalized(phase) != "done" end) ->
-        {dependency, phase} = waited
+    case Enum.find(dependencies, fn {_dependency, phase} -> normalized(phase) != "done" end) do
+      {dependency, phase} ->
         blocked(dependency_name(dependency), phase, skip_cause(ctx.gate_skip), since)
 
-      released = Enum.find(dependencies, &match?({%{kind: :released}, _phase}, &1)) ->
-        {dependency, _done} = released
+      # Only a skip on a `:released` one stands then (`skip_that_stands/3`).
+      nil ->
+        {dependency, _done} = Enum.find(dependencies, &match?({%{kind: :released}, _phase}, &1))
         identifier = dependency_name(dependency)
         cause = [dependency] |> DependsOn.reason() |> capitalized() |> sentence()
         base("blocked_by_ticket", "Blocked by #{identifier}", cause, "Starts when a Symphony update includes #{identifier}.", since, %{ticket: identifier})
-
-      # A skip the records no longer bear out names what the pass said.
-      true ->
-        blocked(dependency_name(List.first(ctx.record.depends_on)), nil, skip_cause(ctx.gate_skip), since)
     end
   end
 
   defp dependency_name(%{identifier: identifier}) when is_binary(identifier), do: identifier
   defp dependency_name(_dependency), do: "another ticket"
 
+  defp dependency_phase(%{identifier: identifier}, tickets), do: identifier && phase_of_ticket(identifier, tickets)
+
   # The ticket's own record says its phase.
-  defp phase_of_ticket(identifier, ctx), do: ctx |> tickets_of() |> Enum.find_value(&(&1.issue_identifier == identifier && &1.phase))
+  defp phase_of_ticket(identifier, tickets), do: tickets |> listed() |> Enum.find_value(&(&1.issue_identifier == identifier && &1.phase))
 
   defp lifts(%{waits_on: %{action: action}}) when is_binary(action), do: "Starts when you #{action} it."
   defp lifts(_reason), do: "Starts when that clears."

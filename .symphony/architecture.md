@@ -69,7 +69,7 @@ One line per piece: yes, no or unused (in the code, never used), what it is here
 - **Self-heal:** yes. A block caused by tooling files its own fix ticket. `lib/symphony_elixir/self_heal.ex`
 - **Run profiles:** yes. Each kind of run has its harness, provider and model, with fallbacks, set under `runs:` in `symphony.yml`. `lib/symphony_elixir/config/runs.ex`
 - **Provider limits:** yes. A provider at its usage limit is held until it resets; the run's next start takes its next free fallback. `lib/symphony_elixir/usage_limit.ex`
-- **Provider usage reads:** yes. One process reads Anthropic's and OpenCode Go's usage from the provider whenever the state is asked for or a run is about to start on a provider with a reserve; calls in flight share one read. `lib/symphony_elixir/provider_usage.ex`
+- **Provider usage reads:** yes. One process reads Anthropic's and OpenCode Go's usage from the provider at start, when a run ends and when one is about to start on a provider with a reserve; the state shows the latest reading. `lib/symphony_elixir/provider_usage.ex`
 - **Pauses:** yes. On a ticket, a repository or all of Symphony, each with its reasons. A pause stops dispatch only. `lib/symphony_elixir/pauses.ex`
 - **Questions to the Director:** yes. Stored on the ticket's record, shown in the Inbox, answered through the control API; a run's option with `pause` has Symphony stop that run when picked, as the Stop does (`lib/symphony_elixir/director_moves.ex`). `lib/symphony_elixir/questions.ex`
 - **Workspaces:** yes. For the kinds that run on the Mac (Code Review, landing, the epic review's agent), one git worktree per ticket under the workspace root. A coding run's workspace is its sandbox's clone on a host. `lib/symphony_elixir/workspace.ex`

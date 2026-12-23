@@ -106,7 +106,7 @@ message to be and what you did about it, in the first person, as markdown of at 
 characters. Its first paragraph is one sentence. When something happens next, its last paragraph
 starts with `Next:`. Do not repeat the message back. You may add `blocks` (at most 3) when a small
 drawing of facts Symphony already holds says it better than a sentence: `{"type": "steps"}` (the
-steps of the last run), `{"type": "budget"}` (tokens used against the cap), `{"type": "path"}` (the
+steps of the last run), `{"type": "budget"}` (tokens all the ticket's runs used), `{"type": "path"}` (the
 phases the ticket went through), `{"type": "findings"}` (its findings),
 `{"type": "attempts", "step_id": "<step id>"}` (the tries of one step) or
 `{"type": "evidence", "refs": ["<event_id>", ...]}` (1 to 4 screenshots the facts hold).

@@ -377,6 +377,23 @@ defmodule SymphonyElixir.Conductor.FilingTest do
                  "This ticket goes on, and the sub-ticket starts once this ticket's pull request has merged."
     end
 
+    test "SY-20: on a ticket whose plan is a split, a sub-ticket to do after it is refused: each would wait for the other", ctx do
+      split =
+        Map.merge(Map.drop(TicketPlan.current(Facts.events(ctx.issue_id)), [:at, :event_id, :version]), %{
+          shape: "split",
+          sub_tickets: [%{key: "s1", title: "One", ask: "One.", after: []}],
+          reason: "Split."
+        })
+
+      {:ok, _event} = TicketPlan.write("default", ctx.issue_id, split)
+
+      assert {:error, "this ticket's work is its sub-tickets, so none of them can wait for it to be done: the relation must be before"} =
+               file(ctx, route(%{relation: "after"}))
+
+      refute Process.get(:created)
+      assert Filing.facts(Facts.events(ctx.issue_id), @settings, repos: ["default"]).relations == ["before"]
+    end
+
     test "blocks and follow_up read as before and after, and any other relation is refused", ctx do
       assert {:error, "the ticket route's relation must be before or after"} = file(ctx, route(%{relation: "sideways"}))
       capture_log(fn -> assert {:ok, %{relation: "after"}} = file(ctx, route(%{relation: "follow_up"})) end)

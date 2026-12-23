@@ -19,6 +19,8 @@ defmodule SymphonyElixir.DirectorBlockers do
     * the blocker is the ticket itself;
     * adding it closes a cycle: the blocker already depends on the ticket, directly or through
       others (the engine's `:dependency_cycle`);
+    * the ticket is a sub-ticket of the blocker, at any level (the engine's `:ancestor_dependency`):
+      the blocker waits for its sub-tickets to end, so neither could ever end;
     * the blocker is finished (a terminal phase), so it would block nothing;
     * the dependency is already there (add) or isn't (remove).
 
@@ -199,6 +201,9 @@ defmodule SymphonyElixir.DirectorBlockers do
       {:error, :dependency_cycle} ->
         {:error, {:conflict, cycle_reason(ticket, blocking, kind)}}
 
+      {:error, {:ancestor_dependency, _on}} ->
+        {:error, {:conflict, ancestor_reason(ticket, blocking, kind)}}
+
       {:error, reason} ->
         Logger.warning("Failed to store a dependency issue_id=#{ticket.issue_id} on=#{blocking.issue_id} action=#{action}: #{inspect(reason)}")
         {:error, {:store, store_reason(action, ticket, blocking, kind)}}
@@ -210,6 +215,11 @@ defmodule SymphonyElixir.DirectorBlockers do
 
   defp cycle_reason(ticket, blocking, _kind),
     do: "#{blocking.issue_identifier} already depends on #{ticket.issue_identifier}, so #{ticket.issue_identifier} can't depend on it: that would make a cycle."
+
+  defp ancestor_reason(ticket, blocking, kind) do
+    refused = if is_nil(kind), do: "#{blocking.issue_identifier} can't block #{ticket.issue_identifier}", else: "#{ticket.issue_identifier} can't depend on #{blocking.issue_identifier}"
+    "#{refused}: #{ticket.issue_identifier} is one of its sub-tickets, and #{blocking.issue_identifier} waits for them to end, so neither could ever end."
+  end
 
   defp store_reason(action, ticket, blocking, nil),
     do: "Symphony couldn't #{verb(action)} #{blocking.issue_identifier} as a blocker of #{ticket.issue_identifier}, so nothing changed. Try again in a moment."

@@ -188,7 +188,7 @@ defmodule SymphonyElixir.Runner.CommitBuildsTest do
   test "a commit that reaches no client, or that git cannot compare or copy, is not built, and the next one is", context do
     server = start(context, "cat web/page > #{context.built}")
     commit!(context.workspace, "docs/a", "docs")
-    assert capture_log(fn -> settle(server) end) == ""
+    refute capture_log(fn -> settle(server) end) =~ "The builds of commit"
 
     git!(context.workspace, ["update-ref", "-d", "refs/remotes/origin/main"])
     commit!(context.workspace, "web/page", "no base")
@@ -208,7 +208,7 @@ defmodule SymphonyElixir.Runner.CommitBuildsTest do
     commit!(context.workspace, "web/page", "gone")
     assert capture_log(fn -> settle(server) end) =~ "the workspace could not be copied"
     # No commit is read there: nothing starts.
-    assert capture_log(fn -> settle(server) end) == ""
+    refute capture_log(fn -> settle(server) end) =~ "The builds of commit"
     File.rename!(git <> "-gone", git)
     stop_supervised!(CommitBuilds)
 

@@ -924,7 +924,7 @@ execution:
   and `opencode-go`, whose windows its usage API reports (below). Any other provider is refused, naming the key (`` `execution.providers.openai.reserve` is not accepted: Symphony can't
   read OpenAI's usage ``), and so is a provider no harness reaches.
   - Symphony reads Anthropic's usage from the Claude Code CLI's usage request (no model turn, no
-    tokens) each time the state is asked for, at start, and before a run starts on Anthropic, so a
+    tokens) at start, when a run on Anthropic ends, and before one starts, so a
     run past the reserve is held even right after a restart. A per-model weekly limit counts as
     that model family's week and holds only its runs. When that read, or a running Claude agent,
     reports a window at or above the reserve, Anthropic is at its reserve until that window resets (plus `resume_margin_seconds`). It is unavailable for new runs
@@ -947,8 +947,8 @@ execution:
   - OpenCode Go (TP-1642): Symphony reads its usage from its usage API,
     `GET https://opencode.ai/inference/go/v1/usage` with `OPENCODE_API_KEY` as a bearer token: the
     5-hour (`five_hour`), weekly (`seven_day`) and monthly (`monthly`) windows, each with the share
-    used and its reset. It reads each time the state is asked for, at start, before a run on
-    OpenCode Go starts and when one ends; there is no poller, and it only reads.
+    used and its reset. It reads at start, before a run on OpenCode Go starts and when one
+    ends; there is no poller, and it only reads. The state shows the latest reading and starts no read.
     The windows show on OpenCode Go's Providers entry as Anthropic's do, and a window at or above
     `providers.opencode-go.reserve` holds it at its reserve the same way, a used-up window too. A
     read that fails (no key, a 401, a 403 for a key Go doesn't cover, no network) keeps the last
@@ -2547,8 +2547,9 @@ used more than `stray_process_cpu_minutes` of CPU time, and no agent run or QA p
 its workspace or temp folder. Examples are a process a remote worker run or an interactive Claude session left
 behind, or one that escaped the cleanup at the end of a run. The dashboard shows each one with
 its pid, command, working folder and CPU time, and the log records it once. The warning clears on
-the first tick after the process is gone. Symphony never signals these processes. Set
-`stray_process_cpu_minutes: null` to turn the check off. `enabled: false` only stops the
+the first tick after the process is gone. Symphony never signals these processes. While the
+settings can't be read, the check keeps the interval it read last and the log says why it did not
+check. Set `stray_process_cpu_minutes: null` to turn the check off. `enabled: false` only stops the
 watchdog from restarting stuck runs.
 
 ### `dependency_audit`
@@ -3028,7 +3029,7 @@ setting has a control in the Mac app's Settings, under Conductor.
 conductor:
   enabled: false
   junctions: [grooming, after_coding, after_qa_fail, after_qa_blocked, after_rework, after_run_failed, before_merge, message, sub_ticket_ended, final_check, child_message]
-  timeout_ms: 180000
+  timeout_ms: 600000
   grooming_timeout_ms: 600000
   final_check_rounds: 3
   file_tickets: true
@@ -3084,12 +3085,12 @@ conductor:
   by the next turn (`earlier_tries`). Its `instructions` are optional: null when the next run needs
   none. A `symphony.yml` that lists its junctions gets `after_qa_blocked`, `grooming` and the other
   new ones only when it adds them: a file that names no `junctions` runs every one.
-- `timeout_ms` (default `180000`): how long one turn may take. A turn that runs over, fails, answers
+- `timeout_ms` (default `600000`): how long one turn may take, long enough to write a plan again, which any turn may do. A turn that runs over, fails, answers
   outside its schema or whose provider is held with no free fallback is logged, records nothing for
   the person, and the next run starts as if the Conductor were off (but after a failed run and at
   Grooming, where the next run waits).
-- `grooming_timeout_ms` (default `600000`): how long the Grooming turn may take. It is longer than
-  `timeout_ms` because that turn may read the code.
+- `grooming_timeout_ms` (default `600000`): how long the Grooming turn may take, which may read
+  the code.
 - `final_check_rounds` (default `3`): how many rounds of sub-tickets a parent's final check may add
   before the person is asked (**The tree**, below).
 - `file_tickets` (default `true`): whether the Conductor's answer may file a linked ticket for a
@@ -3870,7 +3871,7 @@ result on the ticket names each failed suite in its reason and keeps that list. 
 `prepare` commands run in the workspace before a desktop suite, and one that fails sends the run
 back to `code`; an XCUITest suite that exits 0 but says it ran no test fails. A failing suite is the
 ticket's: the step never runs it again on the commit the ticket branched from, whose CI already ran
-it (a red base branch is Symphony's own watch, which files its fix ticket at the top of the queue,
+it (a red base branch is Symphony's own watch, which files its fix ticket ahead of the repository's others,
 naming the failed tests; one that a rerun of the same commit passes is retitled as flaky and moves
 to the queue's end).
 The step never

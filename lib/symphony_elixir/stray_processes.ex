@@ -30,6 +30,7 @@ defmodule SymphonyElixir.StrayProcesses do
   require Logger
 
   alias SymphonyElixir.{AgentRunner, Config, LeftoverProcesses, Orchestrator, StatusDashboard}
+  alias SymphonyElixir.Config.Schema.Watchdog
   alias SymphonyElixir.LeftoverProcesses.Table
 
   @snapshot_timeout_ms 15_000
@@ -142,7 +143,8 @@ defmodule SymphonyElixir.StrayProcesses do
 
   @impl true
   def init(opts) do
-    {:ok, schedule_tick(%{opts: opts, warnings: [], scan_ref: nil, waiters: []})}
+    state = %{opts: opts, warnings: [], scan_ref: nil, waiters: [], tick_interval_ms: %Watchdog{}.tick_interval_ms}
+    {:ok, schedule_tick(state)}
   end
 
   @impl true
@@ -166,9 +168,18 @@ defmodule SymphonyElixir.StrayProcesses do
 
   def handle_info(_message, state), do: {:noreply, state}
 
+  # Settings that can't be read (a file being replaced, or not valid now) never stop the server: a
+  # crash here repeats in `init/1` until the supervisor gives up. It keeps the interval it read last,
+  # the default before any; the check of the same tick logs why.
   defp schedule_tick(state) do
-    Process.send_after(self(), :tick, Config.settings!().watchdog.tick_interval_ms)
-    state
+    interval_ms =
+      case Config.settings() do
+        {:ok, settings} -> settings.watchdog.tick_interval_ms
+        {:error, _reason} -> state.tick_interval_ms
+      end
+
+    Process.send_after(self(), :tick, interval_ms)
+    %{state | tick_interval_ms: interval_ms}
   end
 
   # Reading the process table (`lsof` on macOS) takes a few seconds, so it runs in
@@ -199,8 +210,10 @@ defmodule SymphonyElixir.StrayProcesses do
   end
 
   defp scan(opts) do
-    settings = Config.settings!()
+    with {:ok, settings} <- Config.settings(), do: scan(settings, opts)
+  end
 
+  defp scan(settings, opts) do
     case settings.watchdog.stray_process_cpu_minutes do
       nil ->
         {:ok, []}

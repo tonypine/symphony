@@ -1710,6 +1710,18 @@ defmodule SymphonyElixir.Codex.DynamicTool do
     %{"error" => %{"code" => "blocked_by_self", "message" => "{{tool:linear_add_blocked_by}} cannot mark #{identifier}, the current issue, as its own blocker. Nothing was stored."}}
   end
 
+  defp tool_error_payload({:add_blocked_by_failed, blocker, {:ancestor_dependency, _on} = reason}) do
+    %{
+      "error" => %{
+        "code" => "add_blocked_by_failed",
+        "message" =>
+          "The current issue can't depend on #{blocker}: it is one of #{blocker}'s sub-tickets, and #{blocker} waits for them to end, so neither could ever end. Any later `blocked_by` dependencies are missing: call again without #{blocker}.",
+        "blocker" => blocker,
+        "reason" => inspect(reason)
+      }
+    }
+  end
+
   defp tool_error_payload({:add_blocked_by_failed, blocker, reason}) do
     %{
       "error" => %{

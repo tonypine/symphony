@@ -45,6 +45,8 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       send(SymphonyElixir.MainWorkflowsTest.test_pid(), {:comment, issue_id, body})
       :ok
     end
+
+    def update_issue_title(_issue_id, _title), do: :ok
   end
 
   # A store whose first read of `key` runs the test's `:meanwhile` (a failure recorded meanwhile),
@@ -166,13 +168,13 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     )
   end
 
-  test "a failed release gate files one Urgent ticket in Symphony's repository with the failure, first in the queue", %{opts: opts} do
+  test "a failed release gate files one Urgent ticket in Symphony's repository with the failure", %{opts: opts} do
     log = capture_log(fn -> assert MainWorkflows.failed(build(), opts) == {:filed, "TP-1520"} end)
     assert log =~ "filed TP-1520"
 
     assert_received {:create, attrs, create_opts}
     assert create_opts[:priority] == 1
-    assert %{scope: "symphony", repo_key: "symphony", component: "main_workflow", place: :top} = attrs
+    assert %{scope: "symphony", repo_key: "symphony", component: "main_workflow", place: :end} = attrs
     assert attrs.title == "Release gate failed on main: Test the update (v#{BuildInfo.release_version(950)} build not published)"
 
     for part <- [
@@ -226,7 +228,8 @@ defmodule SymphonyElixir.MainWorkflowsTest do
     assert body =~ "failed again on `main`"
     assert body =~ "([attempt 2](#{@url}/attempts/2))"
     assert body =~ "* Commit: `11111111`"
-    assert_received {:move, "TP-1520", :top}
+    # It stays where it is in the queue, wherever the Director put it.
+    refute_received {:move, _identifier, _target}
     refute_received {:create, _attrs, _opts}
 
     # The same run and attempt delivered again adds nothing.
@@ -263,38 +266,43 @@ defmodule SymphonyElixir.MainWorkflowsTest do
         creation: [linear: :later]
       )
 
-    # A ticket already queued: the fix ticket is filed above it.
+    # Tickets already queued: the fix ticket is filed above its own repository's, below the other's.
+    :ok = RunStore.put_ticket_state(TicketState.new("cycle", "id-MOT-1", %{issue_identifier: "MOT-1", phase: "Todo"}))
     :ok = RunStore.put_ticket_state(TicketState.new("symphony", "id-TP-1", %{issue_identifier: "TP-1", phase: "Todo"}))
+    in_order = fn -> RunStore.list_all_ticket_states() |> Enum.map(&TicketState.normalize/1) |> Enum.sort_by(& &1.sort_key) end
 
     capture_log(fn -> send(self(), MainWorkflows.failed(build(), opts)) end)
     assert_received {:filed, identifier}
 
-    records = RunStore.list_all_ticket_states() |> Enum.map(&TicketState.normalize/1) |> Enum.sort_by(& &1.sort_key)
-    assert [%{issue_identifier: ^identifier} = record, %{issue_identifier: "TP-1"}] = records
+    assert [%{issue_identifier: "MOT-1"}, %{issue_identifier: ^identifier} = record, %{issue_identifier: "TP-1"}] = in_order.()
     assert %{repo_key: "symphony", phase: "Todo", priority: 1} = record
     assert TicketState.linear_behind?(record)
 
-    # Reused, it is moved to the top of the queue as the Director's move puts it there.
     opts = Keyword.delete(opts, :move)
     capture_log(fn -> assert {:attached, ^identifier} = MainWorkflows.failed(build(%{attempt: 2}), opts) end)
     assert_received {:comment, comment_id, body}
     assert comment_id == record.issue_id
     assert body =~ "[attempt 2]"
-    assert length(RunStore.list_all_ticket_states()) == 2
+    assert length(RunStore.list_all_ticket_states()) == 3
 
-    # Moved below the other ticket, the next failure puts it back on top.
+    # Moved down by the Director, it stays there at the next failure.
     :ok = RunStore.move_in_queue(record.issue_id, :end)
     capture_log(fn -> assert {:attached, ^identifier} = MainWorkflows.failed(build(%{attempt: 3}), opts) end)
-    ordered = RunStore.list_all_ticket_states() |> Enum.map(&TicketState.normalize/1) |> Enum.sort_by(& &1.sort_key)
-    assert [^identifier, "TP-1"] = Enum.map(ordered, & &1.issue_identifier)
+    assert ["MOT-1", "TP-1", ^identifier] = Enum.map(in_order.(), & &1.issue_identifier)
+
+    # Red again after it was found flaky, which moved it to the end: ahead of its repository's again.
+    put_fix("release", Map.put(fix_of("symphony", "release"), :flaky, true))
+    capture_log(fn -> assert {:attached, ^identifier} = MainWorkflows.failed(build(%{attempt: 4}), opts) end)
+    assert ["MOT-1", ^identifier, "TP-1"] = Enum.map(in_order.(), & &1.issue_identifier)
   end
 
   test "a reused fix ticket the queue cannot move is added to all the same, and the refusal logged", %{opts: opts} do
     capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(build(), opts) end)
     put_issue("TP-1520", "Todo")
+    put_fix("release", Map.put(fix_of("symphony", "release"), :flaky, true))
     Process.put(:main_workflows_move_reply, {:error, {:conflict, "TP-1520 holds no place in the queue."}})
     log = capture_log(fn -> assert {:attached, "TP-1520"} = MainWorkflows.failed(build(%{attempt: 2}), opts) end)
-    assert log =~ "Could not move the fix ticket TP-1520 to the top of the queue"
+    assert log =~ "Could not move the fix ticket TP-1520 in the queue (:end)"
   end
 
   test "what GitHub cannot say is left out, and the ticket is filed all the same", %{opts: opts} do
@@ -374,6 +382,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       @moduledoc false
       def get_github_updates(_key), do: nil
       def update_github_updates(_key, _fun), do: {:error, :disk_full}
+      def list_all_ticket_states, do: {:error, :disk_full}
     end
 
     log = capture_log(fn -> assert {:filed, "TP-1520"} = MainWorkflows.failed(build(), Keyword.put(opts, :run_store, DownStore)) end)
@@ -514,21 +523,21 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       result
     end
 
-    test "a failed backend-ci run on main files one Urgent ticket naming the failed test with its evidence, first in the queue (SY-55)",
+    test "a failed backend-ci run on main files one Urgent ticket naming the failed test with its evidence (SY-55)",
          %{opts: opts} do
       opts = Keyword.put(opts, :gh_runner, sy55())
       log = capture_log(fn -> assert deliver(event(), opts) == :started end)
-      assert log =~ "The workflow backend-ci failed on #{@sha} (Run coverage partition); filed TP-1520 to fix it, first in the queue"
+      assert log =~ "The workflow backend-ci failed on #{@sha} (Run coverage partition); filed TP-1520 to fix it, ahead of its repository's tickets"
 
       assert_received {:create, attrs, create_opts}
       assert create_opts[:priority] == 1
       # The job that failed its test, not the gate job that only summed it up.
-      assert %{scope: "symphony", place: :top, title: "backend-ci failed on main: Run coverage partition"} = attrs
+      assert %{scope: "symphony", place: :end, title: "backend-ci failed on main: Run coverage partition"} = attrs
       job_url = "https://github.com/tonypine/symphony/actions/runs/48706815977/job/149720024670"
       test = "test TP-1560: a merged parent waits on its one sub-ticket, and closes once the Director cancels it (SymphonyElixir.QaSeedTest)"
 
       for part <- [
-            "The workflow `backend-ci` failed on `main`, on a merge. This ticket is first in the queue; other tickets keep running.",
+            "The workflow `backend-ci` failed on `main`, on a merge. This ticket goes ahead of this repository's other tickets; the ones that work keep running.",
             "* Run: #{@url} ([attempt 1](#{@url}/attempts/1))\n",
             "([commit](https://github.com/acme/symphony/commit/9f54098)), from pull request [#1250](https://github.com/acme/symphony/pull/1250)\n",
             "* Workflow: `backend-ci`\n* Job “coverage (2/4)”, step “Run coverage partition” ([log](#{job_url}#step:8:1))\n\n## The failed tests",
@@ -568,19 +577,20 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert body =~ "The workflow `backend-ci` passed when the run that failed was run again on the same commit `9f54098b`, with no change made for it: "
       assert body =~ "#{@url} ([attempt 2](#{@url}/attempts/2)). `#{test}` failed and then passed: it is flaky."
       assert body =~ "This ticket stays open"
-      assert body =~ "moved from the top of the queue to its end, where a new ticket goes"
+      assert body =~ "moved to the end of the queue, where a new ticket goes"
       assert_received {:move, "TP-1520", :end}
       assert %{red: false, flaky: true} = fix_of("symphony", "backend-ci")
       assert MainWorkflows.red_workflows(opts) == []
       assert MainWorkflows.fix_ticket?("symphony", "TP-1520")
 
-      # The flaky test fails again on a later merge: red again, its evidence added to the same ticket, back on top.
+      # The flaky test fails again on a later merge: red again, its evidence added to the same ticket,
+      # ahead of its repository's again.
       again = event(%{head_sha: "1111111122222222333333334444444455555555", run_id: "41086214900", run_number: 3013})
       capture_log(fn -> assert deliver(again, opts) == :started end)
       assert_received {:attach, "TP-1520", body}
-      assert body =~ "The workflow `backend-ci` failed again on `main`. This ticket is back at the top of the queue."
+      assert body =~ "The workflow `backend-ci` failed again on `main`."
       assert body =~ "* `#{test}` at `test/symphony_elixir/qa_seed_test.exs:155`"
-      assert_received {:move, "TP-1520", :top}
+      assert_received {:move, "TP-1520", :end}
       # Red again, it takes back the failure's title and is no longer flaky.
       assert_received {:retitle, "TP-1520", "backend-ci failed on main: Run coverage partition"}
       refute Map.get(fix_of("symphony", "backend-ci"), :flaky)
@@ -696,7 +706,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       assert log =~ "The workflow backend-ci passed again on 2222222233333333444444445555555566666666 in symphony"
       assert_received {:attach, "TP-1520", _failed_again}
       assert_received {:retitle, "TP-1520", "backend-ci failed on main: Report coverage"}
-      assert_received {:move, "TP-1520", :top}
+      assert_received {:move, "TP-1520", :end}
       assert_received {:attach, "TP-1520", passed_comment}
       assert passed_comment =~ "passed"
       assert %{red: false, sha: "1111111122222222333333334444444455555555"} = fix_of("symphony", "backend-ci")
@@ -725,7 +735,7 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       log = capture_log(fn -> assert MainWorkflows.passed(run(%{attempt: 2}), opts) == :green end)
       assert log =~ "Could not tell TP-1520 that the workflow backend-ci is flaky: :linear_down"
       assert log =~ "Could not retitle the flaky fix ticket TP-1520: :ticket_record_not_found"
-      assert log =~ "Could not move the fix ticket TP-1520 to the end of the queue"
+      assert log =~ "Could not move the fix ticket TP-1520 in the queue (:end)"
       # With no failed test known, the title names the step.
       assert_received {:retitle, "TP-1520", "Flaky in CI: Report coverage (backend-ci)"}
       assert_received {:attach, "TP-1520", _refused}
@@ -767,11 +777,11 @@ defmodule SymphonyElixir.MainWorkflowsTest do
       second = run(%{sha: "1111111122222222333333334444444455555555", run_id: "41086214900", number: 3013})
       capture_log(fn -> assert {:attached, "TP-1520"} = MainWorkflows.failed(second, opts) end)
       assert_received {:attach, "TP-1520", body}
-      assert body =~ "The workflow `backend-ci` failed again on `main`. This ticket is back at the top of the queue."
+      assert body =~ "The workflow `backend-ci` failed again on `main`."
       assert body =~ "* Commit: `11111111`"
       assert body =~ "* First error: `1 failed: rollback '''`"
       assert body =~ "## The end of the failed step's log"
-      assert_received {:move, "TP-1520", :top}
+      refute_received {:move, _identifier, _target}
       refute_received {:create, _attrs, _opts}
 
       # A scheduled sandbox-profile-check run fails: its own ticket, the backend-ci one untouched.

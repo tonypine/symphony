@@ -318,6 +318,10 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       {machine, host} = pair(10, 900, %{"step" => "restart", "at" => ago(10), "failed" => "Start-VM failed"})
       assert HostVm.status(host, machine, @now) == "Restart failed"
 
+      # However long ago: what failed it is no reason to erase the VM.
+      {machine, host} = pair(10, 900, %{"step" => "restart", "at" => ago(900), "failed" => "Start-VM failed"})
+      assert HostVm.decide(machine, host, @now) == :none
+
       {machine, host} = pair(10, 900, %{"step" => "recreate", "at" => ago(10), "failed" => "the cloud image: offline"})
       assert HostVm.status(host, machine, @now) == "Recreate failed"
       assert HostVm.decide(machine, host, @now) == :none
@@ -1000,9 +1004,13 @@ defmodule SymphonyElixir.Infrastructure.HostVmTest do
       assert [%{payload: %{host_id: ^host_id, step: "restart", error: "Start-VM failed"}, summary: %{title: "Host restart failed"}}] =
                Enum.filter(Infrastructure.events(), &(&1.type == "infrastructure.host_vm_step_failed"))
 
-      # A failed restart is still followed by the recreate.
+      # A failed restart is followed by nothing: a recreate would erase the VM for a fault that is not its own.
       set!(host, %{recovery: Map.put(get(host).recovery, "at", DateTime.utc_now() |> DateTime.add(-481) |> DateTime.to_iso8601())})
       {:ok, _} = Infrastructure.report_host(machine.id, machine_report())
+      refute_receive {CommandStream, :command, _command}, 50
+
+      # The Director recreates it.
+      assert {:ok, _host} = Infrastructure.recover_host_vm(host.id, :recreate, "director")
       assert_receive {CommandStream, :command, %{type: "vm.recreate"}}
       assert Infrastructure.host_status(get(host)) == "Recreating host"
 

@@ -112,7 +112,8 @@ defmodule SymphonyElixir.Conductor.FactsTest do
     assert [%{event_id: update_id, type: "update", junction: "after_qa_fail", text: "QA failed the login again."}] = facts.conductor
     assert update_id == seeded.update.id
 
-    assert facts.budget == %{tokens_used: 1_790, tokens_cap: 5_000, qa_passes: 2, rework_runs: 1}
+    # SY-89: the limit is one run's, beside the last run's own tokens; the ticket's total has none.
+    assert facts.budget == %{ticket_tokens: 1_790, last_run_tokens: 250, tokens_limit_per_run: 5_000, qa_passes: 2, rework_runs: 1}
     assert %{open: true, filed: [], left: 2} = facts.filings
     assert {:ok, _json} = Jason.encode(facts)
   end
@@ -356,7 +357,7 @@ defmodule SymphonyElixir.Conductor.FactsTest do
 
       assert %{schema: "symphony.conductor.facts/1", junction: "grooming", parent: nil, siblings: [], sub_tickets: []} = facts
       assert %{conductor: [], earlier_tries: []} = facts
-      assert %{tokens_used: 0, tokens_cap: 10} = facts.budget
+      assert %{ticket_tokens: 0, last_run_tokens: nil, tokens_limit_per_run: 10} = facts.budget
       assert facts.focus =~ "you write its plan"
       assert facts.ticket == %{identifier: ctx.identifier, title: "Fix login", url: ctx.record.url, repo: ctx.repo, labels: []}
       assert facts.asks == [%{event_id: ask.id, source: "linear", text: "Keep the filter after a reload."}]
@@ -581,6 +582,25 @@ defmodule SymphonyElixir.Conductor.FactsTest do
       # With no map there is no slice, and no earlier round is given.
       assert %{plan: _plan} = no_map = Facts.plan_trace(ctx.record, third, Facts.events(ctx.issue_id), map: nil)
       refute Map.has_key?(no_map, :slice) or Map.has_key?(no_map, :earlier_round)
+    end
+
+    test "SY-96: the final check, and any turn after it, know the pull request Symphony just merged as merged", ctx do
+      {:ok, _plan} = TicketPlan.write(ctx.repo, ctx.issue_id, plan())
+      # The merge is a moment old: every record of the pull request still says open.
+      url = "https://github.com/acme/app/pull/1254"
+      :ok = SymphonyElixir.TicketPullRequest.put(ctx.repo, ctx.issue_id, %{pr_url: url})
+      watched = %{phase: "Merging", pull_request: %{number: 1254, url: url, state: "open", head_sha: "abc"}}
+      :ok = RunStore.update_ticket_state(ctx.issue_id, watched)
+      read = fn junction -> Facts.build(RunStore.get_ticket_state(ctx.issue_id), junction, token_cap: nil) end
+      assert read.("final_check").ticket.pull_request == "unmerged"
+
+      :ok = RunStore.put_merged_wait(ctx.issue_id)
+      # Not in the waiting state yet, as when a ticket started over after an earlier merge.
+      assert read.("final_check").ticket.pull_request == "unmerged"
+
+      :ok = RunStore.update_ticket_state(ctx.issue_id, %{phase: "Waiting on sub-tickets"})
+      assert read.("final_check").ticket.pull_request == "merged"
+      assert read.("after_coding").standing.pull_request == %{number: 1254, url: url, state: "merged"}
     end
 
     test "a groomed ticket's plan carries its parts and limits, and its QA checks their client", ctx do

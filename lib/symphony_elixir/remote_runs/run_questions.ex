@@ -37,9 +37,11 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   alias SymphonyElixir.RemoteRuns.{Control, RunSpec}
 
   @step_id_max 200
-  @request_fields ~w(title question why if_unanswered recommendation_reason)
-  @option_fields ~w(label effect recommended tradeoffs unlocks waives)
-  @tradeoff_fields ~w(kind text)
+  # The fields read of the request, as the atoms they become: each is looked up by its own name, so
+  # no text of the request is ever turned into an atom.
+  @request_fields ~w(title question why if_unanswered recommendation_reason)a
+  @option_fields ~w(label effect recommended tradeoffs unlocks waives)a
+  @tradeoff_fields ~w(kind text)a
   @asker_name "The run"
 
   @typedoc "A question as `ask/2` returns it: its id, and the Director's answer once given."
@@ -257,7 +259,7 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
   defp request(%{"step_id" => step_id, "options" => options} = body) when is_binary(step_id) and is_list(options) do
     cond do
       String.trim(step_id) == "" or String.length(step_id) > @step_id_max -> invalid("`step_id` must name the step the question is asked at.")
-      not Enum.all?(@request_fields, &text_or_absent?(Map.get(body, &1))) -> invalid("`#{Enum.join(@request_fields, "`, `")}` must be text.")
+      not Enum.all?(@request_fields, &text_or_absent?(Map.get(body, Atom.to_string(&1)))) -> invalid("`#{Enum.join(@request_fields, "`, `")}` must be text.")
       not Enum.all?(options, &option?/1) -> invalid("Each of `options` must be an object with a text `label` and `effect`.")
       unprotected_unlocks(options) != [] -> invalid(unprotected_message(unprotected_unlocks(options)))
       true -> {:ok, String.trim(step_id), body |> take(@request_fields) |> Map.put(:options, Enum.map(options, &option/1)) |> describe_unlocks()}
@@ -304,6 +306,6 @@ defmodule SymphonyElixir.RemoteRuns.RunQuestions do
 
   defp text_or_absent?(value), do: is_nil(value) or is_binary(value)
 
-  # The fields of `map` named in `fields` that hold a value, keyed by their atoms.
-  defp take(map, fields), do: for(field <- fields, not is_nil(map[field]), into: %{}, do: {String.to_existing_atom(field), map[field]})
+  # The `fields` of `map`, which its string keys name, that hold a value.
+  defp take(map, fields), do: for(field <- fields, value = map[Atom.to_string(field)], not is_nil(value), into: %{}, do: {field, value})
 end

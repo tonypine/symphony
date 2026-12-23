@@ -26,7 +26,8 @@ defmodule SymphonyElixir.Runner.Walk do
       resumes as the answer says.
     * The Conductor's guidance comes down the control socket too (`SymphonyElixir.Runner.Steers`):
       each agent turn's prompt opens with the steers that came since the last one, as a turn on the
-      Mac does (`SymphonyElixir.Conductor.Steer.guidance/1`).
+      Mac does (`SymphonyElixir.Conductor.Steer.guidance/1`). Work whose code turn ended with one still
+      waiting goes back to that step before it is checked or handed off.
     * A heavy step (a build, the tests, the end-to-end tests), of the walk or a tool of the agent's, waits for its
       turn on the host (`SymphonyElixir.Runner.HeavySteps`), recorded as `heavy_step.waiting` and
       `heavy_step.started`; the wait counts against no time limit.
@@ -96,6 +97,8 @@ defmodule SymphonyElixir.Runner.Walk do
   @prepare_step "prepare"
   @handoff_step "handoff"
   @push_refusals_max 2
+  # The most of a failed install's output the agent is given.
+  @install_output_max 4_000
   # The steps that run tests the change did not write.
   @reruns_on_new_base ~w(tests_last_failures tests_related tests_wider e2e_tests)
   # The most uncommitted files a refusal names.
@@ -163,7 +166,7 @@ defmodule SymphonyElixir.Runner.Walk do
         with {:ok, steps} <- decode_steps(spec["steps"]),
              {:ok, manifest} <- decode_manifest(spec["manifest"]),
              :ok <- harness_named(spec),
-             :ok <- prepared(prepare.(spec, options)),
+             {:ok, context} <- prepared(prepare.(spec, options), context),
              :ok <- clear_evidence(context) do
           send(walker, {__MODULE__, :start_head, head(context)})
           manifest = driven_manifest(manifest, context.kind, spec)
@@ -425,8 +428,22 @@ defmodule SymphonyElixir.Runner.Walk do
     end
   end
 
-  defp prepared(:ok), do: :ok
-  defp prepared({:error, step, output}), do: {:failed, step, output}
+  defp prepared(:ok, context), do: {:ok, context}
+
+  # The dependencies that don't install may be the ticket's own to fix (a lockfile its branch left behind),
+  # which only the agent can: a coding run goes on and tells it. A QA run changes nothing, so it ends.
+  defp prepared({:error, step, output}, %{kind: kind} = context) when kind != "qa" and step in ["install", "prepare"] do
+    _seq = ReportBuffer.append("run.prepared", %{run_id: context.run_id}, nil, server: context.report_buffer)
+    {:ok, %{context | prompt: context.prompt <> install_failed_words(output)}}
+  end
+
+  defp prepared({:error, step, output}, _context), do: {:failed, step, output}
+
+  defp install_failed_words(output),
+    do:
+      "\n\nInstalling the repository's dependencies failed before this run's first step, so they may be missing. When the branch is " <>
+        "what is wrong (a lockfile that does not match its manifest, say), fix it; then run the repository's own install command " <>
+        "until it passes, and commit what it changes. The end of its output:\n#{SecretRedaction.last_characters(output, @install_output_max)}"
 
   defp context(spec, options) do
     workspace = Keyword.get(options, :workspace) || Prepare.default_workspace()
@@ -699,9 +716,25 @@ defmodule SymphonyElixir.Runner.Walk do
   defp walk(steps, step, carry, notes, context) do
     at_step(context, step.id)
 
-    if PhaseSteps.machine?(step),
-      do: walk_machine(steps, step, context),
-      else: walk_agent(steps, step, carry, notes, context)
+    cond do
+      code_step = step_guidance_waits_for(steps, step, context) -> walk(steps, code_step, carry, %{}, context)
+      PhaseSteps.machine?(step) -> walk_machine(steps, step, context)
+      true -> walk_agent(steps, step, carry, notes, context)
+    end
+  end
+
+  # Guidance that came while the code was written, or while the checks ran, may change what is asked: the
+  # step that writes the code takes it before its work is checked or handed off, where no turn that could
+  # follow it is left.
+  defp step_guidance_waits_for(steps, %{id: id} = step, context) do
+    settles? = id == @handoff_step or match?(%{id: ^id}, first_check_step(steps))
+
+    with true <- settles? and Steers.waiting?(context.steers),
+         {:ok, %{mode: mode} = code_step} when mode != "machine" <- PhaseSteps.next(steps, step, :failed) do
+      code_step
+    else
+      _none -> nil
+    end
   end
 
   defp walk_machine(steps, step, context) do
