@@ -41,4 +41,9 @@ defmodule SymphonyElixir.ClaudeCode.Release do
       :error -> {:error, :unknown_platform}
     end
   end
+
+  @doc "Whether a host whose agent last reported `capacity` holds the pinned version, so a run can start there."
+  @spec ready_on?(map() | nil) :: boolean()
+  def ready_on?(%{"claude_code" => %{"version" => @version, "state" => "ready"}}), do: true
+  def ready_on?(_capacity), do: false
 end

@@ -4,6 +4,7 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
   # spec for.
   use SymphonyElixir.TestSupport
 
+  alias SymphonyElixir.ClaudeCode.Release
   alias SymphonyElixir.Dispatch.HostHold
   alias SymphonyElixir.{Infrastructure, RepoManifest, TicketEvents}
   alias SymphonyElixir.Infrastructure.{Host, Store}
@@ -210,6 +211,25 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
     _quiet = host!("quiet", nil, 0, 0)
 
     assert Placement.pick(@ticket, :linux) == {:ok, roomy}
+  end
+
+  test "a host still to fetch the pinned Claude Code comes after every ready one with room, a later place's too" do
+    _fetching_mac = host!("fetching mac", "macos", 8, 0)
+    ready = host!("ready", "linux", 1, 0)
+    report_claude_code!(ready, 1, 0)
+    _fetching = host!("fetching", "linux", 4, 0)
+
+    assert Placement.pick(@ticket, :linux) == {:ok, ready}
+    assert Placement.pick_in_order(@ticket, [{:macos, %{}}, {:linux, %{}}]) == {:ok, ready, :linux}
+  end
+
+  test "with no room on a ready host, one still to fetch the pinned Claude Code is picked, which its run waits for" do
+    full = host!("full", "linux", 1, 1)
+    report_claude_code!(full, 1, 1)
+    fetching = host!("fetching", "linux", 4, 0)
+
+    assert Placement.pick(@ticket, :linux) == {:ok, fetching}
+    assert Placement.pick_in_order(@ticket, [{:linux, %{}}]) == {:ok, fetching, :linux}
   end
 
   test "a ticket whose last host no longer takes its kind is placed afresh" do
@@ -576,6 +596,12 @@ defmodule SymphonyElixir.RemoteRuns.PlacementTest do
 
     {:ok, _host} = Infrastructure.report_host(host.id, %{status: "live", services: %{}, machine: %{}, capacity: capacity})
     host.id
+  end
+
+  defp report_claude_code!(host_id, slots_total, slots_used) do
+    claude_code = %{"version" => Release.version(), "state" => "ready"}
+    capacity = %{host_kind: "linux", slots_total: slots_total, slots_used: slots_used, claude_code: claude_code}
+    {:ok, _host} = Infrastructure.report_host(host_id, %{status: "live", services: %{}, machine: %{}, capacity: capacity})
   end
 
   # A report of an agent that counts its places by the runs that are going.
