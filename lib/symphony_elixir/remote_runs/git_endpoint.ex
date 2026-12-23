@@ -528,12 +528,12 @@ defmodule SymphonyElixir.RemoteRuns.GitEndpoint do
   defp describe_refusal({:protected_paths_changed, files}),
     do:
       "it changes protected paths (#{Enum.join(files, ", ")}). Drop those changes, or ask the Director with " <>
-        "linear_request_human_action, an option whose `unlocks` names them; the Director's pick lets the push through"
+        "your question tool, an option whose `unlocks` names them; the Director's pick lets the push through"
 
   defp describe_refusal({:manifest_invalid, problems}),
     do:
       "Symphony does not take its .symphony/manifest.yml, and would start no run of the repository once it merged: " <>
-        "#{Enum.join(problems, "; ")}. Fix each, check with manifest_check, commit and push again"
+        "#{Enum.join(problems, "; ")}. Fix each, check the file with your manifest check tool, commit and push again"
 
   defp describe_refusal(:secret_pattern_detected), do: "it adds a line that looks like a secret"
 

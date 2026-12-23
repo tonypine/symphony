@@ -17,10 +17,11 @@ defmodule SymphonyElixir.WorkspaceRemoval do
   interrupted by an app update, and a pull request closed while its ticket is still open name no
   reason here, so they keep the workspace, and the ticket's next run continues in it.
 
-  A ticket's remote runs keep its workspace in a sandbox on a host (`SymphonyElixir.RemoteRuns`): the
-  ticket's end (`:terminal`) and Start over (`:restart`) remove that sandbox too, from the host of
-  the ticket's last placement (`SymphonyElixir.RemoteRuns.Dispatcher.remove_sandbox/1`), and the ticket's
-  saved work Symphony keeps for it. The age
+  A ticket's remote runs keep its workspace in a sandbox on each host it ran on (`SymphonyElixir.RemoteRuns`).
+  `SymphonyElixir.RemoteRuns.SandboxRemoval` alone decides when one of them goes: the ticket's end (`:terminal`)
+  is handed to it, and it takes them only from a ticket whose record holds a terminal state; Start over (`:restart`)
+  has it remove the ticket's sandbox from every host
+  (`SymphonyElixir.RemoteRuns.Dispatcher.remove_sandbox/1`), with the saved work Symphony keeps for the ticket. The age
   collector's and the startup sweep's folders are the Mac's alone.
 
   Every remover asks `check/1` first: `remove/3` (the orchestrator's removals, queued with
@@ -32,7 +33,7 @@ defmodule SymphonyElixir.WorkspaceRemoval do
   require Logger
 
   alias SymphonyElixir.{Config, TicketRecord, Workspace, WorkspaceCleanup, WorkspaceRebuild}
-  alias SymphonyElixir.RemoteRuns.Dispatcher
+  alias SymphonyElixir.RemoteRuns.{Dispatcher, SandboxRemoval}
 
   @reasons [:terminal, :restart, :age_gc, :orphan]
   # The reasons that end a ticket's sandbox on a host as well as its folder on the Mac.
@@ -88,7 +89,10 @@ defmodule SymphonyElixir.WorkspaceRemoval do
     end
   end
 
-  defp remove_sandbox(%{id: issue_id, repo_key: repo_key}, reason) when reason in @sandbox_reasons and is_binary(issue_id) and is_binary(repo_key),
+  defp remove_sandbox(%{id: issue_id, repo_key: repo_key}, :terminal) when is_binary(issue_id) and is_binary(repo_key),
+    do: SandboxRemoval.after_ticket_ended(repo_key, issue_id)
+
+  defp remove_sandbox(%{id: issue_id, repo_key: repo_key}, :restart) when is_binary(issue_id) and is_binary(repo_key),
     do: Dispatcher.remove_sandbox(%{repo_key: repo_key, issue_id: issue_id})
 
   # A ticket that names no id or repository can't be placed, so no sandbox is looked for; say so, as

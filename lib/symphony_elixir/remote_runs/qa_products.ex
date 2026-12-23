@@ -20,6 +20,7 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
 
   alias SymphonyElixir.RepoManifest
   alias SymphonyElixir.RepoManifest.{Product, WindowSizes}
+  alias SymphonyElixir.ToolNames
   alias SymphonyElixir.UiDriver.{Adapter, Capabilities, Registry}
 
   # The tool each part of a product's QA root serves (priv/ui_driver/protocol.schema.json, app_target.qa_root).
@@ -82,7 +83,7 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
 
   defp product_entry(%Product{name: name} = product) do
     case adapter_name(product) do
-      nil -> "- **#{name}**: no UI adapter drives it; start it with `ui_start_app` and use it as its other products do.\n"
+      nil -> "- **#{name}**: no UI adapter drives it; start it with `{{tool:ui_start_app}}` and use it as its other products do.\n"
       adapter -> "- **#{name}**, driven by `#{adapter}`:\n" <> driven_lines(product, product_gaps(gaps(adapter), product))
     end
   end
@@ -95,7 +96,14 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
   end
 
   defp gap_lines([]), do: "  - Gaps: none.\n"
-  defp gap_lines(gaps), do: Enum.map_join(gaps, "", &"  - Gap: `#{&1.tool}` #{&1.status}: #{&1.reason}\n")
+  defp gap_lines(gaps), do: Enum.map_join(gaps, "", &"  - Gap: `#{gap_tool_marker(&1.tool)}` #{&1.status}: #{&1.reason}\n")
+
+  # A gap's tool as the prompt names a tool (its marker, which the run's harness spells:
+  # `SymphonyElixir.ToolNames.fill_markers/2`), with its variant (`ui_look.app_report`) after it.
+  defp gap_tool_marker(tool) do
+    [name | variant] = String.split(tool, ".", parts: 2)
+    Enum.join([ToolNames.marker(name) | variant], ".")
+  end
 
   # The adapter's gaps less the limited ones the product's QA root lifts.
   defp product_gaps(gaps, %Product{ui: %Product.Ui{target: %{qa_root: %{} = qa_root}}}) do
@@ -110,12 +118,12 @@ defmodule SymphonyElixir.RemoteRuns.QaProducts do
   defp catalog_lines([%Product.Catalog{kind: kind, product: product}]) do
     drawn_by = if is_binary(product), do: ", drawn by #{product}", else: ""
 
-    "  - Catalog: a #{kind}#{drawn_by}. List its components and states with `ui_catalog_list`; open one with `ui_open` `{component, state, window, appearance}`, or have one drawn with `ui_catalog_draw` `{component, state, width, appearance}`: none has a default.\n"
+    "  - Catalog: a #{kind}#{drawn_by}. List its components and states with `{{tool:ui_catalog_list}}`; open one with `{{tool:ui_open}}` `{component, state, window, appearance}`, or have one drawn with `{{tool:ui_catalog_draw}}` `{component, state, width, appearance}`: none has a default.\n"
   end
 
   defp catalog_lines(catalogs) do
     "  - Catalogs: " <>
       Enum.map_join(catalogs, ", ", &"a #{&1.kind} drawn by #{&1.product}") <>
-      ". Name the one to use (`catalog`) in `ui_catalog_list`, `ui_catalog_draw` and `ui_open` `{component, state, window, appearance}`.\n"
+      ". Name the one to use (`catalog`) in `{{tool:ui_catalog_list}}`, `{{tool:ui_catalog_draw}}` and `{{tool:ui_open}}` `{component, state, window, appearance}`.\n"
   end
 end

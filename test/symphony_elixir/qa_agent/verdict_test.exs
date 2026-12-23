@@ -263,7 +263,7 @@ defmodule SymphonyElixir.QaAgent.VerdictTest do
   test "describe_error/1 says what was wrong in a sentence" do
     for {reason, text} <- [
           {:empty_response, "the answer was empty."},
-          {:no_verdict_object, "the answer had no qa_verdict call and no JSON verdict object."},
+          {:no_verdict_object, "the answer had no verdict tool call and no JSON verdict object."},
           {:not_a_json_object, "the verdict must be a JSON object."},
           {:invalid_verdict, "`verdict` must be one of pass, fail or blocked."},
           {:invalid_steps, "each step must be an object with a non-empty `name` and a `status` of pass, fail, blocked, skipped or unprovable."},

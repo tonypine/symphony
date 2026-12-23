@@ -22,6 +22,8 @@ defmodule SymphonyElixir.SharedSkills do
   `SymphonyElixir.McpServer`'s shim embedding).
   """
 
+  alias SymphonyElixir.ToolNames
+
   @plugin_name "symphony-shared-skills"
   @plugin_version "0.1.0"
   @shared_skill_names ~w(commit pull)
@@ -50,7 +52,7 @@ defmodule SymphonyElixir.SharedSkills do
   @spec codex_home_files(Path.t()) :: [{Path.t(), binary()}]
   def codex_home_files(codex_home) when is_binary(codex_home) do
     Enum.map(@shared_skill_names, fn name ->
-      {Path.join([codex_home, "skills", name, "SKILL.md"]), Map.fetch!(@skill_contents, name)}
+      {Path.join([codex_home, "skills", name, "SKILL.md"]), skill_for(name, "codex")}
     end)
   end
 
@@ -64,11 +66,15 @@ defmodule SymphonyElixir.SharedSkills do
 
     skills =
       Enum.map(@shared_skill_names, fn name ->
-        {Path.join([plugin_dir, "skills", name, "SKILL.md"]), Map.fetch!(@skill_contents, name)}
+        {Path.join([plugin_dir, "skills", name, "SKILL.md"]), skill_for(name, "claude")}
       end)
 
     [manifest | skills]
   end
+
+  # A skill names a tool of Symphony's by its marker (`{{tool:github_sync_base}}`): each tree is
+  # one harness's, so the skill is written with the name that harness's agent calls the tool by.
+  defp skill_for(name, harness), do: @skill_contents |> Map.fetch!(name) |> ToolNames.fill_markers!(harness)
 
   @doc """
   Writes `{path, contents}` pairs to the local filesystem, creating parent dirs and locking each

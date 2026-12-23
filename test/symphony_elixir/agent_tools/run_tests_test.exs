@@ -305,7 +305,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
           read.(answer)
         end
 
-        held? = fn names -> match?({:refused, _message}, handoff(session)) and elem(handoff(session), 1) =~ "the last run_tests of #{names} in" end
+        held? = fn names -> match?({:refused, _message}, handoff(session)) and elem(handoff(session), 1) =~ "the last {{tool:run_tests}} of #{names} in" end
         repeats = fn answer -> {answer["repeats_passed"], answer["failed_repeat"]} end
 
         seen =
@@ -543,7 +543,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       assert @gap_line in gap
 
       assert {false, %{"error" => %{"reason" => "tests_not_passed", "message" => message}}} = end_code_step(ctx.covered)
-      assert message =~ "the last run_tests of test/a_test.exs in this round did not pass"
+      assert message =~ "the last {{tool:run_tests}} of test/a_test.exs in this round did not pass"
       # Ended skipped, which the walk goes on from as passed, it is held the same way.
       assert {false, %{"error" => %{"reason" => "tests_not_passed"}}} = end_code_step(ctx.covered, "skipped")
       assert message =~ @gap_line
@@ -786,7 +786,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
       passing!()
       assert {true, %{"failed" => 0}} = call(named(["ends"]), ctx.picks)
       assert {false, %{"error" => %{"message" => message}}} = end_code_step(ctx.picks)
-      assert message =~ "the last run_tests of test/a_test.exs in this round"
+      assert message =~ "the last {{tool:run_tests}} of test/a_test.exs in this round"
 
       claim = %{id: "c1", proved_by: %{by: "test", test: "test/a_test.exs: ends"}, rests_on: %{test: "test/a_test.exs"}}
       events = RunStore.list_ticket_events(@issue_id, types: ["tests.ran"])
@@ -811,7 +811,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
         failing!(3, "ends")
         assert {true, %{"failed" => 1}} = call(named(["ends"]), ctx.picks)
         assert {false, %{"error" => %{"message" => message}}} = end_code_step(ctx.picks)
-        assert message =~ "the last run_tests of test/a_test.exs: ends in this round did not pass"
+        assert message =~ "the last {{tool:run_tests}} of test/a_test.exs: ends in this round did not pass"
         edit!(ctx, "mended for #{inspect(clear)}")
         passing!()
         assert {true, %{"failed" => 0}} = call(clear, ctx.picks)
@@ -937,7 +937,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     test "a file of many tests names the first hundred", ctx do
       File.write!(Path.join(ctx.workspace, "test/a_test.exs"), Enum.map_join(1..103, "\n", &~s(test "t#{&1}", do: :ok)))
       assert {false, %{"error" => %{"message" => message}}} = call(named(["x"]), ctx.picks)
-      assert message =~ "t100, and 3 more (list_tests gives them all)."
+      assert message =~ "t100, and 3 more ({{tool:list_tests}} gives them all)."
     end
   end
 
@@ -946,7 +946,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     Enum.each(files, &write!(ctx.workspace, &1))
     tests = for n <- 1..2, do: %{"file" => "test/a_test.exs", "name" => "t#{n}"}
     assert {false, %{"error" => %{"reason" => "too_many_files", "message" => message}}} = call(%{"files" => files, "tests" => tests}, session(ctx))
-    assert message == "run_tests takes at most 20 files and tests a call, and this one names 21. Run the tests of what you changed: the step list and CI run the full suite."
+    assert message == "{{tool:run_tests}} takes at most 20 files and tests a call, and this one names 21. Run the tests of what you changed: the step list and CI run the full suite."
     assert {true, _ran} = call(%{"files" => ["test/a_test.exs" | files]}, session(ctx))
   end
 
@@ -1024,7 +1024,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert message =~
              "The manifest's runners: exunit takes test/**/*_test.exs; app tests takes app/test/**/*_test.exs, dir app; swift tests takes macos/Tests/**/*.swift, hosts macos."
 
-    assert message =~ "Call manifest_check"
+    assert message =~ "Call {{tool:manifest_check}}"
 
     no_runners = %RepoManifest{version: 6, toolchains: [%Toolchain{host: :linux}]}
     assert {"invalid_files", message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, manifest: no_runners))
@@ -1043,7 +1043,7 @@ defmodule SymphonyElixir.AgentTools.RunTestsTest do
     assert message =~ "runs on a linux host (`hosts`)"
     assert message =~ "swift tests takes macos/Tests/**/*.swift, hosts macos"
     assert {"no_manifest", message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, manifest: nil))
-    assert message =~ "Call manifest_check"
+    assert message =~ "Call {{tool:manifest_check}}"
 
     assert {"unsupported_for_ssh_worker", _message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, command_security: %{worker_host: "w1"}))
     assert {"no_workspace", _message} = refused.(%{"files" => ["test/a_test.exs"]}, session(ctx, workspace: nil))

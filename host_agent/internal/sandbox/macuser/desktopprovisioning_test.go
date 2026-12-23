@@ -569,14 +569,14 @@ func TestWebDriverAgentIsBuiltFromTheMac2DriverTheAdapterPinsWhereTheAdapterRead
 
 // The grants file is one path for every reader and writer: the agent (New's GrantsFile, which it
 // writes in provision-desktop and offers from), the adapter (host.mjs's GRANTS_FILE, read in each
-// session), the CI VM's provisioning (provision.sh) and the adapter's CI job, which checks it.
+// session), the CI VM's provisioning (provision.sh) and the CI jobs that drive the adapter, which check it.
 func TestTheGrantsFileIsOnePathForTheAgentTheAdapterTheCIVMsProvisioningAndItsJob(t *testing.T) {
 	repository := filepath.Join("..", "..", "..", "..")
 	grantsFile := New(nil, nil, "", nil).GrantsFile
 	for _, pinned := range []struct{ file, text string }{
 		{"adapters/macos-appium/lib/host.mjs", `export const GRANTS_FILE = "` + grantsFile + `";`},
 		{"scripts/qa-vm/provision.sh", "grants_file=" + grantsFile + "\n"},
-		{".github/workflows/ui-adapters-ci.yml", `require('` + grantsFile + `')`},
+		{"scripts/ci/mac-ui-adapter.sh", `require('` + grantsFile + `')`},
 	} {
 		data, err := os.ReadFile(filepath.Join(repository, pinned.file))
 		if err != nil {

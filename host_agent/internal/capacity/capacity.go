@@ -1,5 +1,8 @@
-// Package capacity is how many tickets' sandboxes a host takes: a slot is a ticket, held while its
-// sandbox exists (a waiting ticket keeps its slot). Symphony places a run on a host with a free slot.
+// Package capacity is how many tickets' runs a host takes at once. A place (a slot) is held by a ticket's run while it
+// is going: from its start being carried out until its runner is gone. A run that waits on a person's answer keeps its
+// runner, so it keeps its place. A sandbox's folder holds none: one kept after its run ended or was stopped is disk,
+// and the ticket's next run asks for a place again. Symphony places a run on a host with a free place, and the host
+// says in each report that it counts this way (manifest.Capacity.PlacesByRuns).
 package capacity
 
 import "math"

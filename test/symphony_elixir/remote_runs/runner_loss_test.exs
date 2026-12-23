@@ -8,7 +8,7 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
 
   alias SymphonyElixir.{Infrastructure, TicketEvents}
   alias SymphonyElixir.Infrastructure.{CommandStream, Host, Store}
-  alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, RefusedReports, RunnerLoss, RunToken}
+  alias SymphonyElixir.RemoteRuns.{Control, Dispatcher, Placement, RefusedReports, RunnerLoss, RunToken}
 
   @repo_key "web"
   @issue_id "issue-1"
@@ -343,9 +343,55 @@ defmodule SymphonyElixir.RemoteRuns.RunnerLossTest do
     assert log =~ "Lost run run-1 on host #{host_id} was not sent run.stop"
     assert log =~ "Lost run run-2 on host #{host_id} was not sent run.stop"
 
-    # Ended, the runs are not checked again: the next poll queues no second stop.
+    # Ended, the runs are not checked again: the next poll ends none a second time. The one stop that waits for the
+    # host is the one every run's end sends (`Dispatcher.run_ended_on_host/1`).
     capture_log(fn -> assert RunnerLoss.after_silence(now, since: DateTime.add(now, -1, :hour)) == :ok end)
-    refute CommandStream.pending?(host_id, "run-1", "run.stop")
+    assert length(finished("run-1")) == 1
+    {:ok, pending} = CommandStream.connect(host_id, nil)
+    :ok = CommandStream.disconnect(host_id)
+    assert [%{type: "run.stop", run_id: "run-1"}, %{type: "run.stop", run_id: "run-2"}] = Enum.sort_by(pending, & &1.run_id)
+  end
+
+  describe "a start its host declined because it was full" do
+    defp report_sandboxes(host_id, sandboxes) do
+      capacity = %{host_kind: "linux", slots_total: 2, slots_used: 2, sandboxes: sandboxes, places_by_runs: true}
+      report = %{status: "live", services: %{}, machine: %{}, capacity: capacity, runs: []}
+      {:ok, _host} = Infrastructure.report_host(host_id, report)
+    end
+
+    test "on a host that does not list the ticket's sandbox made none: the ticket is placed afresh", %{host_id: host_id} do
+      report_sandboxes(host_id, ["web-issue-9"])
+      run!("run-1", host_id)
+
+      capture_log(fn -> assert RunnerLoss.start_declined(host_id, "run-1", "the host has no place left", :full) == :ok end)
+
+      assert [%{payload: %{outcome: "lost", ended_because: "host_full"}}] = finished("run-1")
+      assert [%{payload: %{run_id: "run-1", host_id: ^host_id}}] = TicketEvents.query(@issue_id, types: ["run.removed"])
+      assert Placement.sandbox(@issue_id) == nil
+    end
+
+    test "on a host that lists the ticket's sandbox keeps the ticket placed there: its work is in it", %{host_id: host_id} do
+      {:ok, _event} = TicketEvents.record(@repo_key, @issue_id, "run.dispatched", %{run_id: "run-0", host_id: host_id, kind: "implementation"}, run_id: "run-0")
+      report_sandboxes(host_id, ["web-issue-1", "web-issue-9"])
+      run!("run-1", host_id)
+
+      capture_log(fn -> assert RunnerLoss.start_declined(host_id, "run-1", "the host has no place left", :full) == :ok end)
+
+      assert [%{payload: %{outcome: "lost", ended_because: "host_full"}}] = finished("run-1")
+      assert RunStore.get_run_spec("run-1") == nil
+      assert TicketEvents.query(@issue_id, types: ["run.removed"]) == []
+      assert Placement.sandbox(@issue_id) == %{run_id: "run-1", host_id: host_id}
+    end
+
+    test "while the hosts can't be read records no removal: the sandbox may be there", %{host_id: host_id} do
+      run!("run-1", host_id)
+      declined = fn -> RunnerLoss.start_declined(host_id, "run-1", "the host has no place left", :full) end
+
+      capture_log(fn -> assert run_store_table_unreadable(:symphony_infrastructure_hosts, declined) == :ok end)
+
+      assert [%{payload: %{ended_because: "host_full"}}] = finished("run-1")
+      assert TicketEvents.query(@issue_id, types: ["run.removed"]) == []
+    end
   end
 
   test "a stop a silent host cannot hear ends its run stopped; a host that reports hears it", %{host_id: host_id} do

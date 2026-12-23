@@ -6,7 +6,7 @@
    - `Backlog` -> do not modify issue content/state; stop and wait for a person to move it to `Todo` (Move to… in the Director).
    - `Todo` -> immediately move to `In Progress`, then start execution flow.
      - If PR is already attached, start by reviewing all open PR comments and deciding required changes vs explicit pushback responses.
-   - `In Progress` -> continue execution flow from the ticket's plan and events (`ticket_plan`, `ticket_events`).
+   - `In Progress` -> continue execution flow from the ticket's plan and events (`{{ "ticket_plan" | tool_name }}`, `{{ "ticket_events" | tool_name }}`).
    - `Code Review` -> the reviewer agent judges the PR on its head, whatever CI says; do not change the issue or PR, stop and wait for the verdict.
    - `QA` -> a QA agent walks the change's user journeys end to end; do not change the issue or PR, stop and wait for the verdict.
    - `CI Fix` -> run the mechanical lane in the `CI failure triage protocol`: fix the red check at its cause on the same branch (never a rerun), `Rework` when the repair is substantive, or a request for a person when no change can fix it.
@@ -21,6 +21,6 @@
    - If a branch PR exists and is `CLOSED` or `MERGED`, treat prior branch work as non-reusable for this run.
    - Create a fresh branch from `origin/main` and restart execution flow as a new attempt.
 5. For `Todo` tickets, do startup sequencing in this exact order. The state transition must be the first tool call of the run, before any other reads, planning, or analysis:
-   - `linear_update_state("In Progress")`
+   - `{{ "linear_update_state" | tool_name }}("In Progress")`
    - only then begin analysis/planning/implementation work.
 6. Add a short comment if state and issue content are inconsistent, then proceed with the safest flow.

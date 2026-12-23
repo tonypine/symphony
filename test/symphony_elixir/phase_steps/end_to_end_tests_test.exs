@@ -98,6 +98,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
       identifier: "TP-77",
       phase: "In Progress",
       run_id: "run-e2e-tests",
+      harness_id: "codex",
       sink: SymphonyElixir.PhaseSteps.LocalSink,
       workspace: ctx.repo,
       base_branch: "main",
@@ -255,6 +256,24 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
   end
 
   describe "a failing desktop suite" do
+    test "names the tool that runs a failing test alone as the run's harness calls it", ctx do
+      claude = %{failing_app(ctx, xcode(~w(testDrag), 4)) | harness_id: "claude"}
+      assert {:turn, %{id: "code"} = code, %{output: output} = carry} = walk(claude)
+
+      hint =
+        ~s(Run a failing end-to-end test alone with the `mcp__symphony__run_e2e_tests` tool \(`scenario` "app-e2e", `tests` ["HomeTests.testDrag\(\)"]\) to check your fix before you end the turn.)
+
+      assert output =~ hint
+
+      # The step's output is the next turn's prompt: a Claude run reads no name it cannot call.
+      section = SymphonyElixir.PhaseSteps.prompt_section(code, carry, %{}, "claude")
+      assert section =~ hint
+      assert SymphonyElixir.BareToolNames.in_text(section) == []
+
+      # A step run for no harness's agent has no name to give: the context says whose run it is.
+      assert_raise KeyError, fn -> walk(Map.delete(claude, :harness_id)) end
+    end
+
     test "goes back to the code whole, with its failing tests and their messages last", ctx do
       assert {:turn, %{id: "code"} = code, %{output: output} = carry} = walk(failing_app(ctx, xcode(~w(testDrag testNew), 4)))
 
@@ -270,7 +289,7 @@ defmodule SymphonyElixir.PhaseSteps.EndToEndTestsTest do
              """)
 
       refute output =~ "Failed tests, read from the output above"
-      assert PhaseSteps.prompt_section(code, carry) =~ "HomeTests.testNew(): testNew broke"
+      assert PhaseSteps.prompt_section(code, carry, %{}, nil) =~ "HomeTests.testNew(): testNew broke"
       assert [%{outcome: "failed", reason: reason, failures: [%{scenario: "app-e2e", exit_status: 65}]}] = completed()
       assert reason == "Failed: the app-e2e suite (xcuitest) exited 65: HomeTests.testDrag(): testDrag broke (HomeTests.swift:44)"
     end

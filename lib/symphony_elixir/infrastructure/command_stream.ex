@@ -28,7 +28,9 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
 
   Ids rise per host, and start from the clock in microseconds, so a restart's ids stay above the
   ones the agent saw before it. The commands are kept in memory: a restart loses the ones not yet
-  acked. Answers and steers survive it, as the stored answers and pending steers they are
+  acked. A `run.remove` the agent acked is remembered by its run (`removal/3`), with the first report that listed its sandbox
+  since (`removal_listed/4`), in memory too, so a removal the host
+  took is told from one that was lost with a restart. Answers and steers survive it, as the stored answers and pending steers they are
   (`SymphonyElixir.RemoteRuns.Control.connect/2`, `SymphonyElixir.RemoteRuns.Control.resend_pending_steers/0`).
   """
 
@@ -95,6 +97,31 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   def pending?(host_id, run_id, type, server \\ __MODULE__) when is_binary(host_id) and is_binary(run_id) and is_binary(type),
     do: GenServer.call(server, {:pending?, host_id, run_id, type})
 
+  @typedoc """
+  How a `run.remove` stands with its host's agent: it waits for its ack, the agent acked it (with when a report of the
+  host first listed the run's sandbox since, nil while none did), or this stream holds neither.
+  """
+  @type removal :: :pending | {:acked, DateTime.t() | nil} | :lost
+
+  @doc """
+  How the `run.remove` of run `run_id` stands with `host_id`'s agent: `:pending` while it waits for its ack,
+  `{:acked, first_listed_at}` once the agent acked it (`removal_listed/4`), `:lost` when this stream holds neither (it was
+  never sent, or a restart lost it).
+  """
+  @spec removal(String.t(), String.t(), GenServer.server()) :: removal()
+  def removal(host_id, run_id, server \\ __MODULE__) when is_binary(host_id) and is_binary(run_id),
+    do: GenServer.call(server, {:removal, host_id, run_id})
+
+  @doc """
+  Notes that the report of `host_id` taken at `listed_at` lists the sandbox of run `run_id`, whose removal its agent
+  acked: the first such report since the ack is kept, a later one changes nothing. The agent reads its sandboxes before it
+  sends a report, so the first report after an ack may be older than the removal; only a later one says the sandbox
+  is still there (`SymphonyElixir.RemoteRuns.SandboxRemoval`). Nothing for a removal that was not acked.
+  """
+  @spec removal_listed(String.t(), String.t(), DateTime.t(), GenServer.server()) :: :ok
+  def removal_listed(host_id, run_id, %DateTime{} = listed_at, server \\ __MODULE__) when is_binary(host_id) and is_binary(run_id),
+    do: GenServer.call(server, {:removal_listed, host_id, run_id, listed_at})
+
   defp valid?(%{type: type, run_id: run_id}) when type in @run_types and is_binary(run_id), do: run_id != ""
   defp valid?(%{type: type, host_id: host_id}) when type in @host_types and is_binary(host_id), do: host_id != ""
   defp valid?(_command), do: false
@@ -140,6 +167,26 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   def handle_call({:pending?, host_id, run_id, type}, _from, hosts),
     do: {:reply, Enum.any?(host(hosts, host_id).pending, &match?(%{type: ^type, run_id: ^run_id}, &1)), hosts}
 
+  def handle_call({:removal, host_id, run_id}, _from, hosts) do
+    host = host(hosts, host_id)
+
+    standing =
+      cond do
+        Enum.any?(host.pending, &match?(%{type: "run.remove", run_id: ^run_id}, &1)) -> :pending
+        is_map_key(host.removed, run_id) -> {:acked, host.removed[run_id]}
+        true -> :lost
+      end
+
+    {:reply, standing, hosts}
+  end
+
+  def handle_call({:removal_listed, host_id, run_id, listed_at}, _from, hosts) do
+    case host(hosts, host_id) do
+      %{removed: %{^run_id => nil} = removed} = host -> {:reply, :ok, Map.put(hosts, host_id, %{host | removed: %{removed | run_id => listed_at}})}
+      _not_acked_or_listed_before -> {:reply, :ok, hosts}
+    end
+  end
+
   def handle_call({:withdraw, host_id, withdrawn?}, _from, hosts) do
     host = host(hosts, host_id)
     {:reply, :ok, Map.put(hosts, host_id, %{host | pending: Enum.reject(host.pending, withdrawn?)})}
@@ -149,7 +196,7 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
     host = host(hosts, host_id)
 
     case Enum.split_with(host.pending, &(&1.id == command_id)) do
-      {[command], pending} -> {:reply, {:ok, command}, Map.put(hosts, host_id, %{host | pending: pending})}
+      {[command], pending} -> {:reply, {:ok, command}, Map.put(hosts, host_id, acked(%{host | pending: pending}, command))}
       {[], _pending} -> {:reply, {:error, :not_found}, hosts}
     end
   end
@@ -173,5 +220,8 @@ defmodule SymphonyElixir.Infrastructure.CommandStream do
   defp notify({pid, _ref}, message), do: Kernel.send(pid, Tuple.insert_at(message, 0, __MODULE__))
   defp notify(nil, _message), do: :ok
 
-  defp host(hosts, host_id), do: Map.get(hosts, host_id, %{last_id: 0, pending: [], stream: nil})
+  defp acked(host, %{type: "run.remove", run_id: run_id}), do: %{host | removed: Map.put(host.removed, run_id, nil)}
+  defp acked(host, _command), do: host
+
+  defp host(hosts, host_id), do: Map.get(hosts, host_id, %{last_id: 0, pending: [], stream: nil, removed: %{}})
 end

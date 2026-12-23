@@ -108,7 +108,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
 
     assert ran() == ["mix format", "mix credo --strict lib/app.ex lib/new.ex --format oneline", "mix compile --warnings-as-errors"]
 
-    assert %{"formatted" => ["lib/app.ex"], "formatted_note" => "run_checks rewrote these files: commit them.", "calls_left" => 2, "recorded" => event_id} = result
+    assert %{"formatted" => ["lib/app.ex"], "formatted_note" => "{{tool:run_checks}} rewrote these files: commit them.", "calls_left" => 2, "recorded" => event_id} = result
 
     assert result["checks"] == [
              %{"box" => "format", "ran" => ["mix format"], "result" => "ok"},
@@ -147,7 +147,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     for left <- [2, 1, 0], do: assert({true, %{"calls_left" => ^left}} = call(session(ctx)))
 
     assert {false, %{"error" => %{"reason" => "limit_reached", "message" => message}}} = call(session(ctx))
-    assert message =~ "run_checks already ran 3 times in this round of the code step"
+    assert message =~ "{{tool:run_checks}} already ran 3 times in this round of the code step"
     assert message =~ "the step list checks again after the step ends"
     assert length(CodeStep.recorded_this_round(@issue_id, "run-1", "checks.ran")) == 3
 
@@ -179,7 +179,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     assert {true, %{"formatted" => [], "checks" => [], "message" => message} = result} = call(session(ctx))
     assert message =~ "nothing ran"
     assert message =~ "`toolchain.format`, `toolchain.lint` and `toolchain.types` entries with `cost: fast`"
-    assert message =~ "Call manifest_check"
+    assert message =~ "Call {{tool:manifest_check}}"
 
     assert result["looked_for"] == %{
              "changed_files" => ["README.md"],
@@ -225,7 +225,7 @@ defmodule SymphonyElixir.AgentTools.RunChecksTest do
     assert refused.(session(ctx, workspace: nil)) == "no_workspace"
     assert refused.(session(ctx, manifest: nil)) == "no_manifest"
     assert {false, %{"error" => %{"message" => message}}} = call(session(ctx, manifest: nil))
-    assert message =~ "Call manifest_check"
+    assert message =~ "Call {{tool:manifest_check}}"
     assert refused.(session(ctx, manifest: %RepoManifest{version: 6, toolchains: []})) == "no_manifest"
     assert {:error, {:run_checks, %{"reason" => "no_workspace"}}} = RunChecks.run(%{})
 

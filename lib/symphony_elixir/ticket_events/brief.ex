@@ -42,7 +42,7 @@ defmodule SymphonyElixir.TicketEvents.Brief do
   same bytes.
   """
 
-  alias SymphonyElixir.{Messages, RunStore, TicketBrief, TicketEvents, TicketPlan, TicketState}
+  alias SymphonyElixir.{Messages, RunStore, TicketBrief, TicketEvents, TicketPlan, TicketState, ToolNames}
   alias SymphonyElixir.TicketEvents.{Event, Summary}
 
   @type t :: %{
@@ -83,7 +83,7 @@ defmodule SymphonyElixir.TicketEvents.Brief do
   by `build/3` with `opts`.
   """
   @spec render(String.t(), keyword()) :: {:ok, t()} | {:error, term()}
-  def render(issue_id, opts \\ []) do
+  def render(issue_id, opts) do
     with state when not is_tuple(state) <- RunStore.get_ticket_state(issue_id),
          events when is_list(events) <- RunStore.list_ticket_events(issue_id, []) do
       {:ok, build(state, events, opts)}
@@ -94,10 +94,12 @@ defmodule SymphonyElixir.TicketEvents.Brief do
   The summary of a ticket from its record (nil when it has none) and its events, in any order: its
   text, the text's size in tokens (bytes / 4), and how many decisions, open findings, notes and runs
   it holds. `opts[:run_id]` names the run the summary is for, whose Messages section leaves out the
-  unread messages written after it started.
+  unread messages written after it started. `opts[:harness]`, which every caller gives, is the
+  harness of that run, which spells the tools the summary names (`SymphonyElixir.ToolNames`): nil
+  for a summary no agent reads, such as one built for its size.
   """
   @spec build(map() | nil, [Event.t() | map()], keyword()) :: t()
-  def build(ticket_state, events, opts \\ []) do
+  def build(ticket_state, events, opts) do
     events = events |> Enum.map(&Event.normalize/1) |> Enum.sort_by(&{sort_time(&1.at), &1.seq || 0})
     state = TicketState.normalize(ticket_state)
     runs = runs(events)
@@ -105,17 +107,18 @@ defmodule SymphonyElixir.TicketEvents.Brief do
     findings = open_findings(events, runs)
     notes = Enum.filter(events, &(&1.type == "note"))
     plan = TicketPlan.current(events)
+    harness = Keyword.fetch!(opts, :harness)
 
     text =
       [
         phase_section(state),
-        if(plan, do: plan_section(), else: brief_section(TicketBrief.current(events))),
+        if(plan, do: plan_section(harness), else: brief_section(TicketBrief.current(events))),
         decisions_section(decisions),
         findings_section(findings),
         notes_section(notes),
         messages_section(events, Keyword.get(opts, :run_id)),
         runs_section(runs),
-        other_section(events, decisions, if(plan, do: @groomed_types, else: []))
+        other_section(events, decisions, if(plan, do: @groomed_types, else: []), harness)
       ]
       |> Enum.join("\n\n")
 
@@ -153,7 +156,7 @@ defmodule SymphonyElixir.TicketEvents.Brief do
   end
 
   # A groomed ticket's ask, plan and checks are the prompt's plan text, which `ticket_plan` reads again.
-  defp plan_section, do: "Ask, plan and checks:\n- `ticket_plan` reads them."
+  defp plan_section(harness), do: "Ask, plan and checks:\n- `#{ToolNames.call_name(harness, "ticket_plan")}` reads them."
 
   # Decisions: each request with the event that ended it (nil while open), and each ruling, in the
   # order they were made.
@@ -364,16 +367,16 @@ defmodule SymphonyElixir.TicketEvents.Brief do
 
   # Other events
 
-  defp other_section(events, decisions, sectioned) do
+  defp other_section(events, decisions, sectioned, harness) do
     shown = for decision <- decisions, %Event{id: id} <- Tuple.to_list(decision), into: MapSet.new(), do: id
     sectioned = @section_types ++ sectioned
     {waits, other} = events |> Enum.filter(&(is_nil(&1.run_id) and &1.type not in sectioned and not MapSet.member?(shown, &1.id))) |> Enum.split_with(&(&1.type in TicketEvents.wait_types()))
     listed = section("Other events, newest first", Enum.reverse(other), fn event -> ["- #{time(event.at)} " <> summary_line(event)] end)
-    listed <> waits_line(length(waits))
+    listed <> waits_line(length(waits), harness)
   end
 
-  defp waits_line(0), do: ""
-  defp waits_line(count), do: "\n- Not listed: #{count} earlier waits and pauses, which `ticket_events` reads when its `types` name them."
+  defp waits_line(0, _harness), do: ""
+  defp waits_line(count, harness), do: "\n- Not listed: #{count} earlier waits and pauses, which `#{ToolNames.call_name(harness, "ticket_events")}` reads when its `types` name them."
 
   defp summary_line(event) do
     %{title: title, detail: detail} = summary(event)

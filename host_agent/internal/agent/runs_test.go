@@ -293,8 +293,8 @@ func TestRunStartCreatesTheSandboxAndStartsTheRunnerWithOnlyTheNamedCredentials(
 	if !reflect.DeepEqual(started.Env, want) {
 		t.Fatalf("env %v", started.Env)
 	}
-	if len(runs.Held()) != 1 {
-		t.Fatalf("slots used %d", len(runs.Held()))
+	if len(runs.SandboxKeys()) != 1 {
+		t.Fatalf("sandboxes %v", runs.SandboxKeys())
 	}
 	if strings.Contains(logs.String(), "-value") {
 		t.Fatalf("a credential is in the logs: %q", logs.String())
@@ -306,8 +306,8 @@ func TestRunStartCreatesTheSandboxAndStartsTheRunnerWithOnlyTheNamedCredentials(
 	if err := runs.Handle(ctx, start(t, "run-2", next)); err != nil {
 		t.Fatal(err)
 	}
-	if len(runs.Held()) != 1 {
-		t.Fatalf("slots used %d", len(runs.Held()))
+	if len(runs.SandboxKeys()) != 1 {
+		t.Fatalf("sandboxes %v", runs.SandboxKeys())
 	}
 }
 
@@ -323,8 +323,8 @@ func TestAPullRequestsRunGetsASandboxOfItsOwnBesideTheTicketsAndRemoveFreesIt(t 
 	if err := runs.Handle(ctx, start(t, "pr-formbricks-7-1", pullRequestSpec)); err != nil {
 		t.Fatal(err)
 	}
-	if len(runs.Held()) != 2 {
-		t.Fatalf("slots used %d", len(runs.Held()))
+	if len(runs.SandboxKeys()) != 2 {
+		t.Fatalf("sandboxes %v", runs.SandboxKeys())
 	}
 	if err := runs.Handle(ctx, command(t, map[string]any{"id": 3, "type": "run.remove", "run_id": "pr-formbricks-7-1"})); err != nil {
 		t.Fatal(err)
@@ -333,8 +333,8 @@ func TestAPullRequestsRunGetsASandboxOfItsOwnBesideTheTicketsAndRemoveFreesIt(t 
 	if !reflect.DeepEqual(driver.calls, want) {
 		t.Fatalf("calls %v", driver.calls)
 	}
-	if len(runs.Held()) != 1 {
-		t.Fatalf("slots used %d", len(runs.Held()))
+	if len(runs.SandboxKeys()) != 1 {
+		t.Fatalf("sandboxes %v", runs.SandboxKeys())
 	}
 }
 
@@ -371,7 +371,7 @@ func TestARunStartThatCannotRunIsRefused(t *testing.T) {
 		if declinedPermanently(err) != permanentCases[name] {
 			t.Errorf("%s: permanent %v", name, declinedPermanently(err))
 		}
-		if len(driver.started) != 0 || len(runs.Held()) != 0 {
+		if len(driver.started) != 0 || len(runs.SandboxKeys()) != 0 {
 			t.Errorf("%s: started %v", name, driver.calls)
 		}
 		if _, err := os.Stat(runs.Runners.Folder(runnerTree)); err == nil && !runnerKept[name] {
@@ -475,8 +475,8 @@ func TestStopKeepsTheSandboxAndRemoveDeletesIt(t *testing.T) {
 	if err := runs.Handle(ctx, command(t, map[string]any{"id": 3, "type": "run.stop", "run_id": "run-1"})); err != nil {
 		t.Fatal(err)
 	}
-	if len(runs.Held()) != 1 {
-		t.Fatalf("a stopped run's ticket keeps its slot: %d", len(runs.Held()))
+	if keys, going := runs.SandboxKeys(), runs.SandboxesWithGoingRun(); len(keys) != 1 || len(going) != 0 {
+		t.Fatalf("a stopped run's sandbox is kept and holds no place: sandboxes %v going %v", keys, going)
 	}
 	if err := runs.Handle(ctx, command(t, map[string]any{"id": 4, "type": "run.remove", "run_id": "run-1"})); err != nil {
 		t.Fatal(err)
@@ -484,8 +484,8 @@ func TestStopKeepsTheSandboxAndRemoveDeletesIt(t *testing.T) {
 	if !reflect.DeepEqual(driver.calls, []string{"stop formbricks-SY-1", "remove formbricks-SY-1"}) {
 		t.Fatalf("calls %v", driver.calls)
 	}
-	if len(runs.Held()) != 0 {
-		t.Fatalf("slots used %d", len(runs.Held()))
+	if len(runs.SandboxKeys()) != 0 {
+		t.Fatalf("sandboxes %v", runs.SandboxKeys())
 	}
 
 	// A run it does not know has nothing to stop or remove.
@@ -510,8 +510,8 @@ func TestAFailedStopOrRemoveIsRefused(t *testing.T) {
 			t.Errorf("%s accepted", kind)
 		}
 	}
-	if len(runs.Held()) != 1 {
-		t.Fatalf("slots used %d", len(runs.Held()))
+	if len(runs.SandboxKeys()) != 1 {
+		t.Fatalf("sandboxes %v", runs.SandboxKeys())
 	}
 }
 
@@ -902,8 +902,8 @@ func TestAStopOrRemoveOfARunTheTicketMovedOnFromLeavesTheSandboxAlone(t *testing
 			t.Fatalf("%s: %v", kind, err)
 		}
 	}
-	if driver.count("stop ") != 0 || driver.count("remove ") != 0 || len(runs.Held()) != 1 {
-		t.Fatalf("calls %v slots %d", driver.calls, len(runs.Held()))
+	if driver.count("stop ") != 0 || driver.count("remove ") != 0 || len(runs.SandboxKeys()) != 1 {
+		t.Fatalf("calls %v sandboxes %v", driver.calls, runs.SandboxKeys())
 	}
 	if !strings.Contains(logs.String(), "run.stop for run run-1: the sandbox's run is now run-2") {
 		t.Fatalf("logs %q", logs.String())
@@ -915,7 +915,7 @@ func TestAStopOrRemoveOfARunTheTicketMovedOnFromLeavesTheSandboxAlone(t *testing
 	if err := runs.Handle(ctx, command(t, map[string]any{"id": 6, "type": "run.stop", "run_id": "run-2"})); err != nil || driver.count("stop ") != 1 {
 		t.Fatalf("stop run-2: %v %v", err, driver.calls)
 	}
-	if err := runs.Handle(ctx, command(t, map[string]any{"id": 7, "type": "run.remove", "run_id": "run-2"})); err != nil || driver.count("remove ") != 1 || len(runs.Held()) != 0 {
+	if err := runs.Handle(ctx, command(t, map[string]any{"id": 7, "type": "run.remove", "run_id": "run-2"})); err != nil || driver.count("remove ") != 1 || len(runs.SandboxKeys()) != 0 {
 		t.Fatalf("remove run-2: %v %v", err, driver.calls)
 	}
 }
@@ -1287,8 +1287,8 @@ func TestTheContractsAnswerAndQuestionEndReachTheRunnerAsItsSocketLines(t *testi
 	same(driver.delivered[1], "question_ended_socket_line")
 }
 
-// The limits a person set on the host hold from the run that brings them: a start past them is declined as full, and one
-// whose ticket has its sandbox here goes on.
+// The limits a person set on the host hold from the run that brings them: a start is declined as full while the other
+// tickets' going runs take every place, and one whose own ticket has the only going run goes on.
 func TestARunPastTheHostsLimitsIsDeclinedFull(t *testing.T) {
 	runs, driver, _, _ := newRuns(t, t.TempDir())
 	ctx := context.Background()
@@ -1300,13 +1300,14 @@ func TestARunPastTheHostsLimitsIsDeclinedFull(t *testing.T) {
 	runs.SetLimits(&capacity.Limits{Places: 2, Tickets: 2, GitHubJobs: 1, KeptForGitHub: 1})
 	err := runs.Handle(ctx, start(t, "run-2", other))
 	var declined *commands.Declined
-	if !errors.As(err, &declined) || declined.Code != commands.DeclinedFull || declined.Permanent || declined.Reason != "the host has no place left: it holds 1 of the 1 tickets it takes" {
+	if !errors.As(err, &declined) || declined.Code != commands.DeclinedFull || declined.Permanent || declined.Reason != "the host has no place left: a run is going for 1 other tickets, of the 1 it takes" {
 		t.Fatalf("err %v", err)
 	}
-	if held := runs.Held(); !reflect.DeepEqual(held, []string{"formbricks-SY-1"}) {
-		t.Fatalf("held %v", held)
+	if keys := runs.SandboxKeys(); !reflect.DeepEqual(keys, []string{"formbricks-SY-1"}) {
+		t.Fatalf("sandboxes %v", keys)
 	}
 
+	// The ticket whose run is the one going is never counted against itself.
 	driver.state = sandbox.StateIdle
 	if err := runs.Handle(ctx, start(t, "run-3", strings.ReplaceAll(runSpec, "run-1", "run-3"))); err != nil {
 		t.Fatalf("a ticket with its sandbox here: %v", err)
@@ -1320,6 +1321,115 @@ func TestARunPastTheHostsLimitsIsDeclinedFull(t *testing.T) {
 	fields["vm_limits"] = map[string]any{"places": 3, "tickets": 2, "kept_for_github": 1}
 	if err := runs.Handle(ctx, command(t, fields)); err != nil {
 		t.Fatalf("with the limits the run brings: %v", err)
+	}
+}
+
+// A place is held by a run that is going, never by a sandbox's folder: a host whose every place was taken has one free
+// as soon as a run is stopped, its sandbox kept, and a kept sandbox's own ticket asks for a place like any other.
+func TestASandboxKeptWithNoRunGoingHoldsNoPlace(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	told := 0
+	runs.Changed = func() { told++ }
+	specOf := func(ticket, runID string) string {
+		return strings.ReplaceAll(strings.ReplaceAll(runSpec, "SY-1", ticket), "run-1", runID)
+	}
+	runs.SetLimits(&capacity.Limits{Places: 1, Tickets: 1})
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	if _, places := runs.ReportedWithPlaces(ctx, time.Now()); places != 1 {
+		t.Fatalf("places of a going run: %d", places)
+	}
+	told = 0
+	if err := runs.Handle(ctx, command(t, map[string]any{"id": 2, "type": "run.stop", "run_id": "run-1"})); err != nil {
+		t.Fatal(err)
+	}
+	if told != 1 {
+		t.Fatalf("a stop is reported at once: told %d", told)
+	}
+	// Stopped inside the start's grace: its runner is read at once, and is gone.
+	driver.state = sandbox.StateIdle
+	reported, places := runs.ReportedWithPlaces(ctx, time.Now())
+	if !sameRuns(reported, []manifest.Run{{RunID: "run-1", RunnerGone: true}}) || places != 0 {
+		t.Fatalf("after the stop: %v, places %d", reported, places)
+	}
+	driver.state = ""
+
+	// The kept sandbox is still there, and another ticket starts on the host's one place.
+	if err := runs.Handle(ctx, start(t, "run-2", specOf("SY-2", "run-2"))); err != nil {
+		t.Fatalf("a start beside a kept sandbox: %v", err)
+	}
+	if keys, going := runs.SandboxKeys(), runs.SandboxesWithGoingRun(); !reflect.DeepEqual(keys, []string{"formbricks-SY-1", "formbricks-SY-2"}) || !reflect.DeepEqual(going, []string{"formbricks-SY-2"}) {
+		t.Fatalf("sandboxes %v going %v", keys, going)
+	}
+	// The kept sandbox's ticket has no place of its own: its next run waits for one.
+	err := runs.Handle(ctx, start(t, "run-3", specOf("SY-1", "run-3")))
+	var declined *commands.Declined
+	if !errors.As(err, &declined) || declined.Code != commands.DeclinedFull {
+		t.Fatalf("the kept sandbox's ticket on a full host: %v", err)
+	}
+
+	// Full or not, the kept sandbox is removed, and the host says so at once.
+	told = 0
+	if err := runs.Handle(ctx, command(t, map[string]any{"id": 3, "type": "run.remove", "run_id": "run-1"})); err != nil {
+		t.Fatalf("a remove on a full host: %v", err)
+	}
+	if keys := runs.SandboxKeys(); !reflect.DeepEqual(keys, []string{"formbricks-SY-2"}) || told != 1 || driver.count("remove formbricks-SY-1") != 1 {
+		t.Fatalf("sandboxes %v told %d calls %v", keys, told, driver.calls)
+	}
+	if going := runs.SandboxesWithGoingRun(); !reflect.DeepEqual(going, []string{"formbricks-SY-2"}) {
+		t.Fatalf("going after the remove: %v", going)
+	}
+}
+
+// A runner that ended by itself gives its place back at the report that reads it gone; an agent that restarted reads
+// its runners before it declines a start, so a kept sandbox from before costs nothing and a going run still counts.
+func TestTheRunsGoingAreReadAtEachReportAndOnceByAnAgentThatRestarted(t *testing.T) {
+	dir := t.TempDir()
+	runs, driver, _, _ := newRuns(t, dir)
+	ctx := context.Background()
+	second := strings.ReplaceAll(strings.ReplaceAll(runSpec, "SY-1", "SY-2"), "run-1", "run-2")
+	third := strings.ReplaceAll(strings.ReplaceAll(runSpec, "SY-1", "SY-3"), "run-1", "run-3")
+	for _, c := range []commands.Command{start(t, "run-1", runSpec), start(t, "run-2", second)} {
+		if err := runs.Handle(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if going := runs.SandboxesWithGoingRun(); !reflect.DeepEqual(going, []string{"formbricks-SY-1", "formbricks-SY-2"}) {
+		t.Fatalf("going %v", going)
+	}
+	// Both runners ended by themselves, past the start's grace: the report that reads them gives both places back.
+	past := time.Now().Add(RunnerStartGrace + time.Second)
+	driver.state = sandbox.StateIdle
+	if _, places := runs.ReportedWithPlaces(ctx, past); places != 0 || len(runs.SandboxesWithGoingRun()) != 0 {
+		t.Fatalf("places %d going %v", places, runs.SandboxesWithGoingRun())
+	}
+
+	// The agent restarted with both sandboxes kept, and one runner up again.
+	old := time.Now().Add(-RunnerStartGrace - time.Second)
+	for _, runID := range []string{"run-1", "run-2"} {
+		if err := os.Chtimes(filepath.Join(dir, "started", runID), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runs, driver, _, _ = newRuns(t, dir)
+	runs.SetLimits(&capacity.Limits{Places: 1, Tickets: 1})
+	err := runs.Handle(ctx, start(t, "run-3", third))
+	var declined *commands.Declined
+	if !errors.As(err, &declined) || declined.Code != commands.DeclinedFull || declined.Reason != "the host has no place left: a run is going for 2 other tickets, of the 1 it takes" {
+		t.Fatalf("runners up after a restart: %v", err)
+	}
+	healthReads := driver.count("health ")
+	if err := runs.Handle(ctx, start(t, "run-3", third)); !errors.As(err, &declined) || driver.count("health ") != healthReads {
+		t.Fatalf("a second start asks no runner: %v, health reads %d then %d", err, healthReads, driver.count("health "))
+	}
+	// Restarted again, with no runner up: the two kept sandboxes hold nothing.
+	stoppedRuns, stoppedDriver, _, _ := newRuns(t, dir)
+	stoppedDriver.state = sandbox.StateIdle
+	stoppedRuns.SetLimits(&capacity.Limits{Places: 1, Tickets: 1})
+	if got := stoppedRuns.full(ctx, "formbricks-SY-3"); got != nil {
+		t.Fatalf("kept sandboxes with no runner after a restart: %v", got)
 	}
 }
 
@@ -1370,5 +1480,43 @@ func TestAGitHubJobTakesItsPlacesShareOfTheDisk(t *testing.T) {
 	runs.SetLimits(&capacity.Limits{Places: 2})
 	if gb := runs.PlaceDiskGB(); gb > whole/2 {
 		t.Fatalf("%d GB of %d", gb, whole)
+	}
+}
+
+// A report's reading of the runners that began before a run.stop does not give the stopped run its place back, and one
+// that found a run gone takes its place whatever came since, but never that of a later run in the same sandbox.
+func TestAReadingTakenBeforeACommandDoesNotUndoIt(t *testing.T) {
+	runs, driver, _, _ := newRuns(t, t.TempDir())
+	ctx := context.Background()
+	if err := runs.Handle(ctx, start(t, "run-1", runSpec)); err != nil {
+		t.Fatal(err)
+	}
+	runs.startingMu.Lock()
+	before := runs.goingChanges
+	runs.startingMu.Unlock()
+	if err := runs.Handle(ctx, command(t, map[string]any{"id": 2, "type": "run.stop", "run_id": "run-1"})); err != nil {
+		t.Fatal(err)
+	}
+	// The reading saw run-1 going, before the stop.
+	runs.keepRead(map[string]string{"formbricks-SY-1": "run-1"}, map[string]string{}, map[string]string{}, before)
+	if going := runs.SandboxesWithGoingRun(); len(going) != 0 {
+		t.Fatalf("the stopped run got its place back: %v", going)
+	}
+
+	// The ticket's next run started since a reading that found run-1 gone: the place is run-2's.
+	driver.state = sandbox.StateIdle
+	if err := runs.Handle(ctx, start(t, "run-2", strings.ReplaceAll(runSpec, "run-1", "run-2"))); err != nil {
+		t.Fatal(err)
+	}
+	runs.keepRead(map[string]string{}, map[string]string{"formbricks-SY-1": "run-1"}, map[string]string{}, before)
+	if going := runs.SandboxesWithGoingRun(); !reflect.DeepEqual(going, []string{"formbricks-SY-1"}) {
+		t.Fatalf("a reading of the run before it took the next run's place: %v", going)
+	}
+	runs.startingMu.Lock()
+	now := runs.goingChanges
+	runs.startingMu.Unlock()
+	runs.keepRead(map[string]string{}, map[string]string{"formbricks-SY-1": "run-2"}, map[string]string{}, now-1)
+	if going := runs.SandboxesWithGoingRun(); len(going) != 0 {
+		t.Fatalf("a run read gone kept its place: %v", going)
 	}
 }

@@ -1061,6 +1061,33 @@ defmodule SymphonyElixir.ReviewAgentTest do
     end
   end
 
+  test "every prompt of a review names the verdict tool as the reviewer's harness spells it" do
+    for {kind, command, verdict_tool} <- [{"claude", "claude", "mcp__symphony__review_verdict"}, {"codex", "codex app-server", "review_verdict"}] do
+      test_root = unique_tmp("symphony-elixir-review-agent-tool-names-#{kind}")
+
+      try do
+        repo = git_repo_with_change!(test_root)
+        unverifiable = request_changes_response([finding_json(%{"quoted_snippet" => "a misremembered line"})])
+        put_sequence_responses!([unverifiable, unverifiable, request_changes_response([finding_json()])])
+        review_agent = %{enabled: true, kind: kind, command: command}
+        write_workflow_file!(Workflow.workflow_file_path(), review_agent: review_agent)
+        reviewed = ReviewAgent.evaluate(issue(), repo, Config.settings!(), review_agent_module: SequenceReviewer)
+
+        assert {:ok, %{verdict: :request_changes}} = reviewed
+
+        for turn <- 1..3 do
+          assert_received {:review_agent_sequence_call, ^turn, prompt, _opts}
+          assert prompt =~ "call the `#{verdict_tool}` tool once" or prompt =~ "Call the `#{verdict_tool}` tool once"
+          assert prompt =~ "If the `#{verdict_tool}` tool is not available"
+          if kind == "claude", do: refute(prompt =~ "`review_verdict`"), else: refute(prompt =~ "mcp__")
+        end
+      after
+        clear_sequence_responses!()
+        File.rm_rf(test_root)
+      end
+    end
+  end
+
   test "evaluate re-quotes unverifiable findings in the same session and accepts a corrected quote" do
     test_root = unique_tmp("symphony-elixir-review-agent-requote-ok")
 

@@ -88,7 +88,7 @@ defmodule SymphonyElixir.CodeReview.TraceReviewTest do
 
     assert {:turn, %{id: "code"} = code, carry} = host_findings(ctx)
     gap = "r#{request_seq(ctx)}g1"
-    assert PhaseSteps.prompt_section(code, carry) =~ "- [#{gap}] The runner never gets the key. Suggested fix: Grant the key at dispatch."
+    assert PhaseSteps.prompt_section(code, carry, %{}, nil) =~ "- [#{gap}] The runner never gets the key. Suggested fix: Grant the key at dispatch."
 
     # Judged again on its own, the change holds, but the gap is still open: Rework once more.
     left_open = earlier([{gap, "open"}])

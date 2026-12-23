@@ -94,7 +94,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     %{
       "name" => "run_tests",
       "description" =>
-        "Run tests of the repo: whole test `files`, or single `tests` by the name `list_tests` gives them. " <>
+        "Run tests of the repo: whole test `files`, or single `tests` by the name `{{tool:list_tests}}` gives them. " <>
           "Run them again as often as you need while you work: they run whenever the code, a test or a fixture changed since their last run. With nothing changed the result would be the same, so the call is refused with that result. " <>
           "Returns the counts and the failures only (test, file:line and the lines that say why), never the full output; a failure's `file` and `name` can be given back in `tests`. " <>
           "A new test file runs like any other, also before you commit it. A test that passes alone does not count as its file's pass: run the whole file before you end the step. " <>
@@ -121,7 +121,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
               "required" => ["file", "name"],
               "properties" => %{"file" => %{"type" => "string"}, "name" => %{"type" => "string"}}
             },
-            "description" => "Single tests to run: each its `file` and its `name`, exactly as `list_tests` or a failure of `run_tests` gives them."
+            "description" => "Single tests to run: each its `file` and its `name`, exactly as `{{tool:list_tests}}` or a failure of `{{tool:run_tests}}` gives them."
           },
           "repeat" => %{
             "type" => "integer",
@@ -383,12 +383,12 @@ defmodule SymphonyElixir.AgentTools.RunTests do
 
     errors = holding |> Enum.flat_map(&Map.get(elem(&1, 1).payload, :command_errors, [])) |> Enum.uniq()
 
-    "The code step cannot end passed: the last run_tests of #{Enum.join(held, ", ")} in this round did not pass" <>
+    "The code step cannot end passed: the last {{tool:run_tests}} of #{Enum.join(held, ", ")} in this round did not pass" <>
       if(failed != [], do: ". Tests failed in #{Enum.join(failed, ", ")}", else: "") <>
       if(gap, do: ". The runner's coverage check of what changed failed; it printed:\n" <> Enum.join(gap, "\n") <> "\n", else: "") <>
       if(errors != [], do: ". A test command failed or gave no result; it printed:\n" <> Enum.join(errors, "\n") <> "\n", else: "") <>
       ". The step list would fail the same way. Fix it (add tests that run the uncovered lines, or follow what the coverage check says), " <>
-      "then run those files again with run_tests, and end the step once they pass."
+      "then run those files again with {{tool:run_tests}}, and end the step once they pass."
   end
 
   defp run_changed(toolchain, files, workspace, context, opts) do
@@ -400,8 +400,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       refusal(
         "no_test_runner",
         "No test runner of the repository's manifest runs #{Enum.join(files, ", ")} on this host. " <>
-          "run_tests looked for a `toolchain.tests` entry that takes the file (`test_files`), runs on a #{context.host} host (`hosts`) and has the file under its `dir`. " <>
-          "The manifest's runners: #{runners(toolchain)}. Call manifest_check to see them as Symphony reads them."
+          "{{tool:run_tests}} looked for a `toolchain.tests` entry that takes the file (`test_files`), runs on a #{context.host} host (`hosts`) and has the file under its `dir`. " <>
+          "The manifest's runners: #{runners(toolchain)}. Call {{tool:manifest_check}} to see them as Symphony reads them."
       )
     else
       {:ok, outcome} -> {:ok, outcome}
@@ -439,7 +439,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   defp some_asked(files, tests) when length(files) + length(tests) > @max_files do
     refusal(
       "too_many_files",
-      "run_tests takes at most #{@max_files} files and tests a call, and this one names #{length(files) + length(tests)}. Run the tests of what you changed: the step list and CI run the full suite."
+      "{{tool:run_tests}} takes at most #{@max_files} files and tests a call, and this one names #{length(files) + length(tests)}. Run the tests of what you changed: the step list and CI run the full suite."
     )
   end
 
@@ -448,7 +448,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   defp test?(%{"file" => file, "name" => name}), do: text?(file) and text?(name)
   defp test?(_test), do: false
 
-  defp not_a_test(test), do: refusal("invalid_tests", "#{inspect(test)} is not a test: give its `file` and its `name`, as list_tests gives them.")
+  defp not_a_test(test), do: refusal("invalid_tests", "#{inspect(test)} is not a test: give its `file` and its `name`, as {{tool:list_tests}} gives them.")
   defp text?(value), do: is_binary(value) and value != ""
 
   # Each named test as Symphony lists it in its file.
@@ -474,7 +474,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   defp names_listed([]), do: "It lists none there."
 
   defp names_listed(tests) do
-    more = if length(tests) > @names_limit, do: ", and #{length(tests) - @names_limit} more (list_tests gives them all)", else: ""
+    more = if length(tests) > @names_limit, do: ", and #{length(tests) - @names_limit} more ({{tool:list_tests}} gives them all)", else: ""
     "It lists: #{tests |> Enum.take(@names_limit) |> Enum.map_join("; ", & &1.name)}#{more}."
   end
 
@@ -488,7 +488,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   defp local_workspace(context) do
     case CodeStep.local_workspace(context) do
       {:ok, workspace} -> {:ok, workspace}
-      {:error, {:ssh_worker, worker_host}} -> refusal("unsupported_for_ssh_worker", "run_tests runs only in a local workspace; this run's is on #{worker_host}.")
+      {:error, {:ssh_worker, worker_host}} -> refusal("unsupported_for_ssh_worker", "{{tool:run_tests}} runs only in a local workspace; this run's is on #{worker_host}.")
       {:error, :no_workspace} -> refusal("no_workspace", "This session has no workspace.")
     end
   end
@@ -508,8 +508,8 @@ defmodule SymphonyElixir.AgentTools.RunTests do
       _none ->
         refusal(
           "no_manifest",
-          "This run started with no repository manifest with a toolchain (.symphony/manifest.yml): run_tests runs the test runners it names. " <>
-            "Call manifest_check to check the workspace's manifest and read its format."
+          "This run started with no repository manifest with a toolchain (.symphony/manifest.yml): {{tool:run_tests}} runs the test runners it names. " <>
+            "Call {{tool:manifest_check}} to check the workspace's manifest and read its format."
         )
     end
   end
@@ -540,7 +540,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     refusal(
       "invalid_files",
       "#{inspect(file)} is a file of an end-to-end suite of the repository's manifest (`scenarios[].test_files`), which no test runner runs. " <>
-        "Run its tests with run_e2e_tests; the End-to-end tests step runs the whole suite after the step ends."
+        "Run its tests with {{tool:run_e2e_tests}}; the End-to-end tests step runs the whole suite after the step ends."
     )
   end
 
@@ -548,10 +548,10 @@ defmodule SymphonyElixir.AgentTools.RunTests do
     refusal(
       "invalid_files",
       "#{inspect(file)} is not a test file of any test runner in the repository's manifest. " <>
-        "run_tests looked in the manifest this run started with for a `toolchain.tests` entry whose `test_files` globs match the file. " <>
+        "{{tool:run_tests}} looked in the manifest this run started with for a `toolchain.tests` entry whose `test_files` globs match the file. " <>
         "The manifest's runners: #{runners(toolchain)}. " <>
         "An entry such as `{name, tool, run, test_files: [<glob of the file>]}` in `toolchain.tests` would run it. " <>
-        "Call manifest_check to see the runners Symphony reads from the workspace's manifest, and its format."
+        "Call {{tool:manifest_check}} to see the runners Symphony reads from the workspace's manifest, and its format."
     )
   end
 
@@ -777,7 +777,7 @@ defmodule SymphonyElixir.AgentTools.RunTests do
   defp counts_json(%{counts: nil, errors: []}), do: %{"ran" => false, "message" => "There was no test to run, so nothing was recorded."}
 
   defp counts_json(%{counts: nil}),
-    do: %{"ran" => false, "message" => "No test reached a result (see `errors`): nothing counts as passed. Fix what stopped it and call run_tests again; it runs even if no file changed."}
+    do: %{"ran" => false, "message" => "No test reached a result (see `errors`): nothing counts as passed. Fix what stopped it and call {{tool:run_tests}} again; it runs even if no file changed."}
 
   defp counts_json(%{counts: counts} = outcome) do
     without_result = Enum.uniq(outcome.files_without_result) ++ Enum.map(outcome.tests_without_result, &key/1)

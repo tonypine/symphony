@@ -11,13 +11,17 @@ defmodule SymphonyElixir.Harnesses.ToolSession do
 
   @doc """
   Starts the tool session for an agent in `workspace`, on `worker_host` (nil for this host).
-  `opts` are the launcher's: the issue, the run, the tool scope and the clients the tools use.
+  `harness` is the launcher's own id (`SymphonyElixir.Harnesses`): what a tool's description and
+  answer say of another tool names it as that harness spells it to its agent
+  (`SymphonyElixir.ToolNames`). `opts` are the launcher's: the issue, the run, the tool scope and
+  the clients the tools use.
   """
-  @spec start(Path.t(), String.t() | nil, keyword()) :: {:ok, map()} | {:error, term()}
-  def start(workspace, worker_host, opts) do
+  @spec start(Path.t(), String.t() | nil, String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def start(workspace, worker_host, harness, opts) when is_binary(harness) do
     issue = Keyword.get(opts, :issue)
 
     context = %{
+      harness: harness,
       issue: issue,
       issue_id: Keyword.get(opts, :issue_id),
       workspace: workspace,

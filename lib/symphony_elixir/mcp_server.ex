@@ -10,6 +10,7 @@ defmodule SymphonyElixir.McpServer do
   alias SymphonyElixir.Codex.DynamicTool
   alias SymphonyElixir.Config
   alias SymphonyElixir.DependencyGate
+  alias SymphonyElixir.ToolNames
 
   @server_name "symphony"
   @protocol_version "2025-06-18"
@@ -83,6 +84,10 @@ defmodule SymphonyElixir.McpServer do
   catch
     :exit, _reason -> :ok
   end
+
+  @doc "The name Symphony's MCP server is configured under in a harness, which a harness may put in its tools' names (`SymphonyElixir.ToolNames`)."
+  @spec server_name() :: String.t()
+  def server_name, do: @server_name
 
   @doc false
   @spec tool_specs() :: [map()]
@@ -747,10 +752,11 @@ defmodule SymphonyElixir.McpServer do
 
     case run_tool(tool, arguments, context, request_meta, connection) do
       {{:ok, result}, buffer} ->
-        {tool_response(id, Map.get(result, "output", ""), Map.get(result, "success") != true), buffer}
+        {tool_response(id, answer_text(result, context), Map.get(result, "success") != true), buffer}
 
       {{:timeout, timeout_ms}, buffer} ->
-        {tool_response(id, tool_timeout_output(tool, timeout_ms), true), buffer}
+        called = ToolNames.call_name_or_given(harness(context), tool)
+        {tool_response(id, tool_timeout_output(called, timeout_ms), true), buffer}
 
       {{:raised, kind, reason, stacktrace}, buffer} ->
         {handler_failure(kind, reason, stacktrace, payload, request_meta), buffer}
@@ -874,7 +880,7 @@ defmodule SymphonyElixir.McpServer do
   defp handle_payload(%{"method" => "notifications/" <> _rest}, _context, _request_meta), do: nil
 
   defp handle_payload(%{"id" => id, "method" => "tools/list"}, context, _request_meta) do
-    response(id, %{"tools" => tool_specs_for_context(context)})
+    response(id, %{"tools" => context |> tool_specs_for_context() |> Enum.map(&ToolNames.fill_markers_within(&1, harness(context)))})
   end
 
   defp handle_payload(%{"id" => id, "method" => method}, _context, _request_meta) do
@@ -882,6 +888,14 @@ defmodule SymphonyElixir.McpServer do
   end
 
   defp handle_payload(_payload, _context, _request_meta), do: nil
+
+  # A tool's description and its answer name another tool by its marker (`{{tool:run_tests}}`):
+  # each leaves here as the session's harness spells it to its agent (`SymphonyElixir.ToolNames`).
+  # The session's context names the harness (`SymphonyElixir.Harnesses.ToolSession`); with none, the
+  # source name.
+  defp harness(context), do: Map.get(context, :harness)
+
+  defp answer_text(result, context), do: result |> Map.get("output", "") |> ToolNames.fill_markers(harness(context))
 
   # The tool runs in a task killed at the timeout (see `tool_timeout_ms/2`), or as soon as its
   # client cancels the call or closes the connection (see `await_tool_task/2`).

@@ -44,7 +44,7 @@ defmodule SymphonyElixir.TicketAskInstructionsTest do
 
   defp prompts do
     for run_kind <- ["implementation", "rework"] do
-      assert {:ok, prompt} = WorkflowPreview.render(file: @repo_workflow, agent_kind: "claude", repo_key: "app", run_kind: run_kind)
+      assert {:ok, prompt} = WorkflowPreview.render(file: @repo_workflow, agent_kind: "codex", repo_key: "app", run_kind: run_kind)
       {"the #{run_kind} prompt", prompt}
     end
   end

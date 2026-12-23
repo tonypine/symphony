@@ -2879,6 +2879,16 @@ Rendering requirements:
 - Use a strict template engine (Liquid-compatible semantics are sufficient).
 - Unknown variables MUST fail rendering.
 - Unknown filters MUST fail rendering.
+- A template names one of Symphony's tools with the `tool_name` filter (`{{ "run_tests" | tool_name }}`)
+  and a family of them with `tool_family` (`{{ "github_" | tool_family }}`). The rendered prompt
+  MUST print the name the run's own harness calls the tool by (Claude Code: `mcp__symphony__run_tests`;
+  Codex: `run_tests`), and a name that is no tool of Symphony's MUST fail rendering. Text Symphony
+  adds to a prompt in code names tools the same way. A name written without the filter is printed
+  as written. A prompt that is no Liquid template (a QA playbook, a QA step's prompt, the
+  Conductor's prompt files) names a tool with the marker `{{tool:run_tests}}` and a family with
+  `{{tool_family:github_}}`, filled the same way when the prompt is given to its agent. A tool's
+  description and a tool's answer that name another tool MUST name it the same way: by the name
+  the harness of the session that serves the tool calls it.
 - Before the rendered issue template or PR template, prepend a managed Symphony runtime context.
   That context MUST cover workspace-only execution, untrusted Linear/GitHub/CI/tool-output
   handling, scoped Linear/GitHub tool preference, obvious secret paths, never
@@ -5566,12 +5576,79 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   the last save back in a clone made new; one placed on a host whose sandbox of the ticket is older than the last save
   (the save was made on another host) puts it back over that clone, whose own work gives way. `work.restored` says
   whether its agent resumes the saved session or starts a new one from the saved work and the ticket's record. A ticket
-  whose last host is low on memory goes to another host of its system when its work is saved, rather than wait.
+  whose last host has no free place, or is low on memory, goes to another host of its system only when the save
+  Symphony keeps for that system was made by the latest run that went into its sandbox on that host (a run sent to save
+  that sandbox's work counts; a run the host declined because it was full never went into it). Otherwise the sandbox
+  holds work no save has, and the ticket's run MUST wait for a place on that host: a save older than the sandbox is
+  never what a run goes on from. What a person reads says which host it waits for ("<host> is full, and its sandbox
+  there holds work Symphony has no save of: it waits for a place on <host>"). A full host that no longer lists the
+  sandbox, in a report that came after the end of the last run that went into it there, holds nothing to wait for: the
+  ticket is placed like one with no sandbox.
+- A place of a host is held by work that is going, or by a ticket state that keeps it, never by a sandbox folder: by
+  each run Symphony keeps a spec for (so a run paused on a person's answer, whose runner waits in its sandbox, keeps
+  its place), each dispatch on its way, each GitHub runner that has not ended and each run the host reports as going
+  (one it is starting, or one whose runner is not gone). A ticket's sandbox with no run in it holds no place. A host
+  whose agent does not say it counts places this way (`capacity.places_by_runs`) counts each sandbox it holds as a
+  place and declines a start past them, so for that host the sandboxes it lists hold a place too. A ticket's run goes
+  back to its last host only while that host has a free place, the ticket's own aside; on a host whose agent counts
+  sandboxes as places, it goes back into the sandbox that host lists however many it holds (that folder is its place
+  there), though not while the host's memory is low. A run that only saves a
+  sandbox's work (a VM's replace) takes a place like any run. A host is told a run ended when its `run.finished` is
+  applied (`run.stop`), so the place is free on the host when it is free for Symphony. On a host with limits, each
+  place held whose runner the host does not report as up (a dispatch on its way, a run it is still starting, a run
+  just sent into a sandbox folder it lists) is charged a place's memory reserve against the memory it reports
+  available. A runner is up only for a run the host lists as no longer starting, with its runner not gone: a run it
+  is still starting (image pull, sandbox creation) is charged until then, whatever else its entry says.
+- A start a host declines because it is full ends its run lost (`ended_because: host_full`). When the host does not
+  list the ticket's sandbox, none was made and the ticket is placed afresh (`run.removed`); when it lists it, the
+  ticket stays placed on that host, with its work, and waits for a place there or goes on elsewhere by the rule above.
+- The sandbox of an open ticket is never garbage: it holds no place, only disk, and may hold the only copy of work
+  that was never saved or pushed, so it stays on every host the ticket ran on until the ticket ends. One module
+  decides what is garbage, and only this is: the sandboxes of a ticket that ended (its record holds a terminal state
+  of its repository, and is settled in it) and that Symphony keeps no run spec of, on every host its events or the hosts' last reports
+  place it; a pull request's own sandbox once its run finished; and a sandbox whose removal was decided (a
+  `run.removed` on that host with no run sent there since: the ticket's end, Start over; the event says which, as
+  `reason`) and that its host still lists. A removal decided for a ticket's end is carried no further once the ticket
+  is open again: its saved work was forgotten at that end, so a sandbox a host still lists stays until the ticket
+  ends again. Never removed: a sandbox on a host Symphony keeps a run spec of the ticket for, a sandbox whose name Symphony
+  does not know (another instance's, another repository's), and any sandbox while the ticket's record, events or kept
+  runs cannot be read (nothing is done, and the log says why).
+- The removal happens when Symphony comes to know: once a move into a terminal state was made (after the tracker's
+  answer, for every mover: the final check's close, the PR watcher's close, a person's move or cancel, an agent's
+  move, a seed), never when the record's phase is written ahead of the tracker's answer, which a refused move puts
+  back with nothing removed and no saved work forgotten; when the last run Symphony kept of an ended ticket ends; at
+  each host report (each listed sandbox is decided again, which converges whatever was missed); and at Symphony's
+  start, from each host's stored last report (a removal the ticket holds whose command the restart lost is sent again
+  then, and the saved work of an ended ticket that no host lists is forgotten). The ticket's saved work is forgotten
+  only once every removal was sent. Start over removes the ticket's sandbox from every host, ending the runs Symphony
+  keeps there and naming the last run sent to each host (it may have finished since the host's last report), and its
+  saved work only once every removal was sent.
+- A mover that writes its target on the ticket's record before the tracker is asked, and puts the phase back when the
+  move is not made (a move of Symphony's or a person's, an agent's own move), MUST mark the record as not settled in
+  that phase in the same write, and drop the mark in the write that confirms the move or puts the phase back. A
+  ticket not settled in a terminal state is open to every trigger of the removal (a host's report, a run's end,
+  Symphony's start): nothing of it is removed or forgotten. A stop of Symphony between the write and the tracker's
+  answer leaves the mark; at its next start Symphony asks the tracker for that phase again and settles the record
+  by its answer, as the move would have: the phase stands when the tracker made the move or refused a move the record
+  keeps, and is put back when the ticket's team has no such state.
+- A failure of the removal never fails or undoes what called it: a move that was made stays made, a host's report is
+  taken, a run's end goes on to its ticket (telling the host a run ended is best effort too). It is logged with its
+  cause, and the next report of a host that lists the sandbox decides again.
+- A removal names the run the host reports for the sandbox, else the latest run the ticket's events sent there, since a
+  host's agent removes a sandbox only for the latest run it holds in it and acks any other without doing anything.
+  A host that lists the sandbox after its removal was decided is answered by how the command stands: still waiting
+  for the agent, nothing is sent; lost with a restart of Symphony before the agent acked it, it is sent again; acked,
+  with the sandbox listed under another run, that run's removal is sent, once; acked, with the sandbox listed under
+  the same run in two reports since the ack, the host did not do what it acked, which is recorded once on the
+  infrastructure stream (`infrastructure.sandbox_not_removed`), sent to nobody again and asked of no person. The
+  first report that lists it after the ack proves nothing: the agent may have read its sandboxes before it removed
+  this one.
 - A person MAY replace a host VM (Replace…), once they confirm what it does. Its stages, each kept before it acts so a
   restart of Symphony goes on from it: no new work; the runs and GitHub jobs on it end; the work of each ticket whose
   sandbox is on it and has no save newer than its last run is saved by a run sent for that alone (kind `save_work`:
   no agent, the same pieces and reports, `work.save_asked` on the ticket, and an end that is no end of the ticket's
-  runs); its recreate; the new VM made from its machine's saved copy; its agent enrolled; its checks passed. Replace
+  runs; as many are sent at once as the VM has places free, the rest as those end, and one the VM declined for want
+  of a place is asked again and fails nothing); its recreate; the new VM made from its machine's saved copy; its agent enrolled; its checks passed. Replace
   never waits on a ticket's next run. It is refused while a site or its data is on the VM, and stops, with why, when
   one is found there before its recreate, or when a ticket's save fails (with the ticket).
 - A host VM that is recreated ends every run whose spec named it with a `run.finished` of outcome

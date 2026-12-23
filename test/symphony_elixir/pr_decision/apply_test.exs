@@ -677,6 +677,20 @@ defmodule SymphonyElixir.PrDecision.ApplyTest do
       assert %{state: "open"} = TicketPullRequest.get(@repo_key, @issue_id)
     end
 
+    test "close_ticket takes the ticket's sandbox and saved work once the move was made, and nothing when it was not" do
+      held = sandbox_and_saved_work!(@repo_key, @issue_id)
+
+      # The team has no such state: the record goes back to where it was, and the ticket is open.
+      Process.put(:move_result, {:error, :state_not_found})
+      capture_log(fn -> assert %{outcome: {:error, {:move_failed, :landing_done, :state_not_found}}} = Apply.apply(action("R2", :close_ticket), ctx(:merging)) end)
+      assert sandbox_and_saved_work(held) == :kept
+
+      Process.delete(:move_result)
+      assert %{outcome: :applied} = Apply.apply(action("R2", :close_ticket), ctx(:merging))
+      assert %{phase: "Done"} = RunStore.get_ticket_state(@issue_id)
+      assert sandbox_and_saved_work(held) == :removed
+    end
+
     test "close_ticket moves a merged ticket with started sub-tickets to the waiting state" do
       ctx = ctx(:merging)
       ctx = %{ctx | issue: %{ctx.issue | sub_issues: [%{id: "sub-1", identifier: "TP-8", state: "In Progress"}]}}

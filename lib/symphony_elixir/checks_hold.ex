@@ -41,7 +41,7 @@ defmodule SymphonyElixir.ChecksHold do
     run_id = Map.get(run, :run_id)
     ids = Enum.map_join(checks, ",", & &1.id)
     for %{unproved: fault} = check <- checks, do: TicketChecks.reopen(repo_key, issue_id, check.id, fault)
-    note = %{text: String.slice(TicketJourney.unproved_message(checks), 0, 4_000)}
+    note = %{text: String.slice(TicketJourney.unproved_message(checks, nil), 0, 4_000)}
     _ = TicketEvents.record(repo_key, issue_id, "note", note, run_id: run_id, idempotency: "#{@key}#{run_id}:#{Map.get(run, :head)}:#{ids}")
     if looping?(Facts.events(issue_id)), do: :ask, else: :retry
   end

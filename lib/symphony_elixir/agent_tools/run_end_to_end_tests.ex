@@ -114,10 +114,10 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
         {:ok, judge(status, printed, ran)}
       else
         {:prepare_failed, reason, output} ->
-          {:ok, no_result(ran, 1, "The manifest's prepare failed before the tests ran: #{reason}.", "Fix it and call run_e2e_tests again.", output)}
+          {:ok, no_result(ran, 1, "The manifest's prepare failed before the tests ran: #{reason}.", "Fix it and call {{tool:run_e2e_tests}} again.", output)}
 
         {:timeout, output} ->
-          {:ok, no_result(ran, 0, "The tests gave no result within #{div(@timeout_ms, 60_000)} minutes.", "Call run_e2e_tests again with fewer tests, or fix what hangs.", output)}
+          {:ok, no_result(ran, 0, "The tests gave no result within #{div(@timeout_ms, 60_000)} minutes.", "Call {{tool:run_e2e_tests}} again with fewer tests, or fix what hangs.", output)}
 
         {:could_not_run, why, output} ->
           reason = "The end-to-end tests could not run: #{why}."
@@ -163,7 +163,7 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
         no_result(ran, 1, "It ran no test (exit status 0): #{named}.", "Name them `<Class>/<test>` as the test files declare them.", printed, status)
 
       %{passed: [], failed: []} ->
-        no_result(ran, 1, "No test reached a result (exit status #{status}).", "Fix what the lines say and call run_e2e_tests again.", printed, status)
+        no_result(ran, 1, "No test reached a result (exit status #{status}).", "Fix what the lines say and call {{tool:run_e2e_tests}} again.", printed, status)
 
       results ->
         ended(results, status, printed, ran)
@@ -305,7 +305,7 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
   defp scenario(%RepoManifest{}, _id), do: refusal("unknown_scenario", "`scenario` must name a scenario of the repository's manifest that has a run line.")
 
   defp scenario(_manifest, _id),
-    do: refusal("no_manifest", "This run started with no repository manifest (.symphony/manifest.yml), which declares the end-to-end suites. Call manifest_check to check it.")
+    do: refusal("no_manifest", "This run started with no repository manifest (.symphony/manifest.yml), which declares the end-to-end suites. Call {{tool:manifest_check}} to check it.")
 
   defp ids([]), do: "none"
   defp ids(scenarios), do: Enum.map_join(scenarios, ", ", & &1.id)
@@ -314,14 +314,14 @@ defmodule SymphonyElixir.AgentTools.RunEndToEndTests do
     do:
       refusal(
         "not_xcuitest",
-        "run_e2e_tests runs only XCUITest suites that need the desktop: the manifest gives no way to pick some tests of any other suite, and the #{scenario.id} suite is #{scenario.tool}. " <>
+        "{{tool:run_e2e_tests}} runs only XCUITest suites that need the desktop: the manifest gives no way to pick some tests of any other suite, and the #{scenario.id} suite is #{scenario.tool}. " <>
           "The End-to-end tests step runs it whole after the turn."
       )
 
   # The test target the tests are in: the suite's scheme.
   defp target(%Scenario{} = scenario) do
     case test_target(scenario) do
-      nil -> refusal("no_test_target", "The #{scenario.id} suite's line (#{scenario.run}) names no `-scheme`, the test target run_e2e_tests puts before each test.")
+      nil -> refusal("no_test_target", "The #{scenario.id} suite's line (#{scenario.run}) names no `-scheme`, the test target {{tool:run_e2e_tests}} puts before each test.")
       scheme -> {:ok, scheme}
     end
   end

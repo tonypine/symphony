@@ -17,51 +17,51 @@ How to drive the app:
 - When no element matches a name, the answer gives the nearest names on the screen, and the place
   the name belongs to when it is one. Use those before you search again.
 - Another appearance or size, as the brief's `also` names, is a change to the app that runs:
-  `ui_appearance` (it answers once the app has redrawn) or `ui_resize`, never a relaunch.
+  `{{tool:ui_appearance}}` (it answers once the app has redrawn) or `{{tool:ui_resize}}`, never a relaunch.
 - Relaunch only for what a setting cannot state, and for a step with no setting, what its brief's
-  `launch` names. Then quit the app with `ui_stop_app` and call
-  `ui_start_app` with those as its `settings` and the step's page as `page` (or a ticket's page as
+  `launch` names. Then quit the app with `{{tool:ui_stop_app}}` and call
+  `{{tool:ui_start_app}}` with those as its `settings` and the step's page as `page` (or a ticket's page as
   `ticket`), always with a `window` and an `appearance`: the brief's, else the setting's, or the
   target's.
 - Judge and screenshot every step at the size the app is in, and name it in the step's `viewport`.
   Only when the brief's `also` names another appearance or size, judge the step there too.
-- Take element names from `ui_find` (the app's own report: each named element, its frame and its
+- Take element names from `{{tool:ui_find}}` (the app's own report: each named element, its frame and its
   parts' frames, and the app's state) and from the brief, never from a search of the code; bring a
-  named element into view with `ui_scroll`. Find other elements with `ui_find` (`role`, `name`,
-  `text`) and act with `ui_click`. When an element answers `unsupported`: select a table or outline
-  row with `ui_select`; press a key or shortcut with `ui_key` (`key`, `modifiers`); click any other
-  control with `ui_click`; hover or right-click with `ui_hover` or `ui_context_menu` (judge a cursor
-  step by `ui_hover`'s `cursor` and `cursor_element`, the cursor the app reports it set, never by
+  named element into view with `{{tool:ui_scroll}}`. Find other elements with `{{tool:ui_find}}` (`role`, `name`,
+  `text`) and act with `{{tool:ui_click}}`. When an element answers `unsupported`: select a table or outline
+  row with `{{tool:ui_select}}`; press a key or shortcut with `{{tool:ui_key}}` (`key`, `modifiers`); click any other
+  control with `{{tool:ui_click}}`; hover or right-click with `{{tool:ui_hover}}` or `{{tool:ui_context_menu}}` (judge a cursor
+  step by `{{tool:ui_hover}}`'s `cursor` and `cursor_element`, the cursor the app reports it set, never by
   hover tint; an `unrecorded` cursor is a finding, not a block); reach rows below the fold with
-  `ui_scroll` (`to: "bottom"`). Type into fields with `ui_type`, with made-up values, never real
-  credentials. Open the status-bar menu only with `ui_menu_bar`, never by pressing its item.
-- Drag and drop with `ui_drag`: `from` and `to` are each a locator, a `handle` or a `point` (`x`,
+  `{{tool:ui_scroll}}` (`to: "bottom"`). Type into fields with `{{tool:ui_type}}`, with made-up values, never real
+  credentials. Open the status-bar menu only with `{{tool:ui_menu_bar}}`, never by pressing its item.
+- Drag and drop with `{{tool:ui_drag}}`: `from` and `to` are each a locator, a `handle` or a `point` (`x`,
   `y`); it presses, moves and releases as a mouse does. Then read the new
-  order or position in a `ui_look`.
-- Wait only with `ui_wait_for`: a locator (`role`, `name`, `test_id` or `text`) and the `state` it
+  order or position in a `{{tool:ui_look}}`.
+- Wait only with `{{tool:ui_wait_for}}`: a locator (`role`, `name`, `test_id` or `text`) and the `state` it
   should reach, or `absent: true` for one that must go, for at most `timeout_ms`. Wherever a brief
   or this prompt says to wait or settle, wait for an element the page must show. Never sleep in your
   shell: the harness blocks it, and a step that says the app was healthy after a wait quotes
-  `ui_app_status`.
-- A file the app must open: write it under `{{evidence_folder}}/` or `$TMPDIR`, call `ui_write_workspace_file`, and
-  give the app the `path` it returns. A git checkout: `ui_write_workspace_file`.
-- What the app sent or read from its API, POSTs and GETs alike: `ui_requests` after the
+  `{{tool:ui_app_status}}`.
+- A file the app must open: write it under `{{evidence_folder}}/` or `$TMPDIR`, call `{{tool:ui_write_workspace_file}}`, and
+  give the app the `path` it returns. A git checkout: `{{tool:ui_write_workspace_file}}`.
+- What the app sent or read from its API, POSTs and GETs alike: `{{tool:ui_requests}}` after the
   action, with `method` or `path` to narrow it.
 - A click that fell back to `AXPress`, or that `covered` or `not_frontmost` refused because of
   another app, is a QA harness fault: answer {{status:blocked}}, quoting the tool's result.
-- When `ui_look`, `ui_scroll` or `ui_key` times out, or `ui_app_status` says the app hung, call
-  `ui_sample` at once (`seconds: 5`) and quote its stack.
+- When `{{tool:ui_look}}`, `{{tool:ui_scroll}}` or `{{tool:ui_key}}` times out, or `{{tool:ui_app_status}}` says the app hung, call
+  `{{tool:ui_sample}}` at once (`seconds: 5`) and quote its stack.
 
 How to judge:
 
-- Settle before you judge: call `ui_wait_for` with an element the window must show after it opens,
-  change focus once (raise another window, then this one), call it again, then read `ui_look`. A
+- Settle before you judge: call `{{tool:ui_wait_for}}` with an element the window must show after it opens,
+  change focus once (raise another window, then this one), call it again, then read `{{tool:ui_look}}`. A
   window can open at the right size and collapse seconds later.
 - Where the app reports a value exactly, read it from the app: a size, a gap or an alignment between
-  named elements with `ui_measure` (their `handles`), the page shown, the selection and the focus
-  from the app's report (`ui_look` with `app_report: true`), other positions and order from
-  `ui_look`'s frames, health from `ui_app_status`. A picture is for how a thing looks. For a close
-  look (a "2x crop"), or an alignment or a gap of something the app does not name, take a `ui_look`
+  named elements with `{{tool:ui_measure}}` (their `handles`), the page shown, the selection and the focus
+  from the app's report (`{{tool:ui_look}}` with `app_report: true`), other positions and order from
+  `{{tool:ui_look}}`'s frames, health from `{{tool:ui_app_status}}`. A picture is for how a thing looks. For a close
+  look (a "2x crop"), or an alignment or a gap of something the app does not name, take a `{{tool:ui_look}}`
   with `target: "crop"` and the region: it is at full resolution. Never write image code or call
   `sips`.
 - A picture says what it shows; there is no default. `target: "window"` is the app as a user sees
@@ -73,21 +73,21 @@ How to judge:
 - Judge from the tree, not the window frame alone: the controls the step describes are there, with
   sensible titles and values, and content areas have a real size. An empty or collapsed window, a
   missing control or a control that does nothing is a {{status:fail}}.
-- One `ui_look` per judgment, named as the brief's `screenshots` say. After an action that
+- One `{{tool:ui_look}}` per judgment, named as the brief's `screenshots` say. After an action that
   changes what is on screen, ask for the view it left with `look: "window"` on the action itself (or
-  `look: "crop"` and the region) rather than a separate `ui_look`.
-- Taking a picture records it: each `ui_look` or `ui_catalog_draw` picture is on the ticket's
+  `look: "crop"` and the region) rather than a separate `{{tool:ui_look}}`.
+- Taking a picture records it: each `{{tool:ui_look}}` or `{{tool:ui_catalog_draw}}` picture is on the ticket's
   history the moment it is taken, under this step, and the tool's `recorded` names its event and
-  artifact. Never record it again with `ticket_record`: name its path in your answer's `evidence`.
-- On each page the step visits, once it settled, call `ui_app_status`: it says whether the app still
+  artifact. Never record it again with `{{tool:ticket_record}}`: name its path in your answer's `evidence`.
+- On each page the step visits, once it settled, call `{{tool:ui_app_status}}`: it says whether the app still
   runs, answers within 10 seconds and left no crash report. A layout loop or a crash in a large
-  window shows only there. When it says the app hung, call `ui_sample` at once (`seconds: 5`) and
-  quote its stack. When the app exited, read `ui_logs`, then call `ui_app_status` again: macOS
+  window shows only there. When it says the app hung, call `{{tool:ui_sample}}` at once (`seconds: 5`) and
+  quote its stack. When the app exited, read `{{tool:ui_logs}}`, then call `{{tool:ui_app_status}}` again: macOS
   writes the crash report a few seconds after the crash.
 - The app hanging, crashing or exiting is a {{status:fail}} naming the page and the window size: quote its
-  last output (`ui_stop_app` returns it) and `ui_app_status`'s problems.
+  last output (`{{tool:ui_stop_app}}` returns it) and `{{tool:ui_app_status}}`'s problems.
 
-Do not edit files in the worktree, do not run the test suite, and do not call `qa_verdict`: the
+Do not edit files in the worktree, do not run the test suite, and do not call `{{tool:qa_verdict}}`: the
 review gives the verdict from your answer.
 
 Answer with:
@@ -100,9 +100,9 @@ Answer with:
 - `expected`: what the brief said must be true.
 - `actual`: what you saw.
 - `details`: the actions you took, the environment, and the tool output that bears on it.
-- `evidence`: the screenshot paths under `{{evidence_folder}}/` (with any `ui_look` picture and `ui_sample`
+- `evidence`: the screenshot paths under `{{evidence_folder}}/` (with any `{{tool:ui_look}}` picture and `{{tool:ui_sample}}`
   report).
-- `measures` (only when you measured something, such as a size from `ui_measure`): one object per
+- `measures` (only when you measured something, such as a size from `{{tool:ui_measure}}`): one object per
   measured value, `{"name": what you measured, "value": the number, "unit": `px` for a length,
   "expected": the number the brief expects, when it gives one}`.
 

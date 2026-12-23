@@ -67,7 +67,7 @@ defmodule SymphonyElixir.UiDriver.NearestNames do
         true -> ["Nearest on the screen: #{Enum.map_join(near, ", ", &Jason.encode!/1)}."]
       end
 
-    named = for name <- places_named(locator, places), do: "It names the place `#{name}`: open it with ui_open #{Jason.encode!(call(places[name]))}."
+    named = for name <- places_named(locator, places), do: "It names the place `#{name}`: open it with {{tool:ui_open}} #{Jason.encode!(call(places[name]))}."
     Enum.join(on_screen ++ named, " ")
   end
 

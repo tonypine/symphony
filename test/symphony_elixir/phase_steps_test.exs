@@ -74,6 +74,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
         identifier: "TP-77",
         phase: "In Progress",
         run_id: "run-steps",
+        harness_id: "codex",
         workspace: ctx.workspace,
         changes: @changed,
         host: :linux,
@@ -975,6 +976,32 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert {"step_failed_twice", _seen} = SymphonyElixir.Conductor.Watch.trigger(events("step.completed"), run, watch, seen)
     end
 
+    test "the refusal the next turn reads names each tool as the run's harness calls it", ctx do
+      {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, @guarded_plan)
+      steps = steps(@guard)
+      checks_step = step(steps, "plan_checks")
+      refused = &PhaseSteps.run_machine_steps(steps, checks_step, context(ctx, %{}, %{harness_id: &1}))
+
+      assert {:turn, %Step{id: "code"} = code, %{output: output} = carry} = refused.("claude")
+
+      assert output =~
+               "A `test` check: write the test in this PR, then record it (`mcp__symphony__linear_record_walkthrough_proofs` with the check's id as `step` and the test, " <>
+                 "named `<test file>: <test name>` as `mcp__symphony__list_tests` names it); it counts once Symphony ran the test's file (a test step of the step list, or `mcp__symphony__run_tests`)"
+
+      # The step's section of a Claude run's prompt, with the refusal in it, holds no name the agent cannot call.
+      section = PhaseSteps.prompt_section(code, carry, %{}, "claude")
+      assert section =~ "- The `plan_checks` step"
+      assert section =~ "(a test step of the step list, or `mcp__symphony__run_tests`)"
+      assert SymphonyElixir.BareToolNames.in_text(section) == []
+
+      assert {:turn, %Step{id: "code"}, %{output: for_codex}} = refused.("codex")
+      assert for_codex =~ "(a test step of the step list, or `run_tests`)"
+      refute for_codex =~ "mcp__"
+
+      # A context that does not say whose run it is has no name to give.
+      assert_raise KeyError, fn -> PhaseSteps.run_machine_steps(steps, step(steps, "plan_checks"), Map.delete(context(ctx, %{}), :harness_id)) end
+    end
+
     test "the second run in a row that meets open checks pauses on a question to the person", ctx do
       {:ok, _plan} = SymphonyElixir.TicketPlan.write(@repo_key, @issue_id, @guarded_plan)
       steps = steps(@guard)
@@ -1034,7 +1061,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
       assert {:turn, %Step{id: "code"}, %{step: %Step{id: "plan_checks"}, output: output}} = run_guard(ctx)
 
-      assert output =~ "- [c1] The guard fails. (test). Its proof does not hold: skipped: the `run_tests` call that ran `test/guard_test.exs` skipped 3 test(s)"
+      assert output =~ "- [c1] The guard fails. (test). Its proof does not hold: skipped: the agent's test run that ran `test/guard_test.exs` skipped 3 test(s)"
       assert [%{payload: %{check_id: "c1", reason: "skipped"}}] = events("check.reopened")
       assert %{"c1" => :open} = guard_states()
       assert [%{payload: %{step_id: "plan_checks", outcome: "failed", returns_to: "code"}}] = events("step.completed")
@@ -1180,7 +1207,10 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert {:turn, %ListStep{id: "code"} = code, %{output: ^asked} = carry} = run_findings(ctx)
       assert read_findings().output == "No open findings.\n\nCode Review asked for these changes:\n" <> asked <> "\n"
 
-      prompt = PhaseSteps.prompt_section(code, carry)
+      prompt = PhaseSteps.prompt_section(code, carry, %{}, nil)
+      assert prompt =~ "for it with `ticket_record` (payload"
+      assert PhaseSteps.prompt_section(code, carry, %{}, "claude") =~ "for it with `mcp__symphony__ticket_record` (payload"
+      refute PhaseSteps.prompt_section(code, carry, %{}, "codex") =~ "mcp__"
       assert prompt =~ "Code Review asked for these changes. Make each one; the next review checks them by id."
       assert prompt =~ asked
       refute prompt =~ "failed. Fix what"
@@ -1526,7 +1556,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert summary.title =~ "Build failed"
       assert summary.title =~ "back to Write the code"
 
-      prompt = PhaseSteps.prompt_section(code, carry)
+      prompt = PhaseSteps.prompt_section(code, carry, %{}, nil)
       assert prompt =~ "This turn is the `code` step (Write the code)"
       assert prompt =~ "The `build` step (Build) failed"
       assert prompt =~ "error: undefined function foo/0"
@@ -1552,7 +1582,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert payload.reason == "`make build` exited 1: 1 test(s) failed: CoreTests.ATests testOne"
 
       # The next turn's prompt carries the last bytes of the output, which now hold the failure.
-      assert PhaseSteps.prompt_section(code, carry) =~ "XCTAssertTrue failed"
+      assert PhaseSteps.prompt_section(code, carry, %{}, nil) =~ "XCTAssertTrue failed"
     end
 
     test "one that can't run fails like one that exits non-zero, and one with no on_fail ends the run", ctx do
@@ -1655,7 +1685,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
           assert String.valid?(output)
           assert byte_size(output) <= 512 * 1024
           assert output =~ "the end"
-          assert String.length(PhaseSteps.prompt_section(step(steps, "code"), %{step: step(steps, "lint"), output: output})) < 20_000
+          assert String.length(PhaseSteps.prompt_section(step(steps, "code"), %{step: step(steps, "lint"), output: output}, %{}, nil)) < 20_000
         end)
 
       assert log =~ "could not keep Lint output"
@@ -1693,19 +1723,19 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert [%{payload: %{step_id: "code", mode: "delegated"}, actor: %{kind: :machine}}] = events("step.started")
       assert [%{payload: %{step_id: "code", outcome: "passed", duration_ms: 1_200}}] = events("step.completed")
 
-      assert PhaseSteps.prompt_section(step(steps, "triage"), nil) =~ "Sort the findings."
-      refute PhaseSteps.prompt_section(step(steps, "code"), nil) =~ "step (Build) failed"
+      assert PhaseSteps.prompt_section(step(steps, "triage"), nil, %{}, nil) =~ "Sort the findings."
+      refute PhaseSteps.prompt_section(step(steps, "code"), nil, %{}, nil) =~ "step (Build) failed"
     end
 
     test "a delegated step's prompt says how to end it, and a retry reminds the agent", _ctx do
       code = step(steps(), "code")
-      section = PhaseSteps.prompt_section(code, nil)
+      section = PhaseSteps.prompt_section(code, nil, %{}, nil)
 
       assert section =~ "End this step by recording `step.completed` for it with `ticket_record` (payload `step_id: \"code\"`"
       assert section =~ "ask them with the question tool and end the turn"
       refute section =~ "Reminder"
 
-      assert PhaseSteps.prompt_section(code, nil, %{reminder: true}) =~
+      assert PhaseSteps.prompt_section(code, nil, %{reminder: true}, nil) =~
                "Reminder: the last turn ended without recording `step.completed` for the `code` step."
     end
 
@@ -1810,14 +1840,14 @@ defmodule SymphonyElixir.PhaseStepsTest do
       {:ok, layout} = Questions.answer(ticket, layout.id, "Keep the sidebar narrow.", option: "1")
       {:ok, colour} = Questions.answer(ticket, colour.id, "2")
 
-      prompt = PhaseSteps.prompt_section(code, nil, %{resume: [layout, colour]})
+      prompt = PhaseSteps.prompt_section(code, nil, %{resume: [layout, colour]}, nil)
       assert prompt =~ "paused this step on 2 questions, and the person answered them all"
       label = Enum.at(layout.options, 0).label
       assert prompt =~ "Question: #{layout.question}\n\nPicked: #{label}\n\nAnswer: Keep the sidebar narrow."
       assert prompt =~ "Picked: #{Enum.at(colour.options, 1).label}\n\nAnswer: 2"
 
       # A runner's answer names its label itself; words that are the label say it once.
-      one = PhaseSteps.prompt_section(code, nil, %{resume: %{question: "Which?", answer: %{text: "A", label: "A"}}})
+      one = PhaseSteps.prompt_section(code, nil, %{resume: %{question: "Which?", answer: %{text: "A", label: "A"}}}, nil)
       assert one =~ "paused this step on a question, and the person answered it"
       assert one =~ "Question: Which?\n\nAnswer: A"
       refute one =~ "Picked:"
@@ -1983,9 +2013,9 @@ defmodule SymphonyElixir.PhaseStepsTest do
 
     test "a restarted turn's prompt says the run goes on after Symphony's restart" do
       [code | _rest] = steps()
-      assert PhaseSteps.prompt_section(code, nil, %{restarted: :mid_step}) =~ "while this step's turn was under way"
-      assert PhaseSteps.prompt_section(code, nil, %{restarted: :between_steps}) =~ "between this run's steps"
-      refute PhaseSteps.prompt_section(code, nil) =~ "Symphony restarted"
+      assert PhaseSteps.prompt_section(code, nil, %{restarted: :mid_step}, nil) =~ "while this step's turn was under way"
+      assert PhaseSteps.prompt_section(code, nil, %{restarted: :between_steps}, nil) =~ "between this run's steps"
+      refute PhaseSteps.prompt_section(code, nil, %{}, nil) =~ "Symphony restarted"
     end
 
     test "a machine step's answer goes on past it, runs it again, or hands the person's words on" do
@@ -2001,7 +2031,7 @@ defmodule SymphonyElixir.PhaseStepsTest do
       question = %{question: "Which layout: one column or two?", answer: %{text: "Two columns, as in the mock."}}
       layout = %Step{id: "layout", title: "Pick a layout", mode: "orchestrated"}
 
-      section = PhaseSteps.prompt_section(code, nil, %{resume: question, answers: [{layout, %{"columns" => 2}}]})
+      section = PhaseSteps.prompt_section(code, nil, %{resume: question, answers: [{layout, %{"columns" => 2}}]}, nil)
 
       assert section =~ "Symphony paused this step on a question, and the person answered it."
       assert section =~ "Question: Which layout: one column or two?"
@@ -2074,16 +2104,16 @@ defmodule SymphonyElixir.PhaseStepsTest do
       assert path == Path.join(ctx.workspace, "symphony-step-answer-layout.json")
       assert PhaseSteps.answer_path(layout_step(), Map.delete(context, :answer_dir)) == Path.join(System.tmp_dir!(), "symphony-step-answer-layout.json")
 
-      section = PhaseSteps.prompt_section(layout_step(), nil, %{answer_path: path})
+      section = PhaseSteps.prompt_section(layout_step(), nil, %{answer_path: path}, nil)
       assert section =~ "writing your answer as one JSON object to `#{path}`, with the fields `columns` (number), `layout` (string)"
       assert section =~ "Pick one."
-      assert PhaseSteps.prompt_section(layout_step(), nil) =~ "to `the answer file`"
+      assert PhaseSteps.prompt_section(layout_step(), nil, %{}, nil) =~ "to `the answer file`"
 
-      assert PhaseSteps.prompt_section(layout_step(), nil, %{answer_error: "the answer is not JSON"}) =~
+      assert PhaseSteps.prompt_section(layout_step(), nil, %{answer_error: "the answer is not JSON"}, nil) =~
                "Your last answer was refused: the answer is not JSON. Write it again"
 
       # One with no answer says nothing of a file.
-      refute PhaseSteps.prompt_section(%Step{id: "triage", title: "Triage", mode: "orchestrated", prompt: "Sort.", answer: %{}}, nil) =~ "JSON"
+      refute PhaseSteps.prompt_section(%Step{id: "triage", title: "Triage", mode: "orchestrated", prompt: "Sort.", answer: %{}}, nil, %{}, nil) =~ "JSON"
     end
 
     test "is read from its file and checked against the step's answer", ctx do

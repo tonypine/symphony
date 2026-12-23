@@ -31,7 +31,7 @@ description:
    `mix specs.check`, `mix credo --strict <changed files>`,
    `mix settings.ui_coverage`, and every new or changed test file plus the
    test files of the modules you changed. Inside a Symphony run, run them with
-   the `run_tests` tool, since your shell refuses test commands; outside one,
+   Symphony's tool that runs the tests, since your shell refuses test commands; outside one,
    with `mix cover.changed`. Don't run the full `mix test`,
    `make check`, `make coverage`, `make all` or Dialyzer locally: CI is the
    gate for the full suite, the 100% coverage report and Dialyzer, and those
@@ -41,7 +41,7 @@ description:
    `mix.exs` `test_coverage` `ignore_modules` only for genuinely untestable I/O
    shims, never as a shortcut. `make all` stays an optional extra for a
    change to shared infrastructure (the config schema, orchestrator core); run
-   it with `TEST_MAX_CASES=2 BEAM_SCHEDULERS=2` and record why in a `note` with `ticket_record`.
+   it with `TEST_MAX_CASES=2 BEAM_SCHEDULERS=2` and record why in a `note` on the ticket's record.
    A new `symphony.yml` setting needs a control in the macOS app or a
    person's exemption: see `docs/configuration.md#settings-in-the-macos-app`.
 3. Push branch to `origin` with upstream tracking if needed, using whatever
@@ -50,7 +50,7 @@ description:
    push changes). Never use `git push --no-verify`: when the hook rejects the
    push, fix the issue it names (it prints the fixing command, such as
    `mix format`), commit, and push again.
-   The scoped `github_push_branch` tool skips repo hooks, so it checks the
+   The scoped Symphony tool that pushes the branch skips repo hooks, so it checks the
    result of `.githooks/pre-push --head` instead: when the push changes an
    Elixir file, run that command in your shell after your last commit. It runs
    the same checks on what `HEAD` would push and records the result for the
@@ -97,7 +97,7 @@ mix format --check-formatted
 mix compile --warnings-as-errors
 mix specs.check
 mix credo --strict <changed files>
-# Then the tests of what you changed: the run_tests tool inside a Symphony run; outside one:
+# Then the tests of what you changed: Symphony's test tool inside a Symphony run; outside one:
 mix cover.changed
 
 # Initial push: respect the current origin remote.

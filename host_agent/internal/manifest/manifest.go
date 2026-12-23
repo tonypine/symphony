@@ -555,7 +555,7 @@ type Machine struct {
 	VMPlatform string `json:"vm_platform,omitempty"`
 }
 
-// Capacity is how many tickets' sandboxes the host takes, and how many it holds, and the kind of
+// Capacity is how many tickets' runs the host takes at once, and how many are going, and the kind of
 // runs it takes them for (HostKind: "linux" or "macos"), which Symphony places runs by; and what
 // its sandboxes offer a run beyond their kind (Capabilities: a runtime and its version, such as
 // node: "24", or a permission granted), which places the runs that require it. Platform is what
@@ -567,8 +567,15 @@ type Capacity struct {
 	HostKind   string `json:"host_kind"`
 	Platform   string `json:"platform,omitempty"`
 	SlotsTotal int    `json:"slots_total"`
-	SlotsUsed  int    `json:"slots_used"`
-	// Sandboxes are the names of the sandboxes the host holds, with a run in them or not, each of which holds a place.
+	// SlotsUsed are the places held: the sandboxes with a run that is going (PlacesByRuns).
+	SlotsUsed int `json:"slots_used"`
+	// PlacesByRuns says how this agent counts a place: held by a run that is going (one of the report's Runs that is
+	// Starting or whose runner is not gone), never by a sandbox's folder. It declines a run's start as full only when
+	// the other sandboxes with such a run take every place. An agent from before it does not say it, and counted
+	// every sandbox.
+	PlacesByRuns bool `json:"places_by_runs"`
+	// Sandboxes are the names of the sandboxes on the host's disk, with a run in them or not. None holds a place by
+	// being there: Symphony reads the list to find the ones to remove.
 	Sandboxes []string `json:"sandboxes"`
 	// MemoryAvailableMB is the memory the host has left; nil where it can't be read.
 	MemoryAvailableMB *int              `json:"memory_available_mb,omitempty"`

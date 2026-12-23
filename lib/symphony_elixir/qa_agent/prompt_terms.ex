@@ -10,6 +10,10 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
   - `{{statuses}}`: the step statuses, as the list a step answers from;
   - `{{status:<word>}}`: one step status, refused when it is not in the list;
   - `{{tools}}`: the QA tools the runner serves, as the list a session has.
+  - `{{tool:<name>}}` and `{{tool_family:<start>}}`: one of Symphony's tools, and a family of them
+    (`{{tool_family:ui_}}`), refused when Symphony has none of the name. They stay markers in the
+    built text: the harness of the run that reads the prompt spells them
+    (`SymphonyElixir.ToolNames.fill_markers/2`), as a prompt names every tool.
 
   A marker `build!/4` is told to keep (`keep:`) stays in the text, for the caller to fill at run
   time (the QA target's size, say). Any other marker is refused.
@@ -33,13 +37,15 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
 
   alias SymphonyElixir.QaAgent.{Steps, Verdict}
   alias SymphonyElixir.Runner.UiTools
+  alias SymphonyElixir.ToolNames
 
   # The answers a `ui_*` tool gives besides its result, which the prompts name for what a session
   # does when it sees one: a tool the product's adapter cannot run, and a host that lacks what the
   # adapter needs.
   @codes ~w(gap environment_fault)
 
-  @marker ~r/\{\{([a-z_]+)(?::([a-z_]+))?\}\}/
+  @marker ~r/\{\{([a-z_]+)(?::([a-z0-9_]+))?\}\}/
+  @tool_marker ~r/\{\{(?:tool|tool_family):[a-z0-9_]+\}\}/
   @qa_name ~r/\bqa_[a-z0-9_]*\*?/
   @quoted ~r/"[^"]*"/
   @size ~r/\d+\s*×\s*\d+/u
@@ -96,7 +102,13 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
   end
 
   defp marker("statuses", "", _whole, _name, terms, _keep), do: or_list(terms.statuses)
-  defp marker("tools", "", _whole, _name, terms, _keep), do: Enum.map_join(terms.tools, ", ", &"`#{&1}`")
+  defp marker("tools", "", _whole, _name, terms, _keep), do: Enum.map_join(terms.tools, ", ", &"`#{tool_marker(&1)}`")
+
+  # A tool, or a family of them, stays a marker: the run's harness spells it when the prompt is
+  # given to its agent (`SymphonyElixir.ToolNames.fill_markers/2`).
+  defp marker(kind, word, whole, name, _terms, _keep) when kind in ["tool", "tool_family"] do
+    if ToolNames.marker_names_tool?(kind, word), do: whole, else: raise(ArgumentError, "#{name} has the marker #{whole}, which names no tool of Symphony's")
+  end
 
   defp marker("status", word, _whole, name, terms, _keep) when word != "" do
     if word in terms.statuses,
@@ -110,10 +122,14 @@ defmodule SymphonyElixir.QaAgent.PromptTerms do
 
   defp marker(_marker, _word, whole, name, _terms, _keep), do: raise(ArgumentError, "#{name} has the marker #{whole}, which names no term")
 
+  # A tool the runner serves that Symphony's list holds is listed as its marker; a test's own tool, as it is named.
+  defp tool_marker(tool), do: if(ToolNames.tool?(tool), do: ToolNames.marker(tool), else: tool)
+
   defp check_names!(text, name, terms) do
     known = terms.tools ++ terms.symphony_tools ++ terms.codes
 
-    case text |> tool_words(terms) |> Enum.uniq() |> Enum.reject(&known_name?(&1, known)) do
+    # A tool's marker was checked as it was kept (`marker/6`).
+    case @tool_marker |> Regex.replace(text, "") |> tool_words(terms) |> Enum.uniq() |> Enum.reject(&known_name?(&1, known)) do
       [] ->
         text
 

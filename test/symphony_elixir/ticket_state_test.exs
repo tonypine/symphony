@@ -19,6 +19,7 @@ defmodule SymphonyElixir.TicketStateTest do
                phase: nil,
                phase_at: nil,
                phase_owner: :external,
+               phase_unsettled: nil,
                ci_states: [],
                ci_fix_origin: nil,
                self_heal: nil,
@@ -280,6 +281,7 @@ defmodule SymphonyElixir.TicketStateTest do
                phase: nil,
                phase_at: nil,
                phase_owner: :external,
+               phase_unsettled: nil,
                ci_states: [],
                ci_fix_origin: nil,
                self_heal: nil,
@@ -547,6 +549,23 @@ defmodule SymphonyElixir.TicketStateTest do
       assert TicketState.normalize(%{phase_owner: :unknown}).phase_owner == :external
       assert TicketState.normalize(%{phase_owner: :symphony}).phase_owner == :symphony
       assert TicketState.normalize(%{phase_owner: "symphony"}).phase_owner == :symphony
+    end
+
+    test "a phase written ahead of the tracker's answer is not settled until a settled write of a phase" do
+      record = TicketState.new("repo-a", "issue-1", %{phase: "In Progress"})
+      assert TicketState.settled?(record)
+
+      ahead = TicketState.put_phase_ahead(record, "Done", @at)
+      assert {ahead.phase, ahead.phase_owner, ahead.phase_at, ahead.phase_unsettled} == {"Done", :symphony, @at, %{before: "In Progress"}}
+      refute TicketState.settled?(ahead)
+      # A second move ahead keeps the phase the first one started from; a record with no phase started from none.
+      assert TicketState.put_phase_ahead(ahead, "Canceled", @at).phase_unsettled == %{before: "In Progress"}
+      assert TicketState.put_phase_ahead(TicketState.new("repo-a", "issue-2"), "Done").phase_unsettled == %{before: nil}
+
+      # The mark survives the store's normalization, and goes with the write that puts a phase for good.
+      assert TicketState.normalize(ahead).phase_unsettled == %{before: "In Progress"}
+      assert TicketState.normalize(%{phase_unsettled: "yes"}).phase_unsettled == nil
+      assert TicketState.settled?(TicketState.put_phase(ahead, "In Progress", @at))
     end
 
     test "clears the phase for a blank or non-binary value" do

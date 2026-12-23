@@ -208,7 +208,9 @@ defmodule SymphonyElixir.UiDriver.ProtocolTest do
       new_tools = Enum.map(Protocol.methods(), &Protocol.tool/1) ++ Capabilities.runner_tools()
       refute web =~ "browser_"
 
-      named = ~r/`(ui_[a-z_]+)`/ |> Regex.scan(web, capture: :all_but_first) |> List.flatten() |> Enum.uniq()
+      # A playbook names a tool by its marker, which the pass's prompt fills with the name its harness calls.
+      refute web =~ ~r/`ui_[a-z_]+`/
+      named = ~r/\{\{tool:(ui_[a-z_]+)\}\}/ |> Regex.scan(web, capture: :all_but_first) |> List.flatten() |> Enum.uniq()
       assert "ui_start_app" in named
       assert named -- new_tools == []
     end
