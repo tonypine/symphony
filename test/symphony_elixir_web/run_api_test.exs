@@ -846,6 +846,17 @@ defmodule SymphonyElixirWeb.RunApiTest do
       assert [%{id: "c1", state: :waived, waived: %{reason: "The person waived it: they picked “Run both for a week”."}}] = SymphonyElixir.TicketChecks.list(@issue_id)
     end
 
+    # SY-33: a field was looked up with `String.to_existing_atom/1`, which raises until some module
+    # that names the atom is loaded, so whether an option's `waives` was read depended on load order.
+    # The test VM has long loaded such a module: what the compiled module calls is what can be asserted.
+    test "no text of a question's request is turned into an atom" do
+      beam = Application.app_dir(:symphony_elixir, "ebin/Elixir.SymphonyElixir.RemoteRuns.RunQuestions.beam")
+      {:ok, {_module, [imports: calls]}} = :beam_lib.chunks(String.to_charlist(beam), [:imports])
+
+      to_atom? = fn {_module, function, _arity} -> function |> Atom.to_string() |> String.ends_with?("_atom") end
+      assert Enum.filter(calls, to_atom?) == []
+    end
+
     test "an option's unlocks names the protected paths the Director's pick grants the ticket, in plain words in the Why",
          %{token: token, repo_key: repo_key, host_id: host_id} do
       {:ok, []} = Control.connect(host_id, nil)
