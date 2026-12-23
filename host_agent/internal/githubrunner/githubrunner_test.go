@@ -16,9 +16,11 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 )
 
-// fakeMachine holds runners in memory. wait, when set, holds a start until it is closed.
+// fakeMachine holds runners in memory. wait, when set, holds a start until it is closed; afterRead, when set, runs once a
+// listing was read and before it is answered.
 type fakeMachine struct {
 	mu                          sync.Mutex
+	afterRead                   func()
 	runners                     map[string]Found
 	started                     []Start
 	prepared                    int
@@ -50,10 +52,15 @@ func (m *fakeMachine) Start(_ context.Context, start Start) error {
 
 func (m *fakeMachine) List(context.Context) ([]Found, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	found := []Found{}
 	for _, runner := range m.runners {
 		found = append(found, runner)
+	}
+	afterRead := m.afterRead
+	m.afterRead = nil
+	m.mu.Unlock()
+	if afterRead != nil {
+		afterRead()
 	}
 	return found, m.list
 }
@@ -173,6 +180,32 @@ func TestARunnerStartsOnceRunsAndIsRemovedOnceItsEndWasTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 	awaited(t, runners)
+}
+
+// Symphony sends a runner's start again while it waits for it. One whose listing was read before the first start ended, and
+// that takes its lock after, finds the runner started all the same: nothing starts, is asked for or is removed again, and
+// the runner runs on.
+func TestAStartSentAgainAsTheFirstEndsDoesNothing(t *testing.T) {
+	runners, machine := newRunners()
+	machine.wait = make(chan struct{})
+	configured := 0
+	runners.Configure = func(_ context.Context, id string) (string, error) { configured++; return "jit-" + id, nil }
+	ctx := context.Background()
+	if err := runners.Handle(ctx, command(StartType, "rnr_1", "web")); err != nil {
+		t.Fatal(err)
+	}
+	// The second start's listing is read while the first start waits; the first then ends before the second takes the lock.
+	machine.afterRead = func() {
+		close(machine.wait)
+		awaited(t, runners)
+	}
+	if err := runners.Handle(ctx, command(StartType, "rnr_1", "web")); err != nil {
+		t.Fatal(err)
+	}
+	awaited(t, runners)
+	if len(machine.started) != 1 || configured != 1 || !machine.runners["rnr_1"].Running {
+		t.Fatalf("started %+v, configured %d times, runners %+v", machine.started, configured, machine.runners)
+	}
 }
 
 // A runner's end frees its place: Symphony is told at once, by an agent that started after the runner too, and whether it had a job.

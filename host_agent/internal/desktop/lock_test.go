@@ -13,16 +13,16 @@ import (
 	"github.com/tonypine/symphony/host_agent/internal/manifest"
 )
 
-// whose names the turns a lock reports: "sy-1 | rnr_1, sy-2".
+// whose names the turns a lock reports: "sy-1 | sy-4, sy-2".
 func whose(lock *Lock) string {
 	turns := lock.Turns()
 	holder := "no one"
 	if turns.Holder != nil {
-		holder = turns.Holder.Sandbox + turns.Holder.RunnerID
+		holder = turns.Holder.Sandbox
 	}
 	var waiting []string
 	for _, turn := range turns.Waiting {
-		waiting = append(waiting, turn.Sandbox+turn.RunnerID)
+		waiting = append(waiting, turn.Sandbox)
 	}
 	return holder + " | " + strings.Join(waiting, ", ")
 }
@@ -58,11 +58,11 @@ func TestTheDesktopGoesInTheOrderItWasAskedForAndOneThatLeavesTheLineHoldsNobody
 		ctx  context.Context
 		turn manifest.DesktopTurn
 	}{
-		{context.Background(), manifest.DesktopTurn{Kind: manifest.DesktopTurnGitHubJob, RunnerID: "rnr_1"}},
+		{context.Background(), manifest.DesktopTurn{Kind: manifest.DesktopTurnQA, Sandbox: "sy-4"}},
 		{ctx, manifest.DesktopTurn{Kind: manifest.DesktopTurnEndToEndTest, Sandbox: "sy-2"}},
 		{context.Background(), manifest.DesktopTurn{Kind: manifest.DesktopTurnQA, Sandbox: "sy-3"}},
 	} {
-		name := next.turn.Sandbox + next.turn.RunnerID
+		name := next.turn.Sandbox
 		answer := make(chan taken, 1)
 		took[name] = answer
 		go func() {
@@ -77,13 +77,13 @@ func TestTheDesktopGoesInTheOrderItWasAskedForAndOneThatLeavesTheLineHoldsNobody
 	if left := <-took["sy-2"]; !errors.Is(left.err, context.Canceled) {
 		t.Fatalf("err = %v", left.err)
 	}
-	awaitWhose(t, lock, "sy-1 | rnr_1, sy-3")
+	awaitWhose(t, lock, "sy-1 | sy-4, sy-3")
 	release()
-	first := <-took["rnr_1"]
+	first := <-took["sy-4"]
 	if first.err != nil {
 		t.Fatal(first.err)
 	}
-	awaitWhose(t, lock, "rnr_1 | sy-3")
+	awaitWhose(t, lock, "sy-4 | sy-3")
 	first.release()
 	last := <-took["sy-3"]
 	if last.err != nil {

@@ -1791,9 +1791,25 @@ Fields:
     gets `401` and is logged without its payload.
   - `events` (list, default `[check_suite, check_run, workflow_run, pull_request, push, release, workflow_job]`):
     the event types acted on. `workflow_job` is acted on whatever the list says: a queued job that asks for
-    `symphony-linux` or `symphony-macos` gets a runner on a VM that takes GitHub jobs. A macOS VM
-    takes GitHub jobs or tickets, never both (`SymphonyElixir.Infrastructure.VmLimits`): on its
-    loopback no firewall rule can keep a job from a ticket's app under test. A Linux VM takes both.
+    `symphony-linux` gets a runner on a Linux VM that takes GitHub jobs, in a container of its own beside
+    the VM's tickets. One that asks for `symphony-macos` gets a runner on a Mac, in the job VM of its
+    repository that the Mac's own agent makes (`SymphonyElixir.Infrastructure.JobVmSettings`); a Mac
+    holds one job VM at a time, and placement tries first the Mac that has the repository's, with a
+    runner in it or kept idle for a job that waits. The job
+    VM is the wall between repositories and between a job and the Mac; the jobs of one repository
+    trust each other, as they run as one administrator user in it, side by side and one after the
+    other while it lives: what one leaves running as root, or writes to the repository's cache
+    disk, stays for the next. A fork's code is kept off the runners by GitHub's approval: no
+    runner starts for a repository whose outside contributors' workflows run without a person's
+    approval on GitHub, and a job a person approved on GitHub runs as the repository's own. On
+    top of that, a queued job whose code is not known to be the repository's own gets no runner,
+    and the free runners with its labels are taken away from GitHub. A fork's job that a runner
+    took all the same, found still running with its runner not ended, has that runner stopped as
+    untrusted, after the repository's free runners on the same host were taken away from GitHub:
+    a Mac then gives that job VM no new runner, stops its runners that took no job, and deletes
+    it with the repository's cache disk once none of its runners is left. One that ended before
+    Symphony read whose code it ran gets no such stop, and its job VM and cache disk stay in use.
+    A macOS VM takes tickets only (`SymphonyElixir.Infrastructure.VmLimits`).
   - `fallback_poll_interval_ms` (integer, default `300000`): the PR and CI watcher's timed poll
     while deliveries are healthy.
   - `silence_alert_minutes` (integer, default `10`): a repository with no delivery for this long is
@@ -2714,7 +2730,7 @@ The QA agent:
   `blocked`.
 - On a macOS host the sandbox's user MUST NOT reach the desktop: the host agent runs a pass's UI
   adapter as the desktop user (`symphony-desktop`), in a desktop session that holds the host's
-  desktop lock for the whole pass (`host_agent/internal/desktop`), so one pass, desktop job or GitHub job's desktop step at a
+  desktop lock for the whole pass (`host_agent/internal/desktop`), so one pass or desktop job at a
   time drives the screen, in the order they asked; the host reports who has the desktop and who waits (`desktop`). Screen Recording and Accessibility are granted to that user on the host
   only, never to Symphony or the agents it spawns on the Symphony host.
 - A pass opens the app for each QA check at the window size and in the appearance the check names,
@@ -5609,16 +5625,31 @@ phase, and nothing starts one on the Mac. Every other kind runs on the Mac under
   `infrastructure.host_vm_state_changed` (`machine_id`, `state`, `previous_state`). A report that says
   something else than the last one of what holds the host's desktop, or of whose turn it is there and
   who waits, records `infrastructure.host_desktop_changed` (`host_id`, `held_by` while something left
-  there holds it, and `turn`, the ticket or GitHub job that has it).
+  there holds it, and `turn`, the ticket that has it).
 - A GitHub job whose runner broke runs again once, after its workflow run is read (a release's asks a person first). One whose
   workflow run GitHub answers 404 for, or that could not be read three times (counted on the job's row, so a restart goes on
   from them), is not run again and no person is asked: `infrastructure.github_job_not_rerun` (`github_job_id`,
   `repository_id`, `name`, `cause`, the 404 or the last read's error) is recorded on the infrastructure stream.
-- The third GitHub runner in a row that fails on a host VM for the same reason before it got a job (its start failed or was
+- The third GitHub runner in a row that fails on a host VM or a Mac for the same reason before it got a job (its start failed or was
   declined, its VM never started it, or its program broke) records `infrastructure.github_runners_failing` (`host_id`, `name`,
   `repository_id`, `failures`, `cause`), once until another end comes between, and no person is asked. Starts go on being tried,
   each after a longer wait, and the queued job says the last reason meanwhile. Of several jobs queued with the same labels, the
   ones queued last say why they wait, as many as have no runner on its way.
+- A person's change of what a Mac's job VM is made with (Job VM…, `PUT /api/v1/control/infrastructure/hosts/:id/job_vm`:
+  `cpu`, `memory_mb`, `slots`, the jobs it runs at once, 4 at most) records `person.action` (`change_job_vm`) and
+  `infrastructure.job_vm_changed` (`host_id`, `cpu`, `memory_mb`, `slots`) on the infrastructure stream. Its agent hears it in the
+  answer to each report (`job_vm`): `slots` holds at once, cores and memory from the next job VM the Mac makes.
+- Symphony decides when a Mac's job VM goes: it names the repositories whose job VM the Mac keeps, those of its runners that
+  have not ended, else the repository of its runner that ended last while a macOS job of that repository's own code waits or
+  runs. It tells the Mac the moment that changes (`job_vm.keep` on its command stream, at the look that follows GitHub's word
+  of a job or a report of a runner), and again in the answer to each report (`job_vm_keep`), for a Mac whose stream was down.
+  The agent deletes a job VM with no runner left when it is told one that does not name its repository, never before it was
+  told once since its start, and after ten minutes of hearing nothing. A job VM whose guest
+  stays silent is lost (its runners end, with why) and deleted. One in which a runner's removal failed or found a process of
+  its job it could not end, and one whose runner Symphony stopped because it ran a fork's code (`untrusted` on
+  `github_runner.stop`), takes no new runner and is deleted once its runners are gone. A removal ends the desktop user's
+  processes that carry its job's mark or are in its process group, and no other: a process that runs as root, or that
+  dropped the mark and left the group, is not ended and spends nothing.
 - A GitHub job's or runner's row that is added or changes, and a queued job whose wait changed, sends a notice on the live
   channel (issue id `infrastructure`): `infrastructure.github_job_changed` (`github_job_id`, `repository_id`, `state`) or
   `infrastructure.github_runner_changed` (`runner_id`, `host_id`, `repository_id`, `state`). The notice is kept on no stream;
@@ -7413,9 +7444,9 @@ Minimum endpoints:
     invalid on the base branch ref (or a ref that no longer resolves) is reported as `missing` or
     `invalid` with that error while the last good snapshot is kept, until the ref loads again;
     the error is kept next to the snapshot, so a restart still reports it.
-  - `github_jobs` says which labels have a workflow's job run on this Symphony's VMs (`labels`, one for each system with a VM that takes
-    GitHub jobs) and why the repository's jobs get no runner (`refused`, else `null`). It is `null` while no VM takes GitHub jobs, and
-    for a repository not on GitHub.
+  - `github_jobs` says which labels have a workflow's job run on this Symphony's VMs (`labels`: `symphony-linux` when a Linux VM takes
+    GitHub jobs, `symphony-macos` when a Mac does) and why the repository's jobs get no runner (`refused`, else `null`). It is `null`
+    while nothing takes GitHub jobs, and for a repository not on GitHub.
   - `last_fetch` is the last `git fetch origin` before a dispatch on this host (the worktree
     source, Symphony's clone, or the checkout `WORKFLOW.md` is read from), with `result` `ok` or
     `error`; `null` until the first one. SSH-worker fetches run inside the remote prepare script

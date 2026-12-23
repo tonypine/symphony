@@ -15,10 +15,10 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
   agent hears them with its next report and with each run it starts. Nothing restarts. A VM nobody set them on takes what
   its agent says it takes (`of/1`).
 
-  A macOS VM takes tickets or GitHub jobs, never both (`check/3`). macOS can't keep a job's network apart from what else
-  runs on the VM: on its loopback no firewall rule knows both the sender and the receiver of a packet. So a job could
-  reach a ticket's app under test. A Linux VM runs each job in a container of its own, with its own network, and takes
-  both. A Mac's first VM takes tickets (what its agent reports), and a VM added beside it takes GitHub jobs (`default/2`).
+  A macOS VM takes tickets and no GitHub job (`check/3`): a Mac runs GitHub's macOS jobs in a job VM of their repository,
+  which its own agent makes and removes (`SymphonyElixir.Infrastructure.JobVmSettings`). macOS can't keep a job's network
+  apart from what else runs on a VM, so a job beside a ticket could reach the ticket's app under test. A Linux VM runs each
+  job in a container of its own, with its own network, and takes both.
   """
 
   @fields ~w(places tickets github_jobs kept_for_github heavy_steps place_reserve_mb place_max_mb free_memory_floor_mb)a
@@ -42,7 +42,7 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
   # What a place uses of a VM nobody set limits on: the agent counts one for each 4 GB.
   @unset_place_mb 4096
   @most %{
-    macos: %{github_jobs: 2, heavy_steps: 2},
+    macos: %{tickets: 2, heavy_steps: 2},
     linux: %{places: 5, tickets: 4, github_jobs: 2, heavy_steps: 2}
   }
   @place_reserve_mb 2048
@@ -55,19 +55,19 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
 
   @doc """
   What a new VM of `size` starts with: the most its system's VMs take, or as much of it as its memory holds. A macOS VM
-  added beside a Mac's first takes GitHub jobs only, since the first takes the tickets.
+  takes tickets only.
   """
   @spec default(:macos | :linux, size()) :: t()
   def default(:macos, size) do
     most = @most.macos
-    jobs = min(most.github_jobs, places_in(size))
+    tickets = min(most.tickets, places_in(size))
 
     %__MODULE__{
-      places: jobs,
-      tickets: 0,
-      github_jobs: jobs,
+      places: tickets,
+      tickets: tickets,
+      github_jobs: 0,
       kept_for_github: 0,
-      heavy_steps: min(most.heavy_steps, jobs),
+      heavy_steps: min(most.heavy_steps, tickets),
       place_reserve_mb: @place_reserve_mb,
       place_max_mb: @place_max_mb,
       free_memory_floor_mb: @free_memory_floor_mb
@@ -148,7 +148,7 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
   def check(%__MODULE__{} = limits, size, host_kind) when host_kind in [:macos, :linux] do
     errors =
       for {true, error} <- [
-            {host_kind == :macos and limits.tickets > 0 and limits.github_jobs > 0, tickets_or_github_jobs_on_mac()},
+            {host_kind == :macos and limits.github_jobs > 0, no_github_jobs_on_mac_vm()},
             {limits.tickets > limits.places, "Tickets can't be more than what runs at once."},
             {limits.github_jobs > limits.places, "GitHub jobs can't be more than what runs at once."},
             {limits.kept_for_github > limits.github_jobs, "Can't keep more for GitHub jobs than it takes."},
@@ -162,9 +162,9 @@ defmodule SymphonyElixir.Infrastructure.VmLimits do
     if errors == [], do: :ok, else: {:error, errors}
   end
 
-  @doc "Why a macOS VM takes tickets or GitHub jobs, not both: what a person who asks for both reads."
-  @spec tickets_or_github_jobs_on_mac() :: String.t()
-  def tickets_or_github_jobs_on_mac, do: "A Mac VM takes tickets or GitHub jobs, not both: a job could reach a ticket's app on it."
+  @doc "Why a macOS VM takes no GitHub job: what a person who asks for one reads."
+  @spec no_github_jobs_on_mac_vm() :: String.t()
+  def no_github_jobs_on_mac_vm, do: "A Mac VM takes no GitHub jobs: the Mac runs them in a job VM of their own."
 
   defp needed_mb(%{places: 0}), do: 0
   defp needed_mb(limits), do: limits.places * limits.place_reserve_mb + limits.free_memory_floor_mb

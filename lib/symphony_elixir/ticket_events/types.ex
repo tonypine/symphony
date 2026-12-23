@@ -379,7 +379,7 @@ defmodule SymphonyElixir.TicketEvents.Types do
 
   @verdict_kinds ~w(code_review qa ci_fix epic_review)
   @host_vm_steps ~w(create restart recreate stop start)
-  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label create_vm restart_host recreate_host replace_host stop_host start_host attach_host_vm change_host_vm_settings change_host_limits)
+  @person_actions ~w(stop move unblock restart add_blocker remove_blocker add_dependency remove_dependency set_priority add_label remove_label create_vm restart_host recreate_host replace_host stop_host start_host attach_host_vm change_host_vm_settings change_host_limits change_job_vm)
   @step_modes ~w(machine orchestrated delegated)
   @evidence {:any_of, [:string, {:list, :string}]}
   # A QA step's result and the environment it was proved in (`fixture`: the committed state
@@ -1804,6 +1804,13 @@ defmodule SymphonyElixir.TicketEvents.Types do
         free_memory_floor_mb: :non_neg_integer
       ],
       optional: [reason: :string] ++ @signal,
+      idempotency: :writer
+    },
+    "infrastructure.job_vm_changed" => %{
+      writers: [:machine],
+      run_kinds: [],
+      required: [host_id: :string, cpu: :non_neg_integer, memory_mb: :non_neg_integer, slots: :non_neg_integer],
+      optional: @signal,
       idempotency: :writer
     },
     "infrastructure.host_vm_settings_applied" => %{

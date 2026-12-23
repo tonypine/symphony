@@ -70,14 +70,6 @@ type Sessions struct {
 	// Launchd, when set, is User's launchd, whose jobs a sweep unloads when what held the desktop loaded
 	// them (launchdjobs.go).
 	Launchd Launchd
-	// LaunchAgents, when set, is User's LaunchAgents folder: a folder no user can swap, then the steps to it (beneath.Open).
-	// What a GitHub job's step put there goes at its end (steps.go).
-	LaunchAgents []string
-	// StepRecordPath is where the record of a GitHub job's step at the desktop is kept (steps.go): a folder root's alone
-	// that a restart keeps; beside the lock when unset. Boot names the boot the agent runs in (bootID when unset): a
-	// record from an earlier one holds pids a restart ended.
-	StepRecordPath string
-	Boot           func() (string, error)
 	// PutBack, when set, puts back what a pass's adapters changed of the desktop itself (its appearance)
 	// and left, no adapter running any more, and checks it: it answers why that is not known ("" when it
 	// looked), and what is still changed (uisession.StillRunning). It runs at the end of every sweep.

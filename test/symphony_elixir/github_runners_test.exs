@@ -7,13 +7,15 @@ defmodule SymphonyElixir.GitHubRunnersTest do
   alias SymphonyElixir.{BuildInfo, DirectorMoves, GitHubRunners, Infrastructure, Pauses, Questions}
   alias SymphonyElixir.GitHub.Webhook
   alias SymphonyElixir.GitHubRunners.{Api, Demand, Jobs, Registration, Runners}
-  alias SymphonyElixir.Infrastructure.{CommandStream, GitHubJob, Host, Runner, Store}
+  alias SymphonyElixir.Infrastructure.{CommandStream, Entity, GitHubJob, Host, Runner, Store}
   alias SymphonyElixir.PrWatch.Ingest
   alias SymphonyElixir.RemoteRuns.{Control, Placement, Places}
   alias SymphonyElixirWeb.ObservabilityPubSub
 
   @repository %{key: "web", github: "acme/web"}
+  @api %{key: "api", github: "acme/api"}
   @linux ["self-hosted", "symphony-linux"]
+  @macos ["self-hosted", "symphony-macos"]
   @limits %{"places" => 3, "tickets" => 2, "github_jobs" => 2, "kept_for_github" => 1, "heavy_steps" => 1, "place_reserve_mb" => 2048, "place_max_mb" => 4096, "free_memory_floor_mb" => 0}
 
   setup do
@@ -537,6 +539,8 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       look!()
       assert registered(github) == []
       assert Enum.any?(commands(host), &match?(%{type: "github_runner.stop"}, &1))
+      # An idle runner's stop says nothing of its code: only one that ran a fork's is `untrusted`.
+      refute Enum.any?(commands(host), &is_map_key(&1, :untrusted))
       # The place is the agent's to free.
       assert [%{state: "waiting"}] = Runners.list_unended()
       report!(host, [%{"id" => runner.id, "state" => "ended", "why" => "Stopped.", "output" => "bye"}])
@@ -662,6 +666,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
       place = fn ->
         assert Placement.place_github_job(:linux) == {:error, "Symphony could not read its GitHub runners."}
+        assert Placement.place_github_job(:macos, repository_id: "web") == {:error, "Symphony could not read its GitHub runners."}
         assert Placement.pick(%{issue_id: "iss_1"}, :linux) == {:error, :no_free_slot}
         # Elsewhere they count none.
         assert Runners.list_unended() == []
@@ -710,7 +715,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       report!(host, [], %{github_runner: nil})
       look!()
       assert Map.values(GitHubRunners.waits()) == ["linux-1: its agent is older than GitHub jobs"]
-      assert Placement.place_github_job(:macos) == {:error, "No macOS VM takes GitHub jobs."}
+      assert Placement.place_github_job(:macos, repository_id: "web") == {:error, "No Mac takes GitHub jobs."}
     end
 
     test "runners that get no job one after the other wait longer each time, and their job says why", %{github: github} = world do
@@ -915,6 +920,253 @@ defmodule SymphonyElixir.GitHubRunnersTest do
     end
   end
 
+  describe "a macOS job" do
+    test "goes to a Mac that says it runs them; a silent, draining or older one, or one of another processor, takes none" do
+      place = &Placement.place_github_job(:macos, Keyword.merge([repository_id: "web"], &1))
+      assert place.([]) == {:error, "No Mac takes GitHub jobs."}
+      assert place.(architecture: "arm64") == {:error, "No Mac on arm64 takes GitHub jobs."}
+
+      # An agent older than job VMs says nothing of them: its Mac takes none.
+      older = mac!("old-mac", %{github_runner: nil})
+      refute Placement.takes_github_jobs?(host_row(older))
+      assert Placement.github_job_kinds(Infrastructure.list_hosts()) == []
+      assert place.([]) == {:error, "No Mac takes GitHub jobs."}
+
+      # One that can't make job VMs says why.
+      mac = mac!("tony-mac", %{github_runner: %{"problem" => "Tart is not installed."}})
+      assert Placement.takes_github_jobs?(host_row(mac))
+      assert Placement.github_job_kinds(Infrastructure.list_hosts()) == [:macos]
+      assert place.([]) == {:error, "tony-mac: Tart is not installed."}
+
+      mac_report!(mac, [])
+      assert place.([]) == {:ok, mac}
+      assert place.(architecture: "arm64") == {:ok, mac}
+      assert place.(architecture: "x64") == {:error, "No Mac on x64 takes GitHub jobs."}
+
+      # Silent for six of its agent's passes, it takes none until it reports again.
+      ago!(Host, mac, :last_reported_at, 181)
+      assert place.([]) == {:error, "No Mac takes GitHub jobs."}
+      mac_report!(mac, [])
+      assert place.([]) == {:ok, mac}
+
+      # Nor while it drains.
+      {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(Host, mac, %{stopped_by: "person"}, DateTime.utc_now()), do: {:ok, row, []}) end)
+      assert place.([]) == {:error, "No Mac takes GitHub jobs."}
+
+      # Linux VMs and Macs are offered side by side.
+      host!("linux-1")
+      assert Placement.github_job_kinds(Infrastructure.list_hosts()) == [:linux, :macos]
+    end
+
+    test "a Mac's report keeps where its network fence stands; a state the app does not know is dropped" do
+      fence = %{"state" => "ready_to_install", "source" => "/Users/tony/vms/softnet/0.26.0/softnet", "version" => "0.26.0", "sha256" => String.duplicate("2", 64)}
+      mac = mac!("tony-mac", %{job_vm_fence: fence})
+      assert host_row(mac).last_report["job_vm_fence"] == fence
+
+      mac_report!(mac, [], %{job_vm_fence: %{"state" => "failed", "version" => "0.26.0", "problem" => "No network.", "source" => 7}})
+      assert host_row(mac).last_report["job_vm_fence"] == %{"state" => "failed", "version" => "0.26.0", "problem" => "No network."}
+
+      mac_report!(mac, [], %{job_vm_fence: %{"state" => "melted"}})
+      refute Map.has_key?(host_row(mac).last_report, "job_vm_fence")
+      mac_report!(mac, [])
+      refute Map.has_key?(host_row(mac).last_report, "job_vm_fence")
+    end
+
+    test "a Mac holds one job VM at a time, of as many jobs as it has slots; of two Macs, the free one takes another repository's" do
+      place = &Placement.place_github_job(:macos, repository_id: &1)
+      mac = mac!("tony-mac")
+      :ok = Runners.start(mac, @repository, @macos, DateTime.utc_now())
+
+      assert place.("api") == {:error, "tony-mac's job VM runs the jobs of acme/web, and a Mac holds one job VM at a time."}
+      assert place.("web") == {:error, "tony-mac's job VM runs as many jobs as it takes at once."}
+
+      slots!(mac, 2)
+      assert place.("web") == {:ok, mac}
+
+      other = mac!("lab-mac")
+      assert place.("api") == {:ok, other}
+
+      # Once its runner ended, no runner holds the first Mac's job VM: any repository's job may go there. The Mac takes
+      # the start, which waits for the ended runner's removal and has the idle job VM deleted for the new one.
+      [runner] = Runners.list_unended()
+      :ok = Runners.declined(runner.id, "No room.", DateTime.utc_now())
+      :ok = Runners.start(other, @api, @macos, DateTime.utc_now())
+      assert place.("api") == {:ok, mac}
+    end
+
+    test "a Mac keeps the job VM of its runners' repository, and after them while a job of the repository's own code goes on" do
+      mac = mac!("tony-mac")
+      assert Runners.list_kept_job_vms(mac) == []
+
+      :ok = Runners.start(mac, @repository, @macos, DateTime.utc_now())
+      assert Runners.list_kept_job_vms(mac) == ["web"]
+
+      # Its last runner ended and no job of the repository waits: the job VM goes.
+      [runner] = Runners.list_unended()
+      :ok = Runners.declined(runner.id, "No room.", DateTime.utc_now())
+      assert Runners.list_kept_job_vms(mac) == []
+
+      # A job whose code is not read yet, a Linux job, and another repository's keep none.
+      record!(job(1, "queued", %{"labels" => @macos}))
+      record!(job(2, "queued", %{"labels" => @linux}))
+      :ok = 3 |> job("queued", %{"labels" => @macos}) |> Jobs.read() |> Jobs.record("api")
+      head!(2, "acme/web")
+      head!(3, "acme/api")
+      assert Runners.list_kept_job_vms(mac) == []
+
+      # A fork's keeps none: it gets no runner here.
+      head!(1, "stranger/web")
+      assert Runners.list_kept_job_vms(mac) == []
+
+      # A macOS job of the repository's own code that waits keeps it, and so does one that runs; an ended one does not.
+      head!(1, "acme/web")
+      assert Runners.list_kept_job_vms(mac) == ["web"]
+      record!(job(1, "in_progress", %{"labels" => @macos}))
+      assert Runners.list_kept_job_vms(mac) == ["web"]
+      record!(job(1, "completed", %{"labels" => @macos, "conclusion" => "success"}))
+      assert Runners.list_kept_job_vms(mac) == []
+
+      # Another Mac, which ran none of them, keeps none.
+      assert Runners.list_kept_job_vms(mac!("lab-mac")) == []
+    end
+
+    test "a Mac is told which job VM it keeps the moment that changes, and not again while it stays", %{github: github} = world do
+      mac = mac!("tony-mac")
+      kept = fn -> for %{type: "job_vm.keep", repositories: repositories} <- commands(mac), do: repositories end
+      github!(github, [job(1, "queued", %{"labels" => @macos})])
+      start!(world)
+      [runner] = Runners.list_unended()
+      # Told once as its runner starts: the look before had no Mac to tell.
+      assert kept.() == [["web"]]
+      look!()
+      assert kept.() == [["web"]]
+
+      # Its runner ended and GitHub says the job is over: it is told at that look that it keeps none.
+      mac_report!(mac, [%{"id" => runner.id, "state" => "running"}])
+      record!(job(1, "completed", %{"labels" => @macos, "conclusion" => "cancelled"}))
+      mac_report!(mac, [%{"id" => runner.id, "state" => "ended"}])
+      look!()
+      assert kept.() == [["web"], []]
+      look!()
+      assert kept.() == [["web"], []]
+    end
+
+    test "of two Macs with room, the one that holds the repository's job VM takes its next job" do
+      first = mac!("a-mac")
+      second = mac!("b-mac")
+      for mac <- [first, second], do: slots!(mac, 2)
+      assert Placement.place_github_job(:macos, repository_id: "web") == {:ok, first}
+
+      :ok = Runners.start(second, @repository, @macos, DateTime.utc_now())
+      assert Placement.place_github_job(:macos, repository_id: "web") == {:ok, second}
+      assert Placement.place_github_job(:macos, repository_id: "api") == {:ok, first}
+    end
+
+    # The Mac's runner ended, and it keeps web's job VM for the job of web that waits.
+    defp keeps_webs_idle_job_vm!(mac) do
+      :ok = Runners.start(mac, @repository, @macos, DateTime.utc_now())
+      [runner] = Runners.list_unended()
+      :ok = Runners.declined(runner.id, "No room.", DateTime.utc_now())
+      record!(job(1, "queued", %{"labels" => @macos}))
+      head!(1, "acme/web")
+      assert Runners.list_unended() == []
+      assert Runners.list_kept_job_vms(mac) == ["web"]
+    end
+
+    test "of two Macs with no runner, the one that keeps the repository's idle job VM takes its next job" do
+      first = mac!("a-mac")
+      second = mac!("b-mac")
+      keeps_webs_idle_job_vm!(second)
+      assert Runners.list_kept_job_vms(first) == []
+      assert Placement.place_github_job(:macos, repository_id: "web") == {:ok, second}
+      assert Placement.place_github_job(:macos, repository_id: "api") == {:ok, first}
+    end
+
+    test "another repository's job goes to the Mac that keeps no job VM; alone, the Mac that keeps one takes it" do
+      first = mac!("a-mac")
+      second = mac!("b-mac")
+      keeps_webs_idle_job_vm!(first)
+      assert Placement.place_github_job(:macos, repository_id: "web") == {:ok, first}
+      assert Placement.place_github_job(:macos, repository_id: "api") == {:ok, second}
+
+      # The start there has the Mac delete web's idle job VM and make api's.
+      {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(Host, second, %{stopped_by: "person"}, DateTime.utc_now()), do: {:ok, row, []}) end)
+      assert Placement.place_github_job(:macos, repository_id: "api") == {:ok, first}
+    end
+
+    test "is run by a ready Mac's own agent, which reports its runner as a VM's does", %{github: github} = world do
+      mac = mac!("tony-mac")
+      linux = host!("linux-1")
+      queued = job(1, "queued", %{"labels" => @macos})
+      github!(github, [queued])
+      start!(world)
+
+      # The runner is the Mac's, and its start goes to the Mac's own stream.
+      assert [%{state: "starting", host_id: ^mac, repository_id: "web", labels: @macos} = runner] = Runners.list_unended()
+      runner_id = runner.id
+      start = %{type: "github_runner.start", host_id: mac, runner_id: runner_id, repository: "web"}
+      assert [^start, %{type: "job_vm.keep", repositories: ["web"]}] = for(command <- commands(mac), do: Map.delete(command, :id))
+      refute Enum.any?(commands(linux), &(&1.type == "github_runner.start"))
+
+      # The Mac's agent gets the runner's configuration; another host's agent gets none.
+      configured!(world, mac, runner)
+      assert registered(github) == [runner_id]
+      assert Runners.configuration(linux, runner_id, world.gh) == {:error, :not_found}
+
+      # Its reports move the runner: waiting, busy with the job GitHub gave it, ended.
+      mac_report!(mac, [%{"id" => runner_id, "state" => "running"}])
+      look!()
+      assert [%{state: "waiting"}] = Runners.list_unended()
+
+      in_progress = Map.merge(queued, %{"status" => "in_progress", "runner_name" => runner_id})
+      github!(github, [in_progress])
+      record!(in_progress)
+      look!()
+      assert [%{state: "busy", github_job_id: 1, host_id: ^mac}] = Runners.list_unended()
+
+      completed = Map.merge(in_progress, %{"status" => "completed", "conclusion" => "success"})
+      github!(github, [completed])
+      record!(completed)
+      mac_report!(mac, [%{"id" => runner_id, "state" => "ended", "took_job" => true, "broke" => false, "why" => "Its job ended."}])
+      look!()
+      assert Runners.list_unended() == []
+      assert %{state: "ended", lost: false, github_job_id: 1, ended_why: "Its job ended."} = row(runner)
+    end
+
+    test "of another repository waits while the Mac's job VM is the first's, and starts once its runners ended", %{github: github} = world do
+      mac = mac!("tony-mac")
+      web = job(1, "queued", %{"labels" => @macos})
+      api = job(2, "queued", %{"labels" => @macos, "repo" => "acme/api", "run_id" => 20})
+      github!(github, [web, api])
+      start!(world, fn -> [@repository, @api] end)
+
+      assert [%{repository_id: "web", host_id: ^mac} = runner] = Runners.list_unended()
+      assert waits_by_job() == %{2 => "tony-mac's job VM runs the jobs of acme/web, and a Mac holds one job VM at a time."}
+
+      # The first repository's job ends, and with it its runner: the Mac's job VM goes, and the second's starts.
+      mac_report!(mac, [%{"id" => runner.id, "state" => "running"}])
+      completed = Map.merge(web, %{"status" => "completed", "conclusion" => "success", "runner_name" => runner.id})
+      github!(github, [completed, api])
+      record!(completed)
+      mac_report!(mac, [%{"id" => runner.id, "state" => "ended", "took_job" => true, "broke" => false}])
+      look!()
+
+      assert [%{repository_id: "api", github: "acme/api", host_id: ^mac}] = Runners.list_unended()
+      assert waits_by_job() == %{}
+      assert [%{repository: "web"}, %{repository: "api"}] = Enum.filter(commands(mac), &(&1.type == "github_runner.start"))
+    end
+
+    test "of a repository whose job VM has two slots: two run at once, and a third waits", %{github: github} = world do
+      mac = mac!("tony-mac")
+      slots!(mac, 2)
+      github!(github, for(id <- 1..3, do: job(id, "queued", %{"labels" => @macos})))
+      start!(world)
+
+      assert [%{host_id: ^mac, state: "starting"}, %{host_id: ^mac, state: "starting"}] = Runners.list_unended()
+      assert waits_by_job() == %{3 => "tony-mac's job VM runs as many jobs as it takes at once."}
+    end
+  end
+
   describe "outside code" do
     test "a fork's job gets no runner, and while one waits with the same labels no runner of that repository starts on them", %{github: github} = world do
       host!("linux-1")
@@ -991,13 +1243,14 @@ defmodule SymphonyElixir.GitHubRunnersTest do
 
       assert log =~ "Stopped a GitHub runner that runs another repository's code runner_id=#{runner.id} github_job_id=2 head=stranger/web"
       assert %{state: "busy", github_job_id: 2} = row(runner)
-      assert Enum.any?(commands(host), &match?(%{type: "github_runner.stop", runner_id: id} when id == runner.id, &1))
+      # The stop says the runner ran code that is not the repository's: a Mac gives that job VM no new runner.
+      stops = fn -> for %{type: "github_runner.stop"} = command <- commands(host), do: Map.delete(command, :id) end
+      assert stops.() == [%{type: "github_runner.stop", host_id: host, runner_id: runner.id, untrusted: true}]
       assert %{head_repository: "stranger/web", rerun: "outside_code"} = Enum.find(Jobs.list(), &(&1.github_job_id == 2))
       # Said once; the stop goes again at the next look, as one taken may have been lost.
       for %{id: id} <- commands(host), do: {:ok, _taken} = CommandStream.ack(host, id)
       assert capture_log(fn -> look!() end) == ""
-      assert [%{type: "github_runner.stop", runner_id: id}] = Enum.filter(commands(host), &(&1.type == "github_runner.stop"))
-      assert id == runner.id
+      assert stops.() == [%{type: "github_runner.stop", host_id: host, runner_id: runner.id, untrusted: true}]
 
       # Its VM ends it as broken, and GitHub calls the job failed: it is not run again, and its registration goes.
       report!(host, [%{"id" => runner.id, "state" => "ended", "broke" => true, "why" => "Stopped."}])
@@ -1009,6 +1262,80 @@ defmodule SymphonyElixir.GitHubRunnersTest do
       # One whose code is not read yet, or of a repository Symphony no longer has, is left running.
       refute Demand.runs_outside_code?(%{head_repository: nil, repository_id: "web"}, %{"web" => "acme/web"})
       refute Demand.runs_outside_code?(%{head_repository: "stranger/web", repository_id: "web"}, %{})
+    end
+
+    test "with two slots, the runner that waits beside the one GitHub gave a fork's job is taken from GitHub before the untrusted stop", %{github: github} = world do
+      mac = mac!("tony-mac")
+      slots!(mac, 2)
+      linux = host!("linux-1")
+      own = [job(1, "queued", %{"labels" => @macos}), job(2, "queued", %{"labels" => @macos}), job(4, "queued")]
+      github!(github, own)
+      start!(world)
+      assert [taken, beside] = Enum.filter(Runners.list_unended(), &(&1.host_id == mac))
+      assert [elsewhere] = Enum.filter(Runners.list_unended(), &(&1.host_id == linux))
+      for runner <- [taken, beside], do: configured!(world, mac, runner)
+      configured!(world, linux, elsewhere)
+      mac_report!(mac, for(runner <- [taken, beside], do: %{"id" => runner.id, "state" => "running"}))
+      report!(linux, [%{"id" => elsewhere.id, "state" => "running"}])
+      look!()
+      assert Enum.map(Runners.list_unended(), & &1.state) == ["waiting", "waiting", "waiting"]
+      for host <- [mac, linux], %{id: id} <- commands(host), do: {:ok, _taken} = CommandStream.ack(host, id)
+      stops = fn host -> for %{type: "github_runner.stop"} = command <- commands(host), do: Map.delete(command, :id) end
+
+      # GitHub gave one of the Mac's two runners a fork's job before Symphony heard of it.
+      theirs = job(3, "in_progress", %{"run_id" => 66, "name" => "theirs", "labels" => @macos, "runner_name" => taken.id})
+      github!(github, own ++ [theirs])
+      Agent.update(github, &put_in(&1, [:heads, 66], {"stranger/web", ".github/workflows/ci.yml"}))
+      record!(theirs)
+      look!()
+
+      # The runner beside it goes first, registration and all: GitHub can hand it nothing in that job VM. Then the stop
+      # that has the Mac distrust the job VM. The repository's runner on another host stays.
+      assert stops.(mac) == [
+               %{type: "github_runner.stop", host_id: mac, runner_id: beside.id},
+               %{type: "github_runner.stop", host_id: mac, runner_id: taken.id, untrusted: true}
+             ]
+
+      assert %{state: "waiting", github_runner_id: nil} = row(beside)
+      assert registered(github) == [elsewhere.id]
+      assert stops.(linux) == []
+      assert %{state: "waiting", github_runner_id: registration} = row(elsewhere)
+      assert is_integer(registration)
+
+      # A runner started after that waits for the Mac's next job VM: it is left alone while the first still ends.
+      for %{id: id} <- commands(mac), do: {:ok, _taken} = CommandStream.ack(mac, id)
+      mac_report!(mac, [%{"id" => taken.id, "state" => "running"}, %{"id" => beside.id, "state" => "ended", "why" => "Stopped."}])
+      look!()
+      assert [later] = Enum.filter(Runners.list_unended(), &(&1.host_id == mac and &1.state == "starting"))
+      for %{id: id} <- commands(mac), do: {:ok, _taken} = CommandStream.ack(mac, id)
+      look!()
+      assert stops.(mac) == [%{type: "github_runner.stop", host_id: mac, runner_id: taken.id, untrusted: true}]
+      assert %{state: "starting"} = row(later)
+    end
+
+    test "a runner still starting beside the one GitHub gave a fork's job ends with why, and one GitHub does not let go keeps its registration", %{github: github} = world do
+      mac = mac!("tony-mac")
+      slots!(mac, 3)
+      github!(github, for(id <- 1..3, do: job(id, "queued", %{"labels" => @macos})))
+      start!(world)
+      [taken, waiting, starting] = Runners.list_unended()
+      for runner <- [taken, waiting], do: configured!(world, mac, runner)
+      mac_report!(mac, for(runner <- [taken, waiting], do: %{"id" => runner.id, "state" => "running"}))
+      look!()
+      %{github_runner_id: registration} = row(waiting)
+      fail!(github, "actions/runners/#{registration}", "gh: is currently running a job (HTTP 422)")
+
+      theirs = job(9, "in_progress", %{"run_id" => 66, "name" => "theirs", "labels" => @macos, "runner_name" => taken.id})
+      github!(github, for(id <- 1..3, do: job(id, "queued", %{"labels" => @macos})) ++ [theirs])
+      Agent.update(github, &put_in(&1, [:heads, 66], {"stranger/web", ".github/workflows/ci.yml"}))
+      record!(theirs)
+      capture_log(fn -> look!() end)
+
+      assert %{state: "ended", lost: false, ended_why: "A runner beside it ran the code of stranger/web, not of this repository."} = row(starting)
+      # GitHub has just given it a job: it keeps it, and no stop goes to it.
+      assert %{state: "waiting", github_runner_id: ^registration} = row(waiting)
+      refute Enum.any?(commands(mac), &match?(%{type: "github_runner.stop", runner_id: id} when id == waiting.id, &1))
+      assert Enum.any?(commands(mac), &match?(%{type: "github_runner.stop", runner_id: id, untrusted: true} when id == taken.id, &1))
     end
 
     test "a fork's job that asks for fewer labels, or only self-hosted, unregisters a runner that has them all", %{github: github} = world do
@@ -1397,6 +1724,35 @@ defmodule SymphonyElixir.GitHubRunnersTest do
     {:ok, _host} = Infrastructure.report_host(host_id, Map.merge(base, more))
   end
 
+  # A Mac paired by a person: its own agent runs GitHub's macOS jobs in a job VM, and reports their runners.
+  defp mac!(name, report \\ %{}) do
+    now = DateTime.utc_now()
+    mac = Entity.new(Host, %{name: name, kind: "machine", provider_account_id: "pac_owned", created_by: "person"}, now)
+    {:ok, :ok, []} = Store.write(fn -> {:ok, Store.insert(Host, mac), []} end)
+    mac_report!(mac.id, [], report)
+    mac.id
+  end
+
+  defp mac_report!(mac_id, runners, more \\ %{}) do
+    agent = %{agent_arch: "darwin-arm64", github_runner: %{"ready" => true}, github_runners: runners}
+    base = Map.merge(%{status: "live", services: %{}, machine: %{vcpu: 12, ram_gb: 32}}, agent)
+    {:ok, _mac} = Infrastructure.report_host(mac_id, Map.merge(base, more))
+  end
+
+  defp host_row(id), do: Store.read(fn -> Store.get(Host, id) end)
+
+  # Whose code job `github_job_id` runs, as a read of its workflow run found it.
+  defp head!(github_job_id, head) do
+    %{id: id} = Enum.find(Jobs.list(), &(&1.github_job_id == github_job_id))
+    {:ok, _job, []} = Store.write(fn -> with({:ok, row} <- Store.update(GitHubJob, id, %{head_repository: head}, DateTime.utc_now()), do: {:ok, row, []}) end)
+  end
+
+  # The job VM's slots as a person set them (`Infrastructure.change_job_vm/2`, tested with the control API).
+  defp slots!(mac_id, slots) do
+    job_vm = %{"cpu" => 8, "memory_mb" => 6144, "slots" => slots}
+    {:ok, _row, []} = Store.write(fn -> with({:ok, row} <- Store.update(Host, mac_id, %{job_vm: job_vm}, DateTime.utc_now()), do: {:ok, row, []}) end)
+  end
+
   defp configured!(world, host_id, runner) do
     {:ok, configuration} = Runners.configuration(host_id, runner.id, world.gh)
     configuration
@@ -1467,18 +1823,29 @@ defmodule SymphonyElixir.GitHubRunnersTest do
   defp registered(github), do: github |> Agent.get(& &1.registered) |> Map.values()
   defp calls(github), do: Agent.get(github, & &1.calls)
 
-  defp answer(github, ["api", "repos/acme/web" <> path | args], _opts) do
-    path = String.trim_leading(path, "/")
+  # A repository of acme's sees its own jobs: each names its repository (`"repo"`), acme/web when it names none.
+  defp answer(github, ["api", "repos/acme/" <> rest | args], _opts) do
+    {repository, path} =
+      case String.split(rest, "/", parts: 2) do
+        [name, path] -> {"acme/" <> name, path}
+        [name] -> {"acme/" <> name, ""}
+      end
 
     Agent.get_and_update(github, fn state ->
-      state = %{state | calls: [["repos/acme/web/" <> path | args] | state.calls]}
+      state = %{state | calls: [["repos/#{repository}/" <> path | args] | state.calls]}
 
       case state.fails[path] do
-        nil -> said(state, path, args)
+        nil -> said_of(state, repository, path, args)
         {output, status} -> {{output, status}, state}
         output -> {{output, 1}, state}
       end
     end)
+  end
+
+  defp said_of(state, repository, path, args) do
+    own = for {id, job} <- state.jobs, Map.get(job, "repo", "acme/web") == repository, into: %{}, do: {id, job}
+    {answer, said} = said(Map.merge(state, %{jobs: own, repository: repository}), path, args)
+    {answer, said |> Map.delete(:repository) |> Map.put(:jobs, state.jobs)}
   end
 
   defp said(state, "", _args), do: {json(%{private: state.private}), state}
@@ -1497,7 +1864,7 @@ defmodule SymphonyElixir.GitHubRunnersTest do
         {json(%{jobs: for({_id, %{"run_id" => id} = job} <- state.jobs, id == String.to_integer(run), do: job)}), state}
 
       [run] ->
-        case Map.get(state.heads, String.to_integer(run), {"acme/web", ".github/workflows/ci.yml"}) do
+        case Map.get(state.heads, String.to_integer(run), {state.repository, ".github/workflows/ci.yml"}) do
           nil -> {json(%{head_repository: nil, path: nil}), state}
           {name, path} -> {json(%{head_repository: %{full_name: name}, path: path}), state}
         end
