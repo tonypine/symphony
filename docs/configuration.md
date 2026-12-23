@@ -1651,6 +1651,39 @@ naming it. A change whose own code does not build there (an `app.prepare` step o
 entry that exits non-zero) is not the environment's: the pass fails to `Rework` with the command,
 its exit status and the end of its output.
 
+A build is made once per source tree. An `app.builds` entry's `artifact` and an `app.prepare` step's
+`artifacts` name what a build leaves, relative to the repository root: asked for again on the same
+sources, platform and tools, by a later step, pass or run of the ticket, it is put back instead of
+run. The sources are the workspace as it is, uncommitted changes included and ignored files left out.
+A step that names nothing it leaves runs each time, so never name any on one that migrates or seeds.
+Three more keys are optional:
+
+- `inputs`: the only paths the build is made from, so a change elsewhere takes the build already
+  made. A path that feeds it and is missing here gives a stale build: when unsure, leave the key out.
+- `input_env`: the variables its result depends on, such as a build number. The step's own `env` is
+  always among them.
+- `keep`: the compiler's own folders (`.build`, `target`), which are no part of the sources.
+
+```yaml
+app:
+  prepare:
+    - run: pnpm build
+      artifacts: [apps/web/dist, apps/api/dist]
+      source: package.json scripts.build
+```
+
+A step of a GitHub workflow has the same on Symphony's runners, as a command. There the builds are
+shared by the repository's jobs, and a `--keep` folder is saved per branch, so a build of changed
+sources compiles the change alone:
+
+```sh
+symphony-build --artifact dist --keep node_modules/.cache -- pnpm build
+```
+
+`symphony-build --help` lists its options. The builds stay on the ticket's own disk, or on the
+repository's cache disk for GitHub jobs; one not used for 14 days goes, and sooner while the disk has
+less than 20 GB free.
+
 ```yaml
 auto_review:
   max_turns: 20

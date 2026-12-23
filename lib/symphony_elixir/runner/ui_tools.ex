@@ -2234,7 +2234,7 @@ defmodule SymphonyElixir.Runner.UiTools do
   end
 
   defp run_build(state, product, build, tree) do
-    case AppEnvironment.run_step(product, %{"run" => build.run}, state.app_options) do
+    case AppEnvironment.run_step(product, build |> Map.get(:store, %{}) |> Map.put("run", build.run), state.app_options) do
       {:ok, 0} -> {:ok, %{state | built: MapSet.put(state.built, {build.run, tree})}}
       {:exited, _status, _output} = exited -> exited
       {:error, reason} -> {:error, "#{build.name} (`#{build.run}`) #{reason}"}
